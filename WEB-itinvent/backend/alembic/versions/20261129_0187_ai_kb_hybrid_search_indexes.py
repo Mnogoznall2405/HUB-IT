@@ -36,6 +36,7 @@ def _index_definitions(schema: str, table_name: str) -> dict[str, tuple[str, boo
             "coalesce(pg_get_expr(x.indpred, x.indrelid), '') AS predicate "
             "FROM pg_indexes i "
             "JOIN pg_class c ON c.relname = i.indexname "
+            "JOIN pg_namespace cn ON cn.oid = c.relnamespace AND cn.nspname = i.schemaname "
             "JOIN pg_index x ON x.indexrelid = c.oid "
             "JOIN pg_class t ON t.oid = x.indrelid AND t.relname = i.tablename "
             "JOIN pg_namespace n ON n.oid = t.relnamespace AND n.nspname = i.schemaname "

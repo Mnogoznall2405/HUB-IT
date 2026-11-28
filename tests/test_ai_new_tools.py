@@ -647,6 +647,7 @@ def test_kb_template_auto_send_revalidates_attachment_for_current_viewer(monkeyp
         return {"id": "m-1"}
 
     monkeypatch.setattr(service_module.kb_service, "get_article", _get_article)
+    monkeypatch.setattr(service_module.kb_service, "get_effective_primary_attachment_id", lambda article: "att-1")
     monkeypatch.setattr(service_module.kb_service, "get_attachment", _get_attachment)
     monkeypatch.setattr(service_module.chat_service, "send_files", _send_files)
     monkeypatch.setattr(
@@ -667,3 +668,38 @@ def test_kb_template_auto_send_revalidates_attachment_for_current_viewer(monkeyp
     assert seen["attachment_user"] is viewer
     assert seen["sent"] == 1
     assert seen["side_effects"] == 1
+
+
+def test_kb_template_auto_send_rejects_attachment_that_is_no_longer_primary(monkeypatch, tmp_path):
+    viewer = {"id": 5, "username": "operator", "role": "viewer", "permissions": []}
+    payload_path = tmp_path / "template.pdf"
+    payload_path.write_bytes(b"template bytes")
+    calls = {"get_attachment": 0, "send_files": 0}
+
+    monkeypatch.setattr(
+        service_module.kb_service,
+        "get_article",
+        lambda article_id, current_user=None: {"id": article_id, "status": "published"},
+    )
+    monkeypatch.setattr(service_module.kb_service, "get_effective_primary_attachment_id", lambda article: "att-2")
+
+    def _get_attachment(article_id, attachment_id, current_user=None):
+        calls["get_attachment"] += 1
+        return {"id": attachment_id, "file_name": "template.pdf", "path": str(payload_path)}
+
+    monkeypatch.setattr(service_module.kb_service, "get_attachment", _get_attachment)
+    monkeypatch.setattr(
+        service_module.chat_service,
+        "send_files",
+        lambda **kwargs: calls.__setitem__("send_files", calls["send_files"] + 1) or {"id": "m-1"},
+    )
+
+    result = service_module.ai_chat_service._send_kb_template_attachment(
+        current_user_id=9,
+        conversation_id="conv-1",
+        candidate={"article_id": "art-1", "attachment_id": "att-1"},
+        viewer=viewer,
+    )
+
+    assert result is None
+    assert calls == {"get_attachment": 0, "send_files": 0}

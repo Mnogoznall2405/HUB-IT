@@ -418,7 +418,7 @@ class PostgresFtsAiKbRetrievalAdapter:
             raise ValueError(f"unsupported retrieval mode: {mode}")
         statement = statement.join(
             AppAiKbDocument,
-            AppAiKbDocument.kb_article_id == AppAiKbChunk.kb_article_id,
+            AppAiKbDocument.id == AppAiKbChunk.document_id,
         ).add_columns(AppAiKbDocument.content_hash)
         return self._apply_common_filters(
             statement,

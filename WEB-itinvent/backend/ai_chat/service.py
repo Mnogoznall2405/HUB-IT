@@ -6228,6 +6228,14 @@ class AiChatService:
                 attachment_id,
             )
             return None
+        effective_primary_id = _normalize_text(kb_service.get_effective_primary_attachment_id(article))
+        if effective_primary_id != attachment_id:
+            logger.warning(
+                "KB attachment is no longer primary for auto-send: article_id=%s attachment_id=%s",
+                article_id,
+                attachment_id,
+            )
+            return None
         attachment = kb_service.get_attachment(article_id=article_id, attachment_id=attachment_id, current_user=viewer)
         if not attachment:
             logger.warning(

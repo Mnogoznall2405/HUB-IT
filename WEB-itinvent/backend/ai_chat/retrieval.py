@@ -450,7 +450,7 @@ class AiKbRetrievalService:
             rows = session.execute(
                 select(AppAiKbChunk, AppAiKbDocument.content_hash).join(
                     AppAiKbDocument,
-                    AppAiKbDocument.kb_article_id == AppAiKbChunk.kb_article_id,
+                    AppAiKbDocument.id == AppAiKbChunk.document_id,
                 )
             ).all()
         scored: list[tuple[int, AppAiKbChunk, str]] = []
@@ -520,7 +520,7 @@ class AiKbRetrievalService:
             chunks = session.execute(
                 select(AppAiKbChunk, AppAiKbDocument.content_hash).join(
                     AppAiKbDocument,
-                    AppAiKbDocument.kb_article_id == AppAiKbChunk.kb_article_id,
+                    AppAiKbDocument.id == AppAiKbChunk.document_id,
                 )
             ).all()
         best_by_article: dict[str, dict[str, Any]] = {}
