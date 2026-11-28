@@ -44,6 +44,12 @@
 | A14-003 | P1 | Hybrid rerank bge-reranker-v2-m3 | только после reproducible retrieval baseline | DEFERRED | после A14-002 |
 | A14-004 | P0 | ACL-aware PostgreSQL FTS retrieval design/prototype | prototype реализован в dependent branch `feat/a14-kb-fts-retrieval` head `e098c207`; unit/PG/migration gates passed locally; authoritative ACL/rebuild serialization remediated; 50k synthetic planner probe establishes trigram/exact index strategy; local synthetic authoritative revalidation cost reduced from ~236-239 ms to ~3.6-4.0 ms cache-warm at 5k articles | IN_PROGRESS / REVIEW | production-distribution EXPLAIN/concurrency/memory evidence; cold-read cost after KB writes; portable confidence calibration; не merge до A11 closure/отдельного coordination decision |
 
+## INFRA — независимые инфраструктурные блокеры
+
+| ID | Приоритет | Задача | Доказательная база | Статус | Следующий шаг |
+| --- | --- | --- | --- | --- | --- |
+| INFRA-001 | P0 | Voice runtime/migration DDL ownership | fresh-chain failure воспроизведён: `20260927_0002` падал с `DuplicateTable share_links` из-за current-metadata `create_all` в runtime и migration `0001`; исправление в main-based branch `fix/voice-runtime-migrations` `fa0b8625` | REMEDIATED IN BRANCH / release-gated | создать PR вручную или через GitHub UI (`gh` отсутствует локально); до merge owner/DBA read-only inventory `voice.alembic_version` и schema shape по окружениям |
+
 ## A15–A24 — зарегистрированные тематические этапы
 
 | ID | Этап | Приоритет | Текущий статус | Первый проверяемый шаг |

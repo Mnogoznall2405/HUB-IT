@@ -101,3 +101,13 @@
 **Ограничение:** это не production GO и не разрешение на runtime merge. Обязательны exact SQL ACL parity before `LIMIT`, migration/index proof, SQLite fallback, larger synthetic corpus, fixed golden-set differential tests и independent review.
 
 **Статус:** CONDITIONAL / dependent prototype implemented, review required before any merge decision.
+
+## D-014 — Voice schema DDL принадлежит Alembic, runtime выполняет только read-only readiness probe
+
+**Решение:** `voice_server` не создаёт schema/tables в runtime и не применяет миграции при старте. Владелец DDL — Alembic. Для adoption legacy runtime-bootstrapped баз используется fail-closed state-aware migration chain plus forward integrity gate `20261005_0008`; несовместимая partial shape не штампуется. Liveness и readiness разделены: PM2 restart не считается remediation для migration mismatch.
+
+**Основание:** воспроизведённый fresh-chain failure `DuplicateTable share_links` показал, что runtime/current-metadata `create_all` одновременно ломает миграции и скрывает schema drift.
+
+**Ограничение:** решение реализовано в branch `fix/voice-runtime-migrations` `fa0b8625`, но не merged. Из-за потенциально применённой/stamped истории перед merge требуется owner/DBA inventory `voice.alembic_version` по окружениям.
+
+**Статус:** ACTIVE FOR VOICE BRANCH / release-gated.

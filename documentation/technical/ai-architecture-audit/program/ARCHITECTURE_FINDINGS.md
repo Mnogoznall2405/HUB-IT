@@ -78,11 +78,13 @@
 
 ## AF-010 — Voice runtime DDL не является A11 defect, но нарушает общий PostgreSQL invariant
 
-**Факт:** в доступном дереве voice runtime содержит unconditional `create_all` в request/store path.
+**Факт:** в исходном дереве voice runtime содержал unconditional `create_all` в request/store path. Отдельное investigation воспроизвело более серьёзный дефект: migration `20260926_0001` тоже использовал current `Base.metadata.create_all`, поэтому fresh Alembic chain падал на `20260927_0002` с `DuplicateTable share_links`, а legacy runtime-shaped таблицы могли существовать вне Alembic control.
 
-**Влияние:** это противоречит правилу «нет runtime CREATE TABLE/INDEX в request path». Не введено PR #105 и не должно лечиться drive-by в A11 без отдельного scope.
+**Влияние:** это нарушало правило «нет runtime CREATE TABLE/INDEX в request path» и делало voice schema/migration state недетерминированным. Дефект не введён PR #105 и правильно вынесен из A11 в independent main-based branch.
 
-**Статус:** REGISTERED / separate issue candidate.
+**Разрешение:** ветка `fix/voice-runtime-migrations`, pushed head `fa0b8625`: runtime DDL удалён; migrations стали state-aware; добавлен forward integrity gate `20261005_0008` с exact shape/index/default validation; `/health/ready` выполняет read-only migration/schema probe; `/health` оставлен liveness для PM2. Disposable PostgreSQL matrix: **13 passed** (`test_voice_migration_shape.py`, `test_voice_migration_runtime.py`), включая fresh upgrade/downgrade/re-upgrade, no-runtime-DDL, final-shaped bootstrap adoption, stamped `0001`/old-head `0007`, partial incompatible fail-closed, wrong type/index negative cases. PR ещё не создан из-за отсутствия `gh`/GitHub API tooling в локальной среде; branch опубликован.
+
+**Статус:** REMEDIATED IN BRANCH / release-gated. До merge владелец/DBA обязан read-only сверить `voice.alembic_version` и фактическую форму по окружениям, потому что исторические revisions `0001–0007` исправлены, а stamped/applied состояние вне репозитория неизвестно.
 
 ## AF-011 — Rust Chat Engine V2 задаёт жёсткую границу совместимости
 
