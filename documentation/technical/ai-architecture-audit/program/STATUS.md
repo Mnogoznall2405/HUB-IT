@@ -11,6 +11,7 @@
 | A11 verdict | **BLOCKED / NO-GO для production merge** | нет full frozen eval на exact final SHA; нет подтверждённого бюджета; не решены routing/watchdog production flags |
 | A14 prototype | Dependent thematic branch `feat/a14-kb-fts-retrieval` pushed, base A11 `cae317fd` | head `e098c207`; hardened ACL-aware hybrid FTS/pg_trgm prototype behind `AI_KB_PG_HYBRID_FTS_ENABLED=0` default; не merge-ready до production-distribution evidence и A11 closure |
 | Voice migration infra | Independent main-based branch `fix/voice-runtime-migrations` pushed | head `fa0b8625`; Alembic DDL ownership + integrity gate remediated, 13/13 local disposable-PG tests passed; draft PR #108 created; release-gated on owner/DBA environment inventory |
+| Dependency CI infra | Independent main-based branch `fix/pillow-constraint` pushed | head `35e5e7b3`; draft PR #109 created after PR #108 exposed root Pillow requirements/constraints resolver conflict; pip dry-run resolution PASS |
 | A12/A13/A15+ | Implementation PR не начаты | независимый non-paid OSS-01 baseline завершён; остальные этапы только design/eval preparation |
 
 ## Последние подтверждённые проверки A11
