@@ -11,7 +11,7 @@ from datetime import datetime, timezone
 from typing import Any
 from uuid import uuid4
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, text
 
 from backend.ai_chat.document_extractors import extract_text_from_path
 from backend.appdb.db import app_session, ensure_app_schema_initialized
@@ -20,7 +20,13 @@ from backend.services.kb_service import kb_service
 from backend.services.access_policy_service import VISIBILITY_GLOBAL, can_view_kb_item, normalize_visibility_scope
 
 TOKEN_RE = re.compile(r"[0-9A-Za-zА-Яа-яЁё_]{3,}", flags=re.UNICODE)
+_KB_INDEX_ADVISORY_LOCK_KEY = 814421010450100001
 logger = logging.getLogger(__name__)
+
+
+def _acquire_cross_process_index_write_lock(session: Any) -> None:
+    if session.get_bind().dialect.name == "postgresql":
+        session.execute(text("SELECT pg_advisory_xact_lock(:lock_key)"), {"lock_key": _KB_INDEX_ADVISORY_LOCK_KEY})
 
 
 def _utc_now() -> datetime:
@@ -279,6 +285,7 @@ class AiKbRetrievalService:
             prepared[article_id] = (article, primary_attachment, content_hash, combined)
 
         with app_session() as session:
+            _acquire_cross_process_index_write_lock(session)
             existing_docs = {
                 str(item.kb_article_id): item
                 for item in session.scalars(select(AppAiKbDocument)).all()
