@@ -223,17 +223,36 @@ Findings:
 
 **Status:** LOCAL PROTOTYPE GATE PASSED; not production proof.
 
-Branch: `feat/a14-kb-fts-retrieval` head `89e2709a`, dependent on A11 `cae317fd`.
+Branch: `feat/a14-kb-fts-retrieval` head `e098c207`, dependent on A11 `cae317fd`.
 
 Executed local/non-paid checks:
 
-1. Combined focused gate `tests/test_ai_kb_retrieval.py tests/test_ai_kb_retrieval_pg.py tests/test_ai_new_tools.py` — **75 passed**.
+1. Expanded focused gate `tests/test_kb_service_cache.py tests/test_address_book_service.py tests/test_ai_kb_retrieval.py tests/test_ai_kb_retrieval_pg.py tests/test_ai_new_tools.py` — **151 passed**.
 2. Migration rehearsal against final migration content on isolated PostgreSQL — **PASS** for fresh/repeat `scope=all`, `scope=app`, `scope=chat`, and `0186 -> 0187 -> downgrade 0186 -> re-upgrade` (`a14mig3c62b5035e`, 14.1s).
 3. Fixed synthetic implementation benchmark, 1007 rows, 9 predeclared cases, 9 repeats/case — PostgreSQL hybrid **Hit@1/Hit@3 1.0**, zero false-positive negative control, avg **20.108 ms**; Python fallback **Hit@1/Hit@3 0.75**, avg **28.493 ms**.
 4. Runtime plans in `a14_retrieval_bench_result.json` used FTS GIN without sequential scan for strict FTS (**0.781 ms**) and bounded Boolean coverage (**1.852 ms**). Trigram `%>` still chose sequential scan on the tiny table (**50.03 ms**), while forced no-seqscan proof used the trigram GIN in **0.523 ms**; exact identifiers also sequential scanned (**15.646 ms**).
 5. Earlier broad AI suite — **1056 passed, 2 failed**; both failures are the previously documented sandbox packaging issue (`shared.llm.json_stream`) already present outside the retrieval diff.
 
-**Limits:** small synthetic corpus only; authoritative ACL revalidation remediated but its production-like IO/latency cost is unmeasured; post-remediation independent review still pending. These results only support continued prototype review, not merge/GO.
+**Limits:** small synthetic corpus only; authoritative ACL revalidation is remediated and locally costed, but production-distribution IO/latency/concurrency/memory evidence is still missing. These results only support continued prototype review, not merge/GO.
+
+## B-012 — A14 authoritative KB revalidation cost
+
+**Status:** LOCAL SYNTHETIC COST REMEDIATION EVIDENCE; not production proof.
+
+Branch: `feat/a14-kb-fts-retrieval` head `e098c207`. Artifacts: `a14-artifacts/a14_authoritative_revalidation_bench.py`, `a14_authoritative_revalidation_bench_before_cache.json`, `a14_authoritative_revalidation_bench_result.json`, `a14_authoritative_cache_review.md`.
+
+Method: unique disposable local PostgreSQL database, synthetic KB articles only, 100/1000/5000 article counts, batch sizes 1/5/10, 30 repeats after 5 warmups. No production data, concurrency, or paid calls.
+
+Results at 5,000 articles:
+
+1. Before remediation, batch 1/5/10 averaged **239.223/236.884/236.341 ms** because every lookup reread/deserialized the full KB list; batch size made no meaningful difference.
+2. After version-aware reuse, cache-warm batch 1/5/10 averaged **3.598/3.663/4.004 ms** (p95 **3.826/3.944/4.689 ms**).
+3. Single-shot cold lookups still performed full collection reads (**297.682/143.772/207.332 ms** in this run). Cold-read and per-worker parsed-cache memory cost remain open production-enablement evidence.
+4. Version probes averaged **2.679 ms** at 5,000 rows locally; PostgreSQL/SQLite markers now include row count and monotonic max row id so identical delete+insert rewrites invalidate even within timestamp resolution.
+
+Focused differential review of the cache diff found no critical/high fail-open: probe failure bypasses cache, service writes invalidate in-process cache, cross-process writes invalidate through the probe, and caller-visible rows are detached.
+
+**Limits:** synthetic uniform articles, local isolated PostgreSQL, warm DB cache, no concurrency, no memory profile, no production data. This does not close production GO.
 
 ## B-011 — A14 trigram/exact identifier planner probe
 

@@ -9,7 +9,7 @@
 | Управляющий PR | PR #107, draft, documentation-only | ветка `docs/ai-assistant-a11-a24-roadmap` |
 | A11 Release Candidate | PR #105 обновлён review fixes, benchmark pack, recovery proof и characterization fix | head `cae317fd` |
 | A11 verdict | **BLOCKED / NO-GO для production merge** | нет full frozen eval на exact final SHA; нет подтверждённого бюджета; не решены routing/watchdog production flags |
-| A14 prototype | Dependent thematic branch `feat/a14-kb-fts-retrieval` pushed, base A11 `cae317fd` | head `89e2709a`; hardened ACL-aware hybrid FTS/pg_trgm prototype behind `AI_KB_PG_HYBRID_FTS_ENABLED=0` default; не merge-ready до independent review и A11 closure |
+| A14 prototype | Dependent thematic branch `feat/a14-kb-fts-retrieval` pushed, base A11 `cae317fd` | head `e098c207`; hardened ACL-aware hybrid FTS/pg_trgm prototype behind `AI_KB_PG_HYBRID_FTS_ENABLED=0` default; не merge-ready до production-distribution evidence и A11 closure |
 | A12/A13/A15+ | Implementation PR не начаты | независимый non-paid OSS-01 baseline завершён; остальные этапы только design/eval preparation |
 
 ## Последние подтверждённые проверки A11
@@ -44,18 +44,19 @@ Commit `2d5b37c5`:
 
 ## Независимый A14 prototype — текущее доказательство
 
-Ветка `feat/a14-kb-fts-retrieval`, head `89e2709a`, dependent on A11 `cae317fd`:
+Ветка `feat/a14-kb-fts-retrieval`, head `e098c207`, dependent on A11 `cae317fd`:
 
 - staged PostgreSQL retrieval: strict Russian FTS → exact identifier constraints → bounded Boolean Russian FTS coverage → pg_trgm per-token fallback; Python scanner остаётся fallback и используется для template candidates ради сохранения integer auto-send score contract;
 - ACL перенесён в SQL до `LIMIT` и повторно проверяется перед payload construction; omitted `current_user` fail-closed; department membership вычисляется один раз на retrieval;
 - feature flag `AI_KB_PG_HYBRID_FTS_ENABLED` default `0`: PostgreSQL path dark/off даже на PostgreSQL;
 - migration `20261129_0187` добавляет exact-expression indexes `ix_app_ai_kb_chunks_fts_russian` и `ix_app_ai_kb_chunks_trgm_lower`; rehearsal на final migration content PASS (`a14mig3c62b5035e`, 14.1s), включая downgrade/re-upgrade;
-- combined focused gate `test_ai_kb_retrieval.py + test_ai_kb_retrieval_pg.py + test_ai_new_tools.py`: **75 passed**;
+- expanded focused gate `test_kb_service_cache.py + test_address_book_service.py + test_ai_kb_retrieval.py + test_ai_kb_retrieval_pg.py + test_ai_new_tools.py`: **151 passed**;
 - fixed synthetic benchmark на 1007 rows/9 cases/9 repeats: PostgreSQL hybrid Hit@1/Hit@3 **1.0**, zero false-positive negative control, avg **20.108 ms**; Python fallback Hit@1/Hit@3 **0.75**, avg **28.493 ms**;
 - runtime plans используют FTS GIN index для strict (**0.781 ms**) и bounded Boolean coverage (**1.852 ms**); на 50k synthetic chunks exact regex и rare typo `%>` уже используют trigram GIN без sequential scan (**1.091/1.793 ms**), поэтому small-table seq scan признан planner-rational, а не дефектом;
-- authoritative KB revalidation и template delivery reauthorization remediated в d7411e33; cross-process full rebuild serialization remediated; trigram/exact planner strategy established в a453fb4b; score units explicitly labeled в 2c89bd0d; full rebuild lock strengthened в 89e2709a; production-distribution evidence and calibrated confidence remain open; A14 не закрывает ADD-AI-02.
+- authoritative KB revalidation и template delivery reauthorization remediated в d7411e33; cross-process full rebuild serialization remediated; trigram/exact planner strategy established в a453fb4b; score units explicitly labeled в 2c89bd0d; full rebuild lock strengthened в 89e2709a; authoritative revalidation cost remediated в e098c207 через version-aware reuse; production-distribution evidence, calibrated confidence, cold-read/memory cost remain open; A14 не закрывает ADD-AI-02.
+- synthetic local PostgreSQL authoritative-revalidation benchmark at 5,000 articles: pre-fix batch 1/5/10 avg **239.223/236.884/236.341 ms**; post-fix cache-warm avg **3.598/3.663/4.004 ms**; cold single-shot lookups remain full-collection reads. Raw artifacts are in the A14 implementation branch.
 
-Independent review completed: exact-identifier overbreadth, hyphen boundary, duplicate regex predicate, migration validation и ACL test strength были remediated в cd5af8b4; authoritative ACL/rebuild concurrency remediated позже; portable confidence calibration остаётся открытым. Independent post-remediation review found no remaining critical/high fail-open in the A14-specific path; medium residuals are attachment binary/version immutability, production-shaped benchmark cost, lock availability/head-of-line risk, migration production cost, and missing production-distribution/concurrency evidence. Это hardened prototype evidence, не production GO. Нужны production-distribution EXPLAIN/concurrency evidence, cost measurement authoritative revalidation и отдельное решение о stacked/dependent PR после A11.
+Independent review completed: exact-identifier overbreadth, hyphen boundary, duplicate regex predicate, migration validation и ACL test strength были remediated в cd5af8b4; authoritative ACL/rebuild concurrency remediated позже; portable confidence calibration остаётся открытым. Independent post-remediation review found no remaining critical/high fail-open in the A14-specific path; focused differential review of the cache diff also found no critical/high fail-open. Medium residuals are attachment binary/version immutability, cold-read/full-cache memory cost, lock availability/head-of-line risk, migration production cost, and missing production-distribution/concurrency evidence. Это hardened prototype evidence, не production GO. Нужны production-distribution EXPLAIN/concurrency/memory evidence и отдельное решение о stacked/dependent PR после A11.
 
 ## Активные блокеры A11 GO
 
