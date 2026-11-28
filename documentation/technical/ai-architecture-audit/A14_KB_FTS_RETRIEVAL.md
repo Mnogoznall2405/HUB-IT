@@ -98,6 +98,7 @@ Latest focused gates on this branch:
 - migration rehearsal on isolated PostgreSQL against the final migration content: fresh/repeat `scope=all`, `scope=app`, `scope=chat`, plus `0186 -> 0187 -> downgrade 0186 -> re-upgrade`: **PASS** (`a14mig2cea6fdc66`, elapsed 14.4s);
 - `EXPLAIN` on isolated PostgreSQL with `enable_seqscan=off` showed bitmap index scans using both test-created expression indexes for the exact runtime document shapes. This is index-capability evidence on a tiny table, not production sizing evidence;
 - fixed synthetic implementation benchmark `a14-artifacts/a14_retrieval_bench.py`, 1007 rows, 9 predeclared cases, 9 repeats/case: PostgreSQL hybrid **Hit@1/Hit@3 1.0**, zero false-positive negative control, avg **20.108 ms** after authoritative revalidation; Python fallback **Hit@1/Hit@3 0.75**, zero false-positive negative control, avg **28.493 ms**. Runtime plans in `a14_retrieval_bench_result.json` used the FTS GIN index without sequential scan for strict FTS (**0.781 ms**) and bounded Boolean coverage (**1.852 ms**). The first pilot corpus was rejected because filler rows for «Сетевой диск» also contained the target word «Подключение», making the typo case ambiguous; the corpus was corrected before accepting the final result. This remains small synthetic evidence, not production sizing.
+- larger synthetic planner probe `a14-artifacts/a14_planner_probe.py`, 50,000 chunk rows on isolated PostgreSQL: exact identifier regex used the trigram GIN through PostgreSQL's regex trigram extraction without sequential scan (**1.091 ms**); rare typo `%>` fallback also used the trigram GIN without sequential scan (**1.793 ms**). A redundant LIKE prefilter was measured and rejected (**1.540 ms**, no benefit). Therefore the planner strategy is to keep the existing expression GIN index and indexable regex/`%>` shapes, not to force `enable_seqscan` or add schema/index complexity. Small-table sequential scans are planner-rational and are not by themselves defects.
 
 ## Remaining limits and non-goals
 
@@ -105,9 +106,7 @@ Latest focused gates on this branch:
 - The staged pipeline stops at the first stage with hits; it does not merge strict and fallback result sets.
 - Authoritative revalidation is now fail-closed, but it adds a KB-service read to retrieval and template-candidate selection. Production-like latency/IO impact must be measured before enablement.
 - `%>` candidate generation and coverage now use the same database `pg_trgm.word_similarity_threshold` GUC, avoiding the previous hard-coded divergence; production GUC evidence is still required before enablement.
-- On the 1007-row synthetic table the planner chooses a sequential scan for `%>` trigram fallback (**50.03 ms**) even though the same plan with `enable_seqscan=off` uses the trigram GIN index in **0.523 ms**. This is a planner-cost/selectivity risk, not a correctness failure; production-like volume `EXPLAIN (ANALYZE, BUFFERS)` is required before any enablement decision.
-- Exact identifier lookup is boundary-safe but currently uses a sequential scan (**15.646 ms** on the small benchmark table). That may be acceptable at small corpora, but production-like volume evidence is required before enablement.
-- No production-like volume latency benchmark has been run yet.
+- The 50,000-row planner probe uses a uniform synthetic corpus, not production data. Before enablement, `EXPLAIN (ANALYZE, BUFFERS)` still must be repeated in an approved production-like contour with realistic content distribution, table size, cache state, and concurrency.
 - No production deployment, production migration, production data, or paid provider calls were used.
 
 These are prototype gates, not production GO evidence.
