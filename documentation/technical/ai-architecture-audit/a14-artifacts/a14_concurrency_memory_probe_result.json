@@ -1,0 +1,90 @@
+{
+  "database": "a14load2e40b1f5d9",
+  "articles": 5000,
+  "content_chars_per_article": 6000,
+  "operations_per_level": 96,
+  "concurrency_levels": [
+    1,
+    4,
+    8
+  ],
+  "pool_defaults": {
+    "pool_size": 10,
+    "max_overflow": 10
+  },
+  "limits": [
+    "synthetic skewed corpus, not production data",
+    "single local PostgreSQL instance",
+    "RSS memory delta includes allocator retention and is an upper-bound operational signal",
+    "threaded single-process probe; multi-worker contention is not measured"
+  ],
+  "json_seed_sec": 2.444,
+  "index_sync_sec": 21.91,
+  "index_rows": {
+    "documents": 5000,
+    "chunks": 35000,
+    "chunks_total_bytes": 53157888,
+    "documents_total_bytes": 5308416
+  },
+  "memory": {
+    "rss_before_bytes": 312590336,
+    "rss_after_warm_bytes": 345255936,
+    "rss_delta_bytes": 32665600,
+    "rss_delta_mib": 31.152,
+    "cold_warm_lookup_ms": 545.304
+  },
+  "retrieval_concurrency": [
+    {
+      "operations": 96,
+      "wall_sec": 264.916,
+      "throughput_ops_sec": 0.362,
+      "avg_ms": 2759.506,
+      "p50_ms": 4634.565,
+      "p95_ms": 5849.222,
+      "max_ms": 6612.218,
+      "concurrency": 1,
+      "zero_result_operations": 9,
+      "stage_counts": {
+        "bounded_or": 50,
+        "no_rows": 9,
+        "strict": 28,
+        "trgm": 9
+      }
+    },
+    {
+      "operations": 96,
+      "wall_sec": 71.501,
+      "throughput_ops_sec": 1.343,
+      "avg_ms": 2914.987,
+      "p50_ms": 5200.467,
+      "p95_ms": 5772.134,
+      "max_ms": 6034.027,
+      "concurrency": 4,
+      "zero_result_operations": 9,
+      "stage_counts": {
+        "bounded_or": 50,
+        "no_rows": 9,
+        "strict": 28,
+        "trgm": 9
+      }
+    },
+    {
+      "operations": 96,
+      "wall_sec": 50.187,
+      "throughput_ops_sec": 1.913,
+      "avg_ms": 3927.54,
+      "p50_ms": 6434.213,
+      "p95_ms": 7991.296,
+      "max_ms": 8121.803,
+      "concurrency": 8,
+      "zero_result_operations": 9,
+      "stage_counts": {
+        "bounded_or": 50,
+        "no_rows": 9,
+        "strict": 28,
+        "trgm": 9
+      }
+    }
+  ],
+  "total_elapsed_sec": 441.483
+}
