@@ -63,7 +63,7 @@
 | A20-001 | Document Intelligence | P1 | TODO | inventory current extractors/OCR, затем RapidOCR pilot OSS-05 |
 | A21-001 | Streaming & UX | P2 | TODO | contract-first UX audit для Web/Desktop/Android без раскрытия sensitive traces |
 | A22-001 | Observability & Cost Control | P0 для эксплуатации | TODO | дополнить собственный ai_run_profile/usage до решения о внешних сервисах |
-| A23-001 | Eval Infrastructure / OSS-02 | P0 независимо от A11 | TODO | Promptfoo pilot design: versions, telemetry, local provider, synthetic-only corpus |
+| A23-001 | Eval Infrastructure / OSS-02 | P0 независимо от A11 | PILOT DESIGN DONE / WAITING OWNER | `program/OSS02_PROMPTFOO_PILOT_DESIGN.md`; implementation только после approval exact-version offline project-local pilot |
 | A24-001 | Rust V2 Compatibility | P0 continuous | IN_PROGRESS | поддерживать contract matrix AI Runs/actions/outbox/WS; не переносить AI в Rust core |
 
 ## Постоянные задачи

@@ -35,7 +35,7 @@
 
 **Upstream:** `https://github.com/promptfoo/promptfoo`.
 
-**Статус:** PLANNED pilot design.
+**Статус:** PILOT DESIGN DONE / NO DECISION. Design-only документ: `program/OSS02_PROMPTFOO_PILOT_DESIGN.md`. Installation/integration не выполнялись; первый допустимый шаг требует owner approval на exact-version offline project-local pilot.
 
 **Реальная проблема:** нужна независимая eval/redteam infrastructure поверх существующего harness, не заменяющая pytest/frozen corpus.
 
@@ -134,6 +134,6 @@
 ## Immediate open-source work plan
 
 1. OSS-01 local FTS/pg_trgm baseline — first, no external dependency cost.
-2. OSS-02 Promptfoo security/version/telemetry review — can proceed independently before code integration.
+2. OSS-02 Promptfoo pilot design is prepared; implementation waits for owner approval of exact-version offline project-local pilot.
 3. OSS-03/04 remain deferred until retrieval baseline proves need.
 4. OSS-05 inventory current OCR/extractors before installing anything.

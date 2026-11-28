@@ -75,7 +75,7 @@ Independent review completed: exact-identifier overbreadth, hyphen boundary, dup
 3. Проверить CI/review state PR #105 после последних push.
 4. Передать draft PR #109 владельцу на review/merge: PR gate green, backend job действительно выполнен; после merge/rebase повторить backend gate PR #108.
 5. Для draft PR #108 перед merge выполнить owner/DBA read-only inventory `voice.alembic_version` plus actual schema shape по окружениям; не считать voice remediation merged/production-ready только по pushed branch.
-6. Параллельно, без платных вызовов, продолжать независимые локальные задачи: A14 production-distribution/concurrency/memory evidence и Promptfoo pilot design для OSS-02.
+6. Параллельно, без платных вызовов, продолжать независимую локальную задачу A14 production-distribution/concurrency/memory evidence; Promptfoo pilot design для OSS-02 подготовлен и ждёт owner approval на offline exact-version pilot.
 7. Для A14 не считать prototype production-ready: сначала production-distribution planner/concurrency/memory evidence, cold-read/memory cost boundaries, attachment immutability contract и coordination decision по dependent branch после A11.
 
 ## Запрещено сейчас
