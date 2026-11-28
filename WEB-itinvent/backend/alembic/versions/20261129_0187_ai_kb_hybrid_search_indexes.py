@@ -26,24 +26,38 @@ def _is_postgres() -> bool:
     return op.get_bind().dialect.name == "postgresql"
 
 
-def _index_definitions(schema: str, table_name: str) -> dict[str, str]:
+def _index_definitions(schema: str, table_name: str) -> dict[str, tuple[str, bool, bool, str]]:
     inspector = sa.inspect(op.get_bind())
     if not inspector.has_table(table_name, schema=schema):
         return {}
     rows = op.get_bind().execute(
         sa.text(
-            "SELECT indexname, indexdef FROM pg_indexes "
-            "WHERE schemaname = :schema AND tablename = :table_name"
+            "SELECT i.indexname, i.indexdef, x.indisvalid, x.indisready, "
+            "coalesce(pg_get_expr(x.indpred, x.indrelid), '') AS predicate "
+            "FROM pg_indexes i "
+            "JOIN pg_class c ON c.relname = i.indexname "
+            "JOIN pg_index x ON x.indexrelid = c.oid "
+            "JOIN pg_class t ON t.oid = x.indrelid AND t.relname = i.tablename "
+            "JOIN pg_namespace n ON n.oid = t.relnamespace AND n.nspname = i.schemaname "
+            "WHERE i.schemaname = :schema AND i.tablename = :table_name"
         ),
         {"schema": schema, "table_name": table_name},
     )
-    return {str(row.indexname or "").strip(): str(row.indexdef or "") for row in rows}
+    return {
+        str(row.indexname or "").strip(): (str(row.indexdef or ""), bool(row.indisvalid), bool(row.indisready), str(row.predicate or ""))
+        for row in rows
+    }
 
 
-def _validate_existing_index(name: str, definition: str, *, required: tuple[str, ...], forbidden: tuple[str, ...] = ()) -> None:
+def _validate_existing_index(name: str, definition_info, *, required: tuple[str, ...], forbidden: tuple[str, ...] = ()) -> None:
+    definition, is_valid, is_ready, predicate = definition_info
     normalized = " ".join(str(definition or "").lower().split())
     missing = [fragment for fragment in required if fragment not in normalized]
     unexpected = [fragment for fragment in forbidden if fragment in normalized]
+    if predicate.strip():
+        unexpected.append("partial-index predicate")
+    if not is_valid or not is_ready:
+        unexpected.append("invalid-or-not-ready index")
     if missing or unexpected:
         raise RuntimeError(
             f"Existing index {name} does not match the expected AI KB hybrid search definition; "
@@ -61,8 +75,8 @@ def upgrade() -> None:
         _validate_existing_index(
             FTS_INDEX_NAME,
             existing[FTS_INDEX_NAME],
-            required=("using gin", "to_tsvector('russian'::regconfig"),
-            forbidden=("coalesce(",),
+            required=("using gin", "to_tsvector('russian'::regconfig", "title", "' '::text", "content"),
+            forbidden=("coalesce(", " where "),
         )
     else:
         op.execute(
@@ -78,8 +92,8 @@ def upgrade() -> None:
         _validate_existing_index(
             TRGM_INDEX_NAME,
             existing[TRGM_INDEX_NAME],
-            required=("using gin", "lower(", "gin_trgm_ops"),
-            forbidden=("coalesce(",),
+            required=("using gin", "lower(", "title", "' '::text", "content", "gin_trgm_ops"),
+            forbidden=("coalesce(", " where "),
         )
     else:
         op.execute("CREATE EXTENSION IF NOT EXISTS pg_trgm")

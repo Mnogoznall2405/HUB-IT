@@ -188,6 +188,7 @@ def test_pg_exact_inventory_identifiers_do_not_cross_match(adapter, pg_engine):
         _chunk("r-inv-hyphen", "inv-hyphen", "Переезд оборудования", "Перенос устройства ИНВ-88123 между кабинетами."),
         _chunk("r-inv-under", "inv-under", "Списание оборудования", "Осмотр устройства INV_88124 перед списанием."),
         _chunk("r-inv-long", "inv-long", "Резервное устройство", "Устройство ИНВ-881234 хранится на складе."),
+        _chunk("r-inv-suffix", "inv-suffix", "Комплект оборудования", "Комплект ИНВ-88123-01 хранится отдельно."),
     ])
     user = {"id": 2, "username": "user", "role": "viewer", "permissions": []}
 
@@ -200,13 +201,24 @@ def test_pg_exact_inventory_identifiers_do_not_cross_match(adapter, pg_engine):
     assert [row["article_id"] for row in numeric_rows] == ["inv-hyphen"]
 
 
+def test_pg_plain_year_does_not_disable_fallback_recall(adapter, pg_engine):
+    _seed(pg_engine, [
+        _chunk("r-forms", "forms", "Кадровые документы", "Как оформить отпуск для сотрудников."),
+    ])
+    user = {"id": 2, "username": "user", "role": "viewer", "permissions": []}
+
+    rows = adapter.retrieve(query="как оформить отпуск в 2026 году", limit=3, current_user=user)
+
+    assert [row["article_id"] for row in rows] == ["forms"]
+
+
 def test_pg_acl_is_applied_before_limit_and_owner_private_is_visible(adapter, pg_engine):
     _seed(pg_engine, [
         _chunk(
             "r-private",
             "private",
             "Секретный VPN",
-            "Приватная инструкция vpn сервер",
+            "vpn vpn vpn vpn сервер сервер сервер приватная инструкция",
             visibility_scope="private",
             owner_user_id=2,
             created_by="owner",

@@ -36,7 +36,8 @@ def _exact_identifier_tokens(query: str) -> list[str]:
     for match in _IDENTIFIER_CANDIDATE_RE.findall(str(query or "")):
         token = str(match or "").strip().lower()
         digit_count = sum(1 for char in token if char.isdigit())
-        if digit_count < 4 or token in seen:
+        has_identifier_shape = any(char.isalpha() for char in token) or "-" in token or "_" in token
+        if digit_count < 4 or (not has_identifier_shape and digit_count < 5) or token in seen:
             continue
         seen.add(token)
         tokens.append(token)
@@ -183,11 +184,12 @@ def _coverage_tsquery_text(tokens: list[str]) -> str:
 
 def _exact_identifier_clause(tokens: list[str]):
     document_lower = func.lower(_document_text())
-    boundary = "0-9A-Za-zА-Яа-яЁё_"
-    clauses = [
-        document_lower.op("~")(f"(^|[^{boundary}]){re.escape(token)}([^{boundary}]|$)")
-        for token in tokens
-    ]
+    base_boundary = "0-9A-Za-zА-Яа-яЁё_"
+    clauses = []
+    for token in tokens:
+        left_boundary = base_boundary + ("-" if "-" in token else "")
+        right_boundary = base_boundary + "-"
+        clauses.append(document_lower.op("~")(f"(^|[^{left_boundary}]){re.escape(token)}([^{right_boundary}]|$)"))
     if not clauses:
         return true()
     return and_(*clauses)
@@ -351,7 +353,6 @@ class PostgresFtsAiKbRetrievalAdapter:
             rank = literal_column("100.0").label("rank")
             statement = (
                 select(AppAiKbChunk, rank)
-                .where(_exact_identifier_clause(exact_tokens))
                 .order_by(AppAiKbChunk.updated_at.desc(), AppAiKbChunk.chunk_index.asc())
                 .limit(max_items)
             )
