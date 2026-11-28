@@ -505,6 +505,8 @@ def test_sync_index_collects_all_pages_and_keeps_501st(kb_sync_env, monkeypatch)
         current_user={"id": 2, "username": "user", "role": "viewer", "permissions": []},
     )
     assert [row["article_id"] for row in found] == ["a-500"]
+    assert found[0]["match_stage"] == "python_fallback"
+    assert found[0]["score_unit"] == "python_weighted_token_count_v1"
 
 
 def test_sync_index_removes_docs_absent_from_full_listing(kb_sync_env, monkeypatch):

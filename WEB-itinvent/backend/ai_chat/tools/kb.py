@@ -167,7 +167,9 @@ class KbArticlesSearchTool(AiTool):
                     "primary_attachment_name": _normalize_text(hit.get("primary_attachment_name")) or None,
                     "attachments_count": 0,
                     "match_source": "full_text_index",
+                    "match_stage": _normalize_text(hit.get("match_stage")) or None,
                     "score": hit.get("score"),
+                    "score_unit": _normalize_text(hit.get("score_unit")) or None,
                 }
             )
         return AiToolResult(

@@ -416,6 +416,8 @@ class AiKbRetrievalService:
             payloads.append(
                 {
                     "score": score,
+                    "score_unit": "python_weighted_token_count_v1",
+                    "match_stage": "python_fallback",
                     "article_id": row.kb_article_id,
                     "title": str(metadata.get("title") or row.title or "").strip(),
                     "category": str(metadata.get("category") or "").strip(),
@@ -493,6 +495,8 @@ class AiKbRetrievalService:
             hash_by_article[article_id] = str(indexed_hash or "").strip()
             best_by_article[article_id] = {
                 "score": score,
+                "score_unit": "template_integer_confidence_v1",
+                "match_stage": "python_template_fallback",
                 "article_id": article_id,
                 "title": _normalize_text(metadata.get("title") or row.title),
                 "category": _normalize_text(metadata.get("category")),

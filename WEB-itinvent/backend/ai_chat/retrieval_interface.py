@@ -261,6 +261,7 @@ class PostgresFtsAiKbRetrievalAdapter:
         member_department_ids, manager_department_ids = _department_acl_ids(current_user)
         exact_identifier_tokens = _exact_identifier_tokens(normalized_query)
         rows = []
+        matched_mode = ""
         with app_session() as session:
             tokens = _meaningful_fts_tokens(session, raw_tokens)
             if not tokens:
@@ -281,9 +282,16 @@ class PostgresFtsAiKbRetrievalAdapter:
                     continue
                 rows = session.execute(statement).all()
                 if rows:
+                    matched_mode = mode
                     break
             article_ids = [str(row.kb_article_id or "").strip() for row, _, _ in rows]
         authoritative_states = _authoritative_article_states(article_ids, current_user)
+        score_unit = {
+            "strict": "postgres_ts_rank_cd_v1",
+            "exact_identifiers": "exact_identifier_constant_v1",
+            "bounded_or": "postgres_ts_rank_cd_v1",
+            "trgm": "postgres_word_similarity_sum_v1",
+        }.get(matched_mode, "unknown")
         payloads: list[dict[str, Any]] = []
         for row, rank_value, indexed_hash in rows:
             article_id = str(row.kb_article_id or "").strip()
@@ -296,6 +304,8 @@ class PostgresFtsAiKbRetrievalAdapter:
             payloads.append(
                 {
                     "score": float(rank_value or 0.0),
+                    "score_unit": score_unit,
+                    "match_stage": matched_mode,
                     "article_id": row.kb_article_id,
                     "title": _normalize_text(metadata.get("title") or row.title),
                     "category": _normalize_text(metadata.get("category")),

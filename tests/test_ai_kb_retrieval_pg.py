@@ -169,9 +169,13 @@ def test_pg_hybrid_retrieval_handles_morphology_and_typo(adapter, pg_engine):
 
     exact = adapter.retrieve(query="настройки vpn удаленная работа", limit=3, current_user=user)
     assert exact and exact[0]["article_id"] == "vpn"
+    assert exact[0]["match_stage"] == "strict"
+    assert exact[0]["score_unit"] == "postgres_ts_rank_cd_v1"
 
     typo = adapter.retrieve(query="падключение", limit=3, current_user=user)
     assert typo and typo[0]["article_id"] == "wifi"
+    assert typo[0]["match_stage"] == "trgm"
+    assert typo[0]["score_unit"] == "postgres_word_similarity_sum_v1"
 
 
 def test_pg_expression_indexes_are_usable_by_runtime_query_shapes(pg_engine):
