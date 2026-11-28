@@ -14,13 +14,13 @@
 
 ## Последние подтверждённые проверки A11
 
-Проверялся candidate head после исправлений `0321938e`:
+Проверялся exact final candidate head `cae317fd` (plus ранее зафиксированные gates на предшествующих runtime SHA):
 
-- PostgreSQL serialization gate на изолированном PostgreSQL 17.6: **23 passed** на SHA `fbacbcaa`, включая cross-process kill-after-claim recovery proof.
-- Migration rehearsal на изолированном PostgreSQL: **PASS** (`scope=all`, `scope=app`, `scope=chat`, `0185 → 0186 → downgrade 0185 → re-upgrade`).
+- PostgreSQL serialization gate на изолированном PostgreSQL 17.6: **23 passed** повторён на exact final SHA `cae317fd`, включая cross-process kill-after-claim recovery proof.
+- Migration rehearsal на изолированном PostgreSQL повторён на exact final SHA `cae317fd`: **PASS** (`scope=all`, `scope=app`, `scope=chat`, `0185 → 0186 → downgrade 0185 → re-upgrade`, prefix `a11migb6ffdf79d2`, 14.2s).
 - Focused post-review suite: **46 passed**.
 - AI regression suite после исправлений: **302 passed**.
-- Characterization test `test_claude_transport_keeps_recipient_arguments_through_http_worker`: **PASS** после исправления streaming test double; весь `test_e2e_ai_draft_reliability.py` — **48 passed** на SHA `ff320dbc` (docs commit `cae317fd` не меняет runtime/tests).
+- Exact-SHA focused rerun на `cae317fd`: `test_ai_run_serialization_pg.py + test_e2e_ai_draft_reliability.py` — **71 passed**; characterization/streaming transport включён в этот результат.
 
 ## Исправления, уже включённые в PR #105
 
