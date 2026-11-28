@@ -49,7 +49,7 @@
 | ID | Приоритет | Задача | Доказательная база | Статус | Следующий шаг |
 | --- | --- | --- | --- | --- | --- |
 | INFRA-001 | P0 | Voice runtime/migration DDL ownership | fresh-chain failure воспроизведён: `20260927_0002` падал с `DuplicateTable share_links` из-за current-metadata `create_all` в runtime и migration `0001`; исправление в main-based branch `fix/voice-runtime-migrations` `fa0b8625` | REMEDIATED IN BRANCH / release-gated | draft PR #108 создан; до merge owner/DBA read-only inventory `voice.alembic_version` и schema shape по окружениям |
-| INFRA-002 | P1 | Root Pillow constraint conflict блокирует backend CI | PR #108 backend gate failed до tests: `requirements.txt` требует `Pillow>=13.0.0`, root `constraints.txt` пинил `12.2.0`; fix в `fix/pillow-constraint` `35e5e7b3`, draft PR #109 | REMEDIATED IN BRANCH | дождаться CI PR #109; после merge/rebase повторить PR #108 gate |
+| INFRA-002 | P1 | Root dependency/CI inputs блокируют backend CI | PR #108 backend gate failed до tests из-за Pillow constraint conflict; последующее включение backend gate выявило docs-only misclassification dependency files, production-default APP_ENV, stale migration assertion и undeclared `ldap3`; fixes в `fix/pillow-constraint` `fcd06370`, draft PR #109 | REMEDIATED IN BRANCH / CI GREEN | owner review/merge PR #109; после merge/rebase повторить PR #108 gate |
 
 ## A15–A24 — зарегистрированные тематические этапы
 

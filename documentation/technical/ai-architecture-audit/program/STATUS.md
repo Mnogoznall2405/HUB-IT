@@ -11,7 +11,7 @@
 | A11 verdict | **BLOCKED / NO-GO для production merge** | нет full frozen eval на exact final SHA; нет подтверждённого бюджета; не решены routing/watchdog production flags |
 | A14 prototype | Dependent thematic branch `feat/a14-kb-fts-retrieval` pushed, base A11 `cae317fd` | head `e098c207`; hardened ACL-aware hybrid FTS/pg_trgm prototype behind `AI_KB_PG_HYBRID_FTS_ENABLED=0` default; не merge-ready до production-distribution evidence и A11 closure |
 | Voice migration infra | Independent main-based branch `fix/voice-runtime-migrations` pushed | head `fa0b8625`; Alembic DDL ownership + integrity gate remediated, 13/13 local disposable-PG tests passed; draft PR #108 created; release-gated on owner/DBA environment inventory |
-| Dependency CI infra | Independent main-based branch `fix/pillow-constraint` pushed | head `35e5e7b3`; draft PR #109 created after PR #108 exposed root Pillow requirements/constraints resolver conflict; pip dry-run resolution PASS |
+| Dependency CI infra | Independent main-based branch `fix/pillow-constraint` pushed | head `fcd06370`; draft PR #109 green with backend gate actually executed; fixes Pillow constraint, dependency-file CI classification/cache key, explicit test env, stale migration assertion, and missing ldap3 declaration |
 | A12/A13/A15+ | Implementation PR не начаты | независимый non-paid OSS-01 baseline завершён; остальные этапы только design/eval preparation |
 
 ## Последние подтверждённые проверки A11
@@ -73,9 +73,10 @@ Independent review completed: exact-identifier overbreadth, hyphen boundary, dup
 1. В PR #107 поддерживать полный program register (этот каталог) актуальным.
 2. Сформировать/подтвердить точную денежную смету полного dev+holdout run на exact SHA `cae317fd` и передать владельцу на approval бюджета; token envelope уже зафиксирован, но exact dollar cost требует approved provider/model price card.
 3. Проверить CI/review state PR #105 после последних push.
-4. Для draft PR #108 перед merge выполнить owner/DBA read-only inventory `voice.alembic_version` plus actual schema shape по окружениям; не считать voice remediation merged/production-ready только по pushed branch.
-5. Параллельно, без платных вызовов, продолжать независимые локальные задачи: ACL-aware A14 FTS design/prototype и Promptfoo pilot design для OSS-02.
-6. Для A14 не изменять runtime до design review: сначала exact SQL ACL parity, migration/index proof, SQLite fallback, golden differential tests и larger synthetic corpus benchmark.
+4. Передать draft PR #109 владельцу на review/merge: PR gate green, backend job действительно выполнен; после merge/rebase повторить backend gate PR #108.
+5. Для draft PR #108 перед merge выполнить owner/DBA read-only inventory `voice.alembic_version` plus actual schema shape по окружениям; не считать voice remediation merged/production-ready только по pushed branch.
+6. Параллельно, без платных вызовов, продолжать независимые локальные задачи: A14 production-distribution/concurrency/memory evidence и Promptfoo pilot design для OSS-02.
+7. Для A14 не считать prototype production-ready: сначала production-distribution planner/concurrency/memory evidence, cold-read/memory cost boundaries, attachment immutability contract и coordination decision по dependent branch после A11.
 
 ## Запрещено сейчас
 
