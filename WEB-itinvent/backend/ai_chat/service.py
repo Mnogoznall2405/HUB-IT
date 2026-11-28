@@ -6214,12 +6214,21 @@ class AiChatService:
         current_user_id: int,
         conversation_id: str,
         candidate: dict[str, Any],
+        viewer: dict[str, Any] | None,
     ) -> dict[str, Any] | None:
         article_id = _normalize_text(candidate.get("article_id"))
         attachment_id = _normalize_text(candidate.get("attachment_id"))
-        if not article_id or not attachment_id:
+        if not article_id or not attachment_id or not viewer:
             return None
-        attachment = kb_service.get_attachment(article_id=article_id, attachment_id=attachment_id)
+        article = kb_service.get_article(article_id, current_user=viewer)
+        if not article or _normalize_text(article.get("status")).lower() != "published":
+            logger.warning(
+                "KB article is unavailable for auto-send: article_id=%s attachment_id=%s",
+                article_id,
+                attachment_id,
+            )
+            return None
+        attachment = kb_service.get_attachment(article_id=article_id, attachment_id=attachment_id, current_user=viewer)
         if not attachment:
             logger.warning(
                 "KB attachment is unavailable for auto-send: article_id=%s attachment_id=%s",
@@ -7697,11 +7706,14 @@ class AiChatService:
                 _log_ai_run_timing("send_answer", send_started_at, run_id=run.id)
             if selected_template_candidate is not None:
                 report_stage(AI_RUN_STAGE_GENERATING_FILES)
-                delivered_kb_attachment = self._send_kb_template_attachment(
-                    current_user_id=bot_user_id,
-                    conversation_id=run.conversation_id,
-                    candidate=selected_template_candidate,
-                )
+                delivery_user = user_service.get_by_id(int(run.user_id))
+                if delivery_user and delivery_user.get("is_active") is not False:
+                    delivered_kb_attachment = self._send_kb_template_attachment(
+                        current_user_id=bot_user_id,
+                        conversation_id=run.conversation_id,
+                        candidate=selected_template_candidate,
+                        viewer=delivery_user,
+                    )
             generated_files: list[dict[str, Any]] = []
             file_generation_errors = _extract_generated_file_errors_from_tool_traces(tool_traces)
             kb_files_delivered: list[dict[str, Any]] = []

@@ -14,8 +14,9 @@ from sqlalchemy.orm import Session
 
 import conftest  # noqa: F401  (import order: sys.path bootstrap)
 
+from backend.ai_chat import retrieval as retrieval_module
 from backend.ai_chat import retrieval_interface as retrieval_interface_module
-from backend.appdb.models import AppAiKbChunk, AppBase
+from backend.appdb.models import AppAiKbChunk, AppAiKbDocument, AppBase
 from backend.services.department_service import DEPARTMENT_MANAGER_ROLE, department_service
 
 
@@ -50,7 +51,7 @@ def pg_engine():
     engine = create_engine(PG_URL, pool_pre_ping=True).execution_options(
         schema_translate_map={"app": PG_SCHEMA, "system": PG_SCHEMA, "chat": PG_SCHEMA}
     )
-    AppBase.metadata.create_all(engine, tables=[AppAiKbChunk.__table__])
+    AppBase.metadata.create_all(engine, tables=[AppAiKbDocument.__table__, AppAiKbChunk.__table__])
     with engine.connect() as conn:
         conn.execute(text(
             f'CREATE INDEX IF NOT EXISTS ix_test_ai_kb_chunks_fts_russian ON "{PG_SCHEMA}"."{TABLE}" '
@@ -97,6 +98,7 @@ def _chunk(row_id: str, article_id: str, title: str, content: str, **metadata) -
 def adapter(pg_engine, monkeypatch):
     with pg_engine.connect() as conn:
         conn.execute(text(f'TRUNCATE "{PG_SCHEMA}"."{TABLE}"'))
+        conn.execute(text(f'TRUNCATE "{PG_SCHEMA}"."ai_kb_documents"'))
         conn.commit()
 
     @contextmanager
@@ -113,6 +115,15 @@ def adapter(pg_engine, monkeypatch):
 
     monkeypatch.setenv("AI_KB_PG_HYBRID_FTS_ENABLED", "1")
     monkeypatch.setattr(retrieval_interface_module, "app_session", session)
+    monkeypatch.setattr(
+        retrieval_interface_module,
+        "_authoritative_article_states",
+        lambda article_ids, current_user: {
+            str(item or "").strip(): {"content_hash": "test-hash"}
+            for item in article_ids
+            if str(item or "").strip() and current_user is not None
+        },
+    )
 
     class _Fallback:
         def ensure_index_fresh(self, **_kwargs):
@@ -133,6 +144,19 @@ def adapter(pg_engine, monkeypatch):
 def _seed(engine, rows: list[AppAiKbChunk]) -> None:
     with Session(engine) as db:
         db.add_all(rows)
+        db.add_all([
+            AppAiKbDocument(
+                id=document_id,
+                kb_article_id=article_id,
+                title=title,
+                status="published",
+                content_hash="test-hash",
+                payload_json="{}",
+            )
+            for document_id, article_id, title in {
+                (row.document_id, row.kb_article_id, row.title) for row in rows
+            }
+        ])
         db.commit()
 
 
@@ -270,3 +294,52 @@ def test_pg_department_acl_matches_membership_and_manager_roles(adapter, pg_engi
     assert [row["article_id"] for row in adapter.retrieve(query="vpn сервер", limit=5, current_user=member)] == ["dept"]
     assert {row["article_id"] for row in adapter.retrieve(query="vpn сервер", limit=5, current_user=manager)} == {"dept", "managers"}
     assert adapter.retrieve(query="vpn сервер", limit=5, current_user=outsider) == []
+
+def test_pg_retrieval_revalidates_authoritative_article_state(adapter, pg_engine, monkeypatch):
+    article = {
+        "id": "acl-stale",
+        "title": "VPN сервер",
+        "summary": "",
+        "status": "published",
+        "updated_at": "2026-10-02T00:00:00Z",
+        "content": {},
+        "attachments": [],
+        "article_type": "runbook",
+        "category": "network",
+        "tags": [],
+        "visibility_scope": "global",
+        "owner_user_id": 1,
+        "created_by": "admin",
+        "department_id": "",
+    }
+    content_hash = retrieval_module._article_index_content_hash(article, None)
+    with Session(pg_engine) as db:
+        db.add(_chunk("r-acl-stale", "acl-stale", "VPN сервер", "Инструкция vpn сервер"))
+        db.add(AppAiKbDocument(
+            id="doc-acl-stale",
+            kb_article_id="acl-stale",
+            title="VPN сервер",
+            status="published",
+            content_hash=content_hash,
+            payload_json="{}",
+        ))
+        db.commit()
+
+    def _get_articles_by_ids(article_ids, current_user=None):
+        if "acl-stale" not in set(article_ids or []):
+            return {}
+        if current_user is not None and not retrieval_module.can_view_kb_item(current_user, article):
+            return {}
+        return {"acl-stale": article}
+
+    monkeypatch.setattr(retrieval_interface_module, "_authoritative_article_states", retrieval_module._authoritative_article_states)
+    monkeypatch.setattr(retrieval_module.kb_service, "get_articles_by_ids", _get_articles_by_ids)
+    monkeypatch.setattr(retrieval_module.kb_service, "resolve_effective_primary_attachment", lambda item: None)
+    user = {"id": 2, "username": "user", "role": "viewer", "permissions": []}
+
+    assert [row["article_id"] for row in adapter.retrieve(query="vpn сервер", limit=3, current_user=user)] == ["acl-stale"]
+
+    article["visibility_scope"] = "private"
+    article["owner_user_id"] = 99
+
+    assert adapter.retrieve(query="vpn сервер", limit=3, current_user=user) == []

@@ -29,7 +29,7 @@ os.environ.setdefault("JWT_SECRET_KEY", "a14-retrieval-bench-not-production")
 
 from backend.ai_chat import retrieval as retrieval_module
 from backend.ai_chat import retrieval_interface as retrieval_interface_module
-from backend.appdb.models import AppAiKbChunk, AppBase
+from backend.appdb.models import AppAiKbChunk, AppAiKbDocument, AppBase
 
 REPEATS = 9
 FILLER_COUNT = 1000
@@ -112,6 +112,36 @@ def _corpus() -> list[AppAiKbChunk]:
     return rows
 
 
+def _article_for_chunk(row: AppAiKbChunk) -> dict[str, object]:
+    return {
+        "id": row.kb_article_id,
+        "title": row.title,
+        "summary": "",
+        "status": "published",
+        "updated_at": "2026-10-02T00:00:00Z",
+        "content": {"text": row.content},
+        "attachments": [],
+        "article_type": "runbook",
+        "category": "network",
+        "tags": [],
+        "visibility_scope": "global",
+        "owner_user_id": 1,
+        "created_by": "admin",
+        "department_id": "",
+    }
+
+
+def _document_for_chunk(row: AppAiKbChunk, article: dict[str, object]) -> AppAiKbDocument:
+    return AppAiKbDocument(
+        id=f"doc-{row.kb_article_id}",
+        kb_article_id=row.kb_article_id,
+        title=row.title,
+        status="published",
+        content_hash=retrieval_module._article_index_content_hash(article, None),
+        payload_json="{}",
+    )
+
+
 CASES = [
     {"name": "morphology_vpn", "query": "настройки vpn удаленная работа", "expected": "vpn"},
     {"name": "natural_stopwords_wifi", "query": "что делать если не работает корпоративный wifi", "expected": "wifi"},
@@ -190,6 +220,7 @@ def _adapter_query_plan(adapter, session, schema: str, *, query: str, mode: str,
     )
     compiled = statement.compile(compile_kwargs={"literal_binds": True})
     sql = str(compiled).replace("app.ai_kb_chunks", f'"{schema}".ai_kb_chunks')
+    sql = sql.replace("app.ai_kb_documents", f'"{schema}".ai_kb_documents')
     sql = sql.replace("%>", "%%>")
     rows = session.connection().exec_driver_sql("EXPLAIN (ANALYZE, BUFFERS) " + sql).fetchall()
     lines = [str(row[0]) for row in rows]
@@ -215,7 +246,7 @@ def main() -> int:
     with engine.begin() as conn:
         conn.execute(sa.text(f'CREATE SCHEMA IF NOT EXISTS "{schema}"'))
         conn.execute(sa.text("CREATE EXTENSION IF NOT EXISTS pg_trgm"))
-    AppBase.metadata.create_all(engine, tables=[AppAiKbChunk.__table__])
+    AppBase.metadata.create_all(engine, tables=[AppAiKbDocument.__table__, AppAiKbChunk.__table__])
     with engine.begin() as conn:
         conn.execute(sa.text(
             f'CREATE INDEX IF NOT EXISTS ix_bench_fts ON "{schema}".ai_kb_chunks '
@@ -225,8 +256,11 @@ def main() -> int:
             f'CREATE INDEX IF NOT EXISTS ix_bench_trgm ON "{schema}".ai_kb_chunks '
             "USING GIN (lower(title || ' ' || content) gin_trgm_ops)"
         ))
+    corpus = _corpus()
+    articles_by_id = {row.kb_article_id: _article_for_chunk(row) for row in corpus}
     with Session(engine) as session:
-        session.add_all(_corpus())
+        session.add_all(corpus)
+        session.add_all([_document_for_chunk(row, articles_by_id[row.kb_article_id]) for row in corpus])
         session.commit()
     with engine.begin() as conn:
         conn.execute(sa.text(f'ANALYZE "{schema}".ai_kb_chunks'))
@@ -246,9 +280,21 @@ def main() -> int:
     fallback = retrieval_module.AiKbRetrievalService()
     adapter = retrieval_interface_module.PostgresFtsAiKbRetrievalAdapter(fallback)
     user = {"id": 2, "username": "bench", "role": "viewer", "permissions": []}
+
+    def _get_articles_by_ids(article_ids, current_user=None):
+        if current_user is None:
+            return {}
+        return {
+            article_id: articles_by_id[article_id]
+            for article_id in article_ids
+            if article_id in articles_by_id
+        }
+
     with patch.dict(os.environ, {"AI_KB_PG_HYBRID_FTS_ENABLED": "1"}), \
         patch.object(retrieval_interface_module, "app_session", session_ctx), \
         patch.object(retrieval_module, "app_session", session_ctx), \
+        patch.object(retrieval_module.kb_service, "get_articles_by_ids", _get_articles_by_ids), \
+        patch.object(retrieval_module.kb_service, "resolve_effective_primary_attachment", lambda article: None), \
         patch.object(retrieval_module, "ensure_app_schema_initialized", lambda *a, **k: None):
         # Warm up connection/prepared paths before measuring.
         adapter.retrieve(query="настройки vpn удаленная работа", limit=3, current_user=user)

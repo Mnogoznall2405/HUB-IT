@@ -406,6 +406,24 @@ class KnowledgeBaseService:
             "offset": safe_offset,
         }
 
+    def get_articles_by_ids(self, article_ids: list[str], *, current_user: Optional[dict[str, Any]] = None) -> dict[str, dict[str, Any]]:
+        targets = {str(item or "").strip() for item in list(article_ids or []) if str(item or "").strip()}
+        if not targets:
+            return {}
+        result: dict[str, dict[str, Any]] = {}
+        for row in self._load_articles():
+            article_id = str(row.get("id") or "").strip()
+            if article_id not in targets:
+                continue
+            normalized = self._normalize_article_row(row)
+            normalized["primary_attachment_id"] = self._effective_primary_attachment_id(normalized)
+            if current_user is not None and not can_view_kb_item(current_user, normalized):
+                continue
+            result[article_id] = normalized
+            if len(result) >= len(targets):
+                break
+        return result
+
     def get_article(self, article_id: str, *, current_user: Optional[dict[str, Any]] = None) -> Optional[dict[str, Any]]:
         target = str(article_id or "").strip()
         if not target:

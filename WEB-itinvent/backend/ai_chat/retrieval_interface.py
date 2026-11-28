@@ -10,7 +10,13 @@ from typing import Any, Protocol
 from sqlalchemy import and_, case, cast, false, func, literal_column, or_, select, true
 from sqlalchemy.dialects.postgresql import JSONB
 
-from backend.ai_chat.retrieval import AiKbRetrievalService, _metadata_visible_to_user, _tokenize
+from backend.ai_chat.retrieval import (
+    AiKbRetrievalService,
+    _authoritative_article_states,
+    _metadata_visible_to_user,
+    _tokenize,
+)
+from backend.appdb.models import AppAiKbDocument
 from backend.services.access_policy_service import (
     VISIBILITY_DEPARTMENT,
     VISIBILITY_DEPARTMENT_MANAGERS,
@@ -276,8 +282,14 @@ class PostgresFtsAiKbRetrievalAdapter:
                 rows = session.execute(statement).all()
                 if rows:
                     break
+            article_ids = [str(row.kb_article_id or "").strip() for row, _, _ in rows]
+        authoritative_states = _authoritative_article_states(article_ids, current_user)
         payloads: list[dict[str, Any]] = []
-        for row, rank_value in rows:
+        for row, rank_value, indexed_hash in rows:
+            article_id = str(row.kb_article_id or "").strip()
+            state = authoritative_states.get(article_id)
+            if not state or str(indexed_hash or "").strip() != state.get("content_hash"):
+                continue
             metadata = _load_json_object(row.metadata_json)
             if not _metadata_visible_to_user(current_user, metadata):
                 continue
@@ -394,6 +406,10 @@ class PostgresFtsAiKbRetrievalAdapter:
             statement = statement.order_by(rank.desc(), AppAiKbChunk.updated_at.desc(), AppAiKbChunk.chunk_index.asc()).limit(max_items)
         else:
             raise ValueError(f"unsupported retrieval mode: {mode}")
+        statement = statement.join(
+            AppAiKbDocument,
+            AppAiKbDocument.kb_article_id == AppAiKbChunk.kb_article_id,
+        ).add_columns(AppAiKbDocument.content_hash)
         return self._apply_common_filters(
             statement,
             allowed_scope=allowed_scope,

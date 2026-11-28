@@ -61,7 +61,7 @@ Template-document retrieval deliberately remains on the Python scoring contract.
 
 ## ACL design
 
-ACL is encoded in SQL before `LIMIT` using the same metadata fields consumed by `can_view_kb_item`:
+ACL is encoded in SQL before `LIMIT` using the same metadata fields consumed by `can_view_kb_item`. This SQL clause is only a performance prefilter. Returned rows are additionally revalidated fail-closed against the authoritative KB service as the current user; the article must still be published and the indexed document hash must exactly match a hash recomputed from current authoritative content and ACL metadata. Retrieval selects each chunk together with its document hash in the same SQL row so a concurrent atomic reindex cannot pair stale chunks with a newer document hash. Template candidates also revalidate the exact attachment through `kb_service.get_attachment(..., current_user=...)`, and automatic template-file delivery repeats article/status/attachment authorization immediately before reading and sending the file as the bot.
 
 - global or invalid/missing scope normalized as global;
 - private owner by `owner_user_id` or `created_by` username;
@@ -92,18 +92,18 @@ Plain `CREATE INDEX` blocks writes while allowing reads. Isolated rehearsal is f
 
 Latest focused gates on this branch:
 
-- `tests/test_ai_kb_retrieval.py`: **30 passed**;
-- `tests/test_ai_kb_retrieval_pg.py`: **6 passed** on isolated PostgreSQL, covering Russian morphology, a typo case that cannot match FTS and therefore reaches trigram fallback, natural-language stopword coverage, exact inventory identifiers, ACL-before-LIMIT, private owner visibility, and department/manager visibility;
-- combined focused gate `tests/test_ai_kb_retrieval.py tests/test_ai_kb_retrieval_pg.py tests/test_ai_new_tools.py`: **68 passed**;
+- `tests/test_ai_kb_retrieval.py`: **32 passed**;
+- `tests/test_ai_kb_retrieval_pg.py`: **8 passed** on isolated PostgreSQL, covering Russian morphology, a typo case that cannot match FTS and therefore reaches trigram fallback, natural-language stopword coverage, exact inventory identifiers, ACL-before-LIMIT, private owner visibility, department/manager visibility, and fail-closed authoritative revalidation after ACL revocation;
+- combined focused gate `tests/test_ai_kb_retrieval.py tests/test_ai_kb_retrieval_pg.py tests/test_ai_new_tools.py`: **73 passed**;
 - migration rehearsal on isolated PostgreSQL against the final migration content: fresh/repeat `scope=all`, `scope=app`, `scope=chat`, plus `0186 -> 0187 -> downgrade 0186 -> re-upgrade`: **PASS** (`a14mig2cea6fdc66`, elapsed 14.4s);
 - `EXPLAIN` on isolated PostgreSQL with `enable_seqscan=off` showed bitmap index scans using both test-created expression indexes for the exact runtime document shapes. This is index-capability evidence on a tiny table, not production sizing evidence;
-- fixed synthetic implementation benchmark `a14-artifacts/a14_retrieval_bench.py`, 1007 rows, 9 predeclared cases, 9 repeats/case: PostgreSQL hybrid **Hit@1/Hit@3 1.0**, zero false-positive negative control, avg **19.527 ms**, p50 **5.295 ms**, p95 **62.793 ms**; Python fallback **Hit@1/Hit@3 0.75**, zero false-positive negative control, avg **24.329 ms**. Runtime plans in `a14_retrieval_bench_result.json` used the FTS GIN index without sequential scan for strict FTS (**0.728 ms**) and bounded Boolean coverage (**1.88 ms**). The first pilot corpus was rejected because filler rows for «Сетевой диск» also contained the target word «Подключение», making the typo case ambiguous; the corpus was corrected before accepting the final result. This remains small synthetic evidence, not production sizing.
+- fixed synthetic implementation benchmark `a14-artifacts/a14_retrieval_bench.py`, 1007 rows, 9 predeclared cases, 9 repeats/case: PostgreSQL hybrid **Hit@1/Hit@3 1.0**, zero false-positive negative control, avg **20.108 ms** after authoritative revalidation; Python fallback **Hit@1/Hit@3 0.75**, zero false-positive negative control, avg **28.493 ms**. Runtime plans in `a14_retrieval_bench_result.json` used the FTS GIN index without sequential scan for strict FTS (**0.781 ms**) and bounded Boolean coverage (**1.852 ms**). The first pilot corpus was rejected because filler rows for «Сетевой диск» also contained the target word «Подключение», making the typo case ambiguous; the corpus was corrected before accepting the final result. This remains small synthetic evidence, not production sizing.
 
 ## Remaining limits and non-goals
 
 - This is not semantic/vector retrieval. Synonym/paraphrase recall remains limited.
 - The staged pipeline stops at the first stage with hits; it does not merge strict and fallback result sets.
-- Retrieval ACL still primarily evaluates indexed metadata. Authoritative KB state can change inside the index freshness window; this pre-existing architecture issue remains a production-GO security blocker and must be closed by authoritative revalidation or an equivalent design before merge/release.
+- Authoritative revalidation is now fail-closed, but it adds a KB-service read to retrieval and template-candidate selection. Production-like latency/IO impact must be measured before enablement.
 - `%>` candidate generation and coverage now use the same database `pg_trgm.word_similarity_threshold` GUC, avoiding the previous hard-coded divergence; production GUC evidence is still required before enablement.
 - On the 1007-row synthetic table the planner chooses a sequential scan for `%>` trigram fallback (**50.03 ms**) even though the same plan with `enable_seqscan=off` uses the trigram GIN index in **0.523 ms**. This is a planner-cost/selectivity risk, not a correctness failure; production-like volume `EXPLAIN (ANALYZE, BUFFERS)` is required before any enablement decision.
 - Exact identifier lookup is boundary-safe but currently uses a sequential scan (**15.646 ms** on the small benchmark table). That may be acceptable at small corpora, but production-like volume evidence is required before enablement.

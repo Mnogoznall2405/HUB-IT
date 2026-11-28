@@ -130,6 +130,64 @@ def _chunk_metadata_payload(
     }
 
 
+def _article_index_content_hash(article: dict[str, Any], primary_attachment: dict[str, Any] | None) -> str:
+    return hashlib.sha256(
+        json.dumps(
+            {
+                # Bump when the indexed text layout changes so existing chunks are rebuilt.
+                "index_layout": _KB_INDEX_LAYOUT_VERSION,
+                "updated_at": article.get("updated_at"),
+                "title": article.get("title"),
+                "summary": article.get("summary"),
+                "category": article.get("category"),
+                "tags": list(article.get("tags") or []),
+                "article_type": article.get("article_type"),
+                "department_id": article.get("department_id"),
+                "visibility_scope": article.get("visibility_scope"),
+                "owner_user_id": article.get("owner_user_id"),
+                "created_by": article.get("created_by"),
+                "primary_attachment_id": _normalize_text((primary_attachment or {}).get("id")),
+                "content": article.get("content"),
+                "attachments": [
+                    {
+                        "id": item.get("id"),
+                        "file_name": item.get("file_name"),
+                        "size": item.get("size"),
+                        "uploaded_at": item.get("uploaded_at"),
+                    }
+                    for item in list(article.get("attachments") or [])
+                ],
+            },
+            ensure_ascii=False,
+            sort_keys=True,
+        ).encode("utf-8")
+    ).hexdigest()
+
+
+def _authoritative_article_states(article_ids: list[str], current_user: dict[str, Any] | None) -> dict[str, dict[str, Any]]:
+    if current_user is None:
+        return {}
+    targets = [item for item in dict.fromkeys(str(item or "").strip() for item in article_ids) if item]
+    if not targets:
+        return {}
+    try:
+        articles = kb_service.get_articles_by_ids(targets, current_user=current_user)
+    except Exception:
+        logger.exception("Authoritative KB article revalidation failed")
+        return {}
+    states: dict[str, dict[str, Any]] = {}
+    for article_id, article in articles.items():
+        if _normalize_text(article.get("status")).lower() != "published":
+            continue
+        primary_attachment = kb_service.resolve_effective_primary_attachment(article)
+        states[article_id] = {
+            "article": article,
+            "primary_attachment": primary_attachment,
+            "content_hash": _article_index_content_hash(article, primary_attachment),
+        }
+    return states
+
+
 class AiKbRetrievalService:
     def __init__(self) -> None:
         self._sync_lock = threading.Lock()
@@ -187,37 +245,7 @@ class AiKbRetrievalService:
             if not article_id:
                 continue
             primary_attachment = kb_service.resolve_effective_primary_attachment(article)
-            content_hash = hashlib.sha256(
-                json.dumps(
-                    {
-                        # Bump when the indexed text layout changes so existing chunks are rebuilt.
-                        "index_layout": _KB_INDEX_LAYOUT_VERSION,
-                        "updated_at": article.get("updated_at"),
-                        "title": article.get("title"),
-                        "summary": article.get("summary"),
-                        "category": article.get("category"),
-                        "tags": list(article.get("tags") or []),
-                        "article_type": article.get("article_type"),
-                        "department_id": article.get("department_id"),
-                        "visibility_scope": article.get("visibility_scope"),
-                        "owner_user_id": article.get("owner_user_id"),
-                        "created_by": article.get("created_by"),
-                        "primary_attachment_id": _normalize_text((primary_attachment or {}).get("id")),
-                        "content": article.get("content"),
-                        "attachments": [
-                            {
-                                "id": item.get("id"),
-                                "file_name": item.get("file_name"),
-                                "size": item.get("size"),
-                                "uploaded_at": item.get("uploaded_at"),
-                            }
-                            for item in list(article.get("attachments") or [])
-                        ],
-                    },
-                    ensure_ascii=False,
-                    sort_keys=True,
-                ).encode("utf-8")
-            ).hexdigest()
+            content_hash = _article_index_content_hash(article, primary_attachment)
             if existing_hashes.get(article_id) == content_hash:
                 continue
             attachment_texts: list[str] = []
@@ -343,9 +371,14 @@ class AiKbRetrievalService:
             return []
         allowed = {str(item or "").strip().lower() for item in list(allowed_scope or []) if str(item or "").strip()}
         with app_session() as session:
-            rows = session.scalars(select(AppAiKbChunk)).all()
-        scored: list[tuple[int, AppAiKbChunk]] = []
-        for row in rows:
+            rows = session.execute(
+                select(AppAiKbChunk, AppAiKbDocument.content_hash).join(
+                    AppAiKbDocument,
+                    AppAiKbDocument.kb_article_id == AppAiKbChunk.kb_article_id,
+                )
+            ).all()
+        scored: list[tuple[int, AppAiKbChunk, str]] = []
+        for row, indexed_hash in rows:
             metadata = _load_json_object(row.metadata_json)
             category = str(metadata.get("category") or "").strip().lower()
             if allowed and category not in allowed:
@@ -360,10 +393,18 @@ class AiKbRetrievalService:
                     score += 4
             if score <= 0:
                 continue
-            scored.append((score, row))
+            scored.append((score, row, str(indexed_hash or "").strip()))
         scored.sort(key=lambda item: (item[0], -int(item[1].chunk_index or 0)), reverse=True)
+        max_items = max(1, int(limit or 5))
+        candidate_rows = scored[: max_items * 4]
+        article_ids = [str(row.kb_article_id or "").strip() for _, row, _ in candidate_rows]
+        authoritative_states = _authoritative_article_states(article_ids, current_user)
         payloads: list[dict[str, Any]] = []
-        for score, row in scored[: max(1, int(limit or 5))]:
+        for score, row, indexed_hash in candidate_rows:
+            article_id = str(row.kb_article_id or "").strip()
+            state = authoritative_states.get(article_id)
+            if not state or indexed_hash != state.get("content_hash"):
+                continue
             metadata = _load_json_object(row.metadata_json)
             payloads.append(
                 {
@@ -380,6 +421,8 @@ class AiKbRetrievalService:
                     "primary_attachment_content_type": str(metadata.get("primary_attachment_content_type") or "").strip(),
                 }
             )
+            if len(payloads) >= max_items:
+                break
         return payloads
 
     def retrieve_template_candidates(
@@ -396,9 +439,15 @@ class AiKbRetrievalService:
             return []
         allowed = {str(item or "").strip().lower() for item in list(allowed_scope or []) if str(item or "").strip()}
         with app_session() as session:
-            chunks = session.scalars(select(AppAiKbChunk)).all()
+            chunks = session.execute(
+                select(AppAiKbChunk, AppAiKbDocument.content_hash).join(
+                    AppAiKbDocument,
+                    AppAiKbDocument.kb_article_id == AppAiKbChunk.kb_article_id,
+                )
+            ).all()
         best_by_article: dict[str, dict[str, Any]] = {}
-        for row in chunks:
+        hash_by_article: dict[str, str] = {}
+        for row, indexed_hash in chunks:
             metadata = _load_json_object(row.metadata_json)
             article_id = _normalize_text(metadata.get("article_id") or row.kb_article_id)
             if not article_id:
@@ -434,6 +483,7 @@ class AiKbRetrievalService:
             current = best_by_article.get(article_id)
             if current is not None and int(current.get("score") or 0) >= score:
                 continue
+            hash_by_article[article_id] = str(indexed_hash or "").strip()
             best_by_article[article_id] = {
                 "score": score,
                 "article_id": article_id,
@@ -451,7 +501,27 @@ class AiKbRetrievalService:
             key=lambda item: (int(item.get("score") or 0), item.get("title") or ""),
             reverse=True,
         )
-        return ranked[: max(1, int(limit or 5))]
+        max_items = max(1, int(limit or 5))
+        candidate_rows = ranked[: max_items * 4]
+        article_ids = [str(item.get("article_id") or "").strip() for item in candidate_rows]
+        authoritative_states = _authoritative_article_states(article_ids, current_user)
+        validated: list[dict[str, Any]] = []
+        for item in candidate_rows:
+            article_id = str(item.get("article_id") or "").strip()
+            state = authoritative_states.get(article_id)
+            if not state or hash_by_article.get(article_id) != state.get("content_hash"):
+                continue
+            attachment = kb_service.get_attachment(
+                article_id=article_id,
+                attachment_id=str(item.get("attachment_id") or "").strip(),
+                current_user=current_user,
+            )
+            if not attachment:
+                continue
+            validated.append(item)
+            if len(validated) >= max_items:
+                break
+        return validated
 
 
 ai_kb_retrieval_service = AiKbRetrievalService()

@@ -393,6 +393,27 @@ def _kb_article(article_id, title="Статья", updated_at="2026-10-02T00:00:0
 
 def _stub_kb(monkeypatch, module, list_articles, get_attachment=None, extract=None):
     monkeypatch.setattr(module.kb_service, "list_articles", list_articles)
+
+    def _get_articles_by_ids(article_ids, current_user=None):
+        targets = {str(item or "").strip() for item in list(article_ids or []) if str(item or "").strip()}
+        rows = []
+        offset = 0
+        while True:
+            page = list_articles(status="published", limit=500, offset=offset)
+            items = list(page.get("items") or [])
+            rows.extend(items)
+            total = int(page.get("total") or len(rows))
+            offset += len(items)
+            if not items or offset >= total:
+                break
+        return {
+            str(row.get("id") or "").strip(): row
+            for row in rows
+            if str(row.get("id") or "").strip() in targets
+            and (current_user is None or module.can_view_kb_item(current_user, row))
+        }
+
+    monkeypatch.setattr(module.kb_service, "get_articles_by_ids", _get_articles_by_ids)
     monkeypatch.setattr(
         module.kb_service,
         "resolve_effective_primary_attachment",
@@ -700,3 +721,37 @@ def test_sync_index_reindexes_tag_and_acl_metadata_changes(kb_sync_env, monkeypa
     with kb_sync_env.session_ctx() as session:
         doc = session.scalars(select(kb_sync_env.models.AppAiKbDocument)).one()
         assert doc.content_hash != hash_before
+
+def test_retrieve_fails_closed_when_article_acl_is_revoked_before_reindex(kb_sync_env, monkeypatch):
+    module = kb_sync_env.module
+    rows = [_kb_article("acl-stale-1", title="Инструкция")]
+    _stub_kb(monkeypatch, module, lambda **kw: _paged(rows)(**kw))
+
+    service = module.AiKbRetrievalService()
+    service.sync_index()
+    viewer = {"id": 2, "username": "user", "role": "viewer", "permissions": []}
+    assert service.retrieve(query="инструкция", current_user=viewer)
+
+    changed = dict(rows[0])
+    changed["visibility_scope"] = "private"
+    changed["owner_user_id"] = 99
+    rows[0] = changed
+
+    assert service.retrieve(query="инструкция", current_user=viewer) == []
+
+
+def test_retrieve_fails_closed_when_article_content_changes_before_reindex(kb_sync_env, monkeypatch):
+    module = kb_sync_env.module
+    rows = [_kb_article("content-stale-1", title="Инструкция")]
+    _stub_kb(monkeypatch, module, lambda **kw: _paged(rows)(**kw))
+
+    service = module.AiKbRetrievalService()
+    service.sync_index()
+    viewer = {"id": 2, "username": "user", "role": "viewer", "permissions": []}
+    assert service.retrieve(query="инструкция", current_user=viewer)
+
+    changed = dict(rows[0])
+    changed["content"] = {"type": "doc", "text": "Новое содержимое после индексации"}
+    rows[0] = changed
+
+    assert service.retrieve(query="инструкция", current_user=viewer) == []
