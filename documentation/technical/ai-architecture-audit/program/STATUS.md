@@ -53,9 +53,9 @@ Commit `2d5b37c5`:
 - combined focused gate `test_ai_kb_retrieval.py + test_ai_kb_retrieval_pg.py + test_ai_new_tools.py`: **73 passed**;
 - fixed synthetic benchmark на 1007 rows/9 cases/9 repeats: PostgreSQL hybrid Hit@1/Hit@3 **1.0**, zero false-positive negative control, avg **20.108 ms**; Python fallback Hit@1/Hit@3 **0.75**, avg **28.493 ms**;
 - runtime plans используют FTS GIN index для strict (**0.781 ms**) и bounded Boolean coverage (**1.852 ms**); trigram `%>` на tiny table planner всё ещё выбирает seq scan (**50.03 ms**) although forced plan uses trigram GIN (**0.523 ms**); exact identifier lookup также seq scan (**15.646 ms**);
-- authoritative KB revalidation и template delivery reauthorization remediated в d7411e33; concurrency rebuild, score/metrics opacity и planner evidence remain open; A14 не закрывает ADD-AI-02.
+- authoritative KB revalidation и template delivery reauthorization remediated в d7411e33; cross-process rebuild serialization remediated; score/metrics opacity и planner evidence remain open; A14 не закрывает ADD-AI-02.
 
-Independent review completed: exact-identifier overbreadth, hyphen boundary, duplicate regex predicate, migration validation и ACL test strength были remediated в cd5af8b4; concurrency rebuild, score/metrics opacity и planner evidence остаются открытыми. Это hardened prototype evidence, не production GO. Нужны larger production-like volume/EXPLAIN evidence, planner strategy для trigram/exact identifiers и отдельное решение о stacked/dependent PR после A11.
+Independent review completed: exact-identifier overbreadth, hyphen boundary, duplicate regex predicate, migration validation и ACL test strength были remediated в cd5af8b4; score/metrics opacity и planner evidence остаются открытыми. Это hardened prototype evidence, не production GO. Нужны larger production-like volume/EXPLAIN evidence, planner strategy для trigram/exact identifiers и отдельное решение о stacked/dependent PR после A11.
 
 ## Активные блокеры A11 GO
 
