@@ -140,6 +140,7 @@ jobs:
           cache: pip
           cache-dependency-path: |
             requirements.txt
+            constraints.txt
             WEB-itinvent/backend/requirements.txt
       - name: Install backend dependencies
         run: |
