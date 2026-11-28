@@ -227,11 +227,11 @@ Branch: `feat/a14-kb-fts-retrieval` head `cd5af8b4`, dependent on A11 `cae317fd`
 
 Executed local/non-paid checks:
 
-1. Combined focused gate `tests/test_ai_kb_retrieval.py tests/test_ai_kb_retrieval_pg.py tests/test_ai_new_tools.py` — **68 passed**.
+1. Combined focused gate `tests/test_ai_kb_retrieval.py tests/test_ai_kb_retrieval_pg.py tests/test_ai_new_tools.py` — **73 passed**.
 2. Migration rehearsal against final migration content on isolated PostgreSQL — **PASS** for fresh/repeat `scope=all`, `scope=app`, `scope=chat`, and `0186 -> 0187 -> downgrade 0186 -> re-upgrade` (`a14mig3c62b5035e`, 14.1s).
-3. Fixed synthetic implementation benchmark, 1007 rows, 9 predeclared cases, 9 repeats/case — PostgreSQL hybrid **Hit@1/Hit@3 1.0**, zero false-positive negative control, avg **19.527 ms**; Python fallback **Hit@1/Hit@3 0.75**, avg **24.329 ms**.
-4. Runtime plans in `a14_retrieval_bench_result.json` used FTS GIN without sequential scan for strict FTS (**0.728 ms**) and bounded Boolean coverage (**1.88 ms**). Trigram `%>` still chose sequential scan on the tiny table (**50.03 ms**), while forced no-seqscan proof used the trigram GIN in **0.523 ms**; exact identifiers also sequential scanned (**15.646 ms**).
+3. Fixed synthetic implementation benchmark, 1007 rows, 9 predeclared cases, 9 repeats/case — PostgreSQL hybrid **Hit@1/Hit@3 1.0**, zero false-positive negative control, avg **20.108 ms**; Python fallback **Hit@1/Hit@3 0.75**, avg **28.493 ms**.
+4. Runtime plans in `a14_retrieval_bench_result.json` used FTS GIN without sequential scan for strict FTS (**0.781 ms**) and bounded Boolean coverage (**1.852 ms**). Trigram `%>` still chose sequential scan on the tiny table (**50.03 ms**), while forced no-seqscan proof used the trigram GIN in **0.523 ms**; exact identifiers also sequential scanned (**15.646 ms**).
 5. Earlier broad AI suite — **1056 passed, 2 failed**; both failures are the previously documented sandbox packaging issue (`shared.llm.json_stream`) already present outside the retrieval diff.
 
-**Limits:** small synthetic corpus only; no production-like volume EXPLAIN yet; trigram/exact planner strategy unresolved; stale-index authoritative ACL revalidation remains a production-GO security blocker; post-hardening independent review still pending. These results only support continued prototype review, not merge/GO.
+**Limits:** small synthetic corpus only; no production-like volume EXPLAIN yet; trigram/exact planner strategy unresolved; authoritative ACL revalidation remediated but its production-like IO/latency cost is unmeasured; post-remediation independent review still pending. These results only support continued prototype review, not merge/GO.
 
