@@ -7,6 +7,7 @@ import os
 import re
 import threading
 import time
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from typing import Any
 from uuid import uuid4
@@ -14,7 +15,7 @@ from uuid import uuid4
 from sqlalchemy import delete, select, text
 
 from backend.ai_chat.document_extractors import extract_text_from_path
-from backend.appdb.db import app_session, ensure_app_schema_initialized
+from backend.appdb.db import app_session, ensure_app_schema_initialized, get_app_engine
 from backend.appdb.models import AppAiKbChunk, AppAiKbDocument
 from backend.services.kb_service import kb_service
 from backend.services.access_policy_service import VISIBILITY_GLOBAL, can_view_kb_item, normalize_visibility_scope
@@ -24,9 +25,103 @@ _KB_INDEX_ADVISORY_LOCK_KEY = 814421010450100001
 logger = logging.getLogger(__name__)
 
 
-def _acquire_cross_process_index_write_lock(session: Any) -> None:
-    if session.get_bind().dialect.name == "postgresql":
-        session.execute(text("SELECT pg_advisory_xact_lock(:lock_key)"), {"lock_key": _KB_INDEX_ADVISORY_LOCK_KEY})
+@contextmanager
+def _cross_process_index_sync_lock():
+    """Serialize complete PostgreSQL index rebuilds across worker processes.
+
+    This is a session-level advisory lock rather than a transaction lock: the
+    acquisition transaction is committed immediately, so attachment extraction
+    does not run inside a database transaction. The connection stays explicitly
+    checked out because PostgreSQL session locks belong to the physical connection.
+    """
+    engine = get_app_engine()
+    if engine.dialect.name != "postgresql":
+        yield True
+        return
+
+    connection = engine.connect()
+    acquired = False
+    try:
+        acquired = bool(
+            connection.execute(
+                text("SELECT pg_try_advisory_lock(:lock_key)"),
+                {"lock_key": _KB_INDEX_ADVISORY_LOCK_KEY},
+            ).scalar()
+        )
+        connection.commit()
+        try:
+            yield acquired
+        finally:
+            if acquired:
+                try:
+                    unlocked = bool(
+                        connection.execute(
+                            text("SELECT pg_advisory_unlock(:lock_key)"),
+                            {"lock_key": _KB_INDEX_ADVISORY_LOCK_KEY},
+                        ).scalar()
+                    )
+                    connection.commit()
+                    if not unlocked:
+                        raise RuntimeError("KB index advisory lock was not held at unlock")
+                except Exception:
+                    logger.warning("KB index advisory unlock failed; invalidating lock connection", exc_info=True)
+                    try:
+                        connection.invalidate()
+                    except Exception:
+                        pass
+    finally:
+        connection.close()
+
+
+def _list_published_articles() -> list[dict[str, Any]]:
+    articles: list[dict[str, Any]] = []
+    expected_total: int | None = None
+    offset = 0
+    while True:
+        page = kb_service.list_articles(status="published", limit=500, offset=offset)
+        page_items = list(page.get("items") or [])
+        page_total = page.get("total")
+        if type(page_total) is not int or page_total < 0:
+            raise RuntimeError("KB article listing has invalid total")
+        if expected_total is None:
+            expected_total = page_total
+        elif page_total != expected_total:
+            raise RuntimeError(
+                f"KB article listing changed during sync: total {expected_total} -> {page_total}"
+            )
+        articles.extend(page_items)
+        offset += len(page_items)
+        if offset > expected_total:
+            raise RuntimeError("KB article listing exceeds its total")
+        if not page_items:
+            if offset < expected_total:
+                raise RuntimeError(
+                    f"KB article listing ended early: {offset} articles of {expected_total}"
+                )
+            break
+        if offset >= expected_total:
+            break
+    published_ids = {
+        str(item.get("id") or "").strip() for item in articles if str(item.get("id") or "").strip()
+    }
+    if len(published_ids) != int(expected_total or 0):
+        raise RuntimeError(
+            f"KB article listing is unstable: {len(published_ids)} unique ids for total {expected_total}"
+        )
+    return articles
+
+
+def _article_hash_snapshot(articles: list[dict[str, Any]]) -> dict[str, str]:
+    snapshot: dict[str, str] = {}
+    for article in articles:
+        article_id = str(article.get("id") or "").strip()
+        if not article_id:
+            continue
+        snapshot[article_id] = _article_index_content_hash(
+            article,
+            kb_service.resolve_effective_primary_attachment(article),
+        )
+    return snapshot
 
 
 def _utc_now() -> datetime:
@@ -201,42 +296,17 @@ class AiKbRetrievalService:
         self._sync_interval_sec = _env_float("AI_KB_INDEX_FRESHNESS_TTL_SEC", 30.0, 1.0, 3600.0)
 
     def sync_index(self, *, image_extractor=None) -> None:
+        with _cross_process_index_sync_lock() as acquired:
+            if not acquired:
+                return
+            self._sync_index_locked(image_extractor=image_extractor)
+
+    def _sync_index_locked(self, *, image_extractor=None) -> None:
         ensure_app_schema_initialized()
 
-        articles: list[dict[str, Any]] = []
-        expected_total: int | None = None
-        offset = 0
-        while True:
-            page = kb_service.list_articles(status="published", limit=500, offset=offset)
-            page_items = list(page.get("items") or [])
-            page_total = page.get("total")
-            if type(page_total) is not int or page_total < 0:
-                raise RuntimeError("KB article listing has invalid total")
-            if expected_total is None:
-                expected_total = page_total
-            elif page_total != expected_total:
-                raise RuntimeError(
-                    f"KB article listing changed during sync: total {expected_total} -> {page_total}"
-                )
-            articles.extend(page_items)
-            offset += len(page_items)
-            if offset > expected_total:
-                raise RuntimeError("KB article listing exceeds its total")
-            if not page_items:
-                if offset < expected_total:
-                    raise RuntimeError(
-                        f"KB article listing ended early: {offset} articles of {expected_total}"
-                    )
-                break
-            if offset >= expected_total:
-                break
-        published_ids = {
-            str(item.get("id") or "").strip() for item in articles if str(item.get("id") or "").strip()
-        }
-        if len(published_ids) != int(expected_total or 0):
-            raise RuntimeError(
-                f"KB article listing is unstable: {len(published_ids)} unique ids for total {expected_total}"
-            )
+        articles = _list_published_articles()
+        snapshot_hashes = _article_hash_snapshot(articles)
+        published_ids = set(snapshot_hashes)
 
         with app_session() as session:
             existing_hashes = {
@@ -251,7 +321,7 @@ class AiKbRetrievalService:
             if not article_id:
                 continue
             primary_attachment = kb_service.resolve_effective_primary_attachment(article)
-            content_hash = _article_index_content_hash(article, primary_attachment)
+            content_hash = snapshot_hashes[article_id]
             if existing_hashes.get(article_id) == content_hash:
                 continue
             attachment_texts: list[str] = []
@@ -285,7 +355,6 @@ class AiKbRetrievalService:
             prepared[article_id] = (article, primary_attachment, content_hash, combined)
 
         with app_session() as session:
-            _acquire_cross_process_index_write_lock(session)
             existing_docs = {
                 str(item.kb_article_id): item
                 for item in session.scalars(select(AppAiKbDocument)).all()

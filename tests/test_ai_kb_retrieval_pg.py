@@ -178,6 +178,33 @@ def test_pg_hybrid_retrieval_handles_morphology_and_typo(adapter, pg_engine):
     assert typo[0]["score_unit"] == "postgres_word_similarity_sum_v1"
 
 
+def test_pg_index_sync_lock_excludes_competing_processes_and_releases(pg_engine, monkeypatch):
+    import backend.ai_chat.retrieval as retrieval
+
+    monkeypatch.setattr(retrieval, "get_app_engine", lambda *args, **kwargs: pg_engine)
+    key = retrieval._KB_INDEX_ADVISORY_LOCK_KEY
+
+    with retrieval._cross_process_index_sync_lock() as acquired:
+        assert acquired is True
+        with retrieval._cross_process_index_sync_lock() as competing:
+            assert competing is False
+
+    with retrieval._cross_process_index_sync_lock() as reacquired:
+        assert reacquired is True
+
+    with pg_engine.connect() as conn:
+        lock_free = bool(
+            conn.execute(
+                text("SELECT pg_try_advisory_lock(:lock_key)"),
+                {"lock_key": key},
+            ).scalar()
+        )
+        conn.commit()
+        assert lock_free is True
+        conn.execute(text("SELECT pg_advisory_unlock(:lock_key)"), {"lock_key": key})
+        conn.commit()
+
+
 def test_pg_expression_indexes_are_usable_by_runtime_query_shapes(pg_engine):
     with pg_engine.connect() as conn:
         conn.execute(text("SET enable_seqscan=off"))

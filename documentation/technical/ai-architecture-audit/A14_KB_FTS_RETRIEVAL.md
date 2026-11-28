@@ -77,7 +77,7 @@ Rows are checked again in Python before payload construction as defense in depth
 
 ## Index content and rebuild inputs
 
-The indexed article text now includes tags, and `_KB_INDEX_LAYOUT_VERSION` is `3`. The content hash used to decide whether a chunk set must be rebuilt now includes category, tags, ownership, creator, visibility, and department metadata in addition to content and attachment inputs. This reduces stale metadata after a sync. PostgreSQL write-phase rebuilds are serialized across worker processes with a transaction-scoped advisory lock; SQLite remains a single-process development/test fallback. Authoritative revalidation described above closes the remaining freshness-window security boundary.
+The indexed article text now includes tags, and `_KB_INDEX_LAYOUT_VERSION` is `3`. The content hash used to decide whether a chunk set must be rebuilt now includes category, tags, ownership, creator, visibility, and department metadata in addition to content and attachment inputs. This reduces stale metadata after a sync. PostgreSQL full rebuilds are serialized across worker processes with a session-level advisory lock covering listing, extraction, and the write phase; competing syncs skip instead of queueing, and the lock connection is invalidated if unlock cannot be confirmed. Covering the whole rebuild prevents an older prepared snapshot from overwriting a newer one after waiting for a write-only lock. SQLite remains a single-process development/test fallback. Authoritative revalidation described above closes the remaining freshness-window security boundary.
 
 ## Migration
 

@@ -374,6 +374,7 @@ def kb_sync_env(monkeypatch, tmp_path):
             session.close()
 
     monkeypatch.setattr(retrieval_module, "app_session", _session)
+    monkeypatch.setattr(retrieval_module, "get_app_engine", lambda *a, **k: engine)
     monkeypatch.setattr(retrieval_module, "ensure_app_schema_initialized", lambda *a, **k: None)
     yield SimpleNamespace(module=retrieval_module, models=app_models, engine=engine, session_ctx=_session)
     engine.dispose()
