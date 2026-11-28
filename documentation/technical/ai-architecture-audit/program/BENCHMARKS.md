@@ -223,11 +223,11 @@ Findings:
 
 **Status:** LOCAL PROTOTYPE GATE PASSED; not production proof.
 
-Branch: `feat/a14-kb-fts-retrieval` head `a453fb4b`, dependent on A11 `cae317fd`.
+Branch: `feat/a14-kb-fts-retrieval` head `8e8469af`, dependent on A11 `cae317fd`.
 
 Executed local/non-paid checks:
 
-1. Combined focused gate `tests/test_ai_kb_retrieval.py tests/test_ai_kb_retrieval_pg.py tests/test_ai_new_tools.py` — **73 passed**.
+1. Combined focused gate `tests/test_ai_kb_retrieval.py tests/test_ai_kb_retrieval_pg.py tests/test_ai_new_tools.py` — **74 passed**.
 2. Migration rehearsal against final migration content on isolated PostgreSQL — **PASS** for fresh/repeat `scope=all`, `scope=app`, `scope=chat`, and `0186 -> 0187 -> downgrade 0186 -> re-upgrade` (`a14mig3c62b5035e`, 14.1s).
 3. Fixed synthetic implementation benchmark, 1007 rows, 9 predeclared cases, 9 repeats/case — PostgreSQL hybrid **Hit@1/Hit@3 1.0**, zero false-positive negative control, avg **20.108 ms**; Python fallback **Hit@1/Hit@3 0.75**, avg **28.493 ms**.
 4. Runtime plans in `a14_retrieval_bench_result.json` used FTS GIN without sequential scan for strict FTS (**0.781 ms**) and bounded Boolean coverage (**1.852 ms**). Trigram `%>` still chose sequential scan on the tiny table (**50.03 ms**), while forced no-seqscan proof used the trigram GIN in **0.523 ms**; exact identifiers also sequential scanned (**15.646 ms**).
@@ -239,7 +239,7 @@ Executed local/non-paid checks:
 
 **Status:** LOCAL SYNTHETIC PLANNER EVIDENCE; not production proof.
 
-Branch: `feat/a14-kb-fts-retrieval` head `a453fb4b`. Artifact: `a14-artifacts/a14_planner_probe.py` and `a14_planner_probe_result.json`.
+Branch: `feat/a14-kb-fts-retrieval` head `8e8469af`. Artifact: `a14-artifacts/a14_planner_probe.py` and `a14_planner_probe_result.json`.
 
 Method: unique disposable local PostgreSQL schema, 50,000 synthetic chunk rows plus matching document rows, predeclared exact identifier and rare typo probes, `EXPLAIN (ANALYZE, BUFFERS)`. No production data or paid calls.
 
