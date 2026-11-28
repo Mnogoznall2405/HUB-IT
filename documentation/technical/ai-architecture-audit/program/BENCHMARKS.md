@@ -223,7 +223,7 @@ Findings:
 
 **Status:** LOCAL PROTOTYPE GATE PASSED; not production proof.
 
-Branch: `feat/a14-kb-fts-retrieval` head `cd5af8b4`, dependent on A11 `cae317fd`.
+Branch: `feat/a14-kb-fts-retrieval` head `a453fb4b`, dependent on A11 `cae317fd`.
 
 Executed local/non-paid checks:
 
@@ -233,5 +233,22 @@ Executed local/non-paid checks:
 4. Runtime plans in `a14_retrieval_bench_result.json` used FTS GIN without sequential scan for strict FTS (**0.781 ms**) and bounded Boolean coverage (**1.852 ms**). Trigram `%>` still chose sequential scan on the tiny table (**50.03 ms**), while forced no-seqscan proof used the trigram GIN in **0.523 ms**; exact identifiers also sequential scanned (**15.646 ms**).
 5. Earlier broad AI suite — **1056 passed, 2 failed**; both failures are the previously documented sandbox packaging issue (`shared.llm.json_stream`) already present outside the retrieval diff.
 
-**Limits:** small synthetic corpus only; no production-like volume EXPLAIN yet; trigram/exact planner strategy unresolved; authoritative ACL revalidation remediated but its production-like IO/latency cost is unmeasured; post-remediation independent review still pending. These results only support continued prototype review, not merge/GO.
+**Limits:** small synthetic corpus only; authoritative ACL revalidation remediated but its production-like IO/latency cost is unmeasured; post-remediation independent review still pending. These results only support continued prototype review, not merge/GO.
+
+## B-011 — A14 trigram/exact identifier planner probe
+
+**Status:** LOCAL SYNTHETIC PLANNER EVIDENCE; not production proof.
+
+Branch: `feat/a14-kb-fts-retrieval` head `a453fb4b`. Artifact: `a14-artifacts/a14_planner_probe.py` and `a14_planner_probe_result.json`.
+
+Method: unique disposable local PostgreSQL schema, 50,000 synthetic chunk rows plus matching document rows, predeclared exact identifier and rare typo probes, `EXPLAIN (ANALYZE, BUFFERS)`. No production data or paid calls.
+
+Results:
+
+1. Exact identifier boundary regex used the trigram GIN through PostgreSQL regex trigram extraction: bitmap index scan, no sequential scan, **1.091 ms**.
+2. Rare typo `%>` fallback used the trigram GIN: bitmap index scan, no sequential scan, **1.793 ms**.
+3. A redundant LIKE containment prefilter was measured and rejected: **1.540 ms**, no benefit over the already indexable regex.
+4. Strict/bounded small-table sequential-scan evidence from B-010 is therefore not a planner defect. The strategy is to retain the exact-expression trigram GIN and the current indexable regex/`%>` shapes; do not force `enable_seqscan`, add redundant predicates, or add schema/index complexity without production-distribution evidence.
+
+**Limits:** uniform synthetic content distribution, one schema, warm local cache, no concurrency, no production data. Before enablement, repeat `EXPLAIN (ANALYZE, BUFFERS)` in an owner-approved production-like contour with realistic content distribution, table/index size, cache state, concurrency, and the production `pg_trgm.word_similarity_threshold` GUC.
 
