@@ -486,19 +486,21 @@ class SQLiteLocalStore:
         return removed
 
     def get_document_version(self, file_name: str) -> Optional[str]:
-        """Cheap per-document version marker (latest row timestamp) without decoding payloads."""
+        """Cheap opaque per-document marker without decoding payloads.
+
+        Store errors propagate so security-sensitive caches can distinguish a
+        failed probe from a genuinely empty document and bypass cached content.
+        """
         normalized_name = _normalize_filename(file_name)
-        try:
-            with self._lock, self._connect() as conn:
-                row = conn.execute(
-                    "SELECT MAX(updated_at) AS version FROM local_records WHERE file_name = ?",
-                    (normalized_name,),
-                ).fetchone()
-        except Exception as exc:
-            logger.warning("Could not probe document version (%s): %s", normalized_name, exc)
+        with self._lock, self._connect() as conn:
+            row = conn.execute(
+                "SELECT COUNT(*) AS row_count, MAX(id) AS max_id, MAX(updated_at) AS version "
+                "FROM local_records WHERE file_name = ?",
+                (normalized_name,),
+            ).fetchone()
+        if not row or not int(row["row_count"] or 0):
             return None
-        value = row["version"] if row else None
-        return str(value) if value else None
+        return f"records:{int(row['row_count'])}:{int(row['max_id'] or 0)}:{row['version']}"
 
     def save_json(self, file_name: str, data: Any) -> bool:
         normalized_name = _normalize_filename(file_name)

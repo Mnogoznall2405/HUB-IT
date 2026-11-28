@@ -3,6 +3,7 @@ Knowledge base service.
 """
 from __future__ import annotations
 
+import copy
 import re
 import threading
 import uuid
@@ -25,6 +26,7 @@ from backend.services.department_service import department_service
 
 KB_ARTICLES_FILE = "kb_articles.json"
 KB_CARDS_FILE = "kb_cards.json"
+_VERSION_PROBE_UNSUPPORTED = object()
 
 # A11 c3: query matching used to be a single literal substring check — any
 # multi-word query missed every article unless it was a verbatim phrase
@@ -186,6 +188,8 @@ class KnowledgeBaseService:
     def __init__(self, data_manager: Optional[JSONDataManager] = None) -> None:
         self.data_manager = data_manager or JSONDataManager()
         self._lock = threading.RLock()
+        self._articles_cache_rows: list[dict[str, Any]] | None = None
+        self._articles_cache_version: str | None = None
         self._attachments_root = self.data_manager.data_dir / "kb_attachments"
         self._attachments_root.mkdir(parents=True, exist_ok=True)
 
@@ -266,8 +270,40 @@ class KnowledgeBaseService:
             return []
         return [row for row in rows if isinstance(row, dict)]
 
+    def _probe_articles_version(self) -> Any:
+        getter = getattr(self.data_manager, "get_document_version", None)
+        if not callable(getter):
+            return _VERSION_PROBE_UNSUPPORTED
+        try:
+            value = getter(KB_ARTICLES_FILE)
+        except NotImplementedError:
+            return _VERSION_PROBE_UNSUPPORTED
+        except Exception:
+            # Freshness is security-relevant for KB ACLs: a failed version probe
+            # must bypass the cache rather than reuse content for a TTL.
+            return _VERSION_PROBE_UNSUPPORTED
+        return str(value) if value is not None else ""
+
+    def _load_articles_cached(self) -> list[dict[str, Any]]:
+        probe = self._probe_articles_version()
+        if probe is _VERSION_PROBE_UNSUPPORTED:
+            return self._load_articles()
+        with self._lock:
+            if self._articles_cache_rows is not None and self._articles_cache_version == probe:
+                return self._articles_cache_rows
+            rows = self._load_articles()
+            self._articles_cache_rows = rows
+            self._articles_cache_version = probe
+            return rows
+
+    def _invalidate_articles_cache(self) -> None:
+        with self._lock:
+            self._articles_cache_rows = None
+            self._articles_cache_version = None
+
     def _save_articles(self, rows: list[dict[str, Any]]) -> None:
         self.data_manager.save_json(KB_ARTICLES_FILE, rows)
+        self._invalidate_articles_cache()
 
     @staticmethod
     def _content_to_search_text(content: dict[str, Any]) -> str:
@@ -411,11 +447,11 @@ class KnowledgeBaseService:
         if not targets:
             return {}
         result: dict[str, dict[str, Any]] = {}
-        for row in self._load_articles():
+        for row in self._load_articles_cached():
             article_id = str(row.get("id") or "").strip()
             if article_id not in targets:
                 continue
-            normalized = self._normalize_article_row(row)
+            normalized = self._normalize_article_row(copy.deepcopy(row))
             normalized["primary_attachment_id"] = self._effective_primary_attachment_id(normalized)
             if current_user is not None and not can_view_kb_item(current_user, normalized):
                 continue
@@ -428,9 +464,9 @@ class KnowledgeBaseService:
         target = str(article_id or "").strip()
         if not target:
             return None
-        for row in self._load_articles():
+        for row in self._load_articles_cached():
             if str(row.get("id") or "").strip() == target:
-                normalized = self._normalize_article_row(row)
+                normalized = self._normalize_article_row(copy.deepcopy(row))
                 normalized["primary_attachment_id"] = self._effective_primary_attachment_id(normalized)
                 if current_user is not None and not can_view_kb_item(current_user, normalized):
                     return None

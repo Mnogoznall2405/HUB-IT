@@ -87,7 +87,12 @@ class AppJsonDataStore:
             return self._decode_json(row.payload_json, default_content)
 
     def get_document_version(self, file_name: str) -> str | None:
-        """Cheap per-document version marker (row updated_at) without reading payload."""
+        """Cheap opaque per-document marker without reading payloads.
+
+        List records are rewritten by delete+insert. Including count and max(id)
+        makes the marker change even when two rewrites land within the database
+        timestamp resolution; the autoincrement id is monotonic for rewritten rows.
+        """
         normalized_name = _normalize_filename(file_name)
         with app_session(self._database_url) as session:
             document_version = session.scalar(
@@ -96,13 +101,17 @@ class AppJsonDataStore:
                 )
             )
             if document_version is not None:
-                return str(document_version)
-            record_version = session.scalar(
-                select(func.max(AppJsonRecord.updated_at)).where(
-                    AppJsonRecord.file_name == normalized_name
-                )
-            )
-        return str(record_version) if record_version is not None else None
+                return f"document:{document_version}"
+            count, max_id, max_updated = session.execute(
+                select(
+                    func.count(AppJsonRecord.id),
+                    func.max(AppJsonRecord.id),
+                    func.max(AppJsonRecord.updated_at),
+                ).where(AppJsonRecord.file_name == normalized_name)
+            ).one()
+        if not count:
+            return None
+        return f"records:{int(count)}:{int(max_id or 0)}:{max_updated}"
 
     def save_json(self, file_name: str, data: Any) -> bool:
         normalized_name = _normalize_filename(file_name)

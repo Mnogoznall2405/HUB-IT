@@ -1,0 +1,146 @@
+{
+  "database": "a14kbcost1aa7a89d62",
+  "counts": [
+    100,
+    1000,
+    5000
+  ],
+  "batch_sizes": [
+    1,
+    5,
+    10
+  ],
+  "repeats": 30,
+  "warmup": 5,
+  "measurements": [
+    {
+      "article_count": 100,
+      "load_json_ms": {
+        "avg_ms": 5.292,
+        "p50_ms": 3.521,
+        "p95_ms": 3.898,
+        "max_ms": 56.245,
+        "repeats": 30
+      },
+      "version_probe_ms": {
+        "avg_ms": 1.477,
+        "p50_ms": 1.448,
+        "p95_ms": 1.654,
+        "max_ms": 1.75,
+        "repeats": 30
+      },
+      "batch_1_cold_ms": 5.156,
+      "batch_1_ms": {
+        "avg_ms": 1.534,
+        "p50_ms": 1.498,
+        "p95_ms": 1.776,
+        "max_ms": 1.839,
+        "repeats": 30
+      },
+      "batch_5_cold_ms": 5.472,
+      "batch_5_ms": {
+        "avg_ms": 1.708,
+        "p50_ms": 1.708,
+        "p95_ms": 1.847,
+        "max_ms": 1.857,
+        "repeats": 30
+      },
+      "batch_10_cold_ms": 5.413,
+      "batch_10_ms": {
+        "avg_ms": 1.756,
+        "p50_ms": 1.747,
+        "p95_ms": 1.859,
+        "max_ms": 1.877,
+        "repeats": 30
+      }
+    },
+    {
+      "article_count": 1000,
+      "load_json_ms": {
+        "avg_ms": 38.75,
+        "p50_ms": 28.296,
+        "p95_ms": 91.764,
+        "max_ms": 100.944,
+        "repeats": 30
+      },
+      "version_probe_ms": {
+        "avg_ms": 1.651,
+        "p50_ms": 1.64,
+        "p95_ms": 1.742,
+        "max_ms": 1.785,
+        "repeats": 30
+      },
+      "batch_1_cold_ms": 93.915,
+      "batch_1_ms": {
+        "avg_ms": 1.858,
+        "p50_ms": 1.836,
+        "p95_ms": 1.984,
+        "max_ms": 2.016,
+        "repeats": 30
+      },
+      "batch_5_cold_ms": 28.93,
+      "batch_5_ms": {
+        "avg_ms": 2.011,
+        "p50_ms": 2.001,
+        "p95_ms": 2.141,
+        "max_ms": 2.151,
+        "repeats": 30
+      },
+      "batch_10_cold_ms": 28.238,
+      "batch_10_ms": {
+        "avg_ms": 2.183,
+        "p50_ms": 2.173,
+        "p95_ms": 2.304,
+        "max_ms": 2.313,
+        "repeats": 30
+      }
+    },
+    {
+      "article_count": 5000,
+      "load_json_ms": {
+        "avg_ms": 229.401,
+        "p50_ms": 234.669,
+        "p95_ms": 289.821,
+        "max_ms": 295.454,
+        "repeats": 30
+      },
+      "version_probe_ms": {
+        "avg_ms": 2.679,
+        "p50_ms": 2.669,
+        "p95_ms": 2.798,
+        "max_ms": 2.819,
+        "repeats": 30
+      },
+      "batch_1_cold_ms": 297.682,
+      "batch_1_ms": {
+        "avg_ms": 3.598,
+        "p50_ms": 3.625,
+        "p95_ms": 3.826,
+        "max_ms": 3.911,
+        "repeats": 30
+      },
+      "batch_5_cold_ms": 143.772,
+      "batch_5_ms": {
+        "avg_ms": 3.663,
+        "p50_ms": 3.648,
+        "p95_ms": 3.944,
+        "max_ms": 4.157,
+        "repeats": 30
+      },
+      "batch_10_cold_ms": 207.332,
+      "batch_10_ms": {
+        "avg_ms": 4.004,
+        "p50_ms": 3.949,
+        "p95_ms": 4.689,
+        "max_ms": 4.71,
+        "repeats": 30
+      }
+    }
+  ],
+  "limits": [
+    "synthetic articles only",
+    "local isolated PostgreSQL",
+    "no concurrency",
+    "cache-warm repeated batch measurements; cold batch measurements are single-shot"
+  ]
+}
