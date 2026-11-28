@@ -54,8 +54,12 @@ def pg_engine():
     AppBase.metadata.create_all(engine, tables=[AppAiKbDocument.__table__, AppAiKbChunk.__table__])
     with engine.connect() as conn:
         conn.execute(text(
+            f'ALTER TABLE "{PG_SCHEMA}"."{TABLE}" ADD COLUMN IF NOT EXISTS search_vector tsvector '
+            "GENERATED ALWAYS AS (to_tsvector('russian', title || ' ' || content)) STORED"
+        ))
+        conn.execute(text(
             f'CREATE INDEX IF NOT EXISTS ix_test_ai_kb_chunks_fts_russian ON "{PG_SCHEMA}"."{TABLE}" '
-            "USING GIN (to_tsvector('russian', title || ' ' || content))"
+            "USING GIN (search_vector)"
         ))
         conn.execute(text(
             f'CREATE INDEX IF NOT EXISTS ix_test_ai_kb_chunks_trgm_lower ON "{PG_SCHEMA}"."{TABLE}" '
@@ -170,7 +174,7 @@ def test_pg_hybrid_retrieval_handles_morphology_and_typo(adapter, pg_engine):
     exact = adapter.retrieve(query="настройки vpn удаленная работа", limit=3, current_user=user)
     assert exact and exact[0]["article_id"] == "vpn"
     assert exact[0]["match_stage"] == "strict"
-    assert exact[0]["score_unit"] == "postgres_ts_rank_cd_v1"
+    assert exact[0]["score_unit"] == "postgres_ts_rank_v1"
 
     typo = adapter.retrieve(query="падключение", limit=3, current_user=user)
     assert typo and typo[0]["article_id"] == "wifi"
@@ -212,7 +216,7 @@ def test_pg_expression_indexes_are_usable_by_runtime_query_shapes(pg_engine):
             str(row[0])
             for row in conn.execute(text(
                 f'EXPLAIN SELECT id FROM "{PG_SCHEMA}"."{TABLE}" '
-                "WHERE to_tsvector('russian', title || ' ' || content) @@ plainto_tsquery('russian', 'vpn')"
+                "WHERE search_vector @@ plainto_tsquery('russian', 'vpn')"
             ))
         )
         trgm_plan = "\n".join(

@@ -249,8 +249,12 @@ def main() -> int:
     AppBase.metadata.create_all(engine, tables=[AppAiKbDocument.__table__, AppAiKbChunk.__table__])
     with engine.begin() as conn:
         conn.execute(sa.text(
+            f'ALTER TABLE "{schema}".ai_kb_chunks ADD COLUMN IF NOT EXISTS search_vector tsvector '
+            "GENERATED ALWAYS AS (to_tsvector('russian', title || ' ' || content)) STORED"
+        ))
+        conn.execute(sa.text(
             f'CREATE INDEX IF NOT EXISTS ix_bench_fts ON "{schema}".ai_kb_chunks '
-            "USING GIN (to_tsvector('russian', title || ' ' || content))"
+            "USING GIN (search_vector)"
         ))
         conn.execute(sa.text(
             f'CREATE INDEX IF NOT EXISTS ix_bench_trgm ON "{schema}".ai_kb_chunks '

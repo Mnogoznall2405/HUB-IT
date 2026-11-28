@@ -1,5 +1,5 @@
 {
-  "schema": "a14benchtest2dc1222dae",
+  "schema": "a14benchtestfa91938cf6",
   "rows": 1007,
   "repeats_per_case": 9,
   "cases": 9,
@@ -7,9 +7,9 @@
     "hit_at_1": 1.0,
     "hit_at_3": 1.0,
     "false_positive_cases": 0,
-    "avg_latency_ms": 20.108,
-    "p50_latency_ms": 5.624,
-    "p95_latency_ms": 63.317,
+    "avg_latency_ms": 19.511,
+    "p50_latency_ms": 5.232,
+    "p95_latency_ms": 62.579,
     "cases": [
       {
         "name": "morphology_vpn",
@@ -18,7 +18,7 @@
         "top_ids": [
           "vpn"
         ],
-        "p50_ms": 4.767
+        "p50_ms": 4.339
       },
       {
         "name": "natural_stopwords_wifi",
@@ -27,7 +27,7 @@
         "top_ids": [
           "wifi"
         ],
-        "p50_ms": 8.791
+        "p50_ms": 6.878
       },
       {
         "name": "typo_wifi",
@@ -36,7 +36,7 @@
         "top_ids": [
           "wifi"
         ],
-        "p50_ms": 62.889
+        "p50_ms": 62.568
       },
       {
         "name": "inventory_hyphen",
@@ -45,7 +45,7 @@
         "top_ids": [
           "inv-hyphen"
         ],
-        "p50_ms": 5.236
+        "p50_ms": 4.831
       },
       {
         "name": "inventory_numeric",
@@ -54,7 +54,7 @@
         "top_ids": [
           "inv-hyphen"
         ],
-        "p50_ms": 22.082
+        "p50_ms": 21.835
       },
       {
         "name": "inventory_underscore",
@@ -63,7 +63,7 @@
         "top_ids": [
           "inv-under"
         ],
-        "p50_ms": 4.974
+        "p50_ms": 4.254
       },
       {
         "name": "error_code",
@@ -72,7 +72,7 @@
         "top_ids": [
           "error-access"
         ],
-        "p50_ms": 4.787
+        "p50_ms": 4.657
       },
       {
         "name": "tag_word",
@@ -81,14 +81,14 @@
         "top_ids": [
           "forms"
         ],
-        "p50_ms": 3.804
+        "p50_ms": 4.104
       },
       {
         "name": "negative_control",
         "query": "zxqwnoitak",
         "expected": null,
         "top_ids": [],
-        "p50_ms": 61.148
+        "p50_ms": 60.098
       }
     ]
   },
@@ -96,9 +96,9 @@
     "hit_at_1": 0.75,
     "hit_at_3": 0.75,
     "false_positive_cases": 0,
-    "avg_latency_ms": 28.493,
-    "p50_latency_ms": 21.243,
-    "p95_latency_ms": 89.777,
+    "avg_latency_ms": 29.289,
+    "p50_latency_ms": 21.791,
+    "p95_latency_ms": 93.472,
     "cases": [
       {
         "name": "morphology_vpn",
@@ -107,7 +107,7 @@
         "top_ids": [
           "vpn"
         ],
-        "p50_ms": 23.134
+        "p50_ms": 23.168
       },
       {
         "name": "natural_stopwords_wifi",
@@ -118,14 +118,14 @@
           "filler-0012",
           "filler-0022"
         ],
-        "p50_ms": 24.577
+        "p50_ms": 25.147
       },
       {
         "name": "typo_wifi",
         "query": "падключение",
         "expected": "wifi",
         "top_ids": [],
-        "p50_ms": 21.257
+        "p50_ms": 20.847
       },
       {
         "name": "inventory_hyphen",
@@ -135,7 +135,7 @@
           "inv-hyphen",
           "inv-long"
         ],
-        "p50_ms": 21.247
+        "p50_ms": 22.262
       },
       {
         "name": "inventory_numeric",
@@ -145,7 +145,7 @@
           "inv-hyphen",
           "inv-long"
         ],
-        "p50_ms": 21.149
+        "p50_ms": 22.798
       },
       {
         "name": "inventory_underscore",
@@ -154,7 +154,7 @@
         "top_ids": [
           "inv-under"
         ],
-        "p50_ms": 21.478
+        "p50_ms": 22.212
       },
       {
         "name": "error_code",
@@ -163,7 +163,7 @@
         "top_ids": [
           "error-access"
         ],
-        "p50_ms": 20.658
+        "p50_ms": 20.881
       },
       {
         "name": "tag_word",
@@ -172,14 +172,14 @@
         "top_ids": [
           "forms"
         ],
-        "p50_ms": 20.266
+        "p50_ms": 20.642
       },
       {
         "name": "negative_control",
         "query": "zxqwnoitak",
         "expected": null,
         "top_ids": [],
-        "p50_ms": 20.281
+        "p50_ms": 20.884
       }
     ]
   },
@@ -187,67 +187,59 @@
     {
       "mode": "strict",
       "query": "настройки vpn удаленная работа",
-      "uses_fts_index": true,
+      "uses_fts_index": false,
       "uses_trgm_index": false,
-      "has_seq_scan": false,
-      "execution_time_ms": 0.781,
+      "has_seq_scan": true,
+      "execution_time_ms": 0.408,
       "plan_lines": [
-        "Limit  (cost=260.01..260.01 rows=1 width=820) (actual time=0.750..0.751 rows=1 loops=1)",
-        "  Buffers: shared hit=62",
-        "  ->  Sort  (cost=260.01..260.01 rows=1 width=820) (actual time=0.749..0.750 rows=1 loops=1)",
-        "        Sort Key: (ts_rank_cd(to_tsvector('russian'::regconfig, (((ai_kb_chunks.title)::text || ' '::text) || ai_kb_chunks.content)), '''настройк'' & ''vpn'' & ''удален'' & ''работ'''::tsquery)) DESC, ai_kb_chunks.updated_at DESC, ai_kb_chunks.chunk_index",
+        "Limit  (cost=182.09..182.09 rows=1 width=820) (actual time=0.380..0.382 rows=1 loops=1)",
+        "  Buffers: shared hit=115",
+        "  ->  Sort  (cost=182.09..182.09 rows=1 width=820) (actual time=0.380..0.381 rows=1 loops=1)",
+        "        Sort Key: (ts_rank(ai_kb_chunks.search_vector, '''настройк'' & ''vpn'' & ''удален'' & ''работ'''::tsquery)) DESC, ai_kb_chunks.updated_at DESC, ai_kb_chunks.chunk_index",
         "        Sort Method: quicksort  Memory: 25kB",
-        "        Buffers: shared hit=62",
-        "        ->  Nested Loop  (cost=247.30..260.00 rows=1 width=820) (actual time=0.742..0.743 rows=1 loops=1)",
-        "              Buffers: shared hit=62",
-        "              ->  Bitmap Heap Scan on ai_kb_chunks  (cost=247.03..251.34 rows=1 width=542) (actual time=0.621..0.622 rows=1 loops=1)",
-        "                    Recheck Cond: (to_tsvector('russian'::regconfig, (((title)::text || ' '::text) || content)) @@ '''настройк'' & ''vpn'' & ''удален'' & ''работ'''::tsquery)",
-        "                    Filter: ((lower(COALESCE(((metadata_json)::jsonb ->> 'visibility_scope'::text), 'global'::text)) <> ALL ('{private,department,department_managers}'::text[])) OR ((lower(COALESCE(((metadata_json)::jsonb ->> 'visibility_scope'::text), 'global'::text)) = 'private'::text) AND ((((metadata_json)::jsonb ->> 'owner_user_id'::text) = '2'::text) OR (lower(COALESCE(((metadata_json)::jsonb ->> 'created_by'::text), ''::text)) = 'bench'::text))))",
-        "                    Heap Blocks: exact=1",
-        "                    Buffers: shared hit=59",
-        "                    ->  Bitmap Index Scan on ix_bench_fts  (cost=0.00..247.03 rows=1 width=0) (actual time=0.595..0.595 rows=1 loops=1)",
-        "                          Index Cond: (to_tsvector('russian'::regconfig, (((title)::text || ' '::text) || content)) @@ '''настройк'' & ''vpn'' & ''удален'' & ''работ'''::tsquery)",
-        "                          Buffers: shared hit=58",
-        "              ->  Index Scan using uq_app_ai_kb_documents_article on ai_kb_documents  (cost=0.27..8.29 rows=1 width=420) (actual time=0.018..0.018 rows=1 loops=1)",
-        "                    Index Cond: ((kb_article_id)::text = (ai_kb_chunks.kb_article_id)::text)",
+        "        Buffers: shared hit=115",
+        "        ->  Nested Loop  (cost=0.27..182.08 rows=1 width=820) (actual time=0.044..0.374 rows=1 loops=1)",
+        "              Buffers: shared hit=115",
+        "              ->  Seq Scan on ai_kb_chunks  (cost=0.00..173.68 rows=1 width=844) (actual time=0.024..0.353 rows=1 loops=1)",
+        "                    Filter: ((search_vector @@ '''настройк'' & ''vpn'' & ''удален'' & ''работ'''::tsquery) AND ((lower(COALESCE(((metadata_json)::jsonb ->> 'visibility_scope'::text), 'global'::text)) <> ALL ('{private,department,department_managers}'::text[])) OR ((lower(COALESCE(((metadata_json)::jsonb ->> 'visibility_scope'::text), 'global'::text)) = 'private'::text) AND ((((metadata_json)::jsonb ->> 'owner_user_id'::text) = '2'::text) OR (lower(COALESCE(((metadata_json)::jsonb ->> 'created_by'::text), ''::text)) = 'bench'::text)))))",
+        "                    Rows Removed by Filter: 1006",
+        "                    Buffers: shared hit=112",
+        "              ->  Index Scan using ai_kb_documents_pkey on ai_kb_documents  (cost=0.27..8.29 rows=1 width=420) (actual time=0.016..0.016 rows=1 loops=1)",
+        "                    Index Cond: ((id)::text = (ai_kb_chunks.document_id)::text)",
         "                    Buffers: shared hit=3",
         "Planning:",
         "  Buffers: shared hit=1",
-        "Planning Time: 0.298 ms",
-        "Execution Time: 0.781 ms"
+        "Planning Time: 0.304 ms",
+        "Execution Time: 0.408 ms"
       ]
     },
     {
       "mode": "bounded_or",
       "query": "что делать если не работает корпоративный wifi",
-      "uses_fts_index": true,
+      "uses_fts_index": false,
       "uses_trgm_index": false,
-      "has_seq_scan": false,
-      "execution_time_ms": 1.852,
+      "has_seq_scan": true,
+      "execution_time_ms": 0.571,
       "plan_lines": [
-        "Limit  (cost=306.93..306.93 rows=1 width=820) (actual time=1.805..1.806 rows=1 loops=1)",
-        "  Buffers: shared hit=70",
-        "  ->  Sort  (cost=306.93..306.93 rows=1 width=820) (actual time=1.804..1.805 rows=1 loops=1)",
-        "        Sort Key: (ts_rank_cd(to_tsvector('russian'::regconfig, (((ai_kb_chunks.title)::text || ' '::text) || ai_kb_chunks.content)), '''дела'' & ''работа'' | ''дела'' & ''корпоративн'' | ''дела'' & ''wifi'' | ''работа'' & ''корпоративн'' | ''работа'' & ''wifi'' | ''корпоративн'' & ''wifi'''::tsquery)) DESC, ai_kb_chunks.updated_at DESC, ai_kb_chunks.chunk_index",
+        "Limit  (cost=190.38..190.38 rows=1 width=820) (actual time=0.550..0.551 rows=1 loops=1)",
+        "  Buffers: shared hit=115",
+        "  ->  Sort  (cost=190.38..190.38 rows=1 width=820) (actual time=0.550..0.550 rows=1 loops=1)",
+        "        Sort Key: (ts_rank(ai_kb_chunks.search_vector, '''дела'' & ''работа'' | ''дела'' & ''корпоративн'' | ''дела'' & ''wifi'' | ''работа'' & ''корпоративн'' | ''работа'' & ''wifi'' | ''корпоративн'' & ''wifi'''::tsquery)) DESC, ai_kb_chunks.updated_at DESC, ai_kb_chunks.chunk_index",
         "        Sort Method: quicksort  Memory: 25kB",
-        "        Buffers: shared hit=70",
-        "        ->  Nested Loop  (cost=282.61..306.92 rows=1 width=820) (actual time=1.797..1.799 rows=1 loops=1)",
-        "              Buffers: shared hit=70",
-        "              ->  Bitmap Heap Scan on ai_kb_chunks  (cost=282.34..289.97 rows=2 width=542) (actual time=1.499..1.500 rows=1 loops=1)",
-        "                    Recheck Cond: (to_tsvector('russian'::regconfig, (((title)::text || ' '::text) || content)) @@ '''дела'' & ''работа'' | ''дела'' & ''корпоративн'' | ''дела'' & ''wifi'' | ''работа'' & ''корпоративн'' | ''работа'' & ''wifi'' | ''корпоративн'' & ''wifi'''::tsquery)",
-        "                    Filter: ((lower(COALESCE(((metadata_json)::jsonb ->> 'visibility_scope'::text), 'global'::text)) <> ALL ('{private,department,department_managers}'::text[])) OR ((lower(COALESCE(((metadata_json)::jsonb ->> 'visibility_scope'::text), 'global'::text)) = 'private'::text) AND ((((metadata_json)::jsonb ->> 'owner_user_id'::text) = '2'::text) OR (lower(COALESCE(((metadata_json)::jsonb ->> 'created_by'::text), ''::text)) = 'bench'::text))))",
-        "                    Heap Blocks: exact=1",
-        "                    Buffers: shared hit=67",
-        "                    ->  Bitmap Index Scan on ix_bench_fts  (cost=0.00..282.33 rows=2 width=0) (actual time=1.476..1.476 rows=1 loops=1)",
-        "                          Index Cond: (to_tsvector('russian'::regconfig, (((title)::text || ' '::text) || content)) @@ '''дела'' & ''работа'' | ''дела'' & ''корпоративн'' | ''дела'' & ''wifi'' | ''работа'' & ''корпоративн'' | ''работа'' & ''wifi'' | ''корпоративн'' & ''wifi'''::tsquery)",
-        "                          Buffers: shared hit=66",
-        "              ->  Index Scan using uq_app_ai_kb_documents_article on ai_kb_documents  (cost=0.27..8.29 rows=1 width=420) (actual time=0.015..0.015 rows=1 loops=1)",
-        "                    Index Cond: ((kb_article_id)::text = (ai_kb_chunks.kb_article_id)::text)",
+        "        Buffers: shared hit=115",
+        "        ->  Nested Loop  (cost=0.27..190.37 rows=1 width=820) (actual time=0.035..0.546 rows=1 loops=1)",
+        "              Buffers: shared hit=115",
+        "              ->  Seq Scan on ai_kb_chunks  (cost=0.00..173.68 rows=2 width=844) (actual time=0.019..0.529 rows=1 loops=1)",
+        "                    Filter: ((search_vector @@ '''дела'' & ''работа'' | ''дела'' & ''корпоративн'' | ''дела'' & ''wifi'' | ''работа'' & ''корпоративн'' | ''работа'' & ''wifi'' | ''корпоративн'' & ''wifi'''::tsquery) AND ((lower(COALESCE(((metadata_json)::jsonb ->> 'visibility_scope'::text), 'global'::text)) <> ALL ('{private,department,department_managers}'::text[])) OR ((lower(COALESCE(((metadata_json)::jsonb ->> 'visibility_scope'::text), 'global'::text)) = 'private'::text) AND ((((metadata_json)::jsonb ->> 'owner_user_id'::text) = '2'::text) OR (lower(COALESCE(((metadata_json)::jsonb ->> 'created_by'::text), ''::text)) = 'bench'::text)))))",
+        "                    Rows Removed by Filter: 1006",
+        "                    Buffers: shared hit=112",
+        "              ->  Index Scan using ai_kb_documents_pkey on ai_kb_documents  (cost=0.27..8.29 rows=1 width=420) (actual time=0.012..0.012 rows=1 loops=1)",
+        "                    Index Cond: ((id)::text = (ai_kb_chunks.document_id)::text)",
         "                    Buffers: shared hit=3",
         "Planning:",
         "  Buffers: shared hit=1",
-        "Planning Time: 0.303 ms",
-        "Execution Time: 1.852 ms"
+        "Planning Time: 0.278 ms",
+        "Execution Time: 0.571 ms"
       ]
     },
     {
@@ -256,27 +248,27 @@
       "uses_fts_index": false,
       "uses_trgm_index": false,
       "has_seq_scan": true,
-      "execution_time_ms": 50.808,
+      "execution_time_ms": 50.398,
       "plan_lines": [
-        "Limit  (cost=150.65..150.65 rows=1 width=820) (actual time=50.773..50.774 rows=1 loops=1)",
-        "  Buffers: shared hit=76",
-        "  ->  Sort  (cost=150.65..150.65 rows=1 width=820) (actual time=50.771..50.773 rows=1 loops=1)",
+        "Limit  (cost=189.65..189.65 rows=1 width=820) (actual time=50.374..50.375 rows=1 loops=1)",
+        "  Buffers: shared hit=115",
+        "  ->  Sort  (cost=189.65..189.65 rows=1 width=820) (actual time=50.373..50.374 rows=1 loops=1)",
         "        Sort Key: (word_similarity('падключение'::text, lower((((ai_kb_chunks.title)::text || ' '::text) || ai_kb_chunks.content)))) DESC, ai_kb_chunks.updated_at DESC, ai_kb_chunks.chunk_index",
         "        Sort Method: quicksort  Memory: 25kB",
-        "        Buffers: shared hit=76",
-        "        ->  Nested Loop  (cost=0.27..150.64 rows=1 width=820) (actual time=0.124..50.766 rows=1 loops=1)",
-        "              Buffers: shared hit=76",
-        "              ->  Seq Scan on ai_kb_chunks  (cost=0.00..142.23 rows=1 width=542) (actual time=0.085..50.725 rows=1 loops=1)",
+        "        Buffers: shared hit=115",
+        "        ->  Nested Loop  (cost=0.27..189.64 rows=1 width=820) (actual time=0.101..50.369 rows=1 loops=1)",
+        "              Buffers: shared hit=115",
+        "              ->  Seq Scan on ai_kb_chunks  (cost=0.00..181.23 rows=1 width=542) (actual time=0.069..50.335 rows=1 loops=1)",
         "                    Filter: ((lower((((title)::text || ' '::text) || content)) %> 'падключение'::text) AND ((lower(COALESCE(((metadata_json)::jsonb ->> 'visibility_scope'::text), 'global'::text)) <> ALL ('{private,department,department_managers}'::text[])) OR ((lower(COALESCE(((metadata_json)::jsonb ->> 'visibility_scope'::text), 'global'::text)) = 'private'::text) AND ((((metadata_json)::jsonb ->> 'owner_user_id'::text) = '2'::text) OR (lower(COALESCE(((metadata_json)::jsonb ->> 'created_by'::text), ''::text)) = 'bench'::text)))))",
         "                    Rows Removed by Filter: 1006",
-        "                    Buffers: shared hit=73",
-        "              ->  Index Scan using uq_app_ai_kb_documents_article on ai_kb_documents  (cost=0.27..8.29 rows=1 width=420) (actual time=0.017..0.017 rows=1 loops=1)",
-        "                    Index Cond: ((kb_article_id)::text = (ai_kb_chunks.kb_article_id)::text)",
+        "                    Buffers: shared hit=112",
+        "              ->  Index Scan using ai_kb_documents_pkey on ai_kb_documents  (cost=0.27..8.29 rows=1 width=420) (actual time=0.010..0.010 rows=1 loops=1)",
+        "                    Index Cond: ((id)::text = (ai_kb_chunks.document_id)::text)",
         "                    Buffers: shared hit=3",
         "Planning:",
         "  Buffers: shared hit=1",
-        "Planning Time: 3.533 ms",
-        "Execution Time: 50.808 ms"
+        "Planning Time: 3.502 ms",
+        "Execution Time: 50.398 ms"
       ]
     },
     {
@@ -285,27 +277,27 @@
       "uses_fts_index": false,
       "uses_trgm_index": false,
       "has_seq_scan": true,
-      "execution_time_ms": 15.791,
+      "execution_time_ms": 15.612,
       "plan_lines": [
-        "Limit  (cost=150.64..150.64 rows=1 width=848) (actual time=15.766..15.768 rows=1 loops=1)",
-        "  Buffers: shared hit=76",
-        "  ->  Sort  (cost=150.64..150.64 rows=1 width=848) (actual time=15.766..15.766 rows=1 loops=1)",
+        "Limit  (cost=189.64..189.64 rows=1 width=848) (actual time=15.590..15.591 rows=1 loops=1)",
+        "  Buffers: shared hit=115",
+        "  ->  Sort  (cost=189.64..189.64 rows=1 width=848) (actual time=15.589..15.590 rows=1 loops=1)",
         "        Sort Key: ai_kb_chunks.updated_at DESC, ai_kb_chunks.chunk_index",
         "        Sort Method: quicksort  Memory: 25kB",
-        "        Buffers: shared hit=76",
-        "        ->  Nested Loop  (cost=0.27..150.63 rows=1 width=848) (actual time=0.073..15.759 rows=1 loops=1)",
-        "              Buffers: shared hit=76",
-        "              ->  Seq Scan on ai_kb_chunks  (cost=0.00..142.23 rows=1 width=542) (actual time=0.053..15.738 rows=1 loops=1)",
+        "        Buffers: shared hit=115",
+        "        ->  Nested Loop  (cost=0.27..189.63 rows=1 width=848) (actual time=0.061..15.585 rows=1 loops=1)",
+        "              Buffers: shared hit=115",
+        "              ->  Seq Scan on ai_kb_chunks  (cost=0.00..181.23 rows=1 width=542) (actual time=0.048..15.571 rows=1 loops=1)",
         "                    Filter: ((lower((((title)::text || ' '::text) || content)) ~ '(^|[^0-9A-Za-zА-Яа-яЁё_-])инв\\-88123([^0-9A-Za-zА-Яа-яЁё_-]|$)'::text) AND ((lower(COALESCE(((metadata_json)::jsonb ->> 'visibility_scope'::text), 'global'::text)) <> ALL ('{private,department,department_managers}'::text[])) OR ((lower(COALESCE(((metadata_json)::jsonb ->> 'visibility_scope'::text), 'global'::text)) = 'private'::text) AND ((((metadata_json)::jsonb ->> 'owner_user_id'::text) = '2'::text) OR (lower(COALESCE(((metadata_json)::jsonb ->> 'created_by'::text), ''::text)) = 'bench'::text)))))",
         "                    Rows Removed by Filter: 1006",
-        "                    Buffers: shared hit=73",
-        "              ->  Index Scan using uq_app_ai_kb_documents_article on ai_kb_documents  (cost=0.27..8.29 rows=1 width=420) (actual time=0.019..0.019 rows=1 loops=1)",
-        "                    Index Cond: ((kb_article_id)::text = (ai_kb_chunks.kb_article_id)::text)",
+        "                    Buffers: shared hit=112",
+        "              ->  Index Scan using ai_kb_documents_pkey on ai_kb_documents  (cost=0.27..8.29 rows=1 width=420) (actual time=0.011..0.011 rows=1 loops=1)",
+        "                    Index Cond: ((id)::text = (ai_kb_chunks.document_id)::text)",
         "                    Buffers: shared hit=3",
         "Planning:",
         "  Buffers: shared hit=1",
-        "Planning Time: 0.599 ms",
-        "Execution Time: 15.791 ms"
+        "Planning Time: 0.574 ms",
+        "Execution Time: 15.612 ms"
       ]
     }
   ],

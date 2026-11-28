@@ -148,12 +148,13 @@ def test_postgres_fts_statement_uses_index_matching_literals():
     )
 
     runtime_compiled = str(statement.compile(dialect=postgresql.dialect()))
-    assert "app.ai_kb_chunks.title || ' ' || app.ai_kb_chunks.content" in runtime_compiled
+    assert "search_vector" in runtime_compiled
+    assert "to_tsvector" not in runtime_compiled
     assert "coalesce(app.ai_kb_chunks.title" not in runtime_compiled
 
     compiled = str(statement.compile(dialect=postgresql.dialect(), compile_kwargs={"literal_binds": True}))
 
-    assert "to_tsvector('russian', app.ai_kb_chunks.title || ' ' || app.ai_kb_chunks.content)" in compiled
+    assert "search_vector" in compiled
     assert "plainto_tsquery('russian', 'vpn access')" in compiled
     assert "CAST(app.ai_kb_chunks.metadata_json AS JSONB) ->> 'category'" in compiled
     assert "visibility_scope" in compiled
@@ -188,10 +189,10 @@ def test_ai_kb_hybrid_search_migration_creates_matching_indexes():
 
     assert 'revision = "20261129_0187"' in source
     assert 'down_revision = "20261128_0186"' in source
-    assert "to_tsvector('russian', title || ' ' || content)" in source
+    assert "GENERATED ALWAYS AS (to_tsvector('russian', title || ' ' || content)) STORED" in source
     assert "lower(title || ' ' || content) gin_trgm_ops" in source
     assert "CREATE EXTENSION IF NOT EXISTS pg_trgm" in source
-    assert "ix_app_ai_kb_chunks_fts_russian" in source
+    assert "ix_app_ai_kb_chunks_search_vector_fts" in source
     assert "ix_app_ai_kb_chunks_trgm_lower" in source
 
 

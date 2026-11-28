@@ -209,8 +209,12 @@ def main() -> int:
         with engine.begin() as conn:
             conn.execute(sa.text("CREATE EXTENSION IF NOT EXISTS pg_trgm"))
             conn.execute(sa.text(
-                "CREATE INDEX IF NOT EXISTS ix_app_ai_kb_chunks_fts_russian "
-                "ON app.ai_kb_chunks USING GIN (to_tsvector('russian', title || ' ' || content))"
+                "ALTER TABLE app.ai_kb_chunks ADD COLUMN IF NOT EXISTS search_vector tsvector "
+                "GENERATED ALWAYS AS (to_tsvector('russian', title || ' ' || content)) STORED"
+            ))
+            conn.execute(sa.text(
+                "CREATE INDEX IF NOT EXISTS ix_app_ai_kb_chunks_search_vector_fts "
+                "ON app.ai_kb_chunks USING GIN (search_vector)"
             ))
             conn.execute(sa.text(
                 "CREATE INDEX IF NOT EXISTS ix_app_ai_kb_chunks_trgm_lower "

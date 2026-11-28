@@ -1,9 +1,9 @@
 """Hybrid Russian FTS and trigram indexes for AI KB chunks.
 
-The existing simple FTS index remains in place for rollback/compatibility.
-These expression indexes intentionally match the SQL shapes used by
-backend.ai_chat.retrieval_interface; changing either side without the other
-can silently degrade retrieval back to sequential scans.
+The FTS side uses a stored generated tsvector column. Ranking with ts_rank over
+that column is materially cheaper than recomputing tsvector values and evaluating
+cover-density rank for every broad-query candidate. The existing simple FTS index
+remains in place for rollback/compatibility.
 """
 
 from alembic import op
@@ -14,7 +14,8 @@ down_revision = "20261128_0186"
 branch_labels = None
 depends_on = None
 
-FTS_INDEX_NAME = "ix_app_ai_kb_chunks_fts_russian"
+FTS_INDEX_NAME = "ix_app_ai_kb_chunks_search_vector_fts"
+LEGACY_FTS_INDEX_NAME = "ix_app_ai_kb_chunks_fts_russian"
 TRGM_INDEX_NAME = "ix_app_ai_kb_chunks_trgm_lower"
 
 
@@ -66,27 +67,65 @@ def _validate_existing_index(name: str, definition_info, *, required: tuple[str,
         )
 
 
+def _search_vector_column_info() -> tuple[str, str, str] | None:
+    row = op.get_bind().execute(
+        sa.text(
+            "SELECT t.typname, a.attgenerated, coalesce(pg_get_expr(d.adbin, d.adrelid), '') AS expression "
+            "FROM pg_attribute a "
+            "JOIN pg_class c ON c.oid = a.attrelid AND c.relname = 'ai_kb_chunks' "
+            "JOIN pg_namespace n ON n.oid = c.relnamespace AND n.nspname = 'app' "
+            "JOIN pg_type t ON t.oid = a.atttypid "
+            "LEFT JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum "
+            "WHERE a.attname = 'search_vector' AND NOT a.attisdropped"
+        )
+    ).first()
+    if row is None:
+        return None
+    return (str(row.typname or ""), str(row.attgenerated or ""), str(row.expression or ""))
+
+
+def _ensure_search_vector_column() -> None:
+    info = _search_vector_column_info()
+    if info is None:
+        op.execute(
+            """
+            ALTER TABLE app.ai_kb_chunks
+            ADD COLUMN search_vector tsvector
+            GENERATED ALWAYS AS (to_tsvector('russian', title || ' ' || content)) STORED
+            """
+        )
+        return
+    typname, generated, expression = info
+    normalized = " ".join(expression.lower().split())
+    expected_fragments = ("to_tsvector('russian'", "title", "' '", "content")
+    if typname != "tsvector" or generated != "s" or any(fragment not in normalized for fragment in expected_fragments):
+        raise RuntimeError(
+            "Existing app.ai_kb_chunks.search_vector does not match the expected stored generated "
+            "Russian tsvector definition; resolve the conflict manually"
+        )
+
+
 def upgrade() -> None:
     if _scope() == "chat" or not _is_postgres():
         return
     if not sa.inspect(op.get_bind()).has_table("ai_kb_chunks", schema="app"):
         return
+    _ensure_search_vector_column()
+    op.execute(f"DROP INDEX IF EXISTS app.{LEGACY_FTS_INDEX_NAME}")
     existing = _index_definitions("app", "ai_kb_chunks")
     if FTS_INDEX_NAME in existing:
         _validate_existing_index(
             FTS_INDEX_NAME,
             existing[FTS_INDEX_NAME],
-            required=("using gin", "to_tsvector('russian'::regconfig", "title", "' '::text", "content"),
-            forbidden=("coalesce(", " where "),
+            required=("using gin", "search_vector"),
+            forbidden=("to_tsvector(", " where "),
         )
     else:
         op.execute(
             f"""
             CREATE INDEX {FTS_INDEX_NAME}
             ON app.ai_kb_chunks
-            USING GIN (
-                to_tsvector('russian', title || ' ' || content)
-            )
+            USING GIN (search_vector)
             """
         )
     if TRGM_INDEX_NAME in existing:
@@ -114,4 +153,4 @@ def downgrade() -> None:
         return
     op.execute(f"DROP INDEX IF EXISTS app.{TRGM_INDEX_NAME}")
     op.execute(f"DROP INDEX IF EXISTS app.{FTS_INDEX_NAME}")
-
+    op.execute("ALTER TABLE app.ai_kb_chunks DROP COLUMN IF EXISTS search_vector")

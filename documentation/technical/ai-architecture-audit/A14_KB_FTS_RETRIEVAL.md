@@ -27,17 +27,17 @@ Before this change:
 4. pg_trgm per-token word-similarity fallback for typos and morphology outliers;
 5. Python scanner only when PostgreSQL/FTS is unavailable, disabled, or errors.
 
-Russian stopwords are removed from fallback coverage by asking PostgreSQL itself which raw tokens produce a non-empty Russian `tsvector`. This avoids counting words such as `что`, `если`, `как`, and `не` in the coverage denominator. Coverage is adaptive: `n-1` meaningful tokens for up to three tokens, `n-2` for longer natural-language queries, always at least one. The coverage constraint is encoded directly as a bounded Boolean `tsquery` over token combinations rather than as repeated per-token `to_tsvector` expressions. With the 12-token cap this is at most 66 combinations; PostgreSQL can use the GIN FTS index for the resulting BitmapOr/BitmapAnd shape, avoiding the multi-hundred-millisecond sequential fallback plan observed in the first implementation prototype.
+Russian stopwords are removed from fallback coverage by asking PostgreSQL itself which raw tokens produce a non-empty Russian `tsvector`. This avoids counting words such as `что`, `если`, `как`, and `не` in the coverage denominator. Coverage is adaptive: `n-1` meaningful tokens for up to three tokens, `n-2` for longer natural-language queries, always at least one. The coverage constraint is encoded directly as a bounded Boolean `tsquery` over token combinations rather than as repeated per-token `to_tsvector` expressions. With the 12-token cap this is at most 66 combinations. Cost decomposition showed that the original cover-density ranking over a recomputed `to_tsvector` dominated broad-query latency; the implementation now uses the stored generated `search_vector` column and plain `ts_rank` for strict/bounded FTS stages.
 
 Exact identifiers are constrained by boundary-aware literal matching. This intentionally prevents fuzzy or prefix cross-matching of nearby inventory numbers such as `88123`, `88124`, and `881234`; a wrong inventory number is safer as a miss than as a confident fuzzy hit.
 
-The runtime document expression is exactly:
+The stored generated vector is exactly:
 
 ```sql
-title || ' ' || content
+search_vector tsvector GENERATED ALWAYS AS (to_tsvector('russian', title || ' ' || content)) STORED
 ```
 
-Both columns are non-null in the schema. Removing `coalesce(...)` avoids expression-index mismatch caused by SQLAlchemy bind parameters and generic plans.
+Both source columns are non-null in the schema. The generated column is migration-owned PostgreSQL DDL; the portable ORM model deliberately does not expose it because SQLite remains the Python-scorer fallback.
 
 The trigram predicate uses the indexable commutator shape:
 
@@ -59,7 +59,7 @@ Otherwise the existing Python scanner remains in force. This is the intended rol
 
 Template-document retrieval deliberately remains on the Python scoring contract. The first prototype attempt to use PostgreSQL for templates was rejected in review because raw `ts_rank_cd`/`word_similarity` scores are incompatible with the existing integer auto-send confidence contract (`12/+8`). Fuzzy template recall must not weaken the safety of file auto-delivery; a separate calibrated scoring design is required before PostgreSQL template retrieval is enabled.
 
-Retrieval payloads now expose `match_stage` and `score_unit` alongside the raw score. PostgreSQL article units are explicit (`postgres_ts_rank_cd_v1`, `postgres_word_similarity_sum_v1`, or `exact_identifier_constant_v1`); Python fallback and template scores use separate explicit units. Scores remain ordering/debug signals, not portable confidence values, and template auto-send continues to use only `template_integer_confidence_v1`.
+Retrieval payloads now expose `match_stage` and `score_unit` alongside the raw score. PostgreSQL article units are explicit (`postgres_ts_rank_v1`, `postgres_word_similarity_sum_v1`, or `exact_identifier_constant_v1`); Python fallback and template scores use separate explicit units. Scores remain ordering/debug signals, not portable confidence values, and template auto-send continues to use only `template_integer_confidence_v1`.
 
 ## ACL design
 
@@ -83,9 +83,10 @@ The indexed article text now includes tags, and `_KB_INDEX_LAYOUT_VERSION` is `3
 
 ## Migration
 
-`20261129_0187_ai_kb_hybrid_search_indexes` adds PostgreSQL-only indexes:
+`20261129_0187_ai_kb_hybrid_search_indexes` adds PostgreSQL-only generated ranking input and indexes:
 
-- `ix_app_ai_kb_chunks_fts_russian` on `to_tsvector('russian', title || ' ' || content)`;
+- `app.ai_kb_chunks.search_vector` as a stored generated Russian `tsvector`;
+- `ix_app_ai_kb_chunks_search_vector_fts` on `search_vector`;
 - `ix_app_ai_kb_chunks_trgm_lower` on `lower(title || ' ' || content) gin_trgm_ops`.
 
 The existing simple index is left intact for rollback/compatibility. SQLite and chat-only scoped runs are no-ops. `pg_trgm` is created with `CREATE EXTENSION IF NOT EXISTS`, consistent with existing PostgreSQL migrations. If an index with the same name already exists but has an incompatible definition, the migration fails explicitly instead of silently reusing it.
@@ -104,7 +105,7 @@ Latest focused gates on this branch:
 - fixed synthetic implementation benchmark `a14-artifacts/a14_retrieval_bench.py`, 1007 rows, 9 predeclared cases, 9 repeats/case: PostgreSQL hybrid **Hit@1/Hit@3 1.0**, zero false-positive negative control, avg **20.108 ms** with the benchmark's in-memory authoritative-state stub; Python fallback **Hit@1/Hit@3 0.75**, zero false-positive negative control, avg **28.493 ms**. This does **not** measure the production-shaped cost of `kb_service.get_articles_by_ids`, which rereads the KB collection. Runtime plans in `a14_retrieval_bench_result.json` used the FTS GIN index without sequential scan for strict FTS (**0.781 ms**) and bounded Boolean coverage (**1.852 ms**). The first pilot corpus was rejected because filler rows for «Сетевой диск» also contained the target word «Подключение», making the typo case ambiguous; the corpus was corrected before accepting the final result. This remains small synthetic evidence, not production sizing.
 - larger synthetic planner probe `a14-artifacts/a14_planner_probe.py`, 50,000 chunk rows on isolated PostgreSQL: exact identifier regex used the trigram GIN through PostgreSQL's regex trigram extraction without sequential scan (**1.091 ms**); rare typo `%>` fallback also used the trigram GIN without sequential scan (**1.793 ms**). A redundant LIKE prefilter was measured and rejected (**1.540 ms**, no benefit). Therefore the planner strategy is to keep the existing expression GIN index and indexable regex/`%>` shapes, not to force `enable_seqscan` or add schema/index complexity. Small-table sequential scans are planner-rational and are not by themselves defects.
 - authoritative KB revalidation benchmark `a14-artifacts/a14_authoritative_revalidation_bench.py`, synthetic articles only on local isolated PostgreSQL, 30 repeats after 5 warmups: before remediation, `get_articles_by_ids` reread/deserialized the full collection regardless of batch size (5,000 articles: batch 1/5/10 avg **239.223/236.884/236.341 ms**, p95 **328.217/329.316/326.322 ms**). After version-aware reuse, cache-warm batch 1/5/10 averaged **3.598/3.663/4.004 ms** (p95 **3.826/3.944/4.689 ms**), while single-shot cold lookups remained full-collection reads (**297.682/143.772/207.332 ms** in this run). Raw artifacts: `a14_authoritative_revalidation_bench_before_cache.json` and `a14_authoritative_revalidation_bench_result.json`. This is local synthetic evidence only, not production proof.
-- concurrency/memory probe `a14-artifacts/a14_concurrency_memory_probe.py`, synthetic 5,000 articles producing 35,000 chunks on isolated local PostgreSQL, 96 mixed operations per level: index sync **21.91s**, FTS index build **7.79s**, trigram index build **11.88s**, cold first authoritative warm lookup **545.304 ms**, RSS delta after cache warm **31.152 MiB**. End-to-end adapter latency was not production-acceptable for the common broad-query mix: concurrency 1/4/8 throughput **0.362/1.343/1.913 ops/s**, p95 **5849.222/5772.134/7991.296 ms**. This is a negative performance result and blocks production enablement until the broad-query/ACL ordering and ranking cost are remediated. Raw artifact: `a14_concurrency_memory_probe_result.json`.
+- concurrency/memory probe `a14-artifacts/a14_concurrency_memory_probe.py`, synthetic 5,000 articles producing 35,000 chunks on isolated local PostgreSQL, 96 mixed operations per level. Before remediation the common broad-query mix was not production-acceptable: concurrency 1/4/8 throughput **0.362/1.343/1.913 ops/s**, p95 **5849.222/5772.134/7991.296 ms**. Cost decomposition showed 100% coverage-match selectivity in the adversarial corpus and that `ts_rank_cd` plus repeated `to_tsvector` computation dominated cost; at 1,500 matched chunks the original shape averaged **1939 ms**, while stored `search_vector` + plain `ts_rank` averaged **11.675 ms**. After remediation on the same 35,000-chunk probe shape: index sync **22.38s**, cold first authoritative warm lookup **569.128 ms**, RSS delta after cache warm **32.805 MiB**, concurrency 1/4/8 throughput **5.172/18.554/51.438 ops/s**, p95 **504.522/515.820/528.472 ms**. This is a 14x/14x/27x throughput improvement and closes the specific broad-query regression locally, but the remaining p95 tail is dominated by non-broad fallback stages and still requires production-like review. Raw artifacts: `a14_concurrency_memory_probe_result.json`, `a14_cost_decomposition_probe_result.json`.
 
 ## Remaining limits and non-goals
 
@@ -112,7 +113,7 @@ Latest focused gates on this branch:
 - The staged pipeline stops at the first stage with hits; it does not merge strict and fallback result sets.
 - Authoritative revalidation is fail-closed and now uses version-aware reuse when the store provides a strong document marker. Probe failure bypasses cache; identical rewrites invalidate through row count plus monotonic row id; caller-visible rows are detached. Cold reads still cost a full collection load after each write, parsed-cache memory per worker is not yet measured, and production-distribution latency/concurrency evidence is still required before enablement.
 - `%>` candidate generation and coverage now use the same database `pg_trgm.word_similarity_threshold` GUC, avoiding the previous hard-coded divergence; production GUC evidence is still required before enablement.
-- The 50,000-row planner probe uses a uniform synthetic corpus, not production data. The newer mixed-distribution concurrency probe exposed a production-blocking broad-query cost profile: common natural-language queries fall through to `bounded_or` and cost multiple seconds at 35,000 chunks. Before enablement, the broad-query/ACL/ranking design must be remediated and `EXPLAIN (ANALYZE, BUFFERS)` repeated in an approved production-like contour with realistic content distribution, table size, cache state, and concurrency.
+- The 50,000-row planner probe uses a uniform synthetic corpus, not production data. The newer mixed-distribution concurrency probe exposed and then locally remediated the broad `bounded_or` ranking-cost profile through stored `search_vector` plus plain `ts_rank`. The residual latency tail is dominated by trigram/exact-identifier fallback paths, not by the remediated broad-query stage. Before enablement, `EXPLAIN (ANALYZE, BUFFERS)` must still be repeated in an approved production-like contour with realistic content distribution, table size, cache state, concurrency, generated-column write amplification, and migration lock/space cost.
 - No production deployment, production migration, production data, or paid provider calls were used.
 
 These are prototype gates, not production GO evidence.
