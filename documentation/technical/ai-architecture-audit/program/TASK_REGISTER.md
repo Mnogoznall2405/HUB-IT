@@ -48,7 +48,7 @@
 
 | ID | Приоритет | Задача | Доказательная база | Статус | Следующий шаг |
 | --- | --- | --- | --- | --- | --- |
-| INFRA-001 | P0 | Voice runtime/migration DDL ownership | fresh-chain failure воспроизведён: `20260927_0002` падал с `DuplicateTable share_links` из-за current-metadata `create_all` в runtime и migration `0001`; исправление в main-based branch `fix/voice-runtime-migrations` `fa0b8625` | REMEDIATED IN BRANCH / release-gated | создать PR вручную или через GitHub UI (`gh` отсутствует локально); до merge owner/DBA read-only inventory `voice.alembic_version` и schema shape по окружениям |
+| INFRA-001 | P0 | Voice runtime/migration DDL ownership | fresh-chain failure воспроизведён: `20260927_0002` падал с `DuplicateTable share_links` из-за current-metadata `create_all` в runtime и migration `0001`; исправление в main-based branch `fix/voice-runtime-migrations` `fa0b8625` | REMEDIATED IN BRANCH / release-gated | draft PR #108 создан; до merge owner/DBA read-only inventory `voice.alembic_version` и schema shape по окружениям |
 
 ## A15–A24 — зарегистрированные тематические этапы
 
