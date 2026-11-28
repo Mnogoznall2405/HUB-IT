@@ -9,7 +9,7 @@
 | Управляющий PR | PR #107, draft, documentation-only | ветка `docs/ai-assistant-a11-a24-roadmap` |
 | A11 Release Candidate | PR #105 обновлён review fixes, benchmark pack, recovery proof и characterization fix | head `cae317fd` |
 | A11 verdict | **BLOCKED / NO-GO для production merge** | нет full frozen eval на exact final SHA; нет подтверждённого бюджета; не решены routing/watchdog production flags |
-| A14 prototype | Dependent thematic branch `feat/a14-kb-fts-retrieval` pushed, base A11 `cae317fd` | head `e098c207`; hardened ACL-aware hybrid FTS/pg_trgm prototype behind `AI_KB_PG_HYBRID_FTS_ENABLED=0` default; не merge-ready до production-distribution evidence и A11 closure |
+| A14 prototype | Dependent thematic branch eat/a14-kb-fts-retrieval pushed, base A11 cae317fd | head fee75c7; mixed 35k-chunk concurrency probe exposed production-blocking broad-query latency; prototype remains behind AI_KB_PG_HYBRID_FTS_ENABLED=0 default and is not merge-ready |
 | Voice migration infra | Independent main-based branch `fix/voice-runtime-migrations` pushed | head `fa0b8625`; Alembic DDL ownership + integrity gate remediated, 13/13 local disposable-PG tests passed; draft PR #108 created; release-gated on owner/DBA environment inventory |
 | Dependency CI infra | Independent main-based branch `fix/pillow-constraint` pushed | head `fcd06370`; draft PR #109 green with backend gate actually executed; fixes Pillow constraint, dependency-file CI classification/cache key, explicit test env, stale migration assertion, and missing ldap3 declaration |
 | A12/A13/A15+ | Implementation PR не начаты | независимый non-paid OSS-01 baseline завершён; остальные этапы только design/eval preparation |
