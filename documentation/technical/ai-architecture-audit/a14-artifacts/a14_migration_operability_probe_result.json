@@ -1,0 +1,203 @@
+{
+  "schema": "a14migopsbdd62f1f67",
+  "docs": 5000,
+  "write_docs_per_batch": 10,
+  "write_repeats": 3,
+  "update_rows_per_batch": 350,
+  "limits": [
+    "synthetic repetitive corpus, not production data",
+    "single local PostgreSQL instance",
+    "WAL bytes include possible background noise but measure one operation at a time",
+    "lock probes measure one writer only, not full production concurrency"
+  ],
+  "seed": {
+    "elapsed_sec": 1.594,
+    "chunks": 30002
+  },
+  "sizes_before": {
+    "total_bytes": 24207360,
+    "heap_bytes": 22945792,
+    "indexes_bytes": 1228800
+  },
+  "writes_before": {
+    "insert_avg_ms": 6.104,
+    "insert_samples_ms": [
+      6.157,
+      5.005,
+      7.15
+    ],
+    "insert_avg_wal_bytes": 70192.0,
+    "insert_wal_bytes": [
+      82496,
+      58608,
+      69472
+    ],
+    "insert_rows": {
+      "docs": 10,
+      "chunks": 60
+    },
+    "update_avg_ms": 15.155,
+    "update_samples_ms": [
+      15.92,
+      14.541,
+      15.004
+    ],
+    "update_avg_wal_bytes": 407922.7,
+    "update_wal_bytes": [
+      553800,
+      333280,
+      336688
+    ],
+    "update_rows": {
+      "rows": 350
+    }
+  },
+  "sizes_after_generated_column": {
+    "total_bytes": 42663936,
+    "heap_bytes": 41418752,
+    "indexes_bytes": 1236992
+  },
+  "sizes_after_fts_index": {
+    "total_bytes": 44343296,
+    "heap_bytes": 41418752,
+    "indexes_bytes": 2916352
+  },
+  "sizes_after_trgm_index": {
+    "total_bytes": 53911552,
+    "heap_bytes": 41418752,
+    "indexes_bytes": 12484608
+  },
+  "migration_steps": [
+    {
+      "label": "add_generated_column",
+      "elapsed_ms": 7687.766,
+      "wal_bytes": 40578648,
+      "value": {
+        "rowcount": -1
+      }
+    },
+    {
+      "label": "create_fts_index",
+      "elapsed_ms": 233.835,
+      "wal_bytes": 891408,
+      "value": {
+        "rowcount": -1
+      }
+    },
+    {
+      "label": "create_trgm_index",
+      "elapsed_ms": 11581.031,
+      "wal_bytes": 5472272,
+      "value": {
+        "rowcount": -1
+      }
+    },
+    {
+      "label": "analyze_chunks",
+      "elapsed_ms": 4011.777,
+      "wal_bytes": 18064,
+      "value": {
+        "rowcount": -1
+      }
+    }
+  ],
+  "writes_after": {
+    "insert_avg_ms": 60.776,
+    "insert_samples_ms": [
+      50.917,
+      83.997,
+      47.414
+    ],
+    "insert_avg_wal_bytes": 245480.0,
+    "insert_wal_bytes": [
+      252880,
+      241920,
+      241640
+    ],
+    "insert_rows": {
+      "docs": 10,
+      "chunks": 60
+    },
+    "update_avg_ms": 256.022,
+    "update_samples_ms": [
+      254.294,
+      257.653,
+      256.118
+    ],
+    "update_avg_wal_bytes": 1540728.0,
+    "update_wal_bytes": [
+      1541160,
+      1543392,
+      1537632
+    ],
+    "update_rows": {
+      "rows": 350
+    }
+  },
+  "write_ratios": {
+    "insert_avg_after_before": 9.957,
+    "update_avg_after_before": 16.894,
+    "insert_wal_after_before": 3.497,
+    "update_wal_after_before": 3.777
+  },
+  "downgrade_steps": [
+    {
+      "label": "drop_trgm_index",
+      "elapsed_ms": 9.487,
+      "wal_bytes": 800,
+      "value": {
+        "rowcount": -1
+      }
+    },
+    {
+      "label": "drop_fts_index",
+      "elapsed_ms": 1.982,
+      "wal_bytes": 536,
+      "value": {
+        "rowcount": -1
+      }
+    },
+    {
+      "label": "drop_generated_column",
+      "elapsed_ms": 1.144,
+      "wal_bytes": 1064,
+      "value": {
+        "rowcount": -1
+      }
+    }
+  ],
+  "sizes_after_downgrade": {
+    "total_bytes": 44457984,
+    "heap_bytes": 43147264,
+    "indexes_bytes": 1269760
+  },
+  "lock_probes": [
+    {
+      "label": "alter_add_generated_column_blocks_writer",
+      "writer_delay_sec": 0.2,
+      "ddl_elapsed_ms": 7791.486,
+      "writer_elapsed_ms": 7591.5,
+      "ddl_finished": true
+    },
+    {
+      "label": "create_fts_index_blocks_writer",
+      "writer_delay_sec": 0.05,
+      "ddl_elapsed_ms": 249.958,
+      "writer_elapsed_ms": 216.711,
+      "ddl_finished": true
+    },
+    {
+      "label": "create_trgm_index_blocks_writer",
+      "writer_delay_sec": 0.1,
+      "ddl_elapsed_ms": 11473.505,
+      "writer_elapsed_ms": 11409.501,
+      "ddl_finished": true
+    }
+  ],
+  "sizes_final": {
+    "total_bytes": 54484992,
+    "heap_bytes": 41943040,
+    "indexes_bytes": 12533760
+  },
+  "total_elapsed_sec": 46.506
+}
