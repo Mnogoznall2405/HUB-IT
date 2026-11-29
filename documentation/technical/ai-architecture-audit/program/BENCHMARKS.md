@@ -293,3 +293,21 @@ Verification at final head:
 5. Focused differential review of the ranking diff found no critical/high ACL/security regression, but documented representative-quality and migration operability residuals.
 
 **Limits:** crafted tiny ranking corpus and skewed synthetic performance corpus only; no production data, no production migration, no production-like cache/lock/write-amplification measurement, no multi-worker contention, no representative independent relevance corpus, no paid/provider calls. A14 remains prototype/review, not production GO.
+
+## B-015 — A14 prepared-statement tsquery remediation
+
+**Status:** LOCAL SYNTHETIC PROTOTYPE EVIDENCE; not production quality acceptance or production GO.
+
+Branch: `feat/a14-kb-fts-retrieval` head `0c044164`, dependent on A11 `cae317fd`. Artifacts in the implementation branch: `a14_concurrency_query_breakdown_result.json`, `a14_actual_shape_explain_result.json`, `a14_concurrency_memory_probe_result.json`, `a14_retrieval_bench_result.json`, `a14_prepared_tsquery_diff_review.md`.
+
+Root-cause evidence: query-level breakdown first isolated the residual p95 tail to broad `bounded_or`, not trigram. A retained actual-shape synthetic database then showed a prepared-statement transition: the first five custom-plan executions of a simplified broad query took about **21-28 ms**, while execution six and later took **457-460 ms**. The generic plan kept parameterized complex `to_tsquery(..., $1)` in the index condition/recheck/rank expressions and repeatedly evaluated it while ranking **3,501** matching chunks. Scalar subqueries forced InitPlan evaluation; the same prepared shape remained about **20-22 ms** after the generic-plan transition.
+
+Verification after implementation:
+
+1. Expanded focused gate — **154 passed**.
+2. Fixed small synthetic benchmark — PostgreSQL Hit@1/Hit@3 **1.0**, zero false-positive negative control, avg **19.979 ms**; Python fallback Hit@1/Hit@3 **0.75**, zero false-positive negative control, avg **30.6 ms**.
+3. Same-shape concurrency/memory probe, 5,000 articles / 35,000 chunks / 96 mixed operations per level — throughput **27.197/81.332/107.451 ops/s** at concurrency 1/4/8; p95 **59.684/77.194/111.033 ms**; cold first authoritative warm lookup **572.196 ms**; RSS delta after cache warm **29.426 MiB**. Immediately preceding weighted-rank prototype evidence was throughput **5.228/18.726/45.224 ops/s** and p95 **499.684/504.412/521.323 ms**.
+4. Runtime actual-shape `EXPLAIN` uses the FTS GIN index and scalar InitPlan tsquery evaluation; no ACL/ranking-contract semantics were intentionally changed.
+5. Focused differential review found no critical/high fail-open in the small diff. ACL, authoritative revalidation, exact hash checks, parameterized query construction, template contract, feature flag, and rollback path were not weakened.
+
+**Limits:** synthetic skewed corpus, single local PostgreSQL instance, threaded single-process probe, no production data, no production migration, no production-like cache/lock/write-amplification measurement, no multi-worker contention, no representative independent relevance corpus, no paid/provider calls. Broad queries still rank thousands of matching chunks; production-distribution evidence remains required. A14 remains prototype/review, not production GO.

@@ -15,7 +15,7 @@
 
 **Upstream:** PostgreSQL documentation FTS и pg_trgm.
 
-**Статус:** BASELINE DONE; dependent implementation PROTOTYPE pushed in `feat/a14-kb-fts-retrieval` head `e7b4ddfb`. Hardened local gates, migration rehearsal, small fixed benchmark, authoritative ACL revalidation и same-shape 35k-chunk concurrency probe passed locally; broad-query ranking cost remediated through stored weighted `search_vector` + normalized `ts_rank`. Representative quality acceptance, production-like distribution evidence, migration lock/space/write amplification, cold-read/memory cost и attachment immutability remain mandatory; prototype не merge-ready.
+**Статус:** BASELINE DONE; dependent implementation PROTOTYPE pushed in `feat/a14-kb-fts-retrieval` head `0c044164`. Hardened local gates, migration rehearsal, small fixed benchmark, authoritative ACL revalidation и same-shape 35k-chunk concurrency probe passed locally; broad-query ranking cost remediated through stored weighted `search_vector` + normalized `ts_rank`, and the prepared-statement generic-plan latency cliff was remediated through scalar-subquery InitPlan tsquery evaluation. Representative quality acceptance, production-like distribution evidence, migration lock/space/write amplification, cold-read/memory cost и attachment immutability remain mandatory; prototype не merge-ready.
 
 **Реальная проблема:** русский поиск KB должен работать по смыслу/словоформам/опечаткам, не только точному совпадению; старая A2 задача не считается закрытой без PG-backed proof. Дополнительно текущий A11 retrieval разделён: Python fallback сканирует все chunks, а существующий PostgreSQL FTS adapter использует `'simple'` и применяет ACL после `LIMIT`.
 
@@ -29,7 +29,7 @@
 
 **Rollback:** retrieval feature flag/default-off config; не использовать новый индекс/конфигурацию; revert migration/config, если изменение войдёт в схему.
 
-**Решение:** CONDITIONAL GO for dependent prototype only: PostgreSQL FTS + pg_trgm остаётся первым кандидатом A14 без новых сервисов. Prototype подтверждает implementability и local broad-query remediation, но перед merge требуются independent human review of the final diff, representative independent relevance corpus, production-like EXPLAIN/concurrency/memory contour, migration operability evidence и coordination после A11. No production decision.
+**Решение:** CONDITIONAL GO for dependent prototype only: PostgreSQL FTS + pg_trgm остаётся первым кандидатом A14 без новых сервисов. Prototype подтверждает implementability, local broad-query remediation and prepared-plan stability, но перед merge требуются independent human review of the final diff, representative independent relevance corpus, production-like EXPLAIN/concurrency/memory contour, migration operability evidence и coordination после A11. No production decision.
 
 ## OSS-02 — Promptfoo / A23
 
