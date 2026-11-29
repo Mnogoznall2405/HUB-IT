@@ -703,3 +703,32 @@ def test_kb_template_auto_send_rejects_attachment_that_is_no_longer_primary(monk
 
     assert result is None
     assert calls == {"get_attachment": 0, "send_files": 0}
+
+
+def test_can_auto_send_template_requires_integer_confidence_contract():
+    confident = {
+        "score": 20,
+        "score_unit": "template_integer_confidence_v1",
+    }
+
+    assert service_module._can_auto_send_template([confident]) is True
+    assert service_module._can_auto_send_template([
+        confident,
+        {"score": 4, "score_unit": "template_integer_confidence_v1"},
+    ]) is True
+    assert service_module._can_auto_send_template([
+        {"score": 20, "score_unit": "postgres_ts_rank_weighted_len2_v1"},
+    ]) is False
+    assert service_module._can_auto_send_template([
+        {"score": 20},
+    ]) is False
+    assert service_module._can_auto_send_template([
+        confident,
+        {"score": 4, "score_unit": "postgres_word_similarity_sum_v1"},
+    ]) is False
+    assert service_module._can_auto_send_template([
+        {"score": 20.0, "score_unit": "template_integer_confidence_v1"},
+    ]) is False
+    assert service_module._can_auto_send_template([
+        {"score": True, "score_unit": "template_integer_confidence_v1"},
+    ]) is False

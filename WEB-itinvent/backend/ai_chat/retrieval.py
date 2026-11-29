@@ -21,6 +21,7 @@ from backend.services.kb_service import kb_service
 from backend.services.access_policy_service import VISIBILITY_GLOBAL, can_view_kb_item, normalize_visibility_scope
 
 TOKEN_RE = re.compile(r"[0-9A-Za-zА-Яа-яЁё_]{3,}", flags=re.UNICODE)
+TEMPLATE_INTEGER_CONFIDENCE_UNIT = "template_integer_confidence_v1"
 _KB_INDEX_ADVISORY_LOCK_KEY = 814421010450100001
 logger = logging.getLogger(__name__)
 
@@ -565,7 +566,7 @@ class AiKbRetrievalService:
             hash_by_article[article_id] = str(indexed_hash or "").strip()
             best_by_article[article_id] = {
                 "score": score,
-                "score_unit": "template_integer_confidence_v1",
+                "score_unit": TEMPLATE_INTEGER_CONFIDENCE_UNIT,
                 "match_stage": "python_template_fallback",
                 "article_id": article_id,
                 "title": _normalize_text(metadata.get("title") or row.title),

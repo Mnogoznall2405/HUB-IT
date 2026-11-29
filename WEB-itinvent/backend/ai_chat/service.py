@@ -42,6 +42,7 @@ from backend.ai_chat.employee_comparison import (
 )
 from backend.ai_chat import memory as smart_memory
 from backend.ai_chat.openrouter_client import OpenRouterClientError, openrouter_client
+from backend.ai_chat.retrieval import TEMPLATE_INTEGER_CONFIDENCE_UNIT
 from backend.ai_chat.retrieval_interface import ai_kb_retrieval
 from backend.ai_chat.tool_permissions import filter_tools_for_user
 from shared.llm import jev_client, jev_noul, record_llm_call
@@ -4084,12 +4085,17 @@ def _extract_my_file_deliveries(tool_traces: list[dict[str, Any]] | None) -> lis
 
 def _can_auto_send_template(candidates: list[dict[str, Any]]) -> bool:
     normalized_candidates = [item for item in list(candidates or []) if isinstance(item, dict)]
+    if not normalized_candidates:
+        return False
+    if any(
+        item.get("score_unit") != TEMPLATE_INTEGER_CONFIDENCE_UNIT or type(item.get("score")) is not int
+        for item in normalized_candidates
+    ):
+        return False
     if len(normalized_candidates) == 1:
         return True
-    if len(normalized_candidates) < 2:
-        return False
-    first_score = int(normalized_candidates[0].get("score") or 0)
-    second_score = int(normalized_candidates[1].get("score") or 0)
+    first_score = normalized_candidates[0]["score"]
+    second_score = normalized_candidates[1]["score"]
     return first_score >= 12 and first_score >= (second_score + 8)
 
 
