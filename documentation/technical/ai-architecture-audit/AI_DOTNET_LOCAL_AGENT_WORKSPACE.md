@@ -1,5 +1,8 @@
 # HUB Assistant — .NET Local Agent + отдельное рабочее пространство
 
+> **Новое решение владельца: OpenCode-first.** [AI_OPENCODE_INTEGRATION_ROADMAP.md](AI_OPENCODE_INTEGRATION_ROADMAP.md) — основная директива по runtime и UI. .NET остаётся для broker/document tools; DN3 самостоятельный .NET agent runtime отложен, сначала OpenCode. Python prohibition и остальные DN gates сохраняются.
+
+
 Дата: 29.11.2026. Дополнение к AI_DOCUMENT_FIRST_OSS_ROADMAP.md и AI_HYBRID_DESKTOP_EXECUTION_ROADMAP.md. Настоящая директива имеет приоритет в части технологий рабочих станций, размещения agent runtime и UX. DF0–DF11, HY0–HY8 и A11 release closure сохраняются. PR #107 — документационный штаб, не разрешение на production/merge.
 
 ## 1. Обязательное ограничение организации
