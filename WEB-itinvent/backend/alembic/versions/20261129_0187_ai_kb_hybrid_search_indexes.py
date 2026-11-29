@@ -151,6 +151,8 @@ def upgrade() -> None:
 def downgrade() -> None:
     if _scope() == "chat" or not _is_postgres():
         return
+    if not sa.inspect(op.get_bind()).has_table("ai_kb_chunks", schema="app"):
+        return
     op.execute(f"DROP INDEX IF EXISTS app.{TRGM_INDEX_NAME}")
     op.execute(f"DROP INDEX IF EXISTS app.{FTS_INDEX_NAME}")
     op.execute("ALTER TABLE app.ai_kb_chunks DROP COLUMN IF EXISTS search_vector")

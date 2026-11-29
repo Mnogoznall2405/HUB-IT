@@ -149,6 +149,8 @@ def test_postgres_fts_statement_uses_index_matching_literals():
 
     runtime_compiled = str(statement.compile(dialect=postgresql.dialect()))
     assert "search_vector" in runtime_compiled
+    assert "ts_rank(" in runtime_compiled
+    assert "ts_rank_cd(" not in runtime_compiled
     assert "to_tsvector" not in runtime_compiled
     assert "coalesce(app.ai_kb_chunks.title" not in runtime_compiled
 
