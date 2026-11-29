@@ -40,6 +40,7 @@ import threading
 import time
 from datetime import datetime, timezone
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from bench_budget import (
     BenchSpendGuard,
@@ -112,6 +113,16 @@ if not _args.seed_only:
             "--max-output-tokens and --max-llm-calls caps."
         )
 
+# Isolate benchmark configuration from inherited shell state before installing
+# harness-controlled defaults. Explicit --env values are loaded below; inherited
+# provider/model/routing variables must not silently change the approved paid
+# boundary or the effective model.
+_CONFIG_ENV_PREFIXES = ("AI_", "ROUTERAI_", "OPENROUTER_", "OPENAI_", "JEV_")
+_CONFIG_ENV_KEYS = {"ACT_PARSE_MODEL", "OCR_MODEL", "DOC_CONVERT_MODEL"}
+for _env_key in list(os.environ):
+    if _env_key.startswith(_CONFIG_ENV_PREFIXES) or _env_key in _CONFIG_ENV_KEYS:
+        os.environ.pop(_env_key, None)
+
 TMP = Path(tempfile.mkdtemp(prefix="a9_real_"))
 DB_URL = f"sqlite:///{(TMP / 'real.db').as_posix()}"
 
@@ -128,16 +139,8 @@ os.environ.pop("AI_LLM_CALL_LOG_FILE", None)
 os.environ["AI_SANDBOX_ENABLED"] = "0"
 
 # Load provider/test-contour config only from an explicitly supplied dotenv
-# file (never printed). Inherited shell provider credentials/model endpoints are
-# scrubbed first so the approved provider/account cannot be selected accidentally.
-for _provider_env_key in (
-    "ROUTERAI_API_KEY", "ROUTERAI_BASE_URL", "ROUTERAI_MODEL",
-    "OPENROUTER_API_KEY", "OPENROUTER_BASE_URL", "OPENROUTER_MODEL",
-    "OPENAI_API_KEY", "OPENAI_BASE_URL", "OPENAI_MODEL",
-    "JEV_API_KEY", "JEV_BASE_URL", "JEV_MODEL",
-):
-    os.environ.pop(_provider_env_key, None)
-# Keys already set for the test environment (DB URLs, flags) are not overridden.
+# file (never printed). Keys already set for the test environment (DB URLs,
+# harness-controlled flags) are not overridden.
 _env_file = Path(_args.env) if str(_args.env or "").strip() else None
 _env_loaded = []
 if not _args.seed_only and (_env_file is None or not _env_file.is_file()):
@@ -152,30 +155,18 @@ if _env_file is not None and _env_file.is_file():
             os.environ[_k] = str(_v)
             _env_loaded.append(_k)
 
-if _args.provider == "openrouter":
-    # RouterAI balance exhausted mid-run — fall back to the OpenRouter key
-    # (same gateway code path: key/base_url resolve dynamically per call).
-    for _k in ("ROUTERAI_API_KEY", "ROUTERAI_BASE_URL", "ROUTERAI_MODEL", "OPENAI_API_KEY"):
-        os.environ.pop(_k, None)
-else:
-    # A routerai-approved run must not silently fall back to OpenRouter/OpenAI
-    # credentials; provider/account identity is part of the approved budget.
-    for _k in ("OPENROUTER_API_KEY", "OPENAI_API_KEY"):
-        os.environ.pop(_k, None)
+# Provider/account identity is part of the approved budget. Remove every
+# cross-provider fallback variable, not just keys, so base URLs and model names
+# cannot silently cross the approved boundary either.
+_cross_provider_prefixes = ("ROUTERAI_", "OPENAI_") if _args.provider == "openrouter" else ("OPENROUTER_", "OPENAI_")
+for _env_key in list(os.environ):
+    if _env_key.startswith(_cross_provider_prefixes):
+        os.environ.pop(_env_key, None)
 
-if not _args.seed_only:
-    if _args.provider == "routerai":
-        _expected_host = "routerai.ru"
-        _effective_base = os.environ.get("ROUTERAI_BASE_URL") or "https://routerai.ru/api/v1"
-    else:
-        _expected_host = "openrouter.ai"
-        _effective_base = os.environ.get("OPENROUTER_BASE_URL") or ""
-    if _expected_host not in _effective_base.lower():
-        raise SystemExit(f"Refusing paid benchmark run: {_args.provider} endpoint is missing or mismatched.")
-    if _args.jev == "1":
-        _jev_base = os.environ.get("JEV_BASE_URL") or _effective_base
-        if _expected_host not in _jev_base.lower():
-            raise SystemExit("Refusing paid benchmark run: JEV endpoint does not match the approved provider boundary.")
+_effective_main_base_url = ""
+_effective_jev_base_url = ""
+_effective_chat_model = ""
+_effective_jev_model = ""
 
 # Explicit flag overrides last — they are the point of an A/B run.
 for _kv in _args.flag_overrides:
@@ -195,6 +186,64 @@ import shared.llm.env as llm_env  # noqa: E402
 # Explicit --env values were copied into os.environ above; clear the shared
 # module fallback before any client can resolve credentials through it.
 llm_env.ROOT_ENV.clear()
+
+if not _args.seed_only:
+    def _validate_approved_endpoint(raw_url: str, expected_host: str, label: str) -> str:
+        value = str(raw_url or "").strip().rstrip("/")
+        try:
+            parts = urlsplit(value)
+            port = parts.port
+        except ValueError:
+            raise SystemExit(f"Refusing paid benchmark run: invalid {label} endpoint URL.")
+        if (
+            parts.scheme.lower() != "https"
+            or str(parts.hostname or "").lower() != expected_host
+            or parts.username is not None
+            or parts.password is not None
+            or port is not None
+            or parts.path != "/api/v1"
+            or parts.query
+            or parts.fragment
+        ):
+            raise SystemExit(
+                f"Refusing paid benchmark run: {label} endpoint does not exactly match "
+                f"the approved https://{expected_host}/api/v1 boundary."
+            )
+        return value
+
+    _expected_host = "routerai.ru" if _args.provider == "routerai" else "openrouter.ai"
+    _provider_key_name = "ROUTERAI_API_KEY" if _args.provider == "routerai" else "OPENROUTER_API_KEY"
+    _provider_base_name = "ROUTERAI_BASE_URL" if _args.provider == "routerai" else "OPENROUTER_BASE_URL"
+    if not str(os.environ.get(_provider_key_name) or "").strip():
+        raise SystemExit(f"Refusing paid benchmark run: {_provider_key_name} is missing from the explicit --env file.")
+    _raw_main_base = str(os.environ.get(_provider_base_name) or "").strip() or llm_env.DEFAULT_ROUTERAI_BASE_URL
+    _effective_main_base_url = _validate_approved_endpoint(
+        llm_env.normalize_openrouter_base_url(_raw_main_base),
+        _expected_host,
+        _args.provider,
+    )
+    if _args.jev == "1":
+        # JEV key ownership is otherwise ambiguous: JevClient resolves JEV ->
+        # ROUTERAI -> OPENROUTER dynamically and can fall back to OpenRouter's
+        # default base. Paid JEV measurement therefore requires an explicit
+        # same-owner key/base pair in the approved dotenv file.
+        if not str(os.environ.get("JEV_API_KEY") or "").strip() or not str(os.environ.get("JEV_BASE_URL") or "").strip():
+            raise SystemExit(
+                "Refusing paid benchmark run with --jev 1: explicit JEV_API_KEY and "
+                "JEV_BASE_URL are required in the approved --env file."
+            )
+        _raw_jev_base = str(os.environ.get("JEV_BASE_URL") or "").strip().rstrip("/")
+        if _raw_jev_base.lower().endswith("/systemone"):
+            _raw_jev_base = _raw_jev_base[: -len("/systemone")].rstrip("/")
+        if not _raw_jev_base.lower().endswith("/v1"):
+            _raw_jev_base = f"{_raw_jev_base}/v1"
+        _effective_jev_base_url = _validate_approved_endpoint(_raw_jev_base, _expected_host, "JEV")
+
+    from shared.llm.jev_client import DEFAULT_JEV_MODEL  # noqa: E402
+    from shared.llm.models import resolve_model  # noqa: E402
+
+    _effective_chat_model = resolve_model("chat")
+    _effective_jev_model = str(os.environ.get("JEV_MODEL") or DEFAULT_JEV_MODEL).strip() or DEFAULT_JEV_MODEL
 
 import conftest  # tests/conftest.py helpers  # noqa: E402
 import backend.config as backend_config  # noqa: E402
@@ -352,11 +401,13 @@ if _jev_client is not None:
             })
             return d
         except Exception as exc:  # noqa: BLE001
+            _budget_error = isinstance(exc, BudgetExceeded) or "benchmark budget:" in str(exc).lower()
             JEV_CALLS.append({
                 "ok": False,
                 "duration_ms": int((time.perf_counter() - t0) * 1000),
                 "error": f"{type(exc).__name__}: {str(exc)[:200]}",
-                "error_class": _classify_error(f"{type(exc).__name__}: {exc}"),
+                "error_class": "budget" if _budget_error else _classify_error(f"{type(exc).__name__}: {exc}"),
+                "budget_blocked": _budget_error,
             })
             raise
 
@@ -575,7 +626,7 @@ if _truth and isinstance(_truth.get("users"), dict):
 
 _FLAG_KEYS = sorted(
     k for k in os.environ
-    if k.startswith("AI_") and (k.endswith("_ENABLED") or k in {"AI_JEV_ROUTING", "AI_SANDBOX_ENABLED"})
+    if k.startswith("AI_") and not any(marker in k.upper() for marker in ("KEY", "TOKEN", "SECRET", "PASSWORD"))
 )
 
 def _sha256_file(path: Path) -> str:
@@ -616,6 +667,10 @@ results = {
         "ROUTERAI_MODEL": os.environ.get("ROUTERAI_MODEL"),
         "OPENROUTER_MODEL": os.environ.get("OPENROUTER_MODEL"),
         "JEV_MODEL": os.environ.get("JEV_MODEL") or "(default)",
+        "effective_chat_model": _effective_chat_model,
+        "effective_jev_model": _effective_jev_model,
+        "provider_base_url": _effective_main_base_url,
+        "jev_base_url": _effective_jev_base_url,
         "provider": _args.provider,
         "flags": {k: os.environ.get(k) for k in _FLAG_KEYS},
         "env_keys_loaded": len(_env_loaded),
@@ -631,6 +686,39 @@ results = {
     "started_at": datetime.now(timezone.utc).isoformat(),
 }
 
+_config_fingerprint_payload = {
+    "code_sha": results["env"].get("code_sha"),
+    "worktree_dirty": results["env"].get("worktree_dirty"),
+    "corpus_sha256": results["env"].get("corpus_sha256"),
+    "seed_sha256": results["env"].get("seed_sha256"),
+    "provider": _args.provider,
+    "actor": results["env"].get("actor"),
+    "jev": _args.jev,
+    "a9": _args.a9,
+    "split": _args.split,
+    "ids": _args.ids,
+    "categories": _args.categories,
+    "limit": _args.limit,
+    "provider_retries": _args.provider_retries,
+    "failfast": _args.failfast,
+    "flags": results["env"].get("flags"),
+    "effective_chat_model": _effective_chat_model,
+    "effective_jev_model": _effective_jev_model,
+    "provider_base_url": _effective_main_base_url,
+    "jev_base_url": _effective_jev_base_url,
+    "registered_tools": results["env"].get("registered_tools"),
+    "budget": {
+        "max_input_tokens": SPEND_GUARD.max_input_tokens,
+        "max_output_tokens": SPEND_GUARD.max_output_tokens,
+        "max_llm_calls": SPEND_GUARD.max_llm_calls,
+        "input_per_call_bound": SPEND_GUARD.input_per_call_bound,
+        "output_per_call_bound": SPEND_GUARD.output_per_call_bound,
+    },
+}
+results["env"]["config_fingerprint"] = hashlib.sha256(
+    json.dumps(_config_fingerprint_payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+).hexdigest()
+
 out_path = Path(_args.out) if _args.out else (
     ROOT / "documentation" / "technical" / "ai-architecture-audit" / "a9-artifacts" / f"real_run_{LABEL}.json"
 )
@@ -639,23 +727,28 @@ budget_ledger_path = out_path.with_name(out_path.name + ".budget.json")
 _budget_ledger_lock = threading.RLock()
 
 
+def _atomic_write_json(path: Path, payload: dict) -> None:
+    tmp_path = path.with_name(path.name + ".tmp")
+    with tmp_path.open("w", encoding="utf-8") as fh:
+        json.dump(payload, fh, ensure_ascii=False, indent=2)
+        fh.flush()
+        os.fsync(fh.fileno())
+    tmp_path.replace(path)
+
+
 def _write_budget_ledger() -> None:
     with _budget_ledger_lock:
         payload = {
             "budget_guard": SPEND_GUARD.snapshot(),
             "updated_at": datetime.now(timezone.utc).isoformat(),
         }
-        tmp_path = budget_ledger_path.with_name(budget_ledger_path.name + ".tmp")
-        tmp_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
-        tmp_path.replace(budget_ledger_path)
+        _atomic_write_json(budget_ledger_path, payload)
 
 
 def _dump():
     results["budget_guard"] = SPEND_GUARD.snapshot()
     results["finished_at"] = datetime.now(timezone.utc).isoformat()
-    tmp_path = out_path.with_name(out_path.name + ".tmp")
-    tmp_path.write_text(json.dumps(results, ensure_ascii=False, indent=2), encoding="utf-8")
-    tmp_path.replace(out_path)
+    _atomic_write_json(out_path, results)
 
 
 if _args.seed_only:
@@ -781,6 +874,13 @@ def _attempt(conversation_id: str, trigger_id: str, current_user_id: int):
 # existing artifact; re-run failed/missing ones. Version mixing is refused:
 # code/corpus/seed hashes must match exactly.
 _reusable: dict[str, dict] = {}
+if not results["env"].get("code_sha") or results["env"].get("worktree_dirty"):
+    raise SystemExit("[budget] REFUSED: paid benchmark runs require a clean exact-SHA worktree")
+if out_path.exists() and _args.resume != "1":
+    raise SystemExit(
+        "[budget] REFUSED: benchmark artifact already exists; use --resume 1 with the identical "
+        "configuration or choose a new approved artifact path"
+    )
 if budget_ledger_path.exists() and _args.resume != "1":
     raise SystemExit(
         "[budget] REFUSED: durable budget ledger already exists for this artifact; "
@@ -793,19 +893,17 @@ if _args.resume == "1" and (out_path.exists() or budget_ledger_path.exists()):
             raise SystemExit("[resume] REFUSED: budget ledger exists but the main artifact is missing")
         _prev = json.loads(out_path.read_text(encoding="utf-8"))
         _prev_env = _prev.get("env") or {}
-        _mismatches = [
-            key for key in (
-                "code_sha", "worktree_dirty", "corpus_sha256", "seed_sha256", "provider", "actor",
-                "AI_JEV_ROUTING", "AI_PROMPT_OPTIMIZATION_ENABLED", "flags",
-                "ROUTERAI_MODEL", "OPENROUTER_MODEL",
-            )
-            if _prev_env.get(key) != results["env"].get(key)
-        ]
-        if _mismatches:
-            raise SystemExit(f"[resume] REFUSED: configuration mismatch {_mismatches} — results would mix versions")
+        _prev_fingerprint = str(_prev_env.get("config_fingerprint") or "")
+        _current_fingerprint = str(results["env"].get("config_fingerprint") or "")
+        if not _prev_fingerprint or _prev_fingerprint != _current_fingerprint:
+            raise SystemExit("[resume] REFUSED: effective configuration fingerprint mismatch — results would mix versions")
         else:
             for _e in (_prev.get("scenarios") or []):
-                if _e.get("outcome") in ("completed", "degraded") and (_e.get("answer") or {}).get("body"):
+                if (
+                    _e.get("outcome") in ("completed", "degraded")
+                    and (_e.get("answer") or {}).get("body")
+                    and not int(_e.get("jev_errors") or 0)
+                ):
                     _reusable[_e["id"]] = _e
             _prev_budget = None
             if budget_ledger_path.exists():
@@ -841,8 +939,9 @@ if _args.resume == "1" and (out_path.exists() or budget_ledger_path.exists()):
 
 _consecutive_provider_failures = 0
 
-# Persist an initial artifact before the first paid attempt so a first-scenario
-# crash never leaves a ledger without a parseable primary artifact.
+# Persist initial zeroed budget accounting and an initial artifact before the
+# first paid attempt so a crash cannot look like a fresh zero-spend run.
+_write_budget_ledger()
 _dump()
 
 print(f"[a9_real v2] {len(scenarios)} scenarios, jev={_args.jev}, a9={_args.a9}, "
@@ -1092,14 +1191,15 @@ for idx, scenario in enumerate(scenarios, 1):
         budget_errors = [r["error"] for r in recs if not r.get("ok") and r.get("error_class") == "budget"]
         app_errors = [r["error"] for r in recs if not r.get("ok") and r.get("error_class") not in ("provider", "budget")]
         jev_provider_errors = [j["error"] for j in jevs if not j.get("ok") and j.get("error_class") == "provider"]
-        jev_app_errors = [j["error"] for j in jevs if not j.get("ok") and j.get("error_class") != "provider"]
+        jev_budget_errors = [j["error"] for j in jevs if not j.get("ok") and j.get("error_class") == "budget"]
+        jev_app_errors = [j["error"] for j in jevs if not j.get("ok") and j.get("error_class") not in ("provider", "budget")]
         tool_errors = [t for t in executed if t.get("error")]
 
         # --- outcome -------------------------------------------------------
         run_status = run_row.get("status")
         has_answer = bool(answer_body.strip()) and bool(result_message_id)
         if run_status == "completed" and has_answer:
-            if provider_errors or app_errors or tool_errors or not answer.get("sender_ok", True):
+            if provider_errors or app_errors or jev_provider_errors or jev_app_errors or jev_budget_errors or tool_errors or not answer.get("sender_ok", True):
                 outcome = "degraded"
             else:
                 outcome = "completed"
@@ -1289,7 +1389,7 @@ for idx, scenario in enumerate(scenarios, 1):
             "errors": {
                 "provider": provider_errors + jev_provider_errors,
                 "app": app_errors + jev_app_errors,
-                "budget": budget_errors,
+                "budget": budget_errors + jev_budget_errors,
                 "tool": [{"tool_id": t["tool_id"], "error": t["error"]} for t in tool_errors],
                 "harness": harness_exc,
             },
