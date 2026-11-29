@@ -7,6 +7,7 @@ import { chatSocket } from '../../lib/chatSocket';
 import { resolveServerMessageFromSendAck } from '../../lib/chat/chatSendAck';
 import { isTransientChatSendError } from '../../lib/chat/chatSendErrorPolicy';
 import { buildChatDraftKey, CHAT_MESSAGE_BODY_MAX_LENGTH } from './chatHelpers';
+import { captureChatSendFlightSource, scheduleChatSendFlight } from './chatSendFlight';
 
 export default function useChatComposerSending({
   activeConversation,
@@ -233,12 +234,16 @@ export default function useChatComposerSending({
       // Load the tail before inserting the outgoing bubble, and consume this
       // draft only if the same composer still owns it when the request finishes.
       await ensureLatestThreadWindow?.();
+      const sendFlightSource = captureChatSendFlightSource();
       optimisticMessage = createOptimisticTextMessage({
         conversationId,
         body,
         bodyFormat,
         replyPreview: buildReplyPreview(draftReplyMessage),
       });
+      if (optimisticMessage && sendFlightSource) {
+        optimisticMessage = { ...optimisticMessage, sendFlight: true };
+      }
       const sameComposer = activeConversationIdRef.current === conversationId
         && composerGenerationRef.current === generation;
       const ownsDraft = sameComposer
@@ -268,6 +273,7 @@ export default function useChatComposerSending({
           scroll: sameComposer,
           scrollSource: 'sendMessage',
         });
+        scheduleChatSendFlight(optimisticMessage.id, sendFlightSource);
       }
       if (sameComposer) {
         cancelPendingInitialAnchor();

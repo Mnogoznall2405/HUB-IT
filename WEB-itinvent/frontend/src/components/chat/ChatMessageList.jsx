@@ -915,7 +915,11 @@ const ChatMessageList = memo(function ChatMessageList({
             const messageId = String(item.message?.id || '').trim();
             const selected = Boolean(messageId && selectedMessageIdSet.has(messageId));
             return (
-              <div key={item.key} data-message-id={item.message?.id}>
+              <div
+                key={item.key}
+                data-message-id={item.message?.id}
+                data-message-render-key={item.message?.renderKey || item.message?.render_key || item.message?.id}
+              >
                 <MemoChatBubble
                   conversationKind={activeConversation.kind}
                   message={item.message}

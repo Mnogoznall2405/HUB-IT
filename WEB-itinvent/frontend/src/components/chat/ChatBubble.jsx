@@ -91,6 +91,18 @@ const messageAppear = keyframes`
   }
 `;
 
+const messageSendFlight = keyframes`
+  0% {
+    opacity: 0;
+  }
+  78% {
+    opacity: 0;
+  }
+  100% {
+    opacity: 1;
+  }
+`;
+
 function normalizeSenderColorKey(sender) {
   if (!sender) return '';
   if (typeof sender === 'string') return String(sender).trim();
@@ -1913,7 +1925,11 @@ export function ChatBubble({
           ? { bgcolor: alpha(ui.accentText || theme.palette.primary.main, 0.08) }
           : undefined,
         cursor: selectionMode ? 'pointer' : 'default',
-        animation: shouldAnimateBubble ? `${messageAppear} 150ms ease-out` : 'none',
+        animation: shouldAnimateBubble
+          ? message?.is_own && message?.sendFlight
+            ? `${messageSendFlight} 280ms cubic-bezier(0.25, 0.1, 0.25, 1)`
+            : `${messageAppear} 150ms ease-out`
+          : 'none',
         overflowAnchor: 'none',
         transition: 'background-color 120ms ease',
         ...(mobileMessageInteractionsEnabled ? {
