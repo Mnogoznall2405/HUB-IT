@@ -210,7 +210,7 @@ def main() -> int:
             conn.execute(sa.text("CREATE EXTENSION IF NOT EXISTS pg_trgm"))
             conn.execute(sa.text(
                 "ALTER TABLE app.ai_kb_chunks ADD COLUMN IF NOT EXISTS search_vector tsvector "
-                "GENERATED ALWAYS AS (to_tsvector('russian', title || ' ' || content)) STORED"
+                "GENERATED ALWAYS AS (setweight(to_tsvector('russian', title), 'A') || setweight(to_tsvector('russian', content), 'D')) STORED"
             ))
             conn.execute(sa.text(
                 "CREATE INDEX IF NOT EXISTS ix_app_ai_kb_chunks_search_vector_fts "

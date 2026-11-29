@@ -158,6 +158,8 @@ def test_postgres_fts_statement_uses_index_matching_literals():
 
     assert "search_vector" in compiled
     assert "plainto_tsquery('russian', 'vpn access')" in compiled
+    assert "ts_rank(ai_kb_chunks.search_vector" in compiled
+    assert "plainto_tsquery('russian', 'vpn access'), 2)" in compiled
     assert "CAST(app.ai_kb_chunks.metadata_json AS JSONB) ->> 'category'" in compiled
     assert "visibility_scope" in compiled
     assert "LIMIT 3" in compiled
@@ -191,7 +193,7 @@ def test_ai_kb_hybrid_search_migration_creates_matching_indexes():
 
     assert 'revision = "20261129_0187"' in source
     assert 'down_revision = "20261128_0186"' in source
-    assert "GENERATED ALWAYS AS (to_tsvector('russian', title || ' ' || content)) STORED" in source
+    assert "GENERATED ALWAYS AS (setweight(to_tsvector('russian', title), 'A') || setweight(to_tsvector('russian', content), 'D')) STORED" in source
     assert "lower(title || ' ' || content) gin_trgm_ops" in source
     assert "CREATE EXTENSION IF NOT EXISTS pg_trgm" in source
     assert "ix_app_ai_kb_chunks_search_vector_fts" in source

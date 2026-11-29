@@ -53,9 +53,11 @@ def pg_engine():
     )
     AppBase.metadata.create_all(engine, tables=[AppAiKbDocument.__table__, AppAiKbChunk.__table__])
     with engine.connect() as conn:
+        conn.execute(text(f'DROP INDEX IF EXISTS "{PG_SCHEMA}"."ix_test_ai_kb_chunks_fts_russian"'))
+        conn.execute(text(f'ALTER TABLE "{PG_SCHEMA}"."{TABLE}" DROP COLUMN IF EXISTS search_vector'))
         conn.execute(text(
-            f'ALTER TABLE "{PG_SCHEMA}"."{TABLE}" ADD COLUMN IF NOT EXISTS search_vector tsvector '
-            "GENERATED ALWAYS AS (to_tsvector('russian', title || ' ' || content)) STORED"
+            f'ALTER TABLE "{PG_SCHEMA}"."{TABLE}" ADD COLUMN search_vector tsvector '
+            "GENERATED ALWAYS AS (setweight(to_tsvector('russian', title), 'A') || setweight(to_tsvector('russian', content), 'D')) STORED"
         ))
         conn.execute(text(
             f'CREATE INDEX IF NOT EXISTS ix_test_ai_kb_chunks_fts_russian ON "{PG_SCHEMA}"."{TABLE}" '
@@ -174,7 +176,7 @@ def test_pg_hybrid_retrieval_handles_morphology_and_typo(adapter, pg_engine):
     exact = adapter.retrieve(query="настройки vpn удаленная работа", limit=3, current_user=user)
     assert exact and exact[0]["article_id"] == "vpn"
     assert exact[0]["match_stage"] == "strict"
-    assert exact[0]["score_unit"] == "postgres_ts_rank_v1"
+    assert exact[0]["score_unit"] == "postgres_ts_rank_weighted_len2_v1"
 
     typo = adapter.retrieve(query="падключение", limit=3, current_user=user)
     assert typo and typo[0]["article_id"] == "wifi"
@@ -229,6 +231,37 @@ def test_pg_expression_indexes_are_usable_by_runtime_query_shapes(pg_engine):
 
     assert "ix_test_ai_kb_chunks_fts_russian" in fts_plan
     assert "ix_test_ai_kb_chunks_trgm_lower" in trgm_plan
+
+
+def test_pg_length_normalized_ranking_prefers_concise_title_match(adapter, pg_engine):
+    repetitive_body = ("Сетевой диск и права доступа. " * 18) + "Дополнительный технический журнал без отношения к настройке."
+    _seed(pg_engine, [
+        _chunk("r-body-repetitive", "body-repetitive", "Общая инструкция поддержки", repetitive_body),
+        _chunk("r-title-concise", "title-concise", "Настройка сетевого диска", "Проверьте права доступа перед подключением сетевого диска."),
+    ])
+    user = {"id": 2, "username": "user", "role": "viewer", "permissions": []}
+
+    rows = adapter.retrieve(query="настройка сетевого диска права доступа", limit=3, current_user=user)
+
+    assert [row["article_id"] for row in rows[:2]] == ["title-concise", "body-repetitive"]
+    assert rows[0]["score_unit"] == "postgres_ts_rank_weighted_len2_v1"
+
+
+def test_pg_weighted_ranking_prefers_title_match_at_controlled_length(adapter, pg_engine):
+    def padded(value: str) -> str:
+        filler = " Служебное примечание без ключевых слов запроса."
+        return (value + filler * 20)[:700]
+
+    _seed(pg_engine, [
+        _chunk("r-body-equal-length", "body-equal-length", "Инструкция поддержки", padded("В разделе описаны настройка сетевого диска и права доступа. " * 3)),
+        _chunk("r-title-equal-length", "title-equal-length", "Настройка сетевого диска", padded("Проверьте права доступа перед подключением сетевого диска.")),
+    ])
+    user = {"id": 2, "username": "user", "role": "viewer", "permissions": []}
+
+    rows = adapter.retrieve(query="настройка сетевого диска права доступа", limit=3, current_user=user)
+
+    assert [row["article_id"] for row in rows[:2]] == ["title-equal-length", "body-equal-length"]
+    assert rows[0]["score_unit"] == "postgres_ts_rank_weighted_len2_v1"
 
 
 def test_pg_natural_language_stopwords_do_not_break_fallback_coverage(adapter, pg_engine):

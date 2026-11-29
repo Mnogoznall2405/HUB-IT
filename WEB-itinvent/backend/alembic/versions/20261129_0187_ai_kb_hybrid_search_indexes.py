@@ -15,7 +15,6 @@ branch_labels = None
 depends_on = None
 
 FTS_INDEX_NAME = "ix_app_ai_kb_chunks_search_vector_fts"
-LEGACY_FTS_INDEX_NAME = "ix_app_ai_kb_chunks_fts_russian"
 TRGM_INDEX_NAME = "ix_app_ai_kb_chunks_trgm_lower"
 
 
@@ -91,13 +90,13 @@ def _ensure_search_vector_column() -> None:
             """
             ALTER TABLE app.ai_kb_chunks
             ADD COLUMN search_vector tsvector
-            GENERATED ALWAYS AS (to_tsvector('russian', title || ' ' || content)) STORED
+            GENERATED ALWAYS AS (setweight(to_tsvector('russian', title), 'A') || setweight(to_tsvector('russian', content), 'D')) STORED
             """
         )
         return
     typname, generated, expression = info
     normalized = " ".join(expression.lower().split())
-    expected_fragments = ("to_tsvector('russian'", "title", "' '", "content")
+    expected_fragments = ("setweight(", "to_tsvector('russian'", "title", "content", "'a'", "'d'")
     if typname != "tsvector" or generated != "s" or any(fragment not in normalized for fragment in expected_fragments):
         raise RuntimeError(
             "Existing app.ai_kb_chunks.search_vector does not match the expected stored generated "
@@ -111,7 +110,6 @@ def upgrade() -> None:
     if not sa.inspect(op.get_bind()).has_table("ai_kb_chunks", schema="app"):
         return
     _ensure_search_vector_column()
-    op.execute(f"DROP INDEX IF EXISTS app.{LEGACY_FTS_INDEX_NAME}")
     existing = _index_definitions("app", "ai_kb_chunks")
     if FTS_INDEX_NAME in existing:
         _validate_existing_index(

@@ -61,7 +61,7 @@ def main() -> int:
     with engine.begin() as conn:
         conn.execute(sa.text(
             f'ALTER TABLE "{SCHEMA}".ai_kb_chunks ADD COLUMN IF NOT EXISTS search_vector tsvector '
-            "GENERATED ALWAYS AS (to_tsvector('russian', title || ' ' || content)) STORED"
+            "GENERATED ALWAYS AS (setweight(to_tsvector('russian', title), 'A') || setweight(to_tsvector('russian', content), 'D')) STORED"
         ))
         conn.execute(sa.text(
             f'CREATE INDEX IF NOT EXISTS ix_plan_fts ON "{SCHEMA}".ai_kb_chunks '

@@ -287,9 +287,9 @@ class PostgresFtsAiKbRetrievalAdapter:
             article_ids = [str(row.kb_article_id or "").strip() for row, _, _ in rows]
         authoritative_states = _authoritative_article_states(article_ids, current_user)
         score_unit = {
-            "strict": "postgres_ts_rank_v1",
+            "strict": "postgres_ts_rank_weighted_len2_v1",
             "exact_identifiers": "exact_identifier_constant_v1",
-            "bounded_or": "postgres_ts_rank_v1",
+            "bounded_or": "postgres_ts_rank_weighted_len2_v1",
             "trgm": "postgres_word_similarity_sum_v1",
         }.get(matched_mode, "unknown")
         payloads: list[dict[str, Any]] = []
@@ -380,7 +380,7 @@ class PostgresFtsAiKbRetrievalAdapter:
             )
         elif mode == "strict":
             ts_query = func.plainto_tsquery(_FTS_CONFIG, normalized_query)
-            rank = func.ts_rank(document, ts_query).label("rank")
+            rank = func.ts_rank(document, ts_query, 2).label("rank")
             statement = (
                 select(AppAiKbChunk, rank)
                 .where(document.op("@@")(ts_query))
@@ -389,7 +389,7 @@ class PostgresFtsAiKbRetrievalAdapter:
             )
         elif mode == "bounded_or":
             ts_query = func.to_tsquery(_FTS_CONFIG, _coverage_tsquery_text(tokens))
-            rank = func.ts_rank(document, ts_query).label("rank")
+            rank = func.ts_rank(document, ts_query, 2).label("rank")
             statement = (
                 select(AppAiKbChunk, rank)
                 .where(document.op("@@")(ts_query))

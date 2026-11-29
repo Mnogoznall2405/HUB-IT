@@ -1,0 +1,862 @@
+{
+  "schema": "a14ranktest5e89a32c57",
+  "cases": [
+    {
+      "name": "title_match_beats_equal_length_body_repetition",
+      "query": "настройка сетевого диска права доступа",
+      "tsquery": "настройка & сетевой & диск & права & доступа",
+      "candidate_ids": [
+        "title-equal-length",
+        "body-equal-length"
+      ],
+      "expected_top1": "title-equal-length",
+      "principle": "title/topic match must beat body-only repetition when document length is controlled"
+    },
+    {
+      "name": "title_exact_beats_body_repetition",
+      "query": "настройка сетевого диска права доступа",
+      "tsquery": "настройка & сетевой & диск & права & доступа",
+      "candidate_ids": [
+        "title-concise",
+        "body-repetitive",
+        "body-scattered"
+      ],
+      "expected_top1": "title-concise",
+      "principle": "concise title/topic match must beat body-only repetition"
+    },
+    {
+      "name": "proximity_beats_scattered_frequency",
+      "query": "сбой синхронизации почты после переезда",
+      "tsquery": "сбой & синхронизация & почта & переезд",
+      "candidate_ids": [
+        "mail-proximate",
+        "mail-frequency-scattered"
+      ],
+      "expected_top1": "mail-proximate",
+      "principle": "proximate multi-term answer must beat scattered repeated keyword stuffing"
+    },
+    {
+      "name": "coverage_once_beats_partial_repetition",
+      "query": "проверить сервер сеть права журнал доступ",
+      "tsquery": "(проверить & сервер & сеть & права) | (проверить & сервер & сеть & журнал) | (проверить & сервер & сеть & доступ) | (проверить & сервер & права & журнал) | (проверить & сервер & права & доступ) | (проверить & сервер & журнал & доступ) | (проверить & сеть & права & журнал) | (проверить & сеть & права & доступ) | (проверить & сеть & журнал & доступ) | (проверить & права & журнал & доступ) | (сервер & сеть & права & журнал) | (сервер & сеть & права & доступ) | (сервер & сеть & журнал & доступ) | (сервер & права & журнал & доступ) | (сеть & права & журнал & доступ)",
+      "candidate_ids": [
+        "coverage-complete-once",
+        "coverage-partial-repeat"
+      ],
+      "expected_top1": "coverage-complete-once",
+      "principle": "broader query-term coverage must beat repeated partial coverage"
+    }
+  ],
+  "rankers": [
+    "ts_rank_plain",
+    "ts_rank_norm1",
+    "ts_rank_norm2",
+    "ts_rank_norm32",
+    "ts_rank_cd_plain",
+    "ts_rank_cd_norm1",
+    "ts_rank_weighted",
+    "ts_rank_weighted_norm1",
+    "ts_rank_weighted_norm2",
+    "ts_rank_weighted_norm32",
+    "ts_rank_weighted_w2_norm1",
+    "ts_rank_weighted_w4_norm1",
+    "ts_rank_cd_weighted"
+  ],
+  "limits": [
+    "tiny crafted corpus isolates ranking semantics only",
+    "does not measure production recall, latency, or corpus distribution"
+  ],
+  "outcomes": {
+    "title_match_beats_equal_length_body_repetition": {
+      "ts_rank_plain": {
+        "ordered_ids": [
+          "body-equal-length",
+          "title-equal-length"
+        ],
+        "scores": {
+          "body-equal-length": 0.99526745,
+          "title-equal-length": 0.8346924
+        },
+        "top1": "body-equal-length",
+        "expected_top1": "title-equal-length",
+        "pass": false,
+        "matched_candidates": 2
+      },
+      "ts_rank_norm1": {
+        "ordered_ids": [
+          "body-equal-length",
+          "title-equal-length"
+        ],
+        "scores": {
+          "body-equal-length": 0.15834586,
+          "title-equal-length": 0.13319305
+        },
+        "top1": "body-equal-length",
+        "expected_top1": "title-equal-length",
+        "pass": false,
+        "matched_candidates": 2
+      },
+      "ts_rank_norm2": {
+        "ordered_ids": [
+          "body-equal-length",
+          "title-equal-length"
+        ],
+        "scores": {
+          "body-equal-length": 0.01292555,
+          "title-equal-length": 0.0109828
+        },
+        "top1": "body-equal-length",
+        "expected_top1": "title-equal-length",
+        "pass": false,
+        "matched_candidates": 2
+      },
+      "ts_rank_norm32": {
+        "ordered_ids": [
+          "body-equal-length",
+          "title-equal-length"
+        ],
+        "scores": {
+          "body-equal-length": 0.49881408,
+          "title-equal-length": 0.4549495
+        },
+        "top1": "body-equal-length",
+        "expected_top1": "title-equal-length",
+        "pass": false,
+        "matched_candidates": 2
+      },
+      "ts_rank_cd_plain": {
+        "ordered_ids": [
+          "body-equal-length",
+          "title-equal-length"
+        ],
+        "scores": {
+          "body-equal-length": 0.32,
+          "title-equal-length": 0.05
+        },
+        "top1": "body-equal-length",
+        "expected_top1": "title-equal-length",
+        "pass": false,
+        "matched_candidates": 2
+      },
+      "ts_rank_cd_norm1": {
+        "ordered_ids": [
+          "body-equal-length",
+          "title-equal-length"
+        ],
+        "scores": {
+          "body-equal-length": 0.07344994,
+          "title-equal-length": 0.01151064
+        },
+        "top1": "body-equal-length",
+        "expected_top1": "title-equal-length",
+        "pass": false,
+        "matched_candidates": 2
+      },
+      "ts_rank_weighted": {
+        "ordered_ids": [
+          "title-equal-length",
+          "body-equal-length"
+        ],
+        "scores": {
+          "title-equal-length": 0.99999994,
+          "body-equal-length": 0.99526745
+        },
+        "top1": "title-equal-length",
+        "expected_top1": "title-equal-length",
+        "pass": true,
+        "matched_candidates": 2
+      },
+      "ts_rank_weighted_norm1": {
+        "ordered_ids": [
+          "title-equal-length",
+          "body-equal-length"
+        ],
+        "scores": {
+          "title-equal-length": 0.15957141,
+          "body-equal-length": 0.15834586
+        },
+        "top1": "title-equal-length",
+        "expected_top1": "title-equal-length",
+        "pass": true,
+        "matched_candidates": 2
+      },
+      "ts_rank_weighted_norm2": {
+        "ordered_ids": [
+          "title-equal-length",
+          "body-equal-length"
+        ],
+        "scores": {
+          "title-equal-length": 0.01315789,
+          "body-equal-length": 0.01292555
+        },
+        "top1": "title-equal-length",
+        "expected_top1": "title-equal-length",
+        "pass": true,
+        "matched_candidates": 2
+      },
+      "ts_rank_weighted_norm32": {
+        "ordered_ids": [
+          "title-equal-length",
+          "body-equal-length"
+        ],
+        "scores": {
+          "title-equal-length": 0.49999997,
+          "body-equal-length": 0.49881408
+        },
+        "top1": "title-equal-length",
+        "expected_top1": "title-equal-length",
+        "pass": true,
+        "matched_candidates": 2
+      },
+      "ts_rank_weighted_w2_norm1": {
+        "ordered_ids": [
+          "body-equal-length",
+          "title-equal-length"
+        ],
+        "scores": {
+          "body-equal-length": 0.15834586,
+          "title-equal-length": 0.14696641
+        },
+        "top1": "body-equal-length",
+        "expected_top1": "title-equal-length",
+        "pass": false,
+        "matched_candidates": 2
+      },
+      "ts_rank_weighted_w4_norm1": {
+        "ordered_ids": [
+          "body-equal-length",
+          "title-equal-length"
+        ],
+        "scores": {
+          "body-equal-length": 0.15834586,
+          "title-equal-length": 0.1565522
+        },
+        "top1": "body-equal-length",
+        "expected_top1": "title-equal-length",
+        "pass": false,
+        "matched_candidates": 2
+      },
+      "ts_rank_cd_weighted": {
+        "ordered_ids": [
+          "body-equal-length",
+          "title-equal-length"
+        ],
+        "scores": {
+          "body-equal-length": 0.32,
+          "title-equal-length": 0.10869566
+        },
+        "top1": "body-equal-length",
+        "expected_top1": "title-equal-length",
+        "pass": false,
+        "matched_candidates": 2
+      }
+    },
+    "title_exact_beats_body_repetition": {
+      "ts_rank_plain": {
+        "ordered_ids": [
+          "body-repetitive",
+          "title-concise"
+        ],
+        "scores": {
+          "body-repetitive": 0.9999997,
+          "title-concise": 0.8346924
+        },
+        "top1": "body-repetitive",
+        "expected_top1": "title-concise",
+        "pass": false,
+        "matched_candidates": 2
+      },
+      "ts_rank_norm1": {
+        "ordered_ids": [
+          "title-concise",
+          "body-repetitive"
+        ],
+        "scores": {
+          "title-concise": 0.25126746,
+          "body-repetitive": 0.1577324
+        },
+        "top1": "title-concise",
+        "expected_top1": "title-concise",
+        "pass": true,
+        "matched_candidates": 2
+      },
+      "ts_rank_norm2": {
+        "ordered_ids": [
+          "title-concise",
+          "body-repetitive"
+        ],
+        "scores": {
+          "title-concise": 0.09274361,
+          "body-repetitive": 0.0125
+        },
+        "top1": "title-concise",
+        "expected_top1": "title-concise",
+        "pass": true,
+        "matched_candidates": 2
+      },
+      "ts_rank_norm32": {
+        "ordered_ids": [
+          "body-repetitive",
+          "title-concise"
+        ],
+        "scores": {
+          "body-repetitive": 0.4999999,
+          "title-concise": 0.4549495
+        },
+        "top1": "body-repetitive",
+        "expected_top1": "title-concise",
+        "pass": false,
+        "matched_candidates": 2
+      },
+      "ts_rank_cd_plain": {
+        "ordered_ids": [
+          "title-concise",
+          "body-repetitive"
+        ],
+        "scores": {
+          "title-concise": 0.05,
+          "body-repetitive": 0.0125
+        },
+        "top1": "title-concise",
+        "expected_top1": "title-concise",
+        "pass": true,
+        "matched_candidates": 2
+      },
+      "ts_rank_cd_norm1": {
+        "ordered_ids": [
+          "title-concise",
+          "body-repetitive"
+        ],
+        "scores": {
+          "title-concise": 0.02171473,
+          "body-repetitive": 0.0028445
+        },
+        "top1": "title-concise",
+        "expected_top1": "title-concise",
+        "pass": true,
+        "matched_candidates": 2
+      },
+      "ts_rank_weighted": {
+        "ordered_ids": [
+          "title-concise",
+          "body-repetitive"
+        ],
+        "scores": {
+          "title-concise": 0.99999994,
+          "body-repetitive": 0.9999997
+        },
+        "top1": "title-concise",
+        "expected_top1": "title-concise",
+        "pass": true,
+        "matched_candidates": 2
+      },
+      "ts_rank_weighted_norm1": {
+        "ordered_ids": [
+          "title-concise",
+          "body-repetitive"
+        ],
+        "scores": {
+          "title-concise": 0.30102998,
+          "body-repetitive": 0.1577324
+        },
+        "top1": "title-concise",
+        "expected_top1": "title-concise",
+        "pass": true,
+        "matched_candidates": 2
+      },
+      "ts_rank_weighted_norm2": {
+        "ordered_ids": [
+          "title-concise",
+          "body-repetitive"
+        ],
+        "scores": {
+          "title-concise": 0.1111111,
+          "body-repetitive": 0.0125
+        },
+        "top1": "title-concise",
+        "expected_top1": "title-concise",
+        "pass": true,
+        "matched_candidates": 2
+      },
+      "ts_rank_weighted_norm32": {
+        "ordered_ids": [
+          "title-concise",
+          "body-repetitive"
+        ],
+        "scores": {
+          "title-concise": 0.49999997,
+          "body-repetitive": 0.4999999
+        },
+        "top1": "title-concise",
+        "expected_top1": "title-concise",
+        "pass": true,
+        "matched_candidates": 2
+      },
+      "ts_rank_weighted_w2_norm1": {
+        "ordered_ids": [
+          "title-concise",
+          "body-repetitive"
+        ],
+        "scores": {
+          "title-concise": 0.27725077,
+          "body-repetitive": 0.1577324
+        },
+        "top1": "title-concise",
+        "expected_top1": "title-concise",
+        "pass": true,
+        "matched_candidates": 2
+      },
+      "ts_rank_weighted_w4_norm1": {
+        "ordered_ids": [
+          "title-concise",
+          "body-repetitive"
+        ],
+        "scores": {
+          "title-concise": 0.29533428,
+          "body-repetitive": 0.1577324
+        },
+        "top1": "title-concise",
+        "expected_top1": "title-concise",
+        "pass": true,
+        "matched_candidates": 2
+      },
+      "ts_rank_cd_weighted": {
+        "ordered_ids": [
+          "title-concise",
+          "body-repetitive"
+        ],
+        "scores": {
+          "title-concise": 0.10869566,
+          "body-repetitive": 0.0125
+        },
+        "top1": "title-concise",
+        "expected_top1": "title-concise",
+        "pass": true,
+        "matched_candidates": 2
+      }
+    },
+    "proximity_beats_scattered_frequency": {
+      "ts_rank_plain": {
+        "ordered_ids": [
+          "mail-proximate",
+          "mail-frequency-scattered"
+        ],
+        "scores": {
+          "mail-proximate": 0.46132356,
+          "mail-frequency-scattered": 0.31745663
+        },
+        "top1": "mail-proximate",
+        "expected_top1": "mail-proximate",
+        "pass": true,
+        "matched_candidates": 2
+      },
+      "ts_rank_norm1": {
+        "ordered_ids": [
+          "mail-proximate",
+          "mail-frequency-scattered"
+        ],
+        "scores": {
+          "mail-proximate": 0.12868296,
+          "mail-frequency-scattered": 0.04111547
+        },
+        "top1": "mail-proximate",
+        "expected_top1": "mail-proximate",
+        "pass": true,
+        "matched_candidates": 2
+      },
+      "ts_rank_norm2": {
+        "ordered_ids": [
+          "mail-proximate",
+          "mail-frequency-scattered"
+        ],
+        "scores": {
+          "mail-proximate": 0.04193851,
+          "mail-frequency-scattered": 0.0015117
+        },
+        "top1": "mail-proximate",
+        "expected_top1": "mail-proximate",
+        "pass": true,
+        "matched_candidates": 2
+      },
+      "ts_rank_norm32": {
+        "ordered_ids": [
+          "mail-proximate",
+          "mail-frequency-scattered"
+        ],
+        "scores": {
+          "mail-proximate": 0.31568888,
+          "mail-frequency-scattered": 0.24096175
+        },
+        "top1": "mail-proximate",
+        "expected_top1": "mail-proximate",
+        "pass": true,
+        "matched_candidates": 2
+      },
+      "ts_rank_cd_plain": {
+        "ordered_ids": [
+          "mail-proximate",
+          "mail-frequency-scattered"
+        ],
+        "scores": {
+          "mail-proximate": 0.05,
+          "mail-frequency-scattered": 0.03543599
+        },
+        "top1": "mail-proximate",
+        "expected_top1": "mail-proximate",
+        "pass": true,
+        "matched_candidates": 2
+      },
+      "ts_rank_cd_norm1": {
+        "ordered_ids": [
+          "mail-proximate",
+          "mail-frequency-scattered"
+        ],
+        "scores": {
+          "mail-proximate": 0.02012148,
+          "mail-frequency-scattered": 0.00662125
+        },
+        "top1": "mail-proximate",
+        "expected_top1": "mail-proximate",
+        "pass": true,
+        "matched_candidates": 2
+      },
+      "ts_rank_weighted": {
+        "ordered_ids": [
+          "mail-proximate",
+          "mail-frequency-scattered"
+        ],
+        "scores": {
+          "mail-proximate": 0.46132356,
+          "mail-frequency-scattered": 0.31745663
+        },
+        "top1": "mail-proximate",
+        "expected_top1": "mail-proximate",
+        "pass": true,
+        "matched_candidates": 2
+      },
+      "ts_rank_weighted_norm1": {
+        "ordered_ids": [
+          "mail-proximate",
+          "mail-frequency-scattered"
+        ],
+        "scores": {
+          "mail-proximate": 0.12868296,
+          "mail-frequency-scattered": 0.04111547
+        },
+        "top1": "mail-proximate",
+        "expected_top1": "mail-proximate",
+        "pass": true,
+        "matched_candidates": 2
+      },
+      "ts_rank_weighted_norm2": {
+        "ordered_ids": [
+          "mail-proximate",
+          "mail-frequency-scattered"
+        ],
+        "scores": {
+          "mail-proximate": 0.04193851,
+          "mail-frequency-scattered": 0.0015117
+        },
+        "top1": "mail-proximate",
+        "expected_top1": "mail-proximate",
+        "pass": true,
+        "matched_candidates": 2
+      },
+      "ts_rank_weighted_norm32": {
+        "ordered_ids": [
+          "mail-proximate",
+          "mail-frequency-scattered"
+        ],
+        "scores": {
+          "mail-proximate": 0.31568888,
+          "mail-frequency-scattered": 0.24096175
+        },
+        "top1": "mail-proximate",
+        "expected_top1": "mail-proximate",
+        "pass": true,
+        "matched_candidates": 2
+      },
+      "ts_rank_weighted_w2_norm1": {
+        "ordered_ids": [
+          "mail-proximate",
+          "mail-frequency-scattered"
+        ],
+        "scores": {
+          "mail-proximate": 0.12868296,
+          "mail-frequency-scattered": 0.04111547
+        },
+        "top1": "mail-proximate",
+        "expected_top1": "mail-proximate",
+        "pass": true,
+        "matched_candidates": 2
+      },
+      "ts_rank_weighted_w4_norm1": {
+        "ordered_ids": [
+          "mail-proximate",
+          "mail-frequency-scattered"
+        ],
+        "scores": {
+          "mail-proximate": 0.12868296,
+          "mail-frequency-scattered": 0.04111547
+        },
+        "top1": "mail-proximate",
+        "expected_top1": "mail-proximate",
+        "pass": true,
+        "matched_candidates": 2
+      },
+      "ts_rank_cd_weighted": {
+        "ordered_ids": [
+          "mail-proximate",
+          "mail-frequency-scattered"
+        ],
+        "scores": {
+          "mail-proximate": 0.05,
+          "mail-frequency-scattered": 0.03543599
+        },
+        "top1": "mail-proximate",
+        "expected_top1": "mail-proximate",
+        "pass": true,
+        "matched_candidates": 2
+      }
+    },
+    "coverage_once_beats_partial_repetition": {
+      "ts_rank_plain": {
+        "ordered_ids": [
+          "coverage-partial-repeat",
+          "coverage-complete-once"
+        ],
+        "scores": {
+          "coverage-partial-repeat": 0.0523698,
+          "coverage-complete-once": 0.05066059
+        },
+        "top1": "coverage-partial-repeat",
+        "expected_top1": "coverage-complete-once",
+        "pass": false,
+        "matched_candidates": 2
+      },
+      "ts_rank_norm1": {
+        "ordered_ids": [
+          "coverage-complete-once",
+          "coverage-partial-repeat"
+        ],
+        "scores": {
+          "coverage-complete-once": 0.01369043,
+          "coverage-partial-repeat": 0.00905839
+        },
+        "top1": "coverage-complete-once",
+        "expected_top1": "coverage-complete-once",
+        "pass": true,
+        "matched_candidates": 2
+      },
+      "ts_rank_norm2": {
+        "ordered_ids": [
+          "coverage-complete-once",
+          "coverage-partial-repeat"
+        ],
+        "scores": {
+          "coverage-complete-once": 0.00422172,
+          "coverage-partial-repeat": 0.00096981
+        },
+        "top1": "coverage-complete-once",
+        "expected_top1": "coverage-complete-once",
+        "pass": true,
+        "matched_candidates": 2
+      },
+      "ts_rank_norm32": {
+        "ordered_ids": [
+          "coverage-partial-repeat",
+          "coverage-complete-once"
+        ],
+        "scores": {
+          "coverage-partial-repeat": 0.04976369,
+          "coverage-complete-once": 0.04821784
+        },
+        "top1": "coverage-partial-repeat",
+        "expected_top1": "coverage-complete-once",
+        "pass": false,
+        "matched_candidates": 2
+      },
+      "ts_rank_cd_plain": {
+        "ordered_ids": [
+          "coverage-complete-once",
+          "coverage-partial-repeat"
+        ],
+        "scores": {
+          "coverage-complete-once": 0.15,
+          "coverage-partial-repeat": 0.0030303
+        },
+        "top1": "coverage-complete-once",
+        "expected_top1": "coverage-complete-once",
+        "pass": true,
+        "matched_candidates": 2
+      },
+      "ts_rank_cd_norm1": {
+        "ordered_ids": [
+          "coverage-complete-once",
+          "coverage-partial-repeat"
+        ],
+        "scores": {
+          "coverage-complete-once": 0.05848069,
+          "coverage-partial-repeat": 0.00075619
+        },
+        "top1": "coverage-complete-once",
+        "expected_top1": "coverage-complete-once",
+        "pass": true,
+        "matched_candidates": 2
+      },
+      "ts_rank_weighted": {
+        "ordered_ids": [
+          "coverage-partial-repeat",
+          "coverage-complete-once"
+        ],
+        "scores": {
+          "coverage-partial-repeat": 0.14355887,
+          "coverage-complete-once": 0.05066059
+        },
+        "top1": "coverage-partial-repeat",
+        "expected_top1": "coverage-complete-once",
+        "pass": false,
+        "matched_candidates": 2
+      },
+      "ts_rank_weighted_norm1": {
+        "ordered_ids": [
+          "coverage-partial-repeat",
+          "coverage-complete-once"
+        ],
+        "scores": {
+          "coverage-partial-repeat": 0.02483133,
+          "coverage-complete-once": 0.01369043
+        },
+        "top1": "coverage-partial-repeat",
+        "expected_top1": "coverage-complete-once",
+        "pass": false,
+        "matched_candidates": 2
+      },
+      "ts_rank_weighted_norm2": {
+        "ordered_ids": [
+          "coverage-complete-once",
+          "coverage-partial-repeat"
+        ],
+        "scores": {
+          "coverage-complete-once": 0.00422172,
+          "coverage-partial-repeat": 0.0026585
+        },
+        "top1": "coverage-complete-once",
+        "expected_top1": "coverage-complete-once",
+        "pass": true,
+        "matched_candidates": 2
+      },
+      "ts_rank_weighted_norm32": {
+        "ordered_ids": [
+          "coverage-partial-repeat",
+          "coverage-complete-once"
+        ],
+        "scores": {
+          "coverage-partial-repeat": 0.12553693,
+          "coverage-complete-once": 0.04821784
+        },
+        "top1": "coverage-partial-repeat",
+        "expected_top1": "coverage-complete-once",
+        "pass": false,
+        "matched_candidates": 2
+      },
+      "ts_rank_weighted_w2_norm1": {
+        "ordered_ids": [
+          "coverage-complete-once",
+          "coverage-partial-repeat"
+        ],
+        "scores": {
+          "coverage-complete-once": 0.01369043,
+          "coverage-partial-repeat": 0.01081094
+        },
+        "top1": "coverage-complete-once",
+        "expected_top1": "coverage-complete-once",
+        "pass": true,
+        "matched_candidates": 2
+      },
+      "ts_rank_weighted_w4_norm1": {
+        "ordered_ids": [
+          "coverage-partial-repeat",
+          "coverage-complete-once"
+        ],
+        "scores": {
+          "coverage-partial-repeat": 0.01431603,
+          "coverage-complete-once": 0.01369043
+        },
+        "top1": "coverage-partial-repeat",
+        "expected_top1": "coverage-complete-once",
+        "pass": false,
+        "matched_candidates": 2
+      },
+      "ts_rank_cd_weighted": {
+        "ordered_ids": [
+          "coverage-complete-once",
+          "coverage-partial-repeat"
+        ],
+        "scores": {
+          "coverage-complete-once": 0.15,
+          "coverage-partial-repeat": 0.0031127
+        },
+        "top1": "coverage-complete-once",
+        "expected_top1": "coverage-complete-once",
+        "pass": true,
+        "matched_candidates": 2
+      }
+    }
+  },
+  "summary": {
+    "ts_rank_plain": {
+      "passed": 1,
+      "total": 4
+    },
+    "ts_rank_norm1": {
+      "passed": 3,
+      "total": 4
+    },
+    "ts_rank_norm2": {
+      "passed": 3,
+      "total": 4
+    },
+    "ts_rank_norm32": {
+      "passed": 1,
+      "total": 4
+    },
+    "ts_rank_cd_plain": {
+      "passed": 3,
+      "total": 4
+    },
+    "ts_rank_cd_norm1": {
+      "passed": 3,
+      "total": 4
+    },
+    "ts_rank_weighted": {
+      "passed": 3,
+      "total": 4
+    },
+    "ts_rank_weighted_norm1": {
+      "passed": 3,
+      "total": 4
+    },
+    "ts_rank_weighted_norm2": {
+      "passed": 4,
+      "total": 4
+    },
+    "ts_rank_weighted_norm32": {
+      "passed": 3,
+      "total": 4
+    },
+    "ts_rank_weighted_w2_norm1": {
+      "passed": 3,
+      "total": 4
+    },
+    "ts_rank_weighted_w4_norm1": {
+      "passed": 2,
+      "total": 4
+    },
+    "ts_rank_cd_weighted": {
+      "passed": 3,
+      "total": 4
+    }
+  },
+  "elapsed_sec": 0.068
+}

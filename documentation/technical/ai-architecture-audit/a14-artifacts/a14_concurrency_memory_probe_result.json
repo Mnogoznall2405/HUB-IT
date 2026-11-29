@@ -1,5 +1,5 @@
 {
-  "database": "a14load349d7416b1",
+  "database": "a14loadcc39ae1390",
   "articles": 5000,
   "content_chars_per_article": 6000,
   "operations_per_level": 96,
@@ -18,30 +18,30 @@
     "RSS memory delta includes allocator retention and is an upper-bound operational signal",
     "threaded single-process probe; multi-worker contention is not measured"
   ],
-  "json_seed_sec": 2.507,
-  "index_sync_sec": 22.38,
+  "json_seed_sec": 2.506,
+  "index_sync_sec": 22.299,
   "index_rows": {
     "documents": 5000,
     "chunks": 35000,
     "chunks_total_bytes": 75505664,
-    "documents_total_bytes": 5267456
+    "documents_total_bytes": 5292032
   },
   "memory": {
-    "rss_before_bytes": 306589696,
-    "rss_after_warm_bytes": 340987904,
-    "rss_delta_bytes": 34398208,
-    "rss_delta_mib": 32.805,
-    "cold_warm_lookup_ms": 569.128
+    "rss_before_bytes": 306335744,
+    "rss_after_warm_bytes": 339173376,
+    "rss_delta_bytes": 32837632,
+    "rss_delta_mib": 31.316,
+    "cold_warm_lookup_ms": 570.455
   },
   "retrieval_concurrency": [
     {
       "operations": 96,
-      "wall_sec": 18.562,
-      "throughput_ops_sec": 5.172,
-      "avg_ms": 193.321,
-      "p50_ms": 53.015,
-      "p95_ms": 504.522,
-      "max_ms": 529.693,
+      "wall_sec": 18.362,
+      "throughput_ops_sec": 5.228,
+      "avg_ms": 191.241,
+      "p50_ms": 53.484,
+      "p95_ms": 499.684,
+      "max_ms": 507.405,
       "concurrency": 1,
       "zero_result_operations": 9,
       "stage_counts": {
@@ -53,12 +53,12 @@
     },
     {
       "operations": 96,
-      "wall_sec": 5.174,
-      "throughput_ops_sec": 18.554,
-      "avg_ms": 201.773,
-      "p50_ms": 57.049,
-      "p95_ms": 515.82,
-      "max_ms": 534.171,
+      "wall_sec": 5.127,
+      "throughput_ops_sec": 18.726,
+      "avg_ms": 200.09,
+      "p50_ms": 56.06,
+      "p95_ms": 504.412,
+      "max_ms": 509.596,
       "concurrency": 4,
       "zero_result_operations": 9,
       "stage_counts": {
@@ -70,12 +70,12 @@
     },
     {
       "operations": 96,
-      "wall_sec": 1.866,
-      "throughput_ops_sec": 51.438,
-      "avg_ms": 145.808,
-      "p50_ms": 62.685,
-      "p95_ms": 528.472,
-      "max_ms": 542.111,
+      "wall_sec": 2.123,
+      "throughput_ops_sec": 45.224,
+      "avg_ms": 152.745,
+      "p50_ms": 62.35,
+      "p95_ms": 521.323,
+      "max_ms": 543.271,
       "concurrency": 8,
       "zero_result_operations": 9,
       "stage_counts": {
@@ -86,5 +86,5 @@
       }
     }
   ],
-  "total_elapsed_sec": 75.701
+  "total_elapsed_sec": 75.539
 }
