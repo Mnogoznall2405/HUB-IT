@@ -1,0 +1,6277 @@
+{
+  "run_id": "20261129T020206Z-69a562b8",
+  "executed_at_utc": "2026-11-29T02:02:06.959065+00:00",
+  "schema": "a14rqv3teste2fe0aa77f",
+  "schema_dropped": true,
+  "corpus_articles": 45,
+  "corpus_chunks": 45,
+  "cases": 65,
+  "repeats_per_case": 3,
+  "acceptance": {
+    "positive_hit_at_1_min": 0.9,
+    "positive_hit_at_3_min": 0.95,
+    "natural_hit_at_1_min": 0.95,
+    "morphology_hit_at_1_min": 0.8,
+    "typo_hit_at_1_min": 0.6,
+    "typo_hit_at_3_min": 0.8,
+    "ranking_hit_at_1_min": 1.0,
+    "negative_false_positive_max": 0,
+    "critical_exact_hit_at_1_min": 1.0,
+    "unstable_order_cases_max": 0,
+    "postgres_fallback_calls_max": 0,
+    "diagnostic_cases_counted_in_acceptance": false,
+    "declared_before_measurement": true
+  },
+  "provenance": {
+    "script_sha256_at_startup": "fedd22be9c13aa28fb950b2c2129b7758300cf745fa734d51b737e2825756f75",
+    "retrieval_module_sha256": "6bde2ce33caaa18e6a23999af8238e423bbe19301a27aa8ad1d5119417e1debc",
+    "retrieval_interface_sha256": "7a46a7bcd11f588eb71c76a4b573a33a038a047bf50b4821e4129ffee5b14f41",
+    "git_head": "5c19c2f6e86e9c6cc0cc2ef91515a982d4b1e102",
+    "git_tree_dirty": true,
+    "python_version": "3.12.10",
+    "sqlalchemy_version": "2.0.48",
+    "psycopg_version": "3.3.8",
+    "postgresql_version": "PostgreSQL 17.6 on x86_64-windows, compiled by msvc-19.44.35213, 64-bit",
+    "pg_trgm_word_similarity_threshold": "0.6",
+    "database_host": "127.0.0.1",
+    "test_database_name": "a14qv3test89acf4ac70",
+    "test_database_dropped": true,
+    "effective_feature_flags": {
+      "AI_KB_PG_HYBRID_FTS_ENABLED": "1"
+    },
+    "service_state_isolation": "temporary sqlite APP_DATABASE_URL; department memberships patched empty",
+    "python_fallback_comparison": "same indexed corpus; Python arm warmed once before measurement",
+    "postgres_arm_fallback_handling": "fallback.retrieve spy counts every PostgreSQL-arm fallback invocation; row stages are additionally allowlisted"
+  },
+  "postgres_hybrid": {
+    "metrics": {
+      "positive_cases": 51,
+      "negative_cases": 8,
+      "diagnostic_cases": 6,
+      "critical_exact_cases": 4,
+      "hit_at_1": 0.9804,
+      "hit_at_3": 0.9804,
+      "critical_exact_hit_at_1": 1.0,
+      "negative_false_positives": 0,
+      "unstable_order_cases": 0,
+      "diagnostic_unstable_order_cases": 0,
+      "python_stage_rows": 0,
+      "invalid_postgres_stage_rows": 0,
+      "postgres_fallback_calls": 0,
+      "first_repeat_stage_counts": {
+        "bounded_or": 41,
+        "trgm": 7,
+        "strict": 25,
+        "exact_identifiers": 1
+      },
+      "by_group": {
+        "exact": {
+          "cases": 4,
+          "hit_at_1": 1.0,
+          "hit_at_3": 1.0
+        },
+        "morphology": {
+          "cases": 6,
+          "hit_at_1": 1.0,
+          "hit_at_3": 1.0
+        },
+        "natural": {
+          "cases": 33,
+          "hit_at_1": 1.0,
+          "hit_at_3": 1.0
+        },
+        "ranking": {
+          "cases": 3,
+          "hit_at_1": 1.0,
+          "hit_at_3": 1.0
+        },
+        "typo": {
+          "cases": 5,
+          "hit_at_1": 0.8,
+          "hit_at_3": 0.8
+        }
+      },
+      "diagnostic_by_group": {
+        "paraphrase": {
+          "cases": 4,
+          "reference_hit_at_1": 0.75,
+          "reference_hit_at_3": 0.75
+        },
+        "typo": {
+          "cases": 2,
+          "reference_hit_at_1": 1.0,
+          "reference_hit_at_3": 1.0
+        }
+      },
+      "avg_latency_ms": 7.545,
+      "p50_latency_ms": 4.119,
+      "p95_latency_ms": 32.22,
+      "acceptance_passed": true
+    },
+    "cases": [
+      {
+        "name": "vpn_setup_natural",
+        "query": "как настроить vpn для удаленной работы",
+        "expected": "vpn-setup",
+        "group": "natural",
+        "top_ids": [
+          "vpn-setup"
+        ],
+        "top_results": [
+          {
+            "article_id": "vpn-setup",
+            "score": 0.014362661,
+            "score_unit": "postgres_ts_rank_weighted_len2_v1",
+            "match_stage": "bounded_or"
+          }
+        ],
+        "repeat_ids": [
+          [
+            "vpn-setup"
+          ],
+          [
+            "vpn-setup"
+          ],
+          [
+            "vpn-setup"
+          ]
+        ],
+        "stable_order": true,
+        "rank": 1,
+        "hit1": true,
+        "hit3": true,
+        "acceptable_hit1": false,
+        "acceptable_hit3": false,
+        "reference_hit1": true,
+        "reference_hit3": true,
+        "false_positive": false,
+        "python_stage_rows": 0,
+        "invalid_postgres_stage_rows": 0,
+        "p50_ms": 5.067
+      },
+      {
+        "name": "vpn_client_morphology",
+        "query": "не запускается впн клиент для удалённой работы",
+        "expected": "vpn-setup",
+        "group": "morphology",
+        "top_ids": [
+          "vpn-setup"
+        ],
+        "top_results": [
+          {
+            "article_id": "vpn-setup",
+            "score": 0.00809546,
+            "score_unit": "postgres_ts_rank_weighted_len2_v1",
+            "match_stage": "bounded_or"
+          }
+        ],
+        "repeat_ids": [
+          [
+            "vpn-setup"
+          ],
+          [
+            "vpn-setup"
+          ],
+          [
+            "vpn-setup"
+          ]
+        ],
+        "stable_order": true,
+        "rank": 1,
+        "hit1": true,
+        "hit3": true,
+        "acceptable_hit1": false,
+        "acceptable_hit3": false,
+        "reference_hit1": true,
+        "reference_hit3": true,
+        "false_positive": false,
+        "python_stage_rows": 0,
+        "invalid_postgres_stage_rows": 0,
+        "p50_ms": 5.05
+      },
+      {
+        "name": "wifi_natural",
+        "query": "не подключается корпоративный wifi в офисе",
+        "expected": "wifi-office",
+        "group": "natural",
+        "top_ids": [
+          "wifi-office",
+          "wifi-dormitory"
+        ],
+        "top_results": [
+          {
+            "article_id": "wifi-office",
+            "score": 0.008643408,
+            "score_unit": "postgres_ts_rank_weighted_len2_v1",
+            "match_stage": "bounded_or"
+          },
+          {
+            "article_id": "wifi-dormitory",
+            "score": 0.0020724786,
+            "score_unit": "postgres_ts_rank_weighted_len2_v1",
+            "match_stage": "bounded_or"
+          }
+        ],
+        "repeat_ids": [
+          [
+            "wifi-office",
+            "wifi-dormitory"
+          ],
+          [
+            "wifi-office",
+            "wifi-dormitory"
+          ],
+          [
+            "wifi-office",
+            "wifi-dormitory"
+          ]
+        ],
+        "stable_order": true,
+        "rank": 1,
+        "hit1": true,
+        "hit3": true,
+        "acceptable_hit1": false,
+        "acceptable_hit3": false,
+        "reference_hit1": true,
+        "reference_hit3": true,
+        "false_positive": false,
+        "python_stage_rows": 0,
+        "invalid_postgres_stage_rows": 0,
+        "p50_ms": 4.64
+      },
+      {
+        "name": "ambiguous_typo_connection",
+        "query": "падключение",
+        "expected": null,
+        "acceptable_ids": [
+          "wifi-office",
+          "add-network-printer",
+          "rdp-access",
+          "vpn-setup",
+          "shared-mailbox",
+          "network-drive-access"
+        ],
+        "group": "typo",
+        "diagnostic": true,
+        "ambiguity": "one-token typo of a generic connection noun; several connection articles are plausible",
+        "top_ids": [
+          "add-network-printer",
+          "rdp-access",
+          "vpn-setup"
+        ],
+        "top_results": [
+          {
+            "article_id": "add-network-printer",
+            "score": 0.75,
+            "score_unit": "postgres_word_similarity_sum_v1",
+            "match_stage": "trgm"
+          },
+          {
+            "article_id": "rdp-access",
+            "score": 0.75,
+            "score_unit": "postgres_word_similarity_sum_v1",
+            "match_stage": "trgm"
+          },
+          {
+            "article_id": "vpn-setup",
+            "score": 0.6666667,
+            "score_unit": "postgres_word_similarity_sum_v1",
+            "match_stage": "trgm"
+          }
+        ],
+        "repeat_ids": [
+          [
+            "add-network-printer",
+            "rdp-access",
+            "vpn-setup"
+          ],
+          [
+            "add-network-printer",
+            "rdp-access",
+            "vpn-setup"
+          ],
+          [
+            "add-network-printer",
+            "rdp-access",
+            "vpn-setup"
+          ]
+        ],
+        "stable_order": true,
+        "rank": null,
+        "hit1": false,
+        "hit3": false,
+        "acceptable_hit1": true,
+        "acceptable_hit3": true,
+        "reference_hit1": true,
+        "reference_hit3": true,
+        "false_positive": false,
+        "python_stage_rows": 0,
+        "invalid_postgres_stage_rows": 0,
+        "p50_ms": 13.235
+      },
+      {
+        "name": "vacation_form",
+        "query": "форма заявления на отпуск",
+        "expected": "vacation-form",
+        "group": "natural",
+        "top_ids": [
+          "vacation-form",
+          "vacation-policy"
+        ],
+        "top_results": [
+          {
+            "article_id": "vacation-form",
+            "score": 0.038461536,
+            "score_unit": "postgres_ts_rank_weighted_len2_v1",
+            "match_stage": "strict"
+          },
+          {
+            "article_id": "vacation-policy",
+            "score": 0.019686526,
+            "score_unit": "postgres_ts_rank_weighted_len2_v1",
+            "match_stage": "strict"
+          }
+        ],
+        "repeat_ids": [
+          [
+            "vacation-form",
+            "vacation-policy"
+          ],
+          [
+            "vacation-form",
+            "vacation-policy"
+          ],
+          [
+            "vacation-form",
+            "vacation-policy"
+          ]
+        ],
+        "stable_order": true,
+        "rank": 1,
+        "hit1": true,
+        "hit3": true,
+        "acceptable_hit1": false,
+        "acceptable_hit3": false,
+        "reference_hit1": true,
+        "reference_hit3": true,
+        "false_positive": false,
+        "python_stage_rows": 0,
+        "invalid_postgres_stage_rows": 0,
+        "p50_ms": 2.459
+      },
+      {
+        "name": "cartridge_replace",
+        "query": "как заменить пустой картридж в принтере",
+        "expected": "cartridge-replacement",
+        "group": "natural",
+        "top_ids": [
+          "cartridge-replacement",
+          "cartridge-order",
+          "print-quality"
+        ],
+        "top_results": [
+          {
+            "article_id": "cartridge-replacement",
+            "score": 0.011616127,
+            "score_unit": "postgres_ts_rank_weighted_len2_v1",
+            "match_stage": "bounded_or"
+          },
+          {
+            "article_id": "cartridge-order",
+            "score": 0.007575042,
+            "score_unit": "postgres_ts_rank_weighted_len2_v1",
+            "match_stage": "bounded_or"
+          },
+          {
+            "article_id": "print-quality",
+            "score": 0.0010855842,
+            "score_unit": "postgres_ts_rank_weighted_len2_v1",
+            "match_stage": "bounded_or"
+          }
+        ],
+        "repeat_ids": [
+          [
+            "cartridge-replacement",
+            "cartridge-order",
+            "print-quality"
+          ],
+          [
+            "cartridge-replacement",
+            "cartridge-order",
+            "print-quality"
+          ],
+          [
+            "cartridge-replacement",
+            "cartridge-order",
+            "print-quality"
+          ]
+        ],
+        "stable_order": true,
+        "rank": 1,
+        "hit1": true,
+        "hit3": true,
+        "acceptable_hit1": false,
+        "acceptable_hit3": false,
+        "reference_hit1": true,
+        "reference_hit3": true,
+        "false_positive": false,
+        "python_stage_rows": 0,
+        "invalid_postgres_stage_rows": 0,
+        "p50_ms": 4.208
+      },
+      {
+        "name": "ambiguous_typo_cartridge",
+        "query": "картриджь",
+        "expected": null,
+        "acceptable_ids": [
+          "cartridge-replacement",
+          "cartridge-order",
+          "print-quality"
+        ],
+        "group": "typo",
+        "diagnostic": true,
+        "ambiguity": "one-token typo of generic cartridge; replacement, ordering, and print-quality articles are plausible",
+        "top_ids": [
+          "cartridge-order",
+          "cartridge-replacement",
+          "print-quality"
+        ],
+        "top_results": [
+          {
+            "article_id": "cartridge-order",
+            "score": 0.027657008,
+            "score_unit": "postgres_ts_rank_weighted_len2_v1",
+            "match_stage": "strict"
+          },
+          {
+            "article_id": "cartridge-replacement",
+            "score": 0.021993104,
+            "score_unit": "postgres_ts_rank_weighted_len2_v1",
+            "match_stage": "strict"
+          },
+          {
+            "article_id": "print-quality",
+            "score": 0.0021711683,
+            "score_unit": "postgres_ts_rank_weighted_len2_v1",
+            "match_stage": "strict"
+          }
+        ],
+        "repeat_ids": [
+          [
+            "cartridge-order",
+            "cartridge-replacement",
+            "print-quality"
+          ],
+          [
+            "cartridge-order",
+            "cartridge-replacement",
+            "print-quality"
+          ],
+          [
+            "cartridge-order",
+            "cartridge-replacement",
+            "print-quality"
+          ]
+        ],
+        "stable_order": true,
+        "rank": null,
+        "hit1": false,
+        "hit3": false,
+        "acceptable_hit1": true,
+        "acceptable_hit3": true,
+        "reference_hit1": true,
+        "reference_hit3": true,
+        "false_positive": false,
+        "python_stage_rows": 0,
+        "invalid_postgres_stage_rows": 0,
+        "p50_ms": 2.494
+      },
+      {
+        "name": "typo_trueconf_product",
+        "query": "truecnf",
+        "expected": "trueconf-camera",
+        "group": "typo",
+        "top_ids": [
+          "trueconf-camera"
+        ],
+        "top_results": [
+          {
+            "article_id": "trueconf-camera",
+            "score": 0.625,
+            "score_unit": "postgres_word_similarity_sum_v1",
+            "match_stage": "trgm"
+          }
+        ],
+        "repeat_ids": [
+          [
+            "trueconf-camera"
+          ],
+          [
+            "trueconf-camera"
+          ],
+          [
+            "trueconf-camera"
+          ]
+        ],
+        "stable_order": true,
+        "rank": 1,
+        "hit1": true,
+        "hit3": true,
+        "acceptable_hit1": false,
+        "acceptable_hit3": false,
+        "reference_hit1": true,
+        "reference_hit3": true,
+        "false_positive": false,
+        "python_stage_rows": 0,
+        "invalid_postgres_stage_rows": 0,
+        "p50_ms": 12.324
+      },
+      {
+        "name": "typo_bitlocker_product",
+        "query": "bitloker",
+        "expected": "bitlocker-key",
+        "group": "typo",
+        "top_ids": [],
+        "top_results": [],
+        "repeat_ids": [
+          [],
+          [],
+          []
+        ],
+        "stable_order": true,
+        "rank": null,
+        "hit1": false,
+        "hit3": false,
+        "acceptable_hit1": false,
+        "acceptable_hit3": false,
+        "reference_hit1": false,
+        "reference_hit3": false,
+        "false_positive": false,
+        "python_stage_rows": 0,
+        "invalid_postgres_stage_rows": 0,
+        "p50_ms": 11.898
+      },
+      {
+        "name": "typo_keyboard",
+        "query": "клавиатурв",
+        "expected": "keyboard-replace",
+        "group": "typo",
+        "top_ids": [
+          "keyboard-replace"
+        ],
+        "top_results": [
+          {
+            "article_id": "keyboard-replace",
+            "score": 0.8181818,
+            "score_unit": "postgres_word_similarity_sum_v1",
+            "match_stage": "trgm"
+          }
+        ],
+        "repeat_ids": [
+          [
+            "keyboard-replace"
+          ],
+          [
+            "keyboard-replace"
+          ],
+          [
+            "keyboard-replace"
+          ]
+        ],
+        "stable_order": true,
+        "rank": 1,
+        "hit1": true,
+        "hit3": true,
+        "acceptable_hit1": false,
+        "acceptable_hit3": false,
+        "reference_hit1": true,
+        "reference_hit3": true,
+        "false_positive": false,
+        "python_stage_rows": 0,
+        "invalid_postgres_stage_rows": 0,
+        "p50_ms": 9.879
+      },
+      {
+        "name": "typo_antivirus",
+        "query": "антивирусв",
+        "expected": "antivirus-update",
+        "group": "typo",
+        "top_ids": [
+          "antivirus-update"
+        ],
+        "top_results": [
+          {
+            "article_id": "antivirus-update",
+            "score": 0.8181818,
+            "score_unit": "postgres_word_similarity_sum_v1",
+            "match_stage": "trgm"
+          }
+        ],
+        "repeat_ids": [
+          [
+            "antivirus-update"
+          ],
+          [
+            "antivirus-update"
+          ],
+          [
+            "antivirus-update"
+          ]
+        ],
+        "stable_order": true,
+        "rank": 1,
+        "hit1": true,
+        "hit3": true,
+        "acceptable_hit1": false,
+        "acceptable_hit3": false,
+        "reference_hit1": true,
+        "reference_hit3": true,
+        "false_positive": false,
+        "python_stage_rows": 0,
+        "invalid_postgres_stage_rows": 0,
+        "p50_ms": 9.523
+      },
+      {
+        "name": "typo_scanning",
+        "query": "сканированние",
+        "expected": "mfp-scan",
+        "group": "typo",
+        "top_ids": [
+          "mfp-scan"
+        ],
+        "top_results": [
+          {
+            "article_id": "mfp-scan",
+            "score": 0.85714287,
+            "score_unit": "postgres_word_similarity_sum_v1",
+            "match_stage": "trgm"
+          }
+        ],
+        "repeat_ids": [
+          [
+            "mfp-scan"
+          ],
+          [
+            "mfp-scan"
+          ],
+          [
+            "mfp-scan"
+          ]
+        ],
+        "stable_order": true,
+        "rank": 1,
+        "hit1": true,
+        "hit3": true,
+        "acceptable_hit1": false,
+        "acceptable_hit3": false,
+        "reference_hit1": true,
+        "reference_hit3": true,
+        "false_positive": false,
+        "python_stage_rows": 0,
+        "invalid_postgres_stage_rows": 0,
+        "p50_ms": 9.589
+      },
+      {
+        "name": "pc_noise_cleaning",
+        "query": "компьютер шумит и перегревается от пыли",
+        "expected": "pc-cleaning",
+        "group": "natural",
+        "top_ids": [
+          "pc-cleaning"
+        ],
+        "top_results": [
+          {
+            "article_id": "pc-cleaning",
+            "score": 0.035645194,
+            "score_unit": "postgres_ts_rank_weighted_len2_v1",
+            "match_stage": "strict"
+          }
+        ],
+        "repeat_ids": [
+          [
+            "pc-cleaning"
+          ],
+          [
+            "pc-cleaning"
+          ],
+          [
+            "pc-cleaning"
+          ]
+        ],
+        "stable_order": true,
+        "rank": 1,
+        "hit1": true,
+        "hit3": true,
+        "acceptable_hit1": false,
+        "acceptable_hit3": false,
+        "reference_hit1": true,
+        "reference_hit3": true,
+        "false_positive": false,
+        "python_stage_rows": 0,
+        "invalid_postgres_stage_rows": 0,
+        "p50_ms": 2.497
+      },
+      {
+        "name": "account_locked",
+        "query": "учетная запись заблокирована после неверного пароля",
+        "expected": "account-unlock",
+        "group": "natural",
+        "top_ids": [
+          "account-unlock"
+        ],
+        "top_results": [
+          {
+            "article_id": "account-unlock",
+            "score": 0.034539767,
+            "score_unit": "postgres_ts_rank_weighted_len2_v1",
+            "match_stage": "strict"
+          }
+        ],
+        "repeat_ids": [
+          [
+            "account-unlock"
+          ],
+          [
+            "account-unlock"
+          ],
+          [
+            "account-unlock"
+          ]
+        ],
+        "stable_order": true,
+        "rank": 1,
+        "hit1": true,
+        "hit3": true,
+        "acceptable_hit1": false,
+        "acceptable_hit3": false,
+        "reference_hit1": true,
+        "reference_hit3": true,
+        "false_positive": false,
+        "python_stage_rows": 0,
+        "invalid_postgres_stage_rows": 0,
+        "p50_ms": 2.434
+      },
+      {
+        "name": "backup_fileserver",
+        "query": "где проверить резервные копии файлового сервера",
+        "expected": "backup-fileserver",
+        "group": "natural",
+        "top_ids": [
+          "backup-fileserver"
+        ],
+        "top_results": [
+          {
+            "article_id": "backup-fileserver",
+            "score": 0.01530441,
+            "score_unit": "postgres_ts_rank_weighted_len2_v1",
+            "match_stage": "bounded_or"
+          }
+        ],
+        "repeat_ids": [
+          [
+            "backup-fileserver"
+          ],
+          [
+            "backup-fileserver"
+          ],
+          [
+            "backup-fileserver"
+          ]
+        ],
+        "stable_order": true,
+        "rank": 1,
+        "hit1": true,
+        "hit3": true,
+        "acceptable_hit1": false,
+        "acceptable_hit3": false,
+        "reference_hit1": true,
+        "reference_hit3": true,
+        "false_positive": false,
+        "python_stage_rows": 0,
+        "invalid_postgres_stage_rows": 0,
+        "p50_ms": 4.369
+      },
+      {
+        "name": "trueconf_camera",
+        "query": "камера не работает в trueconf перед совещанием",
+        "expected": "trueconf-camera",
+        "group": "natural",
+        "top_ids": [
+          "trueconf-camera"
+        ],
+        "top_results": [
+          {
+            "article_id": "trueconf-camera",
+            "score": 0.035714276,
+            "score_unit": "postgres_ts_rank_weighted_len2_v1",
+            "match_stage": "strict"
+          }
+        ],
+        "repeat_ids": [
+          [
+            "trueconf-camera"
+          ],
+          [
+            "trueconf-camera"
+          ],
+          [
+            "trueconf-camera"
+          ]
+        ],
+        "stable_order": true,
+        "rank": 1,
+        "hit1": true,
+        "hit3": true,
+        "acceptable_hit1": false,
+        "acceptable_hit3": false,
+        "reference_hit1": true,
+        "reference_hit3": true,
+        "false_positive": false,
+        "python_stage_rows": 0,
+        "invalid_postgres_stage_rows": 0,
+        "p50_ms": 2.449
+      },
+      {
+        "name": "network_drive_rights",
+        "query": "как настроить сетевую папку отдела и проверить права",
+        "expected": "network-drive-access",
+        "group": "natural",
+        "top_ids": [
+          "network-drive-access"
+        ],
+        "top_results": [
+          {
+            "article_id": "network-drive-access",
+            "score": 0.0091289915,
+            "score_unit": "postgres_ts_rank_weighted_len2_v1",
+            "match_stage": "bounded_or"
+          }
+        ],
+        "repeat_ids": [
+          [
+            "network-drive-access"
+          ],
+          [
+            "network-drive-access"
+          ],
+          [
+            "network-drive-access"
+          ]
+        ],
+        "stable_order": true,
+        "rank": 1,
+        "hit1": true,
+        "hit3": true,
+        "acceptable_hit1": false,
+        "acceptable_hit3": false,
+        "reference_hit1": true,
+        "reference_hit3": true,
+        "false_positive": false,
+        "python_stage_rows": 0,
+        "invalid_postgres_stage_rows": 0,
+        "p50_ms": 4.342
+      },
+      {
+        "name": "error_code_access",
+        "query": "0x80070005",
+        "expected": "network-drive-access",
+        "group": "exact",
+        "critical_exact": true,
+        "top_ids": [
+          "network-drive-access"
+        ],
+        "top_results": [
+          {
+            "article_id": "network-drive-access",
+            "score": 0.0016886864,
+            "score_unit": "postgres_ts_rank_weighted_len2_v1",
+            "match_stage": "strict"
+          }
+        ],
+        "repeat_ids": [
+          [
+            "network-drive-access"
+          ],
+          [
+            "network-drive-access"
+          ],
+          [
+            "network-drive-access"
+          ]
+        ],
+        "stable_order": true,
+        "rank": 1,
+        "hit1": true,
+        "hit3": true,
+        "acceptable_hit1": false,
+        "acceptable_hit3": false,
+        "reference_hit1": true,
+        "reference_hit3": true,
+        "false_positive": false,
+        "python_stage_rows": 0,
+        "invalid_postgres_stage_rows": 0,
+        "p50_ms": 3.415
+      },
+      {
+        "name": "inventory_hyphen",
+        "query": "ИНВ-88123",
+        "expected": "equipment-move",
+        "group": "exact",
+        "critical_exact": true,
+        "top_ids": [
+          "equipment-move"
+        ],
+        "top_results": [
+          {
+            "article_id": "equipment-move",
+            "score": 0.004504692,
+            "score_unit": "postgres_ts_rank_weighted_len2_v1",
+            "match_stage": "strict"
+          }
+        ],
+        "repeat_ids": [
+          [
+            "equipment-move"
+          ],
+          [
+            "equipment-move"
+          ],
+          [
+            "equipment-move"
+          ]
+        ],
+        "stable_order": true,
+        "rank": 1,
+        "hit1": true,
+        "hit3": true,
+        "acceptable_hit1": false,
+        "acceptable_hit3": false,
+        "reference_hit1": true,
+        "reference_hit3": true,
+        "false_positive": false,
+        "python_stage_rows": 0,
+        "invalid_postgres_stage_rows": 0,
+        "p50_ms": 3.283
+      },
+      {
+        "name": "inventory_numeric",
+        "query": "88123",
+        "expected": "equipment-move",
+        "group": "exact",
+        "critical_exact": true,
+        "top_ids": [
+          "equipment-move"
+        ],
+        "top_results": [
+          {
+            "article_id": "equipment-move",
+            "score": 100.0,
+            "score_unit": "exact_identifier_constant_v1",
+            "match_stage": "exact_identifiers"
+          }
+        ],
+        "repeat_ids": [
+          [
+            "equipment-move"
+          ],
+          [
+            "equipment-move"
+          ],
+          [
+            "equipment-move"
+          ]
+        ],
+        "stable_order": true,
+        "rank": 1,
+        "hit1": true,
+        "hit3": true,
+        "acceptable_hit1": false,
+        "acceptable_hit3": false,
+        "reference_hit1": true,
+        "reference_hit3": true,
+        "false_positive": false,
+        "python_stage_rows": 0,
+        "invalid_postgres_stage_rows": 0,
+        "p50_ms": 6.28
+      },
+      {
+        "name": "inventory_writeoff",
+        "query": "ИНВ-88124",
+        "expected": "equipment-writeoff",
+        "group": "exact",
+        "critical_exact": true,
+        "top_ids": [
+          "equipment-writeoff"
+        ],
+        "top_results": [
+          {
+            "article_id": "equipment-writeoff",
+            "score": 0.004955161,
+            "score_unit": "postgres_ts_rank_weighted_len2_v1",
+            "match_stage": "strict"
+          }
+        ],
+        "repeat_ids": [
+          [
+            "equipment-writeoff"
+          ],
+          [
+            "equipment-writeoff"
+          ],
+          [
+            "equipment-writeoff"
+          ]
+        ],
+        "stable_order": true,
+        "rank": 1,
+        "hit1": true,
+        "hit3": true,
+        "acceptable_hit1": false,
+        "acceptable_hit3": false,
+        "reference_hit1": true,
+        "reference_hit3": true,
+        "false_positive": false,
+        "python_stage_rows": 0,
+        "invalid_postgres_stage_rows": 0,
+        "p50_ms": 2.927
+      },
+      {
+        "name": "antivirus_update",
+        "query": "антивирус не обновляет базы",
+        "expected": "antivirus-update",
+        "group": "natural",
+        "top_ids": [
+          "antivirus-update"
+        ],
+        "top_results": [
+          {
+            "article_id": "antivirus-update",
+            "score": 0.03703703,
+            "score_unit": "postgres_ts_rank_weighted_len2_v1",
+            "match_stage": "strict"
+          }
+        ],
+        "repeat_ids": [
+          [
+            "antivirus-update"
+          ],
+          [
+            "antivirus-update"
+          ],
+          [
+            "antivirus-update"
+          ]
+        ],
+        "stable_order": true,
+        "rank": 1,
+        "hit1": true,
+        "hit3": true,
+        "acceptable_hit1": false,
+        "acceptable_hit3": false,
+        "reference_hit1": true,
+        "reference_hit3": true,
+        "false_positive": false,
+        "python_stage_rows": 0,
+        "invalid_postgres_stage_rows": 0,
+        "p50_ms": 2.365
+      },
+      {
+        "name": "monitoring_alert",
+        "query": "что делать с предупреждением мониторинга",
+        "expected": "monitoring-alert",
+        "group": "natural",
+        "top_ids": [
+          "monitoring-alert"
+        ],
+        "top_results": [
+          {
+            "article_id": "monitoring-alert",
+            "score": 0.016230656,
+            "score_unit": "postgres_ts_rank_weighted_len2_v1",
+            "match_stage": "bounded_or"
+          }
+        ],
+        "repeat_ids": [
+          [
+            "monitoring-alert"
+          ],
+          [
+            "monitoring-alert"
+          ],
+          [
+            "monitoring-alert"
+          ]
+        ],
+        "stable_order": true,
+        "rank": 1,
+        "hit1": true,
+        "hit3": true,
+        "acceptable_hit1": false,
+        "acceptable_hit3": false,
+        "reference_hit1": true,
+        "reference_hit3": true,
+        "false_positive": false,
+        "python_stage_rows": 0,
+        "invalid_postgres_stage_rows": 0,
+        "p50_ms": 3.816
+      },
+      {
+        "name": "new_workplace",
+        "query": "подготовить рабочее место нового сотрудника",
+        "expected": "new-workplace",
+        "group": "natural",
+        "top_ids": [
+          "new-workplace"
+        ],
+        "top_results": [
+          {
+            "article_id": "new-workplace",
+            "score": 0.014902063,
+            "score_unit": "postgres_ts_rank_weighted_len2_v1",
+            "match_stage": "bounded_or"
+          }
+        ],
+        "repeat_ids": [
+          [
+            "new-workplace"
+          ],
+          [
+            "new-workplace"
+          ],
+          [
+            "new-workplace"
+          ]
+        ],
+        "stable_order": true,
+        "rank": 1,
+        "hit1": true,
+        "hit3": true,
+        "acceptable_hit1": false,
+        "acceptable_hit3": false,
+        "reference_hit1": true,
+        "reference_hit3": true,
+        "false_positive": false,
+        "python_stage_rows": 0,
+        "invalid_postgres_stage_rows": 0,
+        "p50_ms": 4.143
+      },
+      {
+        "name": "outlook_profile",
+        "query": "создать почтовый профиль outlook после переезда",
+        "expected": "outlook-profile",
+        "group": "natural",
+        "top_ids": [
+          "outlook-profile"
+        ],
+        "top_results": [
+          {
+            "article_id": "outlook-profile",
+            "score": 0.037037037,
+            "score_unit": "postgres_ts_rank_weighted_len2_v1",
+            "match_stage": "strict"
+          }
+        ],
+        "repeat_ids": [
+          [
+            "outlook-profile"
+          ],
+          [
+            "outlook-profile"
+          ],
+          [
+            "outlook-profile"
+          ]
+        ],
+        "stable_order": true,
+        "rank": 1,
+        "hit1": true,
+        "hit3": true,
+        "acceptable_hit1": false,
+        "acceptable_hit3": false,
+        "reference_hit1": true,
+        "reference_hit3": true,
+        "false_positive": false,
+        "python_stage_rows": 0,
+        "invalid_postgres_stage_rows": 0,
+        "p50_ms": 2.376
+      },
+      {
+        "name": "print_quality",
+        "query": "бледная печать и полосы на странице",
+        "expected": "print-quality",
+        "group": "natural",
+        "top_ids": [
+          "print-quality"
+        ],
+        "top_results": [
+          {
+            "article_id": "print-quality",
+            "score": 0.028442934,
+            "score_unit": "postgres_ts_rank_weighted_len2_v1",
+            "match_stage": "strict"
+          }
+        ],
+        "repeat_ids": [
+          [
+            "print-quality"
+          ],
+          [
+            "print-quality"
+          ],
+          [
+            "print-quality"
+          ]
+        ],
+        "stable_order": true,
+        "rank": 1,
+        "hit1": true,
+        "hit3": true,
+        "acceptable_hit1": false,
+        "acceptable_hit3": false,
+        "reference_hit1": true,
+        "reference_hit3": true,
+        "false_positive": false,
+        "python_stage_rows": 0,
+        "invalid_postgres_stage_rows": 0,
+        "p50_ms": 2.405
+      },
+      {
+        "name": "shared_mailbox",
+        "query": "подключить общий почтовый ящик сотруднику",
+        "expected": "shared-mailbox",
+        "group": "natural",
+        "top_ids": [
+          "shared-mailbox"
+        ],
+        "top_results": [
+          {
+            "article_id": "shared-mailbox",
+            "score": 0.013937696,
+            "score_unit": "postgres_ts_rank_weighted_len2_v1",
+            "match_stage": "bounded_or"
+          }
+        ],
+        "repeat_ids": [
+          [
+            "shared-mailbox"
+          ],
+          [
+            "shared-mailbox"
+          ],
+          [
+            "shared-mailbox"
+          ]
+        ],
+        "stable_order": true,
+        "rank": 1,
+        "hit1": true,
+        "hit3": true,
+        "acceptable_hit1": false,
+        "acceptable_hit3": false,
+        "reference_hit1": true,
+        "reference_hit3": true,
+        "false_positive": false,
+        "python_stage_rows": 0,
+        "invalid_postgres_stage_rows": 0,
+        "p50_ms": 4.153
+      },
+      {
+        "name": "vpn_certificate",
+        "query": "истек сертификат vpn что делать",
+        "expected": "vpn-certificate",
+        "group": "natural",
+        "top_ids": [
+          "vpn-certificate",
+          "vpn-setup"
+        ],
+        "top_results": [
+          {
+            "article_id": "vpn-certificate",
+            "score": 0.013347039,
+            "score_unit": "postgres_ts_rank_weighted_len2_v1",
+            "match_stage": "bounded_or"
+          },
+          {
+            "article_id": "vpn-setup",
+            "score": 0.005279575,
+            "score_unit": "postgres_ts_rank_weighted_len2_v1",
+            "match_stage": "bounded_or"
+          }
+        ],
+        "repeat_ids": [
+          [
+            "vpn-certificate",
+            "vpn-setup"
+          ],
+          [
+            "vpn-certificate",
+            "vpn-setup"
+          ],
+          [
+            "vpn-certificate",
+            "vpn-setup"
+          ]
+        ],
+        "stable_order": true,
+        "rank": 1,
+        "hit1": true,
+        "hit3": true,
+        "acceptable_hit1": false,
+        "acceptable_hit3": false,
+        "reference_hit1": true,
+        "reference_hit3": true,
+        "false_positive": false,
+        "python_stage_rows": 0,
+        "invalid_postgres_stage_rows": 0,
+        "p50_ms": 4.179
+      },
+      {
+        "name": "bitlocker_recovery",
+        "query": "где найти recovery key bitlocker",
+        "expected": "bitlocker-key",
+        "group": "natural",
+        "top_ids": [
+          "bitlocker-key"
+        ],
+        "top_results": [
+          {
+            "article_id": "bitlocker-key",
+            "score": 0.033625033,
+            "score_unit": "postgres_ts_rank_weighted_len2_v1",
+            "match_stage": "strict"
+          }
+        ],
+        "repeat_ids": [
+          [
+            "bitlocker-key"
+          ],
+          [
+            "bitlocker-key"
+          ],
+          [
+            "bitlocker-key"
+          ]
+        ],
+        "stable_order": true,
+        "rank": 1,
+        "hit1": true,
+        "hit3": true,
+        "acceptable_hit1": false,
+        "acceptable_hit3": false,
+        "reference_hit1": true,
+        "reference_hit3": true,
+        "false_positive": false,
+        "python_stage_rows": 0,
+        "invalid_postgres_stage_rows": 0,
+        "p50_ms": 2.391
+      },
+      {
+        "name": "docking_monitors",
+        "query": "док станция не видит мониторы ноутбука",
+        "expected": "dockingstation",
+        "group": "natural",
+        "top_ids": [
+          "dockingstation"
+        ],
+        "top_results": [
+          {
+            "article_id": "dockingstation",
+            "score": 0.030303031,
+            "score_unit": "postgres_ts_rank_weighted_len2_v1",
+            "match_stage": "strict"
+          }
+        ],
+        "repeat_ids": [
+          [
+            "dockingstation"
+          ],
+          [
+            "dockingstation"
+          ],
+          [
+            "dockingstation"
+          ]
+        ],
+        "stable_order": true,
+        "rank": 1,
+        "hit1": true,
+        "hit3": true,
+        "acceptable_hit1": false,
+        "acceptable_hit3": false,
+        "reference_hit1": true,
+        "reference_hit3": true,
+        "false_positive": false,
+        "python_stage_rows": 0,
+        "invalid_postgres_stage_rows": 0,
+        "p50_ms": 2.38
+      },
+      {
+        "name": "disk_space",
+        "query": "на компьютере закончилось место на системном диске",
+        "expected": "disk-space",
+        "group": "natural",
+        "top_ids": [
+          "disk-space"
+        ],
+        "top_results": [
+          {
+            "article_id": "disk-space",
+            "score": 0.011148709,
+            "score_unit": "postgres_ts_rank_weighted_len2_v1",
+            "match_stage": "bounded_or"
+          }
+        ],
+        "repeat_ids": [
+          [
+            "disk-space"
+          ],
+          [
+            "disk-space"
+          ],
+          [
+            "disk-space"
+          ]
+        ],
+        "stable_order": true,
+        "rank": 1,
+        "hit1": true,
+        "hit3": true,
+        "acceptable_hit1": false,
+        "acceptable_hit3": false,
+        "reference_hit1": true,
+        "reference_hit3": true,
+        "false_positive": false,
+        "python_stage_rows": 0,
+        "invalid_postgres_stage_rows": 0,
+        "p50_ms": 3.991
+      },
+      {
+        "name": "outlook_cache",
+        "query": "когда очищать локальный кэш outlook",
+        "expected": "outlook-cache",
+        "group": "natural",
+        "top_ids": [
+          "outlook-cache"
+        ],
+        "top_results": [
+          {
+            "article_id": "outlook-cache",
+            "score": 0.014519032,
+            "score_unit": "postgres_ts_rank_weighted_len2_v1",
+            "match_stage": "bounded_or"
+          }
+        ],
+        "repeat_ids": [
+          [
+            "outlook-cache"
+          ],
+          [
+            "outlook-cache"
+          ],
+          [
+            "outlook-cache"
+          ]
+        ],
+        "stable_order": true,
+        "rank": 1,
+        "hit1": true,
+        "hit3": true,
+        "acceptable_hit1": false,
+        "acceptable_hit3": false,
+        "reference_hit1": true,
+        "reference_hit3": true,
+        "false_positive": false,
+        "python_stage_rows": 0,
+        "invalid_postgres_stage_rows": 0,
+        "p50_ms": 4.045
+      },
+      {
+        "name": "mfp_scan",
+        "query": "настроить сканирование на мфу в папку пользователя",
+        "expected": "mfp-scan",
+        "group": "natural",
+        "top_ids": [
+          "mfp-scan"
+        ],
+        "top_results": [
+          {
+            "article_id": "mfp-scan",
+            "score": 0.012231082,
+            "score_unit": "postgres_ts_rank_weighted_len2_v1",
+            "match_stage": "bounded_or"
+          }
+        ],
+        "repeat_ids": [
+          [
+            "mfp-scan"
+          ],
+          [
+            "mfp-scan"
+          ],
+          [
+            "mfp-scan"
+          ]
+        ],
+        "stable_order": true,
+        "rank": 1,
+        "hit1": true,
+        "hit3": true,
+        "acceptable_hit1": false,
+        "acceptable_hit3": false,
+        "reference_hit1": true,
+        "reference_hit3": true,
+        "false_positive": false,
+        "python_stage_rows": 0,
+        "invalid_postgres_stage_rows": 0,
+        "p50_ms": 4.052
+      },
+      {
+        "name": "add_printer",
+        "query": "добавить сетевой принтер отдела",
+        "expected": "add-network-printer",
+        "group": "natural",
+        "top_ids": [
+          "add-network-printer",
+          "network-drive-access",
+          "printer-offline"
+        ],
+        "top_results": [
+          {
+            "article_id": "add-network-printer",
+            "score": 0.011981984,
+            "score_unit": "postgres_ts_rank_weighted_len2_v1",
+            "match_stage": "bounded_or"
+          },
+          {
+            "article_id": "network-drive-access",
+            "score": 0.008791606,
+            "score_unit": "postgres_ts_rank_weighted_len2_v1",
+            "match_stage": "bounded_or"
+          },
+          {
+            "article_id": "printer-offline",
+            "score": 0.006985927,
+            "score_unit": "postgres_ts_rank_weighted_len2_v1",
+            "match_stage": "bounded_or"
+          }
+        ],
+        "repeat_ids": [
+          [
+            "add-network-printer",
+            "network-drive-access",
+            "printer-offline"
+          ],
+          [
+            "add-network-printer",
+            "network-drive-access",
+            "printer-offline"
+          ],
+          [
+            "add-network-printer",
+            "network-drive-access",
+            "printer-offline"
+          ]
+        ],
+        "stable_order": true,
+        "rank": 1,
+        "hit1": true,
+        "hit3": true,
+        "acceptable_hit1": false,
+        "acceptable_hit3": false,
+        "reference_hit1": true,
+        "reference_hit3": true,
+        "false_positive": false,
+        "python_stage_rows": 0,
+        "invalid_postgres_stage_rows": 0,
+        "p50_ms": 4.343
+      },
+      {
+        "name": "rdp_access",
+        "query": "как запросить rdp доступ к рабочему компьютеру",
+        "expected": "rdp-access",
+        "group": "natural",
+        "top_ids": [
+          "rdp-access"
+        ],
+        "top_results": [
+          {
+            "article_id": "rdp-access",
+            "score": 0.03454438,
+            "score_unit": "postgres_ts_rank_weighted_len2_v1",
+            "match_stage": "strict"
+          }
+        ],
+        "repeat_ids": [
+          [
+            "rdp-access"
+          ],
+          [
+            "rdp-access"
+          ],
+          [
+            "rdp-access"
+          ]
+        ],
+        "stable_order": true,
+        "rank": 1,
+        "hit1": true,
+        "hit3": true,
+        "acceptable_hit1": false,
+        "acceptable_hit3": false,
+        "reference_hit1": true,
+        "reference_hit3": true,
+        "false_positive": false,
+        "python_stage_rows": 0,
+        "invalid_postgres_stage_rows": 0,
+        "p50_ms": 2.445
+      },
+      {
+        "name": "slow_internet",
+        "query": "медленно работает интернет на рабочем месте",
+        "expected": "slow-internet",
+        "group": "natural",
+        "top_ids": [
+          "slow-internet"
+        ],
+        "top_results": [
+          {
+            "article_id": "slow-internet",
+            "score": 0.018513009,
+            "score_unit": "postgres_ts_rank_weighted_len2_v1",
+            "match_stage": "bounded_or"
+          }
+        ],
+        "repeat_ids": [
+          [
+            "slow-internet"
+          ],
+          [
+            "slow-internet"
+          ],
+          [
+            "slow-internet"
+          ]
+        ],
+        "stable_order": true,
+        "rank": 1,
+        "hit1": true,
+        "hit3": true,
+        "acceptable_hit1": false,
+        "acceptable_hit3": false,
+        "reference_hit1": true,
+        "reference_hit3": true,
+        "false_positive": false,
+        "python_stage_rows": 0,
+        "invalid_postgres_stage_rows": 0,
+        "p50_ms": 4.259
+      },
+      {
+        "name": "ip_conflict",
+        "query": "windows сообщает о конфликте ip адресов",
+        "expected": "ip-conflict",
+        "group": "natural",
+        "top_ids": [
+          "ip-conflict",
+          "printer-offline"
+        ],
+        "top_results": [
+          {
+            "article_id": "ip-conflict",
+            "score": 0.010946473,
+            "score_unit": "postgres_ts_rank_weighted_len2_v1",
+            "match_stage": "bounded_or"
+          },
+          {
+            "article_id": "printer-offline",
+            "score": 0.0012158542,
+            "score_unit": "postgres_ts_rank_weighted_len2_v1",
+            "match_stage": "bounded_or"
+          }
+        ],
+        "repeat_ids": [
+          [
+            "ip-conflict",
+            "printer-offline"
+          ],
+          [
+            "ip-conflict",
+            "printer-offline"
+          ],
+          [
+            "ip-conflict",
+            "printer-offline"
+          ]
+        ],
+        "stable_order": true,
+        "rank": 1,
+        "hit1": true,
+        "hit3": true,
+        "acceptable_hit1": false,
+        "acceptable_hit3": false,
+        "reference_hit1": true,
+        "reference_hit3": true,
+        "false_positive": false,
+        "python_stage_rows": 0,
+        "invalid_postgres_stage_rows": 0,
+        "p50_ms": 4.063
+      },
+      {
+        "name": "dns_resolution",
+        "query": "не резолвятся имена серверов dns",
+        "expected": "dns-resolution",
+        "group": "natural",
+        "top_ids": [
+          "dns-resolution"
+        ],
+        "top_results": [
+          {
+            "article_id": "dns-resolution",
+            "score": 0.041666668,
+            "score_unit": "postgres_ts_rank_weighted_len2_v1",
+            "match_stage": "strict"
+          }
+        ],
+        "repeat_ids": [
+          [
+            "dns-resolution"
+          ],
+          [
+            "dns-resolution"
+          ],
+          [
+            "dns-resolution"
+          ]
+        ],
+        "stable_order": true,
+        "rank": 1,
+        "hit1": true,
+        "hit3": true,
+        "acceptable_hit1": false,
+        "acceptable_hit3": false,
+        "reference_hit1": true,
+        "reference_hit3": true,
+        "false_positive": false,
+        "python_stage_rows": 0,
+        "invalid_postgres_stage_rows": 0,
+        "p50_ms": 2.388
+      },
+      {
+        "name": "dhcp_lease",
+        "query": "компьютер не получает адрес dhcp",
+        "expected": "dhcp-lease",
+        "group": "natural",
+        "top_ids": [
+          "dhcp-lease"
+        ],
+        "top_results": [
+          {
+            "article_id": "dhcp-lease",
+            "score": 0.03448276,
+            "score_unit": "postgres_ts_rank_weighted_len2_v1",
+            "match_stage": "strict"
+          }
+        ],
+        "repeat_ids": [
+          [
+            "dhcp-lease"
+          ],
+          [
+            "dhcp-lease"
+          ],
+          [
+            "dhcp-lease"
+          ]
+        ],
+        "stable_order": true,
+        "rank": 1,
+        "hit1": true,
+        "hit3": true,
+        "acceptable_hit1": false,
+        "acceptable_hit3": false,
+        "reference_hit1": true,
+        "reference_hit3": true,
+        "false_positive": false,
+        "python_stage_rows": 0,
+        "invalid_postgres_stage_rows": 0,
+        "p50_ms": 2.362
+      },
+      {
+        "name": "software_install",
+        "query": "как запросить установку разрешенного приложения",
+        "expected": "software-install",
+        "group": "natural",
+        "top_ids": [
+          "software-install",
+          "trueconf-camera"
+        ],
+        "top_results": [
+          {
+            "article_id": "software-install",
+            "score": 0.012734158,
+            "score_unit": "postgres_ts_rank_weighted_len2_v1",
+            "match_stage": "bounded_or"
+          },
+          {
+            "article_id": "trueconf-camera",
+            "score": 0.0012212822,
+            "score_unit": "postgres_ts_rank_weighted_len2_v1",
+            "match_stage": "bounded_or"
+          }
+        ],
+        "repeat_ids": [
+          [
+            "software-install",
+            "trueconf-camera"
+          ],
+          [
+            "software-install",
+            "trueconf-camera"
+          ],
+          [
+            "software-install",
+            "trueconf-camera"
+          ]
+        ],
+        "stable_order": true,
+        "rank": 1,
+        "hit1": true,
+        "hit3": true,
+        "acceptable_hit1": false,
+        "acceptable_hit3": false,
+        "reference_hit1": true,
+        "reference_hit3": true,
+        "false_positive": false,
+        "python_stage_rows": 0,
+        "invalid_postgres_stage_rows": 0,
+        "p50_ms": 3.944
+      },
+      {
+        "name": "license_renewal",
+        "query": "продлить лицензию корпоративного приложения",
+        "expected": "license-renewal",
+        "group": "natural",
+        "top_ids": [
+          "license-renewal",
+          "mobile-mail"
+        ],
+        "top_results": [
+          {
+            "article_id": "license-renewal",
+            "score": 0.012757538,
+            "score_unit": "postgres_ts_rank_weighted_len2_v1",
+            "match_stage": "bounded_or"
+          },
+          {
+            "article_id": "mobile-mail",
+            "score": 0.0071945074,
+            "score_unit": "postgres_ts_rank_weighted_len2_v1",
+            "match_stage": "bounded_or"
+          }
+        ],
+        "repeat_ids": [
+          [
+            "license-renewal",
+            "mobile-mail"
+          ],
+          [
+            "license-renewal",
+            "mobile-mail"
+          ],
+          [
+            "license-renewal",
+            "mobile-mail"
+          ]
+        ],
+        "stable_order": true,
+        "rank": 1,
+        "hit1": true,
+        "hit3": true,
+        "acceptable_hit1": false,
+        "acceptable_hit3": false,
+        "reference_hit1": true,
+        "reference_hit3": true,
+        "false_positive": false,
+        "python_stage_rows": 0,
+        "invalid_postgres_stage_rows": 0,
+        "p50_ms": 4.104
+      },
+      {
+        "name": "monitor_no_signal",
+        "query": "монитор пишет нет сигнала",
+        "expected": "monitor-no-signal",
+        "group": "natural",
+        "top_ids": [
+          "monitor-no-signal"
+        ],
+        "top_results": [
+          {
+            "article_id": "monitor-no-signal",
+            "score": 0.016898125,
+            "score_unit": "postgres_ts_rank_weighted_len2_v1",
+            "match_stage": "bounded_or"
+          }
+        ],
+        "repeat_ids": [
+          [
+            "monitor-no-signal"
+          ],
+          [
+            "monitor-no-signal"
+          ],
+          [
+            "monitor-no-signal"
+          ]
+        ],
+        "stable_order": true,
+        "rank": 1,
+        "hit1": true,
+        "hit3": true,
+        "acceptable_hit1": false,
+        "acceptable_hit3": false,
+        "reference_hit1": true,
+        "reference_hit3": true,
+        "false_positive": false,
+        "python_stage_rows": 0,
+        "invalid_postgres_stage_rows": 0,
+        "p50_ms": 3.794
+      },
+      {
+        "name": "keyboard_replace",
+        "query": "заменить неисправную клавиатуру",
+        "expected": "keyboard-replace",
+        "group": "natural",
+        "top_ids": [
+          "keyboard-replace"
+        ],
+        "top_results": [
+          {
+            "article_id": "keyboard-replace",
+            "score": 0.018777758,
+            "score_unit": "postgres_ts_rank_weighted_len2_v1",
+            "match_stage": "strict"
+          }
+        ],
+        "repeat_ids": [
+          [
+            "keyboard-replace"
+          ],
+          [
+            "keyboard-replace"
+          ],
+          [
+            "keyboard-replace"
+          ]
+        ],
+        "stable_order": true,
+        "rank": 1,
+        "hit1": true,
+        "hit3": true,
+        "acceptable_hit1": false,
+        "acceptable_hit3": false,
+        "reference_hit1": true,
+        "reference_hit3": true,
+        "false_positive": false,
+        "python_stage_rows": 0,
+        "invalid_postgres_stage_rows": 0,
+        "p50_ms": 2.427
+      },
+      {
+        "name": "laptop_battery",
+        "query": "ноутбук быстро разряжается",
+        "expected": "laptop-battery",
+        "group": "natural",
+        "top_ids": [
+          "laptop-battery"
+        ],
+        "top_results": [
+          {
+            "article_id": "laptop-battery",
+            "score": 0.047619045,
+            "score_unit": "postgres_ts_rank_weighted_len2_v1",
+            "match_stage": "strict"
+          }
+        ],
+        "repeat_ids": [
+          [
+            "laptop-battery"
+          ],
+          [
+            "laptop-battery"
+          ],
+          [
+            "laptop-battery"
+          ]
+        ],
+        "stable_order": true,
+        "rank": 1,
+        "hit1": true,
+        "hit3": true,
+        "acceptable_hit1": false,
+        "acceptable_hit3": false,
+        "reference_hit1": true,
+        "reference_hit3": true,
+        "false_positive": false,
+        "python_stage_rows": 0,
+        "invalid_postgres_stage_rows": 0,
+        "p50_ms": 2.374
+      },
+      {
+        "name": "mobile_mail",
+        "query": "настроить корпоративную почту на телефоне",
+        "expected": "mobile-mail",
+        "group": "natural",
+        "top_ids": [
+          "mobile-mail",
+          "outlook-profile"
+        ],
+        "top_results": [
+          {
+            "article_id": "mobile-mail",
+            "score": 0.019652968,
+            "score_unit": "postgres_ts_rank_weighted_len2_v1",
+            "match_stage": "bounded_or"
+          },
+          {
+            "article_id": "outlook-profile",
+            "score": 0.001125791,
+            "score_unit": "postgres_ts_rank_weighted_len2_v1",
+            "match_stage": "bounded_or"
+          }
+        ],
+        "repeat_ids": [
+          [
+            "mobile-mail",
+            "outlook-profile"
+          ],
+          [
+            "mobile-mail",
+            "outlook-profile"
+          ],
+          [
+            "mobile-mail",
+            "outlook-profile"
+          ]
+        ],
+        "stable_order": true,
+        "rank": 1,
+        "hit1": true,
+        "hit3": true,
+        "acceptable_hit1": false,
+        "acceptable_hit3": false,
+        "reference_hit1": true,
+        "reference_hit3": true,
+        "false_positive": false,
+        "python_stage_rows": 0,
+        "invalid_postgres_stage_rows": 0,
+        "p50_ms": 4.036
+      },
+      {
+        "name": "ranking_cartridge_order",
+        "query": "заказ картриджей для принтера",
+        "expected": "cartridge-order",
+        "group": "ranking",
+        "top_ids": [
+          "cartridge-order"
+        ],
+        "top_results": [
+          {
+            "article_id": "cartridge-order",
+            "score": 0.043434385,
+            "score_unit": "postgres_ts_rank_weighted_len2_v1",
+            "match_stage": "strict"
+          }
+        ],
+        "repeat_ids": [
+          [
+            "cartridge-order"
+          ],
+          [
+            "cartridge-order"
+          ],
+          [
+            "cartridge-order"
+          ]
+        ],
+        "stable_order": true,
+        "rank": 1,
+        "hit1": true,
+        "hit3": true,
+        "acceptable_hit1": false,
+        "acceptable_hit3": false,
+        "reference_hit1": true,
+        "reference_hit3": true,
+        "false_positive": false,
+        "python_stage_rows": 0,
+        "invalid_postgres_stage_rows": 0,
+        "p50_ms": 2.716
+      },
+      {
+        "name": "ranking_guest_wifi",
+        "query": "гостевой wifi для посетителей",
+        "expected": "wifi-guest",
+        "group": "ranking",
+        "top_ids": [
+          "wifi-guest"
+        ],
+        "top_results": [
+          {
+            "article_id": "wifi-guest",
+            "score": 0.030507362,
+            "score_unit": "postgres_ts_rank_weighted_len2_v1",
+            "match_stage": "strict"
+          }
+        ],
+        "repeat_ids": [
+          [
+            "wifi-guest"
+          ],
+          [
+            "wifi-guest"
+          ],
+          [
+            "wifi-guest"
+          ]
+        ],
+        "stable_order": true,
+        "rank": 1,
+        "hit1": true,
+        "hit3": true,
+        "acceptable_hit1": false,
+        "acceptable_hit3": false,
+        "reference_hit1": true,
+        "reference_hit3": true,
+        "false_positive": false,
+        "python_stage_rows": 0,
+        "invalid_postgres_stage_rows": 0,
+        "p50_ms": 2.578
+      },
+      {
+        "name": "ranking_vpn_certificate",
+        "query": "сертификат vpn истек",
+        "expected": "vpn-certificate",
+        "group": "ranking",
+        "top_ids": [
+          "vpn-certificate",
+          "vpn-setup"
+        ],
+        "top_results": [
+          {
+            "article_id": "vpn-certificate",
+            "score": 0.016985483,
+            "score_unit": "postgres_ts_rank_weighted_len2_v1",
+            "match_stage": "bounded_or"
+          },
+          {
+            "article_id": "vpn-setup",
+            "score": 0.0070394333,
+            "score_unit": "postgres_ts_rank_weighted_len2_v1",
+            "match_stage": "bounded_or"
+          }
+        ],
+        "repeat_ids": [
+          [
+            "vpn-certificate",
+            "vpn-setup"
+          ],
+          [
+            "vpn-certificate",
+            "vpn-setup"
+          ],
+          [
+            "vpn-certificate",
+            "vpn-setup"
+          ]
+        ],
+        "stable_order": true,
+        "rank": 1,
+        "hit1": true,
+        "hit3": true,
+        "acceptable_hit1": false,
+        "acceptable_hit3": false,
+        "reference_hit1": true,
+        "reference_hit3": true,
+        "false_positive": false,
+        "python_stage_rows": 0,
+        "invalid_postgres_stage_rows": 0,
+        "p50_ms": 3.98
+      },
+      {
+        "name": "morphology_account_lock",
+        "query": "разблокировать заблокированную учетную запись",
+        "expected": "account-unlock",
+        "group": "morphology",
+        "top_ids": [
+          "account-unlock",
+          "portal-access",
+          "mobile-mail"
+        ],
+        "top_results": [
+          {
+            "article_id": "account-unlock",
+            "score": 0.0068791364,
+            "score_unit": "postgres_ts_rank_weighted_len2_v1",
+            "match_stage": "bounded_or"
+          },
+          {
+            "article_id": "portal-access",
+            "score": 0.0013816525,
+            "score_unit": "postgres_ts_rank_weighted_len2_v1",
+            "match_stage": "bounded_or"
+          },
+          {
+            "article_id": "mobile-mail",
+            "score": 0.0012665148,
+            "score_unit": "postgres_ts_rank_weighted_len2_v1",
+            "match_stage": "bounded_or"
+          }
+        ],
+        "repeat_ids": [
+          [
+            "account-unlock",
+            "portal-access",
+            "mobile-mail"
+          ],
+          [
+            "account-unlock",
+            "portal-access",
+            "mobile-mail"
+          ],
+          [
+            "account-unlock",
+            "portal-access",
+            "mobile-mail"
+          ]
+        ],
+        "stable_order": true,
+        "rank": 1,
+        "hit1": true,
+        "hit3": true,
+        "acceptable_hit1": false,
+        "acceptable_hit3": false,
+        "reference_hit1": true,
+        "reference_hit3": true,
+        "false_positive": false,
+        "python_stage_rows": 0,
+        "invalid_postgres_stage_rows": 0,
+        "p50_ms": 4.298
+      },
+      {
+        "name": "morphology_print_quality",
+        "query": "бледным текстом и полосами печатает принтер",
+        "expected": "print-quality",
+        "group": "morphology",
+        "top_ids": [
+          "print-quality"
+        ],
+        "top_results": [
+          {
+            "article_id": "print-quality",
+            "score": 0.0015198177,
+            "score_unit": "postgres_ts_rank_weighted_len2_v1",
+            "match_stage": "bounded_or"
+          }
+        ],
+        "repeat_ids": [
+          [
+            "print-quality"
+          ],
+          [
+            "print-quality"
+          ],
+          [
+            "print-quality"
+          ]
+        ],
+        "stable_order": true,
+        "rank": 1,
+        "hit1": true,
+        "hit3": true,
+        "acceptable_hit1": false,
+        "acceptable_hit3": false,
+        "reference_hit1": true,
+        "reference_hit3": true,
+        "false_positive": false,
+        "python_stage_rows": 0,
+        "invalid_postgres_stage_rows": 0,
+        "p50_ms": 4.238
+      },
+      {
+        "name": "morphology_license",
+        "query": "продление лицензий корпоративных приложений",
+        "expected": "license-renewal",
+        "group": "morphology",
+        "top_ids": [
+          "license-renewal"
+        ],
+        "top_results": [
+          {
+            "article_id": "license-renewal",
+            "score": 0.03846154,
+            "score_unit": "postgres_ts_rank_weighted_len2_v1",
+            "match_stage": "strict"
+          }
+        ],
+        "repeat_ids": [
+          [
+            "license-renewal"
+          ],
+          [
+            "license-renewal"
+          ],
+          [
+            "license-renewal"
+          ]
+        ],
+        "stable_order": true,
+        "rank": 1,
+        "hit1": true,
+        "hit3": true,
+        "acceptable_hit1": false,
+        "acceptable_hit3": false,
+        "reference_hit1": true,
+        "reference_hit3": true,
+        "false_positive": false,
+        "python_stage_rows": 0,
+        "invalid_postgres_stage_rows": 0,
+        "p50_ms": 2.456
+      },
+      {
+        "name": "morphology_backup",
+        "query": "резервная копия файлового сервера не создается",
+        "expected": "backup-fileserver",
+        "group": "morphology",
+        "top_ids": [
+          "backup-fileserver"
+        ],
+        "top_results": [
+          {
+            "article_id": "backup-fileserver",
+            "score": 0.01530441,
+            "score_unit": "postgres_ts_rank_weighted_len2_v1",
+            "match_stage": "bounded_or"
+          }
+        ],
+        "repeat_ids": [
+          [
+            "backup-fileserver"
+          ],
+          [
+            "backup-fileserver"
+          ],
+          [
+            "backup-fileserver"
+          ]
+        ],
+        "stable_order": true,
+        "rank": 1,
+        "hit1": true,
+        "hit3": true,
+        "acceptable_hit1": false,
+        "acceptable_hit3": false,
+        "reference_hit1": true,
+        "reference_hit3": true,
+        "false_positive": false,
+        "python_stage_rows": 0,
+        "invalid_postgres_stage_rows": 0,
+        "p50_ms": 4.085
+      },
+      {
+        "name": "morphology_mailbox",
+        "query": "подключение общего почтового ящика сотруднику",
+        "expected": "shared-mailbox",
+        "group": "morphology",
+        "top_ids": [
+          "shared-mailbox"
+        ],
+        "top_results": [
+          {
+            "article_id": "shared-mailbox",
+            "score": 0.035714287,
+            "score_unit": "postgres_ts_rank_weighted_len2_v1",
+            "match_stage": "strict"
+          }
+        ],
+        "repeat_ids": [
+          [
+            "shared-mailbox"
+          ],
+          [
+            "shared-mailbox"
+          ],
+          [
+            "shared-mailbox"
+          ]
+        ],
+        "stable_order": true,
+        "rank": 1,
+        "hit1": true,
+        "hit3": true,
+        "acceptable_hit1": false,
+        "acceptable_hit3": false,
+        "reference_hit1": true,
+        "reference_hit3": true,
+        "false_positive": false,
+        "python_stage_rows": 0,
+        "invalid_postgres_stage_rows": 0,
+        "p50_ms": 2.411
+      },
+      {
+        "name": "paraphrase_remote_desktop",
+        "query": "как получить удаленный рабочий стол офисного компьютера",
+        "expected": "rdp-access",
+        "group": "paraphrase",
+        "diagnostic": true,
+        "top_ids": [
+          "rdp-access"
+        ],
+        "top_results": [
+          {
+            "article_id": "rdp-access",
+            "score": 0.0016886863,
+            "score_unit": "postgres_ts_rank_weighted_len2_v1",
+            "match_stage": "bounded_or"
+          }
+        ],
+        "repeat_ids": [
+          [
+            "rdp-access"
+          ],
+          [
+            "rdp-access"
+          ],
+          [
+            "rdp-access"
+          ]
+        ],
+        "stable_order": true,
+        "rank": 1,
+        "hit1": true,
+        "hit3": true,
+        "acceptable_hit1": false,
+        "acceptable_hit3": false,
+        "reference_hit1": true,
+        "reference_hit3": true,
+        "false_positive": false,
+        "python_stage_rows": 0,
+        "invalid_postgres_stage_rows": 0,
+        "p50_ms": 4.404
+      },
+      {
+        "name": "paraphrase_vacation_blank",
+        "query": "где взять бланк для отпуска",
+        "expected": "vacation-form",
+        "group": "paraphrase",
+        "diagnostic": true,
+        "top_ids": [
+          "vacation-form"
+        ],
+        "top_results": [
+          {
+            "article_id": "vacation-form",
+            "score": 0.0089346655,
+            "score_unit": "postgres_ts_rank_weighted_len2_v1",
+            "match_stage": "bounded_or"
+          }
+        ],
+        "repeat_ids": [
+          [
+            "vacation-form"
+          ],
+          [
+            "vacation-form"
+          ],
+          [
+            "vacation-form"
+          ]
+        ],
+        "stable_order": true,
+        "rank": 1,
+        "hit1": true,
+        "hit3": true,
+        "acceptable_hit1": false,
+        "acceptable_hit3": false,
+        "reference_hit1": true,
+        "reference_hit3": true,
+        "false_positive": false,
+        "python_stage_rows": 0,
+        "invalid_postgres_stage_rows": 0,
+        "p50_ms": 3.974
+      },
+      {
+        "name": "paraphrase_slow_web",
+        "query": "компьютер долго открывает сайты",
+        "expected": "slow-internet",
+        "group": "paraphrase",
+        "diagnostic": true,
+        "top_ids": [],
+        "top_results": [],
+        "repeat_ids": [
+          [],
+          [],
+          []
+        ],
+        "stable_order": true,
+        "rank": null,
+        "hit1": false,
+        "hit3": false,
+        "acceptable_hit1": false,
+        "acceptable_hit3": false,
+        "reference_hit1": false,
+        "reference_hit3": false,
+        "false_positive": false,
+        "python_stage_rows": 0,
+        "invalid_postgres_stage_rows": 0,
+        "p50_ms": 34.991
+      },
+      {
+        "name": "paraphrase_shared_address",
+        "query": "общий адрес отдела в почте",
+        "expected": "shared-mailbox",
+        "group": "paraphrase",
+        "diagnostic": true,
+        "top_ids": [
+          "shared-mailbox",
+          "new-workplace"
+        ],
+        "top_results": [
+          {
+            "article_id": "shared-mailbox",
+            "score": 0.006743438,
+            "score_unit": "postgres_ts_rank_weighted_len2_v1",
+            "match_stage": "bounded_or"
+          },
+          {
+            "article_id": "new-workplace",
+            "score": 0.0008940105,
+            "score_unit": "postgres_ts_rank_weighted_len2_v1",
+            "match_stage": "bounded_or"
+          }
+        ],
+        "repeat_ids": [
+          [
+            "shared-mailbox",
+            "new-workplace"
+          ],
+          [
+            "shared-mailbox",
+            "new-workplace"
+          ],
+          [
+            "shared-mailbox",
+            "new-workplace"
+          ]
+        ],
+        "stable_order": true,
+        "rank": 1,
+        "hit1": true,
+        "hit3": true,
+        "acceptable_hit1": false,
+        "acceptable_hit3": false,
+        "reference_hit1": true,
+        "reference_hit3": true,
+        "false_positive": false,
+        "python_stage_rows": 0,
+        "invalid_postgres_stage_rows": 0,
+        "p50_ms": 4.679
+      },
+      {
+        "name": "negative_unknown_inventory",
+        "query": "ИНВ-89999",
+        "expected": null,
+        "group": "negative",
+        "top_ids": [],
+        "top_results": [],
+        "repeat_ids": [
+          [],
+          [],
+          []
+        ],
+        "stable_order": true,
+        "rank": null,
+        "hit1": false,
+        "hit3": false,
+        "acceptable_hit1": false,
+        "acceptable_hit3": false,
+        "reference_hit1": false,
+        "reference_hit3": false,
+        "false_positive": false,
+        "python_stage_rows": 0,
+        "invalid_postgres_stage_rows": 0,
+        "p50_ms": 17.3
+      },
+      {
+        "name": "negative_boundary_inventory",
+        "query": "ИНВ-88123-01",
+        "expected": null,
+        "group": "negative",
+        "top_ids": [],
+        "top_results": [],
+        "repeat_ids": [
+          [],
+          [],
+          []
+        ],
+        "stable_order": true,
+        "rank": null,
+        "hit1": false,
+        "hit3": false,
+        "acceptable_hit1": false,
+        "acceptable_hit3": false,
+        "reference_hit1": false,
+        "reference_hit3": false,
+        "false_positive": false,
+        "python_stage_rows": 0,
+        "invalid_postgres_stage_rows": 0,
+        "p50_ms": 17.773
+      },
+      {
+        "name": "negative_unknown_error_code",
+        "query": "0x80070006",
+        "expected": null,
+        "group": "negative",
+        "top_ids": [],
+        "top_results": [],
+        "repeat_ids": [
+          [],
+          [],
+          []
+        ],
+        "stable_order": true,
+        "rank": null,
+        "hit1": false,
+        "hit3": false,
+        "acceptable_hit1": false,
+        "acceptable_hit3": false,
+        "reference_hit1": false,
+        "reference_hit3": false,
+        "false_positive": false,
+        "python_stage_rows": 0,
+        "invalid_postgres_stage_rows": 0,
+        "p50_ms": 16.218
+      },
+      {
+        "name": "negative_gibberish",
+        "query": "zxqwnoitak",
+        "expected": null,
+        "group": "negative",
+        "top_ids": [],
+        "top_results": [],
+        "repeat_ids": [
+          [],
+          [],
+          []
+        ],
+        "stable_order": true,
+        "rank": null,
+        "hit1": false,
+        "hit3": false,
+        "acceptable_hit1": false,
+        "acceptable_hit3": false,
+        "reference_hit1": false,
+        "reference_hit3": false,
+        "false_positive": false,
+        "python_stage_rows": 0,
+        "invalid_postgres_stage_rows": 0,
+        "p50_ms": 9.09
+      },
+      {
+        "name": "negative_offdomain",
+        "query": "как испечь хлеб в домашней духовке",
+        "expected": null,
+        "group": "negative",
+        "top_ids": [],
+        "top_results": [],
+        "repeat_ids": [
+          [],
+          [],
+          []
+        ],
+        "stable_order": true,
+        "rank": null,
+        "hit1": false,
+        "hit3": false,
+        "acceptable_hit1": false,
+        "acceptable_hit3": false,
+        "reference_hit1": false,
+        "reference_hit3": false,
+        "false_positive": false,
+        "python_stage_rows": 0,
+        "invalid_postgres_stage_rows": 0,
+        "p50_ms": 32.3
+      },
+      {
+        "name": "negative_astronomy",
+        "query": "телескоп для наблюдения за марсом",
+        "expected": null,
+        "group": "negative",
+        "top_ids": [],
+        "top_results": [],
+        "repeat_ids": [
+          [],
+          [],
+          []
+        ],
+        "stable_order": true,
+        "rank": null,
+        "hit1": false,
+        "hit3": false,
+        "acceptable_hit1": false,
+        "acceptable_hit3": false,
+        "reference_hit1": false,
+        "reference_hit3": false,
+        "false_positive": false,
+        "python_stage_rows": 0,
+        "invalid_postgres_stage_rows": 0,
+        "p50_ms": 25.639
+      },
+      {
+        "name": "negative_finance",
+        "query": "личный кредит в банке без справок",
+        "expected": null,
+        "group": "negative",
+        "top_ids": [],
+        "top_results": [],
+        "repeat_ids": [
+          [],
+          [],
+          []
+        ],
+        "stable_order": true,
+        "rank": null,
+        "hit1": false,
+        "hit3": false,
+        "acceptable_hit1": false,
+        "acceptable_hit3": false,
+        "reference_hit1": false,
+        "reference_hit3": false,
+        "false_positive": false,
+        "python_stage_rows": 0,
+        "invalid_postgres_stage_rows": 0,
+        "p50_ms": 32.372
+      },
+      {
+        "name": "negative_random",
+        "query": "qwfp zvbn lmno",
+        "expected": null,
+        "group": "negative",
+        "top_ids": [],
+        "top_results": [],
+        "repeat_ids": [
+          [],
+          [],
+          []
+        ],
+        "stable_order": true,
+        "rank": null,
+        "hit1": false,
+        "hit3": false,
+        "acceptable_hit1": false,
+        "acceptable_hit3": false,
+        "reference_hit1": false,
+        "reference_hit3": false,
+        "false_positive": false,
+        "python_stage_rows": 0,
+        "invalid_postgres_stage_rows": 0,
+        "p50_ms": 25.057
+      }
+    ]
+  },
+  "python_fallback": {
+    "metrics": {
+      "positive_cases": 51,
+      "negative_cases": 8,
+      "diagnostic_cases": 6,
+      "critical_exact_cases": 4,
+      "hit_at_1": 0.8039,
+      "hit_at_3": 0.8824,
+      "critical_exact_hit_at_1": 0.75,
+      "negative_false_positives": 5,
+      "unstable_order_cases": 0,
+      "diagnostic_unstable_order_cases": 0,
+      "python_stage_rows": 450,
+      "invalid_postgres_stage_rows": 450,
+      "postgres_fallback_calls": 0,
+      "first_repeat_stage_counts": {
+        "python_fallback": 150
+      },
+      "by_group": {
+        "exact": {
+          "cases": 4,
+          "hit_at_1": 0.75,
+          "hit_at_3": 1.0
+        },
+        "morphology": {
+          "cases": 6,
+          "hit_at_1": 0.8333,
+          "hit_at_3": 0.8333
+        },
+        "natural": {
+          "cases": 33,
+          "hit_at_1": 0.9091,
+          "hit_at_3": 1.0
+        },
+        "ranking": {
+          "cases": 3,
+          "hit_at_1": 1.0,
+          "hit_at_3": 1.0
+        },
+        "typo": {
+          "cases": 5,
+          "hit_at_1": 0.0,
+          "hit_at_3": 0.0
+        }
+      },
+      "diagnostic_by_group": {
+        "paraphrase": {
+          "cases": 4,
+          "reference_hit_at_1": 0.0,
+          "reference_hit_at_3": 0.25
+        },
+        "typo": {
+          "cases": 2,
+          "reference_hit_at_1": 0.0,
+          "reference_hit_at_3": 0.0
+        }
+      },
+      "avg_latency_ms": 2.348,
+      "p50_latency_ms": 2.355,
+      "p95_latency_ms": 2.624,
+      "acceptance_passed": false
+    },
+    "cases": [
+      {
+        "name": "vpn_setup_natural",
+        "query": "как настроить vpn для удаленной работы",
+        "expected": "vpn-setup",
+        "group": "natural",
+        "top_ids": [
+          "vpn-setup",
+          "vpn-certificate",
+          "vpn-linux"
+        ],
+        "top_results": [
+          {
+            "article_id": "vpn-setup",
+            "score": 39.0,
+            "score_unit": "python_weighted_token_count_v1",
+            "match_stage": "python_fallback"
+          },
+          {
+            "article_id": "vpn-certificate",
+            "score": 19.0,
+            "score_unit": "python_weighted_token_count_v1",
+            "match_stage": "python_fallback"
+          },
+          {
+            "article_id": "vpn-linux",
+            "score": 16.0,
+            "score_unit": "python_weighted_token_count_v1",
+            "match_stage": "python_fallback"
+          }
+        ],
+        "repeat_ids": [
+          [
+            "vpn-setup",
+            "vpn-certificate",
+            "vpn-linux"
+          ],
+          [
+            "vpn-setup",
+            "vpn-certificate",
+            "vpn-linux"
+          ],
+          [
+            "vpn-setup",
+            "vpn-certificate",
+            "vpn-linux"
+          ]
+        ],
+        "stable_order": true,
+        "rank": 1,
+        "hit1": true,
+        "hit3": true,
+        "acceptable_hit1": false,
+        "acceptable_hit3": false,
+        "reference_hit1": true,
+        "reference_hit3": true,
+        "false_positive": false,
+        "python_stage_rows": 9,
+        "invalid_postgres_stage_rows": 9,
+        "p50_ms": 2.729
+      },
+      {
+        "name": "vpn_client_morphology",
+        "query": "не запускается впн клиент для удалённой работы",
+        "expected": "vpn-setup",
+        "group": "morphology",
+        "top_ids": [
+          "vpn-setup",
+          "wifi-guest",
+          "vpn-linux"
+        ],
+        "top_results": [
+          {
+            "article_id": "vpn-setup",
+            "score": 36.0,
+            "score_unit": "python_weighted_token_count_v1",
+            "match_stage": "python_fallback"
+          },
+          {
+            "article_id": "wifi-guest",
+            "score": 13.0,
+            "score_unit": "python_weighted_token_count_v1",
+            "match_stage": "python_fallback"
+          },
+          {
+            "article_id": "vpn-linux",
+            "score": 6.0,
+            "score_unit": "python_weighted_token_count_v1",
+            "match_stage": "python_fallback"
+          }
+        ],
+        "repeat_ids": [
+          [
+            "vpn-setup",
+            "wifi-guest",
+            "vpn-linux"
+          ],
+          [
+            "vpn-setup",
+            "wifi-guest",
+            "vpn-linux"
+          ],
+          [
+            "vpn-setup",
+            "wifi-guest",
+            "vpn-linux"
+          ]
+        ],
+        "stable_order": true,
+        "rank": 1,
+        "hit1": true,
+        "hit3": true,
+        "acceptable_hit1": false,
+        "acceptable_hit3": false,
+        "reference_hit1": true,
+        "reference_hit3": true,
+        "false_positive": false,
+        "python_stage_rows": 9,
+        "invalid_postgres_stage_rows": 9,
+        "p50_ms": 2.624
+      },
+      {
+        "name": "wifi_natural",
+        "query": "не подключается корпоративный wifi в офисе",
+        "expected": "wifi-office",
+        "group": "natural",
+        "top_ids": [
+          "wifi-dormitory",
+          "wifi-office",
+          "wifi-guest"
+        ],
+        "top_results": [
+          {
+            "article_id": "wifi-dormitory",
+            "score": 6.0,
+            "score_unit": "python_weighted_token_count_v1",
+            "match_stage": "python_fallback"
+          },
+          {
+            "article_id": "wifi-office",
+            "score": 3.0,
+            "score_unit": "python_weighted_token_count_v1",
+            "match_stage": "python_fallback"
+          },
+          {
+            "article_id": "wifi-guest",
+            "score": 3.0,
+            "score_unit": "python_weighted_token_count_v1",
+            "match_stage": "python_fallback"
+          }
+        ],
+        "repeat_ids": [
+          [
+            "wifi-dormitory",
+            "wifi-office",
+            "wifi-guest"
+          ],
+          [
+            "wifi-dormitory",
+            "wifi-office",
+            "wifi-guest"
+          ],
+          [
+            "wifi-dormitory",
+            "wifi-office",
+            "wifi-guest"
+          ]
+        ],
+        "stable_order": true,
+        "rank": 2,
+        "hit1": false,
+        "hit3": true,
+        "acceptable_hit1": false,
+        "acceptable_hit3": false,
+        "reference_hit1": false,
+        "reference_hit3": true,
+        "false_positive": false,
+        "python_stage_rows": 9,
+        "invalid_postgres_stage_rows": 9,
+        "p50_ms": 2.32
+      },
+      {
+        "name": "ambiguous_typo_connection",
+        "query": "падключение",
+        "expected": null,
+        "acceptable_ids": [
+          "wifi-office",
+          "add-network-printer",
+          "rdp-access",
+          "vpn-setup",
+          "shared-mailbox",
+          "network-drive-access"
+        ],
+        "group": "typo",
+        "diagnostic": true,
+        "ambiguity": "one-token typo of a generic connection noun; several connection articles are plausible",
+        "top_ids": [],
+        "top_results": [],
+        "repeat_ids": [
+          [],
+          [],
+          []
+        ],
+        "stable_order": true,
+        "rank": null,
+        "hit1": false,
+        "hit3": false,
+        "acceptable_hit1": false,
+        "acceptable_hit3": false,
+        "reference_hit1": false,
+        "reference_hit3": false,
+        "false_positive": false,
+        "python_stage_rows": 0,
+        "invalid_postgres_stage_rows": 0,
+        "p50_ms": 2.021
+      },
+      {
+        "name": "vacation_form",
+        "query": "форма заявления на отпуск",
+        "expected": "vacation-form",
+        "group": "natural",
+        "top_ids": [
+          "vacation-form",
+          "vacation-policy",
+          "vpn-linux"
+        ],
+        "top_results": [
+          {
+            "article_id": "vacation-form",
+            "score": 48.0,
+            "score_unit": "python_weighted_token_count_v1",
+            "match_stage": "python_fallback"
+          },
+          {
+            "article_id": "vacation-policy",
+            "score": 25.0,
+            "score_unit": "python_weighted_token_count_v1",
+            "match_stage": "python_fallback"
+          },
+          {
+            "article_id": "vpn-linux",
+            "score": 3.0,
+            "score_unit": "python_weighted_token_count_v1",
+            "match_stage": "python_fallback"
+          }
+        ],
+        "repeat_ids": [
+          [
+            "vacation-form",
+            "vacation-policy",
+            "vpn-linux"
+          ],
+          [
+            "vacation-form",
+            "vacation-policy",
+            "vpn-linux"
+          ],
+          [
+            "vacation-form",
+            "vacation-policy",
+            "vpn-linux"
+          ]
+        ],
+        "stable_order": true,
+        "rank": 1,
+        "hit1": true,
+        "hit3": true,
+        "acceptable_hit1": false,
+        "acceptable_hit3": false,
+        "reference_hit1": true,
+        "reference_hit3": true,
+        "false_positive": false,
+        "python_stage_rows": 9,
+        "invalid_postgres_stage_rows": 9,
+        "p50_ms": 2.246
+      },
+      {
+        "name": "cartridge_replace",
+        "query": "как заменить пустой картридж в принтере",
+        "expected": "cartridge-replacement",
+        "group": "natural",
+        "top_ids": [
+          "cartridge-replacement",
+          "cartridge-order",
+          "phishing-report"
+        ],
+        "top_results": [
+          {
+            "article_id": "cartridge-replacement",
+            "score": 35.0,
+            "score_unit": "python_weighted_token_count_v1",
+            "match_stage": "python_fallback"
+          },
+          {
+            "article_id": "cartridge-order",
+            "score": 22.0,
+            "score_unit": "python_weighted_token_count_v1",
+            "match_stage": "python_fallback"
+          },
+          {
+            "article_id": "phishing-report",
+            "score": 13.0,
+            "score_unit": "python_weighted_token_count_v1",
+            "match_stage": "python_fallback"
+          }
+        ],
+        "repeat_ids": [
+          [
+            "cartridge-replacement",
+            "cartridge-order",
+            "phishing-report"
+          ],
+          [
+            "cartridge-replacement",
+            "cartridge-order",
+            "phishing-report"
+          ],
+          [
+            "cartridge-replacement",
+            "cartridge-order",
+            "phishing-report"
+          ]
+        ],
+        "stable_order": true,
+        "rank": 1,
+        "hit1": true,
+        "hit3": true,
+        "acceptable_hit1": false,
+        "acceptable_hit3": false,
+        "reference_hit1": true,
+        "reference_hit3": true,
+        "false_positive": false,
+        "python_stage_rows": 9,
+        "invalid_postgres_stage_rows": 9,
+        "p50_ms": 2.384
+      },
+      {
+        "name": "ambiguous_typo_cartridge",
+        "query": "картриджь",
+        "expected": null,
+        "acceptable_ids": [
+          "cartridge-replacement",
+          "cartridge-order",
+          "print-quality"
+        ],
+        "group": "typo",
+        "diagnostic": true,
+        "ambiguity": "one-token typo of generic cartridge; replacement, ordering, and print-quality articles are plausible",
+        "top_ids": [],
+        "top_results": [],
+        "repeat_ids": [
+          [],
+          [],
+          []
+        ],
+        "stable_order": true,
+        "rank": null,
+        "hit1": false,
+        "hit3": false,
+        "acceptable_hit1": false,
+        "acceptable_hit3": false,
+        "reference_hit1": false,
+        "reference_hit3": false,
+        "false_positive": false,
+        "python_stage_rows": 0,
+        "invalid_postgres_stage_rows": 0,
+        "p50_ms": 2.032
+      },
+      {
+        "name": "typo_trueconf_product",
+        "query": "truecnf",
+        "expected": "trueconf-camera",
+        "group": "typo",
+        "top_ids": [],
+        "top_results": [],
+        "repeat_ids": [
+          [],
+          [],
+          []
+        ],
+        "stable_order": true,
+        "rank": null,
+        "hit1": false,
+        "hit3": false,
+        "acceptable_hit1": false,
+        "acceptable_hit3": false,
+        "reference_hit1": false,
+        "reference_hit3": false,
+        "false_positive": false,
+        "python_stage_rows": 0,
+        "invalid_postgres_stage_rows": 0,
+        "p50_ms": 2.061
+      },
+      {
+        "name": "typo_bitlocker_product",
+        "query": "bitloker",
+        "expected": "bitlocker-key",
+        "group": "typo",
+        "top_ids": [],
+        "top_results": [],
+        "repeat_ids": [
+          [],
+          [],
+          []
+        ],
+        "stable_order": true,
+        "rank": null,
+        "hit1": false,
+        "hit3": false,
+        "acceptable_hit1": false,
+        "acceptable_hit3": false,
+        "reference_hit1": false,
+        "reference_hit3": false,
+        "false_positive": false,
+        "python_stage_rows": 0,
+        "invalid_postgres_stage_rows": 0,
+        "p50_ms": 2.027
+      },
+      {
+        "name": "typo_keyboard",
+        "query": "клавиатурв",
+        "expected": "keyboard-replace",
+        "group": "typo",
+        "top_ids": [],
+        "top_results": [],
+        "repeat_ids": [
+          [],
+          [],
+          []
+        ],
+        "stable_order": true,
+        "rank": null,
+        "hit1": false,
+        "hit3": false,
+        "acceptable_hit1": false,
+        "acceptable_hit3": false,
+        "reference_hit1": false,
+        "reference_hit3": false,
+        "false_positive": false,
+        "python_stage_rows": 0,
+        "invalid_postgres_stage_rows": 0,
+        "p50_ms": 2.032
+      },
+      {
+        "name": "typo_antivirus",
+        "query": "антивирусв",
+        "expected": "antivirus-update",
+        "group": "typo",
+        "top_ids": [],
+        "top_results": [],
+        "repeat_ids": [
+          [],
+          [],
+          []
+        ],
+        "stable_order": true,
+        "rank": null,
+        "hit1": false,
+        "hit3": false,
+        "acceptable_hit1": false,
+        "acceptable_hit3": false,
+        "reference_hit1": false,
+        "reference_hit3": false,
+        "false_positive": false,
+        "python_stage_rows": 0,
+        "invalid_postgres_stage_rows": 0,
+        "p50_ms": 2.104
+      },
+      {
+        "name": "typo_scanning",
+        "query": "сканированние",
+        "expected": "mfp-scan",
+        "group": "typo",
+        "top_ids": [],
+        "top_results": [],
+        "repeat_ids": [
+          [],
+          [],
+          []
+        ],
+        "stable_order": true,
+        "rank": null,
+        "hit1": false,
+        "hit3": false,
+        "acceptable_hit1": false,
+        "acceptable_hit3": false,
+        "reference_hit1": false,
+        "reference_hit3": false,
+        "false_positive": false,
+        "python_stage_rows": 0,
+        "invalid_postgres_stage_rows": 0,
+        "p50_ms": 2.056
+      },
+      {
+        "name": "pc_noise_cleaning",
+        "query": "компьютер шумит и перегревается от пыли",
+        "expected": "pc-cleaning",
+        "group": "natural",
+        "top_ids": [
+          "pc-cleaning",
+          "dhcp-lease",
+          "disk-space"
+        ],
+        "top_results": [
+          {
+            "article_id": "pc-cleaning",
+            "score": 29.0,
+            "score_unit": "python_weighted_token_count_v1",
+            "match_stage": "python_fallback"
+          },
+          {
+            "article_id": "dhcp-lease",
+            "score": 13.0,
+            "score_unit": "python_weighted_token_count_v1",
+            "match_stage": "python_fallback"
+          },
+          {
+            "article_id": "disk-space",
+            "score": 10.0,
+            "score_unit": "python_weighted_token_count_v1",
+            "match_stage": "python_fallback"
+          }
+        ],
+        "repeat_ids": [
+          [
+            "pc-cleaning",
+            "dhcp-lease",
+            "disk-space"
+          ],
+          [
+            "pc-cleaning",
+            "dhcp-lease",
+            "disk-space"
+          ],
+          [
+            "pc-cleaning",
+            "dhcp-lease",
+            "disk-space"
+          ]
+        ],
+        "stable_order": true,
+        "rank": 1,
+        "hit1": true,
+        "hit3": true,
+        "acceptable_hit1": false,
+        "acceptable_hit3": false,
+        "reference_hit1": true,
+        "reference_hit3": true,
+        "false_positive": false,
+        "python_stage_rows": 9,
+        "invalid_postgres_stage_rows": 9,
+        "p50_ms": 2.427
+      },
+      {
+        "name": "account_locked",
+        "query": "учетная запись заблокирована после неверного пароля",
+        "expected": "account-unlock",
+        "group": "natural",
+        "top_ids": [
+          "account-unlock",
+          "password-policy",
+          "portal-access"
+        ],
+        "top_results": [
+          {
+            "article_id": "account-unlock",
+            "score": 30.0,
+            "score_unit": "python_weighted_token_count_v1",
+            "match_stage": "python_fallback"
+          },
+          {
+            "article_id": "password-policy",
+            "score": 10.0,
+            "score_unit": "python_weighted_token_count_v1",
+            "match_stage": "python_fallback"
+          },
+          {
+            "article_id": "portal-access",
+            "score": 6.0,
+            "score_unit": "python_weighted_token_count_v1",
+            "match_stage": "python_fallback"
+          }
+        ],
+        "repeat_ids": [
+          [
+            "account-unlock",
+            "password-policy",
+            "portal-access"
+          ],
+          [
+            "account-unlock",
+            "password-policy",
+            "portal-access"
+          ],
+          [
+            "account-unlock",
+            "password-policy",
+            "portal-access"
+          ]
+        ],
+        "stable_order": true,
+        "rank": 1,
+        "hit1": true,
+        "hit3": true,
+        "acceptable_hit1": false,
+        "acceptable_hit3": false,
+        "reference_hit1": true,
+        "reference_hit3": true,
+        "false_positive": false,
+        "python_stage_rows": 9,
+        "invalid_postgres_stage_rows": 9,
+        "p50_ms": 2.567
+      },
+      {
+        "name": "backup_fileserver",
+        "query": "где проверить резервные копии файлового сервера",
+        "expected": "backup-fileserver",
+        "group": "natural",
+        "top_ids": [
+          "backup-fileserver",
+          "network-drive-access",
+          "printer-offline"
+        ],
+        "top_results": [
+          {
+            "article_id": "backup-fileserver",
+            "score": 35.0,
+            "score_unit": "python_weighted_token_count_v1",
+            "match_stage": "python_fallback"
+          },
+          {
+            "article_id": "network-drive-access",
+            "score": 6.0,
+            "score_unit": "python_weighted_token_count_v1",
+            "match_stage": "python_fallback"
+          },
+          {
+            "article_id": "printer-offline",
+            "score": 3.0,
+            "score_unit": "python_weighted_token_count_v1",
+            "match_stage": "python_fallback"
+          }
+        ],
+        "repeat_ids": [
+          [
+            "backup-fileserver",
+            "network-drive-access",
+            "printer-offline"
+          ],
+          [
+            "backup-fileserver",
+            "network-drive-access",
+            "printer-offline"
+          ],
+          [
+            "backup-fileserver",
+            "network-drive-access",
+            "printer-offline"
+          ]
+        ],
+        "stable_order": true,
+        "rank": 1,
+        "hit1": true,
+        "hit3": true,
+        "acceptable_hit1": false,
+        "acceptable_hit3": false,
+        "reference_hit1": true,
+        "reference_hit3": true,
+        "false_positive": false,
+        "python_stage_rows": 9,
+        "invalid_postgres_stage_rows": 9,
+        "p50_ms": 2.444
+      },
+      {
+        "name": "trueconf_camera",
+        "query": "камера не работает в trueconf перед совещанием",
+        "expected": "trueconf-camera",
+        "group": "natural",
+        "top_ids": [
+          "trueconf-camera",
+          "vpn-linux",
+          "vacation-form"
+        ],
+        "top_results": [
+          {
+            "article_id": "trueconf-camera",
+            "score": 51.0,
+            "score_unit": "python_weighted_token_count_v1",
+            "match_stage": "python_fallback"
+          },
+          {
+            "article_id": "vpn-linux",
+            "score": 3.0,
+            "score_unit": "python_weighted_token_count_v1",
+            "match_stage": "python_fallback"
+          },
+          {
+            "article_id": "vacation-form",
+            "score": 3.0,
+            "score_unit": "python_weighted_token_count_v1",
+            "match_stage": "python_fallback"
+          }
+        ],
+        "repeat_ids": [
+          [
+            "trueconf-camera",
+            "vpn-linux",
+            "vacation-form"
+          ],
+          [
+            "trueconf-camera",
+            "vpn-linux",
+            "vacation-form"
+          ],
+          [
+            "trueconf-camera",
+            "vpn-linux",
+            "vacation-form"
+          ]
+        ],
+        "stable_order": true,
+        "rank": 1,
+        "hit1": true,
+        "hit3": true,
+        "acceptable_hit1": false,
+        "acceptable_hit3": false,
+        "reference_hit1": true,
+        "reference_hit3": true,
+        "false_positive": false,
+        "python_stage_rows": 9,
+        "invalid_postgres_stage_rows": 9,
+        "p50_ms": 2.464
+      },
+      {
+        "name": "network_drive_rights",
+        "query": "как настроить сетевую папку отдела и проверить права",
+        "expected": "network-drive-access",
+        "group": "natural",
+        "top_ids": [
+          "network-drive-access",
+          "phishing-report",
+          "add-network-printer"
+        ],
+        "top_results": [
+          {
+            "article_id": "network-drive-access",
+            "score": 22.0,
+            "score_unit": "python_weighted_token_count_v1",
+            "match_stage": "python_fallback"
+          },
+          {
+            "article_id": "phishing-report",
+            "score": 13.0,
+            "score_unit": "python_weighted_token_count_v1",
+            "match_stage": "python_fallback"
+          },
+          {
+            "article_id": "add-network-printer",
+            "score": 6.0,
+            "score_unit": "python_weighted_token_count_v1",
+            "match_stage": "python_fallback"
+          }
+        ],
+        "repeat_ids": [
+          [
+            "network-drive-access",
+            "phishing-report",
+            "add-network-printer"
+          ],
+          [
+            "network-drive-access",
+            "phishing-report",
+            "add-network-printer"
+          ],
+          [
+            "network-drive-access",
+            "phishing-report",
+            "add-network-printer"
+          ]
+        ],
+        "stable_order": true,
+        "rank": 1,
+        "hit1": true,
+        "hit3": true,
+        "acceptable_hit1": false,
+        "acceptable_hit3": false,
+        "reference_hit1": true,
+        "reference_hit3": true,
+        "false_positive": false,
+        "python_stage_rows": 9,
+        "invalid_postgres_stage_rows": 9,
+        "p50_ms": 2.604
+      },
+      {
+        "name": "error_code_access",
+        "query": "0x80070005",
+        "expected": "network-drive-access",
+        "group": "exact",
+        "critical_exact": true,
+        "top_ids": [
+          "network-drive-access"
+        ],
+        "top_results": [
+          {
+            "article_id": "network-drive-access",
+            "score": 3.0,
+            "score_unit": "python_weighted_token_count_v1",
+            "match_stage": "python_fallback"
+          }
+        ],
+        "repeat_ids": [
+          [
+            "network-drive-access"
+          ],
+          [
+            "network-drive-access"
+          ],
+          [
+            "network-drive-access"
+          ]
+        ],
+        "stable_order": true,
+        "rank": 1,
+        "hit1": true,
+        "hit3": true,
+        "acceptable_hit1": false,
+        "acceptable_hit3": false,
+        "reference_hit1": true,
+        "reference_hit3": true,
+        "false_positive": false,
+        "python_stage_rows": 3,
+        "invalid_postgres_stage_rows": 3,
+        "p50_ms": 2.107
+      },
+      {
+        "name": "inventory_hyphen",
+        "query": "ИНВ-88123",
+        "expected": "equipment-move",
+        "group": "exact",
+        "critical_exact": true,
+        "top_ids": [
+          "equipment-move",
+          "reserve-equipment",
+          "equipment-writeoff"
+        ],
+        "top_results": [
+          {
+            "article_id": "equipment-move",
+            "score": 12.0,
+            "score_unit": "python_weighted_token_count_v1",
+            "match_stage": "python_fallback"
+          },
+          {
+            "article_id": "reserve-equipment",
+            "score": 9.0,
+            "score_unit": "python_weighted_token_count_v1",
+            "match_stage": "python_fallback"
+          },
+          {
+            "article_id": "equipment-writeoff",
+            "score": 6.0,
+            "score_unit": "python_weighted_token_count_v1",
+            "match_stage": "python_fallback"
+          }
+        ],
+        "repeat_ids": [
+          [
+            "equipment-move",
+            "reserve-equipment",
+            "equipment-writeoff"
+          ],
+          [
+            "equipment-move",
+            "reserve-equipment",
+            "equipment-writeoff"
+          ],
+          [
+            "equipment-move",
+            "reserve-equipment",
+            "equipment-writeoff"
+          ]
+        ],
+        "stable_order": true,
+        "rank": 1,
+        "hit1": true,
+        "hit3": true,
+        "acceptable_hit1": false,
+        "acceptable_hit3": false,
+        "reference_hit1": true,
+        "reference_hit3": true,
+        "false_positive": false,
+        "python_stage_rows": 9,
+        "invalid_postgres_stage_rows": 9,
+        "p50_ms": 2.243
+      },
+      {
+        "name": "inventory_numeric",
+        "query": "88123",
+        "expected": "equipment-move",
+        "group": "exact",
+        "critical_exact": true,
+        "top_ids": [
+          "equipment-move",
+          "reserve-equipment"
+        ],
+        "top_results": [
+          {
+            "article_id": "equipment-move",
+            "score": 3.0,
+            "score_unit": "python_weighted_token_count_v1",
+            "match_stage": "python_fallback"
+          },
+          {
+            "article_id": "reserve-equipment",
+            "score": 3.0,
+            "score_unit": "python_weighted_token_count_v1",
+            "match_stage": "python_fallback"
+          }
+        ],
+        "repeat_ids": [
+          [
+            "equipment-move",
+            "reserve-equipment"
+          ],
+          [
+            "equipment-move",
+            "reserve-equipment"
+          ],
+          [
+            "equipment-move",
+            "reserve-equipment"
+          ]
+        ],
+        "stable_order": true,
+        "rank": 1,
+        "hit1": true,
+        "hit3": true,
+        "acceptable_hit1": false,
+        "acceptable_hit3": false,
+        "reference_hit1": true,
+        "reference_hit3": true,
+        "false_positive": false,
+        "python_stage_rows": 6,
+        "invalid_postgres_stage_rows": 6,
+        "p50_ms": 2.217
+      },
+      {
+        "name": "inventory_writeoff",
+        "query": "ИНВ-88124",
+        "expected": "equipment-writeoff",
+        "group": "exact",
+        "critical_exact": true,
+        "top_ids": [
+          "equipment-move",
+          "equipment-writeoff",
+          "reserve-equipment"
+        ],
+        "top_results": [
+          {
+            "article_id": "equipment-move",
+            "score": 9.0,
+            "score_unit": "python_weighted_token_count_v1",
+            "match_stage": "python_fallback"
+          },
+          {
+            "article_id": "equipment-writeoff",
+            "score": 9.0,
+            "score_unit": "python_weighted_token_count_v1",
+            "match_stage": "python_fallback"
+          },
+          {
+            "article_id": "reserve-equipment",
+            "score": 6.0,
+            "score_unit": "python_weighted_token_count_v1",
+            "match_stage": "python_fallback"
+          }
+        ],
+        "repeat_ids": [
+          [
+            "equipment-move",
+            "equipment-writeoff",
+            "reserve-equipment"
+          ],
+          [
+            "equipment-move",
+            "equipment-writeoff",
+            "reserve-equipment"
+          ],
+          [
+            "equipment-move",
+            "equipment-writeoff",
+            "reserve-equipment"
+          ]
+        ],
+        "stable_order": true,
+        "rank": 2,
+        "hit1": false,
+        "hit3": true,
+        "acceptable_hit1": false,
+        "acceptable_hit3": false,
+        "reference_hit1": false,
+        "reference_hit3": true,
+        "false_positive": false,
+        "python_stage_rows": 9,
+        "invalid_postgres_stage_rows": 9,
+        "p50_ms": 2.371
+      },
+      {
+        "name": "antivirus_update",
+        "query": "антивирус не обновляет базы",
+        "expected": "antivirus-update",
+        "group": "natural",
+        "top_ids": [
+          "antivirus-update"
+        ],
+        "top_results": [
+          {
+            "article_id": "antivirus-update",
+            "score": 45.0,
+            "score_unit": "python_weighted_token_count_v1",
+            "match_stage": "python_fallback"
+          }
+        ],
+        "repeat_ids": [
+          [
+            "antivirus-update"
+          ],
+          [
+            "antivirus-update"
+          ],
+          [
+            "antivirus-update"
+          ]
+        ],
+        "stable_order": true,
+        "rank": 1,
+        "hit1": true,
+        "hit3": true,
+        "acceptable_hit1": false,
+        "acceptable_hit3": false,
+        "reference_hit1": true,
+        "reference_hit3": true,
+        "false_positive": false,
+        "python_stage_rows": 3,
+        "invalid_postgres_stage_rows": 3,
+        "p50_ms": 2.32
+      },
+      {
+        "name": "monitoring_alert",
+        "query": "что делать с предупреждением мониторинга",
+        "expected": "monitoring-alert",
+        "group": "natural",
+        "top_ids": [
+          "monitoring-alert",
+          "outlook-profile",
+          "shared-mailbox"
+        ],
+        "top_results": [
+          {
+            "article_id": "monitoring-alert",
+            "score": 16.0,
+            "score_unit": "python_weighted_token_count_v1",
+            "match_stage": "python_fallback"
+          },
+          {
+            "article_id": "outlook-profile",
+            "score": 16.0,
+            "score_unit": "python_weighted_token_count_v1",
+            "match_stage": "python_fallback"
+          },
+          {
+            "article_id": "shared-mailbox",
+            "score": 10.0,
+            "score_unit": "python_weighted_token_count_v1",
+            "match_stage": "python_fallback"
+          }
+        ],
+        "repeat_ids": [
+          [
+            "monitoring-alert",
+            "outlook-profile",
+            "shared-mailbox"
+          ],
+          [
+            "monitoring-alert",
+            "outlook-profile",
+            "shared-mailbox"
+          ],
+          [
+            "monitoring-alert",
+            "outlook-profile",
+            "shared-mailbox"
+          ]
+        ],
+        "stable_order": true,
+        "rank": 1,
+        "hit1": true,
+        "hit3": true,
+        "acceptable_hit1": false,
+        "acceptable_hit3": false,
+        "reference_hit1": true,
+        "reference_hit3": true,
+        "false_positive": false,
+        "python_stage_rows": 9,
+        "invalid_postgres_stage_rows": 9,
+        "p50_ms": 2.484
+      },
+      {
+        "name": "new_workplace",
+        "query": "подготовить рабочее место нового сотрудника",
+        "expected": "new-workplace",
+        "group": "natural",
+        "top_ids": [
+          "new-workplace",
+          "cartridge-replacement",
+          "equipment-move"
+        ],
+        "top_results": [
+          {
+            "article_id": "new-workplace",
+            "score": 35.0,
+            "score_unit": "python_weighted_token_count_v1",
+            "match_stage": "python_fallback"
+          },
+          {
+            "article_id": "cartridge-replacement",
+            "score": 3.0,
+            "score_unit": "python_weighted_token_count_v1",
+            "match_stage": "python_fallback"
+          },
+          {
+            "article_id": "equipment-move",
+            "score": 3.0,
+            "score_unit": "python_weighted_token_count_v1",
+            "match_stage": "python_fallback"
+          }
+        ],
+        "repeat_ids": [
+          [
+            "new-workplace",
+            "cartridge-replacement",
+            "equipment-move"
+          ],
+          [
+            "new-workplace",
+            "cartridge-replacement",
+            "equipment-move"
+          ],
+          [
+            "new-workplace",
+            "cartridge-replacement",
+            "equipment-move"
+          ]
+        ],
+        "stable_order": true,
+        "rank": 1,
+        "hit1": true,
+        "hit3": true,
+        "acceptable_hit1": false,
+        "acceptable_hit3": false,
+        "reference_hit1": true,
+        "reference_hit3": true,
+        "false_positive": false,
+        "python_stage_rows": 9,
+        "invalid_postgres_stage_rows": 9,
+        "p50_ms": 2.353
+      },
+      {
+        "name": "outlook_profile",
+        "query": "создать почтовый профиль outlook после переезда",
+        "expected": "outlook-profile",
+        "group": "natural",
+        "top_ids": [
+          "outlook-profile",
+          "outlook-cache",
+          "account-unlock"
+        ],
+        "top_results": [
+          {
+            "article_id": "outlook-profile",
+            "score": 28.0,
+            "score_unit": "python_weighted_token_count_v1",
+            "match_stage": "python_fallback"
+          },
+          {
+            "article_id": "outlook-cache",
+            "score": 16.0,
+            "score_unit": "python_weighted_token_count_v1",
+            "match_stage": "python_fallback"
+          },
+          {
+            "article_id": "account-unlock",
+            "score": 6.0,
+            "score_unit": "python_weighted_token_count_v1",
+            "match_stage": "python_fallback"
+          }
+        ],
+        "repeat_ids": [
+          [
+            "outlook-profile",
+            "outlook-cache",
+            "account-unlock"
+          ],
+          [
+            "outlook-profile",
+            "outlook-cache",
+            "account-unlock"
+          ],
+          [
+            "outlook-profile",
+            "outlook-cache",
+            "account-unlock"
+          ]
+        ],
+        "stable_order": true,
+        "rank": 1,
+        "hit1": true,
+        "hit3": true,
+        "acceptable_hit1": false,
+        "acceptable_hit3": false,
+        "reference_hit1": true,
+        "reference_hit3": true,
+        "false_positive": false,
+        "python_stage_rows": 9,
+        "invalid_postgres_stage_rows": 9,
+        "p50_ms": 2.585
+      },
+      {
+        "name": "print_quality",
+        "query": "бледная печать и полосы на странице",
+        "expected": "print-quality",
+        "group": "natural",
+        "top_ids": [
+          "print-quality"
+        ],
+        "top_results": [
+          {
+            "article_id": "print-quality",
+            "score": 15.0,
+            "score_unit": "python_weighted_token_count_v1",
+            "match_stage": "python_fallback"
+          }
+        ],
+        "repeat_ids": [
+          [
+            "print-quality"
+          ],
+          [
+            "print-quality"
+          ],
+          [
+            "print-quality"
+          ]
+        ],
+        "stable_order": true,
+        "rank": 1,
+        "hit1": true,
+        "hit3": true,
+        "acceptable_hit1": false,
+        "acceptable_hit3": false,
+        "reference_hit1": true,
+        "reference_hit3": true,
+        "false_positive": false,
+        "python_stage_rows": 3,
+        "invalid_postgres_stage_rows": 3,
+        "p50_ms": 2.204
+      },
+      {
+        "name": "shared_mailbox",
+        "query": "подключить общий почтовый ящик сотруднику",
+        "expected": "shared-mailbox",
+        "group": "natural",
+        "top_ids": [
+          "shared-mailbox",
+          "outlook-profile"
+        ],
+        "top_results": [
+          {
+            "article_id": "shared-mailbox",
+            "score": 25.0,
+            "score_unit": "python_weighted_token_count_v1",
+            "match_stage": "python_fallback"
+          },
+          {
+            "article_id": "outlook-profile",
+            "score": 6.0,
+            "score_unit": "python_weighted_token_count_v1",
+            "match_stage": "python_fallback"
+          }
+        ],
+        "repeat_ids": [
+          [
+            "shared-mailbox",
+            "outlook-profile"
+          ],
+          [
+            "shared-mailbox",
+            "outlook-profile"
+          ],
+          [
+            "shared-mailbox",
+            "outlook-profile"
+          ]
+        ],
+        "stable_order": true,
+        "rank": 1,
+        "hit1": true,
+        "hit3": true,
+        "acceptable_hit1": false,
+        "acceptable_hit3": false,
+        "reference_hit1": true,
+        "reference_hit3": true,
+        "false_positive": false,
+        "python_stage_rows": 6,
+        "invalid_postgres_stage_rows": 6,
+        "p50_ms": 2.31
+      },
+      {
+        "name": "vpn_certificate",
+        "query": "истек сертификат vpn что делать",
+        "expected": "vpn-certificate",
+        "group": "natural",
+        "top_ids": [
+          "vpn-certificate",
+          "vpn-setup",
+          "outlook-profile"
+        ],
+        "top_results": [
+          {
+            "article_id": "vpn-certificate",
+            "score": 50.0,
+            "score_unit": "python_weighted_token_count_v1",
+            "match_stage": "python_fallback"
+          },
+          {
+            "article_id": "vpn-setup",
+            "score": 22.0,
+            "score_unit": "python_weighted_token_count_v1",
+            "match_stage": "python_fallback"
+          },
+          {
+            "article_id": "outlook-profile",
+            "score": 16.0,
+            "score_unit": "python_weighted_token_count_v1",
+            "match_stage": "python_fallback"
+          }
+        ],
+        "repeat_ids": [
+          [
+            "vpn-certificate",
+            "vpn-setup",
+            "outlook-profile"
+          ],
+          [
+            "vpn-certificate",
+            "vpn-setup",
+            "outlook-profile"
+          ],
+          [
+            "vpn-certificate",
+            "vpn-setup",
+            "outlook-profile"
+          ]
+        ],
+        "stable_order": true,
+        "rank": 1,
+        "hit1": true,
+        "hit3": true,
+        "acceptable_hit1": false,
+        "acceptable_hit3": false,
+        "reference_hit1": true,
+        "reference_hit3": true,
+        "false_positive": false,
+        "python_stage_rows": 9,
+        "invalid_postgres_stage_rows": 9,
+        "p50_ms": 2.626
+      },
+      {
+        "name": "bitlocker_recovery",
+        "query": "где найти recovery key bitlocker",
+        "expected": "bitlocker-key",
+        "group": "natural",
+        "top_ids": [
+          "bitlocker-key",
+          "backup-fileserver"
+        ],
+        "top_results": [
+          {
+            "article_id": "bitlocker-key",
+            "score": 31.0,
+            "score_unit": "python_weighted_token_count_v1",
+            "match_stage": "python_fallback"
+          },
+          {
+            "article_id": "backup-fileserver",
+            "score": 3.0,
+            "score_unit": "python_weighted_token_count_v1",
+            "match_stage": "python_fallback"
+          }
+        ],
+        "repeat_ids": [
+          [
+            "bitlocker-key",
+            "backup-fileserver"
+          ],
+          [
+            "bitlocker-key",
+            "backup-fileserver"
+          ],
+          [
+            "bitlocker-key",
+            "backup-fileserver"
+          ]
+        ],
+        "stable_order": true,
+        "rank": 1,
+        "hit1": true,
+        "hit3": true,
+        "acceptable_hit1": false,
+        "acceptable_hit3": false,
+        "reference_hit1": true,
+        "reference_hit3": true,
+        "false_positive": false,
+        "python_stage_rows": 6,
+        "invalid_postgres_stage_rows": 6,
+        "p50_ms": 2.368
+      },
+      {
+        "name": "docking_monitors",
+        "query": "док станция не видит мониторы ноутбука",
+        "expected": "dockingstation",
+        "group": "natural",
+        "top_ids": [
+          "dockingstation",
+          "wifi-office",
+          "wifi-guest"
+        ],
+        "top_results": [
+          {
+            "article_id": "dockingstation",
+            "score": 55.0,
+            "score_unit": "python_weighted_token_count_v1",
+            "match_stage": "python_fallback"
+          },
+          {
+            "article_id": "wifi-office",
+            "score": 3.0,
+            "score_unit": "python_weighted_token_count_v1",
+            "match_stage": "python_fallback"
+          },
+          {
+            "article_id": "wifi-guest",
+            "score": 3.0,
+            "score_unit": "python_weighted_token_count_v1",
+            "match_stage": "python_fallback"
+          }
+        ],
+        "repeat_ids": [
+          [
+            "dockingstation",
+            "wifi-office",
+            "wifi-guest"
+          ],
+          [
+            "dockingstation",
+            "wifi-office",
+            "wifi-guest"
+          ],
+          [
+            "dockingstation",
+            "wifi-office",
+            "wifi-guest"
+          ]
+        ],
+        "stable_order": true,
+        "rank": 1,
+        "hit1": true,
+        "hit3": true,
+        "acceptable_hit1": false,
+        "acceptable_hit3": false,
+        "reference_hit1": true,
+        "reference_hit3": true,
+        "false_positive": false,
+        "python_stage_rows": 9,
+        "invalid_postgres_stage_rows": 9,
+        "p50_ms": 2.463
+      },
+      {
+        "name": "disk_space",
+        "query": "на компьютере закончилось место на системном диске",
+        "expected": "disk-space",
+        "group": "natural",
+        "top_ids": [
+          "disk-space",
+          "new-workplace",
+          "keyboard-replace"
+        ],
+        "top_results": [
+          {
+            "article_id": "disk-space",
+            "score": 6.0,
+            "score_unit": "python_weighted_token_count_v1",
+            "match_stage": "python_fallback"
+          },
+          {
+            "article_id": "new-workplace",
+            "score": 3.0,
+            "score_unit": "python_weighted_token_count_v1",
+            "match_stage": "python_fallback"
+          },
+          {
+            "article_id": "keyboard-replace",
+            "score": 3.0,
+            "score_unit": "python_weighted_token_count_v1",
+            "match_stage": "python_fallback"
+          }
+        ],
+        "repeat_ids": [
+          [
+            "disk-space",
+            "new-workplace",
+            "keyboard-replace"
+          ],
+          [
+            "disk-space",
+            "new-workplace",
+            "keyboard-replace"
+          ],
+          [
+            "disk-space",
+            "new-workplace",
+            "keyboard-replace"
+          ]
+        ],
+        "stable_order": true,
+        "rank": 1,
+        "hit1": true,
+        "hit3": true,
+        "acceptable_hit1": false,
+        "acceptable_hit3": false,
+        "reference_hit1": true,
+        "reference_hit3": true,
+        "false_positive": false,
+        "python_stage_rows": 9,
+        "invalid_postgres_stage_rows": 9,
+        "p50_ms": 2.36
+      },
+      {
+        "name": "outlook_cache",
+        "query": "когда очищать локальный кэш outlook",
+        "expected": "outlook-cache",
+        "group": "natural",
+        "top_ids": [
+          "outlook-cache",
+          "outlook-profile",
+          "vacation-policy"
+        ],
+        "top_results": [
+          {
+            "article_id": "outlook-cache",
+            "score": 38.0,
+            "score_unit": "python_weighted_token_count_v1",
+            "match_stage": "python_fallback"
+          },
+          {
+            "article_id": "outlook-profile",
+            "score": 16.0,
+            "score_unit": "python_weighted_token_count_v1",
+            "match_stage": "python_fallback"
+          },
+          {
+            "article_id": "vacation-policy",
+            "score": 3.0,
+            "score_unit": "python_weighted_token_count_v1",
+            "match_stage": "python_fallback"
+          }
+        ],
+        "repeat_ids": [
+          [
+            "outlook-cache",
+            "outlook-profile",
+            "vacation-policy"
+          ],
+          [
+            "outlook-cache",
+            "outlook-profile",
+            "vacation-policy"
+          ],
+          [
+            "outlook-cache",
+            "outlook-profile",
+            "vacation-policy"
+          ]
+        ],
+        "stable_order": true,
+        "rank": 1,
+        "hit1": true,
+        "hit3": true,
+        "acceptable_hit1": false,
+        "acceptable_hit3": false,
+        "reference_hit1": true,
+        "reference_hit3": true,
+        "false_positive": false,
+        "python_stage_rows": 9,
+        "invalid_postgres_stage_rows": 9,
+        "p50_ms": 2.346
+      },
+      {
+        "name": "mfp_scan",
+        "query": "настроить сканирование на мфу в папку пользователя",
+        "expected": "mfp-scan",
+        "group": "natural",
+        "top_ids": [
+          "mfp-scan",
+          "network-drive-access",
+          "wifi-office"
+        ],
+        "top_results": [
+          {
+            "article_id": "mfp-scan",
+            "score": 38.0,
+            "score_unit": "python_weighted_token_count_v1",
+            "match_stage": "python_fallback"
+          },
+          {
+            "article_id": "network-drive-access",
+            "score": 6.0,
+            "score_unit": "python_weighted_token_count_v1",
+            "match_stage": "python_fallback"
+          },
+          {
+            "article_id": "wifi-office",
+            "score": 3.0,
+            "score_unit": "python_weighted_token_count_v1",
+            "match_stage": "python_fallback"
+          }
+        ],
+        "repeat_ids": [
+          [
+            "mfp-scan",
+            "network-drive-access",
+            "wifi-office"
+          ],
+          [
+            "mfp-scan",
+            "network-drive-access",
+            "wifi-office"
+          ],
+          [
+            "mfp-scan",
+            "network-drive-access",
+            "wifi-office"
+          ]
+        ],
+        "stable_order": true,
+        "rank": 1,
+        "hit1": true,
+        "hit3": true,
+        "acceptable_hit1": false,
+        "acceptable_hit3": false,
+        "reference_hit1": true,
+        "reference_hit3": true,
+        "false_positive": false,
+        "python_stage_rows": 9,
+        "invalid_postgres_stage_rows": 9,
+        "p50_ms": 2.361
+      },
+      {
+        "name": "add_printer",
+        "query": "добавить сетевой принтер отдела",
+        "expected": "add-network-printer",
+        "group": "natural",
+        "top_ids": [
+          "network-drive-access",
+          "printer-offline",
+          "add-network-printer"
+        ],
+        "top_results": [
+          {
+            "article_id": "network-drive-access",
+            "score": 26.0,
+            "score_unit": "python_weighted_token_count_v1",
+            "match_stage": "python_fallback"
+          },
+          {
+            "article_id": "printer-offline",
+            "score": 25.0,
+            "score_unit": "python_weighted_token_count_v1",
+            "match_stage": "python_fallback"
+          },
+          {
+            "article_id": "add-network-printer",
+            "score": 25.0,
+            "score_unit": "python_weighted_token_count_v1",
+            "match_stage": "python_fallback"
+          }
+        ],
+        "repeat_ids": [
+          [
+            "network-drive-access",
+            "printer-offline",
+            "add-network-printer"
+          ],
+          [
+            "network-drive-access",
+            "printer-offline",
+            "add-network-printer"
+          ],
+          [
+            "network-drive-access",
+            "printer-offline",
+            "add-network-printer"
+          ]
+        ],
+        "stable_order": true,
+        "rank": 3,
+        "hit1": false,
+        "hit3": true,
+        "acceptable_hit1": false,
+        "acceptable_hit3": false,
+        "reference_hit1": false,
+        "reference_hit3": true,
+        "false_positive": false,
+        "python_stage_rows": 9,
+        "invalid_postgres_stage_rows": 9,
+        "p50_ms": 2.474
+      },
+      {
+        "name": "rdp_access",
+        "query": "как запросить rdp доступ к рабочему компьютеру",
+        "expected": "rdp-access",
+        "group": "natural",
+        "top_ids": [
+          "rdp-access",
+          "network-drive-access",
+          "portal-access"
+        ],
+        "top_results": [
+          {
+            "article_id": "rdp-access",
+            "score": 25.0,
+            "score_unit": "python_weighted_token_count_v1",
+            "match_stage": "python_fallback"
+          },
+          {
+            "article_id": "network-drive-access",
+            "score": 19.0,
+            "score_unit": "python_weighted_token_count_v1",
+            "match_stage": "python_fallback"
+          },
+          {
+            "article_id": "portal-access",
+            "score": 16.0,
+            "score_unit": "python_weighted_token_count_v1",
+            "match_stage": "python_fallback"
+          }
+        ],
+        "repeat_ids": [
+          [
+            "rdp-access",
+            "network-drive-access",
+            "portal-access"
+          ],
+          [
+            "rdp-access",
+            "network-drive-access",
+            "portal-access"
+          ],
+          [
+            "rdp-access",
+            "network-drive-access",
+            "portal-access"
+          ]
+        ],
+        "stable_order": true,
+        "rank": 1,
+        "hit1": true,
+        "hit3": true,
+        "acceptable_hit1": false,
+        "acceptable_hit3": false,
+        "reference_hit1": true,
+        "reference_hit3": true,
+        "false_positive": false,
+        "python_stage_rows": 9,
+        "invalid_postgres_stage_rows": 9,
+        "p50_ms": 2.599
+      },
+      {
+        "name": "slow_internet",
+        "query": "медленно работает интернет на рабочем месте",
+        "expected": "slow-internet",
+        "group": "natural",
+        "top_ids": [
+          "slow-internet",
+          "trueconf-camera"
+        ],
+        "top_results": [
+          {
+            "article_id": "slow-internet",
+            "score": 33.0,
+            "score_unit": "python_weighted_token_count_v1",
+            "match_stage": "python_fallback"
+          },
+          {
+            "article_id": "trueconf-camera",
+            "score": 10.0,
+            "score_unit": "python_weighted_token_count_v1",
+            "match_stage": "python_fallback"
+          }
+        ],
+        "repeat_ids": [
+          [
+            "slow-internet",
+            "trueconf-camera"
+          ],
+          [
+            "slow-internet",
+            "trueconf-camera"
+          ],
+          [
+            "slow-internet",
+            "trueconf-camera"
+          ]
+        ],
+        "stable_order": true,
+        "rank": 1,
+        "hit1": true,
+        "hit3": true,
+        "acceptable_hit1": false,
+        "acceptable_hit3": false,
+        "reference_hit1": true,
+        "reference_hit3": true,
+        "false_positive": false,
+        "python_stage_rows": 6,
+        "invalid_postgres_stage_rows": 6,
+        "p50_ms": 2.339
+      },
+      {
+        "name": "ip_conflict",
+        "query": "windows сообщает о конфликте ip адресов",
+        "expected": "ip-conflict",
+        "group": "natural",
+        "top_ids": [
+          "ip-conflict",
+          "vpn-certificate",
+          "printer-offline"
+        ],
+        "top_results": [
+          {
+            "article_id": "ip-conflict",
+            "score": 16.0,
+            "score_unit": "python_weighted_token_count_v1",
+            "match_stage": "python_fallback"
+          },
+          {
+            "article_id": "vpn-certificate",
+            "score": 3.0,
+            "score_unit": "python_weighted_token_count_v1",
+            "match_stage": "python_fallback"
+          },
+          {
+            "article_id": "printer-offline",
+            "score": 3.0,
+            "score_unit": "python_weighted_token_count_v1",
+            "match_stage": "python_fallback"
+          }
+        ],
+        "repeat_ids": [
+          [
+            "ip-conflict",
+            "vpn-certificate",
+            "printer-offline"
+          ],
+          [
+            "ip-conflict",
+            "vpn-certificate",
+            "printer-offline"
+          ],
+          [
+            "ip-conflict",
+            "vpn-certificate",
+            "printer-offline"
+          ]
+        ],
+        "stable_order": true,
+        "rank": 1,
+        "hit1": true,
+        "hit3": true,
+        "acceptable_hit1": false,
+        "acceptable_hit3": false,
+        "reference_hit1": true,
+        "reference_hit3": true,
+        "false_positive": false,
+        "python_stage_rows": 9,
+        "invalid_postgres_stage_rows": 9,
+        "p50_ms": 2.265
+      },
+      {
+        "name": "dns_resolution",
+        "query": "не резолвятся имена серверов dns",
+        "expected": "dns-resolution",
+        "group": "natural",
+        "top_ids": [
+          "dns-resolution"
+        ],
+        "top_results": [
+          {
+            "article_id": "dns-resolution",
+            "score": 45.0,
+            "score_unit": "python_weighted_token_count_v1",
+            "match_stage": "python_fallback"
+          }
+        ],
+        "repeat_ids": [
+          [
+            "dns-resolution"
+          ],
+          [
+            "dns-resolution"
+          ],
+          [
+            "dns-resolution"
+          ]
+        ],
+        "stable_order": true,
+        "rank": 1,
+        "hit1": true,
+        "hit3": true,
+        "acceptable_hit1": false,
+        "acceptable_hit3": false,
+        "reference_hit1": true,
+        "reference_hit3": true,
+        "false_positive": false,
+        "python_stage_rows": 3,
+        "invalid_postgres_stage_rows": 3,
+        "p50_ms": 2.204
+      },
+      {
+        "name": "dhcp_lease",
+        "query": "компьютер не получает адрес dhcp",
+        "expected": "dhcp-lease",
+        "group": "natural",
+        "top_ids": [
+          "dhcp-lease",
+          "ip-conflict",
+          "pc-cleaning"
+        ],
+        "top_results": [
+          {
+            "article_id": "dhcp-lease",
+            "score": 61.0,
+            "score_unit": "python_weighted_token_count_v1",
+            "match_stage": "python_fallback"
+          },
+          {
+            "article_id": "ip-conflict",
+            "score": 22.0,
+            "score_unit": "python_weighted_token_count_v1",
+            "match_stage": "python_fallback"
+          },
+          {
+            "article_id": "pc-cleaning",
+            "score": 13.0,
+            "score_unit": "python_weighted_token_count_v1",
+            "match_stage": "python_fallback"
+          }
+        ],
+        "repeat_ids": [
+          [
+            "dhcp-lease",
+            "ip-conflict",
+            "pc-cleaning"
+          ],
+          [
+            "dhcp-lease",
+            "ip-conflict",
+            "pc-cleaning"
+          ],
+          [
+            "dhcp-lease",
+            "ip-conflict",
+            "pc-cleaning"
+          ]
+        ],
+        "stable_order": true,
+        "rank": 1,
+        "hit1": true,
+        "hit3": true,
+        "acceptable_hit1": false,
+        "acceptable_hit3": false,
+        "reference_hit1": true,
+        "reference_hit3": true,
+        "false_positive": false,
+        "python_stage_rows": 9,
+        "invalid_postgres_stage_rows": 9,
+        "p50_ms": 2.45
+      },
+      {
+        "name": "software_install",
+        "query": "как запросить установку разрешенного приложения",
+        "expected": "software-install",
+        "group": "natural",
+        "top_ids": [
+          "phishing-report",
+          "license-renewal",
+          "software-install"
+        ],
+        "top_results": [
+          {
+            "article_id": "phishing-report",
+            "score": 13.0,
+            "score_unit": "python_weighted_token_count_v1",
+            "match_stage": "python_fallback"
+          },
+          {
+            "article_id": "license-renewal",
+            "score": 10.0,
+            "score_unit": "python_weighted_token_count_v1",
+            "match_stage": "python_fallback"
+          },
+          {
+            "article_id": "software-install",
+            "score": 9.0,
+            "score_unit": "python_weighted_token_count_v1",
+            "match_stage": "python_fallback"
+          }
+        ],
+        "repeat_ids": [
+          [
+            "phishing-report",
+            "license-renewal",
+            "software-install"
+          ],
+          [
+            "phishing-report",
+            "license-renewal",
+            "software-install"
+          ],
+          [
+            "phishing-report",
+            "license-renewal",
+            "software-install"
+          ]
+        ],
+        "stable_order": true,
+        "rank": 3,
+        "hit1": false,
+        "hit3": true,
+        "acceptable_hit1": false,
+        "acceptable_hit3": false,
+        "reference_hit1": false,
+        "reference_hit3": true,
+        "false_positive": false,
+        "python_stage_rows": 9,
+        "invalid_postgres_stage_rows": 9,
+        "p50_ms": 2.408
+      },
+      {
+        "name": "license_renewal",
+        "query": "продлить лицензию корпоративного приложения",
+        "expected": "license-renewal",
+        "group": "natural",
+        "top_ids": [
+          "license-renewal",
+          "vpn-setup",
+          "trueconf-camera"
+        ],
+        "top_results": [
+          {
+            "article_id": "license-renewal",
+            "score": 10.0,
+            "score_unit": "python_weighted_token_count_v1",
+            "match_stage": "python_fallback"
+          },
+          {
+            "article_id": "vpn-setup",
+            "score": 6.0,
+            "score_unit": "python_weighted_token_count_v1",
+            "match_stage": "python_fallback"
+          },
+          {
+            "article_id": "trueconf-camera",
+            "score": 3.0,
+            "score_unit": "python_weighted_token_count_v1",
+            "match_stage": "python_fallback"
+          }
+        ],
+        "repeat_ids": [
+          [
+            "license-renewal",
+            "vpn-setup",
+            "trueconf-camera"
+          ],
+          [
+            "license-renewal",
+            "vpn-setup",
+            "trueconf-camera"
+          ],
+          [
+            "license-renewal",
+            "vpn-setup",
+            "trueconf-camera"
+          ]
+        ],
+        "stable_order": true,
+        "rank": 1,
+        "hit1": true,
+        "hit3": true,
+        "acceptable_hit1": false,
+        "acceptable_hit3": false,
+        "reference_hit1": true,
+        "reference_hit3": true,
+        "false_positive": false,
+        "python_stage_rows": 9,
+        "invalid_postgres_stage_rows": 9,
+        "p50_ms": 2.292
+      },
+      {
+        "name": "monitor_no_signal",
+        "query": "монитор пишет нет сигнала",
+        "expected": "monitor-no-signal",
+        "group": "natural",
+        "top_ids": [
+          "monitor-no-signal",
+          "monitoring-alert",
+          "dockingstation"
+        ],
+        "top_results": [
+          {
+            "article_id": "monitor-no-signal",
+            "score": 48.0,
+            "score_unit": "python_weighted_token_count_v1",
+            "match_stage": "python_fallback"
+          },
+          {
+            "article_id": "monitoring-alert",
+            "score": 19.0,
+            "score_unit": "python_weighted_token_count_v1",
+            "match_stage": "python_fallback"
+          },
+          {
+            "article_id": "dockingstation",
+            "score": 16.0,
+            "score_unit": "python_weighted_token_count_v1",
+            "match_stage": "python_fallback"
+          }
+        ],
+        "repeat_ids": [
+          [
+            "monitor-no-signal",
+            "monitoring-alert",
+            "dockingstation"
+          ],
+          [
+            "monitor-no-signal",
+            "monitoring-alert",
+            "dockingstation"
+          ],
+          [
+            "monitor-no-signal",
+            "monitoring-alert",
+            "dockingstation"
+          ]
+        ],
+        "stable_order": true,
+        "rank": 1,
+        "hit1": true,
+        "hit3": true,
+        "acceptable_hit1": false,
+        "acceptable_hit3": false,
+        "reference_hit1": true,
+        "reference_hit3": true,
+        "false_positive": false,
+        "python_stage_rows": 9,
+        "invalid_postgres_stage_rows": 9,
+        "p50_ms": 2.386
+      },
+      {
+        "name": "keyboard_replace",
+        "query": "заменить неисправную клавиатуру",
+        "expected": "keyboard-replace",
+        "group": "natural",
+        "top_ids": [
+          "keyboard-replace"
+        ],
+        "top_results": [
+          {
+            "article_id": "keyboard-replace",
+            "score": 3.0,
+            "score_unit": "python_weighted_token_count_v1",
+            "match_stage": "python_fallback"
+          }
+        ],
+        "repeat_ids": [
+          [
+            "keyboard-replace"
+          ],
+          [
+            "keyboard-replace"
+          ],
+          [
+            "keyboard-replace"
+          ]
+        ],
+        "stable_order": true,
+        "rank": 1,
+        "hit1": true,
+        "hit3": true,
+        "acceptable_hit1": false,
+        "acceptable_hit3": false,
+        "reference_hit1": true,
+        "reference_hit3": true,
+        "false_positive": false,
+        "python_stage_rows": 3,
+        "invalid_postgres_stage_rows": 3,
+        "p50_ms": 2.188
+      },
+      {
+        "name": "laptop_battery",
+        "query": "ноутбук быстро разряжается",
+        "expected": "laptop-battery",
+        "group": "natural",
+        "top_ids": [
+          "laptop-battery",
+          "wifi-office",
+          "dockingstation"
+        ],
+        "top_results": [
+          {
+            "article_id": "laptop-battery",
+            "score": 39.0,
+            "score_unit": "python_weighted_token_count_v1",
+            "match_stage": "python_fallback"
+          },
+          {
+            "article_id": "wifi-office",
+            "score": 3.0,
+            "score_unit": "python_weighted_token_count_v1",
+            "match_stage": "python_fallback"
+          },
+          {
+            "article_id": "dockingstation",
+            "score": 3.0,
+            "score_unit": "python_weighted_token_count_v1",
+            "match_stage": "python_fallback"
+          }
+        ],
+        "repeat_ids": [
+          [
+            "laptop-battery",
+            "wifi-office",
+            "dockingstation"
+          ],
+          [
+            "laptop-battery",
+            "wifi-office",
+            "dockingstation"
+          ],
+          [
+            "laptop-battery",
+            "wifi-office",
+            "dockingstation"
+          ]
+        ],
+        "stable_order": true,
+        "rank": 1,
+        "hit1": true,
+        "hit3": true,
+        "acceptable_hit1": false,
+        "acceptable_hit3": false,
+        "reference_hit1": true,
+        "reference_hit3": true,
+        "false_positive": false,
+        "python_stage_rows": 9,
+        "invalid_postgres_stage_rows": 9,
+        "p50_ms": 2.246
+      },
+      {
+        "name": "mobile_mail",
+        "query": "настроить корпоративную почту на телефоне",
+        "expected": "mobile-mail",
+        "group": "natural",
+        "top_ids": [
+          "mobile-mail",
+          "wifi-office",
+          "new-workplace"
+        ],
+        "top_results": [
+          {
+            "article_id": "mobile-mail",
+            "score": 13.0,
+            "score_unit": "python_weighted_token_count_v1",
+            "match_stage": "python_fallback"
+          },
+          {
+            "article_id": "wifi-office",
+            "score": 3.0,
+            "score_unit": "python_weighted_token_count_v1",
+            "match_stage": "python_fallback"
+          },
+          {
+            "article_id": "new-workplace",
+            "score": 3.0,
+            "score_unit": "python_weighted_token_count_v1",
+            "match_stage": "python_fallback"
+          }
+        ],
+        "repeat_ids": [
+          [
+            "mobile-mail",
+            "wifi-office",
+            "new-workplace"
+          ],
+          [
+            "mobile-mail",
+            "wifi-office",
+            "new-workplace"
+          ],
+          [
+            "mobile-mail",
+            "wifi-office",
+            "new-workplace"
+          ]
+        ],
+        "stable_order": true,
+        "rank": 1,
+        "hit1": true,
+        "hit3": true,
+        "acceptable_hit1": false,
+        "acceptable_hit3": false,
+        "reference_hit1": true,
+        "reference_hit3": true,
+        "false_positive": false,
+        "python_stage_rows": 9,
+        "invalid_postgres_stage_rows": 9,
+        "p50_ms": 2.37
+      },
+      {
+        "name": "ranking_cartridge_order",
+        "query": "заказ картриджей для принтера",
+        "expected": "cartridge-order",
+        "group": "ranking",
+        "top_ids": [
+          "cartridge-order",
+          "wifi-guest",
+          "vpn-setup"
+        ],
+        "top_results": [
+          {
+            "article_id": "cartridge-order",
+            "score": 29.0,
+            "score_unit": "python_weighted_token_count_v1",
+            "match_stage": "python_fallback"
+          },
+          {
+            "article_id": "wifi-guest",
+            "score": 13.0,
+            "score_unit": "python_weighted_token_count_v1",
+            "match_stage": "python_fallback"
+          },
+          {
+            "article_id": "vpn-setup",
+            "score": 10.0,
+            "score_unit": "python_weighted_token_count_v1",
+            "match_stage": "python_fallback"
+          }
+        ],
+        "repeat_ids": [
+          [
+            "cartridge-order",
+            "wifi-guest",
+            "vpn-setup"
+          ],
+          [
+            "cartridge-order",
+            "wifi-guest",
+            "vpn-setup"
+          ],
+          [
+            "cartridge-order",
+            "wifi-guest",
+            "vpn-setup"
+          ]
+        ],
+        "stable_order": true,
+        "rank": 1,
+        "hit1": true,
+        "hit3": true,
+        "acceptable_hit1": false,
+        "acceptable_hit3": false,
+        "reference_hit1": true,
+        "reference_hit3": true,
+        "false_positive": false,
+        "python_stage_rows": 9,
+        "invalid_postgres_stage_rows": 9,
+        "p50_ms": 2.379
+      },
+      {
+        "name": "ranking_guest_wifi",
+        "query": "гостевой wifi для посетителей",
+        "expected": "wifi-guest",
+        "group": "ranking",
+        "top_ids": [
+          "wifi-guest",
+          "vpn-setup",
+          "wifi-dormitory"
+        ],
+        "top_results": [
+          {
+            "article_id": "wifi-guest",
+            "score": 45.0,
+            "score_unit": "python_weighted_token_count_v1",
+            "match_stage": "python_fallback"
+          },
+          {
+            "article_id": "vpn-setup",
+            "score": 10.0,
+            "score_unit": "python_weighted_token_count_v1",
+            "match_stage": "python_fallback"
+          },
+          {
+            "article_id": "wifi-dormitory",
+            "score": 6.0,
+            "score_unit": "python_weighted_token_count_v1",
+            "match_stage": "python_fallback"
+          }
+        ],
+        "repeat_ids": [
+          [
+            "wifi-guest",
+            "vpn-setup",
+            "wifi-dormitory"
+          ],
+          [
+            "wifi-guest",
+            "vpn-setup",
+            "wifi-dormitory"
+          ],
+          [
+            "wifi-guest",
+            "vpn-setup",
+            "wifi-dormitory"
+          ]
+        ],
+        "stable_order": true,
+        "rank": 1,
+        "hit1": true,
+        "hit3": true,
+        "acceptable_hit1": false,
+        "acceptable_hit3": false,
+        "reference_hit1": true,
+        "reference_hit3": true,
+        "false_positive": false,
+        "python_stage_rows": 9,
+        "invalid_postgres_stage_rows": 9,
+        "p50_ms": 2.356
+      },
+      {
+        "name": "ranking_vpn_certificate",
+        "query": "сертификат vpn истек",
+        "expected": "vpn-certificate",
+        "group": "ranking",
+        "top_ids": [
+          "vpn-certificate",
+          "vpn-setup",
+          "vpn-linux"
+        ],
+        "top_results": [
+          {
+            "article_id": "vpn-certificate",
+            "score": 44.0,
+            "score_unit": "python_weighted_token_count_v1",
+            "match_stage": "python_fallback"
+          },
+          {
+            "article_id": "vpn-setup",
+            "score": 22.0,
+            "score_unit": "python_weighted_token_count_v1",
+            "match_stage": "python_fallback"
+          },
+          {
+            "article_id": "vpn-linux",
+            "score": 13.0,
+            "score_unit": "python_weighted_token_count_v1",
+            "match_stage": "python_fallback"
+          }
+        ],
+        "repeat_ids": [
+          [
+            "vpn-certificate",
+            "vpn-setup",
+            "vpn-linux"
+          ],
+          [
+            "vpn-certificate",
+            "vpn-setup",
+            "vpn-linux"
+          ],
+          [
+            "vpn-certificate",
+            "vpn-setup",
+            "vpn-linux"
+          ]
+        ],
+        "stable_order": true,
+        "rank": 1,
+        "hit1": true,
+        "hit3": true,
+        "acceptable_hit1": false,
+        "acceptable_hit3": false,
+        "reference_hit1": true,
+        "reference_hit3": true,
+        "false_positive": false,
+        "python_stage_rows": 9,
+        "invalid_postgres_stage_rows": 9,
+        "p50_ms": 2.275
+      },
+      {
+        "name": "morphology_account_lock",
+        "query": "разблокировать заблокированную учетную запись",
+        "expected": "account-unlock",
+        "group": "morphology",
+        "top_ids": [
+          "account-unlock",
+          "new-workplace",
+          "mobile-mail"
+        ],
+        "top_results": [
+          {
+            "article_id": "account-unlock",
+            "score": 6.0,
+            "score_unit": "python_weighted_token_count_v1",
+            "match_stage": "python_fallback"
+          },
+          {
+            "article_id": "new-workplace",
+            "score": 6.0,
+            "score_unit": "python_weighted_token_count_v1",
+            "match_stage": "python_fallback"
+          },
+          {
+            "article_id": "mobile-mail",
+            "score": 6.0,
+            "score_unit": "python_weighted_token_count_v1",
+            "match_stage": "python_fallback"
+          }
+        ],
+        "repeat_ids": [
+          [
+            "account-unlock",
+            "new-workplace",
+            "mobile-mail"
+          ],
+          [
+            "account-unlock",
+            "new-workplace",
+            "mobile-mail"
+          ],
+          [
+            "account-unlock",
+            "new-workplace",
+            "mobile-mail"
+          ]
+        ],
+        "stable_order": true,
+        "rank": 1,
+        "hit1": true,
+        "hit3": true,
+        "acceptable_hit1": false,
+        "acceptable_hit3": false,
+        "reference_hit1": true,
+        "reference_hit3": true,
+        "false_positive": false,
+        "python_stage_rows": 9,
+        "invalid_postgres_stage_rows": 9,
+        "p50_ms": 2.283
+      },
+      {
+        "name": "morphology_print_quality",
+        "query": "бледным текстом и полосами печатает принтер",
+        "expected": "print-quality",
+        "group": "morphology",
+        "top_ids": [
+          "printer-offline",
+          "add-network-printer",
+          "cartridge-replacement"
+        ],
+        "top_results": [
+          {
+            "article_id": "printer-offline",
+            "score": 22.0,
+            "score_unit": "python_weighted_token_count_v1",
+            "match_stage": "python_fallback"
+          },
+          {
+            "article_id": "add-network-printer",
+            "score": 19.0,
+            "score_unit": "python_weighted_token_count_v1",
+            "match_stage": "python_fallback"
+          },
+          {
+            "article_id": "cartridge-replacement",
+            "score": 16.0,
+            "score_unit": "python_weighted_token_count_v1",
+            "match_stage": "python_fallback"
+          }
+        ],
+        "repeat_ids": [
+          [
+            "printer-offline",
+            "add-network-printer",
+            "cartridge-replacement"
+          ],
+          [
+            "printer-offline",
+            "add-network-printer",
+            "cartridge-replacement"
+          ],
+          [
+            "printer-offline",
+            "add-network-printer",
+            "cartridge-replacement"
+          ]
+        ],
+        "stable_order": true,
+        "rank": null,
+        "hit1": false,
+        "hit3": false,
+        "acceptable_hit1": false,
+        "acceptable_hit3": false,
+        "reference_hit1": false,
+        "reference_hit3": false,
+        "false_positive": false,
+        "python_stage_rows": 9,
+        "invalid_postgres_stage_rows": 9,
+        "p50_ms": 2.34
+      },
+      {
+        "name": "morphology_license",
+        "query": "продление лицензий корпоративных приложений",
+        "expected": "license-renewal",
+        "group": "morphology",
+        "top_ids": [
+          "license-renewal",
+          "vpn-certificate"
+        ],
+        "top_results": [
+          {
+            "article_id": "license-renewal",
+            "score": 25.0,
+            "score_unit": "python_weighted_token_count_v1",
+            "match_stage": "python_fallback"
+          },
+          {
+            "article_id": "vpn-certificate",
+            "score": 10.0,
+            "score_unit": "python_weighted_token_count_v1",
+            "match_stage": "python_fallback"
+          }
+        ],
+        "repeat_ids": [
+          [
+            "license-renewal",
+            "vpn-certificate"
+          ],
+          [
+            "license-renewal",
+            "vpn-certificate"
+          ],
+          [
+            "license-renewal",
+            "vpn-certificate"
+          ]
+        ],
+        "stable_order": true,
+        "rank": 1,
+        "hit1": true,
+        "hit3": true,
+        "acceptable_hit1": false,
+        "acceptable_hit3": false,
+        "reference_hit1": true,
+        "reference_hit3": true,
+        "false_positive": false,
+        "python_stage_rows": 6,
+        "invalid_postgres_stage_rows": 6,
+        "p50_ms": 2.257
+      },
+      {
+        "name": "morphology_backup",
+        "query": "резервная копия файлового сервера не создается",
+        "expected": "backup-fileserver",
+        "group": "morphology",
+        "top_ids": [
+          "backup-fileserver",
+          "network-drive-access",
+          "add-network-printer"
+        ],
+        "top_results": [
+          {
+            "article_id": "backup-fileserver",
+            "score": 32.0,
+            "score_unit": "python_weighted_token_count_v1",
+            "match_stage": "python_fallback"
+          },
+          {
+            "article_id": "network-drive-access",
+            "score": 6.0,
+            "score_unit": "python_weighted_token_count_v1",
+            "match_stage": "python_fallback"
+          },
+          {
+            "article_id": "add-network-printer",
+            "score": 3.0,
+            "score_unit": "python_weighted_token_count_v1",
+            "match_stage": "python_fallback"
+          }
+        ],
+        "repeat_ids": [
+          [
+            "backup-fileserver",
+            "network-drive-access",
+            "add-network-printer"
+          ],
+          [
+            "backup-fileserver",
+            "network-drive-access",
+            "add-network-printer"
+          ],
+          [
+            "backup-fileserver",
+            "network-drive-access",
+            "add-network-printer"
+          ]
+        ],
+        "stable_order": true,
+        "rank": 1,
+        "hit1": true,
+        "hit3": true,
+        "acceptable_hit1": false,
+        "acceptable_hit3": false,
+        "reference_hit1": true,
+        "reference_hit3": true,
+        "false_positive": false,
+        "python_stage_rows": 9,
+        "invalid_postgres_stage_rows": 9,
+        "p50_ms": 2.619
+      },
+      {
+        "name": "morphology_mailbox",
+        "query": "подключение общего почтового ящика сотруднику",
+        "expected": "shared-mailbox",
+        "group": "morphology",
+        "top_ids": [
+          "shared-mailbox",
+          "outlook-profile",
+          "wifi-office"
+        ],
+        "top_results": [
+          {
+            "article_id": "shared-mailbox",
+            "score": 43.0,
+            "score_unit": "python_weighted_token_count_v1",
+            "match_stage": "python_fallback"
+          },
+          {
+            "article_id": "outlook-profile",
+            "score": 13.0,
+            "score_unit": "python_weighted_token_count_v1",
+            "match_stage": "python_fallback"
+          },
+          {
+            "article_id": "wifi-office",
+            "score": 10.0,
+            "score_unit": "python_weighted_token_count_v1",
+            "match_stage": "python_fallback"
+          }
+        ],
+        "repeat_ids": [
+          [
+            "shared-mailbox",
+            "outlook-profile",
+            "wifi-office"
+          ],
+          [
+            "shared-mailbox",
+            "outlook-profile",
+            "wifi-office"
+          ],
+          [
+            "shared-mailbox",
+            "outlook-profile",
+            "wifi-office"
+          ]
+        ],
+        "stable_order": true,
+        "rank": 1,
+        "hit1": true,
+        "hit3": true,
+        "acceptable_hit1": false,
+        "acceptable_hit3": false,
+        "reference_hit1": true,
+        "reference_hit3": true,
+        "false_positive": false,
+        "python_stage_rows": 9,
+        "invalid_postgres_stage_rows": 9,
+        "p50_ms": 2.434
+      },
+      {
+        "name": "paraphrase_remote_desktop",
+        "query": "как получить удаленный рабочий стол офисного компьютера",
+        "expected": "rdp-access",
+        "group": "paraphrase",
+        "diagnostic": true,
+        "top_ids": [
+          "phishing-report",
+          "pc-cleaning",
+          "disk-space"
+        ],
+        "top_results": [
+          {
+            "article_id": "phishing-report",
+            "score": 13.0,
+            "score_unit": "python_weighted_token_count_v1",
+            "match_stage": "python_fallback"
+          },
+          {
+            "article_id": "pc-cleaning",
+            "score": 10.0,
+            "score_unit": "python_weighted_token_count_v1",
+            "match_stage": "python_fallback"
+          },
+          {
+            "article_id": "disk-space",
+            "score": 10.0,
+            "score_unit": "python_weighted_token_count_v1",
+            "match_stage": "python_fallback"
+          }
+        ],
+        "repeat_ids": [
+          [
+            "phishing-report",
+            "pc-cleaning",
+            "disk-space"
+          ],
+          [
+            "phishing-report",
+            "pc-cleaning",
+            "disk-space"
+          ],
+          [
+            "phishing-report",
+            "pc-cleaning",
+            "disk-space"
+          ]
+        ],
+        "stable_order": true,
+        "rank": null,
+        "hit1": false,
+        "hit3": false,
+        "acceptable_hit1": false,
+        "acceptable_hit3": false,
+        "reference_hit1": false,
+        "reference_hit3": false,
+        "false_positive": false,
+        "python_stage_rows": 9,
+        "invalid_postgres_stage_rows": 9,
+        "p50_ms": 2.542
+      },
+      {
+        "name": "paraphrase_vacation_blank",
+        "query": "где взять бланк для отпуска",
+        "expected": "vacation-form",
+        "group": "paraphrase",
+        "diagnostic": true,
+        "top_ids": [
+          "wifi-guest",
+          "vpn-setup",
+          "vacation-form"
+        ],
+        "top_results": [
+          {
+            "article_id": "wifi-guest",
+            "score": 13.0,
+            "score_unit": "python_weighted_token_count_v1",
+            "match_stage": "python_fallback"
+          },
+          {
+            "article_id": "vpn-setup",
+            "score": 10.0,
+            "score_unit": "python_weighted_token_count_v1",
+            "match_stage": "python_fallback"
+          },
+          {
+            "article_id": "vacation-form",
+            "score": 6.0,
+            "score_unit": "python_weighted_token_count_v1",
+            "match_stage": "python_fallback"
+          }
+        ],
+        "repeat_ids": [
+          [
+            "wifi-guest",
+            "vpn-setup",
+            "vacation-form"
+          ],
+          [
+            "wifi-guest",
+            "vpn-setup",
+            "vacation-form"
+          ],
+          [
+            "wifi-guest",
+            "vpn-setup",
+            "vacation-form"
+          ]
+        ],
+        "stable_order": true,
+        "rank": 3,
+        "hit1": false,
+        "hit3": true,
+        "acceptable_hit1": false,
+        "acceptable_hit3": false,
+        "reference_hit1": false,
+        "reference_hit3": true,
+        "false_positive": false,
+        "python_stage_rows": 9,
+        "invalid_postgres_stage_rows": 9,
+        "p50_ms": 2.419
+      },
+      {
+        "name": "paraphrase_slow_web",
+        "query": "компьютер долго открывает сайты",
+        "expected": "slow-internet",
+        "group": "paraphrase",
+        "diagnostic": true,
+        "top_ids": [
+          "pc-cleaning",
+          "dhcp-lease",
+          "disk-space"
+        ],
+        "top_results": [
+          {
+            "article_id": "pc-cleaning",
+            "score": 13.0,
+            "score_unit": "python_weighted_token_count_v1",
+            "match_stage": "python_fallback"
+          },
+          {
+            "article_id": "dhcp-lease",
+            "score": 13.0,
+            "score_unit": "python_weighted_token_count_v1",
+            "match_stage": "python_fallback"
+          },
+          {
+            "article_id": "disk-space",
+            "score": 10.0,
+            "score_unit": "python_weighted_token_count_v1",
+            "match_stage": "python_fallback"
+          }
+        ],
+        "repeat_ids": [
+          [
+            "pc-cleaning",
+            "dhcp-lease",
+            "disk-space"
+          ],
+          [
+            "pc-cleaning",
+            "dhcp-lease",
+            "disk-space"
+          ],
+          [
+            "pc-cleaning",
+            "dhcp-lease",
+            "disk-space"
+          ]
+        ],
+        "stable_order": true,
+        "rank": null,
+        "hit1": false,
+        "hit3": false,
+        "acceptable_hit1": false,
+        "acceptable_hit3": false,
+        "reference_hit1": false,
+        "reference_hit3": false,
+        "false_positive": false,
+        "python_stage_rows": 9,
+        "invalid_postgres_stage_rows": 9,
+        "p50_ms": 2.395
+      },
+      {
+        "name": "paraphrase_shared_address",
+        "query": "общий адрес отдела в почте",
+        "expected": "shared-mailbox",
+        "group": "paraphrase",
+        "diagnostic": true,
+        "top_ids": [
+          "ip-conflict",
+          "dhcp-lease",
+          "network-drive-access"
+        ],
+        "top_results": [
+          {
+            "article_id": "ip-conflict",
+            "score": 19.0,
+            "score_unit": "python_weighted_token_count_v1",
+            "match_stage": "python_fallback"
+          },
+          {
+            "article_id": "dhcp-lease",
+            "score": 16.0,
+            "score_unit": "python_weighted_token_count_v1",
+            "match_stage": "python_fallback"
+          },
+          {
+            "article_id": "network-drive-access",
+            "score": 13.0,
+            "score_unit": "python_weighted_token_count_v1",
+            "match_stage": "python_fallback"
+          }
+        ],
+        "repeat_ids": [
+          [
+            "ip-conflict",
+            "dhcp-lease",
+            "network-drive-access"
+          ],
+          [
+            "ip-conflict",
+            "dhcp-lease",
+            "network-drive-access"
+          ],
+          [
+            "ip-conflict",
+            "dhcp-lease",
+            "network-drive-access"
+          ]
+        ],
+        "stable_order": true,
+        "rank": null,
+        "hit1": false,
+        "hit3": false,
+        "acceptable_hit1": false,
+        "acceptable_hit3": false,
+        "reference_hit1": false,
+        "reference_hit3": false,
+        "false_positive": false,
+        "python_stage_rows": 9,
+        "invalid_postgres_stage_rows": 9,
+        "p50_ms": 2.534
+      },
+      {
+        "name": "negative_unknown_inventory",
+        "query": "ИНВ-89999",
+        "expected": null,
+        "group": "negative",
+        "top_ids": [
+          "equipment-move",
+          "equipment-writeoff",
+          "reserve-equipment"
+        ],
+        "top_results": [
+          {
+            "article_id": "equipment-move",
+            "score": 9.0,
+            "score_unit": "python_weighted_token_count_v1",
+            "match_stage": "python_fallback"
+          },
+          {
+            "article_id": "equipment-writeoff",
+            "score": 6.0,
+            "score_unit": "python_weighted_token_count_v1",
+            "match_stage": "python_fallback"
+          },
+          {
+            "article_id": "reserve-equipment",
+            "score": 6.0,
+            "score_unit": "python_weighted_token_count_v1",
+            "match_stage": "python_fallback"
+          }
+        ],
+        "repeat_ids": [
+          [
+            "equipment-move",
+            "equipment-writeoff",
+            "reserve-equipment"
+          ],
+          [
+            "equipment-move",
+            "equipment-writeoff",
+            "reserve-equipment"
+          ],
+          [
+            "equipment-move",
+            "equipment-writeoff",
+            "reserve-equipment"
+          ]
+        ],
+        "stable_order": true,
+        "rank": null,
+        "hit1": false,
+        "hit3": false,
+        "acceptable_hit1": false,
+        "acceptable_hit3": false,
+        "reference_hit1": false,
+        "reference_hit3": false,
+        "false_positive": true,
+        "python_stage_rows": 9,
+        "invalid_postgres_stage_rows": 9,
+        "p50_ms": 2.424
+      },
+      {
+        "name": "negative_boundary_inventory",
+        "query": "ИНВ-88123-01",
+        "expected": null,
+        "group": "negative",
+        "top_ids": [
+          "equipment-move",
+          "reserve-equipment",
+          "equipment-writeoff"
+        ],
+        "top_results": [
+          {
+            "article_id": "equipment-move",
+            "score": 12.0,
+            "score_unit": "python_weighted_token_count_v1",
+            "match_stage": "python_fallback"
+          },
+          {
+            "article_id": "reserve-equipment",
+            "score": 9.0,
+            "score_unit": "python_weighted_token_count_v1",
+            "match_stage": "python_fallback"
+          },
+          {
+            "article_id": "equipment-writeoff",
+            "score": 6.0,
+            "score_unit": "python_weighted_token_count_v1",
+            "match_stage": "python_fallback"
+          }
+        ],
+        "repeat_ids": [
+          [
+            "equipment-move",
+            "reserve-equipment",
+            "equipment-writeoff"
+          ],
+          [
+            "equipment-move",
+            "reserve-equipment",
+            "equipment-writeoff"
+          ],
+          [
+            "equipment-move",
+            "reserve-equipment",
+            "equipment-writeoff"
+          ]
+        ],
+        "stable_order": true,
+        "rank": null,
+        "hit1": false,
+        "hit3": false,
+        "acceptable_hit1": false,
+        "acceptable_hit3": false,
+        "reference_hit1": false,
+        "reference_hit3": false,
+        "false_positive": true,
+        "python_stage_rows": 9,
+        "invalid_postgres_stage_rows": 9,
+        "p50_ms": 2.288
+      },
+      {
+        "name": "negative_unknown_error_code",
+        "query": "0x80070006",
+        "expected": null,
+        "group": "negative",
+        "top_ids": [],
+        "top_results": [],
+        "repeat_ids": [
+          [],
+          [],
+          []
+        ],
+        "stable_order": true,
+        "rank": null,
+        "hit1": false,
+        "hit3": false,
+        "acceptable_hit1": false,
+        "acceptable_hit3": false,
+        "reference_hit1": false,
+        "reference_hit3": false,
+        "false_positive": false,
+        "python_stage_rows": 0,
+        "invalid_postgres_stage_rows": 0,
+        "p50_ms": 2.07
+      },
+      {
+        "name": "negative_gibberish",
+        "query": "zxqwnoitak",
+        "expected": null,
+        "group": "negative",
+        "top_ids": [],
+        "top_results": [],
+        "repeat_ids": [
+          [],
+          [],
+          []
+        ],
+        "stable_order": true,
+        "rank": null,
+        "hit1": false,
+        "hit3": false,
+        "acceptable_hit1": false,
+        "acceptable_hit3": false,
+        "reference_hit1": false,
+        "reference_hit3": false,
+        "false_positive": false,
+        "python_stage_rows": 0,
+        "invalid_postgres_stage_rows": 0,
+        "p50_ms": 2.094
+      },
+      {
+        "name": "negative_offdomain",
+        "query": "как испечь хлеб в домашней духовке",
+        "expected": null,
+        "group": "negative",
+        "top_ids": [
+          "phishing-report",
+          "vacation-policy",
+          "cartridge-order"
+        ],
+        "top_results": [
+          {
+            "article_id": "phishing-report",
+            "score": 13.0,
+            "score_unit": "python_weighted_token_count_v1",
+            "match_stage": "python_fallback"
+          },
+          {
+            "article_id": "vacation-policy",
+            "score": 3.0,
+            "score_unit": "python_weighted_token_count_v1",
+            "match_stage": "python_fallback"
+          },
+          {
+            "article_id": "cartridge-order",
+            "score": 3.0,
+            "score_unit": "python_weighted_token_count_v1",
+            "match_stage": "python_fallback"
+          }
+        ],
+        "repeat_ids": [
+          [
+            "phishing-report",
+            "vacation-policy",
+            "cartridge-order"
+          ],
+          [
+            "phishing-report",
+            "vacation-policy",
+            "cartridge-order"
+          ],
+          [
+            "phishing-report",
+            "vacation-policy",
+            "cartridge-order"
+          ]
+        ],
+        "stable_order": true,
+        "rank": null,
+        "hit1": false,
+        "hit3": false,
+        "acceptable_hit1": false,
+        "acceptable_hit3": false,
+        "reference_hit1": false,
+        "reference_hit3": false,
+        "false_positive": true,
+        "python_stage_rows": 9,
+        "invalid_postgres_stage_rows": 9,
+        "p50_ms": 2.385
+      },
+      {
+        "name": "negative_astronomy",
+        "query": "телескоп для наблюдения за марсом",
+        "expected": null,
+        "group": "negative",
+        "top_ids": [
+          "wifi-guest",
+          "vpn-setup",
+          "vpn-linux"
+        ],
+        "top_results": [
+          {
+            "article_id": "wifi-guest",
+            "score": 13.0,
+            "score_unit": "python_weighted_token_count_v1",
+            "match_stage": "python_fallback"
+          },
+          {
+            "article_id": "vpn-setup",
+            "score": 10.0,
+            "score_unit": "python_weighted_token_count_v1",
+            "match_stage": "python_fallback"
+          },
+          {
+            "article_id": "vpn-linux",
+            "score": 3.0,
+            "score_unit": "python_weighted_token_count_v1",
+            "match_stage": "python_fallback"
+          }
+        ],
+        "repeat_ids": [
+          [
+            "wifi-guest",
+            "vpn-setup",
+            "vpn-linux"
+          ],
+          [
+            "wifi-guest",
+            "vpn-setup",
+            "vpn-linux"
+          ],
+          [
+            "wifi-guest",
+            "vpn-setup",
+            "vpn-linux"
+          ]
+        ],
+        "stable_order": true,
+        "rank": null,
+        "hit1": false,
+        "hit3": false,
+        "acceptable_hit1": false,
+        "acceptable_hit3": false,
+        "reference_hit1": false,
+        "reference_hit3": false,
+        "false_positive": true,
+        "python_stage_rows": 9,
+        "invalid_postgres_stage_rows": 9,
+        "p50_ms": 2.342
+      },
+      {
+        "name": "negative_finance",
+        "query": "личный кредит в банке без справок",
+        "expected": null,
+        "group": "negative",
+        "top_ids": [
+          "phishing-report",
+          "vpn-linux",
+          "cartridge-replacement"
+        ],
+        "top_results": [
+          {
+            "article_id": "phishing-report",
+            "score": 6.0,
+            "score_unit": "python_weighted_token_count_v1",
+            "match_stage": "python_fallback"
+          },
+          {
+            "article_id": "vpn-linux",
+            "score": 3.0,
+            "score_unit": "python_weighted_token_count_v1",
+            "match_stage": "python_fallback"
+          },
+          {
+            "article_id": "cartridge-replacement",
+            "score": 3.0,
+            "score_unit": "python_weighted_token_count_v1",
+            "match_stage": "python_fallback"
+          }
+        ],
+        "repeat_ids": [
+          [
+            "phishing-report",
+            "vpn-linux",
+            "cartridge-replacement"
+          ],
+          [
+            "phishing-report",
+            "vpn-linux",
+            "cartridge-replacement"
+          ],
+          [
+            "phishing-report",
+            "vpn-linux",
+            "cartridge-replacement"
+          ]
+        ],
+        "stable_order": true,
+        "rank": null,
+        "hit1": false,
+        "hit3": false,
+        "acceptable_hit1": false,
+        "acceptable_hit3": false,
+        "reference_hit1": false,
+        "reference_hit3": false,
+        "false_positive": true,
+        "python_stage_rows": 9,
+        "invalid_postgres_stage_rows": 9,
+        "p50_ms": 2.505
+      },
+      {
+        "name": "negative_random",
+        "query": "qwfp zvbn lmno",
+        "expected": null,
+        "group": "negative",
+        "top_ids": [],
+        "top_results": [],
+        "repeat_ids": [
+          [],
+          [],
+          []
+        ],
+        "stable_order": true,
+        "rank": null,
+        "hit1": false,
+        "hit3": false,
+        "acceptable_hit1": false,
+        "acceptable_hit3": false,
+        "reference_hit1": false,
+        "reference_hit3": false,
+        "false_positive": false,
+        "python_stage_rows": 0,
+        "invalid_postgres_stage_rows": 0,
+        "p50_ms": 2.278
+      }
+    ]
+  },
+  "limits": [
+    "curated synthetic corpus, not production data",
+    "same-agent curation rather than independent human annotation",
+    "small mostly single-chunk articles; quality evidence only, not capacity evidence",
+    "ambiguous one-token typo cases and semantic paraphrase cases are diagnostics outside acceptance",
+    "manual fixture DDL is not Alembic migration evidence",
+    "acceptance criteria declared in source before the first v3 execution"
+  ]
+}
