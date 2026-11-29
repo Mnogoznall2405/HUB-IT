@@ -7,7 +7,7 @@
 | Область | Состояние | Доказательство / SHA |
 | --- | --- | --- |
 | Управляющий PR | PR #107, draft, documentation-only | ветка `docs/ai-assistant-a11-a24-roadmap` |
-| A11 Release Candidate | PR #105 обновлён review fixes, benchmark pack, recovery proof, characterization fix и hardened benchmark budget enforcement | head `e07a27cb` |
+| A11 Release Candidate | PR #105 обновлён review fixes, benchmark pack, recovery proof, characterization fix и hardened benchmark budget enforcement | head `0cc5d567` |
 | A11 verdict | **BLOCKED / NO-GO для production merge** | нет full frozen eval на exact final SHA; нет подтверждённого бюджета; не решены routing/watchdog production flags |
 | A14 prototype | Dependent thematic branch `feat/a14-kb-fts-retrieval` pushed, base A11 `cae317fd` | head `afc39995`; hardened representative-style quality probe v3 passed predeclared curated synthetic gates with PostgreSQL backend attribution; broad-query prepared-statement latency cliff locally remediated; template auto-send score-contract misuse is fail-closed; prototype remains behind `AI_KB_PG_HYBRID_FTS_ENABLED=0` default and is not merge-ready |
 | Voice migration infra | Independent main-based branch `fix/voice-runtime-migrations` pushed | head `fa0b8625`; Alembic DDL ownership + integrity gate remediated, 13/13 local disposable-PG tests passed; draft PR #108 created; release-gated on owner/DBA environment inventory |
@@ -16,7 +16,7 @@
 
 ## Последние подтверждённые проверки A11
 
-Последний полный exact-SHA runtime gate выполнялся на `cae317fd`. Последующие commits `48d830c7` и `e07a27cb` ограничены benchmark harness/pack/tests и не изменяют runtime service, migration DDL или serialization implementation; тем не менее они не являются повторным exact-SHA runtime gate на `e07a27cb`:
+Последний полный exact-SHA runtime gate выполнялся на `cae317fd`. Последующие commits `48d830c7` и `0cc5d567` ограничены benchmark harness/pack/tests и не изменяют runtime service, migration DDL или serialization implementation; тем не менее они не являются повторным exact-SHA runtime gate на `0cc5d567`:
 
 - PostgreSQL serialization gate на изолированном PostgreSQL 17.6: **23 passed** повторён на exact final SHA `cae317fd`, включая cross-process kill-after-claim recovery proof.
 - Migration rehearsal на изолированном PostgreSQL повторён на exact final SHA `cae317fd`: **PASS** (`scope=all`, `scope=app`, `scope=chat`, `0185 → 0186 → downgrade 0185 → re-upgrade`, prefix `a11migb6ffdf79d2`, 14.2s).
@@ -25,7 +25,7 @@
 - Exact-SHA focused rerun на `cae317fd`: `test_ai_run_serialization_pg.py + test_e2e_ai_draft_reliability.py` — **71 passed**; characterization/streaming transport включён в этот результат.
 
 
-### Benchmark spending guard hardening на `e07a27cb`
+### Benchmark spending guard hardening на `0cc5d567`
 
 - deterministic guard tests: **15 passed**;
 - compile checks и `git diff --check`: PASS;
@@ -34,7 +34,7 @@
 - paid run with `--jev 1`: exit 1 refusal because JEV is outside the guard;
 - integration probe with dummy key and caps `1`: physical `chat.completions.create` boundary aborted before provider network call, `budget_aborted=true`, durable `<artifact>.budget.json` written; no real paid provider call performed.
 
-Guard scope после hardening: physical OpenAI-compatible completion attempts, including retries/fallbacks, memory/planner/summarizer and vision/text paths through the same SDK. Streaming usage is accounted after stream consumption; interrupted streams remain conservatively charged. Resume requires a durable ledger and matching immutable configuration/caps. JEV remains explicitly out of scope and fail-closed.
+Guard scope после hardening: physical OpenAI-compatible completion attempts, including retries/fallbacks, memory/planner/summarizer and vision/text paths through the same SDK. Streaming usage is accounted after stream consumption; interrupted streams remain conservatively charged. Resume requires a durable ledger and matching immutable configuration/caps. Inherited shell provider credentials are scrubbed; only an explicit dotenv can supply the approved provider key. Budget-sensitive --set overrides, including AI_JEV_ROUTING/model/provider/URL/credentials, are refused. JEV remains explicitly out of scope and fail-closed.
 
 ## Исправления, уже включённые в PR #105
 
