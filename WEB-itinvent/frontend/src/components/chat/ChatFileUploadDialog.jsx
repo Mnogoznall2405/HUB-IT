@@ -230,7 +230,7 @@ export default function ChatFileUploadDialog({
               </Box>
             )}
           >
-            <Box sx={{ width: 'min(320px, calc(100vw - 32px))', height: 'min(360px, calc(100dvh - 32px))' }}>
+            <Box className="chat-emoji-sprite-scope" sx={{ width: 'min(320px, calc(100vw - 32px))', height: 'min(360px, calc(100dvh - 32px))' }}>
               <LazyEmojiPicker theme={theme} ui={ui} currentUserId={currentUserId} onInsertEmoji={insertCaptionEmoji} visible />
             </Box>
           </Suspense>

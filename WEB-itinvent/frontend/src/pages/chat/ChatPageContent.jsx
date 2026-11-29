@@ -1461,6 +1461,7 @@ export function ChatPageContent({
     viewerMemberRole: activeConversation?.viewer_member_role,
     conversations,
     editDraftSnapshotRef,
+    ensureLatestThreadWindow,
     focusComposer,
     latestDraftStorageKeyRef,
     latestMessageTextRef,

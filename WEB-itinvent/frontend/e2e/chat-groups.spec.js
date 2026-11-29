@@ -81,14 +81,9 @@ test('direct profile opens a shared photo by month and returns to the category',
     expect(direct.ok()).toBeTruthy();
     const { id, title } = await direct.json();
     const filename = `profile-gallery-${Date.now()}.png`;
+    const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jWQAAAABJRU5ErkJggg==', 'base64');
     const photo = await page.request.post(`/api/v1/chat/conversations/${id}/messages/files`, {
-      multipart: {
-        files: {
-          name: filename,
-          mimeType: 'image/png',
-          buffer: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jWQAAAABJRU5ErkJggg==', 'base64'),
-        },
-      },
+      multipart: { files: { name: filename, mimeType: 'image/png', buffer: png } },
     });
     expect(photo.ok(), await photo.text()).toBeTruthy();
     const [attachment] = (await photo.json()).attachments;
@@ -108,7 +103,70 @@ test('direct profile opens a shared photo by month and returns to the category',
     await closePreview.click();
     await gallery.getByRole('button', { name: 'Назад к профилю', exact: true }).click();
     await expect(photos).toBeFocused();
+    await page.keyboard.press('Escape');
+    await expect(profile).toBeHidden();
+
+    await page.getByTestId('chat-media-file-input').setInputFiles({ name: filename, mimeType: 'image/png', buffer: png });
+    await page.getByRole('button', { name: 'Эмодзи для подписи', exact: true }).click();
+    const smile = page.locator('.epr-emoji[data-unified="1f600"]').first();
+    await expect(smile).toBeVisible();
+    await expect(smile).toHaveCSS('background-image', /emoji-atlas\/sheet-/);
+    await smile.click();
+    await page.keyboard.press('Escape');
+    await expect(page.getByRole('textbox', { name: 'Подпись', exact: true })).toHaveValue('😀');
   } finally {
+    await context.close();
+  }
+});
+
+test('forwarding to the current chat keeps the target visible and retries without duplicates', async ({ browser }) => {
+  test.skip(!process.env.E2E_LOCAL && !process.env.E2E_SEND, 'writes test messages');
+  const context = await newContext(browser);
+  let allowFailure;
+  const failureGate = new Promise((resolve) => { allowFailure = resolve; });
+  try {
+    const page = await context.newPage();
+    await login(page, U1, P1);
+    const peerId = await findUserId(page, U2);
+    const direct = await page.request.post('/api/v1/chat/conversations/direct', { data: { peer_user_id: peerId } });
+    expect(direct.ok()).toBeTruthy();
+    const { id, title } = await direct.json();
+    const messages = `/api/v1/chat/conversations/${id}/messages`;
+    const body = `Forward retry ${Date.now()}`;
+    const source = await page.request.post(messages, { data: { body } });
+    expect(source.ok()).toBeTruthy();
+    const { id: sourceId } = await source.json();
+    const keys = [];
+    await page.route(`**${messages}/forward`, (route) => {
+      keys.push(route.request().postDataJSON().client_message_id);
+      if (keys.length > 1) return route.continue();
+      return failureGate.then(() => route.fulfill({ status: 503, json: { detail: 'Temporary service failure' } }));
+    });
+
+    await page.goto(`/chat?conversation=${id}`);
+    await page.locator(`[data-chat-message-id="${sourceId}"] [data-chat-message-body]`).click({ button: 'right' });
+    await page.getByRole('menuitem', { name: 'Переслать', exact: true }).click();
+    const dialog = page.getByRole('dialog', { name: 'Переслать в другой чат' });
+    const query = dialog.getByRole('textbox', { name: 'Поиск чата для пересылки' });
+    const target = dialog.getByRole('button', { name: `Переслать в чат ${title}`, exact: true });
+    await query.fill(title);
+    await target.click();
+    await expect(dialog.getByRole('status')).toContainText('Пересылаем сообщения…');
+    await expect(target).toBeDisabled();
+    allowFailure();
+    await expect(target).toBeEnabled();
+    await expect(query).toHaveValue(title);
+    await target.click();
+    await expect(dialog).toBeHidden();
+    expect(keys).toHaveLength(2);
+    expect(keys[0]).toBeTruthy();
+    expect(keys[1]).toBe(keys[0]);
+    const listed = await page.request.get(messages);
+    expect(listed.ok()).toBeTruthy();
+    const copies = (await listed.json()).items.filter((item) => item.body === body && item.forward_preview);
+    expect(copies).toHaveLength(1);
+  } finally {
+    allowFailure();
     await context.close();
   }
 });

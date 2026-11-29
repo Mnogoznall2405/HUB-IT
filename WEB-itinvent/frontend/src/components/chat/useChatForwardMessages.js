@@ -6,6 +6,7 @@ export default function useChatForwardMessages({
   activeConversationIdRef,
   clearSelectedMessages,
   closeMessageMenu,
+  ensureLatestThreadWindow,
   forwardMessages,
   forwardingConversationId,
   loadChatDialogsModule,
@@ -70,6 +71,7 @@ export default function useChatForwardMessages({
     const entries = targets.get(targetConversationId);
     setForwardingConversationId(targetConversationId);
     try {
+      if (sourceConversationId === targetConversationId) await ensureLatestThreadWindow();
       const forwardedMessages = [];
       for (const sourceMessage of messagesToForward) {
         const sourceMessageId = String(sourceMessage?.id || '').trim();
@@ -125,6 +127,7 @@ export default function useChatForwardMessages({
   }, [
     activeConversationIdRef,
     clearSelectedMessages,
+    ensureLatestThreadWindow,
     forwardMessages,
     forwardingConversationId,
     loadConversations,

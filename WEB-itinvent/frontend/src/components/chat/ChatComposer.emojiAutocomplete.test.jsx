@@ -207,40 +207,6 @@ describe('composer emoji autocomplete on :keyword', () => {
 });
 
 describe('composer emoji suggestions for a plain word', () => {
-  it('restores the exact word with Backspace without reopening suggestions', () => {
-    render(<Fixture />);
-    typeQuery('Сердце');
-    fireEvent.click(screen.getByRole('option', { name: 'алое сердце' }));
-    input().setSelectionRange(2, 2);
-    fireEvent.keyDown(input(), { key: 'Backspace' });
-    expect(input()).toHaveValue('Сердце');
-    fireEvent.keyUp(input(), { key: 'Backspace' });
-    expect(emojiListbox()).not.toBeInTheDocument();
-  });
-
-  it('restores the word on a virtual keyboard backward deletion', () => {
-    render(<Fixture compactMobile />);
-    typeQuery('сердце');
-    fireEvent.click(screen.getByRole('option', { name: 'алое сердце' }));
-    fireEvent.input(input(), { target: { value: '' }, inputType: 'deleteContentBackward' });
-    expect(input()).toHaveValue('сердце');
-  });
-
-  it('does not restore a word after editing the replacement or switching chat', () => {
-    const { rerender } = render(<Fixture />);
-    typeQuery('сердце');
-    fireEvent.click(screen.getByRole('option', { name: 'алое сердце' }));
-    typeQuery('❤️!');
-    typeQuery('❤️');
-    input().setSelectionRange(2, 2);
-    expect(fireEvent.keyDown(input(), { key: 'Backspace' })).toBe(true);
-    typeQuery('сердце');
-    fireEvent.click(screen.getByRole('option', { name: 'алое сердце' }));
-    rerender(<Fixture activeConversationId="another-chat" />);
-    input().setSelectionRange(2, 2);
-    expect(fireEvent.keyDown(input(), { key: 'Backspace' })).toBe(true);
-  });
-
   it('suggests hearts for "сердце" and replaces the word when chosen', () => {
     render(<Fixture />);
     typeQuery('сердце');

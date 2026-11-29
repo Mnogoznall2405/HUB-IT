@@ -62,6 +62,65 @@ async function openStickersTab(page) {
   return dock;
 }
 
+test('plain-word emoji replacement undoes only the last unedited insertion', async ({ page }) => {
+  test.skip(!process.env.E2E_LOCAL && !process.env.E2E_SEND, 'opens test Notes and writes drafts');
+  await page.setViewportSize({ width: 1280, height: 850 });
+  await apiLogin(page);
+  const convId = await ensureDirectConversation(page, USERNAME2);
+  await openConversationDirect(page, convId);
+  const composer = page.getByTestId('chat-composer-textarea');
+  const suggestions = page.getByTestId('chat-emoji-suggestions');
+  const replaceHeart = async () => {
+    await composer.fill('Сердце');
+    await suggestions.getByRole('option', { name: 'алое сердце', exact: true }).click();
+    await expect(composer).toHaveValue('❤️');
+  };
+
+  await replaceHeart();
+  await composer.press('Backspace');
+  await expect(composer).toHaveValue('Сердце');
+  await expect(suggestions).toBeHidden();
+
+  await composer.fill('');
+  await replaceHeart();
+  await composer.pressSequentially('!');
+  await composer.press('Backspace');
+  await expect(composer).toHaveValue('❤️');
+  await composer.press('Backspace');
+  await expect(composer).toHaveValue('');
+
+  const notes = await page.request.post('/api/v1/chat/conversations/notes');
+  expect(notes.ok()).toBeTruthy();
+  const { id: notesId } = await notes.json();
+  await page.reload();
+  await replaceHeart();
+  await page.getByRole('button', { name: /^Заметки/ }).click();
+  await expect(page).toHaveURL(new RegExp(`conversation=${notesId}`));
+  await composer.fill('❤️');
+  await composer.press('End');
+  await composer.press('Backspace');
+  await expect(composer).toHaveValue('');
+});
+
+test('mobile browser input deletion restores the replaced word without a keydown', async ({ browser }) => {
+  const context = await browser.newContext({ hasTouch: true, isMobile: true, viewport: { width: 390, height: 844 } });
+  try {
+    const page = await context.newPage();
+    await apiLogin(page);
+    const convId = await ensureDirectConversation(page, USERNAME2);
+    await openConversationDirect(page, convId);
+    const composer = page.getByTestId('chat-composer-textarea');
+    await composer.fill('сердце');
+    await page.getByTestId('chat-emoji-suggestions').getByRole('option', { name: 'алое сердце', exact: true }).tap();
+    await expect(composer).toHaveValue('❤️');
+    await composer.focus();
+    await composer.evaluate((input) => input.ownerDocument.execCommand('delete'));
+    await expect(composer).toHaveValue('сердце');
+  } finally {
+    await context.close();
+  }
+});
+
 // ── Автоподсказка эмодзи: полный пользовательский сценарий ─────────────
 test('composer :keyword autocomplete inserts emoji and the message sends', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
