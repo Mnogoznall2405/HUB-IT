@@ -1,0 +1,178 @@
+using System.Runtime.InteropServices;
+using System.Text;
+using Microsoft.Win32.SafeHandles;
+
+namespace Hub.AgentIsolation;
+
+internal static class NativeMethods
+{
+    internal const uint CreateSuspended = 0x00000004;
+    internal const uint CreateUnicodeEnvironment = 0x00000400;
+    internal const uint CreateNoWindow = 0x08000000;
+
+    internal const int JobObjectExtendedLimitInformation = 9;
+    internal const int JobObjectBasicAccountingInformation = 1;
+
+    internal const uint JobObjectLimitProcessTime = 0x00000002;
+    internal const uint JobObjectLimitJobTime = 0x00000004;
+    internal const uint JobObjectLimitActiveProcess = 0x00000008;
+    internal const uint JobObjectLimitProcessMemory = 0x00000100;
+    internal const uint JobObjectLimitJobMemory = 0x00000200;
+    internal const uint JobObjectLimitKillOnJobClose = 0x00002000;
+
+    internal const uint Infinite = 0xFFFFFFFF;
+    internal const uint WaitObject0 = 0x00000000;
+
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    internal static extern IntPtr CreateJobObjectW(IntPtr lpJobAttributes, string? lpName);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    internal static extern bool SetInformationJobObject(
+        SafeKernelHandle hJob,
+        int jobObjectInformationClass,
+        ref JobObjectExtendedLimitInformation lpJobObjectInformation,
+        uint cbJobObjectInformationLength);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    internal static extern bool QueryInformationJobObject(
+        SafeKernelHandle hJob,
+        int jobObjectInformationClass,
+        out JobObjectBasicAccountingInformation lpJobObjectInformation,
+        uint cbJobObjectInformationLength,
+        IntPtr lpReturnLength);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    internal static extern bool AssignProcessToJobObject(SafeKernelHandle hJob, SafeKernelHandle hProcess);
+
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    internal static extern bool CreateProcessW(
+        string? lpApplicationName,
+        StringBuilder lpCommandLine,
+        IntPtr lpProcessAttributes,
+        IntPtr lpThreadAttributes,
+        [MarshalAs(UnmanagedType.Bool)] bool bInheritHandles,
+        uint dwCreationFlags,
+        IntPtr lpEnvironment,
+        string? lpCurrentDirectory,
+        ref StartupInfo lpStartupInfo,
+        out ProcessInformation lpProcessInformation);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    internal static extern int ResumeThread(SafeKernelHandle hThread);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    internal static extern bool TerminateProcess(SafeKernelHandle hProcess, uint uExitCode);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    internal static extern uint WaitForSingleObject(SafeKernelHandle hHandle, uint dwMilliseconds);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    internal static extern bool GetExitCodeProcess(SafeKernelHandle hProcess, out uint lpExitCode);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    internal static extern bool CloseHandle(IntPtr hObject);
+}
+
+internal sealed class SafeKernelHandle : SafeHandleZeroOrMinusOneIsInvalid
+{
+    internal SafeKernelHandle()
+        : base(ownsHandle: true)
+    {
+    }
+
+    internal SafeKernelHandle(IntPtr handle)
+        : base(ownsHandle: true)
+    {
+        SetHandle(handle);
+    }
+
+    protected override bool ReleaseHandle() => NativeMethods.CloseHandle(handle);
+}
+
+[StructLayout(LayoutKind.Sequential)]
+internal struct IoCounters
+{
+    internal ulong ReadOperationCount;
+    internal ulong WriteOperationCount;
+    internal ulong OtherOperationCount;
+    internal ulong ReadTransferCount;
+    internal ulong WriteTransferCount;
+    internal ulong OtherTransferCount;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+internal struct JobObjectBasicLimitInformation
+{
+    internal long PerProcessUserTimeLimit;
+    internal long PerJobUserTimeLimit;
+    internal uint LimitFlags;
+    internal nuint MinimumWorkingSetSize;
+    internal nuint MaximumWorkingSetSize;
+    internal uint ActiveProcessLimit;
+    internal nuint Affinity;
+    internal uint PriorityClass;
+    internal uint SchedulingClass;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+internal struct JobObjectExtendedLimitInformation
+{
+    internal JobObjectBasicLimitInformation BasicLimitInformation;
+    internal IoCounters IoInfo;
+    internal nuint ProcessMemoryLimit;
+    internal nuint JobMemoryLimit;
+    internal nuint PeakProcessMemoryUsed;
+    internal nuint PeakJobMemoryUsed;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+internal struct JobObjectBasicAccountingInformation
+{
+    internal long TotalUserTime;
+    internal long TotalKernelTime;
+    internal long ThisPeriodTotalUserTime;
+    internal long ThisPeriodTotalKernelTime;
+    internal uint TotalPageFaultCount;
+    internal uint TotalProcesses;
+    internal uint ActiveProcesses;
+    internal uint TotalTerminatedProcesses;
+}
+
+[StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+internal struct StartupInfo
+{
+    internal int cb;
+    internal string? lpReserved;
+    internal string? lpDesktop;
+    internal string? lpTitle;
+    internal int dwX;
+    internal int dwY;
+    internal int dwXSize;
+    internal int dwYSize;
+    internal int dwXCountChars;
+    internal int dwYCountChars;
+    internal int dwFillAttribute;
+    internal int dwFlags;
+    internal short wShowWindow;
+    internal short cbReserved2;
+    internal IntPtr lpReserved2;
+    internal IntPtr hStdInput;
+    internal IntPtr hStdOutput;
+    internal IntPtr hStdError;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+internal struct ProcessInformation
+{
+    internal IntPtr hProcess;
+    internal IntPtr hThread;
+    internal int dwProcessId;
+    internal int dwThreadId;
+}

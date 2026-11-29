@@ -12,6 +12,10 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Hub.Desktop.UpdateRunner", 
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Hub.Desktop.UpdateVerifier", "Hub.Desktop.UpdateVerifier\Hub.Desktop.UpdateVerifier.csproj", "{3A0A620D-63E3-43AB-B0C1-590A12F7A7D5}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Hub.AgentIsolation", "Hub.AgentIsolation\Hub.AgentIsolation.csproj", "{46A9446A-7D0E-4EEC-AE23-018D592357CC}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Hub.AgentIsolation.TestHost", "Hub.AgentIsolation.TestHost\Hub.AgentIsolation.TestHost.csproj", "{B987A1A1-3EEB-4469-8B59-46E4250DE00E}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -38,5 +42,13 @@ Global
 		{3A0A620D-63E3-43AB-B0C1-590A12F7A7D5}.Debug|Any CPU.Build.0 = Debug|Any CPU
 		{3A0A620D-63E3-43AB-B0C1-590A12F7A7D5}.Release|Any CPU.ActiveCfg = Release|Any CPU
 		{3A0A620D-63E3-43AB-B0C1-590A12F7A7D5}.Release|Any CPU.Build.0 = Release|Any CPU
+		{46A9446A-7D0E-4EEC-AE23-018D592357CC}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{46A9446A-7D0E-4EEC-AE23-018D592357CC}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{46A9446A-7D0E-4EEC-AE23-018D592357CC}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{46A9446A-7D0E-4EEC-AE23-018D592357CC}.Release|Any CPU.Build.0 = Release|Any CPU
+		{B987A1A1-3EEB-4469-8B59-46E4250DE00E}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{B987A1A1-3EEB-4469-8B59-46E4250DE00E}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{B987A1A1-3EEB-4469-8B59-46E4250DE00E}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{B987A1A1-3EEB-4469-8B59-46E4250DE00E}.Release|Any CPU.Build.0 = Release|Any CPU
 	EndGlobalSection
 EndGlobal

@@ -1,0 +1,309 @@
+using System.ComponentModel;
+using System.Runtime.InteropServices;
+using System.Text;
+
+namespace Hub.AgentIsolation;
+
+/// <summary>
+/// Starts one broker-selected executable suspended, assigns it to a Windows Job Object,
+/// and only then resumes its primary thread. This type is a process-resource boundary;
+/// it does not by itself provide filesystem or network isolation.
+/// </summary>
+public sealed class IsolatedProcess : IDisposable
+{
+    private const uint StillActive = 259;
+
+    private readonly WindowsJobObject _job;
+    private readonly SafeKernelHandle _processHandle;
+    private bool _disposed;
+
+    private IsolatedProcess(WindowsJobObject job, SafeKernelHandle processHandle, int processId)
+    {
+        _job = job;
+        _processHandle = processHandle;
+        ProcessId = processId;
+    }
+
+    public int ProcessId { get; }
+
+    public static IsolatedProcess Start(IsolatedProcessLaunchOptions options)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        if (!OperatingSystem.IsWindows())
+        {
+            throw new PlatformNotSupportedException("Windows Job Object isolation is supported only on Windows.");
+        }
+
+        ValidateOptions(options);
+        var job = WindowsJobObject.Create(options.Limits);
+        var environmentBlock = IntPtr.Zero;
+        SafeKernelHandle? processHandle = null;
+        SafeKernelHandle? threadHandle = null;
+        try
+        {
+            environmentBlock = BuildEnvironmentBlock(options.EnvironmentVariables);
+            var startupInfo = new StartupInfo
+            {
+                cb = Marshal.SizeOf<StartupInfo>(),
+            };
+            var commandLine = new StringBuilder(BuildCommandLine(options.ExecutablePath, options.Arguments));
+            var creationFlags = NativeMethods.CreateSuspended | NativeMethods.CreateUnicodeEnvironment | NativeMethods.CreateNoWindow;
+            if (!NativeMethods.CreateProcessW(
+                    null,
+                    commandLine,
+                    IntPtr.Zero,
+                    IntPtr.Zero,
+                    bInheritHandles: false,
+                    creationFlags,
+                    environmentBlock,
+                    options.WorkingDirectory,
+                    ref startupInfo,
+                    out var processInformation))
+            {
+                throw new Win32Exception(Marshal.GetLastWin32Error(), "CreateProcess failed.");
+            }
+
+            processHandle = new SafeKernelHandle(processInformation.hProcess);
+            threadHandle = new SafeKernelHandle(processInformation.hThread);
+            job.Assign(processHandle);
+            if (NativeMethods.ResumeThread(threadHandle) < 0)
+            {
+                throw new Win32Exception(Marshal.GetLastWin32Error(), "ResumeThread failed.");
+            }
+
+            var process = new IsolatedProcess(job, processHandle, processInformation.dwProcessId);
+            processHandle = null;
+            job = null!;
+            return process;
+        }
+        catch
+        {
+            if (processHandle is not null)
+            {
+                NativeMethods.TerminateProcess(processHandle, 1);
+            }
+
+            job.Dispose();
+            throw;
+        }
+        finally
+        {
+            threadHandle?.Dispose();
+            processHandle?.Dispose();
+            if (environmentBlock != IntPtr.Zero)
+            {
+                Marshal.FreeHGlobal(environmentBlock);
+            }
+        }
+    }
+
+    public bool HasExited => WaitForExit(TimeSpan.Zero);
+
+    public int ExitCode
+    {
+        get
+        {
+            if (!NativeMethods.GetExitCodeProcess(_processHandle, out var exitCode))
+            {
+                throw new Win32Exception(Marshal.GetLastWin32Error(), "GetExitCodeProcess failed.");
+            }
+
+            if (exitCode == StillActive)
+            {
+                throw new InvalidOperationException("The isolated process is still running.");
+            }
+
+            return unchecked((int)exitCode);
+        }
+    }
+
+    public bool WaitForExit(TimeSpan timeout)
+    {
+        ThrowIfDisposed();
+        if (timeout < TimeSpan.Zero && timeout != Timeout.InfiniteTimeSpan)
+        {
+            throw new ArgumentOutOfRangeException(nameof(timeout));
+        }
+
+        var milliseconds = timeout == Timeout.InfiniteTimeSpan
+            ? NativeMethods.Infinite
+            : checked((uint)Math.Min(timeout.TotalMilliseconds, NativeMethods.Infinite - 1));
+        var result = NativeMethods.WaitForSingleObject(_processHandle, milliseconds);
+        if (result == NativeMethods.WaitObject0)
+        {
+            return true;
+        }
+
+        if (result == 0x00000102)
+        {
+            return false;
+        }
+
+        throw new Win32Exception(Marshal.GetLastWin32Error(), "WaitForSingleObject failed.");
+    }
+
+    public Task<bool> WaitForExitAsync(TimeSpan timeout, CancellationToken cancellationToken = default)
+    {
+        return Task.Run(() => WaitForExit(timeout), cancellationToken);
+    }
+
+    internal JobObjectAccountingSnapshot QueryJobAccounting()
+    {
+        ThrowIfDisposed();
+        return _job.QueryAccounting();
+    }
+
+    public void Terminate(uint exitCode = 1)
+    {
+        ThrowIfDisposed();
+        if (!NativeMethods.TerminateProcess(_processHandle, exitCode))
+        {
+            throw new Win32Exception(Marshal.GetLastWin32Error(), "TerminateProcess failed.");
+        }
+    }
+
+    public void Dispose()
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        _disposed = true;
+        _job.Dispose();
+        _processHandle.Dispose();
+    }
+
+    private void ThrowIfDisposed()
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+    }
+
+    private static void ValidateOptions(IsolatedProcessLaunchOptions options)
+    {
+        if (string.IsNullOrWhiteSpace(options.ExecutablePath))
+        {
+            throw new ArgumentException("Executable path is required.", nameof(options));
+        }
+
+        if (!Path.IsPathFullyQualified(options.ExecutablePath))
+        {
+            throw new ArgumentException("Executable path must be fully qualified so the broker cannot inherit PATH resolution ambiguity.", nameof(options));
+        }
+
+        if (!File.Exists(options.ExecutablePath))
+        {
+            throw new FileNotFoundException("Isolated executable does not exist.", options.ExecutablePath);
+        }
+
+        if (options.WorkingDirectory is not null)
+        {
+            if (!Path.IsPathFullyQualified(options.WorkingDirectory))
+            {
+                throw new ArgumentException("Working directory must be fully qualified.", nameof(options));
+            }
+
+            if (!Directory.Exists(options.WorkingDirectory))
+            {
+                throw new DirectoryNotFoundException($"Working directory does not exist: {options.WorkingDirectory}");
+            }
+        }
+
+        foreach (var argument in options.Arguments)
+        {
+            if (argument.IndexOf('\0') >= 0)
+            {
+                throw new ArgumentException("Process arguments must not contain NUL characters.", nameof(options));
+            }
+        }
+    }
+
+    private static IntPtr BuildEnvironmentBlock(IReadOnlyDictionary<string, string?> variables)
+    {
+        var builder = new StringBuilder();
+        foreach (var pair in variables.OrderBy(pair => pair.Key, StringComparer.OrdinalIgnoreCase))
+        {
+            ValidateEnvironmentKey(pair.Key);
+            if (pair.Value is null)
+            {
+                continue;
+            }
+
+            if (pair.Value.Contains('\0', StringComparison.Ordinal))
+            {
+                throw new ArgumentException("Environment values must not contain NUL characters.", nameof(variables));
+            }
+
+            builder.Append(pair.Key).Append('=').Append(pair.Value).Append('\0');
+        }
+
+        builder.Append('\0');
+        if (builder.Length == 1)
+        {
+            builder.Insert(0, '\0');
+        }
+
+        var bytes = Encoding.Unicode.GetBytes(builder.ToString());
+        var block = Marshal.AllocHGlobal(bytes.Length);
+        Marshal.Copy(bytes, 0, block, bytes.Length);
+        return block;
+    }
+
+    private static void ValidateEnvironmentKey(string key)
+    {
+        if (string.IsNullOrWhiteSpace(key) || key.Contains('=', StringComparison.Ordinal) || key.Contains('\0', StringComparison.Ordinal))
+        {
+            throw new ArgumentException("Environment variable names must be non-empty and must not contain '=' or NUL.", nameof(key));
+        }
+    }
+
+    private static string BuildCommandLine(string executablePath, IReadOnlyList<string> arguments)
+    {
+        var builder = new StringBuilder(QuoteArgument(executablePath));
+        foreach (var argument in arguments)
+        {
+            builder.Append(' ').Append(QuoteArgument(argument));
+        }
+
+        return builder.ToString();
+    }
+
+    private static string QuoteArgument(string value)
+    {
+        if (value.Length > 0 && !value.Any(char.IsWhiteSpace) && !value.Contains('"', StringComparison.Ordinal))
+        {
+            return value;
+        }
+
+        var builder = new StringBuilder("\"");
+        var pendingBackslashes = 0;
+        foreach (var character in value)
+        {
+            if (character == '\\')
+            {
+                pendingBackslashes++;
+                continue;
+            }
+
+            if (character == '"')
+            {
+                builder.Append('\\', pendingBackslashes * 2);
+                builder.Append("\\\"");
+                pendingBackslashes = 0;
+                continue;
+            }
+
+            if (pendingBackslashes > 0)
+            {
+                builder.Append('\\', pendingBackslashes);
+                pendingBackslashes = 0;
+            }
+
+            builder.Append(character);
+        }
+
+        builder.Append('\\', pendingBackslashes * 2);
+        builder.Append('"');
+        return builder.ToString();
+    }
+}
