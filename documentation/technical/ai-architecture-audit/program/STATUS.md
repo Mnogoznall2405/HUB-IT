@@ -7,7 +7,7 @@
 | Область | Состояние | Доказательство / SHA |
 | --- | --- | --- |
 | Управляющий PR | PR #107, draft, documentation-only | ветка `docs/ai-assistant-a11-a24-roadmap` |
-| A11 Release Candidate | PR #105 обновлён review fixes, benchmark pack, recovery proof, characterization fix и hardened benchmark budget enforcement | head `9edb8dd4` |
+| A11 Release Candidate | PR #105 обновлён review fixes, benchmark pack, recovery proof, characterization fix и hardened benchmark budget enforcement, включая raw JEV/System One coverage и strict provider boundary | head `2be46484` |
 | A11 verdict | **BLOCKED / NO-GO для production merge** | нет full frozen eval на exact final SHA; нет подтверждённого бюджета; не решены routing/watchdog production flags |
 | A14 prototype | Dependent thematic branch `feat/a14-kb-fts-retrieval` pushed, base A11 `cae317fd` | head `afc39995`; hardened representative-style quality probe v3 passed predeclared curated synthetic gates with PostgreSQL backend attribution; broad-query prepared-statement latency cliff locally remediated; template auto-send score-contract misuse is fail-closed; prototype remains behind `AI_KB_PG_HYBRID_FTS_ENABLED=0` default and is not merge-ready |
 | Voice migration infra | Independent main-based branch `fix/voice-runtime-migrations` pushed | head `fa0b8625`; Alembic DDL ownership + integrity gate remediated, 13/13 local disposable-PG tests passed; draft PR #108 created; release-gated on owner/DBA environment inventory |
@@ -16,22 +16,27 @@
 
 ## Последние подтверждённые проверки A11
 
-Exact-SHA runtime gate повторён на текущем PR #105 head `9edb8dd4` против isolated disposable PostgreSQL 17.6:
+Exact-SHA runtime gate повторён на PR #105 head `ef6711b2` против isolated disposable PostgreSQL 17.6:
 
-- Migration rehearsal: **PASS** (`scope=all`, `scope=app`, `scope=chat`, `0185 → 0186 → downgrade 0185 → re-upgrade`, prefix `a11migb2751b70cf`, 15.0s); scratch DBs созданы и удалены самим gate.
-- Combined focused serialization/reliability gate: **71 passed** (`test_ai_run_serialization_pg.py`: 23; `test_e2e_ai_draft_reliability.py`: 48) за 61.46s; scratch database `a11ser9edb8dd4` удалена после проверки.
-- Ранняя exact-SHA проверка на `cae317fd` остаётся историческим evidence, но текущие runtime gates выше относятся именно к `9edb8dd4`.
+- Migration rehearsal: **PASS** (`scope=all`, `scope=app`, `scope=chat`, `0185 → 0186 → downgrade 0185 → re-upgrade`, prefix `a11mig3a9572a573`, 14.1s); scratch DBs созданы и удалены самим gate.
+- Combined focused serialization/reliability gate: **71 passed** (`test_ai_run_serialization_pg.py`: 23; `test_e2e_ai_draft_reliability.py`: 48) за 61.45s; scratch database `a11seref6711b2` удалена после проверки.
+- Последующие коммиты `c419c4fa`, `dda01ed8`, `afbd9152`, `c7ae5ee3` и `2be46484` ограничены benchmark harness/pack/review documentation; runtime service, migration DDL и serialization implementation не изменялись. Поэтому runtime evidence классифицируется как unaffected-by-diff, но любой новый runtime diff потребует повторного exact-SHA gate.
 
-### Benchmark spending guard hardening на `9edb8dd4`
+### Benchmark spending guard hardening на `2be46484`
 
 - deterministic guard tests: **16 passed**;
 - compile checks и `git diff --check`: PASS;
-- seed-only validation: **205 scenarios**, `provider_calls=0`, works without token caps and even with default `--jev 1` because no paid path starts;
-- paid run without explicit input/output caps: exit 1 refusal;
-- paid run with `--jev 1`: exit 1 refusal because JEV is outside the guard;
-- integration probe with dummy key and caps `1`: physical `chat.completions.create` boundary aborted before provider network call, `budget_aborted=true`, durable `<artifact>.budget.json` written; no real paid provider call performed.
+- seed-only validation после hardening: **205 scenarios**, `provider_calls=0`;
+- paid run without explicit positive input/output/call caps: exit 1 refusal;
+- exact endpoint validation probe с userinfo/host ambiguity (`https://routerai.ru@evil.example/...`): exit 1 refusal;
+- paid `--jev 1` without explicit `--jev-provider`/`JEV_API_KEY`/`JEV_BASE_URL`: exit 1 refusal;
+- explicit cross-provider fallback variable in approved dotenv: exit 1 refusal rather than silent removal;
+- tiny-cap `--jev 0` probe on clean exact SHA: physical `chat.completions.create` boundary aborted before provider network call, `budget_aborted=true`, durable `<artifact>.budget.json` written;
+- tiny-cap `--jev 1 --jev-provider routerai` probe on clean exact SHA `2be46484`: raw System One budget boundary aborted before network egress, `jev_calls_total=1`, main `llm_calls_total=0`, `jev_errors=1`, `jev_fallback=true`, artifact contains effective model/endpoint data, key fingerprints, config fingerprint and budget run lineage; ledger lineage/fingerprint match artifact;
+- inherited-environment probe: shell `ROUTERAI_MODEL_CHAT` и `AI_JEV_ROUTING_MODE` were scrubbed; artifact retained approved `google/gemini-3.7-flash` and no inherited routing-mode override;
+- root `.env` rehydration probe with malicious model/base values: later dotenv loading remained disabled, actual guarded completion attempt still used approved `google/gemini-3.7-flash`.
 
-Guard scope после hardening: physical OpenAI-compatible completion attempts, including retries/fallbacks, memory/planner/summarizer and vision/text paths through the same SDK. Streaming usage is accounted after stream consumption; interrupted streams remain conservatively charged. Resume requires a durable ledger and matching immutable configuration/caps. Inherited shell provider credentials are scrubbed; only an explicit dotenv can supply the approved provider key. Budget-sensitive --set overrides, including AI_JEV_ROUTING/model/provider/URL/credentials, are refused. JEV remains explicitly out of scope and fail-closed.
+Guard scope после hardening: physical OpenAI-compatible completion attempts and raw JEV/System One `POST /systemone` attempts are separately intercepted without double-counting. Retries/fallbacks are physical attempts; streaming usage is accounted after consumption; interrupted/failed attempts remain conservatively charged. Paid runs require a clean exact-SHA worktree, explicit readable `--env`, explicit approved `--out` outside the worktree or in an ignored scratch/artifacts path, strict HTTPS exact-host `/api/v1` endpoint validation, and explicit `--jev-provider` plus JEV key/base for `--jev 1`. Initial zero ledger is written before the first paid attempt; artifact/ledger writes are atomic and fsynced; ledger/artifact lineage uses `budget_run_id` plus effective-configuration fingerprint and non-secret key fingerprints; resume requires matching lineage/fingerprint, caps and untripped durable ledger. Budget-sensitive `--set` overrides remain refused.
 
 ## Исправления, уже включённые в PR #105
 
@@ -73,8 +78,8 @@ Independent review completed: exact-identifier overbreadth, hyphen boundary, dup
 
 ## Активные блокеры A11 GO
 
-1. **BENCH-BLOCKER:** frozen dev/holdout benchmark из 205 сценариев не выполнен на exact final SHA `cae317fd` или новее. Прежний measurement относится к PR #74 head `93f6a770`, не к PR #105.
-2. **BUDGET-BLOCKER:** численная budget proposal подготовлена в `program/A11_BUDGET_PROPOSAL.md` — RouterAI `google/gemini-3.7-flash`, input cap 12.5M, output cap 1.1M, recommended cap **1500 RUB** — но owner approval отсутствует и harness-level spending guard ещё не реализован. Нельзя запускать полный платный прогон без обоих условий.
+1. **BENCH-BLOCKER:** frozen dev/holdout benchmark из 205 сценариев не выполнен на exact final SHA `2be46484` или новее. Прежний measurement относится к PR #74 head `93f6a770`, не к PR #105.
+2. **BUDGET-BLOCKER:** численная budget proposal подготовлена в `program/A11_BUDGET_PROPOSAL.md` — RouterAI `google/gemini-3.7-flash`, input cap 12.5M, output cap 1.1M, recommended cap **1500 RUB**. Harness-level spending guard реализован и hardened; final independent review записал отсутствие critical/high findings в approved path. Однако owner approval exact final SHA/provider/model/account/artifact path отсутствует. Нельзя запускать полный платный прогон без этого approval и operational single-process discipline.
 3. **CONFIG-BLOCKER:** production decision по `AI_JEV_ROUTING`, CHAT/READ/ACT ceilings, `AI_READ_FAST_PATH_ENABLED`, `AI_COMPACT_SPECS_ENABLED`, `AI_RUN_RESULT_REUSE_ENABLED` не зафиксировано. По прежним измерениям fast path разрушал качество и должен оставаться OFF до новых доказательств. Owner matrix подготовлена в `program/A11_OWNER_DECISION_MATRIX.md`.
 4. **WATCHDOG-CONFIG-BLOCKER:** process-level kill-after-claim recovery теперь доказан в isolated PG test, но watchdog всё ещё не включён штатно в PM2/ecosystem; требуется осознанное production configuration решение владельца по matrix.
 5. **EXTERNAL-CONTOUR-BLOCKER:** external-dependent сценарии (ITINVENT SQL, Exchange, AD, 1C) не имеют approved isolated contour. Design подготовлен в `program/A11_EXTERNAL_CONTOUR_DESIGN.md`: static inventory показывает, что frozen 205-scenario corpus почти не покрывает external tool families; owner должен выбрать approved contour, explicit out-of-scope или honest BLOCKED. Production GO при unresolved critical BLOCKED невозможен.
@@ -82,7 +87,7 @@ Independent review completed: exact-identifier overbreadth, hyphen boundary, dup
 ## Ближайший разрешённый шаг
 
 1. В PR #107 поддерживать полный program register (этот каталог) актуальным.
-2. Реализовать deterministic harness-level spending guard (`--max-input-tokens`, `--max-output-tokens`, `--max-llm-calls` или эквивалент) до любого paid run; budget proposal передан владельцу в `program/A11_BUDGET_PROPOSAL.md`, а external contour design — в `program/A11_EXTERNAL_CONTOUR_DESIGN.md`.
+2. Передать владельцу budget proposal `program/A11_BUDGET_PROPOSAL.md` вместе с external contour design `program/A11_EXTERNAL_CONTOUR_DESIGN.md` и final guard review; paid run разрешён только после explicit owner approval exact final SHA/provider/model/account/artifact path.
 3. Проверить CI/review state PR #105 после последних push.
 4. Передать draft PR #109 владельцу на review/merge: PR gate green, backend job действительно выполнен; после merge/rebase повторить backend gate PR #108.
 5. Для draft PR #108 перед merge выполнить owner/DBA read-only inventory `voice.alembic_version` plus actual schema shape по окружениям; не считать voice remediation merged/production-ready только по pushed branch.

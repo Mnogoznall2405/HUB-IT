@@ -2,7 +2,7 @@
 
 Status: **PROPOSAL / OWNER APPROVAL REQUIRED**. This document does not authorize paid provider calls or benchmark execution.
 
-Prepared for PR #105 exact head `cae317fd`, frozen 205-scenario corpus, recommended first arm `AI_JEV_ROUTING=0`.
+Prepared for the frozen 205-scenario corpus and updated for current PR #105 head `2be46484`; recommended first arm remains `AI_JEV_ROUTING=0`.
 
 ## Price card
 
@@ -71,23 +71,15 @@ If every turn were retried once, the crude static upper bound is approximately:
 
 This is not an expected cost, but it demonstrates why budget approval alone is insufficient: the harness must have a technical token/call spending guard before any paid run.
 
-## Mandatory pre-run control gap
+## Mandatory pre-run technical control
 
-The current harness supports provider retries and fail-fast after consecutive provider failures, but does **not** expose a hard `--max-input-tokens`, `--max-output-tokens`, `--max-llm-calls`, or cost-cap control. Therefore the 1,500 ₽ budget is not yet technically enforceable.
+The harness now exposes mandatory `--max-input-tokens`, `--max-output-tokens`, and `--max-llm-calls` controls for paid runs. Enforcement is at physical provider-attempt boundaries: OpenAI-compatible completion calls and raw JEV/System One HTTP attempts are conservatively reserved before network egress and reconciled from actual usage when available. Missing/zero usage, retries, transport failures, and interrupted streams are conservatively charged. Durable ledger and resume controls are intended to prevent silent spend reset.
 
-Before any paid run, implement and verify a harness-level spending guard that:
-
-1. tracks actual provider usage when present;
-2. uses conservative per-call static bounds before each new paid call;
-3. stops before a call that could cross the approved input/output/call cap;
-4. records a structured `budget_aborted` result rather than silently truncating;
-5. treats missing usage conservatively;
-6. does not retry indefinitely inside the approved cap;
-7. is covered by deterministic tests without paid provider calls.
+This makes the token/call envelope technically enforceable as a conservative process-local control, but it is still **not** a direct currency cap. Provider-side hard spend limits remain desirable defense-in-depth, and the owner still must approve the exact provider/model/account/artifact path before any paid run.
 
 ## Configuration boundary
 
-This proposal assumes `AI_JEV_ROUTING=0`. If the owner instead chooses `AI_JEV_ROUTING=1`, JEV routing calls and the JEV model price card must be separately approved and added to the budget. The JEV cost is not included here.
+This proposal assumes `AI_JEV_ROUTING=0`. JEV/System One attempts are now technically included in the same token/physical-call guard, but JEV cost is still not included in this numeric envelope. If the owner instead chooses `AI_JEV_ROUTING=1`, the JEV provider/model price card, explicit `JEV_API_KEY`/`JEV_BASE_URL`, routing mode/threshold, and additional token envelope must be separately approved. RouterAI catalog availability alone is not evidence that `/systemone` is proxied; a JEV-enabled quality arm may require a different approved provider boundary.
 
 ## Approval decision requested
 
@@ -101,7 +93,7 @@ Input cap: 12.5M tokens
 Output cap: 1.1M tokens
 JEV routing: 0 for first exact-SHA arm
 Artifact path: <owner-approved immutable path>
-Execution allowed only after harness spending guard is implemented and tested
+Execution allowed only after owner approval of exact final SHA, provider/model/account, artifact path, immutable command lines, and single-process operating discipline
 ```
 
-No paid benchmark should run until this decision and the harness guard are both complete.
+No paid benchmark should run until this owner decision is complete and the final guard diff has independent review acceptance.

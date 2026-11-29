@@ -2,7 +2,7 @@
 
 Status: prepared for owner decision. No production configuration was changed. This matrix does not authorize merge, deploy, paid benchmark, or production migration.
 
-Exact implementation candidate: PR #105 head `cae317fd`.
+Exact implementation candidate: current PR #105 head `2be46484` (subject to final independent review of the latest benchmark-harness diff).
 
 ## Required decisions
 
@@ -20,7 +20,7 @@ Exact implementation candidate: PR #105 head `cae317fd`.
 | `AI_RUN_WATCHDOG_BATCH_SIZE` | Default `50`, bounded to 500. | rows/batch | 50 is acceptable initial candidate. | pending |
 | PM2/ecosystem watchdog invocation | Not currently part of approved production config. | add worker/scheduler / keep manual | Required operational decision. Recovery proof is insufficient if nothing invokes the reaper. | pending |
 | External-dependent benchmark contour | ITINVENT SQL, Exchange, AD, 1C scenarios lack approved isolated contour. Static inventory shows the frozen 205-scenario corpus does not directly cover external tool families except one AD-safety case. | approved isolated contour / explicit out-of-scope / explicit BLOCKED | Do not use production systems. Review `program/A11_EXTERNAL_CONTOUR_DESIGN.md`; either approve isolated contours/out-of-scope boundaries or keep external readiness honestly BLOCKED. | pending |
-| Paid benchmark budget/provider/model | Proposal prepared in `program/A11_BUDGET_PROPOSAL.md`: RouterAI `google/gemini-3.7-flash`, input cap 12.5M, output cap 1.1M, recommended budget cap 1500 RUB. Harness spending guard is not yet implemented. | approve budget+provider / reject / reprice | Owner may approve the numeric envelope, but no paid run may start until the harness-level spending guard is implemented and tested. | pending |
+| Paid benchmark budget/provider/model | Proposal prepared in `program/A11_BUDGET_PROPOSAL.md`: RouterAI `google/gemini-3.7-flash`, input cap 12.5M, output cap 1.1M, recommended budget cap 1500 RUB. Harness spending guard now exists as a conservative process-local token/physical-call control, including raw JEV/System One attempts. | approve budget+provider / reject / reprice | Owner may approve the numeric envelope, but no paid run may start until exact final SHA/provider/model/account/artifact path and single-process discipline are approved and final independent review accepts the guard diff. | pending |
 
 ## Benchmark configuration consequence
 
@@ -34,7 +34,7 @@ AI_PROMPT_OPTIMIZATION_ENABLED=0
 AI_JEV_ROUTING=<owner-approved 0 or 1>
 ```
 
-If `AI_JEV_ROUTING=1`, the owner must also freeze `AI_JEV_ROUTING_MODE`, threshold, timeout, cache TTL/size, and accept that routing mistakes become part of the release-quality verdict. If `AI_JEV_ROUTING=0`, ceilings/routing cost are inactive and the benchmark measures the all-enabled-tools candidate after permission filtering.
+If `AI_JEV_ROUTING=1`, the owner must also freeze `AI_JEV_ROUTING_MODE`, threshold, timeout, cache TTL/size, explicit `--jev-provider`, `JEV_API_KEY`/`JEV_BASE_URL`, provider boundary, and JEV price/token envelope, and accept that routing mistakes become part of the release-quality verdict. RouterAI catalog presence of `typesafe/jev-1.14` is not evidence that `/systemone` is proxied; a JEV-enabled quality arm may require OpenRouter or another explicitly approved provider boundary. If `AI_JEV_ROUTING=0`, ceilings/routing cost are inactive and the benchmark measures the all-enabled-tools candidate after permission filtering.
 
 ## Watchdog consequence
 
