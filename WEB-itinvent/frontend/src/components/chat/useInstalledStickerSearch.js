@@ -37,7 +37,9 @@ export default function useInstalledStickerSearch({ query, enabled, scopeKey, pa
         });
       } catch {
         if (!controller.signal.aborted) {
-          setResult({ key: requestKey, items: null, nextOffset: null, loading: false });
+          setResult((previous) => offset > 0 && previous?.key === requestKey
+            ? { ...previous, loading: false, retryPage: true }
+            : { key: requestKey, items: null, nextOffset: null, loading: false });
         }
       } finally {
         busy = false;
@@ -57,6 +59,7 @@ export default function useInstalledStickerSearch({ query, enabled, scopeKey, pa
     items: current?.items ?? null,
     loading: current?.loading ?? Boolean(enabled && query && !current),
     hasMore: current?.nextOffset != null,
+    retryPage: Boolean(current?.retryPage),
     loadMore: () => {
       if (current?.nextOffset != null && activeRequest.current?.key === requestKey) {
         void activeRequest.current.load(current.nextOffset);

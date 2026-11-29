@@ -991,7 +991,7 @@ const TelegramStickersTab = memo(function TelegramStickersTab({
                   aria-disabled={remoteSearch.loading}
                   fullWidth
                 >
-                  Показать ещё
+                  {remoteSearch.retryPage ? 'Повторить загрузку' : 'Показать ещё'}
                 </Button>
               )}
             </Box>

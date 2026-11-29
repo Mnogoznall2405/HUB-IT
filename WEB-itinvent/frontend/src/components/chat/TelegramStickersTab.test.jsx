@@ -177,6 +177,25 @@ describe('TelegramStickersTab', () => {
     expect(chatStickersAPI.searchInstalled.mock.calls[1][1].signal.aborted).toBe(true);
   });
 
+  it('keeps results and retries the same page if loading more fails', async () => {
+    const first = { ...stickerPack.stickers[0], pack_short_name: 'Remote', pack_title: 'Remote pack' };
+    const second = { ...secondStickerPack.stickers[0], pack_short_name: 'Remote', pack_title: 'Remote pack' };
+    chatStickersAPI.listPacks.mockImplementation(() => new Promise(() => {}));
+    chatStickersAPI.searchInstalled
+      .mockResolvedValueOnce({ items: [first], next_offset: 40 })
+      .mockRejectedValueOnce(new Error('Network unavailable'))
+      .mockResolvedValueOnce({ items: [second], next_offset: null });
+    renderTab(undefined, { currentUserId: 89 });
+    fireEvent.change(screen.getByRole('textbox', { name: 'Поиск стикеров' }), { target: { value: 'remote' } });
+    fireEvent.click(await screen.findByRole('button', { name: 'Показать ещё' }));
+    const retry = await screen.findByRole('button', { name: 'Повторить загрузку' });
+    expect(screen.getByRole('button', { name: 'Отправить стикер 🐈' })).toBeInTheDocument();
+    fireEvent.click(retry);
+    expect(await screen.findByRole('button', { name: 'Отправить стикер 🦆' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Отправить стикер 🐈' })).toBeInTheDocument();
+    expect(chatStickersAPI.searchInstalled.mock.calls.map(([, options]) => options.offset)).toEqual([0, 40, 40]);
+  });
+
   it('imports a Telegram pack from the sticker picker', async () => {
     chatStickersAPI.importPack.mockResolvedValue({ items: [stickerPack] });
     renderTab();

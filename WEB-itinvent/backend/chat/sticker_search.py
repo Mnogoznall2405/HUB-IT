@@ -17,12 +17,25 @@ _CLDR_MODULE = _CHAT_DATA / "generated/emojiKeywordData.js"
 _SYNONYMS = _CHAT_DATA / "stickerEmojiSynonyms.json"
 _TAG_TRANSLATION = dict.fromkeys([0xFE0E, 0xFE0F, *range(0x1F3FB, 0x1F400)])
 _GRAPHEME = regex.compile(r"\X")
+_EMOJI = regex.compile(r"\p{Extended_Pictographic}|\p{Regional_Indicator}{2}|\u20e3")
 _WORD = re.compile(r"[^\W_]+", re.UNICODE)
 MAX_SEARCH_OFFSET = 5000
 
 
 def normalize_sticker_search_query(query: str) -> str:
     return query.replace("\ufe0f", "").replace("\ufe0e", "").strip().casefold()
+
+
+def _query_parts(query: str) -> tuple[list[str], list[str]]:
+    emojis = []
+    text = []
+    for grapheme in _GRAPHEME.findall(query):
+        if _EMOJI.search(grapheme):
+            emojis.append(grapheme)
+            text.append(" ")
+        else:
+            text.append(grapheme)
+    return _WORD.findall("".join(text)), list(dict.fromkeys(emojis))
 
 
 @lru_cache(maxsize=1)
@@ -60,7 +73,7 @@ def _tag_keywords(raw: str) -> str:
 
 
 def matching_installed_emoji_tags(session, *, user_id: int, query: str) -> list[str]:
-    words = _WORD.findall(query)
+    words, _ = _query_parts(query)
     if not words:
         return []
     tags = session.scalars(
@@ -74,7 +87,7 @@ def matching_installed_emoji_tags(session, *, user_id: int, query: str) -> list[
 
 
 def matching_installed_pack_ids(session, *, user_id: int, query: str) -> list[str]:
-    words = _WORD.findall(query)
+    words, _ = _query_parts(query)
     if not words:
         return []
     rows = session.execute(
@@ -94,17 +107,15 @@ def installed_sticker_search_statement(
 ):
     query = normalize_sticker_search_query(query)
     emoji = func.replace(func.replace(ChatSticker.emoji, "\ufe0f", ""), "\ufe0e", "")
-    words = _WORD.findall(query)
-    symbols = "".join(char for char in query if not char.isalnum() and not char.isspace())
+    words, emojis = _query_parts(query)
+    emoji_matches = [emoji.contains(token, autoescape=True) for token in emojis]
     if words:
-        sticker_match = ChatSticker.emoji.in_(matching_tags)
-        if any(ord(char) > 127 for char in symbols):
-            sticker_match = or_(sticker_match, emoji.contains(symbols, autoescape=True))
+        sticker_match = or_(ChatSticker.emoji.in_(matching_tags), *emoji_matches)
         match = or_(sticker_match, ChatSticker.pack_id.in_(matching_pack_ids))
         rank = case((sticker_match, 0), else_=1)
     else:
-        match = emoji.contains(query, autoescape=True)
-        rank = case((emoji == query, 0), else_=1)
+        match = or_(*emoji_matches) if emoji_matches else emoji.contains(query, autoescape=True)
+        rank = case((emoji.in_(emojis or [query]), 0), else_=1)
 
     return (
         select(ChatSticker, ChatStickerPack)
