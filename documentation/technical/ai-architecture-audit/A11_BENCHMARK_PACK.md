@@ -9,7 +9,8 @@
 | `a9-artifacts/bench_intel_corpus.json` | frozen corpus, 205 сценариев: dev 140, holdout 65 | `0fb9a10337585f13afa0635095a3f20e932f1aa20c2bc245489c42c777658841` |
 | `a9-artifacts/bench_seed.py` | синтетический contour: users, directory, tasks, KB, announcements, files | `493900202b2618ae442a69220d8efb03f45256dc37ed221ee979958d9c9c0c97` |
 | `a9-artifacts/bench_corpus_gen.py` | генератор/источник корпуса для аудита разметки | `75fea9e6d7e58ebcb78112fd3e813a4d4b93c8c19e7a5b85f3adb9f2e3307248` |
-| `a9-artifacts/a9_real_run.py` | real-provider end-to-end harness | `3fa057fe2a41160e80caea1d77b16e02f5f07f0db08331c26dac7418de89d928` |
+| `a9-artifacts/a9_real_run.py` | real-provider end-to-end harness with budget guard integration | `9a12c26af9957dd7fb68d9f97eb83010e0a95a239da66ca03e32b4535e178f10` |
+| `a9-artifacts/bench_budget.py` | deterministic conservative spending guard for paid benchmark calls | `b10317d9a878dabebf9401114ab45f860214d8975c1f0370bf4e99fe1478d772` |
 
 Важно: `meta.version` внутри corpus остаётся `a11-v12` по историческим причинам, но SHA256 файла совпадает с финальным hash `0fb9a1033758...`, который прежний отчёт называл corpus v13. Сам файл не редактируется только ради номера версии, чтобы не разрушить сравнимость hash.
 
@@ -19,7 +20,7 @@
 2. Нельзя использовать production `.env`, если он содержит подключения к реальным confidential external systems.
 3. Синтетический contour покрывает пользователей, справочник, задачи, KB, объявления и файлы. ITINVENT SQL, Exchange, AD и 1C не seed'ятся. Сценарии с такими external dependencies должны использовать отдельно approved isolated contour или честно классифицироваться `BLOCKED`; они не должны silently читать production data.
 4. `--seed-only` выполняет только локальную подготовку sqlite contour и manifest; paid/provider calls не выполняются.
-5. Полный benchmark запускается только после approval численного бюджета, provider/model и immutable run configuration.
+5. Полный benchmark запускается только после approval численного бюджета, provider/model и immutable run configuration. Harness-level token/call caps являются обязательной частью approved configuration; budget approval без technical spending guard недостаточно.
 
 ## Локальная проверка pack без платных вызовов
 
@@ -55,6 +56,9 @@ python documentation\technical\ai-architecture-audit\a9-artifacts\a9_real_run.py
   --set AI_READ_FAST_PATH_ENABLED=0 `
   --set AI_RUN_RESULT_REUSE_ENABLED=0 `
   --set AI_COMPACT_SPECS_ENABLED=0 `
+  --max-input-tokens 12500000 `
+  --max-output-tokens 1100000 `
+  --max-llm-calls 2000 `
   --out <approved-artifact-path>
 ```
 
@@ -68,6 +72,9 @@ python documentation\technical\ai-architecture-audit\a9-artifacts\a9_real_run.py
   --set AI_READ_FAST_PATH_ENABLED=0 `
   --set AI_RUN_RESULT_REUSE_ENABLED=0 `
   --set AI_COMPACT_SPECS_ENABLED=0 `
+  --max-input-tokens 12500000 `
+  --max-output-tokens 1100000 `
+  --max-llm-calls 2000 `
   --out <approved-artifact-path>
 ```
 

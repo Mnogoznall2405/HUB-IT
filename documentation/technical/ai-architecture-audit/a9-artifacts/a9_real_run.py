@@ -40,6 +40,8 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
+from bench_budget import BenchSpendGuard, BudgetExceeded
+
 ROOT = next(p for p in Path(__file__).resolve().parents if (p / "WEB-itinvent").is_dir())
 sys.path.insert(0, str(ROOT / "WEB-itinvent"))
 sys.path.insert(0, str(ROOT / "tests"))
@@ -66,6 +68,16 @@ _parser.add_argument("--resume", choices=("0", "1"), default="0",
                           "re-run only failed or missing scenarios (hash-verified)")
 _parser.add_argument("--failfast", type=int, default=5,
                      help="abort after N consecutive provider-failed scenarios (0=never)")
+_parser.add_argument("--max-input-tokens", type=int, default=0,
+                     help="approved paid benchmark input-token cap; 0 disables the cap")
+_parser.add_argument("--max-output-tokens", type=int, default=0,
+                     help="approved paid benchmark output-token cap; 0 disables the cap")
+_parser.add_argument("--max-llm-calls", type=int, default=0,
+                     help="approved paid benchmark main-LLM call cap; 0 disables the cap")
+_parser.add_argument("--budget-input-per-call", type=int, default=32000,
+                     help="conservative input reservation checked before each paid call")
+_parser.add_argument("--budget-output-per-call", type=int, default=2000,
+                     help="conservative output reservation checked before each paid call")
 
 _parser.add_argument("--set", dest="flag_overrides", action="append", default=[],
                     metavar="KEY=VALUE", help="pin arbitrary env flags (repeatable)")
@@ -78,6 +90,13 @@ _parser.add_argument("--actor", default="bench_actor",
 _parser.add_argument("--out", default="")
 _args = _parser.parse_args()
 LABEL = _args.label
+SPEND_GUARD = BenchSpendGuard(
+    max_input_tokens=max(0, _args.max_input_tokens),
+    max_output_tokens=max(0, _args.max_output_tokens),
+    max_llm_calls=max(0, _args.max_llm_calls),
+    input_per_call_bound=max(1, _args.budget_input_per_call),
+    output_per_call_bound=max(1, _args.budget_output_per_call),
+)
 
 TMP = Path(tempfile.mkdtemp(prefix="a9_real_"))
 DB_URL = f"sqlite:///{(TMP / 'real.db').as_posix()}"
@@ -205,7 +224,9 @@ def _recording_complete_json(**kwargs):
         ),
     }
     try:
+        budget_reservation = SPEND_GUARD.begin_call()
         payload, usage = _real_complete_json(**kwargs)
+        SPEND_GUARD.finish_call(usage, budget_reservation)
         rec["ok"] = True
         usage = usage or {}
         rec["usage"] = {
@@ -227,7 +248,9 @@ def _recording_complete_json(**kwargs):
     except Exception as exc:  # noqa: BLE001 — record and re-raise
         rec["ok"] = False
         rec["error"] = f"{type(exc).__name__}: {str(exc)[:200]}"
-        rec["error_class"] = _classify_error(rec["error"])
+        rec["error_class"] = "budget" if isinstance(exc, BudgetExceeded) else _classify_error(rec["error"])
+        if isinstance(exc, BudgetExceeded):
+            rec["budget_snapshot"] = exc.snapshot
         raise
     finally:
         rec["duration_ms"] = int((time.perf_counter() - t0) * 1000)
@@ -533,6 +556,7 @@ results = {
         "harness": "a9_real_run.py v2",
         "actor": (actor.get("username") if isinstance(actor, dict) else None),
         "seeded": bool(_truth),
+        "budget_guard": SPEND_GUARD.snapshot(),
     },
     "ground_truth": _truth,
     "scenarios": [],
@@ -1081,6 +1105,8 @@ for idx, scenario in enumerate(scenarios, 1):
         break
 
     results["scenarios"].append(entry)
+    if SPEND_GUARD.tripped:
+        results["budget_aborted"] = SPEND_GUARD.snapshot()
     print(f"[{idx}/{len(scenarios)}] {sid}: {entry['outcome']}/{entry['correctness']} "
           f"llm={entry['llm_calls']} jev={entry['jev_calls']} "
           f"tools={entry['tools']['executed_ids']} in={entry['tokens']['llm_in']} "
@@ -1090,6 +1116,9 @@ for idx, scenario in enumerate(scenarios, 1):
     _dump()
     # §16 fail-fast: a provider outage must not burn the whole corpus (and the
     # quota) with garbage failures. Consecutive provider-only failures trip it.
+    if SPEND_GUARD.tripped:
+        print(f"[budget] aborting benchmark: {SPEND_GUARD.tripped_reason}", flush=True)
+        break
     if entry["outcome"] == "failed" and entry["errors"]["provider"] and not entry["errors"]["app"]:
         _consecutive_provider_failures += 1
     else:
@@ -1139,6 +1168,8 @@ agg = {
     "app_error_scenarios": sum(1 for s in sc if s["errors"]["app"] or s["errors"]["harness"]),
     "fast_path_hits": sum(1 for s in sc if s["flags"].get("fast_path_hit")),
     "direct_read_hits": sum(1 for s in sc if s["flags"].get("direct_read_hit")),
+    "budget_guard": SPEND_GUARD.snapshot(),
+    "budget_aborted": bool(SPEND_GUARD.tripped),
 }
 _pass_count = agg["correctness"]["PASS"]
 _scored_count = sum(agg["correctness"][key] for key in ("PASS", "FAIL", "PARTIAL"))
