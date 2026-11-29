@@ -457,6 +457,13 @@ export const getTrailingEmojiToken = (text) => {
   return last && last.type === 'emoji' ? last.value : '';
 };
 
+export const getSingleEmojiToken = (text) => {
+  const value = String(text || '');
+  if (value.length > 64 || !containsEmoji(value)) return '';
+  const parts = splitEmojiText(value);
+  return parts.length === 1 && parts[0].type === 'emoji' ? parts[0].value : '';
+};
+
 // Подбор стикеров под введённый эмодзи: «недавние» и «избранные» идут
 // первыми (порядок групп в индексе), дубликаты по id отсекаются.
 export const collectStickerSuggestions = (index, emojiToken, limit = 12) => {

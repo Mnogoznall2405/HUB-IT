@@ -1,5 +1,4 @@
-// Полоса подсказок стикеров над композером (Telegram Desktop parity):
-// пока последний токен ввода — эмодзи, предлагает подходящие стикеры
+// Подсказки стикеров над композером: по эмодзи предлагает стикеры
 // из «недавних», «избранных» и наборов. Данные и поисковый индекс —
 // из единого scoped store (lib/chatStickerStore): каталог грузится
 // лениво по первому эмодзи-токену и разделяется с вкладкой стикеров.
@@ -44,6 +43,9 @@ const ChatStickerSuggestions = memo(forwardRef(function ChatStickerSuggestions({
   theme,
   ui,
   compactMobile = false,
+  floating = false,
+  listId,
+  onStateChange,
   emojiToken = '',
   onSendSticker,
   currentUserId = null,
@@ -66,7 +68,7 @@ const ChatStickerSuggestions = memo(forwardRef(function ChatStickerSuggestions({
   const [dismissedToken, setDismissedToken] = useState('');
   // -1 — фокус в тексте; ↑ переносит выбор на полосу (как в TDesktop).
   const [activeIndex, setActiveIndex] = useState(-1);
-  const stripRef = useRef(null);
+  const listRef = useRef(null);
   const sendingRef = useRef(new Set());
 
   useEffect(() => {
@@ -80,9 +82,9 @@ const ChatStickerSuggestions = memo(forwardRef(function ChatStickerSuggestions({
   // scope — смена аккаунта перечитывает его через новый ключ. Открытая
   // панель эмодзи/стикеров подавляет и запрос, и полосу.
   useEffect(() => {
-    if (!enabled || !emojiToken || pickerOpen) return;
+    if (!enabled || !emojiToken || pickerOpen || typeof onSendSticker !== 'function') return;
     ensureChatStickerData(stickerScope);
-  }, [enabled, emojiToken, pickerOpen, stickerScope]);
+  }, [enabled, emojiToken, onSendSticker, pickerOpen, stickerScope]);
 
   useEffect(() => {
     setDismissedToken('');
@@ -116,6 +118,16 @@ const ChatStickerSuggestions = memo(forwardRef(function ChatStickerSuggestions({
     && typeof onSendSticker === 'function'
     && suggestions.length > 0
     && dismissedToken !== emojiToken;
+  const columns = Math.min(compactMobile ? 4 : 6, suggestions.length);
+  const selectedIndex = Math.min(activeIndex, suggestions.length - 1);
+  const activeId = visible && listId && selectedIndex >= 0 ? `${listId}-${selectedIndex}` : undefined;
+  const hintId = listId ? `${listId}-hint` : undefined;
+
+  useEffect(() => {
+    onStateChange?.(visible ? { listId, activeId, hintId } : null);
+  }, [activeId, hintId, listId, onStateChange, visible]);
+
+  useEffect(() => () => onStateChange?.(null), [onStateChange]);
 
   const sendSuggestion = useCallback(async (sticker) => {
     const stickerId = String(sticker?.id || '').trim();
@@ -134,13 +146,11 @@ const ChatStickerSuggestions = memo(forwardRef(function ChatStickerSuggestions({
     }
   }, [onSendSticker, scopeKey, onStickerSent]);
 
-  // Клавиатура идёт из композера: ↑ входит в полосу, ←/→ ходят по
-  // стикерам, Enter/Tab отправляют выбранный, ↓ возвращает фокус в текст,
-  // Esc прячет только полосу. Без выбора (activeIndex = -1) события не
-  // перехватываются — Enter по-прежнему отправляет сообщение.
+  // Focus stays in the textarea; arrows move the active sticker.
   useImperativeHandle(ref, () => ({
     handleComposerKey: (event) => {
       if (!visible) return false;
+      if (floating && (event.shiftKey || event.ctrlKey || event.metaKey || event.altKey)) return false;
       if (event.key === 'Escape') {
         event.preventDefault();
         event.stopPropagation();
@@ -165,31 +175,32 @@ const ChatStickerSuggestions = memo(forwardRef(function ChatStickerSuggestions({
         return true;
       }
       if (event.key === 'ArrowUp') {
-        // Курсор уже на полосе — глушим, чтобы не прыгать в начало текста.
         event.preventDefault();
+        if (floating && selectedIndex >= columns) setActiveIndex(selectedIndex - columns);
         return true;
       }
       if (event.key === 'ArrowDown') {
         event.preventDefault();
-        setActiveIndex(-1);
+        const next = selectedIndex + columns;
+        setActiveIndex(floating && next < suggestions.length ? next : -1);
         return true;
       }
       if (event.key === 'Enter' || event.key === 'Tab') {
         event.preventDefault();
-        const sticker = suggestions[Math.min(activeIndex, suggestions.length - 1)];
+        const sticker = suggestions[selectedIndex];
         if (sticker) void sendSuggestion(sticker);
         return true;
       }
       return false;
     },
-  }), [visible, emojiToken, activeIndex, suggestions, sendSuggestion]);
+  }), [visible, floating, emojiToken, activeIndex, columns, selectedIndex, suggestions, sendSuggestion]);
 
   useEffect(() => {
     if (activeIndex < 0) return;
-    stripRef.current
+    listRef.current
       ?.querySelector('[data-suggestion-active="true"]')
       ?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
-  }, [activeIndex]);
+  }, [activeIndex, visible]);
 
   if (!visible) return null;
 
@@ -197,27 +208,43 @@ const ChatStickerSuggestions = memo(forwardRef(function ChatStickerSuggestions({
 
   return (
     <Box
-      ref={stripRef}
+      ref={listRef}
+      id={listId}
       data-testid="chat-sticker-suggestions"
       role="listbox"
       aria-label="Подходящие стикеры"
       sx={{
-        mt: compactMobile ? 0.8 : 1,
-        mb: 0.75,
-        display: 'flex',
-        alignItems: 'center',
-        gap: 0.4,
-        overflowX: 'auto',
-        overscrollBehaviorInline: 'contain',
-        scrollbarWidth: 'none',
-        '&::-webkit-scrollbar': { display: 'none' },
+        ...(floating ? {
+          position: 'absolute',
+          bottom: 'calc(100% + 4px)',
+          insetInlineStart: '12px',
+          zIndex: 1,
+          display: 'grid',
+          gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))`,
+          width: `min(calc(100% - 24px), ${columns * 64 + 10}px)`,
+          boxSizing: 'border-box',
+          maxHeight: 'min(216px, 40dvh)',
+          overflowY: 'auto',
+          overscrollBehavior: 'contain',
+          p: 0.5,
+        } : {
+          mt: compactMobile ? 0.8 : 1,
+          mb: 0.75,
+          display: 'flex',
+          alignItems: 'center',
+          gap: 0.4,
+          overflowX: 'auto',
+          overscrollBehaviorInline: 'contain',
+          scrollbarWidth: 'none',
+          '&::-webkit-scrollbar': { display: 'none' },
+          p: 0.4,
+        }),
         borderRadius: compactMobile ? 3 : 2,
         border: `1px solid ${ui.borderSoft || theme.palette.divider}`,
         bgcolor: alpha(ui.composerDockBg || ui.composerBg || theme.palette.background.paper, 0.96),
         boxShadow: theme.palette.mode === 'dark'
           ? '0 14px 32px rgba(0,0,0,0.28)'
           : '0 14px 32px rgba(15,23,42,0.14)',
-        p: 0.4,
       }}
     >
       {suggestions.map((sticker, index) => (
@@ -226,29 +253,32 @@ const ChatStickerSuggestions = memo(forwardRef(function ChatStickerSuggestions({
           component="button"
           type="button"
           role="option"
-          aria-selected={index === activeIndex}
-          data-suggestion-active={index === activeIndex ? 'true' : undefined}
+          id={listId ? `${listId}-${index}` : undefined}
+          aria-selected={index === selectedIndex}
+          data-suggestion-active={index === selectedIndex ? 'true' : undefined}
           aria-label={`Отправить стикер ${sticker.emoji || ''}`.trim()}
           tabIndex={-1}
           onMouseDown={(event) => event.preventDefault()}
           onClick={() => void sendSuggestion(sticker)}
           sx={{
-            width: BUTTON_SIZE,
-            height: BUTTON_SIZE,
+            width: floating ? '100%' : BUTTON_SIZE,
+            height: floating ? 64 : BUTTON_SIZE,
             flexShrink: 0,
             display: 'grid',
             placeItems: 'center',
             p: 0.2,
             border: 'none',
             borderRadius: 1.5,
-            bgcolor: index === activeIndex ? alpha(accent, 0.18) : 'transparent',
+            bgcolor: index === selectedIndex ? alpha(accent, 0.18) : 'transparent',
             cursor: 'pointer',
-            transition: 'background-color 100ms ease, transform 100ms ease',
             '&:hover': { bgcolor: alpha(accent, 0.1) },
-            '&:active': { transform: 'scale(0.94)' },
+            '@media (prefers-reduced-motion: no-preference)': {
+              transition: 'background-color 100ms ease, transform 100ms ease',
+              '&:active': { transform: 'scale(0.94)' },
+            },
           }}
         >
-          <ChatStickerThumbnail sticker={sticker} size={THUMB_SIZE} staticOnly />
+          <ChatStickerThumbnail sticker={sticker} size={floating ? 50 : THUMB_SIZE} staticOnly />
         </Box>
       ))}
     </Box>
