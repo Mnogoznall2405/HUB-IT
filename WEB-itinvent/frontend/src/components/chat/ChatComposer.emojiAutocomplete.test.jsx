@@ -19,7 +19,8 @@ import {
 vi.mock('emoji-picker-react', () => ({ default: () => null }));
 const agentAccessState = vi.hoisted(() => ({ current: { allowed: true, loading: false, error: false } }));
 vi.mock('./useAiAgentAccess', () => ({ default: () => agentAccessState.current }));
-vi.mock('../../api/chatStickers', () => ({
+vi.mock('../../api/chatStickers', async (importOriginal) => ({
+  ...await importOriginal(),
   chatStickersAPI: {
     listPacks: async () => ({ items: [] }),
     listFavorites: async () => ({ items: [] }),
