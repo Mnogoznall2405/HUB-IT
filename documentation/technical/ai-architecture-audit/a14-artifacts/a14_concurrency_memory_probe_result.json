@@ -1,5 +1,5 @@
 {
-  "database": "a14loadcc39ae1390",
+  "database": "a14load39ff802752",
   "articles": 5000,
   "content_chars_per_article": 6000,
   "operations_per_level": 96,
@@ -18,30 +18,30 @@
     "RSS memory delta includes allocator retention and is an upper-bound operational signal",
     "threaded single-process probe; multi-worker contention is not measured"
   ],
-  "json_seed_sec": 2.506,
-  "index_sync_sec": 22.299,
+  "json_seed_sec": 2.52,
+  "index_sync_sec": 22.516,
   "index_rows": {
     "documents": 5000,
     "chunks": 35000,
     "chunks_total_bytes": 75505664,
-    "documents_total_bytes": 5292032
+    "documents_total_bytes": 5259264
   },
   "memory": {
-    "rss_before_bytes": 306335744,
-    "rss_after_warm_bytes": 339173376,
-    "rss_delta_bytes": 32837632,
-    "rss_delta_mib": 31.316,
-    "cold_warm_lookup_ms": 570.455
+    "rss_before_bytes": 307838976,
+    "rss_after_warm_bytes": 338694144,
+    "rss_delta_bytes": 30855168,
+    "rss_delta_mib": 29.426,
+    "cold_warm_lookup_ms": 572.196
   },
   "retrieval_concurrency": [
     {
       "operations": 96,
-      "wall_sec": 18.362,
-      "throughput_ops_sec": 5.228,
-      "avg_ms": 191.241,
-      "p50_ms": 53.484,
-      "p95_ms": 499.684,
-      "max_ms": 507.405,
+      "wall_sec": 3.53,
+      "throughput_ops_sec": 27.197,
+      "avg_ms": 36.736,
+      "p50_ms": 56.113,
+      "p95_ms": 59.684,
+      "max_ms": 71.943,
       "concurrency": 1,
       "zero_result_operations": 9,
       "stage_counts": {
@@ -49,16 +49,63 @@
         "no_rows": 9,
         "strict": 28,
         "trgm": 9
+      },
+      "query_stats": {
+        "a14rarebeacon": {
+          "count": 19,
+          "avg_ms": 10.04,
+          "p95_ms": 11.615,
+          "max_ms": 11.629,
+          "stage_counts": {
+            "strict": 19
+          }
+        },
+        "zxqwnoitak": {
+          "count": 9,
+          "avg_ms": 13.726,
+          "p95_ms": 18.588,
+          "max_ms": 18.588,
+          "stage_counts": {
+            "no_rows": 9
+          }
+        },
+        "ИНВ-88123": {
+          "count": 9,
+          "avg_ms": 10.484,
+          "p95_ms": 12.673,
+          "max_ms": 12.673,
+          "stage_counts": {
+            "strict": 9
+          }
+        },
+        "как настроить сетевой диск и проверить права доступа": {
+          "count": 50,
+          "avg_ms": 58.198,
+          "p95_ms": 60.15,
+          "max_ms": 71.943,
+          "stage_counts": {
+            "bounded_or": 50
+          }
+        },
+        "падключение": {
+          "count": 9,
+          "avg_ms": 23.129,
+          "p95_ms": 29.878,
+          "max_ms": 29.878,
+          "stage_counts": {
+            "trgm": 9
+          }
+        }
       }
     },
     {
       "operations": 96,
-      "wall_sec": 5.127,
-      "throughput_ops_sec": 18.726,
-      "avg_ms": 200.09,
-      "p50_ms": 56.06,
-      "p95_ms": 504.412,
-      "max_ms": 509.596,
+      "wall_sec": 1.18,
+      "throughput_ops_sec": 81.332,
+      "avg_ms": 47.591,
+      "p50_ms": 59.893,
+      "p95_ms": 77.194,
+      "max_ms": 120.975,
       "concurrency": 4,
       "zero_result_operations": 9,
       "stage_counts": {
@@ -66,16 +113,63 @@
         "no_rows": 9,
         "strict": 28,
         "trgm": 9
+      },
+      "query_stats": {
+        "a14rarebeacon": {
+          "count": 19,
+          "avg_ms": 22.317,
+          "p95_ms": 27.676,
+          "max_ms": 29.033,
+          "stage_counts": {
+            "strict": 19
+          }
+        },
+        "zxqwnoitak": {
+          "count": 9,
+          "avg_ms": 20.042,
+          "p95_ms": 29.388,
+          "max_ms": 29.388,
+          "stage_counts": {
+            "no_rows": 9
+          }
+        },
+        "ИНВ-88123": {
+          "count": 9,
+          "avg_ms": 20.777,
+          "p95_ms": 35.834,
+          "max_ms": 35.834,
+          "stage_counts": {
+            "strict": 9
+          }
+        },
+        "как настроить сетевой диск и проверить права доступа": {
+          "count": 50,
+          "avg_ms": 70.02,
+          "p95_ms": 81.869,
+          "max_ms": 120.975,
+          "stage_counts": {
+            "bounded_or": 50
+          }
+        },
+        "падключение": {
+          "count": 9,
+          "avg_ms": 30.704,
+          "p95_ms": 36.222,
+          "max_ms": 36.222,
+          "stage_counts": {
+            "trgm": 9
+          }
+        }
       }
     },
     {
       "operations": 96,
-      "wall_sec": 2.123,
-      "throughput_ops_sec": 45.224,
-      "avg_ms": 152.745,
-      "p50_ms": 62.35,
-      "p95_ms": 521.323,
-      "max_ms": 543.271,
+      "wall_sec": 0.893,
+      "throughput_ops_sec": 107.451,
+      "avg_ms": 71.696,
+      "p50_ms": 81.999,
+      "p95_ms": 111.033,
+      "max_ms": 137.724,
       "concurrency": 8,
       "zero_result_operations": 9,
       "stage_counts": {
@@ -83,8 +177,55 @@
         "no_rows": 9,
         "strict": 28,
         "trgm": 9
+      },
+      "query_stats": {
+        "a14rarebeacon": {
+          "count": 19,
+          "avg_ms": 47.368,
+          "p95_ms": 81.782,
+          "max_ms": 95.865,
+          "stage_counts": {
+            "strict": 19
+          }
+        },
+        "zxqwnoitak": {
+          "count": 9,
+          "avg_ms": 30.297,
+          "p95_ms": 51.198,
+          "max_ms": 51.198,
+          "stage_counts": {
+            "no_rows": 9
+          }
+        },
+        "ИНВ-88123": {
+          "count": 9,
+          "avg_ms": 31.406,
+          "p95_ms": 41.02,
+          "max_ms": 41.02,
+          "stage_counts": {
+            "strict": 9
+          }
+        },
+        "как настроить сетевой диск и проверить права доступа": {
+          "count": 50,
+          "avg_ms": 96.929,
+          "p95_ms": 113.946,
+          "max_ms": 130.374,
+          "stage_counts": {
+            "bounded_or": 50
+          }
+        },
+        "падключение": {
+          "count": 9,
+          "avg_ms": 64.567,
+          "p95_ms": 137.724,
+          "max_ms": 137.724,
+          "stage_counts": {
+            "trgm": 9
+          }
+        }
       }
     }
   ],
-  "total_elapsed_sec": 75.539
+  "total_elapsed_sec": 55.758
 }

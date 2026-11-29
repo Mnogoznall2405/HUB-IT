@@ -158,8 +158,9 @@ def test_postgres_fts_statement_uses_index_matching_literals():
 
     assert "search_vector" in compiled
     assert "plainto_tsquery('russian', 'vpn access')" in compiled
-    assert "ts_rank(ai_kb_chunks.search_vector" in compiled
-    assert "plainto_tsquery('russian', 'vpn access'), 2)" in compiled
+    assert "ts_rank(ai_kb_chunks.search_vector, (SELECT plainto_tsquery" in compiled
+    assert compiled.count("(SELECT plainto_tsquery('russian', 'vpn access')") == 2
+    assert "@@ (SELECT plainto_tsquery('russian', 'vpn access')" in compiled
     assert "CAST(app.ai_kb_chunks.metadata_json AS JSONB) ->> 'category'" in compiled
     assert "visibility_scope" in compiled
     assert "LIMIT 3" in compiled

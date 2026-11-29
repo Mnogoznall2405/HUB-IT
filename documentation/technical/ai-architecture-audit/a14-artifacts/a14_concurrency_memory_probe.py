@@ -306,12 +306,16 @@ def main() -> int:
                 engine.dispose()
         except Exception:
             pass
-        try:
-            admin_execute(f'DROP DATABASE IF EXISTS "{DB_NAME}"')
-        except Exception as exc:
-            result["cleanup_warning"] = type(exc).__name__
+        keep_db = str(os.getenv("A14_LOAD_KEEP_DB") or "").strip() == "1"
+        if keep_db:
+            result["kept_database"] = DB_NAME
+        else:
+            try:
+                admin_execute(f'DROP DATABASE IF EXISTS "{DB_NAME}"')
+            except Exception as exc:
+                result["cleanup_warning"] = type(exc).__name__
 
-    out = Path(__file__).with_name("a14_concurrency_memory_probe_result.json")
+    out = Path(__file__).with_name(str(os.getenv("A14_LOAD_OUTPUT") or "a14_concurrency_memory_probe_result.json"))
     out.write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
     print(json.dumps(result, ensure_ascii=False, indent=2))
     return 0

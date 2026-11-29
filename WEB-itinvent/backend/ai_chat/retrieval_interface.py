@@ -379,7 +379,7 @@ class PostgresFtsAiKbRetrievalAdapter:
                 .limit(max_items)
             )
         elif mode == "strict":
-            ts_query = func.plainto_tsquery(_FTS_CONFIG, normalized_query)
+            ts_query = select(func.plainto_tsquery(_FTS_CONFIG, normalized_query)).scalar_subquery()
             rank = func.ts_rank(document, ts_query, 2).label("rank")
             statement = (
                 select(AppAiKbChunk, rank)
@@ -388,7 +388,7 @@ class PostgresFtsAiKbRetrievalAdapter:
                 .limit(max_items)
             )
         elif mode == "bounded_or":
-            ts_query = func.to_tsquery(_FTS_CONFIG, _coverage_tsquery_text(tokens))
+            ts_query = select(func.to_tsquery(_FTS_CONFIG, _coverage_tsquery_text(tokens))).scalar_subquery()
             rank = func.ts_rank(document, ts_query, 2).label("rank")
             statement = (
                 select(AppAiKbChunk, rank)
