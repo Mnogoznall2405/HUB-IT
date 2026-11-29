@@ -1,5 +1,8 @@
 # HUB Assistant — Hybrid Desktop execution (HUB Local Agent)
 
+> **OpenCode-first:** [AI_OPENCODE_INTEGRATION_ROADMAP.md](AI_OPENCODE_INTEGRATION_ROADMAP.md) определяет первичный локальный runtime и повторное использование UI. HY0–HY8 сохраняются как security/performance gates; OpenCode pilot с .NET tools — основной путь, legacy server — fallback.
+
+
 > **Уточнение владельца: Python запрещён.** [AI_DOTNET_LOCAL_AGENT_WORKSPACE.md](AI_DOTNET_LOCAL_AGENT_WORKSPACE.md) имеет приоритет: на рабочих станциях только одобренный .NET/native worker, никакого Python даже в упакованном EXE. PowerShell не инструмент ИИ. HY3 local Docling заменить .NET PDF/OCR/Office bake-off; Python-кандидаты только для разрешённого серверного контура. HY6 включает Microsoft Agent Framework/‌Semantic Kernel. Серверный Python scope требуется подтвердить. Отдельная вкладка «ИИ-агент» — предлагаемое UX решение, переиспользующее существующий backend.
 
 
