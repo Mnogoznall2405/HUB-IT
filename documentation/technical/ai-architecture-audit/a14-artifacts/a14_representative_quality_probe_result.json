@@ -1,0 +1,1431 @@
+{
+  "schema": "a14reqtest1bd214b92a",
+  "schema_dropped": true,
+  "corpus_articles": 45,
+  "cases": 45,
+  "repeats_per_case": 3,
+  "acceptance": {
+    "positive_hit_at_1_min": 0.95,
+    "positive_hit_at_3_min": 0.95,
+    "negative_false_positive_max": 0,
+    "critical_exact_hit_at_1_min": 1.0,
+    "declared_before_measurement": true
+  },
+  "postgres_hybrid": {
+    "metrics": {
+      "positive_cases": 40,
+      "negative_cases": 5,
+      "critical_exact_cases": 4,
+      "hit_at_1": 0.95,
+      "hit_at_3": 0.975,
+      "critical_exact_hit_at_1": 1.0,
+      "negative_false_positives": 0,
+      "by_group": {
+        "exact": {
+          "cases": 4,
+          "hit_at_1": 1.0,
+          "hit_at_3": 1.0
+        },
+        "morphology": {
+          "cases": 1,
+          "hit_at_1": 1.0,
+          "hit_at_3": 1.0
+        },
+        "natural": {
+          "cases": 33,
+          "hit_at_1": 1.0,
+          "hit_at_3": 1.0
+        },
+        "typo": {
+          "cases": 2,
+          "hit_at_1": 0.0,
+          "hit_at_3": 0.5
+        }
+      },
+      "avg_latency_ms": 8.187,
+      "p50_latency_ms": 5.648,
+      "p95_latency_ms": 30.946,
+      "acceptance_passed": true
+    },
+    "cases": [
+      {
+        "name": "vpn_setup_natural",
+        "query": "как настроить vpn для удаленной работы",
+        "expected": "vpn-setup",
+        "group": "natural",
+        "top_ids": [
+          "vpn-setup"
+        ],
+        "rank": 1,
+        "hit1": true,
+        "hit3": true,
+        "false_positive": false,
+        "p50_ms": 6.781
+      },
+      {
+        "name": "vpn_client_morphology",
+        "query": "не запускается впн клиент для удалённой работы",
+        "expected": "vpn-setup",
+        "group": "morphology",
+        "top_ids": [
+          "vpn-setup"
+        ],
+        "rank": 1,
+        "hit1": true,
+        "hit3": true,
+        "false_positive": false,
+        "p50_ms": 7.1
+      },
+      {
+        "name": "wifi_natural",
+        "query": "не подключается корпоративный wifi в офисе",
+        "expected": "wifi-office",
+        "group": "natural",
+        "top_ids": [
+          "wifi-office",
+          "wifi-dormitory"
+        ],
+        "rank": 1,
+        "hit1": true,
+        "hit3": true,
+        "false_positive": false,
+        "p50_ms": 6.277
+      },
+      {
+        "name": "typo_wifi",
+        "query": "падключение",
+        "expected": "wifi-office",
+        "group": "typo",
+        "top_ids": [
+          "add-network-printer",
+          "rdp-access",
+          "vpn-setup"
+        ],
+        "rank": null,
+        "hit1": false,
+        "hit3": false,
+        "false_positive": false,
+        "p50_ms": 15.105
+      },
+      {
+        "name": "vacation_form",
+        "query": "форма заявления на отпуск",
+        "expected": "vacation-form",
+        "group": "natural",
+        "top_ids": [
+          "vacation-form",
+          "vacation-policy"
+        ],
+        "rank": 1,
+        "hit1": true,
+        "hit3": true,
+        "false_positive": false,
+        "p50_ms": 3.983
+      },
+      {
+        "name": "cartridge_replace",
+        "query": "как заменить пустой картридж в принтере",
+        "expected": "cartridge-replacement",
+        "group": "natural",
+        "top_ids": [
+          "cartridge-replacement",
+          "cartridge-order",
+          "print-quality"
+        ],
+        "rank": 1,
+        "hit1": true,
+        "hit3": true,
+        "false_positive": false,
+        "p50_ms": 6.117
+      },
+      {
+        "name": "typo_cartridge",
+        "query": "картриджь",
+        "expected": "cartridge-replacement",
+        "group": "typo",
+        "top_ids": [
+          "cartridge-order",
+          "cartridge-replacement",
+          "print-quality"
+        ],
+        "rank": 2,
+        "hit1": false,
+        "hit3": true,
+        "false_positive": false,
+        "p50_ms": 4.831
+      },
+      {
+        "name": "pc_noise_cleaning",
+        "query": "компьютер шумит и перегревается от пыли",
+        "expected": "pc-cleaning",
+        "group": "natural",
+        "top_ids": [
+          "pc-cleaning"
+        ],
+        "rank": 1,
+        "hit1": true,
+        "hit3": true,
+        "false_positive": false,
+        "p50_ms": 7.228
+      },
+      {
+        "name": "account_locked",
+        "query": "учетная запись заблокирована после неверного пароля",
+        "expected": "account-unlock",
+        "group": "natural",
+        "top_ids": [
+          "account-unlock"
+        ],
+        "rank": 1,
+        "hit1": true,
+        "hit3": true,
+        "false_positive": false,
+        "p50_ms": 3.884
+      },
+      {
+        "name": "backup_fileserver",
+        "query": "где проверить резервные копии файлового сервера",
+        "expected": "backup-fileserver",
+        "group": "natural",
+        "top_ids": [
+          "backup-fileserver"
+        ],
+        "rank": 1,
+        "hit1": true,
+        "hit3": true,
+        "false_positive": false,
+        "p50_ms": 5.421
+      },
+      {
+        "name": "trueconf_camera",
+        "query": "камера не работает в trueconf перед совещанием",
+        "expected": "trueconf-camera",
+        "group": "natural",
+        "top_ids": [
+          "trueconf-camera"
+        ],
+        "rank": 1,
+        "hit1": true,
+        "hit3": true,
+        "false_positive": false,
+        "p50_ms": 3.863
+      },
+      {
+        "name": "network_drive_rights",
+        "query": "как настроить сетевую папку отдела и проверить права",
+        "expected": "network-drive-access",
+        "group": "natural",
+        "top_ids": [
+          "network-drive-access"
+        ],
+        "rank": 1,
+        "hit1": true,
+        "hit3": true,
+        "false_positive": false,
+        "p50_ms": 7.078
+      },
+      {
+        "name": "error_code_access",
+        "query": "0x80070005",
+        "expected": "network-drive-access",
+        "group": "exact",
+        "critical_exact": true,
+        "top_ids": [
+          "network-drive-access"
+        ],
+        "rank": 1,
+        "hit1": true,
+        "hit3": true,
+        "false_positive": false,
+        "p50_ms": 5.648
+      },
+      {
+        "name": "inventory_hyphen",
+        "query": "ИНВ-88123",
+        "expected": "equipment-move",
+        "group": "exact",
+        "critical_exact": true,
+        "top_ids": [
+          "equipment-move"
+        ],
+        "rank": 1,
+        "hit1": true,
+        "hit3": true,
+        "false_positive": false,
+        "p50_ms": 4.891
+      },
+      {
+        "name": "inventory_numeric",
+        "query": "88123",
+        "expected": "equipment-move",
+        "group": "exact",
+        "critical_exact": true,
+        "top_ids": [
+          "equipment-move"
+        ],
+        "rank": 1,
+        "hit1": true,
+        "hit3": true,
+        "false_positive": false,
+        "p50_ms": 8.164
+      },
+      {
+        "name": "inventory_writeoff",
+        "query": "ИНВ-88124",
+        "expected": "equipment-writeoff",
+        "group": "exact",
+        "critical_exact": true,
+        "top_ids": [
+          "equipment-writeoff"
+        ],
+        "rank": 1,
+        "hit1": true,
+        "hit3": true,
+        "false_positive": false,
+        "p50_ms": 4.17
+      },
+      {
+        "name": "antivirus_update",
+        "query": "антивирус не обновляет базы",
+        "expected": "antivirus-update",
+        "group": "natural",
+        "top_ids": [
+          "antivirus-update"
+        ],
+        "rank": 1,
+        "hit1": true,
+        "hit3": true,
+        "false_positive": false,
+        "p50_ms": 3.71
+      },
+      {
+        "name": "monitoring_alert",
+        "query": "что делать с предупреждением мониторинга",
+        "expected": "monitoring-alert",
+        "group": "natural",
+        "top_ids": [
+          "monitoring-alert"
+        ],
+        "rank": 1,
+        "hit1": true,
+        "hit3": true,
+        "false_positive": false,
+        "p50_ms": 5.727
+      },
+      {
+        "name": "new_workplace",
+        "query": "подготовить рабочее место нового сотрудника",
+        "expected": "new-workplace",
+        "group": "natural",
+        "top_ids": [
+          "new-workplace"
+        ],
+        "rank": 1,
+        "hit1": true,
+        "hit3": true,
+        "false_positive": false,
+        "p50_ms": 5.376
+      },
+      {
+        "name": "outlook_profile",
+        "query": "создать почтовый профиль outlook после переезда",
+        "expected": "outlook-profile",
+        "group": "natural",
+        "top_ids": [
+          "outlook-profile"
+        ],
+        "rank": 1,
+        "hit1": true,
+        "hit3": true,
+        "false_positive": false,
+        "p50_ms": 3.722
+      },
+      {
+        "name": "print_quality",
+        "query": "бледная печать и полосы на странице",
+        "expected": "print-quality",
+        "group": "natural",
+        "top_ids": [
+          "print-quality"
+        ],
+        "rank": 1,
+        "hit1": true,
+        "hit3": true,
+        "false_positive": false,
+        "p50_ms": 3.383
+      },
+      {
+        "name": "shared_mailbox",
+        "query": "подключить общий почтовый ящик сотруднику",
+        "expected": "shared-mailbox",
+        "group": "natural",
+        "top_ids": [
+          "shared-mailbox"
+        ],
+        "rank": 1,
+        "hit1": true,
+        "hit3": true,
+        "false_positive": false,
+        "p50_ms": 6.389
+      },
+      {
+        "name": "vpn_certificate",
+        "query": "истек сертификат vpn что делать",
+        "expected": "vpn-certificate",
+        "group": "natural",
+        "top_ids": [
+          "vpn-certificate",
+          "vpn-setup"
+        ],
+        "rank": 1,
+        "hit1": true,
+        "hit3": true,
+        "false_positive": false,
+        "p50_ms": 6.382
+      },
+      {
+        "name": "bitlocker_recovery",
+        "query": "где найти recovery key bitlocker",
+        "expected": "bitlocker-key",
+        "group": "natural",
+        "top_ids": [
+          "bitlocker-key"
+        ],
+        "rank": 1,
+        "hit1": true,
+        "hit3": true,
+        "false_positive": false,
+        "p50_ms": 3.412
+      },
+      {
+        "name": "docking_monitors",
+        "query": "док станция не видит мониторы ноутбука",
+        "expected": "dockingstation",
+        "group": "natural",
+        "top_ids": [
+          "dockingstation"
+        ],
+        "rank": 1,
+        "hit1": true,
+        "hit3": true,
+        "false_positive": false,
+        "p50_ms": 3.891
+      },
+      {
+        "name": "disk_space",
+        "query": "на компьютере закончилось место на системном диске",
+        "expected": "disk-space",
+        "group": "natural",
+        "top_ids": [
+          "disk-space"
+        ],
+        "rank": 1,
+        "hit1": true,
+        "hit3": true,
+        "false_positive": false,
+        "p50_ms": 6.279
+      },
+      {
+        "name": "outlook_cache",
+        "query": "когда очищать локальный кэш outlook",
+        "expected": "outlook-cache",
+        "group": "natural",
+        "top_ids": [
+          "outlook-cache"
+        ],
+        "rank": 1,
+        "hit1": true,
+        "hit3": true,
+        "false_positive": false,
+        "p50_ms": 5.782
+      },
+      {
+        "name": "mfp_scan",
+        "query": "настроить сканирование на мфу в папку пользователя",
+        "expected": "mfp-scan",
+        "group": "natural",
+        "top_ids": [
+          "mfp-scan"
+        ],
+        "rank": 1,
+        "hit1": true,
+        "hit3": true,
+        "false_positive": false,
+        "p50_ms": 5.99
+      },
+      {
+        "name": "add_printer",
+        "query": "добавить сетевой принтер отдела",
+        "expected": "add-network-printer",
+        "group": "natural",
+        "top_ids": [
+          "add-network-printer",
+          "network-drive-access",
+          "printer-offline"
+        ],
+        "rank": 1,
+        "hit1": true,
+        "hit3": true,
+        "false_positive": false,
+        "p50_ms": 5.585
+      },
+      {
+        "name": "rdp_access",
+        "query": "как запросить rdp доступ к рабочему компьютеру",
+        "expected": "rdp-access",
+        "group": "natural",
+        "top_ids": [
+          "rdp-access"
+        ],
+        "rank": 1,
+        "hit1": true,
+        "hit3": true,
+        "false_positive": false,
+        "p50_ms": 4.549
+      },
+      {
+        "name": "slow_internet",
+        "query": "медленно работает интернет на рабочем месте",
+        "expected": "slow-internet",
+        "group": "natural",
+        "top_ids": [
+          "slow-internet"
+        ],
+        "rank": 1,
+        "hit1": true,
+        "hit3": true,
+        "false_positive": false,
+        "p50_ms": 5.612
+      },
+      {
+        "name": "ip_conflict",
+        "query": "windows сообщает о конфликте ip адресов",
+        "expected": "ip-conflict",
+        "group": "natural",
+        "top_ids": [
+          "ip-conflict",
+          "printer-offline"
+        ],
+        "rank": 1,
+        "hit1": true,
+        "hit3": true,
+        "false_positive": false,
+        "p50_ms": 5.662
+      },
+      {
+        "name": "dns_resolution",
+        "query": "не резолвятся имена серверов dns",
+        "expected": "dns-resolution",
+        "group": "natural",
+        "top_ids": [
+          "dns-resolution"
+        ],
+        "rank": 1,
+        "hit1": true,
+        "hit3": true,
+        "false_positive": false,
+        "p50_ms": 3.8
+      },
+      {
+        "name": "dhcp_lease",
+        "query": "компьютер не получает адрес dhcp",
+        "expected": "dhcp-lease",
+        "group": "natural",
+        "top_ids": [
+          "dhcp-lease"
+        ],
+        "rank": 1,
+        "hit1": true,
+        "hit3": true,
+        "false_positive": false,
+        "p50_ms": 3.34
+      },
+      {
+        "name": "software_install",
+        "query": "как запросить установку разрешенного приложения",
+        "expected": "software-install",
+        "group": "natural",
+        "top_ids": [
+          "software-install",
+          "trueconf-camera"
+        ],
+        "rank": 1,
+        "hit1": true,
+        "hit3": true,
+        "false_positive": false,
+        "p50_ms": 5.717
+      },
+      {
+        "name": "license_renewal",
+        "query": "продлить лицензию корпоративного приложения",
+        "expected": "license-renewal",
+        "group": "natural",
+        "top_ids": [
+          "license-renewal",
+          "mobile-mail"
+        ],
+        "rank": 1,
+        "hit1": true,
+        "hit3": true,
+        "false_positive": false,
+        "p50_ms": 5.585
+      },
+      {
+        "name": "monitor_no_signal",
+        "query": "монитор пишет нет сигнала",
+        "expected": "monitor-no-signal",
+        "group": "natural",
+        "top_ids": [
+          "monitor-no-signal"
+        ],
+        "rank": 1,
+        "hit1": true,
+        "hit3": true,
+        "false_positive": false,
+        "p50_ms": 5.633
+      },
+      {
+        "name": "keyboard_replace",
+        "query": "заменить неисправную клавиатуру",
+        "expected": "keyboard-replace",
+        "group": "natural",
+        "top_ids": [
+          "keyboard-replace"
+        ],
+        "rank": 1,
+        "hit1": true,
+        "hit3": true,
+        "false_positive": false,
+        "p50_ms": 3.782
+      },
+      {
+        "name": "laptop_battery",
+        "query": "ноутбук быстро разряжается",
+        "expected": "laptop-battery",
+        "group": "natural",
+        "top_ids": [
+          "laptop-battery"
+        ],
+        "rank": 1,
+        "hit1": true,
+        "hit3": true,
+        "false_positive": false,
+        "p50_ms": 3.375
+      },
+      {
+        "name": "mobile_mail",
+        "query": "настроить корпоративную почту на телефоне",
+        "expected": "mobile-mail",
+        "group": "natural",
+        "top_ids": [
+          "mobile-mail",
+          "outlook-profile"
+        ],
+        "rank": 1,
+        "hit1": true,
+        "hit3": true,
+        "false_positive": false,
+        "p50_ms": 5.73
+      },
+      {
+        "name": "negative_gibberish",
+        "query": "zxqwnoitak",
+        "expected": null,
+        "group": "negative",
+        "top_ids": [],
+        "rank": null,
+        "hit1": false,
+        "hit3": false,
+        "false_positive": false,
+        "p50_ms": 14.681
+      },
+      {
+        "name": "negative_offdomain",
+        "query": "как испечь хлеб в домашней духовке",
+        "expected": null,
+        "group": "negative",
+        "top_ids": [],
+        "rank": null,
+        "hit1": false,
+        "hit3": false,
+        "false_positive": false,
+        "p50_ms": 35.801
+      },
+      {
+        "name": "negative_astronomy",
+        "query": "телескоп для наблюдения за марсом",
+        "expected": null,
+        "group": "negative",
+        "top_ids": [],
+        "rank": null,
+        "hit1": false,
+        "hit3": false,
+        "false_positive": false,
+        "p50_ms": 29.942
+      },
+      {
+        "name": "negative_finance",
+        "query": "личный кредит в банке без справок",
+        "expected": null,
+        "group": "negative",
+        "top_ids": [],
+        "rank": null,
+        "hit1": false,
+        "hit3": false,
+        "false_positive": false,
+        "p50_ms": 35.757
+      },
+      {
+        "name": "negative_random",
+        "query": "qwfp zvbn lmno",
+        "expected": null,
+        "group": "negative",
+        "top_ids": [],
+        "rank": null,
+        "hit1": false,
+        "hit3": false,
+        "false_positive": false,
+        "p50_ms": 27.632
+      }
+    ]
+  },
+  "python_fallback": {
+    "metrics": {
+      "positive_cases": 40,
+      "negative_cases": 5,
+      "critical_exact_cases": 4,
+      "hit_at_1": 0.85,
+      "hit_at_3": 0.95,
+      "critical_exact_hit_at_1": 0.75,
+      "negative_false_positives": 3,
+      "by_group": {
+        "exact": {
+          "cases": 4,
+          "hit_at_1": 0.75,
+          "hit_at_3": 1.0
+        },
+        "morphology": {
+          "cases": 1,
+          "hit_at_1": 1.0,
+          "hit_at_3": 1.0
+        },
+        "natural": {
+          "cases": 33,
+          "hit_at_1": 0.9091,
+          "hit_at_3": 1.0
+        },
+        "typo": {
+          "cases": 2,
+          "hit_at_1": 0.0,
+          "hit_at_3": 0.0
+        }
+      },
+      "avg_latency_ms": 2.389,
+      "p50_latency_ms": 2.387,
+      "p95_latency_ms": 2.64,
+      "acceptance_passed": false
+    },
+    "cases": [
+      {
+        "name": "vpn_setup_natural",
+        "query": "как настроить vpn для удаленной работы",
+        "expected": "vpn-setup",
+        "group": "natural",
+        "top_ids": [
+          "vpn-setup",
+          "vpn-certificate",
+          "vpn-linux"
+        ],
+        "rank": 1,
+        "hit1": true,
+        "hit3": true,
+        "false_positive": false,
+        "p50_ms": 3.051
+      },
+      {
+        "name": "vpn_client_morphology",
+        "query": "не запускается впн клиент для удалённой работы",
+        "expected": "vpn-setup",
+        "group": "morphology",
+        "top_ids": [
+          "vpn-setup",
+          "wifi-guest",
+          "vpn-linux"
+        ],
+        "rank": 1,
+        "hit1": true,
+        "hit3": true,
+        "false_positive": false,
+        "p50_ms": 2.766
+      },
+      {
+        "name": "wifi_natural",
+        "query": "не подключается корпоративный wifi в офисе",
+        "expected": "wifi-office",
+        "group": "natural",
+        "top_ids": [
+          "wifi-dormitory",
+          "wifi-office",
+          "wifi-guest"
+        ],
+        "rank": 2,
+        "hit1": false,
+        "hit3": true,
+        "false_positive": false,
+        "p50_ms": 2.369
+      },
+      {
+        "name": "typo_wifi",
+        "query": "падключение",
+        "expected": "wifi-office",
+        "group": "typo",
+        "top_ids": [],
+        "rank": null,
+        "hit1": false,
+        "hit3": false,
+        "false_positive": false,
+        "p50_ms": 2.046
+      },
+      {
+        "name": "vacation_form",
+        "query": "форма заявления на отпуск",
+        "expected": "vacation-form",
+        "group": "natural",
+        "top_ids": [
+          "vacation-form",
+          "vacation-policy",
+          "vpn-linux"
+        ],
+        "rank": 1,
+        "hit1": true,
+        "hit3": true,
+        "false_positive": false,
+        "p50_ms": 2.271
+      },
+      {
+        "name": "cartridge_replace",
+        "query": "как заменить пустой картридж в принтере",
+        "expected": "cartridge-replacement",
+        "group": "natural",
+        "top_ids": [
+          "cartridge-replacement",
+          "cartridge-order",
+          "phishing-report"
+        ],
+        "rank": 1,
+        "hit1": true,
+        "hit3": true,
+        "false_positive": false,
+        "p50_ms": 2.417
+      },
+      {
+        "name": "typo_cartridge",
+        "query": "картриджь",
+        "expected": "cartridge-replacement",
+        "group": "typo",
+        "top_ids": [],
+        "rank": null,
+        "hit1": false,
+        "hit3": false,
+        "false_positive": false,
+        "p50_ms": 2.03
+      },
+      {
+        "name": "pc_noise_cleaning",
+        "query": "компьютер шумит и перегревается от пыли",
+        "expected": "pc-cleaning",
+        "group": "natural",
+        "top_ids": [
+          "pc-cleaning",
+          "dhcp-lease",
+          "disk-space"
+        ],
+        "rank": 1,
+        "hit1": true,
+        "hit3": true,
+        "false_positive": false,
+        "p50_ms": 2.496
+      },
+      {
+        "name": "account_locked",
+        "query": "учетная запись заблокирована после неверного пароля",
+        "expected": "account-unlock",
+        "group": "natural",
+        "top_ids": [
+          "account-unlock",
+          "password-policy",
+          "portal-access"
+        ],
+        "rank": 1,
+        "hit1": true,
+        "hit3": true,
+        "false_positive": false,
+        "p50_ms": 2.594
+      },
+      {
+        "name": "backup_fileserver",
+        "query": "где проверить резервные копии файлового сервера",
+        "expected": "backup-fileserver",
+        "group": "natural",
+        "top_ids": [
+          "backup-fileserver",
+          "network-drive-access",
+          "printer-offline"
+        ],
+        "rank": 1,
+        "hit1": true,
+        "hit3": true,
+        "false_positive": false,
+        "p50_ms": 2.478
+      },
+      {
+        "name": "trueconf_camera",
+        "query": "камера не работает в trueconf перед совещанием",
+        "expected": "trueconf-camera",
+        "group": "natural",
+        "top_ids": [
+          "trueconf-camera",
+          "vpn-linux",
+          "vacation-form"
+        ],
+        "rank": 1,
+        "hit1": true,
+        "hit3": true,
+        "false_positive": false,
+        "p50_ms": 2.452
+      },
+      {
+        "name": "network_drive_rights",
+        "query": "как настроить сетевую папку отдела и проверить права",
+        "expected": "network-drive-access",
+        "group": "natural",
+        "top_ids": [
+          "network-drive-access",
+          "phishing-report",
+          "add-network-printer"
+        ],
+        "rank": 1,
+        "hit1": true,
+        "hit3": true,
+        "false_positive": false,
+        "p50_ms": 2.574
+      },
+      {
+        "name": "error_code_access",
+        "query": "0x80070005",
+        "expected": "network-drive-access",
+        "group": "exact",
+        "critical_exact": true,
+        "top_ids": [
+          "network-drive-access"
+        ],
+        "rank": 1,
+        "hit1": true,
+        "hit3": true,
+        "false_positive": false,
+        "p50_ms": 2.073
+      },
+      {
+        "name": "inventory_hyphen",
+        "query": "ИНВ-88123",
+        "expected": "equipment-move",
+        "group": "exact",
+        "critical_exact": true,
+        "top_ids": [
+          "equipment-move",
+          "reserve-equipment",
+          "equipment-writeoff"
+        ],
+        "rank": 1,
+        "hit1": true,
+        "hit3": true,
+        "false_positive": false,
+        "p50_ms": 2.279
+      },
+      {
+        "name": "inventory_numeric",
+        "query": "88123",
+        "expected": "equipment-move",
+        "group": "exact",
+        "critical_exact": true,
+        "top_ids": [
+          "equipment-move",
+          "reserve-equipment"
+        ],
+        "rank": 1,
+        "hit1": true,
+        "hit3": true,
+        "false_positive": false,
+        "p50_ms": 2.147
+      },
+      {
+        "name": "inventory_writeoff",
+        "query": "ИНВ-88124",
+        "expected": "equipment-writeoff",
+        "group": "exact",
+        "critical_exact": true,
+        "top_ids": [
+          "equipment-move",
+          "equipment-writeoff",
+          "reserve-equipment"
+        ],
+        "rank": 2,
+        "hit1": false,
+        "hit3": true,
+        "false_positive": false,
+        "p50_ms": 2.255
+      },
+      {
+        "name": "antivirus_update",
+        "query": "антивирус не обновляет базы",
+        "expected": "antivirus-update",
+        "group": "natural",
+        "top_ids": [
+          "antivirus-update"
+        ],
+        "rank": 1,
+        "hit1": true,
+        "hit3": true,
+        "false_positive": false,
+        "p50_ms": 2.191
+      },
+      {
+        "name": "monitoring_alert",
+        "query": "что делать с предупреждением мониторинга",
+        "expected": "monitoring-alert",
+        "group": "natural",
+        "top_ids": [
+          "monitoring-alert",
+          "outlook-profile",
+          "shared-mailbox"
+        ],
+        "rank": 1,
+        "hit1": true,
+        "hit3": true,
+        "false_positive": false,
+        "p50_ms": 2.462
+      },
+      {
+        "name": "new_workplace",
+        "query": "подготовить рабочее место нового сотрудника",
+        "expected": "new-workplace",
+        "group": "natural",
+        "top_ids": [
+          "new-workplace",
+          "cartridge-replacement",
+          "equipment-move"
+        ],
+        "rank": 1,
+        "hit1": true,
+        "hit3": true,
+        "false_positive": false,
+        "p50_ms": 2.349
+      },
+      {
+        "name": "outlook_profile",
+        "query": "создать почтовый профиль outlook после переезда",
+        "expected": "outlook-profile",
+        "group": "natural",
+        "top_ids": [
+          "outlook-profile",
+          "outlook-cache",
+          "account-unlock"
+        ],
+        "rank": 1,
+        "hit1": true,
+        "hit3": true,
+        "false_positive": false,
+        "p50_ms": 2.606
+      },
+      {
+        "name": "print_quality",
+        "query": "бледная печать и полосы на странице",
+        "expected": "print-quality",
+        "group": "natural",
+        "top_ids": [
+          "print-quality"
+        ],
+        "rank": 1,
+        "hit1": true,
+        "hit3": true,
+        "false_positive": false,
+        "p50_ms": 2.213
+      },
+      {
+        "name": "shared_mailbox",
+        "query": "подключить общий почтовый ящик сотруднику",
+        "expected": "shared-mailbox",
+        "group": "natural",
+        "top_ids": [
+          "shared-mailbox",
+          "outlook-profile"
+        ],
+        "rank": 1,
+        "hit1": true,
+        "hit3": true,
+        "false_positive": false,
+        "p50_ms": 2.312
+      },
+      {
+        "name": "vpn_certificate",
+        "query": "истек сертификат vpn что делать",
+        "expected": "vpn-certificate",
+        "group": "natural",
+        "top_ids": [
+          "vpn-certificate",
+          "vpn-setup",
+          "outlook-profile"
+        ],
+        "rank": 1,
+        "hit1": true,
+        "hit3": true,
+        "false_positive": false,
+        "p50_ms": 2.491
+      },
+      {
+        "name": "bitlocker_recovery",
+        "query": "где найти recovery key bitlocker",
+        "expected": "bitlocker-key",
+        "group": "natural",
+        "top_ids": [
+          "bitlocker-key",
+          "backup-fileserver"
+        ],
+        "rank": 1,
+        "hit1": true,
+        "hit3": true,
+        "false_positive": false,
+        "p50_ms": 2.302
+      },
+      {
+        "name": "docking_monitors",
+        "query": "док станция не видит мониторы ноутбука",
+        "expected": "dockingstation",
+        "group": "natural",
+        "top_ids": [
+          "dockingstation",
+          "wifi-office",
+          "wifi-guest"
+        ],
+        "rank": 1,
+        "hit1": true,
+        "hit3": true,
+        "false_positive": false,
+        "p50_ms": 2.425
+      },
+      {
+        "name": "disk_space",
+        "query": "на компьютере закончилось место на системном диске",
+        "expected": "disk-space",
+        "group": "natural",
+        "top_ids": [
+          "disk-space",
+          "new-workplace",
+          "keyboard-replace"
+        ],
+        "rank": 1,
+        "hit1": true,
+        "hit3": true,
+        "false_positive": false,
+        "p50_ms": 2.479
+      },
+      {
+        "name": "outlook_cache",
+        "query": "когда очищать локальный кэш outlook",
+        "expected": "outlook-cache",
+        "group": "natural",
+        "top_ids": [
+          "outlook-cache",
+          "outlook-profile",
+          "vacation-policy"
+        ],
+        "rank": 1,
+        "hit1": true,
+        "hit3": true,
+        "false_positive": false,
+        "p50_ms": 2.415
+      },
+      {
+        "name": "mfp_scan",
+        "query": "настроить сканирование на мфу в папку пользователя",
+        "expected": "mfp-scan",
+        "group": "natural",
+        "top_ids": [
+          "mfp-scan",
+          "network-drive-access",
+          "wifi-office"
+        ],
+        "rank": 1,
+        "hit1": true,
+        "hit3": true,
+        "false_positive": false,
+        "p50_ms": 2.41
+      },
+      {
+        "name": "add_printer",
+        "query": "добавить сетевой принтер отдела",
+        "expected": "add-network-printer",
+        "group": "natural",
+        "top_ids": [
+          "network-drive-access",
+          "printer-offline",
+          "add-network-printer"
+        ],
+        "rank": 3,
+        "hit1": false,
+        "hit3": true,
+        "false_positive": false,
+        "p50_ms": 2.459
+      },
+      {
+        "name": "rdp_access",
+        "query": "как запросить rdp доступ к рабочему компьютеру",
+        "expected": "rdp-access",
+        "group": "natural",
+        "top_ids": [
+          "rdp-access",
+          "network-drive-access",
+          "portal-access"
+        ],
+        "rank": 1,
+        "hit1": true,
+        "hit3": true,
+        "false_positive": false,
+        "p50_ms": 2.565
+      },
+      {
+        "name": "slow_internet",
+        "query": "медленно работает интернет на рабочем месте",
+        "expected": "slow-internet",
+        "group": "natural",
+        "top_ids": [
+          "slow-internet",
+          "trueconf-camera"
+        ],
+        "rank": 1,
+        "hit1": true,
+        "hit3": true,
+        "false_positive": false,
+        "p50_ms": 2.332
+      },
+      {
+        "name": "ip_conflict",
+        "query": "windows сообщает о конфликте ip адресов",
+        "expected": "ip-conflict",
+        "group": "natural",
+        "top_ids": [
+          "ip-conflict",
+          "vpn-certificate",
+          "printer-offline"
+        ],
+        "rank": 1,
+        "hit1": true,
+        "hit3": true,
+        "false_positive": false,
+        "p50_ms": 2.298
+      },
+      {
+        "name": "dns_resolution",
+        "query": "не резолвятся имена серверов dns",
+        "expected": "dns-resolution",
+        "group": "natural",
+        "top_ids": [
+          "dns-resolution"
+        ],
+        "rank": 1,
+        "hit1": true,
+        "hit3": true,
+        "false_positive": false,
+        "p50_ms": 2.231
+      },
+      {
+        "name": "dhcp_lease",
+        "query": "компьютер не получает адрес dhcp",
+        "expected": "dhcp-lease",
+        "group": "natural",
+        "top_ids": [
+          "dhcp-lease",
+          "ip-conflict",
+          "pc-cleaning"
+        ],
+        "rank": 1,
+        "hit1": true,
+        "hit3": true,
+        "false_positive": false,
+        "p50_ms": 2.588
+      },
+      {
+        "name": "software_install",
+        "query": "как запросить установку разрешенного приложения",
+        "expected": "software-install",
+        "group": "natural",
+        "top_ids": [
+          "phishing-report",
+          "license-renewal",
+          "software-install"
+        ],
+        "rank": 3,
+        "hit1": false,
+        "hit3": true,
+        "false_positive": false,
+        "p50_ms": 2.541
+      },
+      {
+        "name": "license_renewal",
+        "query": "продлить лицензию корпоративного приложения",
+        "expected": "license-renewal",
+        "group": "natural",
+        "top_ids": [
+          "license-renewal",
+          "vpn-setup",
+          "trueconf-camera"
+        ],
+        "rank": 1,
+        "hit1": true,
+        "hit3": true,
+        "false_positive": false,
+        "p50_ms": 2.349
+      },
+      {
+        "name": "monitor_no_signal",
+        "query": "монитор пишет нет сигнала",
+        "expected": "monitor-no-signal",
+        "group": "natural",
+        "top_ids": [
+          "monitor-no-signal",
+          "monitoring-alert",
+          "dockingstation"
+        ],
+        "rank": 1,
+        "hit1": true,
+        "hit3": true,
+        "false_positive": false,
+        "p50_ms": 2.478
+      },
+      {
+        "name": "keyboard_replace",
+        "query": "заменить неисправную клавиатуру",
+        "expected": "keyboard-replace",
+        "group": "natural",
+        "top_ids": [
+          "keyboard-replace"
+        ],
+        "rank": 1,
+        "hit1": true,
+        "hit3": true,
+        "false_positive": false,
+        "p50_ms": 2.224
+      },
+      {
+        "name": "laptop_battery",
+        "query": "ноутбук быстро разряжается",
+        "expected": "laptop-battery",
+        "group": "natural",
+        "top_ids": [
+          "laptop-battery",
+          "wifi-office",
+          "dockingstation"
+        ],
+        "rank": 1,
+        "hit1": true,
+        "hit3": true,
+        "false_positive": false,
+        "p50_ms": 2.343
+      },
+      {
+        "name": "mobile_mail",
+        "query": "настроить корпоративную почту на телефоне",
+        "expected": "mobile-mail",
+        "group": "natural",
+        "top_ids": [
+          "mobile-mail",
+          "wifi-office",
+          "new-workplace"
+        ],
+        "rank": 1,
+        "hit1": true,
+        "hit3": true,
+        "false_positive": false,
+        "p50_ms": 2.336
+      },
+      {
+        "name": "negative_gibberish",
+        "query": "zxqwnoitak",
+        "expected": null,
+        "group": "negative",
+        "top_ids": [],
+        "rank": null,
+        "hit1": false,
+        "hit3": false,
+        "false_positive": false,
+        "p50_ms": 2.052
+      },
+      {
+        "name": "negative_offdomain",
+        "query": "как испечь хлеб в домашней духовке",
+        "expected": null,
+        "group": "negative",
+        "top_ids": [
+          "phishing-report",
+          "vacation-policy",
+          "cartridge-order"
+        ],
+        "rank": null,
+        "hit1": false,
+        "hit3": false,
+        "false_positive": true,
+        "p50_ms": 2.442
+      },
+      {
+        "name": "negative_astronomy",
+        "query": "телескоп для наблюдения за марсом",
+        "expected": null,
+        "group": "negative",
+        "top_ids": [
+          "wifi-guest",
+          "vpn-setup",
+          "vpn-linux"
+        ],
+        "rank": null,
+        "hit1": false,
+        "hit3": false,
+        "false_positive": true,
+        "p50_ms": 2.416
+      },
+      {
+        "name": "negative_finance",
+        "query": "личный кредит в банке без справок",
+        "expected": null,
+        "group": "negative",
+        "top_ids": [
+          "phishing-report",
+          "vpn-linux",
+          "cartridge-replacement"
+        ],
+        "rank": null,
+        "hit1": false,
+        "hit3": false,
+        "false_positive": true,
+        "p50_ms": 2.482
+      },
+      {
+        "name": "negative_random",
+        "query": "qwfp zvbn lmno",
+        "expected": null,
+        "group": "negative",
+        "top_ids": [],
+        "rank": null,
+        "hit1": false,
+        "hit3": false,
+        "false_positive": false,
+        "p50_ms": 2.123
+      }
+    ]
+  },
+  "limits": [
+    "curated synthetic corpus, not production data",
+    "same-agent curation rather than independent human annotation",
+    "small single-chunk articles; quality evidence only, not capacity evidence",
+    "acceptance criteria declared in source before execution"
+  ]
+}
