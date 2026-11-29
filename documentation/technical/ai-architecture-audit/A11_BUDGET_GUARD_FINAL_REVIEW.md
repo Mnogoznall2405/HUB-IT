@@ -4,14 +4,14 @@ Date: 2026-11-29. Scope: PR #105 benchmark spending guard through `416ce05f`. No
 
 ## Verdict
 
-The first approved `--jev 0` benchmark arm is materially safer than the initial logical-call guard, but the guard is still not a direct currency guarantee. It is a conservative process-local token/physical-call control for synchronous OpenAI-compatible completion calls. Paid execution remains blocked on owner approval and final exact-SHA review.
+The first approved `--jev 0` benchmark arm is materially safer; optional JEV-enabled measurement now also has physical System One budget enforcement than the initial logical-call guard, but the guard is still not a direct currency guarantee. It is a conservative process-local token/physical-call control for synchronous OpenAI-compatible completion calls. Paid execution remains blocked on owner approval and final exact-SHA review.
 
 ## Confirmed remediations
 
 - Physical `chat.completions.create` interception covers shared-client retries, schema fallback, streaming/plain fallback, memory/planner/summarizer, and vision/text paths using that SDK method.
 - Missing/zero usage is conservatively charged instead of becoming free.
 - Streaming usage is reconciled after consumption; interrupted streams retain full reservation.
-- JEV is outside the guard and paid `--jev 1` is refused.
+- JEV/System One raw HTTP attempts are included in the same guard without double-counting OpenAI SDK calls; paid `--jev 1` is technically budgeted, though the first approved arm remains `--jev 0` pending routing-quality decision.
 - Input/output/call caps are mandatory for paid runs.
 - `--set AI_JEV_ROUTING=1` and provider/model/credential/URL overrides are refused.
 - Inherited provider credentials are scrubbed; explicit readable `--env` is required.

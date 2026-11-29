@@ -81,7 +81,7 @@ _parser.add_argument("--max-input-tokens", type=int, default=0,
 _parser.add_argument("--max-output-tokens", type=int, default=0,
                      help="approved paid benchmark output-token cap; 0 disables the cap")
 _parser.add_argument("--max-llm-calls", type=int, default=0,
-                     help="approved paid benchmark main-LLM call cap; 0 disables the cap")
+                     help="approved paid benchmark physical completion/decision call cap; 0 disables the cap")
 _parser.add_argument("--budget-input-per-call", type=int, default=128000,
                      help="conservative input reservation checked before each paid call")
 _parser.add_argument("--budget-output-per-call", type=int, default=4096,
@@ -111,11 +111,6 @@ if not _args.seed_only:
             "Refusing paid benchmark run without explicit positive --max-input-tokens, "
             "--max-output-tokens and --max-llm-calls caps."
         )
-    if _args.jev == "1":
-        raise SystemExit(
-            "Refusing paid benchmark run: JEV routing is not covered by the spending guard. "
-            "Use --jev 0 for the approved first arm or implement a separately approved JEV guard."
-        )
 
 TMP = Path(tempfile.mkdtemp(prefix="a9_real_"))
 DB_URL = f"sqlite:///{(TMP / 'real.db').as_posix()}"
@@ -139,6 +134,7 @@ for _provider_env_key in (
     "ROUTERAI_API_KEY", "ROUTERAI_BASE_URL", "ROUTERAI_MODEL",
     "OPENROUTER_API_KEY", "OPENROUTER_BASE_URL", "OPENROUTER_MODEL",
     "OPENAI_API_KEY", "OPENAI_BASE_URL", "OPENAI_MODEL",
+    "JEV_API_KEY", "JEV_BASE_URL", "JEV_MODEL",
 ):
     os.environ.pop(_provider_env_key, None)
 # Keys already set for the test environment (DB URLs, flags) are not overridden.
@@ -176,6 +172,10 @@ if not _args.seed_only:
         _effective_base = os.environ.get("OPENROUTER_BASE_URL") or ""
     if _expected_host not in _effective_base.lower():
         raise SystemExit(f"Refusing paid benchmark run: {_args.provider} endpoint is missing or mismatched.")
+    if _args.jev == "1":
+        _jev_base = os.environ.get("JEV_BASE_URL") or _effective_base
+        if _expected_host not in _jev_base.lower():
+            raise SystemExit("Refusing paid benchmark run: JEV endpoint does not match the approved provider boundary.")
 
 # Explicit flag overrides last — they are the point of an A/B run.
 for _kv in _args.flag_overrides:
@@ -710,6 +710,51 @@ def _budgeted_physical_create(self, *args, **kwargs):
 _budgeted_physical_create._a11_budget_guarded = True  # type: ignore[attr-defined]
 if not getattr(Completions.create, "_a11_budget_guarded", False):
     Completions.create = _budgeted_physical_create
+
+
+# JEV/System One bypasses the OpenAI SDK and uses raw httpx. Intercept only the
+# System One endpoint so ordinary non-paid httpx traffic and OpenAI transport are
+# not double-counted.
+import httpx  # noqa: E402
+
+_real_httpx_post = httpx.Client.post
+
+
+def _budgeted_jev_post(self, url, *args, **kwargs):
+    if not str(url or "").rstrip("/").endswith("/systemone"):
+        return _real_httpx_post(self, url, *args, **kwargs)
+    input_bound = completion_input_bound(kwargs, SPEND_GUARD.input_per_call_bound)
+    output_bound = SPEND_GUARD.output_per_call_bound
+    try:
+        reservation = SPEND_GUARD.begin_call(input_bound, output_bound)
+    except Exception:
+        _write_budget_ledger()
+        raise
+    _write_budget_ledger()
+    try:
+        response = _real_httpx_post(self, url, *args, **kwargs)
+    except Exception:
+        _write_budget_ledger()
+        raise
+    if int(getattr(response, "status_code", 599) or 599) >= 400:
+        # A failed provider response after a physical attempt is conservatively
+        # charged; upstream cost/partial generation cannot be proven absent.
+        _write_budget_ledger()
+        return response
+    try:
+        payload = response.json()
+    except Exception:
+        payload = None
+    try:
+        SPEND_GUARD.finish_call(extract_completion_usage(payload), reservation)
+    finally:
+        _write_budget_ledger()
+    return response
+
+
+_budgeted_jev_post._a11_budget_guarded = True  # type: ignore[attr-defined]
+if not getattr(httpx.Client.post, "_a11_budget_guarded", False):
+    httpx.Client.post = _budgeted_jev_post
 
 
 def _attempt(conversation_id: str, trigger_id: str, current_user_id: int):
