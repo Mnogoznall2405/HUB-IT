@@ -1396,7 +1396,7 @@ for idx, scenario in enumerate(scenarios, 1):
             "llm_calls": len([r for r in recs if not r.get("budget_blocked")]),
             "llm_call_errors": len(provider_errors) + len(app_errors),
             "jev_calls": len(jevs),
-            "jev_errors": len(jev_provider_errors) + len(jev_app_errors),
+            "jev_errors": len(jev_provider_errors) + len(jev_app_errors) + len(jev_budget_errors),
             "jev_answers": [j.get("answers") for j in jevs if j.get("ok")][:3],
             "wall_ms": wall_ms,
             "tokens": {
