@@ -40,9 +40,16 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-from bench_budget import BenchSpendGuard, BudgetExceeded
+from bench_budget import (
+    BenchSpendGuard,
+    BudgetExceeded,
+    BudgetedStream,
+    completion_input_bound,
+    extract_completion_usage,
+)
 
 ROOT = next(p for p in Path(__file__).resolve().parents if (p / "WEB-itinvent").is_dir())
+sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "WEB-itinvent"))
 sys.path.insert(0, str(ROOT / "tests"))
 
@@ -74,9 +81,9 @@ _parser.add_argument("--max-output-tokens", type=int, default=0,
                      help="approved paid benchmark output-token cap; 0 disables the cap")
 _parser.add_argument("--max-llm-calls", type=int, default=0,
                      help="approved paid benchmark main-LLM call cap; 0 disables the cap")
-_parser.add_argument("--budget-input-per-call", type=int, default=32000,
+_parser.add_argument("--budget-input-per-call", type=int, default=128000,
                      help="conservative input reservation checked before each paid call")
-_parser.add_argument("--budget-output-per-call", type=int, default=2000,
+_parser.add_argument("--budget-output-per-call", type=int, default=4096,
                      help="conservative output reservation checked before each paid call")
 
 _parser.add_argument("--set", dest="flag_overrides", action="append", default=[],
@@ -97,6 +104,16 @@ SPEND_GUARD = BenchSpendGuard(
     input_per_call_bound=max(1, _args.budget_input_per_call),
     output_per_call_bound=max(1, _args.budget_output_per_call),
 )
+if not _args.seed_only:
+    if not SPEND_GUARD.max_input_tokens or not SPEND_GUARD.max_output_tokens:
+        raise SystemExit(
+            "Refusing paid benchmark run without explicit --max-input-tokens and --max-output-tokens caps."
+        )
+    if _args.jev == "1":
+        raise SystemExit(
+            "Refusing paid benchmark run: JEV routing is not covered by the spending guard. "
+            "Use --jev 0 for the approved first arm or implement a separately approved JEV guard."
+        )
 
 TMP = Path(tempfile.mkdtemp(prefix="a9_real_"))
 DB_URL = f"sqlite:///{(TMP / 'real.db').as_posix()}"
@@ -130,14 +147,28 @@ if _env_file is not None and _env_file.is_file():
 if _args.provider == "openrouter":
     # RouterAI balance exhausted mid-run — fall back to the OpenRouter key
     # (same gateway code path: key/base_url resolve dynamically per call).
-    for _k in ("ROUTERAI_API_KEY", "ROUTERAI_BASE_URL", "ROUTERAI_MODEL"):
+    for _k in ("ROUTERAI_API_KEY", "ROUTERAI_BASE_URL", "ROUTERAI_MODEL", "OPENAI_API_KEY"):
+        os.environ.pop(_k, None)
+else:
+    # A routerai-approved run must not silently fall back to OpenRouter/OpenAI
+    # credentials; provider/account identity is part of the approved budget.
+    for _k in ("OPENROUTER_API_KEY", "OPENAI_API_KEY"):
         os.environ.pop(_k, None)
 
 # Explicit flag overrides last — they are the point of an A/B run.
 for _kv in _args.flag_overrides:
     _k, sep, _v = _kv.partition("=")
     if sep and _k.strip():
+        if not _k.strip().startswith("AI_"):
+            raise SystemExit(f"Refusing non-AI --set override in paid benchmark harness: {_k.strip()}")
         os.environ[_k.strip()] = _v.strip()
+
+import shared.llm.env as llm_env  # noqa: E402
+
+# The benchmark must not silently inherit paid provider keys from a root .env.
+# Explicit --env values were copied into os.environ above; clear the shared
+# module fallback before any client can resolve credentials through it.
+llm_env.ROOT_ENV.clear()
 
 import conftest  # tests/conftest.py helpers  # noqa: E402
 import backend.config as backend_config  # noqa: E402
@@ -224,9 +255,7 @@ def _recording_complete_json(**kwargs):
         ),
     }
     try:
-        budget_reservation = SPEND_GUARD.begin_call()
         payload, usage = _real_complete_json(**kwargs)
-        SPEND_GUARD.finish_call(usage, budget_reservation)
         rec["ok"] = True
         usage = usage or {}
         rec["usage"] = {
@@ -248,9 +277,12 @@ def _recording_complete_json(**kwargs):
     except Exception as exc:  # noqa: BLE001 — record and re-raise
         rec["ok"] = False
         rec["error"] = f"{type(exc).__name__}: {str(exc)[:200]}"
-        rec["error_class"] = "budget" if isinstance(exc, BudgetExceeded) else _classify_error(rec["error"])
+        _budget_error = isinstance(exc, BudgetExceeded) or "benchmark budget:" in str(exc).lower()
+        rec["error_class"] = "budget" if _budget_error else _classify_error(rec["error"])
+        rec["budget_blocked"] = _budget_error
         if isinstance(exc, BudgetExceeded):
             rec["budget_snapshot"] = exc.snapshot
+            rec["budget_blocked"] = True
         raise
     finally:
         rec["duration_ms"] = int((time.perf_counter() - t0) * 1000)
@@ -536,10 +568,20 @@ def _git_head() -> str:
         return ""
 
 
+def _git_worktree_dirty() -> bool:
+    try:
+        out = subprocess.check_output(
+            ["git", "status", "--porcelain"], cwd=str(ROOT), stderr=subprocess.DEVNULL)
+        return bool(out.decode("utf-8", "replace").strip())
+    except Exception:
+        return True
+
+
 results = {
     "env": {
         "label": LABEL,
         "code_sha": _git_head(),
+        "worktree_dirty": _git_worktree_dirty(),
         "corpus_sha256": _sha256_file(corpus_path),
         "seed_sha256": _sha256_file(ROOT / "documentation" / "technical" / "ai-architecture-audit" / "a9-artifacts" / "bench_seed.py"),
         "AI_JEV_ROUTING": os.environ.get("AI_JEV_ROUTING"),
@@ -567,9 +609,21 @@ out_path = Path(_args.out) if _args.out else (
     ROOT / "documentation" / "technical" / "ai-architecture-audit" / "a9-artifacts" / f"real_run_{LABEL}.json"
 )
 out_path.parent.mkdir(parents=True, exist_ok=True)
+budget_ledger_path = out_path.with_name(out_path.name + ".budget.json")
+
+
+def _write_budget_ledger() -> None:
+    payload = {
+        "budget_guard": SPEND_GUARD.snapshot(),
+        "updated_at": datetime.now(timezone.utc).isoformat(),
+    }
+    tmp_path = budget_ledger_path.with_name(budget_ledger_path.name + ".tmp")
+    tmp_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    tmp_path.replace(budget_ledger_path)
 
 
 def _dump():
+    results["budget_guard"] = SPEND_GUARD.snapshot()
     results["finished_at"] = datetime.now(timezone.utc).isoformat()
     out_path.write_text(json.dumps(results, ensure_ascii=False, indent=2), encoding="utf-8")
 
@@ -583,6 +637,49 @@ if _args.seed_only:
     _dump()
     print(json.dumps({"seed_only": True, "scenarios": len(scenarios), "out": str(out_path)}, ensure_ascii=False, indent=2))
     raise SystemExit(0)
+
+
+# Physical provider-call enforcement. The logical complete_json wrapper above is
+# telemetry-only; every OpenAI chat completion create() call is a physical paid
+# attempt, including transient retries, strict-schema fallback, streaming fallback,
+# memory/planner calls, and vision/text paths that use the same SDK method.
+from openai.resources.chat.completions import Completions  # noqa: E402
+
+_real_physical_create = Completions.create
+
+
+def _budgeted_physical_create(self, *args, **kwargs):
+    input_bound = completion_input_bound(kwargs, SPEND_GUARD.input_per_call_bound)
+    try:
+        requested_output = int(kwargs.get("max_tokens") or 0)
+    except (TypeError, ValueError):
+        requested_output = 0
+    output_bound = max(SPEND_GUARD.output_per_call_bound, requested_output)
+    try:
+        reservation = SPEND_GUARD.begin_call(input_bound, output_bound)
+    except Exception:
+        _write_budget_ledger()
+        raise
+    _write_budget_ledger()
+    try:
+        response = _real_physical_create(self, *args, **kwargs)
+    except Exception:
+        # A disconnected/failed physical attempt may already have cost provider
+        # input or partial generation; keep the full reservation conservatively.
+        _write_budget_ledger()
+        raise
+    if kwargs.get("stream"):
+        return BudgetedStream(response, SPEND_GUARD, reservation, _write_budget_ledger)
+    try:
+        SPEND_GUARD.finish_call(extract_completion_usage(response), reservation)
+    finally:
+        _write_budget_ledger()
+    return response
+
+
+_budgeted_physical_create._a11_budget_guarded = True  # type: ignore[attr-defined]
+if not getattr(Completions.create, "_a11_budget_guarded", False):
+    Completions.create = _budgeted_physical_create
 
 
 def _attempt(conversation_id: str, trigger_id: str, current_user_id: int):
@@ -614,15 +711,46 @@ if _args.resume == "1" and out_path.exists():
         _prev = json.loads(out_path.read_text(encoding="utf-8"))
         _prev_env = _prev.get("env") or {}
         _mismatches = [
-            key for key in ("code_sha", "corpus_sha256", "seed_sha256")
-            if _prev_env.get(key) and results["env"].get(key) and _prev_env.get(key) != results["env"].get(key)
+            key for key in (
+                "code_sha", "worktree_dirty", "corpus_sha256", "seed_sha256", "provider", "actor",
+                "AI_JEV_ROUTING", "AI_PROMPT_OPTIMIZATION_ENABLED",
+            )
+            if _prev_env.get(key) != results["env"].get(key)
         ]
         if _mismatches:
-            print(f"[resume] REFUSED: hash mismatch {_mismatches} — results would mix versions", flush=True)
+            raise SystemExit(f"[resume] REFUSED: configuration mismatch {_mismatches} — results would mix versions")
         else:
             for _e in (_prev.get("scenarios") or []):
                 if _e.get("outcome") in ("completed", "degraded") and (_e.get("answer") or {}).get("body"):
                     _reusable[_e["id"]] = _e
+            _prev_budget = None
+            if budget_ledger_path.exists():
+                try:
+                    _ledger_payload = json.loads(budget_ledger_path.read_text(encoding="utf-8"))
+                    _prev_budget = _ledger_payload.get("budget_guard")
+                except Exception as _ledger_exc:  # noqa: BLE001
+                    raise SystemExit(f"[resume] REFUSED: unreadable budget ledger: {_ledger_exc}")
+            if not isinstance(_prev_budget, dict):
+                raise SystemExit(
+                    "[resume] REFUSED: previous artifact has no durable budget ledger; "
+                    "resuming would lose already-spent budget accounting"
+                )
+            if str(_prev_budget.get("tripped_reason") or "").strip():
+                raise SystemExit("[resume] REFUSED: previous run already tripped the benchmark budget")
+            if (
+                int(_prev_budget.get("max_input_tokens") or 0) != SPEND_GUARD.max_input_tokens
+                or int(_prev_budget.get("max_output_tokens") or 0) != SPEND_GUARD.max_output_tokens
+                or int(_prev_budget.get("max_llm_calls") or 0) != SPEND_GUARD.max_llm_calls
+            ):
+                raise SystemExit("[resume] REFUSED: benchmark budget caps differ")
+            if (
+                int(_prev_budget.get("input_per_call_bound") or 0) != SPEND_GUARD.input_per_call_bound
+                or int(_prev_budget.get("output_per_call_bound") or 0) != SPEND_GUARD.output_per_call_bound
+            ):
+                raise SystemExit("[resume] REFUSED: per-call budget reservation bounds differ")
+            SPEND_GUARD.input_tokens = max(0, int(_prev_budget.get("input_tokens") or 0))
+            SPEND_GUARD.output_tokens = max(0, int(_prev_budget.get("output_tokens") or 0))
+            SPEND_GUARD.llm_calls = max(0, int(_prev_budget.get("llm_calls") or 0))
             print(f"[resume] reusing {len(_reusable)} completed entries, re-running the rest", flush=True)
     except Exception as _exc:  # noqa: BLE001
         print(f"[resume] failed to load previous artifact: {_exc} — full run", flush=True)
@@ -873,7 +1001,8 @@ for idx, scenario in enumerate(scenarios, 1):
 
         # --- error classification ------------------------------------------
         provider_errors = [r["error"] for r in recs if not r.get("ok") and r.get("error_class") == "provider"]
-        app_errors = [r["error"] for r in recs if not r.get("ok") and r.get("error_class") != "provider"]
+        budget_errors = [r["error"] for r in recs if not r.get("ok") and r.get("error_class") == "budget"]
+        app_errors = [r["error"] for r in recs if not r.get("ok") and r.get("error_class") not in ("provider", "budget")]
         jev_provider_errors = [j["error"] for j in jevs if not j.get("ok") and j.get("error_class") == "provider"]
         jev_app_errors = [j["error"] for j in jevs if not j.get("ok") and j.get("error_class") != "provider"]
         tool_errors = [t for t in executed if t.get("error")]
@@ -1072,10 +1201,11 @@ for idx, scenario in enumerate(scenarios, 1):
             "errors": {
                 "provider": provider_errors + jev_provider_errors,
                 "app": app_errors + jev_app_errors,
+                "budget": budget_errors,
                 "tool": [{"tool_id": t["tool_id"], "error": t["error"]} for t in tool_errors],
                 "harness": harness_exc,
             },
-            "llm_calls": len(recs),
+            "llm_calls": len([r for r in recs if not r.get("budget_blocked")]),
             "llm_call_errors": len(provider_errors) + len(app_errors),
             "jev_calls": len(jevs),
             "jev_errors": len(jev_provider_errors) + len(jev_app_errors),

@@ -9,8 +9,8 @@
 | `a9-artifacts/bench_intel_corpus.json` | frozen corpus, 205 сценариев: dev 140, holdout 65 | `0fb9a10337585f13afa0635095a3f20e932f1aa20c2bc245489c42c777658841` |
 | `a9-artifacts/bench_seed.py` | синтетический contour: users, directory, tasks, KB, announcements, files | `493900202b2618ae442a69220d8efb03f45256dc37ed221ee979958d9c9c0c97` |
 | `a9-artifacts/bench_corpus_gen.py` | генератор/источник корпуса для аудита разметки | `75fea9e6d7e58ebcb78112fd3e813a4d4b93c8c19e7a5b85f3adb9f2e3307248` |
-| `a9-artifacts/a9_real_run.py` | real-provider end-to-end harness with budget guard integration | `9a12c26af9957dd7fb68d9f97eb83010e0a95a239da66ca03e32b4535e178f10` |
-| `a9-artifacts/bench_budget.py` | deterministic conservative spending guard for paid benchmark calls | `b10317d9a878dabebf9401114ab45f860214d8975c1f0370bf4e99fe1478d772` |
+| `a9-artifacts/a9_real_run.py` | real-provider end-to-end harness with budget guard integration | `64118f0eedaaa158f0ae386df976da5a87b70a9d83375f8d70f2ccb0eca2decf` |
+| `a9-artifacts/bench_budget.py` | deterministic conservative spending guard for paid benchmark calls | `a92562cb353a2c1c76f15830df7e9dbd4e245a8cd2337e8baaebce0319956585` |
 
 Важно: `meta.version` внутри corpus остаётся `a11-v12` по историческим причинам, но SHA256 файла совпадает с финальным hash `0fb9a1033758...`, который прежний отчёт называл corpus v13. Сам файл не редактируется только ради номера версии, чтобы не разрушить сравнимость hash.
 
@@ -24,7 +24,7 @@
 
 ## Локальная проверка pack без платных вызовов
 
-Выполнено на SHA `0321938ed88545a4b35745785c6897c6c7f3b74e` до commit интеграции pack:
+Выполнено после fail-closed hardening на текущем candidate diff; exact commit SHA фиксируется отдельно после commit/push:
 
 ```powershell
 python documentation\technical\ai-architecture-audit\a9-artifacts\a9_real_run.py `
@@ -39,6 +39,7 @@ python documentation\technical\ai-architecture-audit\a9-artifacts\a9_real_run.py
 python -m py_compile `
   documentation\technical\ai-architecture-audit\a9-artifacts\a9_real_run.py `
   documentation\technical\ai-architecture-audit\a9-artifacts\bench_seed.py `
+  documentation\technical\ai-architecture-audit\a9-artifacts\bench_budget.py `
   documentation\technical\ai-architecture-audit\a9-artifacts\bench_corpus_gen.py
 ```
 
@@ -53,12 +54,16 @@ python documentation\technical\ai-architecture-audit\a9-artifacts\a9_real_run.py
   --label final_holdout --split holdout --seed `
   --env <approved-bench-env-file> `
   --provider <approved-provider> `
+  --jev 0 `
+  --a9 off `
   --set AI_READ_FAST_PATH_ENABLED=0 `
   --set AI_RUN_RESULT_REUSE_ENABLED=0 `
   --set AI_COMPACT_SPECS_ENABLED=0 `
-  --max-input-tokens 12500000 `
-  --max-output-tokens 1100000 `
-  --max-llm-calls 2000 `
+  --max-input-tokens 3750000 `
+  --max-output-tokens 330000 `
+  --max-llm-calls 600 `
+  --budget-input-per-call 128000 `
+  --budget-output-per-call 4096 `
   --out <approved-artifact-path>
 ```
 
@@ -69,16 +74,31 @@ python documentation\technical\ai-architecture-audit\a9-artifacts\a9_real_run.py
   --label final_dev --split dev --seed `
   --env <approved-bench-env-file> `
   --provider <approved-provider> `
+  --jev 0 `
+  --a9 off `
   --set AI_READ_FAST_PATH_ENABLED=0 `
   --set AI_RUN_RESULT_REUSE_ENABLED=0 `
   --set AI_COMPACT_SPECS_ENABLED=0 `
-  --max-input-tokens 12500000 `
-  --max-output-tokens 1100000 `
-  --max-llm-calls 2000 `
+  --max-input-tokens 8750000 `
+  --max-output-tokens 770000 `
+  --max-llm-calls 1400 `
+  --budget-input-per-call 128000 `
+  --budget-output-per-call 4096 `
   --out <approved-artifact-path>
 ```
 
-`AI_JEV_ROUTING` не скрывается в draft command: harness по умолчанию ставит `--jev 1`. Перед запуском владелец должен явно утвердить исследуемую production candidate configuration. Если выбрано `--jev 0`, ceilings не активны; если выбрано `--jev 1`, нужен отдельный качественный verdict по routing.
+Первый approved benchmark arm явно использует `--jev 0`; harness отказывает paid run с `--jev 1`, потому что JEV calls пока не покрыты spending guard. Если владелец выберет JEV как production candidate, сначала нужен отдельный approved JEV budget/guard и качественный verdict по routing.
+
+
+Budget scope и enforcement boundary:
+
+- caps выше являются **per-process caps для каждого split**. Их сумма равна campaign envelope `12.5M input / 1.1M output / 2000 physical completion calls`; неиспользованный остаток одного split не перераспределяется без нового owner approval;
+- guard встраивается в physical OpenAI-compatible `chat.completions.create` boundary, поэтому transient retries, strict-schema fallback, streaming/plain fallback, memory/planner/summarizer и vision/text calls через тот же SDK учитываются как отдельные physical attempts;
+- для streaming usage accounting завершается после consumption stream; interrupted/closed stream conservatively сохраняет полную reservation;
+- missing/zero prompt или completion usage считается missing и не превращается в бесплатный zero-cost call;
+- durable sidecar ledger `<artifact>.budget.json` записывается до/после physical attempts. `--resume 1` отказывается без ledger, при изменении caps/reservation bounds или если предыдущий run уже tripped budget;
+- `--set` разрешает только `AI_*` flags, чтобы нельзя было silently подменить provider credentials/base URL после выбора provider;
+- JEV остаётся вне scope guard, поэтому paid run с `--jev 1` отказывается. Если JEV нужен как production candidate, требуется отдельный guard для raw JEV HTTP endpoint и отдельный owner-approved budget.
 
 ## Новые aggregate fields
 
