@@ -311,3 +311,15 @@ Verification after implementation:
 5. Focused differential review found no critical/high fail-open in the small diff. ACL, authoritative revalidation, exact hash checks, parameterized query construction, template contract, feature flag, and rollback path were not weakened.
 
 **Limits:** synthetic skewed corpus, single local PostgreSQL instance, threaded single-process probe, no production data, no production migration, no production-like cache/lock/write-amplification measurement, no multi-worker contention, no representative independent relevance corpus, no paid/provider calls. Broad queries still rank thousands of matching chunks; production-distribution evidence remains required. A14 remains prototype/review, not production GO.
+
+## B-016 — A14 migration operability probe
+
+**Status:** LOCAL SYNTHETIC PROTOTYPE EVIDENCE; not production migration approval or production GO.
+
+Branch: `feat/a14-kb-fts-retrieval` head `1ca7eff4`, dependent on A11 `cae317fd`. Artifacts: `a14_migration_operability_probe.py`, `a14_migration_operability_probe_result.json`.
+
+Method: disposable local PostgreSQL schema, 5,000 synthetic articles / 30,002 actual-shaped chunks, direct measurement of the same generated-column/index DDL shape as migration `0187`; WAL bytes use `pg_current_wal_insert_lsn` deltas and may include small background noise.
+
+Results: baseline chunk-table total **24,207,360 bytes**; after generated column **42,663,936**, after FTS index **44,343,296**, after trigram index **53,911,552**. DDL: generated column **7.688s / 40.579 MB WAL**, FTS index **0.234s / 0.891 MB**, trigram index **11.581s / 5.472 MB**, `ANALYZE` **4.012s**. Single-writer lock probes blocked writers for approximately **7.592s**, **0.217s**, and **11.410s** during those three DDL operations. Write maintenance after final shape: insert batch latency ratio **9.957x** / WAL ratio **3.497x**; update batch latency ratio **16.894x** / WAL ratio **3.777x** (local means: insert 10 docs/60 chunks **6.104 -> 60.776 ms**, update 350 rows **15.155 -> 256.022 ms**). Downgrade drops were fast, but `DROP COLUMN` did not reclaim rewritten heap storage; total after downgrade remained **44,457,984 bytes**.
+
+**Limits:** synthetic repetitive corpus, one local PostgreSQL instance, single-writer lock probes, no production distribution/content, no production storage/cache/backup/replication contour, no owner-approved maintenance-window sizing. Evidence confirms online-naive migration risk rather than clearing it. A14 remains prototype/review, not production GO.
