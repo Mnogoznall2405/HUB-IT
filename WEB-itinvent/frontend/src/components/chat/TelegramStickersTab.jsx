@@ -51,6 +51,7 @@ import {
 import ChatStickerManageDialog from './ChatStickerManageDialog';
 import ChatStickerMedia from './ChatStickerMedia';
 import ChatStickerThumbnail from './ChatStickerThumbnail';
+import useInstalledStickerSearch from './useInstalledStickerSearch';
 import {
   normalizeStickerSearchQuery,
   readStickerSuggestionsEnabled,
@@ -75,7 +76,7 @@ const STICKER_PREVIEW_MOVE_TOLERANCE_PX = 12;
 let persistedStickerScrollTop = 0;
 // Поисковый запрос тоже переживает remount поповера/дока — Telegram
 // сохраняет его, пока пользователь не очистил поле и не отправил стикер.
-let persistedStickerSearchQuery = '';
+let persistedStickerSearch = null;
 
 const getApiError = (error, fallback) => String(
   error?.response?.data?.detail
@@ -238,26 +239,48 @@ const TelegramStickersTab = memo(function TelegramStickersTab({
   // Индекс строится лениво в store — один раз на смену данных и общий для
   // вкладки и подсказок (раньше каждая поверхность гоняла свою копию по
   // словарю ключевых слов внутри render'а).
-  const [searchQuery, setSearchQuery] = useState(() => persistedStickerSearchQuery);
+  const [search, setSearch] = useState(() => persistedStickerSearch);
+  const searchQuery = search?.scopeKey === scopeKey ? search.query : '';
+  const setSearchQuery = useCallback((query) => {
+    persistedStickerSearch = { scopeKey, query };
+    setSearch(persistedStickerSearch);
+  }, [scopeKey]);
   const deferredSearchQuery = useDeferredValue(searchQuery);
-  const isSearching = Boolean(normalizeStickerSearchQuery(deferredSearchQuery));
+  const normalizedQuery = normalizeStickerSearchQuery(searchQuery);
+  const isSearching = Boolean(normalizedQuery);
+  const remoteSearch = useInstalledStickerSearch({
+    query: normalizedQuery,
+    enabled: visible && currentUserId != null && Array.from(normalizedQuery).length <= 64,
+    scopeKey,
+    packs,
+  });
   void emojiKeywordsVersion;
-  const stickerSearchIndex = isSearching ? getStickerSearchIndex(scopeKey) : null;
-  const searchResults = useMemo(
+  const stickerSearchIndex = isSearching && remoteSearch.items == null ? getStickerSearchIndex(scopeKey) : null;
+  const localSearchResults = useMemo(
     () => searchStickerIndex(stickerSearchIndex, deferredSearchQuery),
     [stickerSearchIndex, deferredSearchQuery],
   );
+  const searchResults = useMemo(() => {
+    if (remoteSearch.items == null) {
+      return normalizeStickerSearchQuery(deferredSearchQuery) === normalizedQuery ? localSearchResults : [];
+    }
+    const groups = new Map();
+    remoteSearch.items.forEach((sticker) => {
+      const id = sticker.pack_short_name;
+      if (!groups.has(id)) groups.set(id, { id, title: sticker.pack_title, stickers: [] });
+      groups.get(id).stickers.push(sticker);
+    });
+    return [...groups.values()];
+  }, [remoteSearch.items, deferredSearchQuery, normalizedQuery, localSearchResults]);
 
   const handleSearchQueryChange = useCallback((event) => {
     const nextQuery = event.target.value;
-    persistedStickerSearchQuery = nextQuery;
     setSearchQuery(nextQuery);
-  }, []);
+  }, [setSearchQuery]);
 
   const handleSearchClear = useCallback(() => {
-    persistedStickerSearchQuery = '';
     setSearchQuery('');
-  }, []);
+  }, [setSearchQuery]);
 
   const handleSearchKeyDown = useCallback((event) => {
     if (event.key !== 'Escape') return;
@@ -265,10 +288,9 @@ const TelegramStickersTab = memo(function TelegramStickersTab({
     // должен закрываться, поэтому всплытие до document останавливаем.
     event.preventDefault();
     event.stopPropagation();
-    persistedStickerSearchQuery = '';
     setSearchQuery('');
     event.currentTarget.blur();
-  }, []);
+  }, [setSearchQuery]);
 
   // Переключатель «подсказки стикеров при вводе эмодзи» живёт в строке
   // поиска — это единственное место, где он нужен по Telegram-логике.
@@ -491,7 +513,6 @@ const TelegramStickersTab = memo(function TelegramStickersTab({
       } else {
         rememberRecentSticker(stickerId);
         // После отправки поиск очищается — как в Telegram Desktop.
-        persistedStickerSearchQuery = '';
         setSearchQuery('');
       }
     } finally {
@@ -502,7 +523,7 @@ const TelegramStickersTab = memo(function TelegramStickersTab({
         return next;
       });
     }
-  }, [onSendSticker, rememberRecentSticker, sendingStickerIds]);
+  }, [onSendSticker, rememberRecentSticker, sendingStickerIds, setSearchQuery]);
 
   const handleStickerPointerDown = useCallback((event, sticker) => {
     if (sendingStickerIds[String(sticker?.id || '')] || (event.pointerType === 'mouse' && event.button !== 0)) return;
@@ -776,14 +797,6 @@ const TelegramStickersTab = memo(function TelegramStickersTab({
     ? getApiError(stickerRecord.packs.error, 'Не удалось загрузить наборы стикеров.')
     : '';
 
-  if (loading) {
-    return (
-      <Box sx={{ height: '100%', display: 'grid', placeItems: 'center' }}>
-        <CircularProgress size={24} aria-label="Загрузка наборов стикеров" />
-      </Box>
-    );
-  }
-
   return (
     <Box sx={{ display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 }}>
       <Box
@@ -889,9 +902,13 @@ const TelegramStickersTab = memo(function TelegramStickersTab({
         {statusText}
       </Box>
 
-      {loadError ? (
+      {!isSearching && loading ? (
+        <Box sx={{ flex: 1, display: 'grid', placeItems: 'center' }}>
+          <CircularProgress size={24} aria-label="Загрузка наборов стикеров" />
+        </Box>
+      ) : !isSearching && loadError ? (
         <Alert severity="error" sx={{ m: 1 }}>{loadError}</Alert>
-      ) : packs.length === 0 && favoriteStickers.length === 0 ? (
+      ) : !isSearching && packs.length === 0 && favoriteStickers.length === 0 ? (
         <Box sx={{ flex: 1, display: 'grid', placeItems: 'center', p: 2, textAlign: 'center' }}>
           <Box>
             <TelegramIcon sx={{ fontSize: 38, color: accent, mb: 0.6 }} aria-hidden="true" />
@@ -910,7 +927,11 @@ const TelegramStickersTab = memo(function TelegramStickersTab({
               data-testid="chat-sticker-search-results"
               sx={{ flex: 1, minHeight: 0, overflowY: 'auto', WebkitOverflowScrolling: 'touch', px: 0.75, py: 0.6 }}
             >
-              {searchResults.length === 0 ? (
+              {searchResults.length === 0 && remoteSearch.loading ? (
+                <Box sx={{ display: 'grid', placeItems: 'center', p: 2 }}>
+                  <CircularProgress size={20} aria-label="Поиск стикеров" />
+                </Box>
+              ) : searchResults.length === 0 ? (
                 <Box sx={{ height: '100%', display: 'grid', placeItems: 'center', p: 2, textAlign: 'center' }}>
                   <Box>
                     <SearchRoundedIcon
@@ -961,6 +982,17 @@ const TelegramStickersTab = memo(function TelegramStickersTab({
                     </Box>
                   </Box>
                 ))
+              )}
+              {remoteSearch.hasMore && (
+                <Button
+                  type="button"
+                  size="small"
+                  onClick={remoteSearch.loadMore}
+                  aria-disabled={remoteSearch.loading}
+                  fullWidth
+                >
+                  Показать ещё
+                </Button>
               )}
             </Box>
           ) : null}

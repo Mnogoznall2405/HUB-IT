@@ -1,7 +1,7 @@
 """Telegram sticker-pack endpoints for Chat."""
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse
 
@@ -17,8 +17,10 @@ from backend.chat.schemas import (
     ChatStickerPackResponse,
     ChatStickerRecentListResponse,
     ChatStickerRecentUpdateRequest,
+    ChatStickerSearchResponse,
     ChatStickerSendRequest,
 )
+from backend.chat.sticker_search import MAX_SEARCH_OFFSET, normalize_sticker_search_query
 from backend.chat.telegram_sticker_service import (
     TelegramStickerConfigurationError,
     TelegramStickerImportError,
@@ -50,6 +52,30 @@ async def list_chat_sticker_packs(
         return await chat_api()._run_chat_read_call(
             telegram_sticker_service.list_packs,
             current_user_id=int(current_user.id),
+        )
+    except Exception as exc:
+        _raise_sticker_error(exc)
+
+
+@router.get("/stickers/search", response_model=ChatStickerSearchResponse)
+async def search_chat_stickers(
+    response: Response,
+    q: str = Query(..., min_length=1, max_length=64),
+    limit: int = Query(40, ge=1, le=60),
+    offset: int = Query(0, ge=0, le=MAX_SEARCH_OFFSET),
+    current_user: User = Depends(require_permission(PERM_CHAT_READ)),
+):
+    query = normalize_sticker_search_query(q)
+    if not query or "\0" in query:
+        raise HTTPException(status_code=422, detail="Invalid sticker search query")
+    response.headers["Cache-Control"] = "private, no-store"
+    try:
+        return await chat_api()._run_chat_read_call(
+            telegram_sticker_service.search_installed_stickers,
+            current_user_id=int(current_user.id),
+            query=query,
+            limit=limit,
+            offset=offset,
         )
     except Exception as exc:
         _raise_sticker_error(exc)

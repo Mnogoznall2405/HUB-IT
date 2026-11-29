@@ -34,6 +34,11 @@ from backend.chat.models import (
     ChatUserRecentStickerState,
     ChatUserStickerPack,
 )
+from backend.chat.sticker_search import (
+    MAX_SEARCH_OFFSET,
+    installed_sticker_search_statement,
+    matching_installed_pack_ids,
+)
 from backend.services.hub_service import hub_service
 
 
@@ -877,6 +882,24 @@ class TelegramStickerService:
                 previews_by_pack[sticker.pack_id] = preview_names
             items.append(self._serialize_sticker(sticker, pack, preview_names=preview_names))
         return {"items": items}
+
+    def search_installed_stickers(
+        self, *, current_user_id: int, query: str, limit: int, offset: int,
+    ) -> dict[str, Any]:
+        with chat_read_session() as session:
+            pack_ids = matching_installed_pack_ids(session, user_id=current_user_id, query=query)
+            rows = session.execute(installed_sticker_search_statement(
+                user_id=current_user_id, query=query, matching_pack_ids=pack_ids,
+                limit=limit, offset=offset,
+            )).all()
+        page = rows[:limit]
+        titles = {pack.short_name: pack.title for _, pack in page}
+        payload = self._serialize_sticker_list(page)
+        for item in payload["items"]:
+            item["pack_title"] = titles[item["pack_short_name"]]
+        next_offset = offset + limit
+        payload["next_offset"] = next_offset if len(rows) > limit and next_offset <= MAX_SEARCH_OFFSET else None
+        return payload
 
     def list_favorite_stickers(self, *, current_user_id: int) -> dict[str, Any]:
         """Favorites reference the sticker, not pack membership: they survive

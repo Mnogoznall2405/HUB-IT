@@ -669,6 +669,15 @@ class ChatStickerListResponse(BaseModel):
     items: list[ChatStickerListItemResponse] = Field(default_factory=list)
 
 
+class ChatStickerSearchItemResponse(ChatStickerListItemResponse):
+    pack_title: str
+
+
+class ChatStickerSearchResponse(BaseModel):
+    items: list[ChatStickerSearchItemResponse] = Field(default_factory=list)
+    next_offset: int | None = None
+
+
 class ChatStickerRecentListResponse(ChatStickerListResponse):
     """Recents rail plus the per-user sync ``version`` (monotonic counter,
     bumped on every PUT; 0 until the first sync)."""

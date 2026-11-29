@@ -11,6 +11,7 @@ const stickerEpochRef = { value: 0 };
 vi.mock('../../api/chatStickers', () => {
   const chatStickersAPI = {
     listPacks: vi.fn(),
+    searchInstalled: vi.fn(),
     importPack: vi.fn(),
     removePack: vi.fn(),
     listFavorites: vi.fn(),
@@ -111,6 +112,7 @@ describe('TelegramStickersTab', () => {
     // сохраняла бы статусы/данные предыдущего теста и запросы бы не шли.
     invalidateChatStickerStore();
     chatStickersAPI.listPacks.mockResolvedValue({ items: [] });
+    chatStickersAPI.searchInstalled.mockRejectedValue(new Error('Search unavailable'));
     chatStickersAPI.listFavorites.mockResolvedValue({ items: [] });
     chatStickersAPI.listRecentStickers.mockResolvedValue({ items: [] });
     chatStickersAPI.pushRecentStickers.mockResolvedValue({ items: [] });
@@ -118,6 +120,61 @@ describe('TelegramStickersTab', () => {
     chatStickersAPI.removeFavoriteSticker.mockResolvedValue({ items: [] });
     chatStickersAPI.removePack.mockResolvedValue({ ok: true });
     chatStickersAPI.setPackOrder.mockResolvedValue({ items: [] });
+  });
+
+  it('debounces typing, drops superseded results, and falls back to local matches on error', async () => {
+    chatStickersAPI.listPacks.mockResolvedValue({ items: [stickerPack] });
+    let resolveStale;
+    chatStickersAPI.searchInstalled
+      .mockImplementationOnce(() => new Promise((resolve) => { resolveStale = resolve; }))
+      .mockRejectedValueOnce(new Error('Offline'));
+    renderTab(undefined, { currentUserId: 86 });
+    await screen.findByText(stickerPack.title);
+    const input = screen.getByRole('textbox', { name: 'Поиск стикеров' });
+    fireEvent.change(input, { target: { value: 'd' } });
+    fireEvent.change(input, { target: { value: 'dog' } });
+    expect(chatStickersAPI.searchInstalled).not.toHaveBeenCalled();
+    await waitFor(() => expect(chatStickersAPI.searchInstalled).toHaveBeenCalledTimes(1));
+    const [query, options] = chatStickersAPI.searchInstalled.mock.calls[0];
+    expect(query).toBe('dog');
+
+    fireEvent.change(input, { target: { value: 'звери' } });
+    expect(options.signal.aborted).toBe(true);
+    await act(async () => resolveStale({
+      items: [{ ...secondStickerPack.stickers[0], pack_short_name: 'Stale', pack_title: 'Stale remote pack' }],
+      next_offset: null,
+    }));
+    await waitFor(() => expect(chatStickersAPI.searchInstalled).toHaveBeenCalledTimes(2));
+    const results = screen.getByTestId('chat-sticker-search-results');
+    expect(within(results).getByRole('button', { name: 'Отправить стикер 🐈' })).toBeInTheDocument();
+    expect(within(results).queryByText('Stale remote pack')).not.toBeInTheDocument();
+    fireEvent.keyDown(input, { key: 'Escape' });
+  });
+
+  it('pages remote results without waiting for the list and forgets them on user switch', async () => {
+    const first = { ...stickerPack.stickers[0], pack_short_name: 'Remote', pack_title: 'Remote pack' };
+    const second = { ...secondStickerPack.stickers[0], pack_short_name: 'Remote', pack_title: 'Remote pack' };
+    chatStickersAPI.listPacks.mockImplementation(() => new Promise(() => {}));
+    chatStickersAPI.searchInstalled
+      .mockResolvedValueOnce({ items: [first], next_offset: 40 })
+      .mockResolvedValueOnce({ items: [second], next_offset: null });
+    const { rerender } = renderTab(undefined, { currentUserId: 87 });
+    const input = screen.getByRole('textbox', { name: 'Поиск стикеров' });
+    fireEvent.change(input, { target: { value: 'remote' } });
+    fireEvent.click(await screen.findByRole('button', { name: 'Показать ещё' }));
+    expect(await screen.findByRole('button', { name: 'Отправить стикер 🦆' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Отправить стикер 🐈' })).toBeInTheDocument();
+    expect(chatStickersAPI.searchInstalled.mock.calls[1][1].offset).toBe(40);
+    await act(async () => {
+      rerender(
+        <ThemeProvider theme={theme}>
+          <TelegramStickersTab theme={theme} ui={ui} currentUserId={88} />
+        </ThemeProvider>,
+      );
+    });
+    expect(input).toHaveValue('');
+    expect(screen.queryByText('Remote pack')).not.toBeInTheDocument();
+    expect(chatStickersAPI.searchInstalled.mock.calls[1][1].signal.aborted).toBe(true);
   });
 
   it('imports a Telegram pack from the sticker picker', async () => {
@@ -792,6 +849,30 @@ describe('TelegramStickersTab', () => {
       expect(container.querySelector('[data-sticker-section="pack-1"]')).not.toBeInTheDocument();
     });
     expect(container.querySelector('[data-sticker-section="pack-2"]')).toBeInTheDocument();
+  });
+
+  it('drops server search results when an installed pack is removed', async () => {
+    chatStickersAPI.listPacks.mockResolvedValue({ items: [stickerPack] });
+    chatStickersAPI.searchInstalled
+      .mockResolvedValueOnce({
+        items: [{ ...stickerPack.stickers[0], pack_short_name: stickerPack.short_name, pack_title: stickerPack.title }],
+        next_offset: null,
+      })
+      .mockResolvedValueOnce({ items: [], next_offset: null });
+    renderTab(undefined, { currentUserId: 89 });
+    await screen.findByRole('tabpanel', { name: stickerPack.title });
+    fireEvent.change(screen.getByRole('textbox', { name: 'Поиск стикеров' }), {
+      target: { value: 'звери' },
+    });
+    await waitFor(() => expect(chatStickersAPI.searchInstalled).toHaveBeenCalledTimes(1));
+    const previous = chatStickersAPI.searchInstalled.mock.calls[0][1].signal;
+    fireEvent.click(screen.getByRole('button', { name: 'Управление наборами стикеров' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Наборы стикеров' });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Удалить набор Офисные звери' }));
+    fireEvent.click(await within(dialog).findByRole('button', { name: 'Подтвердить удаление Офисные звери' }));
+    await waitFor(() => expect(previous.aborted).toBe(true));
+    expect(within(screen.getByTestId('chat-sticker-search-results')).queryByText(stickerPack.title)).not.toBeInTheDocument();
+    await waitFor(() => expect(chatStickersAPI.searchInstalled).toHaveBeenCalledTimes(2));
   });
 
   it('reorders packs through drag and drop in the manage dialog', async () => {

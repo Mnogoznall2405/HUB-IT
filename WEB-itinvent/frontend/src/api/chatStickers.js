@@ -161,6 +161,14 @@ export const chatStickersAPI = {
     return tracked;
   },
 
+  searchInstalled: async (query, { offset = 0, signal } = {}) => {
+    const response = await apiClient.get('/chat/stickers/search', {
+      params: { q: query, offset },
+      signal,
+    });
+    return response.data;
+  },
+
   previewPack: async (shortName, options = {}) => {
     const response = await apiClient.get(
       `/chat/sticker-packs/preview/${encodeURIComponent(String(shortName || '').trim())}`,
