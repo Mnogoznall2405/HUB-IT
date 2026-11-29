@@ -275,3 +275,21 @@ Results:
 ## B-013 — A14 stored-vector broad-query remediation
 
 Branch: `feat/a14-kb-fts-retrieval` head `516abab1`. Same-shape synthetic local PostgreSQL probe, 5,000 articles / 35,000 chunks, 96 mixed operations per level. Before: throughput 0.362/1.343/1.913 ops/s and p95 5849/5772/7991 ms at concurrency 1/4/8. After stored generated `search_vector` + plain `ts_rank`: throughput **5.172/18.554/51.438 ops/s**, p95 **504.522/515.820/528.472 ms**. Cost decomposition showed the original recomputed-vector `ts_rank_cd` shape averaged 1939 ms on 1,500 adversarially matched chunks versus 11.675 ms for stored vector + `ts_rank`. Quality gate on the fixed small corpus stayed Hit@1/Hit@3 1.0 with zero false positives. Limits: synthetic skewed corpus, no production data, ranking semantics intentionally changed and require representative quality acceptance; residual p95 tail is dominated by trigram/exact fallback paths; migration lock/space/write amplification remain unmeasured.
+
+## B-014 — A14 weighted normalized ranking contract and same-shape performance recheck
+
+**Status:** LOCAL SYNTHETIC PROTOTYPE EVIDENCE; not production quality acceptance or production GO.
+
+Branch: `feat/a14-kb-fts-retrieval` head `e7b4ddfb`, dependent on A11 `cae317fd`. Artifacts in the implementation branch: `a14_ranking_quality_probe.py`, `a14_ranking_quality_probe_result.json`, `a14_retrieval_bench_result.json`, `a14_concurrency_memory_probe_result.json`, `a14_weighted_ranking_diff_review.md`.
+
+Ranking probe method: four predeclared adversarial ordering cases in a tiny disposable local PostgreSQL schema. Cases isolate title weighting at controlled length, concise-title matching versus body repetition, proximity versus scattered frequency, and broad coverage versus partial repetition. Results: plain unweighted `ts_rank` passed **1/4**; unweighted `ts_rank` with length normalization passed **3/4** but lost the controlled-length title/topic case; weighted `ts_rank(..., 2)` passed **4/4** and was selected. The selected implementation is weighted generated `search_vector` (title `A`, content `D`) plus PostgreSQL default `{D,C,B,A}` rank weights `{0.1,0.2,0.4,1.0}` and normalization flag `2`. Equal-length title margin is small (**0.01315789 vs 0.01292555**), so this is a rejection of clearly bad contracts, not representative production quality proof.
+
+Verification at final head:
+
+1. Focused retrieval gate — **77 passed**; expanded gate with KB cache/address-book consumers — **154 passed**.
+2. Migration rehearsal against final weighted-vector content — **PASS** for fresh/repeat `scope=all`, `scope=app`, `scope=chat`, and `0186 -> 0187 -> downgrade 0186 -> re-upgrade` (`a14migbcd9fd7933`, 14.2s).
+3. Fixed small synthetic benchmark, 1007 rows / 9 cases / 9 repeats — PostgreSQL Hit@1/Hit@3 **1.0**, zero false-positive negative control, avg **20.434 ms**; Python fallback Hit@1/Hit@3 **0.75**, zero false-positive negative control, avg **29.484 ms**.
+4. Same-shape concurrency/memory probe, 5,000 articles / 35,000 chunks / 96 mixed operations per level — throughput **5.228/18.726/45.224 ops/s** at concurrency 1/4/8; p95 **499.684/504.412/521.323 ms**; cold first authoritative warm lookup **570.455 ms**; RSS delta after cache warm **31.316 MiB**. Versus the original broken shape this is roughly 14x/14x/24x throughput; versus the prior stored-vector experiment the difference is within single-run noise and is not claimed as a further optimization.
+5. Focused differential review of the ranking diff found no critical/high ACL/security regression, but documented representative-quality and migration operability residuals.
+
+**Limits:** crafted tiny ranking corpus and skewed synthetic performance corpus only; no production data, no production migration, no production-like cache/lock/write-amplification measurement, no multi-worker contention, no representative independent relevance corpus, no paid/provider calls. A14 remains prototype/review, not production GO.
