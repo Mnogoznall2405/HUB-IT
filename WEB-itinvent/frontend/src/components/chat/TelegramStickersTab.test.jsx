@@ -400,7 +400,10 @@ describe('TelegramStickersTab', () => {
 
   it('shows a fullscreen preview while held and does not send on release', async () => {
     const onSendSticker = vi.fn().mockResolvedValue(true);
-    chatStickersAPI.listPacks.mockResolvedValue({ items: [stickerPack] });
+    chatStickersAPI.listPacks.mockResolvedValue({ items: [{
+      ...stickerPack,
+      stickers: [{ ...stickerPack.stickers[0], emoji: '🥺😊🥰' }],
+    }] });
     renderTab(onSendSticker);
     const button = await screen.findByRole('button', { name: /Отправить стикер/ });
     vi.useFakeTimers();
@@ -416,8 +419,10 @@ describe('TelegramStickersTab', () => {
       act(() => vi.advanceTimersByTime(450));
 
       expect(screen.getByTestId('sticker-hold-preview')).toBeInTheDocument();
+      const tags = screen.getByTestId('sticker-hold-preview-emoji');
+      expect(within(tags).getAllByRole('img', { hidden: true }).map((item) => item.alt)).toEqual(['🥺', '😊', '🥰']);
       expect(screen.getByTestId('sticker-hold-preview-frame')).toHaveStyle({
-        width: 'min(560px, calc(100vw - 24px), calc(100vh - 112px))',
+        width: 'min(360px, 72vw, calc(100vh - 136px))',
         maxWidth: '100%',
       });
 

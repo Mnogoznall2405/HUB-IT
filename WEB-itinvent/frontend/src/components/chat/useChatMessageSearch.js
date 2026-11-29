@@ -49,6 +49,7 @@ export default function useChatMessageSearch({
   const [messageSearch, setMessageSearchState] = useState('');
   const [messageSearchFilters, setMessageSearchFiltersState] = useState(EMPTY_SEARCH_FILTERS);
   const [messageSearchResults, setMessageSearchResults] = useState([]);
+  const [messageSearchTotal, setMessageSearchTotal] = useState(null);
   const [messageSearchLoading, setMessageSearchLoading] = useState(false);
   const [messageSearchHasMore, setMessageSearchHasMore] = useState(false);
   notifyApiErrorRef.current = notifyApiError;
@@ -56,6 +57,7 @@ export default function useChatMessageSearch({
   const invalidateSearch = useCallback(() => {
     requestSeqRef.current += 1;
     setMessageSearchLoading(false);
+    setMessageSearchTotal(null);
   }, []);
 
   const setMessageSearch = useCallback((value) => {
@@ -118,6 +120,7 @@ export default function useChatMessageSearch({
       const nextBeforeMessageId = items[items.length - 1]?.id || beforeMessageId || '';
       setMessageSearchResults((current) => (reset ? items : [...current, ...items]));
       setMessageSearchHasMore(Boolean(data?.has_more));
+      if (reset && Number.isInteger(data?.total_count)) setMessageSearchTotal(data.total_count);
       messageSearchBeforeIdRef.current = nextBeforeMessageId;
     } catch (error) {
       if (reqSeq !== requestSeqRef.current) return;
@@ -163,7 +166,7 @@ export default function useChatMessageSearch({
     await runMessageSearch({ reset: false });
   }, [messageSearchHasMore, messageSearchLoading, runMessageSearch]);
 
-  const openSearchResult = useCallback(async (message) => {
+  const openSearchResult = useCallback(async (message, { keepOpen = false } = {}) => {
     const normalizedMessageId = String(message?.id || '').trim();
     if (!normalizedMessageId) return;
     const revealMessage = revealMessageRef?.current;
@@ -172,7 +175,7 @@ export default function useChatMessageSearch({
       notifyInfo?.('Не удалось найти это сообщение в загруженной истории. Попробуйте повторить поиск.', { title: 'Сообщение не найдено' });
       return;
     }
-    setSearchOpen(false);
+    if (!keepOpen) setSearchOpen(false);
   }, [notifyInfo, revealMessageRef]);
 
   return {
@@ -183,6 +186,7 @@ export default function useChatMessageSearch({
     messageSearchHasMore,
     messageSearchLoading,
     messageSearchResults,
+    messageSearchTotal,
     openSearchDialog,
     openSearchResult,
     resetMessageSearch,

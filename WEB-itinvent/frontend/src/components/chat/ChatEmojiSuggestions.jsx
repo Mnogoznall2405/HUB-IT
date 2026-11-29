@@ -181,11 +181,11 @@ const ChatEmojiSuggestions = memo(forwardRef(function ChatEmojiSuggestions({
       sx={{
         ...(exactOnly ? {
           position: 'absolute',
-          bottom: 'calc(100% + 4px)',
-          insetInlineStart: '12px',
+          bottom: 'calc(100% + 2px)',
+          insetInlineStart: compactMobile ? '12px' : '24px',
           zIndex: 1,
           display: 'flex',
-          maxWidth: 'calc(100% - 24px)',
+          maxWidth: compactMobile ? 'calc(100% - 24px)' : 'calc(100% - 36px)',
           p: 0.5,
           overflowY: 'hidden',
           overflowX: 'auto',

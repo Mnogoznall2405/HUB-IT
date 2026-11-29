@@ -340,6 +340,8 @@ class ChatAttachmentMedia:
 
     @staticmethod
     def apply_kind_filter(*, query, kind: str):
+        # A sticker may have an image MIME type, but it isn't shared media.
+        query = query.where(or_(ChatMessageAttachment.media_kind.is_(None), ChatMessageAttachment.media_kind != "sticker"))
         if kind == "image":
             return query.where(or_(ChatMessageAttachment.media_kind == "image", ChatMessageAttachment.mime_type.like("image/%")))
         if kind == "video":

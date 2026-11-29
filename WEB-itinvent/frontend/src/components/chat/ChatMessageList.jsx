@@ -1,4 +1,4 @@
-import { lazy, memo, Suspense, useEffect, useRef, useMemo, useState } from 'react';
+import { lazy, memo, Suspense, useCallback, useEffect, useRef, useMemo, useState } from 'react';
 import {
   Avatar,
   Box,
@@ -708,12 +708,22 @@ const ChatMessageList = memo(function ChatMessageList({
   onRetryFailedMessage,
   onDiscardFailedMessage,
   currentUserId,
+  currentUserProfile,
   aiTypingStatus,
   aiStatus,
   onRetryAiRun,
   onStopAiRun,
 }) {
   const normalizedMessages = Array.isArray(messages) ? messages : [];
+  const { direct_peer: directPeer, member_preview: memberPreview, members } = activeConversation ?? {};
+  const reactionUsers = useMemo(() => {
+    const users = new Map();
+    for (const entry of [currentUserProfile, directPeer, ...(Array.isArray(memberPreview) ? memberPreview : []), ...(Array.isArray(members) ? members : [])]) {
+      const user = entry?.user ?? entry;
+      if (user?.id != null) users.set(String(user.id), user);
+    }
+    return users;
+  }, [currentUserProfile, directPeer, memberPreview, members]);
   const timelineItems = useMemo(
     // R21: `unreadAnchorId` is the divider position frozen when the thread
     // opened — it must not move when messages get marked as read.
@@ -744,6 +754,22 @@ const ChatMessageList = memo(function ChatMessageList({
     [selectedMessageIds],
   );
   const selectionMode = selectedMessageIdSet.size > 0;
+  const selectionAnchorId = selectedMessageIds[selectedMessageIds.length - 1];
+  const toggleSelection = useCallback((message, options) => {
+    if (options?.range && activeConversation?.kind !== 'ai' && selectionAnchorId) {
+      const anchor = normalizedMessages.findIndex((item) => item.id === selectionAnchorId);
+      const target = normalizedMessages.findIndex((item) => item.id === message.id);
+      if (anchor >= 0 && target >= 0) {
+        onToggleMessageSelection?.(message, {
+          rangeIds: normalizedMessages.slice(Math.min(anchor, target), Math.max(anchor, target) + 1)
+            .filter((item) => !item.is_deleted && item.kind !== 'system')
+            .map((item) => item.id),
+        });
+        return;
+      }
+    }
+    onToggleMessageSelection?.(message);
+  }, [activeConversation?.kind, normalizedMessages, onToggleMessageSelection, selectionAnchorId]);
 
   // AI9: «Повторить ответ» показываем только под последним ответом ассистента.
   const latestAiReplyId = useMemo(() => {
@@ -905,7 +931,7 @@ const ChatMessageList = memo(function ChatMessageList({
                   onEditAction={onEditAction}
                   selectionMode={selectionMode}
                   selected={selected}
-                  onToggleMessageSelection={onToggleMessageSelection}
+                  onToggleMessageSelection={selectionMode && onToggleMessageSelection ? toggleSelection : onToggleMessageSelection}
                   onStartMessageSelection={onStartMessageSelection}
                   highlighted={highlightedMessageId === item.message?.id}
                   groupedWithPrevious={Boolean(groupedMeta.groupedWithPrevious)}
@@ -920,6 +946,7 @@ const ChatMessageList = memo(function ChatMessageList({
                   onDiscardFailedMessage={onDiscardFailedMessage}
                   onRetryAiAnswer={latestAiReplyId && latestAiReplyId === messageId ? onRetryAiRun : undefined}
                   currentUserId={currentUserId}
+                  reactionUsers={item.message?.reactions?.length ? reactionUsers : undefined}
                 />
               </div>
             );

@@ -69,7 +69,7 @@ const measureStages = (page) => page.evaluate(() => new Promise((resolve) => {
       const img = btn.querySelector('img');
       if (img && img.complete && img.naturalWidth > 0) stamp('firstEmojiLoaded');
     }
-    const search = document.querySelector(`${dockSel} .EmojiPickerReact input`) || document.querySelector('.EmojiPickerReact input');
+    const search = document.querySelector(`${dockSel} [data-testid="chat-emoji-search"]`) || document.querySelector('[data-testid="chat-emoji-search"]');
     if (search && search.offsetParent !== null) stamp('interactive');
     if (marks.dockVisible !== undefined && marks.firstEmojiLoaded !== undefined && marks.interactive !== undefined) {
       const scope = document.querySelector(dockSel) || document;
@@ -201,7 +201,7 @@ test('probe: decompose cold-open critical path (fetch/decode/render)', async ({ 
       const poll = () => {
         const btn = document.querySelector('.EmojiPickerReact button.epr-emoji');
         if (btn) stamp('firstEmojiDom');
-        const search = document.querySelector('.EmojiPickerReact input');
+        const search = document.querySelector('[data-testid="chat-emoji-search"]');
         if (search && search.offsetParent !== null) stamp('interactive');
         if (marks.firstEmojiDom !== undefined && marks.interactive !== undefined) {
           // даём рендеру дорисовать сетку: 5 кадров после первого DOM

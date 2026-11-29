@@ -54,6 +54,7 @@ export default function ChatPageDesktopLayout({
   ui,
   theme,
   sidebarPane,
+  sidebarSearchOpen = false,
   threadPane,
   desktopRightPanelContent,
   desktopRightPanelWidth,
@@ -87,8 +88,8 @@ export default function ChatPageDesktopLayout({
     showTaskSplitLayout
       ? 'minmax(0, 1fr) minmax(320px, 400px)'
       : resolveChatDesktopGridTemplateColumns({
-        sidebarMin: sidebarSizing.width,
-        sidebarMax: sidebarSizing.width,
+        sidebarMin: sidebarSearchOpen ? 264 : sidebarSizing.width,
+        sidebarMax: sidebarSearchOpen ? 264 : sidebarSizing.width,
         rightPanelWidth: resolvedDesktopRightPanelWidth,
         persistent: sidebarSizing.persistent,
       })
@@ -215,7 +216,7 @@ export default function ChatPageDesktopLayout({
             {sidebarPane ? (
               <Box sx={{ position: 'relative', display: 'flex', minWidth: 0, minHeight: 0 }}>
                 {sidebarPane}
-                {!sidebarSizing.context.collapsed && !gridTemplateColumns ? (
+                {!sidebarSearchOpen && !sidebarSizing.context.collapsed && !gridTemplateColumns ? (
                   <ChatSidebarResizeHandle
                     width={sidebarSizing.width}
                     maxWidth={sidebarSizing.maxWidth}

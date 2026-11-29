@@ -885,6 +885,11 @@ class ChatThreadReadStore:
                     query=search_query.where(ChatMessageAttachment.id.is_not(None)),
                     kind=normalized_kind,
                 )
+            total_count = None
+            if not normalized_before:
+                count_query = search_query.with_only_columns(func.count(ChatMessage.id.distinct()))
+                total_count = session.execute(count_query).scalar_one()
+
             search_query = (
                 search_query.distinct()
                 .order_by(*self._service._message_order_desc())
@@ -956,6 +961,7 @@ class ChatThreadReadStore:
                     for item in matched_messages
                 ],
                 "has_more": has_more,
+                "total_count": total_count,
             }
             self._service._set_request_meta(
                 route="search",

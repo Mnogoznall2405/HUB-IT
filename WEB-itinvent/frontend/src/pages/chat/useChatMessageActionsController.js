@@ -322,7 +322,7 @@ export default function useChatMessageActionsController({
     const normalizedQuery = String(forwardConversationQuery || '').trim().toLowerCase();
     return conversations.filter((item) => {
       if (!item || item?.is_archived) return false;
-      if (String(item?.id || '').trim() === String(activeConversationId || '').trim()) return false;
+      if (item.kind === 'ai' && String(item.id) === String(activeConversationId)) return false;
       if (!normalizedQuery) return true;
       const haystack = [
         item?.title,

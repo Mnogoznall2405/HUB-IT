@@ -119,6 +119,8 @@ _CHAT_ATTACHMENT_VARIANT_MAX_DIMENSIONS = {
 CHAT_DELETED_MESSAGE_BODY = "Сообщение удалено"
 CHAT_GROUP_ROLES = {"owner", "moderator", "member"}
 CHAT_GROUP_MANAGER_ROLES = {"owner", "moderator"}
+_MAX_USER_REACTIONS_PER_MESSAGE = 3
+_MAX_UNIQUE_REACTIONS_PER_MESSAGE = 10
 
 
 def _utc_now() -> datetime:
@@ -1972,12 +1974,15 @@ class ChatService:
             raise ValueError("message_id and emoji are required")
         if len(normalized_emoji) > 32:
             raise ValueError("emoji too long")
+        user_id = int(current_user_id)
         with chat_session() as session:
-            self._lock_conversation_for_write(session=session, conversation_id=normalized_conversation_id)
+            if session.get_bind().dialect.name == "sqlite":
+                session.connection().exec_driver_sql("BEGIN IMMEDIATE")
+            conversation = self._lock_conversation_for_write(session=session, conversation_id=normalized_conversation_id)
             self._require_membership(
                 session=session,
                 conversation_id=normalized_conversation_id,
-                current_user_id=int(current_user_id),
+                current_user_id=user_id,
             )
             message = session.execute(
                 select(ChatMessage).where(
@@ -1987,32 +1992,37 @@ class ChatService:
             ).scalar_one_or_none()
             if message is None or message.is_deleted:
                 raise LookupError(f"Message {normalized_message_id!r} not found")
-            existing = session.execute(
-                select(ChatMessageReaction).where(
-                    ChatMessageReaction.message_id == normalized_message_id,
-                    ChatMessageReaction.user_id == int(current_user_id),
-                    ChatMessageReaction.emoji == normalized_emoji,
-                )
-            ).scalar_one_or_none()
+            rows = session.scalars(
+                select(ChatMessageReaction)
+                .where(ChatMessageReaction.message_id == normalized_message_id)
+                .order_by(ChatMessageReaction.created_at, ChatMessageReaction.id)
+            ).all()
+            own_reactions = [row for row in rows if row.user_id == user_id]
+            existing = next((row for row in own_reactions if row.emoji == normalized_emoji), None)
             if existing is not None:
                 session.delete(existing)
-                session.flush()
+                rows.remove(existing)
                 action = "removed"
             else:
+                if conversation.kind != "ai":
+                    # The conversation lock keeps the limit check and replacement atomic.
+                    evicted = own_reactions[:max(0, len(own_reactions) - _MAX_USER_REACTIONS_PER_MESSAGE + 1)]
+                    kept = [row for row in rows if row not in evicted]
+                    kept_emojis = {row.emoji for row in kept}
+                    if normalized_emoji not in {row.emoji for row in rows} and len(kept_emojis) >= _MAX_UNIQUE_REACTIONS_PER_MESSAGE:
+                        raise ValueError(f"На одно сообщение можно поставить не больше {_MAX_UNIQUE_REACTIONS_PER_MESSAGE} разных реакций.")
+                    for row in evicted:
+                        session.delete(row)
+                    rows = kept
                 reaction = ChatMessageReaction(
                     message_id=normalized_message_id,
                     conversation_id=message.conversation_id,
-                    user_id=int(current_user_id),
+                    user_id=user_id,
                     emoji=normalized_emoji,
                 )
                 session.add(reaction)
-                session.flush()
+                rows.append(reaction)
                 action = "added"
-            rows = session.execute(
-                select(ChatMessageReaction).where(
-                    ChatMessageReaction.message_id == normalized_message_id,
-                )
-            ).scalars().all()
             reactions_map: dict[str, list[int]] = {}
             for row in rows:
                 reactions_map.setdefault(row.emoji, []).append(row.user_id)
@@ -2021,7 +2031,7 @@ class ChatService:
                 "conversation_id": message.conversation_id,
                 "action": action,
                 "emoji": normalized_emoji,
-                "user_id": int(current_user_id),
+                "user_id": user_id,
                 "reactions": [
                     {"emoji": e, "user_ids": uids, "count": len(uids)}
                     for e, uids in reactions_map.items()

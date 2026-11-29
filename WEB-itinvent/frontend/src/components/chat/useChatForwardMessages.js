@@ -62,24 +62,24 @@ export default function useChatForwardMessages({
     if (!targetConversationId || messagesToForward.length <= 0 || forwardingConversationId || busyRef.current) return;
     busyRef.current = true;
     const sourceConversationId = activeConversationIdRef.current;
-    if (batchRef.current?.queue !== forwardMessages || batchRef.current?.target !== targetConversationId) {
-      batchRef.current = { queue: forwardMessages, target: targetConversationId, entries: new Map() };
+    if (batchRef.current?.queue !== forwardMessages) {
+      batchRef.current = { queue: forwardMessages, targets: new Map() };
     }
-    const batch = batchRef.current;
+    const { targets } = batchRef.current;
+    if (!targets.has(targetConversationId)) targets.set(targetConversationId, new Map());
+    const entries = targets.get(targetConversationId);
     setForwardingConversationId(targetConversationId);
     try {
-      setForwardOpen(false);
-      setForwardConversationQuery('');
       const forwardedMessages = [];
       for (const sourceMessage of messagesToForward) {
         const sourceMessageId = String(sourceMessage?.id || '').trim();
         if (!sourceMessageId) continue;
         // Keep order identical to the selected thread order.
         // eslint-disable-next-line no-await-in-loop
-        let entry = batch.entries.get(sourceMessageId);
+        let entry = entries.get(sourceMessageId);
         if (!entry) {
           entry = { key: globalThis.crypto?.randomUUID?.() || `forward-${Date.now()}-${Math.random().toString(36).slice(2)}` };
-          batch.entries.set(sourceMessageId, entry);
+          entries.set(sourceMessageId, entry);
         }
         const forwardedMessage = entry.message || await chatAPI.forwardMessage(targetConversationId, sourceMessageId, {
           client_message_id: entry.key,
@@ -88,7 +88,11 @@ export default function useChatForwardMessages({
         if (forwardedMessage?.id) forwardedMessages.push(forwardedMessage);
       }
 
-      if (currentQueueRef.current === forwardMessages) setForwardMessages([]);
+      if (currentQueueRef.current === forwardMessages) {
+        setForwardOpen(false);
+        setForwardConversationQuery('');
+        setForwardMessages([]);
+      }
       if (activeConversationIdRef.current === sourceConversationId) {
         clearSelectedMessages();
         setReplyMessage(null);
@@ -114,7 +118,6 @@ export default function useChatForwardMessages({
       }
     } catch (error) {
       notifyApiError(error, messagesToForward.length === 1 ? 'Не удалось переслать сообщение.' : 'Не удалось переслать выбранные сообщения.');
-      if (currentQueueRef.current === forwardMessages) setForwardOpen(true);
     } finally {
       busyRef.current = false;
       setForwardingConversationId('');

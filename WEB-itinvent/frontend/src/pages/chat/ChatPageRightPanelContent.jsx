@@ -93,6 +93,7 @@ export default function ChatPageRightPanelContent({
     return (
       <Suspense fallback={null}>
         <LazyChatContextPanel
+          key={activeConversation?.kind === 'direct' ? activeConversation.id : 'context-panel'}
           theme={theme}
           ui={ui}
           activeConversation={activeConversation}
@@ -102,6 +103,7 @@ export default function ChatPageRightPanelContent({
           messages={messages}
           open={showContextPanel}
           embedded
+          directProfileDialog={activeConversation?.kind === 'direct'}
           onClose={onCloseContextPanel}
           onOpenSearch={openSearchDialog}
           onOpenShare={openShareDialog}

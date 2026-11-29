@@ -11,12 +11,13 @@ export function hasChatBlockingOverlay(doc = typeof document !== 'undefined' ? d
 
 /**
  * Resolve Escape handling for the chat page.
- * Priority: emoji → selection → side panels → close open thread.
+ * Priority: emoji → selection → search → side panels → close open thread.
  */
 export function resolveChatEscapeAction({
   hasBlockingOverlay = false,
   emojiPickerOpen = false,
   hasSelectedMessages = false,
+  searchOpen = false,
   contextPanelOpen = false,
   taskPanelOpen = false,
   infoOpen = false,
@@ -27,6 +28,7 @@ export function resolveChatEscapeAction({
   if (hasBlockingOverlay) return null;
   if (emojiPickerOpen) return 'close-emoji';
   if (hasSelectedMessages) return 'clear-selection';
+  if (searchOpen) return 'close-search';
   if (contextPanelOpen || taskPanelOpen || infoOpen) return 'close-panels';
   if (isMobile && mobileThreadOpen) return 'close-mobile-thread';
   if (hasActiveConversation) return 'close-desktop-thread';

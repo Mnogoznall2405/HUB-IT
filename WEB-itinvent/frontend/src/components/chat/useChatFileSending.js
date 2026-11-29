@@ -161,7 +161,7 @@ export default function useChatFileSending({
     );
     const uniqueIncomingFiles = allowedIncomingFiles.filter((file) => {
       const signature = buildChatUploadSignature(file);
-      if (!signature || seenSignatures.has(signature)) {
+      if (!signature || (!options.allowDuplicates && seenSignatures.has(signature))) {
         return false;
       }
       seenSignatures.add(signature);
@@ -169,7 +169,10 @@ export default function useChatFileSending({
     });
 
     if (uniqueIncomingFiles.length === 0) {
-      if (existingItems.length > 0) setFileDialogOpen(true);
+      if (existingItems.length > 0) {
+        setFileDialogOpen(true);
+        notifyWarning?.('Эти файлы уже добавлены.');
+      }
       return false;
     }
 
@@ -373,11 +376,11 @@ export default function useChatFileSending({
     setSelectedUploadItems,
   ]);
 
-  const handleSelectFiles = useCallback((event) => {
+  const handleSelectFiles = useCallback((event, options) => {
     if (preparingFiles || sendingFiles) return;
     const files = Array.from(event?.target?.files || []);
     if (event?.target) event.target.value = '';
-    void queueSelectedFiles(files);
+    void queueSelectedFiles(files, options);
   }, [preparingFiles, queueSelectedFiles, sendingFiles]);
 
   const openFilePicker = useCallback(() => {
@@ -424,7 +427,7 @@ export default function useChatFileSending({
     setFileDialogOpen,
   ]);
 
-  const sendFiles = useCallback(async () => {
+  const sendFiles = useCallback(async ({ groupMedia = true } = {}) => {
     const conversationId = String(activeConversationId || '').trim();
     if (!conversationId || selectedFiles.length === 0 || preparingFiles || sendingFiles) return;
 
@@ -457,7 +460,9 @@ export default function useChatFileSending({
       (item) => isChatMediaFile(item?.originalFile || item?.file),
     );
     const albumChunks = [];
-    if (snapshotUploadItems.length > CHAT_MAX_FILE_COUNT) {
+    if (!groupMedia && isMediaAlbum) {
+      snapshotUploadItems.forEach((item) => albumChunks.push([item]));
+    } else if (snapshotUploadItems.length > CHAT_MAX_FILE_COUNT) {
       if (!isMediaAlbum) {
         notifyWarning?.(`Можно отправить не более ${CHAT_MAX_FILE_COUNT} файлов за один раз.`);
         return;
@@ -745,4 +750,3 @@ export default function useChatFileSending({
     sendVoiceFile,
   };
 }
-

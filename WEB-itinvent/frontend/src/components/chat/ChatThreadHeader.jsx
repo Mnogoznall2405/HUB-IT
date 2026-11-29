@@ -472,7 +472,7 @@ const ChatThreadHeader = memo(function ChatThreadHeader({
     );
   }
 
-  if (selectionMode) {
+  if (selectionMode && (isMobile || activeConversation?.kind === 'ai')) {
     return (
       <Box className="chat-safe-top chat-no-select" data-testid="chat-selection-toolbar" sx={headerShellSx}>
         <Stack

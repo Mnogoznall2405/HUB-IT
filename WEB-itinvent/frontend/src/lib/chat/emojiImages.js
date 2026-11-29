@@ -29,10 +29,10 @@ function getSegmenter() {
   return graphemeSegmenter;
 }
 
-function isEmojiGrapheme(grapheme) {
+function isEmojiGrapheme(grapheme, acceptUnqualified) {
   if (KEYCAP.test(grapheme) || FLAG.test(grapheme)) return true;
   if (!/\p{Extended_Pictographic}/u.test(grapheme)) return false;
-  return EMOJI_PRESENTATION.test(grapheme) || grapheme.includes(FE0F) || grapheme.includes('\u200D');
+  return acceptUnqualified || EMOJI_PRESENTATION.test(grapheme) || grapheme.includes(FE0F) || grapheme.includes('\u200D');
 }
 
 export function containsEmoji(text) {
@@ -47,13 +47,13 @@ function graphemesOf(text) {
 }
 
 // -> [{ type: 'text', value } | { type: 'emoji', value }] ; consecutive text is merged.
-export function splitEmojiText(value) {
+export function splitEmojiText(value, { acceptUnqualified = false } = {}) {
   const text = String(value ?? '');
   if (!text || !containsEmoji(text)) return text ? [{ type: 'text', value: text }] : [];
   const parts = [];
   let buffer = '';
   graphemesOf(text).forEach((grapheme) => {
-    if (isEmojiGrapheme(grapheme)) {
+    if (isEmojiGrapheme(grapheme, acceptUnqualified)) {
       if (buffer) parts.push({ type: 'text', value: buffer });
       buffer = '';
       parts.push({ type: 'emoji', value: grapheme });

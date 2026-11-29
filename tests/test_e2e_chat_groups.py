@@ -671,6 +671,16 @@ def test_message_search_filters_by_person_period_and_type(chat_env):  # noqa: F8
     assert found() == []
     assert sorted(found(q="report")) == ["alpha report", "beta report"]
 
+    first_page = client.get(search_url, params={"q": "report", "limit": 1})
+    assert first_page.status_code == 200, first_page.text
+    first = first_page.json()
+    assert first["total_count"] == 2
+    assert first["has_more"] and [item["body"] for item in first["items"]] == ["beta report"]
+    assert found(q="report", limit=1, before_message_id=first["items"][0]["id"]) == ["alpha report"]
+    filtered_page = client.get(search_url, params={"q": "report", "sender_user_id": 2})
+    assert filtered_page.status_code == 200, filtered_page.text
+    assert filtered_page.json()["total_count"] == 1
+
     # A person alone lists his messages, and combines with the text.
     assert sorted(found(sender_user_id=2)) == ["", "beta report", "see https://example.com/page"]
     assert found(sender_user_id=1) == ["alpha report"]

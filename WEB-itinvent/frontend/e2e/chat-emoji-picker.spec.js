@@ -2,7 +2,7 @@ import { test, expect } from '@playwright/test';
 import { writeFileSync, mkdirSync } from 'node:fs';
 
 // Emoji / sticker picker — Telegram Desktop поведение: hover-превью,
-// клик → закреплённая колонка справа, узкий viewport → overlay.
+// клик → закреплённая колонка справа.
 // Креды из env; для самодостаточности диалог создаётся через API,
 // как в chat-smoke.spec.js.
 
@@ -11,12 +11,6 @@ const PASSWORD = process.env.E2E_PASSWORD;
 const USERNAME2 = process.env.E2E_USERNAME2;
 const PASSWORD2 = process.env.E2E_PASSWORD2;
 const SHOTS = 'e2e-artifacts/emoji-picker';
-
-// Режим дока вычисляется от реальной ширины chat-thread-pane-wrap:
-// колонка 360px + минимально рабочая ширина треда 470px.
-const DOCK_COLUMN_WIDTH = 360;
-const MIN_THREAD_WIDTH = 470;
-const MIN_WRAP_FOR_COLUMN = DOCK_COLUMN_WIDTH + MIN_THREAD_WIDTH;
 
 test.skip(!USERNAME || !PASSWORD, 'E2E_USERNAME/E2E_PASSWORD not set');
 
@@ -154,33 +148,112 @@ test('sequential emoji picks keep the dock open and extend the draft', async ({ 
   const dock = page.getByTestId('chat-emoji-dock');
   await expect(dock).toBeVisible();
 
-  const emojiButtons = dock.locator('.EmojiPickerReact button.epr-emoji');
-  await expect(emojiButtons.first()).toBeVisible({ timeout: 15_000 });
-  await emojiButtons.nth(0).click();
-  await emojiButtons.nth(1).click();
+  const smileys = dock.locator('[data-name="smileys_people"]');
+  await smileys.locator('button[data-unified="1f600"]').click({ timeout: 15_000 });
+  await smileys.locator('button[data-unified="1f603"]').click({ timeout: 15_000 });
 
   const textarea = page.getByTestId('chat-composer-textarea');
-  const value = await textarea.inputValue();
-  expect(value.length).toBeGreaterThanOrEqual(2);
+  await expect(textarea).toHaveValue('😀😃');
   // Панель не закрылась после вставки — режим последовательного выбора.
   await expect(dock).toBeVisible();
 });
 
-test('narrow viewport falls back to overlay inside the thread column', async ({ page }) => {
-  await page.setViewportSize({ width: 988, height: 838 });
+test('emoji search and favorites offer individual matching stickers with the dock open', async ({ page }, testInfo) => {
+  test.skip(process.env.E2E_LOCAL !== '1', 'Uses an isolated sticker catalog');
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const items = Array.from({ length: 32 }, (_, index) => ({
+    id: `tagged-${index}`,
+    emoji: index % 2 ? '🔥😂' : '😂',
+    format: 'static',
+    mime_type: 'image/svg+xml',
+    preview_url: `data:image/svg+xml,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><circle cx="32" cy="32" r="29" fill="hsl(${index * 47 % 360} 60% 74%)"/><text x="32" y="42" text-anchor="middle" font-size="29">😂</text></svg>`)}`,
+  }));
+  await page.route(/\/api\/v1\/chat\/sticker-packs(?:\?.*)?$/, (route) => route.fulfill({
+    json: { items: [{ id: 'fixture', title: 'Test pack', stickers: [...items, { ...items[0], id: 'unrelated', emoji: '👍' }] }] },
+  }));
   await openConversation(page);
-
-  await page.getByTestId('chat-composer-emoji-button').click();
+  const toggle = page.getByTestId('chat-composer-emoji-button');
+  await toggle.click();
   const dock = page.getByTestId('chat-emoji-dock');
-  await expect(dock).toBeVisible();
-  await expect(dock).toHaveAttribute('data-layout', 'overlay');
+  await dock.getByRole('tab', { name: 'Эмодзи' }).click();
+  const search = dock.getByRole('textbox', { name: 'Поиск эмодзи' });
+  const results = dock.getByRole('region', { name: 'Результаты поиска эмодзи' });
+  const laugh = results.getByRole('button', { name: / 😂$/ });
+  const draft = page.getByTestId('chat-composer-textarea');
+  await search.fill('смех');
+  await expect(laugh).toBeVisible();
+  await search.fill('tears of joy');
+  await expect(laugh).toBeVisible();
 
-  // Оверлей остаётся внутри viewport — горизонтального скролла нет.
-  const box = await dock.boundingBox();
-  expect(box.x + box.width).toBeLessThanOrEqual(988);
-  await page.screenshot({ path: `${SHOTS}/emoji-dock-overlay-narrow.png` });
-  await page.getByTestId('chat-emoji-dock-close').click();
-  await expect(dock).toBeHidden();
+  await dock.getByRole('button', { name: 'Избранные эмодзи' }).click();
+  await dock.getByRole('button', { name: 'Изменить' }).click();
+  await search.fill('😂');
+  await laugh.click();
+  await expect(laugh).toHaveAttribute('aria-pressed', 'true');
+  await expect(draft).toHaveValue('');
+  await dock.getByRole('button', { name: 'Готово' }).click();
+  await page.reload();
+  await expect(draft).toBeVisible();
+  await toggle.click();
+  await dock.getByRole('tab', { name: 'Эмодзи' }).click();
+  await dock.getByRole('button', { name: 'Избранные эмодзи' }).click();
+  const history = page.getByTestId('chat-thread-scroll');
+  const historyBefore = await history.boundingBox();
+  const capsule = page.getByTestId('chat-composer-capsule');
+  const capsuleBefore = await capsule.boundingBox();
+  await dock.getByRole('region', { name: 'Избранное' }).getByRole('button', { name: /😂$/ }).click();
+
+  const grid = page.getByRole('listbox', { name: 'Подходящие стикеры' });
+  await expect(dock).toBeVisible();
+  await expect(draft).toHaveValue('😂');
+  await expect(grid.getByRole('option')).toHaveCount(items.length);
+  const historyAfter = await history.boundingBox();
+  const gridBox = await grid.boundingBox();
+  const capsuleAfter = await capsule.boundingBox();
+  expect(historyAfter.height).toBeLessThan(historyBefore.height);
+  expect(historyAfter.y + historyAfter.height).toBeLessThanOrEqual(gridBox.y + 1);
+  expect(gridBox.y + gridBox.height).toBeCloseTo(capsuleAfter.y, 0);
+  expect(capsuleAfter.y + capsuleAfter.height).toBeCloseTo(capsuleBefore.y + capsuleBefore.height, 0);
+  await draft.press('ArrowUp');
+  await expect(grid.getByRole('option').first()).toHaveAttribute('aria-selected', 'true');
+  await draft.press('ArrowDown');
+  await expect(grid.locator('[aria-selected="true"]')).toHaveCount(1);
+  await expect(grid.getByRole('option').first()).toHaveAttribute('aria-selected', 'false');
+  await draft.press('Escape');
+  await expect(grid).toBeHidden();
+  await expect(draft).toHaveValue('😂');
+  await expect.poll(async () => (await history.boundingBox()).height).toBe(historyBefore.height);
+  await draft.fill('');
+  await dock.getByRole('region', { name: 'Избранное' }).getByRole('button', { name: /😂$/ }).click();
+  await expect(grid.getByRole('option')).toHaveCount(items.length);
+  await grid.getByRole('option').last().scrollIntoViewIfNeeded();
+  await expect(grid.getByRole('option').last()).toBeInViewport();
+  await page.screenshot({ path: testInfo.outputPath('emoji-favorites-and-sticker-suggestions.png') });
+
+  await page.setViewportSize({ width: 988, height: 838 });
+  await expect(dock).toHaveAttribute('data-layout', 'column');
+  await grid.getByRole('option').last().click({ trial: true });
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.locator('[data-chat-active="true"]').click();
+  await expect(toggle).toBeVisible();
+  if (await toggle.getAttribute('aria-expanded') === 'true') await toggle.click();
+  await draft.fill('');
+  await toggle.click();
+  const mobilePanel = page.getByTestId('chat-emoji-panel').filter({ visible: true });
+  await mobilePanel.getByRole('tab', { name: 'Эмодзи' }).click();
+  await mobilePanel.getByRole('textbox', { name: 'Поиск эмодзи' }).fill('сердце');
+  await expect(mobilePanel.getByRole('button', { name: /алое сердце/ })).toBeVisible();
+  await page.screenshot({ path: testInfo.outputPath('mobile-emoji-search.png') });
+  await page.setViewportSize({ width: 320, height: 700 });
+  await expect(mobilePanel.getByRole('textbox', { name: 'Поиск эмодзи' })).toBeInViewport();
+  await mobilePanel.getByRole('button', { name: 'Избранные эмодзи' }).click();
+  await mobilePanel.getByRole('region', { name: 'Избранное' }).getByRole('button', { name: /😂$/ }).click();
+  await expect(grid.getByRole('option')).toHaveCount(items.length);
+  await grid.getByRole('option').first().click({ trial: true });
+
+  await draft.fill('спасибо 😂');
+  await expect(grid).toBeHidden();
 });
 
 test('sticker packs load once — reopen uses the session cache', async ({ page }) => {
@@ -215,33 +288,27 @@ test('sticker packs load once — reopen uses the session cache', async ({ page 
 });
 
 // ── Адаптивность дока по фактической геометрии ──────────────────────────
-// Матрица viewport: режим выбирается по ширине контейнера треда (после
-// вычета sidebar и правой панели), а не по фиксированному breakpoint.
-for (const width of [1200, 1280, 1440, 1920]) {
-  test(`dock layout follows the real wrap width at ${width}px viewport`, async ({ page }) => {
+// Колонки должны оставаться раздельными и на узком десктопе.
+for (const width of [720, 988, 1440]) {
+  test(`pinned dock reserves a separate column at ${width}px viewport`, async ({ page }) => {
     await page.setViewportSize({ width, height: 900 });
     await openConversation(page);
 
+    const thread = page.getByTestId('chat-thread-root');
+    const before = await thread.boundingBox();
     await page.getByTestId('chat-composer-emoji-button').click();
     const dock = page.getByTestId('chat-emoji-dock');
     await expect(dock).toBeVisible();
-
-    const wrap = page.getByTestId('chat-thread-pane-wrap');
-    const wrapWidth = await wrap.evaluate((node) => node.clientWidth);
-    const expectColumn = wrapWidth >= MIN_WRAP_FOR_COLUMN;
-    await expect(dock).toHaveAttribute('data-layout', expectColumn ? 'column' : 'overlay');
-
-    if (expectColumn) {
-      // Переписка не сжимается до нерабочей ширины.
-      const threadWidth = await page
-        .getByTestId('chat-thread-root')
-        .evaluate((node) => node.clientWidth);
-      expect(threadWidth).toBeGreaterThanOrEqual(MIN_THREAD_WIDTH - 2);
-    } else {
-      // Overlay не выходит за пределы viewport.
-      const box = await dock.boundingBox();
-      expect(box.x + box.width).toBeLessThanOrEqual(width);
-    }
+    const after = await thread.boundingBox();
+    const panel = await dock.boundingBox();
+    expect(after.width).toBeLessThan(before.width);
+    expect(after.x + after.width).toBeCloseTo(panel.x, 0);
+    expect(panel.x + panel.width).toBeLessThanOrEqual(width);
+    await expect(dock.getByRole('textbox', { name: 'Поиск эмодзи' })).toBeVisible();
+    await page.getByTestId('chat-emoji-dock-close').press('Escape');
+    await expect(dock).toBeHidden();
+    await expect(page.getByTestId('chat-composer-textarea')).toBeFocused();
+    expect((await thread.boundingBox()).width).toBe(before.width);
   });
 }
 
@@ -258,10 +325,12 @@ test('Escape closes the pinned dock; emoji insert returns focus to the composer'
   const emojiButtons = dock.locator('.EmojiPickerReact button.epr-emoji');
   await expect(emojiButtons.first()).toBeVisible({ timeout: 15_000 });
   await emojiButtons.first().click();
-  await expect(page.getByTestId('chat-composer-textarea')).toBeFocused();
+  const textarea = page.getByTestId('chat-composer-textarea');
+  await expect(textarea).toBeFocused();
   await expect(dock).toBeVisible();
 
   // Escape в композере закрывает закреплённую панель.
+  await textarea.fill('');
   await page.keyboard.press('Escape');
   await expect(dock).toBeHidden();
 });
@@ -274,7 +343,7 @@ test('Escape inside the emoji search field closes the dock, not the thread', asy
   const dock = page.getByTestId('chat-emoji-dock');
   await expect(dock).toBeVisible();
 
-  const search = dock.locator('.EmojiPickerReact').getByRole('textbox');
+  const search = dock.getByRole('textbox', { name: 'Поиск эмодзи' });
   await expect(search).toBeVisible({ timeout: 15_000 });
   await search.click();
   await search.fill('smile');
@@ -581,7 +650,7 @@ test('measures cold/warm open latency, useful-content time and request count', a
 });
 
 // ── Визуальная приёмка: тёмная тема ─────────────────────────────────────
-test('pinned dock and overlay render correctly in the dark theme', async ({ page }) => {
+test('pinned dock reflows the emoji grid on resize in the dark theme', async ({ page }, testInfo) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await apiLogin(page);
   // Тема — серверная настройка пользователя; переключаем реальным API и
@@ -622,17 +691,20 @@ test('pinned dock and overlay render correctly in the dark theme', async ({ page
     const emojiButtons = dock.locator('.EmojiPickerReact button.epr-emoji');
     await expect(emojiButtons.first()).toBeVisible({ timeout: 20_000 });
     mkdirSync(SHOTS, { recursive: true });
-    await page.screenshot({ path: `${SHOTS}/emoji-dock-column-dark.png` });
+    await page.screenshot({ path: testInfo.outputPath('emoji-dock-column-dark.png') });
 
     await page.setViewportSize({ width: 988, height: 838 });
-    await page.waitForTimeout(300);
-    if ((await dock.getAttribute('data-layout')) !== 'overlay') {
-      await page.getByTestId('chat-emoji-dock-close').click();
-      await page.getByTestId('chat-composer-emoji-button').click();
-    }
-    await expect(dock).toHaveAttribute('data-layout', 'overlay');
+    await expect(dock).toHaveAttribute('data-layout', 'column');
+    await expect.poll(() => dock.evaluate((panel) => {
+      const bounds = panel.getBoundingClientRect();
+      const tiles = Array.from(panel.querySelectorAll('[data-name="smileys_people"] button.epr-emoji'));
+      return tiles.length > 0 && tiles.every((tile) => {
+        const rect = tile.getBoundingClientRect();
+        return rect.left >= bounds.left && rect.right <= bounds.right;
+      });
+    })).toBe(true);
     await waitDecodedImages(page, '[data-testid="chat-emoji-dock"]', 20);
-    await page.screenshot({ path: `${SHOTS}/emoji-dock-overlay-dark.png` });
+    await page.screenshot({ path: testInfo.outputPath('emoji-dock-column-narrow-dark.png') });
   } finally {
     await patchTheme('system');
   }

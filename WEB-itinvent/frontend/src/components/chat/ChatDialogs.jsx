@@ -155,8 +155,7 @@ export default function ChatDialogs({
   onOpenShare,
   onOpenFilePicker,
   onOpenMediaPicker,
-  fileInputRef,
-  mediaFileInputRef,
+  onSelectFiles,
   fileDialogOpen,
   onCloseFileDialog,
   selectedFiles,
@@ -826,8 +825,7 @@ export default function ChatDialogs({
 
       <ChatFileUploadDialog
         caption={fileCaption}
-        fileInputRef={fileInputRef}
-        mediaFileInputRef={mediaFileInputRef}
+        currentUserId={currentUser?.id}
         files={selectedFiles}
         imageEdits={imageEdits}
         onApplyImageEdit={onApplyImageEdit}
@@ -836,6 +834,7 @@ export default function ChatDialogs({
         onClose={onCloseFileDialog}
         onRemoveFile={onRemoveSelectedFile}
         onResetImageEdit={onResetImageEdit}
+        onSelectFiles={onSelectFiles}
         onSend={onSendFiles}
         onSendMediaAsFilesChange={onSendMediaAsFilesChange}
         open={fileDialogOpen}
@@ -955,6 +954,7 @@ export default function ChatDialogs({
               autoFocus
               fullWidth
               value={forwardConversationQuery}
+              readOnly={Boolean(forwardingConversationId)}
               onChange={(event) => onForwardConversationQueryChange?.(event.target.value)}
               placeholder={forwardSearchPlaceholder}
               inputProps={{ 'aria-label': 'Поиск чата для пересылки' }}
@@ -971,6 +971,9 @@ export default function ChatDialogs({
               }}
             />
           </Box>
+        </Box>
+        <Box role="status" sx={{ px: 2.5, color: popupMutedTextColor, fontSize: 13 }}>
+          {forwardingConversationId ? 'Пересылаем сообщения…' : ''}
         </Box>
         <DialogContent
           sx={{

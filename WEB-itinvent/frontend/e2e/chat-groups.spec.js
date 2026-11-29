@@ -406,12 +406,14 @@ test('search filters: the author and the message type narrow the in-chat search 
 
     await openGroup(pageA, group.id);
     await pageA.getByRole('button', { name: 'Поиск по сообщениям' }).first().click();
-    const dialog = pageA.getByRole('dialog', { name: 'Поиск по сообщениям' });
-    await expect(dialog.getByText(/Введите запрос или выберите фильтр/)).toBeVisible({ timeout: 15_000 });
+    const dialog = pageA.getByTestId('chat-message-search-sidebar');
+    await expect(dialog.getByText('Поиск по сообщениям', { exact: true })).toBeVisible({ timeout: 15_000 });
+    await dialog.getByRole('button', { name: 'Фильтры поиска', exact: true }).click();
 
     // Type alone: only the message with a link.
     await dialog.getByTestId('chat-search-kind-link').click();
     await expect(dialog.getByText(`member link https://example.com/${stamp}`)).toBeVisible({ timeout: 15_000 });
+    await expect(dialog.getByText('Найдено 1 сообщение', { exact: true })).toBeVisible();
     await expect(dialog.getByText(`member note ${stamp}`)).toHaveCount(0);
 
     // Author alone (type off): everything the member wrote, nothing of the owner.
@@ -420,6 +422,7 @@ test('search filters: the author and the message type narrow the in-chat search 
     await pageA.getByRole('option', { name: memberName, exact: true }).click();
     await expect(dialog.getByText(`member note ${stamp}`)).toBeVisible({ timeout: 15_000 });
     await expect(dialog.getByText(`owner note ${stamp}`)).toHaveCount(0);
+    await expect(dialog.getByText('Найдено 2 сообщения', { exact: true })).toBeVisible();
   } finally {
     await contextA.close();
     await contextB.close();

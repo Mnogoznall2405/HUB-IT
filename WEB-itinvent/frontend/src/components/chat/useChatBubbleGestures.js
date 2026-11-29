@@ -54,9 +54,10 @@ export default function useChatBubbleGestures({
     longPressGestureRef.current = { source: '', pointerId: null, handled: false };
   };
 
-  const toggleSelection = () => {
+  const toggleSelection = (event) => {
     if (!message?.id || !canToggleSelection) return;
-    onToggleMessageSelection?.(message);
+    if (event?.shiftKey) onToggleMessageSelection?.(message, { range: true });
+    else onToggleMessageSelection?.(message);
   };
 
   const runLongPressAction = (target) => {
@@ -211,7 +212,7 @@ export default function useChatBubbleGestures({
     if (!selectionMode) return;
     event.preventDefault();
     event.stopPropagation();
-    toggleSelection();
+    toggleSelection(event);
   };
 
   const handleContextMenu = (event) => {
@@ -227,7 +228,6 @@ export default function useChatBubbleGestures({
     if (selectionMode && canToggleSelection) {
       event.preventDefault();
       event.stopPropagation();
-      toggleSelection();
       return;
     }
     if (typeof onOpenMessageMenu !== 'function') return;

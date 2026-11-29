@@ -181,6 +181,23 @@ describe('ChatContextPanel', () => {
     });
   });
 
+  it('opens shared photos by month inside the direct profile and restores the category on back', async () => {
+    const props = buildProps({ activeConversation: directConversation, directProfileDialog: true, onClose: vi.fn() });
+    renderWithTheme(props);
+    const profile = screen.getByRole('dialog', { name: 'Андрей Петров' });
+    expect(within(profile).getByText('@andrey.petrov')).toBeInTheDocument();
+    expect(within(profile).getByRole('link', { name: 'Звонок' })).toHaveAttribute('href', 'tel:+74951234567');
+    expect(chatApiMock.getConversationAttachments).not.toHaveBeenCalled();
+    fireEvent.click(within(profile).getByRole('button', { name: /Фотографии/ }));
+
+    const gallery = await screen.findByRole('dialog', { name: 'Фотографии' });
+    expect(await within(gallery).findByRole('heading', { name: /март 2026/i })).toBeInTheDocument();
+    fireEvent.click(within(gallery).getByRole('button', { name: 'Открыть photo.png' }));
+    expect(props.onOpenAttachmentPreview).toHaveBeenCalledWith('msg-1', expect.objectContaining({ id: 'att-1' }));
+    fireEvent.click(within(gallery).getByRole('button', { name: 'Назад к профилю' }));
+    await waitFor(() => expect(screen.getByRole('button', { name: /Фотографии/ })).toHaveFocus());
+  });
+
   it.each([
     ['личном чате', directConversation, false, { is_muted: false }],
     ['беседе', groupConversation, true, { is_muted: true }],

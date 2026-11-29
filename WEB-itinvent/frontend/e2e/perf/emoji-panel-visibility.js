@@ -75,7 +75,7 @@ export const installEmojiPanelVisibility = () => {
     },
     emojiSearchInput(dock) {
       const scope = dock || api.dock();
-      return scope ? scope.querySelector('.EmojiPickerReact input') : null;
+      return scope ? scope.querySelector('[data-testid="chat-emoji-search"]') : null;
     },
     // Первый действительно видимый эмодзи: док виден, сетка непуста,
     // кнопка видима по CSS, имеет геометрию, не disabled.

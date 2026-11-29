@@ -139,7 +139,7 @@ describe('ChatFileUploadPanel media preview', () => {
 
     renderPanel({ files });
 
-    expect(screen.getByRole('heading', { name: 'Отправить изображения' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: `Выбрано ${count} ${count === 5 ? 'изображений' : 'изображения'}` })).toBeInTheDocument();
     expect(screen.getByTestId(`chat-media-upload-grid-${count}`)).toBeInTheDocument();
     expect(screen.getAllByTestId(/chat-media-upload-tile-/)).toHaveLength(count);
     await waitFor(() => expect(URL.createObjectURL).toHaveBeenCalledTimes(count));

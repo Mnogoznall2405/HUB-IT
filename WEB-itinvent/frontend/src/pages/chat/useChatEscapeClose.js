@@ -8,11 +8,13 @@ export default function useChatEscapeClose({
   hasActiveConversation = false,
   emojiPickerOpen = false,
   hasSelectedMessages = false,
+  searchOpen = false,
   contextPanelOpen = false,
   taskPanelOpen = false,
   infoOpen = false,
   onCloseEmoji,
   onClearSelection,
+  onCloseSearch,
   onClosePanels,
   onCloseMobileThread,
   onCloseDesktopThread,
@@ -29,6 +31,7 @@ export default function useChatEscapeClose({
         hasBlockingOverlay: hasChatBlockingOverlay(document),
         emojiPickerOpen,
         hasSelectedMessages,
+        searchOpen,
         contextPanelOpen,
         taskPanelOpen,
         infoOpen,
@@ -46,6 +49,10 @@ export default function useChatEscapeClose({
       }
       if (action === 'clear-selection') {
         onClearSelection?.();
+        return;
+      }
+      if (action === 'close-search') {
+        onCloseSearch?.();
         return;
       }
       if (action === 'close-panels') {
@@ -76,6 +83,8 @@ export default function useChatEscapeClose({
     onCloseEmoji,
     onCloseMobileThread,
     onClosePanels,
+    onCloseSearch,
+    searchOpen,
     taskPanelOpen,
   ]);
 }

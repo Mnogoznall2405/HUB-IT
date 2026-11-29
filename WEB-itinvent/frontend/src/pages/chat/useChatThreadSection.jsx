@@ -297,6 +297,7 @@ export default function useChatThreadSection(ctx) {
         onPollVote={handlePollVote}
         onScrollToMessage={scrollToMessage}
         currentUserId={user?.id}
+        currentUserProfile={user}
         onSendSticker={handleSendSticker}
         voiceRecording={voiceRecording}
         voiceRecordingDuration={voiceRecordingDuration}
@@ -405,7 +406,7 @@ export default function useChatThreadSection(ctx) {
       threadWallpaperSx,
       toggleMessageSelection,
       ui,
-      user?.id,
+      user,
       voiceRecording,
       voiceRecordingDuration,
       voiceRecordingLevelRef,

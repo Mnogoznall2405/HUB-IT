@@ -92,21 +92,16 @@ test('visual: panel light/dark, insertion, bubble render, search, keyboard', asy
   console.log('composer after click:', JSON.stringify(typed));
 
   // ── Поиск: фильтрация работает, глифы в результатах ──
-  const search = dock.locator('.EmojiPickerReact input');
+  const search = dock.getByTestId('chat-emoji-search');
   await search.fill('смех');
   await page.waitForTimeout(400);
-  const searchCount = await dock.locator('.EmojiPickerReact button.epr-emoji:not(.epr-hidden)').count();
+  const searchCount = await dock.getByRole('region', { name: 'Результаты поиска эмодзи' }).getByRole('button').count();
   console.log('search results for «смех»:', searchCount);
   expect(searchCount).toBeGreaterThan(0);
   await page.screenshot({ path: `${OUT}/panel-search.png`, clip: await dock.boundingBox() });
-  await search.fill('');
-
-  // ── Клавиатура: стрелки внутри сетки picker'а ──
+  // ── Клавиатура: из поиска в результаты ──
   await search.press('ArrowDown');
-  await page.waitForTimeout(150);
-  await page.keyboard.press('ArrowRight');
   await page.keyboard.press('Enter');
-  await page.waitForTimeout(200);
   const afterKbd = await textarea.inputValue();
   console.log('composer after keyboard nav:', JSON.stringify(afterKbd));
 

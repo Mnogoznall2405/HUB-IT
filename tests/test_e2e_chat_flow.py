@@ -80,12 +80,14 @@ def _public_user(raw: dict) -> User:
 
 
 @pytest.fixture
-def chat_env(temp_dir, monkeypatch):
+def chat_env(temp_dir, monkeypatch, request):
     raw_users = {
         1: _raw_user(1, "alice", "Alice Sender", "operator"),
         2: _raw_user(2, "bob", "Bob Peer", "operator"),
         3: _raw_user(3, "mallory", "Mallory Outsider", "viewer"),
     }
+    for user_id in getattr(request, "param", ()):
+        raw_users[user_id] = _raw_user(user_id, f"member{user_id}", f"Member {user_id}", "operator")
     users_by_id = dict(raw_users)
     store = SimpleNamespace(
         db_path=str(Path(temp_dir) / "hub.sqlite3"),
@@ -280,6 +282,49 @@ def test_chat_send_read_and_access_denial_flow(chat_env):
     set_user(3)
     denied = client.get(f"/chat/conversations/{conversation_id}/messages")
     assert denied.status_code in (403, 404), denied.status_code
+
+
+@pytest.mark.parametrize("chat_env", [(4, 5)], indirect=True)
+def test_message_reaction_limits_replace_oldest_and_allow_existing_emoji(chat_env):
+    client, set_user, _ = chat_env
+    created = client.post("/chat/conversations/group", json={
+        "title": "Reaction limits", "member_user_ids": [2, 4, 5],
+    })
+    assert created.status_code == 200, created.text
+    messages = f"/chat/conversations/{created.json()['id']}/messages"
+    sent = client.post(messages, json={"body": "React to this"})
+    assert sent.status_code == 200, sent.text
+    path = f"{messages}/{sent.json()['id']}/reactions"
+
+    def toggle(emoji):
+        result = client.post(path, json={"emoji": emoji})
+        assert result.status_code == 200, result.text
+        return result.json()
+
+    for emoji in ("👍", "❤️", "🔥", "😁"):
+        replaced = toggle(emoji)
+    assert {r["emoji"] for r in replaced["reactions"]} == {"❤️", "🔥", "😁"}
+
+    for user_id, emojis in [(2, ("🎉", "👀", "😎")), (4, ("🤝", "👏", "😂")), (5, ("🚀",))]:
+        set_user(user_id)
+        for emoji in emojis:
+            full = toggle(emoji)
+    assert len(full["reactions"]) == 10
+    rejected = client.post(path, json={"emoji": "⭐"})
+    assert rejected.status_code == 400
+    assert "10" in rejected.json()["detail"]
+
+    joined = toggle("❤️")
+    assert next(r for r in joined["reactions"] if r["emoji"] == "❤️")["count"] == 2
+    set_user(1)
+    assert client.post(path, json={"emoji": "⭐"}).status_code == 400
+    set_user(2)
+    replaced_at_limit = toggle("⭐")
+    assert len(replaced_at_limit["reactions"]) == 10
+    assert "🎉" not in {r["emoji"] for r in replaced_at_limit["reactions"]}
+    assert toggle("⭐")["action"] == "removed"
+    set_user(3)
+    assert client.post(path, json={"emoji": "👍"}).status_code in (403, 404)
 
 
 @pytest.mark.parametrize('kind, endpoint, payload, members', [

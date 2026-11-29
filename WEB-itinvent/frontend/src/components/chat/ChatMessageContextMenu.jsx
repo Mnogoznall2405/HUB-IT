@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { Box, Popover } from '@mui/material';
 import { alpha } from '@mui/material/styles';
 import useMediaQuery from '@mui/material/useMediaQuery';
@@ -22,6 +22,7 @@ import {
   isChatGroupManagerRole,
   canEditChatMessage,
   formatMessageTime,
+  getDateDividerLabel,
   getMessagePreview,
 } from './chatHelpers';
 import { resolveChatMessagePoll } from './chatStructuredContent';
@@ -29,38 +30,20 @@ import { CHAT_FONT_FAMILY } from './chatUiTokens';
 
 import { ChatEmojiImage } from './ChatEmoji';
 import {
+  TELEGRAM_CONTEXT_QUICK_REACTIONS,
   TELEGRAM_MESSAGE_MENU_REACTIONS,
   TELEGRAM_MESSAGE_MENU_REACTIONS_EXPANDED,
 } from './chatReactions';
 
 export { TELEGRAM_MESSAGE_MENU_REACTIONS, TELEGRAM_MESSAGE_MENU_REACTIONS_EXPANDED };
 
-const ALL_MESSAGE_MENU_REACTIONS = [
+const ALL_MESSAGE_MENU_REACTIONS = [...new Set([
+  ...TELEGRAM_CONTEXT_QUICK_REACTIONS,
   ...TELEGRAM_MESSAGE_MENU_REACTIONS,
   ...TELEGRAM_MESSAGE_MENU_REACTIONS_EXPANDED,
-];
+])];
 
 const READS_PREVIEW_LIMIT = 6;
-
-function getCollapsedReactionCount(isMobile) {
-  return isMobile ? 6 : 8;
-}
-
-function getReactionMetrics(isMobile, expanded) {
-  if (expanded) {
-    return {
-      emojiSize: 26,
-      cellSize: isMobile ? 34 : 36,
-      cellPadding: '4px',
-    };
-  }
-  return {
-    // R48: reaction images in the menu strip are 26-28 px.
-    emojiSize: 26,
-    cellSize: null,
-    cellPadding: isMobile ? '4px 1px' : '5px 2px',
-  };
-}
 
 // Д2-6 (раздел 29, п.4): компактные пункты меню как в Telegram — ~36px,
 // шрифт 14, иконки 20px.
@@ -150,10 +133,11 @@ export default function ChatMessageContextMenu({
   const [readersPreviewOpen, setReadersPreviewOpen] = useState(false);
   const [readersState, setReadersState] = useState({ status: 'idle', items: [] });
   const readersMessageIdRef = useRef('');
+  const reactionGridId = useId();
+  const popoverActionsRef = useRef(null);
 
   const isDarkTheme = theme.palette.mode === 'dark';
   const popupSurface = ui.drawerBg || ui.panelBg || (isDarkTheme ? '#17212b' : '#ffffff');
-  const popupSurfaceSoft = ui.surfaceMuted || ui.drawerBgSoft || (isDarkTheme ? '#232e3c' : '#f3f5f7');
   const popupTextColor = ui.textStrong || (isDarkTheme ? '#f5f7fa' : '#17212b');
   const popupMetaColor = ui.textSecondary || (isDarkTheme ? 'rgba(255,255,255,0.6)' : '#707579');
   const popupHoverBg = ui.drawerHover || ui.surfaceHover || (isDarkTheme ? alpha('#ffffff', 0.07) : alpha('#17212b', 0.06));
@@ -191,22 +175,27 @@ export default function ChatMessageContextMenu({
   const canCancelPollVote = pollOpen && myPollOption !== null && myPollOption >= 0
     && typeof onCancelPollVoteFromMessageMenu === 'function';
 
-  const visibleReactions = useMemo(
-    () => (reactionsExpanded
-      ? ALL_MESSAGE_MENU_REACTIONS
-      : TELEGRAM_MESSAGE_MENU_REACTIONS.slice(0, getCollapsedReactionCount(isMobile))),
-    [isMobile, reactionsExpanded],
-  );
-
-  const reactionMetrics = getReactionMetrics(isMobile, reactionsExpanded);
-  const menuWidth = isMobile ? 232 : 240;
-  // The collapsed strip carries 8 images of 26 px (6 on a phone), so on desktop it is wider than the menu.
-  const collapsedStripWidth = isMobile ? menuWidth : 300;
-  const reactionBarWidth = reactionsExpanded
-    ? `min(calc(100vw - 24px), ${isMobile ? 292 : 320}px)`
-    : collapsedStripWidth;
-  const showExpandButton = ALL_MESSAGE_MENU_REACTIONS.length > getCollapsedReactionCount(isMobile);
-  const shellWidth = canToggleReactions ? reactionBarWidth : menuWidth;
+  const quickReactions = isMobile ? TELEGRAM_CONTEXT_QUICK_REACTIONS.slice(0, 6) : TELEGRAM_CONTEXT_QUICK_REACTIONS;
+  const menuWidth = isMobile ? 232 : 216;
+  const sentDay = getDateDividerLabel(message?.created_at);
+  const sentTime = sentDay ? formatMessageTime(message.created_at) : '';
+  const reactionButtonSx = {
+    display: 'grid',
+    placeItems: 'center',
+    minWidth: 0,
+    minHeight: isMobile ? 40 : 36,
+    p: 0,
+    border: 0,
+    borderRadius: 1.25,
+    bgcolor: 'transparent',
+    color: popupTextColor,
+    fontSize: 28,
+    lineHeight: 1,
+    cursor: 'pointer',
+    '&:hover': { bgcolor: popupHoverBg },
+    '&:active': { bgcolor: popupActiveBg },
+    '&:focus-visible': { outline: `2px solid ${theme.palette.primary.main}`, outlineOffset: -2 },
+  };
 
   const handleClose = () => {
     setReactionsExpanded(false);
@@ -216,6 +205,7 @@ export default function ChatMessageContextMenu({
   };
 
   useEffect(() => {
+    setReactionsExpanded(false);
     setReadersPreviewOpen(false);
     setReadersState({ status: 'idle', items: [] });
   }, [open, message?.id]);
@@ -248,6 +238,19 @@ export default function ChatMessageContextMenu({
     onToggleReactionFromMenu?.(message, emoji);
     handleClose();
   };
+  const renderReaction = (emoji) => (
+    <Box
+      key={emoji}
+      component="button"
+      type="button"
+      aria-label={`Реакция ${emoji}`}
+      onClick={() => handleReaction(emoji)}
+      sx={reactionButtonSx}
+    >
+      <ChatEmojiImage emoji={emoji} size={28} style={{ margin: 0 }} />
+    </Box>
+  );
+  const extraReactions = ALL_MESSAGE_MENU_REACTIONS.filter((emoji) => !quickReactions.includes(emoji));
 
   // role="menu" promises arrow-key navigation between menuitems — implement
   // roving focus over the action buttons (Escape is handled by Popover).
@@ -271,6 +274,7 @@ export default function ChatMessageContextMenu({
 
   return (
     <Popover
+      action={popoverActionsRef}
       data-testid="chat-message-context-menu"
       open={open}
       onClose={handleClose}
@@ -280,6 +284,7 @@ export default function ChatMessageContextMenu({
       anchorOrigin={usesPointerAnchor ? undefined : { vertical: 'bottom', horizontal: 'center' }}
       transformOrigin={usesPointerAnchor ? { vertical: 'top', horizontal: 'left' } : { vertical: 'top', horizontal: 'center' }}
       disableScrollLock
+      marginThreshold={12}
       slotProps={{
         paper: {
           elevation: 0,
@@ -287,7 +292,10 @@ export default function ChatMessageContextMenu({
             mt: usesPointerAnchor ? 0 : 0.75,
             bgcolor: 'transparent',
             boxShadow: 'none',
-            overflow: 'visible',
+            overflowX: 'hidden',
+            overflowY: 'auto',
+            overscrollBehavior: 'contain',
+            scrollbarWidth: 'none',
             backgroundImage: 'none',
             maxWidth: 'none',
           },
@@ -298,97 +306,69 @@ export default function ChatMessageContextMenu({
         sx={{
           display: 'flex',
           flexDirection: 'column',
-          alignItems: 'stretch',
-          gap: isMobile ? 0.55 : 0.65,
-          width: shellWidth,
-          maxWidth: 'calc(100vw - 20px)',
+          alignItems: 'center',
+          gap: 0.75,
+          width: canToggleReactions ? 304 : menuWidth,
+          maxWidth: 'calc(100vw - 24px)',
         }}
       >
         {canToggleReactions ? (
           <Box
             data-testid="chat-message-context-reactions"
             sx={{
-              display: 'flex',
-              alignItems: 'center',
-              flexWrap: reactionsExpanded ? 'wrap' : 'nowrap',
-              justifyContent: reactionsExpanded ? 'center' : 'stretch',
-              gap: reactionsExpanded ? 0.35 : 0.1,
               width: '100%',
-              px: reactionsExpanded ? 0.75 : (isMobile ? 0.55 : 0.65),
-              py: reactionsExpanded ? 0.65 : (isMobile ? 0.35 : 0.45),
-              borderRadius: reactionsExpanded ? 2.5 : 999,
-              // R41: dark surfaceMuted is white at 4.5% alpha and alpha() REPLACES the alpha, so
-              // alpha(surfaceMuted, .94) was a nearly white pill. Dark uses the opaque menu surface.
-              bgcolor: isDarkTheme ? popupSurface : alpha(popupSurfaceSoft, 0.94),
-              backdropFilter: 'blur(18px) saturate(1.12)',
+              p: 0.5,
+              borderRadius: reactionsExpanded ? '16px' : '24px',
+              bgcolor: popupSurface,
               boxShadow: popupShadow,
             }}
           >
-            {visibleReactions.map((emoji) => (
-              <Box
-                key={emoji}
-                component="button"
-                type="button"
-                aria-label={`Реакция ${emoji}`}
-                onClick={() => handleReaction(emoji)}
-                sx={{
-                  flex: reactionsExpanded ? '0 0 auto' : '1 1 0',
-                  width: reactionMetrics.cellSize || undefined,
-                  height: reactionMetrics.cellSize || undefined,
-                  minWidth: reactionsExpanded ? reactionMetrics.cellSize : 0,
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  fontSize: reactionMetrics.emojiSize,
-                  lineHeight: 1,
-                  cursor: 'pointer',
-                  border: 'none',
-                  bgcolor: 'transparent',
-                  p: reactionMetrics.cellPadding,
-                  borderRadius: 999,
-                  transition: 'transform 100ms ease, opacity 100ms ease',
-                  '&:hover': { transform: 'scale(1.1)' },
-                  '&:active': { transform: 'scale(0.92)', opacity: 0.72 },
-                }}
-              >
-                <ChatEmojiImage emoji={emoji} size={reactionMetrics.emojiSize} style={{ margin: 0, verticalAlign: 'top' }} />
-              </Box>
-            ))}
-            {showExpandButton ? (
+            <Box
+              role="group"
+              aria-label="Быстрые реакции"
+              sx={{ display: 'grid', gridTemplateColumns: `repeat(${quickReactions.length + 1}, minmax(0, 1fr))` }}
+            >
+              {quickReactions.map(renderReaction)}
               <Box
                 component="button"
                 type="button"
                 aria-label={reactionsExpanded ? 'Свернуть реакции' : 'Ещё реакции'}
                 aria-expanded={reactionsExpanded}
-                onClick={() => setReactionsExpanded((current) => !current)}
-                sx={{
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  width: isMobile ? 30 : 32,
-                  height: isMobile ? 30 : 32,
-                  flex: '0 0 auto',
-                  flexShrink: 0,
-                  ml: reactionsExpanded ? 0 : 0.1,
-                  border: 'none',
-                  borderRadius: 999,
-                  bgcolor: isDarkTheme ? alpha('#ffffff', 0.08) : alpha('#17212b', 0.06),
-                  color: popupTextColor,
-                  cursor: 'pointer',
-                  transition: 'background-color 120ms ease, transform 120ms ease',
-                  '&:hover': { bgcolor: popupHoverBg },
-                  '&:active': { transform: 'scale(0.94)' },
+                aria-controls={reactionGridId}
+                onClick={() => {
+                  setReactionsExpanded((current) => !current);
+                  window.requestAnimationFrame(() => popoverActionsRef.current?.updatePosition?.());
                 }}
+                sx={{ ...reactionButtonSx, borderRadius: 999 }}
               >
                 <KeyboardArrowDownRoundedIcon
                   sx={{
                     fontSize: 20,
+                    borderRadius: '50%',
+                    bgcolor: popupActiveBg,
                     transform: reactionsExpanded ? 'rotate(180deg)' : 'none',
-                    transition: 'transform 160ms ease',
                   }}
                 />
               </Box>
-            ) : null}
+            </Box>
+            <Box
+              id={reactionGridId}
+              role="group"
+              aria-label="Все остальные реакции"
+              hidden={!reactionsExpanded}
+              sx={{
+                '&:not([hidden])': { display: 'grid' },
+                gridTemplateColumns: 'repeat(auto-fill, minmax(36px, 1fr))',
+                maxHeight: 'min(216px, 32dvh)',
+                overflowY: 'auto',
+                overscrollBehavior: 'contain',
+                mt: 0.5,
+                pt: 0.5,
+                borderTop: `1px solid ${popupDividerColor}`,
+              }}
+            >
+              {reactionsExpanded ? extraReactions.map(renderReaction) : null}
+            </Box>
           </Box>
         ) : null}
 
@@ -398,11 +378,9 @@ export default function ChatMessageContextMenu({
           onKeyDown={handleMenuKeyDown}
           sx={{
             width: menuWidth,
-            alignSelf: reactionsExpanded ? 'center' : 'stretch',
-            // Д2-6: компактное меню — радиус 12, полупрозрачный фон с блюром.
-            borderRadius: '12px',
-            bgcolor: alpha(popupSurface, 0.94),
-            backdropFilter: 'blur(18px) saturate(1.12)',
+            maxWidth: '100%',
+            borderRadius: '8px',
+            bgcolor: popupSurface,
             boxShadow: popupShadow,
             overflow: 'hidden',
             py: 0.5,
@@ -494,16 +472,6 @@ export default function ChatMessageContextMenu({
             activeBg={popupActiveBg}
             compact={isMobile}
           />
-          <MessageMenuAction
-            icon={CheckCircleOutlineRoundedIcon}
-            label="Выделить"
-            onClick={() => { onSelectMessageFromMenu?.(message); handleClose(); }}
-            disabled={!message || !canSelectMessage}
-            textColor={popupTextColor}
-            hoverBg={popupHoverBg}
-            activeBg={popupActiveBg}
-            compact={isMobile}
-          />
           {canReportMessage ? (
             <MessageMenuAction
               icon={FlagOutlinedIcon}
@@ -528,6 +496,16 @@ export default function ChatMessageContextMenu({
               compact={isMobile}
             />
           ) : null}
+          <MessageMenuAction
+            icon={CheckCircleOutlineRoundedIcon}
+            label="Выделить"
+            onClick={() => { onSelectMessageFromMenu?.(message); handleClose(); }}
+            disabled={!message || !canSelectMessage}
+            textColor={popupTextColor}
+            hoverBg={popupHoverBg}
+            activeBg={popupActiveBg}
+            compact={isMobile}
+          />
 
           {canShowReadReceipts ? (
             <Box
@@ -645,6 +623,22 @@ export default function ChatMessageContextMenu({
                   )}
                 </Box>
               ) : null}
+            </Box>
+          ) : sentTime ? (
+            <Box
+              component="time"
+              dateTime={message.created_at}
+              sx={{
+                display: 'block',
+                mt: 0.5,
+                px: 1.5,
+                py: 0.75,
+                borderTop: `1px solid ${popupDividerColor}`,
+                color: popupMetaColor,
+                fontSize: 12,
+              }}
+            >
+              {sentDay} в {sentTime}
             </Box>
           ) : null}
         </Box>

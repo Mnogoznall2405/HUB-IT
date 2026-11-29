@@ -20,6 +20,7 @@ import ChatPageDesktopLayout from './ChatPageDesktopLayout';
 import ChatPageDialogsLayer from './ChatPageDialogsLayer';
 import ChatPageFolderDialogsSection from './ChatPageFolderDialogsSection';
 import ChatPageMessageChrome from './ChatPageMessageChrome';
+import ChatMessageSearchSidebar from '../../components/chat/ChatMessageSearchSidebar';
 import useChatMessageActionsController from './useChatMessageActionsController';
 import useChatGroupActionsController from './useChatGroupActionsController';
 import useChatReadReceiptsBridge from './useChatReadReceiptsBridge';
@@ -424,7 +425,7 @@ export function ChatPageContent({
     messageReadsItems, setMessageReadsItems, messageReadsMessage, setMessageReadsMessage,
     closeSearchDialog, loadMoreSearchResults, messageSearch, messageSearchHasMore, messageSearchLoading,
     messageSearchFilters, setMessageSearchFilters,
-    messageSearchResults, openSearchDialog, openSearchResult, resetMessageSearch, searchOpen, setMessageSearch,
+    messageSearchResults, messageSearchTotal, openSearchDialog, openSearchResult, resetMessageSearch, searchOpen, setMessageSearch,
   } = overlays;
   const [highlightedMessageId, setHighlightedMessageId] = useState('');
   const deferredMessageText = useDeferredValue(messageText);
@@ -1662,11 +1663,13 @@ export function ChatPageContent({
     hasActiveConversation: Boolean(String(activeConversationId || '').trim()),
     emojiPickerOpen,
     hasSelectedMessages: selectedMessageCount > 0,
+    searchOpen,
     contextPanelOpen: showContextPanel,
     taskPanelOpen: showTaskPanel,
     infoOpen,
     onCloseEmoji: handleCloseEmojiPicker,
     onClearSelection: clearSelectedMessages,
+    onCloseSearch: closeSearchDialog,
     onClosePanels: handleClosePanelsOnEscape,
     onCloseMobileThread: handleThreadBack,
     onCloseDesktopThread: handleCloseDesktopThreadOnEscape,
@@ -1861,6 +1864,9 @@ export function ChatPageContent({
     desktopRightPanelContent,
     chatPageDialogsLayerProps,
   } = useChatPageLayoutInputs(pageLayoutCtx);
+  const showDirectProfileDialog = !embedded && showContextPanel && !showTaskPanel && activeConversation?.kind === 'direct';
+  const showSidebarSearch = !isMobile && !embedded && searchOpen && Boolean(activeConversation)
+    && activeConversation?.kind !== 'ai' && !(taskSplitLayout && showTaskPanel);
 
   return (
     <ChatShellLayout
@@ -1905,15 +1911,33 @@ export function ChatPageContent({
           isPhone={isPhone}
           ui={ui}
           theme={theme}
-          sidebarPane={embedded ? null : sidebarPane}
+          sidebarPane={embedded ? null : showSidebarSearch ? (
+            <ChatMessageSearchSidebar
+              key={activeConversation.id}
+              conversation={activeConversation}
+              ui={ui}
+              query={messageSearch}
+              filters={messageSearchFilters}
+              results={messageSearchResults}
+              total={messageSearchTotal}
+              loading={messageSearchLoading}
+              hasMore={messageSearchHasMore}
+              onQuery={setMessageSearch}
+              onFilters={setMessageSearchFilters}
+              onResult={(message) => openSearchResult(message, { keepOpen: true })}
+              onLoadMore={loadMoreSearchResults}
+              onClose={closeSearchDialog}
+            />
+          ) : sidebarPane}
+          sidebarSearchOpen={showSidebarSearch}
           threadPane={threadPane}
-          desktopRightPanelContent={embedded ? null : desktopRightPanelContent}
+          desktopRightPanelContent={embedded || showDirectProfileDialog ? null : desktopRightPanelContent}
           desktopRightPanelWidth={desktopRightPanelWidth}
           onDesktopRightPanelWidthChange={handleDesktopRightPanelWidthChange}
           gridTemplateColumns={embedded && !isMobile ? 'minmax(0, 1fr)' : undefined}
           taskSplitLayout={taskSplitLayout}
-          renderDesktopRightPanel={embedded ? false : renderDesktopRightPanel}
-          renderPersistentRightPanel={embedded ? false : renderPersistentRightPanel}
+          renderDesktopRightPanel={!embedded && !showDirectProfileDialog && renderDesktopRightPanel}
+          renderPersistentRightPanel={!embedded && !showDirectProfileDialog && renderPersistentRightPanel}
           showTaskPanel={embedded ? false : showTaskPanel}
           closeTaskPanel={closeTaskPanel}
           onCloseContextPanel={() => setContextPanelOpen(false)}
@@ -1927,9 +1951,11 @@ export function ChatPageContent({
           handleMobileThreadScreenAnimationComplete={handleMobileThreadScreenAnimationComplete}
         />
 
+        {showDirectProfileDialog ? desktopRightPanelContent : null}
         <ChatPageDialogsLayer
           open={shouldRenderChatDialogs}
           {...chatPageDialogsLayerProps}
+          searchOpen={searchOpen && !showSidebarSearch}
         />
         {/* Вне ленивого ChatDialogs: тот размонтируется, как только закрывается меню сообщения. */}
         <ChatReportMessageHost conversation={activeConversation} />

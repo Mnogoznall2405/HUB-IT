@@ -235,6 +235,7 @@ class ChatThreadHydrateResponse(BaseModel):
 class ChatMessageSearchResponse(BaseModel):
     items: list[ChatMessageResponse] = Field(default_factory=list)
     has_more: bool = False
+    total_count: Optional[int] = None
 
 
 class ChatGlobalMessageSearchHit(BaseModel):
