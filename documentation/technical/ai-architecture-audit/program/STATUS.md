@@ -1,5 +1,8 @@
 # HUB Assistant Program — STATUS
 
+> **29.11.2026: DN0–DN7 / .NET Local Agent.** [Новая директива](../AI_DOTNET_LOCAL_AGENT_WORKSPACE.md): Python на рабочих станциях запрещён, даже в EXE; .NET/native только после проверки политики. DN0: уточнить серверный scope запрета, desktop stack, разрешённые runtime/deps. DN1: Windows security gate. DN3: .NET agent SDK bake-off. DN5: отдельный workspace «ИИ-агент» с общими API, предлагаемый UX. PLANNED; реализация, Windows proof и benchmarks ещё не выполнены. DF/HY/A11 сохраняются.
+
+
 > **Новый параллельный трек HY0–HY8 (29.11.2026):** [Hybrid Desktop / Local Agent](../AI_HYBRID_DESKTOP_EXECUTION_ROADMAP.md). Следующий шаг HY0: фактическая desktop inventory, server profiling, threat model; HY1: Windows sandbox proof. Статус PLANNED, runtime не изменён, Windows isolation и экономия ресурсов не подтверждены. A11 и DF gates сохраняются.
 
 
