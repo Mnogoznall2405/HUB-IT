@@ -131,8 +131,15 @@ os.environ.pop("AI_LLM_CALL_LOG_FILE", None)
 os.environ["AI_SANDBOX_ENABLED"] = "0"
 
 # Load provider/test-contour config only from an explicitly supplied dotenv
-# file (never printed). Keys already set for the test environment (DB URLs,
-# flags) are not overridden.
+# file (never printed). Inherited shell provider credentials/model endpoints are
+# scrubbed first so the approved provider/account cannot be selected accidentally.
+for _provider_env_key in (
+    "ROUTERAI_API_KEY", "ROUTERAI_BASE_URL", "ROUTERAI_MODEL",
+    "OPENROUTER_API_KEY", "OPENROUTER_BASE_URL", "OPENROUTER_MODEL",
+    "OPENAI_API_KEY", "OPENAI_BASE_URL", "OPENAI_MODEL",
+):
+    os.environ.pop(_provider_env_key, None)
+# Keys already set for the test environment (DB URLs, flags) are not overridden.
 _env_file = Path(_args.env) if str(_args.env or "").strip() else None
 _env_loaded = []
 if _env_file is not None and _env_file.is_file():
@@ -159,9 +166,13 @@ else:
 for _kv in _args.flag_overrides:
     _k, sep, _v = _kv.partition("=")
     if sep and _k.strip():
-        if not _k.strip().startswith("AI_"):
-            raise SystemExit(f"Refusing non-AI --set override in paid benchmark harness: {_k.strip()}")
-        os.environ[_k.strip()] = _v.strip()
+        _override_key = _k.strip()
+        _override_upper = _override_key.upper()
+        if not _override_key.startswith("AI_"):
+            raise SystemExit(f"Refusing non-AI --set override in paid benchmark harness: {_override_key}")
+        if any(marker in _override_upper for marker in ("KEY", "TOKEN", "SECRET", "URL", "MODEL", "PROVIDER", "JEV")):
+            raise SystemExit(f"Refusing budget-sensitive --set override in paid benchmark harness: {_override_key}")
+        os.environ[_override_key] = _v.strip()
 
 import shared.llm.env as llm_env  # noqa: E402
 
