@@ -521,14 +521,13 @@ const ChatComposer = memo(function ChatComposer({
   const mentionOpen = Boolean(mentionTrigger) && (mentionOptions.length > 0 || mentionLoading);
   // Д2-4 (раздел 29, п.3): служебной подсказки «Enter — отправить…» нет — строка
   // статуса появляется только с контекстной подсказкой или счётчиком лимита.
+  const plainEmojiHint = emojiTrigger?.exactOnly && emojiListState?.visible;
   const composerHintText = messageLengthOverLimit
     ? 'Слишком длинное сообщение'
     : mentionOpen
     ? '↑↓ — выбор · Enter — упомянуть · Esc — закрыть'
-    : emojiListState?.visible
-    ? emojiTrigger?.exactOnly
-      ? '←→ — выбор · Tab — вставить эмодзи · Esc — закрыть'
-      : '↑↓ — выбор · Enter — вставить эмодзи · Esc — закрыть'
+    : emojiListState?.visible && !plainEmojiHint
+    ? '↑↓ — выбор · Enter — вставить эмодзи · Esc — закрыть'
     : editingMessage ? 'Enter — сохранить · Esc — отменить' : '';
 
   const closeMentions = useCallback(() => {
@@ -1080,18 +1079,6 @@ const ChatComposer = memo(function ChatComposer({
           </Box>
         ) : null}
 
-        <ChatEmojiSuggestions
-          key={`emoji-suggestions-${activeConversationId || 'no-conversation'}`}
-          ref={emojiSuggestionsRef}
-          theme={theme}
-          ui={ui}
-          compactMobile={compactMobile}
-          emojiTrigger={emojiTrigger}
-          onPickEmoji={insertEmojiSuggestion}
-          listId={emojiSuggestionListId}
-          onStateChange={handleEmojiListStateChange}
-        />
-
         <ChatStickerSuggestions
           key={activeConversationId || 'no-conversation'}
           ref={stickerSuggestionsRef}
@@ -1105,6 +1092,26 @@ const ChatComposer = memo(function ChatComposer({
           pickerOpen={emojiPickerOpen || mobileEmojiPickerOpen}
         />
       </Box>
+
+      <Box sx={{ position: 'relative' }}>
+        <ChatEmojiSuggestions
+          key={`emoji-suggestions-${activeConversationId || 'no-conversation'}`}
+          ref={emojiSuggestionsRef}
+          theme={theme}
+          ui={ui}
+          compactMobile={compactMobile}
+          emojiTrigger={emojiTrigger?.exactOnly && (voiceRecording || mobileEmojiPickerOpen || emojiPickerOpen)
+            ? null
+            : emojiTrigger}
+          onPickEmoji={insertEmojiSuggestion}
+          listId={emojiSuggestionListId}
+          onStateChange={handleEmojiListStateChange}
+        />
+        {plainEmojiHint ? (
+          <span className="visually-hidden" id={`${emojiSuggestionListId}-hint`}>
+            Стрелки — выбор, Tab — вставить эмодзи, Esc — закрыть
+          </span>
+        ) : null}
 
         <Box
           data-testid="chat-composer-capsule"
@@ -1243,7 +1250,9 @@ const ChatComposer = memo(function ChatComposer({
                       : emojiListState?.visible && emojiListState.activeIndex >= 0
                         ? `${emojiSuggestionListId}-${Math.min(emojiListState.activeIndex, emojiListState.count - 1)}`
                         : undefined}
-                    aria-describedby={!compactMobile && !voiceRecording && composerHintText ? composerHintId : undefined}
+                    aria-describedby={plainEmojiHint
+                      ? `${emojiSuggestionListId}-hint`
+                      : !compactMobile && !voiceRecording && composerHintText ? composerHintId : undefined}
                     enterKeyHint={compactMobile ? 'enter' : 'send'}
                     placeholder={editingMessage ? 'Измените сообщение…' : replyMessage ? 'Ваш ответ…' : isAiConversation ? 'Спросите ассистента…' : 'Напишите сообщение…'}
                     value={messageText}
@@ -1425,6 +1434,8 @@ const ChatComposer = memo(function ChatComposer({
               </Tooltip>
             )}
         </Box>
+
+      </Box>
 
       <Box sx={{ width: '100%', px: { xs: compactMobile ? 0.6 : 0.75, md: 1 } }}>
         {!compactMobile && !voiceRecording && (composerHintText || showMessageCounter) ? (

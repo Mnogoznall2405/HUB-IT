@@ -27,6 +27,7 @@ import {
 import ChatEmojiImage from './ChatEmoji';
 
 const SUGGESTION_LIMIT = 8;
+const PLAIN_SUGGESTION_LIMIT = 6;
 // Esc прячет список только для текущего ключа триггера: новая буква
 // в запросе перевооружает подсказку — как в Telegram Desktop.
 const dismissKeyOf = (trigger) => (
@@ -73,7 +74,9 @@ const ChatEmojiSuggestions = memo(forwardRef(function ChatEmojiSuggestions({
     // indexVersion входит в зависимости осознанно: индекс приходит
     // поздно, и выдача пересчитывается без новых keystroke пользователя.
     void indexVersion;
-    return searchEmojiKeywords(peekEmojiKeywordIndex(), query, SUGGESTION_LIMIT, { exactOnly });
+    return searchEmojiKeywords(
+      peekEmojiKeywordIndex(), query, exactOnly ? PLAIN_SUGGESTION_LIMIT : SUGGESTION_LIMIT, { exactOnly },
+    );
   }, [triggerActive, query, indexVersion, exactOnly]);
 
   const [activeIndex, setActiveIndex] = useState(0);
@@ -176,18 +179,24 @@ const ChatEmojiSuggestions = memo(forwardRef(function ChatEmojiSuggestions({
       aria-label="Подсказки эмодзи"
       aria-orientation={exactOnly ? 'horizontal' : undefined}
       sx={{
-        mt: compactMobile ? 0.8 : 1,
-        mb: 0.75,
-        overflowY: 'auto',
-        ...(exactOnly && {
+        ...(exactOnly ? {
+          position: 'absolute',
+          bottom: 'calc(100% + 4px)',
+          insetInlineStart: '12px',
+          zIndex: 1,
           display: 'flex',
-          width: 'fit-content',
-          maxWidth: '100%',
+          maxWidth: 'calc(100% - 24px)',
+          p: 0.5,
           overflowY: 'hidden',
           overflowX: 'auto',
           overscrollBehaviorX: 'contain',
+        } : {
+          mt: compactMobile ? 0.8 : 1,
+          mb: 0.75,
+          mx: { xs: compactMobile ? 0.6 : 0.75, md: 1 },
+          maxHeight: 'min(280px, 34dvh)',
+          overflowY: 'auto',
         }),
-        maxHeight: 'min(280px, 34dvh)',
         overscrollBehavior: 'contain',
         borderRadius: compactMobile ? 3 : 2,
         border: `1px solid ${ui.borderSoft || theme.palette.divider}`,
@@ -220,12 +229,13 @@ const ChatEmojiSuggestions = memo(forwardRef(function ChatEmojiSuggestions({
             onMouseEnter={() => setActiveIndex(index)}
             onClick={() => pickSuggestion(entry)}
             sx={{
-              width: exactOnly ? 44 : '100%',
-              minHeight: exactOnly || compactMobile ? 44 : 36,
+              width: exactOnly ? (compactMobile ? 44 : 40) : '100%',
+              minHeight: compactMobile ? 44 : exactOnly ? 40 : 36,
               flexShrink: 0,
-              px: 1.1,
-              py: 0.4,
+              px: exactOnly ? 0 : 1.1,
+              py: exactOnly ? 0 : 0.4,
               border: 'none',
+              borderRadius: exactOnly ? 1.25 : undefined,
               bgcolor: selected ? alpha(accent, 0.13) : 'transparent',
               color: composerPrimaryText,
               display: 'flex',
