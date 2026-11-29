@@ -2,7 +2,7 @@
 
 Status: prepared for owner decision. No production configuration was changed. This matrix does not authorize merge, deploy, paid benchmark, or production migration.
 
-Exact implementation candidate: current PR #105 head `2be46484` (subject to final independent review of the latest benchmark-harness diff).
+Exact implementation candidate: current PR #105 head `887be8f8` (subject to final independent review of the latest benchmark-harness diff).
 
 ## Required decisions
 

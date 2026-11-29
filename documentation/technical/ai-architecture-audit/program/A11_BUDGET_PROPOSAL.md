@@ -2,7 +2,7 @@
 
 Status: **PROPOSAL / OWNER APPROVAL REQUIRED**. This document does not authorize paid provider calls or benchmark execution.
 
-Prepared for the frozen 205-scenario corpus and updated for current PR #105 head `2be46484`; recommended first arm remains `AI_JEV_ROUTING=0`.
+Prepared for the frozen 205-scenario corpus and updated for current PR #105 head `887be8f8`; recommended first arm remains `AI_JEV_ROUTING=0`.
 
 ## Price card
 
