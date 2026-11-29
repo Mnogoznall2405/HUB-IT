@@ -1603,6 +1603,8 @@ function ChatThread({
             width: '100%',
             height: '100%',
             minHeight: 0,
+            display: 'flex',
+            flexDirection: 'column',
             overflowY: 'auto',
             overflowAnchor: 'none',
             overscrollBehaviorY: compactMobile ? 'none' : 'contain',
@@ -1619,7 +1621,13 @@ function ChatThread({
             userSelect: 'none',
           }}
         >
-          <Box sx={{ maxWidth: { xs: '100%', md: feedFullWidth ? '100%' : `${contentMaxWidth}px` }, mx: 'auto', width: '100%' }}>
+          <Box sx={{
+            maxWidth: { xs: '100%', md: feedFullWidth ? '100%' : `${contentMaxWidth}px` },
+            mx: 'auto',
+            mt: 'auto',
+            flexShrink: 0,
+            width: '100%',
+          }}>
             <ChatPerfProbe id="chat-message-list">
             <ChatMessageList
               theme={theme}

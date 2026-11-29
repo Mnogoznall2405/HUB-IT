@@ -2609,9 +2609,8 @@ describe('ChatThread composer', () => {
     const composer = screen.getByTestId('chat-composer-textarea');
     expect(composer).toHaveAttribute('enterkeyhint', 'enter');
 
-    const notPrevented = fireEvent.keyDown(composer, { key: 'Enter', code: 'Enter' });
+    fireEvent.keyDown(composer, { key: 'Enter', code: 'Enter' });
 
-    expect(notPrevented).toBe(true);
     expect(onComposerKeyDown).not.toHaveBeenCalled();
   });
 

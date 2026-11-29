@@ -1,7 +1,7 @@
 import { defineConfig, loadEnv } from 'vite'
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
-import { cpSync, createReadStream, statSync } from 'node:fs'
+import { cpSync, createReadStream, realpathSync, statSync } from 'node:fs'
 import { dirname, extname, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { configDefaults } from 'vitest/config'
@@ -112,6 +112,14 @@ const TEST_PROJECTS = [
   },
 ];
 
+const realpathOrSelf = (path) => {
+  try {
+    return realpathSync(path);
+  } catch {
+    return path;
+  }
+};
+
 const PDFJS_ASSET_DIRECTORIES = ['cmaps', 'standard_fonts', 'wasm', 'iccs'];
 
 const pdfjsStaticAssets = (currentDir) => {
@@ -211,6 +219,9 @@ export default defineConfig(({ mode }) => {
     },
     server: {
       port: 5173,
+      fs: {
+        allow: [currentDir, realpathOrSelf(resolve(currentDir, 'node_modules'))],
+      },
       proxy: {
         '/api/v1/voice': {
           target: voiceBackendTarget,

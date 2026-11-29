@@ -9,7 +9,7 @@
     "test:run": "vitest run",
     "test:unit": "vitest run --project unit-node",
     "test:ui": "vitest run --project ui-dom",
-    "test:chat:gate": "vitest run src/pages/chat/ChatPageContent.smoke.test.jsx src/pages/chat/chatPageSlice38.test.js src/pages/chat/buildChatPagePanesBags.test.js src/pages/chat/useChatPageDialogsLayerProps.test.js src/pages/chat/useChatDraftsAndPinned.test.js src/components/chat/useChatComposerTextBridge.test.js src/pages/chat/pickChatPageLayoutSections.test.js src/lib/chat/chatThreadScrollModel.test.js src/pages/chat/useChatThreadController.test.js src/pages/chat/useChatScrollController.test.js src/pages/chat/useChatSocketController.test.js src/pages/Chat.test.jsx src/pages/chat/useChatThreadSection.test.jsx src/components/chat/ChatComposer.test.jsx",
+    "test:chat:gate": "vitest run src/pages/chat/ChatPageContent.smoke.test.jsx src/pages/chat/chatPageSlice38.test.js src/pages/chat/buildChatPagePanesBags.test.js src/pages/chat/useChatPageDialogsLayerProps.test.js src/pages/chat/useChatDraftsAndPinned.test.js src/components/chat/useChatComposerTextBridge.test.js src/components/chat/chatComposerRichModel.test.js src/pages/chat/pickChatPageLayoutSections.test.js src/lib/chat/chatThreadScrollModel.test.js src/pages/chat/useChatThreadController.test.js src/pages/chat/useChatScrollController.test.js src/pages/chat/useChatSocketController.test.js src/pages/Chat.test.jsx src/pages/chat/useChatThreadSection.test.jsx src/components/chat/ChatComposer.test.jsx",
     "test:chat:premerge": "npm run lint:chat-imports && npm run test:chat:gate && npm run build",
     "test:e2e": "playwright test",
     "lint": "eslint src/pages/chat src/components/chat",

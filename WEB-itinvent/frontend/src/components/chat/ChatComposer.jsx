@@ -7,7 +7,7 @@ import {
   Tooltip,
   Typography,
 } from '@mui/material';
-import TextareaAutosize from '@mui/material/TextareaAutosize';
+import ChatComposerRichInput from './ChatComposerRichInput';
 import useAiAgentAccess from './useAiAgentAccess';
 import { useChatEmojiUi } from './ChatEmojiUiContext';
 import { ChatComposerScheduling, ScheduledMessagesBar } from './ChatScheduledMessages';
@@ -1317,11 +1317,9 @@ const ChatComposer = memo(function ChatComposer({
                     py: composerSlotPaddingY,
                   }}
                 >
-                  <TextareaAutosize
+                  <ChatComposerRichInput
                     ref={composerRef}
                     data-testid="chat-composer-textarea"
-                    minRows={1}
-                    maxRows={compactMobile ? 6 : 12}
                     aria-label="Сообщение"
                     aria-autocomplete="list"
                     aria-expanded={mentionOpen || Boolean(emojiListState?.visible || stickerListState)}
