@@ -83,11 +83,12 @@ export default function useChatMessageMenuActions({
     setSelectedMessageIds([]);
   }, [setSelectedMessageIds]);
 
-  const toggleMessageSelection = useCallback((message) => {
+  const toggleMessageSelection = useCallback((message, { rangeIds } = {}) => {
     const messageId = String(message?.id || '').trim();
     if (!messageId) return;
     setSelectedMessageIds((current) => {
       const source = Array.isArray(current) ? current : [];
+      if (rangeIds?.length) return [...new Set([...source, ...rangeIds, messageId])];
       if (source.includes(messageId)) {
         return source.filter((id) => id !== messageId);
       }

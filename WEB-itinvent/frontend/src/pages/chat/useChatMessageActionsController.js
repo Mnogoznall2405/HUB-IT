@@ -18,6 +18,7 @@ export default function useChatMessageActionsController({
   viewerMemberRole,
   conversations,
   editDraftSnapshotRef,
+  ensureLatestThreadWindow,
   focusComposer,
   latestDraftStorageKeyRef,
   latestMessageTextRef,
@@ -289,6 +290,7 @@ export default function useChatMessageActionsController({
     activeConversationIdRef,
     clearSelectedMessages,
     closeMessageMenu,
+    ensureLatestThreadWindow,
     forwardMessages,
     forwardingConversationId,
     loadChatDialogsModule,
@@ -322,7 +324,7 @@ export default function useChatMessageActionsController({
     const normalizedQuery = String(forwardConversationQuery || '').trim().toLowerCase();
     return conversations.filter((item) => {
       if (!item || item?.is_archived) return false;
-      if (String(item?.id || '').trim() === String(activeConversationId || '').trim()) return false;
+      if (item.kind === 'ai' && String(item.id) === String(activeConversationId)) return false;
       if (!normalizedQuery) return true;
       const haystack = [
         item?.title,

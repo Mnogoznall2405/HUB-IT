@@ -1,11 +1,14 @@
-import { Box, CircularProgress, IconButton, Paper, Skeleton, Stack, Typography } from '@mui/material';
+import { Box, ButtonBase, CircularProgress, IconButton, Paper, Skeleton, Stack, Typography } from '@mui/material';
 import { alpha } from '@mui/material/styles';
 import ArrowBackRoundedIcon from '@mui/icons-material/ArrowBackRounded';
 import CheckRoundedIcon from '@mui/icons-material/CheckRounded';
 import CloseRoundedIcon from '@mui/icons-material/CloseRounded';
+import DoneAllRoundedIcon from '@mui/icons-material/DoneAllRounded';
 
 import { PresenceAvatar } from './ChatCommon';
-import { formatFullDate, formatPresenceText, getSearchResultPreview } from './chatHelpers';
+import { formatFullDate, formatMessageTime, formatPresenceText, getSearchResultPreview } from './chatHelpers';
+
+const SEARCH_DATE = new Intl.DateTimeFormat('ru-RU', { day: '2-digit', month: '2-digit', year: 'numeric' });
 
 function DialogSkeletonLine({ ui, width = '100%', height = 14, radius = 999, sx }) {
   return (
@@ -59,10 +62,59 @@ function buildSearchSnippet(text, query, lead = 40) {
   return `…${source.slice(first - lead)}`;
 }
 
-function SearchResultCard({ item, ui, onOpen, query = '' }) {
+function SearchResultCard({ item, ui, onOpen, query = '', compact = false }) {
   const cardText = ui.textStrong || ui.textPrimary || '#17212b';
   const cardSurface = ui.surfaceMuted || ui.drawerBgSoft || ui.panelBg || '#ffffff';
   const cardHover = ui.surfaceHover || ui.drawerHover || ui.accentSoft || cardSurface;
+  const senderName = item?.sender?.full_name || item?.sender?.username || 'Сообщение';
+  const preview = (
+    <HighlightMatch
+      text={buildSearchSnippet(getSearchResultPreview(item), query, compact ? 16 : undefined)}
+      query={query}
+      accent={ui.accentText || '#3390ec'}
+    />
+  );
+  if (compact) {
+    const date = new Date(item?.created_at);
+    const dateLabel = !Number.isNaN(date.getTime()) && item?.created_at
+      ? (date.toDateString() === new Date().toDateString() ? formatMessageTime(item.created_at) : SEARCH_DATE.format(date))
+      : '';
+    const read = item?.delivery_status === 'read';
+    const ReceiptIcon = read ? DoneAllRoundedIcon : CheckRoundedIcon;
+    return (
+      <ButtonBase
+        disableRipple
+        onClick={() => onOpen?.(item)}
+        sx={{
+          width: '100%', justifyContent: 'flex-start', minHeight: 61, gap: 1.5, px: 1.5, py: 0.75, textAlign: 'left',
+          '&:hover': { bgcolor: cardHover },
+          '&.Mui-focusVisible': { bgcolor: cardHover, outline: `2px solid ${ui.accentText || '#3390ec'}`, outlineOffset: -2 },
+        }}
+      >
+        <Box aria-hidden="true" sx={{ flexShrink: 0 }}>
+          <PresenceAvatar item={item?.sender} colorSeed={item?.sender?.id} size={44} />
+        </Box>
+        <Stack spacing={0.3} sx={{ minWidth: 0, flex: 1 }}>
+          <Stack direction="row" alignItems="center" spacing={0.5}>
+            <Typography component="span" noWrap title={senderName} sx={{ flex: 1, minWidth: 0, fontSize: 13, fontWeight: 700, color: cardText }}>
+              {senderName}
+            </Typography>
+            {item?.is_own && item?.delivery_status ? (
+              <ReceiptIcon titleAccess={read ? 'Прочитано' : 'Отправлено'} sx={{ flexShrink: 0, fontSize: 16, color: ui.accentText }} />
+            ) : null}
+            {dateLabel ? (
+              <Typography component="time" dateTime={item.created_at} title={formatFullDate(item.created_at)} sx={{ flexShrink: 0, fontSize: 12, color: ui.textSecondary }}>
+                {dateLabel}
+              </Typography>
+            ) : null}
+          </Stack>
+          <Typography component="span" noWrap sx={{ fontSize: 13, color: ui.textSecondary }}>
+            {preview}
+          </Typography>
+        </Stack>
+      </ButtonBase>
+    );
+  }
   return (
     <Paper
       elevation={0}
@@ -92,7 +144,7 @@ function SearchResultCard({ item, ui, onOpen, query = '' }) {
       <Stack spacing={0.7}>
         <Stack direction="row" spacing={1} justifyContent="space-between" alignItems="center">
           <Typography variant="subtitle2" sx={{ fontWeight: 800, color: cardText }} noWrap>
-            {item?.sender?.full_name || item?.sender?.username || 'Сообщение'}
+            {senderName}
           </Typography>
           <Typography variant="caption" sx={{ color: ui.textSecondary, flexShrink: 0 }}>
             {formatFullDate(item?.created_at)}
@@ -109,11 +161,7 @@ function SearchResultCard({ item, ui, onOpen, query = '' }) {
             overflowWrap: 'anywhere',
           }}
         >
-          <HighlightMatch
-            text={buildSearchSnippet(getSearchResultPreview(item), query)}
-            query={query}
-            accent={ui.accentText || '#3390ec'}
-          />
+          {preview}
         </Typography>
       </Stack>
     </Paper>

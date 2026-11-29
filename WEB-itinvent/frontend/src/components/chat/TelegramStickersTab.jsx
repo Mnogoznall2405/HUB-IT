@@ -48,6 +48,8 @@ import {
   subscribeChatStickerStore,
   toggleFavoriteSticker as toggleFavoriteStickerInStore,
 } from '../../lib/chatStickerStore';
+import { splitEmojiText } from '../../lib/chat/emojiImages';
+import { ChatEmojiImage } from './ChatEmoji';
 import ChatStickerManageDialog from './ChatStickerManageDialog';
 import ChatStickerMedia from './ChatStickerMedia';
 import ChatStickerThumbnail from './ChatStickerThumbnail';
@@ -124,6 +126,10 @@ const TelegramStickersTab = memo(function TelegramStickersTab({
   // Отправка параллельная: блокируется только повторный клик по тому же стикеру.
   const [sendingStickerIds, setSendingStickerIds] = useState({});
   const [previewSticker, setPreviewSticker] = useState(null);
+  const previewEmojis = useMemo(() => (
+    splitEmojiText(previewSticker?.emoji, { acceptUnqualified: true })
+      .filter(({ type }) => type === 'emoji').map(({ value }) => value)
+  ), [previewSticker?.emoji]);
   const sourceInputRef = useRef(null);
   const packStripRef = useRef(null);
   const packTabRefsRef = useRef(new Map());
@@ -1346,17 +1352,26 @@ const TelegramStickersTab = memo(function TelegramStickersTab({
             <Box
               data-testid="sticker-hold-preview-frame"
               sx={{
-                width: 'min(560px, calc(100vw - 24px), calc(100vh - 112px))',
+                width: 'min(360px, 72vw, calc(100vh - 136px))',
                 maxWidth: '100%',
                 display: 'grid',
+                gridTemplateColumns: 'minmax(0, 1fr)',
                 justifyItems: 'center',
                 gap: 2,
                 filter: 'drop-shadow(0 18px 44px rgba(0, 0, 0, 0.42))',
                 '@supports (width: 100dvw)': {
-                  width: 'min(560px, calc(100dvw - 24px), calc(100dvh - 112px))',
+                  width: 'min(360px, 72dvw, calc(100dvh - 136px))',
                 },
               }}
             >
+              {previewEmojis.length > 0 && (
+                <Box
+                  data-testid="sticker-hold-preview-emoji"
+                  sx={{ display: 'flex', justifyContent: 'center', flexWrap: 'wrap', gap: 0.6, maxWidth: '100%', maxHeight: 56, overflow: 'hidden' }}
+                >
+                  {previewEmojis.map((emoji, index) => <ChatEmojiImage key={`${emoji}-${index}`} emoji={emoji} size={22} />)}
+                </Box>
+              )}
               <ChatStickerMedia
                 src={previewSticker.file_url}
                 mimeType={previewSticker.mime_type}
@@ -1366,7 +1381,7 @@ const TelegramStickersTab = memo(function TelegramStickersTab({
                 autoPlay
                 forceAutoPlay
                 eager
-                size={560}
+                size={360}
               />
               <Typography
                 variant="body2"

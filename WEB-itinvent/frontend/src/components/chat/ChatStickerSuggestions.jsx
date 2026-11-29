@@ -35,6 +35,7 @@ import {
 } from './stickerSearchIndex';
 
 const SUGGESTION_LIMIT = 12;
+const GRID_SUGGESTION_LIMIT = 72;
 const THUMB_SIZE = 40;
 const BUTTON_SIZE = 46;
 const EMPTY_SEARCH_INDEX = [];
@@ -43,16 +44,16 @@ const ChatStickerSuggestions = memo(forwardRef(function ChatStickerSuggestions({
   theme,
   ui,
   compactMobile = false,
-  floating = false,
+  grid = false,
+  compactWithPicker = false,
+  surfaceColor,
   listId,
   onStateChange,
   matchedEmoji: emojiToken = '',
   onSendSticker,
   currentUserId = null,
   onStickerSent,
-  // Открытый поповер/док эмодзи — сам полная поверхность стикеров:
-  // полоса подсказок тогда не показывается, каталог не грузится и Escape
-  // не перехватывается (он закрывает панель).
+  // The legacy inline strip stays hidden while its picker is open.
   pickerOpen = false,
 }, ref) {
   const stickerScope = useMemo(() => ({ userId: currentUserId }), [currentUserId]);
@@ -79,8 +80,7 @@ const ChatStickerSuggestions = memo(forwardRef(function ChatStickerSuggestions({
 
   // Ленивая загрузка каталога: запрос идёт только при включённой
   // настройке и появившемся первом эмодзи-токене. Каталог привязан к
-  // scope — смена аккаунта перечитывает его через новый ключ. Открытая
-  // панель эмодзи/стикеров подавляет и запрос, и полосу.
+  // scope — смена аккаунта перечитывает его через новый ключ.
   useEffect(() => {
     if (!enabled || !emojiToken || pickerOpen || typeof onSendSticker !== 'function') return;
     ensureChatStickerData(stickerScope);
@@ -108,8 +108,10 @@ const ChatStickerSuggestions = memo(forwardRef(function ChatStickerSuggestions({
     [emojiToken, scopeKey, stickerDataVersion, emojiKeywordsVersion],
   );
   const suggestions = useMemo(
-    () => collectStickerSuggestions(searchIndex, emojiToken, SUGGESTION_LIMIT),
-    [searchIndex, emojiToken],
+    () => collectStickerSuggestions(
+      searchIndex, emojiToken, grid ? GRID_SUGGESTION_LIMIT : SUGGESTION_LIMIT, { wholeTags: grid },
+    ),
+    [grid, searchIndex, emojiToken],
   );
 
   const visible = enabled
@@ -118,7 +120,6 @@ const ChatStickerSuggestions = memo(forwardRef(function ChatStickerSuggestions({
     && typeof onSendSticker === 'function'
     && suggestions.length > 0
     && dismissedToken !== emojiToken;
-  const columns = Math.min(compactMobile ? 4 : 6, suggestions.length);
   const selectedIndex = Math.min(activeIndex, suggestions.length - 1);
   const activeId = visible && listId && selectedIndex >= 0 ? `${listId}-${selectedIndex}` : undefined;
   const hintId = listId ? `${listId}-hint` : undefined;
@@ -150,7 +151,7 @@ const ChatStickerSuggestions = memo(forwardRef(function ChatStickerSuggestions({
   useImperativeHandle(ref, () => ({
     handleComposerKey: (event) => {
       if (!visible) return false;
-      if (floating && (event.shiftKey || event.ctrlKey || event.metaKey || event.altKey)) return false;
+      if (grid && (event.shiftKey || event.ctrlKey || event.metaKey || event.altKey)) return false;
       if (event.key === 'Escape') {
         event.preventDefault();
         event.stopPropagation();
@@ -174,15 +175,21 @@ const ChatStickerSuggestions = memo(forwardRef(function ChatStickerSuggestions({
         setActiveIndex((current) => Math.max(0, current - 1));
         return true;
       }
-      if (event.key === 'ArrowUp') {
+      if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
         event.preventDefault();
-        if (floating && selectedIndex >= columns) setActiveIndex(selectedIndex - columns);
-        return true;
-      }
-      if (event.key === 'ArrowDown') {
-        event.preventDefault();
-        const next = selectedIndex + columns;
-        setActiveIndex(floating && next < suggestions.length ? next : -1);
+        if (!grid) {
+          if (event.key === 'ArrowDown') setActiveIndex(-1);
+          return true;
+        }
+        const tiles = listRef.current?.children;
+        let columns = 1;
+        while (tiles && columns < tiles.length && tiles[columns].offsetTop === tiles[0].offsetTop) columns += 1;
+        if (event.key === 'ArrowUp') {
+          if (selectedIndex >= columns) setActiveIndex(selectedIndex - columns);
+        } else {
+          const next = selectedIndex + columns;
+          setActiveIndex(next < suggestions.length ? next : -1);
+        }
         return true;
       }
       if (event.key === 'Enter' || event.key === 'Tab') {
@@ -193,7 +200,7 @@ const ChatStickerSuggestions = memo(forwardRef(function ChatStickerSuggestions({
       }
       return false;
     },
-  }), [visible, floating, emojiToken, activeIndex, columns, selectedIndex, suggestions, sendSuggestion]);
+  }), [visible, grid, emojiToken, activeIndex, selectedIndex, suggestions, sendSuggestion]);
 
   useEffect(() => {
     if (activeIndex < 0) return;
@@ -214,19 +221,18 @@ const ChatStickerSuggestions = memo(forwardRef(function ChatStickerSuggestions({
       role="listbox"
       aria-label="Подходящие стикеры"
       sx={{
-        ...(floating ? {
-          position: 'absolute',
-          bottom: 'calc(100% + 4px)',
-          insetInlineStart: '12px',
-          zIndex: 1,
+        ...(grid ? {
+          ...(compactMobile ? { position: 'absolute', bottom: '100%', insetInline: 0, zIndex: 1 } : {}),
           display: 'grid',
-          gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))`,
-          width: `min(calc(100% - 24px), ${columns * 64 + 10}px)`,
+          gridTemplateColumns: 'repeat(auto-fill, 64px)',
           boxSizing: 'border-box',
-          maxHeight: 'min(216px, 40dvh)',
+          maxHeight: compactWithPicker ? 'min(142px, 19dvh)' : 'min(204px, 34dvh)',
+          overflowX: 'hidden',
           overflowY: 'auto',
           overscrollBehavior: 'contain',
-          p: 0.5,
+          scrollbarGutter: 'stable',
+          px: compactMobile ? 0.75 : 1.5,
+          py: 0.5,
         } : {
           mt: compactMobile ? 0.8 : 1,
           mb: 0.75,
@@ -239,10 +245,12 @@ const ChatStickerSuggestions = memo(forwardRef(function ChatStickerSuggestions({
           '&::-webkit-scrollbar': { display: 'none' },
           p: 0.4,
         }),
-        borderRadius: compactMobile ? 3 : 2,
-        border: `1px solid ${ui.borderSoft || theme.palette.divider}`,
-        bgcolor: alpha(ui.composerDockBg || ui.composerBg || theme.palette.background.paper, 0.96),
-        boxShadow: theme.palette.mode === 'dark'
+        borderRadius: grid ? '12px 12px 0 0' : compactMobile ? 3 : 2,
+        border: grid ? 'none' : `1px solid ${ui.borderSoft || theme.palette.divider}`,
+        bgcolor: grid && surfaceColor
+          ? surfaceColor
+          : alpha(ui.composerDockBg || ui.composerBg || theme.palette.background.paper, 0.96),
+        boxShadow: grid && !compactMobile ? 'none' : theme.palette.mode === 'dark'
           ? '0 14px 32px rgba(0,0,0,0.28)'
           : '0 14px 32px rgba(15,23,42,0.14)',
       }}
@@ -256,13 +264,13 @@ const ChatStickerSuggestions = memo(forwardRef(function ChatStickerSuggestions({
           id={listId ? `${listId}-${index}` : undefined}
           aria-selected={index === selectedIndex}
           data-suggestion-active={index === selectedIndex ? 'true' : undefined}
-          aria-label={`Отправить стикер ${sticker.emoji || ''}`.trim()}
+          aria-label={`Отправить стикер ${sticker.emoji || ''}`.trim() + (grid ? `, ${index + 1} из ${suggestions.length}` : '')}
           tabIndex={-1}
           onMouseDown={(event) => event.preventDefault()}
           onClick={() => void sendSuggestion(sticker)}
           sx={{
-            width: floating ? '100%' : BUTTON_SIZE,
-            height: floating ? 64 : BUTTON_SIZE,
+            width: grid ? '100%' : BUTTON_SIZE,
+            height: grid ? 64 : BUTTON_SIZE,
             flexShrink: 0,
             display: 'grid',
             placeItems: 'center',
@@ -278,7 +286,7 @@ const ChatStickerSuggestions = memo(forwardRef(function ChatStickerSuggestions({
             },
           }}
         >
-          <ChatStickerThumbnail sticker={sticker} size={floating ? 50 : THUMB_SIZE} staticOnly />
+          <ChatStickerThumbnail sticker={sticker} size={grid ? 56 : THUMB_SIZE} staticOnly />
         </Box>
       ))}
     </Box>

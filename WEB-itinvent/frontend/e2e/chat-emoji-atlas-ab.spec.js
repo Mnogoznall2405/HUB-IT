@@ -75,7 +75,7 @@ const measureStages = (page) => page.evaluate(() => new Promise((resolve) => {
         decodeSheet(sheetUrl).then(() => stamp('firstEmojiLoaded'));
       } else if (img && img.complete && img.naturalWidth > 0) stamp('firstEmojiLoaded');
     }
-    const search = document.querySelector(`${dockSel} .EmojiPickerReact input`) || document.querySelector('.EmojiPickerReact input');
+    const search = document.querySelector(`${dockSel} [data-testid="chat-emoji-search"]`) || document.querySelector('[data-testid="chat-emoji-search"]');
     if (search && search.offsetParent !== null) stamp('interactive');
     if (marks.dockVisible !== undefined && marks.firstEmojiLoaded !== undefined && marks.interactive !== undefined) {
       const scope = document.querySelector(dockSel) || document;

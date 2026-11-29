@@ -4,7 +4,7 @@ import { mkdirSync } from 'node:fs';
 // Sticker System V2 — визуальная приёмка (ЭТАП 12). Реальные скриншоты
 // всех новых поверхностей: hover-поповер, закреплённый док, избранное,
 // недавние, поиск, подсказки, контекстное меню, диалоги наборов,
-// полученный стикер, узкий overlay, светлая/тёмная темы.
+// полученный стикер, узкая колонка, светлая/тёмная темы.
 // Каждый кадр делается только после того, как img целевой области реально
 // декодированы (complete && naturalWidth>0 && rect>0) — иначе PNG пустой.
 // Креды из env; состояние общее по serial-цепочке: тест 1 наполняет
@@ -371,8 +371,8 @@ test('04 suggestions strip + manage dialog + pack preview dialog', async ({ page
   await page.keyboard.press('Escape');
 });
 
-/* ── 5. Узкий overlay (988) + светлая/тёмная темы основной панели ── */
-test('05 narrow overlay + light/dark theme variants', async ({ page }) => {
+/* ── 5. Узкая колонка (988) + светлая/тёмная темы основной панели ── */
+test('05 narrow dock column + light/dark theme variants', async ({ page }) => {
   test.setTimeout(240_000);
   await apiLogin(page);
   const convId = await ensureDirectConversation(page, USERNAME2);
@@ -385,17 +385,12 @@ test('05 narrow overlay + light/dark theme variants', async ({ page }) => {
   await waitDecodedImages(page, `${DOCK} ${SECTIONS_SCROLL}`, 4);
   await page.screenshot({ path: `${SHOTS}/13-panel-light.png` });
 
-  // ── Узкий overlay (988×838), светлая тема ──
+  // ── Узкая колонка (988×838), светлая тема ──
   await page.setViewportSize({ width: 988, height: 838 });
   await page.waitForTimeout(400);
-  if ((await dock.getAttribute('data-layout')) !== 'overlay') {
-    await page.getByTestId('chat-emoji-dock-close').click();
-    await page.getByTestId('chat-composer-emoji-button').click();
-    dock = await openDockStickers(page);
-  }
-  await expect(dock).toHaveAttribute('data-layout', 'overlay');
+  await expect(dock).toHaveAttribute('data-layout', 'column');
   await waitDecodedImages(page, `${DOCK} ${SECTIONS_SCROLL}`, 4);
-  await page.screenshot({ path: `${SHOTS}/12-overlay-988.png` });
+  await page.screenshot({ path: `${SHOTS}/12-column-988.png` });
 
   // ── Тёмная тема: серверная настройка + кэш web_preferences ──
   try {

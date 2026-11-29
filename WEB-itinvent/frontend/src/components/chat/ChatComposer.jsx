@@ -414,6 +414,8 @@ const ChatComposer = memo(function ChatComposer({
   const [emojiTrigger, setEmojiTrigger] = useState(null);
   const emojiTriggerRef = useRef(null);
   const emojiSuggestionsRef = useRef(null);
+  const emojiReplacementRef = useRef(null);
+  const restoredEmojiDraftRef = useRef(null);
   const [emojiListState, setEmojiListState] = useState(null);
   const stickerEmojiToken = useMemo(() => (
     isAiConversation ? getTrailingEmojiToken(messageText) : getSingleEmojiToken(messageText)
@@ -462,7 +464,9 @@ const ChatComposer = memo(function ChatComposer({
       setEmojiTrigger(null);
       return;
     }
-    const candidate = getComposerEmojiTrigger(node.value, node.selectionStart);
+    const candidate = node.value === restoredEmojiDraftRef.current
+      ? null
+      : getComposerEmojiTrigger(node.value, node.selectionStart);
     const nextTrigger = candidate?.exactOnly && (isAiConversation || node.selectionStart !== node.selectionEnd)
       ? null
       : candidate;
@@ -547,10 +551,14 @@ const ChatComposer = memo(function ChatComposer({
     setEmojiTrigger(null);
   }, []);
   useEffect(() => {
+    emojiReplacementRef.current = null;
+    restoredEmojiDraftRef.current = null;
     closeMentions();
     closeEmojiSuggestions();
-  }, [activeConversationId, closeMentions, closeEmojiSuggestions]);
+  }, [activeConversationId, currentUserId, editingMessage?.id, isAiConversation, closeMentions, closeEmojiSuggestions]);
   useEffect(() => {
+    if (emojiReplacementRef.current?.after !== messageText) emojiReplacementRef.current = null;
+    if (restoredEmojiDraftRef.current !== messageText) restoredEmojiDraftRef.current = null;
     if (!messageText) {
       closeMentions();
       closeEmojiSuggestions();
@@ -622,15 +630,32 @@ const ChatComposer = memo(function ChatComposer({
     const insertText = trigger.exactOnly ? emoji : `${emoji} `;
     const nextValue = `${currentValue.slice(0, trigger.start)}${insertText}${currentValue.slice(trigger.end)}`;
     const nextCaret = trigger.start + insertText.length;
+    if (!isAiConversation) {
+      emojiReplacementRef.current = { before: currentValue, after: nextValue, start: trigger.start, end: nextCaret, caret: trigger.end };
+    }
     onMessageTextChange?.(nextValue);
     closeEmojiSuggestions();
     window.requestAnimationFrame(() => {
       const node = composerRef?.current;
-      node?.focus?.();
-      node?.setSelectionRange?.(nextCaret, nextCaret);
-      updateComposerTriggersFromTextarea(node);
+      if (node?.value === nextValue) {
+        node.focus();
+        node.setSelectionRange(nextCaret, nextCaret);
+        updateComposerTriggersFromTextarea(node);
+      }
     });
-  }, [closeEmojiSuggestions, composerRef, emojiTrigger, messageText, onMessageTextChange, updateComposerTriggersFromTextarea]);
+  }, [closeEmojiSuggestions, composerRef, emojiTrigger, isAiConversation, messageText, onMessageTextChange, updateComposerTriggersFromTextarea]);
+
+  const restoreEmojiReplacement = useCallback((node, replacement) => {
+    emojiReplacementRef.current = null;
+    restoredEmojiDraftRef.current = replacement.before;
+    onMessageTextChange?.(replacement.before);
+    closeEmojiSuggestions();
+    window.requestAnimationFrame(() => {
+      if (node === composerRef?.current && node.value === replacement.before) {
+        node.setSelectionRange(replacement.caret, replacement.caret);
+      }
+    });
+  }, [closeEmojiSuggestions, composerRef, onMessageTextChange]);
 
   // Стабильный приёмник aria-состояния списка эмодзи: примитивные поля,
   // bail-out на неизменных значениях — лишних перерисовок композера нет.
@@ -653,9 +678,25 @@ const ChatComposer = memo(function ChatComposer({
   }, [onComposerFocusChange]);
 
   const handleComposerChange = useCallback((event) => {
+    const replacement = emojiReplacementRef.current;
+    const node = event.currentTarget;
+    // Software keyboards can report the deletion only after updating the textarea.
+    if (replacement?.after === messageText && !event.nativeEvent?.isComposing
+      && event.nativeEvent?.inputType === 'deleteContentBackward') {
+      const { after, start, end } = replacement;
+      const caret = node.selectionStart;
+      const deleted = after.length - node.value.length;
+      if (deleted > 0 && caret >= start && caret + deleted === end
+        && node.selectionEnd === caret && node.value === after.slice(0, caret) + after.slice(end)) {
+        restoreEmojiReplacement(node, replacement);
+        return;
+      }
+    }
+    emojiReplacementRef.current = null;
+    restoredEmojiDraftRef.current = null;
     onMessageTextChange?.(event.target.value);
-    updateComposerTriggersFromTextarea(event.target);
-  }, [onMessageTextChange, updateComposerTriggersFromTextarea]);
+    updateComposerTriggersFromTextarea(node);
+  }, [messageText, onMessageTextChange, restoreEmojiReplacement, updateComposerTriggersFromTextarea]);
 
   const handleComposerSelection = useCallback((event) => {
     onComposerSelectionSync?.(event);
@@ -664,6 +705,15 @@ const ChatComposer = memo(function ChatComposer({
 
   const handleComposerKeyDown = useCallback((event) => {
     if (event.nativeEvent?.isComposing || event.isComposing || event.keyCode === 229) return;
+    const replacement = emojiReplacementRef.current;
+    const node = event.currentTarget;
+    if (event.key === 'Backspace' && !event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey
+      && replacement?.after === node.value && node.selectionStart === replacement.end
+      && node.selectionEnd === replacement.end) {
+      event.preventDefault();
+      restoreEmojiReplacement(node, replacement);
+      return;
+    }
     if (mentionOpen) {
       if (event.key === 'ArrowDown') {
         event.preventDefault();
@@ -709,7 +759,7 @@ const ChatComposer = memo(function ChatComposer({
       return;
     }
     onComposerKeyDown?.(event);
-  }, [activeMentionIndex, closeMentions, compactMobile, insertMention, mentionOpen, mentionOptions, onComposerKeyDown, mobileEmojiPickerOpen, emojiPickerOpen, onCloseEmojiPicker, editingMessage, onClearEditing, replyMessage, onClearReply]);
+  }, [activeMentionIndex, closeMentions, compactMobile, insertMention, mentionOpen, mentionOptions, onComposerKeyDown, mobileEmojiPickerOpen, emojiPickerOpen, onCloseEmojiPicker, editingMessage, onClearEditing, replyMessage, onClearReply, restoreEmojiReplacement]);
 
   const preserveComposerKeyboard = useCallback((event) => {
     if (!compactMobile && event.type === 'pointerdown' && event.pointerType !== 'mouse') return;
@@ -1132,14 +1182,15 @@ const ChatComposer = memo(function ChatComposer({
             theme={theme}
             ui={ui}
             compactMobile={compactMobile}
-            floating
+            grid
+            compactWithPicker={mobileEmojiPickerOpen}
+            surfaceColor={composerStripBg}
             listId={stickerSuggestionListId}
             onStateChange={setStickerListState}
             matchedEmoji={editingMessage || voiceRecording ? '' : stickerEmojiToken}
             onSendSticker={onSendSticker}
             currentUserId={currentUserId}
             onStickerSent={handleStickerSuggestionSent}
-            pickerOpen={emojiPickerOpen || mobileEmojiPickerOpen}
           />
         )}
 
@@ -1169,7 +1220,7 @@ const ChatComposer = memo(function ChatComposer({
             },
             '& > button': { alignSelf: 'center' },
             border: 'none',
-            borderRadius: compactMobile ? 0 : '24px',
+            borderRadius: compactMobile ? 0 : stickerListState ? '0 0 24px 24px' : '24px',
             position: 'relative',
             bgcolor: composerStripBg,
             boxShadow: compactMobile

@@ -1,25 +1,8 @@
 import { Suspense, lazy, memo, useLayoutEffect, useRef, useState } from 'react';
 import { Box, CircularProgress, IconButton, Typography } from '@mui/material';
-import { alpha } from '@mui/material/styles';
 import CloseRoundedIcon from '@mui/icons-material/CloseRounded';
 
 const LazyChatEmojiPanel = lazy(() => import('./ChatEmojiPanel'));
-
-// Режим дока выбирается по ФАКТИЧЕСКОЙ ширине контейнера треда
-// (`chat-thread-pane-wrap`), а не по viewport: sidebar, dock и правая
-// инфо-панель отнимают место одновременно, и при фиксированном
-// breakpoint переписка сжималась бы до нерабочей ширины.
-// Колонка включается только если после дока остаётся >= MIN_THREAD_WIDTH
-// для переписки — иначе overlay поверх колонки треда.
-const DOCK_COLUMN_WIDTH = 360;
-const MIN_THREAD_WIDTH = 470;
-const DOCK_COLUMN_MIN_WRAP = DOCK_COLUMN_WIDTH + MIN_THREAD_WIDTH;
-
-export const EMOJI_DOCK_LAYOUT = {
-  columnWidth: DOCK_COLUMN_WIDTH,
-  minThreadWidth: MIN_THREAD_WIDTH,
-  minWrapWidthForColumn: DOCK_COLUMN_MIN_WRAP,
-};
 
 const dockFallback = (
   <Box sx={{ width: '100%', height: '100%', display: 'grid', placeItems: 'center' }}>
@@ -37,7 +20,6 @@ const ChatEmojiDock = memo(function ChatEmojiDock({
   hidden = false,
 }) {
   const rootRef = useRef(null);
-  const [asColumn, setAsColumn] = useState(false);
   const panelBg = ui.composerBg || ui.panelBg || theme.palette.background.paper;
   const borderColor = ui.borderSoft || theme.palette.divider;
 
@@ -74,29 +56,11 @@ const ChatEmojiDock = memo(function ChatEmojiDock({
     return () => cancelAnimationFrame(raf);
   }, [hidden, transitionGuard]);
 
-  useLayoutEffect(() => {
-    const wrap = rootRef.current?.parentElement;
-    if (!wrap) return undefined;
-    const evaluate = () => {
-      // Ширина wrap задаётся внешним flex-раскладом и не зависит от режима
-      // дока — измерение не зацикливается на переключении column/overlay.
-      setAsColumn(wrap.clientWidth >= DOCK_COLUMN_MIN_WRAP);
-    };
-    evaluate();
-    if (typeof ResizeObserver !== 'undefined') {
-      const observer = new ResizeObserver(evaluate);
-      observer.observe(wrap);
-      return () => observer.disconnect();
-    }
-    window.addEventListener('resize', evaluate);
-    return () => window.removeEventListener('resize', evaluate);
-  }, []);
-
   return (
     <Box
       ref={rootRef}
       data-testid="chat-emoji-dock"
-      data-layout={asColumn ? 'column' : 'overlay'}
+      data-layout="column"
       role="dialog"
       aria-label="Эмодзи и стикеры"
       onKeyDown={(event) => {
@@ -115,6 +79,8 @@ const ChatEmojiDock = memo(function ChatEmojiDock({
         visibility: hidden ? 'hidden' : 'visible',
         flexDirection: 'column',
         minHeight: 0,
+        minWidth: 0,
+        width: 'min(340px, 44%)',
         flexShrink: 0,
         bgcolor: panelBg,
         borderLeft: `1px solid ${borderColor}`,
@@ -139,31 +105,7 @@ const ChatEmojiDock = memo(function ChatEmojiDock({
               },
             }
           : {}),
-        ...(asColumn
-          ? {
-              width: DOCK_COLUMN_WIDTH,
-              ...(hidden
-                ? {
-                    // В column-режиме скрытый док выходит из flex-потока
-                    // (переписка занимает всю ширину), но держит тот же
-                    // прямоугольник у правого края — внутренний layout
-                    // панели не меняется.
-                    position: 'absolute',
-                    top: 0,
-                    right: 0,
-                    bottom: 0,
-                  }
-                : {}),
-            }
-          : {
-              position: 'absolute',
-              top: 0,
-              right: 0,
-              bottom: 0,
-              width: 'min(360px, 92%)',
-              zIndex: 12,
-              boxShadow: `-16px 0 40px ${alpha('#0f172a', theme.palette.mode === 'dark' ? 0.5 : 0.18)}`,
-            }),
+        ...(hidden ? { position: 'absolute', insetBlock: 0, insetInlineEnd: 0 } : {}),
       }}
     >
       <Box

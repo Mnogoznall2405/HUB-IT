@@ -119,7 +119,7 @@ const startReopenPoller = (page) => page.evaluate(() => {
     if (button && !button.disabled && imgLoaded(button) && legacyVisible(button)) {
       stamp('legacyFirstEmoji');
     }
-    const search = dock?.querySelector('.EmojiPickerReact input');
+    const search = dock?.querySelector('[data-testid="chat-emoji-search"]');
     if (search && !search.disabled && legacyVisible(search)) {
       stamp('legacyInteractive');
     }
@@ -200,7 +200,7 @@ test('warm reopen benchmark: corrected vs legacy visibility detection', async ({
     const d = document.querySelector('[data-testid="chat-emoji-dock"]');
     if (!d) return null;
     const vis = window.__emojiVis;
-    const input = d.querySelector('.EmojiPickerReact input');
+    const input = d.querySelector('[data-testid="chat-emoji-search"]');
     const button = d.querySelector('.EmojiPickerReact button.epr-emoji');
     const rectOf = (el) => {
       if (!el) return null;
@@ -209,7 +209,7 @@ test('warm reopen benchmark: corrected vs legacy visibility detection', async ({
     };
     return {
       emojiButtonsInDom: vis.emojiGridButtons(d).length,
-      searchInputsInDom: d.querySelectorAll('.EmojiPickerReact input').length,
+      searchInputsInDom: d.querySelectorAll('[data-testid="chat-emoji-search"]').length,
       cssVisible: vis.cssVisible(d),
       rectWidth: Math.round(d.getBoundingClientRect().width),
       computedVisibility: getComputedStyle(d).visibility,

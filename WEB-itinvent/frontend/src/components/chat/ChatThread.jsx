@@ -467,6 +467,7 @@ function ChatThread({
   onPollVote,
   onScrollToMessage,
   currentUserId,
+  currentUserProfile,
   onSendSticker,
   voiceRecording = false,
   voiceRecordingDuration = 0,
@@ -1661,6 +1662,7 @@ function ChatThread({
               onRetryFailedMessage={onRetryFailedMessage}
               onDiscardFailedMessage={onDiscardFailedMessage}
               currentUserId={currentUserId}
+              currentUserProfile={currentUserProfile}
               aiTypingStatus={aiTypingStatus}
               aiStatus={isAiConversation ? aiStatus : null}
               onRetryAiRun={onRetryAiRun}

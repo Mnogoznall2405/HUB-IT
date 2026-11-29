@@ -1133,6 +1133,70 @@ function ChatBubbleMeta({
 
 const QUICK_REACTIONS = TELEGRAM_MESSAGE_MENU_REACTIONS;
 
+function InlineReactionPill({ reaction, reacted, onToggleReaction, ui, theme, isOwn, users, sender }) {
+  const count = Number(reaction.count || 0);
+  const ids = Array.isArray(reaction.user_ids) ? reaction.user_ids : [];
+  const people = count > 0 && count <= 3 && count === ids.length
+    ? ids.map((id) => users?.get(String(id)) ?? (String(sender?.id) === String(id) ? sender : null))
+    : [];
+  const showPeople = people.length > 0 && people.every(Boolean);
+  const dark = theme.palette.mode === 'dark';
+  const accent = ui.accentText || theme.palette.primary.main;
+  const fill = reacted ? alpha(accent, dark ? 0.55 : 0.22) : alpha(accent, dark ? 0.24 : 0.14);
+  const label = `${reaction.emoji} · ${count}${showPeople ? ` · ${people.map((person) => person.full_name || person.name || person.username).filter(Boolean).join(', ')}` : ''}`;
+  return (
+    <Tooltip title={label} placement="top">
+      <Box
+        component="button"
+        type="button"
+        aria-label={label}
+        aria-pressed={reacted}
+        onClick={(event) => { event.stopPropagation(); onToggleReaction?.(reaction.emoji); }}
+        sx={{
+          display: 'inline-flex',
+          alignItems: 'center',
+          gap: '3px',
+          minHeight: 24,
+          minWidth: 24,
+          px: showPeople ? '4px' : '6px',
+          py: 0,
+          border: 0,
+          borderRadius: 999,
+          bgcolor: fill,
+          color: isOwn ? ui.bubbleOwnText : ui.textPrimary,
+          fontFamily: 'inherit',
+          fontSize: 12,
+          fontWeight: 600,
+          lineHeight: 1,
+          cursor: 'pointer',
+          '&:hover': { bgcolor: alpha(accent, dark ? 0.65 : 0.3) },
+          '&:focus-visible': { outline: `2px solid ${accent}`, outlineOffset: -2 },
+        }}
+      >
+        <span data-testid="chat-reaction-emoji">
+          <ChatEmojiImage emoji={reaction.emoji} size={16} style={{ margin: 0, verticalAlign: 'top' }} />
+        </span>
+        {showPeople ? (
+          <Box aria-hidden="true" data-testid="chat-reaction-avatars" sx={{ display: 'flex', pl: '1px' }}>
+            {people.map((person) => (
+              <PresenceAvatar
+                key={person.id}
+                item={person}
+                colorSeed={person.id}
+                size={18}
+                sx={{
+                  '& + &': { marginInlineStart: '-5px' },
+                  '& > div': { fontSize: 8, border: `1px solid ${isOwn ? ui.bubbleOwnBg : ui.bubbleOtherBg}` },
+                }}
+              />
+            ))}
+          </Box>
+        ) : <span>{count}</span>}
+      </Box>
+    </Tooltip>
+  );
+}
+
 function ReactionPill({ r, reacted, onToggleReaction, ui, theme, compact, isOwn }) {
   const accentColor = ui.accentText || theme.palette.primary.main;
   const isDark = theme.palette.mode === 'dark';
@@ -1205,9 +1269,40 @@ function ReactionPill({ r, reacted, onToggleReaction, ui, theme, compact, isOwn 
   );
 }
 
-function ReactionsBar({ reactions, currentUserId, onToggleReaction, ui, theme, compactMobile, isOwn }) {
+function ReactionsBar({ reactions, currentUserId, onToggleReaction, ui, theme, compactMobile, isOwn, inline, users, sender }) {
   const items = Array.isArray(reactions) ? reactions : [];
   if (items.length === 0) return null;
+  if (inline) {
+    return (
+      <Stack
+        data-testid="chat-reactions-bar"
+        sx={{
+          gap: '4px',
+          minWidth: 0,
+          maxWidth: '100%',
+          marginInlineEnd: 'auto',
+        }}
+      >
+        {items.filter((_, index) => index % 5 === 0).map((first, rowIndex) => (
+          <Stack key={first.emoji} direction="row" flexWrap="wrap" sx={{ gap: '4px' }}>
+            {items.slice(rowIndex * 5, rowIndex * 5 + 5).map((reaction) => (
+              <InlineReactionPill
+                key={reaction.emoji}
+                reaction={reaction}
+                reacted={Array.isArray(reaction.user_ids) && reaction.user_ids.some((id) => String(id) === String(currentUserId))}
+                onToggleReaction={onToggleReaction}
+                ui={ui}
+                theme={theme}
+                isOwn={isOwn}
+                users={users}
+                sender={sender}
+              />
+            ))}
+          </Stack>
+        ))}
+      </Stack>
+    );
+  }
   return (
     <Stack
       data-testid="chat-reactions-bar"
@@ -1272,6 +1367,7 @@ export function ChatBubble({
   onDiscardFailedMessage,
   onRetryAiAnswer,
   currentUserId,
+  reactionUsers,
   highlighted = false,
   selectionMode = false,
   selected = false,
@@ -1326,7 +1422,11 @@ export function ChatBubble({
   const messageBodyLineHeight = getChatBubbleBodyLineHeight(ui, compactMobile);
   const bubbleBodyBottomPadding = density.bubbleBodyBottomPadding ?? 1.8;
   const bubbleReactionBodyBottomPadding = density.bubbleReactionBodyBottomPadding ?? 0.35;
+  const hasReactions = Array.isArray(message?.reactions) && message.reactions.length > 0;
+  const inlineReactions = hasReactions && !isAiConversation && message?.kind === 'text'
+    && attachments.length === 0 && emojiOnlyCount === 0 && !message?.is_deleted;
   const inlineMeta = !task
+    && !inlineReactions
     && !isStructuredKind
     && attachments.length === 0
     && emojiOnlyCount === 0
@@ -1435,7 +1535,6 @@ export function ChatBubble({
   const imageOnlyGallery = attachments.length > 1
     && attachments.every((attachment) => isImageAttachment(attachment) || isVideoAttachment(attachment));
   const showMediaMetaOverlay = mediaOnlyAttachments && !attachmentCaption;
-  const hasReactions = Array.isArray(message?.reactions) && message.reactions.length > 0;
   const reactionFooter = hasReactions && !showMediaMetaOverlay;
   const textMetaInFlow = !compactMobile
     && !inlineMeta
@@ -1519,6 +1618,9 @@ export function ChatBubble({
       theme={theme}
       compactMobile={compactMobile}
       isOwn={message?.is_own}
+      inline={inlineReactions}
+      users={reactionUsers}
+      sender={message?.sender}
     />
   );
   // Д2-10: карточка «без пузыря» повторяет фон стороны, скругление и хвостик
@@ -1806,7 +1908,10 @@ export function ChatBubble({
         pr: 0,
         mx: 0,
         borderRadius: 0,
-        bgcolor: selected && !compactMobile ? alpha(ui.accentText || theme.palette.primary.main, theme.palette.mode === 'dark' ? 0.18 : 0.12) : 'transparent',
+        bgcolor: selected && !compactMobile ? alpha(ui.accentText || theme.palette.primary.main, theme.palette.mode === 'dark' ? 0.23 : 0.14) : 'transparent',
+        '&:hover': selectionMode && !compactMobile && !selected
+          ? { bgcolor: alpha(ui.accentText || theme.palette.primary.main, 0.08) }
+          : undefined,
         cursor: selectionMode ? 'pointer' : 'default',
         animation: shouldAnimateBubble ? `${messageAppear} 150ms ease-out` : 'none',
         overflowAnchor: 'none',
@@ -1833,7 +1938,7 @@ export function ChatBubble({
           onClick={(event) => {
             event.preventDefault();
             event.stopPropagation();
-            toggleSelection();
+            toggleSelection(event);
           }}
           sx={{
             position: 'absolute',
@@ -2175,18 +2280,6 @@ export function ChatBubble({
         ) : null}
 
         {(() => {
-          const reactionBar = (
-            <ReactionsBar
-              reactions={message?.reactions}
-              currentUserId={currentUserId}
-              onToggleReaction={effectiveToggleReaction}
-              ui={ui}
-              theme={theme}
-              compactMobile={compactMobile}
-              isOwn={message?.is_own}
-            />
-          );
-
           const bubbleMeta = !showMediaMetaOverlay ? (
             <ChatBubbleMeta
               layout={emojiOnlyCount ? 'emoji' : reactionFooter ? 'bottom' : inlineMeta ? 'inline' : 'bottom'}
@@ -2218,10 +2311,15 @@ export function ChatBubble({
                 sx={{
                   mt: compactMobile ? '2px' : '3px',
                   minHeight: compactMobile ? 18 : 22,
-                  gap: 0.75,
+                  gap: inlineReactions ? '2px 8px' : 0.75,
+                  ...(inlineReactions ? {
+                    flexWrap: 'wrap',
+                    justifyContent: 'flex-end',
+                    '& > [data-chat-meta-layout]': { flexShrink: 0, marginInlineStart: 'auto' },
+                  } : null),
                 }}
               >
-                {reactionBar}
+                {reactionsNode}
                 {bubbleMeta}
               </Stack>
             );
@@ -2229,7 +2327,7 @@ export function ChatBubble({
 
           return (
             <>
-              {reactionBar}
+              {reactionsNode}
               {bubbleMeta}
             </>
           );

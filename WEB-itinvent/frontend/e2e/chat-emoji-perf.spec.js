@@ -137,7 +137,7 @@ const measureStages = (page) => page.evaluate(() => new Promise((resolve) => {
   const deadline = performance.now() + 8000;
   const dockSel = '[data-testid="chat-emoji-dock"]';
   const emojiBtnSel = '.EmojiPickerReact button.epr-emoji';
-  const searchSel = '.EmojiPickerReact input';
+  const searchSel = '[data-testid="chat-emoji-search"]';
   // Видимость — только через window.__emojiVis (e2e/perf/emoji-panel-visibility.js):
   // после фикса #88 скрытый keep-alive док имеет visibility:hidden и СОХРАНЯЕТ
   // геометрию — проверки по rect.width/offsetParent ложно считают его видимым.
@@ -865,7 +865,7 @@ const measureEmojiPanelOpen = (page) => page.evaluate(() => new Promise((resolve
         }
       }
     }
-    const search = dock?.querySelector('.EmojiPickerReact input');
+    const search = dock?.querySelector('[data-testid="chat-emoji-search"]');
     if (search && vis.userVisible(search) && !search.disabled) stamp('interactive');
     const decodeDone = marks.firstEmojiDecoded !== undefined
       || (selectableAt !== null && performance.now() - selectableAt > 250);
@@ -1334,7 +1334,7 @@ test('issue80 perf: sticker-v2 cold/warm panel, pack switch, scroll and controls
   await armActionClick(dock.getByRole('tab', { name: 'Эмодзи' }));
   await dock.getByRole('tab', { name: 'Эмодзи' }).click();
   await measureEmojiPanelOpen(page);
-  const emojiSearch = dock.locator('.EmojiPickerReact input').first();
+  const emojiSearch = dock.getByTestId('chat-emoji-search').first();
   await expect(emojiSearch).toBeVisible({ timeout: 10_000 });
   const emojiSearchSamples = [];
   const searchChars = ['s', 'm', 'i', 'l', 'e'];

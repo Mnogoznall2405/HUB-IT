@@ -126,6 +126,8 @@ export const writeStickerSuggestionsEnabled = (enabled) => {
 // Единая нормализация с emojiKeywordIndex — обе стороны (эмодзи стикера
 // и поисковый запрос) проходят одно правило срезки FE0F.
 const normalizeEmojiValue = normalizeEmojiKey;
+const SKIN_TONE = /[\u{1F3FB}-\u{1F3FF}]/gu;
+const baseEmoji = (emoji) => emoji.replace(SKIN_TONE, '');
 
 const STICKER_EMOJI_KEYWORDS = new Map(
   Object.entries(STICKER_EMOJI_KEYWORDS_RAW)
@@ -173,6 +175,7 @@ export const buildStickerSearchIndex = (sections) => {
     keywordCache.set(raw, keywords);
     return keywords;
   };
+  const tagCache = new Map();
   return (Array.isArray(sections) ? sections : []).map((section) => {
     const kind = section?.recent ? 'recent' : (section?.favorites ? 'favorites' : 'pack');
     return {
@@ -183,10 +186,17 @@ export const buildStickerSearchIndex = (sections) => {
         ? normalizeStickerSearchQuery(`${section?.title || ''} ${section?.short_name || ''}`)
         : '',
       entries: (Array.isArray(section?.stickers) ? section.stickers : []).map((sticker) => {
-        const emojiNorm = normalizeEmojiValue(sticker?.emoji);
+        const raw = String(sticker?.emoji || '');
+        const emojiNorm = normalizeEmojiValue(raw);
+        if (!tagCache.has(raw)) {
+          tagCache.set(raw, splitEmojiText(raw, { acceptUnqualified: true })
+            .filter(({ type }) => type === 'emoji')
+            .map(({ value }) => normalizeEmojiValue(value)));
+        }
         return {
           sticker,
           emojiNorm,
+          emojiTags: tagCache.get(raw),
           keywordNorm: keywordsForSticker(sticker),
         };
       }),
@@ -260,27 +270,37 @@ export const getTrailingEmojiToken = (text) => {
 export const getSingleEmojiToken = (text) => {
   const value = String(text || '');
   if (value.length > 64 || !containsEmoji(value)) return '';
-  const parts = splitEmojiText(value);
+  const parts = splitEmojiText(value, { acceptUnqualified: true });
   return parts.length === 1 && parts[0].type === 'emoji' ? parts[0].value : '';
 };
 
 // Подбор стикеров под введённый эмодзи: «недавние» и «избранные» идут
 // первыми (порядок групп в индексе), дубликаты по id отсекаются.
-export const collectStickerSuggestions = (index, emojiToken, limit = 12) => {
+export const collectStickerSuggestions = (index, emojiToken, limit = 12, { wholeTags = false } = {}) => {
   const tokenNorm = normalizeEmojiValue(emojiToken);
   if (!tokenNorm) return [];
   const seen = new Set();
   const out = [];
+  const variants = [];
+  const variantIds = new Set();
+  const tokenBase = baseEmoji(tokenNorm);
   for (const group of Array.isArray(index) ? index : []) {
-    for (const { sticker, emojiNorm } of group.entries) {
+    for (const { sticker, emojiNorm, emojiTags } of group.entries) {
       const stickerId = String(sticker?.id || '');
       if (!stickerId || seen.has(stickerId)) continue;
-      if (emojiNorm && (emojiNorm === tokenNorm || emojiNorm.includes(tokenNorm) || tokenNorm.includes(emojiNorm))) {
+      const exact = wholeTags
+        ? emojiNorm === tokenNorm || emojiTags.includes(tokenNorm)
+        : emojiNorm && (emojiNorm.includes(tokenNorm) || tokenNorm.includes(emojiNorm));
+      if (exact) {
         seen.add(stickerId);
         out.push(sticker);
         if (out.length >= limit) return out;
+      } else if (wholeTags && variants.length < limit && !variantIds.has(stickerId)
+        && (baseEmoji(emojiNorm) === tokenBase || emojiTags.some((tag) => baseEmoji(tag) === tokenBase))) {
+        variantIds.add(stickerId);
+        variants.push(sticker);
       }
     }
   }
-  return out;
+  return out.concat(variants.filter((sticker) => !seen.has(String(sticker.id))).slice(0, limit - out.length));
 };

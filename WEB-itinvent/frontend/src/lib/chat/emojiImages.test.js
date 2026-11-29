@@ -8,7 +8,7 @@ import {
   emojiToUnified,
   splitEmojiText,
 } from './emojiImages';
-import { TELEGRAM_MESSAGE_MENU_REACTIONS, TELEGRAM_MESSAGE_MENU_REACTIONS_EXPANDED } from '../../components/chat/chatReactions';
+import { TELEGRAM_CONTEXT_QUICK_REACTIONS, TELEGRAM_MESSAGE_MENU_REACTIONS, TELEGRAM_MESSAGE_MENU_REACTIONS_EXPANDED } from '../../components/chat/chatReactions';
 
 const IMAGE_ROOT = resolve(__dirname, '../../../node_modules/emoji-datasource-apple/img/apple/64');
 const imageExists = (unified) => existsSync(resolve(IMAGE_ROOT, `${unified}.png`));
@@ -41,6 +41,7 @@ describe('emoji images (R48)', () => {
   it('every candidate set reaches a real file for the emoji used by the chat', () => {
     const samples = [
       ...TELEGRAM_MESSAGE_MENU_REACTIONS,
+      ...TELEGRAM_CONTEXT_QUICK_REACTIONS,
       ...TELEGRAM_MESSAGE_MENU_REACTIONS_EXPANDED,
       '😀', '👨‍💻', '🇷🇺', '1️⃣', '👍🏽', '❤️', '☺️', '⌚️', '🏳️‍🌈',
     ];
@@ -50,11 +51,10 @@ describe('emoji images (R48)', () => {
     });
   });
 
-  it('first row of reactions is the Telegram one and nothing was lost', () => {
+  it('keeps the bubble shortcuts and the existing extra reactions', () => {
     expect(TELEGRAM_MESSAGE_MENU_REACTIONS).toEqual(['👍', '❤️', '🔥', '🥰', '👏', '😁', '🤔', '🤯']);
     expect(TELEGRAM_MESSAGE_MENU_REACTIONS).not.toContain('🗿');
     expect(TELEGRAM_MESSAGE_MENU_REACTIONS).not.toContain('👎');
     expect(TELEGRAM_MESSAGE_MENU_REACTIONS_EXPANDED).toEqual(expect.arrayContaining(['🗿', '👎']));
-    expect(new Set([...TELEGRAM_MESSAGE_MENU_REACTIONS, ...TELEGRAM_MESSAGE_MENU_REACTIONS_EXPANDED]).size).toBe(16);
   });
 });

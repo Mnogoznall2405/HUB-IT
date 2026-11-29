@@ -1,4 +1,4 @@
-import { Suspense, lazy, useCallback, useEffect, useMemo, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Box,
   CircularProgress,
@@ -13,9 +13,10 @@ import DeleteOutlineIcon from '@mui/icons-material/DeleteOutline';
 
 import ChatFileUploadPanel from './ChatFileUploadPanel';
 import ChatImageEditorDialog from './ChatImageEditorDialog';
+import { CHAT_FILE_ACCEPT, CHAT_MESSAGE_BODY_MAX_LENGTH } from './chatHelpers';
 import { isChatMediaFile } from './chatUploadPrep';
 
-const LazyEmojiPicker = lazy(() => import('emoji-picker-react'));
+const LazyEmojiPicker = lazy(() => import('./ChatUnicodeEmojiTab'));
 
 const TELEGRAM_CHAT_FONT_FAMILY = [
   '"SF Pro Text"',
@@ -30,8 +31,7 @@ const TELEGRAM_CHAT_FONT_FAMILY = [
 
 export default function ChatFileUploadDialog({
   caption = '',
-  fileInputRef,
-  mediaFileInputRef,
+  currentUserId,
   files = [],
   imageEdits = [],
   onApplyImageEdit,
@@ -40,6 +40,7 @@ export default function ChatFileUploadDialog({
   onClose,
   onRemoveFile,
   onResetImageEdit,
+  onSelectFiles,
   onSend,
   onSendMediaAsFilesChange,
   open = false,
@@ -53,6 +54,8 @@ export default function ChatFileUploadDialog({
   const [actionsAnchorEl, setActionsAnchorEl] = useState(null);
   const [captionEmojiAnchorEl, setCaptionEmojiAnchorEl] = useState(null);
   const [editingImageIndex, setEditingImageIndex] = useState(null);
+  const [groupMedia, setGroupMedia] = useState(true);
+  const addMoreInputRef = useRef(null);
   const selectedFiles = Array.isArray(files) ? files : [];
   const busy = Boolean(preparing || sending);
   const normalizedUploadProgress = Math.max(0, Math.min(100, Math.round(Number(uploadProgress || 0))));
@@ -64,22 +67,21 @@ export default function ChatFileUploadDialog({
   const popupHoverBg = ui.drawerHover || ui.surfaceHover || (isDarkTheme ? alpha('#ffffff', 0.07) : alpha('#17212b', 0.06));
   const popupShadow = ui.shadowStrong || (isDarkTheme ? '0 20px 56px rgba(0, 0, 0, 0.42)' : '0 18px 48px rgba(15, 23, 42, 0.18)');
   const actionsMenuOpen = Boolean(actionsAnchorEl);
-  const addMoreInputRef = selectedFiles.length > 0 && selectedFiles.every(isChatMediaFile)
-    ? mediaFileInputRef
-    : fileInputRef;
+  const mediaOnly = selectedFiles.length > 0 && selectedFiles.every(isChatMediaFile);
 
   useEffect(() => {
     if (!open) {
       setActionsAnchorEl(null);
       setCaptionEmojiAnchorEl(null);
       setEditingImageIndex(null);
+      setGroupMedia(true);
     }
   }, [open]);
 
   const triggerFilePicker = useCallback(() => {
     if (busy) return;
     addMoreInputRef?.current?.click?.();
-  }, [addMoreInputRef, busy]);
+  }, [busy]);
 
   const openActionsMenu = useCallback((event) => {
     if (busy) return;
@@ -108,7 +110,9 @@ export default function ChatFileUploadDialog({
   const insertCaptionEmoji = useCallback((emoji) => {
     const nextEmoji = String(emoji || '');
     if (!nextEmoji) return;
-    onCaptionChange?.(`${String(caption || '')}${nextEmoji}`);
+    if (`${caption}${nextEmoji}`.length <= CHAT_MESSAGE_BODY_MAX_LENGTH) {
+      onCaptionChange?.(`${caption}${nextEmoji}`);
+    }
   }, [caption, onCaptionChange]);
 
   const activeImageFile = Number.isInteger(editingImageIndex)
@@ -152,7 +156,17 @@ export default function ChatFileUploadDialog({
         fullWidth={false}
         maxWidth={false}
         PaperProps={{ sx: dialogPaperSx }}
+        aria-labelledby="chat-upload-title"
       >
+        <input
+          ref={addMoreInputRef}
+          data-testid="chat-upload-add-input"
+          type="file"
+          hidden
+          multiple
+          accept={mediaOnly ? 'image/*,video/*' : CHAT_FILE_ACCEPT}
+          onChange={(event) => onSelectFiles?.(event, { allowDuplicates: true })}
+        />
         <ChatFileUploadPanel
           autoFocusCaption
           caption={caption}
@@ -166,7 +180,9 @@ export default function ChatFileUploadDialog({
           onOpenEmoji={openCaptionEmojiPicker}
           onOpenMenu={openActionsMenu}
           onRemoveFile={onRemoveFile}
-          onSend={onSend}
+          onSend={() => onSend?.({ groupMedia })}
+          groupMedia={groupMedia}
+          onGroupMediaChange={setGroupMedia}
           onSendMediaAsFilesChange={onSendMediaAsFilesChange}
           imageEdits={imageEdits}
           originalModeDisabledReason={imageEdits.some((item) => Boolean(item?.edited))
@@ -214,16 +230,9 @@ export default function ChatFileUploadDialog({
               </Box>
             )}
           >
-            <LazyEmojiPicker
-              onEmojiClick={(emojiData) => insertCaptionEmoji(emojiData?.emoji || '')}
-              autoFocusSearch={false}
-              searchPlaceholder="Найти эмодзи"
-              skinTonesDisabled={false}
-              previewConfig={{ showPreview: false }}
-              width={320}
-              height={360}
-              theme={isDarkTheme ? 'dark' : 'light'}
-            />
+            <Box className="chat-emoji-sprite-scope" sx={{ width: 'min(320px, calc(100vw - 32px))', height: 'min(360px, calc(100dvh - 32px))' }}>
+              <LazyEmojiPicker theme={theme} ui={ui} currentUserId={currentUserId} onInsertEmoji={insertCaptionEmoji} visible />
+            </Box>
           </Suspense>
         ) : null}
       </Popover>

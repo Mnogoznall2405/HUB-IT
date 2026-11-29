@@ -53,6 +53,7 @@ import MoreVertRoundedIcon from '@mui/icons-material/MoreVertRounded';
 import EditRoundedIcon from '@mui/icons-material/EditRounded';
 import CakeRoundedIcon from '@mui/icons-material/CakeRounded';
 import BusinessRoundedIcon from '@mui/icons-material/BusinessRounded';
+import ChatBubbleOutlineRoundedIcon from '@mui/icons-material/ChatBubbleOutlineRounded';
 import LocationOnOutlinedIcon from '@mui/icons-material/LocationOnOutlined';
 import MailOutlineRoundedIcon from '@mui/icons-material/MailOutlineRounded';
 
@@ -78,6 +79,7 @@ import {
   getStatusMeta,
   getTaskAssignee,
   isImageAttachment,
+  isStickerAttachment,
   isVideoAttachment,
   normalizeChatAttachmentUrl,
   sortByName,
@@ -92,6 +94,7 @@ const getFileExtension = (fileName) => {
 };
 
 const GROUP_AVATAR_MAX_BYTES = 5 * 1024 * 1024;
+const GALLERY_MONTH = new Intl.DateTimeFormat('ru-RU', { month: 'long', year: 'numeric' });
 const PANEL_WIDTH = 360;
 const COLLAPSED_WIDTH = 72;
 const ATTACHMENT_PAGE_SIZE = 12;
@@ -193,7 +196,7 @@ const ASSET_KIND_META = {
     icon: <InsertDriveFileOutlinedIcon fontSize="small" />,
   },
   audio: {
-    label: 'Аудио',
+    label: 'Голосовые',
     shortLabel: 'Аудио',
     icon: <AudiotrackRoundedIcon fontSize="small" />,
   },
@@ -546,6 +549,26 @@ function ConversationMediaThumb({ item, onOpen }) {
       ) : null}
     </Box>
   );
+}
+
+function ConversationMediaGrid({ items, onOpen, columns = 3 }) {
+  const months = new Map();
+  for (const item of items) {
+    const date = new Date(item.created_at || '');
+    const label = Number.isNaN(date.getTime()) ? 'Дата неизвестна' : GALLERY_MONTH.format(date).replace(/ г\.$/, '');
+    if (!months.has(label)) months.set(label, []);
+    months.get(label).push(item);
+  }
+  return [...months].map(([month, monthItems]) => (
+    <Box key={month} component="section" sx={{ mb: 1 }}>
+      <Typography component="h3" sx={{ px: 1.5, py: 0.75, fontSize: 13, fontWeight: 650, textTransform: 'capitalize' }}>
+        {month}
+      </Typography>
+      <Box sx={{ display: 'grid', gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))`, gap: '2px' }}>
+        {monthItems.map((item) => <ConversationMediaThumb key={item.id} item={item} onOpen={onOpen} />)}
+      </Box>
+    </Box>
+  ));
 }
 
 function InfoRowTelegram({ icon, label, value, onClick = null, copied = false }) {
@@ -1615,6 +1638,7 @@ export default function ChatContextPanel({
   open,
   embedded = false,
   mobileScreen = false,
+  directProfileDialog = false,
   onClose,
   onToggleOpen,
   onOpenSearch,
@@ -1641,7 +1665,10 @@ export default function ChatContextPanel({
   const [summaryLoading, setSummaryLoading] = useState(false);
   const [summaryError, setSummaryError] = useState('');
   const [summaryRetry, setSummaryRetry] = useState(0);
-  const [assetKind, setAssetKind] = useState('media');
+  const [assetKind, setAssetKind] = useState(directProfileDialog ? 'profile' : 'media');
+  const profileFocusRef = useRef(null);
+  const lastProfileCategoryRef = useRef(null);
+  const [profileMuteAnchor, setProfileMuteAnchor] = useState(null);
   const [attachmentStreams, setAttachmentStreams] = useState({});
   const [peerWorkplace, setPeerWorkplace] = useState(null);
   const [copiedField, setCopiedField] = useState('');
@@ -1808,10 +1835,10 @@ export default function ChatContextPanel({
       return sortAttachmentsDesc(mergeAttachmentItems(
         attachmentStreams.image?.items || [],
         attachmentStreams.video?.items || [],
-      ));
+      ).filter((item) => !isStickerAttachment(item)));
     }
     if (ATTACHMENT_STREAM_KINDS.has(assetKind)) {
-      return attachmentStreams[assetKind]?.items || [];
+      return (attachmentStreams[assetKind]?.items || []).filter((item) => !isStickerAttachment(item));
     }
     return [];
   }, [assetKind, attachmentStreams]);
@@ -1823,6 +1850,18 @@ export default function ChatContextPanel({
   ), [assetKind]);
 
   const isAttachmentKind = activeAttachmentKinds.length > 0;
+  const showProfileGallery = directProfileDialog && assetKind !== 'profile';
+  const navigateProfile = (next) => {
+    setAssetKind(next);
+    panelScrollRef.current?.scrollTo?.({ top: 0 });
+    window.requestAnimationFrame(() => {
+      if (next === 'profile' && lastProfileCategoryRef.current) {
+        panelScrollRef.current?.querySelector(`[data-profile-category="${lastProfileCategoryRef.current}"]`)?.focus();
+      } else {
+        profileFocusRef.current?.focus();
+      }
+    });
+  };
 
   const attachmentsLoading = activeAttachmentKinds.some((kind) => attachmentStreams[kind]?.loading);
   const attachmentsLoadingMore = activeAttachmentKinds.some((kind) => attachmentStreams[kind]?.loadingMore);
@@ -2592,6 +2631,136 @@ export default function ChatContextPanel({
     </Menu>
   );
 
+  if (directProfileDialog) {
+    const profilePhone = /^(\+?[\d\s().-]+)$/.test(subjectCorporatePhone)
+      ? subjectCorporatePhone.replace(/[^\d+]/g, '')
+      : '';
+    const fields = [
+      ['phone', 'Корпоративный телефон', subjectCorporatePhone, <PhoneRoundedIcon fontSize="small" />],
+      ['username', 'Имя пользователя', subject?.username ? `@${subject.username}` : '', <PersonOutlineRoundedIcon fontSize="small" />],
+      ['birthday', 'День рождения', subjectBirthday, <CakeRoundedIcon fontSize="small" />],
+      ['email', 'Корпоративная почта', subjectCorporateEmail, <MailOutlineRoundedIcon fontSize="small" />],
+      ['work', 'Должность', subject?.job_title, <BusinessRoundedIcon fontSize="small" />],
+      ['department', 'Подразделение', subject?.department, <BusinessRoundedIcon fontSize="small" />],
+      ['city', 'Город', subject?.city, <LocationOnOutlinedIcon fontSize="small" />],
+      ['office', 'Офис', [subjectOfficeAddress, subjectOfficeRoom].filter(Boolean).join(', '), <HomeWorkRoundedIcon fontSize="small" />],
+    ];
+    const title = showProfileGallery ? ASSET_KIND_META[assetKind]?.label : subjectName;
+    const tileSx = {
+      flex: '1 1 0', minWidth: 0, minHeight: 52, borderRadius: 1.5, gap: 0.3,
+      display: 'flex', flexDirection: 'column', textTransform: 'none', color: 'inherit',
+      bgcolor: 'var(--chat-sheet-panel-bg)',
+      '&:hover': { bgcolor: 'var(--chat-sheet-bg-hover)' },
+    };
+    return (
+      <Dialog
+        open={open}
+        onClose={onClose}
+        aria-labelledby="chat-direct-profile-heading"
+        fullWidth
+        maxWidth="xs"
+        PaperProps={{ sx: {
+          ...buildSheetVars(ui, theme),
+          width: 400, maxWidth: 'calc(100vw - 24px)', m: 1.5,
+          maxHeight: 'calc(100dvh - 24px)', borderRadius: '10px', overflow: 'hidden',
+          bgcolor: 'var(--chat-sheet-panel-bg)', color: 'var(--chat-sheet-panel-text)', backgroundImage: 'none',
+        } }}
+      >
+        {showProfileGallery ? (
+          <Stack direction="row" alignItems="center" spacing={1} sx={{ px: 1, minHeight: 52, flexShrink: 0 }}>
+            <IconButton ref={profileFocusRef} aria-label="Назад к профилю" onClick={() => navigateProfile('profile')} color="inherit">
+              <ChevronLeftRoundedIcon />
+            </IconButton>
+            <Typography id="chat-direct-profile-heading" component="h2" sx={{ flex: 1, fontWeight: 700 }}>{title}</Typography>
+            <IconButton aria-label="Закрыть профиль" onClick={onClose} color="inherit"><CloseRoundedIcon fontSize="small" /></IconButton>
+          </Stack>
+        ) : null}
+        <DialogContent
+          ref={panelScrollRef}
+          onScroll={handlePanelScroll}
+          data-testid="chat-direct-profile-scroll"
+          sx={{ p: 0, minHeight: 0, overscrollBehaviorY: 'contain' }}
+        >
+          {!showProfileGallery ? (
+            <>
+              <Stack alignItems="center" sx={{ position: 'relative', px: 2, pt: 3, pb: 2, bgcolor: 'var(--chat-sheet-panel-bg-strong)' }}>
+                <IconButton autoFocus aria-label="Закрыть профиль" onClick={onClose} color="inherit" sx={{ position: 'absolute', top: 6, right: 6 }}>
+                  <CloseRoundedIcon fontSize="small" />
+                </IconButton>
+                <PresenceAvatar item={subject} size={80} colorSeed={subject?.id} />
+                <Typography id="chat-direct-profile-heading" component="h2" sx={{ mt: 1.2, textAlign: 'center', fontSize: 17, fontWeight: 750 }}>
+                  {title}
+                </Typography>
+                <Typography sx={{ color: 'var(--chat-sheet-panel-muted)', fontSize: 13, textAlign: 'center' }}>
+                  {conversationHeaderSubtitle || formatPresenceText(subject?.presence)}
+                </Typography>
+                <Stack direction="row" spacing={0.75} sx={{ mt: 2, width: '100%' }}>
+                  <Button onClick={onClose} sx={tileSx}><ChatBubbleOutlineRoundedIcon fontSize="small" />Чат</Button>
+                  <Button disabled={settingsUpdating || !onUpdateConversationSettings} onClick={(event) => setProfileMuteAnchor(event.currentTarget)} sx={tileSx}>
+                    <NotificationsOutlinedIcon fontSize="small" />Звук
+                  </Button>
+                  {profilePhone ? <Button href={`tel:${profilePhone}`} sx={tileSx}><PhoneRoundedIcon fontSize="small" />Звонок</Button> : null}
+                  {onOpenSearch ? (
+                    <Button onClick={() => { onClose?.(); onOpenSearch(); }} sx={tileSx}><SearchRoundedIcon fontSize="small" />Поиск</Button>
+                  ) : null}
+                </Stack>
+                <Menu anchorEl={profileMuteAnchor} open={Boolean(profileMuteAnchor)} onClose={() => setProfileMuteAnchor(null)}>
+                  {activeConversation?.is_muted ? (
+                    <MenuItem onClick={() => { setProfileMuteAnchor(null); onUpdateConversationSettings?.({ is_muted: false }); }}>Включить звук</MenuItem>
+                  ) : MUTE_DURATION_OPTIONS.map((option) => (
+                    <MenuItem key={option.key} onClick={() => {
+                      setProfileMuteAnchor(null);
+                      onUpdateConversationSettings?.(option.hours > 0
+                        ? { muted_until: new Date(Date.now() + option.hours * 3600000).toISOString() } : { is_muted: true });
+                    }}>{option.label}</MenuItem>
+                  ))}
+                </Menu>
+              </Stack>
+              {fields.filter(([, , value]) => value).map(([field, label, value, icon]) => (
+                <MobileProfileInfoRow key={field} icon={icon} label={label} value={value}
+                  copied={copiedField === field} onClick={() => handleCopyInfoValue(field, value)} />
+              ))}
+              <Stack sx={{ py: 0.75, borderTop: '5px solid var(--chat-sheet-panel-divider)' }}>
+                {Object.entries(ASSET_KIND_META).map(([kind, meta]) => (
+                  <ButtonBase key={kind} data-profile-category={kind} onClick={() => {
+                    lastProfileCategoryRef.current = kind;
+                    navigateProfile(kind);
+                  }} sx={{
+                    minHeight: 44, px: 2.5, gap: 2, justifyContent: 'flex-start', textAlign: 'left',
+                    '&:hover': { bgcolor: 'var(--chat-sheet-bg-hover)' },
+                    '&:focus-visible': { outline: '2px solid var(--chat-sheet-panel-accent)', outlineOffset: -2 },
+                  }}>
+                    {meta.icon}
+                    <Typography component="span" sx={{ fontSize: 14 }}>{meta.label}</Typography>
+                    {kind !== 'link' && !summaryLoading && !summaryError
+                      ? <Typography component="span" sx={{ ml: 'auto', color: 'var(--chat-sheet-panel-muted)', fontSize: 13 }}>{assetCounts[kind]}</Typography> : null}
+                  </ButtonBase>
+                ))}
+              </Stack>
+            </>
+          ) : attachmentsLoading && !attachmentItems.length ? (
+            ['image', 'video'].includes(assetKind) ? <SheetGridSkeleton /> : <SheetListSkeleton />
+          ) : ['image', 'video'].includes(assetKind) && attachmentItems.length ? (
+            <ConversationMediaGrid items={attachmentItems} onOpen={onOpenAttachmentPreview} columns={4} />
+          ) : ['file', 'audio'].includes(assetKind) && attachmentItems.length ? (
+            attachmentItems.map((item) => (
+              <PanelFileRow key={item.id} item={item} subtitleParts={assetKind === 'audio' ? [formatMediaDuration(item.duration_seconds)] : []} />
+            ))
+          ) : assetKind === 'link' && linkItems.length ? (
+            linkItems.map((item) => <PanelLinkRow key={item.id} item={item} />)
+          ) : assetKind === 'task' && visibleTaskItems.length ? (
+            visibleTaskItems.map((item) => <PanelTaskRow key={`${item.messageId}-${item.task.id}`} item={item} onOpenTask={onOpenTask} />)
+          ) : !attachmentsError && !panelHistory.loading && !panelHistory.error ? (
+            <Typography sx={{ p: 3, textAlign: 'center', color: 'var(--chat-sheet-panel-muted)', fontSize: 14 }}>
+              {panelHistory.hasMore && (assetKind === 'link' || assetKind === 'task') ? 'В загруженной части истории ничего нет' : 'Здесь пока ничего нет'}
+            </Typography>
+          ) : null}
+          {panelStatus}
+        </DialogContent>
+      </Dialog>
+    );
+  }
+
   if (mobileScreen) {
     return (
       <Box
@@ -2860,15 +3029,7 @@ export default function ChatContextPanel({
                   Нет медиа
                 </Typography>
               ) : (
-                <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '1px', bgcolor: 'var(--chat-sheet-panel-grid)' }}>
-                  {attachmentItems.map((item) => (
-                    <ConversationMediaThumb
-                      key={item.id}
-                      item={item}
-                      onOpen={onOpenAttachmentPreview}
-                    />
-                  ))}
-                </Box>
+                <ConversationMediaGrid items={attachmentItems} onOpen={onOpenAttachmentPreview} />
               )
             ) : null}
 
@@ -3639,15 +3800,7 @@ export default function ChatContextPanel({
                   Нет медиа
                 </Typography>
               ) : (
-                <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '1px', bgcolor: 'var(--chat-sheet-panel-grid)' }}>
-                  {attachmentItems.map((item) => (
-                    <ConversationMediaThumb
-                      key={item.id}
-                      item={item}
-                      onOpen={onOpenAttachmentPreview}
-                    />
-                  ))}
-                </Box>
+                <ConversationMediaGrid items={attachmentItems} onOpen={onOpenAttachmentPreview} />
               )
             ) : (assetKind === 'file' || assetKind === 'audio') && !(attachmentsLoading && !attachmentItems.length) ? (
               /* Список файлов */

@@ -25,6 +25,7 @@ function Harness({ upsertThreadMessages, syncConversationPreview }) {
     activeConversationIdRef,
     clearSelectedMessages: vi.fn(),
     closeMessageMenu: vi.fn(),
+    ensureLatestThreadWindow: async () => {},
     forwardMessages,
     forwardingConversationId,
     loadChatDialogsModule: vi.fn(),

@@ -95,7 +95,7 @@ describe('useChatMessageActionsController', () => {
     expect(result.current.forwardHookMessageFromMenu).toBe(forwardMessagesMock.handleForwardMessageFromMenu);
   });
 
-  it('filters forward targets by query and excludes active conversation', () => {
+  it('filters forward targets by query and includes the active conversation', () => {
     const { result } = renderHook(() => useChatMessageActionsController({
       ...baseArgs,
       conversations: [
@@ -105,7 +105,12 @@ describe('useChatMessageActionsController', () => {
       ],
     }));
 
-    expect(result.current.forwardTargets.map((item) => item.id)).toEqual(['c2']);
+    expect(result.current.forwardTargets.map((item) => item.id)).toEqual(['c1', 'c2']);
+
+    act(() => {
+      result.current.setForwardConversationQuery('Active chat');
+    });
+    expect(result.current.forwardTargets.map((item) => item.id)).toEqual(['c1']);
 
     act(() => {
       result.current.setForwardConversationQuery('support');

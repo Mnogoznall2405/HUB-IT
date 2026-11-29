@@ -511,8 +511,8 @@ describe('ChatBubble', () => {
           is_own: false,
           sender: { id: 2, username: 'assignee', full_name: 'Task Assignee' },
           reactions: [
-            { emoji: '🔥', count: 1, user_ids: ['1'] },
-            { emoji: '🌚', count: 1, user_ids: [] },
+            { emoji: '🔥', count: 1, user_ids: [1] },
+            { emoji: '🌚', count: 1, user_ids: [9] },
           ],
         }}
         navigate={vi.fn()}
@@ -523,6 +523,7 @@ describe('ChatBubble', () => {
         onReplyMessage={vi.fn()}
         onToggleReaction={vi.fn()}
         currentUserId="1"
+        reactionUsers={new Map([['1', { id: 1, full_name: 'Проверка Аватара', avatar_url: '/avatar.jpg' }]])}
         compactMobile
       />,
     );
@@ -536,7 +537,11 @@ describe('ChatBubble', () => {
     expect(reactionImage).toHaveStyle({ width: '16px', height: '16px' });
     expect(reactionImage.alt).toBe('🔥');
     expect(reactionImage.getAttribute('src')).toMatch(/^\/emoji\/apple\/64\/.+\.png$/);
-    expect(within(reactionsBar).queryByText('1')).not.toBeInTheDocument();
+    const ownReaction = within(reactionsBar).getByRole('button', { name: /🔥.*Проверка Аватара/ });
+    expect(ownReaction).toHaveAttribute('aria-pressed', 'true');
+    expect(within(ownReaction).getByTestId('chat-reaction-avatars').querySelector('img')).toHaveAttribute('src', '/avatar.jpg');
+    expect(within(ownReaction).queryByText('1')).not.toBeInTheDocument();
+    expect(within(within(reactionsBar).getByRole('button', { name: /🌚/ })).getByText('1')).toBeInTheDocument();
   });
 
   it('runs the appear animation only for live-flagged messages', () => {

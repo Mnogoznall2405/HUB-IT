@@ -72,7 +72,11 @@ export const getChatUploadDialogTitle = (files = []) => {
   if (items.length === 1) {
     return imageCount === 1 ? 'Отправить изображение' : 'Отправить видео';
   }
-  if (imageCount === items.length) return 'Отправить изображения';
+  if (imageCount === items.length) {
+    const last = imageCount % 10;
+    const teens = imageCount % 100 >= 11 && imageCount % 100 <= 14;
+    return `Выбрано ${imageCount} ${!teens && last === 1 ? 'изображение' : !teens && last >= 2 && last <= 4 ? 'изображения' : 'изображений'}`;
+  }
   if (videoCount === items.length) return 'Отправить видео';
   return 'Отправить медиа';
 };
@@ -471,11 +475,13 @@ export default function ChatFileUploadPanel({
   caption = '',
   disabled = false,
   files = [],
+  groupMedia = true,
   mode = 'dialog',
   onAdd,
   onCancel,
   onCaptionChange,
   onEditImage,
+  onGroupMediaChange,
   onOpenEmoji,
   onOpenMenu,
   onRemoveFile,
@@ -552,7 +558,7 @@ export default function ChatFileUploadPanel({
       <Box sx={{ px: { xs: 2.6, sm: 3.5 }, pt: { xs: 1.5, sm: 1.8 }, pb: { xs: 1.45, sm: 1.65 } }}>
         <Stack spacing={{ xs: 1.4, sm: 1.6 }}>
           <Stack direction="row" alignItems="center" spacing={1.2}>
-            <Typography component="h2" sx={{ flex: 1, minWidth: 0, color: tokens.text, fontSize: '16px', fontWeight: 700, lineHeight: 1.25 }}>
+            <Typography id={isDropMode ? undefined : 'chat-upload-title'} component="h2" sx={{ flex: 1, minWidth: 0, color: tokens.text, fontSize: '16px', fontWeight: 700, lineHeight: 1.25 }}>
               {title}
             </Typography>
             <IconButton
@@ -616,6 +622,14 @@ export default function ChatFileUploadPanel({
             </Stack>
           ) : null}
 
+          {mediaItemCount > 1 && mediaItemCount === items.length && !isDropMode && onGroupMediaChange ? (
+            <FormControlLabel
+              sx={{ alignSelf: 'flex-start', m: 0, color: tokens.text }}
+              disabled={busy}
+              control={<Checkbox checked={groupMedia} onChange={(event) => onGroupMediaChange(event.target.checked)} sx={{ color: tokens.muted, '&.Mui-checked': { color: tokens.accent } }} />}
+              label="Группировать"
+            />
+          ) : null}
           {mediaItemCount > 0 && !isDropMode ? (
             <FormControlLabel
               data-testid="send-media-as-files-control"
@@ -629,7 +643,7 @@ export default function ChatFileUploadPanel({
                   sx={{ color: tokens.muted, '&.Mui-checked': { color: tokens.accent } }}
                 />
               )}
-              label="Отправить как файл"
+              label={mediaItemCount > 1 ? 'Отправить как файлы' : 'Отправить как файл'}
               sx={{
                 alignSelf: 'flex-start',
                 m: 0,

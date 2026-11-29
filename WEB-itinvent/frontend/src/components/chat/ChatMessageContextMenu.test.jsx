@@ -47,17 +47,17 @@ function renderMenu(overrides = {}) {
 
 describe('ChatMessageContextMenu reactions', () => {
   it('shows more reactions when expanded than when collapsed', () => {
-    renderMenu();
+    const onToggleReactionFromMenu = vi.fn();
+    renderMenu({ onToggleReactionFromMenu });
 
-    const collapsedCount = screen.getAllByLabelText(/^Реакция /).length;
-    expect(collapsedCount).toBeGreaterThan(0);
-    expect(collapsedCount).toBeLessThan(16);
+    expect(screen.getAllByLabelText(/^Реакция /)).toHaveLength(7);
+    expect(screen.queryByRole('button', { name: 'Реакция 🚀' })).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: 'Ещё реакции' }));
 
-    const expandedCount = screen.getAllByLabelText(/^Реакция /).length;
-    expect(expandedCount).toBe(16);
-    expect(expandedCount).toBeGreaterThan(collapsedCount);
+    expect(screen.getAllByLabelText(/^Реакция /).length).toBeGreaterThan(16);
+    fireEvent.click(screen.getByRole('button', { name: 'Реакция 🚀' }));
+    expect(onToggleReactionFromMenu).toHaveBeenCalledWith(expect.objectContaining({ id: 'msg-1' }), '🚀');
   });
 });
 
