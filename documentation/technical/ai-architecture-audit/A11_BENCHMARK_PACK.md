@@ -9,7 +9,7 @@
 | `a9-artifacts/bench_intel_corpus.json` | frozen corpus, 205 сценариев: dev 140, holdout 65 | `0fb9a10337585f13afa0635095a3f20e932f1aa20c2bc245489c42c777658841` |
 | `a9-artifacts/bench_seed.py` | синтетический contour: users, directory, tasks, KB, announcements, files | `493900202b2618ae442a69220d8efb03f45256dc37ed221ee979958d9c9c0c97` |
 | `a9-artifacts/bench_corpus_gen.py` | генератор/источник корпуса для аудита разметки | `75fea9e6d7e58ebcb78112fd3e813a4d4b93c8c19e7a5b85f3adb9f2e3307248` |
-| `a9-artifacts/a9_real_run.py` | real-provider end-to-end harness with budget guard integration | `6bbc6fad7a850df711dde79aa32be830e9069edb24ab8c47cd4559a519e69d70` |
+| `a9-artifacts/a9_real_run.py` | real-provider end-to-end harness with budget guard integration | `e0673313608508f4eaf7a3b29be6b91846163b012f022472a6edad8ae26508f2` |
 | `a9-artifacts/bench_budget.py` | deterministic conservative spending guard for paid benchmark calls | `a92562cb353a2c1c76f15830df7e9dbd4e245a8cd2337e8baaebce0319956585` |
 
 Важно: `meta.version` внутри corpus остаётся `a11-v12` по историческим причинам, но SHA256 файла совпадает с финальным hash `0fb9a1033758...`, который прежний отчёт называл corpus v13. Сам файл не редактируется только ради номера версии, чтобы не разрушить сравнимость hash.
@@ -92,11 +92,11 @@ python documentation\technical\ai-architecture-audit\a9-artifacts\a9_real_run.py
 
 Budget scope и enforcement boundary:
 
-- caps выше являются **per-process caps для каждого split**. Их сумма равна campaign envelope `12.5M input / 1.1M output / 2000 physical completion calls`; неиспользованный остаток одного split не перераспределяется без нового owner approval;
+- все три caps input/output/calls обязательны для paid run; caps выше являются **per-process caps для каждого split**. Их сумма равна campaign envelope `12.5M input / 1.1M output / 2000 physical completion calls`; неиспользованный остаток одного split не перераспределяется без нового owner approval;
 - guard встраивается в physical OpenAI-compatible `chat.completions.create` boundary, поэтому transient retries, strict-schema fallback, streaming/plain fallback, memory/planner/summarizer и vision/text calls через тот же SDK учитываются как отдельные physical attempts;
 - для streaming usage accounting завершается после consumption stream; interrupted/closed stream conservatively сохраняет полную reservation;
 - missing/zero prompt или completion usage считается missing и не превращается в бесплатный zero-cost call;
-- durable sidecar ledger `<artifact>.budget.json` записывается до/после physical attempts. `--resume 1` отказывается без ledger, при изменении caps/reservation bounds или если предыдущий run уже tripped budget;
+- durable sidecar ledger `<artifact>.budget.json` записывается до/после physical attempts. artifact и ledger writes атомарны; stale ledger без `--resume 1` отклоняется, missing/corrupt artifact при resume является hard refusal, `--resume 1` также отклоняется при изменении caps/reservation bounds или если предыдущий run уже tripped budget;
 - `--set` разрешает только non-sensitive `AI_*` flags и отклоняет credentials/model/provider/URL/JEV overrides, чтобы нельзя было silently изменить approved budget boundary после выбора provider;
 - JEV остаётся вне scope guard, поэтому paid run с `--jev 1` отказывается. Если JEV нужен как production candidate, требуется отдельный guard для raw JEV HTTP endpoint и отдельный owner-approved budget.
 

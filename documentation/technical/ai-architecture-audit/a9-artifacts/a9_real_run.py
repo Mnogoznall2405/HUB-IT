@@ -105,9 +105,10 @@ SPEND_GUARD = BenchSpendGuard(
     output_per_call_bound=max(1, _args.budget_output_per_call),
 )
 if not _args.seed_only:
-    if not SPEND_GUARD.max_input_tokens or not SPEND_GUARD.max_output_tokens:
+    if not SPEND_GUARD.max_input_tokens or not SPEND_GUARD.max_output_tokens or not SPEND_GUARD.max_llm_calls:
         raise SystemExit(
-            "Refusing paid benchmark run without explicit --max-input-tokens and --max-output-tokens caps."
+            "Refusing paid benchmark run without explicit positive --max-input-tokens, "
+            "--max-output-tokens and --max-llm-calls caps."
         )
     if _args.jev == "1":
         raise SystemExit(
@@ -142,6 +143,9 @@ for _provider_env_key in (
 # Keys already set for the test environment (DB URLs, flags) are not overridden.
 _env_file = Path(_args.env) if str(_args.env or "").strip() else None
 _env_loaded = []
+if not _args.seed_only and (_env_file is None or not _env_file.is_file()):
+    raise SystemExit("Refusing paid benchmark run without a readable explicit --env file.")
+
 if _env_file is not None and _env_file.is_file():
     from dotenv import dotenv_values
     for _k, _v in dotenv_values(str(_env_file)).items():
@@ -161,6 +165,16 @@ else:
     # credentials; provider/account identity is part of the approved budget.
     for _k in ("OPENROUTER_API_KEY", "OPENAI_API_KEY"):
         os.environ.pop(_k, None)
+
+if not _args.seed_only:
+    if _args.provider == "routerai":
+        _expected_host = "routerai.ru"
+        _effective_base = os.environ.get("ROUTERAI_BASE_URL") or "https://routerai.ru/api/v1"
+    else:
+        _expected_host = "openrouter.ai"
+        _effective_base = os.environ.get("OPENROUTER_BASE_URL") or ""
+    if _expected_host not in _effective_base.lower():
+        raise SystemExit(f"Refusing paid benchmark run: {_args.provider} endpoint is missing or mismatched.")
 
 # Explicit flag overrides last — they are the point of an A/B run.
 for _kv in _args.flag_overrides:
@@ -636,7 +650,9 @@ def _write_budget_ledger() -> None:
 def _dump():
     results["budget_guard"] = SPEND_GUARD.snapshot()
     results["finished_at"] = datetime.now(timezone.utc).isoformat()
-    out_path.write_text(json.dumps(results, ensure_ascii=False, indent=2), encoding="utf-8")
+    tmp_path = out_path.with_name(out_path.name + ".tmp")
+    tmp_path.write_text(json.dumps(results, ensure_ascii=False, indent=2), encoding="utf-8")
+    tmp_path.replace(out_path)
 
 
 if _args.seed_only:
@@ -717,8 +733,16 @@ def _attempt(conversation_id: str, trigger_id: str, current_user_id: int):
 # existing artifact; re-run failed/missing ones. Version mixing is refused:
 # code/corpus/seed hashes must match exactly.
 _reusable: dict[str, dict] = {}
-if _args.resume == "1" and out_path.exists():
+if budget_ledger_path.exists() and _args.resume != "1":
+    raise SystemExit(
+        "[budget] REFUSED: durable budget ledger already exists for this artifact; "
+        "use --resume 1 with the identical configuration or choose a new approved artifact path"
+    )
+
+if _args.resume == "1" and (out_path.exists() or budget_ledger_path.exists()):
     try:
+        if not out_path.exists():
+            raise SystemExit("[resume] REFUSED: budget ledger exists but the main artifact is missing")
         _prev = json.loads(out_path.read_text(encoding="utf-8"))
         _prev_env = _prev.get("env") or {}
         _mismatches = [
@@ -764,9 +788,13 @@ if _args.resume == "1" and out_path.exists():
             SPEND_GUARD.llm_calls = max(0, int(_prev_budget.get("llm_calls") or 0))
             print(f"[resume] reusing {len(_reusable)} completed entries, re-running the rest", flush=True)
     except Exception as _exc:  # noqa: BLE001
-        print(f"[resume] failed to load previous artifact: {_exc} — full run", flush=True)
+        raise SystemExit(f"[resume] REFUSED: failed to load previous artifact: {_exc}")
 
 _consecutive_provider_failures = 0
+
+# Persist an initial artifact before the first paid attempt so a first-scenario
+# crash never leaves a ledger without a parseable primary artifact.
+_dump()
 
 print(f"[a9_real v2] {len(scenarios)} scenarios, jev={_args.jev}, a9={_args.a9}, "
       f"provider={_args.provider}, root={ROOT}", flush=True)
