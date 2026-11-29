@@ -9,7 +9,7 @@
 | `a9-artifacts/bench_intel_corpus.json` | frozen corpus, 205 сценариев: dev 140, holdout 65 | `0fb9a10337585f13afa0635095a3f20e932f1aa20c2bc245489c42c777658841` |
 | `a9-artifacts/bench_seed.py` | синтетический contour: users, directory, tasks, KB, announcements, files | `493900202b2618ae442a69220d8efb03f45256dc37ed221ee979958d9c9c0c97` |
 | `a9-artifacts/bench_corpus_gen.py` | генератор/источник корпуса для аудита разметки | `75fea9e6d7e58ebcb78112fd3e813a4d4b93c8c19e7a5b85f3adb9f2e3307248` |
-| `a9-artifacts/a9_real_run.py` | real-provider end-to-end harness with budget guard integration | `7061d8ee8a49c043242e44ceac1eaaf6cadc8e03c01d19e6bb26fea745862a51` |
+| `a9-artifacts/a9_real_run.py` | real-provider end-to-end harness with budget guard integration | `c01e7a69d9557dc81ef827080cd7ff54f05b89f30fac39f7a3f715e336843140` |
 | `a9-artifacts/bench_budget.py` | deterministic conservative spending guard for paid benchmark calls | `8987133dd4080478a38b40efaca4c5c746c63942cb2c402d973d39da3a2ed593` |
 
 Важно: `meta.version` внутри corpus остаётся `a11-v12` по историческим причинам, но SHA256 файла совпадает с финальным hash `0fb9a1033758...`, который прежний отчёт называл corpus v13. Сам файл не редактируется только ради номера версии, чтобы не разрушить сравнимость hash.
@@ -21,6 +21,7 @@
 3. Синтетический contour покрывает пользователей, справочник, задачи, KB, объявления и файлы. ITINVENT SQL, Exchange, AD и 1C не seed'ятся. Сценарии с такими external dependencies должны использовать отдельно approved isolated contour или честно классифицироваться `BLOCKED`; они не должны silently читать production data.
 4. `--seed-only` выполняет только локальную подготовку sqlite contour и manifest; paid/provider calls не выполняются.
 5. Полный benchmark запускается только после approval численного бюджета, provider/model и immutable run configuration. Harness-level token/call caps являются обязательной частью approved configuration; budget approval без technical spending guard недостаточно.
+6. Единственный approved paid harness для A11 — `a9-artifacts/a9_real_run.py` с mandatory caps и explicit artifact path. Legacy/live benchmark scripts в `WEB-itinvent/backend/scripts/` и `documentation/technical/ai-architecture-audit/experiments/` не являются approved paid benchmark entry points и не должны использоваться для owner-approved campaign без отдельного guard/review.
 
 ## Локальная проверка pack без платных вызовов
 

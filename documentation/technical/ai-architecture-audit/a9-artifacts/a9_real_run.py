@@ -22,7 +22,9 @@ v2 fixes (A10 cycle 2 §1):
 Run from the candidate worktree:
     $env:APP_ENV='development'; $env:JWT_SECRET_KEY='x'*32
     python documentation/technical/ai-architecture-audit/a9-artifacts/a9_real_run.py `
-        --label a10on --provider openrouter --set AI_READ_FAST_PATH_ENABLED=1
+        --label a10on --provider openrouter --env approved.env --out approved-result.json `
+        --max-input-tokens 12500000 --max-output-tokens 1100000 --max-llm-calls 2000 `
+        --set AI_READ_FAST_PATH_ENABLED=1
 
 Never prints secrets. Provider keys are loaded from --env into os.environ
 only for names not already set (test DB URLs etc. win).
@@ -92,7 +94,7 @@ _parser.add_argument("--budget-output-per-call", type=int, default=4096,
                      help="conservative output reservation checked before each paid call")
 
 _parser.add_argument("--set", dest="flag_overrides", action="append", default=[],
-                    metavar="KEY=VALUE", help="pin arbitrary env flags (repeatable)")
+                    metavar="KEY=VALUE", help="pin approved non-sensitive AI_* flags (repeatable)")
 _parser.add_argument("--seed", action="store_true",
                     help="seed the synthetic bench contour (bench_seed.py) before running")
 _parser.add_argument("--seed-only", action="store_true",
@@ -175,6 +177,7 @@ _effective_main_base_url = ""
 _effective_jev_base_url = ""
 _effective_chat_model = ""
 _effective_jev_model = ""
+_effective_models: dict[str, str] = {}
 _provider_key_fingerprint = ""
 _jev_key_fingerprint = ""
 _budget_run_id = secrets.token_hex(8)
@@ -196,20 +199,20 @@ for _kv in _args.flag_overrides:
             raise SystemExit(f"Refusing budget-sensitive --set override in paid benchmark harness: {_override_key}")
         os.environ[_override_key] = _v.strip()
 
-import shared.llm.env as llm_env  # noqa: E402
-
-# The benchmark must not silently inherit paid provider keys from a root .env.
-# Explicit --env values were copied into os.environ above; clear the shared
-# module fallback before any client can resolve credentials through it.
-llm_env.ROOT_ENV.clear()
-
-# backend.config and other modules may call python-dotenv at import time. In this
-# benchmark process the explicit --env file is the only approved dotenv source;
-# disable later dotenv rehydration entirely so scrubbed variables cannot return
-# after endpoint/model validation.
+# backend.config, shared.llm.env and service modules may call python-dotenv at
+# import time. In this benchmark process the explicit --env file is the only
+# approved dotenv source; disable later dotenv reads entirely so scrubbed
+# variables cannot return after endpoint/model validation.
 import dotenv  # noqa: E402
 
 dotenv.load_dotenv = lambda *args, **kwargs: False  # type: ignore[assignment]
+dotenv.dotenv_values = lambda *args, **kwargs: {}  # type: ignore[assignment]
+
+import shared.llm.env as llm_env  # noqa: E402
+
+# Defense in depth even though dotenv_values is disabled above: clear any
+# fallback mapping before any client can resolve credentials through it.
+llm_env.ROOT_ENV.clear()
 
 if not _args.seed_only:
     def _validate_approved_endpoint(raw_url: str, expected_host: str, label: str) -> str:
@@ -269,7 +272,11 @@ if not _args.seed_only:
     from shared.llm.jev_client import DEFAULT_JEV_MODEL  # noqa: E402
     from shared.llm.models import resolve_model  # noqa: E402
 
-    _effective_chat_model = resolve_model("chat")
+    _effective_models = {
+        purpose: resolve_model(purpose)
+        for purpose in ("chat", "mail", "markdown", "act", "ocr", "doc_convert")
+    }
+    _effective_chat_model = _effective_models["chat"]
     _effective_jev_model = str(os.environ.get("JEV_MODEL") or DEFAULT_JEV_MODEL).strip() or DEFAULT_JEV_MODEL
     _provider_key_fingerprint = _secret_fingerprint(os.environ.get(_provider_key_name) or "")
     _jev_key_fingerprint = _secret_fingerprint(os.environ.get("JEV_API_KEY") or "") if _args.jev == "1" else ""
@@ -335,7 +342,7 @@ _est_tokens = getattr(ai_chat_module, "_estimated_tokens", lambda s: len(str(s))
 _real_complete_json = _orc.complete_json
 
 _PROVIDER_ERROR_HINTS = re.compile(
-    r"(402|429|5\d\d|insufficient|balance|rate.?limit|quota|timeout|timed out|"
+    r"(402|408|409|425|429|5\d\d|insufficient|balance|rate.?limit|quota|timeout|timed out|"
     r"connection|connect error|ssl|certificate|econn|eai_again|temporar|"
     r"unavailable|overload|gateway)",
     re.IGNORECASE,
@@ -698,6 +705,7 @@ results = {
         "JEV_MODEL": os.environ.get("JEV_MODEL") or "(default)",
         "effective_chat_model": _effective_chat_model,
         "effective_jev_model": _effective_jev_model,
+        "effective_models": dict(_effective_models),
         "provider_base_url": _effective_main_base_url,
         "jev_base_url": _effective_jev_base_url,
         "provider_key_fingerprint": _provider_key_fingerprint,
@@ -737,6 +745,7 @@ _config_fingerprint_payload = {
     "flags": results["env"].get("flags"),
     "effective_chat_model": _effective_chat_model,
     "effective_jev_model": _effective_jev_model,
+    "effective_models": dict(_effective_models),
     "provider_base_url": _effective_main_base_url,
     "jev_base_url": _effective_jev_base_url,
     "provider_key_fingerprint": _provider_key_fingerprint,
@@ -944,6 +953,9 @@ if budget_ledger_path.exists() and _args.resume != "1":
         "[budget] REFUSED: durable budget ledger already exists for this artifact; "
         "use --resume 1 with the identical configuration or choose a new approved artifact path"
     )
+
+if _args.resume == "1" and not (out_path.exists() or budget_ledger_path.exists()):
+    raise SystemExit("[resume] REFUSED: --resume 1 requires an existing artifact or durable budget ledger")
 
 if _args.resume == "1" and (out_path.exists() or budget_ledger_path.exists()):
     try:
