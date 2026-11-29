@@ -56,7 +56,7 @@ export function buildEmojiKeywordIndex(rows) {
     entries.push(entry);
     if (!entryByNorm.has(emojiNorm)) entryByNorm.set(emojiNorm, entry);
     forward.set(emojiNorm, keywords);
-    keywords.split(' ').forEach((keyword) => {
+    new Set(keywords.split(' ')).forEach((keyword) => {
       if (!keyword) return;
       let list = keywordMap.get(keyword);
       if (!list) {
@@ -122,28 +122,13 @@ export function collectEmojiKeywordsInIndex(index, emojiRaw) {
 // раньше) → подстрока. Внутри ключевого слова эмодзи идут в unicode-порядке
 // (смайлы раньше объектов). Один проход по отсортированному списку
 // ключевых слов — субмиллисекундная работа на ~12k слов, без debounce.
-export function searchEmojiKeywords(index, rawQuery, limit = 10) {
+export function searchEmojiKeywords(index, rawQuery, limit = 10, { exactOnly = false } = {}) {
   const query = String(rawQuery || '').trim().toLowerCase();
   if (!index || !query) return [];
-  const exact = [];
-  const prefix = [];
-  const substring = [];
-  const { keywordList } = index;
-  for (let i = 0; i < keywordList.length; i += 1) {
-    const keyword = keywordList[i];
-    if (keyword === query) exact.push(keyword);
-    else if (keyword.startsWith(query)) prefix.push(keyword);
-    else if (keyword.includes(query)) substring.push(keyword);
-  }
-  const byLengthAsc = (a, b) => (a.length - b.length) || (a < b ? -1 : 1);
-  prefix.sort(byLengthAsc);
-  substring.sort(byLengthAsc);
-
+  const cap = Math.max(1, Number(limit) || 10);
   const seen = new Set();
   const out = [];
-  const cap = Math.max(1, Number(limit) || 10);
-  const pushKeyword = (keyword) => {
-    const list = index.keywordMap.get(keyword) || [];
+  const pushKeyword = (keyword, list = index.keywordMap.get(keyword) || []) => {
     for (let i = 0; i < list.length; i += 1) {
       const entry = list[i];
       if (seen.has(entry.emojiNorm)) continue;
@@ -153,10 +138,40 @@ export function searchEmojiKeywords(index, rawQuery, limit = 10) {
     }
     return false;
   };
-  for (const tier of [exact, prefix, substring]) {
-    for (const keyword of tier) {
-      if (pushKeyword(keyword)) return out;
-    }
+  const exact = index.keywordMap.get(query) || [];
+  if (exactOnly) {
+    // Prefer labels that name the word over loosely related CLDR tags.
+    const ranked = exact.map((entry) => ({
+      entry,
+      named: entry.label.toLowerCase().split(/[^\p{L}\p{M}]+/u).includes(query),
+    }));
+    ranked.sort((a, b) => Number(b.named) - Number(a.named) || a.entry.label.length - b.entry.label.length);
+    pushKeyword(query, ranked.map(({ entry }) => entry));
+    return out;
+  }
+  if (pushKeyword(query)) return out;
+
+  const { keywordList } = index;
+  let lo = 0;
+  let hi = keywordList.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (keywordList[mid] < query) lo = mid + 1;
+    else hi = mid;
+  }
+  const prefix = [];
+  let end = lo;
+  while (end < keywordList.length && keywordList[end].startsWith(query)) {
+    if (keywordList[end] !== query) prefix.push(keywordList[end]);
+    end += 1;
+  }
+  const byLengthAsc = (a, b) => (a.length - b.length) || (a < b ? -1 : 1);
+  for (const keyword of prefix.sort(byLengthAsc)) {
+    if (pushKeyword(keyword)) return out;
+  }
+  const substring = keywordList.filter((keyword, i) => (i < lo || i >= end) && keyword.includes(query));
+  for (const keyword of substring.sort(byLengthAsc)) {
+    if (pushKeyword(keyword)) break;
   }
   return out;
 }
@@ -170,6 +185,7 @@ export const EMOJI_TRIGGER_QUERY_MAX = 32;
 // Буквы любого алфавита (latin+cyrillic покрыты \p{L}), цифры, `_+-` —
 // как в токене упоминания. Пробелы и прочая пунктуация разрывают запрос.
 const EMOJI_TRIGGER_QUERY_RE = /^[\p{L}\p{N}_+-]*$/u;
+const PLAIN_EMOJI_WORD_RE = /^\p{L}[\p{L}\p{M}]*$/u;
 
 // Тот же контур, что у getComposerMentionTrigger: триггер `:` действует
 // только в начале строки или после whitespace — время «12:30», URL-схемы
@@ -179,7 +195,12 @@ export function getComposerEmojiTrigger(value, caretPosition) {
   const caret = Math.max(0, Math.min(Number(caretPosition ?? text.length), text.length));
   const beforeCaret = text.slice(0, caret);
   const colonIndex = beforeCaret.lastIndexOf(':');
-  if (colonIndex < 0) return null;
+  if (colonIndex < 0) {
+    // Exact suggestions for a single word only, not during ordinary prose.
+    if (caret !== text.length || caret < EMOJI_TRIGGER_QUERY_MIN || caret > EMOJI_TRIGGER_QUERY_MAX
+      || !PLAIN_EMOJI_WORD_RE.test(text)) return null;
+    return { start: 0, end: caret, query: text, exactOnly: true };
+  }
   const charBeforeColon = colonIndex > 0 ? beforeCaret[colonIndex - 1] : '';
   if (charBeforeColon && !/\s/.test(charBeforeColon)) return null;
   const query = beforeCaret.slice(colonIndex + 1);

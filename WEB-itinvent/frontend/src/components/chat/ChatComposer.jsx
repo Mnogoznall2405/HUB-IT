@@ -408,7 +408,7 @@ const ChatComposer = memo(function ChatComposer({
   const [mentionTrigger, setMentionTrigger] = useState(null);
   const mentionTriggerRef = useRef(null);
   const stickerSuggestionsRef = useRef(null);
-  // Автоподсказка эмодзи по `:keyword` (issue #82): триггер считается из
+  // Автоподсказка эмодзи по `:keyword` или одному слову: триггер считается из
   // тех же событий textarea, что и упоминания — состояния дизъюнктны
   // (символ триггера один, `@` и `:` не пересекаются в одной позиции).
   const [emojiTrigger, setEmojiTrigger] = useState(null);
@@ -523,7 +523,9 @@ const ChatComposer = memo(function ChatComposer({
     : mentionOpen
     ? '↑↓ — выбор · Enter — упомянуть · Esc — закрыть'
     : emojiListState?.visible
-    ? '↑↓ — выбор · Enter — вставить эмодзи · Esc — закрыть'
+    ? emojiTrigger?.exactOnly
+      ? '←→ — выбор · Tab — вставить эмодзи · Esc — закрыть'
+      : '↑↓ — выбор · Enter — вставить эмодзи · Esc — закрыть'
     : editingMessage ? 'Enter — сохранить · Esc — отменить' : '';
 
   const closeMentions = useCallback(() => {
@@ -609,7 +611,7 @@ const ChatComposer = memo(function ChatComposer({
     const emoji = typeof entry === 'string' ? entry : entry?.emoji;
     if (!trigger || !emoji) return;
     const currentValue = String(messageText || '');
-    const insertText = `${emoji} `;
+    const insertText = trigger.exactOnly ? emoji : `${emoji} `;
     const nextValue = `${currentValue.slice(0, trigger.start)}${insertText}${currentValue.slice(trigger.end)}`;
     const nextCaret = trigger.start + insertText.length;
     onMessageTextChange?.(nextValue);
@@ -1235,7 +1237,7 @@ const ChatComposer = memo(function ChatComposer({
                     aria-controls={mentionOpen ? mentionListId : emojiListState?.visible ? emojiSuggestionListId : undefined}
                     aria-activedescendant={mentionOpen && mentionOptions.length
                       ? `${mentionListId}-${Math.min(activeMentionIndex, mentionOptions.length - 1)}`
-                      : emojiListState?.visible && emojiListState.count > 0
+                      : emojiListState?.visible && emojiListState.activeIndex >= 0
                         ? `${emojiSuggestionListId}-${Math.min(emojiListState.activeIndex, emojiListState.count - 1)}`
                         : undefined}
                     aria-describedby={!compactMobile && !voiceRecording && composerHintText ? composerHintId : undefined}

@@ -190,3 +190,37 @@ describe('composer emoji autocomplete on :keyword', () => {
     expect(emojiListbox()).not.toBeInTheDocument();
   });
 });
+
+describe('composer emoji suggestions for a plain word', () => {
+  it('suggests hearts for "сердце" and replaces the word when chosen', () => {
+    render(<Fixture />);
+    typeQuery('сердце');
+    const heart = screen.getByRole('option', { name: 'алое сердце' });
+    expect(emojiListbox()).toHaveAttribute('aria-orientation', 'horizontal');
+    fireEvent.click(heart);
+    expect(input()).toHaveValue('❤️');
+    expect(emojiListbox()).not.toBeInTheDocument();
+  });
+
+  it('lets Enter send a plain word unless the user selects a suggestion', () => {
+    const send = vi.fn();
+    render(<Fixture onComposerKeyDown={send} />);
+    typeQuery('heart');
+    expect(emojiListbox()).toBeInTheDocument();
+    expect(input()).not.toHaveAttribute('aria-activedescendant');
+    fireEvent.keyDown(input(), { key: 'Enter' });
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(input()).toHaveValue('heart');
+    fireEvent.keyDown(input(), { key: 'ArrowRight' });
+    expect(screen.getByRole('option', { selected: true })).toBeInTheDocument();
+    fireEvent.keyDown(input(), { key: 'Enter' });
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(input()).not.toHaveValue('heart');
+  });
+
+  it.each(['сердц', 'моё сердце', 'сердце ', 'https://heart'])('does not suggest for %j', (value) => {
+    render(<Fixture />);
+    typeQuery(value);
+    expect(emojiListbox()).not.toBeInTheDocument();
+  });
+});
