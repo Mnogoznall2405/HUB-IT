@@ -22,12 +22,12 @@ The first approved `--jev 0` benchmark arm is materially safer than the initial 
 
 ## Residual limitations / acceptance constraints
 
-1. Guard mutations are not yet proven thread-safe for concurrent vision/tool execution. The frozen first-arm corpus does not exercise scanned-document parallel vision; if that changes, add locking or re-review.
+1. Guard mutations and ledger writes are protected by process-local locks, with a deterministic parallel begin/finish regression test. Cross-process duplicate execution remains outside the guard and is prohibited by the operating procedure.
 2. Input reservation is conservative serialized-request sizing, not a provider-tokenizer mathematical upper bound. Hidden provider cache/reasoning/plugin usage cannot be independently proven.
 3. Token/call caps are not a currency cap. Provider-side hard spend limit remains required defense-in-depth where available.
 4. Enforcement is process-local. The approved procedure must run exactly one process per split and must not reuse/delete ledgers to reset spend.
 5. Resume validates core immutable fields and caps, but not a complete effective-configuration fingerprint.
-6. Current automated tests cover guard primitives and probes, not every crash/retry/concurrency integration matrix.
+6. Current automated tests cover guard primitives, parallel accounting, and probes, not every crash/retry/concurrency integration matrix.
 
 ## Acceptance consequence
 
