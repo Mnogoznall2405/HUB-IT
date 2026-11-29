@@ -21,7 +21,7 @@
 3. Синтетический contour покрывает пользователей, справочник, задачи, KB, объявления и файлы. ITINVENT SQL, Exchange, AD и 1C не seed'ятся. Сценарии с такими external dependencies должны использовать отдельно approved isolated contour или честно классифицироваться `BLOCKED`; они не должны silently читать production data.
 4. `--seed-only` выполняет только локальную подготовку sqlite contour и manifest; paid/provider calls не выполняются.
 5. Полный benchmark запускается только после approval численного бюджета, provider/model и immutable run configuration. Harness-level token/call caps являются обязательной частью approved configuration; budget approval без technical spending guard недостаточно.
-6. Единственный approved paid harness для A11 — `a9-artifacts/a9_real_run.py` с mandatory caps и explicit artifact path. Legacy/live benchmark scripts в `WEB-itinvent/backend/scripts/` и `documentation/technical/ai-architecture-audit/experiments/` не являются approved paid benchmark entry points и не должны использоваться для owner-approved campaign без отдельного guard/review.
+6. Единственный approved paid harness для A11 — `a9-artifacts/a9_real_run.py` с mandatory caps и explicit artifact path. Legacy/live benchmark scripts в `WEB-itinvent/backend/scripts/` и `documentation/technical/ai-architecture-audit/experiments/` не являются approved paid benchmark entry points; они fail-closed, пока оператор осознанно не задаст `AI_UNGUARDED_BENCHMARK_ACK=I_ACCEPT_UNGUARDED_PAID_CALLS` для non-evidence diagnostic.
 
 ## Локальная проверка pack без платных вызовов
 

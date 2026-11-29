@@ -25,10 +25,9 @@ Independent follow-up review of the final guard diff found **no remaining critic
 1. Guard mutations and ledger writes are protected by process-local locks. Cross-process duplicate execution remains outside the guard and is prohibited by the operating procedure.
 2. Input reservation is conservative serialized-request sizing, not a provider-tokenizer mathematical upper bound. Hidden provider cache/reasoning/plugin usage cannot be independently proven.
 3. Token/call caps are not a currency cap. Provider-side hard spend limit remains required defense-in-depth where available.
-4. Resume still has a narrow crash-window limitation: reusable entries are loaded into memory before the first resume dump, so a crash in that window can lose artifact rows and cause already completed scenarios to be repeated, although ledger spend is not reset.
-5. HTTP error taxonomy remains partly message/regex-based rather than fully structured by provider exception type.
-6. Legacy live benchmark scripts outside the approved pack remain paid-capable and unguarded. They are explicitly not approved entry points for the A11 campaign and must not be used without separate guard/review.
-7. Automated deterministic tests cover guard primitives, missing usage, stream behavior, and parallel accounting. End-to-end tiny-cap, endpoint, env-isolation, lineage, and JEV probes are manual harness evidence, not a complete crash/retry/concurrency matrix.
+4. HTTP error taxonomy remains partly message/regex-based rather than fully structured by provider exception type.
+5. Legacy live benchmark scripts outside the approved pack remain unguarded diagnostics. They now fail closed unless the operator explicitly sets `AI_UNGUARDED_BENCHMARK_ACK=I_ACCEPT_UNGUARDED_PAID_CALLS`; they are still not evidence harnesses and must not be used for the owner-approved campaign.
+6. Automated deterministic tests cover guard primitives, missing usage, stream behavior, and parallel accounting. End-to-end tiny-cap, endpoint, env-isolation, lineage, resume-checkpoint, and JEV probes are manual harness evidence, not a complete crash/retry/concurrency matrix.
 
 ## Acceptance consequence
 
