@@ -1092,7 +1092,7 @@ const ChatComposer = memo(function ChatComposer({
             theme={theme}
             ui={ui}
             compactMobile={compactMobile}
-            emojiToken={stickerEmojiToken}
+            matchedEmoji={stickerEmojiToken}
             onSendSticker={onSendSticker}
             currentUserId={currentUserId}
             onStickerSent={handleStickerSuggestionSent}
@@ -1135,7 +1135,7 @@ const ChatComposer = memo(function ChatComposer({
             floating
             listId={stickerSuggestionListId}
             onStateChange={setStickerListState}
-            emojiToken={editingMessage || voiceRecording ? '' : stickerEmojiToken}
+            matchedEmoji={editingMessage || voiceRecording ? '' : stickerEmojiToken}
             onSendSticker={onSendSticker}
             currentUserId={currentUserId}
             onStickerSent={handleStickerSuggestionSent}

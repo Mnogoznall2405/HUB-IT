@@ -712,6 +712,24 @@ def test_search_supports_cldr_keywords_russian_pack_titles_and_input_limits(stic
         assert search(**params).status_code == 422
 
 
+def test_search_keeps_curated_keywords_and_matches_composite_tags(sticker_env):
+    _seed_pack(
+        storage_root=sticker_env.storage_root, pack_id="test-pack", short_name="test_pack",
+        title="Neutral", sticker_ids=["laugh", "composite"], install_for=[1],
+    )
+    with chat_db_module.chat_write_session() as session:
+        session.get(chat_models.ChatSticker, "laugh").emoji = "\U0001f602"
+        session.get(chat_models.ChatSticker, "composite").emoji = "\U0001f989\U0001f9ea"
+
+    for query, expected in [
+        ("хаха", ["laugh"]), ("сова", ["composite"]),
+        ("пробирка", ["composite"]), ("сова пробирка", ["composite"]),
+    ]:
+        response = sticker_env.client.get("/chat/stickers/search", params={"q": query})
+        assert response.status_code == 200
+        assert [item["id"] for item in response.json()["items"]] == expected
+
+
 def test_sticker_search_requires_chat_read(sticker_env, monkeypatch):
     # The deployed role baseline currently includes chat.read. Exercise the
     # real permission dependency with a policy that denies that permission.

@@ -46,7 +46,7 @@ const ChatStickerSuggestions = memo(forwardRef(function ChatStickerSuggestions({
   floating = false,
   listId,
   onStateChange,
-  emojiToken = '',
+  matchedEmoji: emojiToken = '',
   onSendSticker,
   currentUserId = null,
   onStickerSent,

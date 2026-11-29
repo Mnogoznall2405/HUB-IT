@@ -37,6 +37,7 @@ from backend.chat.models import (
 from backend.chat.sticker_search import (
     MAX_SEARCH_OFFSET,
     installed_sticker_search_statement,
+    matching_installed_emoji_tags,
     matching_installed_pack_ids,
 )
 from backend.services.hub_service import hub_service
@@ -888,8 +889,9 @@ class TelegramStickerService:
     ) -> dict[str, Any]:
         with chat_read_session() as session:
             pack_ids = matching_installed_pack_ids(session, user_id=current_user_id, query=query)
+            matching_tags = matching_installed_emoji_tags(session, user_id=current_user_id, query=query)
             rows = session.execute(installed_sticker_search_statement(
-                user_id=current_user_id, query=query, matching_pack_ids=pack_ids,
+                user_id=current_user_id, query=query, matching_pack_ids=pack_ids, matching_tags=matching_tags,
                 limit=limit, offset=offset,
             )).all()
         page = rows[:limit]

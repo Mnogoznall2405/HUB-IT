@@ -26,5 +26,6 @@ pyotp
 qrcode
 Pillow>=13.0.0
 redis
+regex
 webauthn
 zstandard>=0.25.0
