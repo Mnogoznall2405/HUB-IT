@@ -213,7 +213,7 @@ const ChatEmojiSuggestions = memo(forwardRef(function ChatEmojiSuggestions({
             tabIndex={-1}
             onMouseDown={(event) => event.preventDefault()}
             onPointerDown={(event) => {
-              if (!compactMobile) return;
+              if (!compactMobile || exactOnly) return;
               event.preventDefault();
               pickSuggestion(entry);
             }}

@@ -19,6 +19,13 @@ import {
 vi.mock('emoji-picker-react', () => ({ default: () => null }));
 const agentAccessState = vi.hoisted(() => ({ current: { allowed: true, loading: false, error: false } }));
 vi.mock('./useAiAgentAccess', () => ({ default: () => agentAccessState.current }));
+vi.mock('../../api/chatStickers', () => ({
+  chatStickersAPI: {
+    listPacks: async () => ({ items: [] }),
+    listFavorites: async () => ({ items: [] }),
+    listRecentStickers: async () => ({ items: [], version: 0 }),
+  },
+}));
 
 const theme = createTheme();
 const candidates = [{ id: 1, full_name: 'Анна Иванова', username: 'anna' }, { id: 2, full_name: 'Борис Петров', username: 'boris' }];
@@ -221,6 +228,12 @@ describe('composer emoji suggestions for a plain word', () => {
   it.each(['сердц', 'моё сердце', 'сердце ', 'https://heart'])('does not suggest for %j', (value) => {
     render(<Fixture />);
     typeQuery(value);
+    expect(emojiListbox()).not.toBeInTheDocument();
+  });
+
+  it('does not add plain-word suggestions to AI Chat', () => {
+    render(<Fixture isAiConversation />);
+    typeQuery('сердце');
     expect(emojiListbox()).not.toBeInTheDocument();
   });
 });

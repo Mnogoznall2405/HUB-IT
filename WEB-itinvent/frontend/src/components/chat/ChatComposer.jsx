@@ -457,7 +457,10 @@ const ChatComposer = memo(function ChatComposer({
       setEmojiTrigger(null);
       return;
     }
-    const nextTrigger = getComposerEmojiTrigger(node.value, node.selectionStart);
+    const candidate = getComposerEmojiTrigger(node.value, node.selectionStart);
+    const nextTrigger = candidate?.exactOnly && (isAiConversation || node.selectionStart !== node.selectionEnd)
+      ? null
+      : candidate;
     const previousTrigger = emojiTriggerRef.current;
     const unchanged = Boolean(previousTrigger) === Boolean(nextTrigger)
       && String(previousTrigger?.query || '') === String(nextTrigger?.query || '')
@@ -465,7 +468,7 @@ const ChatComposer = memo(function ChatComposer({
       && Number(previousTrigger?.end ?? -1) === Number(nextTrigger?.end ?? -1);
     emojiTriggerRef.current = nextTrigger;
     if (!unchanged) setEmojiTrigger(nextTrigger);
-  }, []);
+  }, [isAiConversation]);
 
   // Оба триггера читают одну и ту же позицию caret — обновляются вместе
   // на каждом событии textarea, чтобы не расходиться при любом вводе.
