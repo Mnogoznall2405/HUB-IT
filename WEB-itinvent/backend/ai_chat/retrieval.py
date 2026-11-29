@@ -254,6 +254,7 @@ def _article_index_content_hash(article: dict[str, Any], primary_attachment: dic
                         "id": item.get("id"),
                         "file_name": item.get("file_name"),
                         "size": item.get("size"),
+                        "sha256": item.get("sha256"),
                         "uploaded_at": item.get("uploaded_at"),
                     }
                     for item in list(article.get("attachments") or [])

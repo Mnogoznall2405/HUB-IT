@@ -4,6 +4,7 @@ Knowledge base service.
 from __future__ import annotations
 
 import copy
+import hashlib
 import re
 import threading
 import uuid
@@ -117,6 +118,19 @@ def _read_upload_bounded(source: Any, max_bytes: int) -> bytes:
             raise ValueError("Attachment exceeds the 64 MB limit")
         chunks.append(chunk)
     return b"".join(chunks)
+
+
+def _file_sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        while True:
+            chunk = handle.read(1024 * 1024)
+            if not chunk:
+                break
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
 KB_DEFAULT_CATEGORIES = [
     {"id": "mail", "title": "Почта", "description": "Exchange/почтовые сценарии", "order": 10},
     {"id": "trueconf", "title": "TrueConf", "description": "ВКС, клиенты, диагностика", "order": 20},
@@ -748,6 +762,7 @@ class KnowledgeBaseService:
 
         attachment = {
             "id": attachment_id,
+            "sha256": hashlib.sha256(payload).hexdigest(),
             "file_name": raw_name,
             "content_type": str(upload.content_type or "application/octet-stream"),
             "size": int(len(payload)),
@@ -826,8 +841,21 @@ class KnowledgeBaseService:
                 return None
             if not path.exists() or not path.is_file():
                 return None
+            expected_digest = str(attachment.get("sha256") or "").strip().lower()
+            if not re.fullmatch(r"[0-9a-f]{64}", expected_digest):
+                return None
+            try:
+                expected_size = int(attachment.get("size"))
+            except (TypeError, ValueError):
+                return None
+            if path.stat().st_size != expected_size:
+                return None
+            actual_digest = _file_sha256(path)
+            if actual_digest != expected_digest:
+                return None
             result = dict(attachment)
             result["path"] = str(path)
+            result["integrity_verified"] = True
             return result
         return None
 

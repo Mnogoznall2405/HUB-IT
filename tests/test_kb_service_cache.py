@@ -1,6 +1,10 @@
 from __future__ import annotations
 
 import copy
+import hashlib
+from io import BytesIO
+
+from fastapi import UploadFile
 
 from backend.services.kb_service import KnowledgeBaseService
 from local_store import SQLiteLocalStore
@@ -109,3 +113,81 @@ def test_sqlite_document_version_changes_for_identical_list_rewrite(tmp_path):
     assert version_one
     assert version_two
     assert version_one != version_two
+
+
+def test_kb_attachment_digest_is_recorded_and_tampering_fails_closed(tmp_path):
+    manager = VersionedKbManager(tmp_path, _rows())
+    service = KnowledgeBaseService(data_manager=manager)
+    user = {"id": 1, "username": "admin", "role": "admin", "permissions": []}
+    payload = b"original template bytes"
+    upload = UploadFile(filename="template.txt", file=BytesIO(payload))
+
+    attachment = service.add_attachment(
+        article_id="kb-1",
+        upload=upload,
+        actor_username="admin",
+        current_user=user,
+    )
+
+    assert attachment is not None
+    assert attachment["sha256"] == hashlib.sha256(payload).hexdigest()
+    resolved = service.get_attachment(
+        article_id="kb-1",
+        attachment_id=attachment["id"],
+        current_user=user,
+    )
+    assert resolved is not None
+    assert resolved["integrity_verified"] is True
+    attachment_path = tmp_path / "kb_attachments" / "kb-1" / attachment["storage_name"]
+    assert attachment_path.read_bytes() == payload
+
+    attachment_path.write_bytes(b"tampered template bytes")
+    assert service.get_attachment(
+        article_id="kb-1",
+        attachment_id=attachment["id"],
+        current_user=user,
+    ) is None
+
+
+def test_kb_attachment_without_digest_fails_closed(tmp_path):
+    manager = VersionedKbManager(tmp_path, _rows())
+    service = KnowledgeBaseService(data_manager=manager)
+    user = {"id": 1, "username": "admin", "role": "admin", "permissions": []}
+    upload = UploadFile(filename="template.txt", file=BytesIO(b"original template bytes"))
+    attachment = service.add_attachment(
+        article_id="kb-1",
+        upload=upload,
+        actor_username="admin",
+        current_user=user,
+    )
+
+    manager.rows[0]["attachments"][0].pop("sha256", None)
+    manager.save_json("kb_articles.json", manager.rows)
+
+    assert service.get_attachment(
+        article_id="kb-1",
+        attachment_id=attachment["id"],
+        current_user=user,
+    ) is None
+
+
+def test_kb_attachment_size_mismatch_fails_closed(tmp_path):
+    manager = VersionedKbManager(tmp_path, _rows())
+    service = KnowledgeBaseService(data_manager=manager)
+    user = {"id": 1, "username": "admin", "role": "admin", "permissions": []}
+    upload = UploadFile(filename="template.txt", file=BytesIO(b"original template bytes"))
+    attachment = service.add_attachment(
+        article_id="kb-1",
+        upload=upload,
+        actor_username="admin",
+        current_user=user,
+    )
+
+    manager.rows[0]["attachments"][0]["size"] += 1
+    manager.save_json("kb_articles.json", manager.rows)
+
+    assert service.get_attachment(
+        article_id="kb-1",
+        attachment_id=attachment["id"],
+        current_user=user,
+    ) is None
