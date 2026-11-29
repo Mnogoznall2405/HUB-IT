@@ -1,5 +1,8 @@
 # HUB Assistant Program — STATUS
 
+> **Новый параллельный трек HY0–HY8 (29.11.2026):** [Hybrid Desktop / Local Agent](../AI_HYBRID_DESKTOP_EXECUTION_ROADMAP.md). Следующий шаг HY0: фактическая desktop inventory, server profiling, threat model; HY1: Windows sandbox proof. Статус PLANNED, runtime не изменён, Windows isolation и экономия ресурсов не подтверждены. A11 и DF gates сохраняются.
+
+
 > **29.11.2026: стратегия изменена.** Актуальный порядок работ: [Document-first / OSS-first, DF0–DF11](../AI_DOCUMENT_FIRST_OSS_ROADMAP.md). A11 release closure и существующие блокеры остаются; остальные статусы ниже — исторические факты, а не указание продолжать собственную реализацию A12–A24. Движок ещё не выбран. Следующий разрешённый шаг: DF0/DF1, инвентаризация, план read-only Tool Gateway/MCP и изолированные сравнительные пилоты. Никаких paid eval, production, merge или смены default без соответствующих разрешений.
 
 
