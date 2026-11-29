@@ -10,7 +10,9 @@ as zero.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+import threading
+from dataclasses import dataclass, field
+from functools import wraps
 from typing import Any
 
 
@@ -23,6 +25,15 @@ class BudgetExceeded(RuntimeError):
         self.snapshot = snapshot
 
 
+def _synchronized(fn):
+    @wraps(fn)
+    def wrapper(self, *args, **kwargs):
+        with self._lock:
+            return fn(self, *args, **kwargs)
+    return wrapper
+
+
+
 @dataclass
 class BenchSpendGuard:
     max_input_tokens: int = 0
@@ -30,6 +41,7 @@ class BenchSpendGuard:
     max_llm_calls: int = 0
     input_per_call_bound: int = 128_000
     output_per_call_bound: int = 4_096
+    _lock: threading.RLock = field(default_factory=threading.RLock, init=False, repr=False, compare=False)
     input_tokens: int = 0
     output_tokens: int = 0
     llm_calls: int = 0
@@ -43,6 +55,7 @@ class BenchSpendGuard:
     def tripped(self) -> bool:
         return bool(self.tripped_reason)
 
+    @_synchronized
     def snapshot(self) -> dict[str, int | str]:
         return {
             "input_tokens": self.input_tokens,
@@ -60,6 +73,7 @@ class BenchSpendGuard:
         self.tripped_reason = reason
         return BudgetExceeded(reason, self.snapshot())
 
+    @_synchronized
     def check_before_call(self, input_bound: int | None = None, output_bound: int | None = None) -> None:
         """Fail closed before a call that may cross any configured cap."""
         if not self.enabled:
@@ -97,6 +111,7 @@ class BenchSpendGuard:
         return None
 
 
+    @_synchronized
     def begin_call(self, input_bound: int | None = None, output_bound: int | None = None) -> tuple[int, int]:
         """Reserve a conservative worst-case call and return the reservation."""
         input_bound = max(1, int(input_bound or self.input_per_call_bound))
@@ -107,6 +122,7 @@ class BenchSpendGuard:
         self.output_tokens += output_bound
         return input_bound, output_bound
 
+    @_synchronized
     def finish_call(self, usage: dict[str, Any] | None, reservation: tuple[int, int]) -> None:
         """Replace a reservation with actual usage; missing usage stays conservative."""
         input_reservation, output_reservation = reservation

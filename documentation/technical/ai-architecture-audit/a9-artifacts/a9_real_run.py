@@ -36,6 +36,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -635,16 +636,18 @@ out_path = Path(_args.out) if _args.out else (
 )
 out_path.parent.mkdir(parents=True, exist_ok=True)
 budget_ledger_path = out_path.with_name(out_path.name + ".budget.json")
+_budget_ledger_lock = threading.RLock()
 
 
 def _write_budget_ledger() -> None:
-    payload = {
-        "budget_guard": SPEND_GUARD.snapshot(),
-        "updated_at": datetime.now(timezone.utc).isoformat(),
-    }
-    tmp_path = budget_ledger_path.with_name(budget_ledger_path.name + ".tmp")
-    tmp_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
-    tmp_path.replace(budget_ledger_path)
+    with _budget_ledger_lock:
+        payload = {
+            "budget_guard": SPEND_GUARD.snapshot(),
+            "updated_at": datetime.now(timezone.utc).isoformat(),
+        }
+        tmp_path = budget_ledger_path.with_name(budget_ledger_path.name + ".tmp")
+        tmp_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        tmp_path.replace(budget_ledger_path)
 
 
 def _dump():
@@ -748,7 +751,8 @@ if _args.resume == "1" and (out_path.exists() or budget_ledger_path.exists()):
         _mismatches = [
             key for key in (
                 "code_sha", "worktree_dirty", "corpus_sha256", "seed_sha256", "provider", "actor",
-                "AI_JEV_ROUTING", "AI_PROMPT_OPTIMIZATION_ENABLED",
+                "AI_JEV_ROUTING", "AI_PROMPT_OPTIMIZATION_ENABLED", "flags",
+                "ROUTERAI_MODEL", "OPENROUTER_MODEL",
             )
             if _prev_env.get(key) != results["env"].get(key)
         ]

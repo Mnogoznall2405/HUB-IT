@@ -168,3 +168,28 @@ def test_budgeted_stream_interruption_keeps_conservative_reservation() -> None:
         pass
     assert guard.input_tokens == 200
     assert guard.output_tokens == 20
+
+def test_guard_begin_finish_is_thread_safe_under_parallel_calls() -> None:
+    import threading
+
+    guard = bench_budget.BenchSpendGuard(
+        max_input_tokens=10_000,
+        max_output_tokens=1_000,
+        input_per_call_bound=100,
+        output_per_call_bound=10,
+    )
+
+    def worker() -> None:
+        for _ in range(20):
+            reservation = guard.begin_call()
+            guard.finish_call({"prompt_tokens": 3, "completion_tokens": 1}, reservation)
+
+    threads = [threading.Thread(target=worker) for _ in range(8)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+    assert guard.llm_calls == 160
+    assert guard.input_tokens == 480
+    assert guard.output_tokens == 160
