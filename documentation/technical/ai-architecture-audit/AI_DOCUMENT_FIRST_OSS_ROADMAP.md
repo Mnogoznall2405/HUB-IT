@@ -1,5 +1,8 @@
 # HUB Assistant — Document-first, open-source-first (новая директива)
 
+> **OpenCode-first:** [AI_OPENCODE_INTEGRATION_ROADMAP.md](AI_OPENCODE_INTEGRATION_ROADMAP.md) имеет приоритет по выбору движка, UI и порядку реализации OC0–OC9. Самостоятельные альтернативные harness-пилоты отложены до доказанного blocker; DF document/security/eval gates сохраняются.
+
+
 > **Обязательное уточнение технологий рабочих станций:** [AI_DOTNET_LOCAL_AGENT_WORKSPACE.md](AI_DOTNET_LOCAL_AGENT_WORKSPACE.md). Python запрещён на ПК, включая packaged/embedded runtime; не использовать Docling, Pydantic, Deep Agents или Hermes как локальные Python зависимости. Для desktop проверять C#/.NET SDK и документные библиотеки. До подтверждения серверной политики не добавлять новых Python зависимостей. DN0–DN7 уточняют DF/HY, отдельный workspace «ИИ-агент» — предложенный UX. Не менять существующий backend автоматически.
 
 
