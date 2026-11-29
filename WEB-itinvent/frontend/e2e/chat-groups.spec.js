@@ -70,6 +70,49 @@ async function openGroup(page, conversationId) {
   await page.goto(`/chat?conversation=${encodeURIComponent(conversationId)}`);
 }
 
+test('direct profile opens a shared photo by month and returns to the category', async ({ browser }) => {
+  test.skip(!process.env.E2E_LOCAL && !process.env.E2E_SEND, 'writes a test photo');
+  const context = await newContext(browser);
+  try {
+    const page = await context.newPage();
+    await login(page, U1, P1);
+    const peerId = await findUserId(page, U2);
+    const direct = await page.request.post('/api/v1/chat/conversations/direct', { data: { peer_user_id: peerId } });
+    expect(direct.ok()).toBeTruthy();
+    const { id, title } = await direct.json();
+    const filename = `profile-gallery-${Date.now()}.png`;
+    const photo = await page.request.post(`/api/v1/chat/conversations/${id}/messages/files`, {
+      multipart: {
+        files: {
+          name: filename,
+          mimeType: 'image/png',
+          buffer: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jWQAAAABJRU5ErkJggg==', 'base64'),
+        },
+      },
+    });
+    expect(photo.ok(), await photo.text()).toBeTruthy();
+    const [attachment] = (await photo.json()).attachments;
+    const month = new Intl.DateTimeFormat('ru-RU', { month: 'long', year: 'numeric' })
+      .format(new Date(attachment.created_at)).replace(/ г\.$/, '');
+
+    await page.goto(`/chat?conversation=${id}`);
+    await page.getByRole('button', { name: 'Информация о чате', exact: true }).click();
+    const profile = page.getByRole('dialog', { name: title, exact: true });
+    const photos = profile.getByRole('button', { name: /Фотографии/ });
+    await photos.click();
+    const gallery = page.getByRole('dialog', { name: 'Фотографии', exact: true });
+    await expect(gallery.getByRole('heading', { name: month, exact: true })).toBeVisible();
+    await gallery.getByRole('button', { name: `Открыть ${filename}`, exact: true }).click();
+    const closePreview = page.getByRole('button', { name: 'Закрыть предпросмотр', exact: true });
+    await expect(closePreview).toBeVisible();
+    await closePreview.click();
+    await gallery.getByRole('button', { name: 'Назад к профилю', exact: true }).click();
+    await expect(photos).toBeFocused();
+  } finally {
+    await context.close();
+  }
+});
+
 test('posting rules: member sees a plaque instead of the composer, owner keeps writing', async ({
   browser,
 }) => {
