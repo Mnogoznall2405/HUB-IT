@@ -150,6 +150,7 @@ jobs:
         run: python -m compileall -q WEB-itinvent/backend scan_server voice_server
       - name: Narrow backend pytest profile (isolated sqlite, loopback only)
         env:
+          APP_ENV: development
           APP_DATABASE_URL: sqlite:////${{ runner.temp }}/prgate_app.db
           CHAT_DATABASE_URL: sqlite:////${{ runner.temp }}/prgate_chat.db
         run: |

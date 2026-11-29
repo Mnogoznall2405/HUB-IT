@@ -13,7 +13,7 @@ import { useChatEmojiUi } from './ChatEmojiUiContext';
 import { ChatComposerScheduling, ScheduledMessagesBar } from './ChatScheduledMessages';
 import ChatStickerSuggestions from './ChatStickerSuggestions';
 import ChatEmojiSuggestions from './ChatEmojiSuggestions';
-import { getTrailingEmojiToken } from './stickerSearchIndex';
+import { getSingleEmojiToken, getTrailingEmojiToken } from './stickerSearchIndex';
 import {
   getComposerEmojiTrigger,
   prefetchEmojiKeywordIndex,
@@ -408,15 +408,20 @@ const ChatComposer = memo(function ChatComposer({
   const [mentionTrigger, setMentionTrigger] = useState(null);
   const mentionTriggerRef = useRef(null);
   const stickerSuggestionsRef = useRef(null);
-  // Автоподсказка эмодзи по `:keyword` (issue #82): триггер считается из
+  // Автоподсказка эмодзи по `:keyword` или одному слову: триггер считается из
   // тех же событий textarea, что и упоминания — состояния дизъюнктны
   // (символ триггера один, `@` и `:` не пересекаются в одной позиции).
   const [emojiTrigger, setEmojiTrigger] = useState(null);
   const emojiTriggerRef = useRef(null);
   const emojiSuggestionsRef = useRef(null);
   const [emojiListState, setEmojiListState] = useState(null);
-  // Эмодзи-токен в конце ввода — триггер полосы подсказок стикеров.
-  const stickerEmojiToken = useMemo(() => getTrailingEmojiToken(messageText), [messageText]);
+  const stickerEmojiToken = useMemo(() => (
+    isAiConversation ? getTrailingEmojiToken(messageText) : getSingleEmojiToken(messageText)
+  ), [isAiConversation, messageText]);
+  const [stickerListState, setStickerListState] = useState(null);
+  const stickerSuggestionListId = useId();
+  const stickerDraftRef = useRef(null);
+  stickerDraftRef.current = { activeConversationId, currentUserId, messageText };
   const [remoteMentionPeople, setRemoteMentionPeople] = useState([]);
   const [mentionLoading, setMentionLoading] = useState(false);
   const [activeMentionIndex, setActiveMentionIndex] = useState(0);
@@ -457,7 +462,10 @@ const ChatComposer = memo(function ChatComposer({
       setEmojiTrigger(null);
       return;
     }
-    const nextTrigger = getComposerEmojiTrigger(node.value, node.selectionStart);
+    const candidate = getComposerEmojiTrigger(node.value, node.selectionStart);
+    const nextTrigger = candidate?.exactOnly && (isAiConversation || node.selectionStart !== node.selectionEnd)
+      ? null
+      : candidate;
     const previousTrigger = emojiTriggerRef.current;
     const unchanged = Boolean(previousTrigger) === Boolean(nextTrigger)
       && String(previousTrigger?.query || '') === String(nextTrigger?.query || '')
@@ -465,7 +473,7 @@ const ChatComposer = memo(function ChatComposer({
       && Number(previousTrigger?.end ?? -1) === Number(nextTrigger?.end ?? -1);
     emojiTriggerRef.current = nextTrigger;
     if (!unchanged) setEmojiTrigger(nextTrigger);
-  }, []);
+  }, [isAiConversation]);
 
   // Оба триггера читают одну и ту же позицию caret — обновляются вместе
   // на каждом событии textarea, чтобы не расходиться при любом вводе.
@@ -518,11 +526,12 @@ const ChatComposer = memo(function ChatComposer({
   const mentionOpen = Boolean(mentionTrigger) && (mentionOptions.length > 0 || mentionLoading);
   // Д2-4 (раздел 29, п.3): служебной подсказки «Enter — отправить…» нет — строка
   // статуса появляется только с контекстной подсказкой или счётчиком лимита.
+  const plainEmojiHint = emojiTrigger?.exactOnly && emojiListState?.visible;
   const composerHintText = messageLengthOverLimit
     ? 'Слишком длинное сообщение'
     : mentionOpen
     ? '↑↓ — выбор · Enter — упомянуть · Esc — закрыть'
-    : emojiListState?.visible
+    : emojiListState?.visible && !plainEmojiHint
     ? '↑↓ — выбор · Enter — вставить эмодзи · Esc — закрыть'
     : editingMessage ? 'Enter — сохранить · Esc — отменить' : '';
 
@@ -548,14 +557,15 @@ const ChatComposer = memo(function ChatComposer({
     }
   }, [messageText, closeMentions, closeEmojiSuggestions]);
 
-  // После отправки стикера из подсказок поле чистится только если в нём
-  // был один эмодзи-токен — как в Telegram Desktop.
   const handleStickerSuggestionSent = useCallback(() => {
-    const token = getTrailingEmojiToken(messageText);
-    if (token && String(messageText || '').trim() === token) {
+    const current = stickerDraftRef.current;
+    // A slow send must not clear a draft typed while the request was pending.
+    if (stickerEmojiToken && String(messageText || '').trim() === stickerEmojiToken
+      && current.messageText === messageText && current.activeConversationId === activeConversationId
+      && current.currentUserId === currentUserId) {
       onMessageTextChange?.('');
     }
-  }, [messageText, onMessageTextChange]);
+  }, [activeConversationId, currentUserId, messageText, onMessageTextChange, stickerEmojiToken]);
   useEffect(() => {
     if (!mentionOpen) return;
     document.getElementById(`${mentionListId}-${activeMentionIndex}`)?.scrollIntoView?.({ block: 'nearest' });
@@ -609,7 +619,7 @@ const ChatComposer = memo(function ChatComposer({
     const emoji = typeof entry === 'string' ? entry : entry?.emoji;
     if (!trigger || !emoji) return;
     const currentValue = String(messageText || '');
-    const insertText = `${emoji} `;
+    const insertText = trigger.exactOnly ? emoji : `${emoji} `;
     const nextValue = `${currentValue.slice(0, trigger.start)}${insertText}${currentValue.slice(trigger.end)}`;
     const nextCaret = trigger.start + insertText.length;
     onMessageTextChange?.(nextValue);
@@ -1075,31 +1085,63 @@ const ChatComposer = memo(function ChatComposer({
           </Box>
         ) : null}
 
+        {isAiConversation && (
+          <ChatStickerSuggestions
+            key={activeConversationId || 'no-conversation'}
+            ref={stickerSuggestionsRef}
+            theme={theme}
+            ui={ui}
+            compactMobile={compactMobile}
+            matchedEmoji={stickerEmojiToken}
+            onSendSticker={onSendSticker}
+            currentUserId={currentUserId}
+            onStickerSent={handleStickerSuggestionSent}
+            pickerOpen={emojiPickerOpen || mobileEmojiPickerOpen}
+          />
+        )}
+      </Box>
+
+      <Box sx={{ position: 'relative' }}>
         <ChatEmojiSuggestions
           key={`emoji-suggestions-${activeConversationId || 'no-conversation'}`}
           ref={emojiSuggestionsRef}
           theme={theme}
           ui={ui}
           compactMobile={compactMobile}
-          emojiTrigger={emojiTrigger}
+          emojiTrigger={emojiTrigger?.exactOnly && (voiceRecording || mobileEmojiPickerOpen || emojiPickerOpen)
+            ? null
+            : emojiTrigger}
           onPickEmoji={insertEmojiSuggestion}
           listId={emojiSuggestionListId}
           onStateChange={handleEmojiListStateChange}
         />
-
-        <ChatStickerSuggestions
-          key={activeConversationId || 'no-conversation'}
-          ref={stickerSuggestionsRef}
-          theme={theme}
-          ui={ui}
-          compactMobile={compactMobile}
-          emojiToken={stickerEmojiToken}
-          onSendSticker={onSendSticker}
-          currentUserId={currentUserId}
-          onStickerSent={handleStickerSuggestionSent}
-          pickerOpen={emojiPickerOpen || mobileEmojiPickerOpen}
-        />
-      </Box>
+        {plainEmojiHint ? (
+          <span className="visually-hidden" id={`${emojiSuggestionListId}-hint`}>
+            Стрелки — выбор, Tab — вставить эмодзи, Esc — закрыть
+          </span>
+        ) : null}
+        {stickerListState && (
+          <span className="visually-hidden" id={stickerListState.hintId}>
+            Стрелка вверх — выбрать стикер, стрелки — перемещение, Enter — отправить, Esc — закрыть
+          </span>
+        )}
+        {!isAiConversation && (
+          <ChatStickerSuggestions
+            key={`stickers-${activeConversationId}-${currentUserId}`}
+            ref={stickerSuggestionsRef}
+            theme={theme}
+            ui={ui}
+            compactMobile={compactMobile}
+            floating
+            listId={stickerSuggestionListId}
+            onStateChange={setStickerListState}
+            matchedEmoji={editingMessage || voiceRecording ? '' : stickerEmojiToken}
+            onSendSticker={onSendSticker}
+            currentUserId={currentUserId}
+            onStickerSent={handleStickerSuggestionSent}
+            pickerOpen={emojiPickerOpen || mobileEmojiPickerOpen}
+          />
+        )}
 
         <Box
           data-testid="chat-composer-capsule"
@@ -1231,14 +1273,19 @@ const ChatComposer = memo(function ChatComposer({
                     maxRows={compactMobile ? 6 : 12}
                     aria-label="Сообщение"
                     aria-autocomplete="list"
-                    aria-expanded={mentionOpen || Boolean(emojiListState?.visible)}
-                    aria-controls={mentionOpen ? mentionListId : emojiListState?.visible ? emojiSuggestionListId : undefined}
+                    aria-expanded={mentionOpen || Boolean(emojiListState?.visible || stickerListState)}
+                    aria-controls={mentionOpen
+                      ? mentionListId
+                      : emojiListState?.visible ? emojiSuggestionListId : stickerListState?.listId}
                     aria-activedescendant={mentionOpen && mentionOptions.length
                       ? `${mentionListId}-${Math.min(activeMentionIndex, mentionOptions.length - 1)}`
-                      : emojiListState?.visible && emojiListState.count > 0
+                      : emojiListState?.visible && emojiListState.activeIndex >= 0
                         ? `${emojiSuggestionListId}-${Math.min(emojiListState.activeIndex, emojiListState.count - 1)}`
-                        : undefined}
-                    aria-describedby={!compactMobile && !voiceRecording && composerHintText ? composerHintId : undefined}
+                        : stickerListState?.activeId}
+                    aria-describedby={plainEmojiHint
+                      ? `${emojiSuggestionListId}-hint`
+                      : stickerListState?.hintId
+                        || (!compactMobile && !voiceRecording && composerHintText ? composerHintId : undefined)}
                     enterKeyHint={compactMobile ? 'enter' : 'send'}
                     placeholder={editingMessage ? 'Измените сообщение…' : replyMessage ? 'Ваш ответ…' : isAiConversation ? 'Спросите ассистента…' : 'Напишите сообщение…'}
                     value={messageText}
@@ -1420,6 +1467,8 @@ const ChatComposer = memo(function ChatComposer({
               </Tooltip>
             )}
         </Box>
+
+      </Box>
 
       <Box sx={{ width: '100%', px: { xs: compactMobile ? 0.6 : 0.75, md: 1 } }}>
         {!compactMobile && !voiceRecording && (composerHintText || showMessageCounter) ? (

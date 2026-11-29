@@ -76,7 +76,7 @@ const renderStrip = (props = {}) => {
         ref={ref}
         theme={theme}
         ui={ui}
-        emojiToken="😂"
+        matchedEmoji="😂"
         onSendSticker={vi.fn().mockResolvedValue(true)}
         onStickerSent={vi.fn()}
         {...props}
@@ -169,7 +169,7 @@ describe('ChatStickerSuggestions', () => {
           ref={ref}
           theme={theme}
           ui={ui}
-          emojiToken="😂"
+          matchedEmoji="😂"
           onSendSticker={vi.fn().mockResolvedValue(true)}
         />
       </ThemeProvider>,
@@ -190,7 +190,7 @@ describe('ChatStickerSuggestions', () => {
           ref={ref}
           theme={theme}
           ui={ui}
-          emojiToken="😂"
+          matchedEmoji="😂"
           onSendSticker={onSendSticker}
         />
       </ThemeProvider>,
@@ -228,7 +228,7 @@ describe('ChatStickerSuggestions', () => {
           ref={ref}
           theme={theme}
           ui={ui}
-          emojiToken="😂"
+          matchedEmoji="😂"
           onSendSticker={vi.fn().mockResolvedValue(true)}
         />
       </ThemeProvider>,
@@ -249,7 +249,7 @@ describe('ChatStickerSuggestions', () => {
           ref={ref}
           theme={theme}
           ui={ui}
-          emojiToken="😂"
+          matchedEmoji="😂"
           onSendSticker={vi.fn().mockResolvedValue(true)}
         />
       </ThemeProvider>,
@@ -261,7 +261,7 @@ describe('ChatStickerSuggestions', () => {
           ref={ref}
           theme={theme}
           ui={ui}
-          emojiToken="👍"
+          matchedEmoji="👍"
           onSendSticker={vi.fn().mockResolvedValue(true)}
         />
       </ThemeProvider>,

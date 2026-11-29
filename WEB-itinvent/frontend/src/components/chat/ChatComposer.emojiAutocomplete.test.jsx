@@ -6,7 +6,7 @@
 // гонка «Enter отправляет сообщение вместо вставки», потеря caret после
 // вставки, конфликт с потоком упоминаний.
 import React, { useRef, useState } from 'react';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { ThemeProvider, createTheme } from '@mui/material/styles';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import ChatComposer from './ChatComposer';
@@ -19,6 +19,21 @@ import {
 vi.mock('emoji-picker-react', () => ({ default: () => null }));
 const agentAccessState = vi.hoisted(() => ({ current: { allowed: true, loading: false, error: false } }));
 vi.mock('./useAiAgentAccess', () => ({ default: () => agentAccessState.current }));
+vi.mock('../../api/chatStickers', async (importOriginal) => ({
+  ...await importOriginal(),
+  chatStickersAPI: {
+    listPacks: async () => ({
+      items: [{
+        id: 'test-pack',
+        short_name: 'TestPack',
+        title: 'Test pack',
+        stickers: [{ id: 'test-heart', emoji: '❤️', format: 'static' }],
+      }],
+    }),
+    listFavorites: async () => ({ items: [] }),
+    listRecentStickers: async () => ({ items: [], version: 0 }),
+  },
+}));
 
 const theme = createTheme();
 const candidates = [{ id: 1, full_name: 'Анна Иванова', username: 'anna' }, { id: 2, full_name: 'Борис Петров', username: 'boris' }];
@@ -188,5 +203,84 @@ describe('composer emoji autocomplete on :keyword', () => {
     expect(emojiListbox()).toBeInTheDocument();
     rerender(<Fixture activeConversationId="another-chat" />);
     expect(emojiListbox()).not.toBeInTheDocument();
+  });
+});
+
+describe('composer emoji suggestions for a plain word', () => {
+  it('suggests hearts for "сердце" and replaces the word when chosen', () => {
+    render(<Fixture />);
+    typeQuery('сердце');
+    const heart = screen.getByRole('option', { name: 'алое сердце' });
+    expect(emojiListbox()).toHaveAttribute('aria-orientation', 'horizontal');
+    fireEvent.click(heart);
+    expect(input()).toHaveValue('❤️');
+    expect(emojiListbox()).not.toBeInTheDocument();
+  });
+
+  it('lets Enter send a plain word unless the user selects a suggestion', () => {
+    const send = vi.fn();
+    render(<Fixture onComposerKeyDown={send} />);
+    typeQuery('heart');
+    expect(emojiListbox()).toBeInTheDocument();
+    expect(input()).not.toHaveAttribute('aria-activedescendant');
+    fireEvent.keyDown(input(), { key: 'Enter' });
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(input()).toHaveValue('heart');
+    fireEvent.keyDown(input(), { key: 'ArrowRight' });
+    expect(screen.getByRole('option', { selected: true })).toBeInTheDocument();
+    fireEvent.keyDown(input(), { key: 'Enter' });
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(input()).not.toHaveValue('heart');
+  });
+
+  it.each(['сердц', 'моё сердце', 'сердце ', 'https://heart'])('does not suggest for %j', (value) => {
+    render(<Fixture />);
+    typeQuery(value);
+    expect(emojiListbox()).not.toBeInTheDocument();
+  });
+
+  it('does not add plain-word suggestions to AI Chat', () => {
+    render(<Fixture isAiConversation />);
+    typeQuery('сердце');
+    expect(emojiListbox()).not.toBeInTheDocument();
+  });
+});
+
+describe('composer sticker suggestions', () => {
+  it('offers a sticker after picking a heart, sends it, and clears the emoji', async () => {
+    const send = vi.fn().mockResolvedValue(true);
+    render(<Fixture currentUserId={836} onSendSticker={send} />);
+    typeQuery('сердце');
+    fireEvent.click(screen.getByRole('option', { name: 'алое сердце' }));
+    const popup = await screen.findByRole('listbox', { name: 'Подходящие стикеры' });
+    expect(input()).toHaveAttribute('aria-controls', popup.id);
+    fireEvent.keyDown(input(), { key: 'ArrowUp' });
+    const choice = screen.getByRole('option', { selected: true });
+    expect(input()).toHaveAttribute('aria-activedescendant', choice.id);
+    fireEvent.keyDown(input(), { key: 'Enter' });
+    expect(send).toHaveBeenCalledWith(expect.objectContaining({ id: 'test-heart' }));
+    await waitFor(() => expect(input()).toHaveValue(''));
+  });
+
+  it('closes the suggestions when the draft stops being a single emoji', async () => {
+    render(<Fixture currentUserId={837} onSendSticker={vi.fn()} />);
+    typeQuery('❤️');
+    await screen.findByRole('listbox', { name: 'Подходящие стикеры' });
+    for (const text of ['спасибо ❤️', '❤️❤️', '❤️ ']) {
+      typeQuery(text);
+      expect(screen.queryByRole('listbox', { name: 'Подходящие стикеры' })).not.toBeInTheDocument();
+    }
+  });
+
+  it('preserves text entered while the sticker is being sent', async () => {
+    let finish;
+    const send = vi.fn(() => new Promise((resolve) => { finish = resolve; }));
+    render(<Fixture currentUserId={838} onSendSticker={send} />);
+    typeQuery('❤️');
+    await screen.findByRole('listbox', { name: 'Подходящие стикеры' });
+    fireEvent.click(screen.getByRole('option'));
+    typeQuery('новый черновик');
+    await act(async () => finish(true));
+    expect(input()).toHaveValue('новый черновик');
   });
 });

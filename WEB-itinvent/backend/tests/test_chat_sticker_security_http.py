@@ -634,6 +634,7 @@ def test_new_sticker_endpoints_require_authentication(sticker_env):
 
     assert anonymous.get("/chat/stickers/favorites").status_code == 401
     assert anonymous.get("/chat/stickers/recent").status_code == 401
+    assert anonymous.get("/chat/stickers/search", params={"q": "smile"}).status_code == 401
     assert anonymous.put("/chat/stickers/favorites/st-1").status_code == 401
     assert anonymous.delete("/chat/stickers/favorites/st-1").status_code == 401
     assert anonymous.put("/chat/stickers/recent", json={"sticker_ids": []}).status_code == 401
@@ -641,6 +642,120 @@ def test_new_sticker_endpoints_require_authentication(sticker_env):
     # Note: a chat-permissionless account cannot exist — every effective
     # permission set includes the viewer baseline with chat.read/chat.write
     # (authorization_service.get_effective_permissions), so 401 covers auth here.
+
+
+def test_search_pages_only_include_installed_stickers_and_scoped_urls(sticker_env):
+    for pack_id, title, stickers, users in [
+        ("public-a", "Shared A", ["a1", "a2"], [1]),
+        ("private-b", "Private B", ["b1"], [2]),
+        ("uninstalled", "Uninstalled pack", ["c1"], []),
+    ]:
+        _seed_pack(
+            storage_root=sticker_env.storage_root, pack_id=pack_id, short_name=pack_id,
+            title=title, sticker_ids=stickers, install_for=users,
+        )
+    (sticker_env.storage_root / "public-a" / "a1.preview").write_bytes(b"test preview")
+    client = sticker_env.client
+
+    first = client.get("/chat/stickers/search", params={"q": "🙂", "limit": 1, "user_id": 2})
+    assert first.status_code == 200
+    assert first.headers["cache-control"] == "private, no-store"
+    assert first.json()["next_offset"] == 1
+    item, = first.json()["items"]
+    assert item["id"] == "a1"
+    assert item["pack_short_name"] == "public-a"
+    assert item["pack_title"] == "Shared A"
+    assert item["file_url"] == "/api/v1/chat/stickers/a1/file"
+    assert item["preview_url"] == "/api/v1/chat/stickers/a1/preview"
+    assert client.get("/chat/stickers/a1/preview").status_code == 200
+    assert "telegram_file_id" not in item
+    assert "storage_name" not in item
+    second = client.get("/chat/stickers/search", params={"q": "🙂", "offset": 1, "limit": 1})
+    assert [item["id"] for item in second.json()["items"]] == ["a2"]
+    assert second.json()["next_offset"] is None
+
+    sticker_env.set_user(2)
+    result = client.get("/chat/stickers/search", params={"q": "🙂"})
+    assert [item["id"] for item in result.json()["items"]] == ["b1"]
+    assert client.get("/chat/stickers/a1/file").status_code == 404
+    assert client.get("/chat/stickers/a1/preview").status_code == 404
+    assert client.get("/chat/stickers/c1/file").status_code == 404
+    assert client.get("/chat/stickers/search", params={"q": "Uninstalled"}).json()["items"] == []
+
+    sticker_env.set_user(1)
+    assert client.delete("/chat/sticker-packs/public-a").status_code == 200
+    assert client.get("/chat/stickers/search", params={"q": "🙂"}).json() == {"items": [], "next_offset": None}
+    assert client.get("/chat/stickers/a1/file").status_code == 404
+
+
+def test_search_supports_cldr_keywords_russian_pack_titles_and_input_limits(sticker_env):
+    _seed_pack(
+        storage_root=sticker_env.storage_root, pack_id="test-pack", short_name="test_pack",
+        title="ЗВЕРИ", sticker_ids=["cat", "heart"], install_for=[1],
+    )
+    with chat_db_module.chat_write_session() as session:
+        session.get(chat_models.ChatSticker, "cat").emoji = "\U0001f408"
+        session.get(chat_models.ChatSticker, "heart").emoji = "\u2764\ufe0f"
+
+    def search(**params):
+        return sticker_env.client.get("/chat/stickers/search", params=params)
+
+    for query, expected in [
+        (" CAT ", ["cat"]), ("кот", ["cat"]), ("\u2764", ["heart"]),
+        ("звЕри", ["cat", "heart"]), ("%", []),
+    ]:
+        response = search(q=query)
+        assert response.status_code == 200
+        assert [item["id"] for item in response.json()["items"]] == expected
+
+    for params in ({}, {"q": "  "}, {"q": "a" * 65}, {"q": "cat", "offset": 5001}, {"q": "cat", "limit": 61}):
+        assert search(**params).status_code == 422
+
+
+def test_search_keeps_curated_keywords_and_matches_composite_tags(sticker_env):
+    _seed_pack(
+        storage_root=sticker_env.storage_root, pack_id="test-pack", short_name="test_pack",
+        title="Neutral", sticker_ids=["laugh", "composite"], install_for=[1],
+    )
+    with chat_db_module.chat_write_session() as session:
+        session.get(chat_models.ChatSticker, "laugh").emoji = "\U0001f602"
+        session.get(chat_models.ChatSticker, "composite").emoji = "\U0001f989\U0001f9ea"
+
+    for query, expected in [
+        ("хаха", ["laugh"]), ("сова", ["composite"]),
+        ("пробирка", ["composite"]), ("сова пробирка", ["composite"]),
+    ]:
+        response = sticker_env.client.get("/chat/stickers/search", params={"q": query})
+        assert response.status_code == 200
+        assert [item["id"] for item in response.json()["items"]] == expected
+
+
+def test_search_matches_any_emoji_in_query(sticker_env):
+    _seed_pack(
+        storage_root=sticker_env.storage_root, pack_id="test-pack", short_name="test_pack",
+        title="Neutral", sticker_ids=["cat", "duck", "laugh", "keycap"], install_for=[1],
+    )
+    with chat_db_module.chat_write_session() as session:
+        session.get(chat_models.ChatSticker, "cat").emoji = "\U0001f408"
+        session.get(chat_models.ChatSticker, "duck").emoji = "\U0001f986"
+        session.get(chat_models.ChatSticker, "laugh").emoji = "\U0001f602"
+        session.get(chat_models.ChatSticker, "keycap").emoji = "1\ufe0f\u20e3"
+
+    for query, expected in [
+        ("🐈 🦆", ["cat", "duck"]), ("🐈🦆", ["cat", "duck"]),
+        ("🐈 хаха", ["cat", "laugh"]), ("1️⃣🐈", ["cat", "keycap"]),
+    ]:
+        response = sticker_env.client.get("/chat/stickers/search", params={"q": query})
+        assert response.status_code == 200
+        assert [item["id"] for item in response.json()["items"]] == expected
+
+
+def test_sticker_search_requires_chat_read(sticker_env, monkeypatch):
+    # The deployed role baseline currently includes chat.read. Exercise the
+    # real permission dependency with a policy that denies that permission.
+    monkeypatch.setattr(deps.authorization_service, "has_permission", lambda *args, **kwargs: False)
+    sticker_env.set_user(3)
+    assert sticker_env.client.get("/chat/stickers/search", params={"q": "cat"}).status_code == 403
 
 
 def _alembic_config(url: str, scope: str = "chat"):
@@ -734,8 +849,10 @@ def test_recents_sync_state_migration_upgrade_and_downgrade(tmp_path):
     engine.dispose()
 
 
-def test_sticker_favorites_revision_is_the_single_head_descendant():
+def test_sticker_revisions_are_reachable_from_the_single_head():
     cfg = _alembic_config("sqlite:///unused.db")
     script = ScriptDirectory.from_config(cfg)
     heads = script.get_heads()
-    assert heads == ["20261125_0182"], heads
+    assert len(heads) == 1, heads
+    revisions = {item.revision for item in script.iterate_revisions(heads[0], "base")}
+    assert {"20261124_0180", "20261124_0181", "20261125_0182"} <= revisions

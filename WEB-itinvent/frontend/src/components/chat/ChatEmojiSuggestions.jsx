@@ -1,5 +1,5 @@
-// Вертикальный список автоподсказки эмодзи по `:keyword` над композером
-// (Telegram Desktop parity, issue #82). Данные — полный CLDR индекс
+// Подсказки эмодзи над композером: список по `:keyword` или компактный
+// ряд по точному слову. Данные — полный CLDR индекс
 // (lib/chat/emojiKeywordIndex): lazy-чанк грузится по первому триггеру,
 // подписка на версию перерисовывает список, когда индекс готов.
 // Клавиатура идёт из композера через imperative handleComposerKey —
@@ -27,6 +27,7 @@ import {
 import ChatEmojiImage from './ChatEmoji';
 
 const SUGGESTION_LIMIT = 8;
+const PLAIN_SUGGESTION_LIMIT = 6;
 // Esc прячет список только для текущего ключа триггера: новая буква
 // в запросе перевооружает подсказку — как в Telegram Desktop.
 const dismissKeyOf = (trigger) => (
@@ -58,6 +59,7 @@ const ChatEmojiSuggestions = memo(forwardRef(function ChatEmojiSuggestions({
   }, []);
 
   const query = String(emojiTrigger?.query || '');
+  const exactOnly = Boolean(emojiTrigger?.exactOnly);
   const triggerActive = Boolean(emojiTrigger) && query.length > 0;
 
   // Первый триггер догружает чанк словаря. Повторные вызовы — дешёвый
@@ -72,8 +74,10 @@ const ChatEmojiSuggestions = memo(forwardRef(function ChatEmojiSuggestions({
     // indexVersion входит в зависимости осознанно: индекс приходит
     // поздно, и выдача пересчитывается без новых keystroke пользователя.
     void indexVersion;
-    return searchEmojiKeywords(peekEmojiKeywordIndex(), query, SUGGESTION_LIMIT);
-  }, [triggerActive, query, indexVersion]);
+    return searchEmojiKeywords(
+      peekEmojiKeywordIndex(), query, exactOnly ? PLAIN_SUGGESTION_LIMIT : SUGGESTION_LIMIT, { exactOnly },
+    );
+  }, [triggerActive, query, indexVersion, exactOnly]);
 
   const [activeIndex, setActiveIndex] = useState(0);
   const [dismissedKey, setDismissedKey] = useState('');
@@ -81,8 +85,8 @@ const ChatEmojiSuggestions = memo(forwardRef(function ChatEmojiSuggestions({
 
   const dismissKey = dismissKeyOf(emojiTrigger);
   useEffect(() => {
-    setActiveIndex(0);
-  }, [dismissKey]);
+    setActiveIndex(exactOnly ? -1 : 0);
+  }, [dismissKey, exactOnly]);
 
   const visible = triggerActive && results.length > 0 && dismissedKey !== dismissKey;
   const visibleRef = useRef(false);
@@ -103,7 +107,7 @@ const ChatEmojiSuggestions = memo(forwardRef(function ChatEmojiSuggestions({
   useEffect(() => {
     if (typeof onStateChange !== 'function') return undefined;
     onStateChange(visible
-      ? { visible: true, activeIndex: Math.max(0, Math.min(activeIndex, results.length - 1)), count: results.length }
+      ? { visible: true, activeIndex: Math.min(activeIndex, results.length - 1), count: results.length }
       : null);
     return undefined;
   }, [visible, activeIndex, results.length, onStateChange]);
@@ -119,6 +123,7 @@ const ChatEmojiSuggestions = memo(forwardRef(function ChatEmojiSuggestions({
   useImperativeHandle(ref, () => ({
     handleComposerKey: (event) => {
       if (!visibleRef.current) return false;
+      if (event.shiftKey || event.ctrlKey || event.metaKey || event.altKey) return false;
       const count = resultsRef.current.length;
       if (event.key === 'Escape') {
         event.preventDefault();
@@ -127,18 +132,19 @@ const ChatEmojiSuggestions = memo(forwardRef(function ChatEmojiSuggestions({
         return true;
       }
       if (count === 0) return false;
-      if (event.key === 'ArrowDown') {
+      if (event.key === 'ArrowDown' || (triggerRef.current?.exactOnly && event.key === 'ArrowRight')) {
         event.preventDefault();
         setActiveIndex((current) => (current + 1) % count);
         return true;
       }
-      if (event.key === 'ArrowUp') {
+      if (event.key === 'ArrowUp' || (triggerRef.current?.exactOnly && event.key === 'ArrowLeft')) {
+        if (activeIndexRef.current < 0) return false;
         event.preventDefault();
         setActiveIndex((current) => (current - 1 + count) % count);
         return true;
       }
-      if ((event.key === 'Enter' || event.key === 'Tab')
-        && !event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey) {
+      if (event.key === 'Enter' || event.key === 'Tab') {
+        if (event.key === 'Enter' && activeIndexRef.current < 0) return false;
         event.preventDefault();
         pickSuggestionRef.current(resultsRef.current[Math.max(0, Math.min(activeIndexRef.current, count - 1))]);
         return true;
@@ -154,7 +160,7 @@ const ChatEmojiSuggestions = memo(forwardRef(function ChatEmojiSuggestions({
     if (!visible) return;
     listRef.current
       ?.querySelector('[data-suggestion-active="true"]')
-      ?.scrollIntoView?.({ block: 'nearest' });
+      ?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
   }, [activeIndex, visible]);
 
   if (!visible) return null;
@@ -162,7 +168,7 @@ const ChatEmojiSuggestions = memo(forwardRef(function ChatEmojiSuggestions({
   const accent = ui.accentText || theme.palette.primary.main;
   const composerPrimaryText = ui.textPrimary || theme.palette.text.primary;
   const composerAuxColor = ui.textSecondary || theme.palette.text.secondary;
-  const clampedActiveIndex = Math.max(0, Math.min(activeIndex, results.length - 1));
+  const clampedActiveIndex = Math.min(activeIndex, results.length - 1);
 
   return (
     <Box
@@ -171,11 +177,26 @@ const ChatEmojiSuggestions = memo(forwardRef(function ChatEmojiSuggestions({
       id={listId}
       role="listbox"
       aria-label="Подсказки эмодзи"
+      aria-orientation={exactOnly ? 'horizontal' : undefined}
       sx={{
-        mt: compactMobile ? 0.8 : 1,
-        mb: 0.75,
-        overflowY: 'auto',
-        maxHeight: 'min(280px, 34dvh)',
+        ...(exactOnly ? {
+          position: 'absolute',
+          bottom: 'calc(100% + 4px)',
+          insetInlineStart: '12px',
+          zIndex: 1,
+          display: 'flex',
+          maxWidth: 'calc(100% - 24px)',
+          p: 0.5,
+          overflowY: 'hidden',
+          overflowX: 'auto',
+          overscrollBehaviorX: 'contain',
+        } : {
+          mt: compactMobile ? 0.8 : 1,
+          mb: 0.75,
+          mx: { xs: compactMobile ? 0.6 : 0.75, md: 1 },
+          maxHeight: 'min(280px, 34dvh)',
+          overflowY: 'auto',
+        }),
         overscrollBehavior: 'contain',
         borderRadius: compactMobile ? 3 : 2,
         border: `1px solid ${ui.borderSoft || theme.palette.divider}`,
@@ -194,28 +215,32 @@ const ChatEmojiSuggestions = memo(forwardRef(function ChatEmojiSuggestions({
             type="button"
             role="option"
             aria-selected={selected}
+            aria-label={exactOnly ? entry.label || entry.emoji : undefined}
             data-suggestion-active={selected ? 'true' : undefined}
             data-testid={`chat-emoji-suggestion-${index}`}
             id={listId ? `${listId}-${index}` : undefined}
             tabIndex={-1}
             onMouseDown={(event) => event.preventDefault()}
             onPointerDown={(event) => {
-              if (!compactMobile) return;
+              if (!compactMobile || exactOnly) return;
               event.preventDefault();
               pickSuggestion(entry);
             }}
             onMouseEnter={() => setActiveIndex(index)}
             onClick={() => pickSuggestion(entry)}
             sx={{
-              width: '100%',
-              minHeight: compactMobile ? 44 : 36,
-              px: 1.1,
-              py: 0.4,
+              width: exactOnly ? (compactMobile ? 44 : 40) : '100%',
+              minHeight: compactMobile ? 44 : exactOnly ? 40 : 36,
+              flexShrink: 0,
+              px: exactOnly ? 0 : 1.1,
+              py: exactOnly ? 0 : 0.4,
               border: 'none',
+              borderRadius: exactOnly ? 1.25 : undefined,
               bgcolor: selected ? alpha(accent, 0.13) : 'transparent',
               color: composerPrimaryText,
               display: 'flex',
               alignItems: 'center',
+              justifyContent: exactOnly ? 'center' : undefined,
               gap: 1,
               textAlign: 'left',
               cursor: 'pointer',
@@ -227,12 +252,12 @@ const ChatEmojiSuggestions = memo(forwardRef(function ChatEmojiSuggestions({
             <Box sx={{ width: 24, height: 24, flexShrink: 0, display: 'grid', placeItems: 'center' }}>
               <ChatEmojiImage emoji={entry.emoji} size={22} />
             </Box>
-            <Typography noWrap sx={{ flexShrink: 0, fontSize: compactMobile ? 14.5 : 13.5, fontWeight: 700, lineHeight: 1.2 }}>
+            {!exactOnly && <Typography noWrap sx={{ flexShrink: 0, fontSize: compactMobile ? 14.5 : 13.5, fontWeight: 700, lineHeight: 1.2 }}>
               {entry.label || entry.emoji}
-            </Typography>
-            <Typography noWrap sx={{ minWidth: 0, flex: 1, fontSize: compactMobile ? 13 : 12, lineHeight: 1.25, color: composerAuxColor }}>
+            </Typography>}
+            {!exactOnly && <Typography noWrap sx={{ minWidth: 0, flex: 1, fontSize: compactMobile ? 13 : 12, lineHeight: 1.25, color: composerAuxColor }}>
               :{entry.keyword}
-            </Typography>
+            </Typography>}
           </Box>
         );
       })}
