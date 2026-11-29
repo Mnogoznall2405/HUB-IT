@@ -968,7 +968,14 @@ if _args.resume == "1" and (out_path.exists() or budget_ledger_path.exists()):
         if not _prev_fingerprint or _prev_fingerprint != _current_fingerprint:
             raise SystemExit("[resume] REFUSED: effective configuration fingerprint mismatch — results would mix versions")
         else:
-            for _e in (_prev.get("scenarios") or []):
+            _prev_entries = []
+            _prev_entry_ids = set()
+            for _e in list(_prev.get("scenarios") or []) + list(_prev.get("resume_checkpoint") or []):
+                if not isinstance(_e, dict) or not _e.get("id") or _e.get("id") in _prev_entry_ids:
+                    continue
+                _prev_entry_ids.add(_e.get("id"))
+                _prev_entries.append(_e)
+            for _e in _prev_entries:
                 if (
                     _e.get("outcome") in ("completed", "degraded")
                     and (_e.get("answer") or {}).get("body")
@@ -1023,6 +1030,16 @@ if _args.resume == "1" and (out_path.exists() or budget_ledger_path.exists()):
         raise SystemExit(f"[resume] REFUSED: failed to load previous artifact: {_exc}")
 
 _consecutive_provider_failures = 0
+
+if _reusable:
+    # Crash-proof resume lineage: keep a checkpoint copy in the initial artifact
+    # until the normal scenario rows have been rebuilt. If the process dies in
+    # that narrow window, the next resume can still recover completed entries.
+    results["resume_checkpoint"] = [
+        _reusable[scenario["id"]]
+        for scenario in scenarios
+        if scenario.get("id") in _reusable
+    ]
 
 # Persist initial zeroed budget accounting and an initial artifact before the
 # first paid attempt so a crash cannot look like a fresh zero-spend run.
@@ -1593,5 +1610,6 @@ agg["quality"] = {
 if results.get("aborted"):
     agg["aborted"] = results["aborted"]
 results["aggregate"] = agg
+results.pop("resume_checkpoint", None)
 _dump()
 print(json.dumps({"aggregate": agg, "out": str(out_path)}, ensure_ascii=False, indent=2))

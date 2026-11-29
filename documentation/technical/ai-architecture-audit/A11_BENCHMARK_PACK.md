@@ -9,7 +9,7 @@
 | `a9-artifacts/bench_intel_corpus.json` | frozen corpus, 205 сценариев: dev 140, holdout 65 | `0fb9a10337585f13afa0635095a3f20e932f1aa20c2bc245489c42c777658841` |
 | `a9-artifacts/bench_seed.py` | синтетический contour: users, directory, tasks, KB, announcements, files | `493900202b2618ae442a69220d8efb03f45256dc37ed221ee979958d9c9c0c97` |
 | `a9-artifacts/bench_corpus_gen.py` | генератор/источник корпуса для аудита разметки | `75fea9e6d7e58ebcb78112fd3e813a4d4b93c8c19e7a5b85f3adb9f2e3307248` |
-| `a9-artifacts/a9_real_run.py` | real-provider end-to-end harness with budget guard integration | `c01e7a69d9557dc81ef827080cd7ff54f05b89f30fac39f7a3f715e336843140` |
+| `a9-artifacts/a9_real_run.py` | real-provider end-to-end harness with budget guard integration | `bdaecf666a925685af788f6830d427e4762474df7a8150729333c2d0fe41e973` |
 | `a9-artifacts/bench_budget.py` | deterministic conservative spending guard for paid benchmark calls | `8987133dd4080478a38b40efaca4c5c746c63942cb2c402d973d39da3a2ed593` |
 
 Важно: `meta.version` внутри corpus остаётся `a11-v12` по историческим причинам, но SHA256 файла совпадает с финальным hash `0fb9a1033758...`, который прежний отчёт называл corpus v13. Сам файл не редактируется только ради номера версии, чтобы не разрушить сравнимость hash.
