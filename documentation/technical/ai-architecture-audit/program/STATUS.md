@@ -16,18 +16,15 @@
 
 ## Последние подтверждённые проверки A11
 
-Последний полный exact-SHA runtime gate выполнялся на `cae317fd`. Последующие commits `48d830c7` и `9edb8dd4` ограничены benchmark harness/pack/tests и не изменяют runtime service, migration DDL или serialization implementation; тем не менее они не являются повторным exact-SHA runtime gate на `9edb8dd4`:
+Exact-SHA runtime gate повторён на текущем PR #105 head `9edb8dd4` против isolated disposable PostgreSQL 17.6:
 
-- PostgreSQL serialization gate на изолированном PostgreSQL 17.6: **23 passed** повторён на exact final SHA `cae317fd`, включая cross-process kill-after-claim recovery proof.
-- Migration rehearsal на изолированном PostgreSQL повторён на exact final SHA `cae317fd`: **PASS** (`scope=all`, `scope=app`, `scope=chat`, `0185 → 0186 → downgrade 0185 → re-upgrade`, prefix `a11migb6ffdf79d2`, 14.2s).
-- Focused post-review suite: **46 passed**.
-- AI regression suite после исправлений: **302 passed**.
-- Exact-SHA focused rerun на `cae317fd`: `test_ai_run_serialization_pg.py + test_e2e_ai_draft_reliability.py` — **71 passed**; characterization/streaming transport включён в этот результат.
-
+- Migration rehearsal: **PASS** (`scope=all`, `scope=app`, `scope=chat`, `0185 → 0186 → downgrade 0185 → re-upgrade`, prefix `a11migb2751b70cf`, 15.0s); scratch DBs созданы и удалены самим gate.
+- Combined focused serialization/reliability gate: **71 passed** (`test_ai_run_serialization_pg.py`: 23; `test_e2e_ai_draft_reliability.py`: 48) за 61.46s; scratch database `a11ser9edb8dd4` удалена после проверки.
+- Ранняя exact-SHA проверка на `cae317fd` остаётся историческим evidence, но текущие runtime gates выше относятся именно к `9edb8dd4`.
 
 ### Benchmark spending guard hardening на `9edb8dd4`
 
-- deterministic guard tests: **15 passed**;
+- deterministic guard tests: **16 passed**;
 - compile checks и `git diff --check`: PASS;
 - seed-only validation: **205 scenarios**, `provider_calls=0`, works without token caps and even with default `--jev 1` because no paid path starts;
 - paid run without explicit input/output caps: exit 1 refusal;
