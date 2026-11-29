@@ -1,5 +1,8 @@
 # HUB Assistant Program — STATUS
 
+> **29.11.2026: OpenCode-first / OC0–OC9.** [Основная директива](../AI_OPENCODE_INTEGRATION_ROADMAP.md). OpenCode — выбранное направление пилота, не production GO. Следующий шаг OC0/OC1/OC2: upstream pin, policy/Windows compatibility, isolation and embedded UI mock. .NET broker/document tools, server MCP и existing LLM gateway. Другие agent runtimes отложены; legacy сохраняется. PLANNED, runtime не изменён, Windows/security/resource savings не подтверждены. A11 blockers сохраняются.
+
+
 > **29.11.2026: DN0–DN7 / .NET Local Agent.** [Новая директива](../AI_DOTNET_LOCAL_AGENT_WORKSPACE.md): Python на рабочих станциях запрещён, даже в EXE; .NET/native только после проверки политики. DN0: уточнить серверный scope запрета, desktop stack, разрешённые runtime/deps. DN1: Windows security gate. DN3: .NET agent SDK bake-off. DN5: отдельный workspace «ИИ-агент» с общими API, предлагаемый UX. PLANNED; реализация, Windows proof и benchmarks ещё не выполнены. DF/HY/A11 сохраняются.
 
 
