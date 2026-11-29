@@ -17,6 +17,7 @@ PyMuPDF>=1.26.7
 pysnmp
 cryptography>=50.0.2
 exchangelib
+ldap3
 sqlalchemy
 alembic
 psycopg[binary]
