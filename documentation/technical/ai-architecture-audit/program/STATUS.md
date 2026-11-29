@@ -46,12 +46,12 @@ Commit `2d5b37c5`:
 
 ## Независимый A14 prototype — текущее доказательство
 
-Ветка `feat/a14-kb-fts-retrieval`, head `e098c207`, dependent on A11 `cae317fd`:
+Ветка `feat/a14-kb-fts-retrieval`, head `516abab1`, dependent on A11 `cae317fd`:
 
 - staged PostgreSQL retrieval: strict Russian FTS → exact identifier constraints → bounded Boolean Russian FTS coverage → pg_trgm per-token fallback; Python scanner остаётся fallback и используется для template candidates ради сохранения integer auto-send score contract;
 - ACL перенесён в SQL до `LIMIT` и повторно проверяется перед payload construction; omitted `current_user` fail-closed; department membership вычисляется один раз на retrieval;
 - feature flag `AI_KB_PG_HYBRID_FTS_ENABLED` default `0`: PostgreSQL path dark/off даже на PostgreSQL;
-- migration `20261129_0187` добавляет exact-expression indexes `ix_app_ai_kb_chunks_fts_russian` и `ix_app_ai_kb_chunks_trgm_lower`; rehearsal на final migration content PASS (`a14mig3c62b5035e`, 14.1s), включая downgrade/re-upgrade;
+- migration `20261129_0187` добавляет stored generated `search_vector`, `ix_app_ai_kb_chunks_search_vector_fts` и trigram index; rehearsal после review fixes PASS (`a14mig584711`), включая downgrade/re-upgrade; migration lock/rewrite cost remains release-gated;
 - expanded focused gate `test_kb_service_cache.py + test_address_book_service.py + test_ai_kb_retrieval.py + test_ai_kb_retrieval_pg.py + test_ai_new_tools.py`: **151 passed**;
 - fixed synthetic benchmark на 1007 rows/9 cases/9 repeats: PostgreSQL hybrid Hit@1/Hit@3 **1.0**, zero false-positive negative control, avg **20.108 ms**; Python fallback Hit@1/Hit@3 **0.75**, avg **28.493 ms**;
 - runtime plans используют FTS GIN index для strict (**0.781 ms**) и bounded Boolean coverage (**1.852 ms**); на 50k synthetic chunks exact regex и rare typo `%>` уже используют trigram GIN без sequential scan (**1.091/1.793 ms**), поэтому small-table seq scan признан planner-rational, а не дефектом;

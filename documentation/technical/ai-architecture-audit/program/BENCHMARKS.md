@@ -271,3 +271,7 @@ Results:
 
 **Limits:** uniform synthetic content distribution, one schema, warm local cache, no concurrency, no production data. Before enablement, repeat `EXPLAIN (ANALYZE, BUFFERS)` in an owner-approved production-like contour with realistic content distribution, table/index size, cache state, concurrency, and the production `pg_trgm.word_similarity_threshold` GUC.
 
+
+## B-013 — A14 stored-vector broad-query remediation
+
+Branch: `feat/a14-kb-fts-retrieval` head `516abab1`. Same-shape synthetic local PostgreSQL probe, 5,000 articles / 35,000 chunks, 96 mixed operations per level. Before: throughput 0.362/1.343/1.913 ops/s and p95 5849/5772/7991 ms at concurrency 1/4/8. After stored generated `search_vector` + plain `ts_rank`: throughput **5.172/18.554/51.438 ops/s**, p95 **504.522/515.820/528.472 ms**. Cost decomposition showed the original recomputed-vector `ts_rank_cd` shape averaged 1939 ms on 1,500 adversarially matched chunks versus 11.675 ms for stored vector + `ts_rank`. Quality gate on the fixed small corpus stayed Hit@1/Hit@3 1.0 with zero false positives. Limits: synthetic skewed corpus, no production data, ranking semantics intentionally changed and require representative quality acceptance; residual p95 tail is dominated by trigram/exact fallback paths; migration lock/space/write amplification remain unmeasured.
