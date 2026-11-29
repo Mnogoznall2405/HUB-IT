@@ -12,6 +12,8 @@ internal sealed class WindowsJobObject : IDisposable
         _handle = handle;
     }
 
+    internal SafeKernelHandle Handle => _handle;
+
     public static WindowsJobObject Create(AgentIsolationLimits limits)
     {
         ArgumentNullException.ThrowIfNull(limits);

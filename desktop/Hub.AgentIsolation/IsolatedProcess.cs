@@ -37,17 +37,52 @@ public sealed class IsolatedProcess : IDisposable
         ValidateOptions(options);
         var job = WindowsJobObject.Create(options.Limits);
         var environmentBlock = IntPtr.Zero;
+        var attributeList = IntPtr.Zero;
+        var jobListMemory = IntPtr.Zero;
+        var childPolicyMemory = IntPtr.Zero;
         SafeKernelHandle? processHandle = null;
         SafeKernelHandle? threadHandle = null;
         try
         {
             environmentBlock = BuildEnvironmentBlock(options.EnvironmentVariables);
-            var startupInfo = new StartupInfo
+            var attributeCount = 1u;
+            nuint attributeListSize = 0;
+            NativeMethods.InitializeProcThreadAttributeList(IntPtr.Zero, attributeCount, 0, ref attributeListSize);
+            if (attributeListSize == 0)
             {
-                cb = Marshal.SizeOf<StartupInfo>(),
+                throw new Win32Exception(Marshal.GetLastWin32Error(), "InitializeProcThreadAttributeList did not return a size.");
+            }
+
+            attributeList = Marshal.AllocHGlobal((nint)attributeListSize);
+            if (!NativeMethods.InitializeProcThreadAttributeList(attributeList, attributeCount, 0, ref attributeListSize))
+            {
+                throw new Win32Exception(Marshal.GetLastWin32Error(), "InitializeProcThreadAttributeList failed.");
+            }
+
+            jobListMemory = Marshal.AllocHGlobal(IntPtr.Size);
+            Marshal.WriteIntPtr(jobListMemory, job.Handle.DangerousGetHandle());
+            if (!NativeMethods.UpdateProcThreadAttribute(
+                    attributeList,
+                    0,
+                    NativeMethods.ProcThreadAttributeJobList,
+                    jobListMemory,
+                    (nuint)IntPtr.Size,
+                    IntPtr.Zero,
+                    IntPtr.Zero))
+            {
+                throw new Win32Exception(Marshal.GetLastWin32Error(), "UpdateProcThreadAttribute failed for the job list.");
+            }
+
+            var startupInfo = new StartupInfoEx
+            {
+                StartupInfo = new StartupInfo
+                {
+                    cb = Marshal.SizeOf<StartupInfoEx>(),
+                },
+                lpAttributeList = attributeList,
             };
             var commandLine = new StringBuilder(BuildCommandLine(options.ExecutablePath, options.Arguments));
-            var creationFlags = NativeMethods.CreateSuspended | NativeMethods.CreateUnicodeEnvironment | NativeMethods.CreateNoWindow;
+            var creationFlags = NativeMethods.CreateSuspended | NativeMethods.CreateUnicodeEnvironment | NativeMethods.CreateNoWindow | NativeMethods.ExtendedStartupInfoPresent;
             if (!NativeMethods.CreateProcessW(
                     null,
                     commandLine,
@@ -65,7 +100,16 @@ public sealed class IsolatedProcess : IDisposable
 
             processHandle = new SafeKernelHandle(processInformation.hProcess);
             threadHandle = new SafeKernelHandle(processInformation.hThread);
-            job.Assign(processHandle);
+            if (!NativeMethods.IsProcessInJob(processHandle, job.Handle, out var isInJob))
+            {
+                throw new Win32Exception(Marshal.GetLastWin32Error(), "IsProcessInJob failed.");
+            }
+
+            if (!isInJob)
+            {
+                throw new InvalidOperationException("The new process was not associated with its isolation job before startup.");
+            }
+
             if (NativeMethods.ResumeThread(threadHandle) < 0)
             {
                 throw new Win32Exception(Marshal.GetLastWin32Error(), "ResumeThread failed.");
@@ -93,6 +137,22 @@ public sealed class IsolatedProcess : IDisposable
             if (environmentBlock != IntPtr.Zero)
             {
                 Marshal.FreeHGlobal(environmentBlock);
+            }
+
+            if (jobListMemory != IntPtr.Zero)
+            {
+                Marshal.FreeHGlobal(jobListMemory);
+            }
+
+            if (childPolicyMemory != IntPtr.Zero)
+            {
+                Marshal.FreeHGlobal(childPolicyMemory);
+            }
+
+            if (attributeList != IntPtr.Zero)
+            {
+                NativeMethods.DeleteProcThreadAttributeList(attributeList);
+                Marshal.FreeHGlobal(attributeList);
             }
         }
     }

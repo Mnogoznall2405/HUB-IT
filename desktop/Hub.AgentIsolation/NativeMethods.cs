@@ -9,6 +9,7 @@ internal static class NativeMethods
     internal const uint CreateSuspended = 0x00000004;
     internal const uint CreateUnicodeEnvironment = 0x00000400;
     internal const uint CreateNoWindow = 0x08000000;
+    internal const uint ExtendedStartupInfoPresent = 0x00080000;
 
     internal const int JobObjectExtendedLimitInformation = 9;
     internal const int JobObjectBasicAccountingInformation = 1;
@@ -19,6 +20,10 @@ internal static class NativeMethods
     internal const uint JobObjectLimitProcessMemory = 0x00000100;
     internal const uint JobObjectLimitJobMemory = 0x00000200;
     internal const uint JobObjectLimitKillOnJobClose = 0x00002000;
+
+    internal const nint ProcThreadAttributeJobList = 0x0002000D;
+    internal const nint ProcThreadAttributeChildProcessPolicy = 0x0002000E;
+    internal const uint ProcessCreationChildProcessRestricted = 1;
 
     internal const uint Infinite = 0xFFFFFFFF;
     internal const uint WaitObject0 = 0x00000000;
@@ -58,8 +63,34 @@ internal static class NativeMethods
         uint dwCreationFlags,
         IntPtr lpEnvironment,
         string? lpCurrentDirectory,
-        ref StartupInfo lpStartupInfo,
+        ref StartupInfoEx lpStartupInfo,
         out ProcessInformation lpProcessInformation);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    internal static extern bool InitializeProcThreadAttributeList(
+        IntPtr lpAttributeList,
+        uint dwAttributeCount,
+        uint dwFlags,
+        ref nuint lpSize);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    internal static extern bool UpdateProcThreadAttribute(
+        IntPtr lpAttributeList,
+        uint dwFlags,
+        nint attribute,
+        IntPtr lpValue,
+        nuint cbSize,
+        IntPtr lpPreviousValue,
+        IntPtr lpReturnSize);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    internal static extern void DeleteProcThreadAttributeList(IntPtr lpAttributeList);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    internal static extern bool IsProcessInJob(SafeKernelHandle hProcess, SafeKernelHandle hJob, out bool result);
 
     [DllImport("kernel32.dll", SetLastError = true)]
     internal static extern int ResumeThread(SafeKernelHandle hThread);
@@ -166,6 +197,13 @@ internal struct StartupInfo
     internal IntPtr hStdInput;
     internal IntPtr hStdOutput;
     internal IntPtr hStdError;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+internal struct StartupInfoEx
+{
+    internal StartupInfo StartupInfo;
+    internal IntPtr lpAttributeList;
 }
 
 [StructLayout(LayoutKind.Sequential)]

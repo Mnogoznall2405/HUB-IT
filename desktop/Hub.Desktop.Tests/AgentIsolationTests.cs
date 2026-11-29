@@ -29,7 +29,8 @@ public sealed class AgentIsolationTests
         using (var control = StartHost(
             fixture,
             ["spawn-child-write", controlMarker],
-            Limits(activeProcessLimit: 4)))
+            Limits(activeProcessLimit: 4),
+            allowChildProcesses: true))
         {
             Assert.True(control.WaitForExit(TimeSpan.FromSeconds(10)), "The positive-control parent did not finish.");
             Assert.True(File.Exists(controlMarker), "Positive control failed: the child could not execute even without the restrictive limit.");
@@ -39,7 +40,8 @@ public sealed class AgentIsolationTests
         using var process = StartHost(
             fixture,
             ["spawn-child-write", marker],
-            Limits(activeProcessLimit: 1));
+            Limits(activeProcessLimit: 1),
+            allowChildProcesses: true);
 
         Assert.True(process.WaitForExit(TimeSpan.FromSeconds(10)), "The limited parent process did not finish.");
         Assert.False(File.Exists(marker), "A child process executed despite the active-process limit.");
@@ -102,7 +104,8 @@ public sealed class AgentIsolationTests
         using (var process = StartHost(
             fixture,
             ["spawn-sleeping-child", pidFile],
-            Limits(activeProcessLimit: 4)))
+            Limits(activeProcessLimit: 4),
+            allowChildProcesses: true))
         {
             Assert.True(process.WaitForExit(TimeSpan.FromSeconds(10)), "The parent process did not start the child and exit.");
             childPid = int.Parse(File.ReadAllText(pidFile));
@@ -118,7 +121,7 @@ public sealed class AgentIsolationTests
         Assert.False(ProcessExists(childPid), "Closing the job did not kill the child process tree.");
     }
 
-    private static IsolatedProcess StartHost(TempDirectory fixture, string[] arguments, AgentIsolationLimits limits)
+    private static IsolatedProcess StartHost(TempDirectory fixture, string[] arguments, AgentIsolationLimits limits, bool allowChildProcesses = false)
     {
         return IsolatedProcess.Start(new IsolatedProcessLaunchOptions
         {
@@ -133,6 +136,7 @@ public sealed class AgentIsolationTests
                 ["DOTNET_CLI_TELEMETRY_OPTOUT"] = "1",
             },
             Limits = limits,
+            ChildProcessPolicy = allowChildProcesses ? AgentChildProcessPolicy.Allowed : AgentChildProcessPolicy.Restricted,
         });
     }
 
