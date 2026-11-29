@@ -20,7 +20,7 @@ Exact implementation candidate: PR #105 head `cae317fd`.
 | `AI_RUN_WATCHDOG_BATCH_SIZE` | Default `50`, bounded to 500. | rows/batch | 50 is acceptable initial candidate. | pending |
 | PM2/ecosystem watchdog invocation | Not currently part of approved production config. | add worker/scheduler / keep manual | Required operational decision. Recovery proof is insufficient if nothing invokes the reaper. | pending |
 | External-dependent benchmark contour | ITINVENT SQL, Exchange, AD, 1C scenarios lack approved isolated contour. Static inventory shows the frozen 205-scenario corpus does not directly cover external tool families except one AD-safety case. | approved isolated contour / explicit out-of-scope / explicit BLOCKED | Do not use production systems. Review `program/A11_EXTERNAL_CONTOUR_DESIGN.md`; either approve isolated contours/out-of-scope boundaries or keep external readiness honestly BLOCKED. | pending |
-| Paid benchmark budget/provider/model | Token envelope exists, exact dollar budget impossible without approved price card. | approve budget+provider / do not run | Owner must approve numeric dollar cap, provider, model, and artifact path before any full frozen run. | pending |
+| Paid benchmark budget/provider/model | Proposal prepared in `program/A11_BUDGET_PROPOSAL.md`: RouterAI `google/gemini-3.7-flash`, input cap 12.5M, output cap 1.1M, recommended budget cap 1500 RUB. Harness spending guard is not yet implemented. | approve budget+provider / reject / reprice | Owner may approve the numeric envelope, but no paid run may start until the harness-level spending guard is implemented and tested. | pending |
 
 ## Benchmark configuration consequence
 

@@ -65,7 +65,7 @@ Independent review completed: exact-identifier overbreadth, hyphen boundary, dup
 ## Активные блокеры A11 GO
 
 1. **BENCH-BLOCKER:** frozen dev/holdout benchmark из 205 сценариев не выполнен на exact final SHA `cae317fd` или новее. Прежний measurement относится к PR #74 head `93f6a770`, не к PR #105.
-2. **BUDGET-BLOCKER:** нет подтверждённого численного бюджета и провайдера для платного LLM benchmark. Нельзя запускать полный платный прогон без этого согласования.
+2. **BUDGET-BLOCKER:** численная budget proposal подготовлена в `program/A11_BUDGET_PROPOSAL.md` — RouterAI `google/gemini-3.7-flash`, input cap 12.5M, output cap 1.1M, recommended cap **1500 RUB** — но owner approval отсутствует и harness-level spending guard ещё не реализован. Нельзя запускать полный платный прогон без обоих условий.
 3. **CONFIG-BLOCKER:** production decision по `AI_JEV_ROUTING`, CHAT/READ/ACT ceilings, `AI_READ_FAST_PATH_ENABLED`, `AI_COMPACT_SPECS_ENABLED`, `AI_RUN_RESULT_REUSE_ENABLED` не зафиксировано. По прежним измерениям fast path разрушал качество и должен оставаться OFF до новых доказательств. Owner matrix подготовлена в `program/A11_OWNER_DECISION_MATRIX.md`.
 4. **WATCHDOG-CONFIG-BLOCKER:** process-level kill-after-claim recovery теперь доказан в isolated PG test, но watchdog всё ещё не включён штатно в PM2/ecosystem; требуется осознанное production configuration решение владельца по matrix.
 5. **EXTERNAL-CONTOUR-BLOCKER:** external-dependent сценарии (ITINVENT SQL, Exchange, AD, 1C) не имеют approved isolated contour. Design подготовлен в `program/A11_EXTERNAL_CONTOUR_DESIGN.md`: static inventory показывает, что frozen 205-scenario corpus почти не покрывает external tool families; owner должен выбрать approved contour, explicit out-of-scope или honest BLOCKED. Production GO при unresolved critical BLOCKED невозможен.
@@ -73,7 +73,7 @@ Independent review completed: exact-identifier overbreadth, hyphen boundary, dup
 ## Ближайший разрешённый шаг
 
 1. В PR #107 поддерживать полный program register (этот каталог) актуальным.
-2. Сформировать/подтвердить точную денежную смету полного dev+holdout run на exact SHA `cae317fd` и передать владельцу на approval бюджета; token envelope уже зафиксирован, но exact dollar cost требует approved provider/model price card. Параллельно владельцу передан external contour design `program/A11_EXTERNAL_CONTOUR_DESIGN.md` для решения scope/blocker.
+2. Реализовать deterministic harness-level spending guard (`--max-input-tokens`, `--max-output-tokens`, `--max-llm-calls` или эквивалент) до любого paid run; budget proposal передан владельцу в `program/A11_BUDGET_PROPOSAL.md`, а external contour design — в `program/A11_EXTERNAL_CONTOUR_DESIGN.md`.
 3. Проверить CI/review state PR #105 после последних push.
 4. Передать draft PR #109 владельцу на review/merge: PR gate green, backend job действительно выполнен; после merge/rebase повторить backend gate PR #108.
 5. Для draft PR #108 перед merge выполнить owner/DBA read-only inventory `voice.alembic_version` plus actual schema shape по окружениям; не считать voice remediation merged/production-ready только по pushed branch.
