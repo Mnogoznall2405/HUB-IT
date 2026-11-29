@@ -283,6 +283,20 @@ def main() -> int:
                 stage: sum(1 for item in outcomes if item["stage"] == stage)
                 for stage in sorted({str(item["stage"]) for item in outcomes})
             }
+            row["query_stats"] = {}
+            for query in sorted({str(item["query"]) for item in outcomes}):
+                query_items = [item for item in outcomes if item["query"] == query]
+                query_latencies = [float(item["elapsed_ms"]) for item in query_items]
+                row["query_stats"][query] = {
+                    "count": len(query_items),
+                    "avg_ms": round(statistics.fmean(query_latencies), 3),
+                    "p95_ms": round(percentile(query_latencies, 0.95), 3),
+                    "max_ms": round(max(query_latencies), 3),
+                    "stage_counts": {
+                        stage: sum(1 for item in query_items if item["stage"] == stage)
+                        for stage in sorted({str(item["stage"]) for item in query_items})
+                    },
+                }
             measurements.append(row)
         result["retrieval_concurrency"] = measurements
         result["total_elapsed_sec"] = round(time.perf_counter() - started_total, 3)

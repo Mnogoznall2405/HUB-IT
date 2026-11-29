@@ -1,0 +1,101 @@
+{
+  "database": "a14load395a28f2b1",
+  "articles": 5000,
+  "content_chars_per_article": 6000,
+  "operations_per_level": 96,
+  "concurrency_levels": [
+    1
+  ],
+  "pool_defaults": {
+    "pool_size": 10,
+    "max_overflow": 10
+  },
+  "limits": [
+    "synthetic skewed corpus, not production data",
+    "single local PostgreSQL instance",
+    "RSS memory delta includes allocator retention and is an upper-bound operational signal",
+    "threaded single-process probe; multi-worker contention is not measured"
+  ],
+  "json_seed_sec": 2.465,
+  "index_sync_sec": 22.026,
+  "index_rows": {
+    "documents": 5000,
+    "chunks": 35000,
+    "chunks_total_bytes": 75505664,
+    "documents_total_bytes": 5251072
+  },
+  "memory": {
+    "rss_before_bytes": 308613120,
+    "rss_after_warm_bytes": 343453696,
+    "rss_delta_bytes": 34840576,
+    "rss_delta_mib": 33.227,
+    "cold_warm_lookup_ms": 550.906
+  },
+  "retrieval_concurrency": [
+    {
+      "operations": 96,
+      "wall_sec": 18.343,
+      "throughput_ops_sec": 5.234,
+      "avg_ms": 191.038,
+      "p50_ms": 53.198,
+      "p95_ms": 498.258,
+      "max_ms": 498.881,
+      "concurrency": 1,
+      "zero_result_operations": 9,
+      "stage_counts": {
+        "bounded_or": 50,
+        "no_rows": 9,
+        "strict": 28,
+        "trgm": 9
+      },
+      "query_stats": {
+        "a14rarebeacon": {
+          "count": 19,
+          "avg_ms": 9.824,
+          "p95_ms": 10.548,
+          "max_ms": 10.627,
+          "stage_counts": {
+            "strict": 19
+          }
+        },
+        "zxqwnoitak": {
+          "count": 9,
+          "avg_ms": 13.32,
+          "p95_ms": 16.97,
+          "max_ms": 16.97,
+          "stage_counts": {
+            "no_rows": 9
+          }
+        },
+        "ИНВ-88123": {
+          "count": 9,
+          "avg_ms": 9.55,
+          "p95_ms": 10.99,
+          "max_ms": 10.99,
+          "stage_counts": {
+            "strict": 9
+          }
+        },
+        "как настроить сетевой диск и проверить права доступа": {
+          "count": 50,
+          "avg_ms": 354.957,
+          "p95_ms": 498.555,
+          "max_ms": 498.881,
+          "stage_counts": {
+            "bounded_or": 50
+          }
+        },
+        "падключение": {
+          "count": 9,
+          "avg_ms": 22.145,
+          "p95_ms": 26.294,
+          "max_ms": 26.294,
+          "stage_counts": {
+            "trgm": 9
+          }
+        }
+      }
+    }
+  ],
+  "total_elapsed_sec": 67.955
+}
