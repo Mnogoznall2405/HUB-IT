@@ -25,6 +25,14 @@ REPO_ROOT = Path(__file__).resolve().parents[4]
 sys.path.insert(0, str(REPO_ROOT))
 sys.path.insert(0, str(REPO_ROOT / "WEB-itinvent"))
 
+_UNGUARDED_ACK = "I_ACCEPT_UNGUARDED_PAID_CALLS"
+if os.environ.get("AI_UNGUARDED_BENCHMARK_ACK") != _UNGUARDED_ACK:
+    raise SystemExit(
+        "Refusing unguarded live paid benchmark. Use the approved budgeted harness "
+        "documentation/technical/ai-architecture-audit/a9-artifacts/a9_real_run.py for A11 evidence. "
+        "For a deliberate legacy diagnostic, set AI_UNGUARDED_BENCHMARK_ACK=I_ACCEPT_UNGUARDED_PAID_CALLS."
+    )
+
 ALL_GROUPS = {
     "itinvent", "office", "files", "mfu", "network", "ad",
     "kb", "chat", "self", "directory", "warehouse", "other",

@@ -30,6 +30,14 @@ for import_root in (WEB_ROOT, REPO_ROOT):
     if str(import_root) not in sys.path:
         sys.path.insert(0, str(import_root))
 
+_UNGUARDED_ACK = "I_ACCEPT_UNGUARDED_PAID_CALLS"
+if os.environ.get("AI_UNGUARDED_BENCHMARK_ACK") != _UNGUARDED_ACK:
+    raise SystemExit(
+        "Refusing unguarded live paid benchmark. Use the approved budgeted harness "
+        "documentation/technical/ai-architecture-audit/a9-artifacts/a9_real_run.py for A11 evidence. "
+        "For a deliberate legacy diagnostic, set AI_UNGUARDED_BENCHMARK_ACK=I_ACCEPT_UNGUARDED_PAID_CALLS."
+    )
+
 os.environ["AI_JEV_ROUTING"] = "1"
 
 ALL_GROUPS = {
