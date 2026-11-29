@@ -4,6 +4,7 @@ Uses a unique disposable local database and synthetic KB articles only. No produ
 """
 from __future__ import annotations
 
+import gc
 import json
 import os
 import statistics
@@ -14,6 +15,7 @@ from pathlib import Path
 from urllib.parse import urlparse, urlunparse
 
 import psycopg
+import psutil
 
 ROOT = Path(__file__).resolve().parents[4]
 WEB = ROOT / "WEB-itinvent"
@@ -84,6 +86,10 @@ def make_articles(count: int) -> list[dict]:
     return rows
 
 
+def rss_bytes() -> int:
+    return int(psutil.Process().memory_info().rss)
+
+
 def measure(fn, *, repeats: int = REPEATS, warmup: int = WARMUP) -> dict:
     for _ in range(warmup):
         fn()
@@ -126,6 +132,7 @@ def main() -> int:
             articles = make_articles(count)
             manager.save_json("kb_articles.json", articles)
             row = {"article_count": count}
+            row["serialized_bytes"] = len(json.dumps(articles, ensure_ascii=False).encode("utf-8"))
             row["load_json_ms"] = measure(lambda: manager.load_json("kb_articles.json", default_content=[]))
             row["version_probe_ms"] = measure(lambda: manager.get_document_version("kb_articles.json"))
             for batch_size in BATCH_SIZES:
@@ -136,10 +143,24 @@ def main() -> int:
                         raise RuntimeError("authoritative benchmark did not resolve all target articles")
 
                 service._invalidate_articles_cache()
+                gc.collect()
+                rss_before = rss_bytes()
                 cold_started = time.perf_counter()
                 run_batch()
                 row[f"batch_{batch_size}_cold_ms"] = round((time.perf_counter() - cold_started) * 1000.0, 3)
+                gc.collect()
+                row[f"batch_{batch_size}_cold_rss_delta_bytes"] = rss_bytes() - rss_before
                 row[f"batch_{batch_size}_ms"] = measure(run_batch)
+            first_id = f"kb-{count - 1:05d}"
+            articles[0]["summary"] += f" external-write-{count}"
+            manager.save_json("kb_articles.json", articles)
+            gc.collect()
+            rss_before = rss_bytes()
+            started = time.perf_counter()
+            service.get_articles_by_ids([first_id], current_user=USER)
+            row["post_write_cold_ms"] = round((time.perf_counter() - started) * 1000.0, 3)
+            gc.collect()
+            row["post_write_cold_rss_delta_bytes"] = rss_bytes() - rss_before
             result["measurements"].append(row)
     finally:
         try:
