@@ -1,5 +1,8 @@
 # HUB Assistant — Document-first, open-source-first (новая директива)
 
+> **Обязательное уточнение технологий рабочих станций:** [AI_DOTNET_LOCAL_AGENT_WORKSPACE.md](AI_DOTNET_LOCAL_AGENT_WORKSPACE.md). Python запрещён на ПК, включая packaged/embedded runtime; не использовать Docling, Pydantic, Deep Agents или Hermes как локальные Python зависимости. Для desktop проверять C#/.NET SDK и документные библиотеки. До подтверждения серверной политики не добавлять новых Python зависимостей. DN0–DN7 уточняют DF/HY, отдельный workspace «ИИ-агент» — предложенный UX. Не менять существующий backend автоматически.
+
+
 > **Уточнение стратегии 29.11.2026: Hybrid Desktop.** Обязательное дополнение: [AI_HYBRID_DESKTOP_EXECUTION_ROADMAP.md](AI_HYBRID_DESKTOP_EXECUTION_ROADMAP.md). DF0–DF11 сохраняются; HY0–HY8 определяют размещение исполнения и Windows security gates. Сначала центральная оркестрация/LLM + изолированные локальные документные tools; перенос agent loop и локальная LLM только при измеренном выигрыше. Server path остаётся. Не включать локальный worker без доказанной OS isolation и отдельного release approval.
 
 
