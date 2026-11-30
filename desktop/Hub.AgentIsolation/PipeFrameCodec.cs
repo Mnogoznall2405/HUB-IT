@@ -14,6 +14,14 @@ public enum PipeFrameType : byte
     Cancel = 0x07,
     Shutdown = 0x08,
     Error = 0x09,
+    EgressRequestStart = 0x0A,
+    EgressRequestData = 0x0B,
+    EgressRequestEnd = 0x0C,
+    EgressResponseStart = 0x0D,
+    EgressResponseData = 0x0E,
+    EgressResponseEnd = 0x0F,
+    EgressError = 0x10,
+    EgressCancel = 0x11,
 }
 
 public readonly record struct PipeFrame(PipeFrameType Type, uint StreamId, ReadOnlyMemory<byte> Payload);
@@ -22,7 +30,7 @@ public readonly record struct PipeFrame(PipeFrameType Type, uint StreamId, ReadO
 /// Length-prefixed binary framing for broker-to-shim anonymous pipes.
 /// The length is u32le and covers type, stream id, and payload.
 /// </summary>
-public static class PipeFrameCodec
+internal static class PipeFrameCodec
 {
     public const int MaxFrameBytes = 1024 * 1024;
     private const int HeaderBytes = 5;
@@ -107,3 +115,5 @@ public static class PipeFrameCodec
         }
     }
 }
+
+

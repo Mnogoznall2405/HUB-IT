@@ -481,10 +481,10 @@ public sealed class AgentIsolationTests
             payload[index] = (byte)(index % 251);
         }
 
-        var writeTask = PipeFrameCodec.WriteAsync(
-            pipes.InputWriter,
-            new PipeFrame(PipeFrameType.ResponseData, 77, payload)).AsTask();
-        var readTask = PipeFrameCodec.ReadAsync(pipes.OutputReader).AsTask();
+        var writer = new PipeFrameWriter(pipes.InputWriter);
+        var reader = new PipeFrameReader(pipes.OutputReader);
+        var writeTask = writer.WriteAsync(new PipeFrame(PipeFrameType.ResponseData, 77, payload)).AsTask();
+        var readTask = reader.ReadAsync().AsTask();
         await Task.WhenAll(writeTask, readTask);
         var frame = await readTask;
         Assert.NotNull(frame);

@@ -104,11 +104,116 @@ public sealed class PipeFrameCodecTests
     }
 
     [Fact]
+    public async Task ReaderBecomesUnusableAfterInterruptedPartialRead()
+    {
+        using var stream = new BlockingLengthReadStream();
+        var reader = new PipeFrameReader(stream);
+        using var cancellation = new CancellationTokenSource();
+        var readTask = reader.ReadAsync(cancellation.Token).AsTask();
+
+        await stream.FirstReadCompleted.Task.WaitAsync(TimeSpan.FromSeconds(2));
+        cancellation.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(async () => await readTask);
+        Assert.True(reader.IsBroken);
+
+        var exception = await Assert.ThrowsAsync<InvalidDataException>(async () => await reader.ReadAsync());
+        Assert.Contains("close the pipe", exception.Message, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task ReaderBecomesUnusableAfterMalformedFrame()
+    {
+        using var stream = new MemoryStream();
+        var bytes = new byte[9];
+        BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(0, 4), 5);
+        bytes[4] = 0xfe;
+        stream.Write(bytes, 0, bytes.Length);
+        stream.Position = 0;
+        var reader = new PipeFrameReader(stream);
+
+        await Assert.ThrowsAsync<InvalidDataException>(async () => await reader.ReadAsync());
+        Assert.True(reader.IsBroken);
+        await Assert.ThrowsAsync<InvalidDataException>(async () => await reader.ReadAsync());
+    }
+
+    [Fact]
+    public async Task ConnectionClosesBothStreamsAfterBrokenRead()
+    {
+        var bytes = new byte[9];
+        BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(0, 4), 5);
+        bytes[4] = 0xfe;
+        using var readStream = new TrackingMemoryStream(bytes);
+        using var writeStream = new TrackingMemoryStream();
+        using (var connection = new PipeFrameConnection(readStream, writeStream))
+        {
+            await Assert.ThrowsAsync<InvalidDataException>(async () => await connection.ReadAsync());
+        }
+
+        Assert.True(readStream.DisposeCount > 0);
+        Assert.True(writeStream.DisposeCount > 0);
+    }
+
+    [Fact]
     public async Task ReadReturnsNullOnlyAtCleanFrameBoundaryEnd()
     {
         using var stream = new MemoryStream();
 
         Assert.Null(await PipeFrameCodec.ReadAsync(stream));
+    }
+
+    private sealed class BlockingLengthReadStream : Stream
+    {
+        private int _reads;
+
+        public TaskCompletionSource FirstReadCompleted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+        public override void Flush() { }
+        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            if (Interlocked.Increment(ref _reads) == 1)
+            {
+                buffer.Span[0] = 10;
+                FirstReadCompleted.TrySetResult();
+                return new ValueTask<int>(1);
+            }
+
+            return new ValueTask<int>(WaitForCancellation(cancellationToken));
+        }
+    }
+
+        private static async Task<int> WaitForCancellation(CancellationToken cancellationToken)
+        {
+            await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+            return 0;
+        }
+
+    private sealed class TrackingMemoryStream : MemoryStream
+    {
+        public TrackingMemoryStream()
+        {
+        }
+
+        public TrackingMemoryStream(byte[] buffer)
+            : base(buffer)
+        {
+        }
+
+        public int DisposeCount { get; private set; }
+
+        protected override void Dispose(bool disposing)
+        {
+            DisposeCount++;
+            base.Dispose(disposing);
+        }
     }
 
     private sealed class BlockingPayloadWriteStream : Stream
@@ -140,3 +245,4 @@ public sealed class PipeFrameCodecTests
     }
 
 }
+
