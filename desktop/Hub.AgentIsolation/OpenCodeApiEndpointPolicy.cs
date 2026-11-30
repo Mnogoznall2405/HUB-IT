@@ -46,7 +46,6 @@ internal static class OpenCodeApiEndpointPolicy
         "location",
         "machine",
         "mcp",
-        "permission",
         "persistent-pty",
         "plugin",
         "project",
@@ -104,6 +103,10 @@ internal static class OpenCodeApiEndpointPolicy
                     return IsOptionalLocationDirectoryQuery(query);
                 case "/api/project":
                     return IsProjectListQuery(query);
+                case "/api/form":
+                    return IsOptionalLocationDirectoryQuery(query);
+                case "/api/experimental/job":
+                    return IsJobListQuery(query);
                 case "/api/model":
                     return IsModelListQuery(query);
                 case "/api/session":
@@ -127,6 +130,9 @@ internal static class OpenCodeApiEndpointPolicy
                 "prompt" => string.Equals(method, "POST", StringComparison.Ordinal) && query.Count == 0,
                 "message" => string.Equals(method, "GET", StringComparison.Ordinal) && IsMessageListQuery(query),
                 "interrupt" => string.Equals(method, "POST", StringComparison.Ordinal) && query.Count == 0,
+                "form" => string.Equals(method, "GET", StringComparison.Ordinal) && query.Count == 0,
+                "permission" => string.Equals(method, "GET", StringComparison.Ordinal) && query.Count == 0,
+                "view" => string.Equals(method, "POST", StringComparison.Ordinal) && query.Count == 0,
                 _ => false,
             };
         }
@@ -156,6 +162,14 @@ internal static class OpenCodeApiEndpointPolicy
             {
                 return true;
             }
+        }
+
+        // Permission reads are a reviewed read-only session surface, but every write verb that could
+        // grant, reply to, or mutate permissions stays explicitly denied as a family.
+        if (!string.Equals(method, "GET", StringComparison.Ordinal)
+            && path.Split('/', StringSplitOptions.RemoveEmptyEntries).Contains("permission", StringComparer.Ordinal))
+        {
+            return true;
         }
 
         // Provider/model reads are part of the proven bootstrap surface, but no mutation verb is.
@@ -393,6 +407,27 @@ internal static class OpenCodeApiEndpointPolicy
 
         return query.Count == 1
             || (query.TryGetValue("types", out var types) && IsBoundedToken(types, MaxModelTypeLength));
+    }
+
+    private static bool IsJobListQuery(IReadOnlyDictionary<string, string> query)
+    {
+        foreach (var (key, value) in query)
+        {
+            var valid = key switch
+            {
+                "sessionID" => value == "null" || IsSessionId(value),
+                "status" => value is "running" or "pending" or "completed" or "failed" or "interrupted",
+                "descendants" => IsBooleanString(value),
+                "limit" => IsBoundedPositiveInteger(value, 200),
+                _ => false,
+            };
+            if (!valid)
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     private static bool IsSessionListQuery(IReadOnlyDictionary<string, string> query)

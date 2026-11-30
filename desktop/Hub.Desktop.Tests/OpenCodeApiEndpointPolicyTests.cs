@@ -49,6 +49,12 @@ public sealed class OpenCodeApiEndpointPolicyTests
     [InlineData("GET", "/api/session?search=%E2%82%AC")]
     [InlineData("GET", SessionPath + "/message?limit=200&order=asc&type=user")]
     [InlineData("GET", SessionPath + "/message?limit=1&type=assistant&cursor=eyJpZCI6Im1zZyJ9")]
+    [InlineData("GET", SessionPath + "/permission")]
+    [InlineData("GET", SessionPath + "/form")]
+    [InlineData("POST", SessionPath + "/view")]
+    [InlineData("GET", "/api/form")]
+    [InlineData("GET", "/api/form?" + LocationPair)]
+    [InlineData("GET", "/api/experimental/job?sessionID=" + SessionId + "&status=running&descendants=true")]
     public void ReviewedBootstrapEndpointsAndQueriesAreAdmitted(string method, string requestTarget)
     {
         Assert.Null(OpenCodeApiEndpointPolicy.Validate(method, requestTarget));
@@ -236,7 +242,6 @@ public sealed class OpenCodeApiEndpointPolicyTests
     [InlineData("PATCH", SessionPath + "/inbox/inbox_test")]
     [InlineData("DELETE", SessionPath + "/inbox/inbox_test")]
     [InlineData("POST", SessionPath + "/agent")]
-    [InlineData("GET", SessionPath + "/permission")]
     [InlineData("POST", SessionPath + "/permission")]
     [InlineData("GET", "/api/config")]
     [InlineData("PATCH", "/api/experimental/config")]
@@ -259,7 +264,6 @@ public sealed class OpenCodeApiEndpointPolicyTests
     [InlineData("GET", "/api/agent/build")]
     [InlineData("GET", "/api/provider/mock")]
     [InlineData("GET", SessionPath + "/context")]
-    [InlineData("GET", SessionPath + "/form")]
     [InlineData("GET", SessionPath + "/message/msg_test")]
     public void MutationExecutionAndNonBootstrapReadRoutesRemainDenied(string method, string requestTarget)
     {

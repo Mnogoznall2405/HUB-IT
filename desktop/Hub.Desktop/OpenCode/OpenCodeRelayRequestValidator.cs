@@ -68,7 +68,6 @@ public static class OpenCodeRelayRequestValidator
         "location",
         "machine",
         "mcp",
-        "permission",
         "persistent-pty",
         "plugin",
         "project",
@@ -134,7 +133,7 @@ public static class OpenCodeRelayRequestValidator
             }
         }
         else if (TryMatchOwnedSessionAction(pathOnly, "/api/session/", out sessionId, out var action)
-            && action is "" or "model" or "prompt" or "message" or "interrupt")
+            && action is "" or "model" or "prompt" or "message" or "interrupt" or "form" or "permission" or "view")
         {
             kind = OpenCodeValidatedEndpointKind.SessionBound;
             if (action == "")
@@ -172,7 +171,21 @@ public static class OpenCodeRelayRequestValidator
                     return false;
                 }
             }
-            else if ((action == "message" && upperMethod != "GET") || (action == "interrupt" && upperMethod != "POST"))
+            else if (action == "view")
+            {
+                if (upperMethod != "POST")
+                {
+                    rejection = new OpenCodeRelayRejection("method-not-allowed", "The session view endpoint requires POST.");
+                    return false;
+                }
+
+                if (!TryValidateViewBody(body, out normalizedBody, out rejection))
+                {
+                    return false;
+                }
+            }
+            else if ((action == "message" && upperMethod != "GET") || (action == "interrupt" && upperMethod != "POST")
+                || (action == "form" && upperMethod != "GET") || (action == "permission" && upperMethod != "GET"))
             {
                 rejection = new OpenCodeRelayRejection("method-not-allowed", "The session endpoint method is not allowed.");
                 return false;
@@ -413,6 +426,40 @@ public static class OpenCodeRelayRequestValidator
             }
 
             normalizedBody = output.ToArray();
+            return true;
+        }
+    }
+
+    private static bool TryValidateViewBody(byte[]? body, out byte[]? normalizedBody, out OpenCodeRelayRejection? rejection)
+    {
+        normalizedBody = null;
+        rejection = null;
+        if (body is null || body.Length == 0 || !TryParseObject(body, out var document, out rejection))
+        {
+            rejection ??= new OpenCodeRelayRejection("invalid-view", "A JSON view body is required.");
+            return false;
+        }
+
+        var parsedDocument = document!;
+        using (parsedDocument)
+        {
+            var root = parsedDocument.RootElement;
+            foreach (var property in root.EnumerateObject())
+            {
+                if (property.Name != "idle" || property.Value.ValueKind != JsonValueKind.Number)
+                {
+                    rejection = new OpenCodeRelayRejection("view-field-denied", "The session view body permits only the numeric idle field.");
+                    return false;
+                }
+            }
+
+            if (root.GetRawText().Length > 256)
+            {
+                rejection = new OpenCodeRelayRejection("view-too-large", "The session view body exceeds the relay limit.");
+                return false;
+            }
+
+            normalizedBody = body;
             return true;
         }
     }
@@ -916,6 +963,10 @@ public static class OpenCodeRelayRequestValidator
                     return IsOptionalLocationDirectoryQuery(query);
                 case "/api/project":
                     return IsProjectListQuery(query);
+                case "/api/form":
+                    return IsOptionalLocationDirectoryQuery(query);
+                case "/api/experimental/job":
+                    return IsJobListQuery(query);
                 case "/api/model":
                     return IsModelListQuery(query);
                 case "/api/session":
@@ -937,6 +988,9 @@ public static class OpenCodeRelayRequestValidator
                 "prompt" => method == "POST" && query.Count == 0,
                 "message" => method == "GET" && IsMessageListQuery(query),
                 "interrupt" => method == "POST" && query.Count == 0,
+                "form" => method == "GET" && query.Count == 0,
+                "permission" => method == "GET" && query.Count == 0,
+                "view" => method == "POST" && query.Count == 0,
                 _ => false,
             };
         }
@@ -961,6 +1015,14 @@ public static class OpenCodeRelayRequestValidator
             {
                 return true;
             }
+        }
+
+        // Permission reads are a reviewed read-only session surface, but every write verb that could
+        // grant, reply to, or mutate permissions stays explicitly denied as a family.
+        if (method != "GET"
+            && path.Split('/', StringSplitOptions.RemoveEmptyEntries).Contains("permission", StringComparer.Ordinal))
+        {
+            return true;
         }
 
         // Provider/model reads are part of the bootstrap surface, but no mutation verb is.
@@ -1193,6 +1255,27 @@ public static class OpenCodeRelayRequestValidator
 
         return query.Count == 1
             || (query.TryGetValue("types", out var types) && IsBoundedToken(types, MaxModelTypeLength));
+    }
+
+    private static bool IsJobListQuery(IReadOnlyDictionary<string, string> query)
+    {
+        foreach (var (key, value) in query)
+        {
+            var valid = key switch
+            {
+                "sessionID" => value == "null" || IsValidSessionId(value),
+                "status" => value is "running" or "pending" or "completed" or "failed" or "interrupted",
+                "descendants" => value is "true" or "false",
+                "limit" => IsBoundedPositiveInteger(value, 200),
+                _ => false,
+            };
+            if (!valid)
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     private static bool IsSessionListQuery(IReadOnlyDictionary<string, string> query)
