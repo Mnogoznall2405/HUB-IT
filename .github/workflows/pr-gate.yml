@@ -140,6 +140,7 @@ jobs:
           cache: pip
           cache-dependency-path: |
             requirements.txt
+            constraints.txt
             WEB-itinvent/backend/requirements.txt
       - name: Install backend dependencies
         run: |
@@ -151,6 +152,7 @@ jobs:
       - name: Narrow backend pytest profile (isolated sqlite, loopback only)
         env:
           APP_ENV: development
+          JWT_SECRET_KEY: pr-gate-test-secret-not-production
           APP_DATABASE_URL: sqlite:////${{ runner.temp }}/prgate_app.db
           CHAT_DATABASE_URL: sqlite:////${{ runner.temp }}/prgate_chat.db
         run: |

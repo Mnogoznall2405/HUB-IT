@@ -20,7 +20,7 @@ Workflow: [`.github/workflows/pr-gate.yml`](../../.github/workflows/pr-gate.yml)
 | `hygiene` | всегда | whitespace/conflict-маркеры на diff; secret scan добавленных строк с редактированным выводом |
 | `alembic` | всегда | статическая проверка трёх независимых графов (app/chat, scan, voice) без БД + self-test на синтетике |
 | `frontend` | профиль | `npm ci`, существующий `npm run lint` (chat-scope), `npm run test:unit` (node-проект), изолированный `vite build --outDir` вне `dist` |
-| `backend` | профиль | `compileall` backend/scan/voice, узкий pytest-профиль `test_chat_sticker_security_http.py` на изолированных sqlite-URL в `runner.temp` |
+| `backend` | профиль | `compileall` backend/scan/voice, узкий pytest-профиль `test_chat_sticker_security_http.py` на изолированных sqlite-URL в `runner.temp` с explicit `APP_ENV=development` и test-only JWT secret |
 | `PR Gate` | всегда | агрегатор: один итоговый вердикт |
 
 ## Матрица путей (профили)
@@ -31,7 +31,7 @@ Workflow: [`.github/workflows/pr-gate.yml`](../../.github/workflows/pr-gate.yml)
 |---|---|
 | только `*.md`, `documentation/`, `docs/`, `.project/`, корневые доки | docs-only: hygiene + alembic, продуктовые jobs пропускаются (ожидаемый skip) |
 | `WEB-itinvent/frontend/` | frontend |
-| `WEB-itinvent/backend/`, `WEB-itinvent/shared/`, корневые `tests/`, `requirements.txt`, `pytest.ini` | backend |
+| `WEB-itinvent/backend/`, `WEB-itinvent/shared/`, корневые `tests/`, `requirements.txt`, `constraints.txt`, `pytest.ini` | backend |
 | `scan_server/`, `voice_server/` | backend-профиль не включается автоматически путём scan/voice — но `compileall` внутри backend-job покрывает эти деревья, а графы alembic проверяются всегда; отдельные scan/voice runtime-профили — следующий шаг |
 | `mobile-hub/` | вне скоупа пилота (есть отдельный mobile workflow); учитывается в профиле, но не блокирует |
 | любой неизвестный путь | **эскалация в полный профиль frontend+backend** — молчаливого обхода нет |
