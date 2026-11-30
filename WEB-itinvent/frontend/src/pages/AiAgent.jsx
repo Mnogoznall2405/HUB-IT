@@ -46,7 +46,9 @@ function AiAgentShell({ presentation, children }) {
     <Box
       component="main"
       sx={{
-        height: '100dvh',
+        // MainLayout lays /ai-agent out as a fixed-height route below the header spacer; a 100dvh shell
+        // overflowed the viewport by the header height and hid the composer's send button.
+        flex: '1 1 auto',
         minHeight: 0,
         display: 'flex',
         flexDirection: 'column',
