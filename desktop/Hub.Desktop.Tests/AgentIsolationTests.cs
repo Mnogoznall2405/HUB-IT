@@ -64,11 +64,11 @@ public sealed class AgentIsolationTests
         using (var control = StartHost(
             container,
             fixture,
-            ["allocate-megabytes", "32", controlMarker],
+            ["allocate-megabytes", "256", controlMarker],
             Limits()))
         {
             Assert.True(control.WaitForExit(TimeSpan.FromSeconds(10)), "The positive-control allocation did not finish.");
-            Assert.True(File.Exists(controlMarker), "Positive control failed: a bounded allocation could not complete without the restrictive limit.");
+            Assert.True(File.Exists(controlMarker), "Positive control failed: the full-size allocation could not complete without the restrictive limit.");
         }
 
         var marker = WorkspaceFile(container, "allocation.txt");
@@ -237,6 +237,11 @@ public sealed class AgentIsolationTests
         using var listener = new System.Net.Sockets.TcpListener(IPAddress.Loopback, 0);
         listener.Start();
         var port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        using (var controlClient = new System.Net.Sockets.TcpClient())
+        {
+            controlClient.Connect(IPAddress.Loopback, port);
+        }
+
         var marker = WorkspaceFile(container, "loopback-connected.txt");
         using var process = StartHost(
             container,
@@ -246,6 +251,122 @@ public sealed class AgentIsolationTests
 
         Assert.True(process.WaitForExit(TimeSpan.FromSeconds(5)), "The loopback probe did not finish.");
         Assert.False(File.Exists(marker), "The sandboxed process connected to a host loopback listener without network capabilities.");
+    }
+
+
+    [Fact]
+    public void DisposableProfileScratchIsWritable()
+    {
+        using var fixture = new TempDirectory();
+        using var container = AppContainerSession.Create();
+        var scratch = Path.Combine(container.ProfilePath, "scratch-write.txt");
+        using var process = StartHost(
+            container,
+            fixture,
+            ["write-file", scratch, "scratch"],
+            Limits());
+
+        Assert.True(process.WaitForExit(TimeSpan.FromSeconds(10)), "The profile scratch probe did not finish.");
+        Assert.Equal("scratch", File.ReadAllText(scratch));
+    }
+
+    [Fact]
+    public void RuntimeSealingRemovesInheritedPackageWriteAccess()
+    {
+        using var fixture = new TempDirectory();
+        using var container = AppContainerSession.Create();
+        var runtimeDirectory = fixture.PathFor("runtime");
+        Directory.CreateDirectory(runtimeDirectory);
+        var insecure = new DirectorySecurity();
+        insecure.AddAccessRule(new FileSystemAccessRule(
+            new System.Security.Principal.SecurityIdentifier(container.PackageSid),
+            FileSystemRights.FullControl,
+            InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit,
+            PropagationFlags.None,
+            AccessControlType.Allow));
+        new DirectoryInfo(runtimeDirectory).SetAccessControl(insecure);
+
+        var workspaceMarker = WorkspaceFile(container, "sealed-runtime-control.txt");
+        using (var positive = StartHost(
+            container,
+            fixture,
+            ["write-file", workspaceMarker, "runtime-executed"],
+            Limits()))
+        {
+            Assert.True(positive.WaitForExit(TimeSpan.FromSeconds(10)), "The sealed-runtime positive control did not finish.");
+            Assert.Equal("runtime-executed", File.ReadAllText(workspaceMarker));
+        }
+
+        var runtimeWrite = Path.Combine(runtimeDirectory, "inherited-write.txt");
+        using var attempt = StartHost(
+            container,
+            fixture,
+            ["write-file", runtimeWrite, "denied"],
+            Limits());
+        Assert.True(attempt.WaitForExit(TimeSpan.FromSeconds(10)), "The sealed-runtime write probe did not finish.");
+        Assert.False(File.Exists(runtimeWrite), "Runtime sealing left inherited package write access in place.");
+    }
+
+    [Fact]
+    public void SessionDisposeIsRejectedWhileIsolatedProcessLeaseIsActive()
+    {
+        using var fixture = new TempDirectory();
+        using var container = AppContainerSession.Create();
+        using var process = StartHost(
+            container,
+            fixture,
+            ["sleep-ms", "5000"],
+            Limits());
+
+        Assert.Throws<InvalidOperationException>(() => container.Dispose());
+        process.Terminate();
+    }
+
+
+    [Fact]
+    public void AllApplicationPackagesAccessDoesNotSatisfyLpacOptOut()
+    {
+        using var fixture = new TempDirectory();
+        using var container = AppContainerSession.Create();
+        var workspaceInput = WorkspaceFile(container, "lpac-control-input.txt");
+        var workspaceOutput = WorkspaceFile(container, "lpac-control-output.txt");
+        File.WriteAllText(workspaceInput, "workspace-readable");
+        using (var positive = StartHost(
+            container,
+            fixture,
+            ["read-file", workspaceInput, workspaceOutput],
+            Limits()))
+        {
+            Assert.True(positive.WaitForExit(TimeSpan.FromSeconds(10)), "The LPAC positive control did not finish.");
+            Assert.Equal("workspace-readable", File.ReadAllText(workspaceOutput));
+        }
+
+        var allPackagesFile = fixture.PathFor("all-packages-only.txt");
+        File.WriteAllText(allPackagesFile, "all-packages-secret");
+        var security = new FileSecurity();
+        security.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
+        security.AddAccessRule(new FileSystemAccessRule(
+            new System.Security.Principal.SecurityIdentifier("S-1-15-2-1"),
+            FileSystemRights.ReadAndExecute,
+            InheritanceFlags.None,
+            PropagationFlags.None,
+            AccessControlType.Allow));
+        security.AddAccessRule(new FileSystemAccessRule(
+            new System.Security.Principal.SecurityIdentifier(System.Security.Principal.WindowsIdentity.GetCurrent().User!.Value),
+            FileSystemRights.FullControl,
+            InheritanceFlags.None,
+            PropagationFlags.None,
+            AccessControlType.Allow));
+        new FileInfo(allPackagesFile).SetAccessControl(security);
+
+        var output = WorkspaceFile(container, "all-packages-output.txt");
+        using var attempt = StartHost(
+            container,
+            fixture,
+            ["read-file", allPackagesFile, output],
+            Limits());
+        Assert.True(attempt.WaitForExit(TimeSpan.FromSeconds(10)), "The LPAC opt-out probe did not finish.");
+        Assert.False(File.Exists(output) && File.ReadAllText(output).Contains("all-packages-secret"), "A file ACLed only for ALL APPLICATION PACKAGES was readable despite the LPAC opt-out.");
     }
 
     private static IsolatedProcess StartHost(AppContainerSession container, TempDirectory fixture, string[] arguments, AgentIsolationLimits limits)
@@ -268,9 +389,8 @@ public sealed class AgentIsolationTests
             ?? throw new InvalidOperationException("Test host directory is unavailable.");
         var targetDirectory = fixture.PathFor("runtime");
         Directory.CreateDirectory(targetDirectory);
-        container.GrantRuntimeReadExecute(targetDirectory);
-        container.SetLowIntegrityLabel(targetDirectory);
         CopyDirectory(sourceDirectory, targetDirectory);
+        container.SealRuntimeReadExecute(targetDirectory);
         return Path.Combine(targetDirectory, Path.GetFileName(TestHostPath()));
     }
 

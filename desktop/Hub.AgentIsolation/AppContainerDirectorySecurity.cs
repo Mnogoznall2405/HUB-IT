@@ -7,12 +7,19 @@ namespace Hub.AgentIsolation;
 
 internal static class AppContainerDirectorySecurity
 {
-    public static void GrantRuntimeReadExecute(AppContainerSession session, string directory)
+    public static void SealRuntimeReadExecute(AppContainerSession session, string directory)
     {
-        GrantDirectoryAccess(
-            session,
-            directory,
-            FileSystemRights.ReadAndExecute | FileSystemRights.Traverse);
+        ArgumentNullException.ThrowIfNull(session);
+        if (!Directory.Exists(directory))
+        {
+            throw new DirectoryNotFoundException($"Directory does not exist: {directory}");
+        }
+
+        var fullPath = Path.GetFullPath(directory).TrimEnd(Path.DirectorySeparatorChar);
+        ValidateOutsideProfile(session, fullPath);
+        var currentUser = WindowsIdentity.GetCurrent().User?.Value
+            ?? throw new InvalidOperationException("The current Windows user SID is unavailable.");
+        SealDirectoryTree(fullPath, session.PackageSid, currentUser);
     }
 
     public static void GrantWorkspaceWrite(AppContainerSession session, string directory)
@@ -85,6 +92,65 @@ internal static class AppContainerDirectorySecurity
         }
 
         directoryInfo.SetAccessControl(security);
+    }
+
+    private static void SealDirectoryTree(string root, string packageSid, string currentUserSid)
+    {
+        SealDirectory(root, packageSid, currentUserSid);
+        foreach (var childDirectory in Directory.EnumerateDirectories(root, "*", SearchOption.AllDirectories))
+        {
+            SealDirectory(childDirectory, packageSid, currentUserSid);
+        }
+
+        foreach (var file in Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories))
+        {
+            var security = new FileSecurity();
+            security.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
+            AddRuntimeRules(security, packageSid, currentUserSid, InheritanceFlags.None);
+            new FileInfo(file).SetAccessControl(security);
+        }
+    }
+
+    private static void SealDirectory(string directory, string packageSid, string currentUserSid)
+    {
+        var security = new DirectorySecurity();
+        security.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
+        AddRuntimeRules(
+            security,
+            packageSid,
+            currentUserSid,
+            InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit);
+        new DirectoryInfo(directory).SetAccessControl(security);
+    }
+
+    private static void AddRuntimeRules(FileSystemSecurity security, string packageSid, string currentUserSid, InheritanceFlags inheritance)
+    {
+        AddRule(security, currentUserSid, FileSystemRights.FullControl, inheritance);
+        AddRule(security, "S-1-5-18", FileSystemRights.FullControl, inheritance);
+        AddRule(security, "S-1-5-32-544", FileSystemRights.FullControl, inheritance);
+        AddRule(security, packageSid, FileSystemRights.ReadAndExecute | FileSystemRights.Traverse, inheritance);
+    }
+
+    private static void AddRule(FileSystemSecurity security, string sid, FileSystemRights rights, InheritanceFlags inheritance)
+    {
+        security.AddAccessRule(new FileSystemAccessRule(
+            new SecurityIdentifier(sid),
+            rights,
+            inheritance,
+            PropagationFlags.None,
+            AccessControlType.Allow));
+    }
+
+    private static void ValidateOutsideProfile(AppContainerSession session, string path)
+    {
+        var fullPath = Path.GetFullPath(path).TrimEnd(Path.DirectorySeparatorChar);
+        var profileRoot = Path.GetFullPath(session.ProfilePath).TrimEnd(Path.DirectorySeparatorChar);
+        var prefix = profileRoot + Path.DirectorySeparatorChar;
+        if (string.Equals(fullPath, profileRoot, StringComparison.OrdinalIgnoreCase)
+            || fullPath.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+        {
+            throw new ArgumentException("The read-only runtime tree must be outside the writable AppContainer profile.", nameof(path));
+        }
     }
 
     private static void ValidateInsideProfile(AppContainerSession session, string path)

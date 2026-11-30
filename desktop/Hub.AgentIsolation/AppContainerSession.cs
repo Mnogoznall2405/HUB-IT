@@ -6,7 +6,7 @@ namespace Hub.AgentIsolation;
 
 /// <summary>
 /// Owns one unique AppContainer profile for one isolated broker session.
-/// The profile storage is the only initially trusted writable workspace root;
+/// The disposable profile storage is the writable scratch boundary;
 /// broker code must treat its contents as untrusted output after worker execution.
 /// </summary>
 public sealed class AppContainerSession : IDisposable
@@ -18,6 +18,8 @@ public sealed class AppContainerSession : IDisposable
     private readonly IReadOnlyList<SafeAppContainerSidHandle> _capabilitySidHandles;
     private readonly IntPtr _capabilitiesMemory;
     private readonly uint _capabilityCount;
+    private readonly object _lifetimeLock = new();
+    private int _activeLeases;
     private int _disposed;
 
     private AppContainerSession(
@@ -49,6 +51,44 @@ public sealed class AppContainerSession : IDisposable
     internal IntPtr PackageSidPointer => _packageSidHandle.DangerousGetHandle();
     internal IntPtr CapabilitiesPointer => _capabilitiesMemory;
     internal uint CapabilityCount => _capabilityCount;
+
+    internal LifetimeLease AcquireLifetimeLease()
+    {
+        lock (_lifetimeLock)
+        {
+            if (_disposed != 0)
+            {
+                throw new ObjectDisposedException(nameof(AppContainerSession));
+            }
+
+            _activeLeases++;
+            return new LifetimeLease(this);
+        }
+    }
+
+    private void ReleaseLifetimeLease()
+    {
+        lock (_lifetimeLock)
+        {
+            _activeLeases--;
+        }
+    }
+
+    internal sealed class LifetimeLease : IDisposable
+    {
+        private AppContainerSession? _session;
+
+        internal LifetimeLease(AppContainerSession session)
+        {
+            _session = session;
+        }
+
+        public void Dispose()
+        {
+            var session = Interlocked.Exchange(ref _session, null);
+            session?.ReleaseLifetimeLease();
+        }
+    }
 
     public static AppContainerSession Create(AppContainerCapabilities capabilities = AppContainerCapabilities.None)
     {
@@ -274,9 +314,9 @@ public sealed class AppContainerSession : IDisposable
     }
 
 
-    public void GrantRuntimeReadExecute(string directory)
+    public void SealRuntimeReadExecute(string directory)
     {
-        AppContainerDirectorySecurity.GrantRuntimeReadExecute(this, directory);
+        AppContainerDirectorySecurity.SealRuntimeReadExecute(this, directory);
     }
 
     public void GrantWorkspaceWrite(string directory)
@@ -284,18 +324,24 @@ public sealed class AppContainerSession : IDisposable
         AppContainerDirectorySecurity.GrantWorkspaceWrite(this, directory);
     }
 
-    public void SetLowIntegrityLabel(string path)
-    {
-        AppContainerDirectorySecurity.SetLowIntegrityLabel(this, path);
-    }
-
 
     public void Dispose()
     {
-        if (Interlocked.Exchange(ref _disposed, 1) != 0)
+        lock (_lifetimeLock)
         {
-            return;
+            if (_disposed != 0)
+            {
+                return;
+            }
+
+            if (_activeLeases != 0)
+            {
+                throw new InvalidOperationException("The AppContainer session still has active isolated processes. Dispose those processes before deleting the profile.");
+            }
+
+            _disposed = 1;
         }
+
         lock (ProcessLocalProfileLock)
         {
             using var mutex = AcquireProfileMutex();

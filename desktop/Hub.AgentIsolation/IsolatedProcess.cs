@@ -15,14 +15,14 @@ public sealed class IsolatedProcess : IDisposable
 
     private readonly WindowsJobObject _job;
     private readonly SafeKernelHandle _processHandle;
-    private readonly AppContainerSession _appContainer;
+    private readonly AppContainerSession.LifetimeLease _sessionLease;
     private bool _disposed;
 
-    private IsolatedProcess(WindowsJobObject job, SafeKernelHandle processHandle, AppContainerSession appContainer, int processId)
+    private IsolatedProcess(WindowsJobObject job, SafeKernelHandle processHandle, AppContainerSession.LifetimeLease sessionLease, int processId)
     {
         _job = job;
         _processHandle = processHandle;
-        _appContainer = appContainer;
+        _sessionLease = sessionLease;
         ProcessId = processId;
     }
 
@@ -37,7 +37,9 @@ public sealed class IsolatedProcess : IDisposable
         }
 
         ValidateOptions(options);
-        var job = WindowsJobObject.Create(options.Limits);
+        var sessionLease = options.AppContainer.AcquireLifetimeLease();
+        var leaseTransferred = false;
+        WindowsJobObject? job = null;
         var environmentBlock = IntPtr.Zero;
         var attributeList = IntPtr.Zero;
         var jobListMemory = IntPtr.Zero;
@@ -47,6 +49,7 @@ public sealed class IsolatedProcess : IDisposable
         SafeKernelHandle? threadHandle = null;
         try
         {
+            job = WindowsJobObject.Create(options.Limits);
             environmentBlock = BuildEnvironmentBlock(options.EnvironmentVariables);
             var attributeCount = 3u;
             nuint attributeListSize = 0;
@@ -154,9 +157,10 @@ public sealed class IsolatedProcess : IDisposable
                 throw new Win32Exception(Marshal.GetLastWin32Error(), "ResumeThread failed.");
             }
 
-            var process = new IsolatedProcess(job, processHandle, options.AppContainer, processInformation.dwProcessId);
+            var process = new IsolatedProcess(job, processHandle, sessionLease, processInformation.dwProcessId);
             processHandle = null;
-            job = null!;
+            leaseTransferred = true;
+            job = null;
             return process;
         }
         catch
@@ -166,11 +170,16 @@ public sealed class IsolatedProcess : IDisposable
                 NativeMethods.TerminateProcess(processHandle, 1);
             }
 
-            job.Dispose();
+            job?.Dispose();
             throw;
         }
         finally
         {
+            if (!leaseTransferred)
+            {
+                sessionLease.Dispose();
+            }
+
             threadHandle?.Dispose();
             processHandle?.Dispose();
             if (environmentBlock != IntPtr.Zero)
@@ -277,6 +286,7 @@ public sealed class IsolatedProcess : IDisposable
         _disposed = true;
         _job.Dispose();
         _processHandle.Dispose();
+        _sessionLease.Dispose();
     }
 
     private void ThrowIfDisposed()
