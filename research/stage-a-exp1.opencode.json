@@ -1,0 +1,61 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "model": "routerai/deepseek/deepseek-v4.1-flash",
+  "share": "disabled",
+  "update": "disable",
+  "automations": false,
+  "agents": {
+    "title": {
+      "model": "routerai/deepseek/deepseek-v4.1-flash"
+    }
+  },
+  "providers": {
+    "routerai": {
+      "name": "Stage A routerai",
+      "package": "aisdk:@ai-sdk/openai-compatible",
+      "settings": {
+        "baseURL": "https://routerai.ru/api/v1",
+        "apiKey": "{env:ROUTERAI_API_KEY}",
+        "timeout": 120000,
+        "headerTimeout": 60000,
+        "chunkTimeout": 120000
+      },
+      "models": {
+        "deepseek/deepseek-v4.1-flash": {
+          "name": "deepseek/deepseek-v4.1-flash",
+          "capabilities": {
+            "tools": true,
+            "input": [
+              "text",
+              "image"
+            ],
+            "output": [
+              "text"
+            ],
+            "temperature": true,
+            "reasoning": {
+              "supported": true,
+              "toggle": true,
+              "effort": [
+                "low",
+                "high"
+              ]
+            }
+          },
+          "cost": {
+            "input": 5.964889273200001,
+            "output": 23.859557092800003,
+            "cache": {
+              "read": 0.119297785464,
+              "write": 5.964889273200001
+            }
+          },
+          "limit": {
+            "context": 1048576,
+            "output": 8192
+          }
+        }
+      }
+    }
+  }
+}
