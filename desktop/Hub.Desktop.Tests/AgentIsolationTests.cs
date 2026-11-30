@@ -418,6 +418,39 @@ public sealed class AgentIsolationTests
         Assert.True(File.Exists(marker), "The same-container loopback probe failed: " + diagnostic);
     }
 
+
+    [Fact]
+    public async Task InheritedPipeFramesRoundTripLargeBinaryPayload()
+    {
+        using var fixture = new TempDirectory();
+        using var container = AppContainerSession.Create();
+        using var pipes = new IsolatedProcessPipeSet();
+        using var process = StartHost(
+            container,
+            fixture,
+            ["pipe-frame-echo"],
+            Limits(),
+            pipes);
+        var payload = new byte[768 * 1024];
+        for (var index = 0; index < payload.Length; index++)
+        {
+            payload[index] = (byte)(index % 251);
+        }
+
+        var writeTask = PipeFrameCodec.WriteAsync(
+            pipes.InputWriter,
+            new PipeFrame(PipeFrameType.ResponseData, 77, payload)).AsTask();
+        var readTask = PipeFrameCodec.ReadAsync(pipes.OutputReader).AsTask();
+        await Task.WhenAll(writeTask, readTask);
+        var frame = await readTask;
+        Assert.NotNull(frame);
+        Assert.Equal(PipeFrameType.ResponseData, frame.Value.Type);
+        Assert.Equal(77u, frame.Value.StreamId);
+        Assert.True(payload.AsSpan().SequenceEqual(frame.Value.Payload.Span));
+        pipes.InputWriter.Close();
+        Assert.True(process.WaitForExit(TimeSpan.FromSeconds(5)), "The frame echo process did not exit after input EOF.");
+    }
+
     private static IsolatedProcess StartHost(AppContainerSession container, TempDirectory fixture, string[] arguments, AgentIsolationLimits limits, IsolatedProcessPipeSet? pipes = null)
     {
         return IsolatedProcess.Start(new IsolatedProcessLaunchOptions

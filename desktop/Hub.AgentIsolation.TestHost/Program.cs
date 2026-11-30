@@ -1,4 +1,5 @@
-﻿using System.Diagnostics;
+﻿using System.Buffers.Binary;
+using System.Diagnostics;
 using System.Net.Sockets;
 
 if (args.Length == 0)
@@ -24,6 +25,18 @@ try
             RequireArgs(3);
             File.WriteAllText(args[2], Environment.GetEnvironmentVariable(args[1]) ?? "<missing>");
             return 0;
+
+        case "pipe-frame-echo":
+        {
+            using var input = Console.OpenStandardInput();
+            using var output = Console.OpenStandardOutput();
+            while (TryReadFrame(input, out var type, out var streamId, out var payload))
+            {
+                WriteFrame(output, type, streamId, payload);
+            }
+
+            return 0;
+        }
 
         case "pipe-echo":
         {
@@ -203,5 +216,60 @@ void RequireArgs(int count)
     if (args.Length < count)
     {
         throw new ArgumentException("Insufficient arguments.");
+    }
+}
+
+
+bool TryReadFrame(Stream stream, out byte type, out uint streamId, out byte[] payload)
+{
+    type = 0;
+    streamId = 0;
+    payload = [];
+    var lengthBytes = new byte[4];
+    var first = stream.Read(lengthBytes, 0, 1);
+    if (first == 0)
+    {
+        return false;
+    }
+
+    ReadExact(stream, lengthBytes, 1, 3);
+    var frameBytes = BinaryPrimitives.ReadUInt32LittleEndian(lengthBytes);
+    if (frameBytes < 5 || frameBytes > 1024 * 1024)
+    {
+        throw new InvalidDataException("Invalid frame length.");
+    }
+
+    var body = new byte[frameBytes];
+    ReadExact(stream, body, 0, body.Length);
+    type = body[0];
+    streamId = BinaryPrimitives.ReadUInt32LittleEndian(body.AsSpan(1, 4));
+    payload = body[5..];
+    return true;
+}
+
+void WriteFrame(Stream stream, byte type, uint streamId, byte[] payload)
+{
+    var frameBytes = checked(5 + payload.Length);
+    var header = new byte[9];
+    BinaryPrimitives.WriteUInt32LittleEndian(header.AsSpan(0, 4), (uint)frameBytes);
+    header[4] = type;
+    BinaryPrimitives.WriteUInt32LittleEndian(header.AsSpan(5, 4), streamId);
+    stream.Write(header, 0, header.Length);
+    stream.Write(payload, 0, payload.Length);
+    stream.Flush();
+}
+
+void ReadExact(Stream stream, byte[] buffer, int offset, int count)
+{
+    while (count > 0)
+    {
+        var read = stream.Read(buffer, offset, count);
+        if (read == 0)
+        {
+            throw new EndOfStreamException();
+        }
+
+        offset += read;
+        count -= read;
     }
 }
