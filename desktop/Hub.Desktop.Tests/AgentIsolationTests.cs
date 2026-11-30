@@ -479,19 +479,23 @@ public sealed class AgentIsolationTests
         File.WriteAllText(secretPath, "host-handle-secret");
         var security = new SecurityAttributes { InheritHandle = true };
         using var hostHandle = CreateFileInheritable(secretPath, ref security);
-        using (var checkHandle = new SafeFileHandle(hostHandle.DangerousGetHandle(), ownsHandle: false))
-        using (var checkStream = new FileStream(checkHandle, FileAccess.Read))
-        using (var reader = new StreamReader(checkStream))
-        {
-            Assert.Equal("host-handle-secret", reader.ReadToEnd());
-        }
+        Assert.True(GetHandleInformation(hostHandle.DangerousGetHandle(), out var handleFlags), "GetHandleInformation failed for the positive-control host handle.");
+        Assert.NotEqual(0u, handleFlags & 1u); // HANDLE_FLAG_INHERIT
+        Assert.True(GetFileInformationByHandle(hostHandle.DangerousGetHandle(), out var expectedInformation), "The parent could not query the expected file identity.");
+        var expectedIdentity = FileIdentity(expectedInformation);
+        var handleValue = unchecked((ulong)hostHandle.DangerousGetHandle().ToInt64()).ToString();
+
+        var positiveStarted = Path.Combine(fixture.Path, "positive-started.txt");
+        var positiveResult = Path.Combine(fixture.Path, "positive-result.txt");
+        RunPositiveFileHandleProbe(handleValue, positiveStarted, positiveResult);
+        Assert.Equal(expectedIdentity, File.ReadAllText(positiveResult));
 
         var started = WorkspaceFile(container, "inherited-handle-started.txt");
-        var copied = WorkspaceFile(container, "inherited-handle-content.txt");
+        var result = WorkspaceFile(container, "inherited-handle-result.txt");
         using var process = StartHost(
             container,
             fixture,
-            ["read-inherited-handle", hostHandle.DangerousGetHandle().ToString(), started, copied],
+            ["probe-file-handle", handleValue, started, result],
             Limits(),
             pipes);
         pipes.InputWriter.Close();
@@ -499,8 +503,10 @@ public sealed class AgentIsolationTests
 
         Assert.True(process.WaitForExit(TimeSpan.FromSeconds(5)), "The inherited-handle probe did not finish.");
         Assert.True(File.Exists(started), "The probe process did not reach the inherited-handle test.");
-        Assert.False(File.Exists(copied), "The child inherited a host file handle that was absent from PROC_THREAD_ATTRIBUTE_HANDLE_LIST.");
-        Assert.True(File.Exists(copied + ".error"), "The child did not report the expected invalid-handle failure.");
+        Assert.True(File.Exists(result), "The probe did not report a machine-readable handle result. Exit=" + process.ExitCode + "; stderr=" + pipes.GetErrorOutput());
+        var actual = File.ReadAllText(result);
+        Assert.True(actual.StartsWith("error:", StringComparison.Ordinal) || actual.StartsWith("file:", StringComparison.Ordinal) || actual.StartsWith("type:", StringComparison.Ordinal) || actual.StartsWith("exception:", StringComparison.Ordinal), "Unexpected handle probe result: " + actual);
+        Assert.NotEqual(expectedIdentity, actual);
     }
 
     [Fact]
@@ -713,6 +719,127 @@ public sealed class AgentIsolationTests
         public bool InheritHandle;
     }
 
+    private static string FileIdentity(ByHandleFileInformation information)
+    {
+        return "file:" + information.VolumeSerialNumber.ToString("x") + ":" + information.FileIndexHigh.ToString("x") + ":" + information.FileIndexLow.ToString("x");
+    }
+
+    private static void RunPositiveFileHandleProbe(string handleValue, string started, string result)
+    {
+        var commandLine = new System.Text.StringBuilder();
+        commandLine.Append('"').Append(TestHostPath()).Append('"');
+        foreach (var argument in new[] { "probe-file-handle", handleValue, started, result })
+        {
+            commandLine.Append(' ').Append('"').Append(argument).Append('"');
+        }
+
+        var startup = new PositiveStartupInfo { cb = Marshal.SizeOf<PositiveStartupInfo>() };
+        if (!CreatePositiveProcessW(
+                null,
+                commandLine,
+                IntPtr.Zero,
+                IntPtr.Zero,
+                bInheritHandles: true,
+                0,
+                IntPtr.Zero,
+                null,
+                ref startup,
+                out var processInformation))
+        {
+            throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error(), "Positive-control process creation failed.");
+        }
+
+        try
+        {
+            Assert.Equal(0u, WaitForSingleObject(processInformation.hProcess, 10_000));
+            Assert.True(GetExitCodeProcess(processInformation.hProcess, out var exitCode), "GetExitCodeProcess failed for the positive-control process.");
+            Assert.Equal(0u, exitCode);
+        }
+        finally
+        {
+            CloseHandle(processInformation.hThread);
+            CloseHandle(processInformation.hProcess);
+        }
+    }
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool GetHandleInformation(IntPtr hObject, out uint lpdwFlags);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool GetFileInformationByHandle(IntPtr hFile, out ByHandleFileInformation lpFileInformation);
+
+    [DllImport("kernel32.dll", EntryPoint = "CreateProcessW", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool CreatePositiveProcessW(
+        string? applicationName,
+        System.Text.StringBuilder commandLine,
+        IntPtr processAttributes,
+        IntPtr threadAttributes,
+        bool bInheritHandles,
+        uint creationFlags,
+        IntPtr environment,
+        string? currentDirectory,
+        ref PositiveStartupInfo startupInfo,
+        out PositiveProcessInformation processInformation);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern uint WaitForSingleObject(IntPtr handle, uint milliseconds);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool GetExitCodeProcess(IntPtr process, out uint exitCode);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool CloseHandle(IntPtr handle);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct ByHandleFileInformation
+    {
+        public uint FileAttributes;
+        public uint CreationTimeLow;
+        public uint CreationTimeHigh;
+        public uint LastAccessTimeLow;
+        public uint LastAccessTimeHigh;
+        public uint LastWriteTimeLow;
+        public uint LastWriteTimeHigh;
+        public uint VolumeSerialNumber;
+        public uint FileSizeHigh;
+        public uint FileSizeLow;
+        public uint NumberOfLinks;
+        public uint FileIndexHigh;
+        public uint FileIndexLow;
+    }
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct PositiveStartupInfo
+    {
+        public int cb;
+        public string? lpReserved;
+        public string? lpDesktop;
+        public string? lpTitle;
+        public int dwX;
+        public int dwY;
+        public int dwXSize;
+        public int dwYSize;
+        public int dwXCountChars;
+        public int dwYCountChars;
+        public int dwFillAttribute;
+        public int dwFlags;
+        public short wShowWindow;
+        public short cbReserved2;
+        public IntPtr lpReserved2;
+        public IntPtr hStdInput;
+        public IntPtr hStdOutput;
+        public IntPtr hStdError;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct PositiveProcessInformation
+    {
+        public IntPtr hProcess;
+        public IntPtr hThread;
+        public int dwProcessId;
+        public int dwThreadId;
+    }
+
     private sealed class TempDirectory : IDisposable
     {
         public TempDirectory()
@@ -740,3 +867,6 @@ public sealed class AgentIsolationTests
         }
     }
 }
+
+
+

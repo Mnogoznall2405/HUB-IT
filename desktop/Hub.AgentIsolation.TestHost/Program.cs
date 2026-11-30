@@ -1,6 +1,7 @@
 ﻿using System.Buffers.Binary;
 using System.Diagnostics;
 using System.Net.Sockets;
+using System.Runtime.InteropServices;
 using Microsoft.Win32.SafeHandles;
 
 if (args.Length == 0)
@@ -27,21 +28,38 @@ try
             File.WriteAllText(args[2], Environment.GetEnvironmentVariable(args[1]) ?? "<missing>");
             return 0;
 
-        case "read-inherited-handle":
+        case "probe-file-handle":
         {
             RequireArgs(4);
             File.WriteAllText(args[2], "started");
             try
             {
-                using var inherited = new SafeFileHandle((IntPtr)long.Parse(args[1]), ownsHandle: false);
-                using var stream = new FileStream(inherited, FileAccess.Read);
-                using var reader = new StreamReader(stream);
-                File.WriteAllText(args[3], reader.ReadToEnd());
+                if (!ulong.TryParse(args[1], out var handleValue))
+                {
+                    File.WriteAllText(args[3], "parse-error");
+                    return 2;
+                }
+
+                var rawHandle = unchecked((IntPtr)(long)handleValue);
+                var objectType = GetFileType(rawHandle);
+                if (objectType != 1)
+                {
+                    File.WriteAllText(args[3], "type:" + objectType + ":error:" + Marshal.GetLastWin32Error());
+                    return 0;
+                }
+
+                if (!GetFileInformationByHandle(rawHandle, out var information))
+                {
+                    File.WriteAllText(args[3], "error:" + Marshal.GetLastWin32Error());
+                    return 0;
+                }
+
+                File.WriteAllText(args[3], "file:" + information.VolumeSerialNumber.ToString("x") + ":" + information.FileIndexHigh.ToString("x") + ":" + information.FileIndexLow.ToString("x"));
                 return 0;
             }
             catch (Exception exception)
             {
-                File.WriteAllText(args[3] + ".error", exception.GetType().Name + ": " + exception.Message);
+                File.WriteAllText(args[3], "exception:" + exception.GetType().Name + ":" + exception.Message);
                 return 1;
             }
         }
@@ -251,6 +269,12 @@ catch
     return 1;
 }
 
+[DllImport("kernel32.dll", SetLastError = true)]
+static extern uint GetFileType(IntPtr hFile);
+
+[DllImport("kernel32.dll", SetLastError = true)]
+static extern bool GetFileInformationByHandle(IntPtr hFile, out ByHandleFileInformation lpFileInformation);
+
 void RequireArgs(int count)
 {
     if (args.Length < count)
@@ -312,4 +336,22 @@ void ReadExact(Stream stream, byte[] buffer, int offset, int count)
         offset += read;
         count -= read;
     }
+}
+
+[StructLayout(LayoutKind.Sequential)]
+struct ByHandleFileInformation
+{
+    public uint FileAttributes;
+    public uint CreationTimeLow;
+    public uint CreationTimeHigh;
+    public uint LastAccessTimeLow;
+    public uint LastAccessTimeHigh;
+    public uint LastWriteTimeLow;
+    public uint LastWriteTimeHigh;
+    public uint VolumeSerialNumber;
+    public uint FileSizeHigh;
+    public uint FileSizeLow;
+    public uint NumberOfLinks;
+    public uint FileIndexHigh;
+    public uint FileIndexLow;
 }
