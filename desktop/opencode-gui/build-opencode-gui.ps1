@@ -102,7 +102,7 @@ foreach ($relative in @($manifest.build.htmlEntry, $manifest.build.appEntry, $ma
     if (-not (Test-Path $path -PathType Leaf)) { throw "Overlay did not provide $relative" }
 }
 
-if (-not (Test-Path $BunExe -PathType Leaf)) {
+if ([string]::IsNullOrWhiteSpace($BunExe) -or -not (Test-Path $BunExe -PathType Leaf)) {
     $downloadDir = Join-Path $artifactRoot "downloads"
     $zipPath = Join-Path $downloadDir "bun-windows-x64.zip"
     $bunRoot = Join-Path $artifactRoot "bun-$($manifest.bun.version)"
