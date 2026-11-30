@@ -76,9 +76,7 @@ public static class OpenCodeAssistantRuntimeFactory
             ExactPaths = new HashSet<string>(StringComparer.Ordinal) { gatewayPath },
             ExactQuery = string.Empty,
             AllowedRequestHeaders = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "content-type", "accept", "user-agent" },
-            NetworkScope = IsLoopbackOrPrivateHost(trustedBaseUri)
-                ? OpenCodeEgressNetworkScope.PrivateNetworkAllowed
-                : OpenCodeEgressNetworkScope.PublicInternetOnly,
+            NetworkScope = OpenCodeEgressNetworkScope.PrivateNetworkAllowed,
             MaxRequestBodyBytes = 160_000,
             MaxResponseBodyBytes = 32L * 1024 * 1024,
             TotalTimeout = TimeSpan.FromMinutes(15),

@@ -18,6 +18,23 @@ function Get-Sha256Hex([string]$Path) {
     return (Get-FileHash -Algorithm SHA256 -LiteralPath $Path).Hash.ToUpperInvariant()
 }
 
+function Read-TextNormalizedLf([string]$Path) {
+    return [System.IO.File]::ReadAllText($Path).Replace("`r`n", "`n").Replace("`r", "`n")
+}
+
+function Get-Sha256HexNormalizedLf([string]$Path) {
+    $bytes = [System.Text.UTF8Encoding]::new($false).GetBytes((Read-TextNormalizedLf $Path))
+    $sha256 = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        return [System.BitConverter]::ToString($sha256.ComputeHash($bytes)).Replace('-', '').ToUpperInvariant()
+    }
+    finally { $sha256.Dispose() }
+}
+
+function Copy-TextNormalizedLf([string]$SourcePath, [string]$DestinationPath) {
+    [System.IO.File]::WriteAllText($DestinationPath, (Read-TextNormalizedLf $SourcePath), [System.Text.UTF8Encoding]::new($false))
+}
+
 function Normalize-ManifestRelativePath([string]$Path) {
     if ([string]::IsNullOrWhiteSpace($Path) `
         -or $Path.IndexOf([char]0) -ge 0 `
@@ -202,22 +219,25 @@ if ($head -ne $manifest.opencode.commit) { throw "OpenCode commit mismatch: expe
 
 foreach ($patchInfo in $manifest.patches) {
     $patch = Join-Path $shimRoot $patchInfo.path
-    $hash = Get-Sha256Hex $patch
+    $hash = Get-Sha256HexNormalizedLf $patch
     if ($hash -ne $patchInfo.sha256) { throw "Patch hash mismatch for $($patchInfo.path): expected $($patchInfo.sha256), got $hash" }
+    New-Item -ItemType Directory -Force $buildRoot | Out-Null
+    $normalizedPatch = Join-Path $buildRoot (([IO.Path]::GetFileNameWithoutExtension($patchInfo.path)) + '.lf.patch')
+    Copy-TextNormalizedLf $patch $normalizedPatch
     $target = Join-Path $UpstreamRoot $patchInfo.appliesTo
     if (Test-Path $target) {
-        git -C $UpstreamRoot apply --reverse --check $patch 2>$null | Out-Null
+        git -C $UpstreamRoot apply --reverse --check $normalizedPatch 2>$null | Out-Null
         if ($LASTEXITCODE -ne 0) { throw "Patch target already exists but does not match the reviewed patch: $target" }
     }
     else {
-        git -C $UpstreamRoot apply --check $patch | Out-Null
+        git -C $UpstreamRoot apply --check $normalizedPatch | Out-Null
         if ($LASTEXITCODE -ne 0) { throw "Patch does not apply cleanly: $patch" }
-        git -C $UpstreamRoot apply $patch | Out-Host
+        git -C $UpstreamRoot apply $normalizedPatch | Out-Host
     }
 }
 
 $buildTool = Join-Path $shimRoot ([string]$manifest.build.tool -replace '/', '\')
-$buildToolHash = Get-Sha256Hex $buildTool
+$buildToolHash = Get-Sha256HexNormalizedLf $buildTool
 if ($buildToolHash -ne ([string]$manifest.build.toolSha256).ToUpperInvariant()) {
     throw "Build tool hash mismatch: expected $($manifest.build.toolSha256), got $buildToolHash"
 }
