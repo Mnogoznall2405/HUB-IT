@@ -125,7 +125,7 @@ class OpenAiChatCompletionRequest(BaseModel):
     temperature: float = Field(default=0.2, ge=0.0, le=2.0)
     max_tokens: int | None = Field(default=None, ge=1, le=MAX_GATEWAY_OUTPUT_TOKENS)
     max_completion_tokens: int | None = Field(default=None, ge=1, le=MAX_GATEWAY_OUTPUT_TOKENS)
-    stream: Literal[True] = True
+    stream: bool = True
     stream_options: GatewayStreamOptions | None = None
     tools: list[GatewayToolDefinition] = Field(default_factory=list, max_length=128)
     tool_choice: Literal["none", "auto", "required"] | GatewayNamedToolChoice | None = None
@@ -140,6 +140,7 @@ def normalize_gateway_request(
     *,
     forced_model: str,
     maximum_output_tokens: int = MAX_GATEWAY_OUTPUT_TOKENS,
+    allow_non_streaming: bool = False,
 ) -> dict[str, Any]:
     """Validate a sandbox request and map it to ``OpenRouterClient`` arguments."""
     try:
@@ -157,6 +158,9 @@ def normalize_gateway_request(
         raise OpenAiGatewayValidationError("Invalid OpenAI-compatible request") from exc
     except Exception as exc:
         raise OpenAiGatewayValidationError("Invalid OpenAI-compatible request") from exc
+
+    if not request.stream and not allow_non_streaming:
+        raise OpenAiGatewayValidationError("Invalid OpenAI-compatible request")
 
     encoded = json.dumps(request.model_dump(mode="json"), ensure_ascii=False, separators=(",", ":")).encode("utf-8")
     if len(encoded) > MAX_GATEWAY_INPUT_BYTES:
@@ -182,6 +186,8 @@ def normalize_gateway_request(
         "temperature": float(request.temperature),
         "max_tokens": min(int(requested_output), output_cap),
     }
+    if allow_non_streaming:
+        normalized["stream"] = bool(request.stream)
     if request.tools:
         normalized["tools"] = [item.model_dump(mode="json", exclude_none=True) for item in request.tools]
     if request.tool_choice is not None:
@@ -204,9 +210,12 @@ def _chunk_payload(chunk: Any) -> dict[str, Any]:
     raise OpenAiGatewayValidationError("Provider returned an unsupported streaming chunk")
 
 
-def iter_openai_sse(chunks: Iterable[Any]) -> Iterator[bytes]:
+def iter_openai_sse(chunks: Iterable[Any], *, model_override: str | None = None) -> Iterator[bytes]:
     """Serialize provider chunks without buffering model output in HUB memory."""
     for chunk in chunks:
-        payload = json.dumps(_chunk_payload(chunk), ensure_ascii=False, separators=(",", ":"))
+        chunk_payload = _chunk_payload(chunk)
+        if model_override:
+            chunk_payload["model"] = str(model_override)
+        payload = json.dumps(chunk_payload, ensure_ascii=False, separators=(",", ":"))
         yield f"data: {payload}\n\n".encode("utf-8")
     yield b"data: [DONE]\n\n"

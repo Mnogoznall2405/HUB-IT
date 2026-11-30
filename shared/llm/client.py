@@ -666,6 +666,55 @@ class OpenRouterClient:
 
         return _iterate()
 
+    def complete_chat_completion(
+        self,
+        *,
+        messages: list[dict[str, Any]],
+        model: str = "",
+        purpose: str = "chat",
+        temperature: float = 0.2,
+        max_tokens: int = 4000,
+        tools: list[dict[str, Any]] | None = None,
+        tool_choice: str | dict[str, Any] | None = None,
+        timeout: float | None = None,
+        session_id: str = "",
+    ) -> Any:
+        """Run one validated OpenAI-compatible non-streaming chat request."""
+        resolved_model = str(model or "").strip() or resolve_model(purpose)
+        request_messages = [dict(item) for item in list(messages or []) if isinstance(item, dict)]
+        if not request_messages:
+            raise OpenRouterClientError("At least one chat message is required.")
+        client = self._build_client(timeout=timeout)
+        request_kwargs: dict[str, Any] = {
+            "model": resolved_model,
+            "temperature": float(temperature),
+            "max_tokens": max(1, int(max_tokens)),
+            "messages": request_messages,
+        }
+        if tools:
+            request_kwargs["tools"] = [dict(item) for item in tools if isinstance(item, dict)]
+        if tool_choice is not None:
+            request_kwargs["tool_choice"] = tool_choice
+        if urlparse(self._resolve_base_url()).hostname == "opencode.ai":
+            if not session_id or len(session_id) > 200 or any(c in session_id for c in '\r\n\x00'):
+                raise OpenRouterClientError("OpenCode Go requires a stable session id")
+            request_kwargs['extra_headers'] = {
+                'User-Agent': 'hub-opencode-gateway/1.0',
+                'x-opencode-session': session_id,
+            }
+
+        try:
+            completion = self._with_transient_retry(
+                model=resolved_model,
+                call=lambda: client.chat.completions.create(**request_kwargs),
+            )
+        except Exception as exc:
+            logger.warning("RouterAI chat completion failed: model=%s error=%s", resolved_model, exc)
+            raise _wrap_openrouter_error(exc)
+        if completion is None:
+            raise OpenRouterClientError("Failed to call RouterAI: empty response.")
+        return completion
+
     def _complete_json_streaming(
         self,
         *,

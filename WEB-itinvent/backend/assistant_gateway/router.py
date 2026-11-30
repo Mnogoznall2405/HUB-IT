@@ -1,0 +1,338 @@
+"""Desktop Assistant grant, profile and OpenAI-compatible LLM gateway."""
+from __future__ import annotations
+
+import json
+import logging
+import time
+from typing import Any
+
+from fastapi import APIRouter, Depends, Header, HTTPException, Request, status
+from fastapi.concurrency import run_in_threadpool
+from fastapi.responses import JSONResponse, StreamingResponse
+from pydantic import BaseModel, field_validator
+
+from backend.api.deps import (
+    effective_public_permissions,
+    ensure_user_permission,
+    get_current_session_id,
+    require_permission,
+)
+from backend.models.auth import User
+from backend.services.authorization_service import PERM_CHAT_AI_SANDBOX
+from backend.services.session_auth_context_service import session_auth_context_service
+from backend.services.session_service import session_service
+from backend.services.user_service import user_service
+from shared.llm import iter_openai_sse, normalize_gateway_request, openrouter_client, record_llm_call
+from shared.llm.errors import OpenRouterClientError
+from shared.llm.openai_gateway import MAX_GATEWAY_INPUT_BYTES, OpenAiGatewayValidationError
+
+from .grants import (
+    AssistantGrantClaims,
+    AssistantGrantError,
+    issue_assistant_grant,
+    validate_binding_id,
+    verify_assistant_grant,
+)
+from .profile import (
+    ASSISTANT_ALIAS_PURPOSES,
+    ASSISTANT_MODEL_ALIASES,
+    assistant_max_output_tokens,
+    build_assistant_profile,
+    resolve_assistant_models,
+)
+
+
+logger = logging.getLogger(__name__)
+router = APIRouter()
+_assistant_permission = require_permission(PERM_CHAT_AI_SANDBOX)
+
+
+class AssistantGrantRequest(BaseModel):
+    binding_id: str | None = None
+
+    @field_validator("binding_id")
+    @classmethod
+    def _validate_binding_id(cls, value: str | None) -> str | None:
+        return validate_binding_id(value)
+
+
+def _unauthorized() -> HTTPException:
+    return HTTPException(
+        status_code=status.HTTP_401_UNAUTHORIZED,
+        detail="Assistant gateway authorization failed",
+        headers={"WWW-Authenticate": "Bearer"},
+    )
+
+
+def _bearer_token(authorization: str | None) -> str:
+    scheme, separator, candidate = str(authorization or "").partition(" ")
+    if separator != " " or scheme.lower() != "bearer" or not candidate.strip():
+        raise AssistantGrantError("bearer grant is required")
+    return candidate.strip()
+
+
+def _load_user_for_grant(claims: AssistantGrantClaims) -> User:
+    if not session_service.is_session_active_for_user(claims.session_id, claims.user_id):
+        if not session_service.is_session_active(claims.session_id):
+            session_auth_context_service.delete_session_context(claims.session_id)
+        raise AssistantGrantError("grant session is inactive")
+    user_raw = user_service.get_by_id(claims.user_id)
+    if not user_raw or int(user_raw.get("id") or 0) != int(claims.user_id):
+        raise AssistantGrantError("grant user is missing")
+    if not bool(user_raw.get("is_active", True)):
+        raise AssistantGrantError("grant user is inactive")
+    public_user = user_service.to_public_user(user_raw)
+    public_user["permissions"] = effective_public_permissions(public_user)
+    user = User(**public_user)
+    ensure_user_permission(user, PERM_CHAT_AI_SANDBOX)
+    session_service.touch_session_nowait(claims.session_id)
+    return user
+
+
+def _authenticate_grant(authorization: str | None) -> AssistantGrantClaims:
+    try:
+        claims = verify_assistant_grant(_bearer_token(authorization))
+        _load_user_for_grant(claims)
+        return claims
+    except AssistantGrantError as exc:
+        raise _unauthorized() from exc
+
+
+def _payload_dict(value: Any) -> dict[str, Any]:
+    if isinstance(value, dict):
+        return value
+    model_dump = getattr(value, "model_dump", None)
+    if callable(model_dump):
+        payload = model_dump(mode="json", exclude_none=True)
+        if isinstance(payload, dict):
+            return payload
+    return {}
+
+
+def _token_usage(value: Any) -> dict[str, int]:
+    payload = _payload_dict(value)
+    usage: dict[str, int] = {}
+    for key in ("prompt_tokens", "completion_tokens", "total_tokens"):
+        try:
+            if payload.get(key) is not None:
+                usage[key] = int(payload.get(key) or 0)
+        except (TypeError, ValueError):
+            continue
+    return usage
+
+
+def _audit_llm_call(
+    *,
+    grant: AssistantGrantClaims,
+    alias: str,
+    purpose: str,
+    outcome: str,
+    started_at: float,
+    usage: dict[str, int] | None = None,
+) -> None:
+    latency_ms = int(max(0.0, time.monotonic() - started_at) * 1000)
+    token_usage = dict(usage or {})
+    record = {
+        "call_kind": "assistant_gateway",
+        "user_id": int(grant.user_id),
+        "model_alias": alias,
+        "purpose": purpose,
+        "outcome": outcome,
+        "duration_ms": latency_ms,
+        "session_id": grant.jti,
+        "usage": token_usage or None,
+    }
+    try:
+        record_llm_call(record)
+    except Exception:
+        pass
+    logger.info(
+        "assistant_llm_call user_id=%s alias=%s purpose=%s status=%s latency_ms=%s prompt_tokens=%s completion_tokens=%s total_tokens=%s",
+        int(grant.user_id),
+        alias,
+        purpose,
+        outcome,
+        latency_ms,
+        token_usage.get("prompt_tokens"),
+        token_usage.get("completion_tokens"),
+        token_usage.get("total_tokens"),
+    )
+
+
+def _completion_payload(completion: Any) -> dict[str, Any]:
+    payload = _payload_dict(completion)
+    if not payload:
+        raise OpenRouterClientError("Provider returned an unsupported completion")
+    return dict(payload)
+
+
+@router.post("/grant")
+async def create_assistant_grant(
+    payload: AssistantGrantRequest,
+    current_user: User = Depends(_assistant_permission),
+    session_id: str = Depends(get_current_session_id),
+):
+    grant, expires_at = issue_assistant_grant(
+        user_id=int(current_user.id),
+        session_id=session_id,
+        binding_id=payload.binding_id,
+    )
+    return {
+        "grant": grant,
+        "expires_at": expires_at.isoformat().replace("+00:00", "Z"),
+        "profile": build_assistant_profile(),
+    }
+
+
+@router.get("/profile")
+async def get_assistant_profile(current_user: User = Depends(_assistant_permission)):
+    return build_assistant_profile()
+
+
+@router.post("/llm/v1/chat/completions", include_in_schema=False)
+async def assistant_chat_completions(
+    request: Request,
+    authorization: str | None = Header(default=None),
+):
+    grant = await run_in_threadpool(_authenticate_grant, authorization)
+    content_length = request.headers.get("content-length")
+    if content_length:
+        try:
+            if int(content_length) > MAX_GATEWAY_INPUT_BYTES:
+                raise ValueError
+        except ValueError as exc:
+            raise HTTPException(status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, detail="Gateway request is too large") from exc
+    body = await request.body()
+    if len(body) > MAX_GATEWAY_INPUT_BYTES:
+        raise HTTPException(status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, detail="Gateway request is too large")
+    try:
+        payload = json.loads(body)
+        if not isinstance(payload, dict):
+            raise ValueError
+    except (ValueError, json.JSONDecodeError) as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Invalid gateway request") from exc
+
+    alias = str(payload.get("model") or "").strip()
+    if alias not in ASSISTANT_MODEL_ALIASES:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Unknown assistant model alias")
+    resolved_model = resolve_assistant_models().get(alias, "")
+    if not resolved_model:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Assistant model alias is unavailable")
+    try:
+        normalized = normalize_gateway_request(
+            payload,
+            forced_model=resolved_model,
+            maximum_output_tokens=assistant_max_output_tokens(),
+            allow_non_streaming=True,
+        )
+    except (ValueError, json.JSONDecodeError, OpenAiGatewayValidationError) as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Invalid gateway request") from exc
+
+    purpose = ASSISTANT_ALIAS_PURPOSES[alias]
+    started_at = time.monotonic()
+    if not bool(normalized.get("stream", True)):
+        try:
+            completion = await run_in_threadpool(
+                lambda: openrouter_client.complete_chat_completion(
+                    messages=normalized["messages"],
+                    model=normalized["model"],
+                    purpose=purpose,
+                    temperature=normalized["temperature"],
+                    max_tokens=normalized["max_tokens"],
+                    tools=normalized.get("tools"),
+                    tool_choice=normalized.get("tool_choice"),
+                    timeout=900.0,
+                    session_id=grant.jti,
+                )
+            )
+            response_payload = _completion_payload(completion)
+        except OpenRouterClientError as exc:
+            _audit_llm_call(
+                grant=grant,
+                alias=alias,
+                purpose=purpose,
+                outcome="provider_error",
+                started_at=started_at,
+            )
+            raise HTTPException(status_code=502, detail="Assistant model provider unavailable") from exc
+        response_payload["model"] = alias
+        _audit_llm_call(
+            grant=grant,
+            alias=alias,
+            purpose=purpose,
+            outcome="ok",
+            started_at=started_at,
+            usage=_token_usage(response_payload.get("usage")),
+        )
+        return JSONResponse(response_payload)
+
+    stream_usage: dict[str, int] = {}
+
+    def _tracked_chunks(chunks):
+        for chunk in chunks:
+            usage = _token_usage(_payload_dict(chunk).get("usage"))
+            if usage:
+                stream_usage.update(usage)
+            yield chunk
+
+    def _open_stream():
+        chunks = openrouter_client.stream_chat_completion(
+            messages=normalized["messages"],
+            model=normalized["model"],
+            purpose=purpose,
+            temperature=normalized["temperature"],
+            max_tokens=normalized["max_tokens"],
+            tools=normalized.get("tools"),
+            tool_choice=normalized.get("tool_choice"),
+            timeout=900.0,
+            session_id=grant.jti,
+        )
+        events = iter(iter_openai_sse(_tracked_chunks(chunks), model_override=alias))
+        try:
+            return events, next(events)
+        except BaseException:
+            events.close()
+            raise
+
+    # Validate the upstream connection before committing HTTP 200. A rejected
+    # provider key otherwise becomes a broken SSE connection and endless retries.
+    try:
+        events, first_event = await run_in_threadpool(_open_stream)
+    except OpenRouterClientError as exc:
+        _audit_llm_call(
+            grant=grant,
+            alias=alias,
+            purpose=purpose,
+            outcome="provider_error",
+            started_at=started_at,
+            usage=stream_usage,
+        )
+        raise HTTPException(status_code=502, detail="Assistant model provider unavailable") from exc
+
+    def _stream():
+        completed = False
+        provider_failed = False
+        try:
+            yield first_event
+            yield from events
+            completed = True
+        except OpenRouterClientError:
+            provider_failed = True
+            yield b'data: {"error":{"message":"Assistant model provider stream failed","type":"provider_error"}}\n\n'
+            yield b'data: [DONE]\n\n'
+        finally:
+            events.close()
+            _audit_llm_call(
+                grant=grant,
+                alias=alias,
+                purpose=purpose,
+                outcome="ok" if completed else ("provider_error" if provider_failed else "aborted"),
+                started_at=started_at,
+                usage=stream_usage,
+            )
+
+    return StreamingResponse(
+        _stream(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
+    )

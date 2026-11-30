@@ -30,6 +30,7 @@ from fastapi.responses import JSONResponse
 from backend.config import config
 from backend.api.v1 import auth, equipment, database, json_operations, settings, networks, discovery, inventory, fs_egress, kb, mfu, hub, mail, mailbox_quota, ad_users, vcs, ai_bots, departments, tickets, address_book, warehouse_1c, construction, docflow, system, passwords, my_files, my_files_office, my_files_libraries, debug_client_log, groups_access, company_structure, desktop_presence, itinvent_references, it_objects
 from backend.api.v1.auth import handle_safari_password_beacon_form
+from backend.assistant_gateway.router import router as assistant_gateway_router
 from backend.runtime_role import chat_routes_enabled, get_runtime_role, heavy_api_routes_enabled
 from backend.services.ad_sync_service import background_ad_sync_loop
 from backend.services.ad_app_user_sync_service import background_ad_app_user_sync_loop
@@ -612,6 +613,7 @@ async def global_exception_handler(request: Request, exc: Exception):
 
 # Include routers
 app.include_router(auth.router, prefix="/api/v1/auth", tags=["Authentication"])
+app.include_router(assistant_gateway_router, prefix="/api/v1/assistant", tags=["Assistant"])
 app.include_router(equipment.router, prefix="/api/v1/equipment", tags=["Equipment"])
 app.include_router(database.router, prefix="/api/v1/database", tags=["Database Management"])
 app.include_router(itinvent_references.router, prefix="/api/v1/itinvent-references", tags=["ITINVENT References"])
