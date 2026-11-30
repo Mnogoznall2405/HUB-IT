@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Text;
+using System.Text.Json;
 using Hub.AgentIsolation;
 using Xunit;
 
@@ -67,7 +68,7 @@ public sealed class OpenCodePipeBrokerProcessTests
     }
 
     [Fact]
-    public async Task BrokerCanGetApiInfoFromShimInsideStandardAppContainerWithoutNetworkCapabilities()
+    public async Task BrokerCanUseCoreApisFromShimInsideStandardAppContainerWithoutNetworkCapabilities()
     {
         if (!string.Equals(Environment.GetEnvironmentVariable("HUB_RUN_OPENCODE_SHIM_TESTS"), "1", StringComparison.Ordinal))
         {
@@ -156,6 +157,40 @@ public sealed class OpenCodePipeBrokerProcessTests
 
             await stream.Completion.WaitAsync(TimeSpan.FromSeconds(10));
             Assert.Contains("2.4.2", Encoding.UTF8.GetString(body.ToArray()), StringComparison.Ordinal);
+
+            await using var eventStream = await broker.StartApiRequestAsync(new OpenCodeApiRequestMetadata("GET", "/api/event", [])).AsTask().WaitAsync(TimeSpan.FromSeconds(10));
+            var eventMetadata = await eventStream.ResponseStart.WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.Equal(200, eventMetadata.Status);
+            Assert.Contains("text/event-stream", eventMetadata.Headers.FirstOrDefault(header => string.Equals(header.Key, "content-type", StringComparison.OrdinalIgnoreCase)).Value, StringComparison.OrdinalIgnoreCase);
+
+            using var eventReadTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            var firstEventChunk = await eventStream.Body.ReadAsync(eventReadTimeout.Token);
+            Assert.Contains("server.connected", Encoding.UTF8.GetString(firstEventChunk), StringComparison.Ordinal);
+
+            await using var listStream = await broker.StartApiRequestAsync(new OpenCodeApiRequestMetadata("GET", "/api/session", [])).AsTask().WaitAsync(TimeSpan.FromSeconds(10));
+            var listBody = await ReadResponseBody(listStream);
+            Assert.Equal(200, (await listStream.ResponseStart).Status);
+            using (var listDocument = JsonDocument.Parse(listBody))
+            {
+                Assert.Equal(JsonValueKind.Array, listDocument.RootElement.GetProperty("data").ValueKind);
+            }
+
+            eventStream.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => eventStream.Completion);
+
+            var createBody = Encoding.UTF8.GetBytes("{}");
+            await using var createStream = await broker.StartApiRequestAsync(new OpenCodeApiRequestMetadata(
+                "POST",
+                "/api/session",
+                [new KeyValuePair<string, string>("content-type", "application/json")],
+                createBody)).AsTask().WaitAsync(TimeSpan.FromSeconds(10));
+            var createdBody = await ReadResponseBody(createStream);
+            var createMetadata = await createStream.ResponseStart;
+            Assert.True(createMetadata.Status is 200 or 201, "Unexpected session.create status " + createMetadata.Status + ": " + Encoding.UTF8.GetString(createdBody));
+            using (var createdDocument = JsonDocument.Parse(createdBody))
+            {
+                Assert.False(string.IsNullOrWhiteSpace(createdDocument.RootElement.GetProperty("data").GetProperty("id").GetString()));
+            }
         }
         catch (Exception exception)
         {
@@ -165,6 +200,19 @@ public sealed class OpenCodePipeBrokerProcessTests
         {
             try { if (!process.HasExited) process.Terminate(); } catch { }
         }
+    }
+
+    private static async Task<byte[]> ReadResponseBody(OpenCodeApiStream stream)
+    {
+        var body = new MemoryStream();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        await foreach (var chunk in stream.Body.ReadAllAsync(timeout.Token))
+        {
+            body.Write(chunk);
+        }
+
+        await stream.Completion.WaitAsync(TimeSpan.FromSeconds(10));
+        return body.ToArray();
     }
 
     private static void CopyDirectory(string source, string target)
