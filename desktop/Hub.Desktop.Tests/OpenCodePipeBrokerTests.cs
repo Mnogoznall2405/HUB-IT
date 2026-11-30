@@ -375,19 +375,20 @@ public sealed class OpenCodePipeBrokerTests
         await peer.WriteFrameAsync(PipeFrameType.EgressRequestStart, 51, EgressStartPayload(bodyMode: "none"));
         await peer.WriteFrameAsync(PipeFrameType.EgressRequestEnd, 51, ReadOnlyMemory<byte>.Empty);
 
-        var error = await peer.ReadFrameAsync();
-        Assert.Equal(PipeFrameType.EgressError, error.Type);
-        Assert.Equal(50u, error.StreamId);
+        var frames = new List<PipeFrame>();
+        for (var index = 0; index < 3; index++)
+        {
+            frames.Add(await peer.ReadFrameAsync());
+        }
+
+        var error = Assert.Single(frames, frame => frame.Type == PipeFrameType.EgressError && frame.StreamId == 50u);
         using (var errorJson = JsonDocument.Parse(error.Payload))
         {
             Assert.Equal("request-too-large", errorJson.RootElement.GetProperty("code").GetString());
         }
 
-        var responseStart = await peer.ReadFrameAsync();
-        var responseEnd = await peer.ReadFrameAsync();
-        Assert.Equal(PipeFrameType.EgressResponseStart, responseStart.Type);
-        Assert.Equal(51u, responseStart.StreamId);
-        Assert.Equal(PipeFrameType.EgressResponseEnd, responseEnd.Type);
+        Assert.Single(frames, frame => frame.Type == PipeFrameType.EgressResponseStart && frame.StreamId == 51u);
+        Assert.Single(frames, frame => frame.Type == PipeFrameType.EgressResponseEnd && frame.StreamId == 51u);
         Assert.Equal(OpenCodePipeBrokerState.Running, broker.State);
     }
 

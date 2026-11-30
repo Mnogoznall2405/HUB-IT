@@ -1,0 +1,67 @@
+{
+  "schemaVersion": 1,
+  "artifactSet": "hub-opencode-pipe-shim",
+  "platform": "win-x64",
+  "opencode": {
+    "version": "2.4.2",
+    "repository": "https://github.com/anomalyco/opencode.git",
+    "tag": "v2.4.2",
+    "commit": "fc31a485317970bcf6be7b431a9830aaef875731",
+    "license": "MIT"
+  },
+  "bun": {
+    "version": "1.4.4",
+    "downloadUrl": "https://github.com/oven-sh/bun/releases/download/bun-v1.4.4/bun-windows-x64.zip",
+    "executableSha256": "CB1D8E6564E655E49D30CEAD359750A1CBBD12F42651CAA4B62244D7BD93C244",
+    "executableSizeBytes": 115281496
+  },
+  "patches": [
+    {
+      "path": "upstream-patches/v2.4.2/0001-add-protocol-v2-pipe-shim.patch",
+      "appliesTo": "packages/server/src/pipe-shim.ts",
+      "sha256": "5B8CECCFB9209AE15E84EFEBF4A68FED058C49A7A7D7D2429484BFA2FDAFADB8",
+      "sizeBytes": 45961
+    }
+  ],
+  "pty": {
+    "package": "@opencode/pty-win32-x64",
+    "version": "0.0.4",
+    "tarballUrl": "https://registry.npmjs.org/@opencode/pty-win32-x64/-/pty-win32-x64-0.0.4.tgz",
+    "integrity": "sha512-Qb0dqKJyRqe8Q2olfiEc47UybtIUEH12SWag0PkVqDqXabWA3urvcO4+hhD4g/WDkm9F6lPzafiSddtjb2HMtA=="
+  },
+  "build": {
+    "entrypoint": "packages/server/src/pipe-shim.ts",
+    "target": "bun",
+    "format": "esm",
+    "minify": true,
+    "tool": "tools/build-pipe-shim.ts",
+    "toolSha256": "96D090DAFC5746156D7FB576683C2BEBDC14883A95900D463105B34D820B0CD6"
+  },
+  "runtimeFiles": [
+    {
+      "path": "bun.exe",
+      "sha256": "CB1D8E6564E655E49D30CEAD359750A1CBBD12F42651CAA4B62244D7BD93C244",
+      "sizeBytes": 115281496
+    },
+    {
+      "path": "pipe-shim.js",
+      "sha256": "27C7103401060A499FBAB6A1A441D99520023226184E61628B5BC1673620D771",
+      "sizeBytes": 18982586
+    },
+    {
+      "path": "photon_rs_bg-bq08arze.wasm",
+      "sha256": "10468181565C56004C867F3A4AF96F89A0EF5A63A72F2B5FB12C1F1992A3615C",
+      "sizeBytes": 1881634
+    },
+    {
+      "path": "node_modules/@opencode/pty-win32-x64/package.json",
+      "sha256": "2C2F2FFB2BC9B81E581DB2C1A3B4EE92839660C9BC58EB9998510319BBF62DDA",
+      "sizeBytes": 538
+    },
+    {
+      "path": "node_modules/@opencode/pty-win32-x64/bin/opencode-pty.exe",
+      "sha256": "3CA87F140FF90483D40C73BE836D33A507618A9EAC99F95122A7D462B9F441A9",
+      "sizeBytes": 3573248
+    }
+  ]
+}
