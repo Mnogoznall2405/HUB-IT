@@ -54,7 +54,7 @@ public sealed class IsolatedProcess : IDisposable
             job = WindowsJobObject.Create(options.Limits);
             environmentBlock = BuildEnvironmentBlock(options.EnvironmentVariables);
             var usePipes = options.StandardPipes is not null;
-            var attributeCount = usePipes ? 4u : 3u;
+            var attributeCount = 2u + (usePipes ? 1u : 0u) + (options.AppContainerMode == AppContainerIsolationMode.LessPrivilege ? 1u : 0u);
             nuint attributeListSize = 0;
             NativeMethods.InitializeProcThreadAttributeList(IntPtr.Zero, attributeCount, 0, ref attributeListSize);
             if (attributeListSize == 0)
@@ -336,6 +336,11 @@ public sealed class IsolatedProcess : IDisposable
 
     private static void ValidateOptions(IsolatedProcessLaunchOptions options)
     {
+        if (!Enum.IsDefined(options.AppContainerMode))
+        {
+            throw new ArgumentException("Unknown AppContainer isolation mode.", nameof(options));
+        }
+
         if (options.Executable.Runtime is null || string.IsNullOrWhiteSpace(options.Executable.FullPath))
         {
             throw new ArgumentException("Executable must be resolved through a sealed isolated-runtime token.", nameof(options));

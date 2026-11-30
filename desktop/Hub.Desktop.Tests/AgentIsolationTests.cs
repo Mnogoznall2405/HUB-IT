@@ -614,6 +614,24 @@ public sealed class AgentIsolationTests
         Assert.Contains("sealed isolated-runtime token", exception.Message, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public void UnknownAppContainerModeIsRejected()
+    {
+        using var fixture = new TempDirectory();
+        using var container = AppContainerSession.Create();
+        var exception = Assert.Throws<ArgumentException>(() => IsolatedProcess.Start(new IsolatedProcessLaunchOptions
+        {
+            Executable = CopyTestHostIntoRuntime(container, fixture),
+            Arguments = [],
+            WorkingDirectory = container.WorkspacePath,
+            EnvironmentVariables = container.CreateBaseEnvironment(),
+            Limits = Limits(),
+            AppContainer = container,
+            AppContainerMode = (AppContainerIsolationMode)999,
+        }));
+        Assert.Contains("Unknown AppContainer isolation mode", exception.Message, StringComparison.Ordinal);
+    }
+
     private static IsolatedProcess StartHost(AppContainerSession container, TempDirectory fixture, string[] arguments, AgentIsolationLimits limits, IsolatedProcessPipeSet? pipes = null, AppContainerIsolationMode appContainerMode = AppContainerIsolationMode.LessPrivilege)
     {
         return IsolatedProcess.Start(new IsolatedProcessLaunchOptions
