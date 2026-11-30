@@ -282,7 +282,7 @@ public sealed class AgentIsolationTests
 
 
     [Fact]
-    public void DisposableProfileScratchIsWritable()
+    public void ProfileRootOutsideWorkspaceIsNotWritable()
     {
         using var fixture = new TempDirectory();
         using var container = AppContainerSession.Create();
@@ -293,8 +293,29 @@ public sealed class AgentIsolationTests
             ["write-file", scratch, "scratch"],
             Limits());
 
-        Assert.True(process.WaitForExit(TimeSpan.FromSeconds(10)), "The profile scratch probe did not finish.");
-        Assert.Equal("scratch", File.ReadAllText(scratch));
+        Assert.True(process.WaitForExit(TimeSpan.FromSeconds(10)), "The profile-root write probe did not finish.");
+        Assert.False(File.Exists(scratch), "The sandbox could write directly into the profile root outside the workspace.");
+    }
+
+    [Fact]
+    public void ProfileRootDoesNotAllowDirectoryReplacement()
+    {
+        using var fixture = new TempDirectory();
+        using var container = AppContainerSession.Create();
+        var target = Path.Combine(container.ProfilePath, "replace-target");
+        var replacement = Path.Combine(container.ProfilePath, "replace-target-renamed");
+        Directory.CreateDirectory(target);
+        var marker = WorkspaceFile(container, "replace-marker.txt");
+        using var process = StartHost(
+            container,
+            fixture,
+            ["rename-path", target, replacement, marker],
+            Limits());
+
+        Assert.True(process.WaitForExit(TimeSpan.FromSeconds(10)), "The directory replacement probe did not finish.");
+        Assert.False(File.Exists(marker), "The sandbox replaced a directory directly under the profile root.");
+        Assert.True(Directory.Exists(target), "The probe target disappeared even though replacement should have been denied.");
+        Assert.False(Directory.Exists(replacement), "The sandbox created the replacement directory name under the profile root.");
     }
 
     [Fact]

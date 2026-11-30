@@ -25,6 +25,22 @@ internal static class AppContainerDirectorySecurity
         return fullPath;
     }
 
+    public static void RestrictProfileRoot(AppContainerSession session)
+    {
+        ArgumentNullException.ThrowIfNull(session);
+        var currentUser = WindowsIdentity.GetCurrent().User?.Value
+            ?? throw new InvalidOperationException("The current Windows user SID is unavailable.");
+        var security = new DirectorySecurity();
+        security.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
+        AddRuntimeRules(
+            security,
+            session.PackageSid,
+            currentUser,
+            InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit);
+        new DirectoryInfo(session.ProfilePath).SetAccessControl(security);
+        VerifySealedSecurity(security, session.PackageSid, session.ProfilePath);
+    }
+
     public static void GrantWorkspaceWrite(AppContainerSession session, string directory)
     {
         ValidateInsideProfile(session, directory);

@@ -145,6 +145,7 @@ public sealed class AppContainerSession : IDisposable
                         capabilitySidHandles,
                         capabilitiesMemory,
                         capabilityCount);
+                    AppContainerDirectorySecurity.RestrictProfileRoot(session);
                     AppContainerDirectorySecurity.GrantWorkspaceWrite(session, session.WorkspacePath);
                     return session;
                 }

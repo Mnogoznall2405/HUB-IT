@@ -18,6 +18,20 @@ try
             File.WriteAllText(args[1], args[2]);
             return 42;
 
+        case "rename-path":
+            RequireArgs(4);
+            try
+            {
+                Directory.Move(args[1], args[2]);
+                File.WriteAllText(args[3], "renamed");
+                return 42;
+            }
+            catch (Exception exception)
+            {
+                File.WriteAllText(args[3] + ".error", exception.GetType().Name);
+                return 1;
+            }
+
         case "read-file":
             RequireArgs(3);
             File.WriteAllText(args[2], File.ReadAllText(args[1]));
