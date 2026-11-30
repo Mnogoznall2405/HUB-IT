@@ -18,7 +18,7 @@ public sealed class AppContainerSession : IDisposable
     private readonly IReadOnlyList<SafeAppContainerSidHandle> _capabilitySidHandles;
     private readonly IntPtr _capabilitiesMemory;
     private readonly uint _capabilityCount;
-    private bool _disposed;
+    private int _disposed;
 
     private AppContainerSession(
         string profileName,
@@ -152,7 +152,7 @@ public sealed class AppContainerSession : IDisposable
                         throw new Win32Exception(Marshal.GetLastWin32Error(), $"Failed to convert capability SID '{sid}'.");
                     }
 
-                    result.Add(new SafeAppContainerSidHandle(rawSid));
+                    result.Add(new SafeAppContainerSidHandle(rawSid, useLocalFree: true));
                 }
             }
 
@@ -292,12 +292,10 @@ public sealed class AppContainerSession : IDisposable
 
     public void Dispose()
     {
-        if (_disposed)
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
         {
             return;
         }
-
-        _disposed = true;
         lock (ProcessLocalProfileLock)
         {
             using var mutex = AcquireProfileMutex();
@@ -411,9 +409,12 @@ public enum AppContainerCapabilities
 
 internal sealed class SafeAppContainerSidHandle : SafeHandle
 {
-    internal SafeAppContainerSidHandle(IntPtr handle)
+    private readonly bool _useLocalFree;
+
+    internal SafeAppContainerSidHandle(IntPtr handle, bool useLocalFree = false)
         : base(IntPtr.Zero, ownsHandle: true)
     {
+        _useLocalFree = useLocalFree;
         SetHandle(handle);
     }
 
@@ -421,7 +422,15 @@ internal sealed class SafeAppContainerSidHandle : SafeHandle
 
     protected override bool ReleaseHandle()
     {
-        NativeMethods.FreeSid(handle);
+        if (_useLocalFree)
+        {
+            NativeMethods.LocalFree(handle);
+        }
+        else
+        {
+            NativeMethods.FreeSid(handle);
+        }
+
         return true;
     }
 }

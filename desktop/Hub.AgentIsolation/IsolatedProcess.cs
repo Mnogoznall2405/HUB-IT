@@ -178,6 +178,12 @@ public sealed class IsolatedProcess : IDisposable
                 Marshal.FreeHGlobal(environmentBlock);
             }
 
+            if (attributeList != IntPtr.Zero)
+            {
+                NativeMethods.DeleteProcThreadAttributeList(attributeList);
+                Marshal.FreeHGlobal(attributeList);
+            }
+
             if (jobListMemory != IntPtr.Zero)
             {
                 Marshal.FreeHGlobal(jobListMemory);
@@ -193,11 +199,6 @@ public sealed class IsolatedProcess : IDisposable
                 Marshal.FreeHGlobal(lpacPolicyMemory);
             }
 
-            if (attributeList != IntPtr.Zero)
-            {
-                NativeMethods.DeleteProcThreadAttributeList(attributeList);
-                Marshal.FreeHGlobal(attributeList);
-            }
         }
     }
 
