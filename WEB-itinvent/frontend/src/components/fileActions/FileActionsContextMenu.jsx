@@ -328,9 +328,9 @@ export default function FileActionsContextMenu({
       }}
     >
       {typeof onPreview === 'function' ? leaf('preview', 'file-action-preview', actionBusy,
-        () => runDirectAction(onPreview), <VisibilityOutlinedIcon fontSize="small" />, 'Просмотр', null, true) : null}
+        () => runDirectAction(onPreview), <VisibilityOutlinedIcon fontSize="small" />, 'Просмотр в HUB', null, true) : null}
       {canOpenInApplication ? leaf('open-in-application', 'file-action-open-in-application', actionBusy,
-        () => runDownload('open'), <OpenInNewRoundedIcon fontSize="small" />, 'Открыть', null, true) : null}
+        () => runDownload('open'), <OpenInNewRoundedIcon fontSize="small" />, 'Открыть в приложении Windows', null, true) : null}
       {typeof onEditOnline === 'function' ? leaf('edit-online', 'file-action-edit-online', actionBusy,
         () => runDirectAction(onEditOnline), <EditNoteRoundedIcon fontSize="small" />, editOnlineLabel, null, true) : null}
       {typeof onDownload === 'function' ? leaf('download', 'file-action-download', !canDownload || actionBusy,

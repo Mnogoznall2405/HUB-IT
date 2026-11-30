@@ -276,9 +276,9 @@ describe('desktop click behavior (mail parity)', () => {
     expect(desktopOpenMock.openOriginalWithDesktopApplication).toHaveBeenCalledTimes(1);
     const call = desktopOpenMock.openOriginalWithDesktopApplication.mock.calls[0][0];
     expect(call.fileName).toBe('report.xlsx');
-    expect(call.downloadRef).toBe('/chat/messages/msg-1/attachments/att-1/file');
+    expect(call.downloadRef).toBe('/api/v1/chat/messages/msg-1/attachments/att-1/file');
     await act(async () => { call.onDownload(); });
-    expect(clicks.some((href) => href.includes('/chat/messages/msg-1/attachments/att-1/file'))).toBe(true);
+    expect(clicks.some((href) => href.includes('/api/v1/chat/messages/msg-1/attachments/att-1/file'))).toBe(true);
     expect(result.current.documentPreview?.open).not.toBe(true);
     document.createElement.mockRestore();
   });
