@@ -298,17 +298,16 @@ async def assistant_chat_completions(
             timeout=900.0,
             session_id=grant.jti,
         )
-        events = iter(iter_openai_sse(_tracked_chunks(chunks), model_override=alias))
-        try:
-            return events, next(events)
-        except BaseException:
-            events.close()
-            raise
+        return iter(iter_openai_sse(_tracked_chunks(chunks), model_override=alias))
 
-    # Validate the upstream connection before committing HTTP 200. A rejected
-    # provider key otherwise becomes a broken SSE connection and endless retries.
+    # ``stream_chat_completion`` already waits for the upstream response headers:
+    # provider authentication/status failures raise here before we commit HTTP 200.
+    # Do not consume the first SSE event as an extra validation step.  Reasoning
+    # models may produce no event for many seconds; holding back downstream headers
+    # for that whole time makes stock OpenCode treat the request as a header timeout
+    # and retry a completion that the provider is already streaming.
     try:
-        events, first_event = await run_in_threadpool(_open_stream)
+        events = await run_in_threadpool(_open_stream)
     except OpenRouterClientError as exc:
         _audit_llm_call(
             grant=grant,
@@ -324,7 +323,6 @@ async def assistant_chat_completions(
         completed = False
         provider_failed = False
         try:
-            yield first_event
             yield from events
             completed = True
         except OpenRouterClientError:

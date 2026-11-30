@@ -295,7 +295,8 @@ public sealed partial class OpenCodePipeBrokerProcessTests
             [
                 "data: {\"id\":\"chatcmpl-mock\",\"choices\":[{\"delta\":{\"content\":\"mock-\"},\"index\":0}],\"created\":1,\"model\":\"auto\",\"object\":\"chat.completion.chunk\"}\n\n",
                 "data: {\"id\":\"chatcmpl-mock\",\"choices\":[{\"delta\":{\"content\":\"ok\"},\"index\":0}],\"created\":1,\"model\":\"auto\",\"object\":\"chat.completion.chunk\"}\n\n",
-                "data: {\"id\":\"chatcmpl-mock\",\"choices\":[{\"delta\":{},\"index\":0,\"finish_reason\":\"stop\"}],\"created\":1,\"model\":\"auto\",\"object\":\"chat.completion.chunk\",\"usage\":{\"completion_tokens\":2,\"prompt_tokens\":1,\"total_tokens\":3}}\n\n",
+                "data: {\"id\":\"chatcmpl-mock\",\"choices\":[{\"delta\":{},\"index\":0,\"finish_reason\":\"stop\"}],\"created\":1,\"model\":\"auto\",\"object\":\"chat.completion.chunk\"}\n\n",
+                "data: {\"id\":\"chatcmpl-mock\",\"choices\":[],\"created\":1,\"model\":\"auto\",\"object\":\"chat.completion.chunk\",\"usage\":{\"completion_tokens\":2,\"prompt_tokens\":1,\"total_tokens\":3}}\n\n",
                 "data: [DONE]\n\n",
             ];
             foreach (var item in events)

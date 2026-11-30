@@ -1,7 +1,11 @@
 from __future__ import annotations
 
+import asyncio
+import json
 import os
 import sys
+import threading
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -76,6 +80,7 @@ def assistant_runtime(monkeypatch):
     app = FastAPI()
     app.include_router(assistant_router, prefix="/api/v1/assistant")
     return SimpleNamespace(
+        app=app,
         client=TestClient(app),
         raw_user=raw_user,
         state=state,
@@ -272,6 +277,81 @@ def test_streaming_completion_uses_server_model_and_rewrites_chunks_to_bare_alia
     assert calls["model"] == "provider/real-auto"
     assert calls["purpose"] == "chat"
     assert calls["max_tokens"] == 8000
+
+
+async def test_streaming_response_headers_do_not_wait_for_first_model_token(assistant_runtime, monkeypatch) -> None:
+    """B-09 regression: slow/reasoning TTFT must not look like a downstream header timeout."""
+    first_token = threading.Event()
+
+    def stream_chat_completion(**kwargs):
+        if not first_token.wait(10):
+            raise TimeoutError("test token release did not happen")
+        yield {
+            "id": "chunk-1",
+            "model": "provider/real-auto",
+            "choices": [{"delta": {"content": "ok"}, "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": 3, "completion_tokens": 1, "total_tokens": 4},
+        }
+
+    monkeypatch.setenv("HUB_ASSISTANT_MODEL_AUTO", "provider/real-auto")
+    monkeypatch.setattr(assistant_gateway.openrouter_client, "stream_chat_completion", stream_chat_completion)
+    authorization = _grant_headers(assistant_runtime)["Authorization"]
+    payload = json.dumps(_chat_payload(model="auto")).encode("utf-8")
+    scope = {
+        "type": "http",
+        "asgi": {"version": "3.0", "spec_version": "2.4"},
+        "http_version": "1.1",
+        "method": "POST",
+        "scheme": "http",
+        "path": "/api/v1/assistant/llm/v1/chat/completions",
+        "raw_path": b"/api/v1/assistant/llm/v1/chat/completions",
+        "query_string": b"",
+        "root_path": "",
+        "headers": [
+            (b"host", b"testserver"),
+            (b"authorization", authorization.encode("latin-1")),
+            (b"content-type", b"application/json"),
+            (b"content-length", str(len(payload)).encode("ascii")),
+        ],
+        "client": ("testclient", 50000),
+        "server": ("testserver", 80),
+        "state": {},
+    }
+    request_sent = False
+
+    async def receive():
+        nonlocal request_sent
+        if request_sent:
+            return {"type": "http.request", "body": b"", "more_body": False}
+        request_sent = True
+        return {"type": "http.request", "body": payload, "more_body": False}
+
+    response_started = asyncio.Event()
+    messages = []
+
+    async def send(message):
+        messages.append(message)
+        if message["type"] == "http.response.start":
+            response_started.set()
+
+    started = time.monotonic()
+    application = asyncio.create_task(assistant_runtime.app(scope, receive, send))
+    try:
+        await asyncio.wait_for(response_started.wait(), timeout=1.0)
+        opened_after = time.monotonic() - started
+        first_token.set()
+        await asyncio.wait_for(application, timeout=3.0)
+    finally:
+        first_token.set()
+        if not application.done():
+            application.cancel()
+
+    start_message = next(item for item in messages if item["type"] == "http.response.start")
+    body = b"".join(item.get("body", b"") for item in messages if item["type"] == "http.response.body")
+    assert start_message["status"] == 200
+    assert opened_after < 1.0
+    assert b"ok" in body
+    assert body.endswith(b"data: [DONE]\n\n")
 
 
 def test_non_streaming_completion_returns_json_with_bare_alias(assistant_runtime, monkeypatch) -> None:
