@@ -147,8 +147,8 @@ describe('useChatMessageScrollHighlight helpers', () => {
       return true;
     });
     const highlightMessage = vi.fn();
-    const unregister = registerChatThreadRenderWindow(container, { ensureMessageRendered });
-    vi.useFakeTimers();
+    const scrollNodeIntoCenter = vi.fn(() => true);
+    const unregister = registerChatThreadRenderWindow(container, { ensureMessageRendered, scrollNodeIntoCenter });
     try {
       expect(scrollThreadToMessage({
         messageId: 'hidden-message',
@@ -157,12 +157,10 @@ describe('useChatMessageScrollHighlight helpers', () => {
         traceProgrammaticThreadScroll: vi.fn(),
         highlightMessage,
       })).toBe(true);
+      expect(scrollNodeIntoCenter).toHaveBeenCalledWith(container, target);
       expect(target.scrollIntoView).not.toHaveBeenCalled();
-      vi.runAllTimers();
-      expect(target.scrollIntoView).toHaveBeenCalledWith({ behavior: 'auto', block: 'center' });
       expect(highlightMessage).toHaveBeenCalledWith('hidden-message');
     } finally {
-      vi.useRealTimers();
       unregister();
       container.remove();
     }

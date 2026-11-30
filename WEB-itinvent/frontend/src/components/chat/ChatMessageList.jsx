@@ -792,6 +792,7 @@ const ChatMessageList = memo(function ChatMessageList({
   bottomRef,
   prependScrollRestoreRef,
   onRenderWindowCommit,
+  onApplyRenderWindowScroll,
   onOpenReads,
   onOpenAttachmentPreview,
   onReplyMessage,
@@ -841,6 +842,7 @@ const ChatMessageList = memo(function ChatMessageList({
     threadScrollRef,
     prependScrollRestoreRef,
     onRenderWindowCommit,
+    onApplyRenderWindowScroll,
     onLoadOlder,
   });
   const renderRange = renderWindow.range;

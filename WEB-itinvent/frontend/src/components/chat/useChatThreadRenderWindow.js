@@ -40,6 +40,7 @@ export default function useChatThreadRenderWindow({
   threadScrollRef,
   prependScrollRestoreRef,
   onRenderWindowCommit,
+  onApplyRenderWindowScroll,
   onLoadOlder,
 }) {
   const normalizedConversationId = String(conversationId || '').trim();
@@ -102,6 +103,7 @@ export default function useChatThreadRenderWindow({
     range,
     conversationId: normalizedConversationId,
     onRenderWindowCommit,
+    onApplyRenderWindowScroll,
     onLoadOlder,
   };
 
@@ -242,6 +244,23 @@ export default function useChatThreadRenderWindow({
         const { indexById: currentIndex, range: currentRange } = latestRef.current;
         const index = currentIndex.get(String(messageId || '').trim());
         return Number.isInteger(index) && index >= currentRange.start && index < currentRange.end;
+      },
+      scrollNodeIntoCenter: (node, messageNode) => {
+        if (!node || !messageNode) return false;
+        const containerRect = node.getBoundingClientRect();
+        const messageRect = messageNode.getBoundingClientRect();
+        const centeredOffset = (Number(node.clientHeight || 0) - Number(messageRect.height || 0)) / 2;
+        const rawTarget = Number(node.scrollTop || 0)
+          + (Number(messageRect.top || 0) - Number(containerRect.top || 0))
+          - centeredOffset;
+        const maxScrollTop = Math.max(0, Number(node.scrollHeight || 0) - Number(node.clientHeight || 0));
+        const nextScrollTop = Math.max(0, Math.min(maxScrollTop, rawTarget));
+        const applyScroll = latestRef.current.onApplyRenderWindowScroll;
+        if (typeof applyScroll === 'function') {
+          return Boolean(applyScroll(node, nextScrollTop));
+        }
+        node.scrollTop = nextScrollTop;
+        return true;
       },
       // Сообщение загружено, но не смонтировано — окно центрируется на нём,
       // `onRendered(container)` вызывается после коммита. false — сообщения нет.

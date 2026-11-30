@@ -74,6 +74,7 @@ const SCROLL_WRITE_PRIORITY = {
   pinnedBottom: 2,
   preserve: 3,
   prependRestore: 4,
+  messageJump: 5,
 };
 const SCROLL_WRITE_WINDOW_MS = 32;
 
@@ -764,6 +765,10 @@ function ChatThread({
     // #endregion
     return nextTop;
   }, []);
+
+  const applyRenderWindowMessageScroll = useCallback((container, targetScrollTop) => (
+    applyThreadScroll(container, targetScrollTop, SCROLL_WRITE_PRIORITY.messageJump) !== null
+  ), [applyThreadScroll]);
 
   const applyPrependScrollRestore = useCallback((restore) => {
     const container = threadScrollRef.current;
@@ -1657,6 +1662,7 @@ function ChatThread({
               bottomRef={bottomRef}
               prependScrollRestoreRef={prependScrollRestoreRef}
               onRenderWindowCommit={handleRenderWindowCommit}
+              onApplyRenderWindowScroll={applyRenderWindowMessageScroll}
               onOpenReads={onOpenReads}
               onOpenAttachmentPreview={onOpenAttachmentPreview}
               onReplyMessage={onReplyMessage}
