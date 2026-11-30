@@ -1,0 +1,29 @@
+--- a/packages/app/src/providers/models/configured.ts
++++ b/packages/app/src/providers/models/configured.ts
+@@ -7,15 +7,10 @@
+   const data = useData()
+   const location = useWorkspaceLocation()
+   const server = useServerSDK()
+-  createEffect(
+-    on(
+-      () => [location().directory, server.connection.status()] as const,
+-      ([directory]) => {
+-        void data.location.config.sync({ directory }).catch(() => undefined)
+-      },
+-    ),
+-  )
+-  const documents = () => data.location.config.list({ directory: location().directory })
++  // Embedded HUB build: the relay never exposes /api/config (it carries provider secrets),
++  // so the configured-model document never loads and would permanently block model resolution.
++  // The embedded surface resolves the model from the provider catalog fallback instead.
++  const documents = () => undefined
+ 
+   const model = createMemo(() => {
+     const entry = documents()?.findLast((entry) => entry.type === "document" && entry.info.model !== undefined)
+@@ -29,5 +24,5 @@
+     return { providerID, modelID: parts.join("/"), variant: undefined }
+   })
+ 
+-  return Object.assign(model, { ready: () => documents() !== undefined })
++  return Object.assign(model, { ready: () => true })
+ }

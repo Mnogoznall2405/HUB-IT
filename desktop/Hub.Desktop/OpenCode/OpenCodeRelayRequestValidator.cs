@@ -134,7 +134,7 @@ public static class OpenCodeRelayRequestValidator
             }
         }
         else if (TryMatchOwnedSessionAction(pathOnly, "/api/session/", out sessionId, out var action)
-            && action is "" or "prompt" or "message" or "interrupt")
+            && action is "" or "model" or "prompt" or "message" or "interrupt")
         {
             kind = OpenCodeValidatedEndpointKind.SessionBound;
             if (action == "")
@@ -142,6 +142,19 @@ public static class OpenCodeRelayRequestValidator
                 if (upperMethod != "GET")
                 {
                     rejection = new OpenCodeRelayRejection("method-not-allowed", "The session read endpoint requires GET.");
+                    return false;
+                }
+            }
+            else if (action == "model")
+            {
+                if (upperMethod != "POST")
+                {
+                    rejection = new OpenCodeRelayRejection("method-not-allowed", "The session model endpoint requires POST.");
+                    return false;
+                }
+
+                if (!TryValidateSwitchModelBody(body, options, out normalizedBody, out rejection))
+                {
                     return false;
                 }
             }
@@ -154,7 +167,7 @@ public static class OpenCodeRelayRequestValidator
                 }
 
                 kind = OpenCodeValidatedEndpointKind.Prompt;
-                if (!TryValidatePromptBody(body, out normalizedBody, out rejection))
+                if (!TryValidatePromptBody(body, options, out normalizedBody, out rejection))
                 {
                     return false;
                 }
@@ -404,7 +417,69 @@ public static class OpenCodeRelayRequestValidator
         }
     }
 
-    private static bool TryValidatePromptBody(byte[]? body, out byte[]? normalizedBody, out OpenCodeRelayRejection? rejection)
+    private static bool TryValidateSwitchModelBody(byte[]? body, OpenCodeRelayValidationOptions options, out byte[]? normalizedBody, out OpenCodeRelayRejection? rejection)
+    {
+        normalizedBody = null;
+        rejection = null;
+        if (body is null || body.Length == 0 || !TryParseObject(body, out var document, out rejection))
+        {
+            rejection ??= new OpenCodeRelayRejection("invalid-model-switch", "A JSON model switch body is required.");
+            return false;
+        }
+
+        var parsedDocument = document!;
+        using (parsedDocument)
+        {
+            var root = parsedDocument.RootElement;
+            if (!TryGetSingle(root, "model", out var modelElement))
+            {
+                rejection = new OpenCodeRelayRejection("invalid-model-switch", "The session model switch body must contain exactly the model object.");
+                return false;
+            }
+
+            foreach (var property in root.EnumerateObject())
+            {
+                if (property.Name != "model")
+                {
+                    rejection = new OpenCodeRelayRejection("model-switch-field-denied", "The session model switch body permits only the model object.");
+                    return false;
+                }
+            }
+
+            if (!TryValidateModel(modelElement, options, out _))
+            {
+                rejection = new OpenCodeRelayRejection("model-not-approved", "The requested session model is not approved for this relay runtime.");
+                return false;
+            }
+
+            using var output = new MemoryStream();
+            using (var writer = new Utf8JsonWriter(output))
+            {
+                writer.WriteStartObject();
+                writer.WritePropertyName("model");
+                modelElement.WriteTo(writer);
+                writer.WriteEndObject();
+            }
+
+            normalizedBody = output.ToArray();
+            return true;
+        }
+    }
+
+    // The pinned OpenCode 2.4.2 composer admits prompts as
+    // {id?, text, files: [], agents: [], skills: [], metadata?, delivery?, resume?}. The relay keeps the
+    // first slice narrow: no file references, no sub-agent or skill mentions, and metadata limited to the
+    // display mirror plus the approved agent/model echo that steers the admission.
+    private static readonly HashSet<string> PromptMetadataAllowedKeys = new(StringComparer.Ordinal)
+    {
+        "displayText",
+        "comments",
+        "attachments",
+        "agent",
+        "model",
+    };
+
+    private static bool TryValidatePromptBody(byte[]? body, OpenCodeRelayValidationOptions options, out byte[]? normalizedBody, out OpenCodeRelayRejection? rejection)
     {
         normalizedBody = null;
         rejection = null;
@@ -418,12 +493,12 @@ public static class OpenCodeRelayRequestValidator
         using (parsedDocument)
         {
             var root = parsedDocument.RootElement;
-            var allowed = new HashSet<string>(StringComparer.Ordinal) { "id", "text", "resume" };
+            var allowed = new HashSet<string>(StringComparer.Ordinal) { "id", "text", "resume", "files", "agents", "skills", "metadata", "delivery" };
             foreach (var property in root.EnumerateObject())
             {
-                if (property.Name is "files" or "agents" or "skills" or "metadata" or "delivery" || !allowed.Contains(property.Name))
+                if (!allowed.Contains(property.Name))
                 {
-                    rejection = new OpenCodeRelayRejection("prompt-field-denied", "The first relay slice permits only text, optional id, and optional resume=true.");
+                    rejection = new OpenCodeRelayRejection("prompt-field-denied", "The relay prompt slice permits only id, text, empty file/agent/skills arrays, narrowed metadata, delivery, and resume.");
                     return false;
                 }
             }
@@ -436,10 +511,67 @@ public static class OpenCodeRelayRequestValidator
             }
 
             var text = textElement.GetString() ?? string.Empty;
-            if (string.IsNullOrWhiteSpace(text) || Encoding.UTF8.GetByteCount(text) > 16 * 1024)
+            if (string.IsNullOrWhiteSpace(text) || Encoding.UTF8.GetByteCount(text) > options.MaxPromptTextBytes)
             {
                 rejection = new OpenCodeRelayRejection("invalid-prompt-text", "Prompt text must be non-empty and bounded.");
                 return false;
+            }
+
+            foreach (var arrayName in new[] { "files", "agents", "skills" })
+            {
+                if (TryGetSingle(root, arrayName, out var arrayElement)
+                    && (arrayElement.ValueKind != JsonValueKind.Array || arrayElement.GetArrayLength() != 0))
+                {
+                    rejection = new OpenCodeRelayRejection("prompt-attachments-denied", "File, agent, and skill references are denied in the first relay slice; only empty arrays may pass.");
+                    return false;
+                }
+            }
+
+            string? delivery = null;
+            if (TryGetSingle(root, "delivery", out var deliveryElement))
+            {
+                if (deliveryElement.ValueKind == JsonValueKind.Null)
+                {
+                    // Absent and null are equivalent for the first slice.
+                }
+                else if (deliveryElement.ValueKind == JsonValueKind.String)
+                {
+                    delivery = deliveryElement.GetString();
+                    if (delivery is not ("steer" or "queue"))
+                    {
+                        rejection = new OpenCodeRelayRejection("delivery-denied", "Prompt delivery may be absent, null, steer, or queue.");
+                        return false;
+                    }
+                }
+                else
+                {
+                    rejection = new OpenCodeRelayRejection("delivery-denied", "Prompt delivery may be absent, null, steer, or queue.");
+                    return false;
+                }
+            }
+
+            JsonElement metadataElement = default;
+            var hasMetadata = false;
+            if (TryGetSingle(root, "metadata", out var metadataValue))
+            {
+                if (metadataValue.ValueKind == JsonValueKind.Null)
+                {
+                    // Absent and null are equivalent for the first slice.
+                }
+                else if (metadataValue.ValueKind != JsonValueKind.Object)
+                {
+                    rejection = new OpenCodeRelayRejection("metadata-denied", "Prompt metadata must be an object of the narrowed relay shape.");
+                    return false;
+                }
+                else if (!TryValidatePromptMetadata(metadataValue, options, out rejection))
+                {
+                    return false;
+                }
+                else
+                {
+                    metadataElement = metadataValue;
+                    hasMetadata = true;
+                }
             }
 
             using var output = new MemoryStream();
@@ -459,6 +591,26 @@ public static class OpenCodeRelayRequestValidator
                 }
 
                 writer.WriteString("text", text);
+                writer.WritePropertyName("files");
+                writer.WriteStartArray();
+                writer.WriteEndArray();
+                writer.WritePropertyName("agents");
+                writer.WriteStartArray();
+                writer.WriteEndArray();
+                writer.WritePropertyName("skills");
+                writer.WriteStartArray();
+                writer.WriteEndArray();
+                if (hasMetadata)
+                {
+                    writer.WritePropertyName("metadata");
+                    WriteNormalizedPromptMetadata(writer, metadataElement);
+                }
+
+                if (delivery is not null)
+                {
+                    writer.WriteString("delivery", delivery);
+                }
+
                 if (TryGetSingle(root, "resume", out var resumeElement))
                 {
                     if (resumeElement.ValueKind == JsonValueKind.Null)
@@ -482,6 +634,82 @@ public static class OpenCodeRelayRequestValidator
             normalizedBody = output.ToArray();
             return true;
         }
+    }
+
+    private static bool TryValidatePromptMetadata(JsonElement metadata, OpenCodeRelayValidationOptions options, out OpenCodeRelayRejection? rejection)
+    {
+        rejection = null;
+        foreach (var property in metadata.EnumerateObject())
+        {
+            if (!PromptMetadataAllowedKeys.Contains(property.Name))
+            {
+                rejection = new OpenCodeRelayRejection("metadata-field-denied", "Prompt metadata permits only displayText, empty comments/attachments, and the approved agent/model echo.");
+                return false;
+            }
+
+            switch (property.Name)
+            {
+                case "displayText":
+                    if (property.Value.ValueKind != JsonValueKind.String
+                        || Encoding.UTF8.GetByteCount(property.Value.GetString() ?? string.Empty) > options.MaxPromptTextBytes)
+                    {
+                        rejection = new OpenCodeRelayRejection("metadata-denied", "Prompt metadata displayText must be a bounded string.");
+                        return false;
+                    }
+
+                    break;
+                case "comments":
+                case "attachments":
+                    if (property.Value.ValueKind != JsonValueKind.Array || property.Value.GetArrayLength() != 0)
+                    {
+                        rejection = new OpenCodeRelayRejection("metadata-denied", "Prompt metadata comments and attachments must be empty arrays in the first relay slice.");
+                        return false;
+                    }
+
+                    break;
+                case "agent":
+                    var agent = property.Value.ValueKind == JsonValueKind.String ? property.Value.GetString() : null;
+                    if (agent is null || agent.Length > 128 || agent.Any(char.IsControl) || !options.ApprovedAgents.Contains(agent))
+                    {
+                        rejection = new OpenCodeRelayRejection("agent-not-approved", "The prompt metadata agent is not approved for this relay runtime.");
+                        return false;
+                    }
+
+                    break;
+                case "model":
+                    // The pinned composer echoes the selection in its own shape ({providerID, modelID, variant?}),
+                    // unlike the session model endpoints, whose wire object uses {providerID, id, variant?}.
+                    if (!TryValidateModelEcho(property.Value, options))
+                    {
+                        rejection = new OpenCodeRelayRejection("model-not-approved", "The prompt metadata model is not approved for this relay runtime.");
+                        return false;
+                    }
+
+                    break;
+            }
+        }
+
+        return true;
+    }
+
+    private static void WriteNormalizedPromptMetadata(Utf8JsonWriter writer, JsonElement metadata)
+    {
+        writer.WriteStartObject();
+        foreach (var property in metadata.EnumerateObject())
+        {
+            if (property.Name is "comments" or "attachments")
+            {
+                writer.WritePropertyName(property.Name);
+                writer.WriteStartArray();
+                writer.WriteEndArray();
+                continue;
+            }
+
+            writer.WritePropertyName(property.Name);
+            property.Value.WriteTo(writer);
+        }
+
+        writer.WriteEndObject();
     }
 
     private static bool TryValidateModel(JsonElement model, OpenCodeRelayValidationOptions options, out JsonElement modelJson)
@@ -530,6 +758,49 @@ public static class OpenCodeRelayRequestValidator
 
         modelJson = model.Clone();
         return true;
+    }
+
+    // The composer metadata echo keeps the selection shape {providerID, modelID, variant?}; it never carries
+    // the endpoint wire key "id". Approval uses the same canonical provider/model[/variant] key either way.
+    private static bool TryValidateModelEcho(JsonElement model, OpenCodeRelayValidationOptions options)
+    {
+        if (model.ValueKind != JsonValueKind.Object)
+        {
+            return false;
+        }
+
+        string? provider = null;
+        string? id = null;
+        string? variant = null;
+        var count = 0;
+        foreach (var property in model.EnumerateObject())
+        {
+            count++;
+            if (property.Name == "providerID" && property.Value.ValueKind == JsonValueKind.String)
+            {
+                provider = property.Value.GetString();
+            }
+            else if (property.Name == "modelID" && property.Value.ValueKind == JsonValueKind.String)
+            {
+                id = property.Value.GetString();
+            }
+            else if (property.Name == "variant" && property.Value.ValueKind == JsonValueKind.String)
+            {
+                variant = property.Value.GetString();
+            }
+            else
+            {
+                return false;
+            }
+        }
+
+        if (provider is null || id is null || count > 3)
+        {
+            return false;
+        }
+
+        var key = provider + "/" + id + (variant is null ? string.Empty : "#" + variant);
+        return options.ApprovedModels.Contains(key);
     }
 
     private static bool TryValidateLocation(JsonElement location, string isolatedWorkingDirectory)
@@ -662,6 +933,7 @@ public static class OpenCodeRelayRequestValidator
             return action switch
             {
                 "" => method == "GET" && query.Count == 0,
+                "model" => method == "POST" && query.Count == 0,
                 "prompt" => method == "POST" && query.Count == 0,
                 "message" => method == "GET" && IsMessageListQuery(query),
                 "interrupt" => method == "POST" && query.Count == 0,

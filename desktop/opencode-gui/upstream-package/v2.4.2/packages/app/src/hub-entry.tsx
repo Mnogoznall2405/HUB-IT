@@ -14,6 +14,16 @@ import pkg from "../package.json"
 import { announceHubTransportMode, createHubBridgeFetch, HUB_SERVER_URL } from "./hub-bridge"
 import { createHubMockFetch } from "./hub-mock"
 
+// Bounded diagnostic ring for the first end-to-end integration milestone. It records only lifecycle
+// and request metadata (never prompt text or bodies), so circular-wait evidence can be collected through CDP.
+;(globalThis as any).hubOcTrace = (event: string, details: Record<string, unknown> = {}) => {
+  const target = globalThis as any
+  const entries = (target.__hubOcTrace ??= []) as unknown[]
+  entries.push({ at: Math.round(performance.now() * 100) / 100, event, ...details })
+  if (entries.length > 500) entries.splice(0, entries.length - 500)
+  console.debug("[hub-oc-trace]", event, JSON.stringify(details))
+}
+
 const getLocale = () => {
   if (typeof navigator === "undefined") return "en" as const
   const languages = navigator.languages?.length ? navigator.languages : [navigator.language]

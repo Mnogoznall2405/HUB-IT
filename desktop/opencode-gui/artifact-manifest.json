@@ -57,6 +57,24 @@
       "appliesTo": "packages/app/src/new-session/composer-adapter.ts",
       "sha256": "AC842213633D27844227BE592EEC22B45DCCC83281B2B05630A825276185E2B9",
       "sizeBytes": 3714
+    },
+    {
+      "path": "upstream-patches/v2.4.2/0008-trace-new-session-lifecycle.patch",
+      "appliesTo": "packages/app/src/new-session/composer-adapter.ts",
+      "sha256": "EFD83DEC8506B55AE4E99699C1D1CA2B21614F4BBC6DD16D7651E3A4695ED437",
+      "sizeBytes": 3294
+    },
+    {
+      "path": "upstream-patches/v2.4.2/0009-trace-tab-promotion.patch",
+      "appliesTo": "packages/app/src/shell/tabs/tabs.tsx",
+      "sha256": "4E0D2B8B460484728EF9D2D32569D918731350375F5D40BB35E5471055077FDC",
+      "sizeBytes": 1391
+    },
+    {
+      "path": "upstream-patches/v2.4.2/0010-resolve-embedded-model-without-config.patch",
+      "appliesTo": "packages/app/src/providers/models/configured.ts",
+      "sha256": "E79B6EA6D2D8D512C0AB4F84E2F65833380C3C35EE2C26A5454BE9B3FB454899",
+      "sizeBytes": 1244
     }
   ],
   "packageOverlay": "upstream-package/v2.4.2",

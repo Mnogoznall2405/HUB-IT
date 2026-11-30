@@ -16,15 +16,19 @@ public sealed class OpenCodeRelayValidationTests
     private const string InstanceId = "0123456789abcdef0123456789abcdef";
 
     [Fact]
-    public void PromptValidationRejectsAttachmentsDeliveryMetadataUnknownFieldsAndResumeFalse()
+    public void PromptValidationRejectsNonEmptyArraysUnknownFieldsBadDeliveryAndResumeFalse()
     {
         foreach (var json in new[]
         {
-            """{"text":"hello","files":[]}""",
-            """{"text":"hello","agents":[]}""",
-            """{"text":"hello","skills":[]}""",
-            """{"text":"hello","metadata":{}}""",
-            """{"text":"hello","delivery":"steer"}""",
+            """{"text":"hello","files":[{"uri":"file:///c%23/other"}]}""",
+            """{"text":"hello","agents":[{"name":"build"}]}""",
+            """{"text":"hello","skills":[{"id":"x"}]}""",
+            """{"text":"hello","metadata":{"permissions":[]}}""",
+            """{"text":"hello","metadata":{"agent":"unapproved"}}""",
+            """{"text":"hello","metadata":{"model":{"providerID":"mock","modelID":"other"}}}""",
+            """{"text":"hello","metadata":{"model":{"providerID":"mock","id":"chat"}}}""",
+            """{"text":"hello","metadata":{"comments":[{"x":1}]}}""",
+            """{"text":"hello","delivery":"interrupt"}""",
             """{"text":"hello","unknown":true}""",
             """{"text":"hello","resume":false}""",
         })
@@ -35,6 +39,22 @@ public sealed class OpenCodeRelayValidationTests
     }
 
     [Fact]
+    public void PromptValidationAcceptsPinnedWireShapeWithEmptyArraysAndNarrowedMetadata()
+    {
+        var json = """
+            {"id":"msg_abc123","text":"ping","files":[],"agents":[],"skills":[],"delivery":"steer",
+             "metadata":{"displayText":"ping","comments":[],"attachments":[],"agent":"build","model":{"providerID":"mock","modelID":"chat"}}}
+            """;
+        Assert.True(TryValidatePrompt(json, out var request, out var rejection), rejection?.Message);
+        using var document = JsonDocument.Parse(request!.Request.Body!);
+        Assert.Equal("ping", document.RootElement.GetProperty("text").GetString());
+        Assert.Equal("steer", document.RootElement.GetProperty("delivery").GetString());
+        Assert.Equal(0, document.RootElement.GetProperty("files").GetArrayLength());
+        Assert.Equal("build", document.RootElement.GetProperty("metadata").GetProperty("agent").GetString());
+        Assert.Equal("chat", document.RootElement.GetProperty("metadata").GetProperty("model").GetProperty("modelID").GetString());
+    }
+
+    [Fact]
     public void PromptValidationNormalizesTextAndResumeTrue()
     {
         Assert.True(TryValidatePrompt("""{"id":"msg_abc123","text":"hello","resume":true}""", out var request, out _));
@@ -42,6 +62,37 @@ public sealed class OpenCodeRelayValidationTests
         Assert.Equal("hello", document.RootElement.GetProperty("text").GetString());
         Assert.True(document.RootElement.GetProperty("resume").GetBoolean());
         Assert.False(document.RootElement.TryGetProperty("metadata", out _));
+    }
+
+    [Fact]
+    public void SessionModelSwitchAcceptsApprovedModelAndRejectsOthers()
+    {
+        var options = new OpenCodeRelayValidationOptions
+        {
+            ApprovedAgents = new HashSet<string> { "build" },
+            ApprovedModels = new HashSet<string> { "mock/chat" },
+        };
+        Assert.True(OpenCodeRelayRequestValidator.TryValidate(
+            "POST", SessionPath + "/model", [],
+            Encoding.UTF8.GetBytes("""{"model":{"id":"chat","providerID":"mock"}}"""),
+            WorkingDirectory, options, out var validated, out var rejection), rejection?.Message);
+        Assert.Equal(OpenCodeValidatedEndpointKind.SessionBound, validated!.Kind);
+        foreach (var json in new[]
+        {
+            """{"model":{"id":"chat","providerID":"mock"},"extra":1}""",
+            """{"model":{"id":"other","providerID":"mock"}}""",
+            """{"model":{"id":"chat","providerID":"evil"}}""",
+            """{"model":"chat"}""",
+            """{}""",
+        })
+        {
+            Assert.False(OpenCodeRelayRequestValidator.TryValidate(
+                "POST", SessionPath + "/model", [], Encoding.UTF8.GetBytes(json),
+                WorkingDirectory, options, out _, out _), json);
+        }
+
+        Assert.False(OpenCodeRelayRequestValidator.TryValidate(
+            "GET", SessionPath + "/model", [], null, WorkingDirectory, options, out _, out _));
     }
 
     [Fact]
@@ -385,7 +436,11 @@ public sealed class OpenCodeRelayValidationTests
     {
         return OpenCodeRelayRequestValidator.TryValidate(
             "POST", "/api/session/" + SessionId + "/prompt", [], Encoding.UTF8.GetBytes(json), WorkingDirectory,
-            new OpenCodeRelayValidationOptions(), out request, out rejection);
+            new OpenCodeRelayValidationOptions
+            {
+                ApprovedAgents = new HashSet<string> { "build" },
+                ApprovedModels = new HashSet<string> { "mock/chat" },
+            }, out request, out rejection);
     }
 
     private static OpenCodeValidatedApiRequest ValidatedSessionBound()

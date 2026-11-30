@@ -123,6 +123,7 @@ internal static class OpenCodeApiEndpointPolicy
             return action switch
             {
                 "" => string.Equals(method, "GET", StringComparison.Ordinal) && query.Count == 0,
+                "model" => string.Equals(method, "POST", StringComparison.Ordinal) && query.Count == 0,
                 "prompt" => string.Equals(method, "POST", StringComparison.Ordinal) && query.Count == 0,
                 "message" => string.Equals(method, "GET", StringComparison.Ordinal) && IsMessageListQuery(query),
                 "interrupt" => string.Equals(method, "POST", StringComparison.Ordinal) && query.Count == 0,

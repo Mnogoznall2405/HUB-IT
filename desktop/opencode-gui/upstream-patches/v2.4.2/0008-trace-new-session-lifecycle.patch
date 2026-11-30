@@ -1,0 +1,64 @@
+--- a/packages/app/src/new-session/composer-adapter.ts
++++ b/packages/app/src/new-session/composer-adapter.ts
+@@ -137,6 +137,7 @@
+           }
+ 
+           return async (effect) => {
++            ;(globalThis as any).hubOcTrace?.("newSession.effect", { type: effect.type, attempt })
+             // Settles before awaiting the tab, so a disposed attempt starts no request.
+             if (effect.type === "attempt.abort") {
+               end()
+@@ -160,6 +161,7 @@
+ 
+             if (effect.type === "session.create") {
+               if (ended.signal.aborted) return
++              ;(globalThis as any).hubOcTrace?.("newSession.sessionCreate.beforeRequest", { attempt, pendingReadyWaited: false })
+               props.start.dispatch(
+                 await data.session
+                   .create({
+@@ -174,19 +176,25 @@
+                   })
+                   .request.then(
+                     () => {
++                      ;(globalThis as any).hubOcTrace?.("newSession.sessionCreate.requestResolved", { attempt })
+                       // The attempt ended first, so the prompt was never sent and the Session is still empty.
+                       if (ended.signal.aborted) void data.session.remove(effect.sessionID).catch(() => undefined)
+ 
+                       return { type: "session.created", attempt } as const
+                     },
+-                    (error) => ({ type: "session.failed", attempt, message: errorMessage(language, error) }) as const,
++                    (error) => {
++                      ;(globalThis as any).hubOcTrace?.("newSession.sessionCreate.requestRejected", { attempt, message: errorMessage(language, error) })
++                      return { type: "session.failed", attempt, message: errorMessage(language, error) } as const
++                    },
+                   ),
+               )
+ 
+               return
+             }
+ 
++            ;(globalThis as any).hubOcTrace?.("newSession.beforePendingReady", { type: effect.type, attempt })
+             await pending.ready
++            ;(globalThis as any).hubOcTrace?.("newSession.afterPendingReady", { type: effect.type, attempt })
+ 
+             // The worktree request is not aborted: cutting it off can stop the project's setup script midway. A
+             // worktree it creates after the attempt ended stays, and shows up in the worktree list.
+@@ -221,6 +229,7 @@
+             }
+ 
+             if (effect.type === "session.promote") {
++              ;(globalThis as any).hubOcTrace?.("newSession.sessionPromote.beforeTransition", { attempt })
+               const cleanupReady = startTransition(() => {
+                 local.session.promote(effect.directory, effect.sessionID, {
+                   agent: selection.agent,
+@@ -237,6 +246,10 @@
+                 )
+               })
+ 
++              void cleanupReady.then(
++                () => (globalThis as any).hubOcTrace?.("newSession.sessionPromote.cleanupReadyResolved", { attempt }),
++                (error) => (globalThis as any).hubOcTrace?.("newSession.sessionPromote.cleanupReadyRejected", { attempt, message: error instanceof Error ? error.message : String(error) }),
++              )
+               settled.resolve({
+                 cleanupReady,
+                 complete: () => pending.complete(submission.target()),

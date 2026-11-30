@@ -298,6 +298,9 @@ const responseError = (status: number, code: string, message: string) =>
     headers: { "content-type": "application/json; charset=utf-8" },
   })
 
+const hubTrace = (event: string, details: Record<string, unknown> = {}) =>
+  (globalThis as any).hubOcTrace?.(event, details)
+
 export const createHubBridgeUnavailableResponse = (reason = "unavailable") =>
   responseError(
     503,
@@ -566,6 +569,11 @@ export function createHubBridgeFetch(input?: {
 
   const finishPending = (pending: PendingRequest, error: ErrorPayload | null) => {
     if (pending.phase === "done") return
+    hubTrace("bridge.responseEnd", {
+      requestId: pending.id,
+      errorCode: error?.code ?? null,
+      responseBytes: pending.responseBytes,
+    })
     const started = pending.phase === "started"
     pending.phase = "done"
     cleanupPending(pending)
@@ -653,6 +661,7 @@ export function createHubBridgeFetch(input?: {
 
     pending.phase = "started"
     pending.eventStream = eventStream
+    hubTrace("bridge.responseStart", { requestId: message.requestId, status: message.status, eventStream })
     pending.resolve(response)
   }
 
@@ -701,11 +710,13 @@ export function createHubBridgeFetch(input?: {
     if (!message) return
 
     if (message.type === "opencode.ready") {
+      hubTrace("bridge.handshake.ready")
       settleHandshake(true)
       return
     }
 
     if (message.type === "opencode.unavailable") {
+      hubTrace("bridge.handshake.unavailable", { reason: message.reason })
       settleHandshake(false, message.reason)
       return
     }
@@ -806,6 +817,12 @@ export function createHubBridgeFetch(input?: {
       activeRequests.set(requestId, pending)
       normalized.signal.addEventListener("abort", pending.abortListener, { once: true })
 
+      hubTrace("bridge.request", {
+        requestId,
+        method: normalized.method,
+        path: normalized.path,
+        bodyBytes: normalized.body?.byteLength ?? 0,
+      })
       const posted = postToParent({
         version: HUB_BRIDGE_VERSION,
         type: "opencode.request",
