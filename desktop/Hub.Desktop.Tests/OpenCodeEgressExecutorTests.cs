@@ -37,6 +37,35 @@ public sealed class OpenCodeEgressExecutorTests
         Assert.Equal("hello-response", Encoding.UTF8.GetString(frames[1].Payload.Span));
     }
 
+
+    [Fact]
+    public async Task SandboxHeadersRequirePositivePermitAllowlist()
+    {
+        var handler = new ControlledHttpMessageHandler(_ => new HttpResponseMessage(HttpStatusCode.NoContent));
+        using var stream = new MemoryStream();
+        var pump = new PipeFrameWritePump(new PipeFrameWriter(stream), 16, 1024 * 1024, 512 * 1024);
+        var executor = new OpenCodeEgressExecutor(handler, pump);
+        var metadata = new OpenCodeEgressRequestMetadata(
+            "POST",
+            new Uri("https://llm.example.test/v1/chat/completions"),
+            [
+                new KeyValuePair<string, string>("content-type", "application/json"),
+                new KeyValuePair<string, string>("x-opencode-test", "sandbox-value"),
+            ]);
+        var execution = new OpenCodeEgressExecutionRequest(metadata, Permit(), null);
+
+        await executor.ExecuteAsync(21, execution, CancellationToken.None);
+        Assert.False(handler.Request!.Headers.Contains("x-opencode-test"));
+
+        var allowedPermit = Permit() with
+        {
+            AllowedRequestHeaders = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "content-type", "x-opencode-test" },
+        };
+        await executor.ExecuteAsync(22, execution with { Permit = allowedPermit }, CancellationToken.None);
+        Assert.Equal("sandbox-value", string.Join(",", handler.Request!.Headers.GetValues("x-opencode-test")));
+        await pump.DisposeAsync();
+    }
+
     [Fact]
     public async Task ResponseOverPolicyLimitProducesErrorAndNoSuccessEnd()
     {
@@ -121,6 +150,15 @@ public sealed class OpenCodeEgressExecutorTests
     [InlineData("2001::1", OpenCodeEgressNetworkScope.PublicInternetOnly, false)]
     [InlineData("2002::1", OpenCodeEgressNetworkScope.PublicInternetOnly, false)]
     [InlineData("2001:db8::1", OpenCodeEgressNetworkScope.PublicInternetOnly, false)]
+    [InlineData("192.88.99.1", OpenCodeEgressNetworkScope.PublicInternetOnly, false)]
+    [InlineData("198.19.255.255", OpenCodeEgressNetworkScope.PublicInternetOnly, false)]
+    [InlineData("240.0.0.1", OpenCodeEgressNetworkScope.PublicInternetOnly, false)]
+    [InlineData("4000::1", OpenCodeEgressNetworkScope.PublicInternetOnly, false)]
+    [InlineData("5f00::1", OpenCodeEgressNetworkScope.PublicInternetOnly, false)]
+    [InlineData("2001:2::1", OpenCodeEgressNetworkScope.PublicInternetOnly, false)]
+    [InlineData("3fff::1", OpenCodeEgressNetworkScope.PublicInternetOnly, false)]
+    [InlineData("2001:4860:4860::8888", OpenCodeEgressNetworkScope.PublicInternetOnly, true)]
+    [InlineData("2606:4700:4700::1111", OpenCodeEgressNetworkScope.PublicInternetOnly, true)]
     public void NetworkScopeFiltersResolvedAddresses(string address, OpenCodeEgressNetworkScope scope, bool expected)
     {
         Assert.Equal(expected, OpenCodeEgressHttpMessageHandler.IsIPAddressPermitted(IPAddress.Parse(address), scope));
@@ -291,6 +329,7 @@ public sealed class OpenCodeEgressExecutorTests
             {
                 ["authorization"] = "host-credential",
             },
+            AllowedRequestHeaders = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "content-type" },
             NetworkScope = OpenCodeEgressNetworkScope.PublicInternetOnly,
         };
     }

@@ -74,6 +74,10 @@ public sealed record OpenCodePipeBrokerOptions
     public long MaxEgressDrainBytes { get; init; } = 2 * 1024 * 1024;
     public TimeSpan MaxEgressRequestedTimeout { get; init; } = TimeSpan.FromMinutes(5);
 
+    public int MaxIngressFramesPerWindow { get; init; } = 512;
+    public long MaxIngressBytesPerWindow { get; init; } = 32 * 1024 * 1024;
+    public TimeSpan IngressAccountingWindow { get; init; } = TimeSpan.FromSeconds(1);
+
     public int MaxHeaderCount { get; init; } = 64;
     public int MaxHeaderNameBytes { get; init; } = 128;
     public int MaxHeaderValueBytes { get; init; } = 4096;
@@ -120,6 +124,13 @@ public sealed record OpenCodePipeBrokerOptions
             throw new ArgumentOutOfRangeException(nameof(MaxEgressDrainBytes));
         }
 
+        ValidatePositive(MaxIngressFramesPerWindow, nameof(MaxIngressFramesPerWindow));
+        if (MaxIngressBytesPerWindow <= 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(MaxIngressBytesPerWindow));
+        }
+
+        ValidateTimeout(IngressAccountingWindow, nameof(IngressAccountingWindow));
         ValidatePositive(MaxHeaderCount, nameof(MaxHeaderCount));
         ValidatePositive(MaxHeaderNameBytes, nameof(MaxHeaderNameBytes));
         ValidatePositive(MaxHeaderValueBytes, nameof(MaxHeaderValueBytes));

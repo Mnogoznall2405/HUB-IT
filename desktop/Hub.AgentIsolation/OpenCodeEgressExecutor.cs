@@ -26,6 +26,12 @@ internal sealed class OpenCodeEgressExecutor
         "content-length",
         "transfer-encoding",
         "upgrade",
+        "api-key",
+        "te",
+        "trailer",
+        "keep-alive",
+        "proxy-authenticate",
+        "proxy-connection",
         "x-api-key",
         "openai-api-key",
         "anthropic-api-key",
@@ -41,6 +47,9 @@ internal sealed class OpenCodeEgressExecutor
         "set-cookie",
         "proxy-authenticate",
         "proxy-authorization",
+        "te",
+        "trailer",
+        "keep-alive",
     };
 
     private readonly HttpMessageHandler _handler;
@@ -80,7 +89,7 @@ internal sealed class OpenCodeEgressExecutor
                 Timeout = Timeout.InfiniteTimeSpan,
             };
             using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, linked.Token).ConfigureAwait(false);
-            await WriteFrame(streamId, PipeFrameType.EgressResponseStart, JsonPayload(new
+            await WriteFrame(streamId, PipeFrameType.EgressResponseStart, linked.Token, JsonPayload(new
             {
                 status = (int)response.StatusCode,
                 statusText = response.ReasonPhrase ?? string.Empty,
@@ -106,11 +115,11 @@ internal sealed class OpenCodeEgressExecutor
                         throw new OpenCodeEgressExecutionException("response-too-large", "The egress response body exceeds the policy limit.");
                     }
 
-                    await WriteFrame(streamId, PipeFrameType.EgressResponseData, buffer.AsMemory(0, read).ToArray()).ConfigureAwait(false);
+                    await WriteFrame(streamId, PipeFrameType.EgressResponseData, linked.Token, buffer.AsMemory(0, read).ToArray()).ConfigureAwait(false);
                 }
             }
 
-            await WriteFrame(streamId, PipeFrameType.EgressResponseEnd, ReadOnlyMemory<byte>.Empty).ConfigureAwait(false);
+            await WriteFrame(streamId, PipeFrameType.EgressResponseEnd, linked.Token, ReadOnlyMemory<byte>.Empty).ConfigureAwait(false);
             terminalWritten = true;
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -124,7 +133,7 @@ internal sealed class OpenCodeEgressExecutor
                 var (code, message) = exception is OpenCodeEgressExecutionException controlled
                     ? (controlled.Code, controlled.Message)
                     : TransportError(exception);
-                await TryWriteError(streamId, code, message).ConfigureAwait(false);
+                await TryWriteError(streamId, code, message, cancellationToken).ConfigureAwait(false);
             }
         }
     }
@@ -147,7 +156,7 @@ internal sealed class OpenCodeEgressExecutor
 
         foreach (var header in execution.Metadata.Headers)
         {
-            if (ForbiddenRequestHeaders.Contains(header.Key))
+            if (ForbiddenRequestHeaders.Contains(header.Key) || !execution.Permit.AllowedRequestHeaders.Contains(header.Key))
             {
                 continue;
             }
@@ -214,17 +223,17 @@ internal sealed class OpenCodeEgressExecutor
         }
     }
 
-    private async Task WriteFrame(uint streamId, PipeFrameType type, ReadOnlyMemory<byte> payload)
+    private async Task WriteFrame(uint streamId, PipeFrameType type, CancellationToken cancellationToken, ReadOnlyMemory<byte> payload)
     {
-        var receipt = await _writePump.EnqueueAsync(new PipeFrame(type, streamId, payload)).ConfigureAwait(false);
-        await receipt.Completion.ConfigureAwait(false);
+        var receipt = await _writePump.EnqueueAsync(new PipeFrame(type, streamId, payload), cancellationToken).ConfigureAwait(false);
+        await receipt.Completion.WaitAsync(cancellationToken).ConfigureAwait(false);
     }
 
-    private async Task TryWriteError(uint streamId, string code, string message)
+    private async Task TryWriteError(uint streamId, string code, string message, CancellationToken cancellationToken)
     {
         try
         {
-            await WriteFrame(streamId, PipeFrameType.EgressError, JsonPayload(new { code, message })).ConfigureAwait(false);
+            await WriteFrame(streamId, PipeFrameType.EgressError, cancellationToken, JsonPayload(new { code, message })).ConfigureAwait(false);
         }
         catch
         {

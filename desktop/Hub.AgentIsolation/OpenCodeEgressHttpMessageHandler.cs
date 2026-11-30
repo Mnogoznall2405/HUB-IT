@@ -159,60 +159,74 @@ public sealed class OpenCodeEgressHttpMessageHandler : HttpMessageHandler, IOpen
 
         if (address.AddressFamily == AddressFamily.InterNetwork)
         {
-            var ipv4 = address.GetAddressBytes();
-            var first = ipv4[0];
-            var second = ipv4[1];
-            if (first is 0 or 10 or 127
-                || (first == 100 && second is >= 64 and <= 127)
-                || (first == 169 && second == 254)
-                || (first == 172 && second is >= 16 and <= 31)
-                || (first == 192 && second == 168)
-                || (first == 198 && second is 18 or 19)
-                || first >= 224)
-            {
-                return false;
-            }
+            return IsGloballyRoutableIPv4(address.GetAddressBytes());
+        }
 
-            if ((first == 192 && second == 0)
-                || (first == 198 && second == 51 && ipv4[2] == 100)
-                || (first == 203 && second == 0 && ipv4[2] == 113))
-            {
-                return false;
-            }
+        return address.AddressFamily == AddressFamily.InterNetworkV6 && IsGloballyRoutableIPv6(address.GetAddressBytes());
+    }
 
+    private static bool IsGloballyRoutableIPv4(byte[] address)
+    {
+        // IPv4 has no single global-unicast prefix, so public egress subtracts the IANA special-purpose
+        // and non-global blocks. Deliberately over-denying special-use space is safe because every egress
+        // destination already requires an exact host policy permit.
+        return !MatchesPrefix(address, [0, 0, 0, 0], 8)
+            && !MatchesPrefix(address, [10, 0, 0, 0], 8)
+            && !MatchesPrefix(address, [100, 64, 0, 0], 10)
+            && !MatchesPrefix(address, [127, 0, 0, 0], 8)
+            && !MatchesPrefix(address, [169, 254, 0, 0], 16)
+            && !MatchesPrefix(address, [172, 16, 0, 0], 12)
+            && !MatchesPrefix(address, [192, 0, 0, 0], 24)
+            && !MatchesPrefix(address, [192, 0, 2, 0], 24)
+            && !MatchesPrefix(address, [192, 31, 196, 0], 24)
+            && !MatchesPrefix(address, [192, 52, 193, 0], 24)
+            && !MatchesPrefix(address, [192, 88, 99, 0], 24)
+            && !MatchesPrefix(address, [192, 168, 0, 0], 16)
+            && !MatchesPrefix(address, [192, 175, 48, 0], 24)
+            && !MatchesPrefix(address, [198, 18, 0, 0], 15)
+            && !MatchesPrefix(address, [198, 51, 100, 0], 24)
+            && !MatchesPrefix(address, [203, 0, 113, 0], 24)
+            && !MatchesPrefix(address, [224, 0, 0, 0], 4)
+            && !MatchesPrefix(address, [240, 0, 0, 0], 4);
+    }
+
+    private static bool IsGloballyRoutableIPv6(byte[] address)
+    {
+        // First require global unicast (2000::/3). This fail-closed outer boundary already excludes
+        // loopback, unspecified, link-local, unique-local, multicast, IPv4-compatible, NAT64, and
+        // discard-only space. Then subtract special-use allocations inside the global-unicast range.
+        return MatchesPrefix(address, [0x20, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], 3)
+            && !MatchesPrefix(address, [0x20, 0x01, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], 23)
+            && !MatchesPrefix(address, [0x20, 0x01, 0x00, 0x02, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], 48)
+            && !MatchesPrefix(address, [0x20, 0x01, 0x00, 0x10, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], 28)
+            && !MatchesPrefix(address, [0x20, 0x01, 0x00, 0x20, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], 28)
+            && !MatchesPrefix(address, [0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], 32)
+            && !MatchesPrefix(address, [0x20, 0x02, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], 16)
+            && !MatchesPrefix(address, [0x3f, 0xff, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], 20)
+            && !MatchesPrefix(address, [0x5f, 0x00, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], 16);
+    }
+
+    private static bool MatchesPrefix(ReadOnlySpan<byte> address, ReadOnlySpan<byte> prefix, int prefixBits)
+    {
+        if (address.Length != prefix.Length || prefixBits < 0 || prefixBits > address.Length * 8)
+        {
+            return false;
+        }
+
+        var wholeBytes = prefixBits / 8;
+        if (!address[..wholeBytes].SequenceEqual(prefix[..wholeBytes]))
+        {
+            return false;
+        }
+
+        var remainingBits = prefixBits % 8;
+        if (remainingBits == 0)
+        {
             return true;
         }
 
-        if (address.AddressFamily != AddressFamily.InterNetworkV6
-            || address.IsIPv6LinkLocal
-            || address.IsIPv6SiteLocal
-            || address.IsIPv6Multicast
-            || address.Equals(IPAddress.IPv6Loopback)
-            || address.Equals(IPAddress.IPv6Any))
-        {
-            return false;
-        }
-
-        var ipv6 = address.GetAddressBytes();
-        if ((ipv6[0] & 0xfe) == 0xfc)
-        {
-            return false;
-        }
-
-        var ipv4Compatible = ipv6.Take(12).All(value => value == 0);
-        var nat64WellKnown = ipv6[0] == 0x00 && ipv6[1] == 0x64 && ipv6[2] == 0xff && ipv6[3] == 0x9b && ipv6.Skip(4).Take(8).All(value => value == 0);
-        var nat64LocalUse = ipv6[0] == 0x00 && ipv6[1] == 0x64 && ipv6[2] == 0xff && ipv6[3] == 0x9b && ipv6[4] == 0x00 && ipv6[5] == 0x01;
-        var discardOnly = ipv6[0] == 0x01 && ipv6[1] == 0x00 && ipv6.Skip(2).Take(6).All(value => value == 0);
-        var teredo = ipv6[0] == 0x20 && ipv6[1] == 0x01 && ipv6[2] == 0x00 && ipv6[3] == 0x00;
-        var sixToFour = ipv6[0] == 0x20 && ipv6[1] == 0x02;
-        var documentation = (ipv6[0] == 0x20 && ipv6[1] == 0x01 && ipv6[2] == 0x0d && ipv6[3] == 0xb8)
-            || (ipv6[0] == 0x3f && ipv6[1] == 0xff && (ipv6[2] & 0xf0) == 0);
-        if (ipv4Compatible || nat64WellKnown || nat64LocalUse || discardOnly || teredo || sixToFour || documentation)
-        {
-            return false;
-        }
-
-        return true;
+        var mask = (byte)(0xff << (8 - remainingBits));
+        return (address[wholeBytes] & mask) == (prefix[wholeBytes] & mask);
     }
 
     private sealed class OpenCodeEgressNetworkScopeException : Exception

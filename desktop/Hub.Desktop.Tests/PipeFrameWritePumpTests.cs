@@ -27,6 +27,38 @@ public sealed class PipeFrameWritePumpTests
         Assert.Equal("second", System.Text.Encoding.UTF8.GetString(second.Value.Payload.Span));
     }
 
+
+    [Fact]
+    public async Task CloseAdmissionRejectsStreamFramesButAllowsTerminalControlFrame()
+    {
+        using var stream = new MemoryStream();
+        await using var pump = new PipeFrameWritePump(new PipeFrameWriter(stream), maxQueuedFrames: 8, maxQueuedBytes: 4096, maxQueuedBytesPerStream: 2048);
+
+        pump.CloseAdmission();
+
+        await Assert.ThrowsAsync<InvalidOperationException>(async () =>
+            await pump.EnqueueAsync(new PipeFrame(PipeFrameType.ResponseData, 1, "data"u8.ToArray())));
+        var shutdown = await pump.EnqueueAsync(
+            new PipeFrame(PipeFrameType.Shutdown, 0, ReadOnlyMemory<byte>.Empty),
+            CancellationToken.None,
+            allowDuringClose: true);
+        await shutdown.Completion.WaitAsync(TimeSpan.FromSeconds(2));
+    }
+
+
+    [Fact]
+    public async Task AlreadyCancelledTokenCannotUseFastPathQuota()
+    {
+        using var stream = new MemoryStream();
+        await using var pump = new PipeFrameWritePump(new PipeFrameWriter(stream), maxQueuedFrames: 8, maxQueuedBytes: 4096, maxQueuedBytesPerStream: 2048);
+        using var cancellation = new CancellationTokenSource();
+        cancellation.Cancel();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(async () =>
+            await pump.EnqueueAsync(new PipeFrame(PipeFrameType.ResponseData, 1, "x"u8.ToArray()), cancellation.Token));
+        Assert.Equal(0, stream.Length);
+    }
+
     [Fact]
     public async Task QuotaWaitCancellationHappensBeforeFrameAcceptance()
     {

@@ -18,6 +18,7 @@ internal sealed class PipeFrameWritePump : IAsyncDisposable
     private readonly TaskCompletionSource _completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private bool _pumpActive;
     private bool _accepting = true;
+    private bool _admissionClosing;
     private Exception? _fault;
 
     public PipeFrameWritePump(PipeFrameWriter writer, int maxQueuedFrames, int maxQueuedBytes, int maxQueuedBytesPerStream, TimeSpan? writeTimeout = null, Action? writeStalled = null)
@@ -52,8 +53,14 @@ internal sealed class PipeFrameWritePump : IAsyncDisposable
 
     public Task Completion => _completion.Task;
 
-    public async ValueTask<PipeFrameWriteReceipt> EnqueueAsync(PipeFrame frame, CancellationToken cancellationToken = default)
+    public async ValueTask<PipeFrameWriteReceipt> EnqueueAsync(PipeFrame frame, CancellationToken cancellationToken = default, bool allowDuringClose = false)
     {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (!allowDuringClose && AdmissionClosing)
+        {
+            throw new InvalidOperationException("The pipe frame write pump is closing to new stream frames.");
+        }
+
         var payloadCopy = frame.Payload.ToArray();
         var immutableFrame = new PipeFrame(frame.Type, frame.StreamId, payloadCopy);
         var frameBytes = checked(9 + payloadCopy.Length);
@@ -81,9 +88,15 @@ internal sealed class PipeFrameWritePump : IAsyncDisposable
             totalAcquired = true;
 
             var pending = new PendingWrite(immutableFrame, frameBytes, streamQuota, _totalBytes, _frameSlots);
+            cancellationToken.ThrowIfCancellationRequested();
             lock (_sync)
             {
                 ThrowIfUnavailableNoLock();
+                if (_admissionClosing && !allowDuringClose)
+                {
+                    throw new InvalidOperationException("The pipe frame write pump is closing to new stream frames.");
+                }
+
                 _queue.Enqueue(pending);
                 if (!_pumpActive)
                 {
@@ -112,6 +125,25 @@ internal sealed class PipeFrameWritePump : IAsyncDisposable
             }
 
             throw;
+        }
+    }
+
+    public bool AdmissionClosing
+    {
+        get
+        {
+            lock (_sync)
+            {
+                return _admissionClosing;
+            }
+        }
+    }
+
+    public void CloseAdmission()
+    {
+        lock (_sync)
+        {
+            _admissionClosing = true;
         }
     }
 

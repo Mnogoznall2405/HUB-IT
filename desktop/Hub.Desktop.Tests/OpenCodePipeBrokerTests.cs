@@ -542,6 +542,75 @@ public sealed class OpenCodePipeBrokerTests
         Assert.True(broker.CanceledApiStreamCount <= 3, $"Canceled API tombstones were not bounded: {broker.CanceledApiStreamCount}");
     }
 
+
+    [Fact]
+    public async Task ShutdownBeforeStartIsTerminalAndCannotBeReversed()
+    {
+        using var duplex = new TestDuplex();
+        await using var broker = CreateBroker(duplex, DenyEgressPolicy.Instance, new ControlledHttpMessageHandler());
+
+        await broker.ShutdownAsync().WaitAsync(TestTimeout);
+
+        Assert.Equal(OpenCodePipeBrokerState.Shutdown, broker.State);
+        await Assert.ThrowsAsync<InvalidOperationException>(async () => await broker.StartAsync());
+        Assert.Equal(OpenCodePipeBrokerState.Shutdown, broker.State);
+    }
+
+    [Fact]
+    public async Task IngressFrameRateIncludesNoopCancelFrames()
+    {
+        using var duplex = new TestDuplex();
+        var peer = new FakeShimPeer(duplex);
+        var options = new OpenCodePipeBrokerOptions
+        {
+            MaxIngressFramesPerWindow = 2,
+            IngressAccountingWindow = TimeSpan.FromMinutes(1),
+        };
+        await using var broker = await StartBrokerAsync(duplex, peer, options: options);
+
+        await peer.WriteFrameAsync(PipeFrameType.EgressCancel, 999, ReadOnlyMemory<byte>.Empty);
+        await peer.WriteFrameAsync(PipeFrameType.EgressCancel, 999, ReadOnlyMemory<byte>.Empty);
+
+        await broker.ReadLoopCompletion.WaitAsync(TestTimeout);
+        Assert.Equal(OpenCodePipeBrokerState.Faulted, broker.State);
+        Assert.Contains("ingress frame", broker.Fault?.Message ?? broker.Fault?.ToString() ?? string.Empty, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task EgressLifetimeExpiresBeforeEndAndReleasesResources()
+    {
+        using var duplex = new TestDuplex();
+        var peer = new FakeShimPeer(duplex);
+        var policy = new StaticEgressPolicy(OpenCodeEgressDecision.Allow(Permit()));
+        var handler = new ControlledHttpMessageHandler();
+        await using var broker = await StartBrokerAsync(duplex, peer, policy, handler);
+
+        await peer.WriteFrameAsync(PipeFrameType.EgressRequestStart, 77, EgressStartPayload(bodyMode: "buffered", timeoutMilliseconds: 30));
+        await peer.WriteFrameAsync(PipeFrameType.EgressRequestData, 77, "never-ended"u8.ToArray());
+
+        var error = await peer.ReadFrameAsync();
+        Assert.Equal(PipeFrameType.EgressError, error.Type);
+        Assert.Equal(77u, error.StreamId);
+        using (var document = JsonDocument.Parse(error.Payload))
+        {
+            Assert.Equal("timeout", document.RootElement.GetProperty("code").GetString());
+        }
+
+        var quotaReleased = false;
+        for (var attempt = 0; attempt < 50 && !quotaReleased; attempt++)
+        {
+            quotaReleased = broker.WritePumpStreamQuotaCount <= 1;
+            if (!quotaReleased)
+            {
+                await Task.Delay(20);
+            }
+        }
+
+        Assert.True(quotaReleased, $"Unexpected retained quota entries: {broker.WritePumpStreamQuotaCount}");
+        Assert.Equal(0, handler.Calls);
+        Assert.Equal(OpenCodePipeBrokerState.Running, broker.State);
+    }
+
     [Fact]
     public async Task MalformedJsonInputFaultsSessionAndTerminatesPeer()
     {
@@ -740,14 +809,14 @@ public sealed class OpenCodePipeBrokerTests
         return JsonSerializer.SerializeToUtf8Bytes(new { code, message });
     }
 
-    private static byte[] EgressStartPayload(string bodyMode, string url = "https://llm.example.test/v1/chat/completions")
+    private static byte[] EgressStartPayload(string bodyMode, string url = "https://llm.example.test/v1/chat/completions", int timeoutMilliseconds = 30000)
     {
         return JsonSerializer.SerializeToUtf8Bytes(new
         {
             method = "POST",
             url,
             redirect = "never",
-            timeout = 30000,
+            timeout = timeoutMilliseconds,
             headers = new[] { new[] { "content-type", "application/json" } },
             bodyMode,
         });
@@ -761,6 +830,7 @@ public sealed class OpenCodePipeBrokerTests
             MaxResponseBodyBytes = 1024 * 1024,
             TotalTimeout = TimeSpan.FromMinutes(1),
             InjectedHeaders = new Dictionary<string, string>(),
+            AllowedRequestHeaders = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "content-type" },
             NetworkScope = OpenCodeEgressNetworkScope.PublicInternetOnly,
         };
     }

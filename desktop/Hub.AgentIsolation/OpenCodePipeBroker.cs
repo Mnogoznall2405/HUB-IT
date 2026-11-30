@@ -30,6 +30,9 @@ public sealed partial class OpenCodePipeBroker : IAsyncDisposable
     private bool _disposeStarted;
     private bool _peerTerminationRequested;
     private uint _nextApiStreamId;
+    private DateTimeOffset _ingressWindowStartedAt = DateTimeOffset.UtcNow;
+    private int _ingressFramesInWindow;
+    private long _ingressBytesInWindow;
     private Task? _readLoopTask;
     private Task? _writePumpMonitorTask;
 
@@ -125,6 +128,11 @@ public sealed partial class OpenCodePipeBroker : IAsyncDisposable
                 throw new InvalidOperationException("The broker start handshake can be attempted only once.");
             }
 
+            if (_state != OpenCodePipeBrokerState.Created)
+            {
+                throw new InvalidOperationException("The broker cannot be started after shutdown or faulting has begun.");
+            }
+
             _startAttempted = true;
             _state = OpenCodePipeBrokerState.Starting;
             _readLoopTask = Task.Run(ReadLoopAsync);
@@ -164,6 +172,7 @@ public sealed partial class OpenCodePipeBroker : IAsyncDisposable
                     }
 
                     _shutdownFrameAttempted = true;
+                    _writePump.CloseAdmission();
                     work = StopStreamsForShutdownNoLock();
                     if (_state == OpenCodePipeBrokerState.Created)
                     {
@@ -176,12 +185,14 @@ public sealed partial class OpenCodePipeBroker : IAsyncDisposable
                 }
 
                 CompleteShutdownWork(work);
+                _sessionCancellation.Cancel();
                 try
                 {
                     using var timeout = new CancellationTokenSource(_options.ControlWriteTimeout);
                     var receipt = await _writePump.EnqueueAsync(
                         new PipeFrame(PipeFrameType.Shutdown, 0, ReadOnlyMemory<byte>.Empty),
-                        timeout.Token).ConfigureAwait(false);
+                        timeout.Token,
+                        allowDuringClose: true).ConfigureAwait(false);
                     await receipt.Completion.WaitAsync(timeout.Token).ConfigureAwait(false);
                     _sessionCompletion.TrySetResult();
                 }
@@ -297,6 +308,7 @@ public sealed partial class OpenCodePipeBroker : IAsyncDisposable
 
                 try
                 {
+                    AccountIngressFrame(frame.Value);
                     HandleFrame(frame.Value);
                 }
                 catch (Exception exception)
@@ -312,6 +324,27 @@ public sealed partial class OpenCodePipeBroker : IAsyncDisposable
         catch (Exception exception)
         {
             FaultSession(exception, terminatePeer: true);
+        }
+    }
+
+    private void AccountIngressFrame(PipeFrame frame)
+    {
+        // Every shim-to-host frame consumes both a frame slot and its five-byte frame header plus payload.
+        // Zero-length keepalive/control frames therefore cannot be used as an unaccounted read-loop CPU drain.
+        var now = DateTimeOffset.UtcNow;
+        if (now - _ingressWindowStartedAt >= _options.IngressAccountingWindow)
+        {
+            _ingressWindowStartedAt = now;
+            _ingressFramesInWindow = 0;
+            _ingressBytesInWindow = 0;
+        }
+
+        _ingressFramesInWindow++;
+        _ingressBytesInWindow += frame.Payload.Length + 5L;
+        if (_ingressFramesInWindow > _options.MaxIngressFramesPerWindow
+            || _ingressBytesInWindow > _options.MaxIngressBytesPerWindow)
+        {
+            throw new OpenCodePipeBrokerException("ingress-rate-limit", "The shim exceeded the broker ingress frame or byte rate allowance.");
         }
     }
 

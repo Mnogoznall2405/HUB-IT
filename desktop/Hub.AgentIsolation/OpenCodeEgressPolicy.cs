@@ -17,6 +17,7 @@ public sealed record OpenCodeEgressPermit
     public required long MaxResponseBodyBytes { get; init; }
     public required TimeSpan TotalTimeout { get; init; }
     public required IReadOnlyDictionary<string, string> InjectedHeaders { get; init; }
+    public required IReadOnlySet<string> AllowedRequestHeaders { get; init; }
     public required OpenCodeEgressNetworkScope NetworkScope { get; init; }
 }
 
@@ -76,6 +77,12 @@ public sealed class ExactUriEgressPolicy : IOpenCodeEgressPolicy
         "content-length",
         "transfer-encoding",
         "upgrade",
+        "api-key",
+        "te",
+        "trailer",
+        "keep-alive",
+        "proxy-authenticate",
+        "proxy-connection",
         "x-api-key",
         "openai-api-key",
         "anthropic-api-key",
@@ -151,6 +158,7 @@ public sealed class ExactUriEgressPolicy : IOpenCodeEgressPolicy
                 InjectedHeaders = rule.InjectedHeaders is null
                     ? new Dictionary<string, string>()
                     : new Dictionary<string, string>(rule.InjectedHeaders, StringComparer.OrdinalIgnoreCase),
+                AllowedRequestHeaders = new HashSet<string>(rule.AllowedRequestHeaders, StringComparer.OrdinalIgnoreCase),
                 NetworkScope = rule.NetworkScope,
             };
             return ValueTask.FromResult(OpenCodeEgressDecision.Allow(permit));

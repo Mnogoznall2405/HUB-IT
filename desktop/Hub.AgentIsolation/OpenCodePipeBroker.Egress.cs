@@ -84,6 +84,7 @@ public sealed partial class OpenCodePipeBroker
                 metadata,
                 redirect,
                 requestedTimeout,
+                requestedTimeout ?? _options.MaxEgressRequestedTimeout,
                 bodyAllowed,
                 _options.MaxEgressRequestBodyBytes);
             if (denialCode is not null)
@@ -95,6 +96,7 @@ public sealed partial class OpenCodePipeBroker
             _egressStreams.Add(frame.StreamId, streamState);
         }
 
+        ArmEgressLifetime(streamState);
         if (denialCode is not null)
         {
             QueueEgressError(frame.StreamId, denialCode, denialMessage ?? "The egress request was rejected.");
@@ -269,6 +271,7 @@ public sealed partial class OpenCodePipeBroker
             }
 
             streamState.Canceled = true;
+            streamState.ExplicitlyCanceled = true;
             if (!streamState.ExecutionStarted)
             {
                 _bufferedEgressBodyBytes -= streamState.MarkDraining();
@@ -312,6 +315,7 @@ public sealed partial class OpenCodePipeBroker
     {
         string? errorCode = null;
         string? errorMessage = null;
+        TimeSpan? deadlineToApply = null;
         lock (_sync)
         {
             if (!_egressStreams.ContainsKey(streamState.StreamId)
@@ -348,6 +352,7 @@ public sealed partial class OpenCodePipeBroker
                 }
 
                 streamState.Permit = permit;
+                deadlineToApply = permit.TotalTimeout;
                 streamState.RequestBodyCapBytes = Math.Min(streamState.RequestBodyCapBytes, permit.MaxRequestBodyBytes);
                 if (streamState.BodyBytes > streamState.RequestBodyCapBytes)
                 {
@@ -361,6 +366,11 @@ public sealed partial class OpenCodePipeBroker
                 streamState.TerminalErrorQueued = true;
                 _bufferedEgressBodyBytes -= streamState.MarkDraining();
             }
+        }
+
+        if (deadlineToApply is { } deadline)
+        {
+            streamState.ApplyDeadline(deadline);
         }
 
         if (errorCode is not null)
@@ -440,6 +450,83 @@ public sealed partial class OpenCodePipeBroker
         }
     }
 
+    private void ArmEgressLifetime(EgressStreamState streamState)
+    {
+        streamState.CancellationRegistration = streamState.Cancellation.Token.Register(
+            static state =>
+            {
+                var (broker, stream) = ((OpenCodePipeBroker Broker, EgressStreamState Stream))state!;
+                broker.HandleEgressLifetimeExpired(stream);
+            },
+            (this, streamState));
+        streamState.StartLifetime();
+    }
+
+    private void HandleEgressLifetimeExpired(EgressStreamState streamState)
+    {
+        var removedBeforeExecution = false;
+        var explicitlyCanceled = false;
+        lock (_sync)
+        {
+            if (!_egressStreams.TryGetValue(streamState.StreamId, out var current)
+                || !ReferenceEquals(current, streamState))
+            {
+                return;
+            }
+
+            streamState.Canceled = true;
+            explicitlyCanceled = streamState.ExplicitlyCanceled;
+            if (!streamState.ExecutionStarted)
+            {
+                _egressStreams.Remove(streamState.StreamId);
+                _bufferedEgressBodyBytes -= streamState.AccountingBytes;
+                streamState.AccountingBytes = 0;
+                removedBeforeExecution = true;
+            }
+        }
+
+        if (!removedBeforeExecution)
+        {
+            return;
+        }
+
+        if (explicitlyCanceled)
+        {
+            _writePump.ReleaseStream(PipeFrameWriteStreamNamespace.Egress, streamState.StreamId);
+            return;
+        }
+
+        QueueEgressErrorAndRelease(streamState.StreamId, "timeout", "The egress request exceeded its end-to-end lifetime allowance.");
+    }
+
+    private void QueueEgressErrorAndRelease(uint streamId, string code, string message)
+    {
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                using var timeout = new CancellationTokenSource(_options.ControlWriteTimeout);
+                var receipt = await _writePump.EnqueueAsync(
+                    new PipeFrame(PipeFrameType.EgressError, streamId, OpenCodePipeBrokerProtocol.SerializeError(code, message)),
+                    timeout.Token).ConfigureAwait(false);
+                await receipt.Completion.WaitAsync(timeout.Token).ConfigureAwait(false);
+            }
+            catch (Exception exception)
+            {
+                if (!IsStopping())
+                {
+                    FaultSession(
+                        new OpenCodePipeBrokerException("write-failed", "An egress lifetime error frame could not be written.", exception),
+                        terminatePeer: false);
+                }
+            }
+            finally
+            {
+                _writePump.ReleaseStream(PipeFrameWriteStreamNamespace.Egress, streamId);
+            }
+        });
+    }
+
     private static bool IsValidPermit(OpenCodeEgressPermit? permit)
     {
         return permit is not null
@@ -447,6 +534,7 @@ public sealed partial class OpenCodePipeBroker
             && permit.MaxResponseBodyBytes >= 0
             && permit.TotalTimeout > TimeSpan.Zero
             && permit.InjectedHeaders is not null
+            && permit.AllowedRequestHeaders is not null
             && Enum.IsDefined(permit.NetworkScope);
     }
 
@@ -573,6 +661,7 @@ public sealed partial class OpenCodePipeBroker
             OpenCodeEgressRequestMetadata? metadata,
             EgressRedirectMode redirect,
             TimeSpan? requestedTimeout,
+            TimeSpan initialLifetime,
             bool bodyAllowed,
             long requestBodyCapBytes)
         {
@@ -580,15 +669,21 @@ public sealed partial class OpenCodePipeBroker
             Metadata = metadata;
             Redirect = redirect;
             RequestedTimeout = requestedTimeout;
+            InitialLifetime = initialLifetime;
             BodyAllowed = bodyAllowed;
             RequestBodyCapBytes = requestBodyCapBytes;
             BodyBuffer = bodyAllowed ? new MemoryStream() : null;
+            CreatedAt = DateTimeOffset.UtcNow;
+            Deadline = CreatedAt + initialLifetime;
         }
 
         public uint StreamId { get; }
         public OpenCodeEgressRequestMetadata? Metadata { get; }
         public EgressRedirectMode Redirect { get; }
         public TimeSpan? RequestedTimeout { get; }
+        public TimeSpan InitialLifetime { get; }
+        public DateTimeOffset CreatedAt { get; }
+        public DateTimeOffset Deadline { get; private set; }
         public bool BodyAllowed { get; }
         public MemoryStream? BodyBuffer { get; set; }
         public long BodyBytes { get; set; }
@@ -597,6 +692,7 @@ public sealed partial class OpenCodePipeBroker
         public long DrainedBytes { get; set; }
         public bool Draining { get; private set; }
         public bool Canceled { get; set; }
+        public bool ExplicitlyCanceled { get; set; }
         public bool EndReceived { get; set; }
         public bool ExecutionStarted { get; set; }
         public byte[]? FinalBody { get; set; }
@@ -607,6 +703,39 @@ public sealed partial class OpenCodePipeBroker
         public OpenCodeEgressPermit? Permit { get; set; }
         public bool TerminalErrorQueued { get; set; }
         public CancellationTokenSource Cancellation { get; } = new();
+        public CancellationTokenRegistration CancellationRegistration { get; set; }
+
+        public void StartLifetime()
+        {
+            var elapsed = DateTimeOffset.UtcNow - CreatedAt;
+            var remaining = InitialLifetime - elapsed;
+            if (remaining <= TimeSpan.Zero)
+            {
+                Cancellation.Cancel();
+                return;
+            }
+
+            Cancellation.CancelAfter(remaining);
+        }
+
+        public void ApplyDeadline(TimeSpan timeout)
+        {
+            var candidateDeadline = CreatedAt + timeout;
+            if (candidateDeadline >= Deadline)
+            {
+                return;
+            }
+
+            Deadline = candidateDeadline;
+            var remaining = candidateDeadline - DateTimeOffset.UtcNow;
+            if (remaining <= TimeSpan.Zero)
+            {
+                Cancellation.Cancel();
+                return;
+            }
+
+            Cancellation.CancelAfter(remaining);
+        }
 
         public long MarkDraining()
         {
@@ -631,6 +760,7 @@ public sealed partial class OpenCodePipeBroker
 
         public void DisposeCancellation()
         {
+            CancellationRegistration.Dispose();
             Cancellation.Dispose();
         }
     }
