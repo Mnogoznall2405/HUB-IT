@@ -46,7 +46,7 @@ export function scrollThreadToMessage({
         behavior: 'auto',
         block: 'center',
       });
-      node.scrollIntoView({ behavior: 'auto', block: 'center' });
+      node.scrollIntoView({ behavior: 'smooth', block: 'center' });
       highlightMessage(normalizedMessageId);
     }));
   }

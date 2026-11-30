@@ -1649,11 +1649,13 @@ export function ChatBubble({
     borderRadius: getBubbleRadius(Boolean(message?.is_own), groupedWithPrevious, groupedWithNext, compactMobile),
     bgcolor: bubbleBg,
     color: bubbleText,
-    boxShadow: compactMobile
-      ? (theme.palette.mode === 'dark' ? '0 1px 0 rgba(255,255,255,0.02), 0 8px 18px rgba(3, 8, 15, 0.12)' : '0 8px 20px rgba(70, 92, 114, 0.12)')
-      : ui.shadowSoft,
-    outline: highlighted ? `2px solid ${alpha(theme.palette.primary.main, 0.42)}` : 'none',
-    outlineOffset: highlighted ? 2 : 0,
+    outline: 'none',
+    // Подсветка перехода — как реальное выделение сообщения: мягкая акцентная
+    // заливка поверх пузыря с плавным затуханием, а не просто контур.
+    boxShadow: highlighted
+      ? `0 0 0 3px ${alpha(ui.accentText || theme.palette.primary.main, 0.55)}, inset 0 0 0 999px ${alpha(ui.accentText || theme.palette.primary.main, theme.palette.mode === 'dark' ? 0.16 : 0.10)}`
+      : (compactMobile ? (theme.palette.mode === 'dark' ? '0 1px 0 rgba(255,255,255,0.02), 0 8px 18px rgba(3, 8, 15, 0.12)' : '0 8px 20px rgba(70, 92, 114, 0.12)') : ui.shadowSoft),
+    transition: 'box-shadow 420ms ease',
     '&::after': !groupedWithNext ? getBubbleTailSx(Boolean(message?.is_own), bubbleBg, ui) : undefined,
   };
   const messageContentNode = task ? (
