@@ -1,0 +1,475 @@
+using System.Text;
+using System.Threading.Channels;
+
+namespace Hub.AgentIsolation;
+
+public sealed partial class OpenCodePipeBroker
+{
+    public async ValueTask<OpenCodeApiStream> StartApiRequestAsync(
+        OpenCodeApiRequestMetadata request,
+        CancellationToken cancellationToken = default)
+    {
+        var normalizedRequest = ValidateAndNormalizeApiRequest(request);
+        var payload = OpenCodePipeBrokerProtocol.SerializeApiRequest(normalizedRequest);
+        if (payload.Length > _options.MaxApiRequestFrameBytes)
+        {
+            throw new ArgumentOutOfRangeException(nameof(request), "The serialized API request exceeds the broker frame limit.");
+        }
+
+        await _apiLifecycleLock.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            ApiStreamState streamState;
+            lock (_sync)
+            {
+                ThrowIfNotRunningNoLock();
+                if (_apiStreams.Count >= _options.MaxActiveApiStreams)
+                {
+                    throw new InvalidOperationException("The broker already has the maximum number of active OpenCode API streams.");
+                }
+
+                if (_nextApiStreamId == uint.MaxValue)
+                {
+                    throw new InvalidOperationException("The API stream identifier space is exhausted; stream identifiers are never reused.");
+                }
+
+                var streamId = ++_nextApiStreamId;
+                streamState = new ApiStreamState(streamId, _options.MaxApiResponseBufferedFrames, this);
+                _apiStreams.Add(streamId, streamState);
+            }
+
+            try
+            {
+                await _writePump.EnqueueAsync(new PipeFrame(PipeFrameType.Request, streamState.StreamId, payload), cancellationToken).ConfigureAwait(false);
+            }
+            catch
+            {
+                lock (_sync)
+                {
+                    _apiStreams.Remove(streamState.StreamId);
+                }
+
+                streamState.CancelComplete();
+                throw;
+            }
+
+            return streamState.PublicStream;
+        }
+        finally
+        {
+            _apiLifecycleLock.Release();
+        }
+    }
+
+    private void CancelApiStream(uint streamId)
+    {
+        ApiStreamState? streamState = null;
+        var sendCancel = false;
+        lock (_sync)
+        {
+            if (_apiStreams.Remove(streamId, out streamState))
+            {
+                TrackCanceledApiStreamNoLock(streamId);
+                sendCancel = _state == OpenCodePipeBrokerState.Running;
+            }
+        }
+
+        if (streamState is null)
+        {
+            return;
+        }
+
+        streamState.CancelComplete();
+        if (sendCancel)
+        {
+            QueueFrame(new PipeFrame(PipeFrameType.Cancel, streamId, ReadOnlyMemory<byte>.Empty));
+        }
+    }
+
+    private void HandleApiResponseFrame(PipeFrame frame)
+    {
+        if (frame.StreamId == 0)
+        {
+            throw new OpenCodePipeBrokerException("protocol-fatal", "An API response frame used control stream zero.");
+        }
+
+        OpenCodeApiResponseMetadata? responseStart = null;
+        if (frame.Type == PipeFrameType.ResponseStart)
+        {
+            if (frame.Payload.Length > _options.MaxApiResponseMetadataBytes)
+            {
+                throw new OpenCodePipeBrokerException("malformed-input", "The ResponseStart metadata exceeds the broker limit.");
+            }
+
+            responseStart = OpenCodePipeBrokerProtocol.ParseApiResponseStart(frame.Payload);
+            var headerError = ValidateHeaders(responseStart.Headers, allowDuplicateNames: true);
+            if (headerError is not null || responseStart.StatusText.Any(IsInvalidHeaderValueCharacter))
+            {
+                throw new OpenCodePipeBrokerException("malformed-input", headerError ?? "The ResponseStart status text contains control characters.");
+            }
+        }
+
+        ApiStreamState? streamState = null;
+        byte[]? acceptedChunk = null;
+        OpenCodePipeBrokerException? streamFailure = null;
+        var completeStream = false;
+        var drainOnly = false;
+        lock (_sync)
+        {
+            if (TryDrainCanceledApiFrameNoLock(frame))
+            {
+                drainOnly = true;
+            }
+            else if (!_apiStreams.TryGetValue(frame.StreamId, out streamState))
+            {
+                if (_state == OpenCodePipeBrokerState.Shutdown)
+                {
+                    drainOnly = true;
+                }
+                else
+                {
+                    throw new OpenCodePipeBrokerException("protocol-fatal", $"The shim sent {frame.Type} for unknown API stream {frame.StreamId}.");
+                }
+            }
+            else if (frame.Type == PipeFrameType.ResponseStart)
+            {
+                if (streamState.ResponseStarted)
+                {
+                    throw new OpenCodePipeBrokerException("protocol-fatal", $"The shim sent a duplicate ResponseStart for API stream {frame.StreamId}.");
+                }
+
+                streamState.ResponseStarted = true;
+                streamState.Metadata = responseStart;
+            }
+            else if (frame.Type == PipeFrameType.ResponseData)
+            {
+                if (!streamState.ResponseStarted)
+                {
+                    throw new OpenCodePipeBrokerException("protocol-fatal", $"The shim sent response data before ResponseStart for API stream {frame.StreamId}.");
+                }
+
+                if (frame.Payload.Length > _options.MaxApiResponseDataFrameBytes)
+                {
+                    streamFailure = new OpenCodePipeBrokerException("response-frame-too-large", "An API response data frame exceeds the broker frame limit.");
+                }
+                else if (streamState.ResponseBodyBytes + frame.Payload.Length > _options.MaxApiResponseBodyBytes)
+                {
+                    streamFailure = new OpenCodePipeBrokerException("response-too-large", "An API response body exceeds the broker byte limit.");
+                }
+                else
+                {
+                    acceptedChunk = frame.Payload.ToArray();
+                    if (!streamState.Body.Writer.TryWrite(acceptedChunk))
+                    {
+                        acceptedChunk = null;
+                        streamFailure = new OpenCodePipeBrokerException("response-backpressure", "The API response body channel is full; the stream was cancelled because this protocol slice has no flow-control credits.");
+                    }
+                    else
+                    {
+                        streamState.ResponseBodyBytes += frame.Payload.Length;
+                    }
+                }
+
+                if (streamFailure is not null)
+                {
+                    MoveApiStreamToCanceledNoLock(streamState);
+                }
+            }
+            else
+            {
+                if (!frame.Payload.IsEmpty)
+                {
+                    throw new OpenCodePipeBrokerException("protocol-fatal", "The ResponseEnd frame must not have a payload.");
+                }
+
+                if (!streamState.ResponseStarted && streamState.Errors.Count == 0)
+                {
+                    throw new OpenCodePipeBrokerException("protocol-fatal", $"The shim ended API stream {frame.StreamId} before ResponseStart without an error.");
+                }
+
+                _apiStreams.Remove(frame.StreamId);
+                _writePump.ReleaseStream(frame.StreamId);
+                completeStream = true;
+            }
+        }
+
+        if (drainOnly)
+        {
+            return;
+        }
+
+        if (streamState is null)
+        {
+            return;
+        }
+
+        if (frame.Type == PipeFrameType.ResponseStart && responseStart is not null)
+        {
+            streamState.ResponseStart.TrySetResult(responseStart);
+            return;
+        }
+
+        if (streamFailure is not null)
+        {
+            streamState.Fail(streamFailure);
+            QueueFrame(new PipeFrame(PipeFrameType.Cancel, frame.StreamId, ReadOnlyMemory<byte>.Empty));
+            return;
+        }
+
+        if (completeStream)
+        {
+            if (streamState.Errors.Count > 0)
+            {
+                var firstError = streamState.Errors[0];
+                streamState.Fail(new OpenCodePipeBrokerException(firstError.Code, firstError.Message));
+            }
+            else
+            {
+                streamState.CompleteSuccess();
+            }
+        }
+    }
+
+    private void HandleErrorFrame(PipeFrame frame)
+    {
+        var error = OpenCodePipeBrokerProtocol.ParseError(frame.Payload);
+        if (frame.StreamId == 0)
+        {
+            throw new OpenCodePipeBrokerException(error.Code, error.Message);
+        }
+
+        ApiStreamState? failedStream = null;
+        OpenCodePipeBrokerException? failure = null;
+        lock (_sync)
+        {
+            if (TryDrainCanceledApiFrameNoLock(frame))
+            {
+                return;
+            }
+
+            if (!_apiStreams.TryGetValue(frame.StreamId, out var streamState))
+            {
+                if (_state == OpenCodePipeBrokerState.Shutdown)
+                {
+                    return;
+                }
+
+                throw new OpenCodePipeBrokerException("protocol-fatal", $"The shim sent Error for unknown API stream {frame.StreamId}.");
+            }
+
+            streamState.Errors.Add(error);
+            if (streamState.Errors.Count > _options.MaxApiErrorsPerStream)
+            {
+                failure = new OpenCodePipeBrokerException("too-many-errors", "The shim sent too many nonterminal API error frames for one stream.");
+                MoveApiStreamToCanceledNoLock(streamState);
+                failedStream = streamState;
+            }
+        }
+
+        if (failedStream is not null && failure is not null)
+        {
+            failedStream.Fail(failure);
+            QueueFrame(new PipeFrame(PipeFrameType.Cancel, frame.StreamId, ReadOnlyMemory<byte>.Empty));
+        }
+    }
+
+    private bool TryDrainCanceledApiFrameNoLock(PipeFrame frame)
+    {
+        if (!_canceledApiStreams.TryGetValue(frame.StreamId, out var canceled))
+        {
+            return false;
+        }
+
+        canceled.Frames++;
+        canceled.Bytes += frame.Payload.Length;
+        if (canceled.Frames > _options.MaxPostCancelDrainFrames || canceled.Bytes > _options.MaxPostCancelDrainBytes)
+        {
+            throw new OpenCodePipeBrokerException("protocol-fatal", $"The shim exceeded the post-cancel drain allowance for API stream {frame.StreamId}.");
+        }
+
+        if (frame.Type == PipeFrameType.ResponseEnd)
+        {
+            _canceledApiStreams.Remove(frame.StreamId);
+            _writePump.ReleaseStream(frame.StreamId);
+        }
+
+        return true;
+    }
+
+    private void MoveApiStreamToCanceledNoLock(ApiStreamState streamState)
+    {
+        _apiStreams.Remove(streamState.StreamId);
+        TrackCanceledApiStreamNoLock(streamState.StreamId);
+    }
+
+    private void TrackCanceledApiStreamNoLock(uint streamId)
+    {
+        if (!_canceledApiStreams.ContainsKey(streamId))
+        {
+            _canceledApiStreamOrder.Enqueue(streamId);
+        }
+
+        _canceledApiStreams[streamId] = new CanceledApiStreamState();
+        while (_canceledApiStreamOrder.Count > _options.MaxCanceledApiStreams)
+        {
+            var evicted = _canceledApiStreamOrder.Dequeue();
+            _canceledApiStreams.Remove(evicted);
+            _writePump.ReleaseStream(evicted);
+        }
+    }
+
+    private OpenCodeApiRequestMetadata ValidateAndNormalizeApiRequest(OpenCodeApiRequestMetadata request)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        if (!IsValidToken(request.Method) || request.Method.Length > 64)
+        {
+            throw new ArgumentException("The API method must be a valid HTTP token.", nameof(request));
+        }
+
+        if (string.IsNullOrEmpty(request.Path)
+            || !request.Path.StartsWith("/", StringComparison.Ordinal)
+            || request.Path.Any(ch => char.IsControl(ch) || char.IsWhiteSpace(ch) || ch == '#')
+            || Encoding.UTF8.GetByteCount(request.Path) > _options.MaxApiPathBytes)
+        {
+            throw new ArgumentException("The API path must be an absolute request path and query without whitespace, controls, or a fragment.", nameof(request));
+        }
+
+        if (request.Headers is null)
+        {
+            throw new ArgumentException("The API headers collection is required.", nameof(request));
+        }
+
+        var headers = request.Headers.ToArray();
+        var headerError = ValidateHeaders(headers, allowDuplicateNames: false);
+        if (headerError is not null)
+        {
+            throw new ArgumentException(headerError, nameof(request));
+        }
+
+        var body = request.Body?.ToArray();
+        if (body is not null && body.Length > _options.MaxApiRequestBodyBytes)
+        {
+            throw new ArgumentOutOfRangeException(nameof(request), "The API request body exceeds the broker byte limit.");
+        }
+
+        return new OpenCodeApiRequestMetadata(request.Method, request.Path, headers, body);
+    }
+
+    private string? ValidateHeaders(IReadOnlyList<KeyValuePair<string, string>> headers, bool allowDuplicateNames)
+    {
+        if (headers.Count > _options.MaxHeaderCount)
+        {
+            return "The header count exceeds the broker limit.";
+        }
+
+        var totalBytes = 0;
+        var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var header in headers)
+        {
+            if (!IsValidToken(header.Key) || Encoding.UTF8.GetByteCount(header.Key) > _options.MaxHeaderNameBytes)
+            {
+                return "A header name is invalid or exceeds the broker limit.";
+            }
+
+            if (header.Value is null || header.Value.Any(IsInvalidHeaderValueCharacter) || Encoding.UTF8.GetByteCount(header.Value) > _options.MaxHeaderValueBytes)
+            {
+                return "A header value is invalid or exceeds the broker limit.";
+            }
+
+            totalBytes += Encoding.UTF8.GetByteCount(header.Key) + Encoding.UTF8.GetByteCount(header.Value);
+            if (totalBytes > _options.MaxHeaderTotalBytes)
+            {
+                return "The total header size exceeds the broker limit.";
+            }
+
+            if (!allowDuplicateNames && !names.Add(header.Key))
+            {
+                return "Duplicate API request header names cannot be represented in the protocol v2 JSON object shape.";
+            }
+        }
+
+        return null;
+    }
+
+    private static bool IsValidToken(string? value)
+    {
+        if (string.IsNullOrEmpty(value))
+        {
+            return false;
+        }
+
+        foreach (var character in value)
+        {
+            var isTokenCharacter = char.IsAsciiLetterOrDigit(character)
+                || character is '!' or '#' or '$' or '%' or '&' or '\'' or '*' or '+' or '-' or '.' or '^' or '_' or '`' or '|' or '~';
+            if (!isTokenCharacter)
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static bool IsInvalidHeaderValueCharacter(char character)
+    {
+        return char.IsControl(character) && character != '\t';
+    }
+
+    private sealed class ApiStreamState
+    {
+        public ApiStreamState(uint streamId, int bodyChannelCapacity, OpenCodePipeBroker owner)
+        {
+            StreamId = streamId;
+            Body = Channel.CreateBounded<byte[]>(new BoundedChannelOptions(bodyChannelCapacity)
+            {
+                SingleWriter = true,
+                SingleReader = false,
+                FullMode = BoundedChannelFullMode.Wait,
+            });
+            PublicStream = new OpenCodeApiStream(
+                streamId,
+                ResponseStart.Task,
+                Body.Reader,
+                Completion.Task,
+                () => owner.CancelApiStream(streamId));
+        }
+
+        public uint StreamId { get; }
+        public OpenCodeApiStream PublicStream { get; }
+        public TaskCompletionSource<OpenCodeApiResponseMetadata> ResponseStart { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public Channel<byte[]> Body { get; }
+        public TaskCompletionSource Completion { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public bool ResponseStarted { get; set; }
+        public OpenCodeApiResponseMetadata? Metadata { get; set; }
+        public long ResponseBodyBytes { get; set; }
+        public List<OpenCodePipeErrorInfo> Errors { get; } = [];
+
+        public void CompleteSuccess()
+        {
+            Body.Writer.TryComplete();
+            Completion.TrySetResult();
+        }
+
+        public void Fail(Exception exception)
+        {
+            ResponseStart.TrySetException(exception);
+            Body.Writer.TryComplete(exception);
+            Completion.TrySetException(exception);
+        }
+
+        public void CancelComplete()
+        {
+            var exception = new OperationCanceledException("The OpenCode API stream was cancelled.");
+            ResponseStart.TrySetCanceled();
+            Body.Writer.TryComplete(exception);
+            Completion.TrySetCanceled();
+        }
+    }
+
+    private sealed class CanceledApiStreamState
+    {
+        public int Frames { get; set; }
+        public long Bytes { get; set; }
+    }
+}

@@ -117,6 +117,27 @@ internal sealed class PipeFrameWritePump : IAsyncDisposable
         await Completion.ConfigureAwait(false);
     }
 
+    internal int StreamQuotaCount
+    {
+        get
+        {
+            lock (_sync)
+            {
+                return _streamQuotas.Count;
+            }
+        }
+    }
+
+    public void ReleaseStream(uint streamId)
+    {
+        lock (_sync)
+        {
+            // Stream identifiers are never reused by the broker protocol. Pending writes keep their
+            // quota object alive by reference, so eviction here bounds metadata without changing accounting.
+            _streamQuotas.Remove(streamId);
+        }
+    }
+
     private AsyncByteQuota GetStreamQuota(uint streamId)
     {
         lock (_sync)
@@ -243,7 +264,21 @@ internal sealed class PipeFrameWritePump : IAsyncDisposable
 
         public AsyncByteQuota(int available)
         {
+            Capacity = available;
             _available = available;
+        }
+
+        private int Capacity { get; }
+
+        public bool IsIdle
+        {
+            get
+            {
+                lock (_sync)
+                {
+                    return _available == Capacity && _waiters.Count == 0;
+                }
+            }
         }
 
         public async ValueTask AcquireAsync(int amount, CancellationToken cancellationToken)
