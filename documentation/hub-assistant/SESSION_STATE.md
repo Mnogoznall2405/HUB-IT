@@ -5,7 +5,7 @@
 
 **Архитектура: выбрана V3 минимальная mediation (D-16 ACCEPTED).** Матрица: research/architecture-comparison.md в ветке research/opencode-minimal-integration (worktree HUB-IT-oc-minimal, запушена). Ревизия компонентов: research/component-revision.md (16k -> 7-9.4k LOC).
 
-**В работе:** агент 74714b6b — thin MCP-адаптер над AiToolRegistry (assistant_gateway/mcp.py, новые файлы, БЕЗ коммита — изменения в working tree: main.py +2 строки include, новые untracked файлы). При перезапуске сессии: проверить git status, дождаться/принять работу агента, ревью + commit.
+**T-07 v1 ПРИНЯТ (a1642cea).** Следующее: scenario 3 live (opencode.json с remote MCP hub + grant header) и Excel для сценариев 2/4 (порт OC4 Hub.AgentTools).
 
 **Стоимость экспериментов накопленно:** ~$0.38 (stage-a $0.264 + exp3 $0.115), прозрачно зафиксирована в отчётах.
 
