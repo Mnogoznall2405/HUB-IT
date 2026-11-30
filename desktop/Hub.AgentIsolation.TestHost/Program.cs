@@ -25,6 +25,14 @@ try
             File.WriteAllText(args[2], Environment.GetEnvironmentVariable(args[1]) ?? "<missing>");
             return 0;
 
+        case "pipe-echo":
+        {
+            var line = Console.In.ReadLine();
+            Console.Out.WriteLine("pipe:" + line);
+            Console.Out.Flush();
+            return 0;
+        }
+
         case "connect-write":
         {
             RequireArgs(5);

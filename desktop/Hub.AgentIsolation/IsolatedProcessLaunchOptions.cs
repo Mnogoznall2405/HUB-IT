@@ -9,6 +9,7 @@ public sealed record IsolatedProcessLaunchOptions
         new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
     public required AgentIsolationLimits Limits { get; init; }
     public required AppContainerSession AppContainer { get; init; }
+    public IsolatedProcessPipeSet? StandardPipes { get; init; }
 }
 
 public sealed record AgentIsolationLimits

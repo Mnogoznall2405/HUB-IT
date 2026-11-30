@@ -45,13 +45,15 @@ public sealed class IsolatedProcess : IDisposable
         var jobListMemory = IntPtr.Zero;
         var securityCapabilitiesMemory = IntPtr.Zero;
         var lpacPolicyMemory = IntPtr.Zero;
+        var handleListMemory = IntPtr.Zero;
         SafeKernelHandle? processHandle = null;
         SafeKernelHandle? threadHandle = null;
         try
         {
             job = WindowsJobObject.Create(options.Limits);
             environmentBlock = BuildEnvironmentBlock(options.EnvironmentVariables);
-            var attributeCount = 3u;
+            var usePipes = options.StandardPipes is not null;
+            var attributeCount = usePipes ? 4u : 3u;
             nuint attributeListSize = 0;
             NativeMethods.InitializeProcThreadAttributeList(IntPtr.Zero, attributeCount, 0, ref attributeListSize);
             if (attributeListSize == 0)
@@ -100,6 +102,24 @@ public sealed class IsolatedProcess : IDisposable
                 throw new Win32Exception(Marshal.GetLastWin32Error(), "UpdateProcThreadAttribute failed for AppContainer security capabilities.");
             }
 
+            if (usePipes)
+            {
+                handleListMemory = Marshal.AllocHGlobal(IntPtr.Size * 2);
+                Marshal.WriteIntPtr(handleListMemory, options.StandardPipes!.ChildInputHandle);
+                Marshal.WriteIntPtr(IntPtr.Add(handleListMemory, IntPtr.Size), options.StandardPipes.ChildOutputHandle);
+                if (!NativeMethods.UpdateProcThreadAttribute(
+                        attributeList,
+                        0,
+                        NativeMethods.ProcThreadAttributeHandleList,
+                        handleListMemory,
+                        (nuint)(IntPtr.Size * 2),
+                        IntPtr.Zero,
+                        IntPtr.Zero))
+                {
+                    throw new Win32Exception(Marshal.GetLastWin32Error(), "UpdateProcThreadAttribute failed for the pipe handle list.");
+                }
+            }
+
             lpacPolicyMemory = Marshal.AllocHGlobal(sizeof(uint));
             Marshal.WriteInt32(lpacPolicyMemory, unchecked((int)NativeMethods.ProcessCreationAllApplicationPackagesOptOut));
             if (!NativeMethods.UpdateProcThreadAttribute(
@@ -119,6 +139,10 @@ public sealed class IsolatedProcess : IDisposable
                 StartupInfo = new StartupInfo
                 {
                     cb = Marshal.SizeOf<StartupInfoEx>(),
+                    dwFlags = usePipes ? NativeMethods.StartfUseStdHandles : 0,
+                    hStdInput = usePipes ? options.StandardPipes!.ChildInputHandle : IntPtr.Zero,
+                    hStdOutput = usePipes ? options.StandardPipes!.ChildOutputHandle : IntPtr.Zero,
+                    hStdError = usePipes ? options.StandardPipes!.ChildOutputHandle : IntPtr.Zero,
                 },
                 lpAttributeList = attributeList,
             };
@@ -129,7 +153,7 @@ public sealed class IsolatedProcess : IDisposable
                     commandLine,
                     IntPtr.Zero,
                     IntPtr.Zero,
-                    bInheritHandles: false,
+                    bInheritHandles: usePipes,
                     creationFlags,
                     environmentBlock,
                     options.WorkingDirectory,
@@ -141,6 +165,10 @@ public sealed class IsolatedProcess : IDisposable
 
             processHandle = new SafeKernelHandle(processInformation.hProcess);
             threadHandle = new SafeKernelHandle(processInformation.hThread);
+            if (usePipes)
+            {
+                options.StandardPipes!.MarkClientHandlesInherited();
+            }
             if (!NativeMethods.IsProcessInJob(processHandle, job.Handle, out var isInJob))
             {
                 throw new Win32Exception(Marshal.GetLastWin32Error(), "IsProcessInJob failed.");
@@ -206,6 +234,11 @@ public sealed class IsolatedProcess : IDisposable
             if (lpacPolicyMemory != IntPtr.Zero)
             {
                 Marshal.FreeHGlobal(lpacPolicyMemory);
+            }
+
+            if (handleListMemory != IntPtr.Zero)
+            {
+                Marshal.FreeHGlobal(handleListMemory);
             }
 
         }

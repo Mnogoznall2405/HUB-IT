@@ -369,7 +369,31 @@ public sealed class AgentIsolationTests
         Assert.False(File.Exists(output) && File.ReadAllText(output).Contains("all-packages-secret"), "A file ACLed only for ALL APPLICATION PACKAGES was readable despite the LPAC opt-out.");
     }
 
-    private static IsolatedProcess StartHost(AppContainerSession container, TempDirectory fixture, string[] arguments, AgentIsolationLimits limits)
+
+    [Fact]
+    public async Task InheritedPipesRoundTripWithoutLoopback()
+    {
+        using var fixture = new TempDirectory();
+        using var container = AppContainerSession.Create();
+        using var pipes = new IsolatedProcessPipeSet();
+        using var process = StartHost(
+            container,
+            fixture,
+            ["pipe-echo"],
+            Limits(),
+            pipes);
+        await using var writer = new StreamWriter(pipes.InputWriter, leaveOpen: true);
+        using var reader = new StreamReader(pipes.OutputReader, leaveOpen: true);
+        await writer.WriteLineAsync("broker-message");
+        await writer.FlushAsync();
+        var readTask = reader.ReadLineAsync();
+        var completed = await Task.WhenAny(readTask, Task.Delay(TimeSpan.FromSeconds(5)));
+        Assert.Same(readTask, completed);
+        Assert.Equal("pipe:broker-message", await readTask);
+        Assert.True(process.WaitForExit(TimeSpan.FromSeconds(5)), "The pipe echo process did not exit.");
+    }
+
+    private static IsolatedProcess StartHost(AppContainerSession container, TempDirectory fixture, string[] arguments, AgentIsolationLimits limits, IsolatedProcessPipeSet? pipes = null)
     {
         return IsolatedProcess.Start(new IsolatedProcessLaunchOptions
         {
@@ -379,6 +403,7 @@ public sealed class AgentIsolationTests
             EnvironmentVariables = container.CreateBaseEnvironment(),
             Limits = limits,
             AppContainer = container,
+            StandardPipes = pipes,
         });
     }
 

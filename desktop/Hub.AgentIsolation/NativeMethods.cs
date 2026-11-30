@@ -10,6 +10,7 @@ internal static class NativeMethods
     internal const uint CreateUnicodeEnvironment = 0x00000400;
     internal const uint CreateNoWindow = 0x08000000;
     internal const uint ExtendedStartupInfoPresent = 0x00080000;
+    internal const int StartfUseStdHandles = 0x00000100;
 
     internal const int JobObjectExtendedLimitInformation = 9;
     internal const int JobObjectBasicAccountingInformation = 1;
@@ -22,6 +23,7 @@ internal static class NativeMethods
     internal const uint JobObjectLimitKillOnJobClose = 0x00002000;
 
     internal const nint ProcThreadAttributeSecurityCapabilities = 0x00020009;
+    internal const nint ProcThreadAttributeHandleList = 0x00020002;
     internal const nint ProcThreadAttributeJobList = 0x0002000D;
     internal const nint ProcThreadAttributeChildProcessPolicy = 0x0002000E;
     internal const nint ProcThreadAttributeAllApplicationPackagesPolicy = 0x0002000F;
