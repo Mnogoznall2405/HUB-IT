@@ -319,9 +319,87 @@ public sealed class AppContainerSession : IDisposable
     }
 
 
-    public IsolatedRuntime SealRuntimeReadExecute(string directory)
+    public IsolatedRuntime SealRuntimeCopyReadExecute(string sourceDirectory)
     {
-        return new IsolatedRuntime(AppContainerDirectorySecurity.SealRuntimeReadExecute(this, directory), this);
+        if (string.IsNullOrWhiteSpace(sourceDirectory) || !Path.IsPathFullyQualified(sourceDirectory))
+        {
+            throw new ArgumentException("A fully qualified runtime source directory is required.", nameof(sourceDirectory));
+        }
+
+        var fullSource = Path.GetFullPath(sourceDirectory).TrimEnd(Path.DirectorySeparatorChar);
+        if (!Directory.Exists(fullSource))
+        {
+            throw new DirectoryNotFoundException($"Runtime source directory does not exist: {fullSource}");
+        }
+
+        var runtimeRoot = Path.Combine(ProfilePath, "runtime-" + Guid.NewGuid().ToString("N"));
+        if (Directory.Exists(runtimeRoot) || File.Exists(runtimeRoot))
+        {
+            throw new InvalidOperationException("This AppContainer session already has a sealed runtime copy.");
+        }
+
+        try
+        {
+            CopyRuntimeTree(fullSource, runtimeRoot);
+            return new IsolatedRuntime(AppContainerDirectorySecurity.SealRuntimeReadExecute(this, runtimeRoot), this);
+        }
+        catch
+        {
+            try
+            {
+                Directory.Delete(runtimeRoot, recursive: true);
+            }
+            catch (IOException)
+            {
+            }
+            catch (UnauthorizedAccessException)
+            {
+            }
+
+            throw;
+        }
+    }
+
+    private void CopyRuntimeTree(string sourceDirectory, string targetDirectory)
+    {
+        var sourceRoot = Path.GetFullPath(sourceDirectory).TrimEnd(Path.DirectorySeparatorChar);
+        var targetRoot = Path.GetFullPath(targetDirectory).TrimEnd(Path.DirectorySeparatorChar);
+        var profileRoot = Path.GetFullPath(ProfilePath).TrimEnd(Path.DirectorySeparatorChar);
+        if (sourceRoot.StartsWith(profileRoot + Path.DirectorySeparatorChar, StringComparison.Ordinal)
+            || string.Equals(sourceRoot, profileRoot, StringComparison.Ordinal))
+        {
+            throw new ArgumentException("Runtime source must be outside the disposable AppContainer profile.", nameof(sourceDirectory));
+        }
+
+        Directory.CreateDirectory(targetRoot);
+        var pending = new Stack<(string Source, string Target)>();
+        pending.Push((sourceRoot, targetRoot));
+        while (pending.Count > 0)
+        {
+            var (source, target) = pending.Pop();
+            ValidateRuntimeCopyEntry(source);
+            foreach (var file in Directory.EnumerateFiles(source))
+            {
+                ValidateRuntimeCopyEntry(file);
+                File.Copy(file, Path.Combine(target, Path.GetFileName(file)), overwrite: false);
+            }
+
+            foreach (var child in Directory.EnumerateDirectories(source))
+            {
+                ValidateRuntimeCopyEntry(child);
+                var childTarget = Path.Combine(target, Path.GetFileName(child));
+                Directory.CreateDirectory(childTarget);
+                pending.Push((child, childTarget));
+            }
+        }
+    }
+
+    private static void ValidateRuntimeCopyEntry(string path)
+    {
+        if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
+        {
+            throw new ArgumentException($"Runtime trees must not contain symlink, junction, or other reparse-point entries: {path}", nameof(path));
+        }
     }
 
 

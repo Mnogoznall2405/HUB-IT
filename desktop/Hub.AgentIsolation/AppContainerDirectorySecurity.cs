@@ -16,7 +16,7 @@ internal static class AppContainerDirectorySecurity
         }
 
         var fullPath = Path.GetFullPath(directory).TrimEnd(Path.DirectorySeparatorChar);
-        ValidateOutsideProfile(session, fullPath);
+        ValidateRuntimeLocation(session, fullPath);
         ValidateNoReparsePoints(fullPath);
         var currentUser = WindowsIdentity.GetCurrent().User?.Value
             ?? throw new InvalidOperationException("The current Windows user SID is unavailable.");
@@ -183,15 +183,18 @@ internal static class AppContainerDirectorySecurity
             AccessControlType.Allow));
     }
 
-    private static void ValidateOutsideProfile(AppContainerSession session, string path)
+    private static void ValidateRuntimeLocation(AppContainerSession session, string path)
     {
         var fullPath = Path.GetFullPath(path).TrimEnd(Path.DirectorySeparatorChar);
         var profileRoot = Path.GetFullPath(session.ProfilePath).TrimEnd(Path.DirectorySeparatorChar);
-        var prefix = profileRoot + Path.DirectorySeparatorChar;
-        if (string.Equals(fullPath, profileRoot, StringComparison.OrdinalIgnoreCase)
-            || fullPath.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+        var workspaceRoot = Path.GetFullPath(session.WorkspacePath).TrimEnd(Path.DirectorySeparatorChar);
+        var profilePrefix = profileRoot + Path.DirectorySeparatorChar;
+        var workspacePrefix = workspaceRoot + Path.DirectorySeparatorChar;
+        if (!fullPath.StartsWith(profilePrefix, StringComparison.Ordinal)
+            || string.Equals(fullPath, workspaceRoot, StringComparison.Ordinal)
+            || fullPath.StartsWith(workspacePrefix, StringComparison.Ordinal))
         {
-            throw new ArgumentException("The read-only runtime tree must be outside the writable AppContainer profile.", nameof(path));
+            throw new ArgumentException("The read-only runtime copy must be inside the session profile but outside the writable workspace.", nameof(path));
         }
     }
 
@@ -200,8 +203,8 @@ internal static class AppContainerDirectorySecurity
         var fullPath = Path.GetFullPath(path).TrimEnd(Path.DirectorySeparatorChar);
         var profileRoot = Path.GetFullPath(session.ProfilePath).TrimEnd(Path.DirectorySeparatorChar);
         var prefix = profileRoot + Path.DirectorySeparatorChar;
-        if (!string.Equals(fullPath, profileRoot, StringComparison.OrdinalIgnoreCase)
-            && !fullPath.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+        if (!string.Equals(fullPath, profileRoot, StringComparison.Ordinal)
+            && !fullPath.StartsWith(prefix, StringComparison.Ordinal))
         {
             throw new ArgumentException("Access can be changed only inside the session AppContainer profile.", nameof(path));
         }

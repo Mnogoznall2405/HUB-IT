@@ -41,9 +41,7 @@ public sealed class AgentIsolationTests
         {
             Assert.True(control.WaitForExit(TimeSpan.FromSeconds(10)), "The positive-control parent did not finish.");
             var controlError = File.Exists(controlMarker + ".parent-error") ? File.ReadAllText(controlMarker + ".parent-error") : "no parent diagnostic";
-            var copiedExe = Path.Combine(fixture.PathFor("runtime"), "Hub.AgentIsolation.TestHost.exe");
-            var acl = new FileInfo(copiedExe).GetAccessControl().GetSecurityDescriptorSddlForm(AccessControlSections.Access);
-            Assert.True(File.Exists(controlMarker), "Positive control failed: the child could not execute even without the restrictive limit. " + controlError + " ACL: " + acl);
+            Assert.True(File.Exists(controlMarker), "Positive control failed: the child could not execute even without the restrictive limit. " + controlError);
         }
 
         var marker = WorkspaceFile(container, "child.txt");
@@ -304,8 +302,10 @@ public sealed class AgentIsolationTests
     {
         using var fixture = new TempDirectory();
         using var container = AppContainerSession.Create();
-        var runtimeDirectory = fixture.PathFor("runtime");
-        Directory.CreateDirectory(runtimeDirectory);
+        var sourceDirectory = fixture.PathFor("runtime-source");
+        var testHostDirectory = Path.GetDirectoryName(TestHostPath())
+            ?? throw new InvalidOperationException("Test host directory is unavailable.");
+        CopyDirectory(testHostDirectory, sourceDirectory);
         var insecure = new DirectorySecurity();
         insecure.AddAccessRule(new FileSystemAccessRule(
             new System.Security.Principal.SecurityIdentifier(container.PackageSid),
@@ -313,25 +313,21 @@ public sealed class AgentIsolationTests
             InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit,
             PropagationFlags.None,
             AccessControlType.Allow));
-        new DirectoryInfo(runtimeDirectory).SetAccessControl(insecure);
+        new DirectoryInfo(sourceDirectory).SetAccessControl(insecure);
 
+        var runtime = container.SealRuntimeCopyReadExecute(sourceDirectory);
+        var executable = runtime.GetExecutable(Path.GetFileName(TestHostPath()));
+        var runtimeDirectory = Path.GetDirectoryName(executable.FullPath)
+            ?? throw new InvalidOperationException("The sealed executable has no parent directory.");
         var workspaceMarker = WorkspaceFile(container, "sealed-runtime-control.txt");
-        using (var positive = StartHost(
-            container,
-            fixture,
-            ["write-file", workspaceMarker, "runtime-executed"],
-            Limits()))
+        using (var positive = StartExecutable(container, executable, ["write-file", workspaceMarker, "runtime-executed"], Limits()))
         {
             Assert.True(positive.WaitForExit(TimeSpan.FromSeconds(10)), "The sealed-runtime positive control did not finish.");
             Assert.Equal("runtime-executed", File.ReadAllText(workspaceMarker));
         }
 
         var runtimeWrite = Path.Combine(runtimeDirectory, "inherited-write.txt");
-        using var attempt = StartHost(
-            container,
-            fixture,
-            ["write-file", runtimeWrite, "denied"],
-            Limits());
+        using var attempt = StartExecutable(container, executable, ["write-file", runtimeWrite, "denied"], Limits());
         Assert.True(attempt.WaitForExit(TimeSpan.FromSeconds(10)), "The sealed-runtime write probe did not finish.");
         Assert.False(File.Exists(runtimeWrite), "Runtime sealing left inherited package write access in place.");
     }
@@ -599,9 +595,7 @@ public sealed class AgentIsolationTests
         using var container = AppContainerSession.Create();
         var sourceDirectory = Path.GetDirectoryName(TestHostPath())
             ?? throw new InvalidOperationException("Test host directory is unavailable.");
-        var targetDirectory = fixture.PathFor("runtime-traversal");
-        CopyDirectory(sourceDirectory, targetDirectory);
-        var runtime = container.SealRuntimeReadExecute(targetDirectory);
+        var runtime = container.SealRuntimeCopyReadExecute(sourceDirectory);
 
         var exception = Assert.Throws<ArgumentException>(() => runtime.GetExecutable(Path.Combine("..", "escape.exe")));
         Assert.Contains("parent traversal", exception.Message, StringComparison.Ordinal);
@@ -661,6 +655,19 @@ public sealed class AgentIsolationTests
         Assert.Contains("Unknown AppContainer isolation mode", exception.Message, StringComparison.Ordinal);
     }
 
+    private static IsolatedProcess StartExecutable(AppContainerSession container, IsolatedRuntimeExecutable executable, string[] arguments, AgentIsolationLimits limits)
+    {
+        return IsolatedProcess.Start(new IsolatedProcessLaunchOptions
+        {
+            Executable = executable,
+            Arguments = arguments,
+            WorkingDirectory = container.WorkspacePath,
+            EnvironmentVariables = container.CreateBaseEnvironment(),
+            Limits = limits,
+            AppContainer = container,
+        });
+    }
+
     private static IsolatedProcess StartHost(AppContainerSession container, TempDirectory fixture, string[] arguments, AgentIsolationLimits limits, IsolatedProcessPipeSet? pipes = null, AppContainerIsolationMode appContainerMode = AppContainerIsolationMode.LessPrivilege)
     {
         return IsolatedProcess.Start(new IsolatedProcessLaunchOptions
@@ -681,10 +688,7 @@ public sealed class AgentIsolationTests
     {
         var sourceDirectory = Path.GetDirectoryName(TestHostPath())
             ?? throw new InvalidOperationException("Test host directory is unavailable.");
-        var targetDirectory = fixture.PathFor("runtime");
-        Directory.CreateDirectory(targetDirectory);
-        CopyDirectory(sourceDirectory, targetDirectory);
-        var runtime = container.SealRuntimeReadExecute(targetDirectory);
+        var runtime = container.SealRuntimeCopyReadExecute(sourceDirectory);
         return runtime.GetExecutable(Path.GetFileName(TestHostPath()));
     }
 
