@@ -58,6 +58,31 @@ public sealed class PipeFrameCodecTests
             await PipeFrameCodec.WriteAsync(stream, new PipeFrame(PipeFrameType.ResponseData, 1, payload)));
     }
 
+
+    [Fact]
+    public async Task SerializedWriterKeepsConcurrentFramesParseable()
+    {
+        using var stream = new MemoryStream();
+        var writer = new PipeFrameWriter(stream);
+        var first = new PipeFrame(PipeFrameType.ResponseData, 1, "first"u8.ToArray());
+        var second = new PipeFrame(PipeFrameType.ResponseData, 2, "second"u8.ToArray());
+
+        await Task.WhenAll(writer.WriteAsync(first).AsTask(), writer.WriteAsync(second).AsTask());
+
+        stream.Position = 0;
+        var frames = new Dictionary<uint, string>();
+        for (var index = 0; index < 2; index++)
+        {
+            var frame = await PipeFrameCodec.ReadAsync(stream);
+            Assert.NotNull(frame);
+            frames[frame.Value.StreamId] = System.Text.Encoding.UTF8.GetString(frame.Value.Payload.Span);
+        }
+
+        Assert.Equal("first", frames[1]);
+        Assert.Equal("second", frames[2]);
+        Assert.Null(await PipeFrameCodec.ReadAsync(stream));
+    }
+
     [Fact]
     public async Task ReadReturnsNullOnlyAtCleanFrameBoundaryEnd()
     {
