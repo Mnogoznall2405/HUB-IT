@@ -71,7 +71,9 @@ public sealed partial class OpenCodePipeBroker : IAsyncDisposable
             new PipeFrameWriter(_shimInputStream),
             _options.MaxQueuedWriteFrames,
             _options.MaxQueuedWriteBytes,
-            _options.MaxQueuedWriteBytesPerStream);
+            _options.MaxQueuedWriteBytesPerStream,
+            _options.ControlWriteTimeout,
+            _peerTerminator);
         _egressExecutor = new OpenCodeEgressExecutor(httpMessageHandler, _writePump, disposeHandler: false);
         _state = OpenCodePipeBrokerState.Created;
     }

@@ -10,6 +10,8 @@ internal sealed class PipeFrameWritePump : IAsyncDisposable
     private readonly AsyncByteQuota _frameSlots;
     private readonly AsyncByteQuota _totalBytes;
     private readonly int _perStreamBytes;
+    private readonly TimeSpan? _writeTimeout;
+    private readonly Action? _writeStalled;
     private readonly object _sync = new();
     private readonly Queue<PendingWrite> _queue = new();
     private readonly Dictionary<(byte Namespace, uint StreamId), AsyncByteQuota> _streamQuotas = new();
@@ -18,7 +20,7 @@ internal sealed class PipeFrameWritePump : IAsyncDisposable
     private bool _accepting = true;
     private Exception? _fault;
 
-    public PipeFrameWritePump(PipeFrameWriter writer, int maxQueuedFrames, int maxQueuedBytes, int maxQueuedBytesPerStream)
+    public PipeFrameWritePump(PipeFrameWriter writer, int maxQueuedFrames, int maxQueuedBytes, int maxQueuedBytesPerStream, TimeSpan? writeTimeout = null, Action? writeStalled = null)
     {
         _writer = writer ?? throw new ArgumentNullException(nameof(writer));
         if (maxQueuedFrames <= 0)
@@ -39,6 +41,13 @@ internal sealed class PipeFrameWritePump : IAsyncDisposable
         _frameSlots = new AsyncByteQuota(maxQueuedFrames);
         _totalBytes = new AsyncByteQuota(maxQueuedBytes);
         _perStreamBytes = maxQueuedBytesPerStream;
+        if (writeTimeout <= TimeSpan.Zero)
+        {
+            throw new ArgumentOutOfRangeException(nameof(writeTimeout));
+        }
+
+        _writeTimeout = writeTimeout;
+        _writeStalled = writeStalled;
     }
 
     public Task Completion => _completion.Task;
@@ -179,7 +188,30 @@ internal sealed class PipeFrameWritePump : IAsyncDisposable
 
             try
             {
-                await _writer.WriteAsync(pending.Frame, CancellationToken.None).ConfigureAwait(false);
+                var writeTask = _writer.WriteAsync(pending.Frame, CancellationToken.None).AsTask();
+                if (_writeTimeout is { } timeout)
+                {
+                    var completed = await Task.WhenAny(writeTask, Task.Delay(timeout)).ConfigureAwait(false);
+                    if (!ReferenceEquals(completed, writeTask))
+                    {
+                        var timeoutException = new TimeoutException("A pipe frame write exceeded the physical write timeout; the protocol stream is unrecoverably desynchronized.");
+                        pending.Release();
+                        pending.Completion.TrySetException(timeoutException);
+                        try
+                        {
+                            _writeStalled?.Invoke();
+                        }
+                        catch
+                        {
+                            // Peer cleanup failure must not hide the write timeout.
+                        }
+
+                        Fault(timeoutException);
+                        return;
+                    }
+                }
+
+                await writeTask.ConfigureAwait(false);
                 pending.Release();
                 pending.Completion.TrySetResult();
             }
