@@ -15,13 +15,16 @@ internal interface IOpenCodeControlledEgressTransport
 /// Non-redirecting egress transport with resolution-to-connect IP pinning. DNS results are filtered by the
 /// request permit scope and the socket connects only to the validated addresses.
 /// </summary>
-public sealed class OpenCodeEgressHttpMessageHandler : DelegatingHandler, IOpenCodeControlledEgressTransport
+public sealed class OpenCodeEgressHttpMessageHandler : HttpMessageHandler, IOpenCodeControlledEgressTransport
 {
     private static readonly HttpRequestOptionsKey<OpenCodeEgressNetworkScope> NetworkScopeKey = new("Hub.AgentIsolation.OpenCodeEgressNetworkScope");
+    private readonly HttpMessageInvoker _publicInternetInvoker;
+    private readonly HttpMessageInvoker _privateNetworkInvoker;
 
     public OpenCodeEgressHttpMessageHandler()
-        : base(CreateInnerHandler())
     {
+        _publicInternetInvoker = new HttpMessageInvoker(CreateInnerHandler());
+        _privateNetworkInvoker = new HttpMessageInvoker(CreateInnerHandler());
     }
 
     internal static void SetNetworkScope(HttpRequestMessage request, OpenCodeEgressNetworkScope scope)
@@ -49,6 +52,31 @@ public sealed class OpenCodeEgressHttpMessageHandler : DelegatingHandler, IOpenC
         return IsGloballyRoutable(address);
     }
 
+    protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+    {
+        return GetNetworkScope(request) == OpenCodeEgressNetworkScope.PrivateNetworkAllowed
+            ? _privateNetworkInvoker.SendAsync(request, cancellationToken)
+            : _publicInternetInvoker.SendAsync(request, cancellationToken);
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing)
+        {
+            _publicInternetInvoker.Dispose();
+            _privateNetworkInvoker.Dispose();
+        }
+
+        base.Dispose(disposing);
+    }
+
+    private static OpenCodeEgressNetworkScope GetNetworkScope(HttpRequestMessage request)
+    {
+        return request.Options.TryGetValue(NetworkScopeKey, out var scope) && Enum.IsDefined(scope)
+            ? scope
+            : OpenCodeEgressNetworkScope.PublicInternetOnly;
+    }
+
     private static SocketsHttpHandler CreateInnerHandler()
     {
         return new SocketsHttpHandler
@@ -56,6 +84,7 @@ public sealed class OpenCodeEgressHttpMessageHandler : DelegatingHandler, IOpenC
             AllowAutoRedirect = false,
             AutomaticDecompression = DecompressionMethods.None,
             UseProxy = false,
+            UseCookies = false,
             PooledConnectionLifetime = TimeSpan.Zero,
             PooledConnectionIdleTimeout = TimeSpan.Zero,
             ConnectCallback = ConnectWithValidatedScopeAsync,
@@ -66,11 +95,7 @@ public sealed class OpenCodeEgressHttpMessageHandler : DelegatingHandler, IOpenC
         SocketsHttpConnectionContext context,
         CancellationToken cancellationToken)
     {
-        var scope = OpenCodeEgressNetworkScope.PublicInternetOnly;
-        if (context.InitialRequestMessage.Options.TryGetValue(NetworkScopeKey, out var configuredScope) && Enum.IsDefined(configuredScope))
-        {
-            scope = configuredScope;
-        }
+        var scope = GetNetworkScope(context.InitialRequestMessage);
 
         IPAddress[] addresses;
         if (IPAddress.TryParse(context.DnsEndPoint.Host, out var literalAddress))
@@ -174,7 +199,15 @@ public sealed class OpenCodeEgressHttpMessageHandler : DelegatingHandler, IOpenC
             return false;
         }
 
-        if (ipv6[0] == 0x20 && ipv6[1] == 0x01 && ipv6[2] == 0x0d && ipv6[3] == 0xb8)
+        var ipv4Compatible = ipv6.Take(12).All(value => value == 0);
+        var nat64WellKnown = ipv6[0] == 0x00 && ipv6[1] == 0x64 && ipv6[2] == 0xff && ipv6[3] == 0x9b && ipv6.Skip(4).Take(8).All(value => value == 0);
+        var nat64LocalUse = ipv6[0] == 0x00 && ipv6[1] == 0x64 && ipv6[2] == 0xff && ipv6[3] == 0x9b && ipv6[4] == 0x00 && ipv6[5] == 0x01;
+        var discardOnly = ipv6[0] == 0x01 && ipv6[1] == 0x00 && ipv6.Skip(2).Take(6).All(value => value == 0);
+        var teredo = ipv6[0] == 0x20 && ipv6[1] == 0x01 && ipv6[2] == 0x00 && ipv6[3] == 0x00;
+        var sixToFour = ipv6[0] == 0x20 && ipv6[1] == 0x02;
+        var documentation = (ipv6[0] == 0x20 && ipv6[1] == 0x01 && ipv6[2] == 0x0d && ipv6[3] == 0xb8)
+            || (ipv6[0] == 0x3f && ipv6[1] == 0xff && (ipv6[2] & 0xf0) == 0);
+        if (ipv4Compatible || nat64WellKnown || nat64LocalUse || discardOnly || teredo || sixToFour || documentation)
         {
             return false;
         }

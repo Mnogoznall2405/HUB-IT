@@ -17,9 +17,9 @@ public sealed partial class OpenCodePipeBroker
         }
 
         await _apiLifecycleLock.WaitAsync(cancellationToken).ConfigureAwait(false);
+        ApiStreamState streamState;
         try
         {
-            ApiStreamState streamState;
             lock (_sync)
             {
                 ThrowIfNotRunningNoLock();
@@ -37,28 +37,29 @@ public sealed partial class OpenCodePipeBroker
                 streamState = new ApiStreamState(streamId, _options.MaxApiResponseBufferedFrames, this);
                 _apiStreams.Add(streamId, streamState);
             }
-
-            try
-            {
-                await _writePump.EnqueueAsync(new PipeFrame(PipeFrameType.Request, streamState.StreamId, payload), cancellationToken).ConfigureAwait(false);
-            }
-            catch
-            {
-                lock (_sync)
-                {
-                    _apiStreams.Remove(streamState.StreamId);
-                }
-
-                streamState.CancelComplete();
-                throw;
-            }
-
-            return streamState.PublicStream;
         }
         finally
         {
             _apiLifecycleLock.Release();
         }
+
+        try
+        {
+            using var linkedCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _sessionCancellation.Token);
+            await _writePump.EnqueueAsync(new PipeFrame(PipeFrameType.Request, streamState.StreamId, payload), linkedCancellation.Token).ConfigureAwait(false);
+        }
+        catch
+        {
+            lock (_sync)
+            {
+                _apiStreams.Remove(streamState.StreamId);
+            }
+
+            streamState.CancelComplete();
+            throw;
+        }
+
+        return streamState.PublicStream;
     }
 
     private void CancelApiStream(uint streamId)
@@ -188,7 +189,7 @@ public sealed partial class OpenCodePipeBroker
                 }
 
                 _apiStreams.Remove(frame.StreamId);
-                _writePump.ReleaseStream(frame.StreamId);
+                _writePump.ReleaseStream(PipeFrameWriteStreamNamespace.ControlAndApi, frame.StreamId);
                 completeStream = true;
             }
         }
@@ -290,7 +291,7 @@ public sealed partial class OpenCodePipeBroker
         if (frame.Type == PipeFrameType.ResponseEnd)
         {
             _canceledApiStreams.Remove(frame.StreamId);
-            _writePump.ReleaseStream(frame.StreamId);
+            _writePump.ReleaseStream(PipeFrameWriteStreamNamespace.ControlAndApi, frame.StreamId);
         }
 
         return true;
@@ -314,7 +315,7 @@ public sealed partial class OpenCodePipeBroker
         {
             var evicted = _canceledApiStreamOrder.Dequeue();
             _canceledApiStreams.Remove(evicted);
-            _writePump.ReleaseStream(evicted);
+            _writePump.ReleaseStream(PipeFrameWriteStreamNamespace.ControlAndApi, evicted);
         }
     }
 

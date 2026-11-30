@@ -88,7 +88,7 @@ public sealed partial class OpenCodePipeBroker
                 _options.MaxEgressRequestBodyBytes);
             if (denialCode is not null)
             {
-                streamState.MarkDraining();
+                _bufferedEgressBodyBytes -= streamState.MarkDraining();
                 streamState.TerminalErrorQueued = true;
             }
 
@@ -154,13 +154,24 @@ public sealed partial class OpenCodePipeBroker
             }
             else if (streamState.BodyBuffer is not null)
             {
-                streamState.BodyBuffer.Write(frame.Payload.Span);
-                streamState.BodyBytes += frame.Payload.Length;
+                var accountingBytes = checked(frame.Payload.Length * 2L);
+                if (_bufferedEgressBodyBytes + accountingBytes > _options.MaxTotalEgressBufferedBodyBytes)
+                {
+                    errorCode = "aggregate-body-limit";
+                    errorMessage = "The aggregate buffered egress body memory exceeds the broker limit.";
+                }
+                else
+                {
+                    streamState.BodyBuffer.Write(frame.Payload.Span);
+                    streamState.BodyBytes += frame.Payload.Length;
+                    streamState.AccountingBytes += accountingBytes;
+                    _bufferedEgressBodyBytes += accountingBytes;
+                }
             }
 
             if (errorCode is not null)
             {
-                streamState.MarkDraining();
+                _bufferedEgressBodyBytes -= streamState.MarkDraining();
                 streamState.TerminalErrorQueued = true;
                 AddEgressDrainBytesNoLock(streamState, frame.Payload.Length);
             }
@@ -207,7 +218,7 @@ public sealed partial class OpenCodePipeBroker
             if (streamState.Draining || streamState.Canceled)
             {
                 _egressStreams.Remove(frame.StreamId);
-                _writePump.ReleaseStream(frame.StreamId);
+                _writePump.ReleaseStream(PipeFrameWriteStreamNamespace.Egress, frame.StreamId);
                 abandonedState = streamState;
             }
             else
@@ -220,6 +231,7 @@ public sealed partial class OpenCodePipeBroker
                 streamState.ExecutionStarted = true;
                 streamState.FinalBody = streamState.BodyAllowed ? streamState.BodyBuffer?.ToArray() ?? [] : null;
                 streamState.BodyBuffer = null;
+                streamState.BodyBytes = 0;
                 executionState = streamState;
             }
         }
@@ -259,7 +271,7 @@ public sealed partial class OpenCodePipeBroker
             streamState.Canceled = true;
             if (!streamState.ExecutionStarted)
             {
-                streamState.MarkDraining();
+                _bufferedEgressBodyBytes -= streamState.MarkDraining();
             }
         }
 
@@ -347,7 +359,7 @@ public sealed partial class OpenCodePipeBroker
             if (errorCode is not null)
             {
                 streamState.TerminalErrorQueued = true;
-                streamState.MarkDraining();
+                _bufferedEgressBodyBytes -= streamState.MarkDraining();
             }
         }
 
@@ -419,7 +431,9 @@ public sealed partial class OpenCodePipeBroker
             lock (_sync)
             {
                 _egressStreams.Remove(streamState.StreamId);
-                _writePump.ReleaseStream(streamState.StreamId);
+                _bufferedEgressBodyBytes -= streamState.AccountingBytes;
+                streamState.AccountingBytes = 0;
+                _writePump.ReleaseStream(PipeFrameWriteStreamNamespace.Egress, streamState.StreamId);
             }
 
             streamState.DisposeCancellation();
@@ -492,12 +506,14 @@ public sealed partial class OpenCodePipeBroker
         bodyAllowed = wire.BodyMode.ToLowerInvariant() switch
         {
             "none" => false,
-            "buffered" or "stream" or "chunked" => true,
+            "buffered" => true,
             _ => false,
         };
         if (!bodyAllowed && !string.Equals(wire.BodyMode, "none", StringComparison.OrdinalIgnoreCase))
         {
-            return ("invalid-body-mode", "The egress body mode is not recognized.");
+            return string.Equals(wire.BodyMode, "stream", StringComparison.OrdinalIgnoreCase) || string.Equals(wire.BodyMode, "chunked", StringComparison.OrdinalIgnoreCase)
+                ? ("body-mode-not-supported", "Streaming egress upload modes require flow-control credits and are not supported by this broker slice.")
+                : ("invalid-body-mode", "The egress body mode is not recognized.");
         }
 
         metadata = new OpenCodeEgressRequestMetadata(wire.Method, url, wire.Headers.ToArray());
@@ -576,6 +592,7 @@ public sealed partial class OpenCodePipeBroker
         public bool BodyAllowed { get; }
         public MemoryStream? BodyBuffer { get; set; }
         public long BodyBytes { get; set; }
+        public long AccountingBytes { get; set; }
         public long RequestBodyCapBytes { get; set; }
         public long DrainedBytes { get; set; }
         public bool Draining { get; private set; }
@@ -591,10 +608,14 @@ public sealed partial class OpenCodePipeBroker
         public bool TerminalErrorQueued { get; set; }
         public CancellationTokenSource Cancellation { get; } = new();
 
-        public void MarkDraining()
+        public long MarkDraining()
         {
             Draining = true;
+            var discarded = AccountingBytes;
             BodyBuffer = null;
+            BodyBytes = 0;
+            AccountingBytes = 0;
+            return discarded;
         }
 
         public void CancelExecution()

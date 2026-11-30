@@ -115,6 +115,12 @@ public sealed class OpenCodeEgressExecutorTests
     [InlineData("127.0.0.1", OpenCodeEgressNetworkScope.PrivateNetworkAllowed, true)]
     [InlineData("10.0.0.8", OpenCodeEgressNetworkScope.PrivateNetworkAllowed, true)]
     [InlineData("8.8.8.8", OpenCodeEgressNetworkScope.PublicInternetOnly, true)]
+    [InlineData("::1", OpenCodeEgressNetworkScope.PublicInternetOnly, false)]
+    [InlineData("fc00::1", OpenCodeEgressNetworkScope.PublicInternetOnly, false)]
+    [InlineData("64:ff9b::808:808", OpenCodeEgressNetworkScope.PublicInternetOnly, false)]
+    [InlineData("2001::1", OpenCodeEgressNetworkScope.PublicInternetOnly, false)]
+    [InlineData("2002::1", OpenCodeEgressNetworkScope.PublicInternetOnly, false)]
+    [InlineData("2001:db8::1", OpenCodeEgressNetworkScope.PublicInternetOnly, false)]
     public void NetworkScopeFiltersResolvedAddresses(string address, OpenCodeEgressNetworkScope scope, bool expected)
     {
         Assert.Equal(expected, OpenCodeEgressHttpMessageHandler.IsIPAddressPermitted(IPAddress.Parse(address), scope));

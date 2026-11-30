@@ -22,6 +22,7 @@ public sealed partial class OpenCodePipeBroker : IAsyncDisposable
     private readonly Queue<uint> _canceledApiStreamOrder = new();
     private readonly Dictionary<uint, EgressStreamState> _egressStreams = new();
     private uint _lastEgressStreamId;
+    private long _bufferedEgressBodyBytes;
     private OpenCodePipeBrokerState _state;
     private Exception? _fault;
     private bool _startAttempted;

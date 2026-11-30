@@ -474,6 +474,23 @@ public sealed class OpenCodePipeBrokerTests
     }
 
 
+
+    [Fact]
+    public async Task StreamingEgressUploadModeIsRejectedUntilFlowControlExists()
+    {
+        using var duplex = new TestDuplex();
+        var peer = new FakeShimPeer(duplex);
+        var policy = new StaticEgressPolicy(OpenCodeEgressDecision.Allow(Permit()));
+        var handler = new ControlledHttpMessageHandler();
+        await using var broker = await StartBrokerAsync(duplex, peer, policy, handler);
+
+        await peer.WriteFrameAsync(PipeFrameType.EgressRequestStart, 95, EgressStartPayload(bodyMode: "stream"));
+        var error = await peer.ReadFrameAsync();
+        Assert.Equal(PipeFrameType.EgressError, error.Type);
+        Assert.Contains("body-mode-not-supported", Encoding.UTF8.GetString(error.Payload.Span), StringComparison.Ordinal);
+        Assert.Equal(0, handler.Calls);
+    }
+
     [Fact]
     public async Task EgressStreamIdsMustIncreaseWithoutRetainingQuotaEntries()
     {

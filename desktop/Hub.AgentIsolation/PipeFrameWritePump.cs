@@ -12,7 +12,7 @@ internal sealed class PipeFrameWritePump : IAsyncDisposable
     private readonly int _perStreamBytes;
     private readonly object _sync = new();
     private readonly Queue<PendingWrite> _queue = new();
-    private readonly Dictionary<uint, AsyncByteQuota> _streamQuotas = new();
+    private readonly Dictionary<(byte Namespace, uint StreamId), AsyncByteQuota> _streamQuotas = new();
     private readonly TaskCompletionSource _completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private bool _pumpActive;
     private bool _accepting = true;
@@ -58,7 +58,7 @@ internal sealed class PipeFrameWritePump : IAsyncDisposable
             throw new InvalidDataException("Pipe frame exceeds the per-stream write queue allowance by itself.");
         }
 
-        var streamQuota = GetStreamQuota(frame.StreamId);
+        var streamQuota = GetStreamQuota(immutableFrame);
         var frameSlotAcquired = false;
         var streamAcquired = false;
         var totalAcquired = false;
@@ -128,28 +128,36 @@ internal sealed class PipeFrameWritePump : IAsyncDisposable
         }
     }
 
-    public void ReleaseStream(uint streamId)
+    public void ReleaseStream(PipeFrameWriteStreamNamespace streamNamespace, uint streamId)
     {
         lock (_sync)
         {
-            // Stream identifiers are never reused by the broker protocol. Pending writes keep their
+            // Stream identifiers are never reused within a broker namespace. Pending writes keep their
             // quota object alive by reference, so eviction here bounds metadata without changing accounting.
-            _streamQuotas.Remove(streamId);
+            _streamQuotas.Remove(((byte)streamNamespace, streamId));
         }
     }
 
-    private AsyncByteQuota GetStreamQuota(uint streamId)
+    private AsyncByteQuota GetStreamQuota(PipeFrame frame)
     {
+        var key = ((byte)GetStreamNamespace(frame.Type), frame.StreamId);
         lock (_sync)
         {
-            if (!_streamQuotas.TryGetValue(streamId, out var quota))
+            if (!_streamQuotas.TryGetValue(key, out var quota))
             {
                 quota = new AsyncByteQuota(_perStreamBytes);
-                _streamQuotas[streamId] = quota;
+                _streamQuotas[key] = quota;
             }
 
             return quota;
         }
+    }
+
+    private static PipeFrameWriteStreamNamespace GetStreamNamespace(PipeFrameType type)
+    {
+        return type is PipeFrameType.EgressResponseStart or PipeFrameType.EgressResponseData or PipeFrameType.EgressResponseEnd or PipeFrameType.EgressError
+            ? PipeFrameWriteStreamNamespace.Egress
+            : PipeFrameWriteStreamNamespace.ControlAndApi;
     }
 
     private async Task PumpAsync()
@@ -368,4 +376,10 @@ internal readonly struct PipeFrameWriteReceipt
     }
 
     public Task Completion { get; }
+}
+
+internal enum PipeFrameWriteStreamNamespace : byte
+{
+    ControlAndApi = 1,
+    Egress = 2,
 }
