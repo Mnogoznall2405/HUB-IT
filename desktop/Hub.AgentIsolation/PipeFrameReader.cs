@@ -7,6 +7,7 @@ namespace Hub.AgentIsolation;
 public sealed class PipeFrameReader
 {
     private readonly Stream _stream;
+    private int _readInProgress;
     private volatile bool _broken;
 
     public PipeFrameReader(Stream stream)
@@ -23,14 +24,26 @@ public sealed class PipeFrameReader
             throw new InvalidDataException("This pipe frame reader is broken; close the pipe instead of attempting to resynchronize it.");
         }
 
+        if (Interlocked.Exchange(ref _readInProgress, 1) != 0)
+        {
+            throw new InvalidOperationException("PipeFrameReader supports exactly one outstanding read; concurrent readers would corrupt frame synchronization.");
+        }
+
         try
         {
-            return await PipeFrameCodec.ReadAsync(_stream, cancellationToken).ConfigureAwait(false);
+            try
+            {
+                return await PipeFrameCodec.ReadAsync(_stream, cancellationToken).ConfigureAwait(false);
+            }
+            catch
+            {
+                _broken = true;
+                throw;
+            }
         }
-        catch (Exception exception) when (exception is IOException or InvalidDataException or OperationCanceledException or ObjectDisposedException)
+        finally
         {
-            _broken = true;
-            throw;
+            Interlocked.Exchange(ref _readInProgress, 0);
         }
     }
 }

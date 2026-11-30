@@ -31,7 +31,7 @@ public sealed class PipeFrameWriter
             {
                 await PipeFrameCodec.WriteAsync(_stream, frame, cancellationToken).ConfigureAwait(false);
             }
-            catch (Exception exception) when (exception is IOException or OperationCanceledException)
+            catch
             {
                 _broken = true;
                 throw;

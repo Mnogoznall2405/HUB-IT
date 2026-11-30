@@ -121,6 +121,22 @@ public sealed class PipeFrameCodecTests
     }
 
     [Fact]
+    public async Task ReaderRejectsConcurrentReadsBeforeTheyCanInterleaveFrames()
+    {
+        using var stream = new BlockingLengthReadStream();
+        var reader = new PipeFrameReader(stream);
+        using var cancellation = new CancellationTokenSource();
+        var readTask = reader.ReadAsync(cancellation.Token).AsTask();
+
+        await stream.FirstReadCompleted.Task.WaitAsync(TimeSpan.FromSeconds(2));
+        var exception = await Assert.ThrowsAsync<InvalidOperationException>(async () => await reader.ReadAsync());
+        Assert.Contains("exactly one outstanding read", exception.Message, StringComparison.Ordinal);
+
+        cancellation.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(async () => await readTask);
+    }
+
+    [Fact]
     public async Task ReaderBecomesUnusableAfterMalformedFrame()
     {
         using var stream = new MemoryStream();
