@@ -118,6 +118,20 @@
 
 **Решение:** NO DECISION.
 
+## OSS-20 — OpenCode
+
+**Upstream:** https://github.com/anomalyco/opencode, pinned `v2.4.2` commit `fc31a485317970bcf6be7b431a9830aaef875731`; license MIT per upstream package metadata. Runtime toolchain Bun `1.4.4`; HUB integration uses additive reviewable pipe-shim patch, not a wholesale fork.
+
+**Статус:** CONDITIONAL PILOT CANDIDATE / OC1 engineering evidence only. Local synthetic smoke in standard AppContainer with zero network capabilities passed through hash-pinned artifacts; no production activation, no real corporate data, no central LLM gateway yet.
+
+**Интеграционные точки:** `desktop/opencode-shim`, `Hub.AgentIsolation` pipe broker/AppContainer, future feature-flagged embedded upstream SolidJS UI, C# Local MCP document worker, server MCP/LLM gateway.
+
+**Риски:** upstream is a coding agent by default; OS sandbox rather than OpenCode permissions is mandatory; Windows/AppContainer/Bun compatibility, lifecycle/resource usage, artifact reproducibility, license/notice completeness, GUI capability hiding vs backend enforcement, SSE/attachment protocol limits and independent exact-SHA security review remain open.
+
+**Rollback:** keep existing server assistant for Web/Android and do not ship/activate local OpenCode; remove feature flag/artifacts without changing corporate data or auth authority.
+
+**Решение:** CONDITIONAL GO for isolated synthetic pilot only. NO production GO.
+
 ## Отложенные/не принятые кандидаты
 
 | Компонент | Текущее решение | Причина / условие пересмотра |

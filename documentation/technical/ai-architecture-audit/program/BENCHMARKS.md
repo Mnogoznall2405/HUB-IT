@@ -333,3 +333,18 @@ Method: v3 preserves the v2 corpus/case set but hardens the harness after indepe
 Results: PostgreSQL hybrid passed predeclared acceptance with Hit@1/Hit@3 **0.9804/0.9804**, critical exact Hit@1 **1.0**, zero negative false positives, zero unstable scored cases, zero Python-stage rows, zero invalid PostgreSQL-stage rows, zero fallback calls, avg latency **7.545 ms**, p50 **4.119 ms**, p95 **32.22 ms**. Group Hit@1/Hit@3: exact **4/4**, morphology **6/6**, natural **33/33**, ranking **3/3**, typo **4/5** (**0.8/0.8**). The missed scored typo is `bitloker`; local trigram similarity is below the 0.6 threshold, so candidate generation returned no rows. Diagnostics stayed outside acceptance: paraphrase reference Hit@1/Hit@3 **0.75/0.75**, ambiguous typo reference Hit@1/Hit@3 **1.0/1.0** under acceptable-set semantics. Python fallback comparison failed: Hit@1/Hit@3 **0.8039/0.8824**, critical exact Hit@1 **0.75**, typo Hit@1 **0/5**, and **5** negative false positives.
 
 **Limits:** predeclaration is internally attested rather than externally anchored; corpus is same-agent/adaptive curated synthetic data; articles are small and single-chunk in this run; authoritative KB lookups are stubbed, and measured rows still pass through Python authoritative-state/metadata filtering; latency is warm, repeated, local single-instance evidence. This does not establish production relevance, production distribution/capacity, migration safety, or production GO.
+
+
+## B-018 — OC1 OpenCode shim smoke baseline
+
+**Status:** LOCAL SYNTHETIC WINDOWS EVIDENCE; not production capacity evidence.
+
+Branch/SHA: `feat/oc1-windows-isolation` `dc8eb578` for test evidence, `0f73b067` for final LF-built artifact manifest. OpenCode upstream `v2.4.2` commit `fc31a485317970bcf6be7b431a9830aaef875731`; Bun `1.4.4`; pipe protocol `2`.
+
+Artifacts: `desktop/opencode-shim/artifact-manifest.json`; runtime `artifacts/opencode/runtime` ignored by git. Canonical LF-built `pipe-shim.js` SHA256 `39F16BC71112C0D022C9C917C94C1083170EE7600CA39FB6455DC19E852B347B`, size **18,981,940 bytes**. Earlier CRLF-influenced build differed only because embedded upstream documentation text retained CRLF; clean `core.autocrlf=false` clone is now canonical.
+
+Commands/checks: `dotnet test desktop/Hub.Desktop.Tests/Hub.Desktop.Tests.csproj -c Release --filter FullyQualifiedName~OpenCodePipeBrokerProcessTests` with `HUB_RUN_OPENCODE_SHIM_TESTS=1` — **3/3 passed**; `dotnet test desktop/Hub.Desktop.sln -c Release` — **2272/2272 passed** in about 40s; upstream server `bun run typecheck` — **1,560 files, no type errors**. Clean bootstrap with `bun install --frozen-lockfile --ignore-scripts` installed 1,571 packages, blocked 3 postinstalls, built and hash-validated the runtime.
+
+Observed smoke resource evidence from earlier real Bun/OpenCode run: max observed working set about **209.5 MB**, max cumulative CPU counter about **10.8s**. Two stale manual prototype `test-boot` Bun processes were later found at about **210.5 MB** and **180.6 MB** working set and were terminated as leaked prototype processes; they are evidence that lifecycle leak testing must be strict, not evidence of a confirmed production broker leak.
+
+**Limits:** synthetic mock LLM/API only; no real corporate data, no central LLM gateway, no GUI load, no repeated long-running session corpus, no production-shaped concurrency, no independent exact-head security verdict yet.

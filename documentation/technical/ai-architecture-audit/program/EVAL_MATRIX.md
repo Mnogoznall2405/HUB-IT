@@ -96,3 +96,16 @@
 - security scenario matrix;
 - artifacts paths/commands sufficient for reproduction;
 - limitations and explicit statement that partial/mock runs are not production readiness.
+
+
+## OC evidence classification
+
+| Evidence | Current classification | May be used for |
+| --- | --- | --- |
+| OC1 AppContainer/pipe/mock-LLM smoke | synthetic local Windows evidence | architecture feasibility, lifecycle/debugging, baseline resource smoke |
+| OC1 full desktop Release suite | regression evidence for touched desktop code | branch quality gate only, not agent security approval |
+| Clean artifact hash/bootstrap validation | supply-chain/reproducibility evidence | artifact review and test reproducibility |
+| OC2 screenshots/UI smoke | UI integration evidence when produced | UX/layout review, not security or runtime approval |
+| Real Windows negative matrix, independent exact-SHA review, central gateway, MCP ACL parity, synthetic E2E document task | mandatory future release evidence | OC9 GO/NO-GO decision |
+
+No OC evidence currently qualifies as production readiness, real-data authorization, or proof of server CPU savings.

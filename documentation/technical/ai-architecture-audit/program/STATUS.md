@@ -1,5 +1,8 @@
 # HUB Assistant Program — STATUS
 
+> **30.11.2026: OC1 engineering checkpoint.** Ветка `feat/oc1-windows-isolation` pushed through `0f73b067`. OpenCode pinned upstream `v2.4.2` commit `fc31a485317970bcf6be7b431a9830aaef875731`, Bun `1.4.4`, additive pipe-shim patch and hash-pinned repo-relative runtime artifacts. Real standard-AppContainer/zero-network-capability smoke: pipe handshake, `/api/info`, session APIs, SSE, mock-LLM streaming cycle, interrupt/cancel and graceful shutdown passed; opt-in real shim tests **3/3**, full Windows Release suite **2272/2272**, server typecheck **1560 files no errors**. Это не production GO: fresh exact-head security review, lifecycle/resource proof, clean-machine bootstrap repeatability и OC2/OC3+ gates остаются обязательными.
+
+
 > **29.11.2026: OpenCode-first / OC0–OC9.** [Основная директива](../AI_OPENCODE_INTEGRATION_ROADMAP.md). OpenCode — выбранное направление пилота, не production GO. Следующий шаг OC0/OC1/OC2: upstream pin, policy/Windows compatibility, isolation and embedded UI mock. .NET broker/document tools, server MCP и existing LLM gateway. Другие agent runtimes отложены; legacy сохраняется. PLANNED, runtime не изменён, Windows/security/resource savings не подтверждены. A11 blockers сохраняются.
 
 

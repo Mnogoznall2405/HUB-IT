@@ -111,3 +111,14 @@
 **Ограничение:** решение реализовано в branch `fix/voice-runtime-migrations` `fa0b8625`, но не merged. Из-за потенциально применённой/stamped истории перед merge требуется owner/DBA inventory `voice.alembic_version` по окружениям.
 
 **Статус:** ACTIVE FOR VOICE BRANCH / release-gated.
+
+
+## D-015 — OpenCode-first runtime direction; custom agent runtimes deferred
+
+**Решение:** OpenCode является выбранным кандидатом агентного runtime для пилота HUB-IT Desktop. DN3 Microsoft Agent Framework/Semantic Kernel, Pydantic/Deep Agents/LangGraph/Hermes standalone build-outs остаются DEFERRED и не разрабатываются параллельно как заменяющие runtime.
+
+**Основание:** owner directive в `AI_OPENCODE_INTEGRATION_ROADMAP.md`; цель — переиспользовать готовый agent loop, sessions, planning, tools, streaming и UI, а не создавать собственный аналог. Решение не является production GO и не отменяет Windows isolation/security/eval gates.
+
+**Статус:** ACTIVE for pilot implementation; production activation remains BLOCKED until OC0–OC9 evidence gates pass.
+
+**Пересмотр:** только при demonstrated upstream/security blocker или owner decision; rollback — сохранить существующий server assistant как baseline/fallback и не активировать local runtime.

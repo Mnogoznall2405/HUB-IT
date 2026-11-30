@@ -2,6 +2,18 @@
 
 Обновлено: 2026-11-29. Статусы: `TODO`, `IN_PROGRESS`, `BLOCKED`, `DONE`, `DEFERRED`, `NO-GO`. Каждая задача должна иметь доказательство, точный SHA/PR и следующий проверяемый шаг.
 
+## OC — OpenCode-first corporate agent
+
+| ID | Приоритет | Задача | Доказательство / SHA | Статус | Следующий шаг |
+| --- | --- | --- | --- | --- | --- |
+| OC0-001 | P0 | Зафиксировать upstream release, dependency/toolchain и packaging contract | OpenCode `v2.4.2` commit `fc31a485317970bcf6be7b431a9830aaef875731`; Bun `1.4.4`; `desktop/opencode-shim/artifact-manifest.json` в `feat/oc1-windows-isolation` `0f73b067` | DONE / hardening continues | clean-machine bootstrap evidence и license/notice review |
+| OC1-001 | P0 | Доказать zero-loopback IPC и isolated launch на реальной Windows | standard AppContainer с нулём network capabilities; pipe handshake/API/session/SSE/shutdown; opt-in tests 3/3; full Release 2272/2272 на `dc8eb578` | IN_PROGRESS | fresh exact-head security review, repeated lifecycle/resource measurements, negative matrix closure |
+| OC1-002 | P0 | Доказать brokered mock-LLM cycle | mock provider через exact egress policy; streaming response, SSE `mock-ok`, interrupt/cancel, graceful shutdown; explicit session model+title устраняет model/title race | IN_PROGRESS | подключить централизованный LLM gateway только после OC3 design/review |
+| OC2-001 | P0 | Встроить upstream SolidJS GUI в feature-flagged раздел «ИИ-агент» | independent embedding review выбрал Variant C: adapted upstream GUI + `Platform.fetch` в sandboxed iframe без `allow-same-origin`; worktree `feat/oc2-opencode-gui-embedding` создан | IN_PROGRESS | реализовать mock GUI prototype, frame-bound WebView2 bridge, screenshots и Draft PR |
+| OC2-002 | P0 | Расширить pipe protocol для GUI traffic | review показал текущие ограничения: bounded 512 KiB request bodies, 8 MiB response cap, no flow-control credits; SSE/attachments требуют protocol revision | TODO | minimal protocol v3 design + tests, без ослабления default deny/rate caps |
+| OC4-001 | P0 | Local MCP .NET document tools | пока не реализовано; Python на рабочих станциях запрещён | TODO | начать с read-only PDF/DOCX/XLSX slice после OC1/OC2 security gates |
+
+
 ## A11 — Release Candidate closure
 
 | ID | Приоритет | Задача | Первопричина / доказательство | Решение / файлы | Тесты и результат | PR / SHA | Статус | Следующий шаг |
