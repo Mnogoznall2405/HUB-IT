@@ -96,6 +96,170 @@ public sealed class OpenCodeEgressExecutorTests
         Assert.DoesNotContain("secret upstream detail", error.RootElement.GetProperty("message").GetString(), StringComparison.Ordinal);
     }
 
+
+    [Fact]
+    public void UncontrolledTransportIsRejectedFailClosed()
+    {
+        using var stream = new MemoryStream();
+        var pump = new PipeFrameWritePump(new PipeFrameWriter(stream), 16, 1024 * 1024, 512 * 1024);
+        using var uncontrolled = new SocketsHttpHandler { AllowAutoRedirect = false };
+
+        Assert.Throws<ArgumentException>(() => new OpenCodeEgressExecutor(uncontrolled, pump));
+    }
+
+    [Theory]
+    [InlineData("127.0.0.1", OpenCodeEgressNetworkScope.PublicInternetOnly, false)]
+    [InlineData("10.0.0.8", OpenCodeEgressNetworkScope.PublicInternetOnly, false)]
+    [InlineData("192.168.1.10", OpenCodeEgressNetworkScope.PublicInternetOnly, false)]
+    [InlineData("169.254.10.10", OpenCodeEgressNetworkScope.PublicInternetOnly, false)]
+    [InlineData("127.0.0.1", OpenCodeEgressNetworkScope.PrivateNetworkAllowed, true)]
+    [InlineData("10.0.0.8", OpenCodeEgressNetworkScope.PrivateNetworkAllowed, true)]
+    [InlineData("8.8.8.8", OpenCodeEgressNetworkScope.PublicInternetOnly, true)]
+    public void NetworkScopeFiltersResolvedAddresses(string address, OpenCodeEgressNetworkScope scope, bool expected)
+    {
+        Assert.Equal(expected, OpenCodeEgressHttpMessageHandler.IsIPAddressPermitted(IPAddress.Parse(address), scope));
+    }
+
+    [Fact]
+    public async Task ControlledTransportDoesNotFollowRedirectToLeakRequestCredentials()
+    {
+        using var listener = new System.Net.Sockets.TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var port = ((System.Net.IPEndPoint)listener.LocalEndpoint).Port;
+        var initialRequests = 0;
+        var targetRequests = 0;
+        using var serverCancellation = new CancellationTokenSource();
+        var serverTask = Task.Run(async () =>
+        {
+            while (!serverCancellation.IsCancellationRequested)
+            {
+                System.Net.Sockets.TcpClient client;
+                try
+                {
+                    client = await listener.AcceptTcpClientAsync(serverCancellation.Token);
+                }
+                catch (OperationCanceledException)
+                {
+                    break;
+                }
+
+                _ = Task.Run(async () =>
+                {
+                    using (client)
+                    {
+                        await using var network = client.GetStream();
+                        var buffer = new byte[4096];
+                        var read = await network.ReadAsync(buffer);
+                        var request = Encoding.ASCII.GetString(buffer, 0, read);
+                        if (request.StartsWith("GET /target ", StringComparison.Ordinal))
+                        {
+                            Interlocked.Increment(ref targetRequests);
+                            await WriteHttpResponse(network, "204 No Content");
+                        }
+                        else
+                        {
+                            Interlocked.Increment(ref initialRequests);
+                            await WriteHttpResponse(network, "302 Found", ("Location", "/target"));
+                        }
+                    }
+                });
+            }
+        });
+
+        using var stream = new MemoryStream();
+        var pump = new PipeFrameWritePump(new PipeFrameWriter(stream), 16, 1024 * 1024, 512 * 1024);
+        using var handler = new OpenCodeEgressHttpMessageHandler();
+        var executor = new OpenCodeEgressExecutor(handler, pump);
+        var execution = Execution(body: null) with
+        {
+            Metadata = Execution(body: null).Metadata with
+            {
+                Method = "GET",
+                Url = new Uri($"http://127.0.0.1:{port}/redirect"),
+            },
+            Permit = Permit() with { NetworkScope = OpenCodeEgressNetworkScope.PrivateNetworkAllowed },
+        };
+
+        await executor.ExecuteAsync(17, execution, CancellationToken.None);
+        serverCancellation.Cancel();
+        try
+        {
+            await serverTask.WaitAsync(TimeSpan.FromSeconds(5));
+        }
+        catch (TimeoutException)
+        {
+        }
+
+        await pump.DisposeAsync();
+        var frames = await ReadFrames(stream);
+        Assert.Equal(PipeFrameType.EgressResponseStart, frames[0].Type);
+        using var start = JsonDocument.Parse(frames[0].Payload);
+        Assert.Equal(302, start.RootElement.GetProperty("status").GetInt32());
+        Assert.Equal(1, initialRequests);
+        Assert.Equal(0, targetRequests);
+    }
+
+    [Fact]
+    public async Task PublicInternetScopeRejectsLoopbackBeforeConnecting()
+    {
+        using var listener = new System.Net.Sockets.TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var port = ((System.Net.IPEndPoint)listener.LocalEndpoint).Port;
+        var accepted = 0;
+        using var serverCancellation = new CancellationTokenSource();
+        var serverTask = Task.Run(async () =>
+        {
+            while (!serverCancellation.IsCancellationRequested)
+            {
+                try
+                {
+                    using var client = await listener.AcceptTcpClientAsync(serverCancellation.Token);
+                    Interlocked.Increment(ref accepted);
+                }
+                catch (OperationCanceledException)
+                {
+                    break;
+                }
+            }
+        });
+
+        using var stream = new MemoryStream();
+        var pump = new PipeFrameWritePump(new PipeFrameWriter(stream), 16, 1024 * 1024, 512 * 1024);
+        using var handler = new OpenCodeEgressHttpMessageHandler();
+        var executor = new OpenCodeEgressExecutor(handler, pump);
+        var execution = Execution(body: null) with
+        {
+            Metadata = Execution(body: null).Metadata with
+            {
+                Method = "GET",
+                Url = new Uri($"http://127.0.0.1:{port}/"),
+            },
+        };
+
+        await executor.ExecuteAsync(19, execution, CancellationToken.None);
+        serverCancellation.Cancel();
+        try
+        {
+            await serverTask.WaitAsync(TimeSpan.FromSeconds(5));
+        }
+        catch (TimeoutException)
+        {
+        }
+
+        await pump.DisposeAsync();
+        var frames = await ReadFrames(stream);
+        Assert.Single(frames);
+        Assert.Equal(PipeFrameType.EgressError, frames[0].Type);
+        Assert.Equal(0, accepted);
+    }
+
+    private static async Task WriteHttpResponse(System.Net.Sockets.NetworkStream stream, string status, params (string Name, string Value)[] headers)
+    {
+        var extra = string.Concat(headers.Select(header => $"{header.Name}: {header.Value}\r\n"));
+        var response = Encoding.ASCII.GetBytes($"HTTP/1.1 {status}\r\n{extra}Content-Length: 0\r\nConnection: close\r\n\r\n");
+        await stream.WriteAsync(response);
+    }
+
     private static OpenCodeEgressExecutionRequest Execution(byte[]? body)
     {
         return new OpenCodeEgressExecutionRequest(
@@ -141,7 +305,7 @@ public sealed class OpenCodeEgressExecutorTests
         }
     }
 
-    private sealed class ControlledHttpMessageHandler : HttpMessageHandler
+    private sealed class ControlledHttpMessageHandler : HttpMessageHandler, IOpenCodeControlledEgressTransport
     {
         private readonly Func<HttpRequestMessage, HttpResponseMessage> _response;
 

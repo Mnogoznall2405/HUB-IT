@@ -49,7 +49,13 @@ internal sealed class OpenCodeEgressExecutor
 
     public OpenCodeEgressExecutor(HttpMessageHandler handler, PipeFrameWritePump writePump, bool disposeHandler = false)
     {
-        _handler = handler ?? throw new ArgumentNullException(nameof(handler));
+        ArgumentNullException.ThrowIfNull(handler);
+        if (handler is not IOpenCodeControlledEgressTransport)
+        {
+            throw new ArgumentException("Egress requires a controlled non-redirecting network-scope-enforcing transport.", nameof(handler));
+        }
+
+        _handler = handler;
         _writePump = writePump ?? throw new ArgumentNullException(nameof(writePump));
         _disposeHandler = disposeHandler;
     }
@@ -68,6 +74,7 @@ internal sealed class OpenCodeEgressExecutor
             using var timeout = new CancellationTokenSource(execution.Permit.TotalTimeout);
             using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeout.Token);
             using var request = CreateRequest(execution);
+            OpenCodeEgressHttpMessageHandler.SetNetworkScope(request, execution.Permit.NetworkScope);
             using var client = new HttpClient(_handler, disposeHandler: false)
             {
                 Timeout = Timeout.InfiniteTimeSpan,
