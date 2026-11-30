@@ -104,15 +104,16 @@ public sealed class IsolatedProcess : IDisposable
 
             if (usePipes)
             {
-                handleListMemory = Marshal.AllocHGlobal(IntPtr.Size * 2);
+                handleListMemory = Marshal.AllocHGlobal(IntPtr.Size * 3);
                 Marshal.WriteIntPtr(handleListMemory, options.StandardPipes!.ChildInputHandle);
                 Marshal.WriteIntPtr(IntPtr.Add(handleListMemory, IntPtr.Size), options.StandardPipes.ChildOutputHandle);
+                Marshal.WriteIntPtr(IntPtr.Add(handleListMemory, IntPtr.Size * 2), options.StandardPipes.ChildErrorHandle);
                 if (!NativeMethods.UpdateProcThreadAttribute(
                         attributeList,
                         0,
                         NativeMethods.ProcThreadAttributeHandleList,
                         handleListMemory,
-                        (nuint)(IntPtr.Size * 2),
+                        (nuint)(IntPtr.Size * 3),
                         IntPtr.Zero,
                         IntPtr.Zero))
                 {
@@ -142,7 +143,7 @@ public sealed class IsolatedProcess : IDisposable
                     dwFlags = usePipes ? NativeMethods.StartfUseStdHandles : 0,
                     hStdInput = usePipes ? options.StandardPipes!.ChildInputHandle : IntPtr.Zero,
                     hStdOutput = usePipes ? options.StandardPipes!.ChildOutputHandle : IntPtr.Zero,
-                    hStdError = usePipes ? options.StandardPipes!.ChildOutputHandle : IntPtr.Zero,
+                    hStdError = usePipes ? options.StandardPipes!.ChildErrorHandle : IntPtr.Zero,
                 },
                 lpAttributeList = attributeList,
             };

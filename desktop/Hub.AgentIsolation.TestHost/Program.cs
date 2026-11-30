@@ -28,8 +28,69 @@ try
         case "pipe-echo":
         {
             var line = Console.In.ReadLine();
+            Console.Error.WriteLine("stderr:" + line);
             Console.Out.WriteLine("pipe:" + line);
             Console.Out.Flush();
+            return 0;
+        }
+
+        case "listen-sleep":
+        {
+            RequireArgs(4);
+            try
+            {
+                using var listener = new TcpListener(System.Net.IPAddress.Loopback, int.Parse(args[1]));
+                listener.Start();
+                File.WriteAllText(args[2], "listening");
+                Thread.Sleep(int.Parse(args[3]));
+                return 0;
+            }
+            catch (Exception exception)
+            {
+                File.WriteAllText(args[2] + ".error", exception.ToString());
+                return 1;
+            }
+        }
+
+        case "spawn-listener-connect":
+        {
+            RequireArgs(4);
+            var port = args[1];
+            var readyFile = args[2];
+            var marker = args[3];
+            var startInfo = new ProcessStartInfo
+            {
+                FileName = Environment.ProcessPath ?? throw new InvalidOperationException("Process path is unavailable."),
+                UseShellExecute = false,
+            };
+            startInfo.ArgumentList.Add("listen-sleep");
+            startInfo.ArgumentList.Add(port);
+            startInfo.ArgumentList.Add(readyFile);
+            startInfo.ArgumentList.Add("10000");
+            using var child = Process.Start(startInfo) ?? throw new InvalidOperationException("Listener child did not start.");
+            var deadline = Environment.TickCount64 + 5000;
+            while (!File.Exists(readyFile) && Environment.TickCount64 < deadline)
+            {
+                Thread.Sleep(25);
+            }
+
+            if (!File.Exists(readyFile))
+            {
+                var detail = File.Exists(readyFile + ".error") ? File.ReadAllText(readyFile + ".error") : "child exited: " + (child.HasExited ? child.ExitCode.ToString() : "no");
+                File.WriteAllText(marker + ".error", "listener readiness file was not written: " + detail);
+                return 3;
+            }
+
+            using var client = new TcpClient();
+            var connectTask = client.ConnectAsync(System.Net.IPAddress.Loopback, int.Parse(port));
+            if (!connectTask.Wait(1500))
+            {
+                File.WriteAllText(marker + ".error", "same-container loopback connect timed out");
+                return 4;
+            }
+
+            connectTask.GetAwaiter().GetResult();
+            File.WriteAllText(marker, "same-container-connected");
             return 0;
         }
 

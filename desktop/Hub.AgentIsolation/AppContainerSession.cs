@@ -164,7 +164,7 @@ public sealed class AppContainerSession : IDisposable
 
     private static IReadOnlyList<SafeAppContainerSidHandle> CreateCapabilitySidHandles(AppContainerCapabilities capabilities)
     {
-        if ((capabilities & ~(AppContainerCapabilities.RegistryRead | AppContainerCapabilities.LpacCom)) != 0)
+        if ((capabilities & ~(AppContainerCapabilities.RegistryRead | AppContainerCapabilities.LpacCom | AppContainerCapabilities.PrivateNetworkClientServer)) != 0)
         {
             throw new ArgumentOutOfRangeException(nameof(capabilities), "Only explicitly allowlisted LPAC compatibility capabilities can be requested.");
         }
@@ -178,6 +178,11 @@ public sealed class AppContainerSession : IDisposable
         if (capabilities.HasFlag(AppContainerCapabilities.LpacCom))
         {
             names.Add("lpacCom");
+        }
+
+        if (capabilities.HasFlag(AppContainerCapabilities.PrivateNetworkClientServer))
+        {
+            names.Add("privateNetworkClientServer");
         }
 
         var result = new List<SafeAppContainerSidHandle>();
@@ -451,6 +456,7 @@ public enum AppContainerCapabilities
     None = 0,
     RegistryRead = 1,
     LpacCom = 2,
+    PrivateNetworkClientServer = 4,
 }
 
 internal sealed class SafeAppContainerSidHandle : SafeHandle

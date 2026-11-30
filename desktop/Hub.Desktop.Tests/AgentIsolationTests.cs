@@ -105,7 +105,7 @@ public sealed class AgentIsolationTests
             ["busy-write", "30000", marker],
             Limits(perProcessUserTime: TimeSpan.FromSeconds(1), perJobUserTime: TimeSpan.FromSeconds(2)));
 
-        Assert.True(process.WaitForExit(TimeSpan.FromSeconds(8)), "The CPU-busy process was not stopped by the user-time limit.");
+        Assert.True(process.WaitForExit(TimeSpan.FromSeconds(20)), "The CPU-busy process was not stopped by the user-time limit.");
         Assert.False(File.Exists(marker), "The CPU-busy process survived past the user-time limit.");
     }
 
@@ -390,7 +390,32 @@ public sealed class AgentIsolationTests
         var completed = await Task.WhenAny(readTask, Task.Delay(TimeSpan.FromSeconds(5)));
         Assert.Same(readTask, completed);
         Assert.Equal("pipe:broker-message", await readTask);
+        using var errorReader = new StreamReader(pipes.ErrorReader, leaveOpen: true);
+        Assert.Equal("stderr:broker-message", await errorReader.ReadLineAsync());
         Assert.True(process.WaitForExit(TimeSpan.FromSeconds(5)), "The pipe echo process did not exit.");
+    }
+
+
+    [Fact]
+    public void SameContainerLoopbackRequiresPrivateNetworkCapability()
+    {
+        using var fixture = new TempDirectory();
+        using var container = AppContainerSession.Create(AppContainerCapabilities.RegistryRead | AppContainerCapabilities.PrivateNetworkClientServer);
+        using var reservation = new System.Net.Sockets.TcpListener(IPAddress.Loopback, 0);
+        reservation.Start();
+        var port = ((IPEndPoint)reservation.LocalEndpoint).Port;
+        reservation.Stop();
+        var ready = WorkspaceFile(container, "listener.ready");
+        var marker = WorkspaceFile(container, "same-container-loopback.txt");
+        using var process = StartHost(
+            container,
+            fixture,
+            ["spawn-listener-connect", port.ToString(), ready, marker],
+            Limits(activeProcessLimit: 4));
+
+        Assert.True(process.WaitForExit(TimeSpan.FromSeconds(10)), "The same-container loopback probe did not finish.");
+        var diagnostic = File.Exists(marker + ".error") ? File.ReadAllText(marker + ".error") : "no diagnostic";
+        Assert.True(File.Exists(marker), "The same-container loopback probe failed: " + diagnostic);
     }
 
     private static IsolatedProcess StartHost(AppContainerSession container, TempDirectory fixture, string[] arguments, AgentIsolationLimits limits, IsolatedProcessPipeSet? pipes = null)

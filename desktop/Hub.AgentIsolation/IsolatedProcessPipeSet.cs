@@ -1,4 +1,3 @@
-using System.Globalization;
 using System.IO.Pipes;
 
 namespace Hub.AgentIsolation;
@@ -11,6 +10,7 @@ public sealed class IsolatedProcessPipeSet : IDisposable
 {
     private readonly AnonymousPipeServerStream _inputWriter;
     private readonly AnonymousPipeServerStream _outputReader;
+    private readonly AnonymousPipeServerStream _errorReader;
     private bool _clientHandlesReleased;
 
     public IsolatedProcessPipeSet()
@@ -19,6 +19,7 @@ public sealed class IsolatedProcessPipeSet : IDisposable
         try
         {
             _outputReader = new AnonymousPipeServerStream(PipeDirection.In, HandleInheritability.Inheritable);
+            _errorReader = new AnonymousPipeServerStream(PipeDirection.In, HandleInheritability.Inheritable);
         }
         catch
         {
@@ -28,14 +29,18 @@ public sealed class IsolatedProcessPipeSet : IDisposable
 
         InputWriter = _inputWriter;
         OutputReader = _outputReader;
-        ChildInputHandle = ParseHandle(_inputWriter.GetClientHandleAsString());
-        ChildOutputHandle = ParseHandle(_outputReader.GetClientHandleAsString());
+        ErrorReader = _errorReader;
+        ChildInputHandle = _inputWriter.ClientSafePipeHandle.DangerousGetHandle();
+        ChildOutputHandle = _outputReader.ClientSafePipeHandle.DangerousGetHandle();
+        ChildErrorHandle = _errorReader.ClientSafePipeHandle.DangerousGetHandle();
     }
 
     public Stream InputWriter { get; }
     public Stream OutputReader { get; }
+    public Stream ErrorReader { get; }
     internal IntPtr ChildInputHandle { get; }
     internal IntPtr ChildOutputHandle { get; }
+    internal IntPtr ChildErrorHandle { get; }
 
     internal void MarkClientHandlesInherited()
     {
@@ -46,6 +51,7 @@ public sealed class IsolatedProcessPipeSet : IDisposable
 
         _inputWriter.DisposeLocalCopyOfClientHandle();
         _outputReader.DisposeLocalCopyOfClientHandle();
+        _errorReader.DisposeLocalCopyOfClientHandle();
         _clientHandlesReleased = true;
     }
 
@@ -53,16 +59,7 @@ public sealed class IsolatedProcessPipeSet : IDisposable
     {
         _inputWriter.Dispose();
         _outputReader.Dispose();
+        _errorReader.Dispose();
     }
 
-    private static IntPtr ParseHandle(string value)
-    {
-        var handle = long.Parse(value, NumberStyles.Integer, CultureInfo.InvariantCulture);
-        if (handle == 0)
-        {
-            throw new InvalidOperationException("Anonymous pipe creation returned a zero child handle.");
-        }
-
-        return new IntPtr(handle);
-    }
 }
