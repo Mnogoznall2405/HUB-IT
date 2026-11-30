@@ -2,7 +2,7 @@ namespace Hub.AgentIsolation;
 
 public sealed record IsolatedProcessLaunchOptions
 {
-    public required string ExecutablePath { get; init; }
+    public required IsolatedRuntimeExecutable Executable { get; init; }
     public IReadOnlyList<string> Arguments { get; init; } = [];
     public string? WorkingDirectory { get; init; }
     public IReadOnlyDictionary<string, string?> EnvironmentVariables { get; init; } =

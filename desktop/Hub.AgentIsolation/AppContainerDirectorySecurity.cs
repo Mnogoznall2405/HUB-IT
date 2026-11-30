@@ -7,7 +7,7 @@ namespace Hub.AgentIsolation;
 
 internal static class AppContainerDirectorySecurity
 {
-    public static void SealRuntimeReadExecute(AppContainerSession session, string directory)
+    public static string SealRuntimeReadExecute(AppContainerSession session, string directory)
     {
         ArgumentNullException.ThrowIfNull(session);
         if (!Directory.Exists(directory))
@@ -17,9 +17,12 @@ internal static class AppContainerDirectorySecurity
 
         var fullPath = Path.GetFullPath(directory).TrimEnd(Path.DirectorySeparatorChar);
         ValidateOutsideProfile(session, fullPath);
+        ValidateNoReparsePoints(fullPath);
         var currentUser = WindowsIdentity.GetCurrent().User?.Value
             ?? throw new InvalidOperationException("The current Windows user SID is unavailable.");
         SealDirectoryTree(fullPath, session.PackageSid, currentUser);
+        VerifySealedDirectoryTree(fullPath, session.PackageSid);
+        return fullPath;
     }
 
     public static void GrantWorkspaceWrite(AppContainerSession session, string directory)
@@ -94,6 +97,82 @@ internal static class AppContainerDirectorySecurity
         directoryInfo.SetAccessControl(security);
     }
 
+
+    private static void ValidateNoReparsePoints(string root)
+    {
+        var pending = new Stack<string>();
+        ValidateNotReparsePoint(root);
+        pending.Push(root);
+        while (pending.Count > 0)
+        {
+            var directory = pending.Pop();
+            foreach (var file in Directory.EnumerateFiles(directory))
+            {
+                ValidateNotReparsePoint(file);
+            }
+
+            foreach (var child in Directory.EnumerateDirectories(directory))
+            {
+                ValidateNotReparsePoint(child);
+                pending.Push(child);
+            }
+        }
+    }
+
+    private static void ValidateNotReparsePoint(string path)
+    {
+        if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
+        {
+            throw new ArgumentException($"Runtime trees must not contain symlink, junction, or other reparse-point entries: {path}", nameof(path));
+        }
+    }
+
+    private static void VerifySealedDirectoryTree(string root, string packageSid)
+    {
+        VerifySealedDirectory(root, packageSid);
+        foreach (var directory in Directory.EnumerateDirectories(root, "*", SearchOption.AllDirectories))
+        {
+            VerifySealedDirectory(directory, packageSid);
+        }
+
+        foreach (var file in Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories))
+        {
+            var security = new FileInfo(file).GetAccessControl();
+            VerifySealedSecurity(security, packageSid, file);
+        }
+    }
+
+    private static void VerifySealedDirectory(string directory, string packageSid)
+    {
+        var security = new DirectoryInfo(directory).GetAccessControl();
+        VerifySealedSecurity(security, packageSid, directory);
+    }
+
+    private static void VerifySealedSecurity(FileSystemSecurity security, string packageSid, string path)
+    {
+        if (!security.AreAccessRulesProtected)
+        {
+            throw new InvalidOperationException($"The sealed runtime ACL still inherits access rules: {path}");
+        }
+
+        const FileSystemRights dangerousRights = FileSystemRights.WriteData
+            | FileSystemRights.AppendData
+            | FileSystemRights.WriteAttributes
+            | FileSystemRights.WriteExtendedAttributes
+            | FileSystemRights.DeleteSubdirectoriesAndFiles
+            | FileSystemRights.Delete
+            | FileSystemRights.ChangePermissions
+            | FileSystemRights.TakeOwnership;
+        var packageIdentifier = new SecurityIdentifier(packageSid);
+        foreach (FileSystemAccessRule rule in security.GetAccessRules(includeExplicit: true, includeInherited: true, typeof(SecurityIdentifier)))
+        {
+            if (rule.IdentityReference.Equals(packageIdentifier) && (rule.FileSystemRights & dangerousRights) != 0)
+            {
+                throw new InvalidOperationException($"The sealed runtime grants writable rights to the AppContainer package: {path}");
+            }
+        }
+    }
+
     private static void SealDirectoryTree(string root, string packageSid, string currentUserSid)
     {
         SealDirectory(root, packageSid, currentUserSid);
@@ -165,3 +244,4 @@ internal static class AppContainerDirectorySecurity
         }
     }
 }
+

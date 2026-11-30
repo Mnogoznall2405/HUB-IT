@@ -319,9 +319,9 @@ public sealed class AppContainerSession : IDisposable
     }
 
 
-    public void SealRuntimeReadExecute(string directory)
+    public IsolatedRuntime SealRuntimeReadExecute(string directory)
     {
-        AppContainerDirectorySecurity.SealRuntimeReadExecute(this, directory);
+        return new IsolatedRuntime(AppContainerDirectorySecurity.SealRuntimeReadExecute(this, directory), this);
     }
 
     public void GrantWorkspaceWrite(string directory)

@@ -149,7 +149,7 @@ public sealed class IsolatedProcess : IDisposable
                 },
                 lpAttributeList = attributeList,
             };
-            var commandLine = new StringBuilder(BuildCommandLine(options.ExecutablePath, options.Arguments));
+            var commandLine = new StringBuilder(BuildCommandLine(options.Executable.FullPath!, options.Arguments));
             var creationFlags = NativeMethods.CreateSuspended | NativeMethods.CreateUnicodeEnvironment | NativeMethods.CreateNoWindow | NativeMethods.ExtendedStartupInfoPresent;
             if (!NativeMethods.CreateProcessW(
                     null,
@@ -333,19 +333,14 @@ public sealed class IsolatedProcess : IDisposable
 
     private static void ValidateOptions(IsolatedProcessLaunchOptions options)
     {
-        if (string.IsNullOrWhiteSpace(options.ExecutablePath))
+        if (options.Executable.Runtime is null || string.IsNullOrWhiteSpace(options.Executable.FullPath))
         {
-            throw new ArgumentException("Executable path is required.", nameof(options));
+            throw new ArgumentException("Executable must be resolved through a sealed isolated-runtime token.", nameof(options));
         }
 
-        if (!Path.IsPathFullyQualified(options.ExecutablePath))
+        if (!ReferenceEquals(options.Executable.Runtime.AppContainer, options.AppContainer))
         {
-            throw new ArgumentException("Executable path must be fully qualified so the broker cannot inherit PATH resolution ambiguity.", nameof(options));
-        }
-
-        if (!File.Exists(options.ExecutablePath))
-        {
-            throw new FileNotFoundException("Isolated executable does not exist.", options.ExecutablePath);
+            throw new ArgumentException("The sealed runtime token belongs to a different AppContainer session.", nameof(options));
         }
 
         if (options.WorkingDirectory is not null)

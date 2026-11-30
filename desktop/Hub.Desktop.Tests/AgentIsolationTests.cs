@@ -545,11 +545,47 @@ public sealed class AgentIsolationTests
         Assert.False(File.Exists(WorkspaceFile(container, "second.txt")), "A second process unexpectedly started from a consumed pipe set.");
     }
 
+    [Fact]
+    public void RuntimeTokenCannotBeUsedWithAnotherAppContainerSession()
+    {
+        using var fixture = new TempDirectory();
+        using var runtimeContainer = AppContainerSession.Create();
+        using var launchContainer = AppContainerSession.Create();
+        var executable = CopyTestHostIntoRuntime(runtimeContainer, fixture);
+
+        var exception = Assert.Throws<ArgumentException>(() => IsolatedProcess.Start(new IsolatedProcessLaunchOptions
+        {
+            Executable = executable,
+            Arguments = ["write-file", WorkspaceFile(launchContainer, "wrong-runtime.txt"), "bad"],
+            WorkingDirectory = launchContainer.WorkspacePath,
+            EnvironmentVariables = launchContainer.CreateBaseEnvironment(),
+            Limits = Limits(),
+            AppContainer = launchContainer,
+        }));
+        Assert.Contains("different AppContainer session", exception.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void LauncherRejectsExecutableWithoutSealedRuntimeToken()
+    {
+        using var container = AppContainerSession.Create();
+        var exception = Assert.Throws<ArgumentException>(() => IsolatedProcess.Start(new IsolatedProcessLaunchOptions
+        {
+            Executable = default,
+            Arguments = [],
+            WorkingDirectory = container.WorkspacePath,
+            EnvironmentVariables = container.CreateBaseEnvironment(),
+            Limits = Limits(),
+            AppContainer = container,
+        }));
+        Assert.Contains("sealed isolated-runtime token", exception.Message, StringComparison.Ordinal);
+    }
+
     private static IsolatedProcess StartHost(AppContainerSession container, TempDirectory fixture, string[] arguments, AgentIsolationLimits limits, IsolatedProcessPipeSet? pipes = null)
     {
         return IsolatedProcess.Start(new IsolatedProcessLaunchOptions
         {
-            ExecutablePath = CopyTestHostIntoRuntime(container, fixture),
+            Executable = CopyTestHostIntoRuntime(container, fixture),
             Arguments = arguments,
             WorkingDirectory = container.WorkspacePath,
             EnvironmentVariables = container.CreateBaseEnvironment(),
@@ -560,15 +596,15 @@ public sealed class AgentIsolationTests
     }
 
 
-    private static string CopyTestHostIntoRuntime(AppContainerSession container, TempDirectory fixture)
+    private static IsolatedRuntimeExecutable CopyTestHostIntoRuntime(AppContainerSession container, TempDirectory fixture)
     {
         var sourceDirectory = Path.GetDirectoryName(TestHostPath())
             ?? throw new InvalidOperationException("Test host directory is unavailable.");
         var targetDirectory = fixture.PathFor("runtime");
         Directory.CreateDirectory(targetDirectory);
         CopyDirectory(sourceDirectory, targetDirectory);
-        container.SealRuntimeReadExecute(targetDirectory);
-        return Path.Combine(targetDirectory, Path.GetFileName(TestHostPath()));
+        var runtime = container.SealRuntimeReadExecute(targetDirectory);
+        return runtime.GetExecutable(Path.GetFileName(TestHostPath()));
     }
 
     private static void CopyDirectory(string sourceDirectory, string targetDirectory)
