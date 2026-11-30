@@ -3,18 +3,15 @@ import { Suspense, lazy, memo, useEffect, useState } from 'react';
 import {
   Box,
   CircularProgress,
-  IconButton,
-  Typography,
 } from '@mui/material';
 import { alpha } from '@mui/material/styles';
-import CloseRoundedIcon from '@mui/icons-material/CloseRounded';
 
 import { useChatEmojiUi } from './ChatEmojiUiContext';
 
 const LazyChatEmojiPanel = lazy(() => import('./ChatEmojiPanel'));
 
-const DESKTOP_EMOJI_POPOVER_WIDTH = 'min(384px, calc(100% - 24px))';
-const DESKTOP_EMOJI_POPOVER_HEIGHT = 'min(460px, 68%)';
+const DESKTOP_EMOJI_POPOVER_WIDTH = 'min(376px, calc(100% - 24px))';
+const DESKTOP_EMOJI_POPOVER_HEIGHT = 'min(430px, 68%)';
 
 // Д5/Д6: панель эмодзи и стикеров — поповер над полем ввода,
 // не сжимает ленту и не сдвигает шапку.
@@ -88,21 +85,12 @@ const ChatDesktopEmojiPopover = memo(function ChatDesktopEmojiPopover({
         display: emojiPopoverVisible ? 'flex' : 'none',
         flexDirection: 'column',
         overflow: 'hidden',
-        borderRadius: '16px',
+        borderRadius: '12px',
         bgcolor: ui.composerBg || ui.panelBg || theme.palette.background.paper,
         border: `1px solid ${ui.borderSoft || theme.palette.divider}`,
         boxShadow: `0 14px 38px ${alpha(theme.palette.common.black, theme.palette.mode === 'dark' ? 0.42 : 0.2)}`,
       }}
     >
-      <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, pl: 1.5, pr: 0.5, flexShrink: 0 }}>
-        <Typography variant="caption" sx={{ flex: 1, minWidth: 0 }}>Эмодзи и стикеры</Typography>
-        <IconButton aria-label="Закрыть панель эмодзи" onClick={() => {
-          onCloseEmojiPicker?.();
-          composerRef?.current?.focus?.();
-        }} size="small" sx={{ width: 36, height: 36 }}>
-          <CloseRoundedIcon fontSize="small" />
-        </IconButton>
-      </Box>
       <Box sx={{ flex: 1, minHeight: 0, overflow: 'hidden' }}>
       <Suspense fallback={
         <Box sx={{ height: '100%', display: 'grid', placeItems: 'center' }}>

@@ -198,7 +198,7 @@ const ChatEmojiSuggestions = memo(forwardRef(function ChatEmojiSuggestions({
           overflowY: 'auto',
         }),
         overscrollBehavior: 'contain',
-        borderRadius: compactMobile ? 3 : 2,
+        borderRadius: exactOnly ? 1.5 : (compactMobile ? 3 : 2),
         border: `1px solid ${ui.borderSoft || theme.palette.divider}`,
         bgcolor: alpha(ui.composerDockBg || ui.composerBg || theme.palette.background.paper, theme.palette.mode === 'dark' ? 0.98 : 0.96),
         boxShadow: theme.palette.mode === 'dark'
@@ -235,7 +235,7 @@ const ChatEmojiSuggestions = memo(forwardRef(function ChatEmojiSuggestions({
               px: exactOnly ? 0 : 1.1,
               py: exactOnly ? 0 : 0.4,
               border: 'none',
-              borderRadius: exactOnly ? 1.25 : undefined,
+              borderRadius: exactOnly ? 1 : undefined,
               bgcolor: selected ? alpha(accent, 0.13) : 'transparent',
               color: composerPrimaryText,
               display: 'flex',

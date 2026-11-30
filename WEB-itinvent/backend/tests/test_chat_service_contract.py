@@ -65,6 +65,8 @@ EXPECTED_PUBLIC_METHODS = frozenset({
     "list_chat_folders",
     "list_conversation_attachments",
     "list_conversations",
+    "list_message_days",
+        "list_media_calendar",
     "list_shareable_tasks",
     "mark_read",
     "remove_chat_folder_conversation",

@@ -13,13 +13,14 @@ import { alpha } from '@mui/material/styles';
 import CheckRoundedIcon from '@mui/icons-material/CheckRounded';
 import ErrorOutlineRoundedIcon from '@mui/icons-material/ErrorOutlineRounded';
 import ExpandMoreRoundedIcon from '@mui/icons-material/ExpandMoreRounded';
-import ForumOutlinedIcon from '@mui/icons-material/ForumOutlined';
 
 import { motion } from 'framer-motion';
 
 import { MemoChatBubble } from './ChatBubble';
+import { ChatEmojiImage } from './ChatEmoji';
 import { AiConversationAvatar } from './ChatCommon';
 const MarkdownRenderer = lazy(() => import('../hub/MarkdownRenderer'));
+import ChatStickerMedia from './ChatStickerMedia';
 import ChatTypingIndicator from './ChatTypingIndicator';
 import { AI_RUN_STALE_AFTER_MS, AI_STAGE_LABELS } from './ChatThreadHeader';
 import { CHAT_FONT_FAMILY } from './chatUiTokens';
@@ -28,6 +29,7 @@ import {
 } from './chatHelpers';
 import { sliceTimelineForRenderWindow } from '../../lib/chat/chatThreadRenderWindow';
 import useChatThreadRenderWindow from './useChatThreadRenderWindow';
+import { chatStickersAPI } from '../../api/chatStickers';
 
 const GROUP_WINDOW_MS = 10 * 60 * 1000;
 
@@ -667,6 +669,106 @@ function ThreadLoadErrorBlock({ theme, ui, compactMobile, onRetry }) {
   );
 }
 
+const EMPTY_STATE_GREETING_EMOJIS = ['👋', '🐷', '🐱', '😺', '❤️', '😀'];
+
+function EmptyConversationGreeting({ currentUserId, onSendSticker }) {
+  const [sticker, setSticker] = useState(null);
+  const [sending, setSending] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    if (!currentUserId) return undefined;
+    chatStickersAPI.listPacks({ userId: currentUserId })
+      .then((payload) => {
+        if (cancelled) return;
+        const packs = Array.isArray(payload?.items) ? payload.items : [];
+        const realPacks = packs.filter((pack) => !String(pack?.short_name || '').startsWith('e2e_'));
+        const candidatePacks = realPacks.length ? realPacks : packs;
+        let greeting = null;
+        for (const emoji of EMPTY_STATE_GREETING_EMOJIS) {
+          const candidates = candidatePacks.flatMap((pack) => (
+            (pack?.stickers || []).filter((item) => item?.emoji === emoji && item?.file_url)
+          ));
+          if (candidates.length) {
+            const previousId = window.sessionStorage?.getItem?.('chat-empty-greeting-sticker-id') || '';
+            const pool = candidates.length > 1
+              ? candidates.filter((item) => String(item.id) !== previousId)
+              : candidates;
+            greeting = pool[Math.floor(Math.random() * pool.length)] || candidates[0];
+            window.sessionStorage?.setItem?.('chat-empty-greeting-sticker-id', String(greeting?.id || ''));
+            break;
+          }
+        }
+        setSticker(greeting);
+      })
+      .catch(() => {
+        if (!cancelled) setSticker(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [currentUserId]);
+
+  const handleSend = useCallback(async () => {
+    if (!sticker || sending || typeof onSendSticker !== 'function') return;
+    setSending(true);
+    try {
+      const sent = await onSendSticker(sticker);
+      if (sent === false) setSending(false);
+    } catch {
+      setSending(false);
+    }
+  }, [onSendSticker, sending, sticker]);
+
+  if (!sticker) {
+    return <ChatEmojiImage emoji="🐷" size={88} />;
+  }
+
+  return (
+    <Box
+      component="button"
+      type="button"
+      aria-label="Отправить приветственный стикер"
+      disabled={sending}
+      onClick={handleSend}
+      sx={{
+        display: 'grid',
+        placeItems: 'center',
+        width: 100,
+        height: 100,
+        p: 0,
+        border: 0,
+        borderRadius: '14px',
+        bgcolor: 'transparent',
+        cursor: sending ? 'default' : 'pointer',
+        opacity: sending ? 0.68 : 1,
+        transition: 'transform 150ms ease, background-color 150ms ease, opacity 150ms ease',
+        '&:hover': {
+          bgcolor: (theme) => alpha(theme.palette.common.white, theme.palette.mode === 'dark' ? 0.055 : 0.5),
+          transform: sending ? 'none' : 'scale(1.035)',
+        },
+        '&:active': { transform: sending ? 'none' : 'scale(0.97)' },
+        '&:focus-visible': {
+          outline: '2px solid var(--chat-sheet-accent)',
+          outlineOffset: 2,
+        },
+      }}
+    >
+      <ChatStickerMedia
+        src={sticker.file_url}
+        mimeType={sticker.mime_type}
+        posterSrc={sticker.preview_url}
+        emoji={sticker.emoji}
+        decorative
+        autoPlay
+        forceAutoPlay
+        eager
+        size={92}
+      />
+    </Box>
+  );
+}
+
 const ChatMessageList = memo(function ChatMessageList({
   theme,
   ui,
@@ -708,6 +810,7 @@ const ChatMessageList = memo(function ChatMessageList({
   onRetryFailedMessage,
   onDiscardFailedMessage,
   currentUserId,
+  onSendSticker,
   currentUserProfile,
   aiTypingStatus,
   aiStatus,
@@ -852,16 +955,30 @@ const ChatMessageList = memo(function ChatMessageList({
             ) : null}
           </Stack>
         ) : (
-        <Stack alignItems="center" justifyContent="center" sx={{ minHeight: '100%', textAlign: 'center', px: 2 }}>
-          <Avatar sx={{ width: 64, height: 64, mb: 2, bgcolor: ui.accentSoft, color: ui.accentText }}>
-            <ForumOutlinedIcon />
-          </Avatar>
-          <Typography variant="h6" sx={{ fontWeight: 800 }}>
-            Здесь пока тихо
-          </Typography>
-          <Typography variant="body2" sx={{ mt: 1, maxWidth: 420, color: ui.textPrimary }}>
-            Отправьте первое сообщение, задачу или вложение. Диалог уже готов к работе.
-          </Typography>
+        <Stack alignItems="center" justifyContent="center" sx={{ flex: 1, minHeight: '100%', textAlign: 'center', px: 2 }}>
+          <Box
+            data-testid="chat-empty-conversation-card"
+            sx={{
+              width: 'min(232px, calc(100% - 32px))',
+              px: 1.8,
+              py: 2,
+              borderRadius: '18px',
+              bgcolor: alpha(theme.palette.common.white, theme.palette.mode === 'dark' ? 0.055 : 0.86),
+              boxShadow: theme.palette.mode === 'dark'
+                ? '0 12px 28px rgba(0,0,0,0.18)'
+                : '0 12px 28px rgba(15,23,42,0.08)',
+            }}
+          >
+            <Typography sx={{ fontSize: 14.5, fontWeight: 700, lineHeight: 1.35, color: ui.textPrimary }}>
+              Здесь пока ничего нет...
+            </Typography>
+            <Typography sx={{ mt: 0.45, fontSize: 13.5, lineHeight: 1.35, color: ui.textPrimary }}>
+              Отправьте сообщение или нажмите на приветствие ниже.
+            </Typography>
+            <Box sx={{ mt: 1.1, height: 104, display: 'grid', placeItems: 'center' }}>
+              <EmptyConversationGreeting currentUserId={currentUserId} onSendSticker={onSendSticker} />
+            </Box>
+          </Box>
         </Stack>
         )
       ) : (

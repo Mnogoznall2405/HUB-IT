@@ -13,6 +13,8 @@ from backend.chat.schemas import (
     ChatConversationAssetsSummaryResponse,
     ChatConversationAttachmentsResponse,
     ChatGlobalMessageSearchResponse,
+    ChatMessageDaysResponse,
+    ChatMediaCalendarResponse,
     ChatMessageListResponse,
     ChatMessageResponse,
     ChatMessageSearchResponse,
@@ -365,6 +367,42 @@ async def search_chat_messages_global(
             limit=int(limit),
             items_count=meta.get("items_count"),
         )
+
+
+@router.get("/conversations/{conversation_id}/message-days", response_model=ChatMessageDaysResponse)
+async def list_chat_message_days(
+    conversation_id: str,
+    tz_offset: int = Query(0, ge=-840, le=840),
+    current_user: User = Depends(require_permission(PERM_CHAT_READ)),
+):
+    try:
+        return await chat_api()._run_chat_call(
+            chat_api().chat_service.list_message_days,
+            current_user_id=int(current_user.id),
+            conversation_id=conversation_id,
+            tz_offset_minutes=int(tz_offset),
+        )
+    except Exception as exc:
+        chat_api()._raise_chat_http_error(exc)
+
+
+@router.get("/conversations/{conversation_id}/media-calendar", response_model=ChatMediaCalendarResponse)
+async def list_chat_media_calendar(
+    conversation_id: str,
+    month: str = Query(..., min_length=7, max_length=7, pattern=r"^\d{4}-\d{2}$"),
+    tz_offset: int = Query(0, ge=-840, le=840),
+    current_user: User = Depends(require_permission(PERM_CHAT_READ)),
+):
+    try:
+        return await chat_api()._run_chat_call(
+            chat_api().chat_service.list_media_calendar,
+            current_user_id=int(current_user.id),
+            conversation_id=conversation_id,
+            month=month,
+            tz_offset_minutes=int(tz_offset),
+        )
+    except Exception as exc:
+        chat_api()._raise_chat_http_error(exc)
 
 
 @router.get("/conversations/{conversation_id}/messages/search", response_model=ChatMessageSearchResponse)

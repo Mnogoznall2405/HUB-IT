@@ -194,6 +194,12 @@ os.environ.update(
         # (5/min) is meant for abuse, not for a serial suite that creates ~20
         # groups in minutes. 60/min is the service-side maximum — still bounded.
         "CHAT_GROUP_CREATE_PER_MINUTE": "60",
+        # Production closes the least-recently-used session past 3 per user.
+        # В живом dev-контуре это выкидывает разработчика из открытого
+        # браузера всякий раз, когда проверочная автоматика логинится под тем
+        # же e2e_user (closed_reason='terminated'). Лимит поднят до 50 — он
+        # всё ещё ограничен, но сессия разработчика переживает прогоны.
+        "SESSION_MAX_ACTIVE_PER_USER": "50",
     }
 )
 

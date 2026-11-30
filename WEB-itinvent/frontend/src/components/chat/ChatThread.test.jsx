@@ -2324,10 +2324,8 @@ describe('ChatThread composer', () => {
 
     fireEvent.click(screen.getByTestId('chat-composer-emoji-button'));
     expect(onOpenEmojiPicker).toHaveBeenCalledTimes(1);
-    fireEvent.click(within(panel).getByRole('button', { name: 'Закрыть панель эмодзи' }));
-    expect(onCloseEmojiPicker).toHaveBeenCalledTimes(1);
     fireEvent.keyDown(panel, { key: 'Escape' });
-    expect(onCloseEmojiPicker).toHaveBeenCalledTimes(2);
+    expect(onCloseEmojiPicker).toHaveBeenCalledTimes(1);
   });
 
   it('keeps the emoji popover anchored to the composer at any thread width', () => {

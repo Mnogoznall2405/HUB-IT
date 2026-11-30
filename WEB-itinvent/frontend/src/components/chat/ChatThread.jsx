@@ -1484,6 +1484,8 @@ function ChatThread({
     );
   }
 
+  const hasThreadMessages = Array.isArray(messages) && messages.length > 0;
+
   return (
     <Box
       data-testid="chat-thread-root"
@@ -1624,8 +1626,11 @@ function ChatThread({
           <Box sx={{
             maxWidth: { xs: '100%', md: feedFullWidth ? '100%' : `${contentMaxWidth}px` },
             mx: 'auto',
-            mt: 'auto',
-            flexShrink: 0,
+            mt: hasThreadMessages ? 'auto' : 0,
+            flex: hasThreadMessages ? '0 0 auto' : '1 0 auto',
+            minHeight: 0,
+            display: 'flex',
+            flexDirection: 'column',
             width: '100%',
           }}>
             <ChatPerfProbe id="chat-message-list">
@@ -1670,6 +1675,7 @@ function ChatThread({
               onRetryFailedMessage={onRetryFailedMessage}
               onDiscardFailedMessage={onDiscardFailedMessage}
               currentUserId={currentUserId}
+              onSendSticker={onSendSticker}
               currentUserProfile={currentUserProfile}
               aiTypingStatus={aiTypingStatus}
               aiStatus={isAiConversation ? aiStatus : null}
