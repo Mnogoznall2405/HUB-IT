@@ -173,7 +173,7 @@ public sealed class OpenCodePipeBrokerProcessTests
                 providerText = Encoding.UTF8.GetString(await ReadResponseBody(providersStream));
                 await using var modelsStream = await broker.StartApiRequestAsync(new OpenCodeApiRequestMetadata("GET", "/api/model?location%5Bdirectory%5D=" + Uri.EscapeDataString(projectDirectory), [])).AsTask().WaitAsync(TimeSpan.FromSeconds(10));
                 modelText = Encoding.UTF8.GetString(await ReadResponseBody(modelsStream));
-                sawMock = (providerText + modelText).Contains("mock", StringComparison.Ordinal);
+                sawMock = HasActiveMockProviderAndChatModel(providerText, modelText);
                 if (!sawMock) await Task.Delay(500);
             }
 
@@ -425,6 +425,20 @@ public sealed class OpenCodePipeBrokerProcessTests
         {
             return null;
         }
+    }
+
+    private static bool HasActiveMockProviderAndChatModel(string providerJson, string modelJson)
+    {
+        using var providers = JsonDocument.Parse(providerJson);
+        using var models = JsonDocument.Parse(modelJson);
+        var hasProvider = providers.RootElement.GetProperty("data").EnumerateArray().Any(provider =>
+            provider.GetProperty("id").GetString() == "mock"
+            && provider.GetProperty("activation").GetString() != "disabled");
+        var hasModel = models.RootElement.GetProperty("data").EnumerateArray().Any(model =>
+            model.GetProperty("providerID").GetString() == "mock"
+            && model.GetProperty("modelID").GetString() == "chat"
+            && model.GetProperty("enabled").GetBoolean());
+        return hasProvider && hasModel;
     }
 
     private static async Task<byte[]> ReadResponseBody(OpenCodeApiStream stream)

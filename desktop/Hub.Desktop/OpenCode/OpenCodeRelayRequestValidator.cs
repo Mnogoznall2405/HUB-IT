@@ -1,0 +1,1106 @@
+using System.IO;
+using System.Text;
+using System.Text.Json;
+using Hub.AgentIsolation;
+
+namespace Hub.Desktop.OpenCode;
+
+public sealed record OpenCodeApprovedModel(string ProviderId, string Id, string? Variant = null)
+{
+    public string Key => ProviderId + "/" + Id + (Variant is null ? string.Empty : "#" + Variant);
+}
+
+public sealed record OpenCodeRelayValidationOptions
+{
+    public IReadOnlySet<string> ApprovedAgents { get; init; } = new HashSet<string>(StringComparer.Ordinal);
+    public IReadOnlySet<string> ApprovedModels { get; init; } = new HashSet<string>(StringComparer.Ordinal);
+    public int MaxPromptTextBytes { get; init; } = 16 * 1024;
+    public int MaxTitleLength { get; init; } = 200;
+}
+
+public enum OpenCodeValidatedEndpointKind
+{
+    Other,
+    CreateSession,
+    Prompt,
+    SessionBound,
+}
+
+public sealed record OpenCodeValidatedApiRequest(
+    OpenCodeApiRequestMetadata Request,
+    OpenCodeValidatedEndpointKind Kind,
+    string? SessionId);
+
+public sealed record OpenCodeRelayRejection(string Code, string Message);
+
+public static class OpenCodeRelayRequestValidator
+{
+    private const int MaxRequestTargetLength = 2048;
+    private const int MaxQueryLength = 2048;
+    private const int MaxQueryParameterCount = 12;
+    private const int MaxQueryKeyLength = 64;
+    private const int MaxQueryValueLength = 1024;
+    private const int MaxDirectoryLength = 512;
+    private const int MaxSearchLength = 256;
+    private const int MaxProjectLength = 256;
+    private const int MaxSubpathLength = 512;
+    private const int MaxCursorLength = 1024;
+    private const int MaxModelTypeLength = 64;
+    private const int MaxSessionPageLimit = 500;
+    private const int MaxMessagePageLimit = 200;
+
+    private static readonly Encoding StrictUtf8 = new UTF8Encoding(
+        encoderShouldEmitUTF8Identifier: false,
+        throwOnInvalidBytes: true);
+
+    private static readonly string[] ExplicitlyDeniedSegments =
+    [
+        "artifact",
+        "automation",
+        "client-mcp",
+        "command",
+        "config",
+        "credential",
+        "debug",
+        "fs",
+        "generate",
+        "integration",
+        "location",
+        "machine",
+        "mcp",
+        "permission",
+        "persistent-pty",
+        "plugin",
+        "project",
+        "pty",
+        "rpc",
+        "share",
+        "shell",
+        "skill",
+        "synthetic",
+        "terminal",
+        "update",
+        "vcs",
+        "worktree",
+    ];
+
+    private static readonly HashSet<string> AllowedHeaders = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "accept",
+        "content-type",
+    };
+
+    private static readonly HashSet<string> ForbiddenHeaders = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "authorization",
+        "cookie",
+        "host",
+        "origin",
+        "connection",
+        "content-length",
+        "transfer-encoding",
+        "upgrade",
+    };
+
+    public static bool TryValidate(
+        string method,
+        string path,
+        IReadOnlyList<KeyValuePair<string, string>> headers,
+        byte[]? body,
+        string isolatedWorkingDirectory,
+        OpenCodeRelayValidationOptions options,
+        out OpenCodeValidatedApiRequest? validated,
+        out OpenCodeRelayRejection? rejection)
+    {
+        validated = null;
+        rejection = null;
+        if (!TryValidateTransport(method, path, headers, body, out var normalizedHeaders, out var requestTarget, out rejection))
+        {
+            return false;
+        }
+
+        var upperMethod = method.ToUpperInvariant();
+        var pathOnly = requestTarget.Path;
+        var queryParameters = requestTarget.QueryParameters;
+        var kind = OpenCodeValidatedEndpointKind.Other;
+        string? sessionId = null;
+        byte[]? normalizedBody = body;
+        if (upperMethod == "POST" && pathOnly == "/api/session")
+        {
+            kind = OpenCodeValidatedEndpointKind.CreateSession;
+            if (!TryValidateCreateSessionBody(body, isolatedWorkingDirectory, options, out normalizedBody, out rejection))
+            {
+                return false;
+            }
+        }
+        else if (TryMatchOwnedSessionAction(pathOnly, "/api/session/", out sessionId, out var action)
+            && action is "" or "prompt" or "message" or "interrupt")
+        {
+            kind = OpenCodeValidatedEndpointKind.SessionBound;
+            if (action == "")
+            {
+                if (upperMethod != "GET")
+                {
+                    rejection = new OpenCodeRelayRejection("method-not-allowed", "The session read endpoint requires GET.");
+                    return false;
+                }
+            }
+            else if (action == "prompt")
+            {
+                if (upperMethod != "POST")
+                {
+                    rejection = new OpenCodeRelayRejection("method-not-allowed", "The prompt endpoint requires POST.");
+                    return false;
+                }
+
+                kind = OpenCodeValidatedEndpointKind.Prompt;
+                if (!TryValidatePromptBody(body, out normalizedBody, out rejection))
+                {
+                    return false;
+                }
+            }
+            else if ((action == "message" && upperMethod != "GET") || (action == "interrupt" && upperMethod != "POST"))
+            {
+                rejection = new OpenCodeRelayRejection("method-not-allowed", "The session endpoint method is not allowed.");
+                return false;
+            }
+        }
+        else if (TryMatchOwnedSessionAction(pathOnly, "/api/experimental/session/", out sessionId, out var experimentalAction)
+            && experimentalAction == "wait")
+        {
+            kind = OpenCodeValidatedEndpointKind.SessionBound;
+            if (upperMethod != "POST")
+            {
+                rejection = new OpenCodeRelayRejection("method-not-allowed", "The wait endpoint requires POST.");
+                return false;
+            }
+        }
+
+        if (!IsEndpointAllowed(upperMethod, pathOnly, queryParameters))
+        {
+            rejection = new OpenCodeRelayRejection("endpoint-denied", "The endpoint is outside the first OpenCode GUI relay allowlist.");
+            return false;
+        }
+
+        if (!TryValidateHostLocationConstraints(pathOnly, queryParameters, isolatedWorkingDirectory))
+        {
+            rejection = new OpenCodeRelayRejection("location-mismatch", "Catalog location queries must exactly match the isolated working directory.");
+            return false;
+        }
+
+        validated = new OpenCodeValidatedApiRequest(
+            new OpenCodeApiRequestMetadata(upperMethod, path, normalizedHeaders, normalizedBody),
+            kind,
+            sessionId);
+        return true;
+    }
+
+    public static bool IsValidSessionId(string? value)
+    {
+        return value is not null
+            && value.Length == 30
+            && value.StartsWith("ses_", StringComparison.Ordinal)
+            && value.Skip(4).All(char.IsAsciiLetterOrDigit);
+    }
+
+    public static bool IsValidMessageId(string value)
+    {
+        return value.Length is > 4 and <= 64
+            && value.StartsWith("msg_", StringComparison.Ordinal)
+            && value.Skip(4).All(char.IsAsciiLetterOrDigit);
+    }
+
+    private sealed record OpenCodeRequestTarget(
+        string Path,
+        IReadOnlyDictionary<string, string> QueryParameters);
+
+    private static bool TryValidateTransport(
+        string method,
+        string path,
+        IReadOnlyList<KeyValuePair<string, string>> headers,
+        byte[]? body,
+        out IReadOnlyList<KeyValuePair<string, string>> normalizedHeaders,
+        out OpenCodeRequestTarget requestTarget,
+        out OpenCodeRelayRejection? rejection)
+    {
+        normalizedHeaders = [];
+        requestTarget = null!;
+        rejection = null;
+        if (method is not ("GET" or "POST") || method.Length > 8)
+        {
+            rejection = new OpenCodeRelayRejection("method-not-allowed", "Only GET and POST are available in the first relay slice.");
+            return false;
+        }
+
+        // Keep the host-side canonical target and query byte semantics identical to the broker
+        // admission policy. The broker still repeats this as the final authoritative check; this
+        // early parse is what prevents a malformed or divergent target from ever reaching it.
+        if (!TrySplitCanonicalRequestTarget(path, out var pathOnly, out var query)
+            || !TryDecodeQuery(query, out var queryParameters))
+        {
+            rejection = new OpenCodeRelayRejection("invalid-path", "The API request target or query is invalid.");
+            return false;
+        }
+
+        if (body is not null && body.Length > 48 * 1024)
+        {
+            rejection = new OpenCodeRelayRejection("body-too-large", "The API request body exceeds the relay limit.");
+            return false;
+        }
+
+        if (headers.Count > 8)
+        {
+            rejection = new OpenCodeRelayRejection("too-many-headers", "Too many API request headers.");
+            return false;
+        }
+
+        var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var output = new List<KeyValuePair<string, string>>();
+        foreach (var header in headers)
+        {
+            if (ForbiddenHeaders.Contains(header.Key))
+            {
+                rejection = new OpenCodeRelayRejection("header-denied", "Hop-by-hop, credential, origin, host, and framing headers are never forwarded.");
+                return false;
+            }
+
+            if (!AllowedHeaders.Contains(header.Key)
+                || header.Value.Length == 0
+                || header.Value.Length > 1024
+                || header.Value.Any(ch => char.IsControl(ch) && ch != '\t')
+                || !names.Add(header.Key))
+            {
+                rejection = new OpenCodeRelayRejection("header-denied", "The API request header is outside the relay safe list.");
+                return false;
+            }
+
+            output.Add(new KeyValuePair<string, string>(header.Key.ToLowerInvariant(), header.Value));
+        }
+
+        normalizedHeaders = output;
+        requestTarget = new OpenCodeRequestTarget(pathOnly, queryParameters);
+        return true;
+    }
+
+    private static bool TryValidateCreateSessionBody(
+        byte[]? body,
+        string isolatedWorkingDirectory,
+        OpenCodeRelayValidationOptions options,
+        out byte[]? normalizedBody,
+        out OpenCodeRelayRejection? rejection)
+    {
+        normalizedBody = body;
+        rejection = null;
+        if (body is null || body.Length == 0)
+        {
+            return true;
+        }
+
+        if (!TryParseObject(body, out var document, out rejection))
+        {
+            return false;
+        }
+
+        var parsedDocument = document!;
+        using (parsedDocument)
+        {
+            var root = parsedDocument.RootElement;
+            if (HasProperty(root, "parentID") || HasProperty(root, "permissions"))
+            {
+                rejection = new OpenCodeRelayRejection("session-field-denied", "parentID and permissions are never accepted from the GUI relay.");
+                return false;
+            }
+
+            var allowed = new HashSet<string>(StringComparer.Ordinal) { "id", "title", "agent", "model", "location", "metadata" };
+            foreach (var property in root.EnumerateObject())
+            {
+                if (!allowed.Contains(property.Name))
+                {
+                    rejection = new OpenCodeRelayRejection("session-field-denied", "The session create body contains an unsupported property.");
+                    return false;
+                }
+            }
+
+            using var output = new MemoryStream();
+            using (var writer = new Utf8JsonWriter(output))
+            {
+                writer.WriteStartObject();
+                if (TryGetSingle(root, "id", out var idElement))
+                {
+                    if (idElement.ValueKind != JsonValueKind.String || !IsValidSessionId(idElement.GetString()))
+                    {
+                        rejection = new OpenCodeRelayRejection("invalid-session-id", "The requested session id is invalid.");
+                        return false;
+                    }
+
+                    writer.WriteString("id", idElement.GetString());
+                }
+
+                if (TryGetSingle(root, "title", out var titleElement))
+                {
+                    var title = titleElement.ValueKind == JsonValueKind.String ? titleElement.GetString() : null;
+                    if (title is null || title.Length > options.MaxTitleLength || title.Any(char.IsControl))
+                    {
+                        rejection = new OpenCodeRelayRejection("invalid-title", "The session title is too long or contains control characters.");
+                        return false;
+                    }
+
+                    writer.WriteString("title", title);
+                }
+
+                if (TryGetSingle(root, "agent", out var agentElement))
+                {
+                    var agent = agentElement.ValueKind == JsonValueKind.String ? agentElement.GetString() : null;
+                    if (agent is null || agent.Length > 128 || agent.Any(char.IsControl) || !options.ApprovedAgents.Contains(agent))
+                    {
+                        rejection = new OpenCodeRelayRejection("agent-not-approved", "The requested agent is not approved for this relay runtime.");
+                        return false;
+                    }
+
+                    writer.WriteString("agent", agent);
+                }
+
+                if (TryGetSingle(root, "model", out var modelElement))
+                {
+                    if (!TryValidateModel(modelElement, options, out var modelJson))
+                    {
+                        rejection = new OpenCodeRelayRejection("model-not-approved", "The requested model is not approved for this relay runtime.");
+                        return false;
+                    }
+
+                    writer.WritePropertyName("model");
+                    modelJson.WriteTo(writer);
+                }
+
+                if (TryGetSingle(root, "location", out var locationElement))
+                {
+                    if (!TryValidateLocation(locationElement, isolatedWorkingDirectory))
+                    {
+                        rejection = new OpenCodeRelayRejection("location-mismatch", "The requested location must exactly match the isolated working directory.");
+                        return false;
+                    }
+
+                    writer.WritePropertyName("location");
+                    locationElement.WriteTo(writer);
+                }
+
+                if (TryGetSingle(root, "metadata", out var metadataElement))
+                {
+                    if (metadataElement.ValueKind != JsonValueKind.Object || metadataElement.GetRawText().Length > 2048)
+                    {
+                        rejection = new OpenCodeRelayRejection("metadata-too-large", "Session metadata must be a bounded object.");
+                        return false;
+                    }
+
+                    writer.WritePropertyName("metadata");
+                    metadataElement.WriteTo(writer);
+                }
+
+                writer.WriteEndObject();
+            }
+
+            normalizedBody = output.ToArray();
+            return true;
+        }
+    }
+
+    private static bool TryValidatePromptBody(byte[]? body, out byte[]? normalizedBody, out OpenCodeRelayRejection? rejection)
+    {
+        normalizedBody = null;
+        rejection = null;
+        if (body is null || body.Length == 0 || !TryParseObject(body, out var document, out rejection))
+        {
+            rejection ??= new OpenCodeRelayRejection("invalid-prompt", "A JSON prompt body is required.");
+            return false;
+        }
+
+        var parsedDocument = document!;
+        using (parsedDocument)
+        {
+            var root = parsedDocument.RootElement;
+            var allowed = new HashSet<string>(StringComparer.Ordinal) { "id", "text", "resume" };
+            foreach (var property in root.EnumerateObject())
+            {
+                if (property.Name is "files" or "agents" or "skills" or "metadata" or "delivery" || !allowed.Contains(property.Name))
+                {
+                    rejection = new OpenCodeRelayRejection("prompt-field-denied", "The first relay slice permits only text, optional id, and optional resume=true.");
+                    return false;
+                }
+            }
+
+            if (!TryGetSingle(root, "text", out var textElement)
+                || textElement.ValueKind != JsonValueKind.String)
+            {
+                rejection = new OpenCodeRelayRejection("invalid-prompt-text", "Prompt text must be a string.");
+                return false;
+            }
+
+            var text = textElement.GetString() ?? string.Empty;
+            if (string.IsNullOrWhiteSpace(text) || Encoding.UTF8.GetByteCount(text) > 16 * 1024)
+            {
+                rejection = new OpenCodeRelayRejection("invalid-prompt-text", "Prompt text must be non-empty and bounded.");
+                return false;
+            }
+
+            using var output = new MemoryStream();
+            using (var writer = new Utf8JsonWriter(output))
+            {
+                writer.WriteStartObject();
+                if (TryGetSingle(root, "id", out var idElement))
+                {
+                    var id = idElement.ValueKind == JsonValueKind.String ? idElement.GetString() : null;
+                    if (id is null || !IsValidMessageId(id))
+                    {
+                        rejection = new OpenCodeRelayRejection("invalid-message-id", "The prompt message id is invalid.");
+                        return false;
+                    }
+
+                    writer.WriteString("id", id);
+                }
+
+                writer.WriteString("text", text);
+                if (TryGetSingle(root, "resume", out var resumeElement))
+                {
+                    if (resumeElement.ValueKind == JsonValueKind.Null)
+                    {
+                        // Absent and null are equivalent for the first slice.
+                    }
+                    else if (resumeElement.ValueKind == JsonValueKind.True)
+                    {
+                        writer.WriteBoolean("resume", true);
+                    }
+                    else
+                    {
+                        rejection = new OpenCodeRelayRejection("resume-denied", "resume may be absent, null, or true in the first relay slice.");
+                        return false;
+                    }
+                }
+
+                writer.WriteEndObject();
+            }
+
+            normalizedBody = output.ToArray();
+            return true;
+        }
+    }
+
+    private static bool TryValidateModel(JsonElement model, OpenCodeRelayValidationOptions options, out JsonElement modelJson)
+    {
+        modelJson = default;
+        if (model.ValueKind != JsonValueKind.Object)
+        {
+            return false;
+        }
+
+        string? provider = null;
+        string? id = null;
+        string? variant = null;
+        var count = 0;
+        foreach (var property in model.EnumerateObject())
+        {
+            count++;
+            if (property.Name == "providerID" && property.Value.ValueKind == JsonValueKind.String)
+            {
+                provider = property.Value.GetString();
+            }
+            else if (property.Name == "id" && property.Value.ValueKind == JsonValueKind.String)
+            {
+                id = property.Value.GetString();
+            }
+            else if (property.Name == "variant" && property.Value.ValueKind == JsonValueKind.String)
+            {
+                variant = property.Value.GetString();
+            }
+            else
+            {
+                return false;
+            }
+        }
+
+        if (provider is null || id is null || count > 3)
+        {
+            return false;
+        }
+
+        var key = provider + "/" + id + (variant is null ? string.Empty : "#" + variant);
+        if (!options.ApprovedModels.Contains(key))
+        {
+            return false;
+        }
+
+        modelJson = model.Clone();
+        return true;
+    }
+
+    private static bool TryValidateLocation(JsonElement location, string isolatedWorkingDirectory)
+    {
+        if (location.ValueKind != JsonValueKind.Object)
+        {
+            return false;
+        }
+
+        var count = 0;
+        string? directory = null;
+        foreach (var property in location.EnumerateObject())
+        {
+            count++;
+            if (property.Name != "directory" || property.Value.ValueKind != JsonValueKind.String)
+            {
+                return false;
+            }
+
+            directory = property.Value.GetString();
+        }
+
+        if (count != 1 || string.IsNullOrWhiteSpace(directory))
+        {
+            return false;
+        }
+
+        return string.Equals(NormalizeDirectory(directory), NormalizeDirectory(isolatedWorkingDirectory), StringComparison.OrdinalIgnoreCase);
+    }
+
+    public static string NormalizeDirectory(string path)
+    {
+        return Path.GetFullPath(path).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+    }
+
+    private static bool TryParseObject(byte[] body, out JsonDocument? document, out OpenCodeRelayRejection? rejection)
+    {
+        document = null;
+        rejection = null;
+        try
+        {
+            document = JsonDocument.Parse(body, new JsonDocumentOptions { MaxDepth = 16 });
+            if (document.RootElement.ValueKind != JsonValueKind.Object)
+            {
+                rejection = new OpenCodeRelayRejection("invalid-json", "The request body must be a JSON object.");
+                document.Dispose();
+                document = null;
+                return false;
+            }
+
+            return true;
+        }
+        catch (JsonException)
+        {
+            rejection = new OpenCodeRelayRejection("invalid-json", "The request body is malformed JSON.");
+            return false;
+        }
+    }
+
+    private static bool TryValidateHostLocationConstraints(
+        string path,
+        IReadOnlyDictionary<string, string> query,
+        string isolatedWorkingDirectory)
+    {
+        if (path is not ("/api/location" or "/api/agent" or "/api/model/default" or "/api/provider" or "/api/model"))
+        {
+            return true;
+        }
+
+        if (!query.TryGetValue("location[directory]", out var directory))
+        {
+            return true;
+        }
+
+        return TryNormalizeDirectory(directory, out var normalizedDirectory)
+            && TryNormalizeDirectory(isolatedWorkingDirectory, out var normalizedIsolatedDirectory)
+            && string.Equals(normalizedDirectory, normalizedIsolatedDirectory, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool TryNormalizeDirectory(string path, out string normalized)
+    {
+        normalized = string.Empty;
+        try
+        {
+            normalized = NormalizeDirectory(path);
+            return true;
+        }
+        catch (Exception exception) when (exception is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return false;
+        }
+    }
+
+    private static bool IsEndpointAllowed(string method, string path, IReadOnlyDictionary<string, string> query)
+    {
+        if (IsExplicitlyDenied(method, path))
+        {
+            return false;
+        }
+
+        if (method == "GET")
+        {
+            switch (path)
+            {
+                case "/api/info":
+                case "/api/event":
+                case "/api/session/active":
+                    return query.Count == 0;
+                case "/api/location":
+                case "/api/agent":
+                case "/api/model/default":
+                case "/api/provider":
+                    return IsOptionalLocationDirectoryQuery(query);
+                case "/api/project":
+                    return IsProjectListQuery(query);
+                case "/api/model":
+                    return IsModelListQuery(query);
+                case "/api/session":
+                    return IsSessionListQuery(query);
+            }
+        }
+
+        if (method == "POST" && path == "/api/session" && query.Count == 0)
+        {
+            return true;
+        }
+
+        if (TryMatchOwnedSessionAction(path, "/api/session/", out _, out var action))
+        {
+            return action switch
+            {
+                "" => method == "GET" && query.Count == 0,
+                "prompt" => method == "POST" && query.Count == 0,
+                "message" => method == "GET" && IsMessageListQuery(query),
+                "interrupt" => method == "POST" && query.Count == 0,
+                _ => false,
+            };
+        }
+
+        return TryMatchOwnedSessionAction(path, "/api/experimental/session/", out _, out var experimentalAction)
+            && experimentalAction == "wait"
+            && method == "POST"
+            && query.Count == 0;
+    }
+
+    private static bool IsExplicitlyDenied(string method, string path)
+    {
+        // `/api/location` and `/api/project` are denied families as a whole, but their exact
+        // read-only catalog roots are part of the reviewed GUI bootstrap surface.
+        var exactReadOnlyLocationOrProjectRoot = method == "GET"
+            && (path == "/api/location" || path == "/api/project");
+
+        foreach (var segment in path.Split('/', StringSplitOptions.RemoveEmptyEntries))
+        {
+            if (ExplicitlyDeniedSegments.Contains(segment, StringComparer.Ordinal)
+                && !(exactReadOnlyLocationOrProjectRoot && segment is "location" or "project"))
+            {
+                return true;
+            }
+        }
+
+        // Provider/model reads are part of the bootstrap surface, but no mutation verb is.
+        return method != "GET"
+            && (IsPathOrDescendant(path, "/api/provider") || IsPathOrDescendant(path, "/api/model"));
+    }
+
+    private static bool IsPathOrDescendant(string path, string prefix)
+    {
+        return string.Equals(path, prefix, StringComparison.Ordinal)
+            || path.StartsWith(prefix + "/", StringComparison.Ordinal);
+    }
+
+    private static bool TrySplitCanonicalRequestTarget(string requestTarget, out string path, out string query)
+    {
+        path = string.Empty;
+        query = string.Empty;
+        if (string.IsNullOrEmpty(requestTarget) || requestTarget.Length > MaxRequestTargetLength)
+        {
+            return false;
+        }
+
+        // HTTP origin-form is ASCII. Whitespace and `#` must arrive percent-encoded in the query;
+        // otherwise downstream URL parsing could interpret a different target than was validated.
+        foreach (var character in requestTarget)
+        {
+            if (character is < (char)0x21 or (char)0x7f or > (char)0x7e || character == '#')
+            {
+                return false;
+            }
+        }
+
+        var queryIndex = requestTarget.IndexOf('?', StringComparison.Ordinal);
+        path = queryIndex < 0 ? requestTarget : requestTarget[..queryIndex];
+        query = queryIndex < 0 ? string.Empty : requestTarget[(queryIndex + 1)..];
+        if (queryIndex >= 0 && query.Length == 0)
+        {
+            return false;
+        }
+
+        if (path.Length == 0 || path[0] != '/' || path.IndexOfAny(['%', '\\']) >= 0)
+        {
+            return false;
+        }
+
+        var segments = path.Split('/');
+        for (var index = 1; index < segments.Length; index++)
+        {
+            if (segments[index].Length == 0 || segments[index] is "." or "..")
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static bool TryDecodeQuery(string query, out IReadOnlyDictionary<string, string> parameters)
+    {
+        var decodedParameters = new Dictionary<string, string>(StringComparer.Ordinal);
+        parameters = decodedParameters;
+        if (query.Length == 0)
+        {
+            return true;
+        }
+
+        if (query.Length > MaxQueryLength || query[0] == '&' || query[^1] == '&')
+        {
+            return false;
+        }
+
+        var start = 0;
+        while (start < query.Length)
+        {
+            var end = query.IndexOf('&', start);
+            if (end < 0)
+            {
+                end = query.Length;
+            }
+
+            var length = end - start;
+            if (length == 0 || decodedParameters.Count >= MaxQueryParameterCount)
+            {
+                return false;
+            }
+
+            var segment = query[start..end];
+            var equalsIndex = segment.IndexOf('=', StringComparison.Ordinal);
+            if (equalsIndex <= 0)
+            {
+                return false;
+            }
+
+            if (!TryDecodeQueryComponent(segment[..equalsIndex], out var key)
+                || !TryDecodeQueryComponent(segment[(equalsIndex + 1)..], out var value)
+                || key.Length == 0
+                || key.Length > MaxQueryKeyLength
+                || value.Length > MaxQueryValueLength
+                || !decodedParameters.TryAdd(key, value))
+            {
+                return false;
+            }
+
+            start = end + 1;
+        }
+
+        return true;
+    }
+
+    private static bool TryDecodeQueryComponent(string encoded, out string decoded)
+    {
+        decoded = string.Empty;
+        using var bytes = new MemoryStream(encoded.Length);
+        var ordinaryStart = 0;
+        for (var index = 0; index < encoded.Length; index++)
+        {
+            var character = encoded[index];
+            if (character is not ('%' or '+'))
+            {
+                continue;
+            }
+
+            if (!TryWriteOrdinaryQueryBytes(encoded, ordinaryStart, index - ordinaryStart, bytes))
+            {
+                return false;
+            }
+
+            if (character == '+')
+            {
+                bytes.WriteByte((byte)' ');
+            }
+            else
+            {
+                if (index + 2 >= encoded.Length)
+                {
+                    return false;
+                }
+
+                var high = HexValue(encoded[index + 1]);
+                var low = HexValue(encoded[index + 2]);
+                if (high < 0 || low < 0)
+                {
+                    return false;
+                }
+
+                bytes.WriteByte((byte)((high << 4) | low));
+                index += 2;
+            }
+
+            ordinaryStart = index + 1;
+        }
+
+        if (!TryWriteOrdinaryQueryBytes(encoded, ordinaryStart, encoded.Length - ordinaryStart, bytes))
+        {
+            return false;
+        }
+
+        try
+        {
+            decoded = StrictUtf8.GetString(bytes.ToArray());
+        }
+        catch (DecoderFallbackException)
+        {
+            return false;
+        }
+
+        return !decoded.Any(char.IsControl);
+    }
+
+    private static bool TryWriteOrdinaryQueryBytes(string encoded, int start, int count, MemoryStream output)
+    {
+        for (var index = start; index < start + count; index++)
+        {
+            var character = encoded[index];
+            if (character is < (char)0x21 or (char)0x7f or > (char)0x7e || character == '#')
+            {
+                return false;
+            }
+
+            output.WriteByte((byte)character);
+        }
+
+        return true;
+    }
+
+    private static int HexValue(char character)
+    {
+        if (character is >= '0' and <= '9')
+        {
+            return character - '0';
+        }
+
+        if (character is >= 'a' and <= 'f')
+        {
+            return character - 'a' + 10;
+        }
+
+        if (character is >= 'A' and <= 'F')
+        {
+            return character - 'A' + 10;
+        }
+
+        return -1;
+    }
+
+    private static bool IsOptionalLocationDirectoryQuery(IReadOnlyDictionary<string, string> query)
+    {
+        return query.Count == 0
+            || (query.Count == 1
+                && query.TryGetValue("location[directory]", out var directory)
+                && IsBoundedDirectory(directory));
+    }
+
+    private static bool IsProjectListQuery(IReadOnlyDictionary<string, string> query)
+    {
+        return query.Count == 0
+            || (query.Count == 1
+                && query.TryGetValue("archived", out var archived)
+                && IsBooleanString(archived));
+    }
+
+    private static bool IsModelListQuery(IReadOnlyDictionary<string, string> query)
+    {
+        if (query.Count is < 1 or > 2
+            || !query.TryGetValue("location[directory]", out var directory)
+            || !IsBoundedDirectory(directory))
+        {
+            return false;
+        }
+
+        return query.Count == 1
+            || (query.TryGetValue("types", out var types) && IsBoundedToken(types, MaxModelTypeLength));
+    }
+
+    private static bool IsSessionListQuery(IReadOnlyDictionary<string, string> query)
+    {
+        foreach (var (key, value) in query)
+        {
+            var valid = key switch
+            {
+                "limit" => IsBoundedPositiveInteger(value, MaxSessionPageLimit),
+                "order" => IsOrder(value),
+                "search" => value.Length <= MaxSearchLength,
+                "parentID" => value == "null" || IsValidSessionId(value),
+                "archived" => IsBooleanString(value),
+                "directory" => IsBoundedDirectory(value),
+                "project" => IsBoundedToken(value, MaxProjectLength),
+                "subpath" => value.Length <= MaxSubpathLength,
+                "cursor" => IsBoundedToken(value, MaxCursorLength),
+                _ => false,
+            };
+            if (!valid)
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static bool IsMessageListQuery(IReadOnlyDictionary<string, string> query)
+    {
+        var hasCursor = false;
+        var hasOrder = false;
+        foreach (var (key, value) in query)
+        {
+            var valid = key switch
+            {
+                "limit" => IsBoundedPositiveInteger(value, MaxMessagePageLimit),
+                "order" => IsOrder(value),
+                "cursor" => IsBoundedToken(value, MaxCursorLength),
+                "type" => IsMessageType(value),
+                _ => false,
+            };
+            if (!valid)
+            {
+                return false;
+            }
+
+            hasCursor |= key == "cursor";
+            hasOrder |= key == "order";
+        }
+
+        // The pinned message handler explicitly rejects this combination instead of defining an order for it.
+        return !hasCursor || !hasOrder;
+    }
+
+    private static bool IsBoundedPositiveInteger(string value, int maximum)
+    {
+        if (value.Length == 0 || value.Any(character => !char.IsAsciiDigit(character)))
+        {
+            return false;
+        }
+
+        return int.TryParse(value, out var parsed) && parsed > 0 && parsed <= maximum;
+    }
+
+    private static bool IsOrder(string value)
+    {
+        return value is "asc" or "desc";
+    }
+
+    private static bool IsBooleanString(string value)
+    {
+        return value is "true" or "false";
+    }
+
+    private static bool IsBoundedDirectory(string value)
+    {
+        // The broker treats this value as opaque. The relay additionally performs the exact
+        // isolated-worktree comparison for `location[directory]` catalog queries.
+        return value.Length <= MaxDirectoryLength
+            && !string.IsNullOrWhiteSpace(value)
+            && value != "null";
+    }
+
+    private static bool IsBoundedNonEmpty(string value, int maximumLength)
+    {
+        return value.Length > 0 && value.Length <= maximumLength;
+    }
+
+    private static bool IsBoundedToken(string value, int maximumLength)
+    {
+        return IsBoundedNonEmpty(value, maximumLength) && !value.Any(char.IsWhiteSpace);
+    }
+
+    private static bool IsMessageType(string value)
+    {
+        return value is "agent-switched"
+            or "model-switched"
+            or "location-switched"
+            or "user"
+            or "synthetic"
+            or "system"
+            or "skill"
+            or "shell"
+            or "assistant"
+            or "compaction"
+            or "idle";
+    }
+
+    private static bool TryMatchOwnedSessionAction(string path, string prefix, out string? sessionId, out string action)
+    {
+        sessionId = null;
+        action = string.Empty;
+        if (!path.StartsWith(prefix, StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        var remainder = path[prefix.Length..];
+        var separator = remainder.IndexOf('/', StringComparison.Ordinal);
+        if (separator == 0 || separator == remainder.Length - 1)
+        {
+            return false;
+        }
+
+        if (separator < 0)
+        {
+            sessionId = remainder;
+        }
+        else
+        {
+            sessionId = remainder[..separator];
+            action = remainder[(separator + 1)..];
+        }
+
+        if (sessionId.Length == 0 || action.IndexOf('/', StringComparison.Ordinal) >= 0 || !IsValidSessionId(sessionId))
+        {
+            sessionId = null;
+            action = string.Empty;
+            return false;
+        }
+
+        return true;
+    }
+
+    private static bool HasProperty(JsonElement root, string name)
+    {
+        foreach (var property in root.EnumerateObject())
+        {
+            if (property.Name == name)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool TryGetSingle(JsonElement root, string name, out JsonElement value)
+    {
+        var found = false;
+        value = default;
+        foreach (var property in root.EnumerateObject())
+        {
+            if (property.Name != name)
+            {
+                continue;
+            }
+
+            if (found)
+            {
+                throw new InvalidOperationException("Duplicate JSON property " + name);
+            }
+
+            found = true;
+            value = property.Value;
+        }
+
+        return found;
+    }
+}
+
+

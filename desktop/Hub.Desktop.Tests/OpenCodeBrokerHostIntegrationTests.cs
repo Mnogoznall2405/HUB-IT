@@ -1,0 +1,446 @@
+using System.Net;
+using System.Net.Sockets;
+using System.Text;
+using System.Text.Json;
+using Hub.AgentIsolation;
+using Hub.Desktop.OpenCode;
+using Xunit;
+
+namespace Hub.Desktop.Tests;
+
+public sealed class OpenCodeBrokerHostIntegrationTests
+{
+    private const string BridgeInstanceId = "host-integration-test";
+
+    [Fact]
+    public async Task ProductionHostCompositionRunsPinnedRuntimeCoreFlowAndCleansUp()
+    {
+        if (!string.Equals(Environment.GetEnvironmentVariable("HUB_RUN_OPENCODE_SHIM_TESTS"), "1", StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        var artifactProvider = CreateArtifactProvider();
+        var artifacts = artifactProvider.ResolveAndValidate();
+        Assert.True(File.Exists(artifacts.BunExe), "The pinned runtime executable was not resolved.");
+        Assert.True(File.Exists(artifacts.PipeShimJs), "The pinned pipe shim was not resolved.");
+
+        using var llm = new MockOpenAiServer();
+        await using var host = new OpenCodeBrokerHost(
+            artifactProvider,
+            new DefaultOpenCodeBrokerSessionFactory(new OpenCodeBrokerRuntimeOptions
+            {
+                MockLlmPort = llm.Port,
+                HandshakeTimeout = TimeSpan.FromSeconds(20),
+                ShutdownTimeout = TimeSpan.FromSeconds(12),
+            }),
+            new StructuredOpenCodeUserBindingIssuer(),
+            Environment.UserName);
+
+        Assert.True(
+            host.TryValidateBindingEvidence(
+                new OpenCodeUserBindingEvidence(9142, "opencode-host-test", 7),
+                out var binding,
+                out var evidenceError),
+            "Binding evidence was rejected: " + evidenceError);
+        using var bindTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        var bindResult = await host.BindAsync(binding!, bindTimeout.Token);
+        Assert.True(bindResult.IsSuccess, $"Bind failed: {bindResult.ErrorCode} {bindResult.ErrorMessage}");
+        Assert.Equal(OpenCodeBrokerHostState.Running, host.State);
+        Assert.Equal(binding, host.Binding);
+        var workingDirectory = bindResult.WorkingDirectory;
+        Assert.False(string.IsNullOrWhiteSpace(workingDirectory));
+        Assert.Equal(workingDirectory, host.WorkingDirectory);
+        Assert.True(Path.IsPathFullyQualified(workingDirectory!));
+        Assert.Equal("project", Path.GetFileName(workingDirectory));
+        Assert.True(Directory.Exists(workingDirectory), "The isolated working directory does not exist while the host is running.");
+        var profileDirectory = Path.GetFullPath(Path.Combine(workingDirectory!, "..", ".."));
+
+        var validationOptions = new OpenCodeRelayValidationOptions
+        {
+            ApprovedAgents = new HashSet<string>(StringComparer.Ordinal) { "build", "plan" },
+            ApprovedModels = new HashSet<string>(StringComparer.Ordinal) { "mock/chat" },
+        };
+
+        await using var infoStream = StartValidatedRequest(host, validationOptions, workingDirectory!, "GET", "/api/info");
+        var infoMetadata = await infoStream.ResponseStart.WaitAsync(TimeSpan.FromSeconds(10));
+        var infoBody = await ReadResponseBody(infoStream);
+        Assert.Equal(200, infoMetadata.Status);
+        Assert.Contains("2.4.2", Encoding.UTF8.GetString(infoBody), StringComparison.Ordinal);
+
+        await using var eventStream = StartValidatedRequest(host, validationOptions, workingDirectory!, "GET", "/api/event");
+        var eventMetadata = await eventStream.ResponseStart.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Equal(200, eventMetadata.Status);
+        Assert.Contains(
+            "text/event-stream",
+            eventMetadata.Headers.FirstOrDefault(header => string.Equals(header.Key, "content-type", StringComparison.OrdinalIgnoreCase)).Value,
+            StringComparison.OrdinalIgnoreCase);
+        using var firstEventTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var firstEventChunk = await eventStream.Body.ReadAsync(firstEventTimeout.Token);
+        var eventText = new StringBuilder(Encoding.UTF8.GetString(firstEventChunk));
+        Assert.Contains("server.connected", eventText.ToString(), StringComparison.Ordinal);
+        var eventReader = Task.Run(async () =>
+        {
+            try
+            {
+                await foreach (var chunk in eventStream.Body.ReadAllAsync(CancellationToken.None))
+                {
+                    eventText.Append(Encoding.UTF8.GetString(chunk));
+                }
+            }
+            catch (OperationCanceledException)
+            {
+            }
+        });
+
+        var createBody = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new
+        {
+            title = "host-composition-test",
+            model = new { providerID = "mock", id = "chat" },
+        }));
+        await using var createStream = StartValidatedRequest(host, validationOptions, workingDirectory!, "POST", "/api/session", createBody);
+        var createMetadata = await createStream.ResponseStart.WaitAsync(TimeSpan.FromSeconds(10));
+        var createdBody = await ReadResponseBody(createStream);
+        Assert.True(
+            createMetadata.Status is 200 or 201,
+            "Unexpected session create status " + createMetadata.Status + ": " + Encoding.UTF8.GetString(createdBody));
+        using var createdDocument = JsonDocument.Parse(createdBody);
+        var sessionId = createdDocument.RootElement.GetProperty("data").GetProperty("id").GetString();
+        Assert.True(OpenCodeRelayRequestValidator.IsValidSessionId(sessionId), "Create-session response did not contain a valid session id.");
+        host.RegisterCreatedSession(BridgeInstanceId, sessionId!);
+
+        var providerText = string.Empty;
+        var modelText = string.Empty;
+        var sawMock = false;
+        for (var attempt = 0; attempt < 30 && !sawMock; attempt++)
+        {
+            var locationQuery = "?location%5Bdirectory%5D=" + Uri.EscapeDataString(workingDirectory!);
+            await using var providersStream = StartValidatedRequest(host, validationOptions, workingDirectory!, "GET", "/api/provider" + locationQuery);
+            providerText = Encoding.UTF8.GetString(await ReadResponseBody(providersStream));
+            await using var modelsStream = StartValidatedRequest(host, validationOptions, workingDirectory!, "GET", "/api/model" + locationQuery);
+            modelText = Encoding.UTF8.GetString(await ReadResponseBody(modelsStream));
+            sawMock = HasActiveMockProviderAndChatModel(providerText, modelText);
+            if (!sawMock)
+            {
+                await Task.Delay(500);
+            }
+        }
+
+        Assert.True(sawMock, "The mock provider/model did not activate. providers=" + providerText + " models=" + modelText);
+
+        var promptBody = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new { text = "ping" }));
+        await using var promptStream = StartValidatedRequest(
+            host,
+            validationOptions,
+            workingDirectory!,
+            "POST",
+            $"/api/session/{sessionId}/prompt",
+            promptBody);
+        var promptMetadata = await promptStream.ResponseStart.WaitAsync(TimeSpan.FromSeconds(10));
+        _ = await ReadResponseBody(promptStream);
+        Assert.Equal(200, promptMetadata.Status);
+
+        await llm.FirstChatRequest.Task.WaitAsync(TimeSpan.FromSeconds(15));
+        await using var waitStream = StartValidatedRequest(
+            host,
+            validationOptions,
+            workingDirectory!,
+            "POST",
+            $"/api/experimental/session/{sessionId}/wait");
+        var waitMetadata = await waitStream.ResponseStart.WaitAsync(TimeSpan.FromSeconds(20));
+        _ = await ReadResponseBody(waitStream);
+        Assert.Equal(204, waitMetadata.Status);
+
+        await using var messagesStream = StartValidatedRequest(
+            host,
+            validationOptions,
+            workingDirectory!,
+            "GET",
+            $"/api/session/{sessionId}/message");
+        var messagesMetadata = await messagesStream.ResponseStart.WaitAsync(TimeSpan.FromSeconds(10));
+        var messagesBody = await ReadResponseBody(messagesStream);
+        Assert.Equal(200, messagesMetadata.Status);
+        Assert.Contains("mock-ok", Encoding.UTF8.GetString(messagesBody), StringComparison.Ordinal);
+        var chatRequests = llm.ChatRequestSnapshot();
+        Assert.True(
+            chatRequests.Any(body =>
+                body.StartsWith("POST /v1/chat/completions ", StringComparison.Ordinal)
+                && body.Contains("\"ping\"", StringComparison.Ordinal)
+                && body.Contains("\"stream\":true", StringComparison.Ordinal)),
+            "The mock LLM did not observe a streaming ping chat completion. requests=" + string.Join("\n---\n", chatRequests));
+
+        eventStream.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => eventStream.Completion);
+        await eventReader.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Contains("server.connected", eventText.ToString(), StringComparison.Ordinal);
+
+        await host.CloseAsync();
+        Assert.Equal(OpenCodeBrokerHostState.Unbound, host.State);
+        Assert.Null(host.WorkingDirectory);
+        Assert.False(Directory.Exists(workingDirectory!), "The isolated working directory still exists after CloseAsync: " + workingDirectory);
+        Assert.False(Directory.Exists(profileDirectory), "The AppContainer profile directory still exists after CloseAsync: " + profileDirectory);
+        await host.RevokeAsync();
+        Assert.Null(host.Binding);
+        await host.DisposeAsync();
+        Assert.Equal(OpenCodeBrokerHostState.Disposed, host.State);
+    }
+
+    private static OpenCodeApiStream StartValidatedRequest(
+        IOpenCodeBrokerHost host,
+        OpenCodeRelayValidationOptions validationOptions,
+        string workingDirectory,
+        string method,
+        string path,
+        byte[]? body = null)
+    {
+        IReadOnlyList<KeyValuePair<string, string>> headers = body is null
+            ? Array.Empty<KeyValuePair<string, string>>()
+            : [new KeyValuePair<string, string>("content-type", "application/json")];
+        Assert.True(
+            OpenCodeRelayRequestValidator.TryValidate(
+                method,
+                path,
+                headers,
+                body,
+                workingDirectory,
+                validationOptions,
+                out var validated,
+                out var rejection),
+            $"Relay validation failed for {method} {path}: {rejection?.Code} {rejection?.Message}");
+        using var startTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        Assert.True(
+            host.TryStartApiRequest(
+                BridgeInstanceId,
+                validated!,
+                startTimeout.Token,
+                out var stream,
+                out var errorCode,
+                out var errorMessage),
+            $"Host rejected {method} {path}: {errorCode} {errorMessage}");
+        Assert.NotNull(stream);
+        return stream!;
+    }
+
+    private static async Task<byte[]> ReadResponseBody(OpenCodeApiStream stream)
+    {
+        var body = new MemoryStream();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        await foreach (var chunk in stream.Body.ReadAllAsync(timeout.Token))
+        {
+            body.Write(chunk);
+        }
+
+        await stream.Completion.WaitAsync(TimeSpan.FromSeconds(10));
+        return body.ToArray();
+    }
+
+    private static bool HasActiveMockProviderAndChatModel(string providerJson, string modelJson)
+    {
+        using var providers = JsonDocument.Parse(providerJson);
+        using var models = JsonDocument.Parse(modelJson);
+        var hasProvider = providers.RootElement.GetProperty("data").EnumerateArray().Any(provider =>
+            provider.GetProperty("id").GetString() == "mock"
+            && provider.GetProperty("activation").GetString() != "disabled");
+        var hasModel = models.RootElement.GetProperty("data").EnumerateArray().Any(model =>
+            model.GetProperty("providerID").GetString() == "mock"
+            && model.GetProperty("modelID").GetString() == "chat"
+            && model.GetProperty("enabled").GetBoolean());
+        return hasProvider && hasModel;
+    }
+
+    private static IOpenCodeRuntimeArtifactProvider CreateArtifactProvider()
+    {
+        var repositoryRoot = FindRepositoryRoot();
+        var artifactRoot = Environment.GetEnvironmentVariable("HUB_OPENCODE_ARTIFACT_ROOT");
+        if (string.IsNullOrWhiteSpace(artifactRoot))
+        {
+            artifactRoot = Path.Combine(repositoryRoot, "artifacts", "opencode");
+        }
+        else if (!Path.IsPathRooted(artifactRoot))
+        {
+            artifactRoot = Path.GetFullPath(Path.Combine(repositoryRoot, artifactRoot));
+        }
+
+        return OpenCodeRuntimeArtifactProvider.ForDevelopmentOrTest(
+            artifactRoot,
+            Path.Combine(repositoryRoot, "desktop", "opencode-shim", "artifact-manifest.json"));
+    }
+
+    private static string FindRepositoryRoot()
+    {
+        var directory = new DirectoryInfo(AppContext.BaseDirectory);
+        while (directory is not null)
+        {
+            if (File.Exists(Path.Combine(directory.FullName, "desktop", "Hub.Desktop.sln")))
+            {
+                return directory.FullName;
+            }
+
+            directory = directory.Parent;
+        }
+
+        throw new InvalidOperationException("Could not locate the repository root for OpenCode artifact discovery.");
+    }
+
+    private sealed class MockOpenAiServer : IDisposable
+    {
+        private readonly TcpListener _listener;
+        private readonly Task _acceptLoop;
+        private readonly CancellationTokenSource _stop = new();
+        private readonly List<TcpClient> _clients = [];
+        private readonly object _clientSync = new();
+
+        public MockOpenAiServer()
+        {
+            _listener = new TcpListener(IPAddress.Loopback, 0);
+            _listener.Start();
+            Port = ((IPEndPoint)_listener.LocalEndpoint).Port;
+            _acceptLoop = Task.Run(AcceptLoopAsync);
+        }
+
+        public int Port { get; }
+        public TaskCompletionSource FirstChatRequest { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private List<string> ChatRequests { get; } = [];
+
+        public string[] ChatRequestSnapshot()
+        {
+            lock (_clientSync)
+            {
+                return ChatRequests.ToArray();
+            }
+        }
+
+        private async Task AcceptLoopAsync()
+        {
+            try
+            {
+                while (!_stop.IsCancellationRequested)
+                {
+                    var client = await _listener.AcceptTcpClientAsync(_stop.Token).ConfigureAwait(false);
+                    lock (_clientSync)
+                    {
+                        _clients.Add(client);
+                    }
+
+                    _ = Task.Run(() => HandleClientAsync(client));
+                }
+            }
+            catch (OperationCanceledException)
+            {
+            }
+            catch (ObjectDisposedException)
+            {
+            }
+            catch (SocketException)
+            {
+            }
+        }
+
+        private async Task HandleClientAsync(TcpClient client)
+        {
+            try
+            {
+                using (client)
+                {
+                    var stream = client.GetStream();
+                    var headerBytes = new MemoryStream();
+                    var one = new byte[1];
+                    var matched = 0;
+                    while (matched < 4 && headerBytes.Length < 64 * 1024)
+                    {
+                        var read = await stream.ReadAsync(one.AsMemory(0, 1)).ConfigureAwait(false);
+                        if (read == 0)
+                        {
+                            return;
+                        }
+
+                        headerBytes.WriteByte(one[0]);
+                        var expected = "\r\n\r\n"[matched];
+                        matched = one[0] == expected ? matched + 1 : one[0] == '\r' ? 1 : 0;
+                    }
+
+                    var headers = Encoding.ASCII.GetString(headerBytes.ToArray());
+                    var contentLength = 0;
+                    foreach (var line in headers.Split("\r\n", StringSplitOptions.RemoveEmptyEntries))
+                    {
+                        if (line.StartsWith("content-length:", StringComparison.OrdinalIgnoreCase))
+                        {
+                            contentLength = int.Parse(line[(line.IndexOf(':') + 1)..].Trim(), System.Globalization.CultureInfo.InvariantCulture);
+                        }
+                    }
+
+                    var body = new byte[contentLength];
+                    var offset = 0;
+                    while (offset < body.Length)
+                    {
+                        var read = await stream.ReadAsync(body.AsMemory(offset, body.Length - offset)).ConfigureAwait(false);
+                        if (read == 0)
+                        {
+                            return;
+                        }
+
+                        offset += read;
+                    }
+
+                    var bodyText = Encoding.UTF8.GetString(body);
+                    var requestLine = headers.Split("\r\n", StringSplitOptions.RemoveEmptyEntries).FirstOrDefault() ?? string.Empty;
+                    lock (_clientSync)
+                    {
+                        ChatRequests.Add(requestLine + "\n" + bodyText);
+                    }
+
+                    FirstChatRequest.TrySetResult();
+                    await WriteIncrementalSseResponse(stream).ConfigureAwait(false);
+                }
+            }
+            catch (IOException)
+            {
+            }
+            catch (SocketException)
+            {
+            }
+            catch (ObjectDisposedException)
+            {
+            }
+        }
+
+        private static async Task WriteIncrementalSseResponse(NetworkStream stream)
+        {
+            var headers = Encoding.ASCII.GetBytes("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n");
+            await stream.WriteAsync(headers).ConfigureAwait(false);
+            await stream.FlushAsync().ConfigureAwait(false);
+            var chunks = new[]
+            {
+                "data: {\"id\":\"chatcmpl-mock\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"chat\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"mock-\"}}]}\n\n",
+                "data: {\"id\":\"chatcmpl-mock\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"chat\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"ok\"}}]}\n\n",
+                "data: {\"id\":\"chatcmpl-mock\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"chat\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":1,\"completion_tokens\":2,\"total_tokens\":3}}\n\n",
+                "data: [DONE]\n\n",
+            };
+            for (var index = 0; index < chunks.Length; index++)
+            {
+                await stream.WriteAsync(Encoding.UTF8.GetBytes(chunks[index])).ConfigureAwait(false);
+                await stream.FlushAsync().ConfigureAwait(false);
+                if (index + 1 < chunks.Length)
+                {
+                    await Task.Delay(25).ConfigureAwait(false);
+                }
+            }
+        }
+
+        public void Dispose()
+        {
+            _stop.Cancel();
+            try { _listener.Stop(); } catch { }
+            lock (_clientSync)
+            {
+                foreach (var client in _clients)
+                {
+                    try { client.Dispose(); } catch { }
+                }
+            }
+
+            try { _acceptLoop.Wait(TimeSpan.FromSeconds(1)); } catch { }
+            _stop.Dispose();
+        }
+    }
+}

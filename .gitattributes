@@ -1,1 +1,2 @@
 desktop/opencode-shim/upstream-patches/**/*.patch text eol=lf
+desktop/opencode-gui/upstream-patches/**/*.patch text eol=lf

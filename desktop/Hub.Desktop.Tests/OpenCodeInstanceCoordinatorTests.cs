@@ -1,0 +1,326 @@
+using System.Threading.Channels;
+using Hub.AgentIsolation;
+using Hub.Desktop.Interop;
+using Hub.Desktop.OpenCode;
+using Xunit;
+
+namespace Hub.Desktop.Tests;
+
+public sealed class OpenCodeInstanceCoordinatorTests
+{
+    private const string WorkingDirectory = @"C:\Users\Test\AppData\Local\Packages\HubIT.OC1.test\workspace\project";
+    private static readonly string InstanceA = new string('a', 32);
+    private static readonly string InstanceB = new string('b', 32);
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task StaleLifecycleEndIsAcknowledgedAsNoopAndDoesNotCloseCurrentRuntime(bool revoke)
+    {
+        var host = new FakeBrokerHost();
+        var posts = new List<string>();
+        using var coordinator = CreateCoordinator(host, posts);
+
+        await coordinator.DispatchAsync(Open(InstanceA));
+        await coordinator.DispatchAsync(Open(InstanceB, requestId: "open-b"));
+        await coordinator.DispatchAsync(LifecycleEnd(InstanceA, revoke));
+
+        Assert.Equal(2, host.BindCalls);
+        Assert.Equal(0, host.CloseCalls);
+        Assert.Equal(0, host.RevokeCalls);
+        Assert.True(HasPost(posts, revoke ? "opencode.revokeResult" : "opencode.closeResult", revoke ? "revoke-a" : "close-a", "status", "stale"));
+    }
+
+    [Fact]
+    public async Task ReplacementOpenOverlappingOldCloseWinsByEnqueueOrder()
+    {
+        var host = new FakeBrokerHost();
+        var posts = new List<string>();
+        using var coordinator = CreateCoordinator(host, posts);
+        await coordinator.DispatchAsync(Open(InstanceA));
+
+        var bindGate = new TaskCompletionSource<OpenCodeBrokerBindResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        host.BindHandler = _ => bindGate.Task;
+        var openReplacement = coordinator.DispatchAsync(Open(InstanceB, requestId: "open-b"));
+        var staleClose = coordinator.DispatchAsync(Close(InstanceA));
+
+        Assert.False(staleClose.IsCompleted);
+        bindGate.SetResult(OpenCodeBrokerBindResult.Success(WorkingDirectory));
+        await Task.WhenAll(openReplacement, staleClose).WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.Equal(0, host.CloseCalls);
+        Assert.True(HasPost(posts, "opencode.closeResult", "close-a", "status", "stale"));
+    }
+
+    [Fact]
+    public async Task CloseOverlappingReplacementOpenCompletesBeforeTheNewBind()
+    {
+        var host = new FakeBrokerHost();
+        var posts = new List<string>();
+        using var coordinator = CreateCoordinator(host, posts);
+        await coordinator.DispatchAsync(Open(InstanceA));
+
+        var closeGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        host.CloseHandler = () => closeGate.Task;
+        var close = coordinator.DispatchAsync(Close(InstanceA));
+        var openReplacement = coordinator.DispatchAsync(Open(InstanceB, requestId: "open-b"));
+
+        Assert.False(openReplacement.IsCompleted);
+        closeGate.SetResult();
+        await Task.WhenAll(close, openReplacement).WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.Equal(1, host.CloseCalls);
+        Assert.Equal(2, host.BindCalls);
+        await coordinator.DispatchAsync(Api(InstanceB, "req-info"));
+        Assert.Single(host.StartedStreams);
+    }
+
+    [Fact]
+    public async Task WrongInstanceApiRequestIsRejectedBeforeBrokerStart()
+    {
+        var host = new FakeBrokerHost();
+        var posts = new List<string>();
+        using var coordinator = CreateCoordinator(host, posts);
+        await coordinator.DispatchAsync(Open(InstanceA));
+
+        await coordinator.DispatchAsync(Api(InstanceB, "req-foreign"));
+
+        Assert.Empty(host.StartedStreams);
+        Assert.True(HasPost(posts, "opencode.error", "req-foreign", "code", "stale-instance"));
+    }
+
+    [Fact]
+    public async Task UserGenerationChangeInvalidatesPriorInstanceAndCancelsCapturedRequests()
+    {
+        var host = new FakeBrokerHost();
+        var posts = new List<string>();
+        using var coordinator = CreateCoordinator(host, posts);
+        await coordinator.DispatchAsync(Open(InstanceA, generation: 1));
+        await coordinator.DispatchAsync(Api(InstanceA, "req-old"));
+        var oldStream = Assert.Single(host.StartedStreams);
+
+        await coordinator.DispatchAsync(Open(InstanceB, requestId: "open-b", generation: 2));
+
+        Assert.Equal(1, oldStream.CancelCount);
+        Assert.Equal(2, host.Binding!.SessionGeneration);
+
+        await coordinator.DispatchAsync(Api(InstanceA, "req-old-2"));
+        Assert.Single(host.StartedStreams);
+        Assert.True(HasPost(posts, "opencode.error", "req-old-2", "code", "stale-instance"));
+    }
+
+    [Fact]
+    public async Task CancelAppliesOnlyToTheMatchingInstance()
+    {
+        var host = new FakeBrokerHost();
+        var posts = new List<string>();
+        using var coordinator = CreateCoordinator(host, posts);
+        await coordinator.DispatchAsync(Open(InstanceA));
+        await coordinator.DispatchAsync(Api(InstanceA, "req-active"));
+        var stream = Assert.Single(host.StartedStreams);
+
+        await coordinator.DispatchAsync(Cancel(InstanceB, "cancel-wrong", "req-active"));
+        Assert.Equal(0, stream.CancelCount);
+        Assert.True(HasPost(posts, "opencode.error", "cancel-wrong", "code", "stale-instance"));
+
+        await coordinator.DispatchAsync(Cancel(InstanceA, "cancel-right", "req-active"));
+        Assert.Equal(1, stream.CancelCount);
+        Assert.True(HasPost(posts, "opencode.cancelResult", "cancel-right", "status", "accepted"));
+    }
+
+    [Fact]
+    public async Task DisposeCancelsCapturedRequestsAndPreventsNewLifecycleWork()
+    {
+        var host = new FakeBrokerHost();
+        var posts = new List<string>();
+        var coordinator = CreateCoordinator(host, posts);
+        await coordinator.DispatchAsync(Open(InstanceA));
+        await coordinator.DispatchAsync(Api(InstanceA, "req-active"));
+        var stream = Assert.Single(host.StartedStreams);
+
+        coordinator.Dispose();
+        Assert.Equal(1, stream.CancelCount);
+
+        await coordinator.DispatchAsync(Api(InstanceA, "req-after-dispose"));
+        await coordinator.DispatchAsync(Close(InstanceA));
+        Assert.Single(host.StartedStreams);
+        Assert.Equal(0, host.CloseCalls);
+    }
+
+    private static OpenCodeInstanceCoordinator CreateCoordinator(FakeBrokerHost host, List<string> posts) =>
+        new(host, new OpenCodeRelayValidationOptions(), posts.Add);
+
+    private static DesktopInboundMessage Open(string instanceId, string requestId = "open-a", long generation = 1) =>
+        new(
+            DesktopInboundMessageType.OpenCodeOpen,
+            OpenCodeBind: new OpenCodeBindCommand(requestId, instanceId, 7, "hub-user", generation),
+            RequestId: requestId);
+
+    private static DesktopInboundMessage Close(string instanceId, string requestId = "close-a") =>
+        LifecycleEnd(instanceId, revoke: false, requestId);
+
+    private static DesktopInboundMessage LifecycleEnd(string instanceId, bool revoke, string? requestId = null)
+    {
+        var effectiveRequestId = requestId ?? (revoke ? "revoke-a" : "close-a");
+        return new DesktopInboundMessage(
+            revoke ? DesktopInboundMessageType.OpenCodeRevoke : DesktopInboundMessageType.OpenCodeClose,
+            OpenCodeLifecycle: new OpenCodeLifecycleCommand(effectiveRequestId, instanceId),
+            RequestId: effectiveRequestId);
+    }
+
+    private static DesktopInboundMessage Api(string instanceId, string requestId) =>
+        new(
+            DesktopInboundMessageType.OpenCodeApiRequest,
+            OpenCodeApi: new OpenCodeApiRequestCommand(
+                requestId,
+                instanceId,
+                "GET",
+                "/api/info",
+                Array.Empty<KeyValuePair<string, string>>(),
+                null),
+            RequestId: requestId);
+
+    private static DesktopInboundMessage Cancel(string instanceId, string requestId, string targetRequestId) =>
+        new(
+            DesktopInboundMessageType.OpenCodeCancel,
+            OpenCodeCancel: new OpenCodeCancelCommand(requestId, instanceId, targetRequestId),
+            RequestId: requestId);
+
+    private static bool HasPost(List<string> posts, string type, string requestId, string property, string expected)
+    {
+        foreach (var json in posts)
+        {
+            using var document = System.Text.Json.JsonDocument.Parse(json);
+            var root = document.RootElement;
+            if (root.GetProperty("type").GetString() == type
+                && root.GetProperty("requestId").GetString() == requestId
+                && root.TryGetProperty(property, out var value)
+                && value.GetString() == expected)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private sealed class FakeBrokerHost : IOpenCodeBrokerHost
+    {
+        public OpenCodeBrokerHostState State { get; private set; } = OpenCodeBrokerHostState.Unbound;
+        public OpenCodeUserBinding? Binding { get; private set; }
+        public string? WorkingDirectory { get; private set; }
+        public int BindCalls { get; private set; }
+        public int CloseCalls { get; private set; }
+        public int RevokeCalls { get; private set; }
+        public Func<OpenCodeUserBinding, Task<OpenCodeBrokerBindResult>>? BindHandler { get; set; }
+        public Func<Task>? CloseHandler { get; set; }
+        public List<ControlledStream> StartedStreams { get; } = [];
+
+        public bool TryValidateBindingEvidence(OpenCodeUserBindingEvidence evidence, out OpenCodeUserBinding? binding, out string? errorCode)
+        {
+            binding = new OpenCodeUserBinding(evidence.HubUserId, evidence.HubUsername, evidence.SessionGeneration, "windows-user");
+            errorCode = null;
+            return true;
+        }
+
+        public async Task<OpenCodeBrokerBindResult> BindAsync(OpenCodeUserBinding binding, CancellationToken cancellationToken = default)
+        {
+            BindCalls++;
+            if (BindHandler is not null)
+            {
+                var handled = await BindHandler(binding);
+                if (handled.IsSuccess)
+                {
+                    Binding = binding;
+                    State = OpenCodeBrokerHostState.Running;
+                    WorkingDirectory = OpenCodeInstanceCoordinatorTests.WorkingDirectory;
+                }
+                return handled;
+            }
+
+            Binding = binding;
+            State = OpenCodeBrokerHostState.Running;
+            WorkingDirectory = OpenCodeInstanceCoordinatorTests.WorkingDirectory;
+            return OpenCodeBrokerBindResult.Success(OpenCodeInstanceCoordinatorTests.WorkingDirectory);
+        }
+
+        public async Task CloseAsync(CancellationToken cancellationToken = default)
+        {
+            CloseCalls++;
+            if (CloseHandler is not null)
+            {
+                await CloseHandler();
+            }
+
+            State = OpenCodeBrokerHostState.Unbound;
+            WorkingDirectory = null;
+        }
+
+        public Task RevokeAsync(CancellationToken cancellationToken = default)
+        {
+            RevokeCalls++;
+            Binding = null;
+            State = OpenCodeBrokerHostState.Unbound;
+            WorkingDirectory = null;
+            return Task.CompletedTask;
+        }
+
+        public bool TryStartApiRequest(
+            string bridgeInstanceId,
+            OpenCodeValidatedApiRequest request,
+            CancellationToken cancellationToken,
+            out OpenCodeApiStream? stream,
+            out string? errorCode,
+            out string? errorMessage)
+        {
+            var controlled = new ControlledStream(bridgeInstanceId);
+            StartedStreams.Add(controlled);
+            stream = controlled.Stream;
+            errorCode = null;
+            errorMessage = null;
+            return true;
+        }
+
+        public void RegisterCreatedSession(string bridgeInstanceId, string sessionId)
+        {
+        }
+
+        public void ForgetSession(string bridgeInstanceId, string sessionId)
+        {
+        }
+
+        public ValueTask DisposeAsync()
+        {
+            State = OpenCodeBrokerHostState.Disposed;
+            return ValueTask.CompletedTask;
+        }
+    }
+
+    private sealed class ControlledStream
+    {
+        private readonly TaskCompletionSource<OpenCodeApiResponseMetadata> _responseStart = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly TaskCompletionSource _completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public ControlledStream(string instanceId)
+        {
+            InstanceId = instanceId;
+            var body = Channel.CreateUnbounded<byte[]>();
+            Stream = new OpenCodeApiStream(
+                1,
+                _responseStart.Task,
+                body.Reader,
+                _completion.Task,
+                () =>
+                {
+                    CancelCount++;
+                    _responseStart.TrySetCanceled();
+                    _completion.TrySetCanceled();
+                    body.Writer.TryComplete();
+                });
+        }
+
+        public string InstanceId { get; }
+        public OpenCodeApiStream Stream { get; }
+        public int CancelCount { get; private set; }
+    }
+}

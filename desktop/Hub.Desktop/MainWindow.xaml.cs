@@ -20,6 +20,7 @@ using Hub.Desktop.Interop;
 using Hub.Desktop.Lifecycle;
 using Hub.Desktop.Native.Api;
 using Hub.Desktop.Notifications;
+using Hub.Desktop.OpenCode;
 using Hub.Desktop.Printing;
 using Hub.Desktop.Remote;
 using Hub.Desktop.Security;
@@ -1371,7 +1372,10 @@ public partial class MainWindow : Window, IDesktopHubWindow, IDesktopGlobalActio
             _notifications,
             Environment.UserName,
             new DesktopVncHandlerProbe(),
-            _options.BaseUri);
+            _options.BaseUri,
+            workspaceChrome: false,
+            openCodeBrokerHost: CreateOpenCodeBrokerHost(),
+            openCodeValidation: CreateOpenCodeRelayValidationOptions());
         _desktopBridge.Ready += DesktopBridge_Ready;
         _desktopBridge.ThemeChanged += DesktopBridge_ThemeChanged;
         _desktopBridge.OpenDownloadedFileRequested += DesktopBridge_OpenDownloadedFileRequested;
@@ -1817,6 +1821,48 @@ public partial class MainWindow : Window, IDesktopHubWindow, IDesktopGlobalActio
     private void WindowManager_MailComposeSent(object? sender, EventArgs e)
     {
         _desktopBridge?.TryPostMailComposeWindowCompleted();
+    }
+
+    private static IOpenCodeBrokerHost CreateOpenCodeBrokerHost()
+    {
+        var developmentEnabled = string.Equals(
+            Environment.GetEnvironmentVariable("HUB_DESKTOP_ENABLE_OPENCODE_DEV"),
+            "1",
+            StringComparison.Ordinal);
+        var artifactProvider = developmentEnabled
+            ? OpenCodeRuntimeArtifactProvider.TryCreateDevelopmentFromEnvironment()
+                ?? OpenCodeRuntimeArtifactProvider.ForProductionLayout(AppContext.BaseDirectory)
+            : OpenCodeRuntimeArtifactProvider.ForProductionLayout(AppContext.BaseDirectory);
+        int? mockPort = null;
+        if (developmentEnabled
+            && int.TryParse(Environment.GetEnvironmentVariable("HUB_DESKTOP_OPENCODE_MOCK_PORT"), out var parsedMockPort)
+            && parsedMockPort is >= 1 and <= 65535)
+        {
+            // This object is constructed only behind HUB_DESKTOP_ENABLE_OPENCODE_DEV=1.
+            mockPort = parsedMockPort;
+        }
+
+        return new OpenCodeBrokerHost(
+            artifactProvider,
+            new DefaultOpenCodeBrokerSessionFactory(new OpenCodeBrokerRuntimeOptions { MockLlmPort = mockPort }),
+            new StructuredOpenCodeUserBindingIssuer(),
+            Environment.UserName);
+    }
+
+    private static OpenCodeRelayValidationOptions CreateOpenCodeRelayValidationOptions()
+    {
+        var approvedModels = new HashSet<string>(StringComparer.Ordinal);
+        if (string.Equals(Environment.GetEnvironmentVariable("HUB_DESKTOP_ENABLE_OPENCODE_DEV"), "1", StringComparison.Ordinal)
+            && !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("HUB_DESKTOP_OPENCODE_MOCK_PORT")))
+        {
+            approvedModels.Add("mock/chat");
+        }
+
+        return new OpenCodeRelayValidationOptions
+        {
+            ApprovedAgents = new HashSet<string>(StringComparer.Ordinal) { "build", "plan" },
+            ApprovedModels = approvedModels,
+        };
     }
 
     private void Core_DownloadStarting(object? sender, CoreWebView2DownloadStartingEventArgs e)

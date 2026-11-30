@@ -11,6 +11,7 @@ import en from "@/runtime/i18n/en"
 import zh from "@/runtime/i18n/zh"
 import { ServerConnection } from "@/runtime/server/registry"
 import pkg from "../package.json"
+import { announceHubTransportMode, createHubBridgeFetch, HUB_SERVER_URL } from "./hub-bridge"
 import { createHubMockFetch } from "./hub-mock"
 
 const getLocale = () => {
@@ -38,10 +39,16 @@ if (!(root instanceof HTMLElement) && import.meta.env.DEV) {
   throw new Error(getRootNotFoundError())
 }
 
+const hubQuery = new URLSearchParams(window.location.search)
+const transportMode = hubQuery.get("hubTransport") === "mock" ? "mock" : "bridge"
+const hubBridgeToken = hubQuery.get("hubBridgeToken") ?? ""
+
+if (transportMode === "mock") announceHubTransportMode("mock", hubBridgeToken)
+
 const platform: Platform = {
   platform: "web",
   version: import.meta.env.VITE_OPENCODE_VERSION ?? pkg.version,
-  fetch: createHubMockFetch(),
+  fetch: transportMode === "mock" ? createHubMockFetch() : createHubBridgeFetch({ token: hubBridgeToken }),
   storage: () => hubMemoryStorage,
   openExternal(value) {
     if (!URL.canParse(value)) return
@@ -57,9 +64,9 @@ const platform: Platform = {
 const server: ServerConnection.Http = {
   type: "http",
   authToken: false,
-  displayName: "HUB mock server",
+  displayName: transportMode === "mock" ? "HUB mock server" : "HUB local runtime bridge",
   http: {
-    url: "https://hub-opencode.local/",
+    url: HUB_SERVER_URL,
   },
 }
 

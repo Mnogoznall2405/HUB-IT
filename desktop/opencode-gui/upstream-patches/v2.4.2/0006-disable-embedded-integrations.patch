@@ -1,0 +1,38 @@
+--- a/packages/app/src/providers/catalog/integrations.ts
++++ b/packages/app/src/providers/catalog/integrations.ts
+@@ -2,29 +2,12 @@
+ import { useData } from "@/runtime/server/current"
+ import { createEffect, type Accessor } from "solid-js"
+ 
+-export function useIntegrations(directory: Accessor<string | undefined>) {
+-  const serverSDK = useServerSDK()
+-  const data = useData()
+-
+-  createEffect(() => {
+-    if (serverSDK.connection.status() !== "connected") return
+-    const value = directory()
+-    void (async () => {
+-      const ref = value ? { directory: value } : undefined
+-
+-      if (!ref) await data.location.syncInfo()
+-      await data.location.integration.sync(ref ?? data.location.default())
+-    })().catch(() => undefined)
+-  })
+-
+-  const location = () => {
+-    const value = directory()
+-
+-    return value ? { directory: value } : undefined
+-  }
+-
++export function useIntegrations(_directory: Accessor<string | undefined>) {
++  // HUB embedded disables user-managed provider integrations at the trusted broker boundary.
++  // Keep the catalog hook synchronous and empty so provider/model selection cannot re-enable
++  // the denied `/api/integration` surface indirectly.
+   return {
+-    ready: () => data.location.integration.list(location()) !== undefined,
+-    list: () => data.location.integration.list(location()) ?? [],
++    ready: () => true,
++    list: () => [],
+   }
+ }

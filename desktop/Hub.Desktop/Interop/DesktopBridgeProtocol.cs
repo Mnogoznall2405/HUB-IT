@@ -1,4 +1,4 @@
-﻿﻿﻿﻿using System.Diagnostics.CodeAnalysis;
+﻿using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using System.Text.Json;
 using Hub.Desktop.Downloads;
@@ -7,6 +7,7 @@ using Hub.Desktop.Audio;
 using Hub.Desktop.Printing;
 using Hub.Desktop.Shell;
 using Hub.Desktop.Transfers;
+using Hub.Desktop.OpenCode;
 
 namespace Hub.Desktop.Interop;
 
@@ -36,6 +37,12 @@ public enum DesktopInboundMessageType
     DiagnoseMicrophone,
     OpenMediaSettings,
     UpdateWorkspaceChrome,
+    OpenCodeOpen,
+    OpenCodeBind,
+    OpenCodeClose,
+    OpenCodeRevoke,
+    OpenCodeApiRequest,
+    OpenCodeCancel,
 }
 
 public enum DesktopThemeMode
@@ -89,6 +96,16 @@ public sealed record DesktopOpenFileDialogCommand(
     bool Multiple,
     IReadOnlyList<string> Accept,
     string? Title);
+public sealed record OpenCodeLifecycleCommand(string RequestId, string InstanceId);
+public sealed record OpenCodeBindCommand(string RequestId, string InstanceId, long HubUserId, string HubUsername, long? SessionGeneration);
+public sealed record OpenCodeApiRequestCommand(
+    string RequestId,
+    string InstanceId,
+    string Method,
+    string Path,
+    IReadOnlyList<KeyValuePair<string, string>> Headers,
+    byte[]? Body);
+public sealed record OpenCodeCancelCommand(string RequestId, string InstanceId, string TargetRequestId);
 
 public sealed record DesktopInboundMessage(
     DesktopInboundMessageType Type,
@@ -107,12 +124,19 @@ public sealed record DesktopInboundMessage(
     string? NotificationGroup = null,
     string? RequestId = null,
     DesktopMediaSettingsKind? MediaSettings = null,
-    DesktopWorkspaceChromeState? WorkspaceChrome = null);
+    DesktopWorkspaceChromeState? WorkspaceChrome = null,
+    OpenCodeLifecycleCommand? OpenCodeLifecycle = null,
+    OpenCodeBindCommand? OpenCodeBind = null,
+    OpenCodeApiRequestCommand? OpenCodeApi = null,
+    OpenCodeCancelCommand? OpenCodeCancel = null);
 
 public static class DesktopBridgeProtocol
 {
     public const int CurrentVersion = 1;
     public const int MaximumInboundMessageLength = 4096;
+    public const int MaximumOpenCodeInboundMessageLength = 96 * 1024;
+    public const int MaximumOpenCodeApiBodyBytes = 48 * 1024;
+    public const int MaximumOpenCodeResponseChunkBytes = 16 * 1024;
     public const int MaximumSystemLifecycleMessageLength = 512;
     public const int MaximumNotificationIdLength = 128;
     public const int MaximumNotificationTitleLength = 128;
@@ -180,12 +204,18 @@ public static class DesktopBridgeProtocol
     private const string MicrophoneDiagnoseMessageType = "media.microphoneDiagnose";
     private const string MicrophoneDiagnosisMessageType = "media.microphoneDiagnosis";
     private const string OpenMediaSettingsMessageType = "media.openSettings";
+    private const string OpenCodeOpenMessageType = "opencode.open";
+    private const string OpenCodeBindMessageType = "opencode.bind";
+    private const string OpenCodeCloseMessageType = "opencode.close";
+    private const string OpenCodeRevokeMessageType = "opencode.revoke";
+    private const string OpenCodeApiRequestMessageType = "opencode.apiRequest";
+    private const string OpenCodeCancelMessageType = "opencode.cancel";
 
     public static bool TryParseInbound(string? json, out DesktopInboundMessage message)
     {
         message = default!;
 
-        if (string.IsNullOrWhiteSpace(json) || json.Length > MaximumInboundMessageLength)
+        if (string.IsNullOrWhiteSpace(json) || json.Length > MaximumOpenCodeInboundMessageLength)
         {
             return false;
         }
@@ -195,7 +225,7 @@ public static class DesktopBridgeProtocol
             using var document = JsonDocument.Parse(json);
             var root = document.RootElement;
 
-            if (root.ValueKind != JsonValueKind.Object || root.GetRawText().Length > MaximumInboundMessageLength)
+            if (root.ValueKind != JsonValueKind.Object || root.GetRawText().Length > MaximumOpenCodeInboundMessageLength)
             {
                 return false;
             }
@@ -209,7 +239,7 @@ public static class DesktopBridgeProtocol
                 return false;
             }
 
-            return typeElement.GetString() switch
+            var parsed = typeElement.GetString() switch
             {
                 ReadyMessageType => TryParseReady(root, out message),
                 ShowNotificationMessageType => TryParseNotification(root, out message),
@@ -253,8 +283,15 @@ public static class DesktopBridgeProtocol
                     out message),
                 MicrophoneDiagnoseMessageType => TryParseMicrophoneDiagnose(root, out message),
                 OpenMediaSettingsMessageType => TryParseOpenMediaSettings(root, out message),
+                OpenCodeOpenMessageType => TryParseOpenCodeBind(root, DesktopInboundMessageType.OpenCodeOpen, out message),
+                OpenCodeBindMessageType => TryParseOpenCodeBind(root, DesktopInboundMessageType.OpenCodeBind, out message),
+                OpenCodeCloseMessageType => TryParseOpenCodeLifecycle(root, DesktopInboundMessageType.OpenCodeClose, out message),
+                OpenCodeRevokeMessageType => TryParseOpenCodeLifecycle(root, DesktopInboundMessageType.OpenCodeRevoke, out message),
+                OpenCodeApiRequestMessageType => TryParseOpenCodeApiRequest(root, out message),
+                OpenCodeCancelMessageType => TryParseOpenCodeCancel(root, out message),
                 _ => false,
             };
+            return parsed && (json.Length <= MaximumInboundMessageLength || typeElement.GetString()!.StartsWith("opencode.", StringComparison.Ordinal));
         }
         catch (JsonException)
         {
@@ -345,6 +382,72 @@ public static class DesktopBridgeProtocol
             capabilities,
         });
     }
+
+    public static string CreateOpenCodeResultMessage(string type, string requestId, string status, string? workingDirectory = null)
+    {
+        if (!IsValidRequestId(requestId) || status.Length is 0 or > 32)
+        {
+            throw new ArgumentException("Invalid OpenCode result.", nameof(requestId));
+        }
+
+        return JsonSerializer.Serialize(new
+        {
+            type,
+            version = CurrentVersion,
+            requestId,
+            status,
+            workingDirectory,
+        });
+    }
+
+    public static string CreateOpenCodeResponseStartMessage(
+        string requestId,
+        int status,
+        string? statusText,
+        IReadOnlyList<KeyValuePair<string, string>> headers) =>
+        JsonSerializer.Serialize(new
+        {
+            type = "opencode.responseStart",
+            version = CurrentVersion,
+            requestId,
+            status,
+            statusText,
+            headers = headers.ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.OrdinalIgnoreCase),
+        });
+
+    public static string CreateOpenCodeResponseDataMessage(string requestId, ReadOnlySpan<byte> data)
+    {
+        if (data.Length > MaximumOpenCodeResponseChunkBytes)
+        {
+            throw new ArgumentOutOfRangeException(nameof(data), "OpenCode response chunks are bounded to 16 KiB.");
+        }
+
+        return JsonSerializer.Serialize(new
+        {
+            type = "opencode.responseData",
+            version = CurrentVersion,
+            requestId,
+            dataBase64 = Convert.ToBase64String(data),
+        });
+    }
+
+    public static string CreateOpenCodeResponseEndMessage(string requestId) =>
+        JsonSerializer.Serialize(new
+        {
+            type = "opencode.responseEnd",
+            version = CurrentVersion,
+            requestId,
+        });
+
+    public static string CreateOpenCodeErrorMessage(string requestId, string code, string message) =>
+        JsonSerializer.Serialize(new
+        {
+            type = "opencode.error",
+            version = CurrentVersion,
+            requestId,
+            code = string.IsNullOrWhiteSpace(code) ? "relay-error" : code,
+            message = string.IsNullOrWhiteSpace(message) ? "The OpenCode relay request failed." : message,
+        });
 
     public static string CreateOpenCommandPaletteMessage() =>
         JsonSerializer.Serialize(new
@@ -1212,6 +1315,209 @@ public static class DesktopBridgeProtocol
         });
     }
 
+    private static bool TryParseOpenCodeLifecycle(JsonElement root, DesktopInboundMessageType type, out DesktopInboundMessage message)
+    {
+        message = default!;
+        if (!HasExactProperties(root, "type", "version", "requestId", "instanceId")
+            || !TryGetBoundedString(root, "requestId", 64, out var requestId)
+            || !TryGetBoundedString(root, "instanceId", 64, out var instanceId)
+            || !IsValidRequestId(requestId)
+            || !IsValidOpenCodeInstanceId(instanceId))
+        {
+            return false;
+        }
+
+        message = new DesktopInboundMessage(type, OpenCodeLifecycle: new OpenCodeLifecycleCommand(requestId, instanceId), RequestId: requestId);
+        return true;
+    }
+
+    private static bool TryParseOpenCodeBind(JsonElement root, DesktopInboundMessageType type, out DesktopInboundMessage message)
+    {
+        message = default!;
+        if (!HasExactProperties(root, "type", "version", "requestId", "instanceId", "user")
+            || !TryGetBoundedString(root, "requestId", 64, out var requestId)
+            || !TryGetBoundedString(root, "instanceId", 64, out var instanceId)
+            || !IsValidRequestId(requestId)
+            || !IsValidOpenCodeInstanceId(instanceId)
+            || !root.TryGetProperty("user", out var user)
+            || user.ValueKind != JsonValueKind.Object)
+        {
+            return false;
+        }
+
+        var hasGeneration = user.TryGetProperty("sessionGeneration", out var generationElement);
+        var expectedCount = hasGeneration ? 3 : 2;
+        var count = 0;
+        foreach (var property in user.EnumerateObject())
+        {
+            count++;
+            if (property.Name is not ("hubUserId" or "hubUsername" or "sessionGeneration"))
+            {
+                return false;
+            }
+        }
+
+        if (count != expectedCount
+            || !user.TryGetProperty("hubUserId", out var userIdElement)
+            || !userIdElement.TryGetInt64(out var hubUserId)
+            || hubUserId <= 0
+            || !user.TryGetProperty("hubUsername", out var usernameElement)
+            || usernameElement.ValueKind != JsonValueKind.String)
+        {
+            return false;
+        }
+
+        var username = usernameElement.GetString() ?? string.Empty;
+        long? generation = null;
+        if (hasGeneration)
+        {
+            if (generationElement.ValueKind == JsonValueKind.Null)
+            {
+                generation = null;
+            }
+            else if (generationElement.TryGetInt64(out var parsedGeneration) && parsedGeneration >= 0)
+            {
+                generation = parsedGeneration;
+            }
+            else
+            {
+                return false;
+            }
+        }
+
+        if (username.Length is 0 or > 128 || username.Any(char.IsControl))
+        {
+            return false;
+        }
+
+        message = new DesktopInboundMessage(
+            type,
+            OpenCodeBind: new OpenCodeBindCommand(requestId, instanceId, hubUserId, username, generation),
+            RequestId: requestId);
+        return true;
+    }
+
+    private static bool TryParseOpenCodeApiRequest(JsonElement root, out DesktopInboundMessage message)
+    {
+        message = default!;
+        if (!TryGetBoundedString(root, "requestId", 64, out var requestId) || !IsValidRequestId(requestId)
+            || !TryGetBoundedString(root, "instanceId", 64, out var instanceId) || !IsValidOpenCodeInstanceId(instanceId)
+            || !TryGetBoundedString(root, "method", 8, out var method)
+            || !TryGetBoundedString(root, "path", 2048, out var path))
+        {
+            return false;
+        }
+
+        var expectedCount = 6;
+        var hasHeaders = root.TryGetProperty("headers", out var headersElement);
+        var hasBody = root.TryGetProperty("bodyBase64", out var bodyElement);
+        if (hasHeaders)
+        {
+            expectedCount++;
+        }
+
+        if (hasBody)
+        {
+            expectedCount++;
+        }
+
+        var count = 0;
+        foreach (var property in root.EnumerateObject())
+        {
+            count++;
+            if (property.Name is not ("type" or "version" or "requestId" or "instanceId" or "method" or "path" or "headers" or "bodyBase64"))
+            {
+                return false;
+            }
+        }
+
+        if (count != expectedCount)
+        {
+            return false;
+        }
+
+        var headers = new List<KeyValuePair<string, string>>();
+        if (hasHeaders)
+        {
+            if (headersElement.ValueKind != JsonValueKind.Object)
+            {
+                return false;
+            }
+
+            foreach (var header in headersElement.EnumerateObject())
+            {
+                if (header.Value.ValueKind != JsonValueKind.String)
+                {
+                    return false;
+                }
+
+                headers.Add(new KeyValuePair<string, string>(header.Name, header.Value.GetString() ?? string.Empty));
+            }
+        }
+
+        byte[]? body = null;
+        if (hasBody)
+        {
+            if (bodyElement.ValueKind != JsonValueKind.String
+                || !Convert.TryFromBase64String(bodyElement.GetString() ?? string.Empty, new byte[MaximumOpenCodeApiBodyBytes], out var written))
+            {
+                var encoded = bodyElement.ValueKind == JsonValueKind.String ? bodyElement.GetString() ?? string.Empty : string.Empty;
+                try
+                {
+                    body = Convert.FromBase64String(encoded);
+                }
+                catch (FormatException)
+                {
+                    return false;
+                }
+            }
+            else
+            {
+                var encoded = bodyElement.GetString() ?? string.Empty;
+                try
+                {
+                    body = Convert.FromBase64String(encoded);
+                }
+                catch (FormatException)
+                {
+                    return false;
+                }
+            }
+
+            if (body is null || body.Length > MaximumOpenCodeApiBodyBytes)
+            {
+                return false;
+            }
+        }
+
+        message = new DesktopInboundMessage(
+            DesktopInboundMessageType.OpenCodeApiRequest,
+            OpenCodeApi: new OpenCodeApiRequestCommand(requestId, instanceId, method, path, headers, body),
+            RequestId: requestId);
+        return true;
+    }
+
+    private static bool TryParseOpenCodeCancel(JsonElement root, out DesktopInboundMessage message)
+    {
+        message = default!;
+        if (!HasExactProperties(root, "type", "version", "requestId", "instanceId", "targetRequestId")
+            || !TryGetBoundedString(root, "requestId", 64, out var requestId)
+            || !TryGetBoundedString(root, "instanceId", 64, out var instanceId)
+            || !TryGetBoundedString(root, "targetRequestId", 64, out var targetRequestId)
+            || !IsValidRequestId(requestId)
+            || !IsValidOpenCodeInstanceId(instanceId)
+            || !IsValidRequestId(targetRequestId))
+        {
+            return false;
+        }
+
+        message = new DesktopInboundMessage(
+            DesktopInboundMessageType.OpenCodeCancel,
+            OpenCodeCancel: new OpenCodeCancelCommand(requestId, instanceId, targetRequestId),
+            RequestId: requestId);
+        return true;
+    }
+
     private static bool TryParseExactCommand(
         JsonElement root,
         DesktopInboundMessageType type,
@@ -1378,6 +1684,10 @@ public static class DesktopBridgeProtocol
     private static bool IsValidRequestId(string value) =>
         value.Length is > 0 and <= 64
         && value.All(character => char.IsAsciiLetterOrDigit(character) || character is '-' or '_');
+
+    private static bool IsValidOpenCodeInstanceId(string value) =>
+        value.Length is >= 32 and <= 64
+        && value.All(character => character is >= '0' and <= '9' or >= 'a' and <= 'f');
 
     private static string FormatDownloadedFileAction(DesktopDownloadedFileAction action) =>
         action switch

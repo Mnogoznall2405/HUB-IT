@@ -1,32 +1,243 @@
-import { render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
-import { describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import AiAgent from './AiAgent';
 
-function renderPage() {
+const authState = vi.hoisted(() => ({
+  user: { id: 7, username: 'admin' },
+  loading: false,
+}));
+
+const lifecycleRequestIdMatcher = (kind) => expect.stringMatching(new RegExp(`^${kind}_[0-9a-f]{32}$`));
+
+vi.mock('../contexts/AuthContext', () => ({
+  useAuth: () => ({
+    user: authState.user,
+    loading: authState.loading,
+  }),
+}));
+
+function renderPage(entry = '/ai-agent') {
   return render(
-    <MemoryRouter initialEntries={['/ai-agent']}>
+    <MemoryRouter initialEntries={[entry]}>
       <AiAgent />
     </MemoryRouter>,
   );
 }
 
+function frameUrl(frame) {
+  return new URL(frame.getAttribute('src'), 'https://hub.test');
+}
+
+function installWebViewHost() {
+  const postMessage = vi.fn();
+  const listeners = new Set();
+  Object.defineProperty(window, 'chrome', {
+    configurable: true,
+    value: {
+      webview: {
+        postMessage,
+        addEventListener: vi.fn((type, listener) => {
+          if (type === 'message') listeners.add(listener);
+        }),
+        removeEventListener: vi.fn((type, listener) => {
+          listeners.delete(listener);
+        }),
+      },
+    },
+  });
+  return { postMessage, listeners };
+}
+
 describe('AiAgent OpenCode prototype host', () => {
-  it('embeds the generated GUI in a strictly sandboxed opaque-origin iframe', () => {
+  beforeEach(() => {
+    authState.user = { id: 7, username: 'admin' };
+    authState.loading = false;
+    delete window.chrome;
+  });
+
+  it('embeds the GUI in a strictly sandboxed opaque-origin iframe with a fresh 128-bit bridge token', () => {
     renderPage();
 
-    const frame = screen.getByTitle('OpenCode GUI prototype (mock backend)');
-    expect(frame).toHaveAttribute('src', '/opencode-gui/');
+    const frame = screen.getByTitle('OpenCode GUI prototype');
+    const url = frameUrl(frame);
+    expect(url.pathname).toBe('/opencode-gui/');
+    expect(url.searchParams.get('hubTransport')).toBe('bridge');
+    expect(url.searchParams.get('hubBridgeToken')).toMatch(/^[0-9a-f]{32}$/);
     expect(frame.getAttribute('sandbox')).toBe('allow-scripts');
     expect(frame.getAttribute('sandbox')).not.toContain('allow-same-origin');
     expect(frame).toHaveAttribute('referrerpolicy', 'no-referrer');
   });
 
-  it('states visibly that the backend is mocked and no real execution is available', () => {
+  it('reports bridge unavailability in a plain browser instead of silently falling back to mock', () => {
     renderPage();
 
-    expect(screen.getByText('AI-агент OpenCode')).toBeInTheDocument();
+    expect(screen.getByText(/Bridge локального runtime недоступен/i)).toBeInTheDocument();
+    expect(screen.getByText(/mock backend автоматически не включается/i)).toBeInTheDocument();
+    expect(screen.getByText('BRIDGE OFF')).toBeInTheDocument();
+    expect(screen.queryByText('MOCK')).not.toBeInTheDocument();
+  });
+
+  it('uses fully labelled mock transport only when mock mode is explicitly requested', () => {
+    renderPage('/ai-agent?hubTransport=mock');
+
+    const frame = screen.getByTitle('OpenCode GUI prototype');
+    expect(frameUrl(frame).searchParams.get('hubTransport')).toBe('mock');
     expect(screen.getByText(/полностью mock backend/i)).toBeInTheDocument();
     expect(screen.getByText('MOCK')).toBeInTheDocument();
+  });
+
+  it('passes exact numeric user binding evidence to the native WebView2 host', () => {
+    authState.user = { id: 7, username: 'admin', sessionGeneration: 4 };
+    const host = installWebViewHost();
+    renderPage();
+
+    const frame = screen.getByTitle('OpenCode GUI prototype');
+    const token = frameUrl(frame).searchParams.get('hubBridgeToken');
+    act(() => {
+      window.dispatchEvent(new MessageEvent('message', {
+        source: frame.contentWindow,
+        data: {
+          version: 1,
+          type: 'opencode.hello',
+          token,
+          transport: 'bridge',
+        },
+      }));
+    });
+
+    expect(host.postMessage).toHaveBeenCalledWith({
+      version: 1,
+      type: 'opencode.open',
+      requestId: lifecycleRequestIdMatcher('open'),
+      instanceId: token,
+      user: {
+        hubUserId: 7,
+        hubUsername: 'admin',
+        sessionGeneration: 4,
+      },
+    });
+    expect(host.postMessage.mock.calls[0][0]).not.toHaveProperty('token');
+  });
+
+  it('does not render persistent checkpoint chrome around the embedded GUI', () => {
+    renderPage();
+
+    expect(screen.queryByRole('button', { name: /Обновить/i })).not.toBeInTheDocument();
+    expect(screen.queryByText('AI-агент OpenCode')).not.toBeInTheDocument();
+  });
+
+  it('rotates the frame token after a same-document iframe reload', () => {
+    renderPage();
+
+    const firstFrame = screen.getByTitle('OpenCode GUI prototype');
+    const firstToken = frameUrl(firstFrame).searchParams.get('hubBridgeToken');
+    fireEvent.load(firstFrame);
+    expect(frameUrl(screen.getByTitle('OpenCode GUI prototype')).searchParams.get('hubBridgeToken')).toBe(firstToken);
+
+    fireEvent.load(firstFrame);
+    const secondToken = frameUrl(screen.getByTitle('OpenCode GUI prototype')).searchParams.get('hubBridgeToken');
+    expect(secondToken).toMatch(/^[0-9a-f]{32}$/);
+    expect(secondToken).not.toBe(firstToken);
+  });
+
+  it('revokes the old native instance exactly once on reload before the replacement instance opens', () => {
+    const host = installWebViewHost();
+    renderPage();
+
+    const firstFrame = screen.getByTitle('OpenCode GUI prototype');
+    const firstToken = frameUrl(firstFrame).searchParams.get('hubBridgeToken');
+    act(() => {
+      window.dispatchEvent(new MessageEvent('message', {
+        source: firstFrame.contentWindow,
+        data: { version: 1, type: 'opencode.hello', token: firstToken, transport: 'bridge' },
+      }));
+    });
+
+    fireEvent.load(firstFrame);
+    fireEvent.load(firstFrame);
+
+    const revokes = host.postMessage.mock.calls
+      .map(([message]) => message)
+      .filter((message) => message.type === 'opencode.revoke');
+    expect(revokes).toEqual([
+      {
+        version: 1,
+        type: 'opencode.revoke',
+        requestId: lifecycleRequestIdMatcher('revoke'),
+        instanceId: firstToken,
+      },
+    ]);
+
+    const secondFrame = screen.getByTitle('OpenCode GUI prototype');
+    const secondToken = frameUrl(secondFrame).searchParams.get('hubBridgeToken');
+    act(() => {
+      window.dispatchEvent(new MessageEvent('message', {
+        source: secondFrame.contentWindow,
+        data: { version: 1, type: 'opencode.hello', token: secondToken, transport: 'bridge' },
+      }));
+    });
+
+    const opens = host.postMessage.mock.calls
+      .map(([message]) => message)
+      .filter((message) => message.type === 'opencode.open');
+    expect(opens).toHaveLength(2);
+    expect(opens[0].instanceId).toBe(firstToken);
+    expect(opens[1].instanceId).toBe(secondToken);
+    expect(opens[0].requestId).not.toBe(opens[0].instanceId);
+    expect(opens[1].requestId).not.toBe(opens[1].instanceId);
+    expect(opens[0].requestId).not.toBe(opens[1].requestId);
+  });
+
+  it('revokes the old native instance exactly once when the user session generation changes', () => {
+    authState.user = { id: 7, username: 'admin', sessionGeneration: 1 };
+    const host = installWebViewHost();
+    const view = renderPage();
+
+    const firstFrame = screen.getByTitle('OpenCode GUI prototype');
+    const firstToken = frameUrl(firstFrame).searchParams.get('hubBridgeToken');
+    act(() => {
+      window.dispatchEvent(new MessageEvent('message', {
+        source: firstFrame.contentWindow,
+        data: { version: 1, type: 'opencode.hello', token: firstToken, transport: 'bridge' },
+      }));
+    });
+
+    authState.user = { id: 7, username: 'admin', sessionGeneration: 2 };
+    view.rerender(
+      <MemoryRouter initialEntries={['/ai-agent']}>
+        <AiAgent />
+      </MemoryRouter>,
+    );
+
+    const revokes = host.postMessage.mock.calls
+      .map(([message]) => message)
+      .filter((message) => message.type === 'opencode.revoke');
+    expect(revokes).toEqual([
+      expect.objectContaining({
+        type: 'opencode.revoke',
+        requestId: lifecycleRequestIdMatcher('revoke'),
+        instanceId: firstToken,
+      }),
+    ]);
+    expect(frameUrl(screen.getByTitle('OpenCode GUI prototype')).searchParams.get('hubBridgeToken')).not.toBe(firstToken);
+  });
+
+  it('does not embed the runtime when the authenticated user identity is unavailable', () => {
+    authState.user = null;
+    renderPage();
+
+    expect(screen.queryByTitle('OpenCode GUI prototype')).not.toBeInTheDocument();
+    expect(screen.getByText('OpenCode bridge недоступен')).toBeInTheDocument();
+    expect(screen.getByText(/Не удалось определить пользователя/i)).toBeInTheDocument();
+  });
+
+  it('does not embed the runtime when the user has no numeric native binding id', () => {
+    authState.user = { id: 'not-a-number', username: 'admin' };
+    renderPage();
+
+    expect(screen.queryByTitle('OpenCode GUI prototype')).not.toBeInTheDocument();
+    expect(screen.getByText('OpenCode bridge недоступен')).toBeInTheDocument();
+    expect(screen.getByText(/валидного числового пользователя/i)).toBeInTheDocument();
   });
 });

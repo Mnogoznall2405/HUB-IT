@@ -19,20 +19,44 @@
     {
       "path": "upstream-patches/v2.4.2/0001-use-platform-storage-on-web.patch",
       "appliesTo": "packages/app/src/runtime/persistence/storage.ts",
-      "sha256": "17926D7EE980171B425A4A6B11901B7F56F28EDDCB5C7B20FC4BE00EA4FF9FEF",
-      "sizeBytes": 747
+      "sha256": "F7E9174FDA671A3E1BC55A0CD2E1E6409D0B923F8F1BA4619DDA7B307D70A2FF",
+      "sizeBytes": 737
     },
     {
       "path": "upstream-patches/v2.4.2/0002-tolerate-opaque-origin-storage.patch",
       "appliesTo": "packages/app/src/runtime/i18n/language.tsx, packages/app/src/shell/notifications/coordinator.ts",
-      "sha256": "076ADDDE33A2B3E5F9085CD02BFA73A30B7A77859665E9682227BCDC81F91756",
-      "sizeBytes": 2628
+      "sha256": "E5CFB5FFF0C429C51DF9BC303C8C832F74EDB32D0D3D5F55744CE0D45D21EB1F",
+      "sizeBytes": 2569
     },
     {
       "path": "upstream-patches/v2.4.2/0003-tolerate-opaque-origin-web-locks.patch",
       "appliesTo": "packages/app/src/shell/notifications/coordinator.ts",
       "sha256": "10D1EC6D1C50395302E6D4CF509EC6BB7B67DCD5CF0E55938CF249A86972DD72",
       "sizeBytes": 972
+    },
+    {
+      "path": "upstream-patches/v2.4.2/0004-limit-embedded-location-sync.patch",
+      "appliesTo": "packages/client/src/solid/data.ts",
+      "sha256": "8C920995202B399E21B545A5157B9F3F29D909FB1132E035D39B8DC73E282D88",
+      "sizeBytes": 3315
+    },
+    {
+      "path": "upstream-patches/v2.4.2/0005-use-single-embedded-project.patch",
+      "appliesTo": "packages/app/src/runtime/server/runtime.tsx",
+      "sha256": "D9B45332A49585C90F9C401A6CDF1981BFD098F6E1F526E4BEEB00050FC0BFE8",
+      "sizeBytes": 868
+    },
+    {
+      "path": "upstream-patches/v2.4.2/0006-disable-embedded-integrations.patch",
+      "appliesTo": "packages/app/src/providers/catalog/integrations.ts",
+      "sha256": "EE70D0BD8F76D3BDC1302161949D6AC205C1FB84BC3E40D8D10209F38252B01F",
+      "sizeBytes": 1404
+    },
+    {
+      "path": "upstream-patches/v2.4.2/0007-start-session-create-during-tab-transition.patch",
+      "appliesTo": "packages/app/src/new-session/composer-adapter.ts",
+      "sha256": "AC842213633D27844227BE592EEC22B45DCCC83281B2B05630A825276185E2B9",
+      "sizeBytes": 3714
     }
   ],
   "packageOverlay": "upstream-package/v2.4.2",
