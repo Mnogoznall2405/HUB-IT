@@ -69,6 +69,15 @@ internal static class NativeMethods
         uint cbJobObjectInformationLength,
         IntPtr lpReturnLength);
 
+    [DllImport("kernel32.dll", EntryPoint = "QueryInformationJobObject", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    internal static extern bool QueryInformationJobObjectExtended(
+        SafeKernelHandle hJob,
+        int jobObjectInformationClass,
+        out JobObjectExtendedLimitInformation lpJobObjectInformation,
+        uint cbJobObjectInformationLength,
+        IntPtr lpReturnLength);
+
     [DllImport("kernel32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     internal static extern bool AssignProcessToJobObject(SafeKernelHandle hJob, SafeKernelHandle hProcess);

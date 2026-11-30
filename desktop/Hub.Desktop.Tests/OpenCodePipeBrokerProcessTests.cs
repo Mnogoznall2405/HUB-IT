@@ -11,64 +11,6 @@ namespace Hub.Desktop.Tests;
 public sealed class OpenCodePipeBrokerProcessTests
 {
     [Fact]
-    public async Task BrokerCanGetApiInfoFromRealPipeShimProcess()
-    {
-        if (!string.Equals(Environment.GetEnvironmentVariable("HUB_RUN_OPENCODE_SHIM_TESTS"), "1", StringComparison.Ordinal))
-        {
-            return;
-        }
-
-        var artifacts = OpenCodeShimTestArtifacts.Resolve();
-        var bun = artifacts.BunExe;
-        var shim = artifacts.PipeShimJs;
-
-        var workspace = Path.Combine(Path.GetTempPath(), "opencode-broker-test-" + Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(workspace);
-        using var process = new Process();
-        process.StartInfo = new ProcessStartInfo(bun, shim)
-        {
-            WorkingDirectory = workspace,
-            RedirectStandardInput = true,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            UseShellExecute = false,
-        };
-        process.Start();
-        try
-        {
-            using var handler = new OpenCodeEgressHttpMessageHandler();
-            await using var broker = new OpenCodePipeBroker(
-                process.StandardOutput.BaseStream,
-                process.StandardInput.BaseStream,
-                new ExactUriEgressPolicy([]),
-                handler,
-                () => { try { process.Kill(entireProcessTree: true); } catch { } },
-                new OpenCodePipeBrokerOptions
-                {
-                    InitEnvironmentAllowlist = ["HOME", "USERPROFILE", "TEMP", "TMP", "XDG_CACHE_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME"],
-                    HandshakeTimeout = TimeSpan.FromSeconds(10),
-                });
-            await broker.StartAsync().WaitAsync(TimeSpan.FromSeconds(10));
-            await using var stream = await broker.StartApiRequestAsync(new OpenCodeApiRequestMetadata("GET", "/api/info", [])).AsTask().WaitAsync(TimeSpan.FromSeconds(10));
-            var metadata = await stream.ResponseStart.WaitAsync(TimeSpan.FromSeconds(10));
-            Assert.Equal(200, metadata.Status);
-            var body = new MemoryStream();
-            using var bodyTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-            await foreach (var chunk in stream.Body.ReadAllAsync(bodyTimeout.Token))
-            {
-                body.Write(chunk);
-            }
-            await stream.Completion.WaitAsync(TimeSpan.FromSeconds(10));
-            Assert.Contains("2.4.2", Encoding.UTF8.GetString(body.ToArray()), StringComparison.Ordinal);
-        }
-        finally
-        {
-            try { if (!process.HasExited) process.Kill(entireProcessTree: true); } catch { }
-            try { Directory.Delete(workspace, recursive: true); } catch { }
-        }
-    }
-
-    [Fact]
     public async Task BrokerCanUseCoreApisFromShimInsideStandardAppContainerWithoutNetworkCapabilities()
     {
         if (!string.Equals(Environment.GetEnvironmentVariable("HUB_RUN_OPENCODE_SHIM_TESTS"), "1", StringComparison.Ordinal))
@@ -77,71 +19,12 @@ public sealed class OpenCodePipeBrokerProcessTests
         }
 
         var artifacts = OpenCodeShimTestArtifacts.Resolve();
-        var bun = artifacts.BunExe;
-        var shim = artifacts.PipeShimJs;
-        var photonWasm = artifacts.PhotonWasm;
-        var ptyPackage = artifacts.PtyPackageDirectory;
-
-        using var fixture = new ShimFixture();
-        using var container = AppContainerSession.Create();
-        var staging = Path.Combine(fixture.Path, "runtime-source");
-        Directory.CreateDirectory(staging);
-        File.Copy(bun, Path.Combine(staging, "bun.exe"));
-        File.Copy(shim, Path.Combine(staging, "pipe-shim.js"));
-        File.Copy(photonWasm, Path.Combine(staging, Path.GetFileName(photonWasm)));
-
-        CopyDirectory(ptyPackage, Path.Combine(staging, "node_modules", "@opencode", "pty-win32-x64"));
-
-        var runtime = container.SealRuntimeCopyReadExecute(staging);
-        var executable = runtime.GetExecutable("bun.exe");
-        var environment = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
-        foreach (var variable in container.CreateBaseEnvironment())
-        {
-            environment[variable.Key] = variable.Value;
-        }
-
-        environment["HOME"] = container.WorkspacePath;
-        environment["USERPROFILE"] = container.WorkspacePath;
-        environment["XDG_CACHE_HOME"] = Path.Combine(container.WorkspacePath, ".cache");
-        environment["XDG_CONFIG_HOME"] = Path.Combine(container.WorkspacePath, ".config");
-        environment["XDG_DATA_HOME"] = Path.Combine(container.WorkspacePath, ".local", "share");
-        environment["XDG_STATE_HOME"] = Path.Combine(container.WorkspacePath, ".local", "state");
-
-        using var pipes = new IsolatedProcessPipeSet();
-        using var process = IsolatedProcess.Start(new IsolatedProcessLaunchOptions
-        {
-            Executable = executable,
-            Arguments = [Path.Combine(runtime.RootPath, "pipe-shim.js")],
-            WorkingDirectory = container.WorkspacePath,
-            EnvironmentVariables = environment,
-            Limits = new AgentIsolationLimits
-            {
-                ActiveProcessLimit = 4,
-                ProcessMemoryLimitBytes = 1536L * 1024 * 1024,
-                JobMemoryLimitBytes = 2048L * 1024 * 1024,
-                PerProcessUserTimeLimit = TimeSpan.FromMinutes(2),
-                PerJobUserTimeLimit = TimeSpan.FromMinutes(2),
-            },
-            AppContainer = container,
-            StandardPipes = pipes,
-            AppContainerMode = AppContainerIsolationMode.Standard,
-        });
+        using var harness = StartIsolatedShimHarness(artifacts);
 
         try
         {
             using var handler = new OpenCodeEgressHttpMessageHandler();
-            await using var broker = new OpenCodePipeBroker(
-                pipes.OutputReader,
-                pipes.InputWriter,
-                new ExactUriEgressPolicy([]),
-                handler,
-                () => { try { process.Terminate(); } catch { } },
-                new OpenCodePipeBrokerOptions
-                {
-                    InitEnvironmentAllowlist = ["HOME", "USERPROFILE", "TEMP", "TMP", "XDG_CACHE_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME"],
-                    HandshakeTimeout = TimeSpan.FromSeconds(15),
-                },
-                leaveOpen: true);
+            await using var broker = harness.CreateBroker(new ExactUriEgressPolicy([]), handler);
             await broker.StartAsync().WaitAsync(TimeSpan.FromSeconds(15));
             await using var stream = await broker.StartApiRequestAsync(new OpenCodeApiRequestMetadata("GET", "/api/info", [])).AsTask().WaitAsync(TimeSpan.FromSeconds(10));
             var metadata = await stream.ResponseStart.WaitAsync(TimeSpan.FromSeconds(10));
@@ -191,16 +74,16 @@ public sealed class OpenCodePipeBrokerProcessTests
             }
 
             await broker.ShutdownAsync().WaitAsync(TimeSpan.FromSeconds(10));
-            Assert.True(await process.WaitForExitAsync(TimeSpan.FromSeconds(5)), "The real shim process did not exit after the broker Shutdown frame. stderr=" + pipes.GetErrorOutput());
-            await pipes.ErrorDrainCompleted.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.True(await harness.Process.WaitForExitAsync(TimeSpan.FromSeconds(5)), "The real shim process did not exit after the broker Shutdown frame. stderr=" + harness.Pipes.GetErrorOutput());
+            await harness.Pipes.ErrorDrainCompleted.WaitAsync(TimeSpan.FromSeconds(5));
         }
         catch (Exception exception)
         {
-            throw new InvalidOperationException("The AppContainer shim broker smoke failed. stderr=" + pipes.GetErrorOutput(), exception);
+            throw new InvalidOperationException("The AppContainer shim broker smoke failed. stderr=" + harness.Pipes.GetErrorOutput(), exception);
         }
         finally
         {
-            try { if (!process.HasExited) process.Terminate(); } catch { }
+            try { if (!harness.Process.HasExited) harness.Process.Terminate(); } catch { }
         }
     }
 
@@ -214,59 +97,15 @@ public sealed class OpenCodePipeBrokerProcessTests
         }
 
         var artifacts = OpenCodeShimTestArtifacts.Resolve();
-        var bun = artifacts.BunExe;
-        var shim = artifacts.PipeShimJs;
-        var photonWasm = artifacts.PhotonWasm;
-        var ptyPackage = artifacts.PtyPackageDirectory;
-
         using var llm = new MockOpenAiServer();
-        using var fixture = new ShimFixture();
-        using var container = AppContainerSession.Create();
-        var staging = Path.Combine(fixture.Path, "runtime-source");
-        Directory.CreateDirectory(staging);
-        File.Copy(bun, Path.Combine(staging, "bun.exe"));
-        File.Copy(shim, Path.Combine(staging, "pipe-shim.js"));
-        File.Copy(photonWasm, Path.Combine(staging, Path.GetFileName(photonWasm)));
-
-        CopyDirectory(ptyPackage, Path.Combine(staging, "node_modules", "@opencode", "pty-win32-x64"));
-
-        var runtime = container.SealRuntimeCopyReadExecute(staging);
-        var executable = runtime.GetExecutable("bun.exe");
-        var environment = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
-        foreach (var variable in container.CreateBaseEnvironment())
-        {
-            environment[variable.Key] = variable.Value;
-        }
-
-        environment["HOME"] = container.WorkspacePath;
-        environment["USERPROFILE"] = container.WorkspacePath;
-        environment["XDG_CACHE_HOME"] = Path.Combine(container.WorkspacePath, ".cache");
-        environment["XDG_CONFIG_HOME"] = Path.Combine(container.WorkspacePath, ".config");
-        environment["XDG_DATA_HOME"] = Path.Combine(container.WorkspacePath, ".local", "share");
-        environment["XDG_STATE_HOME"] = Path.Combine(container.WorkspacePath, ".local", "state");
-        environment["OPENCODE_MOCK_PORT"] = llm.Port.ToString(System.Globalization.CultureInfo.InvariantCulture);
-        var projectDirectory = Path.Combine(container.WorkspacePath, "project");
-        Directory.CreateDirectory(projectDirectory);
-
-        using var pipes = new IsolatedProcessPipeSet();
-        using var process = IsolatedProcess.Start(new IsolatedProcessLaunchOptions
-        {
-            Executable = executable,
-            Arguments = [Path.Combine(runtime.RootPath, "pipe-shim.js")],
-            WorkingDirectory = projectDirectory,
-            EnvironmentVariables = environment,
-            Limits = new AgentIsolationLimits
+        using var harness = StartIsolatedShimHarness(
+            artifacts,
+            useProjectDirectory: true,
+            configureEnvironment: environment =>
             {
-                ActiveProcessLimit = 4,
-                ProcessMemoryLimitBytes = 1536L * 1024 * 1024,
-                JobMemoryLimitBytes = 2048L * 1024 * 1024,
-                PerProcessUserTimeLimit = TimeSpan.FromMinutes(2),
-                PerJobUserTimeLimit = TimeSpan.FromMinutes(2),
-            },
-            AppContainer = container,
-            StandardPipes = pipes,
-            AppContainerMode = AppContainerIsolationMode.Standard,
-        });
+                environment["OPENCODE_MOCK_PORT"] = llm.Port.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            });
+        var projectDirectory = harness.WorkingDirectory;
 
         var eventText = new StringBuilder();
         try
@@ -294,18 +133,7 @@ public sealed class OpenCodePipeBrokerProcessTests
                 },
             ]);
             using var handler = new OpenCodeEgressHttpMessageHandler();
-            await using var broker = new OpenCodePipeBroker(
-                pipes.OutputReader,
-                pipes.InputWriter,
-                policy,
-                handler,
-                () => { try { process.Terminate(); } catch { } },
-                new OpenCodePipeBrokerOptions
-                {
-                    InitEnvironmentAllowlist = ["HOME", "USERPROFILE", "TEMP", "TMP", "XDG_CACHE_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "OPENCODE_MOCK_PORT"],
-                    HandshakeTimeout = TimeSpan.FromSeconds(15),
-                },
-                leaveOpen: true);
+            await using var broker = harness.CreateBroker(policy, handler, "OPENCODE_MOCK_PORT");
             await broker.StartAsync().WaitAsync(TimeSpan.FromSeconds(15));
 
             await using var eventStream = await broker.StartApiRequestAsync(new OpenCodeApiRequestMetadata("GET", "/api/event", [])).AsTask().WaitAsync(TimeSpan.FromSeconds(10));
@@ -376,6 +204,7 @@ public sealed class OpenCodePipeBrokerProcessTests
             Assert.Equal(200, (await messagesStream.ResponseStart).Status);
             Assert.Contains("mock-ok", Encoding.UTF8.GetString(messagesBody), StringComparison.Ordinal);
             Assert.Contains(llm.ChatRequests, body => body.Contains("\"ping\"", StringComparison.Ordinal) && body.Contains("\"stream\":true", StringComparison.Ordinal));
+            Assert.True(llm.CompletedResponseChunkWrites >= 4, "The mock LLM did not write the completed SSE response as incremental delayed chunks. writes=" + llm.CompletedResponseChunkWrites);
 
             llm.ArmHangForNextRequest();
             await using var cancelPromptStream = await broker.StartApiRequestAsync(new OpenCodeApiRequestMetadata(
@@ -402,21 +231,199 @@ public sealed class OpenCodePipeBrokerProcessTests
             Assert.Contains("mock-ok", events, StringComparison.Ordinal);
 
             await broker.ShutdownAsync().WaitAsync(TimeSpan.FromSeconds(10));
-            Assert.True(await process.WaitForExitAsync(TimeSpan.FromSeconds(5)), "The real shim process did not exit after the broker Shutdown frame. stderr=" + pipes.GetErrorOutput());
-            if (await Task.WhenAny(pipes.ErrorDrainCompleted, Task.Delay(TimeSpan.FromSeconds(1))) != pipes.ErrorDrainCompleted)
+            Assert.True(await harness.Process.WaitForExitAsync(TimeSpan.FromSeconds(5)), "The real shim process did not exit after the broker Shutdown frame. stderr=" + harness.Pipes.GetErrorOutput());
+            if (await Task.WhenAny(harness.Pipes.ErrorDrainCompleted, Task.Delay(TimeSpan.FromSeconds(1))) != harness.Pipes.ErrorDrainCompleted)
             {
-                pipes.Dispose();
+                harness.Pipes.Dispose();
             }
 
-            await pipes.ErrorDrainCompleted.WaitAsync(TimeSpan.FromSeconds(5));
+            await harness.Pipes.ErrorDrainCompleted.WaitAsync(TimeSpan.FromSeconds(5));
         }
         catch (Exception exception)
         {
-            throw new InvalidOperationException("The real OpenCode mock-LLM broker test failed. stderr=" + pipes.GetErrorOutput() + " requests=" + string.Join("\n---\n", llm.ChatRequests) + " events=" + eventText, exception);
+            throw new InvalidOperationException("The real OpenCode mock-LLM broker test failed. stderr=" + harness.Pipes.GetErrorOutput() + " requests=" + string.Join("\n---\n", llm.ChatRequests) + " events=" + eventText, exception);
         }
         finally
         {
-            try { if (!process.HasExited) process.Terminate(); } catch { }
+            try { if (!harness.Process.HasExited) harness.Process.Terminate(); } catch { }
+        }
+    }
+
+    [Fact]
+    public async Task RepeatedRealShimCreateShutdownCyclesInsideStandardAppContainerReleaseResources()
+    {
+        if (!string.Equals(Environment.GetEnvironmentVariable("HUB_RUN_OPENCODE_SHIM_TESTS"), "1", StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        var artifacts = OpenCodeShimTestArtifacts.Resolve();
+        var measurements = new List<string>();
+        for (var cycle = 1; cycle <= 3; cycle++)
+        {
+            var harness = StartIsolatedShimHarness(artifacts);
+            var profilePath = harness.ProfilePath;
+            var fixturePath = harness.FixturePath;
+            try
+            {
+                using var handler = new OpenCodeEgressHttpMessageHandler();
+                await using var broker = harness.CreateBroker(new ExactUriEgressPolicy([]), handler);
+                await broker.StartAsync().WaitAsync(TimeSpan.FromSeconds(15));
+
+                await using var stream = await broker.StartApiRequestAsync(new OpenCodeApiRequestMetadata("GET", "/api/info", [])).AsTask().WaitAsync(TimeSpan.FromSeconds(10));
+                var metadata = await stream.ResponseStart.WaitAsync(TimeSpan.FromSeconds(10));
+                Assert.Equal(200, metadata.Status);
+                var body = await ReadResponseBody(stream);
+                Assert.Contains("2.4.2", Encoding.UTF8.GetString(body), StringComparison.Ordinal);
+
+                using var processMetrics = Process.GetProcessById(harness.Process.ProcessId);
+                var runningUsage = CaptureResourceUsage(processMetrics);
+
+                await broker.ShutdownAsync().WaitAsync(TimeSpan.FromSeconds(10));
+                Assert.True(await harness.Process.WaitForExitAsync(TimeSpan.FromSeconds(5)), "The real shim process did not exit after the broker Shutdown frame in cycle " + cycle + ". stderr=" + harness.Pipes.GetErrorOutput());
+                Assert.Equal(0, harness.Process.ExitCode);
+                await harness.Pipes.ErrorDrainCompleted.WaitAsync(TimeSpan.FromSeconds(5));
+
+                var finalUsage = CaptureResourceUsage(processMetrics);
+                var usage = finalUsage.FallbackTo(runningUsage);
+                var jobUsage = harness.Process.QueryJobResourceUsage();
+                Assert.Equal(0u, jobUsage.ActiveProcesses);
+                Assert.True(jobUsage.TotalProcesses >= 1u, "The job accounting did not count the shim process in cycle " + cycle + ".");
+                Assert.True(jobUsage.PeakProcessMemoryBytes > 0ul, "The job accounting did not report per-process peak memory in cycle " + cycle + ".");
+                Assert.True(jobUsage.PeakJobMemoryBytes > 0ul, "The job accounting did not report job peak memory in cycle " + cycle + ".");
+                Assert.True(usage.PeakWorkingSetBytes.HasValue, "Peak working set was unavailable in cycle " + cycle + ".");
+                Assert.True(usage.UserCpuTime.HasValue, "User CPU time was unavailable in cycle " + cycle + ".");
+                var peakWorkingSetBytes = usage.PeakWorkingSetBytes.GetValueOrDefault();
+                var userCpuTime = usage.UserCpuTime.GetValueOrDefault();
+                var totalCpuTime = usage.TotalCpuTime ?? userCpuTime;
+                Assert.True(peakWorkingSetBytes > 0, "Peak working set must be positive in cycle " + cycle + ".");
+                Assert.True(peakWorkingSetBytes <= harness.Limits.ProcessMemoryLimitBytes, FormattableString.Invariant($"Peak working set {peakWorkingSetBytes} exceeded the per-process memory limit {harness.Limits.ProcessMemoryLimitBytes} in cycle {cycle}."));
+                Assert.True(peakWorkingSetBytes <= harness.Limits.JobMemoryLimitBytes, FormattableString.Invariant($"Peak working set {peakWorkingSetBytes} exceeded the job memory limit {harness.Limits.JobMemoryLimitBytes} in cycle {cycle}."));
+                Assert.True(jobUsage.PeakProcessMemoryBytes <= (ulong)harness.Limits.ProcessMemoryLimitBytes, FormattableString.Invariant($"Job peak process memory {jobUsage.PeakProcessMemoryBytes} exceeded the per-process memory limit {harness.Limits.ProcessMemoryLimitBytes} in cycle {cycle}."));
+                Assert.True(jobUsage.PeakJobMemoryBytes <= (ulong)harness.Limits.JobMemoryLimitBytes, FormattableString.Invariant($"Job peak memory {jobUsage.PeakJobMemoryBytes} exceeded the job memory limit {harness.Limits.JobMemoryLimitBytes} in cycle {cycle}."));
+                Assert.True(userCpuTime <= harness.Limits.PerProcessUserTimeLimit, FormattableString.Invariant($"User CPU {userCpuTime} exceeded the per-process CPU limit {harness.Limits.PerProcessUserTimeLimit} in cycle {cycle}."));
+                Assert.True(jobUsage.TotalUserTime <= harness.Limits.PerJobUserTimeLimit, FormattableString.Invariant($"Job user CPU {jobUsage.TotalUserTime} exceeded the per-job CPU limit {harness.Limits.PerJobUserTimeLimit} in cycle {cycle}."));
+
+                var measurement = FormattableString.Invariant($"cycle {cycle}: peakWorkingSetBytes={peakWorkingSetBytes}, userCpuMs={userCpuTime.TotalMilliseconds:F3}, totalCpuMs={totalCpuTime.TotalMilliseconds:F3}, jobProcesses={jobUsage.TotalProcesses}, jobPeakMemoryBytes={jobUsage.PeakJobMemoryBytes}, jobUserCpuMs={jobUsage.TotalUserTime.TotalMilliseconds:F3}");
+                measurements.Add(measurement);
+                Console.WriteLine("OpenCode shim lifecycle " + measurement);
+            }
+            catch (Exception exception)
+            {
+                throw new InvalidOperationException("OpenCode shim lifecycle cycle " + cycle + " failed. stderr=" + harness.Pipes.GetErrorOutput(), exception);
+            }
+            finally
+            {
+                try { if (!harness.Process.HasExited) harness.Process.Terminate(); } catch { }
+                harness.Dispose();
+            }
+
+            Assert.False(Directory.Exists(profilePath), "The AppContainer profile directory was not cleaned up in cycle " + cycle + ": " + profilePath);
+            Assert.False(Directory.Exists(fixturePath), "The staged shim artifact directory was not cleaned up in cycle " + cycle + ": " + fixturePath);
+        }
+
+        Assert.Equal(3, measurements.Count);
+    }
+
+    private static IsolatedShimHarness StartIsolatedShimHarness(
+        OpenCodeShimArtifactSet artifacts,
+        bool useProjectDirectory = false,
+        Action<Dictionary<string, string?>>? configureEnvironment = null)
+    {
+        var fixture = new ShimFixture();
+        AppContainerSession? container = null;
+        IsolatedProcessPipeSet? pipes = null;
+        try
+        {
+            container = AppContainerSession.Create();
+            var staging = Path.Combine(fixture.Path, "runtime-source");
+            Directory.CreateDirectory(staging);
+            File.Copy(artifacts.BunExe, Path.Combine(staging, "bun.exe"));
+            File.Copy(artifacts.PipeShimJs, Path.Combine(staging, "pipe-shim.js"));
+            File.Copy(artifacts.PhotonWasm, Path.Combine(staging, Path.GetFileName(artifacts.PhotonWasm)));
+
+            CopyDirectory(artifacts.PtyPackageDirectory, Path.Combine(staging, "node_modules", "@opencode", "pty-win32-x64"));
+
+            var runtime = container.SealRuntimeCopyReadExecute(staging);
+            var executable = runtime.GetExecutable("bun.exe");
+            var environment = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
+            foreach (var variable in container.CreateBaseEnvironment())
+            {
+                environment[variable.Key] = variable.Value;
+            }
+
+            environment["HOME"] = container.WorkspacePath;
+            environment["USERPROFILE"] = container.WorkspacePath;
+            environment["XDG_CACHE_HOME"] = Path.Combine(container.WorkspacePath, ".cache");
+            environment["XDG_CONFIG_HOME"] = Path.Combine(container.WorkspacePath, ".config");
+            environment["XDG_DATA_HOME"] = Path.Combine(container.WorkspacePath, ".local", "share");
+            environment["XDG_STATE_HOME"] = Path.Combine(container.WorkspacePath, ".local", "state");
+            configureEnvironment?.Invoke(environment);
+
+            var workingDirectory = container.WorkspacePath;
+            if (useProjectDirectory)
+            {
+                workingDirectory = Path.Combine(container.WorkspacePath, "project");
+                Directory.CreateDirectory(workingDirectory);
+            }
+
+            var limits = new AgentIsolationLimits
+            {
+                ActiveProcessLimit = 4,
+                ProcessMemoryLimitBytes = 1536L * 1024 * 1024,
+                JobMemoryLimitBytes = 2048L * 1024 * 1024,
+                PerProcessUserTimeLimit = TimeSpan.FromMinutes(2),
+                PerJobUserTimeLimit = TimeSpan.FromMinutes(2),
+            };
+            pipes = new IsolatedProcessPipeSet();
+            var process = IsolatedProcess.Start(new IsolatedProcessLaunchOptions
+            {
+                Executable = executable,
+                Arguments = [Path.Combine(runtime.RootPath, "pipe-shim.js")],
+                WorkingDirectory = workingDirectory,
+                EnvironmentVariables = environment,
+                Limits = limits,
+                AppContainer = container,
+                StandardPipes = pipes,
+                AppContainerMode = AppContainerIsolationMode.Standard,
+            });
+            return new IsolatedShimHarness(fixture, container, pipes, process, workingDirectory, limits);
+        }
+        catch
+        {
+            try { pipes?.Dispose(); } catch { }
+            try { container?.Dispose(); } catch { }
+            try { fixture.Dispose(); } catch { }
+            throw;
+        }
+    }
+
+    private static ShimResourceUsage CaptureResourceUsage(Process process)
+    {
+        return new ShimResourceUsage(
+            TryCaptureResourceValue(() => process.PeakWorkingSet64),
+            TryCaptureResourceValue(() => process.UserProcessorTime),
+            TryCaptureResourceValue(() => process.TotalProcessorTime));
+    }
+
+    private static T? TryCaptureResourceValue<T>(Func<T> capture)
+        where T : struct
+    {
+        try
+        {
+            return capture();
+        }
+        catch (InvalidOperationException)
+        {
+            return null;
+        }
+        catch (NotSupportedException)
+        {
+            return null;
+        }
+        catch (System.ComponentModel.Win32Exception)
+        {
+            return null;
         }
     }
 
@@ -445,6 +452,117 @@ public sealed class OpenCodePipeBrokerProcessTests
         }
     }
 
+    private readonly record struct ShimResourceUsage(long? PeakWorkingSetBytes, TimeSpan? UserCpuTime, TimeSpan? TotalCpuTime)
+    {
+        public ShimResourceUsage FallbackTo(ShimResourceUsage fallback)
+        {
+            return new ShimResourceUsage(
+                PeakWorkingSetBytes ?? fallback.PeakWorkingSetBytes,
+                UserCpuTime ?? fallback.UserCpuTime,
+                TotalCpuTime ?? fallback.TotalCpuTime);
+        }
+    }
+
+    private sealed class IsolatedShimHarness : IDisposable
+    {
+        private static readonly string[] BaseInitEnvironmentAllowlist =
+        [
+            "HOME",
+            "USERPROFILE",
+            "TEMP",
+            "TMP",
+            "XDG_CACHE_HOME",
+            "XDG_CONFIG_HOME",
+            "XDG_DATA_HOME",
+            "XDG_STATE_HOME",
+        ];
+
+        private readonly ShimFixture _fixture;
+        private readonly AppContainerSession _container;
+        private readonly IsolatedProcessPipeSet _pipes;
+        private readonly IsolatedProcess _process;
+        private int _disposed;
+
+        public IsolatedShimHarness(
+            ShimFixture fixture,
+            AppContainerSession container,
+            IsolatedProcessPipeSet pipes,
+            IsolatedProcess process,
+            string workingDirectory,
+            AgentIsolationLimits limits)
+        {
+            _fixture = fixture;
+            _container = container;
+            _pipes = pipes;
+            _process = process;
+            WorkingDirectory = workingDirectory;
+            Limits = limits;
+        }
+
+        public string FixturePath => _fixture.Path;
+        public string ProfilePath => _container.ProfilePath;
+        public string WorkingDirectory { get; }
+        public AgentIsolationLimits Limits { get; }
+        public IsolatedProcessPipeSet Pipes => _pipes;
+        public IsolatedProcess Process => _process;
+
+        public OpenCodePipeBroker CreateBroker(
+            IOpenCodeEgressPolicy egressPolicy,
+            HttpMessageHandler handler,
+            params string[] additionalInitEnvironment)
+        {
+            var allowlist = additionalInitEnvironment.Length == 0
+                ? BaseInitEnvironmentAllowlist
+                : BaseInitEnvironmentAllowlist.Concat(additionalInitEnvironment).ToArray();
+            return new OpenCodePipeBroker(
+                _pipes.OutputReader,
+                _pipes.InputWriter,
+                egressPolicy,
+                handler,
+                () => { try { _process.Terminate(); } catch { } },
+                new OpenCodePipeBrokerOptions
+                {
+                    InitEnvironmentAllowlist = allowlist,
+                    HandshakeTimeout = TimeSpan.FromSeconds(15),
+                },
+                leaveOpen: true);
+        }
+
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref _disposed, 1) != 0)
+            {
+                return;
+            }
+
+            var failures = new List<Exception>();
+            DisposeResource(_process, failures);
+            DisposeResource(_pipes, failures);
+            DisposeResource(_container, failures);
+            DisposeResource(_fixture, failures);
+            if (failures.Count == 1)
+            {
+                throw failures[0];
+            }
+
+            if (failures.Count > 1)
+            {
+                throw new AggregateException("Multiple isolated shim harness resources failed to dispose.", failures);
+            }
+        }
+
+        private static void DisposeResource(IDisposable resource, List<Exception> failures)
+        {
+            try
+            {
+                resource.Dispose();
+            }
+            catch (Exception exception)
+            {
+                failures.Add(exception);
+            }
+        }
+    }
 
     private sealed class MockOpenAiServer : IDisposable
     {
@@ -454,6 +572,7 @@ public sealed class OpenCodePipeBrokerProcessTests
         private readonly List<TcpClient> _clients = [];
         private readonly object _clientSync = new();
         private int _hangNextRequest;
+        private int _completedResponseChunkWrites;
 
         public MockOpenAiServer()
         {
@@ -465,6 +584,7 @@ public sealed class OpenCodePipeBrokerProcessTests
 
         public int Port { get; }
         public List<string> ChatRequests { get; } = [];
+        public int CompletedResponseChunkWrites => Volatile.Read(ref _completedResponseChunkWrites);
         public TaskCompletionSource FirstChatRequest { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource HangingRequestStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource HangingRequestDisconnected { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -556,7 +676,7 @@ public sealed class OpenCodePipeBrokerProcessTests
                     var hang = Interlocked.Exchange(ref _hangNextRequest, 0) == 1;
                     if (!hang)
                     {
-                        await WriteResponse(stream, CompleteSseBody()).ConfigureAwait(false);
+                        await WriteIncrementalSseResponse(stream, CompleteSseChunks()).ConfigureAwait(false);
                         return;
                     }
 
@@ -593,11 +713,32 @@ public sealed class OpenCodePipeBrokerProcessTests
             await stream.FlushAsync().ConfigureAwait(false);
         }
 
-        private static string CompleteSseBody()
+        private async Task WriteIncrementalSseResponse(NetworkStream stream, IReadOnlyList<string> chunks)
         {
-            return "data: {\"id\":\"chatcmpl-mock\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"chat\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"mock-ok\"}}]}\n\n"
-                + "data: {\"id\":\"chatcmpl-mock\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"chat\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":1,\"completion_tokens\":1,\"total_tokens\":2}}\n\n"
-                + "data: [DONE]\n\n";
+            var headers = Encoding.ASCII.GetBytes("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n");
+            await stream.WriteAsync(headers).ConfigureAwait(false);
+            await stream.FlushAsync().ConfigureAwait(false);
+            for (var index = 0; index < chunks.Count; index++)
+            {
+                await stream.WriteAsync(Encoding.UTF8.GetBytes(chunks[index])).ConfigureAwait(false);
+                await stream.FlushAsync().ConfigureAwait(false);
+                Interlocked.Increment(ref _completedResponseChunkWrites);
+                if (index + 1 < chunks.Count)
+                {
+                    await Task.Delay(75).ConfigureAwait(false);
+                }
+            }
+        }
+
+        private static string[] CompleteSseChunks()
+        {
+            return
+            [
+                "data: {\"id\":\"chatcmpl-mock\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"chat\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"mock-\"}}]}\n\n",
+                "data: {\"id\":\"chatcmpl-mock\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"chat\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"ok\"}}]}\n\n",
+                "data: {\"id\":\"chatcmpl-mock\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"chat\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":1,\"completion_tokens\":2,\"total_tokens\":3}}\n\n",
+                "data: [DONE]\n\n",
+            ];
         }
 
         private static string HangingSsePrefix()

@@ -343,6 +343,12 @@ public sealed class IsolatedProcess : IDisposable
         return _job.QueryAccounting();
     }
 
+    internal JobObjectResourceUsage QueryJobResourceUsage()
+    {
+        ThrowIfDisposed();
+        return _job.QueryResourceUsage();
+    }
+
     public void Terminate(uint exitCode = 1)
     {
         ThrowIfDisposed();

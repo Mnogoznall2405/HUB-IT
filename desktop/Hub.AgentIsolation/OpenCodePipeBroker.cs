@@ -150,7 +150,11 @@ public sealed partial class OpenCodePipeBroker : IAsyncDisposable
         }
         catch (Exception exception)
         {
-            FaultSession(exception, terminatePeer: false);
+            // A shim whose init/ready handshake fails can never become a valid protocol peer:
+            // protocol v2 permits exactly one handshake attempt. Ownership of that failed peer
+            // therefore stays with the broker even when the write side timed out or the caller
+            // cancelled the wait, otherwise a hung child would survive indefinitely.
+            FaultSession(exception, terminatePeer: true);
             throw;
         }
     }

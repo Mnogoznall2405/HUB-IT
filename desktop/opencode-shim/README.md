@@ -21,7 +21,7 @@ artifacts/opencode/
     bun.exe
     pipe-shim.js
     photon_rs_bg-bq08arze.wasm
-    node_modules/@opencode/pty-win32-x64/
+    node_modules/@opencode/pty-win32-x64/package.json   # metadata only; no PTY executable
   build/       # transient upstream/dependency cache
   downloads/   # public download cache
   provenance.json
@@ -37,7 +37,7 @@ On Windows with git and network access:
 powershell -ExecutionPolicy Bypass -File desktop\opencode-shim\build-opencode-shim.ps1
 ```
 
-The script clones or reuses upstream, verifies the exact commit, verifies/applies the patch, downloads Bun 1.4.4, verifies the extracted executable hash, installs dependencies with `--frozen-lockfile --ignore-scripts`, builds the bundle, copies the native PTY package and validates every runtime file against the manifest.
+The script clones or reuses upstream, verifies the exact commit, verifies/applies the patch, downloads Bun 1.4.4, verifies the extracted executable hash, copies that verified `bun.exe` into the runtime, installs dependencies with `--frozen-lockfile --ignore-scripts`, builds the bundle, copies only the PTY package metadata required for module resolution and validates the complete runtime tree against the manifest. The native `opencode-pty.exe` is deliberately withheld because the broker exposes no shell/PTY API routes and the shim boots without a local execution plane. Validation rejects unlisted files/directories and reparse points along runtime path components.
 
 Use `-AllowDependencyScripts` only after a separate dependency/security review demonstrates that lifecycle scripts are required. Use `-UpstreamRoot` for a local clean diagnostic checkout; the script refuses to overwrite an existing shim file that does not match the reviewed patch.
 

@@ -6,26 +6,179 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
-$repoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
+$repoRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot "..\..")).Path
 $shimRoot = $PSScriptRoot
 $artifactRoot = Join-Path $repoRoot "artifacts\opencode"
 $buildRoot = Join-Path $artifactRoot "build"
 $runtimeRoot = Join-Path $artifactRoot "runtime"
 $manifestPath = Join-Path $shimRoot "artifact-manifest.json"
-$manifest = Get-Content $manifestPath -Raw | ConvertFrom-Json
+$manifest = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json
 
 function Get-Sha256Hex([string]$Path) {
-    return (Get-FileHash -Algorithm SHA256 -Path $Path).Hash.ToUpperInvariant()
+    return (Get-FileHash -Algorithm SHA256 -LiteralPath $Path).Hash.ToUpperInvariant()
 }
 
-function Assert-RuntimeFile([string]$RelativePath, [string]$ExpectedHash, [long]$ExpectedSize) {
-    $path = Join-Path $runtimeRoot ($RelativePath -replace '/', '\')
-    if (-not (Test-Path $path -PathType Leaf)) { throw "Missing runtime file: $path" }
-    if ((Get-Item $path).Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "Runtime file must not be a reparse point: $path" }
-    $size = (Get-Item $path).Length
-    if ($size -ne $ExpectedSize) { throw "Size mismatch for ${path}: expected $ExpectedSize, got $size" }
-    $hash = Get-Sha256Hex $path
-    if ($hash -ne $ExpectedHash.ToUpperInvariant()) { throw "SHA256 mismatch for ${path}: expected $ExpectedHash, got $hash" }
+function Normalize-ManifestRelativePath([string]$Path) {
+    if ([string]::IsNullOrWhiteSpace($Path) `
+        -or $Path.IndexOf([char]0) -ge 0 `
+        -or $Path.Contains(':') `
+        -or $Path.StartsWith('/') `
+        -or $Path.StartsWith('\')) {
+        throw "Manifest runtime path is not a valid relative path: $Path"
+    }
+
+    $segments = $Path -split '[\\/]'
+    foreach ($segment in $segments) {
+        if ($segment.Length -eq 0 -or $segment -eq "." -or $segment -eq "..") {
+            throw "Manifest runtime path contains an empty, current, or parent traversal segment: $Path"
+        }
+    }
+
+    return ($segments -join '/')
+}
+
+function Get-RuntimeRelativePath([string]$Path) {
+    $rootFull = [IO.Path]::GetFullPath($runtimeRoot).TrimEnd([char[]]@([char]92, [char]47))
+    $fullPath = [IO.Path]::GetFullPath($Path)
+    $prefix = $rootFull + [IO.Path]::DirectorySeparatorChar
+    if (-not $fullPath.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase)) {
+        throw "Runtime path escapes the runtime root: $Path"
+    }
+
+    return $fullPath.Substring($prefix.Length).Replace([char]92, [char]47)
+}
+
+function Assert-RegularDirectory([string]$Path) {
+    $item = Get-Item -LiteralPath $Path -Force -ErrorAction Stop
+    if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+        throw "Runtime directory must not be a reparse point: $Path"
+    }
+    if (-not $item.PSIsContainer) {
+        throw "Runtime path is not a regular directory: $Path"
+    }
+}
+
+function Get-ExpectedRuntimeFiles() {
+    $expected = @{}
+    foreach ($file in $manifest.runtimeFiles) {
+        $relativePath = Normalize-ManifestRelativePath ([string]$file.path)
+        $sha256 = ([string]$file.sha256).ToUpperInvariant()
+        $sizeBytes = [long]$file.sizeBytes
+        if ($sizeBytes -lt 0 -or $sha256 -notmatch '^[0-9A-F]{64}$') {
+            throw "Manifest contains an invalid size or SHA256 entry for $relativePath"
+        }
+
+        $key = $relativePath.ToLowerInvariant()
+        if ($expected.ContainsKey($key)) { throw "Manifest contains a duplicate runtime path: $relativePath" }
+        $expected[$key] = [pscustomobject]@{
+            RelativePath = $relativePath
+            Sha256 = $sha256
+            SizeBytes = $sizeBytes
+        }
+    }
+
+    if ($expected.Count -eq 0) { throw "Manifest does not list any runtime files" }
+    return $expected
+}
+
+function Assert-RuntimeFileContent([string]$Path, [object]$Expected) {
+    $item = Get-Item -LiteralPath $Path -Force -ErrorAction Stop
+    if ($item.Length -ne [long]$Expected.SizeBytes) {
+        throw "Size mismatch for ${Path}: expected $($Expected.SizeBytes), got $($item.Length)"
+    }
+
+    $hash = Get-Sha256Hex $Path
+    if ($hash -ne ([string]$Expected.Sha256).ToUpperInvariant()) {
+        throw "SHA256 mismatch for ${Path}: expected $($Expected.Sha256), got $hash"
+    }
+}
+
+function Assert-RuntimeTree() {
+    if (-not (Test-Path -LiteralPath $runtimeRoot -PathType Container)) { throw "Missing runtime directory: $runtimeRoot" }
+    Assert-RegularDirectory $runtimeRoot
+    $expected = Get-ExpectedRuntimeFiles
+    $requiredDirectories = @{}
+    foreach ($key in $expected.Keys) {
+        $segments = $expected[$key].RelativePath -split '/'
+        $current = ""
+        for ($index = 0; $index -lt $segments.Length - 1; $index++) {
+            $current = if ($current.Length -eq 0) { $segments[$index] } else { "$current/$($segments[$index])" }
+            $requiredDirectories[$current.ToLowerInvariant()] = $true
+        }
+    }
+
+    $actualFiles = @{}
+    $pending = [System.Collections.Generic.Stack[string]]::new()
+    $pending.Push($runtimeRoot)
+    while ($pending.Count -gt 0) {
+        $directory = $pending.Pop()
+        Assert-RegularDirectory $directory
+        foreach ($entry in [IO.Directory]::EnumerateFileSystemEntries($directory)) {
+            $attributes = [IO.File]::GetAttributes($entry)
+            if (($attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+                throw "Runtime path components must not be symlink, junction, or other reparse points: $entry"
+            }
+
+            $relativePath = Get-RuntimeRelativePath $entry
+            $key = $relativePath.ToLowerInvariant()
+            if (($attributes -band [IO.FileAttributes]::Directory) -ne 0) {
+                if (-not $requiredDirectories.ContainsKey($key)) {
+                    throw "Runtime contains an unlisted directory: $entry"
+                }
+
+                $pending.Push($entry)
+                continue
+            }
+
+            if (($attributes -band [IO.FileAttributes]::Device) -ne 0 -or -not [IO.File]::Exists($entry)) {
+                throw "Runtime entry is not a regular file or directory: $entry"
+            }
+
+            if (-not $expected.ContainsKey($key)) {
+                throw "Runtime contains a file that is not listed in the manifest: $entry"
+            }
+
+            Assert-RuntimeFileContent $entry $expected[$key]
+            $actualFiles[$key] = $true
+        }
+    }
+
+    foreach ($key in $expected.Keys) {
+        if (-not $actualFiles.ContainsKey($key)) {
+            throw "Missing runtime file: $(Join-Path $runtimeRoot ($expected[$key].RelativePath -replace '/', '\'))"
+        }
+    }
+}
+
+function Assert-NoReparsePointsBelow([string]$Root) {
+    $pending = [System.Collections.Generic.Stack[string]]::new()
+    $pending.Push($Root)
+    while ($pending.Count -gt 0) {
+        $current = $pending.Pop()
+        $attributes = [IO.File]::GetAttributes($current)
+        if (($attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+            throw "Refusing to clean a runtime tree containing a reparse point: $current"
+        }
+
+        if (($attributes -band [IO.FileAttributes]::Directory) -ne 0) {
+            foreach ($child in [IO.Directory]::EnumerateFileSystemEntries($current)) {
+                $pending.Push($child)
+            }
+        }
+    }
+}
+
+function Clear-RuntimeRoot() {
+    if (-not (Test-Path -LiteralPath $runtimeRoot)) {
+        New-Item -ItemType Directory -Force -Path $runtimeRoot | Out-Null
+        return
+    }
+
+    Assert-RegularDirectory $runtimeRoot
+    Assert-NoReparsePointsBelow $runtimeRoot
+    foreach ($child in Get-ChildItem -LiteralPath $runtimeRoot -Force) {
+        Remove-Item -LiteralPath $child.FullName -Recurse -Force
+    }
 }
 
 New-Item -ItemType Directory -Force $buildRoot,$runtimeRoot | Out-Null
@@ -37,7 +190,7 @@ if ([string]::IsNullOrWhiteSpace($UpstreamRoot)) {
         git clone --filter=blob:none --config core.autocrlf=false $manifest.opencode.repository $UpstreamRoot | Out-Host
     }
 }
-$UpstreamRoot = (Resolve-Path $UpstreamRoot).Path
+$UpstreamRoot = (Resolve-Path -LiteralPath $UpstreamRoot).Path
 
 git -C $UpstreamRoot fetch --filter=blob:none origin $manifest.opencode.commit | Out-Host
 $head = (git -C $UpstreamRoot rev-parse HEAD).Trim()
@@ -63,20 +216,29 @@ foreach ($patchInfo in $manifest.patches) {
     }
 }
 
+$buildTool = Join-Path $shimRoot ([string]$manifest.build.tool -replace '/', '\')
+$buildToolHash = Get-Sha256Hex $buildTool
+if ($buildToolHash -ne ([string]$manifest.build.toolSha256).ToUpperInvariant()) {
+    throw "Build tool hash mismatch: expected $($manifest.build.toolSha256), got $buildToolHash"
+}
+
 $bunRoot = Join-Path $buildRoot "bun-$($manifest.bun.version)"
 $bunExe = Join-Path $bunRoot "bun-windows-x64\bun.exe"
-if (-not (Test-Path $bunExe -PathType Leaf)) {
+if (-not (Test-Path -LiteralPath $bunExe -PathType Leaf)) {
     $downloadDir = Join-Path $artifactRoot "downloads"
     $zipPath = Join-Path $downloadDir "bun-windows-x64.zip"
     New-Item -ItemType Directory -Force $downloadDir | Out-Null
-    if (-not (Test-Path $zipPath -PathType Leaf)) { Invoke-WebRequest -Uri $manifest.bun.downloadUrl -OutFile $zipPath }
+    if (-not (Test-Path -LiteralPath $zipPath -PathType Leaf)) { Invoke-WebRequest -Uri $manifest.bun.downloadUrl -OutFile $zipPath }
     if (Test-Path $bunRoot) { Remove-Item -Recurse -Force $bunRoot }
     Expand-Archive -Path $zipPath -DestinationPath $bunRoot
 }
-if ((Get-Item $bunExe).Length -ne [long]$manifest.bun.executableSizeBytes) { throw "Unexpected bun.exe size" }
-if ((Get-Sha256Hex $bunExe) -ne $manifest.bun.executableSha256) { throw "Unexpected bun.exe SHA256" }
+if ((Get-Item -LiteralPath $bunExe).Length -ne [long]$manifest.bun.executableSizeBytes) { throw "Unexpected bun.exe size" }
+if ((Get-Sha256Hex $bunExe) -ne ([string]$manifest.bun.executableSha256).ToUpperInvariant()) { throw "Unexpected bun.exe SHA256" }
 $bunVersion = (& $bunExe --version).Trim()
 if ($bunVersion -ne $manifest.bun.version) { throw "Bun version mismatch: expected $($manifest.bun.version), got $bunVersion" }
+
+Clear-RuntimeRoot
+Copy-Item -LiteralPath $bunExe -Destination (Join-Path $runtimeRoot "bun.exe") -Force
 
 if (-not $SkipDependencyInstall) {
     Push-Location $UpstreamRoot
@@ -88,23 +250,23 @@ if (-not $SkipDependencyInstall) {
     finally { Pop-Location }
 }
 
-New-Item -ItemType Directory -Force $runtimeRoot | Out-Null
-& $bunExe (Join-Path $shimRoot "tools\build-pipe-shim.ts") $UpstreamRoot $runtimeRoot | Out-Host
+& $bunExe $buildTool $UpstreamRoot $runtimeRoot | Out-Host
 if ($LASTEXITCODE -ne 0) { throw "pipe shim build failed with exit code $LASTEXITCODE" }
 
 $ptyCandidates = @(
     (Join-Path $UpstreamRoot "node_modules\.bun\node_modules\@opencode\pty-win32-x64"),
     (Join-Path $UpstreamRoot "node_modules\@opencode\pty-win32-x64")
 )
-$ptySource = $ptyCandidates | Where-Object { Test-Path $_ -PathType Container } | Select-Object -First 1
+$ptySource = $ptyCandidates | Where-Object { Test-Path -LiteralPath $_ -PathType Container } | Select-Object -First 1
 if (-not $ptySource) { throw "Could not locate @opencode/pty-win32-x64" }
-$ptyParent = Join-Path $runtimeRoot "node_modules\@opencode"
-New-Item -ItemType Directory -Force $ptyParent | Out-Null
-Copy-Item $ptySource $ptyParent -Recurse -Force
+$ptyTarget = Join-Path $runtimeRoot "node_modules\@opencode\pty-win32-x64"
+New-Item -ItemType Directory -Force $ptyTarget | Out-Null
+# The module loader needs package metadata for require.resolve(.../package.json). The native
+# opencode-pty executable is deliberately withheld: shell/PTY routes are outside the broker
+# allowlist and the shim is booted without a local execution plane.
+[IO.File]::Copy((Join-Path $ptySource "package.json"), (Join-Path $ptyTarget "package.json"), $true)
 
-foreach ($file in $manifest.runtimeFiles) {
-    Assert-RuntimeFile $file.path $file.sha256 ([long]$file.sizeBytes)
-}
+Assert-RuntimeTree
 
 $provenance = [ordered]@{
     schemaVersion = 1
@@ -112,7 +274,8 @@ $provenance = [ordered]@{
     upstreamCommit = $head
     bunVersion = $bunVersion
     artifactRoot = $artifactRoot
+    nativePtyExecutablePresent = $false
     runtimeFiles = @($manifest.runtimeFiles)
 }
-$provenance | ConvertTo-Json -Depth 8 | Set-Content (Join-Path $artifactRoot "provenance.json") -Encoding UTF8
+$provenance | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $artifactRoot "provenance.json") -Encoding UTF8
 Write-Host "OpenCode shim runtime is ready in $runtimeRoot"

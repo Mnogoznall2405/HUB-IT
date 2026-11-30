@@ -82,6 +82,38 @@ internal sealed class WindowsJobObject : IDisposable
             information.TotalTerminatedProcesses);
     }
 
+    public JobObjectResourceUsage QueryResourceUsage()
+    {
+        if (!NativeMethods.QueryInformationJobObject(
+                _handle,
+                NativeMethods.JobObjectBasicAccountingInformation,
+                out var accounting,
+                (uint)Marshal.SizeOf<JobObjectBasicAccountingInformation>(),
+                IntPtr.Zero))
+        {
+            throw new Win32Exception(Marshal.GetLastWin32Error(), "QueryInformationJobObject failed for basic accounting.");
+        }
+
+        if (!NativeMethods.QueryInformationJobObjectExtended(
+                _handle,
+                NativeMethods.JobObjectExtendedLimitInformation,
+                out var limits,
+                (uint)Marshal.SizeOf<JobObjectExtendedLimitInformation>(),
+                IntPtr.Zero))
+        {
+            throw new Win32Exception(Marshal.GetLastWin32Error(), "QueryInformationJobObject failed for extended accounting.");
+        }
+
+        return new JobObjectResourceUsage(
+            accounting.TotalProcesses,
+            accounting.ActiveProcesses,
+            accounting.TotalTerminatedProcesses,
+            TimeSpan.FromTicks(accounting.TotalUserTime),
+            TimeSpan.FromTicks(accounting.TotalKernelTime),
+            checked((ulong)limits.PeakProcessMemoryUsed),
+            checked((ulong)limits.PeakJobMemoryUsed));
+    }
+
     public void Dispose()
     {
         _handle.Dispose();
@@ -138,3 +170,12 @@ internal sealed class WindowsJobObject : IDisposable
 }
 
 internal readonly record struct JobObjectAccountingSnapshot(uint TotalProcesses, uint ActiveProcesses, uint TotalTerminatedProcesses);
+
+internal readonly record struct JobObjectResourceUsage(
+    uint TotalProcesses,
+    uint ActiveProcesses,
+    uint TotalTerminatedProcesses,
+    TimeSpan TotalUserTime,
+    TimeSpan TotalKernelTime,
+    ulong PeakProcessMemoryBytes,
+    ulong PeakJobMemoryBytes);

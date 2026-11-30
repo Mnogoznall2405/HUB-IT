@@ -25,8 +25,8 @@
   ],
   "pty": {
     "package": "@opencode/pty-win32-x64",
-    "version": "0.0.4",
-    "tarballUrl": "https://registry.npmjs.org/@opencode/pty-win32-x64/-/pty-win32-x64-0.0.4.tgz",
+    "version": "0.6.0",
+    "tarballUrl": "https://registry.npmjs.org/@opencode/pty-win32-x64/-/pty-win32-x64-0.6.0.tgz",
     "integrity": "sha512-Qb0dqKJyRqe8Q2olfiEc47UybtIUEH12SWag0PkVqDqXabWA3urvcO4+hhD4g/WDkm9F6lPzafiSddtjb2HMtA=="
   },
   "build": {
@@ -57,11 +57,6 @@
       "path": "node_modules/@opencode/pty-win32-x64/package.json",
       "sha256": "2C2F2FFB2BC9B81E581DB2C1A3B4EE92839660C9BC58EB9998510319BBF62DDA",
       "sizeBytes": 538
-    },
-    {
-      "path": "node_modules/@opencode/pty-win32-x64/bin/opencode-pty.exe",
-      "sha256": "3CA87F140FF90483D40C73BE836D33A507618A9EAC99F95122A7D462B9F441A9",
-      "sizeBytes": 3573248
     }
   ]
 }

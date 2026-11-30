@@ -335,6 +335,13 @@ public sealed partial class OpenCodePipeBroker
             throw new ArgumentException("The API path must be an absolute request path and query without whitespace, controls, or a fragment.", nameof(request));
         }
 
+        var method = request.Method.ToUpperInvariant();
+        var endpointError = OpenCodeApiEndpointPolicy.Validate(method, request.Path);
+        if (endpointError is not null)
+        {
+            throw new ArgumentException(endpointError, nameof(request));
+        }
+
         if (request.Headers is null)
         {
             throw new ArgumentException("The API headers collection is required.", nameof(request));
@@ -353,7 +360,7 @@ public sealed partial class OpenCodePipeBroker
             throw new ArgumentOutOfRangeException(nameof(request), "The API request body exceeds the broker byte limit.");
         }
 
-        return new OpenCodeApiRequestMetadata(request.Method, request.Path, headers, body);
+        return new OpenCodeApiRequestMetadata(method, request.Path, headers, body);
     }
 
     private string? ValidateHeaders(IReadOnlyList<KeyValuePair<string, string>> headers, bool allowDuplicateNames)

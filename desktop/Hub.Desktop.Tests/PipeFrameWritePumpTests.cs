@@ -95,6 +95,67 @@ public sealed class PipeFrameWritePumpTests
         }
     }
 
+    [Fact]
+    public async Task PhysicalWriteTimeoutFaultsThePumpAndLateWriteCompletionDoesNotHangDisposal()
+    {
+        using var stream = new BlockingThenFailingWriteStream();
+        var stalls = 0;
+        var pump = new PipeFrameWritePump(
+            new PipeFrameWriter(stream),
+            maxQueuedFrames: 8,
+            maxQueuedBytes: 1024,
+            maxQueuedBytesPerStream: 1024,
+            writeTimeout: TimeSpan.FromMilliseconds(30),
+            writeStalled: () => stalls++);
+        try
+        {
+            var receipt = await pump.EnqueueAsync(new PipeFrame(PipeFrameType.ResponseData, 1, "x"u8.ToArray()));
+            await stream.WriteStarted.Task.WaitAsync(TimeSpan.FromSeconds(2));
+
+            await Assert.ThrowsAsync<TimeoutException>(async () => await receipt.Completion.WaitAsync(TimeSpan.FromSeconds(2)));
+            await Assert.ThrowsAsync<TimeoutException>(async () => await pump.Completion.WaitAsync(TimeSpan.FromSeconds(2)));
+            Assert.Equal(1, stalls);
+
+            stream.ReleaseWrite.TrySetResult();
+            await stream.WriteFinished.Task.WaitAsync(TimeSpan.FromSeconds(2));
+        }
+        finally
+        {
+            await Assert.ThrowsAsync<TimeoutException>(async () => await pump.DisposeAsync());
+        }
+    }
+
+    private sealed class BlockingThenFailingWriteStream : Stream
+    {
+        public TaskCompletionSource WriteStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource ReleaseWrite { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource WriteFinished { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public override bool CanRead => false;
+        public override bool CanSeek => false;
+        public override bool CanWrite => true;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+        public override void Flush() { }
+        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) { }
+
+        public override async ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            try
+            {
+                WriteStarted.TrySetResult();
+                await ReleaseWrite.Task.WaitAsync(cancellationToken);
+                throw new IOException("late write failure");
+            }
+            finally
+            {
+                WriteFinished.TrySetResult();
+            }
+        }
+    }
+
     private sealed class BlockingFirstWriteStream : Stream
     {
         private int _writes;

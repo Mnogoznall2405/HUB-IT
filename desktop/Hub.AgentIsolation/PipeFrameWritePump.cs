@@ -238,6 +238,14 @@ internal sealed class PipeFrameWritePump : IAsyncDisposable
                             // Peer cleanup failure must not hide the write timeout.
                         }
 
+                        // The physical write cannot be cancelled after bytes may have been emitted.
+                        // It is still a live task-owned operation after the protocol timeout, so observe
+                        // a late fault instead of leaving an unobserved task exception behind.
+                        _ = writeTask.ContinueWith(
+                            completed => { _ = completed.Exception; },
+                            CancellationToken.None,
+                            TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
+                            TaskScheduler.Default);
                         Fault(timeoutException);
                         return;
                     }

@@ -39,12 +39,18 @@ public sealed class OpenCodePipeBrokerTests
     }
 
     [Fact]
-    public async Task HandshakeTimeoutIsBoundedAndFaultsTheSession()
+    public async Task HandshakeTimeoutIsBoundedFaultsTheSessionAndTerminatesTheUnusablePeer()
     {
         using var duplex = new TestDuplex();
         var peer = new FakeShimPeer(duplex);
+        var terminations = 0;
         var options = new OpenCodePipeBrokerOptions { HandshakeTimeout = TimeSpan.FromMilliseconds(30) };
-        await using var broker = CreateBroker(duplex, DenyEgressPolicy.Instance, new ControlledHttpMessageHandler(), options: options);
+        await using var broker = CreateBroker(
+            duplex,
+            DenyEgressPolicy.Instance,
+            new ControlledHttpMessageHandler(),
+            peerTerminator: () => terminations++,
+            options: options);
         var startTask = broker.StartAsync();
         var init = await peer.ReadFrameAsync();
         Assert.Equal(PipeFrameType.Init, init.Type);
@@ -52,6 +58,7 @@ public sealed class OpenCodePipeBrokerTests
         await Assert.ThrowsAnyAsync<OperationCanceledException>(async () => await startTask.WaitAsync(TestTimeout));
         await broker.ReadLoopCompletion.WaitAsync(TestTimeout);
         Assert.Equal(OpenCodePipeBrokerState.Faulted, broker.State);
+        Assert.Equal(1, terminations);
     }
 
     [Fact]
@@ -84,8 +91,8 @@ public sealed class OpenCodePipeBrokerTests
         var peer = new FakeShimPeer(duplex);
         await using var broker = await StartBrokerAsync(duplex, peer);
 
-        var first = await broker.StartApiRequestAsync(ApiRequest(path: "/session", body: [1, 2, 3])).AsTask();
-        var second = await broker.StartApiRequestAsync(ApiRequest(path: "/model", body: null)).AsTask();
+        var first = await broker.StartApiRequestAsync(ApiRequest(path: "/api/session", body: [1, 2, 3])).AsTask();
+        var second = await broker.StartApiRequestAsync(ApiRequest(path: "/api/session", body: null)).AsTask();
         Assert.NotEqual(first.StreamId, second.StreamId);
 
         var firstRequest = await peer.ReadFrameAsync();
@@ -97,7 +104,7 @@ public sealed class OpenCodePipeBrokerTests
         using (var requestJson = JsonDocument.Parse(firstRequest.Payload))
         {
             Assert.Equal("POST", requestJson.RootElement.GetProperty("method").GetString());
-            Assert.Equal("/session", requestJson.RootElement.GetProperty("path").GetString());
+            Assert.Equal("/api/session", requestJson.RootElement.GetProperty("path").GetString());
             Assert.Equal("application/json", requestJson.RootElement.GetProperty("headers").GetProperty("content-type").GetString());
             Assert.Equal(Convert.ToBase64String([1, 2, 3]), requestJson.RootElement.GetProperty("bodyBase64").GetString());
         }
@@ -125,6 +132,112 @@ public sealed class OpenCodePipeBrokerTests
         Assert.Equal("first-b", Encoding.UTF8.GetString(await ReadChunkAsync(first)));
         await second.Completion.WaitAsync(TestTimeout);
         await first.Completion.WaitAsync(TestTimeout);
+    }
+
+    [Theory]
+    [InlineData("GET", "/api/info")]
+    [InlineData("GET", "/api/event")]
+    [InlineData("GET", "/api/session")]
+    [InlineData("POST", "/api/session")]
+    [InlineData("GET", "/api/provider?location%5Bdirectory%5D=C%3A%5C%5Cworkspace%5C%5Cproject")]
+    [InlineData("GET", "/api/provider")]
+    [InlineData("GET", "/api/model?location%5Bdirectory%5D=C%3A%5C%5Cworkspace%5C%5Cproject")]
+    [InlineData("POST", "/api/session/ses_0123456789abcdefABCDEF0123/prompt")]
+    [InlineData("GET", "/api/session/ses_0123456789abcdefABCDEF0123/message")]
+    [InlineData("POST", "/api/session/ses_0123456789abcdefABCDEF0123/interrupt")]
+    [InlineData("POST", "/api/experimental/session/ses_0123456789abcdefABCDEF0123/wait")]
+    public async Task BrokerAllowlistAdmitsOnlyProvenCoreEndpoints(string method, string path)
+    {
+        using var duplex = new TestDuplex();
+        var peer = new FakeShimPeer(duplex);
+        await using var broker = await StartBrokerAsync(duplex, peer);
+
+        var stream = await broker.StartApiRequestAsync(new OpenCodeApiRequestMetadata(method, path, [])).AsTask();
+        var request = await peer.ReadFrameAsync();
+
+        Assert.Equal(stream.StreamId, request.StreamId);
+        using var document = JsonDocument.Parse(request.Payload);
+        Assert.Equal(method, document.RootElement.GetProperty("method").GetString());
+        Assert.Equal(path, document.RootElement.GetProperty("path").GetString());
+    }
+
+    [Fact]
+    public async Task BrokerExplicitlyDeniesExecutionMutationAndAdministrationRouteFamiliesWithoutForwardingThem()
+    {
+        using var duplex = new TestDuplex();
+        var peer = new FakeShimPeer(duplex);
+        await using var broker = await StartBrokerAsync(duplex, peer);
+        var deniedRequests = new[]
+        {
+            new OpenCodeApiRequestMetadata("POST", "/api/terminal", []),
+            new OpenCodeApiRequestMetadata("POST", "/api/pty", []),
+            new OpenCodeApiRequestMetadata("GET", "/api/pty/example", []),
+            new OpenCodeApiRequestMetadata("POST", "/api/shell", []),
+            new OpenCodeApiRequestMetadata("POST", "/api/session/ses_test/shell", []),
+            new OpenCodeApiRequestMetadata("POST", "/api/session/ses_test/command", []),
+            new OpenCodeApiRequestMetadata("POST", "/api/session/ses_test/permission", []),
+            new OpenCodeApiRequestMetadata("POST", "/api/experimental/session/ses_test/terminal", []),
+            new OpenCodeApiRequestMetadata("GET", "/api/experimental/persistent-pty/pty_example", []),
+            new OpenCodeApiRequestMetadata("GET", "/api/experimental/machine/link", []),
+            new OpenCodeApiRequestMetadata("GET", "/api/machine/link", []),
+            new OpenCodeApiRequestMetadata("GET", "/api/debug/heap-dump", []),
+            new OpenCodeApiRequestMetadata("PATCH", "/api/experimental/config", []),
+            new OpenCodeApiRequestMetadata("GET", "/api/config/shell", []),
+            new OpenCodeApiRequestMetadata("POST", "/api/provider", []),
+            new OpenCodeApiRequestMetadata("PATCH", "/api/model/default", []),
+            new OpenCodeApiRequestMetadata("POST", "/api/plugin/update", []),
+            new OpenCodeApiRequestMetadata("POST", "/api/share", []),
+            new OpenCodeApiRequestMetadata("POST", "/api/update", []),
+            new OpenCodeApiRequestMetadata("POST", "/api/experimental/mcp/example/connect", []),
+            new OpenCodeApiRequestMetadata("POST", "/api/experimental/fs/write", []),
+            new OpenCodeApiRequestMetadata("POST", "/api/rpc/example/method", []),
+            new OpenCodeApiRequestMetadata("PATCH", "/api/credential/example", []),
+            new OpenCodeApiRequestMetadata("POST", "/api/integration/example/connect/key", []),
+        };
+
+        foreach (var denied in deniedRequests)
+        {
+            var exception = await Assert.ThrowsAsync<ArgumentException>(() => broker.StartApiRequestAsync(denied).AsTask());
+            Assert.Contains("explicitly denied", exception.Message, StringComparison.OrdinalIgnoreCase);
+        }
+
+        await using var allowed = await broker.StartApiRequestAsync(new OpenCodeApiRequestMetadata("GET", "/api/info", [])).AsTask();
+        var nextFrame = await peer.ReadFrameAsync();
+        using var document = JsonDocument.Parse(nextFrame.Payload);
+        Assert.Equal("/api/info", document.RootElement.GetProperty("path").GetString());
+        Assert.Equal(OpenCodePipeBrokerState.Running, broker.State);
+    }
+
+    [Theory]
+    [InlineData("POST", "/api/info")]
+    [InlineData("GET", "/api/info?debug=true")]
+    [InlineData("GET", "/api/model?location%5Bdirectory%5D=C%3A%5C%5Cworkspace&types=chat")]
+    [InlineData("GET", "/api/model?location%5Bdirectory%5D=C%3A%5C%5Cworkspace&location%5Bdirectory%5D=C%3A%5C%5Cother")]
+    [InlineData("GET", "/api/provider/example")]
+    [InlineData("GET", "/api/model/default")]
+    [InlineData("GET", "/api/%70%74%79")]
+    [InlineData("POST", "/api/session/ses_test/%73%68%65%6c%6c")]
+    [InlineData("GET", "/api/../api/info")]
+    [InlineData("GET", "/api/session//message")]
+    [InlineData("GET", "/api/session/ses_test/message")]
+    [InlineData("POST", "/api/session/ses_0123456789abcdefABCDEF12/prompt")]
+    [InlineData("GET", "/API/info")]
+    [InlineData("DELETE", "/api/session/ses_test")]
+    public async Task BrokerDefaultDenyRejectsUnlistedMethodsQueriesAndNonCanonicalEndpoints(string method, string path)
+    {
+        using var duplex = new TestDuplex();
+        var peer = new FakeShimPeer(duplex);
+        await using var broker = await StartBrokerAsync(duplex, peer);
+
+        var exception = await Assert.ThrowsAsync<ArgumentException>(() =>
+            broker.StartApiRequestAsync(new OpenCodeApiRequestMetadata(method, path, [])).AsTask());
+        Assert.False(string.IsNullOrWhiteSpace(exception.Message));
+
+        await using var allowed = await broker.StartApiRequestAsync(new OpenCodeApiRequestMetadata("GET", "/api/info", [])).AsTask();
+        var nextFrame = await peer.ReadFrameAsync();
+        using var document = JsonDocument.Parse(nextFrame.Payload);
+        Assert.Equal("/api/info", document.RootElement.GetProperty("path").GetString());
+        Assert.Equal(OpenCodePipeBrokerState.Running, broker.State);
     }
 
     [Fact]
@@ -155,7 +268,7 @@ public sealed class OpenCodePipeBrokerTests
         using var duplex = new TestDuplex();
         var peer = new FakeShimPeer(duplex);
         await using var broker = await StartBrokerAsync(duplex, peer);
-        var canceled = await broker.StartApiRequestAsync(ApiRequest(path: "/cancel")).AsTask();
+        var canceled = await broker.StartApiRequestAsync(ApiRequest(path: "/api/session")).AsTask();
         _ = await peer.ReadFrameAsync();
 
         canceled.Cancel();
@@ -164,7 +277,7 @@ public sealed class OpenCodePipeBrokerTests
         Assert.Equal(PipeFrameType.Cancel, cancel.Type);
         Assert.Equal(canceled.StreamId, cancel.StreamId);
 
-        var surviving = await broker.StartApiRequestAsync(ApiRequest(path: "/survives")).AsTask();
+        var surviving = await broker.StartApiRequestAsync(ApiRequest(path: "/api/session")).AsTask();
         var survivingRequest = await peer.ReadFrameAsync();
         Assert.Equal(surviving.StreamId, survivingRequest.StreamId);
         await peer.WriteFrameAsync(PipeFrameType.ResponseStart, canceled.StreamId, ApiResponseStartPayload(200));
@@ -186,8 +299,8 @@ public sealed class OpenCodePipeBrokerTests
         var peer = new FakeShimPeer(duplex);
         var options = new OpenCodePipeBrokerOptions { MaxApiResponseBufferedFrames = 1 };
         await using var broker = await StartBrokerAsync(duplex, peer, options: options);
-        var overflowing = await broker.StartApiRequestAsync(ApiRequest(path: "/overflow")).AsTask();
-        var surviving = await broker.StartApiRequestAsync(ApiRequest(path: "/survives")).AsTask();
+        var overflowing = await broker.StartApiRequestAsync(ApiRequest(path: "/api/session")).AsTask();
+        var surviving = await broker.StartApiRequestAsync(ApiRequest(path: "/api/session")).AsTask();
         _ = await peer.ReadFrameAsync();
         _ = await peer.ReadFrameAsync();
 
@@ -534,7 +647,7 @@ public sealed class OpenCodePipeBrokerTests
 
         for (var index = 0; index < 8; index++)
         {
-            var stream = await broker.StartApiRequestAsync(ApiRequest(path: $"/cancel-{index}")).AsTask();
+            var stream = await broker.StartApiRequestAsync(ApiRequest(path: "/api/session")).AsTask();
             _ = await peer.ReadFrameAsync();
             stream.Cancel();
             _ = await peer.ReadFrameAsync();
@@ -786,7 +899,7 @@ public sealed class OpenCodePipeBrokerTests
         return "{\"version\":2}"u8.ToArray();
     }
 
-    private static OpenCodeApiRequestMetadata ApiRequest(string path = "/session", byte[]? body = null)
+    private static OpenCodeApiRequestMetadata ApiRequest(string path = "/api/session", byte[]? body = null)
     {
         return new OpenCodeApiRequestMetadata(
             "POST",
