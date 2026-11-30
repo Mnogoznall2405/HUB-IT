@@ -1,6 +1,7 @@
 ﻿using System.Buffers.Binary;
 using System.Diagnostics;
 using System.Net.Sockets;
+using Microsoft.Win32.SafeHandles;
 
 if (args.Length == 0)
 {
@@ -25,6 +26,25 @@ try
             RequireArgs(3);
             File.WriteAllText(args[2], Environment.GetEnvironmentVariable(args[1]) ?? "<missing>");
             return 0;
+
+        case "read-inherited-handle":
+        {
+            RequireArgs(4);
+            File.WriteAllText(args[2], "started");
+            try
+            {
+                using var inherited = new SafeFileHandle((IntPtr)long.Parse(args[1]), ownsHandle: false);
+                using var stream = new FileStream(inherited, FileAccess.Read);
+                using var reader = new StreamReader(stream);
+                File.WriteAllText(args[3], reader.ReadToEnd());
+                return 0;
+            }
+            catch (Exception exception)
+            {
+                File.WriteAllText(args[3] + ".error", exception.GetType().Name + ": " + exception.Message);
+                return 1;
+            }
+        }
 
         case "pipe-frame-echo":
         {

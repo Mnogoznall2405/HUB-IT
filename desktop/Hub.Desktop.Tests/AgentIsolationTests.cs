@@ -1,6 +1,8 @@
 using System.Diagnostics;
 using System.Net;
+using System.Runtime.InteropServices;
 using System.Security.AccessControl;
+using Microsoft.Win32.SafeHandles;
 using Hub.AgentIsolation;
 using Xunit;
 
@@ -451,6 +453,42 @@ public sealed class AgentIsolationTests
         Assert.True(process.WaitForExit(TimeSpan.FromSeconds(5)), "The frame echo process did not exit after input EOF.");
     }
 
+
+    [Fact]
+    public void UnlistedInheritableHostHandleIsNotInherited()
+    {
+        using var fixture = new TempDirectory();
+        using var container = AppContainerSession.Create();
+        using var pipes = new IsolatedProcessPipeSet();
+        var secretPath = Path.Combine(fixture.Path, "host-handle-secret.txt");
+        File.WriteAllText(secretPath, "host-handle-secret");
+        var security = new SecurityAttributes { InheritHandle = true };
+        using var hostHandle = CreateFileInheritable(secretPath, ref security);
+        using (var checkHandle = new SafeFileHandle(hostHandle.DangerousGetHandle(), ownsHandle: false))
+        using (var checkStream = new FileStream(checkHandle, FileAccess.Read))
+        using (var reader = new StreamReader(checkStream))
+        {
+            Assert.Equal("host-handle-secret", reader.ReadToEnd());
+        }
+
+        var started = WorkspaceFile(container, "inherited-handle-started.txt");
+        var copied = WorkspaceFile(container, "inherited-handle-content.txt");
+        using var process = StartHost(
+            container,
+            fixture,
+            ["read-inherited-handle", hostHandle.DangerousGetHandle().ToString(), started, copied],
+            Limits(),
+            pipes);
+        pipes.InputWriter.Close();
+        pipes.OutputReader.Close();
+        pipes.ErrorReader.Close();
+
+        Assert.True(process.WaitForExit(TimeSpan.FromSeconds(5)), "The inherited-handle probe did not finish.");
+        Assert.True(File.Exists(started), "The probe process did not reach the inherited-handle test.");
+        Assert.False(File.Exists(copied), "The child inherited a host file handle that was absent from PROC_THREAD_ATTRIBUTE_HANDLE_LIST.");
+        Assert.True(File.Exists(copied + ".error"), "The child did not report the expected invalid-handle failure.");
+    }
+
     private static IsolatedProcess StartHost(AppContainerSession container, TempDirectory fixture, string[] arguments, AgentIsolationLimits limits, IsolatedProcessPipeSet? pipes = null)
     {
         return IsolatedProcess.Start(new IsolatedProcessLaunchOptions
@@ -544,6 +582,43 @@ public sealed class AgentIsolationTests
         {
             return false;
         }
+    }
+
+    private static SafeFileHandle CreateFileInheritable(string path, ref SecurityAttributes securityAttributes)
+    {
+        securityAttributes.Length = Marshal.SizeOf<SecurityAttributes>();
+        var handle = CreateFileW(
+            path,
+            0x80000000, // GENERIC_READ
+            FileShare.Read,
+            ref securityAttributes,
+            3, // OPEN_EXISTING
+            0,
+            IntPtr.Zero);
+        if (handle.IsInvalid)
+        {
+            throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+        }
+
+        return handle;
+    }
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern SafeFileHandle CreateFileW(
+        string fileName,
+        uint desiredAccess,
+        FileShare shareMode,
+        ref SecurityAttributes securityAttributes,
+        uint creationDisposition,
+        uint flagsAndAttributes,
+        IntPtr templateFile);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct SecurityAttributes
+    {
+        public int Length;
+        public IntPtr SecurityDescriptor;
+        public bool InheritHandle;
     }
 
     private sealed class TempDirectory : IDisposable
