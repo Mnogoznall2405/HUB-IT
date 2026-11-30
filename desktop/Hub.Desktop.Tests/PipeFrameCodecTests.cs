@@ -84,10 +84,59 @@ public sealed class PipeFrameCodecTests
     }
 
     [Fact]
+    public async Task SerializedWriterBecomesUnusableAfterInterruptedPartialWrite()
+    {
+        using var stream = new BlockingPayloadWriteStream();
+        var writer = new PipeFrameWriter(stream);
+        using var cancellation = new CancellationTokenSource();
+        var writeTask = writer.WriteAsync(
+            new PipeFrame(PipeFrameType.ResponseData, 1, "payload"u8.ToArray()),
+            cancellation.Token).AsTask();
+
+        await stream.PayloadWriteStarted.Task.WaitAsync(TimeSpan.FromSeconds(2));
+        cancellation.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(async () => await writeTask);
+        Assert.True(writer.IsBroken);
+
+        var exception = await Assert.ThrowsAsync<InvalidDataException>(async () =>
+            await writer.WriteAsync(new PipeFrame(PipeFrameType.ResponseData, 1, "next"u8.ToArray())));
+        Assert.Contains("close the pipe", exception.Message, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
     public async Task ReadReturnsNullOnlyAtCleanFrameBoundaryEnd()
     {
         using var stream = new MemoryStream();
 
         Assert.Null(await PipeFrameCodec.ReadAsync(stream));
     }
+
+    private sealed class BlockingPayloadWriteStream : Stream
+    {
+        private int _writes;
+
+        public TaskCompletionSource PayloadWriteStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public override bool CanRead => false;
+        public override bool CanSeek => false;
+        public override bool CanWrite => true;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+        public override void Flush() { }
+        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) { }
+
+        public override ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            if (Interlocked.Increment(ref _writes) == 1)
+            {
+                return ValueTask.CompletedTask;
+            }
+
+            PayloadWriteStarted.TrySetResult();
+            return new ValueTask(Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken));
+        }
+    }
+
 }
