@@ -113,6 +113,8 @@ WEB-itinvent/.tmp_*/
 WEB-itinvent/backend/.tmp_test_chat_uploads/
 WEB-itinvent/frontend/*_output.txt
 WEB-itinvent/frontend/vitest-*.txt
+# Generated OpenCode GUI prototype assets (built by desktop/opencode-gui/build-opencode-gui.ps1)
+WEB-itinvent/frontend/public/opencode-gui/
 C*CHAT_IMAGE_FIX.md
 
 # Documentation build
