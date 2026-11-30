@@ -52,14 +52,29 @@ class GatewayChatMessage(BaseModel):
 
     role: Literal["system", "user", "assistant", "tool"]
     content: str | list[GatewayTextPart] | None = None
+    # Stock OpenCode/ai-sdk replays provider-native reasoning state on prior
+    # assistant messages.  These five keys are the complete reasoning replay
+    # surface of the pinned v2.4.2 OpenAI Chat protocol; arbitrary unknown
+    # message keys remain forbidden.
+    reasoning: str | None = Field(default=None, max_length=128_000)
     reasoning_content: str | None = Field(default=None, max_length=128_000)
+    reasoning_text: str | None = Field(default=None, max_length=128_000)
+    reasoning_details: list[dict[str, Any]] | None = Field(default=None, max_length=128)
+    reasoning_opaque: str | None = Field(default=None, max_length=128_000)
     name: str | None = Field(default=None, max_length=128)
     tool_call_id: str | None = Field(default=None, max_length=128)
     tool_calls: list[GatewayToolCall] = Field(default_factory=list, max_length=64)
 
     @model_validator(mode="after")
     def _validate_role_fields(self):
-        if self.reasoning_content is not None and self.role != "assistant":
+        reasoning_fields = (
+            self.reasoning,
+            self.reasoning_content,
+            self.reasoning_text,
+            self.reasoning_details,
+            self.reasoning_opaque,
+        )
+        if self.role != "assistant" and any(value is not None for value in reasoning_fields):
             raise ValueError("Reasoning content belongs to assistant messages")
         if self.role == "tool" and not self.tool_call_id:
             raise ValueError("Tool messages require tool_call_id")

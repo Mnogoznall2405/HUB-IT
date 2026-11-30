@@ -279,6 +279,70 @@ def test_streaming_completion_uses_server_model_and_rewrites_chunks_to_bare_alia
     assert calls["max_tokens"] == 8000
 
 
+def test_streaming_completion_accepts_replayed_assistant_reasoning_fields(
+    assistant_runtime,
+    monkeypatch,
+) -> None:
+    """B-11 regression: stock OpenCode replays scalar reasoning on assistant history."""
+    calls: dict[str, object] = {}
+
+    def stream_chat_completion(**kwargs):
+        calls.update(kwargs)
+        yield {
+            "id": "chunk-1",
+            "model": "provider/real-auto",
+            "choices": [{"delta": {"content": "ok"}, "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": 8, "completion_tokens": 1, "total_tokens": 9},
+        }
+
+    monkeypatch.setenv("HUB_ASSISTANT_MODEL_AUTO", "provider/real-auto")
+    monkeypatch.setattr(assistant_gateway.openrouter_client, "stream_chat_completion", stream_chat_completion)
+    replayed_messages = [
+        {"role": "user", "content": "first: reply one"},
+        {"role": "assistant", "content": "one", "reasoning": "brief reasoning"},
+        {"role": "user", "content": "second: reply two"},
+        {"role": "assistant", "content": "two", "reasoning": "brief reasoning"},
+        {"role": "user", "content": "third: reply three"},
+    ]
+
+    response = assistant_runtime.client.post(
+        "/api/v1/assistant/llm/v1/chat/completions",
+        json=_chat_payload(model="auto", messages=replayed_messages),
+        headers=_grant_headers(assistant_runtime),
+    )
+
+    assert response.status_code == 200
+    assert response.text.endswith("data: [DONE]\n\n")
+    forwarded = calls["messages"]
+    assert forwarded[1] == {"role": "assistant", "content": "one", "reasoning": "brief reasoning"}
+    assert forwarded[3] == {"role": "assistant", "content": "two", "reasoning": "brief reasoning"}
+
+
+def test_replayed_assistant_unknown_non_reasoning_extra_key_is_rejected(assistant_runtime, monkeypatch) -> None:
+    upstream_calls: list[dict[str, object]] = []
+
+    def stream_chat_completion(**kwargs):
+        upstream_calls.append(kwargs)
+        yield {"choices": [{"delta": {"content": "unreachable"}, "finish_reason": "stop"}]}
+
+    monkeypatch.setenv("HUB_ASSISTANT_MODEL_AUTO", "provider/real-auto")
+    monkeypatch.setattr(assistant_gateway.openrouter_client, "stream_chat_completion", stream_chat_completion)
+    replayed_messages = [
+        {"role": "user", "content": "first"},
+        {"role": "assistant", "content": "one", "reasoning": "brief reasoning", "citations": []},
+        {"role": "user", "content": "second"},
+    ]
+
+    response = assistant_runtime.client.post(
+        "/api/v1/assistant/llm/v1/chat/completions",
+        json=_chat_payload(model="auto", messages=replayed_messages),
+        headers=_grant_headers(assistant_runtime),
+    )
+
+    assert response.status_code == 422
+    assert upstream_calls == []
+
+
 async def test_streaming_response_headers_do_not_wait_for_first_model_token(assistant_runtime, monkeypatch) -> None:
     """B-09 regression: slow/reasoning TTFT must not look like a downstream header timeout."""
     first_token = threading.Event()
