@@ -1,0 +1,40 @@
+{
+  "schemaVersion": 1,
+  "artifactSet": "hub-opencode-gui-prototype",
+  "platform": "web-static-win-x64-build",
+  "opencode": {
+    "version": "2.4.2",
+    "repository": "https://github.com/anomalyco/opencode.git",
+    "tag": "v2.4.2",
+    "commit": "fc31a485317970bcf6be7b431a9830aaef875731",
+    "license": "MIT"
+  },
+  "bun": {
+    "version": "1.4.4",
+    "downloadUrl": "https://github.com/oven-sh/bun/releases/download/bun-v1.4.4/bun-windows-x64.zip",
+    "executableSha256": "CB1D8E6564E655E49D30CEAD359750A1CBBD12F42651CAA4B62244D7BD93C244",
+    "executableSizeBytes": 115281496
+  },
+  "patches": [
+    {
+      "path": "upstream-patches/v2.4.2/0001-use-platform-storage-on-web.patch",
+      "appliesTo": "packages/app/src/runtime/persistence/storage.ts",
+      "sha256": "17926D7EE980171B425A4A6B11901B7F56F28EDDCB5C7B20FC4BE00EA4FF9FEF",
+      "sizeBytes": 747
+    },
+    {
+      "path": "upstream-patches/v2.4.2/0002-tolerate-opaque-origin-storage.patch",
+      "appliesTo": "packages/app/src/runtime/i18n/language.tsx, packages/app/src/shell/notifications/coordinator.ts",
+      "sha256": "076ADDDE33A2B3E5F9085CD02BFA73A30B7A77859665E9682227BCDC81F91756",
+      "sizeBytes": 2628
+    }
+  ],
+  "packageOverlay": "upstream-package/v2.4.2",
+  "build": {
+    "htmlEntry": "packages/app/hub.html",
+    "appEntry": "packages/app/src/hub-entry.tsx",
+    "viteConfig": "packages/app/vite.hub.config.ts",
+    "base": "/opencode-gui/",
+    "output": "WEB-itinvent/frontend/public/opencode-gui"
+  }
+}

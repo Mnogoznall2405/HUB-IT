@@ -16,6 +16,17 @@ it('exposes the company feed as a primary navigation destination', () => {
   ]));
 });
 
+it('exposes the OpenCode AI agent prototype only through the AI sandbox permission', () => {
+  expect(navigationItems).toEqual(expect.arrayContaining([
+    expect.objectContaining({
+      path: '/ai-agent',
+      label: 'AI-агент OpenCode',
+      permission: 'chat.ai.sandbox',
+      group: 'main',
+    }),
+  ]));
+});
+
 it('exposes IT purchase requests only through their dedicated permission group', () => {
   expect(navigationItems).toEqual(expect.arrayContaining([
     expect.objectContaining({
