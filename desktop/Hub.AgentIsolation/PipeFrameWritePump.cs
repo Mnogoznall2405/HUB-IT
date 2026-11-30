@@ -1,0 +1,336 @@
+namespace Hub.AgentIsolation;
+
+/// <summary>
+/// Bounded asynchronous write pump for protocol frames. Logical-stream cancellation is only
+/// permitted before a frame is accepted; accepted frames are written completely or fault the session.
+/// </summary>
+internal sealed class PipeFrameWritePump : IAsyncDisposable
+{
+    private readonly PipeFrameWriter _writer;
+    private readonly AsyncByteQuota _frameSlots;
+    private readonly AsyncByteQuota _totalBytes;
+    private readonly int _perStreamBytes;
+    private readonly object _sync = new();
+    private readonly Queue<PendingWrite> _queue = new();
+    private readonly Dictionary<uint, AsyncByteQuota> _streamQuotas = new();
+    private readonly TaskCompletionSource _completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private bool _pumpActive;
+    private bool _accepting = true;
+    private Exception? _fault;
+
+    public PipeFrameWritePump(PipeFrameWriter writer, int maxQueuedFrames, int maxQueuedBytes, int maxQueuedBytesPerStream)
+    {
+        _writer = writer ?? throw new ArgumentNullException(nameof(writer));
+        if (maxQueuedFrames <= 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(maxQueuedFrames));
+        }
+
+        if (maxQueuedBytes <= 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(maxQueuedBytes));
+        }
+
+        if (maxQueuedBytesPerStream <= 0 || maxQueuedBytesPerStream > maxQueuedBytes)
+        {
+            throw new ArgumentOutOfRangeException(nameof(maxQueuedBytesPerStream));
+        }
+
+        _frameSlots = new AsyncByteQuota(maxQueuedFrames);
+        _totalBytes = new AsyncByteQuota(maxQueuedBytes);
+        _perStreamBytes = maxQueuedBytesPerStream;
+    }
+
+    public Task Completion => _completion.Task;
+
+    public async ValueTask<PipeFrameWriteReceipt> EnqueueAsync(PipeFrame frame, CancellationToken cancellationToken = default)
+    {
+        var payloadCopy = frame.Payload.ToArray();
+        var immutableFrame = new PipeFrame(frame.Type, frame.StreamId, payloadCopy);
+        var frameBytes = checked(9 + payloadCopy.Length);
+        if (frameBytes > PipeFrameCodec.MaxFrameBytes)
+        {
+            throw new InvalidDataException($"Pipe frame is {frameBytes} bytes; the maximum is {PipeFrameCodec.MaxFrameBytes}.");
+        }
+
+        if (frameBytes > _perStreamBytes)
+        {
+            throw new InvalidDataException("Pipe frame exceeds the per-stream write queue allowance by itself.");
+        }
+
+        var streamQuota = GetStreamQuota(frame.StreamId);
+        var frameSlotAcquired = false;
+        var streamAcquired = false;
+        var totalAcquired = false;
+        try
+        {
+            await _frameSlots.AcquireAsync(1, cancellationToken).ConfigureAwait(false);
+            frameSlotAcquired = true;
+            await streamQuota.AcquireAsync(frameBytes, cancellationToken).ConfigureAwait(false);
+            streamAcquired = true;
+            await _totalBytes.AcquireAsync(frameBytes, cancellationToken).ConfigureAwait(false);
+            totalAcquired = true;
+
+            var pending = new PendingWrite(immutableFrame, frameBytes, streamQuota, _totalBytes, _frameSlots);
+            lock (_sync)
+            {
+                ThrowIfUnavailableNoLock();
+                _queue.Enqueue(pending);
+                if (!_pumpActive)
+                {
+                    _pumpActive = true;
+                    _ = Task.Run(PumpAsync);
+                }
+            }
+
+            return new PipeFrameWriteReceipt(pending.Completion);
+        }
+        catch
+        {
+            if (frameSlotAcquired)
+            {
+                _frameSlots.Release(1);
+            }
+
+            if (totalAcquired)
+            {
+                _totalBytes.Release(frameBytes);
+            }
+
+            if (streamAcquired)
+            {
+                streamQuota.Release(frameBytes);
+            }
+
+            throw;
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        lock (_sync)
+        {
+            _accepting = false;
+            CompleteIfIdleNoLock();
+        }
+
+        await Completion.ConfigureAwait(false);
+    }
+
+    private AsyncByteQuota GetStreamQuota(uint streamId)
+    {
+        lock (_sync)
+        {
+            if (!_streamQuotas.TryGetValue(streamId, out var quota))
+            {
+                quota = new AsyncByteQuota(_perStreamBytes);
+                _streamQuotas[streamId] = quota;
+            }
+
+            return quota;
+        }
+    }
+
+    private async Task PumpAsync()
+    {
+        for (;;)
+        {
+            PendingWrite pending;
+            lock (_sync)
+            {
+                if (_queue.Count == 0)
+                {
+                    _pumpActive = false;
+                    CompleteIfIdleNoLock();
+                    return;
+                }
+
+                pending = _queue.Dequeue();
+            }
+
+            try
+            {
+                await _writer.WriteAsync(pending.Frame, CancellationToken.None).ConfigureAwait(false);
+                pending.Release();
+                pending.Completion.TrySetResult();
+            }
+            catch (Exception exception)
+            {
+                pending.Release();
+                pending.Completion.TrySetException(exception);
+                Fault(exception);
+                return;
+            }
+        }
+    }
+
+    private void Fault(Exception exception)
+    {
+        List<PendingWrite> pendingWrites;
+        lock (_sync)
+        {
+            if (_fault is null)
+            {
+                _fault = exception;
+            }
+
+            _accepting = false;
+            pendingWrites = _queue.ToList();
+            _queue.Clear();
+            _completion.TrySetException(_fault);
+        }
+
+        foreach (var pending in pendingWrites)
+        {
+            pending.Release();
+            pending.Completion.TrySetException(exception);
+        }
+    }
+
+    private void ThrowIfUnavailableNoLock()
+    {
+        if (_fault is not null)
+        {
+            throw new InvalidOperationException("The pipe frame write pump is faulted.", _fault);
+        }
+
+        if (!_accepting)
+        {
+            throw new InvalidOperationException("The pipe frame write pump is no longer accepting frames.");
+        }
+    }
+
+    private void CompleteIfIdleNoLock()
+    {
+        if (!_accepting && !_pumpActive && _queue.Count == 0 && _fault is null)
+        {
+            _completion.TrySetResult();
+        }
+    }
+
+    private sealed class PendingWrite
+    {
+        private readonly AsyncByteQuota _streamQuota;
+        private readonly AsyncByteQuota _totalQuota;
+        private readonly AsyncByteQuota _frameSlots;
+
+        public PendingWrite(PipeFrame frame, int frameBytes, AsyncByteQuota streamQuota, AsyncByteQuota totalQuota, AsyncByteQuota frameSlots)
+        {
+            Frame = frame;
+            FrameBytes = frameBytes;
+            _streamQuota = streamQuota;
+            _totalQuota = totalQuota;
+            _frameSlots = frameSlots;
+        }
+
+        public PipeFrame Frame { get; }
+        public int FrameBytes { get; }
+        public TaskCompletionSource Completion { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public void Release()
+        {
+            _frameSlots.Release(1);
+            _totalQuota.Release(FrameBytes);
+            _streamQuota.Release(FrameBytes);
+        }
+    }
+
+    private sealed class AsyncByteQuota
+    {
+        private readonly object _sync = new();
+        private readonly LinkedList<WaitingAcquire> _waiters = new();
+        private int _available;
+
+        public AsyncByteQuota(int available)
+        {
+            _available = available;
+        }
+
+        public async ValueTask AcquireAsync(int amount, CancellationToken cancellationToken)
+        {
+            if (amount <= 0)
+            {
+                throw new ArgumentOutOfRangeException(nameof(amount));
+            }
+
+            WaitingAcquire? waiter = null;
+            LinkedListNode<WaitingAcquire>? node = null;
+            lock (_sync)
+            {
+                if (_waiters.Count == 0 && amount <= _available)
+                {
+                    _available -= amount;
+                    return;
+                }
+
+                cancellationToken.ThrowIfCancellationRequested();
+                waiter = new WaitingAcquire(amount);
+                node = _waiters.AddLast(waiter);
+                waiter.Node = node;
+            }
+
+            if (!cancellationToken.CanBeCanceled)
+            {
+                await waiter.Completion.Task.ConfigureAwait(false);
+                return;
+            }
+
+            using var registration = cancellationToken.Register(() =>
+            {
+                lock (_sync)
+                {
+                    if (waiter.Node is not null)
+                    {
+                        _waiters.Remove(waiter.Node);
+                        waiter.Node = null;
+                        waiter.Completion.TrySetCanceled(cancellationToken);
+                        ReleaseWaitersNoLock();
+                    }
+                }
+            });
+            await waiter.Completion.Task.ConfigureAwait(false);
+        }
+
+        public void Release(int amount)
+        {
+            lock (_sync)
+            {
+                _available = checked(_available + amount);
+                ReleaseWaitersNoLock();
+            }
+        }
+
+        private void ReleaseWaitersNoLock()
+        {
+            while (_waiters.First is { } first && first.Value.Amount <= _available)
+            {
+                _waiters.RemoveFirst();
+                first.Value.Node = null;
+                _available -= first.Value.Amount;
+                first.Value.Completion.TrySetResult();
+            }
+        }
+
+        private sealed class WaitingAcquire
+        {
+            public WaitingAcquire(int amount)
+            {
+                Amount = amount;
+            }
+
+            public int Amount { get; }
+            public LinkedListNode<WaitingAcquire>? Node { get; set; }
+            public TaskCompletionSource Completion { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        }
+    }
+}
+
+internal readonly struct PipeFrameWriteReceipt
+{
+    internal PipeFrameWriteReceipt(TaskCompletionSource completion)
+    {
+        Completion = completion.Task;
+    }
+
+    public Task Completion { get; }
+}
