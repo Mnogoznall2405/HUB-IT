@@ -354,6 +354,25 @@ public sealed class AgentIsolationTests
     }
 
     [Fact]
+    public void WorkspaceOutputAccessReadsRegularFileAndSkipsReparsePoints()
+    {
+        using var fixture = new TempDirectory();
+        using var container = AppContainerSession.Create();
+        var output = Path.Combine(container.WorkspacePath, "result.txt");
+        File.WriteAllText(output, "safe-output");
+        var outside = fixture.PathFor("outside");
+        Directory.CreateDirectory(outside);
+        File.WriteAllText(Path.Combine(outside, "secret.txt"), "secret");
+        var junction = Path.Combine(container.WorkspacePath, "linked-output");
+        Directory.CreateSymbolicLink(junction, outside);
+        var access = container.CreateOutputAccess();
+
+        Assert.Equal("safe-output", System.Text.Encoding.UTF8.GetString(access.ReadAllBytes("result.txt", 1024)));
+        Assert.DoesNotContain(access.EnumerateFiles(), path => path.Contains("linked-output", StringComparison.Ordinal));
+        Assert.Throws<UnsafeWorkspaceOutputException>(() => access.OpenFileRead(Path.Combine("linked-output", "secret.txt")));
+    }
+
+    [Fact]
     public void SessionDisposeRemovesDisposableProfileDirectory()
     {
         var container = AppContainerSession.Create();

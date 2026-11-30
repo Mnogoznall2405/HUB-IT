@@ -321,6 +321,11 @@ public sealed class AppContainerSession : IDisposable
     }
 
 
+    public IsolatedWorkspaceOutputAccess CreateOutputAccess()
+    {
+        return new IsolatedWorkspaceOutputAccess(WorkspacePath);
+    }
+
     public IsolatedRuntime SealRuntimeCopyReadExecute(string sourceDirectory)
     {
         if (string.IsNullOrWhiteSpace(sourceDirectory) || !Path.IsPathFullyQualified(sourceDirectory))

@@ -49,6 +49,13 @@ internal static class NativeMethods
         ref JobObjectExtendedLimitInformation lpJobObjectInformation,
         uint cbJobObjectInformationLength);
 
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    internal static extern uint GetFinalPathNameByHandle(
+        SafeFileHandle hFile,
+        StringBuilder lpszFilePath,
+        uint cchFilePath,
+        uint dwFlags);
+
     [DllImport("kernel32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     internal static extern bool TerminateJobObject(SafeKernelHandle hJob, uint uExitCode);
