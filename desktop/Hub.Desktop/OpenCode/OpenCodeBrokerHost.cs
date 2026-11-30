@@ -26,6 +26,14 @@ public sealed record OpenCodeBrokerBindResult(
         new(false, state, code, message, null);
 }
 
+public interface IOpenCodeAssistantBrokerHost : IOpenCodeBrokerHost
+{
+    Task<OpenCodeBrokerBindResult> BindAsync(
+        OpenCodeUserBinding binding,
+        OpenCodeAssistantRuntime assistantRuntime,
+        CancellationToken cancellationToken = default);
+}
+
 public interface IOpenCodeBrokerHost : IAsyncDisposable
 {
     OpenCodeBrokerHostState State { get; }
@@ -46,7 +54,7 @@ public interface IOpenCodeBrokerHost : IAsyncDisposable
     void ForgetSession(string bridgeInstanceId, string sessionId);
 }
 
-public sealed class OpenCodeBrokerHost : IOpenCodeBrokerHost
+public sealed class OpenCodeBrokerHost : IOpenCodeAssistantBrokerHost
 {
     private readonly IOpenCodeRuntimeArtifactProvider _artifactProvider;
     private readonly IOpenCodeBrokerSessionFactory _sessionFactory;
@@ -93,7 +101,22 @@ public sealed class OpenCodeBrokerHost : IOpenCodeBrokerHost
         }
     }
 
-    public async Task<OpenCodeBrokerBindResult> BindAsync(OpenCodeUserBinding binding, CancellationToken cancellationToken = default)
+    public Task<OpenCodeBrokerBindResult> BindAsync(OpenCodeUserBinding binding, CancellationToken cancellationToken = default) =>
+        BindCoreAsync(binding, null, cancellationToken);
+
+    public Task<OpenCodeBrokerBindResult> BindAsync(
+        OpenCodeUserBinding binding,
+        OpenCodeAssistantRuntime assistantRuntime,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(assistantRuntime);
+        return BindCoreAsync(binding, assistantRuntime, cancellationToken);
+    }
+
+    private async Task<OpenCodeBrokerBindResult> BindCoreAsync(
+        OpenCodeUserBinding binding,
+        OpenCodeAssistantRuntime? assistantRuntime,
+        CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(binding);
         if (_disposed)
@@ -122,7 +145,14 @@ public sealed class OpenCodeBrokerHost : IOpenCodeBrokerHost
             try
             {
                 var artifacts = _artifactProvider.ResolveAndValidate();
-                session = _sessionFactory.Create(binding, artifacts);
+                if (assistantRuntime is not null && _sessionFactory is not IOpenCodeAssistantBrokerSessionFactory)
+                {
+                    throw new InvalidOperationException("The OpenCode session factory does not support assistant runtime configuration.");
+                }
+
+                session = assistantRuntime is null
+                    ? _sessionFactory.Create(binding, artifacts)
+                    : ((IOpenCodeAssistantBrokerSessionFactory)_sessionFactory).Create(binding, artifacts, assistantRuntime);
                 await session.StartAsync(cancellationToken).ConfigureAwait(false);
                 _session = session;
                 WorkingDirectory = session.WorkingDirectory;

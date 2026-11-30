@@ -43,6 +43,7 @@ public enum DesktopInboundMessageType
     OpenCodeRevoke,
     OpenCodeApiRequest,
     OpenCodeCancel,
+    OpenCodeGrant,
 }
 
 public enum DesktopThemeMode
@@ -97,7 +98,19 @@ public sealed record DesktopOpenFileDialogCommand(
     IReadOnlyList<string> Accept,
     string? Title);
 public sealed record OpenCodeLifecycleCommand(string RequestId, string InstanceId);
-public sealed record OpenCodeBindCommand(string RequestId, string InstanceId, long HubUserId, string HubUsername, long? SessionGeneration);
+public sealed record OpenCodeAssistantGrantEvidence(
+    string Grant,
+    string ExpiresAt,
+    string DefaultModel,
+    IReadOnlyList<string> ModelIds);
+public sealed record OpenCodeBindCommand(
+    string RequestId,
+    string InstanceId,
+    long HubUserId,
+    string HubUsername,
+    long? SessionGeneration,
+    OpenCodeAssistantGrantEvidence? AssistantGrant = null);
+public sealed record OpenCodeGrantCommand(string RequestId, string InstanceId, string Grant, string ExpiresAt);
 public sealed record OpenCodeApiRequestCommand(
     string RequestId,
     string InstanceId,
@@ -128,7 +141,8 @@ public sealed record DesktopInboundMessage(
     OpenCodeLifecycleCommand? OpenCodeLifecycle = null,
     OpenCodeBindCommand? OpenCodeBind = null,
     OpenCodeApiRequestCommand? OpenCodeApi = null,
-    OpenCodeCancelCommand? OpenCodeCancel = null);
+    OpenCodeCancelCommand? OpenCodeCancel = null,
+    OpenCodeGrantCommand? OpenCodeGrant = null);
 
 public static class DesktopBridgeProtocol
 {
@@ -210,6 +224,7 @@ public static class DesktopBridgeProtocol
     private const string OpenCodeRevokeMessageType = "opencode.revoke";
     private const string OpenCodeApiRequestMessageType = "opencode.apiRequest";
     private const string OpenCodeCancelMessageType = "opencode.cancel";
+    private const string OpenCodeGrantMessageType = "opencode.grant";
 
     public static bool TryParseInbound(string? json, out DesktopInboundMessage message)
     {
@@ -289,6 +304,7 @@ public static class DesktopBridgeProtocol
                 OpenCodeRevokeMessageType => TryParseOpenCodeLifecycle(root, DesktopInboundMessageType.OpenCodeRevoke, out message),
                 OpenCodeApiRequestMessageType => TryParseOpenCodeApiRequest(root, out message),
                 OpenCodeCancelMessageType => TryParseOpenCodeCancel(root, out message),
+                OpenCodeGrantMessageType => TryParseOpenCodeGrant(root, out message),
                 _ => false,
             };
             return parsed && (json.Length <= MaximumInboundMessageLength || typeElement.GetString()!.StartsWith("opencode.", StringComparison.Ordinal));
@@ -1334,7 +1350,19 @@ public static class DesktopBridgeProtocol
     private static bool TryParseOpenCodeBind(JsonElement root, DesktopInboundMessageType type, out DesktopInboundMessage message)
     {
         message = default!;
-        if (!HasExactProperties(root, "type", "version", "requestId", "instanceId", "user")
+        var hasAssistantGrant = root.TryGetProperty("assistantGrant", out var assistantGrantElement);
+        var expectedRootCount = hasAssistantGrant ? 6 : 5;
+        var rootCount = 0;
+        foreach (var property in root.EnumerateObject())
+        {
+            rootCount++;
+            if (property.Name is not ("type" or "version" or "requestId" or "instanceId" or "user" or "assistantGrant"))
+            {
+                return false;
+            }
+        }
+
+        if (rootCount != expectedRootCount
             || !TryGetBoundedString(root, "requestId", 64, out var requestId)
             || !TryGetBoundedString(root, "instanceId", 64, out var instanceId)
             || !IsValidRequestId(requestId)
@@ -1390,11 +1418,118 @@ public static class DesktopBridgeProtocol
             return false;
         }
 
+        OpenCodeAssistantGrantEvidence? assistantGrant = null;
+        if (hasAssistantGrant)
+        {
+            if (!TryParseAssistantGrantEvidence(assistantGrantElement, out assistantGrant))
+            {
+                return false;
+            }
+        }
+
         message = new DesktopInboundMessage(
             type,
-            OpenCodeBind: new OpenCodeBindCommand(requestId, instanceId, hubUserId, username, generation),
+            OpenCodeBind: new OpenCodeBindCommand(requestId, instanceId, hubUserId, username, generation, assistantGrant),
             RequestId: requestId);
         return true;
+    }
+
+    private static bool TryParseAssistantGrantEvidence(JsonElement element, out OpenCodeAssistantGrantEvidence? evidence)
+    {
+        evidence = null;
+        if (element.ValueKind != JsonValueKind.Object
+            || !HasExactProperties(element, "grant", "expiresAt", "profile")
+            || !TryGetBoundedString(element, "grant", 2048, out var grant)
+            || !IsValidAssistantGrant(grant)
+            || !TryGetBoundedString(element, "expiresAt", 64, out var expiresAt)
+            || !DateTimeOffset.TryParse(expiresAt, CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.RoundtripKind, out _)
+            || !element.TryGetProperty("profile", out var profile)
+            || profile.ValueKind != JsonValueKind.Object
+            || !HasExactProperties(profile, "version", "provider_id", "default_model", "models", "limits"))
+        {
+            return false;
+        }
+
+        if (!profile.TryGetProperty("version", out var versionElement)
+            || !versionElement.TryGetInt32(out var profileVersion)
+            || profileVersion != 1
+            || !profile.TryGetProperty("provider_id", out var providerElement)
+            || providerElement.ValueKind != JsonValueKind.String
+            || providerElement.GetString() != "hub"
+            || !TryGetBoundedString(profile, "default_model", 32, out var defaultModel)
+            || !IsValidAssistantModelId(defaultModel)
+            || !profile.TryGetProperty("models", out var modelsElement)
+            || modelsElement.ValueKind != JsonValueKind.Array
+            || !profile.TryGetProperty("limits", out var limitsElement)
+            || limitsElement.ValueKind != JsonValueKind.Object
+            || !HasExactProperties(limitsElement, "max_request_bytes", "grant_ttl_seconds")
+            || !TryGetPositiveBoundedInt(limitsElement, "max_request_bytes", 1024 * 1024)
+            || !TryGetPositiveBoundedInt(limitsElement, "grant_ttl_seconds", 24 * 60 * 60))
+        {
+            return false;
+        }
+
+        var modelIds = new List<string>();
+        var modelCount = 0;
+        foreach (var modelElement in modelsElement.EnumerateArray())
+        {
+            modelCount++;
+            if (modelCount > 4
+                || modelElement.ValueKind != JsonValueKind.Object
+                || !HasExactProperties(modelElement, "id", "name", "tool_call", "attachment", "context_window", "max_output_tokens")
+                || !TryGetBoundedString(modelElement, "id", 32, out var modelId)
+                || !IsValidAssistantModelId(modelId)
+                || modelIds.Contains(modelId, StringComparer.Ordinal)
+                || !TryGetBoundedString(modelElement, "name", 128, out _)
+                || !TryGetBoolean(modelElement, "tool_call", out _)
+                || !TryGetBoolean(modelElement, "attachment", out _)
+                || !TryGetPositiveBoundedInt(modelElement, "max_output_tokens", 64_000))
+            {
+                return false;
+            }
+
+            if (!modelElement.TryGetProperty("context_window", out var contextWindow)
+                || (contextWindow.ValueKind != JsonValueKind.Null
+                    && (!contextWindow.TryGetInt32(out var contextSize) || contextSize <= 0 || contextSize > 4_000_000)))
+            {
+                return false;
+            }
+
+            modelIds.Add(modelId);
+        }
+
+        if (modelIds.Count == 0 || !modelIds.Contains(defaultModel, StringComparer.Ordinal))
+        {
+            return false;
+        }
+
+        evidence = new OpenCodeAssistantGrantEvidence(grant, expiresAt, defaultModel, modelIds);
+        return true;
+    }
+
+    private static bool TryGetPositiveBoundedInt(JsonElement element, string propertyName, int maximum)
+    {
+        return element.TryGetProperty(propertyName, out var value)
+            && value.TryGetInt32(out var number)
+            && number > 0
+            && number <= maximum;
+    }
+
+    private static bool IsValidAssistantModelId(string value) =>
+        value is "auto" or "fast" or "reasoning" or "vision";
+
+    private static bool IsValidAssistantGrant(string value)
+    {
+        if (!value.StartsWith("hubag1.", StringComparison.Ordinal) || value.Length > 2048)
+        {
+            return false;
+        }
+
+        var parts = value.Split('.');
+        return parts.Length == 3
+            && parts[1].Length > 0
+            && parts[2].Length > 0
+            && parts.Skip(1).All(part => part.All(character => char.IsAsciiLetterOrDigit(character) || character is '-' or '_'));
     }
 
     private static bool TryParseOpenCodeApiRequest(JsonElement root, out DesktopInboundMessage message)
@@ -1493,6 +1628,29 @@ public static class DesktopBridgeProtocol
         message = new DesktopInboundMessage(
             DesktopInboundMessageType.OpenCodeApiRequest,
             OpenCodeApi: new OpenCodeApiRequestCommand(requestId, instanceId, method, path, headers, body),
+            RequestId: requestId);
+        return true;
+    }
+
+    private static bool TryParseOpenCodeGrant(JsonElement root, out DesktopInboundMessage message)
+    {
+        message = default!;
+        if (!HasExactProperties(root, "type", "version", "requestId", "instanceId", "grant", "expiresAt")
+            || !TryGetBoundedString(root, "requestId", 64, out var requestId)
+            || !TryGetBoundedString(root, "instanceId", 64, out var instanceId)
+            || !TryGetBoundedString(root, "grant", 2048, out var grant)
+            || !TryGetBoundedString(root, "expiresAt", 64, out var expiresAt)
+            || !IsValidRequestId(requestId)
+            || !IsValidOpenCodeInstanceId(instanceId)
+            || !IsValidAssistantGrant(grant)
+            || !DateTimeOffset.TryParse(expiresAt, CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.RoundtripKind, out _))
+        {
+            return false;
+        }
+
+        message = new DesktopInboundMessage(
+            DesktopInboundMessageType.OpenCodeGrant,
+            OpenCodeGrant: new OpenCodeGrantCommand(requestId, instanceId, grant, expiresAt),
             RequestId: requestId);
         return true;
     }

@@ -19,8 +19,8 @@
     {
       "path": "upstream-patches/v2.4.2/0001-add-protocol-v2-pipe-shim.patch",
       "appliesTo": "packages/server/src/pipe-shim.ts",
-      "sha256": "5B8CECCFB9209AE15E84EFEBF4A68FED058C49A7A7D7D2429484BFA2FDAFADB8",
-      "sizeBytes": 45961
+      "sha256": "4AA6375ECAC9233C11022855F6E10BAB76C723242415E3185BA1D5114455478E",
+      "sizeBytes": 47409
     }
   ],
   "pty": {
@@ -45,8 +45,8 @@
     },
     {
       "path": "pipe-shim.js",
-      "sha256": "39F16BC71112C0D022C9C917C94C1083170EE7600CA39FB6455DC19E852B347B",
-      "sizeBytes": 18981940
+      "sha256": "B30F8B8DDCF0545A02803AD046B62AA7D4AE9622E417D02582F2725380F56424",
+      "sizeBytes": 18983379
     },
     {
       "path": "photon_rs_bg-bq08arze.wasm",

@@ -3,7 +3,7 @@ new file mode 100644
 index 00000000..5bc6d8c7
 --- /dev/null
 +++ b/packages/server/src/pipe-shim.ts
-@@ -0,0 +1,1179 @@
+@@ -0,0 +1,1214 @@
 +import { Effect, Exit, Layer, Scope } from "effect"
 +import { randomBytes } from "node:crypto"
 +import fs from "node:fs/promises"
@@ -347,7 +347,7 @@ index 00000000..5bc6d8c7
 +  }
 +  await Promise.all(Object.values(globalPaths).map((directory) => fs.mkdir(directory, { recursive: true })))
 +  const globalLayer = Layer.succeed(Global.Service, Global.make(globalPaths))
-+  const embeddedConfig = JSON.stringify({
++  const mockEmbeddedConfig = {
 +    update: "disable",
 +    share: "disabled",
 +    automations: false,
@@ -389,7 +389,42 @@ index 00000000..5bc6d8c7
 +      { action: "provider.use", resource: "opencode", effect: "deny" },
 +      { action: "provider.use", resource: "mock", effect: "allow" },
 +    ],
-+  })
++  }
++  let embeddedConfig: string
++  if (init.config === undefined) {
++    embeddedConfig = JSON.stringify(mockEmbeddedConfig)
++  } else {
++    const suppliedConfig = init.config
++    if (typeof suppliedConfig !== "object" || suppliedConfig === null || Array.isArray(suppliedConfig)) {
++      throw new ProtocolViolation("Init config must be a plain object")
++    }
++    const suppliedSerialized = JSON.stringify(suppliedConfig)
++    if (Buffer.byteLength(suppliedSerialized, "utf8") > 64 * 1024) {
++      throw new ProtocolViolation("Init config exceeds the 64 KiB protocol limit")
++    }
++    const supplied = suppliedConfig as Record<string, unknown>
++    const permissions = Array.isArray(supplied.permissions) ? [...supplied.permissions] : []
++    permissions.push(
++      { action: "shell", resource: "*", effect: "deny" },
++      { action: "external_directory", resource: "*", effect: "deny" },
++    )
++    const policies = Array.isArray(supplied.policies) ? [...supplied.policies] : []
++    policies.push(
++      { action: "plugin.use", resource: "*", effect: "deny" },
++      { action: "provider.use", resource: "opencode", effect: "deny" },
++      { action: "integration.connect", resource: "*", effect: "deny" },
++    )
++    embeddedConfig = JSON.stringify({
++      ...supplied,
++      update: "disable",
++      share: "disabled",
++      automations: false,
++      snapshots: false,
++      plugins: [],
++      permissions,
++      policies,
++    })
++  }
 +  const password = randomBytes(32).toString("base64url")
 +  authorization = `Basic ${Buffer.from(`opencode:${password}`).toString("base64")}`
 +  scope = await Effect.runPromise(Scope.make())

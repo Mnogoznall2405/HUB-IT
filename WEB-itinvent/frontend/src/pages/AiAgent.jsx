@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation } from 'react-router-dom';
 import { Box, Typography } from '@mui/material';
 import { useAuth } from '../contexts/AuthContext';
+import { apiClient } from '../api/http';
 import {
   createOpencodeFrameBridgeController,
   createOpencodeUserBinding,
@@ -147,6 +148,14 @@ function AiAgentFrameSession({ transport, userBinding }) {
   const [reportedTransport, setReportedTransport] = useState(null);
   const [bridgeStatus, setBridgeStatus] = useState(hostAvailable ? 'connecting' : 'unavailable');
 
+  const requestAssistantGrant = useCallback(async () => {
+    const generation = userBinding?.sessionGeneration ?? 0;
+    const bindingId = `u${userBinding.hubUserId}:g${generation}`;
+    const response = await apiClient.post('/assistant/grant', { binding_id: bindingId });
+    const data = response.data;
+    return { grant: data.grant, expiresAt: data.expiresAt ?? data.expires_at, profile: data.profile };
+  }, [userBinding]);
+
   const reloadFrame = useCallback(() => {
     frameLoadCountsRef.current.clear();
     setReportedTransport(null);
@@ -164,6 +173,7 @@ function AiAgentFrameSession({ transport, userBinding }) {
       postToHost: postOpenCodeHostMessage,
       onTransportMode: setReportedTransport,
       onBridgeStatusChange: setBridgeStatus,
+      getAssistantGrant: transport === 'bridge' ? requestAssistantGrant : undefined,
     });
 
     const frameListener = (event) => controller.handleFrameMessage(event);
@@ -185,7 +195,7 @@ function AiAgentFrameSession({ transport, userBinding }) {
       // this revoke idempotent, including React StrictMode cleanup/setup pairs.
       controller.dispose();
     };
-  }, [frameSession.token, userBinding]);
+  }, [frameSession.token, userBinding, requestAssistantGrant, transport]);
 
   const handleFrameLoad = useCallback(() => {
     const counts = frameLoadCountsRef.current;

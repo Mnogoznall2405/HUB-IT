@@ -6,6 +6,11 @@ public enum OpenCodeEgressNetworkScope
     PrivateNetworkAllowed = 1,
 }
 
+public interface IOpenCodeInjectedHeaderSource
+{
+    IReadOnlyList<KeyValuePair<string, string>> GetHeaders();
+}
+
 public sealed record OpenCodeEgressRequestMetadata(
     string Method,
     Uri Url,
@@ -59,6 +64,7 @@ public sealed record OpenCodeEgressRule
     public required long MaxResponseBodyBytes { get; init; }
     public required TimeSpan TotalTimeout { get; init; }
     public IReadOnlyDictionary<string, string>? InjectedHeaders { get; init; }
+    public IOpenCodeInjectedHeaderSource? InjectedHeaderSource { get; init; }
 }
 
 /// <summary>
@@ -150,14 +156,23 @@ public sealed class ExactUriEgressPolicy : IOpenCodeEgressPolicy
                 }
             }
 
+            var injectedHeaders = rule.InjectedHeaders is null
+                ? new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+                : new Dictionary<string, string>(rule.InjectedHeaders, StringComparer.OrdinalIgnoreCase);
+            if (rule.InjectedHeaderSource is not null)
+            {
+                foreach (var header in rule.InjectedHeaderSource.GetHeaders())
+                {
+                    injectedHeaders[header.Key] = header.Value;
+                }
+            }
+
             var permit = new OpenCodeEgressPermit
             {
                 MaxRequestBodyBytes = rule.MaxRequestBodyBytes,
                 MaxResponseBodyBytes = rule.MaxResponseBodyBytes,
                 TotalTimeout = rule.TotalTimeout,
-                InjectedHeaders = rule.InjectedHeaders is null
-                    ? new Dictionary<string, string>()
-                    : new Dictionary<string, string>(rule.InjectedHeaders, StringComparer.OrdinalIgnoreCase),
+                InjectedHeaders = injectedHeaders,
                 AllowedRequestHeaders = new HashSet<string>(rule.AllowedRequestHeaders, StringComparer.OrdinalIgnoreCase),
                 NetworkScope = rule.NetworkScope,
             };

@@ -45,6 +45,7 @@ public sealed record OpenCodePipeBrokerOptions
     private static readonly TimeSpan MaxTimeout = TimeSpan.FromHours(1);
 
     public IReadOnlyList<string> InitEnvironmentAllowlist { get; init; } = [];
+    public string? InitConfigJson { get; init; }
     public TimeSpan HandshakeTimeout { get; init; } = TimeSpan.FromSeconds(5);
     public TimeSpan ControlWriteTimeout { get; init; } = TimeSpan.FromSeconds(5);
     public int MaxQueuedWriteFrames { get; init; } = 256;
@@ -149,6 +150,11 @@ public sealed record OpenCodePipeBrokerOptions
         if (InitEnvironmentAllowlist is null)
         {
             throw new ArgumentNullException(nameof(InitEnvironmentAllowlist));
+        }
+
+        if (InitConfigJson is not null && System.Text.Encoding.UTF8.GetByteCount(InitConfigJson) > 64 * 1024)
+        {
+            throw new ArgumentOutOfRangeException(nameof(InitConfigJson), "The init config is bounded to 64 KiB.");
         }
 
         if (InitEnvironmentAllowlist.Count > 128)

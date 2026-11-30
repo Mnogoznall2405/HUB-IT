@@ -244,6 +244,7 @@ def test_streaming_completion_uses_server_model_and_rewrites_chunks_to_bare_alia
         yield {
             "id": "chunk-1",
             "model": "provider/real-auto",
+            "provider": "openrouter",
             "choices": [{"delta": {"content": "ok"}}],
         }
         yield {
@@ -259,7 +260,7 @@ def test_streaming_completion_uses_server_model_and_rewrites_chunks_to_bare_alia
 
     response = assistant_runtime.client.post(
         "/api/v1/assistant/llm/v1/chat/completions",
-        json=_chat_payload(model="auto", max_tokens=9000),
+        json=_chat_payload(model="auto", max_tokens=9000, max_completion_tokens=32000),
         headers=_grant_headers(assistant_runtime),
     )
 
@@ -267,6 +268,7 @@ def test_streaming_completion_uses_server_model_and_rewrites_chunks_to_bare_alia
     assert response.text.endswith("data: [DONE]\n\n")
     assert '"model":"auto"' in response.text
     assert "provider/real-auto" not in response.text
+    assert "\"provider\"" not in response.text
     assert calls["model"] == "provider/real-auto"
     assert calls["purpose"] == "chat"
     assert calls["max_tokens"] == 8000
@@ -280,6 +282,7 @@ def test_non_streaming_completion_returns_json_with_bare_alias(assistant_runtime
         return {
             "id": "completion-1",
             "model": "provider/real-fast",
+            "provider": "openrouter",
             "choices": [{"message": {"role": "assistant", "content": "title"}, "finish_reason": "stop"}],
             "usage": {"prompt_tokens": 5, "completion_tokens": 2, "total_tokens": 7},
         }
@@ -296,6 +299,7 @@ def test_non_streaming_completion_returns_json_with_bare_alias(assistant_runtime
     assert response.status_code == 200
     payload = response.json()
     assert payload["model"] == "fast"
+    assert "provider" not in payload
     assert payload["choices"][0]["message"]["content"] == "title"
     assert "provider/real-fast" not in response.text
     assert calls["model"] == "provider/real-fast"

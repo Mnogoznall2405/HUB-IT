@@ -7,6 +7,7 @@ import {
   OPENCODE_HOST_LIMITS,
   validateOpencodeFrameMessage,
   validateOpencodeHostMessage,
+  normalizeAssistantGrant,
 } from './opencodeFrameBridge';
 
 const TOKEN = '0123456789abcdef0123456789abcdef';
@@ -619,5 +620,93 @@ describe('opencode frame bridge controller', () => {
 
     expect(framePosts(frameWindow, 'opencode.responseData')).toHaveLength(chunksOverNonEventLimit);
     expect(framePosts(frameWindow, 'opencode.responseEnd')).toHaveLength(0);
+  });
+});
+
+
+describe('assistant grant mediation', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  const validGrant = (offsetMs = 10_000) => ({
+    grant: 'hubag1.testclaims.testsignature',
+    expiresAt: new Date(Date.now() + offsetMs).toISOString(),
+    profile: {
+      version: 1,
+      provider_id: 'hub',
+      default_model: 'auto',
+      models: [{ id: 'auto', name: 'HUB Assistant', tool_call: true, attachment: false, context_window: null, max_output_tokens: 8000 }],
+      limits: { max_request_bytes: 160000, grant_ttl_seconds: 60 },
+    },
+  });
+
+  it('accepts only the bounded closed assistant grant/profile envelope', () => {
+    expect(normalizeAssistantGrant(validGrant())).not.toBeNull();
+    for (const value of [
+      { ...validGrant(), grant: 'Bearer token' },
+      { ...validGrant(), grant: 'hubag1.' + 'a'.repeat(2048) + '.x' },
+      { ...validGrant(), expiresAt: 'not-a-date' },
+      { ...validGrant(), profile: { ...validGrant().profile, provider_id: 'opencode' } },
+      { ...validGrant(), profile: { ...validGrant().profile, default_model: 'missing' } },
+      { ...validGrant(), profile: { ...validGrant().profile, models: [{ id: 'opencode' }] } },
+      { ...validGrant(), extra: true },
+    ]) {
+      expect(normalizeAssistantGrant(value)).toBeNull();
+    }
+  });
+
+  it('adds assistantGrant only to the native open message and never sends it to the iframe', () => {
+    const grant = validGrant();
+    const getAssistantGrant = vi.fn(() => grant);
+    const { controller, frameWindow, postToHost } = createHarness({ getAssistantGrant });
+
+    controller.handleFrameMessage({ source: frameWindow, data: helloMessage() });
+
+    expect(getAssistantGrant).toHaveBeenCalledTimes(1);
+    const open = hostMessages(postToHost, 'opencode.open')[0];
+    expect(open.assistantGrant).toEqual(grant);
+    expect(open.user).toEqual({ hubUserId: 7, hubUsername: 'admin', sessionGeneration: 3 });
+    expect(JSON.stringify(frameWindow.postMessage.mock.calls)).not.toContain('hubag1.');
+  });
+
+  it('refreshes the grant near eighty percent of its remaining ttl through the native grant message', async () => {
+    const first = validGrant(10_000);
+    const second = { ...validGrant(20_000), grant: 'hubag1.nextclaims.nextsignature' };
+    const getAssistantGrant = vi.fn()
+      .mockReturnValueOnce(first)
+      .mockReturnValueOnce(second);
+    const { controller, frameWindow, postToHost } = createHarness({ getAssistantGrant });
+
+    controller.handleFrameMessage({ source: frameWindow, data: helloMessage() });
+    await vi.advanceTimersByTimeAsync(8_000);
+
+    expect(getAssistantGrant).toHaveBeenCalledTimes(2);
+    expect(hostMessages(postToHost, 'opencode.grant')).toEqual([
+      expect.objectContaining({
+        type: 'opencode.grant',
+        instanceId: TOKEN,
+        grant: second.grant,
+        expiresAt: second.expiresAt,
+      }),
+    ]);
+    expect(hostMessages(postToHost, 'opencode.grant')[0]).not.toHaveProperty('profile');
+    expect(JSON.stringify(frameWindow.postMessage.mock.calls)).not.toContain('hubag1.');
+  });
+
+  it('fails closed with the existing unavailable UI when grant acquisition fails', () => {
+    const getAssistantGrant = vi.fn(() => { throw new Error('denied'); });
+    const { controller, frameWindow, postToHost } = createHarness({ getAssistantGrant });
+
+    controller.handleFrameMessage({ source: frameWindow, data: helloMessage() });
+
+    expect(hostMessages(postToHost, 'opencode.open')).toHaveLength(0);
+    expect(framePosts(frameWindow, 'opencode.unavailable')).toEqual([
+      expect.objectContaining({ reason: 'assistant-grant-failed' }),
+    ]);
   });
 });

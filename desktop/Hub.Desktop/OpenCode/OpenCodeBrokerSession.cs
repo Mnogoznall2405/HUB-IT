@@ -17,6 +17,7 @@ public enum OpenCodeBrokerSessionState
 public sealed record OpenCodeBrokerRuntimeOptions
 {
     public int? MockLlmPort { get; init; }
+    public OpenCodeAssistantRuntime? AssistantRuntime { get; init; }
     public TimeSpan HandshakeTimeout { get; init; } = TimeSpan.FromSeconds(15);
     public TimeSpan ShutdownTimeout { get; init; } = TimeSpan.FromSeconds(8);
 }
@@ -146,8 +147,10 @@ public sealed class OpenCodeBrokerSession : IOpenCodeBrokerSession
                     ActiveProcessLimit = 4,
                     ProcessMemoryLimitBytes = 1536L * 1024 * 1024,
                     JobMemoryLimitBytes = 2048L * 1024 * 1024,
-                    PerProcessUserTimeLimit = TimeSpan.FromMinutes(2),
-                    PerJobUserTimeLimit = TimeSpan.FromMinutes(2),
+                    // Agent tasks can legitimately stream and reason for far longer than the
+                    // original two-minute smoke-test budget; memory and process count remain capped.
+                    PerProcessUserTimeLimit = TimeSpan.FromHours(2),
+                    PerJobUserTimeLimit = TimeSpan.FromHours(2),
                 },
                 AppContainer = container,
                 StandardPipes = pipes,
@@ -163,6 +166,7 @@ public sealed class OpenCodeBrokerSession : IOpenCodeBrokerSession
                 new OpenCodePipeBrokerOptions
                 {
                     InitEnvironmentAllowlist = allowlist,
+                    InitConfigJson = effectiveOptions.AssistantRuntime?.ConfigJson,
                     HandshakeTimeout = effectiveOptions.HandshakeTimeout,
                 });
             return new OpenCodeBrokerSession(
@@ -254,6 +258,11 @@ public sealed class OpenCodeBrokerSession : IOpenCodeBrokerSession
 
     private static IOpenCodeEgressPolicy CreateEgressPolicy(OpenCodeBrokerRuntimeOptions options)
     {
+        if (options.AssistantRuntime is not null)
+        {
+            return options.AssistantRuntime.EgressPolicy;
+        }
+
         if (options.MockLlmPort is not int port)
         {
             return new ExactUriEgressPolicy([]);
@@ -279,7 +288,15 @@ public sealed class OpenCodeBrokerSession : IOpenCodeBrokerSession
     }
 }
 
-public sealed class DefaultOpenCodeBrokerSessionFactory : IOpenCodeBrokerSessionFactory
+public interface IOpenCodeAssistantBrokerSessionFactory : IOpenCodeBrokerSessionFactory
+{
+    IOpenCodeBrokerSession Create(
+        OpenCodeUserBinding binding,
+        OpenCodeRuntimeArtifactSet artifacts,
+        OpenCodeAssistantRuntime assistantRuntime);
+}
+
+public sealed class DefaultOpenCodeBrokerSessionFactory : IOpenCodeAssistantBrokerSessionFactory
 {
     private readonly OpenCodeBrokerRuntimeOptions _options;
 
@@ -291,6 +308,15 @@ public sealed class DefaultOpenCodeBrokerSessionFactory : IOpenCodeBrokerSession
     public IOpenCodeBrokerSession Create(OpenCodeUserBinding binding, OpenCodeRuntimeArtifactSet artifacts)
     {
         return OpenCodeBrokerSession.Create(binding, artifacts, _options);
+    }
+
+    public IOpenCodeBrokerSession Create(
+        OpenCodeUserBinding binding,
+        OpenCodeRuntimeArtifactSet artifacts,
+        OpenCodeAssistantRuntime assistantRuntime)
+    {
+        ArgumentNullException.ThrowIfNull(assistantRuntime);
+        return OpenCodeBrokerSession.Create(binding, artifacts, _options with { AssistantRuntime = assistantRuntime });
     }
 }
 

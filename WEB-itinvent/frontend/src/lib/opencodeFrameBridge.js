@@ -31,6 +31,8 @@ export const OPENCODE_HOST_LIMITS = Object.freeze({
 const TOKEN_PATTERN = /^[0-9a-f]{32}$/;
 const REQUEST_ID_PATTERN = /^req_[0-9a-f]{32}$/;
 const DESKTOP_REQUEST_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
+const ASSISTANT_GRANT_PATTERN = /^hubag1\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/;
+const ASSISTANT_MODEL_IDS = new Set(['auto', 'fast', 'reasoning', 'vision']);
 const BASE64_PATTERN = /^[A-Za-z0-9+/]*={0,2}$/;
 const ALLOWED_METHODS = new Set(['GET', 'POST']);
 const SAFE_REQUEST_HEADERS = new Set(['accept', 'content-type']);
@@ -79,6 +81,49 @@ export const isValidOpencodeFrameToken = (value) => typeof value === 'string' &&
 export const isValidOpencodeRequestId = (value) => typeof value === 'string' && REQUEST_ID_PATTERN.test(value);
 
 const isValidDesktopRequestId = (value) => typeof value === 'string' && DESKTOP_REQUEST_ID_PATTERN.test(value);
+
+export const isValidAssistantGrantToken = (value) => (
+  typeof value === 'string'
+  && value.length <= 2048
+  && ASSISTANT_GRANT_PATTERN.test(value)
+);
+
+export const normalizeAssistantGrant = (value) => {
+  if (!isRecord(value) || !hasExactKeys(value, ['grant', 'expiresAt', 'profile'])) return null;
+  if (!isValidAssistantGrantToken(value.grant)) return null;
+  if (!isValidBoundedText(value.expiresAt, 64) || Number.isNaN(Date.parse(value.expiresAt))) return null;
+
+  const profile = value.profile;
+  if (
+    !isRecord(profile)
+    || !hasExactKeys(profile, ['version', 'provider_id', 'default_model', 'models', 'limits'])
+    || profile.version !== 1
+    || profile.provider_id !== 'hub'
+    || !ASSISTANT_MODEL_IDS.has(profile.default_model)
+    || !Array.isArray(profile.models)
+    || profile.models.length === 0
+    || profile.models.length > ASSISTANT_MODEL_IDS.size
+    || !isRecord(profile.limits)
+  ) {
+    return null;
+  }
+
+  const modelIds = new Set();
+  for (const model of profile.models) {
+    if (!isRecord(model) || typeof model.id !== 'string' || !ASSISTANT_MODEL_IDS.has(model.id) || modelIds.has(model.id)) {
+      return null;
+    }
+    modelIds.add(model.id);
+  }
+
+  if (!modelIds.has(profile.default_model)) return null;
+
+  return {
+    grant: value.grant,
+    expiresAt: value.expiresAt,
+    profile,
+  };
+};
 
 export const generateOpencodeFrameToken = (cryptoProvider = globalThis.crypto) => {
   if (!cryptoProvider || typeof cryptoProvider.getRandomValues !== 'function') {
@@ -464,6 +509,7 @@ export const createOpencodeFrameBridgeController = ({
   postToHost,
   onTransportMode,
   onBridgeStatusChange,
+  getAssistantGrant,
   handshakeTimeoutMs = OPENCODE_FRAME_LIMITS.handshakeTimeoutMs,
   maxActiveRequests = OPENCODE_FRAME_LIMITS.activeRequests,
   maxRequestsPerMinute = OPENCODE_FRAME_LIMITS.requestsPerMinute,
@@ -494,6 +540,7 @@ export const createOpencodeFrameBridgeController = ({
   let handshakeSettled = false;
   let hostReady = false;
   let handshakeTimer = null;
+  let grantRefreshTimer = null;
   const activeRequests = new Map();
   let requestTimestamps = [];
 
@@ -525,6 +572,50 @@ export const createOpencodeFrameBridgeController = ({
   const clearHandshakeTimer = () => {
     if (handshakeTimer !== null) clearTimeout(handshakeTimer);
     handshakeTimer = null;
+  };
+
+  const clearGrantRefreshTimer = () => {
+    if (grantRefreshTimer !== null) clearTimeout(grantRefreshTimer);
+    grantRefreshTimer = null;
+  };
+
+  const scheduleAssistantGrantRefresh = (assistantGrant) => {
+    clearGrantRefreshTimer();
+    if (typeof getAssistantGrant !== 'function') return;
+    const expiresAtMs = Date.parse(assistantGrant.expiresAt);
+    const remainingMs = expiresAtMs - now();
+    if (!Number.isFinite(remainingMs) || remainingMs <= 0) return;
+
+    grantRefreshTimer = setTimeout(() => {
+      grantRefreshTimer = null;
+      if (disposed || !hostContacted) return;
+      Promise.resolve()
+        .then(() => getAssistantGrant())
+        .then((rawGrant) => {
+          if (disposed || !hostContacted) return;
+          const refreshed = normalizeAssistantGrant(rawGrant);
+          if (!refreshed) throw new Error('invalid assistant grant');
+          sendHost({
+            version: OPENCODE_FRAME_PROTOCOL_VERSION,
+            type: 'opencode.grant',
+            requestId: createLifecycleRequestId('grant'),
+            instanceId,
+            grant: refreshed.grant,
+            expiresAt: refreshed.expiresAt,
+          });
+          scheduleAssistantGrantRefresh(refreshed);
+        })
+        .catch(() => {
+          hostReady = false;
+          status('unavailable');
+          sendFrame({
+            version: OPENCODE_FRAME_PROTOCOL_VERSION,
+            type: 'opencode.unavailable',
+            token,
+            reason: 'assistant-grant-failed',
+          });
+        });
+    }, Math.max(1, Math.floor(remainingMs * 0.8)));
   };
 
   const sendLifecycleEnd = (type) => {
@@ -570,26 +661,62 @@ export const createOpencodeFrameBridgeController = ({
       user.sessionGeneration = normalizedUserBinding.sessionGeneration;
     }
 
-    const posted = sendHost({
-      version: OPENCODE_FRAME_PROTOCOL_VERSION,
-      type: 'opencode.open',
-      requestId: openRequestId,
-      instanceId,
-      user,
-    });
-    if (!posted) {
-      settleUnavailable('webview-unavailable');
+    const startOpenTimeout = () => {
+      handshakeTimer = setTimeout(() => {
+        settleUnavailable('handshake-timeout');
+        // The native open may still be starting a heavyweight runtime after the frame-side
+        // deadline. Revoke that abandoned lifecycle once so a timed-out attempt cannot leak
+        // a broker process behind an unavailable bridge.
+        sendLifecycleEnd('opencode.revoke');
+      }, handshakeTimeoutMs);
+    };
+
+    const postOpen = (assistantGrant) => {
+      if (disposed) return;
+      const openMessage = {
+        version: OPENCODE_FRAME_PROTOCOL_VERSION,
+        type: 'opencode.open',
+        requestId: openRequestId,
+        instanceId,
+        user,
+      };
+      if (assistantGrant) openMessage.assistantGrant = assistantGrant;
+      const posted = sendHost(openMessage);
+      if (!posted) {
+        settleUnavailable('webview-unavailable');
+        return;
+      }
+
+      hostContacted = true;
+      startOpenTimeout();
+      if (assistantGrant) scheduleAssistantGrantRefresh(assistantGrant);
+    };
+
+    if (typeof getAssistantGrant === 'function') {
+      const acceptGrant = (rawGrant) => {
+        const assistantGrant = normalizeAssistantGrant(rawGrant);
+        if (!assistantGrant) {
+          settleUnavailable('assistant-grant-invalid');
+          return;
+        }
+        postOpen(assistantGrant);
+      };
+      try {
+        const produced = getAssistantGrant();
+        if (produced && typeof produced.then === 'function') {
+          produced.then(acceptGrant).catch(() => settleUnavailable('assistant-grant-failed'));
+        } else {
+          acceptGrant(produced);
+        }
+      } catch {
+        settleUnavailable('assistant-grant-failed');
+      }
       return;
     }
 
-    hostContacted = true;
-    handshakeTimer = setTimeout(() => {
-      settleUnavailable('handshake-timeout');
-      // The native open may still be starting a heavyweight runtime after the frame-side
-      // deadline. Revoke that abandoned lifecycle once so a timed-out attempt cannot leak
-      // a broker process behind an unavailable bridge.
-      sendLifecycleEnd('opencode.revoke');
-    }, handshakeTimeoutMs);
+    postOpen(null);
+    if (!hostContacted) return;
+
   };
 
   const sendSyntheticErrorResponse = (requestId, statusCode, code, message) => {

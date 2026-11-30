@@ -77,7 +77,8 @@ public sealed class DesktopBridgeHost : IDisposable
             : new OpenCodeInstanceCoordinator(
                 openCodeBrokerHost,
                 openCodeValidation ?? new OpenCodeRelayValidationOptions(),
-                PostOpenCodeMessage);
+                PostOpenCodeMessage,
+                trustedBaseUri);
         _sharedFiles = new DesktopSharedFileRegistry(trustedBaseUri);
         _microphone = new DesktopMicrophoneBridge(navigationPolicy);
         _core.WebMessageReceived += Core_WebMessageReceived;
@@ -931,23 +932,27 @@ internal sealed class OpenCodeInstanceCoordinator : IDisposable
     private readonly IOpenCodeBrokerHost _host;
     private readonly OpenCodeRelayValidationOptions _validation;
     private readonly Action<string> _postMessage;
+    private readonly Uri? _trustedBaseUri;
     private readonly object _sync = new();
     private readonly CancellationTokenSource _disposeCancellation = new();
     private readonly Dictionary<OpenCodeRequestKey, ActiveOpenCodeRequest> _requests = new();
     private Task _tail = Task.CompletedTask;
     private string? _activeInstanceId;
     private OpenCodeUserBinding? _activeBinding;
+    private OpenCodeAssistantRuntime? _activeAssistantRuntime;
     private long _stateVersion;
     private bool _disposed;
 
     public OpenCodeInstanceCoordinator(
         IOpenCodeBrokerHost host,
         OpenCodeRelayValidationOptions validation,
-        Action<string> postMessage)
+        Action<string> postMessage,
+        Uri? trustedBaseUri = null)
     {
         _host = host ?? throw new ArgumentNullException(nameof(host));
         _validation = validation ?? throw new ArgumentNullException(nameof(validation));
         _postMessage = postMessage ?? throw new ArgumentNullException(nameof(postMessage));
+        _trustedBaseUri = trustedBaseUri;
     }
 
     public Task DispatchAsync(DesktopInboundMessage message)
@@ -1043,6 +1048,12 @@ internal sealed class OpenCodeInstanceCoordinator : IDisposable
             return;
         }
 
+        if (message.Type == DesktopInboundMessageType.OpenCodeGrant && message.OpenCodeGrant is { } grantUpdate)
+        {
+            ExecuteGrantUpdate(grantUpdate);
+            return;
+        }
+
         if (message.Type == DesktopInboundMessageType.OpenCodeApiRequest && message.OpenCodeApi is { } api)
         {
             await ExecuteApiRequestAsync(api).ConfigureAwait(false);
@@ -1061,6 +1072,47 @@ internal sealed class OpenCodeInstanceCoordinator : IDisposable
         }
 
         var binding = validatedBinding!;
+        OpenCodeAssistantRuntime? assistantRuntime = null;
+        if (command.AssistantGrant is not null)
+        {
+            if (_trustedBaseUri is null || _host is not IOpenCodeAssistantBrokerHost assistantHost)
+            {
+                PostOpenCodeError(command.RequestId, "assistant-runtime-unavailable", "The OpenCode assistant runtime is not configured on this host.");
+                return;
+            }
+
+            try
+            {
+                assistantRuntime = OpenCodeAssistantRuntimeFactory.Create(_trustedBaseUri, command.AssistantGrant);
+            }
+            catch (ArgumentException)
+            {
+                PostOpenCodeError(command.RequestId, "invalid-assistant-profile", "The assistant grant profile is invalid.");
+                return;
+            }
+
+        }
+
+        await CompleteOpenAsync(command, messageType, binding, null, assistantRuntime).ConfigureAwait(false);
+    }
+
+    private Task<OpenCodeBrokerBindResult> BindWithOptionalAssistantAsync(
+        OpenCodeUserBinding binding,
+        OpenCodeAssistantRuntime? assistantRuntime,
+        IOpenCodeAssistantBrokerHost? assistantHost)
+    {
+        return assistantRuntime is not null && assistantHost is not null
+            ? assistantHost.BindAsync(binding, assistantRuntime, _disposeCancellation.Token)
+            : _host.BindAsync(binding, _disposeCancellation.Token);
+    }
+
+    private async Task CompleteOpenAsync(
+        OpenCodeBindCommand command,
+        DesktopInboundMessageType messageType,
+        OpenCodeUserBinding binding,
+        OpenCodeBrokerBindResult? precomputedResult,
+        OpenCodeAssistantRuntime? assistantRuntime)
+    {
         IReadOnlyList<ActiveOpenCodeRequest> staleRequests;
         long version;
         lock (_sync)
@@ -1077,7 +1129,9 @@ internal sealed class OpenCodeInstanceCoordinator : IDisposable
         }
 
         CancelRequests(staleRequests);
-        var result = await _host.BindAsync(binding, _disposeCancellation.Token).ConfigureAwait(false);
+        var result = precomputedResult ?? (assistantRuntime is not null
+            ? await ((IOpenCodeAssistantBrokerHost)_host).BindAsync(binding, assistantRuntime, _disposeCancellation.Token).ConfigureAwait(false)
+            : await _host.BindAsync(binding, _disposeCancellation.Token).ConfigureAwait(false));
         lock (_sync)
         {
             if (_disposed || version != _stateVersion)
@@ -1089,6 +1143,7 @@ internal sealed class OpenCodeInstanceCoordinator : IDisposable
             {
                 _activeInstanceId = command.InstanceId;
                 _activeBinding = binding;
+                _activeAssistantRuntime = assistantRuntime;
             }
         }
 
@@ -1155,6 +1210,26 @@ internal sealed class OpenCodeInstanceCoordinator : IDisposable
                 resultType,
                 command.RequestId,
                 revoke ? "revoked" : "closed"));
+        }
+    }
+
+    private void ExecuteGrantUpdate(OpenCodeGrantCommand command)
+    {
+        lock (_sync)
+        {
+            if (_disposed || _activeInstanceId != command.InstanceId || _activeAssistantRuntime is null)
+            {
+                return;
+            }
+
+            try
+            {
+                _activeAssistantRuntime.HeaderSource.UpdateGrant(command.Grant);
+            }
+            catch (ArgumentException)
+            {
+                // The protocol parser validates the same bounded shape; ignore a race with malformed input.
+            }
         }
     }
 
@@ -1237,13 +1312,22 @@ internal sealed class OpenCodeInstanceCoordinator : IDisposable
             return;
         }
 
+        OpenCodeAssistantRuntime? assistantRuntime;
+        lock (_sync)
+        {
+            assistantRuntime = _activeAssistantRuntime;
+        }
+
+        var validation = assistantRuntime is null
+            ? _validation
+            : _validation with { ApprovedModels = assistantRuntime.ApprovedModels };
         if (!OpenCodeRelayRequestValidator.TryValidate(
             api.Method,
             api.Path,
             api.Headers,
             api.Body,
             workingDirectory!,
-            _validation,
+            validation,
             out var validated,
             out var rejection))
         {
@@ -1500,6 +1584,7 @@ internal sealed class OpenCodeInstanceCoordinator : IDisposable
     {
         _activeInstanceId = null;
         _activeBinding = null;
+        _activeAssistantRuntime = null;
         _stateVersion++;
         var captured = _requests.Values.ToList();
         _requests.Clear();

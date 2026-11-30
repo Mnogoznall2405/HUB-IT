@@ -24,7 +24,7 @@ from backend.services.session_service import session_service
 from backend.services.user_service import user_service
 from shared.llm import iter_openai_sse, normalize_gateway_request, openrouter_client, record_llm_call
 from shared.llm.errors import OpenRouterClientError
-from shared.llm.openai_gateway import MAX_GATEWAY_INPUT_BYTES, OpenAiGatewayValidationError
+from shared.llm.openai_gateway import MAX_GATEWAY_INPUT_BYTES, MAX_GATEWAY_OUTPUT_TOKENS, OpenAiGatewayValidationError
 
 from .grants import (
     AssistantGrantClaims,
@@ -95,6 +95,11 @@ def _authenticate_grant(authorization: str | None) -> AssistantGrantClaims:
         _load_user_for_grant(claims)
         return claims
     except AssistantGrantError as exc:
+        logger.warning(
+            "assistant_grant_rejected reason=%s header_present=%s",
+            str(exc),
+            bool(authorization),
+        )
         raise _unauthorized() from exc
 
 
@@ -218,6 +223,11 @@ async def assistant_chat_completions(
     resolved_model = resolve_assistant_models().get(alias, "")
     if not resolved_model:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Assistant model alias is unavailable")
+    for token_field in ("max_tokens", "max_completion_tokens"):
+        token_value = payload.get(token_field)
+        if isinstance(token_value, (int, float)) and not isinstance(token_value, bool) and token_value > MAX_GATEWAY_OUTPUT_TOKENS:
+            payload[token_field] = MAX_GATEWAY_OUTPUT_TOKENS
+
     try:
         normalized = normalize_gateway_request(
             payload,
@@ -255,6 +265,7 @@ async def assistant_chat_completions(
                 started_at=started_at,
             )
             raise HTTPException(status_code=502, detail="Assistant model provider unavailable") from exc
+        response_payload.pop("provider", None)
         response_payload["model"] = alias
         _audit_llm_call(
             grant=grant,

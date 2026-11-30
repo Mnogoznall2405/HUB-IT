@@ -70,6 +70,28 @@ public sealed class OpenCodeEgressPolicyTests
         Assert.False(decision.IsAllowed);
     }
 
+    [Fact]
+    public async Task DynamicInjectedHeadersOverrideStaticValuesAndRefreshBetweenRequests()
+    {
+        var source = new TestInjectedHeaderSource("first-credential");
+        var policy = new ExactUriEgressPolicy([Rule() with { InjectedHeaderSource = source }]);
+
+        var first = await policy.EvaluateAsync(new OpenCodeEgressRequestMetadata(
+            "POST",
+            new Uri("https://llm.example.test/v1/chat/completions"),
+            [new KeyValuePair<string, string>("content-type", "application/json")]));
+        source.Value = "second-credential";
+        var second = await policy.EvaluateAsync(new OpenCodeEgressRequestMetadata(
+            "POST",
+            new Uri("https://llm.example.test/v1/chat/completions"),
+            [new KeyValuePair<string, string>("content-type", "application/json")]));
+
+        Assert.True(first.IsAllowed);
+        Assert.True(second.IsAllowed);
+        Assert.Equal("first-credential", first.Permit!.InjectedHeaders["authorization"]);
+        Assert.Equal("second-credential", second.Permit!.InjectedHeaders["authorization"]);
+    }
+
     private static OpenCodeEgressRule Rule()
     {
         return new OpenCodeEgressRule
@@ -90,5 +112,13 @@ public sealed class OpenCodeEgressPolicyTests
                 ["authorization"] = "host-credential",
             },
         };
+    }
+
+    private sealed class TestInjectedHeaderSource(string value) : IOpenCodeInjectedHeaderSource
+    {
+        public string Value { get; set; } = value;
+
+        public IReadOnlyList<KeyValuePair<string, string>> GetHeaders() =>
+            [new KeyValuePair<string, string>("authorization", Value)];
     }
 }

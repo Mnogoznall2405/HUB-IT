@@ -10,6 +10,32 @@ const authState = vi.hoisted(() => ({
 
 const lifecycleRequestIdMatcher = (kind) => expect.stringMatching(new RegExp(`^${kind}_[0-9a-f]{32}$`));
 
+const assistantGrant = Object.freeze({
+  grant: 'hubag1.testclaims.testsignature',
+  expiresAt: new Date(Date.now() + 3600_000).toISOString(),
+  profile: Object.freeze({
+    version: 1,
+    provider_id: 'hub',
+    default_model: 'auto',
+    models: [{ id: 'auto', name: 'HUB Assistant', tool_call: true, attachment: false, context_window: null, max_output_tokens: 8000 }],
+    limits: { max_request_bytes: 160000, grant_ttl_seconds: 3600 },
+  }),
+});
+
+const assistantApi = vi.hoisted(() => ({
+  post: vi.fn(),
+}));
+
+vi.mock('../api/http', () => ({
+  apiClient: assistantApi,
+}));
+
+const flushAssistantGrant = async () => {
+  await act(async () => {
+    for (let index = 0; index < 6; index += 1) await Promise.resolve();
+  });
+};
+
 vi.mock('../contexts/AuthContext', () => ({
   useAuth: () => ({
     user: authState.user,
@@ -53,6 +79,8 @@ describe('AiAgent OpenCode prototype host', () => {
   beforeEach(() => {
     authState.user = { id: 7, username: 'admin' };
     authState.loading = false;
+    assistantApi.post.mockReset();
+    assistantApi.post.mockResolvedValue({ data: assistantGrant });
     delete window.chrome;
   });
 
@@ -87,7 +115,7 @@ describe('AiAgent OpenCode prototype host', () => {
     expect(screen.getByText('MOCK')).toBeInTheDocument();
   });
 
-  it('passes exact numeric user binding evidence to the native WebView2 host', () => {
+  it('passes exact numeric user binding evidence to the native WebView2 host', async () => {
     authState.user = { id: 7, username: 'admin', sessionGeneration: 4 };
     const host = installWebViewHost();
     renderPage();
@@ -105,7 +133,9 @@ describe('AiAgent OpenCode prototype host', () => {
         },
       }));
     });
+    await flushAssistantGrant();
 
+    expect(assistantApi.post).toHaveBeenCalledWith('/assistant/grant', { binding_id: 'u7:g4' });
     expect(host.postMessage).toHaveBeenCalledWith({
       version: 1,
       type: 'opencode.open',
@@ -116,8 +146,10 @@ describe('AiAgent OpenCode prototype host', () => {
         hubUsername: 'admin',
         sessionGeneration: 4,
       },
+      assistantGrant,
     });
     expect(host.postMessage.mock.calls[0][0]).not.toHaveProperty('token');
+    expect(frame.contentWindow).toBeTruthy();
   });
 
   it('does not render persistent checkpoint chrome around the embedded GUI', () => {
@@ -141,7 +173,7 @@ describe('AiAgent OpenCode prototype host', () => {
     expect(secondToken).not.toBe(firstToken);
   });
 
-  it('revokes the old native instance exactly once on reload before the replacement instance opens', () => {
+  it('revokes the old native instance exactly once on reload before the replacement instance opens', async () => {
     const host = installWebViewHost();
     renderPage();
 
@@ -153,6 +185,7 @@ describe('AiAgent OpenCode prototype host', () => {
         data: { version: 1, type: 'opencode.hello', token: firstToken, transport: 'bridge' },
       }));
     });
+    await flushAssistantGrant();
 
     fireEvent.load(firstFrame);
     fireEvent.load(firstFrame);
@@ -177,6 +210,7 @@ describe('AiAgent OpenCode prototype host', () => {
         data: { version: 1, type: 'opencode.hello', token: secondToken, transport: 'bridge' },
       }));
     });
+    await flushAssistantGrant();
 
     const opens = host.postMessage.mock.calls
       .map(([message]) => message)
@@ -189,7 +223,7 @@ describe('AiAgent OpenCode prototype host', () => {
     expect(opens[0].requestId).not.toBe(opens[1].requestId);
   });
 
-  it('revokes the old native instance exactly once when the user session generation changes', () => {
+  it('revokes the old native instance exactly once when the user session generation changes', async () => {
     authState.user = { id: 7, username: 'admin', sessionGeneration: 1 };
     const host = installWebViewHost();
     const view = renderPage();
@@ -202,6 +236,7 @@ describe('AiAgent OpenCode prototype host', () => {
         data: { version: 1, type: 'opencode.hello', token: firstToken, transport: 'bridge' },
       }));
     });
+    await flushAssistantGrant();
 
     authState.user = { id: 7, username: 'admin', sessionGeneration: 2 };
     view.rerender(

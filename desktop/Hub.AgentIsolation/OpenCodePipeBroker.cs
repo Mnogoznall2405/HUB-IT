@@ -143,7 +143,7 @@ public sealed partial class OpenCodePipeBroker : IAsyncDisposable
         deadline.CancelAfter(_options.HandshakeTimeout);
         try
         {
-            var initPayload = OpenCodePipeBrokerProtocol.SerializeInit(_options.InitEnvironmentAllowlist);
+            var initPayload = OpenCodePipeBrokerProtocol.SerializeInit(_options.InitEnvironmentAllowlist, _options.InitConfigJson);
             var receipt = await _writePump.EnqueueAsync(new PipeFrame(PipeFrameType.Init, 0, initPayload), deadline.Token).ConfigureAwait(false);
             await receipt.Completion.WaitAsync(deadline.Token).ConfigureAwait(false);
             await _readyCompletion.Task.WaitAsync(deadline.Token).ConfigureAwait(false);

@@ -7,13 +7,32 @@ internal static class OpenCodePipeBrokerProtocol
 {
     public const int ProtocolVersion = 2;
 
-    public static byte[] SerializeInit(IReadOnlyList<string> environmentAllowlist)
+    public static byte[] SerializeInit(IReadOnlyList<string> environmentAllowlist, string? configJson = null)
     {
-        return JsonSerializer.SerializeToUtf8Bytes(new
+        using var output = new MemoryStream();
+        using (var writer = new Utf8JsonWriter(output))
         {
-            version = ProtocolVersion,
-            envAllowlist = environmentAllowlist,
-        });
+            writer.WriteStartObject();
+            writer.WriteNumber("version", ProtocolVersion);
+            writer.WritePropertyName("envAllowlist");
+            writer.WriteStartArray();
+            foreach (var name in environmentAllowlist)
+            {
+                writer.WriteStringValue(name);
+            }
+
+            writer.WriteEndArray();
+            if (configJson is not null)
+            {
+                writer.WritePropertyName("config");
+                using var config = JsonDocument.Parse(configJson);
+                config.RootElement.WriteTo(writer);
+            }
+
+            writer.WriteEndObject();
+        }
+
+        return output.ToArray();
     }
 
     public static void ValidateReady(ReadOnlyMemory<byte> payload)
