@@ -48,6 +48,7 @@ public sealed class IsolatedProcess : IDisposable
         var handleListMemory = IntPtr.Zero;
         SafeKernelHandle? processHandle = null;
         SafeKernelHandle? threadHandle = null;
+        IsolatedProcessPipeSet.PipeInheritanceHandles? pipeHandles = null;
         try
         {
             job = WindowsJobObject.Create(options.Limits);
@@ -104,10 +105,11 @@ public sealed class IsolatedProcess : IDisposable
 
             if (usePipes)
             {
+                pipeHandles = options.StandardPipes!.BeginOneShotInheritance();
                 handleListMemory = Marshal.AllocHGlobal(IntPtr.Size * 3);
-                Marshal.WriteIntPtr(handleListMemory, options.StandardPipes!.ChildInputHandle);
-                Marshal.WriteIntPtr(IntPtr.Add(handleListMemory, IntPtr.Size), options.StandardPipes.ChildOutputHandle);
-                Marshal.WriteIntPtr(IntPtr.Add(handleListMemory, IntPtr.Size * 2), options.StandardPipes.ChildErrorHandle);
+                Marshal.WriteIntPtr(handleListMemory, pipeHandles.Value.Input);
+                Marshal.WriteIntPtr(IntPtr.Add(handleListMemory, IntPtr.Size), pipeHandles.Value.Output);
+                Marshal.WriteIntPtr(IntPtr.Add(handleListMemory, IntPtr.Size * 2), pipeHandles.Value.Error);
                 if (!NativeMethods.UpdateProcThreadAttribute(
                         attributeList,
                         0,
@@ -141,9 +143,9 @@ public sealed class IsolatedProcess : IDisposable
                 {
                     cb = Marshal.SizeOf<StartupInfoEx>(),
                     dwFlags = usePipes ? NativeMethods.StartfUseStdHandles : 0,
-                    hStdInput = usePipes ? options.StandardPipes!.ChildInputHandle : IntPtr.Zero,
-                    hStdOutput = usePipes ? options.StandardPipes!.ChildOutputHandle : IntPtr.Zero,
-                    hStdError = usePipes ? options.StandardPipes!.ChildErrorHandle : IntPtr.Zero,
+                    hStdInput = pipeHandles.HasValue ? pipeHandles.Value.Input : IntPtr.Zero,
+                    hStdOutput = pipeHandles.HasValue ? pipeHandles.Value.Output : IntPtr.Zero,
+                    hStdError = pipeHandles.HasValue ? pipeHandles.Value.Error : IntPtr.Zero,
                 },
                 lpAttributeList = attributeList,
             };
@@ -204,6 +206,11 @@ public sealed class IsolatedProcess : IDisposable
         }
         finally
         {
+            if (pipeHandles.HasValue)
+            {
+                options.StandardPipes!.MarkClientHandlesInherited();
+            }
+
             if (!leaseTransferred)
             {
                 sessionLease.Dispose();

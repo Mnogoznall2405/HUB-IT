@@ -489,6 +489,28 @@ public sealed class AgentIsolationTests
         Assert.True(File.Exists(copied + ".error"), "The child did not report the expected invalid-handle failure.");
     }
 
+    [Fact]
+    public void PipeSetCannotBeReusedForASecondProcess()
+    {
+        using var fixture = new TempDirectory();
+        using var container = AppContainerSession.Create();
+        using var pipes = new IsolatedProcessPipeSet();
+        using (var first = StartHost(container, fixture, ["write-file", WorkspaceFile(container, "first.txt"), "ok"], Limits(), pipes))
+        {
+            pipes.InputWriter.Close();
+            Assert.True(first.WaitForExit(TimeSpan.FromSeconds(5)), "The first pipe process did not exit.");
+        }
+
+        var exception = Assert.Throws<InvalidOperationException>(() => StartHost(
+            container,
+            fixture,
+            ["write-file", WorkspaceFile(container, "second.txt"), "bad"],
+            Limits(),
+            pipes));
+        Assert.Contains("exactly one process launch", exception.Message, StringComparison.Ordinal);
+        Assert.False(File.Exists(WorkspaceFile(container, "second.txt")), "A second process unexpectedly started from a consumed pipe set.");
+    }
+
     private static IsolatedProcess StartHost(AppContainerSession container, TempDirectory fixture, string[] arguments, AgentIsolationLimits limits, IsolatedProcessPipeSet? pipes = null)
     {
         return IsolatedProcess.Start(new IsolatedProcessLaunchOptions
