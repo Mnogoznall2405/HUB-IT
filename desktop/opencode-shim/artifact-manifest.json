@@ -45,8 +45,8 @@
     },
     {
       "path": "pipe-shim.js",
-      "sha256": "27C7103401060A499FBAB6A1A441D99520023226184E61628B5BC1673620D771",
-      "sizeBytes": 18982586
+      "sha256": "39F16BC71112C0D022C9C917C94C1083170EE7600CA39FB6455DC19E852B347B",
+      "sizeBytes": 18981940
     },
     {
       "path": "photon_rs_bg-bq08arze.wasm",
