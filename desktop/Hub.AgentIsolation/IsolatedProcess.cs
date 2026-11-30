@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text;
 
@@ -16,6 +17,7 @@ public sealed class IsolatedProcess : IDisposable
     private readonly WindowsJobObject _job;
     private readonly SafeKernelHandle _processHandle;
     private readonly AppContainerSession.LifetimeLease _sessionLease;
+    private readonly Process _process;
     private int _disposed;
 
     private IsolatedProcess(WindowsJobObject job, SafeKernelHandle processHandle, AppContainerSession.LifetimeLease sessionLease, int processId)
@@ -23,6 +25,7 @@ public sealed class IsolatedProcess : IDisposable
         _job = job;
         _processHandle = processHandle;
         _sessionLease = sessionLease;
+        _process = Process.GetProcessById(processId);
         ProcessId = processId;
     }
 
@@ -302,9 +305,36 @@ public sealed class IsolatedProcess : IDisposable
         throw new Win32Exception(Marshal.GetLastWin32Error(), "WaitForSingleObject failed.");
     }
 
-    public Task<bool> WaitForExitAsync(TimeSpan timeout, CancellationToken cancellationToken = default)
+    public async Task<bool> WaitForExitAsync(TimeSpan timeout, CancellationToken cancellationToken = default)
     {
-        return Task.Run(() => WaitForExit(timeout), cancellationToken);
+        ThrowIfDisposed();
+        if (timeout < TimeSpan.Zero && timeout != Timeout.InfiniteTimeSpan)
+        {
+            throw new ArgumentOutOfRangeException(nameof(timeout));
+        }
+
+        if (timeout == TimeSpan.Zero)
+        {
+            return WaitForExit(TimeSpan.Zero);
+        }
+
+        if (timeout == Timeout.InfiniteTimeSpan)
+        {
+            await _process.WaitForExitAsync(cancellationToken).ConfigureAwait(false);
+            return true;
+        }
+
+        using var timeoutCancellation = new CancellationTokenSource(timeout);
+        using var linkedCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeoutCancellation.Token);
+        try
+        {
+            await _process.WaitForExitAsync(linkedCancellation.Token).ConfigureAwait(false);
+            return true;
+        }
+        catch (OperationCanceledException) when (timeoutCancellation.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+        {
+            return false;
+        }
     }
 
     internal JobObjectAccountingSnapshot QueryJobAccounting()
@@ -341,6 +371,7 @@ public sealed class IsolatedProcess : IDisposable
         {
             _job.Dispose();
             _processHandle.Dispose();
+            _process.Dispose();
             _sessionLease.Dispose();
         }
 

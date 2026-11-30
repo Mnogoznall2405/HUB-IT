@@ -545,6 +545,20 @@ public sealed class AgentIsolationTests
     }
 
     [Fact]
+    public async Task WaitForExitAsyncHonorsCancellationWithoutWaitingForTimeout()
+    {
+        using var fixture = new TempDirectory();
+        using var container = AppContainerSession.Create();
+        using var process = StartHost(container, fixture, ["sleep-ms", "10000"], Limits());
+        using var cancellation = new CancellationTokenSource(TimeSpan.FromMilliseconds(100));
+        var started = Environment.TickCount64;
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => process.WaitForExitAsync(TimeSpan.FromSeconds(30), cancellation.Token));
+
+        Assert.True(Environment.TickCount64 - started < 3000, "Cancellation did not interrupt the asynchronous process wait promptly.");
+    }
+
+    [Fact]
     public async Task ErrorOutputIsDrainedWithoutBlockingNoisyChild()
     {
         using var fixture = new TempDirectory();
