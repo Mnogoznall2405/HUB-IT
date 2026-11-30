@@ -103,6 +103,17 @@ const messageSendFlight = keyframes`
   }
 `;
 
+const messageJumpArrive = keyframes`
+  from {
+    opacity: 0.25;
+    transform: translateY(14px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+`;
+
 function normalizeSenderColorKey(sender) {
   if (!sender) return '';
   if (typeof sender === 'string') return String(sender).trim();
@@ -1649,13 +1660,9 @@ export function ChatBubble({
     borderRadius: getBubbleRadius(Boolean(message?.is_own), groupedWithPrevious, groupedWithNext, compactMobile),
     bgcolor: bubbleBg,
     color: bubbleText,
-    outline: 'none',
-    // Подсветка перехода — как реальное выделение сообщения: мягкая акцентная
-    // заливка поверх пузыря с плавным затуханием, а не просто контур.
-    boxShadow: highlighted
-      ? `0 0 0 3px ${alpha(ui.accentText || theme.palette.primary.main, 0.55)}, inset 0 0 0 999px ${alpha(ui.accentText || theme.palette.primary.main, theme.palette.mode === 'dark' ? 0.16 : 0.10)}`
-      : (compactMobile ? (theme.palette.mode === 'dark' ? '0 1px 0 rgba(255,255,255,0.02), 0 8px 18px rgba(3, 8, 15, 0.12)' : '0 8px 20px rgba(70, 92, 114, 0.12)') : ui.shadowSoft),
-    transition: 'box-shadow 420ms ease',
+    boxShadow: compactMobile
+      ? (theme.palette.mode === 'dark' ? '0 1px 0 rgba(255,255,255,0.02), 0 8px 18px rgba(3, 8, 15, 0.12)' : '0 8px 20px rgba(70, 92, 114, 0.12)')
+      : ui.shadowSoft,
     '&::after': !groupedWithNext ? getBubbleTailSx(Boolean(message?.is_own), bubbleBg, ui) : undefined,
   };
   const messageContentNode = task ? (
@@ -1922,16 +1929,18 @@ export function ChatBubble({
         pr: 0,
         mx: 0,
         borderRadius: 0,
-        bgcolor: selected && !compactMobile ? alpha(ui.accentText || theme.palette.primary.main, theme.palette.mode === 'dark' ? 0.23 : 0.14) : 'transparent',
+        bgcolor: (selected || highlighted) && !compactMobile ? alpha(ui.accentText || theme.palette.primary.main, theme.palette.mode === 'dark' ? 0.23 : 0.14) : 'transparent',
         '&:hover': selectionMode && !compactMobile && !selected
           ? { bgcolor: alpha(ui.accentText || theme.palette.primary.main, 0.08) }
           : undefined,
         cursor: selectionMode ? 'pointer' : 'default',
-        animation: shouldAnimateBubble
-          ? message?.is_own && message?.sendFlight
-            ? `${messageSendFlight} 280ms cubic-bezier(0.25, 0.1, 0.25, 1)`
-            : `${messageAppear} 150ms ease-out`
-          : 'none',
+        animation: highlighted && !prefersReducedMotion
+          ? `${messageJumpArrive} 420ms cubic-bezier(0.22, 0.9, 0.3, 1)`
+          : shouldAnimateBubble
+            ? message?.is_own && message?.sendFlight
+              ? `${messageSendFlight} 280ms cubic-bezier(0.25, 0.1, 0.25, 1)`
+              : `${messageAppear} 150ms ease-out`
+            : 'none',
         overflowAnchor: 'none',
         transition: 'background-color 120ms ease',
         ...(mobileMessageInteractionsEnabled ? {

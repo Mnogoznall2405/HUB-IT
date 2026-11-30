@@ -39,15 +39,21 @@ export function scrollThreadToMessage({
     // прокрутка и подсветка — после монтирования.
     const renderWindow = getChatThreadRenderWindow(threadScrollRef.current);
     return Boolean(renderWindow?.ensureMessageRendered?.(normalizedMessageId, (container) => {
-      const node = container?.querySelector?.(selector);
-      if (!node) return;
-      traceProgrammaticThreadScroll('scrollToMessage:renderWindow', {
-        messageId: normalizedMessageId,
-        behavior: 'auto',
-        block: 'center',
+      const scrollToRenderedTarget = () => {
+        if (!container?.isConnected) return;
+        const node = container.querySelector?.(selector);
+        if (!node) return;
+        traceProgrammaticThreadScroll('scrollToMessage:renderWindow', {
+          messageId: normalizedMessageId,
+          behavior: 'auto',
+          block: 'center',
+        });
+        node.scrollIntoView({ behavior: 'auto', block: 'center' });
+        highlightMessage(normalizedMessageId);
+      };
+      window.requestAnimationFrame(() => {
+        window.requestAnimationFrame(scrollToRenderedTarget);
       });
-      node.scrollIntoView({ behavior: 'smooth', block: 'center' });
-      highlightMessage(normalizedMessageId);
     }));
   }
   traceProgrammaticThreadScroll('scrollToMessage', {
