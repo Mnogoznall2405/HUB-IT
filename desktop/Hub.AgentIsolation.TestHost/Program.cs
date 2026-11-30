@@ -46,6 +46,24 @@ try
             }
         }
 
+        case "stderr-flood":
+        {
+            RequireArgs(2);
+            var chunk = new byte[8192];
+            Array.Fill(chunk, (byte)'x');
+            using (var error = Console.OpenStandardError())
+            {
+                for (var index = 0; index < 32; index++)
+                {
+                    error.Write(chunk, 0, chunk.Length);
+                    error.Flush();
+                }
+            }
+
+            File.WriteAllText(args[1], "done");
+            return 0;
+        }
+
         case "pipe-frame-echo":
         {
             using var input = Console.OpenStandardInput();

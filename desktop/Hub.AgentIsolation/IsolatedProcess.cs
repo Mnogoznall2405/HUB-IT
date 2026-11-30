@@ -168,10 +168,6 @@ public sealed class IsolatedProcess : IDisposable
 
             processHandle = new SafeKernelHandle(processInformation.hProcess);
             threadHandle = new SafeKernelHandle(processInformation.hThread);
-            if (usePipes)
-            {
-                options.StandardPipes!.MarkClientHandlesInherited();
-            }
             if (!NativeMethods.IsProcessInJob(processHandle, job.Handle, out var isInJob))
             {
                 throw new Win32Exception(Marshal.GetLastWin32Error(), "IsProcessInJob failed.");

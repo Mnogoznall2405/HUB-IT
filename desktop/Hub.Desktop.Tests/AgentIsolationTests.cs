@@ -392,9 +392,9 @@ public sealed class AgentIsolationTests
         var completed = await Task.WhenAny(readTask, Task.Delay(TimeSpan.FromSeconds(5)));
         Assert.Same(readTask, completed);
         Assert.Equal("pipe:broker-message", await readTask);
-        using var errorReader = new StreamReader(pipes.ErrorReader, leaveOpen: true);
-        Assert.Equal("stderr:broker-message", await errorReader.ReadLineAsync());
         Assert.True(process.WaitForExit(TimeSpan.FromSeconds(5)), "The pipe echo process did not exit.");
+        await pipes.ErrorDrainCompleted.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Contains("stderr:broker-message", pipes.GetErrorOutput(), StringComparison.Ordinal);
     }
 
 
@@ -481,12 +481,31 @@ public sealed class AgentIsolationTests
             pipes);
         pipes.InputWriter.Close();
         pipes.OutputReader.Close();
-        pipes.ErrorReader.Close();
 
         Assert.True(process.WaitForExit(TimeSpan.FromSeconds(5)), "The inherited-handle probe did not finish.");
         Assert.True(File.Exists(started), "The probe process did not reach the inherited-handle test.");
         Assert.False(File.Exists(copied), "The child inherited a host file handle that was absent from PROC_THREAD_ATTRIBUTE_HANDLE_LIST.");
         Assert.True(File.Exists(copied + ".error"), "The child did not report the expected invalid-handle failure.");
+    }
+
+    [Fact]
+    public async Task ErrorOutputIsDrainedWithoutBlockingNoisyChild()
+    {
+        using var fixture = new TempDirectory();
+        using var container = AppContainerSession.Create();
+        using var pipes = new IsolatedProcessPipeSet();
+        var marker = WorkspaceFile(container, "stderr-flood-done.txt");
+        using var process = StartHost(
+            container,
+            fixture,
+            ["stderr-flood", marker],
+            Limits(),
+            pipes);
+
+        Assert.True(process.WaitForExit(TimeSpan.FromSeconds(10)), "A noisy child was blocked by an undrained stderr pipe.");
+        await pipes.ErrorDrainCompleted.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.True(File.Exists(marker), "The noisy child did not reach the post-stderr marker.");
+        Assert.True(pipes.IsErrorOutputTruncated(), "The bounded diagnostic buffer did not record truncation.");
     }
 
     [Fact]
