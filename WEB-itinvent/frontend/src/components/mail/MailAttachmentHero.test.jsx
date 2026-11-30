@@ -82,7 +82,7 @@ describe('MailAttachmentHero', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Действия для вложения file-0.pdf' }));
 
-    expect(await screen.findByRole('menuitem', { name: 'Просмотр' })).toBeVisible();
+    expect(await screen.findByRole('menuitem', { name: 'Просмотр в HUB' })).toBeVisible();
     expect(screen.getByRole('menuitem', { name: 'Скачать' })).toBeVisible();
     expect(screen.getByRole('menuitem', { name: 'Сохранить все вложения…' })).toBeVisible();
   });

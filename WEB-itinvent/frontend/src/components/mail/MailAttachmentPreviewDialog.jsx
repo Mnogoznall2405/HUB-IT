@@ -23,6 +23,7 @@ import {
 import { getMailAttachmentVisual } from './mailAttachmentVisuals';
 import { getTextFileKind, getTextLanguage } from '../../lib/textPreview';
 import DocumentPreviewDialog, { isDocumentPreviewKind } from '../documentPreview/DocumentPreviewDialog';
+import { API_V1_BASE } from '../../api/http';
 
 const CodeMirrorTextViewer = lazy(() => import('../documentPreview/CodeMirrorTextViewer'));
 const MarkdownFileViewer = lazy(() => import('../documentPreview/MarkdownFileViewer'));
@@ -51,7 +52,7 @@ export default function MailAttachmentPreviewDialog({
     const messageId = String(ctx?.messageId || '').trim();
     const attachmentId = String(ctx?.attachmentId || '').trim();
     if (!messageId || !attachmentId) return '';
-    return `/chat/messages/${encodeURIComponent(messageId)}/attachments/${encodeURIComponent(attachmentId)}/file`;
+    return `${API_V1_BASE}/chat/messages/${encodeURIComponent(messageId)}/attachments/${encodeURIComponent(attachmentId)}/file`;
   }, [attachmentPreview?.downloadContext]);
 
   const attachmentVisual = useMemo(

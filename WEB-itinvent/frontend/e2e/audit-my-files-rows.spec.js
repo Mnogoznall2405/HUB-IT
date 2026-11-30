@@ -25,7 +25,7 @@ test('tapping file overflow opens the actions menu without opening the file', as
   await page.getByRole('button', { name: `Действия с файлом ${fileName}` }).click();
   await expect(page.getByRole('menu')).toBeVisible();
   await expect(page.getByRole('menuitem', { name: 'Скачать' })).toBeVisible();
-  await expect(page.getByRole('menuitem', { name: 'Просмотр' })).toBeVisible();
+  await expect(page.getByRole('menuitem', { name: 'Просмотр в HUB' })).toBeVisible();
   const calls = await page.evaluate(() => window.__calls);
   expect(calls.fileMenu).toEqual(['file-a']);
   expect(calls.preview).toBe(0);
