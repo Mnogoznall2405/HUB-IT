@@ -27,6 +27,11 @@ public sealed class IsolatedRuntime
             throw new ArgumentException("Executable path must be relative to the sealed runtime root.", nameof(relativePath));
         }
 
+        if (relativePath.Split(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar).Contains("..", StringComparer.Ordinal))
+        {
+            throw new ArgumentException("Executable path must not contain parent traversal segments.", nameof(relativePath));
+        }
+
         var fullPath = Path.GetFullPath(Path.Combine(RootPath, relativePath));
         if (!IsWithinDirectory(fullPath, RootPath))
         {
@@ -46,8 +51,8 @@ public sealed class IsolatedRuntime
         var fullPath = Path.GetFullPath(path).TrimEnd(Path.DirectorySeparatorChar);
         var directoryWithoutSeparator = Path.GetFullPath(directory).TrimEnd(Path.DirectorySeparatorChar);
         var fullDirectory = directoryWithoutSeparator + Path.DirectorySeparatorChar;
-        return string.Equals(fullPath, directoryWithoutSeparator, StringComparison.OrdinalIgnoreCase)
-            || fullPath.StartsWith(fullDirectory, StringComparison.OrdinalIgnoreCase);
+        return string.Equals(fullPath, directoryWithoutSeparator, StringComparison.Ordinal)
+            || fullPath.StartsWith(fullDirectory, StringComparison.Ordinal);
     }
 }
 

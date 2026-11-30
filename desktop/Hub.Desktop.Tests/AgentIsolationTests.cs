@@ -579,6 +579,35 @@ public sealed class AgentIsolationTests
     }
 
     [Fact]
+    public void PipeSetDisposeIsDeferredUntilLaunchFinalizes()
+    {
+        using var pipes = new IsolatedProcessPipeSet();
+        _ = pipes.BeginOneShotInheritance();
+
+        pipes.Dispose();
+        pipes.InputWriter.WriteByte(1);
+
+        pipes.MarkClientHandlesInherited();
+        Assert.NotNull(Record.Exception(() => pipes.InputWriter.WriteByte(2)));
+        Assert.Throws<ObjectDisposedException>(() => _ = pipes.BeginOneShotInheritance());
+    }
+
+    [Fact]
+    public void RuntimeExecutableRejectsParentTraversal()
+    {
+        using var fixture = new TempDirectory();
+        using var container = AppContainerSession.Create();
+        var sourceDirectory = Path.GetDirectoryName(TestHostPath())
+            ?? throw new InvalidOperationException("Test host directory is unavailable.");
+        var targetDirectory = fixture.PathFor("runtime-traversal");
+        CopyDirectory(sourceDirectory, targetDirectory);
+        var runtime = container.SealRuntimeReadExecute(targetDirectory);
+
+        var exception = Assert.Throws<ArgumentException>(() => runtime.GetExecutable(Path.Combine("..", "escape.exe")));
+        Assert.Contains("parent traversal", exception.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void RuntimeTokenCannotBeUsedWithAnotherAppContainerSession()
     {
         using var fixture = new TempDirectory();

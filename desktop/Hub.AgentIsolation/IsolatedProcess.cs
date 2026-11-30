@@ -389,8 +389,8 @@ public sealed class IsolatedProcess : IDisposable
         var fullPath = Path.GetFullPath(path).TrimEnd(Path.DirectorySeparatorChar);
         var directoryWithoutSeparator = Path.GetFullPath(directory).TrimEnd(Path.DirectorySeparatorChar);
         var fullDirectory = directoryWithoutSeparator + Path.DirectorySeparatorChar;
-        return string.Equals(fullPath, directoryWithoutSeparator, StringComparison.OrdinalIgnoreCase)
-            || fullPath.StartsWith(fullDirectory, StringComparison.OrdinalIgnoreCase);
+        return string.Equals(fullPath, directoryWithoutSeparator, StringComparison.Ordinal)
+            || fullPath.StartsWith(fullDirectory, StringComparison.Ordinal);
     }
 
     private static IntPtr BuildEnvironmentBlock(IReadOnlyDictionary<string, string?> variables)

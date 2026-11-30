@@ -18,8 +18,12 @@ public sealed class IsolatedProcessPipeSet : IDisposable
     private readonly object _errorSync = new();
     private readonly StringBuilder _errorOutput = new();
     private readonly Task _errorDrain;
-    private int _clientHandlesConsumed;
+    private readonly object _lifecycleSync = new();
+    private bool _clientHandlesConsumed;
     private bool _clientHandlesReleased;
+    private bool _launchInProgress;
+    private bool _disposeRequested;
+    private bool _disposed;
     private bool _errorOutputTruncated;
 
     public IsolatedProcessPipeSet()
@@ -64,18 +68,48 @@ public sealed class IsolatedProcessPipeSet : IDisposable
 
     internal PipeInheritanceHandles BeginOneShotInheritance()
     {
-        if (System.Threading.Interlocked.Exchange(ref _clientHandlesConsumed, 1) != 0)
+        lock (_lifecycleSync)
         {
-            throw new InvalidOperationException("An isolated-process pipe set can be used for exactly one process launch.");
-        }
+            if (_disposed || _disposeRequested)
+            {
+                throw new ObjectDisposedException(nameof(IsolatedProcessPipeSet));
+            }
 
-        return new PipeInheritanceHandles(
-            _inputWriter.ClientSafePipeHandle.DangerousGetHandle(),
-            _outputReader.ClientSafePipeHandle.DangerousGetHandle(),
-            _errorReader.ClientSafePipeHandle.DangerousGetHandle());
+            if (_clientHandlesConsumed)
+            {
+                throw new InvalidOperationException("An isolated-process pipe set can be used for exactly one process launch.");
+            }
+
+            _clientHandlesConsumed = true;
+            _launchInProgress = true;
+            return new PipeInheritanceHandles(
+                _inputWriter.ClientSafePipeHandle.DangerousGetHandle(),
+                _outputReader.ClientSafePipeHandle.DangerousGetHandle(),
+                _errorReader.ClientSafePipeHandle.DangerousGetHandle());
+        }
     }
 
     internal void MarkClientHandlesInherited()
+    {
+        var disposeStreams = false;
+        lock (_lifecycleSync)
+        {
+            CloseClientHandleCopies();
+            _launchInProgress = false;
+            if (_disposeRequested && !_disposed)
+            {
+                _disposed = true;
+                disposeStreams = true;
+            }
+        }
+
+        if (disposeStreams)
+        {
+            DisposePipeStreams();
+        }
+    }
+
+    private void CloseClientHandleCopies()
     {
         if (_clientHandlesReleased)
         {
@@ -86,6 +120,14 @@ public sealed class IsolatedProcessPipeSet : IDisposable
         _outputReader.DisposeLocalCopyOfClientHandle();
         _errorReader.DisposeLocalCopyOfClientHandle();
         _clientHandlesReleased = true;
+    }
+
+    private void DisposePipeStreams()
+    {
+        CloseClientHandleCopies();
+        _inputWriter.Dispose();
+        _outputReader.Dispose();
+        _errorReader.Dispose();
     }
 
     private async Task DrainErrorAsync()
@@ -134,10 +176,26 @@ public sealed class IsolatedProcessPipeSet : IDisposable
 
     public void Dispose()
     {
-        MarkClientHandlesInherited();
-        _inputWriter.Dispose();
-        _outputReader.Dispose();
-        _errorReader.Dispose();
+        var disposeStreams = false;
+        lock (_lifecycleSync)
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            _disposeRequested = true;
+            if (!_launchInProgress)
+            {
+                _disposed = true;
+                disposeStreams = true;
+            }
+        }
+
+        if (disposeStreams)
+        {
+            DisposePipeStreams();
+        }
     }
 
     internal readonly struct PipeInheritanceHandles
