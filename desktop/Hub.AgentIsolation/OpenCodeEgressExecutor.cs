@@ -1,0 +1,259 @@
+using System.Net;
+using System.Text;
+using System.Text.Json;
+
+namespace Hub.AgentIsolation;
+
+internal sealed record OpenCodeEgressExecutionRequest(
+    OpenCodeEgressRequestMetadata Metadata,
+    OpenCodeEgressPermit Permit,
+    byte[]? Body);
+
+/// <summary>
+/// Executes one policy-permitted egress request and writes its terminal frames through the bounded pipe pump.
+/// Network credentials come only from the host permit; sandbox-supplied credential and hop-by-hop headers are not forwarded.
+/// </summary>
+internal sealed class OpenCodeEgressExecutor
+{
+    private const int OutboundChunkBytes = 64 * 1024;
+    private static readonly HashSet<string> ForbiddenRequestHeaders = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "authorization",
+        "cookie",
+        "proxy-authorization",
+        "host",
+        "connection",
+        "content-length",
+        "transfer-encoding",
+        "upgrade",
+        "x-api-key",
+        "openai-api-key",
+        "anthropic-api-key",
+        "x-goog-api-key",
+    };
+
+    private static readonly HashSet<string> ForbiddenResponseHeaders = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "connection",
+        "content-length",
+        "transfer-encoding",
+        "upgrade",
+        "set-cookie",
+        "proxy-authenticate",
+        "proxy-authorization",
+    };
+
+    private readonly HttpMessageHandler _handler;
+    private readonly PipeFrameWritePump _writePump;
+    private readonly bool _disposeHandler;
+
+    public OpenCodeEgressExecutor(HttpMessageHandler handler, PipeFrameWritePump writePump, bool disposeHandler = false)
+    {
+        _handler = handler ?? throw new ArgumentNullException(nameof(handler));
+        _writePump = writePump ?? throw new ArgumentNullException(nameof(writePump));
+        _disposeHandler = disposeHandler;
+    }
+
+    public async Task ExecuteAsync(uint streamId, OpenCodeEgressExecutionRequest execution, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(execution);
+        var terminalWritten = false;
+        try
+        {
+            if (execution.Body is not null && execution.Body.LongLength > execution.Permit.MaxRequestBodyBytes)
+            {
+                throw new OpenCodeEgressExecutionException("request-too-large", "The egress request body exceeds the policy limit.");
+            }
+
+            using var timeout = new CancellationTokenSource(execution.Permit.TotalTimeout);
+            using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeout.Token);
+            using var request = CreateRequest(execution);
+            using var client = new HttpClient(_handler, disposeHandler: false)
+            {
+                Timeout = Timeout.InfiniteTimeSpan,
+            };
+            using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, linked.Token).ConfigureAwait(false);
+            await WriteFrame(streamId, PipeFrameType.EgressResponseStart, JsonPayload(new
+            {
+                status = (int)response.StatusCode,
+                statusText = response.ReasonPhrase ?? string.Empty,
+                headers = SerializeResponseHeaders(response),
+            })).ConfigureAwait(false);
+
+            var total = 0L;
+            if (!IsNullBodyStatus(response.StatusCode) && response.Content is not null)
+            {
+                await using var responseStream = await response.Content.ReadAsStreamAsync(linked.Token).ConfigureAwait(false);
+                var buffer = new byte[OutboundChunkBytes];
+                for (;;)
+                {
+                    var read = await responseStream.ReadAsync(buffer.AsMemory(0, buffer.Length), linked.Token).ConfigureAwait(false);
+                    if (read == 0)
+                    {
+                        break;
+                    }
+
+                    total += read;
+                    if (total > execution.Permit.MaxResponseBodyBytes)
+                    {
+                        throw new OpenCodeEgressExecutionException("response-too-large", "The egress response body exceeds the policy limit.");
+                    }
+
+                    await WriteFrame(streamId, PipeFrameType.EgressResponseData, buffer.AsMemory(0, read).ToArray()).ConfigureAwait(false);
+                }
+            }
+
+            await WriteFrame(streamId, PipeFrameType.EgressResponseEnd, ReadOnlyMemory<byte>.Empty).ConfigureAwait(false);
+            terminalWritten = true;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            // Shim cancellation is terminal locally; no error frame is useful because the shim already abandoned the stream.
+        }
+        catch (Exception exception)
+        {
+            if (!terminalWritten)
+            {
+                var (code, message) = exception is OpenCodeEgressExecutionException controlled
+                    ? (controlled.Code, controlled.Message)
+                    : TransportError(exception);
+                await TryWriteError(streamId, code, message).ConfigureAwait(false);
+            }
+        }
+    }
+
+    public void DisposeHandlerIfOwned()
+    {
+        if (_disposeHandler)
+        {
+            _handler.Dispose();
+        }
+    }
+
+    private static HttpRequestMessage CreateRequest(OpenCodeEgressExecutionRequest execution)
+    {
+        var request = new HttpRequestMessage(new HttpMethod(execution.Metadata.Method.ToUpperInvariant()), execution.Metadata.Url);
+        if (execution.Body is not null)
+        {
+            request.Content = new ByteArrayContent(execution.Body);
+        }
+
+        foreach (var header in execution.Metadata.Headers)
+        {
+            if (ForbiddenRequestHeaders.Contains(header.Key))
+            {
+                continue;
+            }
+
+            AddHeader(request, header.Key, header.Value);
+        }
+
+        foreach (var header in execution.Permit.InjectedHeaders)
+        {
+            AddHeader(request, header.Key, header.Value, replace: true);
+        }
+
+        return request;
+    }
+
+    private static void AddHeader(HttpRequestMessage request, string name, string value, bool replace = false)
+    {
+        if (name.IndexOfAny(['\r', '\n', ':']) >= 0 || value.IndexOfAny(['\r', '\n']) >= 0)
+        {
+            throw new OpenCodeEgressExecutionException("header-syntax", "An egress header contains invalid characters.");
+        }
+
+        var isContentHeader = name.StartsWith("content-", StringComparison.OrdinalIgnoreCase);
+        if (isContentHeader)
+        {
+            if (request.Content is null)
+            {
+                return;
+            }
+
+            request.Content.Headers.Remove(name);
+            if (!request.Content.Headers.TryAddWithoutValidation(name, value))
+            {
+                throw new OpenCodeEgressExecutionException("header-syntax", "An egress content header is invalid.");
+            }
+
+            return;
+        }
+
+        if (replace)
+        {
+            request.Headers.Remove(name);
+        }
+
+        if (!request.Headers.TryAddWithoutValidation(name, value))
+        {
+            throw new OpenCodeEgressExecutionException("header-syntax", "An egress request header is invalid.");
+        }
+    }
+
+    private static IEnumerable<string[]> SerializeResponseHeaders(HttpResponseMessage response)
+    {
+        foreach (var header in response.Headers.Concat(response.Content?.Headers ?? Enumerable.Empty<KeyValuePair<string, IEnumerable<string>>>()))
+        {
+            if (ForbiddenResponseHeaders.Contains(header.Key))
+            {
+                continue;
+            }
+
+            foreach (var value in header.Value)
+            {
+                yield return [header.Key, value];
+            }
+        }
+    }
+
+    private async Task WriteFrame(uint streamId, PipeFrameType type, ReadOnlyMemory<byte> payload)
+    {
+        var receipt = await _writePump.EnqueueAsync(new PipeFrame(type, streamId, payload)).ConfigureAwait(false);
+        await receipt.Completion.ConfigureAwait(false);
+    }
+
+    private async Task TryWriteError(uint streamId, string code, string message)
+    {
+        try
+        {
+            await WriteFrame(streamId, PipeFrameType.EgressError, JsonPayload(new { code, message })).ConfigureAwait(false);
+        }
+        catch
+        {
+            // A broken shared pipe is session-fatal and is owned by the broker, not this logical stream.
+        }
+    }
+
+    private static byte[] JsonPayload(object value)
+    {
+        return JsonSerializer.SerializeToUtf8Bytes(value);
+    }
+
+    private static bool IsNullBodyStatus(HttpStatusCode status)
+    {
+        var value = (int)status;
+        return value is 101 or 103 or 204 or 205 or 304;
+    }
+
+    private static (string Code, string Message) TransportError(Exception exception)
+    {
+        if (exception is OperationCanceledException)
+        {
+            return ("timeout", "The egress request exceeded its policy deadline.");
+        }
+
+        return ("network", "The upstream network request failed.");
+    }
+
+    private sealed class OpenCodeEgressExecutionException : Exception
+    {
+        public OpenCodeEgressExecutionException(string code, string message)
+            : base(message)
+        {
+            Code = code;
+        }
+
+        public string Code { get; }
+    }
+}
