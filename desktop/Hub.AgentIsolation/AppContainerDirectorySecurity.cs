@@ -35,43 +35,6 @@ internal static class AppContainerDirectorySecurity
     }
 
 
-    public static void SetLowIntegrityLabel(AppContainerSession session, string path)
-    {
-        if (!NativeMethods.ConvertStringSecurityDescriptorToSecurityDescriptorW(
-                "S:(ML;OICI;NW;;;LW)",
-                1,
-                out var securityDescriptor,
-                out _))
-        {
-            throw new Win32Exception(Marshal.GetLastWin32Error(), "Failed to convert the low-integrity SDDL.");
-        }
-
-        try
-        {
-            if (!NativeMethods.GetSecurityDescriptorSacl(securityDescriptor, out var present, out var sacl, out _) || !present)
-            {
-                throw new Win32Exception(Marshal.GetLastWin32Error(), "The low-integrity security descriptor did not contain a SACL.");
-            }
-
-            var result = NativeMethods.SetNamedSecurityInfoW(
-                path,
-                1,
-                0x00000010,
-                IntPtr.Zero,
-                IntPtr.Zero,
-                IntPtr.Zero,
-                sacl);
-            if (result != 0)
-            {
-                throw new Win32Exception((int)result, "Failed to set the low-integrity label.");
-            }
-        }
-        finally
-        {
-            NativeMethods.LocalFree(securityDescriptor);
-        }
-    }
-
     private static void GrantDirectoryAccess(AppContainerSession session, string directory, FileSystemRights rights)
     {
         ArgumentNullException.ThrowIfNull(session);

@@ -324,11 +324,6 @@ public sealed class AppContainerSession : IDisposable
         return new IsolatedRuntime(AppContainerDirectorySecurity.SealRuntimeReadExecute(this, directory), this);
     }
 
-    public void GrantWorkspaceWrite(string directory)
-    {
-        AppContainerDirectorySecurity.GrantWorkspaceWrite(this, directory);
-    }
-
 
     public void Dispose()
     {
