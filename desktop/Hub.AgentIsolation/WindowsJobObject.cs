@@ -56,6 +56,14 @@ internal sealed class WindowsJobObject : IDisposable
         }
     }
 
+    public void Terminate(uint exitCode)
+    {
+        if (!NativeMethods.TerminateJobObject(_handle, exitCode))
+        {
+            throw new Win32Exception(Marshal.GetLastWin32Error(), "TerminateJobObject failed.");
+        }
+    }
+
     public JobObjectAccountingSnapshot QueryAccounting()
     {
         if (!NativeMethods.QueryInformationJobObject(

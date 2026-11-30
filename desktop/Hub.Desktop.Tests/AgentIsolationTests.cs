@@ -333,6 +333,18 @@ public sealed class AgentIsolationTests
     }
 
     [Fact]
+    public void SessionDisposeRemovesDisposableProfileDirectory()
+    {
+        var container = AppContainerSession.Create();
+        var profilePath = container.ProfilePath;
+        File.WriteAllText(Path.Combine(container.WorkspacePath, "leftover.txt"), "cleanup");
+
+        container.Dispose();
+
+        Assert.False(Directory.Exists(profilePath), "The disposable AppContainer profile directory was left behind.");
+    }
+
+    [Fact]
     public void SessionDisposeIsRejectedWhileIsolatedProcessLeaseIsActive()
     {
         using var fixture = new TempDirectory();

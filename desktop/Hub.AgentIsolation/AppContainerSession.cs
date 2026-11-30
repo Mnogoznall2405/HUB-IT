@@ -21,6 +21,7 @@ public sealed class AppContainerSession : IDisposable
     private readonly object _lifetimeLock = new();
     private int _activeLeases;
     private int _disposed;
+    private bool _profileDeleted;
 
     private AppContainerSession(
         string profileName,
@@ -407,7 +408,7 @@ public sealed class AppContainerSession : IDisposable
     {
         lock (_lifetimeLock)
         {
-            if (_disposed != 0)
+            if (_disposed == 2)
             {
                 return;
             }
@@ -418,46 +419,85 @@ public sealed class AppContainerSession : IDisposable
             }
 
             _disposed = 1;
-        }
-
-        lock (ProcessLocalProfileLock)
-        {
-            using var mutex = AcquireProfileMutex();
-            Exception? lastFailure = null;
-            for (var attempt = 0; attempt < 10; attempt++)
+            lock (ProcessLocalProfileLock)
             {
-                var hr = NativeMethods.DeleteAppContainerProfile(ProfileName);
-                if (hr >= 0)
+                using var mutex = AcquireProfileMutex();
+                if (!_profileDeleted)
                 {
-                    lastFailure = null;
-                    break;
-                }
+                    Exception? lastFailure = null;
+                    for (var attempt = 0; attempt < 30; attempt++)
+                    {
+                        var hr = NativeMethods.DeleteAppContainerProfile(ProfileName);
+                        if (hr >= 0)
+                        {
+                            _profileDeleted = true;
+                            lastFailure = null;
+                            break;
+                        }
 
-                lastFailure = Marshal.GetExceptionForHR(hr);
-                Thread.Sleep(100);
+                        lastFailure = Marshal.GetExceptionForHR(hr);
+                        Thread.Sleep(200);
+                    }
+
+                    if (!_profileDeleted)
+                    {
+                        throw new InvalidOperationException($"Failed to delete AppContainer profile '{ProfileName}'.", lastFailure);
+                    }
+                }
+            }
+
+            DeleteProfileTree(ProfilePath);
+            if (Directory.Exists(ProfilePath))
+            {
+                throw new IOException($"AppContainer profile directory '{ProfilePath}' still exists after cleanup.");
             }
 
             FreeCapabilityResources(_capabilitySidHandles, _capabilitiesMemory);
             _packageSidHandle.Dispose();
-            if (lastFailure is not null)
+            _disposed = 2;
+        }
+    }
+
+    private static void DeleteProfileTree(string root)
+    {
+        if (!Directory.Exists(root))
+        {
+            return;
+        }
+
+        var pending = new Stack<string>();
+        pending.Push(root);
+        while (pending.Count > 0)
+        {
+            var directory = pending.Pop();
+            foreach (var file in Directory.EnumerateFiles(directory))
             {
-                throw new InvalidOperationException($"Failed to delete AppContainer profile '{ProfileName}'.", lastFailure);
+                var attributes = File.GetAttributes(file);
+                if ((attributes & FileAttributes.ReparsePoint) != 0)
+                {
+                    File.Delete(file);
+                    continue;
+                }
+
+                File.SetAttributes(file, FileAttributes.Normal);
+            }
+
+            foreach (var child in Directory.EnumerateDirectories(directory))
+            {
+                var attributes = File.GetAttributes(child);
+                if ((attributes & FileAttributes.ReparsePoint) != 0)
+                {
+                    Directory.Delete(child, recursive: false);
+                    continue;
+                }
+
+                File.SetAttributes(child, FileAttributes.Normal);
+                pending.Push(child);
             }
         }
 
-        try
-        {
-            if (Directory.Exists(ProfilePath))
-            {
-                Directory.Delete(ProfilePath, recursive: true);
-            }
-        }
-        catch (IOException)
-        {
-        }
-        catch (UnauthorizedAccessException)
-        {
-        }
+        File.SetAttributes(root, FileAttributes.Normal);
+        Directory.Delete(root, recursive: true);
     }
 
     private static string GetProfilePath(string packageSid)

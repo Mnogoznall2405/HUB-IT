@@ -16,7 +16,7 @@ public sealed class IsolatedProcess : IDisposable
     private readonly WindowsJobObject _job;
     private readonly SafeKernelHandle _processHandle;
     private readonly AppContainerSession.LifetimeLease _sessionLease;
-    private bool _disposed;
+    private int _disposed;
 
     private IsolatedProcess(WindowsJobObject job, SafeKernelHandle processHandle, AppContainerSession.LifetimeLease sessionLease, int processId)
     {
@@ -324,20 +324,71 @@ public sealed class IsolatedProcess : IDisposable
 
     public void Dispose()
     {
-        if (_disposed)
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
         {
             return;
         }
 
-        _disposed = true;
-        _job.Dispose();
-        _processHandle.Dispose();
-        _sessionLease.Dispose();
+        Exception? terminationFailure = null;
+        try
+        {
+            if (!WaitForJobQuiescence(TimeSpan.FromSeconds(5), out terminationFailure))
+            {
+                terminationFailure ??= new InvalidOperationException("Timed out waiting for the isolated job process tree to terminate.");
+            }
+        }
+        finally
+        {
+            _job.Dispose();
+            _processHandle.Dispose();
+            _sessionLease.Dispose();
+        }
+
+        if (terminationFailure is not null)
+        {
+            throw new InvalidOperationException("The isolated process tree could not be quiesced before disposal completed.", terminationFailure);
+        }
+    }
+
+    private bool WaitForJobQuiescence(TimeSpan timeout, out Exception? failure)
+    {
+        failure = null;
+        try
+        {
+            if (_job.QueryAccounting().ActiveProcesses == 0)
+            {
+                return true;
+            }
+
+            _job.Terminate(1);
+            var deadline = Environment.TickCount64 + (long)timeout.TotalMilliseconds;
+            while (Environment.TickCount64 < deadline)
+            {
+                if (_job.QueryAccounting().ActiveProcesses == 0)
+                {
+                    return true;
+                }
+
+                Thread.Sleep(20);
+            }
+
+            return _job.QueryAccounting().ActiveProcesses == 0;
+        }
+        catch (Win32Exception exception)
+        {
+            failure = exception;
+            return false;
+        }
+        catch (ObjectDisposedException exception)
+        {
+            failure = exception;
+            return false;
+        }
     }
 
     private void ThrowIfDisposed()
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
+        ObjectDisposedException.ThrowIf(_disposed != 0, this);
     }
 
     private static void ValidateOptions(IsolatedProcessLaunchOptions options)
