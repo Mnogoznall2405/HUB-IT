@@ -27,6 +27,12 @@
       "appliesTo": "packages/app/src/runtime/i18n/language.tsx, packages/app/src/shell/notifications/coordinator.ts",
       "sha256": "076ADDDE33A2B3E5F9085CD02BFA73A30B7A77859665E9682227BCDC81F91756",
       "sizeBytes": 2628
+    },
+    {
+      "path": "upstream-patches/v2.4.2/0003-tolerate-opaque-origin-web-locks.patch",
+      "appliesTo": "packages/app/src/shell/notifications/coordinator.ts",
+      "sha256": "10D1EC6D1C50395302E6D4CF509EC6BB7B67DCD5CF0E55938CF249A86972DD72",
+      "sizeBytes": 972
     }
   ],
   "packageOverlay": "upstream-package/v2.4.2",

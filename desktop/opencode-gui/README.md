@@ -1,6 +1,6 @@
 # OpenCode GUI prototype (OC2)
 
-Это первый встраиваемый прототип оригинального SolidJS GUI OpenCode в HUB-IT. Архитектура — вариант C: React-страница HUB открывает статически собранный GUI в изолированном `<iframe sandbox="allow-scripts">` без `allow-same-origin`.
+Это встраиваемый прототип оригинального SolidJS GUI OpenCode в HUB-IT. Архитектура — вариант C: React-страница HUB открывает статически собранный GUI в изолированном `<iframe sandbox="allow-scripts">` без `allow-same-origin`.
 
 ## Сборка
 
@@ -10,7 +10,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File desktop/opencode-gui/build-o
 
 Скрипт:
 
-1. проверяет, что `C:\Project\opencode-upstream` находится ровно на upstream commit `fc31a485317970bcf6be7b431a9830aaef875731` (OpenCode `v2.4.2`);
+1. проверяет upstream commit `fc31a485317970bcf6be7b431a9830aaef875731` (OpenCode `v2.4.2`);
 2. экспортирует upstream в throwaway-копию `artifacts/opencode-gui/run-*/upstream` — сам upstream checkout не изменяется;
 3. применяет reviewed patches из `upstream-patches/v2.4.2/` и копирует additive package overlay из `upstream-package/v2.4.2/`;
 4. устанавливает зависимости Bun 1.4.4 (`--frozen-lockfile --ignore-scripts`);
@@ -25,13 +25,19 @@ powershell -NoProfile -ExecutionPolicy Bypass -File desktop/opencode-gui/build-o
 
 Mock находится в `upstream-package/v2.4.2/packages/app/src/hub-mock.ts` и реализуется через `Platform.fetch` — это штатная точка расширения upstream, а не второй AI backend.
 
-Возвращаются только статические данные, необходимые для первичного bootstrap и Home overview:
+Mock поддерживает bootstrap catalogs и ограниченный интерактивный session roundtrip в памяти:
 
 - `GET /api/info` — фиктивная версия `2.4.2-hub-mock`;
-- `GET /api/event` — SSE stream с одним `server.connected` и heartbeat-комментариями;
+- `GET /api/event` — SSE stream с durable `session.*` events и heartbeat-комментариями;
 - `GET /api/location` — фиктивный location `C:/HUB/OpenCodeMock` и один project id `hub-opencode-prototype`;
 - `GET /api/project` — один project `HUB OpenCode prototype`;
-- `GET /api/session/active`, `/api/session` — пустые активные/архивные sessions;
+- `GET /api/session/active`, `/api/session` — active/archived session lists;
+- `POST /api/session` — создание in-memory session;
+- `POST /api/session/{id}/prompt` — enqueue prompt, streaming mock assistant response и durable execution events;
+- `GET /api/session/{id}/message` — transcript user/assistant messages в upstream wire format;
+- `GET/POST /api/session/{id}/inbox` — совместимость с client inbox flow;
+- `POST /api/session/{id}/interrupt` — остановка незавершённого mock streaming;
+- `POST /api/experimental/session/{id}/wait` — ожидание terminal execution state;
 - catalogs `/api/agent`, `/api/model`, `/api/provider` — один mock primary agent `build`, одна mock model `HUB Mock Chat`, один mock provider;
 - catalogs `/api/command`, `/api/integration`, `/api/mcp`, `/api/reference`, `/api/skill`, `/api/plugin`, `/api/permission/request`, `/api/form`, `/api/shell` — пустые массивы;
 - `/api/mcp/resource` — пустые resources/templates;
@@ -40,7 +46,9 @@ Mock находится в `upstream-package/v2.4.2/packages/app/src/hub-mock.ts
 - `/api/websearch/providers` — пустой список;
 - `/api/experimental/usage/limits` — `null`.
 
-Любые неперечисленные endpoint и любые mutation (`POST`, `PATCH`, `DELETE`) возвращают `404` с `hub.mock.unimplemented`. Поэтому создание sessions, отправка prompt, выполнение shell/tools, интеграции, MCP, файловые операции, terminal/PTY, permissions и реальные LLM calls в этом прототипе **не работают by design**. UI должен открыть Home overview и показать оригинальную компоновку GUI, но это не функциональный AI agent.
+Mock ответ детерминирован и честно сообщает, что real OpenCode runtime, documents, tools и LLM Gateway ещё не подключены. Все sessions живут только в памяти текущего iframe и исчезают после reload.
+
+Неперечисленные endpoints и mutations возвращают `404` с `hub.mock.unimplemented`. Shell/tools, terminal/PTY, filesystem, MCP servers, integrations, permissions, provider configuration, public sharing, updates и реальные LLM calls в этом прототипе **не работают by design**. Скрытие upstream GUI plugins не является security boundary: ограничение должен enforcing'ить будущий host/pipe broker.
 
 ## Хранение и sandbox
 
@@ -50,10 +58,11 @@ Iframe намеренно создаёт opaque origin. Поэтому browser `
 
 - `hub-storage.ts` создаёт in-memory `Storage` и best-effort подменяет недоступный `localStorage` до выполнения upstream modules;
 - `hub-entry.tsx` передаёт тот же storage как `platform.storage` и не создаёт browser IndexedDB draft store;
-- patch `0001-use-platform-storage-on-web.patch` разрешает web platform использовать optional `platform.storage`; поведение upstream без custom `platform.storage` не меняется.
-- patch `0002-tolerate-opaque-origin-storage.patch` делает два upstream чтения `localStorage` exception-safe: даже `typeof localStorage` в opaque-origin Chromium бросает `SecurityError` до входа в `try`.
+- patch `0001-use-platform-storage-on-web.patch` разрешает web platform использовать optional `platform.storage`; поведение upstream без custom `platform.storage` не меняется;
+- patch `0002-tolerate-opaque-origin-storage.patch` делает upstream чтения `localStorage` и запись locale cookie exception-safe: в opaque-origin Chromium даже `typeof localStorage` бросает `SecurityError`, а `document.cookie` недоступен для записи;
+- patch `0003-tolerate-opaque-origin-web-locks.patch` отключает Web Locks coordinator для opaque origin: API существует, но Chromium отклоняет каждый `navigator.locks.request` в таком sandbox.
 
-Ничто не сохраняется между перезагрузками iframe. Это соответствует требованию первого этапа: initial memory storage, без backend persistence.
+Ничто не сохраняется между перезагрузками iframe. Это осознанное ограничение этапа: initial memory storage, без backend persistence.
 
 ## Service worker и загрузка assets
 
@@ -78,7 +87,9 @@ React host находится в `WEB-itinvent/frontend/src/pages/AiAgent.jsx`:
 
 ## Известные ограничения прототипа
 
-- Это UI embedding milestone, а не OC3/OC4: нет host bridge, document context, real sessions или backend proxy.
-- Mutation endpoints не реализованы; нажатие действий внутри GUI может показывать ошибки upstream client.
-- Статический bundle содержит upstream lazy chunks для возможностей, которые mock не использует. Они не загружаются в браузер без соответствующих actions, но увеличивают размер generated output. Оптимизация bundle — отдельная задача после подтверждения UX.
-- Настройки и routing внутри GUI работают только на memory state; после reload всё возвращается к первоначальному виду.
+- Это UI embedding и interactive transport milestone, а не production agent: нет host bridge, document context, real OpenCode runtime или backend proxy.
+- Mock streaming эмулирует SSE/protocol ordering, но не доказывает настоящий LLM lifecycle.
+- После reload iframe все sessions и transcript исчезают.
+- Статический bundle всё ещё содержит часть unused upstream assets/chunks. Они не должны загружаться без соответствующих actions, но увеличивают generated output. Bundle optimization — отдельная задача.
+- Настройки и routing внутри GUI работают только на memory state.
+- Frame-bound WebView2 bridge и C# Pipe Broker transport ещё не подключены.
