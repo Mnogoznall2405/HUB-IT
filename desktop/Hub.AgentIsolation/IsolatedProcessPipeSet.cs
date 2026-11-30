@@ -3,7 +3,7 @@ using System.IO.Pipes;
 namespace Hub.AgentIsolation;
 
 /// <summary>
-/// Owns the parent ends of two anonymous pipes used as the isolated process standard input/output.
+/// Owns the parent ends of three anonymous pipes used as the isolated process standard input/output/error.
 /// Only the child ends are exposed to the isolated process through the proc-thread handle list.
 /// </summary>
 public sealed class IsolatedProcessPipeSet : IDisposable
@@ -24,6 +24,7 @@ public sealed class IsolatedProcessPipeSet : IDisposable
         catch
         {
             _inputWriter.Dispose();
+            _outputReader?.Dispose();
             throw;
         }
 
