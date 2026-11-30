@@ -8,7 +8,7 @@ using Xunit;
 
 namespace Hub.Desktop.Tests;
 
-public sealed class OpenCodePipeBrokerProcessTests
+public sealed partial class OpenCodePipeBrokerProcessTests
 {
     [Fact]
     public async Task BrokerCanUseCoreApisFromShimInsideStandardAppContainerWithoutNetworkCapabilities()
@@ -525,6 +525,15 @@ public sealed class OpenCodePipeBrokerProcessTests
             HttpMessageHandler handler,
             params string[] additionalInitEnvironment)
         {
+            return CreateBroker(egressPolicy, handler, initConfigJson: null, additionalInitEnvironment);
+        }
+
+        public OpenCodePipeBroker CreateBroker(
+            IOpenCodeEgressPolicy egressPolicy,
+            HttpMessageHandler handler,
+            string? initConfigJson,
+            params string[] additionalInitEnvironment)
+        {
             var allowlist = additionalInitEnvironment.Length == 0
                 ? BaseInitEnvironmentAllowlist
                 : BaseInitEnvironmentAllowlist.Concat(additionalInitEnvironment).ToArray();
@@ -537,6 +546,7 @@ public sealed class OpenCodePipeBrokerProcessTests
                 new OpenCodePipeBrokerOptions
                 {
                     InitEnvironmentAllowlist = allowlist,
+                    InitConfigJson = initConfigJson,
                     HandshakeTimeout = TimeSpan.FromSeconds(15),
                 },
                 leaveOpen: true);
