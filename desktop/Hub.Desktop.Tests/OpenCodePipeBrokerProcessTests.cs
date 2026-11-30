@@ -191,6 +191,10 @@ public sealed class OpenCodePipeBrokerProcessTests
             {
                 Assert.False(string.IsNullOrWhiteSpace(createdDocument.RootElement.GetProperty("data").GetProperty("id").GetString()));
             }
+
+            await broker.ShutdownAsync().WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.True(await process.WaitForExitAsync(TimeSpan.FromSeconds(5)), "The real shim process did not exit after the broker Shutdown frame. stderr=" + pipes.GetErrorOutput());
+            await pipes.ErrorDrainCompleted.WaitAsync(TimeSpan.FromSeconds(5));
         }
         catch (Exception exception)
         {
