@@ -1,4 +1,6 @@
 using System.Diagnostics;
+using System.Net;
+using System.Security.AccessControl;
 using Hub.AgentIsolation;
 using Xunit;
 
@@ -10,8 +12,10 @@ public sealed class AgentIsolationTests
     public void LauncherStartsSuspendedAssignsJobAndReturnsControlledProcessExit()
     {
         using var fixture = new TempDirectory();
-        var marker = fixture.PathFor("normal.txt");
+        using var container = AppContainerSession.Create();
+        var marker = WorkspaceFile(container, "normal.txt");
         using var process = StartHost(
+            container,
             fixture,
             ["write-file", marker, "ok"],
             Limits());
@@ -25,23 +29,27 @@ public sealed class AgentIsolationTests
     public void ActiveProcessLimitOnePreventsChildProcessExecution()
     {
         using var fixture = new TempDirectory();
-        var controlMarker = fixture.PathFor("child-control.txt");
+        using var container = AppContainerSession.Create(AppContainerCapabilities.RegistryRead);
+        var controlMarker = WorkspaceFile(container, "child-control.txt");
         using (var control = StartHost(
+            container,
             fixture,
             ["spawn-child-write", controlMarker],
-            Limits(activeProcessLimit: 4),
-            allowChildProcesses: true))
+            Limits(activeProcessLimit: 16)))
         {
             Assert.True(control.WaitForExit(TimeSpan.FromSeconds(10)), "The positive-control parent did not finish.");
-            Assert.True(File.Exists(controlMarker), "Positive control failed: the child could not execute even without the restrictive limit.");
+            var controlError = File.Exists(controlMarker + ".parent-error") ? File.ReadAllText(controlMarker + ".parent-error") : "no parent diagnostic";
+            var copiedExe = Path.Combine(fixture.PathFor("runtime"), "Hub.AgentIsolation.TestHost.exe");
+            var acl = new FileInfo(copiedExe).GetAccessControl().GetSecurityDescriptorSddlForm(AccessControlSections.Access);
+            Assert.True(File.Exists(controlMarker), "Positive control failed: the child could not execute even without the restrictive limit. " + controlError + " ACL: " + acl);
         }
 
-        var marker = fixture.PathFor("child.txt");
+        var marker = WorkspaceFile(container, "child.txt");
         using var process = StartHost(
+            container,
             fixture,
             ["spawn-child-write", marker],
-            Limits(activeProcessLimit: 1),
-            allowChildProcesses: true);
+            Limits(activeProcessLimit: 1));
 
         Assert.True(process.WaitForExit(TimeSpan.FromSeconds(10)), "The limited parent process did not finish.");
         Assert.False(File.Exists(marker), "A child process executed despite the active-process limit.");
@@ -51,8 +59,10 @@ public sealed class AgentIsolationTests
     public void ProcessMemoryLimitStopsAllocationBeforeMarkerWrite()
     {
         using var fixture = new TempDirectory();
-        var controlMarker = fixture.PathFor("allocation-control.txt");
+        using var container = AppContainerSession.Create();
+        var controlMarker = WorkspaceFile(container, "allocation-control.txt");
         using (var control = StartHost(
+            container,
             fixture,
             ["allocate-megabytes", "32", controlMarker],
             Limits()))
@@ -61,8 +71,9 @@ public sealed class AgentIsolationTests
             Assert.True(File.Exists(controlMarker), "Positive control failed: a bounded allocation could not complete without the restrictive limit.");
         }
 
-        var marker = fixture.PathFor("allocation.txt");
+        var marker = WorkspaceFile(container, "allocation.txt");
         using var process = StartHost(
+            container,
             fixture,
             ["allocate-megabytes", "256", marker],
             Limits(processMemoryMegabytes: 96, jobMemoryMegabytes: 128));
@@ -75,8 +86,10 @@ public sealed class AgentIsolationTests
     public void UserTimeLimitStopsCpuBusyProcessBeforeMarkerWrite()
     {
         using var fixture = new TempDirectory();
-        var controlMarker = fixture.PathFor("busy-control.txt");
+        using var container = AppContainerSession.Create();
+        var controlMarker = WorkspaceFile(container, "busy-control.txt");
         using (var control = StartHost(
+            container,
             fixture,
             ["busy-write", "100", controlMarker],
             Limits()))
@@ -85,8 +98,9 @@ public sealed class AgentIsolationTests
             Assert.True(File.Exists(controlMarker), "Positive control failed: a short CPU probe could not complete without the restrictive limit.");
         }
 
-        var marker = fixture.PathFor("busy.txt");
+        var marker = WorkspaceFile(container, "busy.txt");
         using var process = StartHost(
+            container,
             fixture,
             ["busy-write", "30000", marker],
             Limits(perProcessUserTime: TimeSpan.FromSeconds(1), perJobUserTime: TimeSpan.FromSeconds(2)));
@@ -99,13 +113,14 @@ public sealed class AgentIsolationTests
     public void ClosingJobKillsChildProcessTree()
     {
         using var fixture = new TempDirectory();
-        var pidFile = fixture.PathFor("child.pid");
+        using var container = AppContainerSession.Create(AppContainerCapabilities.RegistryRead);
+        var pidFile = WorkspaceFile(container, "child.pid");
         int childPid;
         using (var process = StartHost(
+            container,
             fixture,
             ["spawn-sleeping-child", pidFile],
-            Limits(activeProcessLimit: 4),
-            allowChildProcesses: true))
+            Limits(activeProcessLimit: 4)))
         {
             Assert.True(process.WaitForExit(TimeSpan.FromSeconds(10)), "The parent process did not start the child and exit.");
             childPid = int.Parse(File.ReadAllText(pidFile));
@@ -121,23 +136,134 @@ public sealed class AgentIsolationTests
         Assert.False(ProcessExists(childPid), "Closing the job did not kill the child process tree.");
     }
 
-    private static IsolatedProcess StartHost(TempDirectory fixture, string[] arguments, AgentIsolationLimits limits, bool allowChildProcesses = false)
+
+    [Fact]
+    public void WorkspaceWriteSucceedsButRuntimeAndOutsideWritesAreDenied()
+    {
+        using var fixture = new TempDirectory();
+        using var container = AppContainerSession.Create();
+        var workspaceMarker = WorkspaceFile(container, "workspace-write.txt");
+        using (var positive = StartHost(
+            container,
+            fixture,
+            ["write-file", workspaceMarker, "allowed"],
+            Limits()))
+        {
+            Assert.True(positive.WaitForExit(TimeSpan.FromSeconds(10)), "The workspace positive control did not finish.");
+            Assert.Equal("allowed", File.ReadAllText(workspaceMarker));
+        }
+
+        var runtimeWrite = Path.Combine(fixture.PathFor("runtime"), "runtime-write.txt");
+        using (var runtimeAttempt = StartHost(
+            container,
+            fixture,
+            ["write-file", runtimeWrite, "denied"],
+            Limits()))
+        {
+            Assert.True(runtimeAttempt.WaitForExit(TimeSpan.FromSeconds(10)), "The runtime write probe did not finish.");
+            Assert.False(File.Exists(runtimeWrite), "The sandboxed process wrote into the read-only runtime tree.");
+        }
+
+        var outsideWrite = fixture.PathFor("outside-write.txt");
+        using var outsideAttempt = StartHost(
+            container,
+            fixture,
+            ["write-file", outsideWrite, "denied"],
+            Limits());
+        Assert.True(outsideAttempt.WaitForExit(TimeSpan.FromSeconds(10)), "The outside write probe did not finish.");
+        Assert.False(File.Exists(outsideWrite), "The sandboxed process wrote outside its workspace.");
+    }
+
+    [Fact]
+    public void WorkspaceReadSucceedsButOutsideWorkspaceReadIsDenied()
+    {
+        using var fixture = new TempDirectory();
+        using var container = AppContainerSession.Create();
+        var insideInput = WorkspaceFile(container, "inside-input.txt");
+        var insideOutput = WorkspaceFile(container, "inside-output.txt");
+        File.WriteAllText(insideInput, "inside-value");
+        using (var positive = StartHost(
+            container,
+            fixture,
+            ["read-file", insideInput, insideOutput],
+            Limits()))
+        {
+            Assert.True(positive.WaitForExit(TimeSpan.FromSeconds(10)), "The workspace read positive control did not finish.");
+            Assert.Equal("inside-value", File.ReadAllText(insideOutput));
+        }
+
+        var outsideInput = fixture.PathFor("outside-secret.txt");
+        var outsideOutput = WorkspaceFile(container, "outside-output.txt");
+        File.WriteAllText(outsideInput, "outside-secret");
+        using var attempt = StartHost(
+            container,
+            fixture,
+            ["read-file", outsideInput, outsideOutput],
+            Limits());
+        Assert.True(attempt.WaitForExit(TimeSpan.FromSeconds(10)), "The outside read probe did not finish.");
+        Assert.False(File.Exists(outsideOutput) && File.ReadAllText(outsideOutput).Contains("outside-secret"), "The sandboxed process read a file outside its workspace.");
+    }
+
+    [Fact]
+    public void LoopbackConnectionIsDeniedWithoutNetworkCapabilities()
+    {
+        using var fixture = new TempDirectory();
+        using var container = AppContainerSession.Create();
+        using var listener = new System.Net.Sockets.TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        var marker = WorkspaceFile(container, "loopback-connected.txt");
+        using var process = StartHost(
+            container,
+            fixture,
+            ["connect-write", "127.0.0.1", port.ToString(), "750", marker],
+            Limits());
+
+        Assert.True(process.WaitForExit(TimeSpan.FromSeconds(5)), "The loopback probe did not finish.");
+        Assert.False(File.Exists(marker), "The sandboxed process connected to a host loopback listener without network capabilities.");
+    }
+
+    private static IsolatedProcess StartHost(AppContainerSession container, TempDirectory fixture, string[] arguments, AgentIsolationLimits limits)
     {
         return IsolatedProcess.Start(new IsolatedProcessLaunchOptions
         {
-            ExecutablePath = TestHostPath(),
+            ExecutablePath = CopyTestHostIntoRuntime(container, fixture),
             Arguments = arguments,
-            WorkingDirectory = fixture.Path,
-            EnvironmentVariables = new Dictionary<string, string?>
-            {
-                ["SystemRoot"] = Environment.GetEnvironmentVariable("SystemRoot"),
-                ["TEMP"] = fixture.Path,
-                ["TMP"] = fixture.Path,
-                ["DOTNET_CLI_TELEMETRY_OPTOUT"] = "1",
-            },
+            WorkingDirectory = container.WorkspacePath,
+            EnvironmentVariables = container.CreateBaseEnvironment(),
             Limits = limits,
-            ChildProcessPolicy = allowChildProcesses ? AgentChildProcessPolicy.Allowed : AgentChildProcessPolicy.Restricted,
+            AppContainer = container,
         });
+    }
+
+
+    private static string CopyTestHostIntoRuntime(AppContainerSession container, TempDirectory fixture)
+    {
+        var sourceDirectory = Path.GetDirectoryName(TestHostPath())
+            ?? throw new InvalidOperationException("Test host directory is unavailable.");
+        var targetDirectory = fixture.PathFor("runtime");
+        Directory.CreateDirectory(targetDirectory);
+        container.GrantRuntimeReadExecute(targetDirectory);
+        container.SetLowIntegrityLabel(targetDirectory);
+        CopyDirectory(sourceDirectory, targetDirectory);
+        return Path.Combine(targetDirectory, Path.GetFileName(TestHostPath()));
+    }
+
+    private static void CopyDirectory(string sourceDirectory, string targetDirectory)
+    {
+        Directory.CreateDirectory(targetDirectory);
+        foreach (var file in Directory.EnumerateFiles(sourceDirectory, "*", SearchOption.AllDirectories))
+        {
+            var relative = Path.GetRelativePath(sourceDirectory, file);
+            var target = Path.Combine(targetDirectory, relative);
+            Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+            File.Copy(file, target, overwrite: true);
+        }
+    }
+
+    private static string WorkspaceFile(AppContainerSession container, string name)
+    {
+        return Path.Combine(container.WorkspacePath, name);
     }
 
     private static AgentIsolationLimits Limits(

@@ -15,12 +15,14 @@ public sealed class IsolatedProcess : IDisposable
 
     private readonly WindowsJobObject _job;
     private readonly SafeKernelHandle _processHandle;
+    private readonly AppContainerSession _appContainer;
     private bool _disposed;
 
-    private IsolatedProcess(WindowsJobObject job, SafeKernelHandle processHandle, int processId)
+    private IsolatedProcess(WindowsJobObject job, SafeKernelHandle processHandle, AppContainerSession appContainer, int processId)
     {
         _job = job;
         _processHandle = processHandle;
+        _appContainer = appContainer;
         ProcessId = processId;
     }
 
@@ -39,13 +41,14 @@ public sealed class IsolatedProcess : IDisposable
         var environmentBlock = IntPtr.Zero;
         var attributeList = IntPtr.Zero;
         var jobListMemory = IntPtr.Zero;
-        var childPolicyMemory = IntPtr.Zero;
+        var securityCapabilitiesMemory = IntPtr.Zero;
+        var lpacPolicyMemory = IntPtr.Zero;
         SafeKernelHandle? processHandle = null;
         SafeKernelHandle? threadHandle = null;
         try
         {
             environmentBlock = BuildEnvironmentBlock(options.EnvironmentVariables);
-            var attributeCount = 1u;
+            var attributeCount = 3u;
             nuint attributeListSize = 0;
             NativeMethods.InitializeProcThreadAttributeList(IntPtr.Zero, attributeCount, 0, ref attributeListSize);
             if (attributeListSize == 0)
@@ -71,6 +74,41 @@ public sealed class IsolatedProcess : IDisposable
                     IntPtr.Zero))
             {
                 throw new Win32Exception(Marshal.GetLastWin32Error(), "UpdateProcThreadAttribute failed for the job list.");
+            }
+
+            securityCapabilitiesMemory = Marshal.AllocHGlobal(Marshal.SizeOf<SecurityCapabilities>());
+            var securityCapabilities = new SecurityCapabilities
+            {
+                AppContainerSid = options.AppContainer.PackageSidPointer,
+                Capabilities = options.AppContainer.CapabilitiesPointer,
+                CapabilityCount = options.AppContainer.CapabilityCount,
+                Reserved = 0,
+            };
+            Marshal.StructureToPtr(securityCapabilities, securityCapabilitiesMemory, fDeleteOld: false);
+            if (!NativeMethods.UpdateProcThreadAttribute(
+                    attributeList,
+                    0,
+                    NativeMethods.ProcThreadAttributeSecurityCapabilities,
+                    securityCapabilitiesMemory,
+                    (nuint)Marshal.SizeOf<SecurityCapabilities>(),
+                    IntPtr.Zero,
+                    IntPtr.Zero))
+            {
+                throw new Win32Exception(Marshal.GetLastWin32Error(), "UpdateProcThreadAttribute failed for AppContainer security capabilities.");
+            }
+
+            lpacPolicyMemory = Marshal.AllocHGlobal(sizeof(uint));
+            Marshal.WriteInt32(lpacPolicyMemory, unchecked((int)NativeMethods.ProcessCreationAllApplicationPackagesOptOut));
+            if (!NativeMethods.UpdateProcThreadAttribute(
+                    attributeList,
+                    0,
+                    NativeMethods.ProcThreadAttributeAllApplicationPackagesPolicy,
+                    lpacPolicyMemory,
+                    (nuint)sizeof(uint),
+                    IntPtr.Zero,
+                    IntPtr.Zero))
+            {
+                throw new Win32Exception(Marshal.GetLastWin32Error(), "UpdateProcThreadAttribute failed for the LPAC policy.");
             }
 
             var startupInfo = new StartupInfoEx
@@ -110,12 +148,13 @@ public sealed class IsolatedProcess : IDisposable
                 throw new InvalidOperationException("The new process was not associated with its isolation job before startup.");
             }
 
+            AppContainerTokenVerifier.VerifyBeforeResume(processHandle, options.AppContainer);
             if (NativeMethods.ResumeThread(threadHandle) < 0)
             {
                 throw new Win32Exception(Marshal.GetLastWin32Error(), "ResumeThread failed.");
             }
 
-            var process = new IsolatedProcess(job, processHandle, processInformation.dwProcessId);
+            var process = new IsolatedProcess(job, processHandle, options.AppContainer, processInformation.dwProcessId);
             processHandle = null;
             job = null!;
             return process;
@@ -144,9 +183,14 @@ public sealed class IsolatedProcess : IDisposable
                 Marshal.FreeHGlobal(jobListMemory);
             }
 
-            if (childPolicyMemory != IntPtr.Zero)
+            if (securityCapabilitiesMemory != IntPtr.Zero)
             {
-                Marshal.FreeHGlobal(childPolicyMemory);
+                Marshal.FreeHGlobal(securityCapabilitiesMemory);
+            }
+
+            if (lpacPolicyMemory != IntPtr.Zero)
+            {
+                Marshal.FreeHGlobal(lpacPolicyMemory);
             }
 
             if (attributeList != IntPtr.Zero)
@@ -267,6 +311,11 @@ public sealed class IsolatedProcess : IDisposable
             {
                 throw new DirectoryNotFoundException($"Working directory does not exist: {options.WorkingDirectory}");
             }
+
+            if (!IsWithinDirectory(options.WorkingDirectory, options.AppContainer.ProfilePath))
+            {
+                throw new ArgumentException("Working directory must be inside the AppContainer profile.", nameof(options));
+            }
         }
 
         foreach (var argument in options.Arguments)
@@ -276,6 +325,15 @@ public sealed class IsolatedProcess : IDisposable
                 throw new ArgumentException("Process arguments must not contain NUL characters.", nameof(options));
             }
         }
+    }
+
+    private static bool IsWithinDirectory(string path, string directory)
+    {
+        var fullPath = Path.GetFullPath(path).TrimEnd(Path.DirectorySeparatorChar);
+        var directoryWithoutSeparator = Path.GetFullPath(directory).TrimEnd(Path.DirectorySeparatorChar);
+        var fullDirectory = directoryWithoutSeparator + Path.DirectorySeparatorChar;
+        return string.Equals(fullPath, directoryWithoutSeparator, StringComparison.OrdinalIgnoreCase)
+            || fullPath.StartsWith(fullDirectory, StringComparison.OrdinalIgnoreCase);
     }
 
     private static IntPtr BuildEnvironmentBlock(IReadOnlyDictionary<string, string?> variables)

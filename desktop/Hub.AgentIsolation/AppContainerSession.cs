@@ -1,0 +1,427 @@
+using System.ComponentModel;
+using System.Runtime.InteropServices;
+using System.Security.Principal;
+
+namespace Hub.AgentIsolation;
+
+/// <summary>
+/// Owns one unique AppContainer profile for one isolated broker session.
+/// The profile storage is the only initially trusted writable workspace root;
+/// broker code must treat its contents as untrusted output after worker execution.
+/// </summary>
+public sealed class AppContainerSession : IDisposable
+{
+    private const int ErrorAlreadyExists = 183;
+    private static readonly object ProcessLocalProfileLock = new();
+
+    private readonly SafeAppContainerSidHandle _packageSidHandle;
+    private readonly IReadOnlyList<SafeAppContainerSidHandle> _capabilitySidHandles;
+    private readonly IntPtr _capabilitiesMemory;
+    private readonly uint _capabilityCount;
+    private bool _disposed;
+
+    private AppContainerSession(
+        string profileName,
+        SafeAppContainerSidHandle packageSidHandle,
+        string packageSid,
+        string profilePath,
+        IReadOnlyList<SafeAppContainerSidHandle> capabilitySidHandles,
+        IntPtr capabilitiesMemory,
+        uint capabilityCount)
+    {
+        ProfileName = profileName;
+        _packageSidHandle = packageSidHandle;
+        _capabilitySidHandles = capabilitySidHandles;
+        _capabilitiesMemory = capabilitiesMemory;
+        _capabilityCount = capabilityCount;
+        PackageSid = packageSid;
+        ProfilePath = profilePath;
+        WorkspacePath = Path.Combine(profilePath, "workspace");
+        TempPath = Path.Combine(WorkspacePath, "Temp");
+    }
+
+    public string ProfileName { get; }
+    public string PackageSid { get; }
+    public string ProfilePath { get; }
+    public string WorkspacePath { get; }
+    public string TempPath { get; }
+
+    internal IntPtr PackageSidPointer => _packageSidHandle.DangerousGetHandle();
+    internal IntPtr CapabilitiesPointer => _capabilitiesMemory;
+    internal uint CapabilityCount => _capabilityCount;
+
+    public static AppContainerSession Create(AppContainerCapabilities capabilities = AppContainerCapabilities.None)
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            throw new PlatformNotSupportedException("AppContainer isolation is supported only on Windows.");
+        }
+
+        var profileName = "HubIT.OC1." + Guid.NewGuid().ToString("N");
+        var capabilitySidHandles = CreateCapabilitySidHandles(capabilities);
+        var capabilitiesMemory = BuildCapabilityMemory(capabilitySidHandles, out var capabilityCount);
+        try
+        {
+            lock (ProcessLocalProfileLock)
+            {
+                using var mutex = AcquireProfileMutex();
+                var hr = NativeMethods.CreateAppContainerProfile(
+                    profileName,
+                    "HUB-IT isolated agent session",
+                    "Per-session HUB-IT agent containment profile",
+                    capabilitiesMemory,
+                    capabilityCount,
+                    out var rawSid);
+                if (hr == HResultFromWin32(ErrorAlreadyExists))
+                {
+                    hr = NativeMethods.DeriveAppContainerSidFromAppContainerName(profileName, out rawSid);
+                }
+
+                if (hr < 0)
+                {
+                    Marshal.ThrowExceptionForHR(hr);
+                }
+
+                if (rawSid == IntPtr.Zero)
+                {
+                    throw new InvalidOperationException("AppContainer profile creation did not return a package SID.");
+                }
+
+                var sidHandle = new SafeAppContainerSidHandle(rawSid);
+                try
+                {
+                    var packageSid = new SecurityIdentifier(sidHandle.DangerousGetHandle()).Value;
+                    var profilePath = GetProfilePath(packageSid);
+                    ValidateProfilePath(profilePath);
+                    Directory.CreateDirectory(profilePath);
+                    Directory.CreateDirectory(Path.Combine(profilePath, "workspace"));
+                    Directory.CreateDirectory(Path.Combine(profilePath, "workspace", "Temp"));
+                    var session = new AppContainerSession(
+                        profileName,
+                        sidHandle,
+                        packageSid,
+                        profilePath,
+                        capabilitySidHandles,
+                        capabilitiesMemory,
+                        capabilityCount);
+                    AppContainerDirectorySecurity.GrantWorkspaceWrite(session, session.WorkspacePath);
+                    return session;
+                }
+                catch
+                {
+                    sidHandle.Dispose();
+                    NativeMethods.DeleteAppContainerProfile(profileName);
+                    throw;
+                }
+            }
+        }
+        catch
+        {
+            FreeCapabilityResources(capabilitySidHandles, capabilitiesMemory);
+            throw;
+        }
+    }
+
+    private static IReadOnlyList<SafeAppContainerSidHandle> CreateCapabilitySidHandles(AppContainerCapabilities capabilities)
+    {
+        if ((capabilities & ~(AppContainerCapabilities.RegistryRead | AppContainerCapabilities.LpacCom)) != 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(capabilities), "Only explicitly allowlisted LPAC compatibility capabilities can be requested.");
+        }
+
+        var names = new List<string>();
+        if (capabilities.HasFlag(AppContainerCapabilities.RegistryRead))
+        {
+            names.Add("registryRead");
+        }
+
+        if (capabilities.HasFlag(AppContainerCapabilities.LpacCom))
+        {
+            names.Add("lpacCom");
+        }
+
+        var result = new List<SafeAppContainerSidHandle>();
+        try
+        {
+            foreach (var name in names)
+            {
+                foreach (var sid in DeriveCapabilitySidStrings(name))
+                {
+                    if (!NativeMethods.ConvertStringSidToSidW(sid, out var rawSid))
+                    {
+                        throw new Win32Exception(Marshal.GetLastWin32Error(), $"Failed to convert capability SID '{sid}'.");
+                    }
+
+                    result.Add(new SafeAppContainerSidHandle(rawSid));
+                }
+            }
+
+            return result;
+        }
+        catch
+        {
+            foreach (var handle in result)
+            {
+                handle.Dispose();
+            }
+
+            throw;
+        }
+    }
+
+    private static IReadOnlyList<string> DeriveCapabilitySidStrings(string capabilityName)
+    {
+        if (!NativeMethods.DeriveCapabilitySidsFromName(
+                capabilityName,
+                out var groupSids,
+                out var groupCount,
+                out var capabilitySids,
+                out var capabilityCount))
+        {
+            throw new Win32Exception(Marshal.GetLastWin32Error(), $"Failed to derive capability SIDs for '{capabilityName}'.");
+        }
+
+        var result = new List<string>();
+        try
+        {
+            for (var index = 0; index < capabilityCount; index++)
+            {
+                var sidPointer = Marshal.ReadIntPtr(capabilitySids, checked((int)(index * IntPtr.Size)));
+                if (sidPointer != IntPtr.Zero)
+                {
+                    result.Add(new SecurityIdentifier(sidPointer).Value);
+                }
+            }
+
+            return result;
+        }
+        finally
+        {
+            FreeSidArray(groupSids, groupCount, freeElements: true);
+            FreeSidArray(capabilitySids, capabilityCount, freeElements: true);
+        }
+    }
+
+    private static void FreeSidArray(IntPtr array, uint count, bool freeElements)
+    {
+        if (array == IntPtr.Zero)
+        {
+            return;
+        }
+
+        if (freeElements)
+        {
+            for (var index = 0; index < count; index++)
+            {
+                var element = Marshal.ReadIntPtr(array, checked((int)(index * IntPtr.Size)));
+                if (element != IntPtr.Zero)
+                {
+                    NativeMethods.LocalFree(element);
+                }
+            }
+        }
+
+        NativeMethods.LocalFree(array);
+    }
+
+    private static IntPtr BuildCapabilityMemory(IReadOnlyList<SafeAppContainerSidHandle> handles, out uint count)
+    {
+        count = checked((uint)handles.Count);
+        if (handles.Count == 0)
+        {
+            return IntPtr.Zero;
+        }
+
+        var elementSize = Marshal.SizeOf<SidAndAttributes>();
+        var memory = Marshal.AllocHGlobal(checked(elementSize * handles.Count));
+        for (var index = 0; index < handles.Count; index++)
+        {
+            var element = new SidAndAttributes
+            {
+                Sid = handles[index].DangerousGetHandle(),
+                Attributes = 0x00000004,
+            };
+            Marshal.StructureToPtr(element, IntPtr.Add(memory, index * elementSize), fDeleteOld: false);
+        }
+
+        return memory;
+    }
+
+    private static void FreeCapabilityResources(IReadOnlyList<SafeAppContainerSidHandle> handles, IntPtr memory)
+    {
+        foreach (var handle in handles)
+        {
+            handle.Dispose();
+        }
+
+        if (memory != IntPtr.Zero)
+        {
+            Marshal.FreeHGlobal(memory);
+        }
+    }
+
+    public IReadOnlyDictionary<string, string?> CreateBaseEnvironment()
+    {
+        return new Dictionary<string, string?>
+        {
+            ["SystemRoot"] = Environment.GetEnvironmentVariable("SystemRoot"),
+            ["SystemDrive"] = Environment.GetEnvironmentVariable("SystemDrive"),
+            ["LOCALAPPDATA"] = WorkspacePath,
+            ["TEMP"] = TempPath,
+            ["TMP"] = TempPath,
+            ["DOTNET_CLI_TELEMETRY_OPTOUT"] = "1",
+        };
+    }
+
+
+    public void GrantRuntimeReadExecute(string directory)
+    {
+        AppContainerDirectorySecurity.GrantRuntimeReadExecute(this, directory);
+    }
+
+    public void GrantWorkspaceWrite(string directory)
+    {
+        AppContainerDirectorySecurity.GrantWorkspaceWrite(this, directory);
+    }
+
+    public void SetLowIntegrityLabel(string path)
+    {
+        AppContainerDirectorySecurity.SetLowIntegrityLabel(this, path);
+    }
+
+
+    public void Dispose()
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        _disposed = true;
+        lock (ProcessLocalProfileLock)
+        {
+            using var mutex = AcquireProfileMutex();
+            Exception? lastFailure = null;
+            for (var attempt = 0; attempt < 10; attempt++)
+            {
+                var hr = NativeMethods.DeleteAppContainerProfile(ProfileName);
+                if (hr >= 0)
+                {
+                    lastFailure = null;
+                    break;
+                }
+
+                lastFailure = Marshal.GetExceptionForHR(hr);
+                Thread.Sleep(100);
+            }
+
+            FreeCapabilityResources(_capabilitySidHandles, _capabilitiesMemory);
+            _packageSidHandle.Dispose();
+            if (lastFailure is not null)
+            {
+                throw new InvalidOperationException($"Failed to delete AppContainer profile '{ProfileName}'.", lastFailure);
+            }
+        }
+
+        try
+        {
+            if (Directory.Exists(ProfilePath))
+            {
+                Directory.Delete(ProfilePath, recursive: true);
+            }
+        }
+        catch (IOException)
+        {
+        }
+        catch (UnauthorizedAccessException)
+        {
+        }
+    }
+
+    private static string GetProfilePath(string packageSid)
+    {
+        var hr = NativeMethods.GetAppContainerFolderPath(packageSid, out var pathPointer);
+        if (hr < 0)
+        {
+            Marshal.ThrowExceptionForHR(hr);
+        }
+
+        try
+        {
+            return Marshal.PtrToStringUni(pathPointer)
+                ?? throw new InvalidOperationException("GetAppContainerFolderPath returned an empty path.");
+        }
+        finally
+        {
+            Marshal.FreeCoTaskMem(pathPointer);
+        }
+    }
+
+    private static void ValidateProfilePath(string profilePath)
+    {
+        var localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        var packagesRoot = Path.GetFullPath(Path.Combine(localAppData, "Packages"));
+        var fullProfilePath = Path.GetFullPath(profilePath);
+        var prefix = packagesRoot.TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
+        if (!fullProfilePath.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+        {
+            throw new InvalidOperationException($"AppContainer profile path '{fullProfilePath}' is outside the per-user Packages root.");
+        }
+    }
+
+    private static MutexLease AcquireProfileMutex()
+    {
+        var mutex = new Mutex(initiallyOwned: false, @"Local\HubIT.OC1.AppContainerProfile");
+        if (!mutex.WaitOne(TimeSpan.FromSeconds(120)))
+        {
+            mutex.Dispose();
+            throw new TimeoutException("Timed out waiting for the AppContainer profile operation mutex.");
+        }
+
+        return new MutexLease(mutex);
+    }
+
+    private static int HResultFromWin32(int error) => unchecked((int)(0x80070000u | (uint)error));
+
+    private sealed class MutexLease : IDisposable
+    {
+        private readonly Mutex _mutex;
+
+        public MutexLease(Mutex mutex)
+        {
+            _mutex = mutex;
+        }
+
+        public void Dispose()
+        {
+            _mutex.ReleaseMutex();
+            _mutex.Dispose();
+        }
+    }
+}
+
+
+[Flags]
+public enum AppContainerCapabilities
+{
+    None = 0,
+    RegistryRead = 1,
+    LpacCom = 2,
+}
+
+internal sealed class SafeAppContainerSidHandle : SafeHandle
+{
+    internal SafeAppContainerSidHandle(IntPtr handle)
+        : base(IntPtr.Zero, ownsHandle: true)
+    {
+        SetHandle(handle);
+    }
+
+    public override bool IsInvalid => handle == IntPtr.Zero;
+
+    protected override bool ReleaseHandle()
+    {
+        NativeMethods.FreeSid(handle);
+        return true;
+    }
+}

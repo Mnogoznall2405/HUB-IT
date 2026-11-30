@@ -1,4 +1,5 @@
 ﻿using System.Diagnostics;
+using System.Net.Sockets;
 
 if (args.Length == 0)
 {
@@ -14,6 +15,26 @@ try
             File.WriteAllText(args[1], args[2]);
             return 42;
 
+        case "read-file":
+            RequireArgs(3);
+            File.WriteAllText(args[2], File.ReadAllText(args[1]));
+            return 0;
+
+        case "connect-write":
+        {
+            RequireArgs(5);
+            using var client = new TcpClient();
+            var connectTask = client.ConnectAsync(args[1], int.Parse(args[2]));
+            if (!connectTask.Wait(int.Parse(args[3])))
+            {
+                return 1;
+            }
+
+            connectTask.GetAwaiter().GetResult();
+            File.WriteAllText(args[4], "connected");
+            return 0;
+        }
+
         case "spawn-child-write":
         {
             RequireArgs(2);
@@ -26,9 +47,22 @@ try
             startInfo.ArgumentList.Add("write-file");
             startInfo.ArgumentList.Add(marker);
             startInfo.ArgumentList.Add("child-ran");
-            using var child = Process.Start(startInfo);
-            child?.WaitForExit(5000);
-            return File.Exists(marker) ? 0 : 3;
+            try
+            {
+                using var child = Process.Start(startInfo);
+                child?.WaitForExit(5000);
+                if (!File.Exists(marker))
+                {
+                    File.WriteAllText(marker + ".parent-error", "child exited " + (child?.HasExited == true ? child.ExitCode.ToString() : "without exit"));
+                }
+
+                return File.Exists(marker) ? 0 : 3;
+            }
+            catch (Exception exception)
+            {
+                File.WriteAllText(marker + ".parent-error", exception.ToString());
+                return 4;
+            }
         }
 
         case "allocate-megabytes":

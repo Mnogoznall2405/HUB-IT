@@ -21,9 +21,17 @@ internal static class NativeMethods
     internal const uint JobObjectLimitJobMemory = 0x00000200;
     internal const uint JobObjectLimitKillOnJobClose = 0x00002000;
 
+    internal const nint ProcThreadAttributeSecurityCapabilities = 0x00020009;
     internal const nint ProcThreadAttributeJobList = 0x0002000D;
     internal const nint ProcThreadAttributeChildProcessPolicy = 0x0002000E;
+    internal const nint ProcThreadAttributeAllApplicationPackagesPolicy = 0x0002000F;
+    internal const uint ProcessCreationAllApplicationPackagesOptOut = 1;
     internal const uint ProcessCreationChildProcessRestricted = 1;
+
+    internal const int TokenIntegrityLevel = 25;
+    internal const int TokenIsAppContainer = 29;
+    internal const int TokenAppContainerSid = 31;
+    internal const uint TokenQuery = 0x0008;
 
     internal const uint Infinite = 0xFFFFFFFF;
     internal const uint WaitObject0 = 0x00000000;
@@ -105,6 +113,92 @@ internal static class NativeMethods
     [DllImport("kernel32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     internal static extern bool GetExitCodeProcess(SafeKernelHandle hProcess, out uint lpExitCode);
+
+
+    [DllImport("userenv.dll", SetLastError = true, CharSet = CharSet.Unicode, PreserveSig = true)]
+    internal static extern int CreateAppContainerProfile(
+        string pszAppContainerName,
+        string pszDisplayName,
+        string pszDescription,
+        IntPtr pCapabilities,
+        uint dwCapabilityCount,
+        out IntPtr ppSidAppContainerSid);
+
+    [DllImport("userenv.dll", SetLastError = true, CharSet = CharSet.Unicode, PreserveSig = true)]
+    internal static extern int DeriveAppContainerSidFromAppContainerName(string pszAppContainerName, out IntPtr ppSidAppContainerSid);
+
+    [DllImport("userenv.dll", SetLastError = true, CharSet = CharSet.Unicode, PreserveSig = true)]
+    internal static extern int DeleteAppContainerProfile(string pszAppContainerName);
+
+    [DllImport("userenv.dll", SetLastError = true, CharSet = CharSet.Unicode, PreserveSig = true)]
+    internal static extern int GetAppContainerFolderPath(string pszAppContainerSid, out IntPtr ppszPath);
+
+
+    [DllImport("kernelbase.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    internal static extern bool DeriveCapabilitySidsFromName(
+        string capName,
+        out IntPtr capabilityGroupSids,
+        out uint capabilityGroupSidCount,
+        out IntPtr capabilitySids,
+        out uint capabilitySidCount);
+
+    [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    internal static extern bool ConvertStringSidToSidW(string stringSid, out IntPtr sid);
+
+    [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    internal static extern bool ConvertSidToStringSidW(IntPtr sid, out IntPtr stringSid);
+
+
+    [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    internal static extern bool ConvertStringSecurityDescriptorToSecurityDescriptorW(
+        string stringSecurityDescriptor,
+        uint stringSDRevision,
+        out IntPtr securityDescriptor,
+        out uint securityDescriptorSize);
+
+    [DllImport("advapi32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    internal static extern bool GetSecurityDescriptorSacl(
+        IntPtr pSecurityDescriptor,
+        out bool lpbSaclPresent,
+        out IntPtr pSacl,
+        out bool lpbSaclDefaulted);
+
+    [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    internal static extern uint SetNamedSecurityInfoW(
+        string pObjectName,
+        uint objectType,
+        uint securityInfo,
+        IntPtr psidOwner,
+        IntPtr psidGroup,
+        IntPtr pDacl,
+        IntPtr pSacl);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    internal static extern IntPtr LocalFree(IntPtr hMem);
+
+    [DllImport("advapi32.dll", SetLastError = true)]
+    internal static extern void FreeSid(IntPtr sid);
+
+    [DllImport("advapi32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    internal static extern bool OpenProcessToken(SafeKernelHandle processHandle, uint desiredAccess, out IntPtr tokenHandle);
+
+    [DllImport("advapi32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    internal static extern bool GetTokenInformation(
+        SafeKernelHandle tokenHandle,
+        int tokenInformationClass,
+        IntPtr tokenInformation,
+        uint tokenInformationLength,
+        out uint returnLength);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    internal static extern void CopyMemory(IntPtr destination, IntPtr source, nuint length);
 
     [DllImport("kernel32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
@@ -204,6 +298,22 @@ internal struct StartupInfoEx
 {
     internal StartupInfo StartupInfo;
     internal IntPtr lpAttributeList;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+internal struct SidAndAttributes
+{
+    internal IntPtr Sid;
+    internal uint Attributes;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+internal struct SecurityCapabilities
+{
+    internal IntPtr AppContainerSid;
+    internal IntPtr Capabilities;
+    internal uint CapabilityCount;
+    internal uint Reserved;
 }
 
 [StructLayout(LayoutKind.Sequential)]
