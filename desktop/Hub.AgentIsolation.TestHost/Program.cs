@@ -92,7 +92,8 @@ try
             {
                 using var listener = new TcpListener(System.Net.IPAddress.Loopback, int.Parse(args[1]));
                 listener.Start();
-                File.WriteAllText(args[2], "listening");
+                var actualPort = ((System.Net.IPEndPoint)listener.LocalEndpoint).Port;
+                File.WriteAllText(args[2], actualPort.ToString());
                 Thread.Sleep(int.Parse(args[3]));
                 return 0;
             }
@@ -106,7 +107,7 @@ try
         case "spawn-listener-connect":
         {
             RequireArgs(4);
-            var port = args[1];
+            var requestedPort = args[1];
             var readyFile = args[2];
             var marker = args[3];
             var startInfo = new ProcessStartInfo
@@ -115,7 +116,7 @@ try
                 UseShellExecute = false,
             };
             startInfo.ArgumentList.Add("listen-sleep");
-            startInfo.ArgumentList.Add(port);
+            startInfo.ArgumentList.Add(requestedPort);
             startInfo.ArgumentList.Add(readyFile);
             startInfo.ArgumentList.Add("10000");
             using var child = Process.Start(startInfo) ?? throw new InvalidOperationException("Listener child did not start.");
@@ -132,8 +133,9 @@ try
                 return 3;
             }
 
+            var port = int.Parse(File.ReadAllText(readyFile));
             using var client = new TcpClient();
-            var connectTask = client.ConnectAsync(System.Net.IPAddress.Loopback, int.Parse(port));
+            var connectTask = client.ConnectAsync(System.Net.IPAddress.Loopback, port);
             if (!connectTask.Wait(1500))
             {
                 File.WriteAllText(marker + ".error", "same-container loopback connect timed out");

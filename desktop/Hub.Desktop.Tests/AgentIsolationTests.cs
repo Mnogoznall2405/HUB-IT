@@ -403,16 +403,12 @@ public sealed class AgentIsolationTests
     {
         using var fixture = new TempDirectory();
         using var container = AppContainerSession.Create(AppContainerCapabilities.RegistryRead | AppContainerCapabilities.PrivateNetworkClientServer);
-        using var reservation = new System.Net.Sockets.TcpListener(IPAddress.Loopback, 0);
-        reservation.Start();
-        var port = ((IPEndPoint)reservation.LocalEndpoint).Port;
-        reservation.Stop();
         var ready = WorkspaceFile(container, "listener.ready");
         var marker = WorkspaceFile(container, "same-container-loopback.txt");
         using var process = StartHost(
             container,
             fixture,
-            ["spawn-listener-connect", port.ToString(), ready, marker],
+            ["spawn-listener-connect", "0", ready, marker],
             Limits(activeProcessLimit: 4));
 
         Assert.True(process.WaitForExit(TimeSpan.FromSeconds(10)), "The same-container loopback probe did not finish.");
@@ -420,6 +416,25 @@ public sealed class AgentIsolationTests
         Assert.True(File.Exists(marker), "The same-container loopback probe failed: " + diagnostic);
     }
 
+
+    [Fact]
+    public void SameContainerLoopbackBindIsDeniedWithoutNetworkCapability()
+    {
+        using var fixture = new TempDirectory();
+        using var container = AppContainerSession.Create(AppContainerCapabilities.RegistryRead);
+        var ready = WorkspaceFile(container, "listener-zero.ready");
+        var marker = WorkspaceFile(container, "same-container-loopback-zero.txt");
+        using var process = StartHost(
+            container,
+            fixture,
+            ["spawn-listener-connect", "0", ready, marker],
+            Limits(activeProcessLimit: 4));
+
+        Assert.True(process.WaitForExit(TimeSpan.FromSeconds(10)), "The zero-network loopback probe did not finish.");
+        Assert.False(File.Exists(marker), "A zero-capability LPAC child unexpectedly completed same-container loopback.");
+        Assert.True(File.Exists(ready + ".error"), "The zero-capability listener did not report its bind failure.");
+        Assert.Contains("10013", File.ReadAllText(ready + ".error"), StringComparison.Ordinal);
+    }
 
     [Fact]
     public async Task InheritedPipeFramesRoundTripLargeBinaryPayload()
