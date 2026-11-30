@@ -54,7 +54,13 @@ public sealed class IsolatedProcess : IDisposable
             job = WindowsJobObject.Create(options.Limits);
             environmentBlock = BuildEnvironmentBlock(options.EnvironmentVariables);
             var usePipes = options.StandardPipes is not null;
-            var attributeCount = 2u + (usePipes ? 1u : 0u) + (options.AppContainerMode == AppContainerIsolationMode.LessPrivilege ? 1u : 0u);
+            var useLpacPolicy = options.AppContainerMode switch
+            {
+                AppContainerIsolationMode.LessPrivilege => true,
+                AppContainerIsolationMode.Standard => false,
+                _ => throw new ArgumentException("Unhandled AppContainer isolation mode.", nameof(options)),
+            };
+            var attributeCount = 2u + (usePipes ? 1u : 0u) + (useLpacPolicy ? 1u : 0u);
             nuint attributeListSize = 0;
             NativeMethods.InitializeProcThreadAttributeList(IntPtr.Zero, attributeCount, 0, ref attributeListSize);
             if (attributeListSize == 0)
@@ -123,7 +129,7 @@ public sealed class IsolatedProcess : IDisposable
                 }
             }
 
-            if (options.AppContainerMode == AppContainerIsolationMode.LessPrivilege)
+            if (useLpacPolicy)
             {
                 lpacPolicyMemory = Marshal.AllocHGlobal(sizeof(uint));
                 Marshal.WriteInt32(lpacPolicyMemory, unchecked((int)NativeMethods.ProcessCreationAllApplicationPackagesOptOut));
