@@ -204,6 +204,31 @@ public sealed class AgentIsolationTests
         Assert.False(File.Exists(outsideOutput) && File.ReadAllText(outsideOutput).Contains("outside-secret"), "The sandboxed process read a file outside its workspace.");
     }
 
+
+    [Fact]
+    public void HostEnvironmentSecretsAreNotInherited()
+    {
+        using var fixture = new TempDirectory();
+        using var container = AppContainerSession.Create();
+        var variable = "HUB_OC1_SECRET_" + Guid.NewGuid().ToString("N");
+        var output = WorkspaceFile(container, "env-value.txt");
+        Environment.SetEnvironmentVariable(variable, "host-secret");
+        try
+        {
+            using var process = StartHost(
+                container,
+                fixture,
+                ["write-env", variable, output],
+                Limits());
+            Assert.True(process.WaitForExit(TimeSpan.FromSeconds(10)), "The environment probe did not finish.");
+            Assert.Equal("<missing>", File.ReadAllText(output));
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(variable, null);
+        }
+    }
+
     [Fact]
     public void LoopbackConnectionIsDeniedWithoutNetworkCapabilities()
     {

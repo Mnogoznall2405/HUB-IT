@@ -20,6 +20,11 @@ try
             File.WriteAllText(args[2], File.ReadAllText(args[1]));
             return 0;
 
+        case "write-env":
+            RequireArgs(3);
+            File.WriteAllText(args[2], Environment.GetEnvironmentVariable(args[1]) ?? "<missing>");
+            return 0;
+
         case "connect-write":
         {
             RequireArgs(5);
