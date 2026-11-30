@@ -11,6 +11,7 @@
 | B-06 | P2 | `removePersisted()` остался desktop-only при patch 0001 | CONFIRMED | T-05 | OPEN |
 | B-07 | P2 | Загрузка файлов (`/api/experimental/file`) недоступна — работают только inline-изображения | CONFIRMED | T-10/T-12 | OPEN |
 | B-08 | P2 | История сессий пропадает при перезагрузке GUI (memory storage; runtime эфемерен) | CONFIRMED | T-06 | OPEN |
-| B-09 | P1 | Через gateway второй промпт в сессии не доходит до провайдера; первый дублируется (похоже на retry OpenCode) | CONFIRMED (live) | T-02 | OPEN |
+| B-09 | Второй промпт не доходил до провайдера; дублирование первой пары запросов через ~23с | ROOT-CAUSED+FIXED c4230268: gateway удерживал downstream-заголовки до первого SSE-токена upstream; reasoning-модели молчат секундами, stock OpenCode считал это header timeout и повторял completion. Фикс: upstream валидируется по response headers (уже внутри stream_chat_completion), предаварительное потребление токена удалено. Регрессия: ASGI-тест + процессный harness; real-модель deepseek-v4.1-flash проверена сквозь gateway |
 | B-10 | P1 | Процесс: при live-проверке был остановлен PM2 `itinvent-backend` рабочей установки на этой машине (порт 8001). Восстановлен лидом сразу. Правило: dev-backend только на отдельном порту и изолированных тестовых БД, PM2 не трогать | CONFIRMED | — | FIXED |
+
 
