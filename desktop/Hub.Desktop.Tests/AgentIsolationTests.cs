@@ -319,6 +319,31 @@ public sealed class AgentIsolationTests
     }
 
     [Fact]
+    public void RuntimeRootCannotBeReplacedThroughProfileParent()
+    {
+        using var fixture = new TempDirectory();
+        using var container = AppContainerSession.Create();
+        var testHostDirectory = Path.GetDirectoryName(TestHostPath())
+            ?? throw new InvalidOperationException("Test host directory is unavailable.");
+        var victimRuntime = container.SealRuntimeCopyReadExecute(testHostDirectory);
+        var victimExecutable = victimRuntime.GetExecutable(Path.GetFileName(TestHostPath()));
+        var victimRoot = Path.GetDirectoryName(victimExecutable.FullPath)
+            ?? throw new InvalidOperationException("The victim runtime root is unavailable.");
+        var replacement = victimRoot + "-renamed";
+        var marker = WorkspaceFile(container, "runtime-root-replaced.txt");
+        using var process = StartHost(
+            container,
+            fixture,
+            ["rename-path", victimRoot, replacement, marker],
+            Limits());
+
+        Assert.True(process.WaitForExit(TimeSpan.FromSeconds(10)), "The runtime-root replacement probe did not finish.");
+        Assert.False(File.Exists(marker), "The sandbox replaced a sealed runtime root through its parent directory.");
+        Assert.True(Directory.Exists(victimRoot), "The victim runtime root disappeared despite the replacement denial.");
+        Assert.False(Directory.Exists(replacement), "The sandbox created the replacement runtime directory name.");
+    }
+
+    [Fact]
     public void RuntimeSealingRemovesInheritedPackageWriteAccess()
     {
         using var fixture = new TempDirectory();
