@@ -257,6 +257,33 @@ public sealed class AgentIsolationTests
 
 
     [Fact]
+    public void StandardAppContainerCompatibilityModeStillDeniesHostLoopback()
+    {
+        using var fixture = new TempDirectory();
+        using var container = AppContainerSession.Create();
+        using var listener = new System.Net.Sockets.TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        using (var controlClient = new System.Net.Sockets.TcpClient())
+        {
+            controlClient.Connect(IPAddress.Loopback, port);
+        }
+
+        var marker = WorkspaceFile(container, "standard-loopback-connected.txt");
+        using var process = StartHost(
+            container,
+            fixture,
+            ["connect-write", "127.0.0.1", port.ToString(), "750", marker],
+            Limits(),
+            pipes: null,
+            AppContainerIsolationMode.Standard);
+
+        Assert.True(process.WaitForExit(TimeSpan.FromSeconds(5)), "The standard-AppContainer loopback probe did not finish.");
+        Assert.False(File.Exists(marker), "The standard-AppContainer process connected to a host loopback listener without network capabilities.");
+    }
+
+
+    [Fact]
     public void DisposableProfileScratchIsWritable()
     {
         using var fixture = new TempDirectory();
@@ -587,7 +614,7 @@ public sealed class AgentIsolationTests
         Assert.Contains("sealed isolated-runtime token", exception.Message, StringComparison.Ordinal);
     }
 
-    private static IsolatedProcess StartHost(AppContainerSession container, TempDirectory fixture, string[] arguments, AgentIsolationLimits limits, IsolatedProcessPipeSet? pipes = null)
+    private static IsolatedProcess StartHost(AppContainerSession container, TempDirectory fixture, string[] arguments, AgentIsolationLimits limits, IsolatedProcessPipeSet? pipes = null, AppContainerIsolationMode appContainerMode = AppContainerIsolationMode.LessPrivilege)
     {
         return IsolatedProcess.Start(new IsolatedProcessLaunchOptions
         {
@@ -598,6 +625,7 @@ public sealed class AgentIsolationTests
             Limits = limits,
             AppContainer = container,
             StandardPipes = pipes,
+            AppContainerMode = appContainerMode,
         });
     }
 

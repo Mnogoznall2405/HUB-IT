@@ -10,6 +10,13 @@ public sealed record IsolatedProcessLaunchOptions
     public required AgentIsolationLimits Limits { get; init; }
     public required AppContainerSession AppContainer { get; init; }
     public IsolatedProcessPipeSet? StandardPipes { get; init; }
+    public AppContainerIsolationMode AppContainerMode { get; init; } = AppContainerIsolationMode.LessPrivilege;
+}
+
+public enum AppContainerIsolationMode
+{
+    LessPrivilege,
+    Standard,
 }
 
 public sealed record AgentIsolationLimits

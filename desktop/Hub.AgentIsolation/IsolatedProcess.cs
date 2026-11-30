@@ -123,18 +123,21 @@ public sealed class IsolatedProcess : IDisposable
                 }
             }
 
-            lpacPolicyMemory = Marshal.AllocHGlobal(sizeof(uint));
-            Marshal.WriteInt32(lpacPolicyMemory, unchecked((int)NativeMethods.ProcessCreationAllApplicationPackagesOptOut));
-            if (!NativeMethods.UpdateProcThreadAttribute(
-                    attributeList,
-                    0,
-                    NativeMethods.ProcThreadAttributeAllApplicationPackagesPolicy,
-                    lpacPolicyMemory,
-                    (nuint)sizeof(uint),
-                    IntPtr.Zero,
-                    IntPtr.Zero))
+            if (options.AppContainerMode == AppContainerIsolationMode.LessPrivilege)
             {
-                throw new Win32Exception(Marshal.GetLastWin32Error(), "UpdateProcThreadAttribute failed for the LPAC policy.");
+                lpacPolicyMemory = Marshal.AllocHGlobal(sizeof(uint));
+                Marshal.WriteInt32(lpacPolicyMemory, unchecked((int)NativeMethods.ProcessCreationAllApplicationPackagesOptOut));
+                if (!NativeMethods.UpdateProcThreadAttribute(
+                        attributeList,
+                        0,
+                        NativeMethods.ProcThreadAttributeAllApplicationPackagesPolicy,
+                        lpacPolicyMemory,
+                        (nuint)sizeof(uint),
+                        IntPtr.Zero,
+                        IntPtr.Zero))
+                {
+                    throw new Win32Exception(Marshal.GetLastWin32Error(), "UpdateProcThreadAttribute failed for the LPAC policy.");
+                }
             }
 
             var startupInfo = new StartupInfoEx
