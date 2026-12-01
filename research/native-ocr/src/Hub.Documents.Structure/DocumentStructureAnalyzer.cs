@@ -56,13 +56,20 @@ public sealed class DocumentStructureAnalyzer : IDisposable
         var t = cell.CorrectedText;
         if (t.Length == 0)
             return true; // empty cell — possibly missed text
+        // evidence (V4.3 celleng experiment, 592+ cells): re-recognition value concentrates in
+        // SHORT cells — upstream errors there are recoverable («№»/«N», «6»/«9», «7»/«L») and
+        // crop degradation is minimal; long text cells degrade systematically in crops and
+        // re-recognition only adds noise (oracle 30/57 but regression risk 240/535 if applied naively)
+        if (t.Length <= 4)
+            return true;
         // residual digit-shape glyphs or mixed-script fragments signal uncertain recognition
         foreach (var c in t)
         {
             if (c is 'т' or 'ω' or '∞' or 'б')
                 return true;
         }
-        return false;
+        // corrections inferred from column context deserve confirmation when affordable
+        return cell.CorrectionIsAssumption;
     }
 
     /// <summary>Analyzes one page image and returns the corrected structured document.</summary>
@@ -273,7 +280,7 @@ public sealed class DocumentStructureAnalyzer : IDisposable
             var upstreamNumeric = NumericCellCorrector.IsNumericCell(cell.CorrectedText);
             var isNumericColumn = cell.CorrectionReason?.Contains("numeric") == true || (upstreamNumeric && altNumeric);
 
-            var apply = upstreamEmpty || (isNumericColumn && altNumeric && !upstreamNumeric);
+                        var apply = upstreamEmpty || (isNumericColumn && altNumeric && !upstreamNumeric);
             if (apply)
             {
                 correctedRows[cell.Row][cell.Column] = altNormalized;
@@ -281,7 +288,29 @@ public sealed class DocumentStructureAnalyzer : IDisposable
                 cell.CorrectionReason = (cell.CorrectionReason != null ? cell.CorrectionReason + "+" : "") + "cell-rerecognition-" + alt.Engine;
                 cell.CorrectionIsAssumption = false; // re-recognition is evidence, not inference
             }
+            else if (cell.CorrectionIsAssumption && cell.CorrectionReason != null)
+            {
+                // confirmation path (mandate: corrections must be confirmed by re-OCR or marked as
+                // assumptions): when the independent re-recognition agrees with the corrected value,
+                // the correction is confirmed evidence rather than column-context inference.
+                // Agreement is judged on normalized forms — the same correction layer both paths use.
+                if (NormalizedEquals(altNormalized, cell.CorrectedText))
+                {
+                    cell.CorrectionIsAssumption = false;
+                    cell.CorrectionReason += "+confirmed-" + alt.Engine;
+                }
+            }
         }
+    }
+
+    private static bool NormalizedEquals(string a, string b)
+    {
+        return string.Equals(NormalizeWs(a), NormalizeWs(b), StringComparison.Ordinal);
+    }
+
+    private static string NormalizeWs(string s)
+    {
+        return string.Join(' ', s.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
     }
 
     public void Dispose() => _service.Dispose();
