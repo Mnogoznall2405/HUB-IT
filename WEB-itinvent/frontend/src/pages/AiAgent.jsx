@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useLocation } from 'react-router-dom';
 import { Box, Typography } from '@mui/material';
 import { useAuth } from '../contexts/AuthContext';
 import { apiClient } from '../api/http';
@@ -7,7 +6,6 @@ import {
   createOpencodeFrameBridgeController,
   createOpencodeUserBinding,
   generateOpencodeFrameToken,
-  getOpencodeTransportMode,
   isWebView2OpenCodeHostAvailable,
 } from '../lib/opencodeFrameBridge';
 
@@ -40,8 +38,6 @@ const postOpenCodeHostMessage = (message) => {
 };
 
 function AiAgentShell({ presentation, children }) {
-  const showTransportNotice = presentation.tone === 'error' || presentation.tone === 'mock';
-
   return (
     <Box
       component="main"
@@ -57,7 +53,7 @@ function AiAgentShell({ presentation, children }) {
         overflow: 'hidden',
       }}
     >
-      {showTransportNotice ? (
+      {presentation ? (
         <Box
           role="status"
           sx={{
@@ -67,7 +63,7 @@ function AiAgentShell({ presentation, children }) {
             gap: 1,
             px: 2,
             py: 0.75,
-            bgcolor: presentation.tone === 'error' ? '#421417' : '#3b310d',
+            bgcolor: '#421417',
             borderBottom: '1px solid rgba(255,255,255,0.12)',
           }}
         >
@@ -110,44 +106,24 @@ function AiAgentMessage({ presentation, title, detail }) {
   );
 }
 
-const transportPresentation = (transport, bridgeStatus, tokenAvailable) => {
-  if (transport === 'mock') {
-    return {
-      chip: 'MOCK',
-      tone: 'mock',
-      description: 'Явный test/mock mode: оригинальный GUI, полностью mock backend; файлы, команды и сеть недоступны.',
-    };
-  }
-
+// The only state surfaced as persistent chrome is a hard bridge failure. Connecting/ready states
+// are transient and stay invisible so the embedded GUI owns the whole viewport.
+const bridgeErrorPresentation = (bridgeStatus, tokenAvailable) => {
   if (!tokenAvailable || bridgeStatus === 'unavailable') {
     return {
       chip: 'BRIDGE OFF',
-      tone: 'error',
-      description: 'Bridge локального runtime недоступен в этом окружении. Откройте раздел в HUB Desktop; mock backend автоматически не включается.',
+      description: 'Bridge локального runtime недоступен в этом окружении. Откройте раздел в HUB Desktop.',
     };
   }
 
-  if (bridgeStatus === 'ready') {
-    return {
-      chip: 'BRIDGE',
-      tone: 'ready',
-      description: 'GUI подключён к локальному runtime через изолированный bridge; прямой доступ к файлам, командам и сети запрещён.',
-    };
-  }
-
-  return {
-    chip: 'BRIDGE',
-    tone: 'bridge',
-    description: 'Подключаем локальный runtime через изолированный bridge; mock backend автоматически не включается.',
-  };
+  return null;
 };
 
-function AiAgentFrameSession({ transport, userBinding }) {
+function AiAgentFrameSession({ userBinding }) {
   const iframeRef = useRef(null);
   const frameLoadCountsRef = useRef(new Map());
   const hostAvailable = useMemo(() => isWebView2OpenCodeHostAvailable(), []);
   const [frameSession, setFrameSession] = useState(() => createFrameSession(1));
-  const [reportedTransport, setReportedTransport] = useState(null);
   const [bridgeStatus, setBridgeStatus] = useState(hostAvailable ? 'connecting' : 'unavailable');
 
   const requestAssistantGrant = useCallback(async () => {
@@ -160,7 +136,6 @@ function AiAgentFrameSession({ transport, userBinding }) {
 
   const reloadFrame = useCallback(() => {
     frameLoadCountsRef.current.clear();
-    setReportedTransport(null);
     setBridgeStatus(hostAvailable ? 'connecting' : 'unavailable');
     setFrameSession((current) => createFrameSession(current.instance + 1));
   }, [hostAvailable]);
@@ -173,9 +148,8 @@ function AiAgentFrameSession({ transport, userBinding }) {
       userBinding,
       getFrameWindow: () => iframeRef.current?.contentWindow ?? null,
       postToHost: postOpenCodeHostMessage,
-      onTransportMode: setReportedTransport,
       onBridgeStatusChange: setBridgeStatus,
-      getAssistantGrant: transport === 'bridge' ? requestAssistantGrant : undefined,
+      getAssistantGrant: requestAssistantGrant,
     });
 
     const frameListener = (event) => controller.handleFrameMessage(event);
@@ -197,7 +171,7 @@ function AiAgentFrameSession({ transport, userBinding }) {
       // this revoke idempotent, including React StrictMode cleanup/setup pairs.
       controller.dispose();
     };
-  }, [frameSession.token, userBinding, requestAssistantGrant, transport]);
+  }, [frameSession.token, userBinding, requestAssistantGrant]);
 
   const handleFrameLoad = useCallback(() => {
     const counts = frameLoadCountsRef.current;
@@ -215,19 +189,15 @@ function AiAgentFrameSession({ transport, userBinding }) {
   const frameSrc = useMemo(() => {
     if (!frameSession.token) return null;
     const params = new URLSearchParams();
-    params.set('hubTransport', transport);
     params.set('hubBridgeToken', frameSession.token);
     return `${OPENCODE_GUI_URL}?${params.toString()}`;
-  }, [frameSession.token, transport]);
+  }, [frameSession.token]);
 
-  const effectiveTransport = reportedTransport ?? transport;
-  const effectiveBridgeStatus = effectiveTransport === 'mock'
-    ? 'mock'
-    : hostAvailable ? bridgeStatus : 'unavailable';
-  const presentation = transportPresentation(effectiveTransport, effectiveBridgeStatus, Boolean(frameSession.token));
+  const effectiveBridgeStatus = hostAvailable ? bridgeStatus : 'unavailable';
+  const presentation = bridgeErrorPresentation(effectiveBridgeStatus, Boolean(frameSession.token));
 
   return (
-    <AiAgentShell presentation={presentation} onReload={reloadFrame}>
+    <AiAgentShell presentation={presentation}>
       {frameSrc ? (
         <iframe
           key={frameSession.instance}
@@ -263,8 +233,6 @@ function AiAgentFrameSession({ transport, userBinding }) {
 
 export default function AiAgent() {
   const { user, loading } = useAuth();
-  const location = useLocation();
-  const transport = getOpencodeTransportMode(location.search);
   const userKey = userIdentityKey(user);
   const userId = user?.id;
   const username = user?.username;
@@ -277,11 +245,7 @@ export default function AiAgent() {
   if (loading) {
     return (
       <AiAgentMessage
-        presentation={{
-          chip: 'AUTH',
-          tone: 'bridge',
-          description: 'Проверяем сессию перед запуском изолированного OpenCode runtime.',
-        }}
+        presentation={null}
         title="Проверяем сессию"
         detail="OpenCode GUI будет доступен только после подтверждения пользователя."
       />
@@ -293,7 +257,6 @@ export default function AiAgent() {
       <AiAgentMessage
         presentation={{
           chip: 'UNAVAILABLE',
-          tone: 'error',
           description: 'OpenCode bridge недоступен без подтверждённой учётной записи.',
         }}
         title="OpenCode bridge недоступен"
@@ -307,7 +270,6 @@ export default function AiAgent() {
       <AiAgentMessage
         presentation={{
           chip: 'UNAVAILABLE',
-          tone: 'error',
           description: 'OpenCode bridge требует валидный числовой HUB user id для native user binding.',
         }}
         title="OpenCode bridge недоступен"
@@ -318,8 +280,7 @@ export default function AiAgent() {
 
   return (
     <AiAgentFrameSession
-      key={`${userKey}:${sessionGeneration ?? 0}:${transport}`}
-      transport={transport}
+      key={`${userKey}:${sessionGeneration ?? 0}`}
       userBinding={userBinding}
     />
   );

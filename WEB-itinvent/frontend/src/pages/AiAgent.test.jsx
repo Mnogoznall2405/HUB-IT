@@ -90,29 +90,34 @@ describe('AiAgent OpenCode prototype host', () => {
     const frame = screen.getByTitle('OpenCode GUI prototype');
     const url = frameUrl(frame);
     expect(url.pathname).toBe('/opencode-gui/');
-    expect(url.searchParams.get('hubTransport')).toBe('bridge');
+    // The iframe always uses the real brokered bridge; the pre-V3 hubTransport switch is gone
+    // from the wire entirely rather than being pinned to a constant.
+    expect(url.searchParams.has('hubTransport')).toBe(false);
     expect(url.searchParams.get('hubBridgeToken')).toMatch(/^[0-9a-f]{32}$/);
     expect(frame.getAttribute('sandbox')).toBe('allow-scripts');
     expect(frame.getAttribute('sandbox')).not.toContain('allow-same-origin');
     expect(frame).toHaveAttribute('referrerpolicy', 'no-referrer');
   });
 
-  it('reports bridge unavailability in a plain browser instead of silently falling back to mock', () => {
+  it('reports bridge unavailability in a plain browser without any mock fallback or mock copy', () => {
     renderPage();
 
     expect(screen.getByText(/Bridge локального runtime недоступен/i)).toBeInTheDocument();
-    expect(screen.getByText(/mock backend автоматически не включается/i)).toBeInTheDocument();
+    expect(screen.getByText(/Откройте раздел в HUB Desktop/i)).toBeInTheDocument();
     expect(screen.getByText('BRIDGE OFF')).toBeInTheDocument();
     expect(screen.queryByText('MOCK')).not.toBeInTheDocument();
+    expect(screen.queryByText(/mock/i)).not.toBeInTheDocument();
   });
 
-  it('uses fully labelled mock transport only when mock mode is explicitly requested', () => {
+  it('ignores the removed hubTransport=mock query parameter completely', () => {
     renderPage('/ai-agent?hubTransport=mock');
 
     const frame = screen.getByTitle('OpenCode GUI prototype');
-    expect(frameUrl(frame).searchParams.get('hubTransport')).toBe('mock');
-    expect(screen.getByText(/полностью mock backend/i)).toBeInTheDocument();
-    expect(screen.getByText('MOCK')).toBeInTheDocument();
+    const url = frameUrl(frame);
+    expect(url.searchParams.has('hubTransport')).toBe(false);
+    expect(url.searchParams.get('hubBridgeToken')).toMatch(/^[0-9a-f]{32}$/);
+    expect(screen.queryByText('MOCK')).not.toBeInTheDocument();
+    expect(screen.queryByText(/mock backend/i)).not.toBeInTheDocument();
   });
 
   it('passes exact numeric user binding evidence to the native WebView2 host', async () => {

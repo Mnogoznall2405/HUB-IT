@@ -9,7 +9,6 @@ export const OPENCODE_FRAME_LIMITS = Object.freeze({
   // current desktop relay budget is enforced by the trusted React mediator below, so an
   // oversized payload gets an explicit bounded 413 instead of a generic transport failure.
   requestBodyBytes: 256 * 1024,
-  responseChunkBytes: 64 * 1024,
   nonEventResponseBytes: 8 * 1024 * 1024,
   pathBytes: 2048,
   urlChars: 4096,
@@ -32,7 +31,10 @@ const TOKEN_PATTERN = /^[0-9a-f]{32}$/;
 const REQUEST_ID_PATTERN = /^req_[0-9a-f]{32}$/;
 const DESKTOP_REQUEST_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
 const ASSISTANT_GRANT_PATTERN = /^hubag1\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/;
-const ASSISTANT_MODEL_IDS = new Set(['auto', 'fast', 'reasoning', 'vision']);
+// Matches the desktop envelope budget in DesktopBridgeProtocol.TryParseAssistantGrantEvidence;
+// which model aliases are approved is a server/broker policy decision, not a transport concern.
+const ASSISTANT_MODEL_ID_CHARS = 32;
+const ASSISTANT_MODEL_COUNT_LIMIT = 4;
 const BASE64_PATTERN = /^[A-Za-z0-9+/]*={0,2}$/;
 const ALLOWED_METHODS = new Set(['GET', 'POST']);
 const SAFE_REQUEST_HEADERS = new Set(['accept', 'content-type']);
@@ -51,18 +53,13 @@ const SAFE_RESPONSE_HEADERS = new Set([
   'x-accel-buffering',
   'x-content-type-options',
 ]);
+// Only the results this controller can actually trigger: it opens with opencode.open, ends the
+// lifecycle exclusively with opencode.revoke and cancels individual requests with opencode.cancel.
+// bind/close results are impossible on this channel and therefore invalid input.
 const HOST_RESULT_TYPES = new Set([
   'opencode.openResult',
-  'opencode.bindResult',
-  'opencode.closeResult',
   'opencode.revokeResult',
   'opencode.cancelResult',
-]);
-const CLOSE_ON_DISPOSE_REASONS = new Set([
-  'close',
-  'component-unmount',
-  'navigation',
-  'page-unload',
 ]);
 
 const isRecord = (value) => typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -88,6 +85,14 @@ export const isValidAssistantGrantToken = (value) => (
   && ASSISTANT_GRANT_PATTERN.test(value)
 );
 
+/**
+ * Validates the assistant grant envelope shape before it is forwarded over the host channel.
+ * This is intentionally limited to transport framing: exact keys, bounded control-free text,
+ * a parseable expiry and internal envelope consistency. Which model aliases are approved is a
+ * server/broker policy decision enforced authoritatively by the desktop grant parser and the
+ * broker runtime — the mediator must not hardcode an alias allowlist here, or a legitimate
+ * server-side model addition would require a synchronized React change.
+ */
 export const normalizeAssistantGrant = (value) => {
   if (!isRecord(value) || !hasExactKeys(value, ['grant', 'expiresAt', 'profile'])) return null;
   if (!isValidAssistantGrantToken(value.grant)) return null;
@@ -99,10 +104,10 @@ export const normalizeAssistantGrant = (value) => {
     || !hasExactKeys(profile, ['version', 'provider_id', 'default_model', 'models', 'limits'])
     || profile.version !== 1
     || profile.provider_id !== 'hub'
-    || !ASSISTANT_MODEL_IDS.has(profile.default_model)
+    || !isValidBoundedText(profile.default_model, ASSISTANT_MODEL_ID_CHARS)
     || !Array.isArray(profile.models)
     || profile.models.length === 0
-    || profile.models.length > ASSISTANT_MODEL_IDS.size
+    || profile.models.length > ASSISTANT_MODEL_COUNT_LIMIT
     || !isRecord(profile.limits)
   ) {
     return null;
@@ -110,7 +115,11 @@ export const normalizeAssistantGrant = (value) => {
 
   const modelIds = new Set();
   for (const model of profile.models) {
-    if (!isRecord(model) || typeof model.id !== 'string' || !ASSISTANT_MODEL_IDS.has(model.id) || modelIds.has(model.id)) {
+    if (
+      !isRecord(model)
+      || !isValidBoundedText(model.id, ASSISTANT_MODEL_ID_CHARS)
+      || modelIds.has(model.id)
+    ) {
       return null;
     }
     modelIds.add(model.id);
@@ -133,14 +142,6 @@ export const generateOpencodeFrameToken = (cryptoProvider = globalThis.crypto) =
   const bytes = new Uint8Array(16);
   cryptoProvider.getRandomValues(bytes);
   return Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
-};
-
-export const getOpencodeTransportMode = (search) => {
-  try {
-    return new URLSearchParams(search || '').get('hubTransport') === 'mock' ? 'mock' : 'bridge';
-  } catch {
-    return 'bridge';
-  }
 };
 
 export const isWebView2OpenCodeHostAvailable = (targetWindow) => {
@@ -261,18 +262,6 @@ export const isValidOpencodeRequestTarget = (url, path) => {
     && !/[\u0000-\u0020\\#]/.test(path);
 };
 
-const isValidErrorPayload = (value) => {
-  if (value === null) return true;
-  return isRecord(value)
-    && hasExactKeys(value, ['code', 'message'])
-    && typeof value.code === 'string'
-    && value.code.length > 0
-    && value.code.length <= 128
-    && typeof value.message === 'string'
-    && value.message.length > 0
-    && value.message.length <= 1024;
-};
-
 const hasValidMessageToken = (value, expectedToken) => (
   isValidOpencodeFrameToken(expectedToken)
   && isRecord(value)
@@ -350,13 +339,23 @@ export const createOpencodeUserBinding = (user) => {
   return normalizeOpencodeUserBinding(binding);
 };
 
+/**
+ * Validates frame input against the closed transport contract — exactly what the stock embedded
+ * GUI emit schema (hub-bridge.ts) can produce: GET/POST methods, accept/content-type headers,
+ * canonical /api targets on the synthetic origin and bounded base64 bodies. This is transport
+ * framing, not security policy: endpoint allowlists, session ownership and model approval are
+ * enforced authoritatively by the desktop OpenCodeApiPolicy and must not be re-decided here,
+ * so a broker-side policy evolution never requires a synchronized React change.
+ */
 export const validateOpencodeFrameMessage = (value, expectedToken) => {
   if (!hasValidMessageToken(value, expectedToken)) return null;
 
   if (
     value.type === 'opencode.hello'
     && hasExactKeys(value, ['type', 'version', 'token', 'transport'])
-    && (value.transport === 'bridge' || value.transport === 'mock')
+    // The stock embedded GUI always uses the real brokered bridge; the pre-V3 mock transport
+    // no longer exists in the iframe, so any other transport label is malformed input.
+    && value.transport === 'bridge'
   ) {
     return value;
   }
@@ -486,14 +485,6 @@ const encodeUtf8Base64 = (value) => {
   return btoa(binary);
 };
 
-const normalizeCloseReason = (reason) => (
-  typeof reason === 'string' && /^[a-z0-9-]{1,64}$/.test(reason) ? reason : 'token-rotated'
-);
-
-const disposeLifecycleType = (reason) => (
-  CLOSE_ON_DISPOSE_REASONS.has(normalizeCloseReason(reason)) ? 'opencode.close' : 'opencode.revoke'
-);
-
 const cancelRequestId = (targetRequestId) => `cancel_${targetRequestId}`;
 
 /**
@@ -507,7 +498,6 @@ export const createOpencodeFrameBridgeController = ({
   userBinding,
   getFrameWindow,
   postToHost,
-  onTransportMode,
   onBridgeStatusChange,
   getAssistantGrant,
   handshakeTimeoutMs = OPENCODE_FRAME_LIMITS.handshakeTimeoutMs,
@@ -518,23 +508,25 @@ export const createOpencodeFrameBridgeController = ({
   if (!isValidOpencodeFrameToken(token)) throw new Error('A valid 128-bit OpenCode frame token is required');
   if (typeof getFrameWindow !== 'function') throw new Error('getFrameWindow is required');
   if (typeof postToHost !== 'function') throw new Error('postToHost is required');
+  // The assistant grant is not optional post-V3: an open without it would start the heavyweight
+  // isolated runtime with no approved models or egress, which can never serve a request.
+  if (typeof getAssistantGrant !== 'function') throw new Error('getAssistantGrant is required');
 
   const normalizedUserBinding = normalizeOpencodeUserBinding(userBinding);
-  // The native instance is the lifecycle authority shared by open/api/cancel/close/revoke.
-  // Lifecycle request ids stay operation-specific correlation ids instead of reusing that value.
+  // The native instance is the lifecycle authority shared by open/api/cancel/revoke. Lifecycle
+  // request ids stay operation-specific correlation ids instead of reusing that value. Every
+  // teardown is a revoke: a binding that outlives its controlling frame would be a dangling
+  // authority, so the graceful close-without-revoke verb is intentionally never emitted here.
   const instanceId = token;
   const createLifecycleRequestId = (kind) => `${kind}_${generateOpencodeFrameToken()}`;
   const openRequestId = createLifecycleRequestId('open');
-  const closeRequestId = createLifecycleRequestId('close');
   const revokeRequestId = createLifecycleRequestId('revoke');
-  const lifecycleEndRequestId = (type) => (type === 'opencode.close' ? closeRequestId : revokeRequestId);
-  const lifecycleRequestIdsValid = [instanceId, openRequestId, closeRequestId, revokeRequestId]
+  const lifecycleRequestIdsValid = [instanceId, openRequestId, revokeRequestId]
     .every(isValidDesktopRequestId)
     && openRequestId !== instanceId
-    && closeRequestId !== instanceId
     && revokeRequestId !== instanceId;
   let disposed = false;
-  let closeSent = false;
+  let revokeSent = false;
   let hostContacted = false;
   let handshakeStarted = false;
   let handshakeSettled = false;
@@ -581,7 +573,6 @@ export const createOpencodeFrameBridgeController = ({
 
   const scheduleAssistantGrantRefresh = (assistantGrant) => {
     clearGrantRefreshTimer();
-    if (typeof getAssistantGrant !== 'function') return;
     const expiresAtMs = Date.parse(assistantGrant.expiresAt);
     const remainingMs = expiresAtMs - now();
     if (!Number.isFinite(remainingMs) || remainingMs <= 0) return;
@@ -618,13 +609,13 @@ export const createOpencodeFrameBridgeController = ({
     }, Math.max(1, Math.floor(remainingMs * 0.8)));
   };
 
-  const sendLifecycleEnd = (type) => {
-    if (!hostContacted || closeSent || !lifecycleRequestIdsValid) return false;
-    closeSent = true;
+  const sendRevoke = () => {
+    if (!hostContacted || revokeSent || !lifecycleRequestIdsValid) return false;
+    revokeSent = true;
     return sendHost({
       version: OPENCODE_FRAME_PROTOCOL_VERSION,
-      type,
-      requestId: lifecycleEndRequestId(type),
+      type: 'opencode.revoke',
+      requestId: revokeRequestId,
       instanceId,
     });
   };
@@ -667,7 +658,7 @@ export const createOpencodeFrameBridgeController = ({
         // The native open may still be starting a heavyweight runtime after the frame-side
         // deadline. Revoke that abandoned lifecycle once so a timed-out attempt cannot leak
         // a broker process behind an unavailable bridge.
-        sendLifecycleEnd('opencode.revoke');
+        sendRevoke();
       }, handshakeTimeoutMs);
     };
 
@@ -692,31 +683,24 @@ export const createOpencodeFrameBridgeController = ({
       if (assistantGrant) scheduleAssistantGrantRefresh(assistantGrant);
     };
 
-    if (typeof getAssistantGrant === 'function') {
-      const acceptGrant = (rawGrant) => {
-        const assistantGrant = normalizeAssistantGrant(rawGrant);
-        if (!assistantGrant) {
-          settleUnavailable('assistant-grant-invalid');
-          return;
-        }
-        postOpen(assistantGrant);
-      };
-      try {
-        const produced = getAssistantGrant();
-        if (produced && typeof produced.then === 'function') {
-          produced.then(acceptGrant).catch(() => settleUnavailable('assistant-grant-failed'));
-        } else {
-          acceptGrant(produced);
-        }
-      } catch {
-        settleUnavailable('assistant-grant-failed');
+    const acceptGrant = (rawGrant) => {
+      const assistantGrant = normalizeAssistantGrant(rawGrant);
+      if (!assistantGrant) {
+        settleUnavailable('assistant-grant-invalid');
+        return;
       }
-      return;
+      postOpen(assistantGrant);
+    };
+    try {
+      const produced = getAssistantGrant();
+      if (produced && typeof produced.then === 'function') {
+        produced.then(acceptGrant).catch(() => settleUnavailable('assistant-grant-failed'));
+      } else {
+        acceptGrant(produced);
+      }
+    } catch {
+      settleUnavailable('assistant-grant-failed');
     }
-
-    postOpen(null);
-    if (!hostContacted) return;
-
   };
 
   const sendSyntheticErrorResponse = (requestId, statusCode, code, message) => {
@@ -764,12 +748,6 @@ export const createOpencodeFrameBridgeController = ({
     return true;
   };
 
-  const handleFrameHello = (message) => {
-    if (typeof onTransportMode === 'function') onTransportMode(message.transport);
-    if (message.transport === 'mock') return;
-    startHandshake();
-  };
-
   const handleFrameRequest = (message) => {
     // Count every schema-valid request before doing any potentially amplifying work. Once the
     // rolling quota is exhausted, additional frame input is dropped silently rather than producing
@@ -781,7 +759,7 @@ export const createOpencodeFrameBridgeController = ({
         message.requestId,
         503,
         'hub.bridge.unavailable',
-        'The OpenCode local runtime bridge is not ready. The mock backend is not enabled implicitly.',
+        'The OpenCode local runtime bridge is not ready.',
       );
       return;
     }
@@ -910,7 +888,7 @@ export const createOpencodeFrameBridgeController = ({
 
   const handleLifecycleResult = (message) => {
     if (!handshakeStarted || handshakeSettled || message.requestId !== openRequestId) return;
-    if ((message.type === 'opencode.openResult' || message.type === 'opencode.bindResult') && message.status === 'bound') {
+    if (message.type === 'opencode.openResult' && message.status === 'bound') {
       handshakeSettled = true;
       hostReady = true;
       clearHandshakeTimer();
@@ -958,7 +936,7 @@ export const createOpencodeFrameBridgeController = ({
       if (!message) return;
 
       if (message.type === 'opencode.hello') {
-        handleFrameHello(message);
+        startHandshake();
         return;
       }
 
@@ -975,16 +953,12 @@ export const createOpencodeFrameBridgeController = ({
       const message = validateOpencodeHostMessage(data);
       if (!message) return;
 
-      if (message.type === 'opencode.openResult' || message.type === 'opencode.bindResult') {
+      if (message.type === 'opencode.openResult') {
         handleLifecycleResult(message);
         return;
       }
 
-      if (
-        message.type === 'opencode.closeResult'
-        || message.type === 'opencode.revokeResult'
-        || message.type === 'opencode.cancelResult'
-      ) {
+      if (message.type === 'opencode.revokeResult' || message.type === 'opencode.cancelResult') {
         return;
       }
 
@@ -1006,13 +980,13 @@ export const createOpencodeFrameBridgeController = ({
       handleResponseEnd(message);
     },
 
-    dispose(reason = 'token-rotated') {
+    dispose() {
       if (disposed) return;
       disposed = true;
       clearHandshakeTimer();
       activeRequests.clear();
 
-      sendLifecycleEnd(disposeLifecycleType(reason));
+      sendRevoke();
     },
 
     activeRequestCount: () => activeRequests.size,

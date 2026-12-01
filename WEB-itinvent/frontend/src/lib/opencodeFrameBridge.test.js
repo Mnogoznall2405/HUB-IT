@@ -40,17 +40,34 @@ const requestMessage = (overrides = {}) => ({
 
 const hostPostByController = new WeakMap();
 
-const createHarness = ({ postToHost = vi.fn(() => true), ...options } = {}) => {
+const defaultAssistantGrant = (offsetMs = 3600_000) => ({
+  grant: 'hubag1.testclaims.testsignature',
+  expiresAt: new Date(Date.now() + offsetMs).toISOString(),
+  profile: {
+    version: 1,
+    provider_id: 'hub',
+    default_model: 'auto',
+    models: [{ id: 'auto', name: 'HUB Assistant', tool_call: true, attachment: false, context_window: null, max_output_tokens: 8000 }],
+    limits: { max_request_bytes: 160000, grant_ttl_seconds: 3600 },
+  },
+});
+
+const createHarness = ({
+  postToHost = vi.fn(() => true),
+  getAssistantGrant = vi.fn(() => defaultAssistantGrant()),
+  ...options
+} = {}) => {
   const frameWindow = { postMessage: vi.fn() };
   const controller = createOpencodeFrameBridgeController({
     token: TOKEN,
     userBinding: USER_BINDING,
     getFrameWindow: () => frameWindow,
     postToHost,
+    getAssistantGrant,
     ...options,
   });
   hostPostByController.set(controller, postToHost);
-  return { controller, frameWindow, postToHost };
+  return { controller, frameWindow, postToHost, getAssistantGrant };
 };
 
 const framePosts = (frameWindow, type) => (
@@ -198,6 +215,10 @@ describe('opencode frame bridge validation', () => {
     const invalid = [
       { ...responseStart, token: TOKEN },
       { version: 1, type: 'opencode.openResult', requestId: TOKEN, status: 'bound' },
+      // The controller never sends opencode.bind or opencode.close, so their results can never
+      // be legitimate answers on this channel and fail validation like any other unknown type.
+      { version: 1, type: 'opencode.bindResult', requestId: TOKEN, status: 'bound', workingDirectory: 'C:\\isolated' },
+      { version: 1, type: 'opencode.closeResult', requestId: TOKEN, status: 'closed', workingDirectory: null },
       { version: 1, type: 'opencode.responseEnd', requestId: REQUEST_ID, error: null },
       { version: 1, type: 'opencode.responseData', requestId: REQUEST_ID, dataBase64: oversizedChunk },
       { version: 1, type: 'opencode.error', requestId: TOKEN, code: `x${'x'.repeat(128)}`, message: 'too long' },
@@ -228,6 +249,15 @@ describe('opencode frame bridge controller', () => {
     expect(postToHost).not.toHaveBeenCalled();
   });
 
+  it('requires the assistant grant provider because a grant-less open can never serve post-V3', () => {
+    expect(() => createOpencodeFrameBridgeController({
+      token: TOKEN,
+      userBinding: USER_BINDING,
+      getFrameWindow: () => null,
+      postToHost: () => true,
+    })).toThrow('getAssistantGrant is required');
+  });
+
   it('translates hello into exact instance-scoped opencode.open and streams native responses back with the frame token', () => {
     const { controller, frameWindow, postToHost } = createHarness();
 
@@ -244,6 +274,7 @@ describe('opencode frame bridge controller', () => {
         hubUsername: 'admin',
         sessionGeneration: 3,
       },
+      assistantGrant: defaultAssistantGrant(),
     });
 
     completeNativeBind(controller, 'opencode.openResult', postToHost);
@@ -307,23 +338,26 @@ describe('opencode frame bridge controller', () => {
     expect(frameWindow.postMessage.mock.calls.length).toBe(forwardedAfterEnd);
   });
 
-  it('accepts a successful bindResult as the readiness result as well', () => {
+  it('ignores a bindResult-shaped host message because the controller never binds', () => {
     const { controller, frameWindow } = createHarness();
 
     controller.handleFrameMessage({ source: frameWindow, data: helloMessage() });
     completeNativeBind(controller, 'opencode.bindResult');
 
-    expect(controller.isHostReady()).toBe(true);
-    expect(framePosts(frameWindow, 'opencode.ready')).toHaveLength(1);
+    expect(controller.isHostReady()).toBe(false);
+    expect(framePosts(frameWindow, 'opencode.ready')).toHaveLength(0);
   });
 
-  it('does not contact the native host for explicitly labelled mock transport', () => {
+  it('treats the removed mock transport label as malformed input instead of a mode', () => {
     const { controller, frameWindow, postToHost } = createHarness();
 
-    controller.handleFrameMessage({ source: frameWindow, data: helloMessage({ transport: 'mock' }) });
+    for (const transport of ['mock', 'MOCK', 'bridge ', '', null, undefined]) {
+      controller.handleFrameMessage({ source: frameWindow, data: helloMessage({ transport }) });
+    }
 
     expect(postToHost).not.toHaveBeenCalled();
     expect(framePosts(frameWindow, 'opencode.unavailable')).toHaveLength(0);
+    expect(framePosts(frameWindow, 'opencode.ready')).toHaveLength(0);
   });
 
   it('makes bridge mode unavailable without weak or missing user binding evidence', () => {
@@ -347,10 +381,13 @@ describe('opencode frame bridge controller', () => {
     expect(framePosts(frameWindow, 'opencode.responseStart')[0]).toEqual(
       expect.objectContaining({ status: 503, requestId: REQUEST_ID }),
     );
-    expect(frameWindow.postMessage.mock.calls.some(([message]) => (
-      message.type === 'opencode.responseData'
-      && atob(message.dataBase64).includes('mock backend is not enabled implicitly')
-    ))).toBe(true);
+    const errorBody = frameWindow.postMessage.mock.calls
+      .map(([message]) => message)
+      .filter((message) => message.type === 'opencode.responseData')
+      .map((message) => atob(message.dataBase64))
+      .join('\n');
+    expect(errorBody).toContain('bridge is not ready');
+    expect(errorBody).not.toContain('mock');
   });
 
   it('translates a native pre-readiness error into frame unavailable using the host error code', () => {
@@ -483,19 +520,24 @@ describe('opencode frame bridge controller', () => {
     });
   });
 
-  it('uses opencode.close instead of revoke only for an explicit close-style dispose reason', () => {
+  it('never emits the close-without-revoke lifecycle verb, even for legacy dispose reasons', () => {
     const { controller, frameWindow, postToHost } = createHarness();
 
     controller.handleFrameMessage({ source: frameWindow, data: helloMessage() });
     postToHost.mockClear();
+    // Pre-cleanup callers could pass a close-style reason; the argument no longer exists and a
+    // dangling un-revoked binding must never be possible, so even a legacy call shape revokes.
     controller.dispose('component-unmount');
 
-    expect(postToHost).toHaveBeenCalledWith({
-      version: 1,
-      type: 'opencode.close',
-      requestId: lifecycleRequestIdMatcher('close'),
-      instanceId: TOKEN,
-    });
+    expect(hostMessages(postToHost, 'opencode.close')).toHaveLength(0);
+    expect(hostMessages(postToHost, 'opencode.revoke')).toEqual([
+      {
+        version: 1,
+        type: 'opencode.revoke',
+        requestId: lifecycleRequestIdMatcher('revoke'),
+        instanceId: TOKEN,
+      },
+    ]);
   });
 
   it('ignores late native lifecycle and response results after listener disposal', () => {
@@ -647,17 +689,44 @@ describe('assistant grant mediation', () => {
 
   it('accepts only the bounded closed assistant grant/profile envelope', () => {
     expect(normalizeAssistantGrant(validGrant())).not.toBeNull();
+
+    const modelEntry = (id) => ({ id, name: `HUB ${id}`, tool_call: true, attachment: false, context_window: null, max_output_tokens: 8000 });
+    const inconsistent = (profileOverrides) => ({ ...validGrant(), profile: { ...validGrant().profile, ...profileOverrides } });
     for (const value of [
       { ...validGrant(), grant: 'Bearer token' },
       { ...validGrant(), grant: 'hubag1.' + 'a'.repeat(2048) + '.x' },
       { ...validGrant(), expiresAt: 'not-a-date' },
-      { ...validGrant(), profile: { ...validGrant().profile, provider_id: 'opencode' } },
-      { ...validGrant(), profile: { ...validGrant().profile, default_model: 'missing' } },
-      { ...validGrant(), profile: { ...validGrant().profile, models: [{ id: 'opencode' }] } },
+      inconsistent({ provider_id: 'opencode' }),
+      // The default model must be one of the envelope's own models; which aliases exist at all
+      // is server/broker policy, but an internally inconsistent envelope is malformed input.
+      inconsistent({ default_model: 'missing' }),
+      inconsistent({ models: [] }),
+      inconsistent({ models: [modelEntry('auto'), modelEntry('auto')] }),
+      inconsistent({ models: [modelEntry('')] }),
+      inconsistent({ models: [modelEntry(`x${'x'.repeat(32)}`)] }),
+      inconsistent({ models: [modelEntry('auto\n')] }),
+      inconsistent({ models: ['auto', 'fast', 'reasoning', 'vision', 'extra'].map(modelEntry) }),
+      inconsistent({ default_model: '' }),
       { ...validGrant(), extra: true },
     ]) {
       expect(normalizeAssistantGrant(value)).toBeNull();
     }
+  });
+
+  it('accepts novel server-side model aliases because approval is broker policy, not React shape', () => {
+    const modelEntry = (id) => ({ id, name: `HUB ${id}`, tool_call: true, attachment: false, context_window: null, max_output_tokens: 8000 });
+    const novel = {
+      ...validGrant(),
+      profile: {
+        ...validGrant().profile,
+        default_model: 'fast-pro',
+        models: [modelEntry('fast-pro'), modelEntry('reasoning-max')],
+      },
+    };
+
+    const normalized = normalizeAssistantGrant(novel);
+    expect(normalized).not.toBeNull();
+    expect(normalized.profile.default_model).toBe('fast-pro');
   });
 
   it('adds assistantGrant only to the native open message and never sends it to the iframe', () => {
