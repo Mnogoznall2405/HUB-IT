@@ -193,4 +193,62 @@ public class StructureTests
         var result = NumericCellCorrector.CorrectNumericColumns(rows);
         Assert.Equal("item 3", result[3][0]);
     }
+
+    [Fact]
+    public void MatrixDecodesHtmlEntities()
+    {
+        var html = "<table><tr><td>A&amp;B &lt;C&gt; &#8470;</td><td>x&nbsp;y</td></tr></table>";
+        var rows = TableHtmlMatrix.Parse(html);
+        Assert.Equal("A&B <C> \u2116", rows[0][0]);
+        Assert.Equal("x y", rows[0][1]);
+    }
+
+    [Fact]
+    public void MatrixExpandsColspan()
+    {
+        var html = "<table><tr><td colspan=\"2\">wide</td><td>c</td></tr><tr><td>a</td><td>b</td><td>c2</td></tr></table>";
+        var rows = TableHtmlMatrix.Parse(html);
+        Assert.Equal(3, rows[0].Count);
+        Assert.Equal("wide", rows[0][0]);
+        Assert.Equal("", rows[0][1]);
+        Assert.Equal("c", rows[0][2]);
+        Assert.Equal("a", rows[1][0]);
+    }
+
+    [Fact]
+    public void MatrixExpandsRowspan()
+    {
+        var html = "<table><tr><td rowspan=\"2\">tall</td><td>a</td></tr><tr><td>b</td></tr></table>";
+        var rows = TableHtmlMatrix.Parse(html);
+        Assert.Equal(2, rows.Count);
+        Assert.Equal(2, rows[1].Count);
+        Assert.Equal("tall", rows[0][0]);
+        Assert.Equal("", rows[1][0]);
+        Assert.Equal("b", rows[1][1]);
+    }
+
+    [Fact]
+    public void MatrixCollapsesMultilineCellWhitespace()
+    {
+        var html = "<table><tr><td>line one\n  line two</td></tr></table>";
+        var rows = TableHtmlMatrix.Parse(html);
+        Assert.Equal("line one line two", rows[0][0]);
+    }
+
+    [Fact]
+    public void MatrixDetailedCarriesSpanMetadata()
+    {
+        var html = "<table><tr><td colspan=\"2\" rowspan=\"2\">big</td><td>x</td></tr><tr><td>y</td></tr></table>";
+        var detailed = TableHtmlMatrix.ParseDetailed(html);
+        Assert.Equal(2, detailed[0][0].RowSpan);
+        Assert.Equal(2, detailed[0][0].ColSpan);
+        Assert.False(detailed[0][0].IsCovered);
+        Assert.True(detailed[0][1].IsCovered);
+        Assert.True(detailed[1][0].IsCovered);
+        Assert.True(detailed[1][1].IsCovered);
+        Assert.Equal("x", detailed[0][2].Text);
+        Assert.Equal("y", detailed[1][2].Text);
+    }
+
+
 }

@@ -473,3 +473,42 @@ exact 0.838 -> 0.875 (+38 cells = exactly the predicted numeric_shape class).
 cost over existing OCR distribution ~131 MB, onnxruntime native 33.4 MB.
 Offline enforcement verified both directions (works with pre-provisioned cache,
 OfflineModelMissingException with empty cache — zero network path possible).
+
+## V4.3 — Multi-engine OCR & document integration (in progress)
+
+### P0 — scoring methodology fixed (commit 5bc9d613)
+eval-structure.py v2: manifest-driven expected set, missing pages/tables/cells cost recall,
+extra cells cost precision, duplicates/corrupted JSONL fail the run, coverage + positional
+P/R/F1. Validated both directions (half-pages → coverage 0.5/recall drop; truncation/extras
+penalized; corruption exit 1). Baselines recomputed — V4.2 conclusions hold on complete runs.
+
+### P5 partial — TableHtmlMatrix rewrite (commit cb436e7d)
+HTML entities (named+numeric), colspan/rowspan occupancy-grid expansion with span metadata
+(ParseDetailed), multiline whitespace collapsing. 48/48 tests.
+Cell coordinates always populate when upstream provides them (commit ae6361ab) —
+independent of re-recognition; cellbounds-matrix-mismatch/cellbounds-missing explicit warnings.
+
+### P1 — Tesseract backend (commit ae6361ab)
+Hub.Documents.Ocr.Tesseract: in-process native API (TesseractOCR 5.5.5), PSM 3/4/6/7/8/11/13,
+TSV word positions. tessdata-fast + tessdata-best provisioned offline (rus+eng both).
+Decisive cell-engine comparison experiment running (26 pages × variants matrix):
+- preliminary single-page evidence: tight crops lose first glyphs cross-engine («Картридж»→«ртридж»)
+  — SLANet CellBounds cut inside text geometrically; white-padding refuted as fix;
+  rowstrip recognition reads full text correctly (context matters)
+- tess-best cyrillicizes latin codes («CF251A»→«СЕ251А») — homoglyph layer mandatory for judging
+- corpus fact: ZERO pure serial cells — serials live inside composite cells (156/1040);
+  serial recall must be measured token-level
+
+### P6 — worker profiles (commit 15c9770d)
+--profile fast/standard/structure/accurate/auto in Hub.Documents.Worker; backward-compatible
+default. accurate = structure + adaptive cell re-recognition (liteonnx primary, tesseract
+fallback) with hard budget (--maxcellruns) and --timeout cancellation. Verified end-to-end:
+40/40 cells with coordinates, budget honored. PDF-structure path = documented gap
+(PdfDocumentProcessor doesn't expose renders).
+
+### Open for V4.3 continuation
+- P2 selection logic — pending celleng experiment data
+- P4 vector table extraction (PdfPig lines/rects) — camelot test PDFs available in ext-engines
+- P7 broker/AppContainer integration — cross-repo (HUB-IT-main), research-repo scope documented
+- P8 full release evidence matrix
+
