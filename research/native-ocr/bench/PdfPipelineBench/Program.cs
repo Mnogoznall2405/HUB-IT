@@ -2,7 +2,7 @@ using System.Diagnostics;
 using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
-using LiteOnnxBench;
+using Hub.Documents.Ocr;
 using PDFtoImage;
 using UglyToad.PdfPig;
 
@@ -123,7 +123,7 @@ internal static class Program
 
         var wl = GetArg(args, "--wordlists");
         if (wl.Length > 0 && Directory.Exists(wl) && LiteOcrEngine.RespacerInstance == null)
-            LiteOcrEngine.RespacerInstance = new LiteOnnxBench.WordRespacer(wl);
+            LiteOcrEngine.RespacerInstance = new Hub.Documents.Ocr.WordRespacer(wl);
         using var engine = new LiteOcrEngine(models, 4, 768);
         // no Base64 copy: PDFtoImage accepts byte[] directly — halves transient memory
         // hard input limits — untrusted documents must not exhaust host resources
@@ -181,8 +181,8 @@ internal static class Program
                 bool hasUsableText = nativeChars > 100 && nativeValidity >= 0.30;
                 bool hasScanRegions = imageCoverage > 0.25;
                 string method, text;
-                List<LiteOnnxBench.OcrLineRecord>? ocrLines = null;
-                LiteOnnxBench.OcrPageTransform? pageTransform = null;
+                List<Hub.Documents.Ocr.OcrLineRecord>? ocrLines = null;
+                Hub.Documents.Ocr.OcrPageTransform? pageTransform = null;
                 if (hasUsableText && !hasScanRegions)
                 {
                     method = "text-layer";
