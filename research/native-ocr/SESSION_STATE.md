@@ -258,3 +258,12 @@ Architectural finding for stage 5: no read_pages or document-tool contract exist
 the integration lineage — adapter is greenfield, must follow OpenCodePipeBroker patterns;
 Hub.AgentIsolation already provides AgentIsolationLimits (memory/process/time) + AppContainer
 + WindowsJobObject — the worker must fit these contracts rather than invent new ones.
+
+
+## Stage 4 — structural table extraction implemented
+
+ExtractTable: visual row grouping + x-start clustering (support>=25% rows) + nearest-column
+cell assignment with coordinate binding. Verified on dev-003 invoice: 13x8 grid, row cells
+properly aligned [1, Кабель, CF251A, cable-1, 2, 1286,00, 2572,00]. Non-table pages correctly
+return null (memo/order/smallprint/two-column/rotated). Known noise: stray single-char cells
+in spurious columns, model codes span column boundary — refinement pending.
