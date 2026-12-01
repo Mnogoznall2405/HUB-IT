@@ -2,6 +2,7 @@
 param(
     [string]$UpstreamRoot = "",
     [string]$BunExe = "",
+    [string]$PreviewOutputRoot = "",
     [switch]$SkipDependencyInstall
 )
 
@@ -12,7 +13,13 @@ $artifactRoot = Join-Path $repoRoot "artifacts\opencode-gui"
 $runRoot = Join-Path $artifactRoot ("run-" + [DateTime]::UtcNow.ToString("yyyyMMddHHmmss") + "-" + [guid]::NewGuid().ToString("N").Substring(0, 8))
 $workspace = Join-Path $runRoot "upstream"
 $distRoot = Join-Path $runRoot "dist"
-$outputRoot = Join-Path $repoRoot "WEB-itinvent\frontend\public\opencode-gui"
+$outputRoot = if ($PreviewOutputRoot) {
+    $previewPath = [System.IO.Path]::GetFullPath($PreviewOutputRoot)
+    if (Test-Path -LiteralPath $previewPath) { throw "Preview output must be a new directory: $previewPath" }
+    $previewPath
+} else {
+    Join-Path $repoRoot "WEB-itinvent\frontend\public\opencode-gui"
+}
 $manifestPath = Join-Path $guiRoot "artifact-manifest.json"
 $manifest = Get-Content $manifestPath -Raw | ConvertFrom-Json
 
@@ -140,7 +147,11 @@ finally { Pop-Location }
 if (-not (Test-Path (Join-Path $distRoot "hub.html") -PathType Leaf)) { throw "Build did not emit hub.html in $distRoot" }
 if (Test-Path (Join-Path $distRoot "sw.js") -PathType Leaf) { throw "Build unexpectedly emitted a service worker" }
 
-Reset-Directory $outputRoot
+if ($PreviewOutputRoot) {
+    New-Item -ItemType Directory -Path $outputRoot -ErrorAction Stop | Out-Null
+} else {
+    Reset-Directory $outputRoot
+}
 Copy-Item (Join-Path $distRoot "*") $outputRoot -Recurse -Force
 Rename-Item (Join-Path $outputRoot "hub.html") "index.html"
 

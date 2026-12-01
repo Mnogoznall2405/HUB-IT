@@ -2,6 +2,7 @@
 
 import { hubMemoryStorage } from "./hub-storage"
 import "@/runtime/polyfills"
+import { Title } from "@solidjs/meta"
 import { render } from "solid-js/web"
 import { AppBaseProviders, AppInterface } from "@/app"
 import { loadInitialLocale } from "@/runtime/i18n/language"
@@ -47,13 +48,40 @@ if (!(root instanceof HTMLElement) && import.meta.env.DEV) {
 
 const hubQuery = new URLSearchParams(window.location.search)
 const hubBridgeToken = hubQuery.get("hubBridgeToken") ?? ""
+const bridgeFetch = createHubBridgeFetch({ token: hubBridgeToken })
+
+function documentDownload(value: string) {
+  const url = URL.parse(value)
+  if (!url || url.origin !== new URL(HUB_SERVER_URL).origin || url.pathname !== "/api/hub-documents/download")
+    return false
+
+  const name = url.searchParams.get("name") ?? ""
+  if (!/^[a-z0-9][a-z0-9_-]{0,94}\.(docx|xlsx)$/i.test(name)) return true
+  void (async () => {
+    const response = await bridgeFetch(new URL(`/api/hub-documents/download?name=${name}`, HUB_SERVER_URL))
+    if (!response.ok || response.headers.get("content-type") !== "application/octet-stream")
+      throw new Error("Document unavailable")
+    const objectUrl = URL.createObjectURL(await response.blob())
+    const link = document.createElement("a")
+    link.href = objectUrl
+    link.download = name
+    document.body.append(link)
+    link.click()
+    link.remove()
+    setTimeout(() => URL.revokeObjectURL(objectUrl), 30_000)
+  })().catch(() => {
+    window.alert(navigator.language.startsWith("ru") ? "Не удалось скачать документ." : "Could not download the document.")
+  })
+  return true
+}
 
 const platform: Platform = {
   platform: "web",
   version: import.meta.env.VITE_OPENCODE_VERSION ?? pkg.version,
-  fetch: createHubBridgeFetch({ token: hubBridgeToken }),
+  fetch: bridgeFetch,
   storage: () => hubMemoryStorage,
   openExternal(value) {
+    if (documentDownload(value)) return
     if (!URL.canParse(value)) return
     const url = new URL(value)
 
@@ -76,11 +104,18 @@ const server: ServerConnection.Http = {
 if (root instanceof HTMLElement && root.dataset.opencodeMounted === undefined) {
   // Lazy chunks can import the entry chunk back under a distinct URL, so claim the root before async startup.
   root.dataset.opencodeMounted = ""
+  root.addEventListener("click", (event) => {
+    const link = event.target instanceof Element ? event.target.closest("a[href]") : null
+    if (!(link instanceof HTMLAnchorElement) || !documentDownload(link.href)) return
+    event.preventDefault()
+    event.stopPropagation()
+  }, { capture: true })
   void loadInitialLocale().then((locale) => {
     render(
       () => (
         <PlatformProvider value={platform}>
           <AppBaseProviders locale={locale}>
+            <Title>HUB Assistant</Title>
             <AppInterface canonicalLocalServer={ServerConnection.key(server)} servers={[server]}>
               <KeyboardInsets />
             </AppInterface>

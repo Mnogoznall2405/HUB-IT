@@ -8,6 +8,17 @@ html[data-hub-assistant="employee"] [data-slot="composer-controls"] {
   display: none !important;
 }
 
+/* The hidden controls strip used to supply the flexible space before Send and Stop. */
+html[data-hub-assistant="employee"] [data-slot="composer-actions"] {
+  margin-inline-start: auto;
+}
+
+html[data-hub-assistant="employee"] .session-header-location:not(:has([data-slot="session-title-ancestors"])),
+html[data-hub-assistant="employee"] .session-header-location > .session-location-tooltip,
+html[data-hub-assistant="employee"] .session-header-location > .session-header-separator {
+  display: none;
+}
+
 /* Settings rows that expose programmer/workspace mechanics even on the otherwise safe Preferences pages. */
 html[data-hub-assistant="employee"] [data-action="settings-workspace-destination"],
 html[data-hub-assistant="employee"] [data-action="settings-shared-side-panel"],
@@ -25,18 +36,21 @@ html[data-hub-assistant="employee"] [data-component="workspace-file-tree"] {
   display: none !important;
 }
 
-/* HUB brand substitution hooks. The exact upstream wordmark is component-rendered; hide it only when a HUB mark is present. */
+/* New conversation heading. */
 .hub-assistant-brand {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: 12px;
+  font-size: clamp(24px, 4vw, 36px);
+  line-height: 1.2;
   font-weight: 650;
   letter-spacing: -0.02em;
 }
 
 .hub-assistant-brand img {
-  width: 22px;
-  height: 22px;
+  width: 1.15em;
+  height: 1.15em;
+  flex-shrink: 0;
 }
 
 /* Defensive hidden state for any surface explicitly annotated by a later host integration. */

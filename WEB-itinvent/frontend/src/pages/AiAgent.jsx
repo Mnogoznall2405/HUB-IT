@@ -111,8 +111,8 @@ function AiAgentMessage({ presentation, title, detail }) {
 const bridgeErrorPresentation = (bridgeStatus, tokenAvailable) => {
   if (!tokenAvailable || bridgeStatus === 'unavailable') {
     return {
-      chip: 'BRIDGE OFF',
-      description: 'Bridge локального runtime недоступен в этом окружении. Откройте раздел в HUB Desktop.',
+      chip: 'Только в HUB Desktop',
+      description: 'Откройте раздел «HUB Assistant» в приложении HUB Desktop.',
     };
   }
 
@@ -202,9 +202,9 @@ function AiAgentFrameSession({ userBinding }) {
         <iframe
           key={frameSession.instance}
           ref={iframeRef}
-          title="OpenCode GUI prototype"
+          title="HUB Assistant"
           src={frameSrc}
-          sandbox="allow-scripts"
+          sandbox="allow-scripts allow-downloads"
           referrerPolicy="no-referrer"
           onLoad={handleFrameLoad}
           style={{ display: 'block', width: '100%', height: '100%', border: 0 }}
@@ -223,7 +223,7 @@ function AiAgentFrameSession({ userBinding }) {
           }}
         >
           <Typography sx={{ color: 'rgba(244,247,251,0.72)', fontSize: 14 }}>
-            Не удалось создать криптографически стойкий токен frame bridge. OpenCode GUI не запущен.
+            Не удалось запустить HUB Assistant. Обновите страницу и попробуйте снова.
           </Typography>
         </Box>
       )}
@@ -247,7 +247,7 @@ export default function AiAgent() {
       <AiAgentMessage
         presentation={null}
         title="Проверяем сессию"
-        detail="OpenCode GUI будет доступен только после подтверждения пользователя."
+        detail="HUB Assistant откроется после проверки вашей учётной записи."
       />
     );
   }
@@ -256,11 +256,11 @@ export default function AiAgent() {
     return (
       <AiAgentMessage
         presentation={{
-          chip: 'UNAVAILABLE',
-          description: 'OpenCode bridge недоступен без подтверждённой учётной записи.',
+          chip: 'Нет доступа',
+          description: 'Для работы нужна подтверждённая учётная запись HUB.',
         }}
-        title="OpenCode bridge недоступен"
-        detail="Не удалось определить пользователя для привязки и ротации frame token."
+        title="HUB Assistant недоступен"
+        detail="Войдите в HUB, чтобы продолжить."
       />
     );
   }
@@ -269,11 +269,11 @@ export default function AiAgent() {
     return (
       <AiAgentMessage
         presentation={{
-          chip: 'UNAVAILABLE',
-          description: 'OpenCode bridge требует валидный числовой HUB user id для native user binding.',
+          chip: 'Нет доступа',
+          description: 'Не удалось проверить учётную запись HUB.',
         }}
-        title="OpenCode bridge недоступен"
-        detail="У текущей учётной записи нет валидного числового пользователя, необходимого изолированному runtime."
+        title="HUB Assistant недоступен"
+        detail="Войдите повторно. Если проблема сохранится, обратитесь в поддержку."
       />
     );
   }

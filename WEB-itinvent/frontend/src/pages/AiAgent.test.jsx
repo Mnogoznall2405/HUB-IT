@@ -75,7 +75,7 @@ function installWebViewHost() {
   return { postMessage, listeners };
 }
 
-describe('AiAgent OpenCode prototype host', () => {
+describe('HUB Assistant host', () => {
   beforeEach(() => {
     authState.user = { id: 7, username: 'admin' };
     authState.loading = false;
@@ -87,14 +87,14 @@ describe('AiAgent OpenCode prototype host', () => {
   it('embeds the GUI in a strictly sandboxed opaque-origin iframe with a fresh 128-bit bridge token', () => {
     renderPage();
 
-    const frame = screen.getByTitle('OpenCode GUI prototype');
+    const frame = screen.getByTitle('HUB Assistant');
     const url = frameUrl(frame);
     expect(url.pathname).toBe('/opencode-gui/');
     // The iframe always uses the real brokered bridge; the pre-V3 hubTransport switch is gone
     // from the wire entirely rather than being pinned to a constant.
     expect(url.searchParams.has('hubTransport')).toBe(false);
     expect(url.searchParams.get('hubBridgeToken')).toMatch(/^[0-9a-f]{32}$/);
-    expect(frame.getAttribute('sandbox')).toBe('allow-scripts');
+    expect(frame.getAttribute('sandbox')).toBe('allow-scripts allow-downloads');
     expect(frame.getAttribute('sandbox')).not.toContain('allow-same-origin');
     expect(frame).toHaveAttribute('referrerpolicy', 'no-referrer');
   });
@@ -102,9 +102,8 @@ describe('AiAgent OpenCode prototype host', () => {
   it('reports bridge unavailability in a plain browser without any mock fallback or mock copy', () => {
     renderPage();
 
-    expect(screen.getByText(/Bridge локального runtime недоступен/i)).toBeInTheDocument();
-    expect(screen.getByText(/Откройте раздел в HUB Desktop/i)).toBeInTheDocument();
-    expect(screen.getByText('BRIDGE OFF')).toBeInTheDocument();
+    expect(screen.getByText(/Откройте раздел «HUB Assistant» в приложении HUB Desktop/i)).toBeInTheDocument();
+    expect(screen.getByText('Только в HUB Desktop')).toBeInTheDocument();
     expect(screen.queryByText('MOCK')).not.toBeInTheDocument();
     expect(screen.queryByText(/mock/i)).not.toBeInTheDocument();
   });
@@ -112,7 +111,7 @@ describe('AiAgent OpenCode prototype host', () => {
   it('ignores the removed hubTransport=mock query parameter completely', () => {
     renderPage('/ai-agent?hubTransport=mock');
 
-    const frame = screen.getByTitle('OpenCode GUI prototype');
+    const frame = screen.getByTitle('HUB Assistant');
     const url = frameUrl(frame);
     expect(url.searchParams.has('hubTransport')).toBe(false);
     expect(url.searchParams.get('hubBridgeToken')).toMatch(/^[0-9a-f]{32}$/);
@@ -125,7 +124,7 @@ describe('AiAgent OpenCode prototype host', () => {
     const host = installWebViewHost();
     renderPage();
 
-    const frame = screen.getByTitle('OpenCode GUI prototype');
+    const frame = screen.getByTitle('HUB Assistant');
     const token = frameUrl(frame).searchParams.get('hubBridgeToken');
     act(() => {
       window.dispatchEvent(new MessageEvent('message', {
@@ -161,19 +160,19 @@ describe('AiAgent OpenCode prototype host', () => {
     renderPage();
 
     expect(screen.queryByRole('button', { name: /Обновить/i })).not.toBeInTheDocument();
-    expect(screen.queryByText('AI-агент OpenCode')).not.toBeInTheDocument();
+    expect(screen.queryByRole('heading', { name: 'HUB Assistant' })).not.toBeInTheDocument();
   });
 
   it('rotates the frame token after a same-document iframe reload', () => {
     renderPage();
 
-    const firstFrame = screen.getByTitle('OpenCode GUI prototype');
+    const firstFrame = screen.getByTitle('HUB Assistant');
     const firstToken = frameUrl(firstFrame).searchParams.get('hubBridgeToken');
     fireEvent.load(firstFrame);
-    expect(frameUrl(screen.getByTitle('OpenCode GUI prototype')).searchParams.get('hubBridgeToken')).toBe(firstToken);
+    expect(frameUrl(screen.getByTitle('HUB Assistant')).searchParams.get('hubBridgeToken')).toBe(firstToken);
 
     fireEvent.load(firstFrame);
-    const secondToken = frameUrl(screen.getByTitle('OpenCode GUI prototype')).searchParams.get('hubBridgeToken');
+    const secondToken = frameUrl(screen.getByTitle('HUB Assistant')).searchParams.get('hubBridgeToken');
     expect(secondToken).toMatch(/^[0-9a-f]{32}$/);
     expect(secondToken).not.toBe(firstToken);
   });
@@ -182,7 +181,7 @@ describe('AiAgent OpenCode prototype host', () => {
     const host = installWebViewHost();
     renderPage();
 
-    const firstFrame = screen.getByTitle('OpenCode GUI prototype');
+    const firstFrame = screen.getByTitle('HUB Assistant');
     const firstToken = frameUrl(firstFrame).searchParams.get('hubBridgeToken');
     act(() => {
       window.dispatchEvent(new MessageEvent('message', {
@@ -207,7 +206,7 @@ describe('AiAgent OpenCode prototype host', () => {
       },
     ]);
 
-    const secondFrame = screen.getByTitle('OpenCode GUI prototype');
+    const secondFrame = screen.getByTitle('HUB Assistant');
     const secondToken = frameUrl(secondFrame).searchParams.get('hubBridgeToken');
     act(() => {
       window.dispatchEvent(new MessageEvent('message', {
@@ -233,7 +232,7 @@ describe('AiAgent OpenCode prototype host', () => {
     const host = installWebViewHost();
     const view = renderPage();
 
-    const firstFrame = screen.getByTitle('OpenCode GUI prototype');
+    const firstFrame = screen.getByTitle('HUB Assistant');
     const firstToken = frameUrl(firstFrame).searchParams.get('hubBridgeToken');
     act(() => {
       window.dispatchEvent(new MessageEvent('message', {
@@ -260,24 +259,24 @@ describe('AiAgent OpenCode prototype host', () => {
         instanceId: firstToken,
       }),
     ]);
-    expect(frameUrl(screen.getByTitle('OpenCode GUI prototype')).searchParams.get('hubBridgeToken')).not.toBe(firstToken);
+    expect(frameUrl(screen.getByTitle('HUB Assistant')).searchParams.get('hubBridgeToken')).not.toBe(firstToken);
   });
 
   it('does not embed the runtime when the authenticated user identity is unavailable', () => {
     authState.user = null;
     renderPage();
 
-    expect(screen.queryByTitle('OpenCode GUI prototype')).not.toBeInTheDocument();
-    expect(screen.getByText('OpenCode bridge недоступен')).toBeInTheDocument();
-    expect(screen.getByText(/Не удалось определить пользователя/i)).toBeInTheDocument();
+    expect(screen.queryByTitle('HUB Assistant')).not.toBeInTheDocument();
+    expect(screen.getByText('HUB Assistant недоступен')).toBeInTheDocument();
+    expect(screen.getByText(/Войдите в HUB/i)).toBeInTheDocument();
   });
 
   it('does not embed the runtime when the user has no numeric native binding id', () => {
     authState.user = { id: 'not-a-number', username: 'admin' };
     renderPage();
 
-    expect(screen.queryByTitle('OpenCode GUI prototype')).not.toBeInTheDocument();
-    expect(screen.getByText('OpenCode bridge недоступен')).toBeInTheDocument();
-    expect(screen.getByText(/валидного числового пользователя/i)).toBeInTheDocument();
+    expect(screen.queryByTitle('HUB Assistant')).not.toBeInTheDocument();
+    expect(screen.getByText('HUB Assistant недоступен')).toBeInTheDocument();
+    expect(screen.getByText(/Войдите повторно/i)).toBeInTheDocument();
   });
 });

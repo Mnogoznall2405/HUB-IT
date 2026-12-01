@@ -10,9 +10,9 @@ powershell -NoProfile -ExecutionPolicy Bypass -File desktop/opencode-gui/build-o
 
 Скрипт:
 
-1. проверяет upstream commit `fc31a485317970bcf6be7b431a9830aaef875731` (OpenCode `v2.4.2`);
+1. проверяет upstream commit `4e517ca4987fd57daffef1b47dd16c31c165b114` (OpenCode `v2.4.3`);
 2. экспортирует upstream в throwaway-копию `artifacts/opencode-gui/run-*/upstream` — сам upstream checkout не изменяется;
-3. применяет reviewed patches из `upstream-patches/v2.4.2/` и копирует additive package overlay из `upstream-package/v2.4.2/`;
+3. применяет перечисленные в манифесте патчи и копирует overlay; `v2.4.2` в пути обозначает исходную версию набора, а не текущий upstream;
 4. устанавливает зависимости Bun 1.4.4 (`--frozen-lockfile --ignore-scripts`);
 5. собирает только `packages/app/hub.html` через `packages/app/vite.hub.config.ts`;
 6. публикует generated static assets в `WEB-itinvent/frontend/public/opencode-gui/`.

@@ -1,0 +1,42 @@
+diff --git a/packages/app/src/new-session/view.tsx b/packages/app/src/new-session/view.tsx
+--- a/packages/app/src/new-session/view.tsx
++++ b/packages/app/src/new-session/view.tsx
+@@ -24,2 +24,3 @@
+ import type { useNewSessionLocationDialog } from "@/new-session/location/dialog"
++import { employeeLockdown } from "@/runtime/employee-lockdown"
+ import { useLanguage } from "@/runtime/i18n/language"
+@@ -103,17 +104,26 @@
+         <div class="absolute inset-x-0 top-[25.375%] flex justify-center px-6">
+           <div class={NEW_SESSION_CONTENT_WIDTH}>
+-            <NewSessionWordmark
+-              ref={setLogo}
+-              state={wordmark}
+-              onEvent={dispatchWordmark}
+-              play
+-              sound={settings.sounds.interfaceEnabled}
+-            />
++            <Show
++              when={employeeLockdown()}
++              fallback={
++                <NewSessionWordmark
++                  ref={setLogo}
++                  state={wordmark}
++                  onEvent={dispatchWordmark}
++                  play
++                  sound={settings.sounds.interfaceEnabled}
++                />
++              }
++            >
++              <h1 class="hub-assistant-brand">
++                <img src={`${import.meta.env.BASE_URL}hub-assistant.svg`} alt="" /> HUB Assistant
++              </h1>
++            </Show>
+             <div class="mt-8 flex flex-col gap-3">
+               <div data-slot="new-session-composer" class="flex flex-col gap-1">
+                 <div class="relative z-10">
+                   <Composer model={props.composer} />
+                 </div>
+-                <Show when={props.project.selected()}>
++                <Show when={!employeeLockdown() && props.project.selected()}>
+                   {(project) => (
+                     <NewSessionLocation

@@ -47,7 +47,7 @@ export const navigationItems = [
   }] : []),
   {
     path: '/ai-agent',
-    label: 'AI-агент OpenCode',
+    label: 'HUB Assistant',
     shortLabel: 'AI-агент',
     icon: <SmartToyOutlinedIcon />,
     permission: 'chat.ai.sandbox',
