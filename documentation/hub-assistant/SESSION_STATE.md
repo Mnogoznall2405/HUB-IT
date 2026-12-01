@@ -1,3 +1,26 @@
+## 2025-12-02 (4) — Этап 2 почти закрыт: оркестратор + kit-enforcement проверены end-to-end
+
+### Сделано и проверено (коммиты 8080278f, f88dd231)
+- `desktop/build-assistant-kit.ps1` — единый оркестратор комплекта: shim runtime (bun+pipe-shim+AgentTools) → GUI → штамповка kit id в OpenCodeKitIdentity + manifest → сборка Desktop → верификация kit id в скомпилированном бинарнике (#US heap UTF-16LE, оба выравнивания) → kit-provenance.json. Identity-файл восстанавливается в unstamped после компиляции.
+- End-to-end позитив: холодный запуск штампованного комплекта — handshake PASS.
+- End-to-end негатив: чужой kitId в манифесте → bind падает быстро с `artifact-kit-mismatch` + реальное сообщение (ожидаемый/фактический kit), connectedChunks=0 — до запуска агентного UI. Фронтенд маппит код на русскую диагностику «Комплект агента несовместим…».
+- OpenCodeKitCompatibilityException — выделенный тип; broker host ловит его ДО generic artifact-catch. xUnit Assert.Throws требует точного типа — тесты используют специальный тип.
+- 2399/2399 desktop-тестов PASS.
+- Патч 0009 chat-first: реактивный гейт `ctx.sdk.connection.status() !== "connected"` вместо слепого 2-сек polling — холодный старт больше не промахивается первой попыткой (контракт upstream: status — Accessor, реактивно перезапускает effect). Backoff для реальных ошибок location 2000→500мс. Коммит f88dd231, hash манифеста перештампован, git apply --check PASS.
+
+### Операционные заметки
+- Инцидент сборки: artifacts/opencode/build/opencode-upstream держал устаревший untracked pipe-shim.ts от старой ревизии патча → fwd/rev check оба fail → сборка останавливалась громко (правильно). Лечение: удаление leftover. Если повторится — проверять `git status` в upstream-клоне.
+- QA-цепочка обслуживается vite dev server (порт 15176) — изменения фронтенда подхватываются HMR автоматически, пересборка frontend не нужна для живой проверки баннера.
+- Документные библиотеки: ClosedXML + OpenXml + PdfPig внутри Hub.AgentTools.exe (single-file). OCR НЕ принят в сборку — Этап 4 не должен заявлять PASS для сканированных PDF.
+- GUI publish unit — WEB-itinvent/frontend/public/opencode-gui (не artifacts/opencode-gui).
+
+### В работе
+- Полная сборка комплекта без пропусков (shim+gui+desktop) — валидация воспроизводимости всей цепочки. После неё: холодный запуск + проверка latency чата (S1b в stage3-ui-verification.js) + негатив kit-mismatch на финальном бинарнике.
+
+### Следующее
+- Этап 3: матрица UI-сценариев — harness artifacts/shim-harness/stage3-ui-verification.js готов (S1 открытие, S1b latency, S2 отправка+стриминг, S3 продолжение, S4 новая сессия, S5 история, S6 отмена генерации; скриншоты в evidence/). Дополнить: повтор сообщения, MCP corporate/document вызовы, ошибки, восстановление после перезапуска.
+- Этап 4-6 по плану из раздела (2).
+
 ## 2025-12-02 (3) — Этап 2: kit-валидация внедрена (коммит 70b85032)
 
 СДЕЛАНО: манифест получил объект kit (kitId=kit-20251202-5bfa082e, hubitSha, protocols frame=1/pipe=2, dependencies). OpenCodeRuntimeArtifactSet несёт KitId. OpenCodeKitCompatibility.AssertCompatible: штампованный бинарник отвергает чужие/нештампованные артефакты; нештампованный dev-бинарник отвергается в production-layout, пропускается в dev/test. OpenCodeKitIdentity.ExpectedKitId='' — дефолт, оркестратор переписывает перед компиляцией. 8/8 тестов PASS. QA-цепочка не затронута (dev-путь, бинарник нештампован — пропуск).

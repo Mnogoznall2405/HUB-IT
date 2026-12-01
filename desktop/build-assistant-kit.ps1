@@ -28,6 +28,16 @@ param(
     [switch]$AllowDirty
 )
 
+# Windows PowerShell 5.1 turns native-command stderr (git fetch progress, dotnet warnings) into
+# terminating error records under ErrorActionPreference=Stop even when redirected, which kills
+# the child builds mid-flight. Re-invoke under pwsh 7 where that behavior is fixed.
+if ($PSVersionTable.PSVersion.Major -lt 7) {
+    $pwshExe = (Get-Command pwsh -ErrorAction SilentlyContinue).Source
+    if (-not $pwshExe) { throw "This build requires PowerShell 7 (pwsh); Windows PowerShell 5.1 cannot survive native stderr in child builds." }
+    & $pwshExe -NoProfile -ExecutionPolicy Bypass -File $PSCommandPath @PSBoundParameters
+    exit $LASTEXITCODE
+}
+
 $ErrorActionPreference = "Stop"
 $desktopRoot = $PSScriptRoot
 $repoRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot "..")).Path
@@ -37,6 +47,13 @@ $manifestPath = Join-Path $desktopRoot "opencode-shim\artifact-manifest.json"
 $identityPath = Join-Path $desktopRoot "Hub.Desktop\OpenCode\OpenCodeKitIdentity.cs"
 $artifactRoot = Join-Path $repoRoot "artifacts\opencode"
 $desktopProject = Join-Path $desktopRoot "Hub.Desktop\Hub.Desktop.csproj"
+
+# Child builds must run in a shell that survives native-command stderr: Windows PowerShell 5.1
+# turns it into terminating error records under ErrorActionPreference=Stop even with 2>$null,
+# while pwsh 7 does not. The original scripts were written and verified under pwsh.
+$shellExe = (Get-Command pwsh -ErrorAction SilentlyContinue).Source
+if (-not $shellExe) { $shellExe = (Get-Command powershell -ErrorAction SilentlyContinue).Source }
+Write-Host "Shell for child builds: $shellExe"
 
 if (-not (Test-Path -LiteralPath $DotnetExe -PathType Leaf)) { throw "dotnet SDK executable not found: $DotnetExe" }
 if (-not (Test-Path -LiteralPath $shimScript -PathType Leaf)) { throw "Shim build script not found: $shimScript" }
@@ -55,13 +72,13 @@ Write-Host "Build kit: $kitId (HUB-IT $hubitSha, configuration $Configuration)"
 
 if (-not $SkipShim) {
     Write-Host "==> Building OpenCode runtime (bun, pipe-shim, Hub.AgentTools)"
-    & powershell -NoProfile -ExecutionPolicy Bypass -File $shimScript -DotnetExe $DotnetExe | Out-Host
+    & $shellExe -NoProfile -ExecutionPolicy Bypass -File $shimScript -DotnetExe $DotnetExe | Out-Host
     if ($LASTEXITCODE -ne 0) { throw "Shim runtime build failed with exit code $LASTEXITCODE" }
 }
 
 if (-not $SkipGui) {
     Write-Host "==> Building OpenCode GUI artifact"
-    & powershell -NoProfile -ExecutionPolicy Bypass -File $guiScript | Out-Host
+    & $shellExe -NoProfile -ExecutionPolicy Bypass -File $guiScript | Out-Host
     if ($LASTEXITCODE -ne 0) { throw "GUI build failed with exit code $LASTEXITCODE" }
 }
 
