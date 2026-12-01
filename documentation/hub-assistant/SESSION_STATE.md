@@ -1,3 +1,29 @@
+## Состояние на 2026-12-01 (вечер) — SSE-канал: server.connected теряется внутри desktop-процесса
+
+**Ветка:** feat/oc-opencode-desktop-integration. Коммит ec0b4d7d (chat-first fix) зафиксирован.
+
+### Что установлено за эту сессию (всё проверено экспериментально)
+1. **Shim в production полностью здоров**: boot, «location services booted» за 250мс, MCP подключается, каталог (/api/agent,/api/provider,/api/model) отвечает за 100мс в harness. Зависания каталога НЕ СУЩЕСТВУЕТ — клиент его просто никогда не запрашивает.
+2. **Корень всего**: SSE-поток `/api/event`. Клиент (upstream connection.ts, connectTimeout=2000мс) ждёт первым событием ровно `server.connected`. Оно никогда не доходит до iframe — каждые 2с таймаут+cancel+retry (attempt 160+). Пока handshake не завершён, клиент не шлёт НИ ОДИН другой запрос (кроме health probe) — поэтому каталог «висит» и composer не отправляет.
+3. **Земная правда о байтах** (content-sniffer в shim, AppContainer workspace shim-debug.log): shim в production шлёт ИДЕАЛЬНЫЙ server.connected одной строкой с `\n\n`: `data: {"id":"evt_...","type":"server.connected","data":{"stream":"<uuid>"}}`. Сразу за ним `: heartbeat\n\n`.
+4. **Host-страница НИКОГДА не получает server.connected** (capture сырых chrome.webview message): приходит только responseStart + ОДИН responseData len=20 (heartbeat 14 байт). Desktop его не отправляет. Ошибок в desktop-логе нет.
+5. **Интеграционный тест проходит** тот же server.connected через broker+projection (ProductionHostComposition..., 7с). `OpenCodeApiResponseProjection.Decorate` применяется внутри broker для всех потоков — тест и production идут одним путём.
+6. Broker frame handling строго последователен, переупорядочивания нет. DesktopBridgeHost pump тривиален, ошибок не логирует.
+7. Не-стриминговые ответы (/api/info и др.) проходят полностью и корректно — значит транспорт в целом рабочий, потеря специфична для первого чанка SSE-потока.
+
+### Где потеря (сужено максимально)
+Между shim stdout и host-страницей, ВНУТРИ desktop-процесса, только в production-условиях. Кандидаты по приоритету:
+- (a) **OpenCodeSseEventProjector / PumpEventProjectionAsync** в production-тайминге: возможно первый чанк обрабатывается ДО старта чтения или проектор падает/фильтрует по-другому при реальной последовательности байт. Тест читает непрерывно с самого начала — в production цепочка потребления медленнее/другая.
+- (b) **DesktopBridgeHost.PumpOpenCodeResponseAsync**: асинхронный контекст, IsRequestCurrent, или WebView2 post первого сообщения.
+- (c) гипотеза backpressure/каналов опровергнута: heartbeat проходит по тому же пути.
+
+### Ключевые факты для продолжения
+- Первый чанк SSE теряется ТОЛЬКО для server.connected; heartbeat и не-стриминг ответы проходят.
+- shim-debug.log с content-sniffer'ом: `C:\Users\Администратор\AppData\Local\Packages\hubit.oc1.9b47b56b...\AC\workspace\shim-debug.log` (новый профиль на каждый рестарт — искать по LastWriteTime).
+- **ВАЖНО: shim-артефакт сейчас ИНСТРУМЕНТИРОВАН** (stderr-tee+frame+content sniffer), manifest hash C8B7143... size 19507942. Оригинал: 50AAF662... size 19504282. Обязательно восстановить перед финалом! Бэкап в instrumentation-скрипте.
+- Следующий шаг: логирование в DesktopBridgeHost.PumpOpenCodeResponseAsync (файл, каждый чанк: requestId+len) или в CreateEventProjectionStream output — точно локализует пункт (a) vs (b). Или: написать unit-тест проектора с ТОЧНОЙ production последовательностью байт (server.connected+heartbeat+mcp.status.changed chunks) и разными таймингами чтения.
+- Restart chain: `artifacts\shim-harness\restart-desktop.ps1`; CDP 127.0.0.1:19246; после навигации на /ai-agent shim bind происходит сам.
+
 
 ## Состояние на 2026-12-01 — финальная интеграция V3 в работе
 
@@ -64,3 +90,37 @@ OpenCode Go: base https://opencode.ai/zen/go/v1, модель deepseek-v4.1-flas
 - Подозрение №1: shape-рассогласование ответа location — сырой ответ `{"location":{"directory":…}}` — вложенность под ключом location; если SDK не разворачивает, directory=undefined. Подозрение №2: serverCtx не создаётся (health/machine). Подозрение №3: tabs.ready() false.
 - Важно: EmployeeChat эффект логирует в console.warn — читать через playwright `p.on("console")` фильтр hub-chatfirst.
 - QA harness: `C:\Project\opencode-artifacts\v3-qa\start_qa_env.py` — monkeypatch-паттерн запуска задокументирован в истории; shim копировать в `artifacts/opencode/runtime` перед запуском desktop.
+
+
+## Состояние на 2026-12-01 (вечер) — ЧАТ РАЗБЛОКИРОВАН, коммит ec0b4d7d
+
+### Разрешённая загадка пустого чата (Этап 1 — основная часть)
+
+Диагностика с инструментированным `window.__cf` показала точную развилку:
+- `tabs.ready()` — норма (становится true асинхронно);
+- контроллер сервера — жив (`ctx=true`, все ключи: data/sdk/sync/projects/...);
+- транспорт — полностью здоров: `/api/location` 200, responseStart/Data/End, валидное тело с project.canonical;
+- **прямой вызов `ctx.sdk.api.location.get()` — РАБОТАЕТ** (`directLoc:OK`);
+- **`sync.data.path` — вечно EMPTY**: solid-query `pathQuery` в opaque-origin iframe никогда не резолвится, хотя тот же API напрямую отвечает. Причина внутри query-слоя точно не установлена, но изолирована: не транспорт, не контракт, не projection, не mapping.
+
+**Исправление (коммит ec0b4d7d):** EmployeeChat резолвит directory через `ctx.sdk.api.location.get()` напрямую — тот же API upstream использует в `projects.add()`. Проверки готовности (tabs.ready, живой контроллер) сохранены. Добавлен retry через attempt-сигнал.
+
+**Подтверждено в реальном HUB Desktop WebView2:** draft открывается автоматически, URL `/new-session?draftId=...`, composer рендерится, кнопки вложений/отправки на местах. Скриншот: `v3-e2e-fc81eeaa/after-fix.png`.
+
+### Техника патчей (важно для продолжения)
+- Счётчики hunk в .patch при ручной правке сбиваются — надёжный путь: `git worktree add` чистого HEAD, `git apply --recount`, затем `git -c core.abbrev=10 diff` регенерирует канонический патч. Проверка: `git apply --check` на чистом дереве.
+- После правки патча обязательно обновить sha256+sizeBytes в `desktop/opencode-gui/artifact-manifest.json`.
+
+### НОВЫЙ БЛОКЕР (текущий фронт): catalog endpoints зависают
+- `/api/provider`, `/api/model`, `/api/agent` — нет даже responseStart, запросы висят.
+- Кнопка «Отправить» disabled: composer ждёт прогрева location (agents/models) — upstream machine.ts строка 64.
+- Симптом эскалации: после первого catalog-запроса зависает ВЕСЬ upstream server (даже /api/info) — похоже на wedge в event loop bun-процесса. Процесс opencode pid 50196 жёг 168s CPU.
+- Shim: `models.fetch=false` (models.dev не нужен), provider `hub` один из init-конфига, БД `:memory:` (поэтому /api/project пуст — by design).
+- Проекция catalog endpoints существует (OpenCodeApiResponseProjection) и не является причиной: зависание ДО ответа.
+- Внимание: bridge лимит 16 активных запросов — зонды без таймаута отмены могут исчерпать слоты (но перезагрузка iframe не лечит — значит wedge серверный).
+
+### Следующие шаги
+1. Поднять стенд заново (desktop restart), подтвердить что catalog-запрос wedge-ит сервер (причинность).
+2. Найти почему provider/agent/model висят в upstream 2.4.3 под shim (читать серверный код endpoints; возможно инициализация провайдера hub ждёт чего-то через brokeredFetch).
+3. Оставшиеся UI-огрехи: элемент «Новый проект» под composer, бейдж «OpenCode Acce...» слева внизу — скрыть в lockdown.
+4. Этапы 2-6 по плану пользователя (артефакты, полный UI-прогон, документы, безопасность, MSI).
