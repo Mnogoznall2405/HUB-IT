@@ -17,7 +17,9 @@ AiToolRegistry only.
 from __future__ import annotations
 
 import importlib
+import io
 import json
+import logging
 import os
 import sys
 from datetime import datetime, timedelta, timezone
@@ -367,6 +369,74 @@ def test_tools_call_result_includes_structured_content(mcp_runtime) -> None:
     result = response.json()["result"]
     assert isinstance(result.get("structuredContent"), dict)
     assert result["structuredContent"]["ok"] is True
+
+
+def test_tool_audit_records_reach_bridged_uvicorn_stream(mcp_runtime, monkeypatch) -> None:
+    """Regression for uvicorn configs that share one stream handler.
+
+    The access-noise filter must not raise that shared handler above INFO, and
+    the application bridge must attach both assistant audit loggers. The actual
+    MCP boundary executes one registry tool so both audit records are emitted.
+    """
+    import backend.main as backend_main
+
+    monkeypatch.setattr(backend_main, "SUPPRESS_NOISY_ACCESS_LOGS", True)
+    stream = io.StringIO()
+    handler = logging.StreamHandler(stream)
+    uvicorn_names = ("uvicorn", "uvicorn.error", "uvicorn.access")
+    audit_names = (
+        "backend.assistant_gateway.router",
+        "backend.assistant_gateway.mcp",
+        "backend.ai_chat.tools.registry",
+    )
+    names = uvicorn_names + audit_names
+    saved = {}
+    for name in names:
+        item = logging.getLogger(name)
+        saved[name] = (item.handlers[:], item.level, item.propagate, item.disabled, item.filters[:])
+
+    try:
+        for name in uvicorn_names:
+            item = logging.getLogger(name)
+            item.handlers = [handler]
+            item.setLevel(logging.INFO)
+            item.propagate = False
+            item.disabled = False
+            item.filters = []
+        for name in audit_names:
+            item = logging.getLogger(name)
+            item.handlers = []
+            item.setLevel(logging.NOTSET)
+            item.propagate = True
+            item.disabled = False
+            item.filters = []
+
+        backend_main._install_uvicorn_access_noise_filter()
+        backend_main._install_application_logger_bridge()
+        assert handler.level == logging.NOTSET
+
+        grant = _grant(mcp_runtime)
+        response = _call(
+            mcp_runtime,
+            grant,
+            _jsonrpc("tools/call", {"name": "hub_office_tasks_search", "arguments": {"due_state": "overdue"}}),
+        )
+        assert response.status_code == 200
+        assert response.json()["result"].get("isError") is not True
+
+        output = stream.getvalue()
+        assert "assistant_mcp_call" in output
+        assert "method=tools/call" in output
+        assert "ai_tool_call" in output
+    finally:
+        for name, (handlers, level, propagate, disabled, filters) in saved.items():
+            item = logging.getLogger(name)
+            item.handlers = handlers
+            item.setLevel(level)
+            item.propagate = propagate
+            item.disabled = disabled
+            item.filters = filters
+        handler.close()
 
 
 def test_tools_call_tasks_get_own_task(mcp_runtime) -> None:

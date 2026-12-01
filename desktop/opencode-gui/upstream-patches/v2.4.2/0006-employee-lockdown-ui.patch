@@ -34,7 +34,7 @@ index 04bd2ff..ba88f5d 100644
 +  })
  }
 diff --git a/packages/app/src/composer/editor/editor.tsx b/packages/app/src/composer/editor/editor.tsx
-index 45fc69a..06a553d 100644
+index 45fc69a..e5ec5b3 100644
 --- a/packages/app/src/composer/editor/editor.tsx
 +++ b/packages/app/src/composer/editor/editor.tsx
 @@ -49,6 +49,7 @@ import type {
@@ -45,18 +45,62 @@ index 45fc69a..06a553d 100644
  import { editorMatchesPrompt, getCursorPosition, isEditorDomBlank, isPromptInlineBlank } from "./dom"
  import {
    INITIAL_EDITOR_SYNC_STATE,
-@@ -499,7 +500,9 @@ export function ComposerEditor(props: ComposerEditorProps) {
+@@ -224,18 +225,20 @@ export function ComposerEditor(props: ComposerEditorProps) {
+ 
+   return (
+     <div class={`relative size-full flex flex-col gap-0 ${props.class ?? ""}`}>
+-      <input
+-        ref={props.controller.setFileInput}
+-        type="file"
+-        multiple
+-        class="hidden"
+-        onChange={(event) => {
+-          const list = event.currentTarget.files
+-
+-          if (list) props.controller.addAttachments(Array.from(list))
+-          event.currentTarget.value = ""
+-        }}
+-      />
++      {!employeeLockdown() && (
++        <input
++          ref={props.controller.setFileInput}
++          type="file"
++          multiple
++          class="hidden"
++          onChange={(event) => {
++            const list = event.currentTarget.files
++
++            if (list) props.controller.addAttachments(Array.from(list))
++            event.currentTarget.value = ""
++          }}
++        />
++      )}
+       <Show when={!view.draftOnly && isComposerPopoverOpen(state)}>
+         <ComposerEditorPopover
+           id={suggestionsID}
+@@ -470,8 +473,8 @@ export function ComposerEditor(props: ComposerEditorProps) {
+             >
+               <ComposerEditorAddMenu
+                 disabled={view.draftOnly || mode() === "shell"}
+-                title={i18n.t("ui.promptInput.add")}
+-                keybind={props.attachKeybind ?? ["Mod", "U"]}
++                title={employeeLockdown() ? i18n.t("ui.common.add") : i18n.t("ui.promptInput.add")}
++                keybind={employeeLockdown() ? undefined : (props.attachKeybind ?? ["Mod", "U"])}
+                 attachLabel={i18n.t("ui.promptInput.attachments")}
+                 attachShortcut={props.attachShortcut ?? "Mod+U"}
+                 commandsLabel={i18n.t("ui.promptInput.commands")}
+@@ -499,7 +502,9 @@ export function ComposerEditor(props: ComposerEditorProps) {
              style={buttons()}
            >
              <div ref={controlsContent} class="flex h-full w-max min-w-full items-center gap-0.5">
 -              <Show when={view.agent} keyed>
 +              {/* Employee lockdown renders no agent/model/variant/speed selectors: the corporate mediator pins one
-+                  agent and one model, so the strip leaves the attach menu and the submit actions only. */}
++                  agent and one model, so the strip leaves the context/command menu and the submit actions only. */}
 +              <Show when={!employeeLockdown() && view.agent} keyed>
                  {(control) => (
                    <ComposerEditorConfiguredSelect
                      fitMenuToOptions
-@@ -509,7 +512,7 @@ export function ComposerEditor(props: ComposerEditorProps) {
+@@ -509,7 +514,7 @@ export function ComposerEditor(props: ComposerEditorProps) {
                    />
                  )}
                </Show>
@@ -65,7 +109,34 @@ index 45fc69a..06a553d 100644
                  {props.modelControl}
                  <Show when={view.variant} keyed>
                    {(control) => (
-@@ -1056,9 +1059,11 @@ function ComposerEditorAddMenu(props: {
+@@ -1032,7 +1037,7 @@ function ComposerEditorAddMenu(props: {
+         <Menu.Trigger
+           {...focus.trigger}
+           as={IconButton}
+-          data-action="composer-attach"
++          data-action={employeeLockdown() ? "composer-add" : "composer-attach"}
+           type="button"
+           icon={<Icon name="plus" />}
+           variant="ghost-muted"
+@@ -1046,19 +1051,25 @@ function ComposerEditorAddMenu(props: {
+             class="[&_[data-slot=menu-v2-item-shortcut]]:w-5 [&_[data-slot=menu-v2-item-shortcut]]:justify-center"
+             style={{ "min-width": "180px" }}
+           >
+-            <Menu.Item onSelect={props.onAttach} shortcut={props.attachShortcut}>
+-              {props.attachLabel}
+-            </Menu.Item>
+-            <Menu.Separator />
++            {!employeeLockdown() && (
++              <>
++                <Menu.Item onSelect={props.onAttach} shortcut={props.attachShortcut}>
++                  {props.attachLabel}
++                </Menu.Item>
++                <Menu.Separator />
++              </>
++            )}
+             <Menu.Item onSelect={props.onCommands} shortcut="/">
+               {props.commandsLabel}
+             </Menu.Item>
              <Menu.Item onSelect={props.onContext} shortcut="@">
                {props.contextLabel}
              </Menu.Item>
@@ -80,7 +151,7 @@ index 45fc69a..06a553d 100644
            </Menu.Content>
          </Menu.Portal>
        </Menu>
-@@ -1685,16 +1690,19 @@ function ComposerEditorTouchBar(props: { controller: ComposerEditorModel; docked
+@@ -1685,16 +1696,19 @@ function ComposerEditorTouchBar(props: { controller: ComposerEditorModel; docked
            }
          >
            {(key) => (
@@ -111,9 +182,18 @@ index 45fc69a..06a553d 100644
          </For>
        </Show>
 diff --git a/packages/app/src/composer/model.ts b/packages/app/src/composer/model.ts
-index b694530..00dc602 100644
+index b694530..1f344ca 100644
 --- a/packages/app/src/composer/model.ts
 +++ b/packages/app/src/composer/model.ts
+@@ -8,7 +8,7 @@ import type { ComposerSuggestion } from "./types"
+ import { createComposerEditor, type ComposerEditorModel } from "./editor/interaction"
+ import { selectionFromLines, type SelectedLineRange, useFile } from "@/workspaces/files/model"
+ import { useComments } from "@/composer/comments"
+-import { useCommand } from "@/shell/commands/command"
++import { useCommand, type CommandOption } from "@/shell/commands/command"
+ import { useLanguage } from "@/runtime/i18n/language"
+ import { orderedSpeeds } from "@/providers/models/speed"
+ import { usePluginHost } from "@/runtime/plugin/host"
 @@ -28,6 +28,7 @@ import { createKnownServerSessions, createServerSessionEntries } from "@/shell/c
  import { rankSessionTitle } from "./session-match"
  import { useTabs } from "@/shell/tabs/tabs"
@@ -122,13 +202,80 @@ index b694530..00dc602 100644
  import { isAttachment } from "./prompt-parts"
  import { isCommentItem } from "./state"
  import type { PromptHistoryComment } from "./history/entry"
-@@ -649,7 +650,8 @@ export function createComposerModel(adapter: ComposerAdapter, options?: { queue?
+@@ -480,29 +481,32 @@ export function createComposerModel(adapter: ComposerAdapter, options?: { queue?
+ 
+       return () => command.trigger(selected.id, "slash")
+     },
+-    attachments: {
+-      picker: platform.openAttachmentPickerDialog,
+-      directory: () => sdk().directory,
+-      destination: useAttachmentDestination(adapter.controls),
+-      isDialogActive: () => !!dialog.active,
+-      duplicate: () => showToast({ title: language.t("prompt.toast.attachmentDuplicate.title") }),
+-      onUploadError: (error) =>
+-        showToast({
+-          variant: "error",
+-          title: language.t("prompt.toast.uploadFailed.title"),
+-          description: composerErrorMessage(language, error),
+-        }),
+-      onError: (error) =>
+-        showToast({
+-          variant: "error",
+-          title: language.t("common.requestFailed"),
+-          description: error instanceof Error ? error.message : String(error),
+-        }),
+-      readClipboardImage: platform.readClipboardImage,
+-      getPathForFile: platform.getPathForFile,
+-      onDragCancel: platform.onDragCancel,
+-      store: platform.draftStore?.putBlob,
+-    },
++    // Employee lockdown is text-only: no picker, paste/drop file capture, upload staging or path attachment.
++    attachments: employeeLockdown()
++      ? undefined
++      : {
++          picker: platform.openAttachmentPickerDialog,
++          directory: () => sdk().directory,
++          destination: useAttachmentDestination(adapter.controls),
++          isDialogActive: () => !!dialog.active,
++          duplicate: () => showToast({ title: language.t("prompt.toast.attachmentDuplicate.title") }),
++          onUploadError: (error) =>
++            showToast({
++              variant: "error",
++              title: language.t("prompt.toast.uploadFailed.title"),
++              description: composerErrorMessage(language, error),
++            }),
++          onError: (error) =>
++            showToast({
++              variant: "error",
++              title: language.t("common.requestFailed"),
++              description: error instanceof Error ? error.message : String(error),
++            }),
++          readClipboardImage: platform.readClipboardImage,
++          getPathForFile: platform.getPathForFile,
++          onDragCancel: platform.onDragCancel,
++          store: platform.draftStore?.putBlob,
++        },
+     view: {
+       placeholder,
+       get agent() {
+@@ -604,7 +608,7 @@ export function createComposerModel(adapter: ComposerAdapter, options?: { queue?
+ 
+   Object.defineProperty(controller, "model", { get: () => adapter.controls().model })
+ 
+-  command.register("composer-editor", () => [
++  command.register("composer-editor", () => ([
+     {
+       id: "file.attach",
+       title: language.t("prompt.action.attachFile"),
+@@ -649,7 +653,10 @@ export function createComposerModel(adapter: ComposerAdapter, options?: { queue?
          (event.key === "Escape" && (!!options?.queue?.editing() || mode() === "shell")),
        onSelect: () => void submission.stop(),
      },
 -  ])
-+    // Employee lockdown drops every prompt.mode.* command, shell mode included; file.attach and prompt.stop stay.
-+  ].filter((item) => !employeeLockdown() || !item.id.startsWith("prompt.mode.")))
++    // Employee lockdown drops shell-mode commands and file.attach; prompt.stop stays.
++  ] satisfies CommandOption[]).filter(
++    (item) => !employeeLockdown() || (!item.id.startsWith("prompt.mode.") && item.id !== "file.attach"),
++  ))
  
    // SAFETY: the `model` getter defined on the controller above completes `ComposerModel`.
    return controller as ComposerModel

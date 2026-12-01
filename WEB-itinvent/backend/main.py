@@ -131,16 +131,11 @@ def _install_uvicorn_access_noise_filter() -> None:
     access_logger.propagate = False
     if not any(isinstance(item, _UvicornAccessNoiseFilter) for item in access_logger.filters):
         access_logger.addFilter(_UvicornAccessNoiseFilter())
-    for handler in access_logger.handlers:
-        handler.setLevel(logging.CRITICAL + 1)
-        if not any(isinstance(item, _UvicornAccessNoiseFilter) for item in handler.filters):
-            handler.addFilter(_UvicornAccessNoiseFilter())
     error_logger = logging.getLogger("uvicorn.error")
     if not any(isinstance(item, _UvicornErrorNoiseFilter) for item in error_logger.filters):
         error_logger.addFilter(_UvicornErrorNoiseFilter())
-    for handler in error_logger.handlers:
-        if not any(isinstance(item, _UvicornErrorNoiseFilter) for item in handler.filters):
-            handler.addFilter(_UvicornErrorNoiseFilter())
+    # Uvicorn log configs may share one stream handler across uvicorn and application loggers.
+    # Suppression must stay logger-local; mutating that shared handler would silence unrelated INFO records.
 
 
 def _bridge_loggers(source_handlers: list[logging.Handler], logger_names: tuple[str, ...]) -> None:
@@ -169,6 +164,9 @@ def _install_application_logger_bridge() -> None:
     _bridge_loggers(error_handlers or list(logging.getLogger("uvicorn").handlers), (
         "backend.api.v1.my_files_office",
         "backend.services.my_files_collab_service",
+        "backend.assistant_gateway.router",
+        "backend.assistant_gateway.mcp",
+        "backend.ai_chat.tools.registry",
     ))
 
 
