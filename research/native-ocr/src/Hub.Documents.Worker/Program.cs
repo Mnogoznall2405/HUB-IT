@@ -44,6 +44,12 @@ internal static class Program
             var wordlists = GetArg(args, "--wordlists");
             var manifest = GetArg(args, "--manifest");
 
+            // force-killed workers cannot run finally handlers — stale temp dirs from
+            // previous crashed runs accumulate (observed in termination test). Reap dirs
+            // older than 2h at startup; a dir younger than that may belong to a live
+            // concurrent worker and must not be touched.
+            CleanupStaleTempDirs();
+
             var pdfPath = GetArg(args, "--pdf");
             var imagePath = GetArg(args, "--image");
             var inputPath = pdfPath.Length > 0 ? pdfPath : imagePath;
@@ -165,6 +171,30 @@ internal static class Program
         Console.WriteLine("done: 1 image");
         return 0;
     }
+
+    private static void CleanupStaleTempDirs()
+    {
+        try
+            {
+                var temp = Path.GetTempPath();
+                foreach (var dir in Directory.EnumerateDirectories(temp, "hubdocpdf-*"))
+                {
+                    try
+                    {
+                        if (Directory.GetLastWriteTimeUtc(dir) < DateTime.UtcNow.AddHours(-2))
+                            Directory.Delete(dir, recursive: true);
+                    }
+                    catch
+                    {
+                        // best effort — a locked or shared dir must never fail the run
+                    }
+                }
+            }
+            catch
+            {
+                // best effort
+            }
+        }
 
     private static string GetArg(string[] args, string name)
     {
