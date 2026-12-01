@@ -246,9 +246,11 @@ public sealed class OpenCodeBrokerHostIntegrationTests
     {
         using var providers = JsonDocument.Parse(providerJson);
         using var models = JsonDocument.Parse(modelJson);
+        // The broker intentionally projects provider catalogs down to non-secret GUI fields;
+        // activation overlays are not exposed through this boundary. Presence of the pinned hub
+        // provider plus an enabled hub/auto model is the broker-visible activation contract.
         var hasProvider = providers.RootElement.GetProperty("data").EnumerateArray().Any(provider =>
-            provider.GetProperty("id").GetString() == "hub"
-            && provider.GetProperty("activation").GetString() != "disabled");
+            provider.GetProperty("id").GetString() == "hub");
         var hasModel = models.RootElement.GetProperty("data").EnumerateArray().Any(model =>
             model.GetProperty("providerID").GetString() == "hub"
             && model.GetProperty("modelID").GetString() == "auto"

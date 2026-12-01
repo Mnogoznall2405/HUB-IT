@@ -34,6 +34,34 @@ public sealed class OpenCodeAssistantRuntimeTests
     }
 
     [Fact]
+    public async Task McpRulePermitsConditionalProtocolAndSessionHeadersWithoutExposingTheGrant()
+    {
+        var runtime = OpenCodeAssistantRuntimeFactory.Create(
+            new Uri("https://hub.corp.example"),
+            new OpenCodeAssistantGrantEvidence(
+                "hubag1.claims.signature",
+                "2099-01-01T00:00:00Z",
+                "auto",
+                ["auto"]));
+        var uri = new Uri("https://hub.corp.example/api/v1/assistant/mcp");
+
+        var decision = await runtime.EgressPolicy.EvaluateAsync(new OpenCodeEgressRequestMetadata(
+            "POST",
+            uri,
+            [
+                new KeyValuePair<string, string>("content-type", "application/json"),
+                new KeyValuePair<string, string>("accept", "application/json, text/event-stream"),
+                new KeyValuePair<string, string>("mcp-protocol-version", "2025-06-18"),
+                new KeyValuePair<string, string>("mcp-session-id", "stateful-server-session"),
+            ]));
+
+        Assert.True(decision.IsAllowed);
+        Assert.NotNull(decision.Permit);
+        Assert.Equal("Bearer hubag1.claims.signature", decision.Permit.InjectedHeaders["authorization"]);
+        Assert.DoesNotContain(decision.Permit.InjectedHeaders, header => string.Equals(header.Key, "mcp-session-id", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
     public void GeneratedConfigIsExplicitStockLockdownWithoutMergeDependentFields()
     {
         var runtime = OpenCodeAssistantRuntimeFactory.Create(

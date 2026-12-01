@@ -94,8 +94,11 @@ public static class OpenCodeAssistantRuntimeFactory
             InjectedHeaderSource = headerSource,
         };
         // The corporate MCP endpoint is a second exact-URI egress rule. The streamable-HTTP transport
-        // sends accept/content-type plus the MCP protocol-version header; the grant bearer is injected
-        // host-side exactly as for the LLM gateway, so the sandbox never possesses a credential.
+        // sends accept/content-type plus MCP protocol headers. mcp-session-id is conditional in the
+        // client (only after a stateful server mints it); our endpoint is stateless today, but allowing
+        // the header keeps the exact egress contract aligned with the pinned SDK without weakening URI,
+        // method, body or credential injection restrictions. The grant bearer is injected host-side
+        // exactly as for the LLM gateway, so the sandbox never possesses a credential.
         var mcpEgressRule = new OpenCodeEgressRule
         {
             Scheme = trustedBaseUri.Scheme,
@@ -104,7 +107,7 @@ public static class OpenCodeAssistantRuntimeFactory
             Methods = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "POST" },
             ExactPaths = new HashSet<string>(StringComparer.Ordinal) { mcpPath },
             ExactQuery = string.Empty,
-            AllowedRequestHeaders = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "content-type", "accept", "user-agent", "mcp-protocol-version" },
+            AllowedRequestHeaders = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "content-type", "accept", "user-agent", "mcp-protocol-version", "mcp-session-id" },
             NetworkScope = OpenCodeEgressNetworkScope.PrivateNetworkAllowed,
             MaxRequestBodyBytes = 256 * 1024,
             MaxResponseBodyBytes = 32L * 1024 * 1024,

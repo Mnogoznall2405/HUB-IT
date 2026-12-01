@@ -328,29 +328,86 @@ public sealed partial class OpenCodePipeBrokerProcessTests
         }
 
         var artifacts = OpenCodeShimTestArtifacts.Resolve();
+        using var llm = new MockOpenAiServer();
         using var harness = StartIsolatedShimHarness(artifacts, useProjectDirectory: true);
         try
         {
+            var policy = new ExactUriEgressPolicy([
+                new OpenCodeEgressRule
+                {
+                    Scheme = "http",
+                    Host = "127.0.0.1",
+                    Port = llm.Port,
+                    Methods = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "POST" },
+                    ExactPaths = new HashSet<string>(StringComparer.Ordinal) { "/v1/chat/completions" },
+                    ExactQuery = string.Empty,
+                    AllowedRequestHeaders = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+                    {
+                        "content-type",
+                        "accept",
+                        "user-agent",
+                    },
+                    NetworkScope = OpenCodeEgressNetworkScope.PrivateNetworkAllowed,
+                    MaxRequestBodyBytes = 1024 * 1024,
+                    MaxResponseBodyBytes = 1024 * 1024,
+                    TotalTimeout = TimeSpan.FromSeconds(30),
+                    InjectedHeaders = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase),
+                },
+            ]);
             using var handler = new OpenCodeEgressHttpMessageHandler();
-            await using var broker = harness.CreateBroker(new ExactUriEgressPolicy([]), handler, CreateHubTestConfigJson(18742, includeDocsMcp: true));
+            await using var broker = harness.CreateBroker(policy, handler, CreateHubTestConfigJson(llm.Port, includeDocsMcp: true));
             await broker.StartAsync().WaitAsync(TimeSpan.FromSeconds(15));
 
-            var listBody = string.Empty;
-            var deadline = DateTime.UtcNow.AddSeconds(18);
-            while ((!harness.Pipes.GetErrorOutput().Contains("mcp-spawn allow:", StringComparison.Ordinal) || !listBody.Contains("connected", StringComparison.Ordinal)) && DateTime.UtcNow < deadline)
+            var createBody = Encoding.UTF8.GetBytes("{}");
+            await using var createStream = await broker.StartApiRequestAsync(new OpenCodeApiRequestMetadata(
+                "POST",
+                "/api/session",
+                [new KeyValuePair<string, string>("content-type", "application/json")],
+                createBody)).AsTask().WaitAsync(TimeSpan.FromSeconds(10));
+            var createdBody = await ReadResponseBody(createStream);
+            using var createdDocument = JsonDocument.Parse(createdBody);
+            var sessionId = createdDocument.RootElement.GetProperty("data").GetProperty("id").GetString();
+            Assert.False(string.IsNullOrWhiteSpace(sessionId));
+
+            var promptBody = Encoding.UTF8.GetBytes("{\"text\":\"ping\"}");
+            await using var promptStream = await broker.StartApiRequestAsync(new OpenCodeApiRequestMetadata(
+                "POST",
+                $"/api/session/{sessionId}/prompt",
+                [new KeyValuePair<string, string>("content-type", "application/json")],
+                promptBody)).AsTask().WaitAsync(TimeSpan.FromSeconds(10));
+            _ = await ReadResponseBody(promptStream);
+            await llm.FirstChatRequest.Task.WaitAsync(TimeSpan.FromSeconds(20));
+            await using var firstWaitStream = await broker.StartApiRequestAsync(new OpenCodeApiRequestMetadata(
+                "POST",
+                $"/api/experimental/session/{sessionId}/wait",
+                [])).AsTask().WaitAsync(TimeSpan.FromSeconds(10));
+            _ = await ReadResponseBody(firstWaitStream);
+            Assert.Equal(204, (await firstWaitStream.ResponseStart).Status);
+
+            // The first turn can race the cold start of the self-contained .NET MCP child: OpenCode's
+            // startup grace is deliberately short, while connection setup continues in the background.
+            // A second turn is the stable observable point at which tools/list must already have reached
+            // the model catalog. This still exercises the real Bun→dotnet spawn inside the AppContainer.
+            await using var secondPromptStream = await broker.StartApiRequestAsync(new OpenCodeApiRequestMetadata(
+                "POST",
+                $"/api/session/{sessionId}/prompt",
+                [new KeyValuePair<string, string>("content-type", "application/json")],
+                promptBody)).AsTask().WaitAsync(TimeSpan.FromSeconds(10));
+            _ = await ReadResponseBody(secondPromptStream);
+
+            var deadline = DateTime.UtcNow.AddSeconds(20);
+            while ((!harness.Pipes.GetErrorOutput().Contains("mcp-spawn allow:", StringComparison.Ordinal)
+                    || !llm.ChatRequests.Any(request => request.Contains("create_xlsx", StringComparison.Ordinal)))
+                && DateTime.UtcNow < deadline)
             {
-                await using var listStream = await broker.StartApiRequestAsync(new OpenCodeApiRequestMetadata("GET", "/api/mcp", [])).AsTask().WaitAsync(TimeSpan.FromSeconds(10));
-                listBody = Encoding.UTF8.GetString(await ReadResponseBody(listStream));
-                Assert.Equal(200, (await listStream.ResponseStart).Status);
-                if (harness.Pipes.GetErrorOutput().Contains("mcp-spawn allow:", StringComparison.Ordinal) && listBody.Contains("connected", StringComparison.Ordinal)) break;
-                await Task.Delay(500);
+                await Task.Delay(200);
             }
 
             var stderr = harness.Pipes.GetErrorOutput();
-            Assert.True(stderr.Contains("mcp-spawn allow:", StringComparison.Ordinal), "No pinned spawn audit. mcp=" + listBody + " stderr=" + stderr);
+            var modelRequests = string.Join("\n---\n", llm.ChatRequests);
+            Assert.True(stderr.Contains("mcp-spawn allow:", StringComparison.Ordinal), "No pinned spawn audit. stderr=" + stderr + " requests=" + modelRequests);
             Assert.Contains("Hub.AgentTools.exe", stderr, StringComparison.Ordinal);
-            Assert.Contains("docs", listBody, StringComparison.Ordinal);
-            Assert.Contains("connected", listBody, StringComparison.Ordinal);
+            Assert.True(modelRequests.Contains("create_xlsx", StringComparison.Ordinal), "No model request exposed the docs create_xlsx tool; tools/list did not reach the model catalog. requests=" + modelRequests + " stderr=" + stderr);
 
             await broker.ShutdownAsync().WaitAsync(TimeSpan.FromSeconds(10));
             Assert.True(await harness.Process.WaitForExitAsync(TimeSpan.FromSeconds(8)), "The shim did not exit after Shutdown. stderr=" + harness.Pipes.GetErrorOutput());

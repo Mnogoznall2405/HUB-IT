@@ -29,6 +29,7 @@ public sealed class OpenCodeAgentToolsAppContainerTests
             var environment = container.CreateBaseEnvironment().ToDictionary(x => x.Key, x => x.Value, StringComparer.OrdinalIgnoreCase);
             environment["HOME"] = container.WorkspacePath;
             environment["USERPROFILE"] = container.WorkspacePath;
+            environment["HUB_AGENTTOOLS_DEBUG_PARSE_ERRORS"] = "1";
             pipes = new IsolatedProcessPipeSet();
             process = IsolatedProcess.Start(new IsolatedProcessLaunchOptions
             {
@@ -54,6 +55,28 @@ public sealed class OpenCodeAgentToolsAppContainerTests
             var names = list.RootElement.GetProperty("result").GetProperty("tools").EnumerateArray().Select(x => x.GetProperty("name").GetString()).ToHashSet(StringComparer.Ordinal);
             Assert.Equal(6, names.Count);
             foreach (var expected in new[] { "read_document", "read_pages", "extract_tables", "validate_artifact", "create_docx", "create_xlsx" }) Assert.Contains(expected, names);
+
+            await WriteJsonLine(writer, new
+            {
+                jsonrpc = "2.0",
+                id = 3,
+                method = "tools/call",
+                @params = new
+                {
+                    name = "create_xlsx",
+                    arguments = new
+                    {
+                        path = "output/probe.xlsx",
+                        sheetName = "Sheet1",
+                        rows = new[] { new[] { "a" }, new[] { "1" } },
+                        hasHeader = true,
+                    },
+                },
+            });
+            var create = await ReadJsonLine(reader, 3);
+            var structured = create.RootElement.GetProperty("result").GetProperty("structuredContent");
+            Assert.True(structured.GetProperty("valid").GetBoolean(), "create_xlsx validation failed inside the standard AppContainer: " + create.RootElement.GetRawText());
+            Assert.True(structured.GetProperty("reopenedOk").GetBoolean(), "create_xlsx did not reopen inside the standard AppContainer: " + create.RootElement.GetRawText());
             pipes.InputWriter.Dispose();
             Assert.True(await process.WaitForExitAsync(TimeSpan.FromSeconds(8)), "AgentTools did not exit after stdin closed. stderr=" + pipes.GetErrorOutput());
         }

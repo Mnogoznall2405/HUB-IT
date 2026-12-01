@@ -394,10 +394,13 @@ public sealed class DocumentToolService
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
+            var diagnostic = string.Equals(Environment.GetEnvironmentVariable("HUB_AGENTTOOLS_DEBUG_PARSE_ERRORS"), "1", StringComparison.Ordinal)
+                ? exception.ToString()
+                : exception.GetType().Name + ": document could not be parsed.";
             errors.Add(new ArtifactValidationError(
                 "parse_failed",
                 payload.RelativePath,
-                exception.GetType().Name + ": document could not be parsed."));
+                LimitValidationText(diagnostic, 1024)));
         }
 
         return new ValidateArtifactResult(
@@ -775,7 +778,15 @@ public sealed class DocumentToolService
 
         public MemoryStream OpenBytes()
         {
-            return new MemoryStream(Bytes, writable: false);
+            // DocumentFormat.OpenXml enables a writeable in-memory backing stream even for read-only
+            // package inspection. A non-writable MemoryStream makes it fall back to Path.GetTempFileName(),
+            // whose host-shaped absolute path is not valid inside a standard Windows AppContainer. The
+            // payload is already fully memory-resident and bounded, so provide writable memory without
+            // ever exposing a mutable file path.
+            var stream = new MemoryStream(Bytes.Length);
+            stream.Write(Bytes, 0, Bytes.Length);
+            stream.Position = 0;
+            return stream;
         }
     }
 
@@ -1298,6 +1309,11 @@ public sealed class DocumentToolService
         {
             AutoSave = false,
             MaxCharactersInPart = MaxOpenXmlTextCharacters,
+            // OpenXML 3.x otherwise enables its URI-handling writeable-stream feature even for
+            // read-only streams, which requires Path.GetTempFileName(). Standard AppContainer path
+            // redirection makes that host-shaped temp path invalid. The 2.20 compatibility behavior
+            // is sufficient for bounded read-only parsing and avoids any temp-file dependency.
+            CompatibilityLevel = CompatibilityLevel.Version_2_20,
         };
     }
 

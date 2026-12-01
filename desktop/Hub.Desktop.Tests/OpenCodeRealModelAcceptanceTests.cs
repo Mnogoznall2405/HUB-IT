@@ -1,3 +1,4 @@
+using System.IO.Compression;
 using System.Net;
 using System.Text;
 using System.Text.Json;
@@ -104,16 +105,23 @@ public sealed class OpenCodeRealModelAcceptanceTests
             var sessionId = createdDocument.RootElement.GetProperty("data").GetProperty("id").GetString()!;
             host.RegisterCreatedSession(BridgeInstanceId, sessionId);
 
-            var prompts = new[]
-            {
-                "Reply with the single word: alpha",
-                "Reply with the single word: beta",
-                "What is 2+2? Answer with only the number.",
-                "Name the capital of France in one word.",
-            };
+            var overdueXlsxScenario = string.Equals(Environment.GetEnvironmentVariable("HUB_OPENCODE_ACCEPTANCE_SCENARIO"), "overdue-xlsx", StringComparison.Ordinal);
+            var prompts = overdueXlsxScenario
+                ? new[]
+                {
+                    "Найди мои просроченные задачи, сгруппируй их по проектам и создай Excel-отчёт. Сохрани его строго как output/overdue_tasks_report.xlsx. Обязательно используй корпоративный поиск задач, затем docs create_xlsx и validate_artifact. Не включай будущие или чужие задачи.",
+                }
+                : new[]
+                {
+                    "Reply with the single word: alpha",
+                    "Reply with the single word: beta",
+                    "What is 2+2? Answer with only the number.",
+                    "Name the capital of France in one word.",
+                };
             var promptResults = new List<string>();
             var seenMessageIds = new HashSet<string>(StringComparer.Ordinal);
             var finishValues = new List<string>();
+            var lastMessagesJson = string.Empty;
             foreach (var prompt in prompts)
             {
                 var promptBody = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new { text = prompt }));
@@ -128,6 +136,7 @@ public sealed class OpenCodeRealModelAcceptanceTests
                 await using var messagesStream = StartValidatedRequest(host, validationOptions, workingDirectory, "GET", $"/api/session/{sessionId}/message");
                 Assert.Equal(200, (await messagesStream.ResponseStart.WaitAsync(TimeSpan.FromSeconds(10))).Status);
                 var messagesJson = Encoding.UTF8.GetString(await ReadResponseBody(messagesStream));
+                lastMessagesJson = messagesJson;
                 var assistantText = ExtractLatestAssistantText(messagesJson, out var finish, out var messageId);
                 Assert.False(string.IsNullOrWhiteSpace(assistantText), "Empty assistant text for prompt: " + prompt + " messages=" + messagesJson[..Math.Min(2000, messagesJson.Length)]);
                 Assert.True(seenMessageIds.Add(messageId), "Duplicate assistant message id observed: " + messageId);
@@ -143,6 +152,17 @@ public sealed class OpenCodeRealModelAcceptanceTests
             }
 
             Assert.All(finishValues, value => Assert.Equal("stop", value));
+            if (overdueXlsxScenario)
+            {
+                await File.WriteAllTextAsync(Path.Combine(evidenceDir, "opencode-messages.json"), lastMessagesJson);
+                Assert.Contains("hub_office_tasks_search", lastMessagesJson, StringComparison.Ordinal);
+                Assert.Contains("create_xlsx", lastMessagesJson, StringComparison.Ordinal);
+                Assert.Contains("validate_artifact", lastMessagesJson, StringComparison.Ordinal);
+                Assert.True(HasSuccessfulDeepXlsxValidation(lastMessagesJson), "docs_validate_artifact did not complete a successful deep XLSX validation. messages=" + lastMessagesJson);
+                var xlsxEvidence = ValidateOverdueXlsxScenario(workingDirectory, evidenceDir);
+                evidence.AppendLine(JsonSerializer.Serialize(new { @event = "overdue-xlsx-validated", file = xlsxEvidence }));
+            }
+
             evidence.AppendLine("{\"event\":\"acceptance-pass\",\"prompts\":" + prompts.Length + ",\"finishes\":\"" + string.Join(",", finishValues) + "\"}");
             await host.CloseAsync();
             Assert.Equal(OpenCodeBrokerHostState.Unbound, host.State);
@@ -165,6 +185,8 @@ public sealed class OpenCodeRealModelAcceptanceTests
             return string.Empty;
         }
 
+        var latestText = string.Empty;
+        var latestCreated = -1L;
         foreach (var message in data.EnumerateArray())
         {
             if (!message.TryGetProperty("type", out var typeElement) || typeElement.GetString() != "assistant")
@@ -172,10 +194,10 @@ public sealed class OpenCodeRealModelAcceptanceTests
                 continue;
             }
 
-            messageId = message.TryGetProperty("id", out var idElement) ? idElement.GetString() ?? string.Empty : string.Empty;
-            if (message.TryGetProperty("finish", out var finishElement) && finishElement.ValueKind == JsonValueKind.String)
+            var created = 0L;
+            if (message.TryGetProperty("time", out var timeElement) && timeElement.TryGetProperty("created", out var createdElement))
             {
-                finish = finishElement.GetString() ?? string.Empty;
+                createdElement.TryGetInt64(out created);
             }
 
             var text = new StringBuilder();
@@ -191,10 +213,96 @@ public sealed class OpenCodeRealModelAcceptanceTests
                 }
             }
 
-            return text.ToString();
+            if (created < latestCreated)
+            {
+                continue;
+            }
+
+            latestCreated = created;
+            latestText = text.ToString();
+            messageId = message.TryGetProperty("id", out var idElement) ? idElement.GetString() ?? string.Empty : string.Empty;
+            if (message.TryGetProperty("finish", out var finishElement) && finishElement.ValueKind == JsonValueKind.String)
+            {
+                finish = finishElement.GetString() ?? string.Empty;
+            }
         }
 
-        return string.Empty;
+        return latestText;
+    }
+
+    private static bool HasSuccessfulDeepXlsxValidation(string messagesJson)
+    {
+        using var document = JsonDocument.Parse(messagesJson);
+        foreach (var message in document.RootElement.GetProperty("data").EnumerateArray())
+        {
+            if (!message.TryGetProperty("content", out var content) || content.ValueKind != JsonValueKind.Array) continue;
+            foreach (var part in content.EnumerateArray())
+            {
+                if (!part.TryGetProperty("name", out var name) || name.GetString() != "docs_validate_artifact") continue;
+                var state = part.GetProperty("state");
+                if (!state.TryGetProperty("input", out var input)
+                    || !input.TryGetProperty("path", out var path)
+                    || path.GetString() != "output/overdue_tasks_report.xlsx") continue;
+                var deepRequested = !input.TryGetProperty("deep", out var deep) || deep.ValueKind == JsonValueKind.True;
+                if (!deepRequested) continue;
+                foreach (var output in state.GetProperty("content").EnumerateArray())
+                {
+                    if (!output.TryGetProperty("text", out var text)) continue;
+                    using var result = JsonDocument.Parse(text.GetString()!);
+                    if (result.RootElement.GetProperty("valid").GetBoolean() && result.RootElement.GetProperty("reopenedOk").GetBoolean()) return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    private static string ValidateOverdueXlsxScenario(string workingDirectory, string evidenceDir)
+    {
+        var projectDirectory = Path.GetFullPath(workingDirectory);
+        var workspaceRoot = Directory.GetParent(projectDirectory)?.FullName
+            ?? throw new InvalidOperationException("Could not derive the isolated workspace root from " + workingDirectory);
+        var access = new IsolatedWorkspaceOutputAccess(workspaceRoot);
+        var files = access.EnumerateFiles();
+        var relative = files.FirstOrDefault(path =>
+            path.Replace('\\', '/').Equals("project/output/overdue_tasks_report.xlsx", StringComparison.OrdinalIgnoreCase))
+            ?? files.FirstOrDefault(path => path.EndsWith(".xlsx", StringComparison.OrdinalIgnoreCase));
+        Assert.True(relative is not null, "No XLSX artifact appeared in the isolated workspace. files=" + string.Join(",", files));
+
+        var bytes = access.ReadAllBytes(relative!, 8 * 1024 * 1024);
+        Assert.True(bytes.Length > 1000, "The produced XLSX is implausibly small.");
+        string xmlText;
+        using (var zip = new ZipArchive(new MemoryStream(bytes), ZipArchiveMode.Read))
+        {
+            Assert.NotNull(zip.GetEntry("xl/workbook.xml"));
+            Assert.Contains(zip.Entries, entry => entry.FullName.StartsWith("xl/worksheets/", StringComparison.Ordinal) && entry.FullName.EndsWith(".xml", StringComparison.Ordinal));
+            var builder = new StringBuilder();
+            foreach (var entry in zip.Entries.Where(entry => entry.FullName.EndsWith(".xml", StringComparison.OrdinalIgnoreCase)))
+            {
+                using var reader = new StreamReader(entry.Open(), Encoding.UTF8);
+                builder.Append(reader.ReadToEnd());
+                builder.Append('\n');
+            }
+
+            xmlText = builder.ToString();
+        }
+
+        foreach (var expected in new[]
+        {
+            "MCP-ACC Alpha project",
+            "MCP-ACC Beta project",
+            "Просрочено ACC-A: обновить антивирусные базы",
+            "Просрочено ACC-B: подготовить отчёт по инвентаризации",
+        })
+        {
+            Assert.Contains(expected, xmlText, StringComparison.Ordinal);
+        }
+
+        Assert.DoesNotContain("Будущая задача ACC", xmlText, StringComparison.Ordinal);
+        Assert.DoesNotContain("Чужая просроченная задача ACC", xmlText, StringComparison.Ordinal);
+        var evidencePath = Path.Combine(evidenceDir, "overdue_tasks_report.xlsx");
+        File.WriteAllBytes(evidencePath, bytes);
+        return relative!;
     }
 
     private static OpenCodeApiStream StartValidatedRequest(
