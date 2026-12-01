@@ -1,3 +1,9 @@
+## 2025-12-02 (3) — Этап 2: kit-валидация внедрена (коммит 70b85032)
+
+СДЕЛАНО: манифест получил объект kit (kitId=kit-20251202-5bfa082e, hubitSha, protocols frame=1/pipe=2, dependencies). OpenCodeRuntimeArtifactSet несёт KitId. OpenCodeKitCompatibility.AssertCompatible: штампованный бинарник отвергает чужие/нештампованные артефакты; нештампованный dev-бинарник отвергается в production-layout, пропускается в dev/test. OpenCodeKitIdentity.ExpectedKitId='' — дефолт, оркестратор переписывает перед компиляцией. 8/8 тестов PASS. QA-цепочка не затронута (dev-путь, бинарник нештампован — пропуск).
+
+СЛЕДУЮЩИЙ ШАГ (немедленно): оркестратор build-assistant-kit.ps1 в desktop/opencode-shim — цепочка: build-opencode-shim.ps1 + build-opencode-gui.ps1 + сборка Hub.AgentTools + штамповка OpenCodeKitIdentity.ExpectedKitId новым kit id + обновление kit в artifact-manifest.json + сборка Desktop PerfBench/Release. Затем end-to-end проверка: штампованный комплект → QA cold-start PASS; подмена артефактов чужим kit → bind fail с диагностикой. Далее Этапы 3-6 по плану из раздела (2) ниже.
+
 ## 2025-12-02 (2) — Этап 1 закрыт полностью; Этап 2 начат (баннер исправлен)
 
 ### Подтверждение полного критерия приёмки Этапа 1
