@@ -71,12 +71,6 @@
           "Microsoft.ML.OnnxRuntime.Managed": "1.31.1"
         }
       },
-      "Microsoft.NET.ILLink.Tasks": {
-        "type": "Direct",
-        "requested": "[8.0.33, )",
-        "resolved": "8.0.33",
-        "contentHash": "dG9SM/0/zOTIE1UvSrveD1iDyEJjThqPqSnreExgqQWSoGWvze0esDi0faRk3C44IO1kqCeEX6AeCxWmBOppfw=="
-      },
       "ZXing.Net": {
         "type": "Direct",
         "requested": "[0.16.11, )",
