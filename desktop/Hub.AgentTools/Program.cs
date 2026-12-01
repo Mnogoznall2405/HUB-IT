@@ -15,7 +15,18 @@ if (string.IsNullOrWhiteSpace(workspacePath))
 AgentWorkspace workspace;
 try
 {
-    workspace = new AgentWorkspace(workspacePath);
+    var launchDirectory = Path.GetFullPath(Directory.GetCurrentDirectory());
+    var fullWorkspacePath = Path.GetFullPath(workspacePath, launchDirectory);
+    var relativeToLaunchDirectory = Path.GetRelativePath(launchDirectory, fullWorkspacePath);
+    if (Path.IsPathRooted(relativeToLaunchDirectory)
+        || relativeToLaunchDirectory == ".."
+        || relativeToLaunchDirectory.StartsWith("../", StringComparison.Ordinal)
+        || relativeToLaunchDirectory.StartsWith("..\\", StringComparison.Ordinal))
+    {
+        throw new WorkspaceAccessException("Workspace must be the launch directory or one of its descendants.");
+    }
+
+    workspace = new AgentWorkspace(fullWorkspacePath);
 }
 catch (Exception exception)
 {

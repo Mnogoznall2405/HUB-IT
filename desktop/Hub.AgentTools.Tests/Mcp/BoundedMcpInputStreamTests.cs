@@ -80,9 +80,10 @@ public sealed class BoundedMcpInputStreamTests
             RedirectStandardInput = true,
             RedirectStandardOutput = true,
             RedirectStandardError = true,
+            WorkingDirectory = fixture.RootPath,
         };
         process.StartInfo.ArgumentList.Add("--workspace");
-        process.StartInfo.ArgumentList.Add(fixture.RootPath);
+        process.StartInfo.ArgumentList.Add(".");
         Assert.True(process.Start());
         var initializeResponseObserved = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var stdoutTask = Task.Run(async () =>
