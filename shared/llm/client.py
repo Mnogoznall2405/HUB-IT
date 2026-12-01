@@ -476,6 +476,13 @@ class OpenRouterClient:
         return payload if isinstance(payload, dict) else {"data": payload}
 
     def _resolve_api_key(self) -> str:
+        # OpenCode Go uses a deployment-specific key that never belongs to the shared RouterAI
+        # chain; it is read from the process environment only (injected by the service host from
+        # the deployment secret store) and takes effect solely when the gateway targets opencode.ai.
+        if urlparse(self._resolve_base_url()).hostname == "opencode.ai":
+            opencode_key = str(read_env("OPENCODE_GO_API_KEY") or "").strip()
+            if opencode_key:
+                return opencode_key
         return str(
             read_env("ROUTERAI_API_KEY")
             or read_env("OPENROUTER_API_KEY")

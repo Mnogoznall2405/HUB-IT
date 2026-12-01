@@ -49,6 +49,14 @@ public static class OpenCodeAssistantRuntimeFactory
 {
     private const string GatewayPath = "/api/v1/assistant/llm/v1/chat/completions";
     private const string GatewayBasePath = "/api/v1/assistant/llm/v1";
+    private const string McpPath = "/api/v1/assistant/mcp";
+
+    /// <summary>
+    /// Command tokens of the pinned local document-MCP server. The pipe shim re-derives its
+    /// allowlist from the embedded configuration and resolves the executable name against the
+    /// sealed runtime directory, so the configuration carries no absolute host paths.
+    /// </summary>
+    private static readonly string[] DocumentServerCommand = ["Hub.AgentTools.exe", "--workspace", "."];
 
     public static OpenCodeAssistantRuntime Create(Uri trustedBaseUri, OpenCodeAssistantGrantEvidence grant)
     {
@@ -67,6 +75,8 @@ public static class OpenCodeAssistantRuntimeFactory
         var basePath = trustedBaseUri.AbsolutePath.TrimEnd('/');
         var gatewayPath = basePath + GatewayPath;
         var gatewayBaseUrl = trustedBaseUri.AbsoluteUri.TrimEnd('/') + GatewayBasePath;
+        var mcpPath = basePath + McpPath;
+        var mcpUrl = trustedBaseUri.AbsoluteUri.TrimEnd('/') + McpPath;
         var egressRule = new OpenCodeEgressRule
         {
             Scheme = trustedBaseUri.Scheme,
@@ -83,6 +93,25 @@ public static class OpenCodeAssistantRuntimeFactory
             InjectedHeaders = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase),
             InjectedHeaderSource = headerSource,
         };
+        // The corporate MCP endpoint is a second exact-URI egress rule. The streamable-HTTP transport
+        // sends accept/content-type plus the MCP protocol-version header; the grant bearer is injected
+        // host-side exactly as for the LLM gateway, so the sandbox never possesses a credential.
+        var mcpEgressRule = new OpenCodeEgressRule
+        {
+            Scheme = trustedBaseUri.Scheme,
+            Host = trustedBaseUri.Host,
+            Port = trustedBaseUri.Port,
+            Methods = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "POST" },
+            ExactPaths = new HashSet<string>(StringComparer.Ordinal) { mcpPath },
+            ExactQuery = string.Empty,
+            AllowedRequestHeaders = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "content-type", "accept", "user-agent", "mcp-protocol-version" },
+            NetworkScope = OpenCodeEgressNetworkScope.PrivateNetworkAllowed,
+            MaxRequestBodyBytes = 256 * 1024,
+            MaxResponseBodyBytes = 32L * 1024 * 1024,
+            TotalTimeout = TimeSpan.FromMinutes(5),
+            InjectedHeaders = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase),
+            InjectedHeaderSource = headerSource,
+        };
 
         var models = grant.ModelIds.ToDictionary(alias => alias, _ => new object(), StringComparer.Ordinal);
         var config = new
@@ -92,7 +121,42 @@ public static class OpenCodeAssistantRuntimeFactory
             automations = false,
             snapshots = false,
             plugins = Array.Empty<string>(),
-            mcp = new { },
+            mcp = new
+            {
+                timeout = new
+                {
+                    startup = 20_000,
+                    catalog = 10_000,
+                    execution = 120_000,
+                },
+                servers = new
+                {
+                    // Corporate tools: tasks, projects and the remaining read-only office tools.
+                    // codemode:false is load-bearing twice over: it keeps tool calls direct (no Code
+                    // Mode wrapper) and it stops the client appending ?codemode=false to the URL,
+                    // which the exact-URI egress rule would reject. The grant is broker-injected.
+                    hub = new
+                    {
+                        type = "remote",
+                        url = mcpUrl,
+                        oauth = false,
+                        protocol = "legacy",
+                        codemode = false,
+                    },
+                    // Document tools: read/create docx/xlsx inside the workspace. type:local is
+                    // spawned through the shim's restricted spawner; the command tokens here are
+                    // the allowlist the shim derives from this very configuration, and the
+                    // executable name resolves against the sealed runtime directory.
+                    docs = new
+                    {
+                        type = "local",
+                        command = DocumentServerCommand,
+                        cwd = ".",
+                        codemode = false,
+                        protocol = "legacy",
+                    },
+                },
+            },
             model = "hub/" + grant.DefaultModel,
             default_agent = "build",
             experimental = new
@@ -156,6 +220,10 @@ public static class OpenCodeAssistantRuntimeFactory
                 new { action = "integration.use", resource = "hub", effect = "allow" },
                 new { action = "provider.use", resource = "opencode", effect = "deny" },
                 new { action = "provider.use", resource = "hub", effect = "allow" },
+                // Policy evaluation is last-match-wins, so the targeted MCP allows must sit after
+                // the deny-all mcp.use rule: the two pinned corporate servers load, nothing else can.
+                new { action = "mcp.use", resource = "hub", effect = "allow" },
+                new { action = "mcp.use", resource = "docs", effect = "allow" },
             },
         };
         var configJson = JsonSerializer.Serialize(config);
@@ -166,7 +234,7 @@ public static class OpenCodeAssistantRuntimeFactory
 
         return new OpenCodeAssistantRuntime(
             configJson,
-            new ExactUriEgressPolicy([egressRule]),
+            new ExactUriEgressPolicy([egressRule, mcpEgressRule]),
             headerSource,
             new HashSet<string>(grant.ModelIds.Select(alias => "hub/" + alias), StringComparer.Ordinal));
     }

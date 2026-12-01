@@ -1,0 +1,1917 @@
+using System.Globalization;
+using System.IO.Compression;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.RegularExpressions;
+using System.Xml;
+using ClosedXML.Excel;
+using DocumentFormat.OpenXml;
+using DocumentFormat.OpenXml.Packaging;
+using DocumentFormat.OpenXml.Validation;
+using Hub.AgentTools.Workspace;
+using UglyToad.PdfPig;
+using UglyToad.PdfPig.Core;
+using UglyToad.PdfPig.Tokens;
+using UglyToad.PdfPig.DocumentLayoutAnalysis.TextExtractor;
+using WordprocessingTable = DocumentFormat.OpenXml.Wordprocessing.Table;
+using WordprocessingText = DocumentFormat.OpenXml.Wordprocessing.Text;
+
+namespace Hub.AgentTools.Documents;
+
+public sealed class DocumentToolService
+{
+    private const int MinChars = 100;
+    private const int MaxChars = 100_000;
+    private const int MaxPagesPerRequest = 20;
+    private const int MaxTableColumns = 100;
+    private const int MaxCellCharacters = 2_000;
+    private const int MaxGeneratedParagraphs = 200;
+    private const int MaxGeneratedTables = 20;
+    private const int MaxGeneratedRows = 5_000;
+    private const int MaxGeneratedCells = 50_000;
+    private const int MaxGeneratedTextCharacters = 100_000;
+    private const int MaxTitleCharacters = 200;
+    private const int MaxExtractionCharacters = 500_000;
+    private const int MaxPdfPagesPerScan = 200;
+    private const int MaxPdfPageTreeDepth = 64;
+    private const int MaxPdfPageTreeNodes = 2_048;
+    private const int MaxPdfContentReferencesPerPage = 256;
+    private const int MaxPdfContentReferencesTotal = 4_096;
+    private const long MaxPdfRawContentStreamBytes = 128L * 1024 * 1024;
+    private const long MaxPdfRawContentStreamBytesPerStream = 32L * 1024 * 1024;
+    private const int MaxExtractedTables = 100;
+    private const int MaxXlsxSheets = 50;
+    private const int MaxTableRowsTotal = 5_000;
+    private const int MaxTableCellsTotal = 50_000;
+    private const int MaxTableCharacters = 250_000;
+    private const int MaxPageRangeInputLength = 200;
+    private const int MaxSheetInputLength = 128;
+    private const int MaxOpenXmlEntries = 2_000;
+    private const long MaxOpenXmlEntryUncompressedBytes = 64L * 1024 * 1024;
+    private const long MaxOpenXmlTotalUncompressedBytes = 256L * 1024 * 1024;
+    private const int MaxOpenXmlElements = 250_000;
+    private const int MaxOpenXmlNodes = 1_000_000;
+    private const int MaxOpenXmlAttributes = 500_000;
+    private const int MaxOpenXmlDepth = 64;
+    private const int MaxOpenXmlTextCharacters = 20_000_000;
+    private const int MaxOpenXmlTokenCharacters = 1_000_000;
+
+    private static readonly IReadOnlySet<string> SupportedExtensions = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+    {
+        ".docx",
+        ".xlsx",
+    };
+
+    private static readonly IReadOnlySet<string> DocxOutputExtensions = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+    {
+        ".docx",
+    };
+
+    private static readonly IReadOnlySet<string> XlsxOutputExtensions = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+    {
+        ".xlsx",
+    };
+
+    private static readonly Regex InvariantNumericPattern = new(
+        "^-?(0|[1-9][0-9]*)(\\.[0-9]+)?$",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant);
+
+    private readonly AgentWorkspace _workspace;
+    private readonly SemaphoreSlim _operationLock = new(1, 1);
+
+    public DocumentToolService(AgentWorkspace workspace)
+    {
+        _workspace = workspace;
+    }
+
+    public Task<DocumentReadResult> ReadDocumentAsync(string path, int maxChars = 20_000, CancellationToken cancellationToken = default)
+    {
+        return RunExclusiveAsync(() => ReadDocumentCoreAsync(path, maxChars, cancellationToken), cancellationToken);
+    }
+
+    private async Task<DocumentReadResult> ReadDocumentCoreAsync(string path, int maxChars, CancellationToken cancellationToken)
+    {
+        maxChars = ValidateCharLimit(maxChars);
+        var payload = await LoadDocumentAsync(path, cancellationToken);
+        var warnings = new List<string>();
+
+        string text;
+        var pagesOrSheets = 0;
+        var tablesCount = 0;
+        var extractionTruncated = false;
+        try
+        {
+            using var stream = payload.OpenBytes();
+            switch (payload.Extension)
+            {
+                case ".pdf":
+                    (text, pagesOrSheets, extractionTruncated) = ExtractPdfText(stream, warnings, cancellationToken);
+                    break;
+                case ".docx":
+                    (text, pagesOrSheets, tablesCount, extractionTruncated) = ExtractDocxText(stream, warnings, cancellationToken);
+                    break;
+                case ".xlsx":
+                    (text, pagesOrSheets, tablesCount, extractionTruncated) = ExtractXlsxText(stream, warnings, cancellationToken);
+                    break;
+                default:
+                    throw new DocumentToolException("Unsupported document type.");
+            }
+        }
+        catch (Exception exception) when (exception is not DocumentToolException and not WorkspaceAccessException and not OperationCanceledException)
+        {
+            throw new DocumentToolException($"Failed to read {payload.Extension} document.", exception);
+        }
+
+        var truncated = extractionTruncated || text.Length > maxChars;
+        if (text.Length > maxChars)
+        {
+            text = text[..maxChars];
+        }
+
+        return new DocumentReadResult(
+            payload.RelativePath,
+            FormatName(payload.Extension),
+            text,
+            pagesOrSheets,
+            tablesCount,
+            truncated,
+            payload.SizeBytes,
+            payload.Sha256,
+            warnings);
+    }
+
+    public Task<DocumentPagesResult> ReadPagesAsync(
+        string path,
+        string pages,
+        int maxCharsPerPage = 8_000,
+        CancellationToken cancellationToken = default)
+    {
+        return RunExclusiveAsync(() => ReadPagesCoreAsync(path, pages, maxCharsPerPage, cancellationToken), cancellationToken);
+    }
+
+    private async Task<DocumentPagesResult> ReadPagesCoreAsync(
+        string path,
+        string pages,
+        int maxCharsPerPage,
+        CancellationToken cancellationToken)
+    {
+        maxCharsPerPage = ValidateCharLimit(maxCharsPerPage);
+        if (pages.Length > MaxPageRangeInputLength)
+        {
+            throw new DocumentToolException($"pages range is limited to {MaxPageRangeInputLength} characters.");
+        }
+
+        var payload = await LoadDocumentAsync(path, cancellationToken);
+        if (!payload.Extension.Equals(".pdf", StringComparison.OrdinalIgnoreCase))
+        {
+            throw new DocumentToolException("read_pages currently supports PDF documents only.");
+        }
+
+        var warnings = new List<string>();
+        try
+        {
+            using var stream = payload.OpenBytes();
+            using var document = OpenPdf(stream);
+            var pageNumbers = ParsePageRanges(pages, document.NumberOfPages);
+            var results = new List<DocumentPageResult>(pageNumbers.Count);
+            var totalTextChars = 0;
+            var returnedTextChars = 0;
+            var aggregateTruncated = false;
+
+            foreach (var pageNumber in pageNumbers)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                var page = document.GetPage(pageNumber);
+                var text = ContentOrderTextExtractor.GetText(page) ?? string.Empty;
+                totalTextChars += text.Length;
+                var remaining = Math.Max(0, MaxExtractionCharacters - returnedTextChars);
+                var pageLimit = Math.Min(maxCharsPerPage, remaining);
+                var truncated = text.Length > pageLimit;
+                if (truncated)
+                {
+                    text = text[..pageLimit];
+                }
+
+                returnedTextChars += text.Length;
+                aggregateTruncated |= truncated;
+                results.Add(new DocumentPageResult(pageNumber, text, text.Length, truncated));
+            }
+
+            if (aggregateTruncated)
+            {
+                warnings.Add($"extraction_truncated: read_pages output limited to {maxCharsPerPage} characters per page and {MaxExtractionCharacters} characters in total.");
+            }
+
+            if (totalTextChars == 0)
+            {
+                warnings.Add("needs_ocr: no extractable text layer found in the requested pages.");
+            }
+
+            return new DocumentPagesResult(
+                payload.RelativePath,
+                FormatName(payload.Extension),
+                document.NumberOfPages,
+                results,
+                payload.SizeBytes,
+                payload.Sha256,
+                warnings);
+        }
+        catch (Exception exception) when (exception is not DocumentToolException and not WorkspaceAccessException and not OperationCanceledException)
+        {
+            throw new DocumentToolException("Failed to read PDF pages.", exception);
+        }
+    }
+
+    public Task<ExtractTablesResult> ExtractTablesAsync(
+        string path,
+        string? sheet = null,
+        int maxRows = 500,
+        CancellationToken cancellationToken = default)
+    {
+        return RunExclusiveAsync(() => ExtractTablesCoreAsync(path, sheet, maxRows, cancellationToken), cancellationToken);
+    }
+
+    private async Task<ExtractTablesResult> ExtractTablesCoreAsync(
+        string path,
+        string? sheet,
+        int maxRows,
+        CancellationToken cancellationToken)
+    {
+        if (maxRows < 1 || maxRows > 5_000)
+        {
+            throw new DocumentToolException("maxRows must be between 1 and 5000.");
+        }
+
+        if ((sheet?.Length ?? 0) > MaxSheetInputLength)
+        {
+            throw new DocumentToolException($"sheet is limited to {MaxSheetInputLength} characters.");
+        }
+
+        var payload = await LoadDocumentAsync(path, cancellationToken);
+        var warnings = new List<string>();
+        var tables = new List<DocumentTableResult>();
+        var budget = new TableExtractionBudget();
+
+        try
+        {
+            using var stream = payload.OpenBytes();
+            switch (payload.Extension)
+            {
+                case ".xlsx":
+                    ExtractXlsxTables(stream, sheet, maxRows, tables, warnings, budget, cancellationToken);
+                    break;
+                case ".docx":
+                    ExtractDocxTables(stream, maxRows, tables, warnings, budget, cancellationToken);
+                    break;
+                case ".pdf":
+                    throw new DocumentToolException("PDF table extraction is not enabled in the read-only MVP slice.");
+                default:
+                    throw new DocumentToolException("Unsupported document type.");
+            }
+        }
+        catch (Exception exception) when (exception is not DocumentToolException and not WorkspaceAccessException and not OperationCanceledException)
+        {
+            throw new DocumentToolException($"Failed to extract tables from {payload.Extension} document.", exception);
+        }
+
+        return new ExtractTablesResult(
+            payload.RelativePath,
+            FormatName(payload.Extension),
+            tables,
+            tables.Count,
+            payload.SizeBytes,
+            payload.Sha256,
+            warnings);
+    }
+
+    public Task<CreateArtifactResult> CreateDocxAsync(
+        string path,
+        string title,
+        IReadOnlyList<string>? paragraphs = null,
+        IReadOnlyList<DocumentTableInput>? tables = null,
+        CancellationToken cancellationToken = default)
+    {
+        return RunExclusiveAsync(() => CreateDocxCoreAsync(path, title, paragraphs, tables, cancellationToken), cancellationToken);
+    }
+
+    private async Task<CreateArtifactResult> CreateDocxCoreAsync(
+        string path,
+        string title,
+        IReadOnlyList<string>? paragraphs,
+        IReadOnlyList<DocumentTableInput>? tables,
+        CancellationToken cancellationToken)
+    {
+        var normalizedParagraphs = ValidateGeneratedParagraphs(title, paragraphs);
+        var normalizedTables = ValidateGeneratedTables(tables);
+        if (normalizedParagraphs.Count == 0 && normalizedTables.Count == 0)
+        {
+            throw new DocumentToolException("create_docx requires at least one paragraph or table.");
+        }
+
+        var bytes = BuildDocx(title, normalizedParagraphs, normalizedTables);
+        var output = await _workspace.WriteNewFileAsync(path, DocxOutputExtensions, bytes, cancellationToken);
+        return await ValidateCreatedArtifactAsync(output.RelativePath, cancellationToken);
+    }
+
+    public Task<CreateArtifactResult> CreateXlsxAsync(
+        string path,
+        string sheetName,
+        IReadOnlyList<IReadOnlyList<string>> rows,
+        IReadOnlyList<int>? numericColumns = null,
+        bool hasHeader = true,
+        CancellationToken cancellationToken = default)
+    {
+        return RunExclusiveAsync(() => CreateXlsxCoreAsync(path, sheetName, rows, numericColumns, hasHeader, cancellationToken), cancellationToken);
+    }
+
+    private async Task<CreateArtifactResult> CreateXlsxCoreAsync(
+        string path,
+        string sheetName,
+        IReadOnlyList<IReadOnlyList<string>> rows,
+        IReadOnlyList<int>? numericColumns,
+        bool hasHeader,
+        CancellationToken cancellationToken)
+    {
+        var normalizedRows = ValidateSpreadsheetRows(rows);
+        var normalizedSheetName = ValidateSheetName(sheetName);
+        var numericColumnSet = ValidateNumericColumns(numericColumns);
+        var bytes = BuildXlsx(normalizedSheetName, normalizedRows, numericColumnSet, hasHeader);
+        var output = await _workspace.WriteNewFileAsync(path, XlsxOutputExtensions, bytes, cancellationToken);
+        return await ValidateCreatedArtifactAsync(output.RelativePath, cancellationToken);
+    }
+
+    public Task<ValidateArtifactResult> ValidateArtifactAsync(
+        string path,
+        bool deep = true,
+        CancellationToken cancellationToken = default)
+    {
+        return RunExclusiveAsync(() => ValidateArtifactCoreAsync(path, deep, cancellationToken), cancellationToken);
+    }
+
+    private async Task<ValidateArtifactResult> ValidateArtifactCoreAsync(
+        string path,
+        bool deep,
+        CancellationToken cancellationToken)
+    {
+        var payload = await LoadDocumentAsync(path, cancellationToken);
+        var errors = new List<ArtifactValidationError>();
+        var warnings = new List<string>();
+        var reopenedOk = false;
+
+        try
+        {
+            using var stream = payload.OpenBytes();
+            if (!deep)
+            {
+                ValidateSignature(stream, payload.Extension);
+                reopenedOk = false;
+            }
+            else
+            {
+                switch (payload.Extension)
+                {
+                    case ".pdf":
+                        ValidatePdf(stream, warnings, cancellationToken);
+                        reopenedOk = true;
+                        break;
+                    case ".docx":
+                        ValidateWordprocessing(stream, errors, cancellationToken);
+                        reopenedOk = true;
+                        break;
+                    case ".xlsx":
+                        ValidateSpreadsheet(stream, errors, cancellationToken);
+                        reopenedOk = true;
+                        break;
+                }
+            }
+        }
+        catch (DocumentToolException exception)
+        {
+            errors.Add(new ArtifactValidationError(
+                "document_rejected",
+                payload.RelativePath,
+                LimitValidationText(exception.Message, 1024)));
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            errors.Add(new ArtifactValidationError(
+                "parse_failed",
+                payload.RelativePath,
+                exception.GetType().Name + ": document could not be parsed."));
+        }
+
+        return new ValidateArtifactResult(
+            payload.RelativePath,
+            FormatName(payload.Extension),
+            errors.Count == 0,
+            reopenedOk,
+            errors,
+            warnings,
+            payload.SizeBytes,
+            payload.Sha256);
+    }
+
+    private async Task<CreateArtifactResult> ValidateCreatedArtifactAsync(string path, CancellationToken cancellationToken)
+    {
+        var validation = await ValidateArtifactCoreAsync(path, deep: true, cancellationToken);
+        return new CreateArtifactResult(
+            validation.Path,
+            validation.Format,
+            validation.Valid,
+            validation.ReopenedOk,
+            validation.SizeBytes,
+            validation.Sha256,
+            validation.Errors,
+            validation.Warnings);
+    }
+
+    private static IReadOnlyList<string> ValidateGeneratedParagraphs(string title, IReadOnlyList<string>? paragraphs)
+    {
+        ValidateGeneratedText(title, MaxTitleCharacters, nameof(title), allowEmpty: false);
+        if (paragraphs is null)
+        {
+            return Array.Empty<string>();
+        }
+
+        if (paragraphs.Count > MaxGeneratedParagraphs)
+        {
+            throw new DocumentToolException($"create_docx is limited to {MaxGeneratedParagraphs} paragraphs.");
+        }
+
+        var normalized = new string[paragraphs.Count];
+        var totalChars = title.Length;
+        for (var index = 0; index < paragraphs.Count; index++)
+        {
+            var paragraph = paragraphs[index];
+            ValidateGeneratedText(paragraph, 10_000, nameof(paragraphs), allowEmpty: true);
+            totalChars += paragraph.Length;
+            if (totalChars > MaxGeneratedTextCharacters)
+            {
+                throw new DocumentToolException($"Generated document text is limited to {MaxGeneratedTextCharacters} characters.");
+            }
+
+            normalized[index] = paragraph;
+        }
+
+        return normalized;
+    }
+
+    private static IReadOnlyList<DocumentTableInput> ValidateGeneratedTables(IReadOnlyList<DocumentTableInput>? tables)
+    {
+        if (tables is null)
+        {
+            return Array.Empty<DocumentTableInput>();
+        }
+
+        if (tables.Count > MaxGeneratedTables)
+        {
+            throw new DocumentToolException($"create_docx is limited to {MaxGeneratedTables} tables.");
+        }
+
+        var totalCells = 0;
+        var totalChars = 0;
+        foreach (var table in tables)
+        {
+            if (table.Rows is null || table.Rows.Count == 0)
+            {
+                throw new DocumentToolException("Generated tables must contain at least one row.");
+            }
+
+            if (table.Rows.Count > MaxGeneratedRows)
+            {
+                throw new DocumentToolException($"Generated tables are limited to {MaxGeneratedRows} rows.");
+            }
+
+            foreach (var row in table.Rows)
+            {
+                if (row is null || row.Count == 0 || row.Count > MaxTableColumns)
+                {
+                    throw new DocumentToolException($"Generated table rows must contain 1..{MaxTableColumns} cells.");
+                }
+
+                totalCells += row.Count;
+                if (totalCells > MaxGeneratedCells)
+                {
+                    throw new DocumentToolException($"Generated documents are limited to {MaxGeneratedCells} table cells.");
+                }
+
+                foreach (var cell in row)
+                {
+                    ValidateGeneratedText(cell, MaxCellCharacters, "table cell", allowEmpty: true);
+                    totalChars += cell.Length;
+                    if (totalChars > MaxGeneratedTextCharacters)
+                    {
+                        throw new DocumentToolException($"Generated table text is limited to {MaxGeneratedTextCharacters} characters.");
+                    }
+                }
+            }
+        }
+
+        return tables;
+    }
+
+    private static IReadOnlyList<IReadOnlyList<string>> ValidateSpreadsheetRows(IReadOnlyList<IReadOnlyList<string>> rows)
+    {
+        if (rows is null || rows.Count == 0)
+        {
+            throw new DocumentToolException("create_xlsx requires at least one row.");
+        }
+
+        if (rows.Count > MaxGeneratedRows)
+        {
+            throw new DocumentToolException($"create_xlsx is limited to {MaxGeneratedRows} rows.");
+        }
+
+        var totalCells = 0;
+        var totalChars = 0;
+        foreach (var row in rows)
+        {
+            if (row is null || row.Count == 0 || row.Count > MaxTableColumns)
+            {
+                throw new DocumentToolException($"Spreadsheet rows must contain 1..{MaxTableColumns} cells.");
+            }
+
+            totalCells += row.Count;
+            if (totalCells > MaxGeneratedCells)
+            {
+                throw new DocumentToolException($"create_xlsx is limited to {MaxGeneratedCells} populated cells.");
+            }
+
+            foreach (var cell in row)
+            {
+                ValidateGeneratedText(cell, MaxCellCharacters, "spreadsheet cell", allowEmpty: true);
+                totalChars += cell.Length;
+                if (totalChars > MaxGeneratedTextCharacters)
+                {
+                    throw new DocumentToolException($"Spreadsheet text is limited to {MaxGeneratedTextCharacters} characters.");
+                }
+            }
+        }
+
+        return rows;
+    }
+
+    private static void ValidateGeneratedText(string? value, int maxChars, string fieldName, bool allowEmpty)
+    {
+        if (value is null || !allowEmpty && string.IsNullOrWhiteSpace(value))
+        {
+            throw new DocumentToolException($"{fieldName} is required.");
+        }
+
+        if ((value?.Length ?? 0) > maxChars)
+        {
+            throw new DocumentToolException($"{fieldName} is limited to {maxChars} characters.");
+        }
+
+        if (value is not null && value.Any(character => char.IsControl(character) && character is not '\t' and not '\r' and not '\n'))
+        {
+            throw new DocumentToolException($"{fieldName} contains unsupported control characters.");
+        }
+    }
+
+    private static string ValidateSheetName(string sheetName)
+    {
+        ValidateGeneratedText(sheetName, 31, nameof(sheetName), allowEmpty: false);
+        if (sheetName.IndexOfAny(['[', ']', ':', '*', '?', '/', '\\']) >= 0 ||
+            sheetName.StartsWith('\'') ||
+            sheetName.EndsWith('\''))
+        {
+            throw new DocumentToolException("sheetName is not a valid Excel worksheet name.");
+        }
+
+        return sheetName;
+    }
+
+    private static HashSet<int> ValidateNumericColumns(IReadOnlyList<int>? numericColumns)
+    {
+        var result = new HashSet<int>();
+        if (numericColumns is null)
+        {
+            return result;
+        }
+
+        foreach (var column in numericColumns)
+        {
+            if (column < 1 || column > MaxTableColumns)
+            {
+                throw new DocumentToolException($"numericColumns entries must be 1-based column numbers in the range 1..{MaxTableColumns}.");
+            }
+
+            result.Add(column);
+        }
+
+        return result;
+    }
+
+    private static byte[] BuildDocx(string title, IReadOnlyList<string> paragraphs, IReadOnlyList<DocumentTableInput> tables)
+    {
+        using var memory = new MemoryStream();
+        using (var document = WordprocessingDocument.Create(memory, WordprocessingDocumentType.Document))
+        {
+            var mainPart = document.AddMainDocumentPart();
+            mainPart.Document = new DocumentFormat.OpenXml.Wordprocessing.Document(new DocumentFormat.OpenXml.Wordprocessing.Body());
+            var body = mainPart.Document.Body!;
+            body.Append(CreateWordParagraph(title, bold: true));
+            foreach (var paragraph in paragraphs)
+            {
+                body.Append(CreateWordParagraph(paragraph, bold: false));
+            }
+
+            foreach (var tableInput in tables)
+            {
+                var table = new WordprocessingTable();
+                table.Append(new DocumentFormat.OpenXml.Wordprocessing.TableProperties());
+                var grid = new DocumentFormat.OpenXml.Wordprocessing.TableGrid();
+                var maximumColumns = tableInput.Rows.Max(row => row.Count);
+                for (var column = 0; column < maximumColumns; column++)
+                {
+                    grid.Append(new DocumentFormat.OpenXml.Wordprocessing.GridColumn { Width = "2400" });
+                }
+
+                table.Append(grid);
+                foreach (var rowInput in tableInput.Rows)
+                {
+                    var row = new DocumentFormat.OpenXml.Wordprocessing.TableRow();
+                    foreach (var cellInput in rowInput)
+                    {
+                        row.Append(new DocumentFormat.OpenXml.Wordprocessing.TableCell(CreateWordParagraph(cellInput, bold: false)));
+                    }
+
+                    table.Append(row);
+                }
+
+                body.Append(table);
+            }
+
+            mainPart.Document.Save();
+        }
+
+        return memory.ToArray();
+    }
+
+    private static DocumentFormat.OpenXml.Wordprocessing.Paragraph CreateWordParagraph(string value, bool bold)
+    {
+        var run = new DocumentFormat.OpenXml.Wordprocessing.Run();
+        if (bold)
+        {
+            run.RunProperties = new DocumentFormat.OpenXml.Wordprocessing.RunProperties(new DocumentFormat.OpenXml.Wordprocessing.Bold());
+        }
+
+        run.Append(new WordprocessingText(value) { Space = SpaceProcessingModeValues.Preserve });
+        return new DocumentFormat.OpenXml.Wordprocessing.Paragraph(run);
+    }
+
+    private static byte[] BuildXlsx(string sheetName, IReadOnlyList<IReadOnlyList<string>> rows, HashSet<int> numericColumns, bool hasHeader)
+    {
+        using var memory = new MemoryStream();
+        using (var workbook = new XLWorkbook())
+        {
+            var worksheet = workbook.AddWorksheet(sheetName);
+            var maximumColumn = rows.Max(row => row.Count);
+            for (var rowIndex = 0; rowIndex < rows.Count; rowIndex++)
+            {
+                var row = rows[rowIndex];
+                for (var columnIndex = 0; columnIndex < row.Count; columnIndex++)
+                {
+                    var text = row[columnIndex];
+                    if (string.IsNullOrEmpty(text))
+                    {
+                        continue;
+                    }
+
+                    var cell = worksheet.Cell(rowIndex + 1, columnIndex + 1);
+                    var isHeaderRow = hasHeader && rowIndex == 0;
+                    if (!isHeaderRow && numericColumns.Contains(columnIndex + 1))
+                    {
+                        if (!InvariantNumericPattern.IsMatch(text) ||
+                            !decimal.TryParse(text, NumberStyles.AllowLeadingSign | NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out var number))
+                        {
+                            throw new DocumentToolException($"Cell R{rowIndex + 1}C{columnIndex + 1} must use strict invariant numeric format such as '1234.56' when its column is marked numeric.");
+                        }
+
+                        cell.Value = number;
+                    }
+                    else
+                    {
+                        cell.Value = text;
+                    }
+                }
+            }
+
+            if (hasHeader)
+            {
+                worksheet.Row(1).Style.Font.Bold = true;
+            }
+
+            worksheet.Columns(1, maximumColumn).AdjustToContents();
+            workbook.SaveAs(memory);
+        }
+
+        return memory.ToArray();
+    }
+
+    private async Task<T> RunExclusiveAsync<T>(Func<Task<T>> operation, CancellationToken cancellationToken)
+    {
+        await _operationLock.WaitAsync(cancellationToken);
+        try
+        {
+            return await operation();
+        }
+        finally
+        {
+            _operationLock.Release();
+        }
+    }
+
+    private WorkspaceFile ResolveDocument(string path)
+    {
+        return _workspace.ResolveExistingFile(path, SupportedExtensions);
+    }
+
+    private static int ValidateCharLimit(int value)
+    {
+        if (value < MinChars || value > MaxChars)
+        {
+            throw new DocumentToolException($"Character limit must be between {MinChars} and {MaxChars}.");
+        }
+
+        return value;
+    }
+
+    private async Task<LoadedDocument> LoadDocumentAsync(string path, CancellationToken cancellationToken)
+    {
+        var file = ResolveDocument(path);
+        await using var stream = _workspace.OpenRead(file);
+        using var memory = new MemoryStream((int)Math.Min(file.LengthBytes, _workspace.MaxFileBytes));
+        using var hashAlgorithm = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        var buffer = new byte[81920];
+        while (true)
+        {
+            var read = await stream.ReadAsync(buffer, cancellationToken);
+            if (read == 0)
+            {
+                break;
+            }
+
+            if (memory.Length + read > _workspace.MaxFileBytes)
+            {
+                throw new WorkspaceAccessException($"Document exceeds the {_workspace.MaxFileBytes} byte workspace limit.");
+            }
+
+            memory.Write(buffer, 0, read);
+            hashAlgorithm.AppendData(buffer, 0, read);
+        }
+
+        return new LoadedDocument(
+            file.RelativePath,
+            file.Extension,
+            memory.ToArray(),
+            Convert.ToHexString(hashAlgorithm.GetHashAndReset()).ToLowerInvariant());
+    }
+
+    private sealed record LoadedDocument(string RelativePath, string Extension, byte[] Bytes, string Sha256)
+    {
+        public long SizeBytes => Bytes.LongLength;
+
+        public MemoryStream OpenBytes()
+        {
+            return new MemoryStream(Bytes, writable: false);
+        }
+    }
+
+    private static PdfDocument OpenPdf(Stream stream)
+    {
+        var document = PdfDocument.Open(stream, new ParsingOptions
+        {
+            FilterProvider = new BoundedPdfFilterProvider(),
+        });
+        try
+        {
+            ValidatePdfResourceBoundaries(document);
+            return document;
+        }
+        catch
+        {
+            document.Dispose();
+            throw;
+        }
+    }
+
+    private static void ValidatePdfResourceBoundaries(PdfDocument document)
+    {
+        if (!document.Structure.Catalog.CatalogDictionary.TryGet(NameToken.Pages, out var pagesToken))
+        {
+            throw new DocumentToolException("PDF document has no page tree root.");
+        }
+
+        var tokenCache = new Dictionary<IndirectReference, IToken>();
+        var root = ResolvePdfToken(document, pagesToken, tokenCache);
+        if (root.Token is not DictionaryToken rootDictionary)
+        {
+            throw new DocumentToolException("PDF document has invalid page tree root metadata.");
+        }
+
+        var visitedNodes = new HashSet<IndirectReference>();
+        if (root.Reference.HasValue)
+        {
+            visitedNodes.Add(root.Reference.Value);
+        }
+
+        var pending = new Queue<(DictionaryToken Dictionary, int Depth)>();
+        pending.Enqueue((rootDictionary, 0));
+        var inspectedNodes = 0;
+        var totalContentReferences = 0;
+        long totalRawContentStreamBytes = 0;
+        while (pending.Count > 0)
+        {
+            var (nodeDictionary, depth) = pending.Dequeue();
+            inspectedNodes++;
+            if (depth > MaxPdfPageTreeDepth || inspectedNodes > MaxPdfPageTreeNodes)
+            {
+                throw new DocumentToolException("PDF page tree exceeds the structural complexity limit.");
+            }
+
+            var isPage = false;
+            if (nodeDictionary.TryGet(NameToken.Type, out var typeToken))
+            {
+                var resolvedType = ResolvePdfToken(document, typeToken, tokenCache).Token;
+                isPage = resolvedType is NameToken name && name == NameToken.Page;
+            }
+
+            if (!isPage && nodeDictionary.TryGet(NameToken.Kids, out var kidsToken))
+            {
+                if (ResolvePdfToken(document, kidsToken, tokenCache).Token is not ArrayToken kids)
+                {
+                    throw new DocumentToolException("PDF page tree has invalid kids metadata.");
+                }
+
+                if (kids.Length > MaxPdfPageTreeNodes - inspectedNodes)
+                {
+                    throw new DocumentToolException("PDF page tree exceeds the structural complexity limit.");
+                }
+
+                foreach (var kidToken in kids.Data)
+                {
+                    var kid = ResolvePdfToken(document, kidToken, tokenCache);
+                    if (kid.Token is not DictionaryToken kidDictionary)
+                    {
+                        throw new DocumentToolException("PDF page tree contains an invalid child node.");
+                    }
+
+                    if (kid.Reference.HasValue && !visitedNodes.Add(kid.Reference.Value))
+                    {
+                        throw new DocumentToolException("PDF page tree contains a repeated or cyclic node reference.");
+                    }
+
+                    pending.Enqueue((kidDictionary, depth + 1));
+                }
+
+                continue;
+            }
+
+            ValidatePdfPageContents(
+                document,
+                nodeDictionary,
+                tokenCache,
+                ref totalContentReferences,
+                ref totalRawContentStreamBytes);
+        }
+    }
+
+    private static void ValidatePdfPageContents(
+        PdfDocument document,
+        DictionaryToken pageDictionary,
+        Dictionary<IndirectReference, IToken> tokenCache,
+        ref int totalContentReferences,
+        ref long totalRawContentStreamBytes)
+    {
+        if (!pageDictionary.TryGet(NameToken.Contents, out var contentsToken))
+        {
+            return;
+        }
+
+        var contents = ResolvePdfToken(document, contentsToken, tokenCache).Token;
+        if (contents is ArrayToken contentArray)
+        {
+            if (contentArray.Length > MaxPdfContentReferencesPerPage)
+            {
+                throw new DocumentToolException("PDF page content exceeds the stream-count limit.");
+            }
+
+            foreach (var item in contentArray.Data)
+            {
+                AccountPdfContentStream(document, item, tokenCache, ref totalContentReferences, ref totalRawContentStreamBytes);
+            }
+
+            return;
+        }
+
+        AccountPdfContentStream(document, contentsToken, tokenCache, ref totalContentReferences, ref totalRawContentStreamBytes);
+    }
+
+    private static void AccountPdfContentStream(
+        PdfDocument document,
+        IToken contentToken,
+        Dictionary<IndirectReference, IToken> tokenCache,
+        ref int totalContentReferences,
+        ref long totalRawContentStreamBytes)
+    {
+        var resolved = ResolvePdfToken(document, contentToken, tokenCache);
+        if (resolved.Token is not StreamToken stream)
+        {
+            throw new DocumentToolException("PDF page content does not resolve to a stream.");
+        }
+
+        totalContentReferences++;
+        if (totalContentReferences > MaxPdfContentReferencesTotal)
+        {
+            throw new DocumentToolException("PDF page content exceeds the total stream-count limit.");
+        }
+
+        var rawBytes = (long)stream.Data.Length;
+        if (rawBytes > MaxPdfRawContentStreamBytesPerStream)
+        {
+            throw new DocumentToolException("PDF page content stream exceeds the raw stream-size limit.");
+        }
+
+        if (rawBytes > MaxPdfRawContentStreamBytes - totalRawContentStreamBytes)
+        {
+            throw new DocumentToolException("PDF page content exceeds the total raw stream-size limit.");
+        }
+
+        totalRawContentStreamBytes += rawBytes;
+    }
+
+    private static (IToken Token, IndirectReference? Reference) ResolvePdfToken(
+        PdfDocument document,
+        IToken token,
+        Dictionary<IndirectReference, IToken> tokenCache)
+    {
+        IndirectReference? firstReference = null;
+        var chain = new HashSet<IndirectReference>();
+        for (var depth = 0; depth < 32; depth++)
+        {
+            if (token is not IndirectReferenceToken referenceToken)
+            {
+                return (token, firstReference);
+            }
+
+            var reference = referenceToken.Data;
+            firstReference ??= reference;
+            if (!chain.Add(reference))
+            {
+                throw new DocumentToolException("PDF object metadata contains a cyclic indirect reference.");
+            }
+
+            if (!tokenCache.TryGetValue(reference, out var cachedToken))
+            {
+                var objectToken = document.Structure.TokenScanner.Get(reference);
+                if (objectToken is null)
+                {
+                    throw new DocumentToolException("PDF object metadata references a missing object.");
+                }
+
+                cachedToken = objectToken.Data;
+                tokenCache[reference] = cachedToken;
+            }
+
+            token = cachedToken;
+        }
+
+        throw new DocumentToolException("PDF object metadata exceeds the indirect-reference depth limit.");
+    }
+    private static (string Text, int Pages, bool Truncated) ExtractPdfText(Stream stream, List<string> warnings, CancellationToken cancellationToken)
+    {
+        using var document = OpenPdf(stream);
+        var builder = new BoundedTextBuilder();
+        var totalPages = document.NumberOfPages;
+        var pagesToScan = Math.Min(totalPages, MaxPdfPagesPerScan);
+        var extractedChars = 0;
+
+        for (var pageNumber = 1; pageNumber <= pagesToScan; pageNumber++)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (builder.Truncated)
+            {
+                break;
+            }
+
+            var page = document.GetPage(pageNumber);
+            var text = ContentOrderTextExtractor.GetText(page) ?? string.Empty;
+            extractedChars += text.Length;
+            builder.AppendLine(text);
+        }
+
+        var truncated = totalPages > pagesToScan || builder.Truncated;
+        if (totalPages > pagesToScan)
+        {
+            warnings.Add($"extraction_truncated: PDF scan limited to the first {MaxPdfPagesPerScan} of {totalPages} pages.");
+        }
+
+        if (builder.Truncated)
+        {
+            warnings.Add($"extraction_truncated: text output limited to {MaxExtractionCharacters} characters.");
+        }
+
+        if (extractedChars == 0)
+        {
+            warnings.Add("needs_ocr: PDF has no extractable text layer.");
+        }
+
+        return (builder.ToString(), pagesToScan, truncated);
+    }
+
+    private static (string Text, int Sections, int TablesCount, bool Truncated) ExtractDocxText(Stream stream, List<string> warnings, CancellationToken cancellationToken)
+    {
+        ValidateOpenXmlBudget(stream);
+        using var document = WordprocessingDocument.Open(stream, isEditable: false, openSettings: CreateOpenXmlOpenSettings());
+        var body = document.MainDocumentPart?.Document?.Body ?? throw new DocumentToolException("DOCX document has no body.");
+        var builder = new BoundedTextBuilder();
+        var tablesCount = 0;
+        var rowsTotal = 0;
+        var truncated = false;
+
+        foreach (var block in body.ChildElements)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (builder.Truncated || truncated)
+            {
+                break;
+            }
+
+            if (block is DocumentFormat.OpenXml.Wordprocessing.Paragraph paragraph)
+            {
+                var text = string.Concat(paragraph.Descendants<WordprocessingText>().Select(node => node.Text));
+                if (!string.IsNullOrWhiteSpace(text))
+                {
+                    builder.AppendLine(text.TrimEnd());
+                }
+            }
+            else if (block is WordprocessingTable table)
+            {
+                if (tablesCount >= MaxExtractedTables)
+                {
+                    truncated = true;
+                    warnings.Add($"extraction_truncated: DOCX table scan limited to {MaxExtractedTables} tables.");
+                    break;
+                }
+
+                tablesCount++;
+                foreach (var row in table.Elements<DocumentFormat.OpenXml.Wordprocessing.TableRow>())
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    if (rowsTotal >= MaxTableRowsTotal || builder.Truncated)
+                    {
+                        truncated = true;
+                        break;
+                    }
+
+                    var tableCells = row.Elements<DocumentFormat.OpenXml.Wordprocessing.TableCell>().ToArray();
+                    if (tableCells.Length > MaxTableColumns)
+                    {
+                        truncated = true;
+                    }
+
+                    var cells = tableCells
+                        .Take(MaxTableColumns)
+                        .Select(cell => LimitCellText(string.Concat(cell.Descendants<WordprocessingText>().Select(node => node.Text)).Trim()));
+                    rowsTotal++;
+                    builder.AppendLine(string.Join('\t', cells));
+                }
+            }
+        }
+
+        if (rowsTotal >= MaxTableRowsTotal)
+        {
+            warnings.Add($"extraction_truncated: DOCX table scan limited to {MaxTableRowsTotal} rows.");
+        }
+
+        if (builder.Truncated)
+        {
+            warnings.Add($"extraction_truncated: text output limited to {MaxExtractionCharacters} characters.");
+        }
+
+        return (builder.ToString(), 1, tablesCount, truncated || builder.Truncated);
+    }
+
+    private static (string Text, int Sheets, int TablesCount, bool Truncated) ExtractXlsxText(Stream stream, List<string> warnings, CancellationToken cancellationToken)
+    {
+        ValidateOpenXmlBudget(stream);
+        using var workbook = new XLWorkbook(stream);
+        var builder = new BoundedTextBuilder();
+        var sheets = 0;
+        var tablesCount = 0;
+        var rowsTotal = 0;
+        var formulaCells = 0;
+        var truncated = false;
+
+        foreach (var worksheet in workbook.Worksheets)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (sheets >= MaxXlsxSheets || rowsTotal >= MaxTableRowsTotal || builder.Truncated)
+            {
+                truncated = true;
+                break;
+            }
+
+            sheets++;
+            var wroteHeader = false;
+            var firstUsedColumn = worksheet.FirstColumnUsed()?.ColumnNumber() ?? 1;
+            foreach (var row in worksheet.RowsUsed())
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (!wroteHeader)
+                {
+                    tablesCount++;
+                    builder.AppendLine("# " + worksheet.Name);
+                    wroteHeader = true;
+                }
+
+                if (rowsTotal >= MaxTableRowsTotal || builder.Truncated)
+                {
+                    truncated = true;
+                    break;
+                }
+
+                var values = ReadBoundedXlsxRowValues(row, ref formulaCells, out var columnsTruncated, firstUsedColumn);
+                truncated |= columnsTruncated;
+                rowsTotal++;
+                builder.AppendLine(string.Join('\t', values).TrimEnd());
+            }
+        }
+
+        if (sheets >= MaxXlsxSheets)
+        {
+            warnings.Add($"extraction_truncated: XLSX scan limited to {MaxXlsxSheets} sheets.");
+        }
+
+        if (rowsTotal >= MaxTableRowsTotal)
+        {
+            warnings.Add($"extraction_truncated: XLSX scan limited to {MaxTableRowsTotal} rows.");
+        }
+
+        if (builder.Truncated)
+        {
+            warnings.Add($"extraction_truncated: text output limited to {MaxExtractionCharacters} characters.");
+        }
+
+        AddFormulaWarning(warnings, formulaCells);
+        return (builder.ToString(), sheets, tablesCount, truncated || builder.Truncated);
+    }
+
+    private static void ExtractXlsxTables(
+        Stream stream,
+        string? sheet,
+        int maxRows,
+        List<DocumentTableResult> tables,
+        List<string> warnings,
+        TableExtractionBudget budget,
+        CancellationToken cancellationToken)
+    {
+        ValidateOpenXmlBudget(stream);
+        using var workbook = new XLWorkbook(stream);
+        var worksheets = string.IsNullOrWhiteSpace(sheet)
+            ? workbook.Worksheets
+            : workbook.Worksheets.Where(item => string.Equals(item.Name, sheet, StringComparison.OrdinalIgnoreCase));
+
+        var matched = false;
+        var sheetsProcessed = 0;
+        var formulaCells = 0;
+        foreach (var worksheet in worksheets)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            matched = true;
+            sheetsProcessed++;
+            if (sheetsProcessed > MaxXlsxSheets)
+            {
+                warnings.Add($"table_output_truncated: XLSX scan limited to {MaxXlsxSheets} sheets.");
+                break;
+            }
+
+            if (!budget.TryAddTable(tables.Count))
+            {
+                break;
+            }
+
+            var rows = new List<IReadOnlyList<string>>();
+            var truncated = false;
+            var firstUsedColumn = worksheet.FirstColumnUsed()?.ColumnNumber() ?? 1;
+            foreach (var row in worksheet.RowsUsed())
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (rows.Count >= maxRows)
+                {
+                    truncated = true;
+                    break;
+                }
+
+                var values = ReadBoundedXlsxRowValues(row, ref formulaCells, out var columnsTruncated, firstUsedColumn);
+                truncated |= columnsTruncated;
+                if (!budget.TryAddRow(values.Length, values.Sum(value => value.Length)))
+                {
+                    truncated = true;
+                    break;
+                }
+
+                rows.Add(values);
+            }
+
+            tables.Add(new DocumentTableResult(worksheet.Name, rows, rows.Count, truncated));
+            if (budget.Truncated)
+            {
+                break;
+            }
+        }
+
+        AddTableBudgetWarning(warnings, budget);
+        AddFormulaWarning(warnings, formulaCells);
+        if (!string.IsNullOrWhiteSpace(sheet) && !matched)
+        {
+            warnings.Add($"sheet_not_found: '{sheet}'");
+        }
+    }
+
+    private static void ExtractDocxTables(
+        Stream stream,
+        int maxRows,
+        List<DocumentTableResult> tables,
+        List<string> warnings,
+        TableExtractionBudget budget,
+        CancellationToken cancellationToken)
+    {
+        ValidateOpenXmlBudget(stream);
+        using var document = WordprocessingDocument.Open(stream, isEditable: false, openSettings: CreateOpenXmlOpenSettings());
+        var body = document.MainDocumentPart?.Document?.Body ?? throw new DocumentToolException("DOCX document has no body.");
+        var tableIndex = 0;
+
+        foreach (var table in body.Elements<WordprocessingTable>())
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!budget.TryAddTable(tables.Count))
+            {
+                break;
+            }
+
+            tableIndex++;
+            var rows = new List<IReadOnlyList<string>>();
+            var truncated = false;
+            foreach (var row in table.Elements<DocumentFormat.OpenXml.Wordprocessing.TableRow>())
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (rows.Count >= maxRows)
+                {
+                    truncated = true;
+                    break;
+                }
+
+                var tableCells = row.Elements<DocumentFormat.OpenXml.Wordprocessing.TableCell>().ToArray();
+                var values = tableCells
+                    .Take(MaxTableColumns)
+                    .Select(cell => LimitCellText(string.Concat(cell.Descendants<WordprocessingText>().Select(node => node.Text)).Trim()))
+                    .ToArray();
+                if (!budget.TryAddRow(values.Length, values.Sum(value => value.Length)))
+                {
+                    truncated = true;
+                    break;
+                }
+
+                rows.Add(values);
+                if (tableCells.Length > MaxTableColumns)
+                {
+                    truncated = true;
+                }
+            }
+
+            tables.Add(new DocumentTableResult($"table_{tableIndex}", rows, rows.Count, truncated));
+            if (budget.Truncated)
+            {
+                break;
+            }
+        }
+
+        AddTableBudgetWarning(warnings, budget);
+    }
+
+    private static OpenSettings CreateOpenXmlOpenSettings()
+    {
+        return new OpenSettings
+        {
+            AutoSave = false,
+            MaxCharactersInPart = MaxOpenXmlTextCharacters,
+        };
+    }
+
+    private static void ValidateOpenXmlBudget(Stream stream)
+    {
+        if (!stream.CanSeek)
+        {
+            throw new DocumentToolException("Open XML validation requires a seekable document stream.");
+        }
+
+        stream.Position = 0;
+        ValidateZipCentralDirectoryBudget(stream);
+        try
+        {
+            using var archive = new ZipArchive(stream, ZipArchiveMode.Read, leaveOpen: true);
+            if (archive.Entries.Count > MaxOpenXmlEntries)
+            {
+                throw new DocumentToolException($"Open XML package exceeds the {MaxOpenXmlEntries} entry limit.");
+            }
+
+            long totalUncompressedBytes = 0;
+            long totalElements = 0;
+            long totalNodes = 0;
+            long totalAttributes = 0;
+            long totalTextCharacters = 0;
+            foreach (var entry in archive.Entries)
+            {
+                if (entry.Length < 0 || entry.CompressedLength < 0)
+                {
+                    throw new DocumentToolException($"Open XML entry '{entry.FullName}' has invalid negative ZIP metadata.");
+                }
+
+                if (entry.Length > MaxOpenXmlEntryUncompressedBytes)
+                {
+                    throw new DocumentToolException($"Open XML entry '{entry.FullName}' exceeds the uncompressed entry limit.");
+                }
+
+                if (entry.Length > MaxOpenXmlTotalUncompressedBytes - totalUncompressedBytes)
+                {
+                    throw new DocumentToolException("Open XML package exceeds the total uncompressed size limit.");
+                }
+
+                var remainingTotalBytes = MaxOpenXmlTotalUncompressedBytes - totalUncompressedBytes;
+                if (remainingTotalBytes <= 0)
+                {
+                    throw new DocumentToolException("Open XML package exceeds the total uncompressed size limit.");
+                }
+
+                var entryLimit = Math.Min(MaxOpenXmlEntryUncompressedBytes, remainingTotalBytes);
+                // OPC part names are controlled by relationships/content types rather than filename
+                // suffixes. Conservatively preflight every entry so XML cannot bypass the budget as `.bin`.
+                var actualUncompressedBytes = ScanOpenXmlEntryComplexity(
+                    entry,
+                    entryLimit,
+                    ref totalElements,
+                    ref totalNodes,
+                    ref totalAttributes,
+                    ref totalTextCharacters);
+                totalUncompressedBytes += actualUncompressedBytes;
+            }
+        }
+        finally
+        {
+            stream.Position = 0;
+        }
+    }
+
+    private static void ValidateZipCentralDirectoryBudget(Stream stream)
+    {
+        // ZipArchive eagerly materializes every central-directory record before callers can inspect
+        // Entries.Count. Scan the already bounded input bytes first so a small archive cannot amplify
+        // into millions of managed entry objects. Multi-disk and Zip64 packages are unnecessary for
+        // the 64 MiB workspace input limit and are rejected conservatively.
+        var length = stream.Length;
+        const int maxCommentBytes = 65_535;
+        const int eocdFixedBytes = 22;
+        if (length < eocdFixedBytes)
+        {
+            return;
+        }
+
+        var searchBytes = (int)Math.Min(length, eocdFixedBytes + maxCommentBytes);
+        var tail = new byte[searchBytes];
+        stream.Position = length - searchBytes;
+        ReadExact(stream, tail, 0, tail.Length);
+        var eocdTailOffset = -1;
+        for (var index = tail.Length - eocdFixedBytes; index >= 0; index--)
+        {
+            if (tail[index] == 0x50 && tail[index + 1] == 0x4b && tail[index + 2] == 0x05 && tail[index + 3] == 0x06)
+            {
+                eocdTailOffset = index;
+                break;
+            }
+        }
+
+        if (eocdTailOffset < 0)
+        {
+            return;
+        }
+
+        static ushort ReadUInt16(byte[] bytes, int offset) => (ushort)(bytes[offset] | (bytes[offset + 1] << 8));
+        static uint ReadUInt32(byte[] bytes, int offset) =>
+            (uint)(bytes[offset] | (bytes[offset + 1] << 8) | (bytes[offset + 2] << 16) | (bytes[offset + 3] << 24));
+
+        var diskNumber = ReadUInt16(tail, eocdTailOffset + 4);
+        var centralDisk = ReadUInt16(tail, eocdTailOffset + 6);
+        var entriesOnDisk = ReadUInt16(tail, eocdTailOffset + 8);
+        var entriesTotal = ReadUInt16(tail, eocdTailOffset + 10);
+        var centralBytes32 = ReadUInt32(tail, eocdTailOffset + 12);
+        var centralOffset32 = ReadUInt32(tail, eocdTailOffset + 16);
+        var commentLength = ReadUInt16(tail, eocdTailOffset + 20);
+        var eocdOffset = length - searchBytes + eocdTailOffset;
+        if (eocdOffset + eocdFixedBytes + commentLength != length)
+        {
+            return;
+        }
+
+        if (diskNumber != 0 || centralDisk != 0 || entriesOnDisk != entriesTotal)
+        {
+            throw new DocumentToolException("Open XML package uses an unsupported multi-disk ZIP structure.");
+        }
+
+        if (entriesTotal == 0xffff || centralBytes32 == 0xffffffff || centralOffset32 == 0xffffffff)
+        {
+            throw new DocumentToolException("Open XML package uses unsupported ZIP64 metadata for this size-constrained worker.");
+        }
+
+        if (entriesTotal > MaxOpenXmlEntries)
+        {
+            throw new DocumentToolException($"Open XML package exceeds the {MaxOpenXmlEntries} entry limit.");
+        }
+
+        if ((long)centralOffset32 + centralBytes32 > eocdOffset)
+        {
+            throw new DocumentToolException("Open XML package has invalid ZIP central directory bounds.");
+        }
+
+        var central = new byte[centralBytes32];
+        stream.Position = centralOffset32;
+        ReadExact(stream, central, 0, central.Length);
+        var position = 0;
+        var physicalEntries = 0;
+        while (position < central.Length)
+        {
+            if (central.Length - position < 46 ||
+                central[position] != 0x50 || central[position + 1] != 0x4b || central[position + 2] != 0x01 || central[position + 3] != 0x02)
+            {
+                throw new DocumentToolException("Open XML package has malformed ZIP central directory metadata.");
+            }
+
+            physicalEntries++;
+            if (physicalEntries > MaxOpenXmlEntries)
+            {
+                throw new DocumentToolException($"Open XML package exceeds the {MaxOpenXmlEntries} entry limit.");
+            }
+
+            var nameBytes = ReadUInt16(central, position + 28);
+            var extraBytes = ReadUInt16(central, position + 30);
+            var commentBytes = ReadUInt16(central, position + 32);
+            var recordBytes = 46L + nameBytes + extraBytes + commentBytes;
+            if (recordBytes > central.Length - position)
+            {
+                throw new DocumentToolException("Open XML package has truncated ZIP central directory metadata.");
+            }
+
+            position += (int)recordBytes;
+        }
+
+        if (physicalEntries != entriesTotal)
+        {
+            throw new DocumentToolException("Open XML package has inconsistent ZIP entry-count metadata.");
+        }
+    }
+
+    private static void ReadExact(Stream stream, byte[] buffer, int offset, int count)
+    {
+        while (count > 0)
+        {
+            var read = stream.Read(buffer, offset, count);
+            if (read <= 0)
+            {
+                throw new DocumentToolException("Open XML package has truncated ZIP metadata.");
+            }
+
+            offset += read;
+            count -= read;
+        }
+    }
+
+    private static long ScanOpenXmlEntryComplexity(
+        ZipArchiveEntry entry,
+        long maxUncompressedBytes,
+        ref long totalElements,
+        ref long totalNodes,
+        ref long totalAttributes,
+        ref long totalTextCharacters)
+    {
+        var settings = new XmlReaderSettings
+        {
+            DtdProcessing = DtdProcessing.Prohibit,
+            XmlResolver = null,
+            IgnoreComments = false,
+            IgnoreProcessingInstructions = false,
+        };
+
+        using var entryStream = new BoundedDecompressedStream(entry.Open(), maxUncompressedBytes, entry.FullName);
+        try
+        {
+            using var reader = XmlReader.Create(entryStream, settings);
+            while (reader.Read())
+            {
+                totalNodes++;
+                long tokenCharacters = 0;
+                if (reader.NodeType == XmlNodeType.Element)
+                {
+                    totalElements++;
+                    totalAttributes += reader.AttributeCount;
+                    tokenCharacters += reader.Name.Length + reader.NamespaceURI.Length;
+                    for (var attributeIndex = 0; attributeIndex < reader.AttributeCount; attributeIndex++)
+                    {
+                        reader.MoveToAttribute(attributeIndex);
+                        tokenCharacters += reader.Name.Length + reader.NamespaceURI.Length + reader.Value.Length;
+                        if (tokenCharacters > MaxOpenXmlTokenCharacters)
+                        {
+                            throw new DocumentToolException("Open XML package exceeds the XML complexity limit.");
+                        }
+                    }
+
+                    reader.MoveToElement();
+                    if (reader.Depth > MaxOpenXmlDepth)
+                    {
+                        throw new DocumentToolException($"Open XML entry '{entry.FullName}' exceeds the XML depth limit.");
+                    }
+                }
+                else if (reader.NodeType is XmlNodeType.Text or XmlNodeType.CDATA or XmlNodeType.Whitespace or XmlNodeType.SignificantWhitespace or XmlNodeType.Comment)
+                {
+                    tokenCharacters += reader.Value.Length;
+                }
+                else if (reader.NodeType == XmlNodeType.ProcessingInstruction)
+                {
+                    tokenCharacters += reader.Name.Length + reader.Value.Length;
+                }
+
+                totalTextCharacters += tokenCharacters;
+                if (tokenCharacters > MaxOpenXmlTokenCharacters ||
+                    totalElements > MaxOpenXmlElements ||
+                    totalNodes > MaxOpenXmlNodes ||
+                    totalAttributes > MaxOpenXmlAttributes ||
+                    totalTextCharacters > MaxOpenXmlTextCharacters)
+                {
+                    throw new DocumentToolException("Open XML package exceeds the XML complexity limit.");
+                }
+            }
+        }
+        catch (XmlException)
+        {
+            // Malformed XML is rejected by the document parser or validator. This preflight still
+            // drains the bounded stream below so compressed expansion cannot hide behind malformed XML.
+        }
+
+        DrainStream(entryStream);
+        return entryStream.BytesRead;
+    }
+
+    private static void DrainStream(Stream stream)
+    {
+        var buffer = new byte[81_920];
+        while (stream.Read(buffer, 0, buffer.Length) > 0)
+        {
+        }
+    }
+
+    private static string[] ReadBoundedXlsxRowValues(IXLRow row, ref int formulaCells, out bool columnsTruncated, int firstColumn)
+    {
+        var values = new List<string>();
+        columnsTruncated = false;
+        foreach (var cell in row.CellsUsed())
+        {
+            var column = cell.Address.ColumnNumber;
+            var offset = column - firstColumn;
+            if (offset >= MaxTableColumns)
+            {
+                columnsTruncated = true;
+                break;
+            }
+
+            while (values.Count < offset)
+            {
+                values.Add(string.Empty);
+            }
+
+            var text = LimitCellText(GetSafeCellText(cell, ref formulaCells));
+            if (values.Count == offset)
+            {
+                values.Add(text);
+            }
+            else
+            {
+                values[offset] = text;
+            }
+        }
+
+        return values.ToArray();
+    }
+
+    private static string GetSafeCellText(IXLCell cell, ref int formulaCells)
+    {
+        if (cell.HasFormula)
+        {
+            formulaCells++;
+        }
+
+        var cached = cell.CachedValue;
+        return cached.IsBlank ? string.Empty : cached.ToString(CultureInfo.InvariantCulture);
+    }
+
+    private static void AddFormulaWarning(List<string> warnings, int formulaCells)
+    {
+        if (formulaCells > 0)
+        {
+            warnings.Add($"formula_cached_values: {formulaCells} formula cells were represented by cached values; formulas were not evaluated.");
+        }
+    }
+
+    private static void AddTableBudgetWarning(List<string> warnings, TableExtractionBudget budget)
+    {
+        if (budget.Truncated)
+        {
+            warnings.Add($"table_output_truncated: global table output limited to {MaxExtractedTables} tables, {MaxTableRowsTotal} rows, {MaxTableCellsTotal} cells or {MaxTableCharacters} characters.");
+        }
+    }
+
+    private sealed class BoundedDecompressedStream : Stream
+    {
+        private readonly Stream _inner;
+        private readonly long _maxBytes;
+        private readonly string _entryName;
+
+        public BoundedDecompressedStream(Stream inner, long maxBytes, string entryName)
+        {
+            _inner = inner;
+            _maxBytes = maxBytes;
+            _entryName = entryName;
+        }
+
+        public long BytesRead { get; private set; }
+
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+
+        public override long Position
+        {
+            get => BytesRead;
+            set => throw new NotSupportedException();
+        }
+
+        public override int Read(byte[] buffer, int offset, int count)
+        {
+            return CountBytesRead(_inner.Read(buffer, offset, count));
+        }
+
+        public override int Read(Span<byte> buffer)
+        {
+            return CountBytesRead(_inner.Read(buffer));
+        }
+
+        public override async Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
+        {
+            return CountBytesRead(await _inner.ReadAsync(buffer, offset, count, cancellationToken).ConfigureAwait(false));
+        }
+
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            return CountBytesRead(await _inner.ReadAsync(buffer, cancellationToken).ConfigureAwait(false));
+        }
+
+        public override void Flush()
+        {
+        }
+
+        public override long Seek(long offset, SeekOrigin origin)
+        {
+            throw new NotSupportedException();
+        }
+
+        public override void SetLength(long value)
+        {
+            throw new NotSupportedException();
+        }
+
+        public override void Write(byte[] buffer, int offset, int count)
+        {
+            throw new NotSupportedException();
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                _inner.Dispose();
+            }
+
+            base.Dispose(disposing);
+        }
+
+        private int CountBytesRead(int bytesRead)
+        {
+            if (bytesRead > 0)
+            {
+                if (bytesRead > _maxBytes - BytesRead)
+                {
+                    throw new DocumentToolException($"Open XML entry '{_entryName}' exceeds the uncompressed size limit.");
+                }
+
+                BytesRead += bytesRead;
+            }
+
+            return bytesRead;
+        }
+    }
+
+    private sealed class BoundedTextBuilder
+    {
+        private readonly StringBuilder _builder = new();
+
+        public bool Truncated { get; private set; }
+
+        public void AppendLine(string? text)
+        {
+            if (string.IsNullOrEmpty(text))
+            {
+                return;
+            }
+
+            if (_builder.Length >= MaxExtractionCharacters)
+            {
+                Truncated = true;
+                return;
+            }
+
+            var remaining = MaxExtractionCharacters - _builder.Length;
+            if (text.Length > remaining)
+            {
+                _builder.Append(text[..remaining]);
+                Truncated = true;
+                return;
+            }
+
+            _builder.AppendLine(text);
+        }
+
+        public override string ToString()
+        {
+            return _builder.ToString().TrimEnd();
+        }
+    }
+
+    private sealed class TableExtractionBudget
+    {
+        public int Rows { get; private set; }
+        public int Cells { get; private set; }
+        public int Characters { get; private set; }
+        public bool Truncated { get; private set; }
+
+        public bool TryAddTable(int currentTableCount)
+        {
+            if (currentTableCount >= MaxExtractedTables)
+            {
+                Truncated = true;
+                return false;
+            }
+
+            return true;
+        }
+
+        public bool TryAddRow(int cellCount, int characterCount)
+        {
+            if (Rows >= MaxTableRowsTotal ||
+                Cells + cellCount > MaxTableCellsTotal ||
+                Characters + characterCount > MaxTableCharacters)
+            {
+                Truncated = true;
+                return false;
+            }
+
+            Rows++;
+            Cells += cellCount;
+            Characters += characterCount;
+            return true;
+        }
+    }
+
+    private static IReadOnlyList<int> ParsePageRanges(string pages, int totalPages)
+    {
+        if (string.IsNullOrWhiteSpace(pages))
+        {
+            throw new DocumentToolException("pages range is required, for example '1-3,7'.");
+        }
+
+        var result = new List<int>();
+        foreach (var rawPart in pages.Split(',', StringSplitOptions.TrimEntries))
+        {
+            var bounds = rawPart.Split('-', StringSplitOptions.TrimEntries);
+            if (bounds.Length is < 1 or > 2 || !int.TryParse(bounds[0], out var first))
+            {
+                throw new DocumentToolException("Invalid pages range. Use comma-separated pages and ranges such as '1-3,7'.");
+            }
+
+            var last = first;
+            if (bounds.Length == 2)
+            {
+                if (!int.TryParse(bounds[1], out var parsedLast))
+                {
+                    throw new DocumentToolException("Invalid pages range. Use comma-separated pages and ranges such as '1-3,7'.");
+                }
+
+                last = parsedLast;
+            }
+            if (first < 1 || last < first || last > totalPages)
+            {
+                throw new DocumentToolException($"Page range must stay within 1..{totalPages}.");
+            }
+
+            for (var page = first; page <= last; page++)
+            {
+                result.Add(page);
+                if (result.Count > MaxPagesPerRequest)
+                {
+                    throw new DocumentToolException($"A single read_pages request is limited to {MaxPagesPerRequest} pages.");
+                }
+            }
+        }
+
+        return result.ToArray();
+    }
+
+    private static void ValidateSignature(Stream stream, string extension)
+    {
+        Span<byte> prefix = stackalloc byte[4];
+        var read = stream.Read(prefix);
+        var valid = extension.Equals(".pdf", StringComparison.OrdinalIgnoreCase)
+            ? read == 4 && prefix.SequenceEqual("%PDF"u8)
+            : read >= 2 && prefix[0] == 'P' && prefix[1] == 'K';
+
+        if (!valid)
+        {
+            throw new DocumentToolException("File signature does not match its extension.");
+        }
+    }
+
+    private static void ValidatePdf(Stream stream, List<string> warnings, CancellationToken cancellationToken)
+    {
+        _ = ExtractPdfText(stream, warnings, cancellationToken);
+    }
+
+    private static void ValidateWordprocessing(Stream stream, List<ArtifactValidationError> errors, CancellationToken cancellationToken)
+    {
+        ValidateOpenXmlBudget(stream);
+        using var document = WordprocessingDocument.Open(stream, isEditable: false, openSettings: CreateOpenXmlOpenSettings());
+        _ = document.MainDocumentPart?.Document?.Body ?? throw new DocumentToolException("DOCX document has no body.");
+        AddOpenXmlValidationErrors(document, errors, cancellationToken);
+    }
+
+    private static void ValidateSpreadsheet(Stream stream, List<ArtifactValidationError> errors, CancellationToken cancellationToken)
+    {
+        ValidateOpenXmlBudget(stream);
+        using var document = SpreadsheetDocument.Open(stream, isEditable: false, openSettings: CreateOpenXmlOpenSettings());
+        var workbookPart = document.WorkbookPart ?? throw new DocumentToolException("XLSX workbook has no workbook part.");
+        if (!workbookPart.WorksheetParts.Any())
+        {
+            throw new DocumentToolException("XLSX workbook has no worksheets.");
+        }
+
+        AddOpenXmlValidationErrors(document, errors, cancellationToken);
+    }
+
+    private static void AddOpenXmlValidationErrors(OpenXmlPackage package, List<ArtifactValidationError> errors, CancellationToken cancellationToken)
+    {
+        var validator = new OpenXmlValidator(FileFormatVersions.Office2019) { MaxNumberOfErrors = 20 };
+        foreach (var error in validator.Validate(package, cancellationToken).Take(20))
+        {
+            errors.Add(new ArtifactValidationError(
+                "openxml_validation",
+                LimitValidationText(error.Path?.XPath, 512),
+                LimitValidationText(error.Description, 1024)));
+        }
+    }
+
+    private static string LimitValidationText(string? value, int maxChars)
+    {
+        if (string.IsNullOrEmpty(value) || value.Length <= maxChars)
+        {
+            return value ?? "Open XML validation error.";
+        }
+
+        return value[..maxChars] + "…";
+    }
+
+    private static string LimitCellText(string value)
+    {
+        return value.Length <= MaxCellCharacters ? value : value[..MaxCellCharacters];
+    }
+
+    private static string FormatName(string extension)
+    {
+        return extension.TrimStart('.').ToLowerInvariant();
+    }
+}
+
+
+
+
+
+
+
