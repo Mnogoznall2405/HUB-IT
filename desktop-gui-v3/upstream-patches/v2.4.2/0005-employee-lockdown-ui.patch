@@ -1,0 +1,250 @@
+--- a/packages/app/src/runtime/employee-lockdown.ts
++++ b/packages/app/src/runtime/employee-lockdown.ts
+@@ -0,0 +1,3 @@
++export function employeeLockdown() {
++  return (globalThis as { __HUB_ASSISTANT_EMPLOYEE__?: boolean }).__HUB_ASSISTANT_EMPLOYEE__ === true
++}
+--- a/packages/app/src/composer/commands.tsx
++++ b/packages/app/src/composer/commands.tsx
+@@ -11,6 +11,7 @@
+ import { showToast } from "@/shell/notifications/toast"
+ import { toaster } from "@opencode/ui/toast"
+ import { createConfigReloadState, transitionConfigReload, type ConfigReloadEvent } from "@/composer/reload-machine"
++import { employeeLockdown } from "@/runtime/employee-lockdown"
+ 
+ const withCategory = (category: string) => {
+   return (option: Omit<CommandOption, "category">): CommandOption => ({
+@@ -106,7 +107,10 @@
+     ))
+   }
+ 
+-  command.register("composer", () => [
++  command.register("composer", () => {
++    if (employeeLockdown()) return []
++
++    return [
+     modelCommand({
+       id: "model.choose",
+       title: language.t("command.model.choose"),
+@@ -171,5 +175,6 @@
+       disabled: !local.agent.visible(),
+       onSelect: () => local.agent.move(-1),
+     }),
+-  ])
++    ]
++  })
+ }
+--- a/packages/app/src/composer/editor/editor.tsx
++++ b/packages/app/src/composer/editor/editor.tsx
+@@ -49,6 +49,7 @@
+ } from "../types"
+ import type { ComposerEditorModel, ComposerSelectControl } from "./interaction"
+ import { isAttachment, promptLength } from "../prompt-parts"
++import { employeeLockdown } from "@/runtime/employee-lockdown"
+ import { editorMatchesPrompt, getCursorPosition, isEditorDomBlank, isPromptInlineBlank } from "./dom"
+ import {
+   INITIAL_EDITOR_SYNC_STATE,
+@@ -1056,9 +1057,11 @@
+             <Menu.Item onSelect={props.onContext} shortcut="@">
+               {props.contextLabel}
+             </Menu.Item>
+-            <Menu.Item onSelect={props.onShell} shortcut="!">
+-              {props.shellLabel}
+-            </Menu.Item>
++            {!employeeLockdown() && (
++              <Menu.Item onSelect={props.onShell} shortcut="!">
++                {props.shellLabel}
++              </Menu.Item>
++            )}
+           </Menu.Content>
+         </Menu.Portal>
+       </Menu>
+--- a/packages/app/src/composer/model.ts
++++ b/packages/app/src/composer/model.ts
+@@ -28,6 +28,7 @@
+ import { rankSessionTitle } from "./session-match"
+ import { useTabs } from "@/shell/tabs/tabs"
+ import type { ComposerAdapter, ComposerControls, ComposerQueue } from "./adapter"
++import { employeeLockdown } from "@/runtime/employee-lockdown"
+ import { isAttachment } from "./prompt-parts"
+ import { isCommentItem } from "./state"
+ import type { PromptHistoryComment } from "./history/entry"
+@@ -649,7 +650,7 @@
+         (event.key === "Escape" && (!!options?.queue?.editing() || mode() === "shell")),
+       onSelect: () => void submission.stop(),
+     },
+-  ])
++  ].filter((item) => !employeeLockdown() || !item.id.startsWith("prompt.mode.")))
+ 
+   // SAFETY: the `model` getter defined on the controller above completes `ComposerModel`.
+   return controller as ComposerModel
+--- a/packages/gui-plugins/src/renderer.ts
++++ b/packages/gui-plugins/src/renderer.ts
+@@ -3,26 +3,12 @@
+ import contextRenderer from "./context/renderer"
+ import btw from "./btw"
+ import btwRenderer from "./btw/renderer"
+-import debug from "./debug"
+-import debugRenderer from "./debug/renderer"
+-import terminal from "./terminal"
+-import terminalRenderer from "./terminal/renderer"
+ import file from "./file"
+ import fileRenderer from "./file/renderer"
+-import review from "./review"
+-import reviewRenderer from "./review/renderer"
+ import details from "./details"
+ import detailsRenderer from "./details/renderer"
+ import browser from "./browser"
+ import browserRenderer from "./browser/renderer"
+-import pairing from "./pairing"
+-import pairingRenderer from "./pairing/renderer"
+-import updater from "./updater"
+-import updaterRenderer from "./updater/renderer"
+-import ssh from "./ssh"
+-import sshRenderer from "./ssh/renderer"
+-import wsl from "./wsl"
+-import wslRenderer from "./wsl/renderer"
+ import microsoftOffice from "./microsoft-office"
+ import microsoftOfficeRenderer from "./microsoft-office/renderer"
+ import sources from "./sources"
+@@ -39,16 +25,9 @@
+ export const builtins = compose({
+   context: { ...context, windowEntry: eager(contextRenderer) },
+   btw: { ...btw, windowEntry: eager(btwRenderer) },
+-  debug: { ...debug, windowEntry: eager(debugRenderer) },
+-  terminal: { ...terminal, windowEntry: eager(terminalRenderer) },
+   file: { ...file, windowEntry: eager(fileRenderer) },
+-  review: { ...review, windowEntry: eager(reviewRenderer) },
+   details: { ...details, windowEntry: eager(detailsRenderer) },
+   browser: { ...browser, windowEntry: eager(browserRenderer) },
+-  pairing: { ...pairing, windowEntry: eager(pairingRenderer) },
+-  updater: { ...updater, windowEntry: eager(updaterRenderer) },
+-  ssh: { ...ssh, windowEntry: eager(sshRenderer) },
+-  wsl: { ...wsl, windowEntry: eager(wslRenderer) },
+   "microsoft-office": { ...microsoftOffice, windowEntry: eager(microsoftOfficeRenderer) },
+   sources: { ...sources, windowEntry: eager(sourcesRenderer) },
+   goal: { ...goal, windowEntry: eager(goalRenderer) },
+--- a/packages/app/src/settings/shell.tsx
++++ b/packages/app/src/settings/shell.tsx
+@@ -33,6 +33,7 @@
+ import { settingsViewRedirect } from "./route"
+ import { pageIcons, pageLabels } from "./pages"
+ import { PluginSettingsPages } from "@/runtime/plugin/settings-page-view"
++import { employeeLockdown } from "@/runtime/employee-lockdown"
+ import "@/settings/settings.css"
+ 
+ const rootClientTabs = [
+@@ -209,18 +210,22 @@
+       { items: rootClientTabs.map((item) => ({ ...item, label: language.t(item.label) })) },
+       {
+         items: [
+-          ...serverTabs.map((item) => ({
++          ...(employeeLockdown() ? [] : serverTabs).map((item) => ({
+             ...item,
+             label: language.t(item.label),
+             onPrefetch: item.value === "workspaces" ? prefetchWorkspaces : undefined,
+           })),
+-          {
+-            value: "servers",
+-            icon: pageIcons.servers,
+-            label: language.t(multiple() ? "settings.tab.servers" : pageLabels.servers),
+-          },
++          ...(employeeLockdown()
++            ? []
++            : [
++                {
++                  value: "servers",
++                  icon: pageIcons.servers,
++                  label: language.t(multiple() ? "settings.tab.servers" : pageLabels.servers),
++                },
++              ]),
+           // Pairing is a built-in plugin page, but it belongs with Servers rather than with other plugins' pages.
+-          ...pluginTabs((page) => page.id === "pairing"),
++          ...pluginTabs((page) => !employeeLockdown() && page.id === "pairing"),
+         ],
+       },
+       { items: pluginTabs((page) => !page.group && page.id !== "pairing") },
+--- a/packages/app/src/settings/route.ts
++++ b/packages/app/src/settings/route.ts
+@@ -1,4 +1,5 @@
+ import { canHoldProjectRoute, type SettingsServerAvailability } from "./servers/machine"
++import { employeeLockdown } from "@/runtime/employee-lockdown"
+ 
+ export type SettingsRootTab =
+   | "general"
+@@ -45,6 +46,8 @@
+ 
+ export type SettingsTransientView = Pick<SettingsView, "target" | "searchActivation">
+ 
++const employeeHiddenRootTabs: ReadonlySet<SettingsRootTab> = new Set(["projects","workspaces","providers","models","extensions","servers","experimental"])
++
+ const rootTabs: Record<SettingsRootTab, true> = {
+   general: true,
+   appearance: true,
+@@ -85,6 +88,8 @@
+   const subtab = params.get("subtab")
+   const nested = subtab && isSubtab(subtab) && tab === "extensions" ? subtab : undefined
+ 
++  if (project && employeeLockdown()) return { type: "root", tab: "general", ...transient }
++
+   if (project && server && isProjectTab(tab))
+     return { type: "project", server, project, tab, subtab: nested, ...transient }
+ 
+@@ -94,6 +99,9 @@
+   // The desktop's Plugins page is now the Plugins tab of Extensions, so links to it and `layout.settings("plugins")`
+   // land there.
+   if (!project && tab === "plugins") return { type: "root", tab: "extensions", server, subtab: "plugins", ...transient }
++
++  if (!project && isRootTab(tab) && employeeLockdown() && employeeHiddenRootTabs.has(tab))
++    return { type: "root", tab: "general", ...transient }
+ 
+   if (!project && isRootTab(tab))
+     return { type: "root", tab, server, subtab: nested === "lsps" ? undefined : nested, ...transient }
+--- a/packages/app/src/settings/search-index.ts
++++ b/packages/app/src/settings/search-index.ts
+@@ -3,6 +3,7 @@
+ import type { LocalProject } from "@/shell/state/layout"
+ import { displayName } from "@opencode/ui/project-avatar"
+ import { clientSettings, projectSettings, serverSettings } from "./search-catalog"
++import { employeeLockdown } from "@/runtime/employee-lockdown"
+ import { pageIcons, pageLabels } from "./pages"
+ import type { SettingsSearchResult } from "./search-results"
+ import type { SettingsPluginTab, SettingsHostView, SettingsServerTab, SettingsView } from "./surface"
+@@ -91,7 +92,9 @@
+       view,
+     })
+ 
+-  clientSettings.forEach((entry) => {
++  const employee = employeeLockdown()
++
++  clientSettings.filter((entry) => !employee || entry.tab !== "experimental").forEach((entry) => {
+     if (entry.available === "desktop" && !input.desktop) return
+ 
+     if (entry.available === "browser" && !input.browser) return
+@@ -132,7 +135,7 @@
+     const view = (tab: SettingsServerTab | "servers", target?: string, subtab?: SettingsView["subtab"]) =>
+       ({ type: "root", tab, server: multiple ? server.key : undefined, target, subtab }) satisfies SettingsHostView
+ 
+-    items.push({
++    if (!employee) items.push({
+       id: `server:${server.key}`,
+       entity: true,
+       title: server.name,
+@@ -145,7 +148,7 @@
+     })
+ 
+     if (!server.connected || server.key !== input.selected) return
+-    serverSettings.forEach((entry) => add(entry, view(entry.tab, entry.target, entry.subtab), server.name, server.key))
++    if (!employee) serverSettings.forEach((entry) => add(entry, view(entry.tab, entry.target, entry.subtab), server.name, server.key))
+     // Sections on the servers page render with each server's connection.
+     plugins.forEach((item) => {
+       if (item.value.page !== "servers") return
+@@ -153,7 +156,7 @@
+         addPlugin(item, entry, view("servers", entry.id), item.value.title, server.name, server.key),
+       )
+     })
+-    server.projects.forEach((project) => {
++    if (!employee) server.projects.forEach((project) => {
+       const destination: SettingsView = {
+         type: "project",
+         server: server.key,

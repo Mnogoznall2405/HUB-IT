@@ -1,0 +1,1 @@
+upstream-patches/**/*.patch text eol=lf

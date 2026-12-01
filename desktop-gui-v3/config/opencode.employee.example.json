@@ -1,0 +1,54 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "model": "hub/auto",
+  "default_agent": "build",
+  "share": "disabled",
+  "update": "disable",
+  "automations": false,
+  "plugins": [],
+  "skills": [],
+  "agents": {
+    "build": { "hidden": true },
+    "plan": { "hidden": true },
+    "general": { "hidden": true },
+    "explore": { "hidden": true }
+  },
+  "experimental": {
+    "all_flags": false,
+    "todo": true,
+    "mcp_skills": false,
+    "artifacts": false,
+    "console_watches": false,
+    "full_codemode": false,
+    "machines": false,
+    "home_memory": false,
+    "project_overlay": false,
+    "opencode_api": false
+  },
+  "providers": {
+    "hub": {
+      "name": "HUB Assistant",
+      "package": "aisdk:@ai-sdk/openai-compatible",
+      "settings": {
+        "baseURL": "http://127.0.0.2:18001/api/v1/assistant/llm/v1",
+        "apiKey": "{env:HUB_ASSISTANT_GRANT}",
+        "timeout": 120000,
+        "headerTimeout": 60000,
+        "chunkTimeout": 120000
+      },
+      "models": {
+        "auto": {
+          "name": "auto",
+          "capabilities": {
+            "tools": true,
+            "input": ["text", "image"],
+            "output": ["text"],
+            "temperature": true,
+            "reasoning": { "supported": true, "toggle": true, "effort": ["low", "high"] }
+          },
+          "limit": { "context": 1048576, "output": 8192 }
+        }
+      }
+    }
+  }
+}

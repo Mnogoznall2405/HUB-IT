@@ -1,0 +1,64 @@
+{
+  "schemaVersion": 1,
+  "artifactSet": "hub-assistant-gui-v3-minimal",
+  "platform": "web-static-win-x64-build",
+  "opencode": {
+    "version": "2.4.2",
+    "repository": "https://github.com/anomalyco/opencode.git",
+    "tag": "v2.4.2",
+    "commit": "fc31a485317970bcf6be7b431a9830aaef875731",
+    "license": "MIT"
+  },
+  "bun": {
+    "version": "1.4.4",
+    "downloadUrl": "https://github.com/oven-sh/bun/releases/download/bun-v1.4.4/bun-windows-x64.zip",
+    "executableSha256": "CB1D8E6564E655E49D30CEAD359750A1CBBD12F42651CAA4B62244D7BD93C244",
+    "executableSizeBytes": 115281496
+  },
+  "patches": [
+    {
+      "path": "upstream-patches/v2.4.2/0001-use-platform-storage-on-web.patch",
+      "appliesTo": "packages/app/src/runtime/persistence/storage.ts",
+      "sha256": "F7E9174FDA671A3E1BC55A0CD2E1E6409D0B923F8F1BA4619DDA7B307D70A2FF",
+      "sizeBytes": 737,
+      "purpose": "opaque-origin platform storage"
+    },
+    {
+      "path": "upstream-patches/v2.4.2/0002-tolerate-opaque-origin-storage.patch",
+      "appliesTo": "packages/app/src/runtime/i18n/language.tsx, packages/app/src/shell/notifications/coordinator.ts",
+      "sha256": "E5CFB5FFF0C429C51DF9BC303C8C832F74EDB32D0D3D5F55744CE0D45D21EB1F",
+      "sizeBytes": 2569,
+      "purpose": "opaque-origin localStorage tolerance"
+    },
+    {
+      "path": "upstream-patches/v2.4.2/0003-tolerate-opaque-origin-web-locks.patch",
+      "appliesTo": "packages/app/src/shell/notifications/coordinator.ts",
+      "sha256": "10D1EC6D1C50395302E6D4CF509EC6BB7B67DCD5CF0E55938CF249A86972DD72",
+      "sizeBytes": 972,
+      "purpose": "opaque-origin Web Locks tolerance"
+    },
+    {
+      "path": "upstream-patches/v2.4.2/0004-use-single-embedded-project.patch",
+      "appliesTo": "packages/app/src/runtime/server/runtime.tsx",
+      "sha256": "D9B45332A49585C90F9C401A6CDF1981BFD098F6E1F526E4BEEB00050FC0BFE8",
+      "sizeBytes": 868,
+      "purpose": "single embedded project selection"
+    },
+    {
+      "path": "upstream-patches/v2.4.2/0005-employee-lockdown-ui.patch",
+      "appliesTo": "packages/app/src/composer/commands.tsx, packages/app/src/composer/editor/editor.tsx, packages/app/src/composer/model.ts, packages/gui-plugins/src/renderer.ts, packages/app/src/settings/shell.tsx, packages/app/src/settings/route.ts, packages/app/src/settings/search-index.ts, packages/app/src/runtime/employee-lockdown.ts",
+      "sha256": "724097642A09CD27005A353A29D98BE0BDCA161607EA2D5E850558F1B698408D",
+      "sizeBytes": 10669,
+      "purpose": "employee lockdown of developer/provider/server/plugin/terminal/review UI"
+    }
+  ],
+  "packageOverlay": "upstream-package/v2.4.2",
+  "configTemplate": "config/opencode.employee.example.json",
+  "build": {
+    "htmlEntry": "packages/app/hub.html",
+    "appEntry": "packages/app/src/hub-entry.tsx",
+    "viteConfig": "packages/app/vite.hub.config.ts",
+    "base": "/hub-assistant/",
+    "output": "WEB-itinvent/frontend/public/hub-assistant"
+  }
+}
