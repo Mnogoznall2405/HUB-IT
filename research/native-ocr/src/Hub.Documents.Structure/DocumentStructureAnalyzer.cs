@@ -19,7 +19,11 @@ public sealed class DocumentStructureAnalyzer : IDisposable
     {
         if (!Directory.Exists(modelCachePath))
             throw new DirectoryNotFoundException($"structure model cache missing: {modelCachePath} — pre-provision offline");
-        _service = new EasyOcrService(modelCachePath);
+        _service = new EasyOcrService(new EasyOcrServiceOptions
+        {
+            ModelCachePath = modelCachePath,
+            Download = new ModelDownloadOptions { Offline = true }
+        });
     }
 
     /// <summary>Analyzes one page image and returns the corrected structured document.</summary>
