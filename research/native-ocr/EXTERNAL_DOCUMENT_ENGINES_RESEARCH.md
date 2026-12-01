@@ -89,3 +89,41 @@
 - Загрузка моделей с HF в runtime недопустима — только предустановка + integrity check.
 - Лицензии весов EasyOcrSharp-моделей подтверждены (apache-2.0-and-mit). Осталось проверить: нативные зависимости PaddleSharp, traineddata Tesseract, RapidAI-веса.
 - Бенчмарк ещё не выполнен — все reuse-решения выше гипотезы, не доказательства.
+
+
+## 6. Benchmark results V4.1 (corpus-main-v3, unified scorer, measured this session)
+
+| Metric | Hub.Documents v34 | EasyOcrSharp OCR (CRAFT+CRNN cyrillic) | Tesseract 5.5 fast rus+eng |
+|---|---|---|---|
+| coverage | 1.00 | 1.00 | 1.00 |
+| CER | **0.087** | 0.229 | 0.147 |
+| WER | 0.323 | 0.395 | **0.173** |
+| numbers recall | **1.00** | 0.77 | 0.836 |
+| dates recall | **1.00** | 0.91 | 0.95 |
+| amounts recall | **0.988** | 0.93 | 0.798 |
+| serials recall | 0.85 | 0.87 | **0.94** |
+| p50 ms/page | ~990 | 15061 | **776** |
+
+KEY FINDINGS (evidence-backed):
+1. EasyOcrSharp recognition is far weaker than ours on cyrillic corpus AND 15x slower —
+   variant B (full EasyOcrSharp) eliminated for recognition. Models: craft_mlt_25k.onnx 79MB
+   detector + cyrillic_g2/latin_g2 14.5MB recognizers.
+2. Tesseract is a full candidate, not a baseline: WER 0.173 already meets the <=0.20 target,
+   serials 0.94 near the 0.95 target, at comparable speed. Weaknesses: CER 0.147, amounts
+   0.798 (partially an artifact: row amounts are read, ITOTO totals fail). TesseractOCR
+   5.5.5 NuGet bundles native tesseract55.dll+leptonica-1.87.0.dll, Apache-2.0, netstandard2.0.
+3. BREAKTHROUGH: EasyOcrSharp PP-StructureV3 pipeline (AnalyzeDocumentAsync) on invoice-table
+   pages produces essentially PERFECT structure: exact 5-column thead, 6 data rows + ITOTO row,
+   item names in SINGLE cells (vs our fragmentation into 3-4 false columns), all amounts in
+   correct positions. Requires passing Languages=[ru,en] in DocumentAnalysisOptions, otherwise
+   cyrillic comes out as latin gibberish. Residual noise: one-char recognition errors
+   (omega for 3, homoglyph C/C mixing) — exactly what our recognition engine handles better.
+4. THE HYBRID FORMULA (evidentiary): SLANet structure + Hub recognition quality.
+   Integration path candidates: (1) structure-only usage — cell regions from EasyOcrSharp,
+   text via Hub recognizer on cell crops; (2) full pipeline + post-correction.
+   Cost concern: full structure analysis 13-24 s/page on CPU incl model warm-up — needs
+   per-component profiling and the Fast/Structure/Accurate profile split.
+
+Models pulled once into cache (108MB OCR + structure models), --offline flag verified
+working (air-gapped mode built into the CLI). .NET 10.0.404 SDK portable in artifacts
+(research-only tooling, not production).
