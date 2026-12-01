@@ -1,3 +1,6 @@
+using EasyImageSharp;
+using EasyImageSharp.PixelFormats;
+using EasyImageSharp.Processing;
 using EasyOcrSharp.Models;
 using EasyOcrSharp.Services;
 using EasyOcrSharp.Structure;
@@ -26,6 +29,15 @@ public sealed class DocumentStructureAnalyzer : IDisposable
         });
     }
 
+    /// <summary>
+    /// Longest-side cap in pixels applied to input before analysis. Evidence (26-page table corpus):
+    /// uncapped peak 6.2 GB / cell exact 0.875; cap 2500 → 3.5 GB / 0.873; cap 1650 → 2.3 GB / 0.914
+    /// (models are trained on typical scan resolutions — moderate downscale both saves memory and
+    /// removes high-dpi fragmentation noise); cap 1250 loses quality (0.822). Default 1650.
+    /// Output coordinates are always rescaled back to the original page pixel system.
+    /// </summary>
+    public int MaxAnalysisSide { get; init; } = 1650;
+
     /// <summary>Analyzes one page image and returns the corrected structured document.</summary>
     public async Task<StructuredPage> AnalyzeAsync(string imagePath, CancellationToken cancellationToken = default)
     {
@@ -35,7 +47,33 @@ public sealed class DocumentStructureAnalyzer : IDisposable
             RecognizeFormulas = false,
             RecognizeSeals = false
         };
-        var result = await _service.AnalyzeDocumentAsync(imagePath, options, cancellationToken);
+
+        using var image = Image.Load<Rgb24>(imagePath);
+        var originalWidth = image.Width;
+        var originalHeight = image.Height;
+        var longest = Math.Max(image.Width, image.Height);
+        var scale = longest > MaxAnalysisSide ? (double)MaxAnalysisSide / longest : 1.0;
+
+        StructureResult result;
+        if (scale < 1.0)
+        {
+            using var resized = image.Clone(ctx => ctx.Resize(new ResizeOptions
+            {
+                Size = new Size((int)Math.Round(image.Width * scale), (int)Math.Round(image.Height * scale)),
+                Mode = ResizeMode.Stretch,
+                Sampler = KnownResamplers.Bicubic
+            }));
+            using var ms = new MemoryStream();
+            resized.SaveAsPng(ms);
+            ms.Position = 0;
+            result = await _service.AnalyzeDocumentAsync(ms, options, cancellationToken);
+        }
+        else
+        {
+            result = await _service.AnalyzeDocumentAsync(imagePath, options, cancellationToken);
+        }
+
+        var invScale = 1.0 / scale;
         var blocks = new List<StructuredBlock>();
         foreach (var b in result.Blocks)
         {
@@ -43,10 +81,10 @@ public sealed class DocumentStructureAnalyzer : IDisposable
             {
                 Type = b.Type.ToString(),
                 Order = b.Order,
-                X = b.Bounds.MinX,
-                Y = b.Bounds.MinY,
-                Width = b.Bounds.MaxX - b.Bounds.MinX,
-                Height = b.Bounds.MaxY - b.Bounds.MinY,
+                X = b.Bounds.MinX * invScale,
+                Y = b.Bounds.MinY * invScale,
+                Width = (b.Bounds.MaxX - b.Bounds.MinX) * invScale,
+                Height = (b.Bounds.MaxY - b.Bounds.MinY) * invScale,
                 RawText = b.Text ?? "",
                 Confidence = b.Score
             };
@@ -63,8 +101,9 @@ public sealed class DocumentStructureAnalyzer : IDisposable
         }
         return new StructuredPage
         {
-            SourceWidth = result.SourceWidth,
-            SourceHeight = result.SourceHeight,
+            SourceWidth = originalWidth,
+            SourceHeight = originalHeight,
+            AnalysisScale = scale,
             Blocks = blocks,
             Engine = "easyocrsharp-ppstructurev3-slanetplus-net8"
         };
@@ -77,6 +116,9 @@ public sealed class StructuredPage
 {
     public int SourceWidth { get; init; }
     public int SourceHeight { get; init; }
+    /// <summary>Scale factor applied before analysis (1 = none). All output coordinates are already
+    /// rescaled back to the original page pixel system; this is recorded for auditability.</summary>
+    public double AnalysisScale { get; init; } = 1.0;
     public required IReadOnlyList<StructuredBlock> Blocks { get; init; }
     public required string Engine { get; init; }
 }
