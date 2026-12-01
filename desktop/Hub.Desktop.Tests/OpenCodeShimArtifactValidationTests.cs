@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text;
+using Hub.Desktop.OpenCode;
 using Xunit;
 
 namespace Hub.Desktop.Tests;
@@ -72,6 +73,30 @@ public sealed class OpenCodeShimArtifactValidationTests
 
         var exception = Assert.Throws<InvalidOperationException>(() => OpenCodeShimTestArtifacts.ValidateRuntimeTree(fixture.Root, expected));
         Assert.Contains("reparse", exception.Message, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void KitCompatibilityAcceptsMatchingKits()
+    {
+        OpenCodeKitCompatibility.AssertCompatible("kit-a", "kit-a", productionLayout: true);
+        OpenCodeKitCompatibility.AssertCompatible("kit-a", "kit-a", productionLayout: false);
+    }
+
+    [Fact]
+    public void KitCompatibilityRejectsMismatchedAndUnstampedArtifacts()
+    {
+        var mismatch = Assert.Throws<OpenCodeKitCompatibilityException>(() => OpenCodeKitCompatibility.AssertCompatible("kit-a", "kit-b", productionLayout: false));
+        Assert.Contains("mismatch", mismatch.Message, StringComparison.OrdinalIgnoreCase);
+        var unstampedArtifact = Assert.Throws<OpenCodeKitCompatibilityException>(() => OpenCodeKitCompatibility.AssertCompatible("kit-a", null, productionLayout: false));
+        Assert.Contains("predates", unstampedArtifact.Message, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void KitCompatibilityRejectsUnstampedBinaryInProductionLayoutOnly()
+    {
+        OpenCodeKitCompatibility.AssertCompatible("", "kit-a", productionLayout: false);
+        var exception = Assert.Throws<OpenCodeKitCompatibilityException>(() => OpenCodeKitCompatibility.AssertCompatible("", "kit-a", productionLayout: true));
+        Assert.Contains("no build-kit stamp", exception.Message, StringComparison.OrdinalIgnoreCase);
     }
 
     private sealed class RuntimeFixture : IDisposable

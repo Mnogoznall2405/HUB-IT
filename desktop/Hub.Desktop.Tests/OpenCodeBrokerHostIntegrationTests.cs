@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Sockets;
 using System.Text;
+using System.Runtime.InteropServices;
 using System.Text.Json;
 using Hub.AgentIsolation;
 using Hub.Desktop.Interop;
@@ -215,6 +216,70 @@ public sealed class OpenCodeBrokerHostIntegrationTests
         await host.DisposeAsync();
         Assert.Equal(OpenCodeBrokerHostState.Disposed, host.State);
     }
+
+    [Fact]
+    public void SubstitutedShimIsRejectedAtArtifactResolutionBeforeAnySessionStarts()
+    {
+        if (!string.Equals(Environment.GetEnvironmentVariable("HUB_RUN_OPENCODE_SHIM_TESTS"), "1", StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        if (!OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        var realArtifacts = CreateArtifactProvider().ResolveAndValidate();
+        var mirrorRoot = Path.Combine(Path.GetTempPath(), "opencode-substituted-shim-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var mirrorRuntime = Path.Combine(mirrorRoot, "runtime");
+            foreach (var source in Directory.EnumerateFiles(realArtifacts.RuntimeRoot, "*", SearchOption.AllDirectories))
+            {
+                var relative = Path.GetRelativePath(realArtifacts.RuntimeRoot, source);
+                var target = Path.Combine(mirrorRuntime, relative);
+                Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+                if (!CreateHardLinkW(target, source, IntPtr.Zero))
+                {
+                    throw new InvalidOperationException("CreateHardLink failed for " + target + " (win32=" + Marshal.GetLastWin32Error() + ")");
+                }
+            }
+
+            // Simulate the incident: a stale shim substituted into an otherwise valid pinned tree.
+            // The hardlink is deleted before writing so the original artifact bytes stay untouched.
+            // The substitute matches the pinned size exactly, so only the SHA256 comparison can catch it.
+            var mirrorShim = Path.Combine(mirrorRuntime, "pipe-shim.js");
+            var pinnedSize = new FileInfo(realArtifacts.PipeShimJs).Length;
+            File.Delete(mirrorShim);
+            var substitute = new byte[pinnedSize];
+            Array.Fill(substitute, (byte)'x');
+            File.WriteAllBytes(mirrorShim, substitute);
+
+            var corruptedProvider = OpenCodeRuntimeArtifactProvider.ForDevelopmentOrTest(
+                mirrorRoot,
+                Path.Combine(FindRepositoryRoot(), "desktop", "opencode-shim", "artifact-manifest.json"));
+            var exception = Assert.Throws<InvalidOperationException>(() => corruptedProvider.ResolveAndValidate());
+            Assert.Contains("SHA256", exception.Message, StringComparison.Ordinal);
+            Assert.Contains("pipe-shim.js", exception.Message, StringComparison.Ordinal);
+        }
+        finally
+        {
+            try
+            {
+                if (Directory.Exists(mirrorRoot))
+                {
+                    Directory.Delete(mirrorRoot, recursive: true);
+                }
+            }
+            catch
+            {
+            }
+        }
+    }
+
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    private static extern bool CreateHardLinkW(string lpFileName, string lpExistingFileName, IntPtr lpSecurityAttributes);
 
     private static OpenCodeApiStream StartValidatedRequest(
         IOpenCodeBrokerHost host,

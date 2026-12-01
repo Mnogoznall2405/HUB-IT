@@ -108,7 +108,26 @@ function AiAgentMessage({ presentation, title, detail }) {
 
 // The only state surfaced as persistent chrome is a hard bridge failure. Connecting/ready states
 // are transient and stay invisible so the embedded GUI owns the whole viewport.
-const bridgeErrorPresentation = (bridgeStatus, tokenAvailable) => {
+const BRIDGE_FAILURE_DESCRIPTIONS = {
+  'artifact-kit-mismatch': 'Комплект агента несовместим с этой сборкой HUB Desktop. Обновите установку целиком — частичное обновление не поддерживается.',
+  'relay-unavailable': 'Встроенный runtime агента отсутствует или повреждён. Переустановите HUB Desktop или обратитесь к администратору.',
+  'relay-start-failed': 'Не удалось запустить встроенный runtime агента. Перезапустите HUB Desktop или обратитесь к администратору.',
+  'handshake-timeout': 'Runtime агента не ответил вовремя. Перезапустите HUB Desktop и попробуйте снова.',
+  'assistant-grant-failed': 'Не удалось получить грант доступа ассистента. Обновите страницу или войдите заново.',
+  'assistant-grant-invalid': 'Грант доступа ассистента отклонён. Обновите страницу или войдите заново.',
+  'bind-rejected': 'Привязка агента отклонена. Перезапустите HUB Desktop и попробуйте снова.',
+};
+
+const bridgeErrorPresentation = (bridgeStatus, tokenAvailable, statusDetail, hostAvailable) => {
+  if (bridgeStatus === 'unavailable' && hostAvailable && typeof statusDetail === 'string' && statusDetail !== 'webview-unavailable') {
+    // The WebView2 host responded, so the user IS in HUB Desktop: this is a real relay/bridge
+    // failure, not a wrong-client situation. Surface the diagnostic instead of the desktop-only banner.
+    return {
+      chip: 'HUB Assistant недоступен',
+      description: BRIDGE_FAILURE_DESCRIPTIONS[statusDetail] || `Сбой моста агента (${statusDetail}). Перезапустите HUB Desktop или обратитесь к администратору.`,
+    };
+  }
+
   if (!tokenAvailable || bridgeStatus === 'unavailable') {
     return {
       chip: 'Только в HUB Desktop',
@@ -125,6 +144,11 @@ function AiAgentFrameSession({ userBinding }) {
   const hostAvailable = useMemo(() => isWebView2OpenCodeHostAvailable(), []);
   const [frameSession, setFrameSession] = useState(() => createFrameSession(1));
   const [bridgeStatus, setBridgeStatus] = useState(hostAvailable ? 'connecting' : 'unavailable');
+  const [bridgeStatusDetail, setBridgeStatusDetail] = useState(null);
+  const handleBridgeStatusChange = useCallback((value, detail) => {
+    setBridgeStatus(value);
+    setBridgeStatusDetail(typeof detail === 'string' ? detail : null);
+  }, []);
 
   const requestAssistantGrant = useCallback(async () => {
     const generation = userBinding?.sessionGeneration ?? 0;
@@ -137,6 +161,7 @@ function AiAgentFrameSession({ userBinding }) {
   const reloadFrame = useCallback(() => {
     frameLoadCountsRef.current.clear();
     setBridgeStatus(hostAvailable ? 'connecting' : 'unavailable');
+    setBridgeStatusDetail(null);
     setFrameSession((current) => createFrameSession(current.instance + 1));
   }, [hostAvailable]);
 
@@ -148,7 +173,7 @@ function AiAgentFrameSession({ userBinding }) {
       userBinding,
       getFrameWindow: () => iframeRef.current?.contentWindow ?? null,
       postToHost: postOpenCodeHostMessage,
-      onBridgeStatusChange: setBridgeStatus,
+      onBridgeStatusChange: handleBridgeStatusChange,
       getAssistantGrant: requestAssistantGrant,
     });
 
@@ -171,7 +196,7 @@ function AiAgentFrameSession({ userBinding }) {
       // this revoke idempotent, including React StrictMode cleanup/setup pairs.
       controller.dispose();
     };
-  }, [frameSession.token, userBinding, requestAssistantGrant]);
+  }, [frameSession.token, userBinding, requestAssistantGrant, handleBridgeStatusChange]);
 
   const handleFrameLoad = useCallback(() => {
     const counts = frameLoadCountsRef.current;
@@ -194,7 +219,7 @@ function AiAgentFrameSession({ userBinding }) {
   }, [frameSession.token]);
 
   const effectiveBridgeStatus = hostAvailable ? bridgeStatus : 'unavailable';
-  const presentation = bridgeErrorPresentation(effectiveBridgeStatus, Boolean(frameSession.token));
+  const presentation = bridgeErrorPresentation(effectiveBridgeStatus, Boolean(frameSession.token), bridgeStatusDetail, hostAvailable);
 
   return (
     <AiAgentShell presentation={presentation}>

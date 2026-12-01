@@ -565,6 +565,71 @@ public sealed class OpenCodeApiResponseProjectionTests
     }
 
     [Fact]
+    public async Task SseProjectionForwardsProduction243HandshakeVerbatimAcrossChunkSplittings()
+    {
+        // Exact bytes captured from the pinned 2.4.3 runtime in the QA AppContainer, including the
+        // absent `created` field and the subscription-scoped stream identifier.
+        const string connectedFrame = "data: {\"id\":\"evt_231d3adea001Ni25ESvSjhMkmf\",\"type\":\"server.connected\",\"data\":{\"stream\":\"ecfedef3-96df-47b4-96fa-09cc3ca5e7e2\"}}\n\n";
+        const string heartbeatFrame = ": heartbeat\n\n";
+        var sequence = connectedFrame + heartbeatFrame;
+        var bytes = Encoding.UTF8.GetBytes(sequence);
+
+        foreach (var splitting in new Func<byte[], byte[][]>[]
+        {
+            source => new[] { source },
+            source => new[] { source[..7], source[7..] },
+            source => bytes.Select(value => new[] { value }).ToArray(),
+            source => new[] { source[..(connectedFrame.Length - 1)], source[(connectedFrame.Length - 1)..] },
+        })
+        {
+            var projected = await ProjectSseAsync(new OpenCodeSessionFamilyTracker(), splitting(bytes));
+            Assert.Equal(sequence, projected);
+        }
+    }
+
+    [Fact]
+    public async Task SseProjectionDrops243HandshakeWhenStreamSubscriptionIdIsMalformed()
+    {
+        var valid = SseFrame("{\"id\":\"evt_a\",\"type\":\"server.connected\",\"data\":{\"stream\":\"ecfedef3-96df-47b4-96fa-09cc3ca5e7e2\"}}");
+        var extraProperty = SseFrame("{\"id\":\"evt_b\",\"type\":\"server.connected\",\"data\":{\"stream\":\"ecfedef3-96df-47b4-96fa-09cc3ca5e7e2\",\"extra\":1}}");
+        var badCharacters = SseFrame("{\"id\":\"evt_c\",\"type\":\"server.connected\",\"data\":{\"stream\":\"ecfe def3\"}}");
+        var empty = SseFrame("{\"id\":\"evt_d\",\"type\":\"server.connected\",\"data\":{\"stream\":\"\"}}");
+        var input = extraProperty + badCharacters + empty + valid;
+
+        var projected = await ProjectSseAsync(new OpenCodeSessionFamilyTracker(), Encoding.UTF8.GetBytes(input));
+
+        Assert.Equal(valid, projected);
+    }
+
+    [Fact]
+    public async Task EventStreamDecorationBuffersHandshakeWrittenBeforeConsumerAttaches()
+    {
+        // The desktop relay pump awaits ResponseStart before it starts reading the body, while the
+        // shim emits server.connected within milliseconds of the headers. Every byte written in
+        // that window must survive verbatim and in order once consumption begins.
+        var inner = new ControlledApiStream();
+        var decorated = OpenCodeApiResponseProjection.Decorate(
+            inner.Stream,
+            new OpenCodeApiRequestMetadata("GET", "/api/event", []),
+            CreateOptions(),
+            new OpenCodeSessionFamilyTracker(),
+            createSessionTracking: null);
+        inner.StartResponse(new OpenCodeApiResponseMetadata(200, "OK", [new KeyValuePair<string, string>("content-type", "text/event-stream")]));
+        var connected = Encoding.UTF8.GetBytes(SseFrame("{\"id\":\"evt_e\",\"type\":\"server.connected\",\"data\":{\"stream\":\"ecfedef3-96df-47b4-96fa-09cc3ca5e7e2\"}}"));
+        var heartbeat = Encoding.UTF8.GetBytes(": heartbeat\n\n");
+        inner.Write(connected);
+        inner.Write(heartbeat);
+
+        var metadata = await decorated.ResponseStart.WaitAsync(TestTimeout);
+        Assert.Equal(200, metadata.Status);
+        var first = await decorated.Body.ReadAsync().AsTask().WaitAsync(TestTimeout);
+        var second = await decorated.Body.ReadAsync().AsTask().WaitAsync(TestTimeout);
+
+        Assert.Equal(connected, first);
+        Assert.Equal(heartbeat, second);
+    }
+
+    [Fact]
     public async Task CatalogDecorationFixesContentLengthAndRemovesTransferEncodingAfterProjection()
     {
         var inner = new ControlledApiStream();
