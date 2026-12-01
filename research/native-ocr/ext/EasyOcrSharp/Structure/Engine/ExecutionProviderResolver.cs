@@ -150,6 +150,9 @@ internal static partial class ExecutionProviderResolver
         var opts = new SessionOptions
         {
             GraphOptimizationLevel = GraphOptimizationLevel.ORT_ENABLE_ALL,
+            // HUB-IT research patch (experiment, mandate V4.2 P1.8): disable the CPU memory arena so
+            // inference buffers return to the OS instead of being retained at the high-water mark.
+            EnableCpuMemArena = false,
         };
 
         if (options.IntraOpNumThreads is { } intra and > 0) opts.IntraOpNumThreads = intra;
