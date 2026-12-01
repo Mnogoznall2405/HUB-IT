@@ -39,3 +39,28 @@ OpenCode Go: base https://opencode.ai/zen/go/v1, модель deepseek-v4.1-flas
 
 ### Остаточный риск аудита 2026-06-24 — MEDIUM-1 (grant binding)
 Чтение аудита подтверждено по коду: `bid` необязателен при выпуске grant, а проверка LLM/MCP валидирует подпись, срок, активную portal-сессию, активного пользователя и permission, но не сравнивает `bid` с независимо зарегистрированным server-side desktop/runtime binding. Поэтому скопированный grant остается bearer-token и может быть переиспользован из другого процесса или сетевого расположения до истечения срока либо отзыва/завершения portal-сессии; для V1 это документированный остаточный риск, а архитектурное связывание через server nonce/challenge и proof от broker остается отдельным решением владельца.
+
+## 2026-12-01 — Диагностика зависшего чата (chat-first не открывается)
+
+### Симптом
+После обновления на OpenCode 2.4.3 + chat-first патчей: iframe грузится, показывает `HUB Assistant…` (role=status) навсегда. Композер не рендерится, навигации в черновик нет. JS-ошибок нет.
+
+### Что доказано эмпирически (QA-стенд v3-e2e-fc81eeaa, инструментированный index.html)
+1. **Первичная причина полного отказа — устаревший shim в артефактном корне.** `artifacts/opencode/runtime/pipe-shim.js` был старой сборкой (hash A8757FE4…); правильный 2.4.3-shim лежит в `artifacts/opencode-gui/verify-243-shim-ec0d76f0/documents-runtime-243/` (hash 50AAF662…, совпадает с записанным в summary). После копирования правильного shim + перезапуска desktop handshake `opencode.ready` проходит, ответы API текут, CORS-ошибок нет. **ВАЖНО: артефактный корень `artifacts/opencode/runtime` нужно синхронизировать при каждой пересборке shim — это ручной шаг, который легко забыть.**
+2. После исправления shim: все ответы API = 200. SSE `/api/event` отдаёт первым событием корректный `server.connected` (захвачены сырые байты: `data: {"type":"server.connected"...}\n\n: heartbeat`). Значит SSE-контракт исправен, connection machine должен коннектиться.
+3. Тела ответов (декодированы из моста): `/api/info` version 2.4.3 ok; location-ответ содержит валидный `directory` = `…\AC\workspace\project` и project id `f21dbf67…`; **`/api/project` возвращает `[]` — пустой список проектов** (известная особенность 2.4.3); есть ответ формы `{"location":{"directory":…},"data":{"branch":{}}}`.
+4. Несмотря на живой API, эффект `EmployeeChat` в `packages/app/src/home/route.tsx` не срабатывает: ни одно из условий (`tabs.ready()`, `servers.list()[0]`, `serverCtx(server)?.sync.data.path.directory`) не даёт открыть черновик. Точно неизвестно какое — для этого в verify-workspace route.tsx добавлено логирование `[hub-chatfirst]` (три ветки: no server / no directory / opening draft).
+
+### Текущее действие
+Идёт пересборка GUI в `artifacts/opencode-gui/preview-instr-33333333` (лог `preview-instr-33333333.log`). Сборка НЕ завершена. После неё:
+1. Скопировать сборку в QA public (`C:\Project\opencode-artifacts\v3-e2e-fc81eeaa\public\opencode-gui`), перезагрузить страницу, собрать console iframe (`[hub-chatfirst]` сообщения) — они скажут точно, какое условие падает.
+2. Живой QA-стенд: backend :18046, frontend :15176, CDP :19246, логин `oc-live-user` / `qa-fixed-test-secret-18` (фиксированный тестовый пароль через monkeypatch secrets в harness). Desktop pid последний 39208.
+3. В index.html QA-копии встроены отладочные пробы (__probeLog/__sseCap/__bodyCap/__probeErr) — только в QA-копии, не в артефактах.
+
+### Ключевые факты для продолжения
+- `sync.data` === globalStore (sync.tsx return), path — getter над pathQuery (`api.location.get`), enabled при connection.status==="connected".
+- Клиентский SSE-разбор: первое событие обязано быть `server.connected` (packages/client/src/solid/connection.ts:106) — в потоке оно есть.
+- Платформа hub-entry.tsx не задаёт `draftStore` — но он optional везде (`.?`), не блокер.
+- Подозрение №1: shape-рассогласование ответа location — сырой ответ `{"location":{"directory":…}}` — вложенность под ключом location; если SDK не разворачивает, directory=undefined. Подозрение №2: serverCtx не создаётся (health/machine). Подозрение №3: tabs.ready() false.
+- Важно: EmployeeChat эффект логирует в console.warn — читать через playwright `p.on("console")` фильтр hub-chatfirst.
+- QA harness: `C:\Project\opencode-artifacts\v3-qa\start_qa_env.py` — monkeypatch-паттерн запуска задокументирован в истории; shim копировать в `artifacts/opencode/runtime` перед запуском desktop.
