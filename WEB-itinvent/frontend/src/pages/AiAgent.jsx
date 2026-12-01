@@ -109,6 +109,7 @@ function AiAgentMessage({ presentation, title, detail }) {
 // The only state surfaced as persistent chrome is a hard bridge failure. Connecting/ready states
 // are transient and stay invisible so the embedded GUI owns the whole viewport.
 const BRIDGE_FAILURE_DESCRIPTIONS = {
+  'artifact-kit-mismatch': 'Комплект агента несовместим с этой сборкой HUB Desktop. Обновите установку целиком — частичное обновление не поддерживается.',
   'relay-unavailable': 'Встроенный runtime агента отсутствует или повреждён. Переустановите HUB Desktop или обратитесь к администратору.',
   'relay-start-failed': 'Не удалось запустить встроенный runtime агента. Перезапустите HUB Desktop или обратитесь к администратору.',
   'handshake-timeout': 'Runtime агента не ответил вовремя. Перезапустите HUB Desktop и попробуйте снова.',

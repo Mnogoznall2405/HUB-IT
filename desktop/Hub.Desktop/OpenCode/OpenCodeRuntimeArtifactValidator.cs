@@ -244,6 +244,13 @@ public static class OpenCodeRuntimeArtifactValidator
 /// resolution paths, and is refused outright in the production layout so an unstamped binary can
 /// never masquerade as a production install.
 /// </summary>
+/// <summary>
+/// Raised when the artifact set and the binary belong to different build kits (or either side
+/// is missing its stamp). Carries the exact reason so the bind failure can surface a real
+/// diagnostic instead of a generic artifact error.
+/// </summary>
+public sealed class OpenCodeKitCompatibilityException(string message) : InvalidOperationException(message);
+
 public static class OpenCodeKitCompatibility
 {
     public static void AssertCompatible(string expectedKitId, string? artifactKitId, bool productionLayout)
@@ -252,7 +259,7 @@ public static class OpenCodeKitCompatibility
         {
             if (productionLayout)
             {
-                throw new InvalidOperationException(
+                throw new OpenCodeKitCompatibilityException(
                     "This HUB Desktop binary carries no build-kit stamp. Production installs must be produced by the kit build orchestrator; the Assistant initialization is terminated.");
             }
 
@@ -261,13 +268,13 @@ public static class OpenCodeKitCompatibility
 
         if (artifactKitId is null)
         {
-            throw new InvalidOperationException(
+            throw new OpenCodeKitCompatibilityException(
                 "The OpenCode artifact manifest predates build-kit stamping. The artifact set is incompatible with this HUB Desktop binary; reinstall matching kit artifacts.");
         }
 
         if (!string.Equals(expectedKitId, artifactKitId, StringComparison.Ordinal))
         {
-            throw new InvalidOperationException(
+            throw new OpenCodeKitCompatibilityException(
                 $"OpenCode build-kit mismatch: this binary expects kit '{expectedKitId}' but the artifacts belong to kit '{artifactKitId}'. Reinstall matching kit artifacts.");
         }
     }

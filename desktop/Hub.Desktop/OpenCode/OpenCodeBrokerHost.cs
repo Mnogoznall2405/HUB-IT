@@ -159,6 +159,17 @@ public sealed class OpenCodeBrokerHost : IOpenCodeAssistantBrokerHost
                 State = OpenCodeBrokerHostState.Running;
                 return OpenCodeBrokerBindResult.Success(session.WorkingDirectory);
             }
+            catch (OpenCodeKitCompatibilityException exception)
+            {
+                State = OpenCodeBrokerHostState.Unavailable;
+                Binding = null;
+                if (session is not null)
+                {
+                    await session.DisposeAsync().ConfigureAwait(false);
+                }
+
+                return OpenCodeBrokerBindResult.Failure(State, "artifact-kit-mismatch", exception.Message);
+            }
             catch (InvalidOperationException exception) when (exception.Message.Contains("artifact", StringComparison.OrdinalIgnoreCase))
             {
                 State = OpenCodeBrokerHostState.Unavailable;
