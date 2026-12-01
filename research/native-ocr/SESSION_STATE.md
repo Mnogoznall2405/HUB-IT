@@ -341,3 +341,15 @@ swap + PDF page rotation to user space (3 geometry tests), SHA256 manifest verif
 load (5 integrity tests), rotation clones try/finally disposal, per-page error isolation with
 IsPartial marking + worker exit code 5 for partial results. PdfPipelineBench rewritten thin
 over production library — duplication eliminated. Tests 25/25 pass.
+
+
+## V3.1 memory investigation — elimination experiments (threads=1, 40 pages corpus-main)
+
+Peaks 570-607 MB persist with EACH of these disabled independently: orientation probing
+(593), adaptive 1280 detection (607), row parallelism 1 (571). Sequential probing +
+double-copy removal gave 696->596. Conclusion: peak is structural to base pipeline —
+hypothesis now native heap retention (freed memory stays committed, no trimming without
+memory pressure) vs transient concurrency. endWs measurement will discriminate.
+Verified wins regardless: in-memory rendering (temp PNG eliminated, output identical
+570/501 chars), lazy engine factory (text-only PDF 877 ms vs 2800 ms cold — models never
+load for electronic documents), row parallelism configurable HUB_OCR_ROWPAR.

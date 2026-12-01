@@ -86,13 +86,32 @@ public sealed class PdfPageResult
 
 public sealed class PdfDocumentProcessor : IDisposable
 {
-    private readonly LiteOcrEngine _engine;
+    private readonly LiteOcrEngine? _engine;
+    private readonly Func<LiteOcrEngine>? _engineFactory;
+    private LiteOcrEngine? _lazyEngine;
     private readonly PdfPipelineOptions _options;
 
     public PdfDocumentProcessor(LiteOcrEngine engine, PdfPipelineOptions? options = null)
     {
         _engine = engine;
         _options = (options ?? new PdfPipelineOptions()).Clamped();
+    }
+
+    // lazy engine: models load only when the first page actually needs OCR. Pure
+    // electronic-text PDFs — the common corporate case — never pay model load time
+    // (~1-2 s cold start) or model RSS (~200+ MB). Ownership: factory-created engines
+    // are disposed with the processor; caller-supplied engines remain caller-owned.
+    public PdfDocumentProcessor(Func<LiteOcrEngine> engineFactory, PdfPipelineOptions? options = null)
+    {
+        _engineFactory = engineFactory;
+        _options = (options ?? new PdfPipelineOptions()).Clamped();
+    }
+
+    private LiteOcrEngine GetEngine()
+    {
+        if (_engine != null) return _engine;
+        _lazyEngine ??= _engineFactory!();
+        return _lazyEngine;
     }
 
     // Process a whole PDF. Eager evaluation: lazy yield+finally would not guarantee temp
@@ -215,10 +234,18 @@ public sealed class PdfDocumentProcessor : IDisposable
                 return result;
             }
 
-            var png = Path.Combine(tmpDir, $"p{page.Number}.png");
-            Conversion.SavePng(png, pdfBytes, page.Number - 1, options: new RenderOptions { Dpi = _options.Dpi });
-            var ocrLines = _engine.Recognize(png, out var transform);
-            try { File.Delete(png); } catch { }
+            // in-memory rendering: no temp PNG on disk — the render is piped through a
+            // MemoryStream straight into the bitmap decoder. confidential document pixels
+            // never touch the filesystem; temp-dir machinery stays as a safety net only.
+            using var renderBuffer = new MemoryStream();
+            Conversion.SavePng(renderBuffer, pdfBytes, page.Number - 1, options: new RenderOptions { Dpi = _options.Dpi });
+            renderBuffer.Position = 0;
+            List<Hub.Documents.Ocr.OcrLineRecord> ocrLines;
+            OcrPageTransform transform;
+            using (var pageBitmap = new System.Drawing.Bitmap(renderBuffer))
+            {
+                ocrLines = GetEngine().RecognizeBitmap(pageBitmap, out transform);
+            }
 
             result.RenderDpi = _options.Dpi;
             result.OrientationDegrees = transform.OrientationDegrees;
@@ -349,7 +376,8 @@ public sealed class PdfDocumentProcessor : IDisposable
 
     public void Dispose()
     {
-        // engine is owned by the caller — nothing to dispose here
+        // caller-supplied engines are caller-owned; factory-created engines are ours
+        _lazyEngine?.Dispose();
     }
 }
 

@@ -83,10 +83,11 @@ internal static class Program
             if (wordlists.Length > 0 && Directory.Exists(wordlists) && LiteOcrEngine.RespacerInstance == null)
                 LiteOcrEngine.RespacerInstance = new WordRespacer(wordlists);
 
-            using var engine = new LiteOcrEngine(models, threads: 2, maxSide: 768);
             Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(outPath))!);
 
-            if (pdfPath.Length > 0) return RunPdf(pdfPath, engine, outPath, dpi, maxPages);
+            if (pdfPath.Length > 0) return RunPdf(pdfPath, models, outPath, dpi, maxPages);
+            // images always need OCR — construct eagerly
+            using var engine = new LiteOcrEngine(models, threads: 2, maxSide: 768);
             return RunImage(imagePath, engine, outPath);
         }
         catch (InvalidDataException ex)
@@ -101,12 +102,14 @@ internal static class Program
         }
     }
 
-    private static int RunPdf(string pdfPath, LiteOcrEngine engine, string outPath, int dpi, int maxPages)
+    private static int RunPdf(string pdfPath, string modelsDir, string outPath, int dpi, int maxPages)
     {
         var pdfBytes = File.ReadAllBytes(pdfPath);
-        // CLI values pass through PdfPipelineOptions clamping — hard limits cannot be
-        // bypassed by inflating --maxpages/--dpi (defect V3.0-5)
-        var processor = new PdfDocumentProcessor(engine, new PdfPipelineOptions { Dpi = dpi, MaxPages = maxPages });
+        // lazy engine factory: pure electronic-text PDFs never load OCR models —
+        // saves ~1-2 s cold start and 200+ MB RSS for the common corporate case
+        using var processor = new PdfDocumentProcessor(
+            () => new LiteOcrEngine(modelsDir, threads: 2, maxSide: 768),
+            new PdfPipelineOptions { Dpi = dpi, MaxPages = maxPages });
         var results = processor.Process(pdfBytes);
 
         using var output = new StreamWriter(outPath, false, new UTF8Encoding(false));

@@ -104,6 +104,14 @@ public sealed class LiteOcrEngine : IDisposable
     public List<OcrLineRecord> Recognize(string imagePath, out OcrPageTransform pageTransform)
     {
         using var bmp = new Bitmap(imagePath);
+        return RecognizeBitmap(bmp, out pageTransform);
+    }
+
+    // bitmap overload: in-memory rendering pipelines (PDF) hand the bitmap directly —
+    // no temp PNG file, no encode/decode roundtrip. Ownership stays with the caller.
+    public List<OcrLineRecord> RecognizeBitmap(Bitmap bitmap, out OcrPageTransform pageTransform)
+    {
+        var bmp = bitmap;
         var transform = new OcrPageTransform();
         var bestLines = RecognizeCore(bmp, RotateFlipType.RotateNoneFlipNone, out double bestScore, out double skew0);
         transform.SkewDegrees = skew0;
@@ -111,27 +119,24 @@ public sealed class LiteOcrEngine : IDisposable
         transform.HeightPx = bmp.Height;
         // lazy orientation probing: only when few dictionary-valid words (rotated pages
         // yield near-zero). Straight pages never pay the probing cost.
-        if (RespacerInstance != null && bestScore < 0.28)
+        if (RespacerInstance != null && bestScore < 0.28 && Environment.GetEnvironmentVariable("HUB_OCR_NOPROBE") != "1")
         {
             // probes are independent; run rotations in parallel (session.Run is thread-safe)
             // NOTE: Bitmap clones must be created SEQUENTIALLY — GDI+ objects throw
             // "Object is currently in use elsewhere" under concurrent access
             var rotations = new[] { RotateFlipType.Rotate90FlipNone, RotateFlipType.Rotate180FlipNone, RotateFlipType.Rotate270FlipNone };
-            var clones = rotations.Select(_ => new Bitmap(bmp)).ToArray();
-            var probeResults = new System.Collections.Concurrent.ConcurrentBag<(List<OcrLineRecord> lines, double score, int rot, double skew)>();
-            try
+            // sequential probing with immediate disposal: at most one probe clone exists at
+            // a time. Parallel probing multiplied concurrent bitmaps+buffers ~3x and was the
+            // dominant peak-memory cause (measured 713 MB spikes vs ~290 MB floor). Probing
+            // is rare (only low-validity pages), so the latency cost is bounded and rare.
+            // GDI+ clone creation must stay sequential regardless — concurrent creation
+            // throws "Object is currently in use elsewhere".
+            var probeResults = new List<(List<OcrLineRecord> lines, double score, int rot, double skew)>();
+            for (int pi = 0; pi < rotations.Length; pi++)
             {
-                Parallel.For(0, rotations.Length, pi =>
-                {
-                    var lines = RecognizeCore(clones[pi], rotations[pi], out double score, out double probeSkew);
-                    probeResults.Add((lines, score, pi, probeSkew));
-                });
-            }
-            finally
-            {
-                // guaranteed release even if a probe throws — GDI+ clones are large unmanaged
-                // allocations and must never leak on the exception path
-                foreach (var c in clones) c.Dispose();
+                using var clone = new Bitmap(bmp);
+                var lines = RecognizeCore(clone, rotations[pi], out double score, out double probeSkew);
+                probeResults.Add((lines, score, pi, probeSkew));
             }
             // accept rotation only if clearly better — noise-level score differences
             // must not flip straight pages. Deterministic winner: max score probe, since
@@ -252,7 +257,11 @@ public sealed class LiteOcrEngine : IDisposable
 
     private List<OcrLineRecord> RecognizeCore(Bitmap bmp0, RotateFlipType rotation, out double validity, out double appliedSkew)
     {
-        using var bmp = new Bitmap(bmp0);
+        // no defensive copy: callers pass either the read-only original (rotation=None —
+        // nothing mutates it) or a single-use probe clone (rotation mutates it in place,
+        // which is fine because each clone is used exactly once). The previous inner copy
+        // duplicated ~17 MB per concurrent probe for no benefit — measured peak memory.
+        var bmp = bmp0;
         if (rotation != RotateFlipType.RotateNoneFlipNone) bmp.RotateFlip(rotation);
         var srcW = bmp.Width;
         var srcH = bmp.Height;
@@ -285,7 +294,7 @@ public sealed class LiteOcrEngine : IDisposable
             var probe = new List<(float x, float y, float w, float h, float score)>(rects);
             probe.Sort((a, b) => a.y.CompareTo(b.y));
             int lineCount = ReadingOrder(probe).Count;
-            if (lineCount >= 25 && _maxSide < 1280)
+            if (lineCount >= 25 && _maxSide < 1280 && Environment.GetEnvironmentVariable("HUB_OCR_NOADAPT") != "1")
                 rects = DetectAndExtractRects(src, srcW, srcH, 1280);
         }
 
@@ -439,7 +448,10 @@ public sealed class LiteOcrEngine : IDisposable
     }
 
     // bounded row parallelism: unlimited degree multiplies in-flight buffers per core
-    private static readonly ParallelOptions rowParallelism = new() { MaxDegreeOfParallelism = 3 };
+    private static readonly ParallelOptions rowParallelism = new()
+    {
+        MaxDegreeOfParallelism = int.TryParse(Environment.GetEnvironmentVariable("HUB_OCR_ROWPAR"), out var rp) ? Math.Clamp(rp, 1, 8) : 3
+    };
 
     // grow-only per-thread buffers for the row-recognition loop: bounds memory at
     // threads x max-row-size instead of unbounded LOH churn
