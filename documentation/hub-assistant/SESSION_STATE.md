@@ -48,3 +48,6 @@
 - персональные Skills
 
 Merge в main / production deploy — запрещены без отдельного разрешения.
+- 22753368 OfficeAgent.NET оценка (github.com/ilia-sokolov/OfficeAgent.NET, MIT, MCP+Word/PPT/Excel+tracked changes): clone/build/.NET8/безопасность vs OC4, вердикт INTEGRATE/ADAPT/REJECT -> research/officeagent-eval.md
+- 64944d8a V3-миграция — ВСЕ ЕЩЕ в работе; интеграция 4 направлений по чек-листу выше начинается после него
+- Отложено в новую сессию: независимый аудит MCP-безопасности, обзор GitHub MCP-каталогов по фильтрам, диагностическая сборка этапа D
