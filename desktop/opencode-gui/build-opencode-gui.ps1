@@ -171,7 +171,7 @@ $provenance = [ordered]@{
     base = $manifest.build.base
     patches = @($manifest.patches)
     serviceWorker = $false
-    mockBackend = $true
+    mockBackend = $false
 }
 $provenance | ConvertTo-Json -Depth 8 | Set-Content (Join-Path $artifactRoot "provenance.json") -Encoding UTF8
 Write-Host "OpenCode GUI prototype is ready in $outputRoot"

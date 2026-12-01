@@ -11,18 +11,7 @@ import en from "@/runtime/i18n/en"
 import zh from "@/runtime/i18n/zh"
 import { ServerConnection } from "@/runtime/server/registry"
 import pkg from "../package.json"
-import { announceHubTransportMode, createHubBridgeFetch, HUB_SERVER_URL } from "./hub-bridge"
-import { createHubMockFetch } from "./hub-mock"
-
-// Bounded diagnostic ring for the first end-to-end integration milestone. It records only lifecycle
-// and request metadata (never prompt text or bodies), so circular-wait evidence can be collected through CDP.
-;(globalThis as any).hubOcTrace = (event: string, details: Record<string, unknown> = {}) => {
-  const target = globalThis as any
-  const entries = (target.__hubOcTrace ??= []) as unknown[]
-  entries.push({ at: Math.round(performance.now() * 100) / 100, event, ...details })
-  if (entries.length > 500) entries.splice(0, entries.length - 500)
-  console.debug("[hub-oc-trace]", event, JSON.stringify(details))
-}
+import { createHubBridgeFetch, HUB_SERVER_URL } from "./hub-bridge"
 
 const getLocale = () => {
   if (typeof navigator === "undefined") return "en" as const
@@ -50,15 +39,12 @@ if (!(root instanceof HTMLElement) && import.meta.env.DEV) {
 }
 
 const hubQuery = new URLSearchParams(window.location.search)
-const transportMode = hubQuery.get("hubTransport") === "mock" ? "mock" : "bridge"
 const hubBridgeToken = hubQuery.get("hubBridgeToken") ?? ""
-
-if (transportMode === "mock") announceHubTransportMode("mock", hubBridgeToken)
 
 const platform: Platform = {
   platform: "web",
   version: import.meta.env.VITE_OPENCODE_VERSION ?? pkg.version,
-  fetch: transportMode === "mock" ? createHubMockFetch() : createHubBridgeFetch({ token: hubBridgeToken }),
+  fetch: createHubBridgeFetch({ token: hubBridgeToken }),
   storage: () => hubMemoryStorage,
   openExternal(value) {
     if (!URL.canParse(value)) return
@@ -74,7 +60,7 @@ const platform: Platform = {
 const server: ServerConnection.Http = {
   type: "http",
   authToken: false,
-  displayName: transportMode === "mock" ? "HUB mock server" : "HUB local runtime bridge",
+  displayName: "HUB local runtime bridge",
   http: {
     url: HUB_SERVER_URL,
   },

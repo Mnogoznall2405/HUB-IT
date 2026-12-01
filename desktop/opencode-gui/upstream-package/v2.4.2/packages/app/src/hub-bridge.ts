@@ -38,7 +38,6 @@ const TOKEN_PATTERN = /^[0-9a-f]{32}$/
 const REQUEST_ID_PATTERN = /^req_[0-9a-f]{32}$/
 const BASE64_PATTERN = /^[A-Za-z0-9+/]*={0,2}$/
 
-type TransportMode = "bridge" | "mock"
 
 type ErrorPayload = {
   code: string
@@ -298,14 +297,11 @@ const responseError = (status: number, code: string, message: string) =>
     headers: { "content-type": "application/json; charset=utf-8" },
   })
 
-const hubTrace = (event: string, details: Record<string, unknown> = {}) =>
-  (globalThis as any).hubOcTrace?.(event, details)
-
 export const createHubBridgeUnavailableResponse = (reason = "unavailable") =>
   responseError(
     503,
     "hub.bridge.unavailable",
-    `The OpenCode local runtime bridge is unavailable (${reason}). The mock backend is not enabled implicitly.`,
+    `The OpenCode local runtime bridge is unavailable (${reason}).`,
   )
 
 const normalizeInputUrl = (input: RequestInfo | URL) => {
@@ -444,26 +440,6 @@ const parentWindow = () => {
   }
 }
 
-export const announceHubTransportMode = (transport: TransportMode, token: string) => {
-  const parent = parentWindow()
-  if (!parent || !isHubBridgeToken(token)) return false
-
-  try {
-    parent.postMessage(
-      {
-        version: HUB_BRIDGE_VERSION,
-        type: "opencode.hello",
-        token,
-        transport,
-      },
-      "*",
-    )
-    return true
-  } catch {
-    return false
-  }
-}
-
 export function createHubBridgeFetch(input?: {
   token?: string
   handshakeTimeoutMs?: number
@@ -569,11 +545,6 @@ export function createHubBridgeFetch(input?: {
 
   const finishPending = (pending: PendingRequest, error: ErrorPayload | null) => {
     if (pending.phase === "done") return
-    hubTrace("bridge.responseEnd", {
-      requestId: pending.id,
-      errorCode: error?.code ?? null,
-      responseBytes: pending.responseBytes,
-    })
     const started = pending.phase === "started"
     pending.phase = "done"
     cleanupPending(pending)
@@ -661,7 +632,6 @@ export function createHubBridgeFetch(input?: {
 
     pending.phase = "started"
     pending.eventStream = eventStream
-    hubTrace("bridge.responseStart", { requestId: message.requestId, status: message.status, eventStream })
     pending.resolve(response)
   }
 
@@ -710,13 +680,11 @@ export function createHubBridgeFetch(input?: {
     if (!message) return
 
     if (message.type === "opencode.ready") {
-      hubTrace("bridge.handshake.ready")
       settleHandshake(true)
       return
     }
 
     if (message.type === "opencode.unavailable") {
-      hubTrace("bridge.handshake.unavailable", { reason: message.reason })
       settleHandshake(false, message.reason)
       return
     }
@@ -817,12 +785,6 @@ export function createHubBridgeFetch(input?: {
       activeRequests.set(requestId, pending)
       normalized.signal.addEventListener("abort", pending.abortListener, { once: true })
 
-      hubTrace("bridge.request", {
-        requestId,
-        method: normalized.method,
-        path: normalized.path,
-        bodyBytes: normalized.body?.byteLength ?? 0,
-      })
       const posted = postToParent({
         version: HUB_BRIDGE_VERSION,
         type: "opencode.request",
@@ -842,3 +804,4 @@ export function createHubBridgeFetch(input?: {
     })
   }) as typeof fetch
 }
+
