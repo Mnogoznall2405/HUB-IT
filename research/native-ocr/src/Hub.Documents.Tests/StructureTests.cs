@@ -78,4 +78,59 @@ public class StructureTests
     {
         Assert.Empty(TableHtmlMatrix.Parse("<div>not a table</div>"));
     }
+
+    [Fact]
+    public void NumericColumnShapeSubstitutionApplied()
+    {
+        var rows = new List<List<string>>
+        {
+            new() { "N", "Price" },
+            new() { "1", "100" },
+            new() { "2", "200" },
+            new() { "т", "300" }
+        };
+        var result = NumericCellCorrector.CorrectNumericColumns(rows);
+        Assert.Equal("3", result[3][0]);
+    }
+
+    [Fact]
+    public void TextColumnNeverTouched()
+    {
+        var rows = new List<List<string>>
+        {
+            new() { "Item", "Price" },
+            new() { "текст", "100" },
+            new() { "other", "200" }
+        };
+        var result = NumericCellCorrector.CorrectNumericColumns(rows);
+        Assert.Equal("текст", result[1][0]);
+    }
+
+    [Fact]
+    public void PartiallyMappableCellRejected()
+    {
+        var rows = new List<List<string>>
+        {
+            new() { "N", "Price" },
+            new() { "1", "100" },
+            new() { "2", "200" },
+            new() { "3x", "300" }
+        };
+        var result = NumericCellCorrector.CorrectNumericColumns(rows);
+        Assert.Equal("3x", result[3][0]);
+    }
+
+    [Fact]
+    public void InfinityBecomesEight()
+    {
+        var rows = new List<List<string>>
+        {
+            new() { "N", "Qty" },
+            new() { "1", "10" },
+            new() { "2", "20" },
+            new() { "3", "∞" }
+        };
+        var result = NumericCellCorrector.CorrectNumericColumns(rows);
+        Assert.Equal("8", result[3][1]);
+    }
 }

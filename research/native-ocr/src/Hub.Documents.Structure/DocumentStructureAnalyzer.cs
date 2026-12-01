@@ -55,7 +55,8 @@ public sealed class DocumentStructureAnalyzer : IDisposable
                 block.TableHtml = b.TableHtml;
                 var rows = TableHtmlMatrix.Parse(b.TableHtml);
                 block.TableRows = rows;
-                block.CorrectedTableRows = rows.Select(r => r.Select(HomoglyphCorrector.NormalizeMixedScript).ToList()).ToList();
+                var homoglyphCorrected = rows.Select(r => r.Select(HomoglyphCorrector.NormalizeMixedScript).ToList()).ToList();
+                block.CorrectedTableRows = NumericCellCorrector.CorrectNumericColumns(homoglyphCorrected);
             }
             block.CorrectedText = HomoglyphCorrector.NormalizeMixedScript(block.RawText);
             blocks.Add(block);
