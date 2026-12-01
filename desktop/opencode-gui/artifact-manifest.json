@@ -1,76 +1,76 @@
-{
-  "schemaVersion": 1,
-  "artifactSet": "hub-opencode-gui-prototype",
-  "platform": "web-static-win-x64-build",
-  "opencode": {
-    "version": "2.4.3",
-    "repository": "https://github.com/anomalyco/opencode.git",
-    "tag": "v2.4.3",
-    "commit": "4e517ca4987fd57daffef1b47dd16c31c165b114",
-    "license": "MIT"
-  },
-  "bun": {
-    "version": "1.4.4",
-    "downloadUrl": "https://github.com/oven-sh/bun/releases/download/bun-v1.4.4/bun-windows-x64.zip",
-    "executableSha256": "CB1D8E6564E655E49D30CEAD359750A1CBBD12F42651CAA4B62244D7BD93C244",
-    "executableSizeBytes": 115281496
-  },
-  "patches": [
-    {
-      "path": "upstream-patches/v2.4.2/0001-use-platform-storage-on-web.patch",
-      "appliesTo": "packages/app/src/runtime/persistence/storage.ts",
-      "sha256": "F7E9174FDA671A3E1BC55A0CD2E1E6409D0B923F8F1BA4619DDA7B307D70A2FF",
-      "sizeBytes": 737
-    },
-    {
-      "path": "upstream-patches/v2.4.2/0002-tolerate-opaque-origin-storage.patch",
-      "appliesTo": "packages/app/src/runtime/i18n/language.tsx, packages/app/src/shell/notifications/coordinator.ts",
-      "sha256": "E5CFB5FFF0C429C51DF9BC303C8C832F74EDB32D0D3D5F55744CE0D45D21EB1F",
-      "sizeBytes": 2569
-    },
-    {
-      "path": "upstream-patches/v2.4.2/0003-tolerate-opaque-origin-web-locks.patch",
-      "appliesTo": "packages/app/src/shell/notifications/coordinator.ts",
-      "sha256": "10D1EC6D1C50395302E6D4CF509EC6BB7B67DCD5CF0E55938CF249A86972DD72",
-      "sizeBytes": 972
-    },
-    {
-      "path": "upstream-patches/v2.4.2/0005-use-single-embedded-project.patch",
-      "appliesTo": "packages/app/src/runtime/server/runtime.tsx",
-      "sha256": "D9B45332A49585C90F9C401A6CDF1981BFD098F6E1F526E4BEEB00050FC0BFE8",
-      "sizeBytes": 868
-    },
-    {
-      "path": "upstream-patches/v2.4.2/0006-employee-lockdown-ui.patch",
-      "appliesTo": "packages/app/src/composer/commands.tsx, packages/app/src/composer/editor/editor.tsx, packages/app/src/composer/model.ts, packages/app/src/composer/suggestions/machine.ts, packages/app/src/providers/connect/dialog.tsx, packages/app/src/providers/connect/tip.tsx, packages/app/src/providers/models/select-dialog.tsx, packages/app/src/runtime/employee-lockdown.ts, packages/app/src/servers/connect/dialog.tsx, packages/app/src/servers/connect/screen.tsx, packages/app/src/settings/route.ts, packages/app/src/settings/search-index.ts, packages/app/src/settings/shell.tsx, packages/gui-plugins/src/renderer.ts",
-      "sha256": "D0AF7E7E5D4B72C5E9F21E7ABE6A3D2B15F85CAFA13179890AAB291D273B647A",
-      "sizeBytes": 27055
-    },
-    {
-      "path": "upstream-patches/v2.4.2/0007-brand-new-session.patch",
-      "appliesTo": "packages/app/src/new-session/view.tsx",
-      "sha256": "E4E4775051EA28B1B30D93796182B92B9F7FB3B6DBAFF734CDB30CD412DC4455",
-      "sizeBytes": 1812
-    },
-    {
-      "path": "upstream-patches/v2.4.2/0008-broker-document-uploads.patch",
-      "appliesTo": "packages/app/src/composer/attachments/destination.ts",
-      "sha256": "312484B398E32297A6B41FDD8FD608A834F709F74F07020E4E2436CB6DDD0420",
-      "sizeBytes": 2775
-    },
-    {
-      "path": "upstream-patches/v2.4.2/0009-chat-first-experience.patch",
-      "appliesTo": "packages/app/src/home/route.tsx, packages/app/src/shell/routes/routes.tsx, packages/app/src/settings/command.tsx, packages/app/src/shell/titlebar/titlebar.tsx",
-      "sha256": "DAC5405422E14E51357436AB94517A97C0B4207A005AE0967437DE2CEE4775FF",
-      "sizeBytes": 14678
-    }
-  ],
-  "packageOverlay": "upstream-package/v2.4.2",
-  "build": {
-    "htmlEntry": "packages/app/hub.html",
-    "appEntry": "packages/app/src/hub-entry.tsx",
-    "viteConfig": "packages/app/vite.hub.config.ts",
-    "base": "/opencode-gui/",
-    "output": "WEB-itinvent/frontend/public/opencode-gui"
-  }
+﻿{
+    "schemaVersion":  1,
+    "artifactSet":  "hub-opencode-gui-prototype",
+    "platform":  "web-static-win-x64-build",
+    "opencode":  {
+                     "version":  "2.4.3",
+                     "repository":  "https://github.com/anomalyco/opencode.git",
+                     "tag":  "v2.4.3",
+                     "commit":  "4e517ca4987fd57daffef1b47dd16c31c165b114",
+                     "license":  "MIT"
+                 },
+    "bun":  {
+                "version":  "1.4.4",
+                "downloadUrl":  "https://github.com/oven-sh/bun/releases/download/bun-v1.4.4/bun-windows-x64.zip",
+                "executableSha256":  "CB1D8E6564E655E49D30CEAD359750A1CBBD12F42651CAA4B62244D7BD93C244",
+                "executableSizeBytes":  115281496
+            },
+    "patches":  [
+                    {
+                        "path":  "upstream-patches/v2.4.2/0001-use-platform-storage-on-web.patch",
+                        "appliesTo":  "packages/app/src/runtime/persistence/storage.ts",
+                        "sha256":  "F7E9174FDA671A3E1BC55A0CD2E1E6409D0B923F8F1BA4619DDA7B307D70A2FF",
+                        "sizeBytes":  737
+                    },
+                    {
+                        "path":  "upstream-patches/v2.4.2/0002-tolerate-opaque-origin-storage.patch",
+                        "appliesTo":  "packages/app/src/runtime/i18n/language.tsx, packages/app/src/shell/notifications/coordinator.ts",
+                        "sha256":  "E5CFB5FFF0C429C51DF9BC303C8C832F74EDB32D0D3D5F55744CE0D45D21EB1F",
+                        "sizeBytes":  2569
+                    },
+                    {
+                        "path":  "upstream-patches/v2.4.2/0003-tolerate-opaque-origin-web-locks.patch",
+                        "appliesTo":  "packages/app/src/shell/notifications/coordinator.ts",
+                        "sha256":  "10D1EC6D1C50395302E6D4CF509EC6BB7B67DCD5CF0E55938CF249A86972DD72",
+                        "sizeBytes":  972
+                    },
+                    {
+                        "path":  "upstream-patches/v2.4.2/0005-use-single-embedded-project.patch",
+                        "appliesTo":  "packages/app/src/runtime/server/runtime.tsx",
+                        "sha256":  "D9B45332A49585C90F9C401A6CDF1981BFD098F6E1F526E4BEEB00050FC0BFE8",
+                        "sizeBytes":  868
+                    },
+                    {
+                        "path":  "upstream-patches/v2.4.2/0006-employee-lockdown-ui.patch",
+                        "appliesTo":  "packages/app/src/composer/commands.tsx, packages/app/src/composer/editor/editor.tsx, packages/app/src/composer/model.ts, packages/app/src/composer/suggestions/machine.ts, packages/app/src/providers/connect/dialog.tsx, packages/app/src/providers/connect/tip.tsx, packages/app/src/providers/models/select-dialog.tsx, packages/app/src/runtime/employee-lockdown.ts, packages/app/src/servers/connect/dialog.tsx, packages/app/src/servers/connect/screen.tsx, packages/app/src/settings/route.ts, packages/app/src/settings/search-index.ts, packages/app/src/settings/shell.tsx, packages/gui-plugins/src/renderer.ts",
+                        "sha256":  "D0AF7E7E5D4B72C5E9F21E7ABE6A3D2B15F85CAFA13179890AAB291D273B647A",
+                        "sizeBytes":  27055
+                    },
+                    {
+                        "path":  "upstream-patches/v2.4.2/0007-brand-new-session.patch",
+                        "appliesTo":  "packages/app/src/new-session/view.tsx",
+                        "sha256":  "E4E4775051EA28B1B30D93796182B92B9F7FB3B6DBAFF734CDB30CD412DC4455",
+                        "sizeBytes":  1812
+                    },
+                    {
+                        "path":  "upstream-patches/v2.4.2/0008-broker-document-uploads.patch",
+                        "appliesTo":  "packages/app/src/composer/attachments/destination.ts",
+                        "sha256":  "312484B398E32297A6B41FDD8FD608A834F709F74F07020E4E2436CB6DDD0420",
+                        "sizeBytes":  2775
+                    },
+                    {
+                        "path":  "upstream-patches/v2.4.2/0009-chat-first-experience.patch",
+                        "appliesTo":  "packages/app/src/home/route.tsx, packages/app/src/shell/routes/routes.tsx, packages/app/src/settings/command.tsx, packages/app/src/shell/titlebar/titlebar.tsx",
+                        "sha256":  "FCC6F60312BCC2F333557DD0DABA9C5B483792E08E33334BB209B6D24827B3FD",
+                        "sizeBytes":  15897
+                    }
+                ],
+    "packageOverlay":  "upstream-package/v2.4.2",
+    "build":  {
+                  "htmlEntry":  "packages/app/hub.html",
+                  "appEntry":  "packages/app/src/hub-entry.tsx",
+                  "viteConfig":  "packages/app/vite.hub.config.ts",
+                  "base":  "/opencode-gui/",
+                  "output":  "WEB-itinvent/frontend/public/opencode-gui"
+              }
 }

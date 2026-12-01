@@ -536,8 +536,8 @@ export const createOpencodeFrameBridgeController = ({
   const activeRequests = new Map();
   let requestTimestamps = [];
 
-  const status = (value) => {
-    if (typeof onBridgeStatusChange === 'function') onBridgeStatusChange(value);
+  const status = (value, detail) => {
+    if (typeof onBridgeStatusChange === 'function') onBridgeStatusChange(value, detail);
   };
 
   const sendFrame = (message) => {
@@ -598,7 +598,7 @@ export const createOpencodeFrameBridgeController = ({
         })
         .catch(() => {
           hostReady = false;
-          status('unavailable');
+          status('unavailable', 'assistant-grant-failed');
           sendFrame({
             version: OPENCODE_FRAME_PROTOCOL_VERSION,
             type: 'opencode.unavailable',
@@ -625,7 +625,7 @@ export const createOpencodeFrameBridgeController = ({
     handshakeSettled = true;
     hostReady = false;
     clearHandshakeTimer();
-    status('unavailable');
+    status('unavailable', reason);
     sendFrame({
       version: OPENCODE_FRAME_PROTOCOL_VERSION,
       type: 'opencode.unavailable',
