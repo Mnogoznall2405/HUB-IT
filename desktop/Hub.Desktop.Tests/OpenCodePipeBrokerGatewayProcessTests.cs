@@ -94,6 +94,30 @@ public sealed partial class OpenCodePipeBrokerProcessTests
                 Assert.Equal(204, (await waitStream.ResponseStart).Status);
             }
 
+            const string duplicateId = "msg_9123456789abcdefABCDEF0123";
+            const string duplicateMarker = "duplicate-idempotent";
+            var duplicateBody = Encoding.UTF8.GetBytes("{\"id\":\"" + duplicateId + "\",\"text\":\"" + duplicateMarker + "\"}");
+            for (var attempt = 1; attempt <= 2; attempt++)
+            {
+                await using var duplicatePromptStream = await broker.StartApiRequestAsync(new OpenCodeApiRequestMetadata(
+                    "POST",
+                    $"/api/session/{sessionId}/prompt",
+                    [new KeyValuePair<string, string>("content-type", "application/json")],
+                    duplicateBody)).AsTask().WaitAsync(TimeSpan.FromSeconds(10));
+                _ = await ReadResponseBody(duplicatePromptStream);
+                Assert.Equal(200, (await duplicatePromptStream.ResponseStart).Status);
+            }
+
+            await gateway.WaitForChatContainingAsync(duplicateMarker, externalBase is { Length: > 0 } ? TimeSpan.FromSeconds(1) : TimeSpan.FromSeconds(20));
+            await using (var duplicateWaitStream = await broker.StartApiRequestAsync(new OpenCodeApiRequestMetadata(
+                "POST",
+                $"/api/experimental/session/{sessionId}/wait",
+                [])).AsTask().WaitAsync(TimeSpan.FromSeconds(10)))
+            {
+                _ = await ReadResponseBody(duplicateWaitStream, TimeSpan.FromSeconds(30));
+                Assert.Equal(204, (await duplicateWaitStream.ResponseStart).Status);
+            }
+
             var mainRequests = gateway.ChatRequests.Where(body => body.Contains("\"tools\"", StringComparison.Ordinal)).ToList();
             for (var index = 1; index <= 3; index++)
             {
@@ -102,11 +126,16 @@ public sealed partial class OpenCodePipeBrokerProcessTests
                 Assert.Single(mainRequests, body => LastUserText(body) == marker);
             }
 
+            // A rapid retry carrying the same durable user-message id is idempotent:
+            // it is admitted once, reaches the provider once, and appears once in history.
+            Assert.Single(mainRequests, body => LastUserText(body) == duplicateMarker);
+
             Assert.All(gateway.Authorizations, value => Assert.Equal("Bearer hubag1.test-claims.test-signature", value));
 
             await using var messagesStream = await broker.StartApiRequestAsync(new OpenCodeApiRequestMetadata("GET", $"/api/session/{sessionId}/message", [])).AsTask().WaitAsync(TimeSpan.FromSeconds(10));
             var messages = Encoding.UTF8.GetString(await ReadResponseBody(messagesStream));
             Assert.DoesNotContain("\"error\"", messages, StringComparison.Ordinal);
+            Assert.Equal(1, CountUserMessagesWithText(messages, duplicateMarker));
 
             eventStream.Cancel();
             await eventReader.WaitAsync(TimeSpan.FromSeconds(5));
@@ -146,6 +175,40 @@ public sealed partial class OpenCodePipeBrokerProcessTests
         {
             return "<invalid json>";
         }
+    }
+
+    private static int CountUserMessagesWithText(string messagesJson, string expectedText)
+    {
+        using var document = JsonDocument.Parse(messagesJson);
+        var root = document.RootElement;
+        var data = root.ValueKind == JsonValueKind.Object && root.TryGetProperty("data", out var wrapped) ? wrapped : root;
+        if (data.ValueKind != JsonValueKind.Array) return 0;
+        var count = 0;
+        foreach (var message in data.EnumerateArray())
+        {
+            if (!message.TryGetProperty("type", out var typeElement) || typeElement.GetString() != "user") continue;
+            var text = new StringBuilder();
+            if (message.TryGetProperty("text", out var userText) && userText.ValueKind == JsonValueKind.String)
+            {
+                text.Append(userText.GetString());
+            }
+
+            if (message.TryGetProperty("content", out var content) && content.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var part in content.EnumerateArray())
+                {
+                    if (part.TryGetProperty("type", out var partType) && partType.GetString() == "text"
+                        && part.TryGetProperty("text", out var textElement))
+                    {
+                        text.Append(textElement.GetString());
+                    }
+                }
+            }
+
+            if (text.ToString() == expectedText) count++;
+        }
+
+        return count;
     }
 
     private static async Task<byte[]> ReadResponseBody(OpenCodeApiStream stream, TimeSpan timeout)

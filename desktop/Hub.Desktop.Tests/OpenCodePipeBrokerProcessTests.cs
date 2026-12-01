@@ -209,6 +209,7 @@ public sealed partial class OpenCodePipeBrokerProcessTests
             _ = await ReadResponseBody(cancelPromptStream);
             await llm.HangingRequestStarted.Task.WaitAsync(TimeSpan.FromSeconds(15));
 
+            var interruptStarted = Stopwatch.GetTimestamp();
             await using var interruptStream = await broker.StartApiRequestAsync(new OpenCodeApiRequestMetadata(
                 "POST",
                 $"/api/session/{sessionId}/interrupt",
@@ -217,6 +218,11 @@ public sealed partial class OpenCodePipeBrokerProcessTests
             Assert.Equal(200, (await interruptStream.ResponseStart).Status);
             Assert.Contains("\"interrupted\":true", Encoding.UTF8.GetString(interruptBody), StringComparison.Ordinal);
             await llm.HangingRequestDisconnected.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            var upstreamDisconnectMs = Stopwatch.GetElapsedTime(interruptStarted).TotalMilliseconds;
+            Assert.True(upstreamDisconnectMs < 2_000, "Upstream cancellation took too long: " + upstreamDisconnectMs + " ms");
+            var upstreamRequestsAfterInterrupt = llm.ChatRequests.Count;
+            await Task.Delay(500);
+            Assert.Equal(upstreamRequestsAfterInterrupt, llm.ChatRequests.Count);
 
             eventStream.Cancel();
             await eventReader.WaitAsync(TimeSpan.FromSeconds(5));
@@ -411,6 +417,8 @@ public sealed partial class OpenCodePipeBrokerProcessTests
 
             await broker.ShutdownAsync().WaitAsync(TimeSpan.FromSeconds(10));
             Assert.True(await harness.Process.WaitForExitAsync(TimeSpan.FromSeconds(8)), "The shim did not exit after Shutdown. stderr=" + harness.Pipes.GetErrorOutput());
+            var jobUsage = harness.Process.QueryJobResourceUsage();
+            Assert.Equal(0u, jobUsage.ActiveProcesses);
         }
         catch (Exception exception)
         {
