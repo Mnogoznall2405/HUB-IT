@@ -3,6 +3,7 @@
     <TargetFramework>net8.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
+    <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
     <Description>Offline native OCR engine: PP-OCRv5 mobile detection + cyrillic recognition via ONNX Runtime. No network, no cloud.</Description>
   </PropertyGroup>
   <ItemGroup>
