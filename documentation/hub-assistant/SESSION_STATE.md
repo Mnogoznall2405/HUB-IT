@@ -48,6 +48,6 @@
 - персональные Skills
 
 Merge в main / production deploy — запрещены без отдельного разрешения.
-- 22753368 OfficeAgent.NET оценка (github.com/ilia-sokolov/OfficeAgent.NET, MIT, MCP+Word/PPT/Excel+tracked changes): clone/build/.NET8/безопасность vs OC4, вердикт INTEGRATE/ADAPT/REJECT -> research/officeagent-eval.md
+- 22753368 OfficeAgent.NET: ЗАВЕРШЕНО, вердикт ADAPT (23845ec0, запушен). Чистый OpenXML без MS Office, но требует .NET 10 (у нас 8; netstandard2.0 core экспериментально собирается). Engine-only внутрь OC4 Hub.AgentTools: не брать upstream MCP как процесс (saveMode=Replace in-place, unauthenticated HTTP, cloud providers SharePoint/GDrive/S3, ingestion limits слабее OC4). Брать Core/Word/+Excel/+PowerPoint как библиотеки, input через OC4 budget validator, запись только output/
 - 64944d8a V3-миграция: ЗАВЕРШЕНА И ЗАПУШЕНА (0bffa433..7b5a5364). Нетто -1266 LOC: единый OpenCodeApiPolicy вместо двух валидаторов, shim fail-closed, конфиг полностью серверный stock, GUI-патчи 0004/0006/0007/0008/0009/0010 удалены (остались 0001/0002/0003/0005), mock/diagnostics вычищены. 2365/2365 dotnet, 5/5 process, 4/4 real-модель через ПОЛНЫЙ broker-путь в AppContainer. Cost `- 64944d8a V3-миграция — ВСЕ ЕЩЕ в работе; интеграция 4 направлений по чек-листу выше начинается после него.0007. Долг: mock-transport в AiAgent/opencodeFrameBridge (мёртвый путь), проекции /api/provider|model|agent|event, click-through WebView2
 - Отложено в новую сессию: независимый аудит MCP-безопасности, обзор GitHub MCP-каталогов по фильтрам, диагностическая сборка этапа D
