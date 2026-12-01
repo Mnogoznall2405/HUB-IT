@@ -13,7 +13,7 @@
 
 
 ## Провайдер (уточнение 2026-11-30)
-**RouterAI, не OpenCode Go.** Ключ существует и доказан end-to-end в Stage A (deepseek/deepseek-v4.1-flash); OpenCode Go ключ/аккаунт не заведён и не проверен — новых ключей не создаём по директиве. Модель одна: deepseek/deepseek-v4.1-flash, алиас auto. Кэш: холодная сессия ~$0.08-0.11, warm-ходы ~$0.003-0.005 — держать сессии тёплыми, не пересоздавать.
+**OpenCode Go (изменено 2026-11-30 по ключу владельца).** Ключ oc_sk_... проверен live: deepseek-v4.1-flash в каталоге (id БЕЗ префикса deepseek/), completion ok, требуется заголовок x-opencode-session (shared/llm/client.py уже инъецирует, session_id=grant.jti). Биллинг: allowance-подписка, cost=0 в ответе (list_cost ~1.3e-5 за probe) — на порядки дешевле RouterAI. Ключ сохранён в C:\Project\Image_scan\.env как OPENCODE_GO_API_KEY, вне репозитория. Wiring gateway: base URL https://opencode.ai/zen/go/v1 + ключ + модель deepseek-v4.1-flash — конфигурация, код не нужен (проверить при интеграции). RouterAI остаётся резервом.
 
 ## Агенты в работе (2026-11-30)
 - 64944d8a V3-миграция (config от сервера, единый validator, удаление патчей, real-модель через Desktop broker)
