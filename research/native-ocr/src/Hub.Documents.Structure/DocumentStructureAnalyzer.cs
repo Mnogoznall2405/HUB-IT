@@ -131,7 +131,11 @@ public sealed class DocumentStructureAnalyzer : IDisposable
 
                 if (CellRecognizer != null && b.CellBounds is { Count: > 0 } cellBounds && rows.Count > 0)
                 {
-                    ProcessCellRecognition(analysisBitmap, cellBounds, rows, block.Cells!, block.CorrectedTableRows);
+                    // crop cells from the ORIGINAL-resolution image, not the analysis-scale bitmap:
+                    // evidence — re-recognizing the same already-downscaled pixels cannot beat the
+                    // upstream pass; original-resolution crops carry detail the analysis never saw.
+                    // CellBounds are in analysis scale — multiply by invScale for original coords.
+                    ProcessCellRecognition(image, cellBounds, rows, block.Cells!, block.CorrectedTableRows, invScale);
                 }
             }
             block.CorrectedText = HomoglyphCorrector.NormalizeMixedScript(block.RawText);
@@ -154,18 +158,19 @@ public sealed class DocumentStructureAnalyzer : IDisposable
     /// selection rules and always recorded as alternatives with engine provenance.
     /// </summary>
     private void ProcessCellRecognition(
-        Image<Rgb24> analysisBitmap,
+        Image<Rgb24> originalImage,
         IReadOnlyList<OcrBoundingBox> cellBounds,
         List<List<string>> rows,
         List<TableCell> cells,
-        List<List<string>> correctedRows)
+        List<List<string>> correctedRows,
+        double invScale)
     {
         var expected = rows.Sum(r => r.Count);
         if (cellBounds.Count != expected)
             return; // colspan/rowspan or irregular structure — row-major mapping unsafe, skip
 
-        var width = analysisBitmap.Width;
-        var height = analysisBitmap.Height;
+        var width = originalImage.Width;
+        var height = originalImage.Height;
         var idx = 0;
         foreach (var cell in cells)
         {
@@ -173,19 +178,38 @@ public sealed class DocumentStructureAnalyzer : IDisposable
             if (!CellReRecognitionTrigger(cell))
                 continue;
 
-            var x = Math.Max(0, (int)bounds.MinX - 2);
-            var y = Math.Max(0, (int)bounds.MinY - 2);
-            var x2 = Math.Min(width, (int)Math.Ceiling(bounds.MaxX) + 2);
-            var y2 = Math.Min(height, (int)Math.Ceiling(bounds.MaxY) + 2);
+            var x = Math.Max(0, (int)(bounds.MinX * invScale) - 6);
+            var y = Math.Max(0, (int)(bounds.MinY * invScale) - 3);
+            var x2 = Math.Min(width, (int)Math.Ceiling(bounds.MaxX * invScale) + 6);
+            var y2 = Math.Min(height, (int)Math.Ceiling(bounds.MaxY * invScale) + 3);
             if (x2 - x < 4 || y2 - y < 4)
                 continue;
 
             byte[] png;
-            using (var crop = analysisBitmap.Clone(ctx => ctx.Crop(new Rectangle(x, y, x2 - x, y2 - y))))
-            using (var ms = new MemoryStream())
+            using (var crop = originalImage.Clone(ctx => ctx.Crop(new Rectangle(x, y, x2 - x, y2 - y))))
             {
-                crop.SaveAsPng(ms);
-                png = ms.ToArray();
+                // evidence: det-in-crop fails because at analysis scale a cell is 30-80 px tall and
+                // text becomes sub-resolution for the detection model; upscale tight crops so the
+                // height is at least ~96px (measured: alt never fixed a wrong cell without this)
+                var upscale = Math.Min(4.0, Math.Max(1.0, 96.0 / crop.Height));
+                using (var ms = new MemoryStream())
+                {
+                    if (upscale > 1.05)
+                    {
+                        using var up = crop.Clone(ctx => ctx.Resize(new ResizeOptions
+                        {
+                            Size = new Size((int)Math.Round(crop.Width * upscale), (int)Math.Round(crop.Height * upscale)),
+                            Mode = ResizeMode.Stretch,
+                            Sampler = KnownResamplers.Bicubic
+                        }));
+                        up.SaveAsPng(ms);
+                    }
+                    else
+                    {
+                        crop.SaveAsPng(ms);
+                    }
+                    png = ms.ToArray();
+                }
             }
 
             CellRecognitionResult alt;
@@ -198,14 +222,15 @@ public sealed class DocumentStructureAnalyzer : IDisposable
                 continue; // engine failure on one cell must never fail the page
             }
 
-            cell.AltText = alt.Text;
+            var altNormalized = HomoglyphCorrector.NormalizeMixedScript(alt.Text);
+            cell.AltText = altNormalized;
             cell.AltEngine = alt.Engine;
             cell.AltConfidence = alt.Confidence;
-            cell.Alternatives = alt.Text.Length > 0 && alt.Text != cell.CorrectedText
-                ? new[] { alt.Text }
+            cell.Alternatives = altNormalized.Length > 0 && altNormalized != cell.CorrectedText
+                ? new[] { altNormalized }
                 : Array.Empty<string>();
 
-            if (alt.Text.Length == 0)
+            if (altNormalized.Length == 0)
                 continue;
 
             // selection rules (conservative, evidence-oriented):
@@ -213,15 +238,15 @@ public sealed class DocumentStructureAnalyzer : IDisposable
             // 2. numeric-context column: candidate wins when it parses fully numeric and upstream does not
             // otherwise upstream text stays and the candidate is recorded only as an alternative
             var upstreamEmpty = cell.CorrectedText.Length == 0;
-            var altNumeric = NumericCellCorrector.IsNumericCell(alt.Text);
+            var altNumeric = NumericCellCorrector.IsNumericCell(altNormalized);
             var upstreamNumeric = NumericCellCorrector.IsNumericCell(cell.CorrectedText);
             var isNumericColumn = cell.CorrectionReason?.Contains("numeric") == true || (upstreamNumeric && altNumeric);
 
             var apply = upstreamEmpty || (isNumericColumn && altNumeric && !upstreamNumeric);
             if (apply)
             {
-                correctedRows[cell.Row][cell.Column] = alt.Text;
-                cell.CorrectedText = alt.Text;
+                correctedRows[cell.Row][cell.Column] = altNormalized;
+                cell.CorrectedText = altNormalized;
                 cell.CorrectionReason = (cell.CorrectionReason != null ? cell.CorrectionReason + "+" : "") + "cell-rerecognition-" + alt.Engine;
                 cell.CorrectionIsAssumption = false; // re-recognition is evidence, not inference
             }

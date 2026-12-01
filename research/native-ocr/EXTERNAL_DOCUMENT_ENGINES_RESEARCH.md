@@ -266,3 +266,31 @@ corpus: corrected positional exact 0.838 → 0.875 (+38/1040 cells, exactly the
 predicted numeric_shape error class — the prediction validates the error
 taxonomy). Residual 130 errors: single-char text substitutions (F/E, ь/l,
 №/N) and non-shape numeric misreads, requiring recognition-level improvement.
+
+## V4.2 — Lightweight hybrid (измеренные результаты)
+
+### CI восстановление (P0)
+- Корневая причина CS0246: неякоренный паттерн `models/` в .gitignore поглощал исходники `ext/EasyOcrSharp/Models/` (31 файл). Восстановлено, .gitignore якорен.
+- NU1004: `Microsoft.NET.ILLink.Tasks` — implicit SDK-зависимая ссылка от IsAotCompatible; версия зависит от патча SDK → устранена причина.
+- Secret scanner: все 7 совпадений — false positives (`var token = text` в CTC-декодере). Механизм точечных хэшированных исключений (литералы нельзя хранить — сканер сканирует сам exceptions-файл). Глобальный сканер не отключён.
+- Оба workflow PASS, сборка из чистого checkout (git archive) верифицирована.
+
+### Память (P1) — цель достигнута
+| Конфигурация | Peak | Corrected exact |
+|---|---:|---:|
+| baseline V4.1 | 6207 MB | 0.875 |
+| cap1650 интегрированный, arena on | 2573 MB | 0.906 |
+| cap1650, arena OFF | **1159 MB** | **0.906** |
+
+Пик dpi-driven, не утечка: страницы одного dpi плоские. cap1650 не только экономит память, но и УЛУЧШАЕТ качество (0.875→0.914 в изолированном эксперименте) — модели обучены на типичных разрешениях сканов. Arena off стоит ~15% латентности (p50 5.3 vs 4.6s) — принято как memory-safe default, как уже было в Hub LiteOcrEngine.
+
+### Cell re-recognition (P2) — честный отрицательный результат первой итерации
+Per-cell анализ (1040 ячеек, LiteONNX det+rec внутри кропа):
+- `upstream_wrong_alt_right: 0` — alt НИ РАЗУ не исправил ошибочную ячейку upstream
+- `upstream_right_alt_wrong: 143` — alt часто теряет строки многострочных ячеек («Картридж CF251A / cable-1» → «cable-1»)
+- Причина: PP-OCRv5 detection деградирует на tight crops — текст высотой 15-20px sub-resolution для det-модели
+- Вывод: архитектура «det+rec внутри кропа» не работает; правильный путь — recognition-only single-line режим либо upscale кропа перед recognition (проверяется)
+
+### Vendored code (P6) — dependency audit
+Эмпирическая попытка bulk-исключения показала переплетённость: Correction→Evaluation, Extraction→Redaction, Internal→Diagnostics. Единственный настоящий leaf — Barcodes (1k LOC, исключён, сборка чистая, 43/43 тестов). Сокращение дальше требует dependency-aware рефакторинга, не удаления каталогов. Формальное сокращение LOC без анализа зависимостей невозможно — зафиксировано как честный результат.
+
