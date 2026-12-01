@@ -23,5 +23,5 @@
 
 ## Dev-возможности, недопустимые в production
 
-CDP (`HUB_DESKTOP_WEBVIEW2_CDP_PORT`), `HUB_DESKTOP_ENABLE_OPENCODE_DEV`, mock LLM порт, `HUB_OPENCODE_ARTIFACT_ROOT`, `HUB_TEST_*` overrides, патчи 0008/0009, `hubOcTrace`/`hubTrace`, `hubTransport=mock` (T-15).
+CDP (`HUB_DESKTOP_WEBVIEW2_CDP_PORT`), `HUB_DESKTOP_ENABLE_OPENCODE_DEV`, mock LLM порт, `HUB_OPENCODE_ARTIFACT_ROOT`, `HUB_TEST_*` overrides, патчи 0008/0009, `hubOcTrace`/`hubTrace`. Бывший `hubTransport=mock` удалён вместе с frontend mock transport; в production он недопустим и больше не существует как поверхность конфигурации (T-15).
 
