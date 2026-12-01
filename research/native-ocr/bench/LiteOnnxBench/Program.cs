@@ -189,6 +189,43 @@ public sealed class OcrLineRecord
     public double? Confidence { get; set; }
 }
 
+// page-level geometric transform applied during recognition — everything needed
+// to inverse-map output coordinates back to the original image space
+public sealed class OcrPageTransform
+{
+    public double OrientationDegrees { get; set; }  // RotateFlip winner: 0/90/180/270
+    public double SkewDegrees { get; set; }          // deskew angle applied (0 if below threshold)
+    public int WidthPx { get; set; }                 // processed image width (post-orientation)
+    public int HeightPx { get; set; }
+
+    // inverse-map a point from output space back to original image pixels
+    public (double x, double y) InverseMap(double x, double y)
+    {
+        // 1. undo deskew: rotate by -skew around processed-image center
+        if (SkewDegrees != 0)
+        {
+            double cx = WidthPx / 2.0, cy = HeightPx / 2.0;
+            double rad = SkewDegrees * Math.PI / 180.0;
+            double cos = Math.Cos(rad), sin = Math.Sin(rad);
+            double dx = x - cx, dy = y - cy;
+            x = cx + dx * cos + dy * sin;
+            y = cy - dx * sin + dy * cos;
+        }
+        // 2. undo orientation rotation (GDI+ RotateFlip rotates clockwise)
+        int deg = ((int)OrientationDegrees % 360 + 360) % 360;
+        return deg switch
+        {
+            // 90 CW: rotated(x,y) = orig(H-1-y, x)  =>  orig.x = y_rot, orig.y = (W_rot-1) - x_rot
+            90 => (y, WidthPx - 1 - x),
+            // 180: orig.x = (W-1)-x, orig.y = (H-1)-y
+            180 => (WidthPx - 1 - x, HeightPx - 1 - y),
+            // 270 CW: orig.x = (H_rot-1) - y_rot, orig.y = x_rot
+            270 => (HeightPx - 1 - y, x),
+            _ => (x, y)
+        };
+    }
+}
+
 public sealed class LiteOcrEngine : IDisposable
 {
     public static WordRespacer? RespacerInstance;
@@ -224,10 +261,16 @@ public sealed class LiteOcrEngine : IDisposable
         }
     }
 
-    public List<OcrLineRecord> Recognize(string imagePath)
+    public List<OcrLineRecord> Recognize(string imagePath) => Recognize(imagePath, out _);
+
+    public List<OcrLineRecord> Recognize(string imagePath, out OcrPageTransform pageTransform)
     {
         using var bmp = new Bitmap(imagePath);
-        var bestLines = RecognizeCore(bmp, RotateFlipType.RotateNoneFlipNone, out double bestScore);
+        var transform = new OcrPageTransform();
+        var bestLines = RecognizeCore(bmp, RotateFlipType.RotateNoneFlipNone, out double bestScore, out double skew0);
+        transform.SkewDegrees = skew0;
+        transform.WidthPx = bmp.Width;
+        transform.HeightPx = bmp.Height;
         // lazy orientation probing: only when few dictionary-valid words (rotated pages
         // yield near-zero). Straight pages never pay the probing cost.
         if (RespacerInstance != null && bestScore < 0.28)
@@ -237,11 +280,11 @@ public sealed class LiteOcrEngine : IDisposable
             // "Object is currently in use elsewhere" under concurrent access
             var rotations = new[] { RotateFlipType.Rotate90FlipNone, RotateFlipType.Rotate180FlipNone, RotateFlipType.Rotate270FlipNone };
             var clones = rotations.Select(_ => new Bitmap(bmp)).ToArray();
-            var probeResults = new System.Collections.Concurrent.ConcurrentBag<(List<OcrLineRecord> lines, double score, int rot)>();
+            var probeResults = new System.Collections.Concurrent.ConcurrentBag<(List<OcrLineRecord> lines, double score, int rot, double skew)>();
             Parallel.For(0, rotations.Length, pi =>
             {
-                var lines = RecognizeCore(clones[pi], rotations[pi], out double score);
-                probeResults.Add((lines, score, pi));
+                var lines = RecognizeCore(clones[pi], rotations[pi], out double score, out double probeSkew);
+                probeResults.Add((lines, score, pi, probeSkew));
             });
             foreach (var c in clones) c.Dispose();
             // accept rotation only if clearly better — noise-level score differences
@@ -251,8 +294,17 @@ public sealed class LiteOcrEngine : IDisposable
             // (ConcurrentBag enumeration order is timing-dependent, so a stable sort over
             // it alone would still be nondeterministic — the explicit index breaks ties)
             var bestProbe = probeResults.OrderByDescending(p => p.score).ThenBy(p => p.rot).FirstOrDefault();
-            if (bestProbe.lines != null && bestProbe.score > bestScore + 0.15) { bestScore = bestProbe.score; bestLines = bestProbe.lines; }
+            if (bestProbe.lines != null && bestProbe.score > bestScore + 0.15)
+            {
+                bestScore = bestProbe.score; bestLines = bestProbe.lines;
+                transform.OrientationDegrees = bestProbe.rot switch { 0 => 90, 1 => 180, _ => 270 };
+                transform.SkewDegrees = bestProbe.skew;
+                // rotated clones swap dimensions for 90/270
+                transform.WidthPx = clones[bestProbe.rot].Width;
+                transform.HeightPx = clones[bestProbe.rot].Height;
+            }
         }
+        pageTransform = transform;
         return bestLines;
     }
 
@@ -273,7 +325,7 @@ public sealed class LiteOcrEngine : IDisposable
         return total == 0 ? 0.0 : (double)valid / total;
     }
 
-    private List<OcrLineRecord> RecognizeCore(Bitmap bmp0, RotateFlipType rotation, out double validity)
+    private List<OcrLineRecord> RecognizeCore(Bitmap bmp0, RotateFlipType rotation, out double validity, out double appliedSkew)
     {
         using var bmp = new Bitmap(bmp0);
         if (rotation != RotateFlipType.RotateNoneFlipNone) bmp.RotateFlip(rotation);
@@ -291,6 +343,7 @@ public sealed class LiteOcrEngine : IDisposable
         // skew correction: estimator validated on synthetic rotations (reads inverted
         // sign — correction applies the estimate itself). Bilinear rotation preserves strokes.
         double skew = EstimateSkewAngle(src, srcW, srcH);
+        appliedSkew = Math.Abs(skew) >= 0.8 ? skew : 0;
         if (Math.Abs(skew) >= 0.8)
         {
             rotPooled = BytePool.Rent(srcLen);

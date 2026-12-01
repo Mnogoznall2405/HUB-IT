@@ -177,6 +177,7 @@ internal static class Program
                 bool hasScanRegions = imageCoverage > 0.25;
                 string method, text;
                 List<LiteOnnxBench.OcrLineRecord>? ocrLines = null;
+                LiteOnnxBench.OcrPageTransform? pageTransform = null;
                 if (hasUsableText && !hasScanRegions)
                 {
                     method = "text-layer";
@@ -186,7 +187,8 @@ internal static class Program
                 {
                     var png = Path.Combine(tmpDir, $"p{page.Number}.png");
                     Conversion.SavePng(png, pdfBytes, page.Number - 1, options: new RenderOptions { Dpi = dpi });
-                    ocrLines = engine.Recognize(png);
+                    ocrLines = engine.Recognize(png, out var ocrTransform);
+                    pageTransform = ocrTransform;
                     var ocrText = string.Join("\n", ocrLines.Select(l => l.Text));
                     try { File.Delete(png); } catch { }
                     if (hasUsableText)
@@ -214,8 +216,29 @@ internal static class Program
                     imageCoverage = Math.Round(imageCoverage, 3),
                     ocrLineCount = ocrLines?.Count ?? 0,
                     // coordinates of OCR lines in render-dpi pixels — enough to map back to page space
-                    ocrLines = ocrLines?.Take(100).Select(l => new { l.Text, x = Math.Round(l.X, 1), y = Math.Round(l.Y, 1), w = Math.Round(l.Width, 1), h = Math.Round(l.Height, 1) }).ToArray(),
+                    ocrLines = ocrLines?.Take(100).Select(l =>
+                    {
+                        var (ox, oy) = pageTransform != null ? pageTransform.InverseMap(l.X, l.Y) : ((double)l.X, (double)l.Y);
+                        double scale = 72.0 / dpi;
+                        double imgH = pageTransform?.HeightPx ?? 0;
+                        // undo orientation for height: pre-rotation image height in pixels
+                        if (pageTransform != null && (pageTransform.OrientationDegrees == 90 || pageTransform.OrientationDegrees == 270))
+                            imgH = pageTransform.WidthPx;
+                        return new
+                        {
+                            l.Text,
+                            // PDF points, origin bottom-left (PDF-native), y flipped from image space
+                            xPdf = Math.Round(ox * scale, 2),
+                            yPdf = Math.Round((imgH - oy) * scale, 2),
+                            wPdf = Math.Round(l.Width * scale, 2),
+                            hPdf = Math.Round(l.Height * scale, 2),
+                            xPx = Math.Round(ox, 1),
+                            yPx = Math.Round(oy, 1)
+                        };
+                    }).ToArray(),
                     renderDpi = ocrLines != null ? dpi : 0,
+                    orientationDegrees = pageTransform?.OrientationDegrees ?? 0,
+                    skewDegrees = pageTransform != null ? Math.Round(pageTransform.SkewDegrees, 2) : 0,
                     pageWidthPt = page.Width,
                     pageHeightPt = page.Height,
                     pageRotation = page.Rotation.Value,
