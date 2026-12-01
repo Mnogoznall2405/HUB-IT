@@ -331,7 +331,11 @@ public sealed class LiteOcrEngine : IDisposable
         if (rotation != RotateFlipType.RotateNoneFlipNone) bmp.RotateFlip(rotation);
         var srcW = bmp.Width;
         var srcH = bmp.Height;
-        int srcLen = srcW * srcH * 3;
+        // integer-overflow-safe sizing: reject images whose buffers would overflow int
+        long srcLenLong = (long)srcW * srcH * 3;
+        if (srcLenLong > int.MaxValue || srcLenLong > 2_000_000_000)
+            throw new InvalidDataException($"image {srcW}x{srcH} exceeds buffer limits");
+        int srcLen = (int)srcLenLong;
         var srcPooled = BytePool.Rent(srcLen);
         byte[]? rotPooled = null, resizedPooled = null;
         float[]? detPooled = null;

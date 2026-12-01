@@ -126,6 +126,11 @@ internal static class Program
             LiteOcrEngine.RespacerInstance = new LiteOnnxBench.WordRespacer(wl);
         using var engine = new LiteOcrEngine(models, 4, 768);
         // no Base64 copy: PDFtoImage accepts byte[] directly — halves transient memory
+        // hard input limits — untrusted documents must not exhaust host resources
+        const long MaxPdfBytes = 100L * 1024 * 1024;   // 100 MB
+        const int MaxPagesHard = 500;
+        var fi = new FileInfo(pdfPath);
+        if (fi.Length > MaxPdfBytes) throw new InvalidDataException($"PDF exceeds {MaxPdfBytes / 1024 / 1024} MB limit: {fi.Length / 1024 / 1024} MB");
         var pdfBytes = File.ReadAllBytes(pdfPath);
         // unique per-run temp dir: no collisions across documents/users/concurrent runs
         var tmpDir = Path.Combine(Path.GetTempPath(), "pdfpipe-" + Guid.NewGuid().ToString("N"));
@@ -137,7 +142,7 @@ internal static class Program
         int processed = 0;
         using (var doc = PdfDocument.Open(pdfBytes))
         {
-            foreach (var page in doc.GetPages().Take(maxPages))
+            foreach (var page in doc.GetPages().Take(Math.Min(maxPages, MaxPagesHard)))
             {
                 processed++;
                 var sw = Stopwatch.StartNew();
@@ -186,6 +191,26 @@ internal static class Program
                 else
                 {
                     var png = Path.Combine(tmpDir, $"p{page.Number}.png");
+                    // pixel-bomb guard: rendered bitmap must not exceed 100 MP or 600 MB RGB
+                    double scaleCheck = dpi / 72.0;
+                    double pxW = page.Width * scaleCheck, pxH = page.Height * scaleCheck;
+                    if (pxW * pxH > 100_000_000 || pxW * pxH * 3 > 600_000_000)
+                    {
+                        warnings.Add($"page render skipped: {pxW:F0}x{pxH:F0}px exceeds pixel/memory limits");
+                        var recSkip = new
+                        {
+                            pdf = Path.GetFileName(pdfPath),
+                            page = page.Number,
+                            method = "skipped-pixel-limit",
+                            nativeChars,
+                            warnings = warnings.ToArray(),
+                            elapsedMs = sw.Elapsed.TotalMilliseconds,
+                            chars = 0,
+                            text = ""
+                        };
+                        await output.WriteLineAsync(JsonSerializer.Serialize(recSkip, JsonOptions));
+                        continue;
+                    }
                     Conversion.SavePng(png, pdfBytes, page.Number - 1, options: new RenderOptions { Dpi = dpi });
                     ocrLines = engine.Recognize(png, out var ocrTransform);
                     pageTransform = ocrTransform;
