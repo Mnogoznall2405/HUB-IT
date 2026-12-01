@@ -512,3 +512,30 @@ fallback) with hard budget (--maxcellruns) and --timeout cancellation. Verified 
 - P7 broker/AppContainer integration — cross-repo (HUB-IT-main), research-repo scope documented
 - P8 full release evidence matrix
 
+### P1/P2 measured verdict (final, full data — 962 cells, 15 engine×psm×crop variants)
+
+| finding | numbers |
+|---|---|
+| upstream accuracy | 0.901 (867/962) |
+| best crop variant (lite-padded) | 0.604 — all crops far below upstream |
+| oracle union ceiling | 26/42 short + 32/53 long wrong cells fixable in principle |
+| agreement-override regression | would BREAK 131/322 correct short cells («Цена»→«на», «8»→«3») |
+| verdict | cell-crop re-OCR REFUTED as override source — degradation is systematic edge-clip, agreement is never a validity signal |
+| the path forward | rowstrip evidence: same pixels read correctly in full-row context — architecture: recognize rows, segment geometrically via TSV word x-coordinates |
+
+Conservative mechanism measured end-to-end: corrected positional **0.909** (0.906 baseline, +3 cells,
+zero regression), 8 corrections upgraded assumption→confirmed, peak memory **968 MB**, dim 26/26,
+coverage 1.000 strict methodology.
+
+Residual error taxonomy (95 cells): 42 short — «№»→«N» systematic (fixable by header-context rule or
+rowstrip re-OCR), digit confusions; 53 long — mixed-script «Cyмма» corrector-direction class (needs
+dictionary-aware direction), serial F/E confusion, spurious insertions.
+
+### V4.4 backlog (evidence-ranked)
+1. rowstrip re-OCR + TSV geometric segmentation — the measured path to upstream-wrong cell recovery
+2. «№» header-context rule (systematic class, ~15 cells corpus-wide)
+3. dictionary-aware homoglyph direction («Cyмма»→«Сумма» class — wordlists exist in Hub)
+4. P4 lattice extraction implementation — PdfPig feasibility proven (agstat 11×34 grid, foo 7×7)
+5. PDF-structure worker path (render exposure in PdfDocumentProcessor)
+6. P7 broker/AppContainer — cross-repo with HUB-IT-main
+
