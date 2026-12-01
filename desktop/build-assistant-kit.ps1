@@ -82,37 +82,21 @@ if (-not $SkipGui) {
     if ($LASTEXITCODE -ne 0) { throw "GUI build failed with exit code $LASTEXITCODE" }
 }
 
-# Stamp the kit object into the artifact manifest. The shim build only rewrites runtimeFiles
-# entries, so this survives subsequent incremental shim rebuilds within the same kit iteration.
+# Stamp the kit metadata into the artifact manifest. Only the per-build field values are
+# replaced in place: the manifest is a hand-formatted trust anchor whose exact shape the
+# shim build's own surgical hash updates depend on, and the kit structure is part of the
+# committed anchor. Missing structure is a hard error, never a rewrite.
 Write-Host "==> Stamping kit metadata into the artifact manifest"
 $manifestJson = [System.IO.File]::ReadAllText($manifestPath)
-$manifest = $manifestJson | ConvertFrom-Json
-$kitObject = [ordered]@{
-    kitId = $kitId
-    hubitSha = $hubitSha
-    generatedUtc = [DateTime]::UtcNow.ToString("o")
-    protocols = [ordered]@{ frame = 1; pipe = 2 }
-    dependencies = [ordered]@{
-        bun = [string]$manifest.bun.version
-        dotnet = "8.0"
-        opencode = [string]$manifest.opencode.version
-    }
+foreach ($field in @('kitId', 'hubitSha', 'generatedUtc')) {
+    if (-not [regex]::IsMatch($manifestJson, '"' + $field + '":\s*"')) { throw "Artifact manifest is missing the kit.$field field - the committed trust anchor is incomplete" }
 }
-if ($manifest.PSObject.Properties.Name -contains 'kit') {
-    $manifest.kit = $kitObject
-} else {
-    $manifest | Add-Member -NotePropertyName kit -NotePropertyValue $kitObject
-}
-# Preserve the committed field order: kit before runtimeFiles.
-$ordered = [ordered]@{}
-foreach ($key in @('schemaVersion', 'artifactSet', 'platform', 'opencode', 'bun', 'patches', 'pty', 'build', 'kit', 'runtimeFiles')) {
-    if ($manifest.PSObject.Properties.Name -contains $key) { $ordered[$key] = $manifest.$key }
-}
-foreach ($prop in $manifest.PSObject.Properties) {
-    if (-not $ordered.Contains($prop.Name)) { $ordered[$prop.Name] = $prop.Value }
-}
-$orderedJson = ($ordered | ConvertTo-Json -Depth 8).Replace("`r`n", "`n")
-[System.IO.File]::WriteAllText($manifestPath, $orderedJson + "`n", [System.Text.UTF8Encoding]::new($false))
+$generatedUtc = [DateTime]::UtcNow.ToString("o")
+$manifestJson = [regex]::Replace($manifestJson, '("kitId":\s*")[^"]*(")', '${1}' + $kitId.Replace('$', '$$') + '${2}')
+$manifestJson = [regex]::Replace($manifestJson, '("hubitSha":\s*")[^"]*(")', '${1}' + $hubitSha + '${2}')
+$manifestJson = [regex]::Replace($manifestJson, '("generatedUtc":\s*")[^"]*(")', '${1}' + $generatedUtc + '${2}')
+$script:manifest = $manifestJson | ConvertFrom-Json
+[System.IO.File]::WriteAllText($manifestPath, $manifestJson, [System.Text.UTF8Encoding]::new($false))
 
 $originalIdentity = [System.IO.File]::ReadAllBytes($identityPath)
 $stamped = $false
