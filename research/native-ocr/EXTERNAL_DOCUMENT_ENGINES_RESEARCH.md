@@ -7,7 +7,7 @@
 
 | Репозиторий | Лицензия кода | Доказательство | Примечания |
 |---|---|---|---|
-| EasyOcrSharp | **MIT** | LICENSE, «Copyright (c) 2025 EasyOcrSharp Contributors» | Веса моделей — отдельная проверка (HF repo EasyOcrSharp-models) |
+| EasyOcrSharp | **MIT** | LICENSE, «Copyright (c) 2025 EasyOcrSharp Contributors» | Веса: HF repo EasyOcrSharp/EasyOcrSharp-models — **License: apache-2.0-and-mit** (проверено на HF 2026-03-13) |
 | DoclingDotNet | **НЕТ ЛИЦЕНЗИИ** | корень и подкаталоги без LICENSE | Форк-порт docling (MIT upstream), но отсутствие явной лицензии = юридический риск reuse |
 | PaddleSharp | **Apache-2.0** | LICENSE | Native Paddle inference libs — отдельная проверка |
 | tabula-sharp | **MIT** | LICENSE (c) 2020 BobLd | |
@@ -87,5 +87,5 @@
 
 - net10.0 EasyOcrSharp: обновление runtime desktop-продукта НЕ выполняется без согласования — только isolated worker или порт компонентов на net8 с проверкой совместимости (OnnxRuntime 1.31.1 доступен и на net8).
 - Загрузка моделей с HF в runtime недопустима — только предустановка + integrity check.
-- Лицензии весов моделей не подтверждены — блокирующий пункт перед интеграцией.
+- Лицензии весов EasyOcrSharp-моделей подтверждены (apache-2.0-and-mit). Осталось проверить: нативные зависимости PaddleSharp, traineddata Tesseract, RapidAI-веса.
 - Бенчмарк ещё не выполнен — все reuse-решения выше гипотезы, не доказательства.
