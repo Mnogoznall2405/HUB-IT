@@ -63,6 +63,12 @@
 	  in step with a CHANGELOG entry, rather than floated.
 	-->
 	<ItemGroup>
+		<!-- HUB-IT research patch (V4.2 P6 experiment): exclude subsystems unused by the structure
+		     analysis path — barcodes, redaction, evaluation, diagnostics. Pdf/ export retained for now. -->
+		<Compile Remove="Barcodes/**" />
+	</ItemGroup>
+
+	<ItemGroup>
 		<PackageReference Include="EasyImageSharp" Version="1.2.0" />
 	</ItemGroup>
 
