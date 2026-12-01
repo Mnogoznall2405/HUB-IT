@@ -409,3 +409,26 @@ gaps do not) or word-level reassembly inside wide columns.
 ### Commits
 
 - 62569aae local -> 326c4b43 remote snapshot: cell-level ground truth in generator
+
+
+## Unified re-scoring of ALL versions (fixed scorer, corpus-main-v3)
+
+Mandate item: previous versions re-evaluated with the corrected scorer
+(subset-population fix, empty=fail, exact field matching). Full table in
+artifacts rescore/rescore-table.json. Key trajectory:
+
+| version | coverage | CER | WER | num | date | amt | ser | errors |
+|---|---|---|---|---|---|---|---|---|
+| v2 | 0.96 | 0.325 | 0.864 | 0.82 | 0.91 | 0.90 | 0.26 | 0 |
+| v6 | 1.00 | 0.225 | 0.593 | 0.85 | 1.00 | 0.95 | 0.80 | 0 |
+| v15 | 0.88 | 0.331 | 0.635 | 0.75 | 0.88 | 0.86 | 0.72 | 12 (!) |
+| v21 | 1.00 | 0.177 | 0.525 | 1.00 | 1.00 | 0.92 | 0.83 | 0 |
+| v24 | 1.00 | 0.098 | 0.392 | 1.00 | 1.00 | 0.97 | 0.84 | 0 |
+| v28 | 1.00 | 0.104 | 0.406 | 1.00 | 1.00 | 0.95 | 0.85 | 0 |
+| v33 | 1.00 | 0.087 | 0.323 | 1.00 | 1.00 | 0.99 | 0.85 | 0 |
+| v34 | 1.00 | 0.087 | 0.323 | 1.00 | 1.00 | 0.99 | 0.85 | 0 |
+
+Exposed by fixed scorer: v15-v20 had 12-13 page ERRORS with coverage 0.87-0.88 —
+failures the old methodology hid. Coverage 1.0 with zero errors only since v21.
+Program-wide honest progression: CER 0.325->0.087 (3.7x), WER 0.864->0.323,
+numbers 0.82->1.00, serials 0.26->0.85 (plateau since v28).
