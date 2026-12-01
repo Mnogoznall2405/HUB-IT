@@ -191,3 +191,11 @@ Remaining honestly open:
 - OCR coordinates still in processed-image space — engine-internal orientation/deskew transform not yet exposed for full inverse mapping;
 - scan-region OCR is still full-page, not region-clipped;
 - corrupted/short text-layer handling exists (dictionary-validity) but needs adversarial tests.
+
+
+## Stage 2 completed core + Stage 3 started — limits
+
+Inverse coordinate transforms: OcrPageTransform (orientation/skew/dims) + InverseMap;
+PdfPipeline emits xPdf/yPdf in PDF points bottom-left origin — verified in-bounds on A4.
+Stage 3 limits: PDF <=100MB, pages hard cap 500, pixel-bomb guard (100MP/600MB RGB),
+int-overflow-safe buffer sizing. Corrupted PDF: clean error, temp cleanup verified on exception.
