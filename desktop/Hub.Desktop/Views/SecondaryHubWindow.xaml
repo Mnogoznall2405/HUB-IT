@@ -40,6 +40,9 @@
         <SolidColorBrush x:Key="CloseButtonHoverBrush" Color="#C42B1C" />
         <SolidColorBrush x:Key="CloseButtonPressedBrush" Color="#A4262C" />
         <SolidColorBrush x:Key="TabDirtyBrush" Color="#ED6C02" />
+        <SolidColorBrush x:Key="StatusSuccessBrush" Color="#107C10" />
+        <SolidColorBrush x:Key="StatusWarningBrush" Color="#CA5010" />
+        <SolidColorBrush x:Key="StatusErrorBrush" Color="#C42B1C" />
         <BooleanToVisibilityConverter x:Key="BoolToVis" />
 
         <Style x:Key="TitleBarKeyboardFocusStyle">
@@ -97,13 +100,20 @@
             </Setter>
         </Style>
 
+        <Style x:Key="WorkspaceStatusButtonStyle" TargetType="Button" BasedOn="{StaticResource TitleBarButtonStyle}">
+            <Setter Property="Width" Value="32" />
+            <Setter Property="Height" Value="28" />
+            <Setter Property="Margin" Value="2,0,0,0" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+        </Style>
+
         <!-- Document tab in the caption: activate on click, active = pressed background. -->
         <Style x:Key="WorkspaceTabStyle" TargetType="Button">
             <Setter Property="Height" Value="26" />
             <Setter Property="Margin" Value="4,0,0,0" />
             <Setter Property="Padding" Value="9,0,4,0" />
             <Setter Property="MinWidth" Value="72" />
-            <Setter Property="MaxWidth" Value="220" />
+            <Setter Property="MaxWidth" Value="150" />
             <Setter Property="Background" Value="Transparent" />
             <Setter Property="Foreground" Value="{DynamicResource SecondaryTextBrush}" />
             <Setter Property="BorderThickness" Value="0" />
@@ -222,6 +232,7 @@
                     <ColumnDefinition Width="*" />
                     <ColumnDefinition Width="Auto" />
                     <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
 
                 <StackPanel Margin="10,0,0,0"
@@ -239,7 +250,7 @@
                                FontFamily="Segoe UI"
                                FontSize="12"
                                FontWeight="SemiBold"
-                               Text="HUB Desktop — окно 2" />
+                               Text="HUB Desktop" />
                 </StackPanel>
 
                 <!-- Document tabs synced from the workspace page (workspace.chrome). -->
@@ -272,7 +283,7 @@
                                                  Fill="{DynamicResource TabDirtyBrush}"
                                                  Visibility="{Binding Dirty, Converter={StaticResource BoolToVis}}" />
                                         <TextBlock VerticalAlignment="Center"
-                                                   MaxWidth="168"
+                                                   MaxWidth="118"
                                                    Text="{Binding Title}"
                                                    TextTrimming="CharacterEllipsis"
                                                    IsHitTestVisible="False" />
@@ -296,12 +307,101 @@
                     </ItemsControl>
                 </ScrollViewer>
 
+                <StackPanel x:Name="WorkspaceStatusPanel"
+                            Grid.Column="2"
+                            Margin="6,0,0,0"
+                            VerticalAlignment="Center"
+                            Orientation="Horizontal"
+                            Visibility="Collapsed">
+                    <Button x:Name="WorkspaceSyncButton"
+                            Style="{StaticResource WorkspaceStatusButtonStyle}"
+                            Click="WorkspaceSyncButton_Click"
+                            AutomationProperties.Name="Состояние синхронизации документа">
+                        <Grid Width="18" Height="18" IsHitTestVisible="False">
+                            <TextBlock x:Name="WorkspaceSyncGlyph"
+                                       FontFamily="Segoe MDL2 Assets"
+                                       FontSize="15"
+                                       Text="&#xE753;"
+                                       HorizontalAlignment="Center"
+                                       VerticalAlignment="Center"
+                                       Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" />
+                            <TextBlock x:Name="WorkspaceSyncBadge"
+                                       FontFamily="Segoe UI"
+                                       FontSize="9"
+                                       FontWeight="Bold"
+                                       Text=""
+                                       HorizontalAlignment="Right"
+                                       VerticalAlignment="Bottom"
+                                       Margin="0,0,-2,0" />
+                        </Grid>
+                    </Button>
+                    <Button x:Name="WorkspaceParticipantsButton"
+                            Style="{StaticResource WorkspaceStatusButtonStyle}"
+                            Click="WorkspaceParticipantsButton_Click"
+                            AutomationProperties.Name="Участники совместного редактирования"
+                            Visibility="Collapsed">
+                        <Grid Width="20" Height="18" IsHitTestVisible="False">
+                            <TextBlock FontFamily="Segoe MDL2 Assets"
+                                       FontSize="15"
+                                       Text="&#xE716;"
+                                       HorizontalAlignment="Center"
+                                       VerticalAlignment="Center"
+                                       Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" />
+                            <Border x:Name="WorkspaceParticipantsCountBadge"
+                                    Padding="2,0"
+                                    MinWidth="11"
+                                    Height="11"
+                                    HorizontalAlignment="Right"
+                                    VerticalAlignment="Top"
+                                    Margin="0,-3,-4,0"
+                                    CornerRadius="5"
+                                    Background="{DynamicResource TitleButtonPressedBrush}">
+                                <TextBlock x:Name="WorkspaceParticipantsCount"
+                                           FontFamily="Segoe UI"
+                                           FontSize="8"
+                                           FontWeight="SemiBold"
+                                           HorizontalAlignment="Center"
+                                           VerticalAlignment="Center"
+                                           Foreground="{DynamicResource TitleBarForegroundBrush}" />
+                            </Border>
+                        </Grid>
+                    </Button>
+                    <Button x:Name="WorkspaceFilterButton"
+                            Style="{StaticResource WorkspaceStatusButtonStyle}"
+                            Click="WorkspaceFilterButton_Click"
+                            AutomationProperties.Name="Режим фильтрации документа"
+                            Visibility="Collapsed">
+                        <TextBlock FontFamily="Segoe MDL2 Assets"
+                                   FontSize="15"
+                                   Text="&#xE71C;"
+                                   IsHitTestVisible="False"
+                                   HorizontalAlignment="Center"
+                                   VerticalAlignment="Center"
+                                   Foreground="{DynamicResource StatusWarningBrush}" />
+                    </Button>
+                </StackPanel>
+                <Popup x:Name="WorkspaceStatusPopup"
+                       Placement="Bottom"
+                       StaysOpen="False"
+                       AllowsTransparency="True"
+                       PopupAnimation="Fade">
+                    <Border x:Name="WorkspaceStatusPopupCard"
+                            Padding="10,8"
+                            MaxWidth="360"
+                            CornerRadius="6"
+                            Background="{DynamicResource TitleBarBackgroundBrush}"
+                            BorderBrush="{DynamicResource TitleBarBorderBrush}"
+                            BorderThickness="1">
+                        <ContentControl x:Name="WorkspaceStatusPopupContent" />
+                    </Border>
+                </Popup>
+
                 <Button x:Name="WorkspaceHistoryButton"
-                        Grid.Column="2"
+                        Grid.Column="3"
                         Style="{StaticResource TitleBarButtonStyle}"
-                        Width="Auto"
-                        Padding="10,0"
-                        Margin="8,0,0,0"
+                        Width="32"
+                        Padding="0"
+                        Margin="6,0,0,0"
                         Click="WorkspaceHistoryButton_Click"
                         ToolTip="История версий и авторов"
                         AutomationProperties.Name="История изменений документа"
@@ -310,18 +410,13 @@
                         <TextBlock FontFamily="Segoe MDL2 Assets"
                                    FontSize="13"
                                    Text="&#xE81C;"
-                                   Margin="0,0,6,0"
                                    VerticalAlignment="Center"
-                                   Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" />
-                        <TextBlock FontFamily="Segoe UI"
-                                   FontSize="12"
-                                   Text="История"
-                                   VerticalAlignment="Center"
+                                   HorizontalAlignment="Center"
                                    Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" />
                     </StackPanel>
                 </Button>
 
-                <StackPanel Grid.Column="3" Orientation="Horizontal">
+                <StackPanel Grid.Column="4" Orientation="Horizontal">
                     <Button x:Name="ReloadButton"
                             Style="{StaticResource TitleBarButtonStyle}"
                             Click="ReloadButton_Click"
