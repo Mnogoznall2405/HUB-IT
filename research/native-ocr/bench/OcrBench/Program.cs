@@ -475,6 +475,8 @@ OcrBench commands:
             expected.Amounts.Add($"{sum},00");
         }
         rows.Add(new[] { "", "ИТОГО", "", "", total });
+        expected.TableRows = rows.Select(r => r.ToList()).ToList();
+        expected.TableColumnFractions = columns.Select(c => (double)c).ToList();
 
         using var linePaint = new SKPaint { Color = SKColors.Black, StrokeWidth = Math.Max(1, paint.TextSize / 14f), IsAntialias = false };
         for (var r = 0; r < rows.Count; r++)
@@ -1040,6 +1042,12 @@ private static string NormalizeText(string text)
         public List<string> Dates { get; set; } = new();
         public List<string> Amounts { get; set; } = new();
         public List<string> Serials { get; set; } = new();
+        // structured table ground truth: rows x cols matrix of cell texts exactly as
+        // generated — enables cell-level metrics without manual labeling
+        public List<List<string>>? TableRows { get; set; }
+        // column boundaries as width fractions [c0left, c1left, ...] — the same array the
+        // generator draws with, so evaluators can map extracted x positions to columns
+        public List<double>? TableColumnFractions { get; set; }
     }
 
     private sealed class OcrResult
