@@ -20,3 +20,31 @@
 - 82363a22 MCP: ЗАВЕРШЁН. Scenario-3 PASS live: stock OpenCode сам сделал tools/list+tools/call, обе просроченные задачи в ответе, чужие не утекли. Оговорки: вызов шёл через Code Mode wrapper (нужен rerun с codemode:false для прямого tool call); cost `- 82363a22 MCP: scenario-3 live + план расширения инструментов.15 (первый tool-selection `- 82363a22 MCP: scenario-3 live + план расширения инструментов.12). План расширения: MCP_EXPANSION_PLAN.md
 - 4462df98 Документы: ЗАВЕРШЁН. Scenario-2 PASS: OC4 Hub.AgentTools как local stdio MCP без изменений (58/58 tests); tool chain extract_tables/read_document/create_xlsx/validate_artifact — БЕЗ shell/write; input 10 rows -> output 7 rows, дубликаты удалены, файл валиден. OC4 покрывает docx/xlsx read+create; gaps: PDF input fail-closed, нет edit-in-place (by design), нет CSV. RAM пик 125 МБ, 20с end-to-end. Отчёт: opencode-artifacts/stage-b/docs/OC4_SCENARIO2_REPORT.md. NB: RouterAI usage.cost в РУБЛЯХ — пересчитать прошлые оценки стоимости
 - 7805966a GUI v3: ЗАВЕРШЁН. e7edd805 в research-ветке (запушен): 5 патчей вместо 10 (-50%), новый employee-lockdown патч (10.7КБ) скрывает palette/slash команды моделей/провайдеров, shell mode, settings pages+search, 7 built-in плагинов (debug/terminal/review/pairing/updater/ssh/wsl) за флагом __HUB_ASSISTANT_EMPLOYEE__. Статическая валидация (git apply --check) passed; runtime QA + сборка — открыты. Вывод: stock config недостаточен для compile-time GUI — нужен 1 маленький патч, enforcement остаётся broker-side
+
+## Интеграционный чек-лист (директива 2026-11-30, после завершения V3-миграции 64944d8a)
+
+Объединить 4 направления в интеграционной ветке. Обязательно:
+1. Исключить передачу auth_token через URL и произвольный выбор hubServer в production.
+2. Проверить прямые маршруты скрытых настроек, включая plugins (direct URL bypass).
+3. Capabilities модели привести в соответствие с DeepSeek V4.1 Flash (reasoning, no vision? проверить по факту).
+4. Полная сборка GUI + Desktop.
+5. Проверка интерфейса через WebView2 + скриншоты.
+6. Совместная проверка: OpenCode Go + корпоративный MCP + локальный документный MCP.
+7. Сценарий: просроченные задачи -> Excel-отчёт (объединяет MCP + документы).
+8. Независимый аудит безопасности.
+9. Диагностическая сборка для согласованного корпоративного ПК (этап D).
+10. Перевод upstream на OpenCode Go: base https://opencode.ai/zen/go/v1, модель deepseek-v4.1-flash, ключ OPENCODE_GO_API_KEY из Image_scan/.env сервер-side.
+11. Rerun scenario-3 с codemode:false для прямого tool call (чистота приёмки).
+12. Пересчёт стоимости: RouterAI usage.cost — рубли.
+
+## Backlog следующего этапа — HUB Assistant Personal (НЕ реализовывать до завершения основной интеграции)
+
+- профиль сотрудника
+- специализация по обязанностям
+- долговременная память
+- регулярные поручения
+- напоминания
+- проактивные сводки
+- персональные Skills
+
+Merge в main / production deploy — запрещены без отдельного разрешения.
