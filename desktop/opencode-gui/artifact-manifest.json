@@ -61,8 +61,8 @@
                     {
                         "path":  "upstream-patches/v2.4.2/0009-chat-first-experience.patch",
                         "appliesTo":  "packages/app/src/home/route.tsx, packages/app/src/shell/routes/routes.tsx, packages/app/src/settings/command.tsx, packages/app/src/shell/titlebar/titlebar.tsx",
-                        "sha256":  "02102D5234658A7D9D4C12C52BD38FED0998E5FDFDD71813EA9D17D3CF26E5A0",
-                        "sizeBytes":  15563
+                        "sha256":  "FCC6F60312BCC2F333557DD0DABA9C5B483792E08E33334BB209B6D24827B3FD",
+                        "sizeBytes":  15897
                     }
                 ],
     "packageOverlay":  "upstream-package/v2.4.2",

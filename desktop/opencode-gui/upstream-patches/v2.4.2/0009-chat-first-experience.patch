@@ -23,7 +23,7 @@ index f3f2ad51e3..6d8e1c0a76 100644
    const settings = useSettings()
  
    const projectNavigation = useProjectNavigation()
-@@ -32,6 +37,53 @@ export function Home() {
+@@ -32,6 +37,57 @@ export function Home() {
    )
  }
  
@@ -44,6 +44,10 @@ index f3f2ad51e3..6d8e1c0a76 100644
 +    // The sync store's path query never settles inside the sandboxed bridge
 +    // iframe, so the default location is resolved directly. This is the same
 +    // API upstream uses when registering a directory in projects.add().
++    // The SSE handshake gates every api call. The status accessor is reactive, so this
++    // effect re-runs the moment the connection report flips to connected; without it the
++    // first cold-start attempt always fires too early and pays the full retry backoff.
++    if (ctx.sdk.connection.status() !== "connected") return false
 +    const dir = directory()
 +    if (!dir) {
 +      if (!inflight) {
@@ -52,11 +56,11 @@ index f3f2ad51e3..6d8e1c0a76 100644
 +          (location) => {
 +            inflight = false
 +            setDirectory(location?.directory ?? "")
-+            if (!location?.directory) setTimeout(() => setAttempt((value) => value + 1), 2000)
++            if (!location?.directory) setTimeout(() => setAttempt((value) => value + 1), 500)
 +          },
 +          () => {
 +            inflight = false
-+            setTimeout(() => setAttempt((value) => value + 1), 2000)
++            setTimeout(() => setAttempt((value) => value + 1), 500)
 +          },
 +        )
 +      }
