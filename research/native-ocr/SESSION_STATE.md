@@ -309,3 +309,10 @@ Sequential 40 pages: sustained floor ~288-292 MB (within 300-500 target), peak s
 on orientation-probing pages (4 parallel clones). Peak spikes remain above target — candidate
 mitigations: sequential probing under memory pressure, clone-free rotation. Documented honestly.
 Absolute paths eliminated from bench runners (gen-test --images parameter).
+
+
+## Stage 6 partial — Windows CI
+
+research-native-ocr.yml: windows-latest, dotnet 8, locked-mode restore, build all four
+Hub.Documents projects, xunit test run. Scoped to research/native-ocr paths only —
+does not interfere with any production pipeline.
