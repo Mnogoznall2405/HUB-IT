@@ -1,4 +1,4 @@
-﻿﻿﻿using System.ComponentModel;
+﻿using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
 using System.Threading;
@@ -11,6 +11,7 @@ using System.Windows.Shell;
 using System.Windows.Threading;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.Wpf;
+using Hub.AgentIsolation;
 using Hub.Desktop.Autostart;
 using Hub.Desktop.Configuration;
 using Hub.Desktop.Diagnostics;
@@ -1375,7 +1376,7 @@ public partial class MainWindow : Window, IDesktopHubWindow, IDesktopGlobalActio
             _options.BaseUri,
             workspaceChrome: false,
             openCodeBrokerHost: CreateOpenCodeBrokerHost(),
-            openCodeValidation: CreateOpenCodeRelayValidationOptions());
+            openCodeValidation: CreateOpenCodeApiPolicyOptions());
         _desktopBridge.Ready += DesktopBridge_Ready;
         _desktopBridge.ThemeChanged += DesktopBridge_ThemeChanged;
         _desktopBridge.OpenDownloadedFileRequested += DesktopBridge_OpenDownloadedFileRequested;
@@ -1833,35 +1834,19 @@ public partial class MainWindow : Window, IDesktopHubWindow, IDesktopGlobalActio
             ? OpenCodeRuntimeArtifactProvider.TryCreateDevelopmentFromEnvironment()
                 ?? OpenCodeRuntimeArtifactProvider.ForProductionLayout(AppContext.BaseDirectory)
             : OpenCodeRuntimeArtifactProvider.ForProductionLayout(AppContext.BaseDirectory);
-        int? mockPort = null;
-        if (developmentEnabled
-            && int.TryParse(Environment.GetEnvironmentVariable("HUB_DESKTOP_OPENCODE_MOCK_PORT"), out var parsedMockPort)
-            && parsedMockPort is >= 1 and <= 65535)
-        {
-            // This object is constructed only behind HUB_DESKTOP_ENABLE_OPENCODE_DEV=1.
-            mockPort = parsedMockPort;
-        }
-
         return new OpenCodeBrokerHost(
             artifactProvider,
-            new DefaultOpenCodeBrokerSessionFactory(new OpenCodeBrokerRuntimeOptions { MockLlmPort = mockPort }),
+            new DefaultOpenCodeBrokerSessionFactory(),
             new StructuredOpenCodeUserBindingIssuer(),
             Environment.UserName);
     }
 
-    private static OpenCodeRelayValidationOptions CreateOpenCodeRelayValidationOptions()
+    private static OpenCodeApiPolicyOptions CreateOpenCodeApiPolicyOptions()
     {
-        var approvedModels = new HashSet<string>(StringComparer.Ordinal);
-        if (string.Equals(Environment.GetEnvironmentVariable("HUB_DESKTOP_ENABLE_OPENCODE_DEV"), "1", StringComparison.Ordinal)
-            && !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("HUB_DESKTOP_OPENCODE_MOCK_PORT")))
-        {
-            approvedModels.Add("mock/chat");
-        }
-
-        return new OpenCodeRelayValidationOptions
+        return new OpenCodeApiPolicyOptions
         {
             ApprovedAgents = new HashSet<string>(StringComparer.Ordinal) { "build", "plan" },
-            ApprovedModels = approvedModels,
+            ApprovedModels = new HashSet<string>(StringComparer.Ordinal),
         };
     }
 

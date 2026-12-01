@@ -67,12 +67,12 @@ public sealed class OpenCodeRelayValidationTests
     [Fact]
     public void SessionModelSwitchAcceptsApprovedModelAndRejectsOthers()
     {
-        var options = new OpenCodeRelayValidationOptions
+        var options = new OpenCodeApiPolicyOptions
         {
             ApprovedAgents = new HashSet<string> { "build" },
             ApprovedModels = new HashSet<string> { "mock/chat" },
         };
-        Assert.True(OpenCodeRelayRequestValidator.TryValidate(
+        Assert.True(OpenCodeApiPolicy.TryValidate(
             "POST", SessionPath + "/model", [],
             Encoding.UTF8.GetBytes("""{"model":{"id":"chat","providerID":"mock"}}"""),
             WorkingDirectory, options, out var validated, out var rejection), rejection?.Message);
@@ -86,19 +86,19 @@ public sealed class OpenCodeRelayValidationTests
             """{}""",
         })
         {
-            Assert.False(OpenCodeRelayRequestValidator.TryValidate(
+            Assert.False(OpenCodeApiPolicy.TryValidate(
                 "POST", SessionPath + "/model", [], Encoding.UTF8.GetBytes(json),
                 WorkingDirectory, options, out _, out _), json);
         }
 
-        Assert.False(OpenCodeRelayRequestValidator.TryValidate(
+        Assert.False(OpenCodeApiPolicy.TryValidate(
             "GET", SessionPath + "/model", [], null, WorkingDirectory, options, out _, out _));
     }
 
     [Fact]
     public void CreateSessionRejectsParentPermissionsAndMismatchedLocation()
     {
-        var options = new OpenCodeRelayValidationOptions
+        var options = new OpenCodeApiPolicyOptions
         {
             ApprovedAgents = new HashSet<string> { "build" },
             ApprovedModels = new HashSet<string> { "mock/chat" },
@@ -112,7 +112,7 @@ public sealed class OpenCodeRelayValidationTests
             """{"model":{"providerID":"mock","id":"other"}}""",
         })
         {
-            Assert.False(OpenCodeRelayRequestValidator.TryValidate(
+            Assert.False(OpenCodeApiPolicy.TryValidate(
                 "POST", "/api/session", [], Encoding.UTF8.GetBytes(json), WorkingDirectory, options,
                 out _, out _), json);
         }
@@ -121,13 +121,13 @@ public sealed class OpenCodeRelayValidationTests
     [Fact]
     public void CreateSessionAcceptsExactApprovedShapeAndWorkingDirectory()
     {
-        var options = new OpenCodeRelayValidationOptions
+        var options = new OpenCodeApiPolicyOptions
         {
             ApprovedAgents = new HashSet<string> { "build" },
             ApprovedModels = new HashSet<string> { "mock/chat" },
         };
         var json = JsonSerializer.Serialize(new { title = "test", agent = "build", model = new { providerID = "mock", id = "chat" }, location = new { directory = WorkingDirectory } });
-        Assert.True(OpenCodeRelayRequestValidator.TryValidate(
+        Assert.True(OpenCodeApiPolicy.TryValidate(
             "POST", "/api/session", [], Encoding.UTF8.GetBytes(json), WorkingDirectory, options,
             out var validated, out var rejection));
         Assert.Null(rejection);
@@ -149,6 +149,17 @@ public sealed class OpenCodeRelayValidationTests
             "/api/model/default?" + locationQuery,
             "/api/provider",
             "/api/provider?" + locationQuery,
+            "/api/config",
+            "/api/config?" + locationQuery,
+            "/api/vcs?" + locationQuery,
+            "/api/command?" + locationQuery,
+            "/api/integration?" + locationQuery,
+            "/api/mcp?" + locationQuery,
+            "/api/mcp/resource?" + locationQuery,
+            "/api/reference?" + locationQuery,
+            "/api/skill?" + locationQuery,
+            "/api/shell?" + locationQuery,
+            "/api/form?" + locationQuery,
             "/api/project",
             "/api/project?archived=true",
             "/api/project?archived=false",
@@ -162,7 +173,6 @@ public sealed class OpenCodeRelayValidationTests
 
         foreach (var target in catalogTargets)
         {
-            Assert.Null(OpenCodeApiEndpointPolicy.Validate("GET", target));
             Assert.True(TryValidateGet(target, out var validated, out var rejection), target + ": " + rejection?.Message);
             Assert.Equal(OpenCodeValidatedEndpointKind.Other, validated!.Kind);
             Assert.Null(validated.SessionId);
@@ -175,7 +185,6 @@ public sealed class OpenCodeRelayValidationTests
             SessionPath + "/message?limit=200&order=asc&type=user",
         })
         {
-            Assert.Null(OpenCodeApiEndpointPolicy.Validate("GET", target));
             Assert.True(TryValidateGet(target, out var validated, out var rejection), target + ": " + rejection?.Message);
             Assert.Equal(OpenCodeValidatedEndpointKind.SessionBound, validated!.Kind);
             Assert.Equal(SessionId, validated.SessionId);
@@ -200,7 +209,6 @@ public sealed class OpenCodeRelayValidationTests
             "/api/model?location[directory]=" + Uri.EscapeDataString(WorkingDirectory) + "&location%5Bdirectory%5D=" + Uri.EscapeDataString(WorkingDirectory),
         })
         {
-            Assert.NotNull(OpenCodeApiEndpointPolicy.Validate("GET", target));
             Assert.False(TryValidateGet(target, out _, out _), target);
         }
     }
@@ -221,7 +229,6 @@ public sealed class OpenCodeRelayValidationTests
             SessionPath + "/message?limit=201",
         })
         {
-            Assert.NotNull(OpenCodeApiEndpointPolicy.Validate("GET", target));
             Assert.False(TryValidateGet(target, out _, out _), target);
         }
     }
@@ -245,7 +252,6 @@ public sealed class OpenCodeRelayValidationTests
         })
         {
             var target = SessionPath + "/message?type=" + type;
-            Assert.Null(OpenCodeApiEndpointPolicy.Validate("GET", target));
             Assert.True(TryValidateGet(target, out _, out var rejection), type + ": " + rejection?.Message);
         }
 
@@ -258,7 +264,6 @@ public sealed class OpenCodeRelayValidationTests
             SessionPath + "/message?cursor=abc&order=asc",
         })
         {
-            Assert.NotNull(OpenCodeApiEndpointPolicy.Validate("GET", target));
             Assert.False(TryValidateGet(target, out _, out _), target);
         }
     }
@@ -266,10 +271,9 @@ public sealed class OpenCodeRelayValidationTests
     [Fact]
     public void CatalogLocationQueriesMustExactlyMatchTheIsolatedWorkingDirectory()
     {
-        foreach (var endpoint in new[] { "/api/location", "/api/agent", "/api/model/default", "/api/provider", "/api/model" })
+        foreach (var endpoint in new[] { "/api/location", "/api/agent", "/api/model/default", "/api/provider", "/api/model", "/api/config", "/api/vcs", "/api/command", "/api/integration", "/api/mcp", "/api/mcp/resource", "/api/reference", "/api/skill", "/api/shell", "/api/form" })
         {
             var target = endpoint + "?" + LocationDirectoryQuery(@"C:\other");
-            Assert.Null(OpenCodeApiEndpointPolicy.Validate("GET", target));
             Assert.False(TryValidateGet(target, out _, out var rejection), target);
             Assert.Equal("location-mismatch", rejection!.Code);
         }
@@ -320,16 +324,14 @@ public sealed class OpenCodeRelayValidationTests
             ("GET", "/api/project/project_test"),
             ("GET", "/api/location/reload"),
             ("POST", "/api/provider"),
-            ("GET", "/api/config"),
             ("POST", SessionPath + "/shell"),
             ("POST", SessionPath + "/fork"),
             ("GET", SessionPath + "/diff"),
         })
         {
-            Assert.NotNull(OpenCodeApiEndpointPolicy.Validate(method, target));
-            Assert.False(OpenCodeRelayRequestValidator.TryValidate(
+            Assert.False(OpenCodeApiPolicy.TryValidate(
                 method, target, [], null, WorkingDirectory,
-                new OpenCodeRelayValidationOptions(), out _, out _), method + " " + target);
+                new OpenCodeApiPolicyOptions(), out _, out _), method + " " + target);
         }
     }
 
@@ -338,9 +340,9 @@ public sealed class OpenCodeRelayValidationTests
     {
         foreach (var header in new[] { "authorization", "cookie", "host", "origin", "connection", "content-length", "transfer-encoding", "upgrade", "x-api-key" })
         {
-            Assert.False(OpenCodeRelayRequestValidator.TryValidate(
+            Assert.False(OpenCodeApiPolicy.TryValidate(
                 "GET", "/api/info", [new KeyValuePair<string, string>(header, "x")], null, WorkingDirectory,
-                new OpenCodeRelayValidationOptions(), out _, out _), header);
+                new OpenCodeApiPolicyOptions(), out _, out _), header);
         }
     }
 
@@ -425,18 +427,18 @@ public sealed class OpenCodeRelayValidationTests
         return "location%5Bdirectory%5D=" + Uri.EscapeDataString(directory);
     }
 
-    private static bool TryValidateGet(string path, out OpenCodeValidatedApiRequest? request, out OpenCodeRelayRejection? rejection)
+    private static bool TryValidateGet(string path, out OpenCodeValidatedApiRequest? request, out OpenCodeApiPolicyRejection? rejection)
     {
-        return OpenCodeRelayRequestValidator.TryValidate(
+        return OpenCodeApiPolicy.TryValidate(
             "GET", path, [], null, WorkingDirectory,
-            new OpenCodeRelayValidationOptions(), out request, out rejection);
+            new OpenCodeApiPolicyOptions(), out request, out rejection);
     }
 
-    private static bool TryValidatePrompt(string json, out OpenCodeValidatedApiRequest? request, out OpenCodeRelayRejection? rejection)
+    private static bool TryValidatePrompt(string json, out OpenCodeValidatedApiRequest? request, out OpenCodeApiPolicyRejection? rejection)
     {
-        return OpenCodeRelayRequestValidator.TryValidate(
+        return OpenCodeApiPolicy.TryValidate(
             "POST", "/api/session/" + SessionId + "/prompt", [], Encoding.UTF8.GetBytes(json), WorkingDirectory,
-            new OpenCodeRelayValidationOptions
+            new OpenCodeApiPolicyOptions
             {
                 ApprovedAgents = new HashSet<string> { "build" },
                 ApprovedModels = new HashSet<string> { "mock/chat" },

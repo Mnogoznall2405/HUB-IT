@@ -46,6 +46,8 @@ public sealed record OpenCodePipeBrokerOptions
 
     public IReadOnlyList<string> InitEnvironmentAllowlist { get; init; } = [];
     public string? InitConfigJson { get; init; }
+    public string IsolatedWorkingDirectory { get; init; } = Environment.CurrentDirectory;
+    public OpenCodeApiPolicyOptions ApiPolicy { get; init; } = new();
     public TimeSpan HandshakeTimeout { get; init; } = TimeSpan.FromSeconds(5);
     public TimeSpan ControlWriteTimeout { get; init; } = TimeSpan.FromSeconds(5);
     public int MaxQueuedWriteFrames { get; init; } = 256;
@@ -156,6 +158,14 @@ public sealed record OpenCodePipeBrokerOptions
         {
             throw new ArgumentOutOfRangeException(nameof(InitConfigJson), "The init config is bounded to 64 KiB.");
         }
+
+        if (string.IsNullOrWhiteSpace(IsolatedWorkingDirectory))
+        {
+            throw new ArgumentNullException(nameof(IsolatedWorkingDirectory));
+        }
+
+        _ = OpenCodeApiPolicy.NormalizeDirectory(IsolatedWorkingDirectory);
+        ArgumentNullException.ThrowIfNull(ApiPolicy);
 
         if (InitEnvironmentAllowlist.Count > 128)
         {

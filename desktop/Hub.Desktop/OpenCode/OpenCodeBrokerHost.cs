@@ -337,7 +337,7 @@ public sealed class OpenCodeBrokerHost : IOpenCodeAssistantBrokerHost
     public void RegisterCreatedSession(string bridgeInstanceId, string sessionId)
     {
         var binding = Binding;
-        if (binding is null || !OpenCodeRelayRequestValidator.IsValidSessionId(sessionId))
+        if (binding is null || !OpenCodeApiPolicy.IsValidSessionId(sessionId))
         {
             return;
         }

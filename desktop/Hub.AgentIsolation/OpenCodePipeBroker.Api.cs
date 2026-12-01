@@ -1,4 +1,5 @@
 using System.Text;
+using System.Text.Json;
 using System.Threading.Channels;
 
 namespace Hub.AgentIsolation;
@@ -10,6 +11,11 @@ public sealed partial class OpenCodePipeBroker
         CancellationToken cancellationToken = default)
     {
         var normalizedRequest = ValidateAndNormalizeApiRequest(request);
+        if (TryCreateProjectedApiResponse(normalizedRequest, out var projectedStream))
+        {
+            return projectedStream!;
+        }
+
         var payload = OpenCodePipeBrokerProtocol.SerializeApiRequest(normalizedRequest);
         if (payload.Length > _options.MaxApiRequestFrameBytes)
         {
@@ -319,6 +325,67 @@ public sealed partial class OpenCodePipeBroker
         }
     }
 
+    private bool TryCreateProjectedApiResponse(OpenCodeApiRequestMetadata request, out OpenCodeApiStream? stream)
+    {
+        stream = null;
+        if (request.Method != "GET")
+        {
+            return false;
+        }
+
+        var pathOnly = request.Path.Split('?', 2)[0];
+        var isProjected = pathOnly is "/api/config" or "/api/vcs" or "/api/command" or "/api/integration"
+            or "/api/mcp" or "/api/mcp/resource" or "/api/reference" or "/api/skill" or "/api/shell" or "/api/form";
+        if (!isProjected)
+        {
+            return false;
+        }
+
+        var directory = OpenCodeApiPolicy.NormalizeDirectory(_options.IsolatedWorkingDirectory);
+        object bodyValue = pathOnly switch
+        {
+            "/api/config" => Array.Empty<object>(),
+            "/api/vcs" => new
+            {
+                location = new { directory },
+                data = new { branch = new { } },
+            },
+            "/api/mcp/resource" => new
+            {
+                location = new { directory },
+                data = new
+                {
+                    resources = Array.Empty<object>(),
+                    templates = Array.Empty<object>(),
+                },
+            },
+            _ => new
+            {
+                location = new { directory },
+                data = Array.Empty<object>(),
+            },
+        };
+        var body = JsonSerializer.SerializeToUtf8Bytes(bodyValue);
+        var channel = Channel.CreateUnbounded<byte[]>(new UnboundedChannelOptions
+        {
+            SingleReader = true,
+            SingleWriter = true,
+        });
+        channel.Writer.TryWrite(body);
+        channel.Writer.Complete();
+        var metadata = new OpenCodeApiResponseMetadata(
+            200,
+            "OK",
+            [new KeyValuePair<string, string>("content-type", "application/json")]);
+        stream = new OpenCodeApiStream(
+            0,
+            Task.FromResult(metadata),
+            channel.Reader,
+            Task.CompletedTask,
+            static () => { });
+        return true;
+    }
+
     private OpenCodeApiRequestMetadata ValidateAndNormalizeApiRequest(OpenCodeApiRequestMetadata request)
     {
         ArgumentNullException.ThrowIfNull(request);
@@ -335,32 +402,26 @@ public sealed partial class OpenCodePipeBroker
             throw new ArgumentException("The API path must be an absolute request path and query without whitespace, controls, or a fragment.", nameof(request));
         }
 
-        var method = request.Method.ToUpperInvariant();
-        var endpointError = OpenCodeApiEndpointPolicy.Validate(method, request.Path);
-        if (endpointError is not null)
-        {
-            throw new ArgumentException(endpointError, nameof(request));
-        }
-
         if (request.Headers is null)
         {
             throw new ArgumentException("The API headers collection is required.", nameof(request));
         }
 
-        var headers = request.Headers.ToArray();
-        var headerError = ValidateHeaders(headers, allowDuplicateNames: false);
-        if (headerError is not null)
-        {
-            throw new ArgumentException(headerError, nameof(request));
-        }
-
         var body = request.Body?.ToArray();
-        if (body is not null && body.Length > _options.MaxApiRequestBodyBytes)
+        if (!OpenCodeApiPolicy.TryValidate(
+            request.Method,
+            request.Path,
+            request.Headers,
+            body,
+            _options.IsolatedWorkingDirectory,
+            _options.ApiPolicy,
+            out var validated,
+            out var rejection))
         {
-            throw new ArgumentOutOfRangeException(nameof(request), "The API request body exceeds the broker byte limit.");
+            throw new ArgumentException(rejection?.Message ?? "The API request is outside the broker policy.", nameof(request));
         }
 
-        return new OpenCodeApiRequestMetadata(method, request.Path, headers, body);
+        return validated!.Request;
     }
 
     private string? ValidateHeaders(IReadOnlyList<KeyValuePair<string, string>> headers, bool allowDuplicateNames)

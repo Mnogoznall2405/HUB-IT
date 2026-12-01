@@ -148,7 +148,7 @@ public sealed class OpenCodeInstanceCoordinatorTests
     }
 
     private static OpenCodeInstanceCoordinator CreateCoordinator(FakeBrokerHost host, List<string> posts) =>
-        new(host, new OpenCodeRelayValidationOptions(), posts.Add);
+        new(host, new OpenCodeApiPolicyOptions(), posts.Add);
 
     private static DesktopInboundMessage Open(string instanceId, string requestId = "open-a", long generation = 1) =>
         new(

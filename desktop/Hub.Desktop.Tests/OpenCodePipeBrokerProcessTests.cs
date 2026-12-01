@@ -59,7 +59,7 @@ public sealed partial class OpenCodePipeBrokerProcessTests
             eventStream.Cancel();
             await Assert.ThrowsAnyAsync<OperationCanceledException>(() => eventStream.Completion);
 
-            var createBody = Encoding.UTF8.GetBytes("{\"title\":\"deterministic-test\",\"model\":{\"providerID\":\"mock\",\"id\":\"chat\"}}");
+            var createBody = Encoding.UTF8.GetBytes("{\"title\":\"deterministic-test\",\"model\":{\"providerID\":\"hub\",\"id\":\"chat\"}}");
             await using var createStream = await broker.StartApiRequestAsync(new OpenCodeApiRequestMetadata(
                 "POST",
                 "/api/session",
@@ -98,13 +98,7 @@ public sealed partial class OpenCodePipeBrokerProcessTests
 
         var artifacts = OpenCodeShimTestArtifacts.Resolve();
         using var llm = new MockOpenAiServer();
-        using var harness = StartIsolatedShimHarness(
-            artifacts,
-            useProjectDirectory: true,
-            configureEnvironment: environment =>
-            {
-                environment["OPENCODE_MOCK_PORT"] = llm.Port.ToString(System.Globalization.CultureInfo.InvariantCulture);
-            });
+        using var harness = StartIsolatedShimHarness(artifacts, useProjectDirectory: true);
         var projectDirectory = harness.WorkingDirectory;
 
         var eventText = new StringBuilder();
@@ -133,7 +127,7 @@ public sealed partial class OpenCodePipeBrokerProcessTests
                 },
             ]);
             using var handler = new OpenCodeEgressHttpMessageHandler();
-            await using var broker = harness.CreateBroker(policy, handler, "OPENCODE_MOCK_PORT");
+            await using var broker = harness.CreateBroker(policy, handler, CreateHubTestConfigJson(llm.Port));
             await broker.StartAsync().WaitAsync(TimeSpan.FromSeconds(15));
 
             await using var eventStream = await broker.StartApiRequestAsync(new OpenCodeApiRequestMetadata("GET", "/api/event", [])).AsTask().WaitAsync(TimeSpan.FromSeconds(10));
@@ -432,10 +426,10 @@ public sealed partial class OpenCodePipeBrokerProcessTests
         using var providers = JsonDocument.Parse(providerJson);
         using var models = JsonDocument.Parse(modelJson);
         var hasProvider = providers.RootElement.GetProperty("data").EnumerateArray().Any(provider =>
-            provider.GetProperty("id").GetString() == "mock"
+            provider.GetProperty("id").GetString() == "hub"
             && provider.GetProperty("activation").GetString() != "disabled");
         var hasModel = models.RootElement.GetProperty("data").EnumerateArray().Any(model =>
-            model.GetProperty("providerID").GetString() == "mock"
+            model.GetProperty("providerID").GetString() == "hub"
             && model.GetProperty("modelID").GetString() == "chat"
             && model.GetProperty("enabled").GetBoolean());
         return hasProvider && hasModel;
@@ -475,6 +469,73 @@ public sealed partial class OpenCodePipeBrokerProcessTests
                 UserCpuTime ?? fallback.UserCpuTime,
                 TotalCpuTime ?? fallback.TotalCpuTime);
         }
+    }
+
+    private static string CreateHubTestConfigJson(int port)
+    {
+        var config = new
+        {
+            update = "disable",
+            share = "disabled",
+            automations = false,
+            snapshots = false,
+            plugins = Array.Empty<string>(),
+            mcp = new { },
+            model = "hub/chat",
+            default_agent = "build",
+            experimental = new
+            {
+                subagent_depth = 0,
+            },
+            agents = new
+            {
+                build = new { mode = "primary" },
+                plan = new { mode = "primary" },
+                general = new { disabled = true },
+                explore = new { disabled = true },
+            },
+            providers = new
+            {
+                hub = new
+                {
+                    package = "@opencode/ai/providers/openai-compatible",
+                    settings = new
+                    {
+                        baseURL = $"http://127.0.0.1:{port}/v1",
+                        apiKey = "broker-injected",
+                        headerTimeout = 10_000,
+                        chunkTimeout = 30_000,
+                    },
+                    models = new
+                    {
+                        chat = new { },
+                    },
+                },
+            },
+            permissions = new object[]
+            {
+                new { action = "shell", resource = "*", effect = "deny" },
+                new { action = "edit", resource = "*", effect = "deny" },
+                new { action = "webfetch", resource = "*", effect = "deny" },
+                new { action = "websearch", resource = "*", effect = "deny" },
+                new { action = "external_directory", resource = "*", effect = "deny" },
+                new { action = "subagent", resource = "*", effect = "deny" },
+                new { action = "question", resource = "*", effect = "deny" },
+            },
+            policies = new object[]
+            {
+                new { action = "plugin.use", resource = "*", effect = "deny" },
+                new { action = "mcp.use", resource = "*", effect = "deny" },
+                new { action = "skill.use", resource = "*", effect = "deny" },
+                new { action = "websearch.use", resource = "*", effect = "deny" },
+                new { action = "integration.connect", resource = "*", effect = "deny" },
+                new { action = "integration.use", resource = "*", effect = "deny" },
+                new { action = "integration.use", resource = "hub", effect = "allow" },
+                new { action = "provider.use", resource = "opencode", effect = "deny" },
+                new { action = "provider.use", resource = "hub", effect = "allow" },
+            },
+        };
+        return JsonSerializer.Serialize(config);
     }
 
     private sealed class IsolatedShimHarness : IDisposable
@@ -525,7 +586,7 @@ public sealed partial class OpenCodePipeBrokerProcessTests
             HttpMessageHandler handler,
             params string[] additionalInitEnvironment)
         {
-            return CreateBroker(egressPolicy, handler, initConfigJson: null, additionalInitEnvironment);
+            return CreateBroker(egressPolicy, handler, CreateHubTestConfigJson(18742), additionalInitEnvironment);
         }
 
         public OpenCodePipeBroker CreateBroker(
@@ -547,6 +608,11 @@ public sealed partial class OpenCodePipeBrokerProcessTests
                 {
                     InitEnvironmentAllowlist = allowlist,
                     InitConfigJson = initConfigJson,
+                    IsolatedWorkingDirectory = WorkingDirectory,
+                    ApiPolicy = new OpenCodeApiPolicyOptions
+                    {
+                        ApprovedModels = new HashSet<string>(StringComparer.Ordinal) { "hub/chat", "hub/auto" },
+                    },
                     HandshakeTimeout = TimeSpan.FromSeconds(15),
                 },
                 leaveOpen: true);
@@ -812,3 +878,4 @@ public sealed partial class OpenCodePipeBrokerProcessTests
     }
 
 }
+

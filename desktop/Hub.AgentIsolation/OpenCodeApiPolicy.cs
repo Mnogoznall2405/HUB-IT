@@ -1,18 +1,17 @@
 using System.IO;
 using System.Text;
 using System.Text.Json;
-using Hub.AgentIsolation;
 
-namespace Hub.Desktop.OpenCode;
+namespace Hub.AgentIsolation;
 
 public sealed record OpenCodeApprovedModel(string ProviderId, string Id, string? Variant = null)
 {
     public string Key => ProviderId + "/" + Id + (Variant is null ? string.Empty : "#" + Variant);
 }
 
-public sealed record OpenCodeRelayValidationOptions
+public sealed record OpenCodeApiPolicyOptions
 {
-    public IReadOnlySet<string> ApprovedAgents { get; init; } = new HashSet<string>(StringComparer.Ordinal);
+    public IReadOnlySet<string> ApprovedAgents { get; init; } = new HashSet<string>(StringComparer.Ordinal) { "build", "plan" };
     public IReadOnlySet<string> ApprovedModels { get; init; } = new HashSet<string>(StringComparer.Ordinal);
     public int MaxPromptTextBytes { get; init; } = 16 * 1024;
     public int MaxTitleLength { get; init; } = 200;
@@ -31,9 +30,9 @@ public sealed record OpenCodeValidatedApiRequest(
     OpenCodeValidatedEndpointKind Kind,
     string? SessionId);
 
-public sealed record OpenCodeRelayRejection(string Code, string Message);
+public sealed record OpenCodeApiPolicyRejection(string Code, string Message);
 
-public static class OpenCodeRelayRequestValidator
+public static class OpenCodeApiPolicy
 {
     private const int MaxRequestTargetLength = 2048;
     private const int MaxQueryLength = 2048;
@@ -107,9 +106,9 @@ public static class OpenCodeRelayRequestValidator
         IReadOnlyList<KeyValuePair<string, string>> headers,
         byte[]? body,
         string isolatedWorkingDirectory,
-        OpenCodeRelayValidationOptions options,
+        OpenCodeApiPolicyOptions options,
         out OpenCodeValidatedApiRequest? validated,
-        out OpenCodeRelayRejection? rejection)
+        out OpenCodeApiPolicyRejection? rejection)
     {
         validated = null;
         rejection = null;
@@ -140,7 +139,7 @@ public static class OpenCodeRelayRequestValidator
             {
                 if (upperMethod != "GET")
                 {
-                    rejection = new OpenCodeRelayRejection("method-not-allowed", "The session read endpoint requires GET.");
+                    rejection = new OpenCodeApiPolicyRejection("method-not-allowed", "The session read endpoint requires GET.");
                     return false;
                 }
             }
@@ -148,7 +147,7 @@ public static class OpenCodeRelayRequestValidator
             {
                 if (upperMethod != "POST")
                 {
-                    rejection = new OpenCodeRelayRejection("method-not-allowed", "The session model endpoint requires POST.");
+                    rejection = new OpenCodeApiPolicyRejection("method-not-allowed", "The session model endpoint requires POST.");
                     return false;
                 }
 
@@ -161,7 +160,7 @@ public static class OpenCodeRelayRequestValidator
             {
                 if (upperMethod != "POST")
                 {
-                    rejection = new OpenCodeRelayRejection("method-not-allowed", "The prompt endpoint requires POST.");
+                    rejection = new OpenCodeApiPolicyRejection("method-not-allowed", "The prompt endpoint requires POST.");
                     return false;
                 }
 
@@ -175,7 +174,7 @@ public static class OpenCodeRelayRequestValidator
             {
                 if (upperMethod != "POST")
                 {
-                    rejection = new OpenCodeRelayRejection("method-not-allowed", "The session view endpoint requires POST.");
+                    rejection = new OpenCodeApiPolicyRejection("method-not-allowed", "The session view endpoint requires POST.");
                     return false;
                 }
 
@@ -187,7 +186,7 @@ public static class OpenCodeRelayRequestValidator
             else if ((action == "message" && upperMethod != "GET") || (action == "interrupt" && upperMethod != "POST")
                 || (action == "form" && upperMethod != "GET") || (action == "permission" && upperMethod != "GET"))
             {
-                rejection = new OpenCodeRelayRejection("method-not-allowed", "The session endpoint method is not allowed.");
+                rejection = new OpenCodeApiPolicyRejection("method-not-allowed", "The session endpoint method is not allowed.");
                 return false;
             }
         }
@@ -197,28 +196,47 @@ public static class OpenCodeRelayRequestValidator
             kind = OpenCodeValidatedEndpointKind.SessionBound;
             if (upperMethod != "POST")
             {
-                rejection = new OpenCodeRelayRejection("method-not-allowed", "The wait endpoint requires POST.");
+                rejection = new OpenCodeApiPolicyRejection("method-not-allowed", "The wait endpoint requires POST.");
                 return false;
             }
         }
 
         if (!IsEndpointAllowed(upperMethod, pathOnly, queryParameters))
         {
-            rejection = new OpenCodeRelayRejection("endpoint-denied", "The endpoint is outside the first OpenCode GUI relay allowlist.");
+            rejection = new OpenCodeApiPolicyRejection("endpoint-denied", "The endpoint is outside the brokered OpenCode API allowlist.");
             return false;
         }
 
         if (!TryValidateHostLocationConstraints(pathOnly, queryParameters, isolatedWorkingDirectory))
         {
-            rejection = new OpenCodeRelayRejection("location-mismatch", "Catalog location queries must exactly match the isolated working directory.");
+            rejection = new OpenCodeApiPolicyRejection("location-mismatch", "Catalog location queries must exactly match the isolated working directory.");
             return false;
         }
 
+        var canonicalTarget = CanonicalizeEmptyLocationDirectory(path, pathOnly, queryParameters, isolatedWorkingDirectory);
         validated = new OpenCodeValidatedApiRequest(
-            new OpenCodeApiRequestMetadata(upperMethod, path, normalizedHeaders, normalizedBody),
+            new OpenCodeApiRequestMetadata(upperMethod, canonicalTarget, normalizedHeaders, normalizedBody),
             kind,
             sessionId);
         return true;
+    }
+
+    private static string CanonicalizeEmptyLocationDirectory(
+        string originalTarget,
+        string pathOnly,
+        IReadOnlyDictionary<string, string> queryParameters,
+        string isolatedWorkingDirectory)
+    {
+        if (!queryParameters.TryGetValue("location[directory]", out var directory) || directory.Length != 0)
+        {
+            return originalTarget;
+        }
+
+        var canonicalQuery = string.Join("&", queryParameters.Select(pair =>
+            pair.Key == "location[directory]"
+                ? "location%5Bdirectory%5D=" + Uri.EscapeDataString(NormalizeDirectory(isolatedWorkingDirectory))
+                : Uri.EscapeDataString(pair.Key) + "=" + Uri.EscapeDataString(pair.Value)));
+        return pathOnly + "?" + canonicalQuery;
     }
 
     public static bool IsValidSessionId(string? value)
@@ -247,14 +265,14 @@ public static class OpenCodeRelayRequestValidator
         byte[]? body,
         out IReadOnlyList<KeyValuePair<string, string>> normalizedHeaders,
         out OpenCodeRequestTarget requestTarget,
-        out OpenCodeRelayRejection? rejection)
+        out OpenCodeApiPolicyRejection? rejection)
     {
         normalizedHeaders = [];
         requestTarget = null!;
         rejection = null;
         if (method is not ("GET" or "POST") || method.Length > 8)
         {
-            rejection = new OpenCodeRelayRejection("method-not-allowed", "Only GET and POST are available in the first relay slice.");
+            rejection = new OpenCodeApiPolicyRejection("method-not-allowed", "Only GET and POST are available in the first relay slice.");
             return false;
         }
 
@@ -264,19 +282,19 @@ public static class OpenCodeRelayRequestValidator
         if (!TrySplitCanonicalRequestTarget(path, out var pathOnly, out var query)
             || !TryDecodeQuery(query, out var queryParameters))
         {
-            rejection = new OpenCodeRelayRejection("invalid-path", "The API request target or query is invalid.");
+            rejection = new OpenCodeApiPolicyRejection("invalid-path", "The API request target or query is invalid.");
             return false;
         }
 
         if (body is not null && body.Length > 48 * 1024)
         {
-            rejection = new OpenCodeRelayRejection("body-too-large", "The API request body exceeds the relay limit.");
+            rejection = new OpenCodeApiPolicyRejection("body-too-large", "The API request body exceeds the broker limit.");
             return false;
         }
 
         if (headers.Count > 8)
         {
-            rejection = new OpenCodeRelayRejection("too-many-headers", "Too many API request headers.");
+            rejection = new OpenCodeApiPolicyRejection("too-many-headers", "Too many API request headers.");
             return false;
         }
 
@@ -286,7 +304,7 @@ public static class OpenCodeRelayRequestValidator
         {
             if (ForbiddenHeaders.Contains(header.Key))
             {
-                rejection = new OpenCodeRelayRejection("header-denied", "Hop-by-hop, credential, origin, host, and framing headers are never forwarded.");
+                rejection = new OpenCodeApiPolicyRejection("header-denied", "Hop-by-hop, credential, origin, host, and framing headers are never forwarded.");
                 return false;
             }
 
@@ -296,7 +314,7 @@ public static class OpenCodeRelayRequestValidator
                 || header.Value.Any(ch => char.IsControl(ch) && ch != '\t')
                 || !names.Add(header.Key))
             {
-                rejection = new OpenCodeRelayRejection("header-denied", "The API request header is outside the relay safe list.");
+                rejection = new OpenCodeApiPolicyRejection("header-denied", "The API request header is outside the broker safe list.");
                 return false;
             }
 
@@ -311,9 +329,9 @@ public static class OpenCodeRelayRequestValidator
     private static bool TryValidateCreateSessionBody(
         byte[]? body,
         string isolatedWorkingDirectory,
-        OpenCodeRelayValidationOptions options,
+        OpenCodeApiPolicyOptions options,
         out byte[]? normalizedBody,
-        out OpenCodeRelayRejection? rejection)
+        out OpenCodeApiPolicyRejection? rejection)
     {
         normalizedBody = body;
         rejection = null;
@@ -333,7 +351,7 @@ public static class OpenCodeRelayRequestValidator
             var root = parsedDocument.RootElement;
             if (HasProperty(root, "parentID") || HasProperty(root, "permissions"))
             {
-                rejection = new OpenCodeRelayRejection("session-field-denied", "parentID and permissions are never accepted from the GUI relay.");
+                rejection = new OpenCodeApiPolicyRejection("session-field-denied", "parentID and permissions are never accepted from the GUI relay.");
                 return false;
             }
 
@@ -342,7 +360,7 @@ public static class OpenCodeRelayRequestValidator
             {
                 if (!allowed.Contains(property.Name))
                 {
-                    rejection = new OpenCodeRelayRejection("session-field-denied", "The session create body contains an unsupported property.");
+                    rejection = new OpenCodeApiPolicyRejection("session-field-denied", "The session create body contains an unsupported property.");
                     return false;
                 }
             }
@@ -355,7 +373,7 @@ public static class OpenCodeRelayRequestValidator
                 {
                     if (idElement.ValueKind != JsonValueKind.String || !IsValidSessionId(idElement.GetString()))
                     {
-                        rejection = new OpenCodeRelayRejection("invalid-session-id", "The requested session id is invalid.");
+                        rejection = new OpenCodeApiPolicyRejection("invalid-session-id", "The requested session id is invalid.");
                         return false;
                     }
 
@@ -367,7 +385,7 @@ public static class OpenCodeRelayRequestValidator
                     var title = titleElement.ValueKind == JsonValueKind.String ? titleElement.GetString() : null;
                     if (title is null || title.Length > options.MaxTitleLength || title.Any(char.IsControl))
                     {
-                        rejection = new OpenCodeRelayRejection("invalid-title", "The session title is too long or contains control characters.");
+                        rejection = new OpenCodeApiPolicyRejection("invalid-title", "The session title is too long or contains control characters.");
                         return false;
                     }
 
@@ -379,7 +397,7 @@ public static class OpenCodeRelayRequestValidator
                     var agent = agentElement.ValueKind == JsonValueKind.String ? agentElement.GetString() : null;
                     if (agent is null || agent.Length > 128 || agent.Any(char.IsControl) || !options.ApprovedAgents.Contains(agent))
                     {
-                        rejection = new OpenCodeRelayRejection("agent-not-approved", "The requested agent is not approved for this relay runtime.");
+                        rejection = new OpenCodeApiPolicyRejection("agent-not-approved", "The requested agent is not approved for this relay runtime.");
                         return false;
                     }
 
@@ -390,7 +408,7 @@ public static class OpenCodeRelayRequestValidator
                 {
                     if (!TryValidateModel(modelElement, options, out var modelJson))
                     {
-                        rejection = new OpenCodeRelayRejection("model-not-approved", "The requested model is not approved for this relay runtime.");
+                        rejection = new OpenCodeApiPolicyRejection("model-not-approved", "The requested model is not approved for this relay runtime.");
                         return false;
                     }
 
@@ -402,7 +420,7 @@ public static class OpenCodeRelayRequestValidator
                 {
                     if (!TryValidateLocation(locationElement, isolatedWorkingDirectory))
                     {
-                        rejection = new OpenCodeRelayRejection("location-mismatch", "The requested location must exactly match the isolated working directory.");
+                        rejection = new OpenCodeApiPolicyRejection("location-mismatch", "The requested location must exactly match the isolated working directory.");
                         return false;
                     }
 
@@ -414,7 +432,7 @@ public static class OpenCodeRelayRequestValidator
                 {
                     if (metadataElement.ValueKind != JsonValueKind.Object || metadataElement.GetRawText().Length > 2048)
                     {
-                        rejection = new OpenCodeRelayRejection("metadata-too-large", "Session metadata must be a bounded object.");
+                        rejection = new OpenCodeApiPolicyRejection("metadata-too-large", "Session metadata must be a bounded object.");
                         return false;
                     }
 
@@ -430,13 +448,13 @@ public static class OpenCodeRelayRequestValidator
         }
     }
 
-    private static bool TryValidateViewBody(byte[]? body, out byte[]? normalizedBody, out OpenCodeRelayRejection? rejection)
+    private static bool TryValidateViewBody(byte[]? body, out byte[]? normalizedBody, out OpenCodeApiPolicyRejection? rejection)
     {
         normalizedBody = null;
         rejection = null;
         if (body is null || body.Length == 0 || !TryParseObject(body, out var document, out rejection))
         {
-            rejection ??= new OpenCodeRelayRejection("invalid-view", "A JSON view body is required.");
+            rejection ??= new OpenCodeApiPolicyRejection("invalid-view", "A JSON view body is required.");
             return false;
         }
 
@@ -448,14 +466,14 @@ public static class OpenCodeRelayRequestValidator
             {
                 if (property.Name != "idle" || property.Value.ValueKind != JsonValueKind.Number)
                 {
-                    rejection = new OpenCodeRelayRejection("view-field-denied", "The session view body permits only the numeric idle field.");
+                    rejection = new OpenCodeApiPolicyRejection("view-field-denied", "The session view body permits only the numeric idle field.");
                     return false;
                 }
             }
 
             if (root.GetRawText().Length > 256)
             {
-                rejection = new OpenCodeRelayRejection("view-too-large", "The session view body exceeds the relay limit.");
+                rejection = new OpenCodeApiPolicyRejection("view-too-large", "The session view body exceeds the broker limit.");
                 return false;
             }
 
@@ -464,13 +482,13 @@ public static class OpenCodeRelayRequestValidator
         }
     }
 
-    private static bool TryValidateSwitchModelBody(byte[]? body, OpenCodeRelayValidationOptions options, out byte[]? normalizedBody, out OpenCodeRelayRejection? rejection)
+    private static bool TryValidateSwitchModelBody(byte[]? body, OpenCodeApiPolicyOptions options, out byte[]? normalizedBody, out OpenCodeApiPolicyRejection? rejection)
     {
         normalizedBody = null;
         rejection = null;
         if (body is null || body.Length == 0 || !TryParseObject(body, out var document, out rejection))
         {
-            rejection ??= new OpenCodeRelayRejection("invalid-model-switch", "A JSON model switch body is required.");
+            rejection ??= new OpenCodeApiPolicyRejection("invalid-model-switch", "A JSON model switch body is required.");
             return false;
         }
 
@@ -480,7 +498,7 @@ public static class OpenCodeRelayRequestValidator
             var root = parsedDocument.RootElement;
             if (!TryGetSingle(root, "model", out var modelElement))
             {
-                rejection = new OpenCodeRelayRejection("invalid-model-switch", "The session model switch body must contain exactly the model object.");
+                rejection = new OpenCodeApiPolicyRejection("invalid-model-switch", "The session model switch body must contain exactly the model object.");
                 return false;
             }
 
@@ -488,14 +506,14 @@ public static class OpenCodeRelayRequestValidator
             {
                 if (property.Name != "model")
                 {
-                    rejection = new OpenCodeRelayRejection("model-switch-field-denied", "The session model switch body permits only the model object.");
+                    rejection = new OpenCodeApiPolicyRejection("model-switch-field-denied", "The session model switch body permits only the model object.");
                     return false;
                 }
             }
 
             if (!TryValidateModel(modelElement, options, out _))
             {
-                rejection = new OpenCodeRelayRejection("model-not-approved", "The requested session model is not approved for this relay runtime.");
+                rejection = new OpenCodeApiPolicyRejection("model-not-approved", "The requested session model is not approved for this relay runtime.");
                 return false;
             }
 
@@ -526,13 +544,13 @@ public static class OpenCodeRelayRequestValidator
         "model",
     };
 
-    private static bool TryValidatePromptBody(byte[]? body, OpenCodeRelayValidationOptions options, out byte[]? normalizedBody, out OpenCodeRelayRejection? rejection)
+    private static bool TryValidatePromptBody(byte[]? body, OpenCodeApiPolicyOptions options, out byte[]? normalizedBody, out OpenCodeApiPolicyRejection? rejection)
     {
         normalizedBody = null;
         rejection = null;
         if (body is null || body.Length == 0 || !TryParseObject(body, out var document, out rejection))
         {
-            rejection ??= new OpenCodeRelayRejection("invalid-prompt", "A JSON prompt body is required.");
+            rejection ??= new OpenCodeApiPolicyRejection("invalid-prompt", "A JSON prompt body is required.");
             return false;
         }
 
@@ -545,7 +563,7 @@ public static class OpenCodeRelayRequestValidator
             {
                 if (!allowed.Contains(property.Name))
                 {
-                    rejection = new OpenCodeRelayRejection("prompt-field-denied", "The relay prompt slice permits only id, text, empty file/agent/skills arrays, narrowed metadata, delivery, and resume.");
+                    rejection = new OpenCodeApiPolicyRejection("prompt-field-denied", "The relay prompt slice permits only id, text, empty file/agent/skills arrays, narrowed metadata, delivery, and resume.");
                     return false;
                 }
             }
@@ -553,14 +571,14 @@ public static class OpenCodeRelayRequestValidator
             if (!TryGetSingle(root, "text", out var textElement)
                 || textElement.ValueKind != JsonValueKind.String)
             {
-                rejection = new OpenCodeRelayRejection("invalid-prompt-text", "Prompt text must be a string.");
+                rejection = new OpenCodeApiPolicyRejection("invalid-prompt-text", "Prompt text must be a string.");
                 return false;
             }
 
             var text = textElement.GetString() ?? string.Empty;
             if (string.IsNullOrWhiteSpace(text) || Encoding.UTF8.GetByteCount(text) > options.MaxPromptTextBytes)
             {
-                rejection = new OpenCodeRelayRejection("invalid-prompt-text", "Prompt text must be non-empty and bounded.");
+                rejection = new OpenCodeApiPolicyRejection("invalid-prompt-text", "Prompt text must be non-empty and bounded.");
                 return false;
             }
 
@@ -569,7 +587,7 @@ public static class OpenCodeRelayRequestValidator
                 if (TryGetSingle(root, arrayName, out var arrayElement)
                     && (arrayElement.ValueKind != JsonValueKind.Array || arrayElement.GetArrayLength() != 0))
                 {
-                    rejection = new OpenCodeRelayRejection("prompt-attachments-denied", "File, agent, and skill references are denied in the first relay slice; only empty arrays may pass.");
+                    rejection = new OpenCodeApiPolicyRejection("prompt-attachments-denied", "File, agent, and skill references are denied in the first relay slice; only empty arrays may pass.");
                     return false;
                 }
             }
@@ -586,13 +604,13 @@ public static class OpenCodeRelayRequestValidator
                     delivery = deliveryElement.GetString();
                     if (delivery is not ("steer" or "queue"))
                     {
-                        rejection = new OpenCodeRelayRejection("delivery-denied", "Prompt delivery may be absent, null, steer, or queue.");
+                        rejection = new OpenCodeApiPolicyRejection("delivery-denied", "Prompt delivery may be absent, null, steer, or queue.");
                         return false;
                     }
                 }
                 else
                 {
-                    rejection = new OpenCodeRelayRejection("delivery-denied", "Prompt delivery may be absent, null, steer, or queue.");
+                    rejection = new OpenCodeApiPolicyRejection("delivery-denied", "Prompt delivery may be absent, null, steer, or queue.");
                     return false;
                 }
             }
@@ -607,7 +625,7 @@ public static class OpenCodeRelayRequestValidator
                 }
                 else if (metadataValue.ValueKind != JsonValueKind.Object)
                 {
-                    rejection = new OpenCodeRelayRejection("metadata-denied", "Prompt metadata must be an object of the narrowed relay shape.");
+                    rejection = new OpenCodeApiPolicyRejection("metadata-denied", "Prompt metadata must be an object of the narrowed relay shape.");
                     return false;
                 }
                 else if (!TryValidatePromptMetadata(metadataValue, options, out rejection))
@@ -630,7 +648,7 @@ public static class OpenCodeRelayRequestValidator
                     var id = idElement.ValueKind == JsonValueKind.String ? idElement.GetString() : null;
                     if (id is null || !IsValidMessageId(id))
                     {
-                        rejection = new OpenCodeRelayRejection("invalid-message-id", "The prompt message id is invalid.");
+                        rejection = new OpenCodeApiPolicyRejection("invalid-message-id", "The prompt message id is invalid.");
                         return false;
                     }
 
@@ -670,7 +688,7 @@ public static class OpenCodeRelayRequestValidator
                     }
                     else
                     {
-                        rejection = new OpenCodeRelayRejection("resume-denied", "resume may be absent, null, or true in the first relay slice.");
+                        rejection = new OpenCodeApiPolicyRejection("resume-denied", "resume may be absent, null, or true in the first relay slice.");
                         return false;
                     }
                 }
@@ -683,14 +701,14 @@ public static class OpenCodeRelayRequestValidator
         }
     }
 
-    private static bool TryValidatePromptMetadata(JsonElement metadata, OpenCodeRelayValidationOptions options, out OpenCodeRelayRejection? rejection)
+    private static bool TryValidatePromptMetadata(JsonElement metadata, OpenCodeApiPolicyOptions options, out OpenCodeApiPolicyRejection? rejection)
     {
         rejection = null;
         foreach (var property in metadata.EnumerateObject())
         {
             if (!PromptMetadataAllowedKeys.Contains(property.Name))
             {
-                rejection = new OpenCodeRelayRejection("metadata-field-denied", "Prompt metadata permits only displayText, empty comments/attachments, and the approved agent/model echo.");
+                rejection = new OpenCodeApiPolicyRejection("metadata-field-denied", "Prompt metadata permits only displayText, empty comments/attachments, and the approved agent/model echo.");
                 return false;
             }
 
@@ -700,7 +718,7 @@ public static class OpenCodeRelayRequestValidator
                     if (property.Value.ValueKind != JsonValueKind.String
                         || Encoding.UTF8.GetByteCount(property.Value.GetString() ?? string.Empty) > options.MaxPromptTextBytes)
                     {
-                        rejection = new OpenCodeRelayRejection("metadata-denied", "Prompt metadata displayText must be a bounded string.");
+                        rejection = new OpenCodeApiPolicyRejection("metadata-denied", "Prompt metadata displayText must be a bounded string.");
                         return false;
                     }
 
@@ -709,7 +727,7 @@ public static class OpenCodeRelayRequestValidator
                 case "attachments":
                     if (property.Value.ValueKind != JsonValueKind.Array || property.Value.GetArrayLength() != 0)
                     {
-                        rejection = new OpenCodeRelayRejection("metadata-denied", "Prompt metadata comments and attachments must be empty arrays in the first relay slice.");
+                        rejection = new OpenCodeApiPolicyRejection("metadata-denied", "Prompt metadata comments and attachments must be empty arrays in the first relay slice.");
                         return false;
                     }
 
@@ -718,7 +736,7 @@ public static class OpenCodeRelayRequestValidator
                     var agent = property.Value.ValueKind == JsonValueKind.String ? property.Value.GetString() : null;
                     if (agent is null || agent.Length > 128 || agent.Any(char.IsControl) || !options.ApprovedAgents.Contains(agent))
                     {
-                        rejection = new OpenCodeRelayRejection("agent-not-approved", "The prompt metadata agent is not approved for this relay runtime.");
+                        rejection = new OpenCodeApiPolicyRejection("agent-not-approved", "The prompt metadata agent is not approved for this relay runtime.");
                         return false;
                     }
 
@@ -728,7 +746,7 @@ public static class OpenCodeRelayRequestValidator
                     // unlike the session model endpoints, whose wire object uses {providerID, id, variant?}.
                     if (!TryValidateModelEcho(property.Value, options))
                     {
-                        rejection = new OpenCodeRelayRejection("model-not-approved", "The prompt metadata model is not approved for this relay runtime.");
+                        rejection = new OpenCodeApiPolicyRejection("model-not-approved", "The prompt metadata model is not approved for this relay runtime.");
                         return false;
                     }
 
@@ -759,7 +777,7 @@ public static class OpenCodeRelayRequestValidator
         writer.WriteEndObject();
     }
 
-    private static bool TryValidateModel(JsonElement model, OpenCodeRelayValidationOptions options, out JsonElement modelJson)
+    private static bool TryValidateModel(JsonElement model, OpenCodeApiPolicyOptions options, out JsonElement modelJson)
     {
         modelJson = default;
         if (model.ValueKind != JsonValueKind.Object)
@@ -809,7 +827,7 @@ public static class OpenCodeRelayRequestValidator
 
     // The composer metadata echo keeps the selection shape {providerID, modelID, variant?}; it never carries
     // the endpoint wire key "id". Approval uses the same canonical provider/model[/variant] key either way.
-    private static bool TryValidateModelEcho(JsonElement model, OpenCodeRelayValidationOptions options)
+    private static bool TryValidateModelEcho(JsonElement model, OpenCodeApiPolicyOptions options)
     {
         if (model.ValueKind != JsonValueKind.Object)
         {
@@ -883,7 +901,7 @@ public static class OpenCodeRelayRequestValidator
         return Path.GetFullPath(path).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
     }
 
-    private static bool TryParseObject(byte[] body, out JsonDocument? document, out OpenCodeRelayRejection? rejection)
+    private static bool TryParseObject(byte[] body, out JsonDocument? document, out OpenCodeApiPolicyRejection? rejection)
     {
         document = null;
         rejection = null;
@@ -892,7 +910,7 @@ public static class OpenCodeRelayRequestValidator
             document = JsonDocument.Parse(body, new JsonDocumentOptions { MaxDepth = 16 });
             if (document.RootElement.ValueKind != JsonValueKind.Object)
             {
-                rejection = new OpenCodeRelayRejection("invalid-json", "The request body must be a JSON object.");
+                rejection = new OpenCodeApiPolicyRejection("invalid-json", "The request body must be a JSON object.");
                 document.Dispose();
                 document = null;
                 return false;
@@ -902,7 +920,7 @@ public static class OpenCodeRelayRequestValidator
         }
         catch (JsonException)
         {
-            rejection = new OpenCodeRelayRejection("invalid-json", "The request body is malformed JSON.");
+            rejection = new OpenCodeApiPolicyRejection("invalid-json", "The request body is malformed JSON.");
             return false;
         }
     }
@@ -912,12 +930,12 @@ public static class OpenCodeRelayRequestValidator
         IReadOnlyDictionary<string, string> query,
         string isolatedWorkingDirectory)
     {
-        if (path is not ("/api/location" or "/api/agent" or "/api/model/default" or "/api/provider" or "/api/model"))
+        if (path is not ("/api/location" or "/api/agent" or "/api/model/default" or "/api/provider" or "/api/model" or "/api/config" or "/api/vcs" or "/api/command" or "/api/integration" or "/api/mcp" or "/api/mcp/resource" or "/api/reference" or "/api/skill" or "/api/shell" or "/api/form"))
         {
             return true;
         }
 
-        if (!query.TryGetValue("location[directory]", out var directory))
+        if (!query.TryGetValue("location[directory]", out var directory) || directory.Length == 0)
         {
             return true;
         }
@@ -963,6 +981,15 @@ public static class OpenCodeRelayRequestValidator
                     return IsOptionalLocationDirectoryQuery(query);
                 case "/api/project":
                     return IsProjectListQuery(query);
+                case "/api/config":
+                case "/api/vcs":
+                case "/api/command":
+                case "/api/integration":
+                case "/api/mcp":
+                case "/api/mcp/resource":
+                case "/api/reference":
+                case "/api/skill":
+                case "/api/shell":
                 case "/api/form":
                     return IsOptionalLocationDirectoryQuery(query);
                 case "/api/experimental/job":
@@ -1003,15 +1030,17 @@ public static class OpenCodeRelayRequestValidator
 
     private static bool IsExplicitlyDenied(string method, string path)
     {
-        // `/api/location` and `/api/project` are denied families as a whole, but their exact
-        // read-only catalog roots are part of the reviewed GUI bootstrap surface.
-        var exactReadOnlyLocationOrProjectRoot = method == "GET"
-            && (path == "/api/location" || path == "/api/project");
+        // These families are denied as a whole, but their exact read-only catalog roots are
+        // part of the reviewed GUI bootstrap surface. The broker projects most of them without
+        // forwarding the request to OpenCode at all.
+        var exactReadOnlyCatalogRoot = method == "GET"
+            && path is "/api/location" or "/api/project" or "/api/config" or "/api/vcs" or "/api/command"
+                or "/api/integration" or "/api/mcp" or "/api/mcp/resource" or "/api/skill" or "/api/shell" or "/api/form";
 
         foreach (var segment in path.Split('/', StringSplitOptions.RemoveEmptyEntries))
         {
             if (ExplicitlyDeniedSegments.Contains(segment, StringComparer.Ordinal)
-                && !(exactReadOnlyLocationOrProjectRoot && segment is "location" or "project"))
+                && !(exactReadOnlyCatalogRoot && segment is "location" or "project" or "config" or "vcs" or "command" or "integration" or "mcp" or "skill" or "shell" or "form"))
             {
                 return true;
             }
@@ -1233,7 +1262,7 @@ public static class OpenCodeRelayRequestValidator
         return query.Count == 0
             || (query.Count == 1
                 && query.TryGetValue("location[directory]", out var directory)
-                && IsBoundedDirectory(directory));
+                && (directory.Length == 0 || IsBoundedDirectory(directory)));
     }
 
     private static bool IsProjectListQuery(IReadOnlyDictionary<string, string> query)
@@ -1248,7 +1277,7 @@ public static class OpenCodeRelayRequestValidator
     {
         if (query.Count is < 1 or > 2
             || !query.TryGetValue("location[directory]", out var directory)
-            || !IsBoundedDirectory(directory))
+            || (directory.Length != 0 && !IsBoundedDirectory(directory)))
         {
             return false;
         }

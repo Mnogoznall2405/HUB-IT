@@ -3,6 +3,7 @@ using System.Net.Sockets;
 using System.Text;
 using System.Text.Json;
 using Hub.AgentIsolation;
+using Hub.Desktop.Interop;
 using Hub.Desktop.OpenCode;
 using Xunit;
 
@@ -26,11 +27,18 @@ public sealed class OpenCodeBrokerHostIntegrationTests
         Assert.True(File.Exists(artifacts.PipeShimJs), "The pinned pipe shim was not resolved.");
 
         using var llm = new MockOpenAiServer();
+        var runtime = OpenCodeAssistantRuntimeFactory.Create(
+            new Uri($"http://127.0.0.1:{llm.Port}"),
+            new OpenCodeAssistantGrantEvidence(
+                "hubag1.claims.signature",
+                "2099-01-01T00:00:00Z",
+                "auto",
+                ["auto"]));
         await using var host = new OpenCodeBrokerHost(
             artifactProvider,
             new DefaultOpenCodeBrokerSessionFactory(new OpenCodeBrokerRuntimeOptions
             {
-                MockLlmPort = llm.Port,
+                AssistantRuntime = runtime,
                 HandshakeTimeout = TimeSpan.FromSeconds(20),
                 ShutdownTimeout = TimeSpan.FromSeconds(12),
             }),
@@ -56,10 +64,10 @@ public sealed class OpenCodeBrokerHostIntegrationTests
         Assert.True(Directory.Exists(workingDirectory), "The isolated working directory does not exist while the host is running.");
         var profileDirectory = Path.GetFullPath(Path.Combine(workingDirectory!, "..", ".."));
 
-        var validationOptions = new OpenCodeRelayValidationOptions
+        var validationOptions = new OpenCodeApiPolicyOptions
         {
             ApprovedAgents = new HashSet<string>(StringComparer.Ordinal) { "build", "plan" },
-            ApprovedModels = new HashSet<string>(StringComparer.Ordinal) { "mock/chat" },
+            ApprovedModels = new HashSet<string>(StringComparer.Ordinal) { "hub/auto" },
         };
 
         await using var infoStream = StartValidatedRequest(host, validationOptions, workingDirectory!, "GET", "/api/info");
@@ -96,7 +104,7 @@ public sealed class OpenCodeBrokerHostIntegrationTests
         var createBody = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new
         {
             title = "host-composition-test",
-            model = new { providerID = "mock", id = "chat" },
+            model = new { providerID = "hub", id = "auto" },
         }));
         await using var createStream = StartValidatedRequest(host, validationOptions, workingDirectory!, "POST", "/api/session", createBody);
         var createMetadata = await createStream.ResponseStart.WaitAsync(TimeSpan.FromSeconds(10));
@@ -106,7 +114,7 @@ public sealed class OpenCodeBrokerHostIntegrationTests
             "Unexpected session create status " + createMetadata.Status + ": " + Encoding.UTF8.GetString(createdBody));
         using var createdDocument = JsonDocument.Parse(createdBody);
         var sessionId = createdDocument.RootElement.GetProperty("data").GetProperty("id").GetString();
-        Assert.True(OpenCodeRelayRequestValidator.IsValidSessionId(sessionId), "Create-session response did not contain a valid session id.");
+        Assert.True(OpenCodeApiPolicy.IsValidSessionId(sessionId), "Create-session response did not contain a valid session id.");
         host.RegisterCreatedSession(BridgeInstanceId, sessionId!);
 
         var providerText = string.Empty;
@@ -164,7 +172,7 @@ public sealed class OpenCodeBrokerHostIntegrationTests
         var chatRequests = llm.ChatRequestSnapshot();
         Assert.True(
             chatRequests.Any(body =>
-                body.StartsWith("POST /v1/chat/completions ", StringComparison.Ordinal)
+                body.StartsWith("POST /api/v1/assistant/llm/v1/chat/completions ", StringComparison.Ordinal)
                 && body.Contains("\"ping\"", StringComparison.Ordinal)
                 && body.Contains("\"stream\":true", StringComparison.Ordinal)),
             "The mock LLM did not observe a streaming ping chat completion. requests=" + string.Join("\n---\n", chatRequests));
@@ -187,7 +195,7 @@ public sealed class OpenCodeBrokerHostIntegrationTests
 
     private static OpenCodeApiStream StartValidatedRequest(
         IOpenCodeBrokerHost host,
-        OpenCodeRelayValidationOptions validationOptions,
+        OpenCodeApiPolicyOptions validationOptions,
         string workingDirectory,
         string method,
         string path,
@@ -197,7 +205,7 @@ public sealed class OpenCodeBrokerHostIntegrationTests
             ? Array.Empty<KeyValuePair<string, string>>()
             : [new KeyValuePair<string, string>("content-type", "application/json")];
         Assert.True(
-            OpenCodeRelayRequestValidator.TryValidate(
+            OpenCodeApiPolicy.TryValidate(
                 method,
                 path,
                 headers,
@@ -239,11 +247,11 @@ public sealed class OpenCodeBrokerHostIntegrationTests
         using var providers = JsonDocument.Parse(providerJson);
         using var models = JsonDocument.Parse(modelJson);
         var hasProvider = providers.RootElement.GetProperty("data").EnumerateArray().Any(provider =>
-            provider.GetProperty("id").GetString() == "mock"
+            provider.GetProperty("id").GetString() == "hub"
             && provider.GetProperty("activation").GetString() != "disabled");
         var hasModel = models.RootElement.GetProperty("data").EnumerateArray().Any(model =>
-            model.GetProperty("providerID").GetString() == "mock"
-            && model.GetProperty("modelID").GetString() == "chat"
+            model.GetProperty("providerID").GetString() == "hub"
+            && model.GetProperty("modelID").GetString() == "auto"
             && model.GetProperty("enabled").GetBoolean());
         return hasProvider && hasModel;
     }

@@ -1,4 +1,4 @@
-﻿﻿using System.IO;
+﻿using System.IO;
 using System.Text.Json;
 using Microsoft.Web.WebView2.Core;
 using Hub.Desktop.Downloads;
@@ -62,7 +62,7 @@ public sealed class DesktopBridgeHost : IDisposable
         Uri trustedBaseUri,
         bool workspaceChrome = false,
         IOpenCodeBrokerHost? openCodeBrokerHost = null,
-        OpenCodeRelayValidationOptions? openCodeValidation = null)
+        OpenCodeApiPolicyOptions? openCodeValidation = null)
     {
         _core = core;
         _navigationPolicy = navigationPolicy;
@@ -76,7 +76,7 @@ public sealed class DesktopBridgeHost : IDisposable
             ? null
             : new OpenCodeInstanceCoordinator(
                 openCodeBrokerHost,
-                openCodeValidation ?? new OpenCodeRelayValidationOptions(),
+                openCodeValidation ?? new OpenCodeApiPolicyOptions(),
                 PostOpenCodeMessage,
                 trustedBaseUri);
         _sharedFiles = new DesktopSharedFileRegistry(trustedBaseUri);
@@ -930,7 +930,7 @@ internal sealed class OpenCodeInstanceCoordinator : IDisposable
 {
     private static readonly TimeSpan ApiStartTimeout = TimeSpan.FromSeconds(15);
     private readonly IOpenCodeBrokerHost _host;
-    private readonly OpenCodeRelayValidationOptions _validation;
+    private readonly OpenCodeApiPolicyOptions _validation;
     private readonly Action<string> _postMessage;
     private readonly Uri? _trustedBaseUri;
     private readonly object _sync = new();
@@ -945,7 +945,7 @@ internal sealed class OpenCodeInstanceCoordinator : IDisposable
 
     public OpenCodeInstanceCoordinator(
         IOpenCodeBrokerHost host,
-        OpenCodeRelayValidationOptions validation,
+        OpenCodeApiPolicyOptions validation,
         Action<string> postMessage,
         Uri? trustedBaseUri = null)
     {
@@ -1321,7 +1321,7 @@ internal sealed class OpenCodeInstanceCoordinator : IDisposable
         var validation = assistantRuntime is null
             ? _validation
             : _validation with { ApprovedModels = assistantRuntime.ApprovedModels };
-        if (!OpenCodeRelayRequestValidator.TryValidate(
+        if (!OpenCodeApiPolicy.TryValidate(
             api.Method,
             api.Path,
             api.Headers,
@@ -1522,7 +1522,7 @@ internal sealed class OpenCodeInstanceCoordinator : IDisposable
                 || data.ValueKind != JsonValueKind.Object
                 || !data.TryGetProperty("id", out var idElement)
                 || idElement.ValueKind != JsonValueKind.String
-                || !OpenCodeRelayRequestValidator.IsValidSessionId(idElement.GetString()))
+                || !OpenCodeApiPolicy.IsValidSessionId(idElement.GetString()))
             {
                 throw new InvalidOperationException("Create-session response did not contain a valid owned session id.");
             }
