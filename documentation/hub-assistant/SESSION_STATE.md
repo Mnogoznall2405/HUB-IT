@@ -1,3 +1,34 @@
+## 2025-12-02 (2) — Этап 1 закрыт полностью; Этап 2 начат (баннер исправлен)
+
+### Подтверждение полного критерия приёмки Этапа 1
+- 20/20 холодных запусков PASS (handshake на чистых профилях).
+- Финальный end-to-end прогон на чистом профиле: каталог загружен (26 responseEnd), composer доступен (contenteditable DIV role=textbox — НЕ textarea; кнопка «Отправить» активируется при вводе), реальный ответ модели «да» за 3с, 73,2 ток/с через настоящий HUB Desktop.
+- ВАЖНО для harness: composer в upstream 2.4.3 — contenteditable div[role=textbox], кнопка отправки ищется по тексту «Отправить». Прокидывать ввод через page.keyboard (у frame нет .keyboard).
+- Коммиты в PR #116: 94ca76d3 (регрессионные тесты проекции), 56d1448c (негативный тест подмены shim), 0715c6e9 (state), 74c6fd49 (фикс баннера).
+
+### Этап 2 — статус
+СДЕЛАНО:
+- Негативный регрессионный тест подмены shim (уже в Этапе 1).
+- Ложный баннер исправлен: контроллер моста прокидывает причину недоступности вторым аргументом onBridgeStatusChange; AiAgent.jsx различает «не в desktop» (баннер «Только в HUB Desktop» — корректно) и «desktop есть, но relay упал» (диагностическая ошибка по классу: relay-unavailable / relay-start-failed / handshake-timeout / assistant-grant-* / bind-rejected). 30/30 тестов моста PASS, esbuild-валидация синтаксиса PASS. Живую проверку отображения выполнить в Этапе 3.
+
+НЕ СДЕЛАНО (главная часть Этапа 2 — следующая сессия):
+1. Единый воспроизводимый комплект сборки: оркестратор build-assistant-kit.ps1, собирающий одной командой: opencode shim (build-opencode-shim.ps1), GUI (build-opencode-gui.ps1), Hub.AgentTools, doc libs, Desktop (PerfBench/Release). Штамп kit id (например kit-yyyymmdd-<sha8>) в манифест комплекта И в сборку desktop (generated source или env define).
+2. Манифест комплекта kit-manifest.json рядом с artifact-manifest.json: schemaVersion, kitId, upstream opencode SHA (4e517ca4987fd57daffef1b47dd16c31c165b114), HUB-IT SHA сборки, версии протоколов (frame protocol, pipe protocol), версии зависимостей (bun 1.4.4, node), хеши всех компонентов.
+3. Startup-валидация kit id: desktop встраивает kit id при сборке; при старте брокера сверяет с kit-manifest.json артефактов; рассинхрон → bind fail с кодом artifact-kit-mismatch → диагностика в UI (канал уже работает после фикса баннера). Именно это предотвратило бы инцидент со stale DLL.
+4. ВАЖНО: существующие скрипты — desktop/opencode-shim/build-opencode-shim.ps1 (373 строк, валидирует по манифесту), desktop/opencode-gui/build-opencode-gui.ps1 (188 строк, run-stamped workspace). НЕ переписывать — оркестрировать.
+5. OpenCodeRuntimeArtifactProvider.ForProductionLayout: <app>/opencode + манифест рядом. Validate() уже строгий: хеши+размеры+reparse+неучтённые файлы.
+
+### Этап 3 подготовка (UI)
+- 2-секундный плейсхолдер чата: retry backoff в патче 0009 EmployeeChat ровно 2000мс — укоротить до 300-400мс или убрать polling (гейты tabs.ready/servers.list/serverCtx реактивны). Патч: artifacts/opencode-gui патчи 0009, пересборка GUI.
+- Живая проверка диагностического баннера (после пересборки frontend).
+
+### Harness-факты для продолжения
+- QA запуск: artifacts/shim-harness/restart-desktop.ps1; кriterии: cold-start-acceptance.js (20x), full-acceptance.js (handshake+catalog+composer), verify-model-reply.js (реальный ответ), probe-composer.js (DOM-зонд), nav-agent.js (навигация).
+- DesktopPerfBench exe: desktop/Hub.Desktop/bin/PerfBench/net8.0-windows10.0.17763.0/win-x64/HUB.Desktop.exe. CDP 19246. login oc-live-user.
+- dotnet: C:\Project\HUB-IT-main\tools\dotnet-sdk-8\dotnet.exe; shim-тесты требуют HUB_RUN_OPENCODE_SHIM_TESTS=1.
+- Playwright require из C:/Project/HUB-IT-oc-integration/WEB-itinvent/frontend/node_modules/playwright.
+- PowerShell ломает inline-кавычки и node -e — все скрипты только файлами.
+
 ## 2025-12-02 — Этап 1 ЗАВЕРШЁН: SSE-fix подтверждён, приёмка 20/20
 
 ### Итог инцидента (закрыт)
