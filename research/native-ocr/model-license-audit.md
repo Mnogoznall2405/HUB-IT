@@ -19,6 +19,8 @@
 | ppocrv5_eslav_dict.txt | 1664 | 1bbd3d43860503821debcbba74fe9bf3f9e42caf50dcf6d2f5365d7f75769c91 | Apache-2.0 (PaddleOCR weights) | huggingface.co/EasyOcrSharp/EasyOcrSharp-models |
 | tessdata-fast/eng.traineddata | 4113088 | 7d4322bd2a7749724879683fc3912cb542f19906c83bcc1a52132556427170b2 | Apache-2.0 (tessdata_fast, google/tesseract) | github.com/tesseract-ocr/tessdata_fast |
 | tessdata-fast/rus.traineddata | 3861738 | e16e5e036cce1d9ec2b00063cf8b54472625b9e14d893a169e2b0dedeb4df225 | Apache-2.0 (tessdata_fast, google/tesseract) | github.com/tesseract-ocr/tessdata_fast |
+| tessdata-best/eng.traineddata | 15400601 | 8280aed0782fe27257a68ea10fe7ef324ca0f8d85bd2fd145d1c2b560bcb66ba | Apache-2.0 (tessdata_best, google/tesseract) | github.com/tesseract-ocr/tessdata_best |
+| tessdata-best/rus.traineddata | 15301764 | b617eb6830ffabaaa795dd87ea7fd251adfe9cf0efe05eb9a2e8128b7728d6b6 | Apache-2.0 (tessdata_best, google/tesseract) | github.com/tesseract-ocr/tessdata_best |
 
 Upstream NOTICE attributes: PP-StructureV3/PP-OCRv5 models + ppocr keys -> PaddleOCR Apache-2.0;
 CRAFT/CRNN language packs -> EasyOCR (Jaided AI) Apache-2.0; TrOCR handwriting -> Microsoft MIT (not used).
