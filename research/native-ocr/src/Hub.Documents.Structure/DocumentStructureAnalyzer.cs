@@ -38,6 +38,33 @@ public sealed class DocumentStructureAnalyzer : IDisposable
     /// </summary>
     public int MaxAnalysisSide { get; init; } = 1650;
 
+    /// <summary>
+    /// Optional cell re-recognition engine (Hub LiteONNX, Tesseract, …) invoked per-cell through
+    /// <see cref="CellRecognitionCallback"/>. Null disables cell-level re-recognition entirely.
+    /// </summary>
+    public Func<byte[], CellRecognitionResult>? CellRecognizer { get; init; }
+
+    /// <summary>
+    /// Adaptive trigger deciding whether a cell is re-recognized at all (mandate: never run engines
+    /// on every cell unconditionally). Default triggers on error signatures: empty text with significant
+    /// bounds area, residual shape-substitution characters, or mixed-script residue after correction.
+    /// </summary>
+    public Func<TableCell, bool> CellReRecognitionTrigger { get; init; } = DefaultTrigger;
+
+    private static bool DefaultTrigger(TableCell cell)
+    {
+        var t = cell.CorrectedText;
+        if (t.Length == 0)
+            return true; // empty cell — possibly missed text
+        // residual digit-shape glyphs or mixed-script fragments signal uncertain recognition
+        foreach (var c in t)
+        {
+            if (c is 'т' or 'ω' or '∞' or 'б')
+                return true;
+        }
+        return false;
+    }
+
     /// <summary>Analyzes one page image and returns the corrected structured document.</summary>
     public async Task<StructuredPage> AnalyzeAsync(string imagePath, CancellationToken cancellationToken = default)
     {
@@ -54,23 +81,28 @@ public sealed class DocumentStructureAnalyzer : IDisposable
         var longest = Math.Max(image.Width, image.Height);
         var scale = longest > MaxAnalysisSide ? (double)MaxAnalysisSide / longest : 1.0;
 
-        StructureResult result;
-        if (scale < 1.0)
-        {
-            using var resized = image.Clone(ctx => ctx.Resize(new ResizeOptions
+        // the analysis-scale bitmap is kept alive through cell processing: CellBounds are expressed
+        // in its pixel space, so cell crops are taken from it directly
+        using var analysisBitmap = scale < 1.0
+            ? image.Clone(ctx => ctx.Resize(new ResizeOptions
             {
                 Size = new Size((int)Math.Round(image.Width * scale), (int)Math.Round(image.Height * scale)),
                 Mode = ResizeMode.Stretch,
                 Sampler = KnownResamplers.Bicubic
+            }))
+            : image.Clone(ctx => ctx.Resize(new ResizeOptions
+            {
+                Size = new Size(image.Width, image.Height),
+                Mode = ResizeMode.Stretch,
+                Sampler = KnownResamplers.Bicubic
             }));
-            using var ms = new MemoryStream();
-            resized.SaveAsPng(ms);
+
+        StructureResult result;
+        using (var ms = new MemoryStream())
+        {
+            analysisBitmap.SaveAsPng(ms);
             ms.Position = 0;
             result = await _service.AnalyzeDocumentAsync(ms, options, cancellationToken);
-        }
-        else
-        {
-            result = await _service.AnalyzeDocumentAsync(imagePath, options, cancellationToken);
         }
 
         var invScale = 1.0 / scale;
@@ -96,6 +128,11 @@ public sealed class DocumentStructureAnalyzer : IDisposable
                 var homoglyphCorrected = rows.Select(r => r.Select(HomoglyphCorrector.NormalizeMixedScript).ToList()).ToList();
                 block.CorrectedTableRows = NumericCellCorrector.CorrectNumericColumns(homoglyphCorrected);
                 block.Cells = CellProvenance.Build(rows, homoglyphCorrected, block.CorrectedTableRows);
+
+                if (CellRecognizer != null && b.CellBounds is { Count: > 0 } cellBounds && rows.Count > 0)
+                {
+                    ProcessCellRecognition(analysisBitmap, cellBounds, rows, block.Cells!, block.CorrectedTableRows);
+                }
             }
             block.CorrectedText = HomoglyphCorrector.NormalizeMixedScript(block.RawText);
             blocks.Add(block);
@@ -110,8 +147,92 @@ public sealed class DocumentStructureAnalyzer : IDisposable
         };
     }
 
+    /// <summary>
+    /// Cell-level re-recognition pass. CellBounds are in analysis-bitmap pixel space and row-major
+    /// ordered (verified empirically: count equals rows×cols, y-non-decreasing runs per row).
+    /// Only cells passing the adaptive trigger are re-recognized; candidates are applied by
+    /// selection rules and always recorded as alternatives with engine provenance.
+    /// </summary>
+    private void ProcessCellRecognition(
+        Image<Rgb24> analysisBitmap,
+        IReadOnlyList<OcrBoundingBox> cellBounds,
+        List<List<string>> rows,
+        List<TableCell> cells,
+        List<List<string>> correctedRows)
+    {
+        var expected = rows.Sum(r => r.Count);
+        if (cellBounds.Count != expected)
+            return; // colspan/rowspan or irregular structure — row-major mapping unsafe, skip
+
+        var width = analysisBitmap.Width;
+        var height = analysisBitmap.Height;
+        var idx = 0;
+        foreach (var cell in cells)
+        {
+            var bounds = cellBounds[idx++];
+            if (!CellReRecognitionTrigger(cell))
+                continue;
+
+            var x = Math.Max(0, (int)bounds.MinX - 2);
+            var y = Math.Max(0, (int)bounds.MinY - 2);
+            var x2 = Math.Min(width, (int)Math.Ceiling(bounds.MaxX) + 2);
+            var y2 = Math.Min(height, (int)Math.Ceiling(bounds.MaxY) + 2);
+            if (x2 - x < 4 || y2 - y < 4)
+                continue;
+
+            byte[] png;
+            using (var crop = analysisBitmap.Clone(ctx => ctx.Crop(new Rectangle(x, y, x2 - x, y2 - y))))
+            using (var ms = new MemoryStream())
+            {
+                crop.SaveAsPng(ms);
+                png = ms.ToArray();
+            }
+
+            CellRecognitionResult alt;
+            try
+            {
+                alt = CellRecognizer!(png);
+            }
+            catch
+            {
+                continue; // engine failure on one cell must never fail the page
+            }
+
+            cell.AltText = alt.Text;
+            cell.AltEngine = alt.Engine;
+            cell.AltConfidence = alt.Confidence;
+            cell.Alternatives = alt.Text.Length > 0 && alt.Text != cell.CorrectedText
+                ? new[] { alt.Text }
+                : Array.Empty<string>();
+
+            if (alt.Text.Length == 0)
+                continue;
+
+            // selection rules (conservative, evidence-oriented):
+            // 1. empty upstream cell + nonempty candidate -> fill the gap
+            // 2. numeric-context column: candidate wins when it parses fully numeric and upstream does not
+            // otherwise upstream text stays and the candidate is recorded only as an alternative
+            var upstreamEmpty = cell.CorrectedText.Length == 0;
+            var altNumeric = NumericCellCorrector.IsNumericCell(alt.Text);
+            var upstreamNumeric = NumericCellCorrector.IsNumericCell(cell.CorrectedText);
+            var isNumericColumn = cell.CorrectionReason?.Contains("numeric") == true || (upstreamNumeric && altNumeric);
+
+            var apply = upstreamEmpty || (isNumericColumn && altNumeric && !upstreamNumeric);
+            if (apply)
+            {
+                correctedRows[cell.Row][cell.Column] = alt.Text;
+                cell.CorrectedText = alt.Text;
+                cell.CorrectionReason = (cell.CorrectionReason != null ? cell.CorrectionReason + "+" : "") + "cell-rerecognition-" + alt.Engine;
+                cell.CorrectionIsAssumption = false; // re-recognition is evidence, not inference
+            }
+        }
+    }
+
     public void Dispose() => _service.Dispose();
 }
+
+/// <summary>Result of a single-cell re-recognition by an external engine.</summary>
+public sealed record CellRecognitionResult(string Text, double Confidence, string Engine);
 
 public sealed class StructuredPage
 {
@@ -152,12 +273,20 @@ public sealed class TableCell
     public int Row { get; init; }
     public int Column { get; init; }
     public required string RawText { get; init; }
-    public required string CorrectedText { get; init; }
+    public required string CorrectedText { get; set; }
     /// <summary>null when the cell is untouched; otherwise the machine-readable reason key.</summary>
-    public string? CorrectionReason { get; init; }
+    public string? CorrectionReason { get; set; }
     /// <summary>true when the correction is inferred from context (column type) rather than
     /// confirmed by re-recognition or unambiguous script rules.</summary>
-    public bool CorrectionIsAssumption { get; init; }
+    public bool CorrectionIsAssumption { get; set; }
+    /// <summary>Text produced by the cell re-recognition engine, when invoked; null otherwise.</summary>
+    public string? AltText { get; set; }
+    /// <summary>Engine that produced <see cref="AltText"/> (e.g. liteonnx-hub, tesseract-fast).</summary>
+    public string? AltEngine { get; set; }
+    /// <summary>Confidence reported by the re-recognition engine, when available.</summary>
+    public double? AltConfidence { get; set; }
+    /// <summary>Alternative readings considered but not selected, for audit.</summary>
+    public IReadOnlyList<string> Alternatives { get; set; } = Array.Empty<string>();
 }
 
 internal static class CellProvenance
