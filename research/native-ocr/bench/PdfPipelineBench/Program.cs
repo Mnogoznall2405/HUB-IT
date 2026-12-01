@@ -94,7 +94,8 @@ internal static class Program
 
         // scanned: embed corpus page images as image-only PDF
         var scanPdf = Path.Combine(outDir, "contract-scan.pdf");
-        var imgDir = @"C:\Project\ocr-research-artifacts\corpus-smoke\images";
+        var imgDir = GetArg(args, "--images");
+        if (imgDir.Length == 0) throw new ArgumentException("gen-test requires --images <dir> with sample PNGs");
         using (var doc = new PdfSharpCore.Pdf.PdfDocument())
         {
             foreach (var img in Directory.GetFiles(imgDir, "*.png").Take(2))

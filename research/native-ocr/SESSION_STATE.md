@@ -301,3 +301,11 @@ MANIFEST.json: SHA256 for all 8 model/dictionary files + license audit (OnnxRunt
 PdfPig/PDFtoImage Apache/MIT, PDFsharpCore note — last MIT original is 6.2.4).
 Extraction validation: v34 full benchmark through library = byte-identical metrics to v33
 (CER 0.087, WER 0.323, all recalls equal) — refactoring regression-free.
+
+
+## Stage 3 final memory measurement (default config: arena-off + page-GC)
+
+Sequential 40 pages: sustained floor ~288-292 MB (within 300-500 target), peak spike 713 MB
+on orientation-probing pages (4 parallel clones). Peak spikes remain above target — candidate
+mitigations: sequential probing under memory pressure, clone-free rotation. Documented honestly.
+Absolute paths eliminated from bench runners (gen-test --images parameter).
