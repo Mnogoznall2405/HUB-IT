@@ -267,3 +267,22 @@ chat-first после фикса backoff в патче 0009 (гейт на react
 stage4-doc-scenarios.js с фикстурами docx/xlsx/pdf/scan (маркеры ZXQ-VERIFY-7741,
 SN-HUB-009911, 4172.50, PDF-MARKER-5530; scan без текстового слоя — проверка честного
 отказа без галлюцинаций, OCR не интегрирован). Этапы 5-6 по плану.
+## Этап 3 — частичное завершение (2026-12-01, kit-20261201-154429)
+
+Живая проверка на реальном HUB Desktop (WebView2, CDP 19246):
+- **S1b PASS: chat-first latency 796ms** — backoff-фикс патча 0009 работает (было ~2000ms
+  слепого retry). Гейт на reactive connection status вместо polling.
+- S1 PASS: редирект на draft-сессию, composer доступен; S4 PASS: новая сессия.
+- Ответ модели подтверждён независимо (verify-model-reply pass:true, 87 ток/с) — S2/S3 FAIL
+  это дефекты детекции harness (mojibake-regex `/РґР°/i` и селекторы stop/search), НЕ продукта.
+- Баннер: в нормальном режиме ни ложного «Только в HUB Desktop», ни ошибок — корректно;
+  негативный путь (artifact-kit-mismatch с диагностикой) верифицирован end-to-end ранее.
+- Временная диагностика `[hub-chatfirst]` в патчах отсутствует — требование очистки выполнено.
+
+Остаток Этапа 3: починить детекцию harness (unicode-escapes вместо кириллицы в файле,
+селекторы stop/search кнопок по фактической разметке), прогнать S5-S7 и restart-recovery.
+Harness факты: файл stage3-ui-verification.js, evidence в artifacts/shim-harness/evidence/,
+desktop стартует через start-desktop.js (без очистки профилей — для живых сценариев).
+
+Затем Этап 4: stage4-doc-scenarios.js (untested — вероятны правки селектора input[type=file]
+и кнопки «Новая сессия»; первая итерация определит).
