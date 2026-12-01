@@ -2,7 +2,9 @@ using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
 using Hub.Documents.Ocr;
+using Hub.Documents.Ocr.Tesseract;
 using Hub.Documents.Pdf;
+using Hub.Documents.Structure;
 
 namespace Hub.Documents.Worker;
 
@@ -91,7 +93,34 @@ internal static class Program
 
             Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(outPath))!);
 
+            var profile = GetArg(args, "--profile");
+            if (profile.Length == 0) profile = "standard";
+            var structureModels = GetArg(args, "--structure-models");
+            var tessdata = GetArg(args, "--tessdata");
+            var maxCellRuns = GetInt(args, "--maxcellruns", 200);
+            var timeoutSec = GetInt(args, "--timeout", 0);
+            using var cts = timeoutSec > 0
+                ? new CancellationTokenSource(TimeSpan.FromSeconds(timeoutSec))
+                : new CancellationTokenSource();
+
             if (pdfPath.Length > 0) return RunPdf(pdfPath, models, outPath, dpi, maxPages);
+
+            // image path profile dispatch. fast/standard: LiteONNX full-page OCR (the V3 pipeline).
+            // structure/accurate: PP-StructureV3 layout+SLANet with cell provenance; accurate adds
+            // adaptive cell re-recognition. auto: structure for images (fast is an explicit choice;
+            // PDF auto-selection already lives in the electronic-validity decision inside RunPdf).
+            var effectiveProfile = profile == "auto" ? "structure" : profile;
+            if (effectiveProfile is "structure" or "accurate")
+            {
+                if (structureModels.Length == 0)
+                {
+                    Console.Error.WriteLine("profile structure/accurate requires --structure-models");
+                    return 2;
+                }
+                return RunStructuredImage(imagePath, structureModels, models, tessdata, outPath,
+                    accurate: effectiveProfile == "accurate", maxCellRuns, cts.Token);
+            }
+
             // images always need OCR — construct eagerly
             using var engine = new LiteOcrEngine(models, threads: 2, maxSide: 768);
             return RunImage(imagePath, engine, outPath);
@@ -170,6 +199,105 @@ internal static class Program
         }, JsonOptions));
         Console.WriteLine("done: 1 image");
         return 0;
+    }
+
+    private static int RunStructuredImage(
+        string imagePath, string structureModels, string ocrModels, string tessdata,
+        string outPath, bool accurate, int maxCellRuns, CancellationToken cancellationToken)
+    {
+        // cell re-recognition budget: hard cap regardless of trigger behavior — accurate must
+        // never degrade into re-recognizing every cell of a pathological document
+        var cellRunsLeft = Math.Clamp(maxCellRuns, 0, 1000);
+
+        LiteOcrEngine? lite = null;
+        TesseractOcrBackend? tess = null;
+        try
+        {
+            Func<byte[], CellRecognitionResult>? recognizer = null;
+            if (accurate)
+            {
+                lite = new LiteOcrEngine(ocrModels, threads: 2, maxSide: 1650);
+                if (tessdata.Length > 0 && Directory.Exists(tessdata))
+                    tess = new TesseractOcrBackend(tessdata);
+                recognizer = png =>
+                {
+                    if (cellRunsLeft <= 0)
+                        return new CellRecognitionResult("", 0, "budget-exhausted");
+                    cellRunsLeft--; // single-threaded sequential cell loop — no interlocked needed
+                    cancellationToken.ThrowIfCancellationRequested();
+                    string text = "";
+                    double conf = 0;
+                    var engineName = "liteonnx-hub";
+                    if (lite != null)
+                    {
+                        try
+                        {
+                            using var ms = new MemoryStream(png);
+                            using var bmp = new System.Drawing.Bitmap(ms);
+                            var lines = lite.RecognizeBitmap(bmp, out _);
+                            text = string.Join(" ", lines.Select(l => l.Text)).Trim();
+                            conf = lines.Count > 0 ? lines.Where(l => l.Confidence.HasValue).Select(l => l.Confidence!.Value).DefaultIfEmpty(0).Average() : 0;
+                        }
+                        catch { text = ""; }
+                    }
+                    // tesseract second opinion when liteonnx produced nothing — engines are
+                    // complementary by evidence, not interchangeable by confidence
+                    if (text.Length == 0 && tess != null)
+                    {
+                        try
+                        {
+                            var tr = tess.RecognizePng(png, TesseractPsm.SingleBlock);
+                            text = tr.Text.Replace("\n", " ").Trim();
+                            conf = tr.MeanConfidence;
+                            engineName = "tesseract-fallback";
+                        }
+                        catch { /* fall through — empty candidate is a valid outcome */ }
+                    }
+                    return new CellRecognitionResult(text, conf, engineName);
+                };
+            }
+
+            using var analyzer = new DocumentStructureAnalyzer(structureModels) { CellRecognizer = recognizer };
+
+            var page = analyzer.AnalyzeAsync(imagePath, cancellationToken).GetAwaiter().GetResult();
+            using var output = new StreamWriter(outPath, false, new UTF8Encoding(false));
+            output.WriteLine(JsonSerializer.Serialize(new
+            {
+                image = Path.GetFileName(imagePath),
+                profile = accurate ? "accurate" : "structure",
+                analysisScale = page.AnalysisScale,
+                blocks = page.Blocks.Select(b => new
+                {
+                    b.Type, b.Order, b.X, b.Y, b.Width, b.Height,
+                    text = b.CorrectedText,
+                    rawText = b.RawText,
+                    b.Confidence,
+                    rows = b.CorrectedTableRows,
+                    warnings = b.Warnings,
+                    cells = b.Cells?.Select(c => new
+                    {
+                        c.Row, c.Column,
+                        raw = c.RawText,
+                        corrected = c.CorrectedText,
+                        reason = c.CorrectionReason,
+                        assumption = c.CorrectionIsAssumption,
+                        alt = c.AltText,
+                        altEngine = c.AltEngine,
+                        altConfidence = c.AltConfidence,
+                        alternatives = c.Alternatives,
+                        x = c.BoundsX, y = c.BoundsY, w = c.BoundsWidth, h = c.BoundsHeight
+                    }).ToList()
+                }).ToList(),
+                text = string.Join("\n", page.Blocks.OrderBy(b => b.Order).Select(b => b.CorrectedText))
+            }, JsonOptions));
+            Console.WriteLine("done: 1 image (structured)");
+            return 0;
+        }
+        finally
+        {
+            lite?.Dispose();
+            tess?.Dispose();
+        }
     }
 
     private static void CleanupStaleTempDirs()
