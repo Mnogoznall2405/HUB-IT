@@ -277,3 +277,16 @@ TableExtractor/TableGrid/TableCell moved out of bench harness. Both benches (Lit
 PdfPipelineBench) reference the library as consumers — no duplication. Verified: library-powered
 bench recognizes 6/6 pages identical output. Remaining: Hub.Documents.Pdf extraction,
 Hub.Documents.Worker skeleton fitted to Hub.AgentIsolation contracts, tests project.
+
+
+## Stage 5 continued — Hub.Documents.Pdf + Hub.Documents.Worker
+
+Hub.Documents.Pdf: PdfDocumentProcessor with PdfPipelineOptions — decision matrix, hard limits
+(100MB/500 pages/pixel-bomb), per-call GUID temp dir, eager evaluation (no lazy-yield cleanup
+hazard), inverse-mapped PDF-point coordinates, table extraction. No PdfSharp dependency in the
+library (PdfPig+PDFtoImage only); PDFsharp 6.2.4 MIT pinned only for test generation.
+
+Hub.Documents.Worker: single-invocation batch exe (--pdf/--image --models --out), exit codes
+2/3/4 for args/limits/failure, document text strictly untrusted data. Verified end-to-end:
+scan PDF 2 pages, PDF-point coordinates match reference (xPdf 205.22, yPdf 790.61).
+Fits Hub.AgentIsolation IsolatedProcess+AgentIsolationLimits model — no new broker/MCP needed.
