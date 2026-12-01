@@ -290,3 +290,14 @@ Hub.Documents.Worker: single-invocation batch exe (--pdf/--image --models --out)
 2/3/4 for args/limits/failure, document text strictly untrusted data. Verified end-to-end:
 scan PDF 2 pages, PDF-point coordinates match reference (xPdf 205.22, yPdf 790.61).
 Fits Hub.AgentIsolation IsolatedProcess+AgentIsolationLimits model — no new broker/MCP needed.
+
+
+## Stage 6 partial — tests, manifest, extraction validation
+
+Hub.Documents.Tests: 8/8 xunit tests pass — inverse coordinate transforms (identity, 90/180/270
+round-trip vs GDI+ forward mapping, skew inverse) and table extraction (prose=null, grid cells
+with coordinate binding, few-lines=null). One test-self bug found and fixed during TDD cycle.
+MANIFEST.json: SHA256 for all 8 model/dictionary files + license audit (OnnxRuntime MIT,
+PdfPig/PDFtoImage Apache/MIT, PDFsharpCore note — last MIT original is 6.2.4).
+Extraction validation: v34 full benchmark through library = byte-identical metrics to v33
+(CER 0.087, WER 0.323, all recalls equal) — refactoring regression-free.
