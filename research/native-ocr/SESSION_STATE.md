@@ -176,3 +176,18 @@ Honest re-measurement of v28 results (same OCR output, corrected scoring):
 - dev cer 0.101, validation cer 0.103, holdout cer 0.112 — no holdout overfitting gap in CER terms;
 - old 'accuracy' numbers (1.00/1.00/0.98/0.82) were substring-inflated; serials real recall 0.85 confirms.
 - precision values are candidate-density dependent (numeric-heavy docs) and mainly informational; recall is the accuracy signal.
+
+
+## Stage 2 partial — PDF pipeline hardening (in progress)
+
+Fixed:
+- temp-file collisions: per-run GUID dir (pdfpipe-<guid>), verified cleanup before=0/after=0;
+- guaranteed cleanup: try/finally recursive delete on exceptions/cancellation;
+- Base64 copy eliminated: PDFtoImage byte[] overload — halves transient PDF memory;
+- orientation tie-break deterministic: rotation index, equal scores resolve to smallest rotation;
+- coordinate metadata: pageWidthPt/pageHeightPt/pageRotation/coordScale emitted for inverse mapping.
+
+Remaining honestly open:
+- OCR coordinates still in processed-image space — engine-internal orientation/deskew transform not yet exposed for full inverse mapping;
+- scan-region OCR is still full-page, not region-clipped;
+- corrupted/short text-layer handling exists (dictionary-validity) but needs adversarial tests.
