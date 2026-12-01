@@ -29,6 +29,7 @@ internal static class Program
             return args[0] switch
             {
                 "gen-test" => GenTest(args),
+                "gen-soak" => GenSoak(args),
                 "run" => RunPdf(args),
                 _ => throw new ArgumentException($"Unknown command {args[0]}")
             };
@@ -94,6 +95,30 @@ internal static class Program
         int failed = results.Count(r => r.Method == "error");
         Console.WriteLine($"done: pages={results.Count} failed={failed}, out={outPath}");
         return failed > 0 ? 5 : 0;
+    }
+
+    // generate a large scan PDF by cycling corpus images — soak-test fixture
+    private static int GenSoak(string[] args)
+    {
+        var outFile = Required(args, "--out");
+        var imgDir = Required(args, "--images");
+        var pages = GetIntArg(args, "--pages", 100);
+        var images = Directory.GetFiles(imgDir, "*.png");
+        if (images.Length == 0) throw new ArgumentException("no images in " + imgDir);
+        using var doc = new PdfSharpCore.Pdf.PdfDocument();
+        for (int i = 0; i < pages; i++)
+        {
+            var img = images[i % images.Length];
+            var pg = doc.AddPage();
+            using var g = PdfSharpCore.Drawing.XGraphics.FromPdfPage(pg);
+            using var xi = PdfSharpCore.Drawing.XImage.FromFile(img);
+            pg.Width = xi.PixelWidth * 72.0 / 200.0;
+            pg.Height = xi.PixelHeight * 72.0 / 200.0;
+            g.DrawImage(xi, 0, 0, pg.Width.Point, pg.Height.Point);
+        }
+        doc.Save(outFile);
+        Console.WriteLine($"soak pdf generated: {outFile} pages={pages}");
+        return 0;
     }
 
     private static int GenTest(string[] args)

@@ -353,3 +353,18 @@ memory pressure) vs transient concurrency. endWs measurement will discriminate.
 Verified wins regardless: in-memory rendering (temp PNG eliminated, output identical
 570/501 chars), lazy engine factory (text-only PDF 877 ms vs 2800 ms cold — models never
 load for electronic documents), row parallelism configurable HUB_OCR_ROWPAR.
+
+
+## V3.1 memory root cause and state
+
+ROOT CAUSE FOUND: detection pooled arrays (16+ MB/page, x2 adaptive) were never returned
+to the pool — empty finally — pure LOH churn inflating managed heap to ~250 MB (memdiag
+instrumentation evidence: gc=247 at peak probe). Fixed with proper returns in finally.
+Pool buckets tightened 2->1, early return of dead resize buffer.
+RESULTS (threads=1, 40 pages corpus-main, peak WS): baseline-after-fixes 615 -> 564 -> 559.
+Program-wide peak trajectory: 2799 -> ~560 MB (5x). 500 MB target NOT fully met — residual
+peak is structural: ONNX session baseline ~200 MB + per-page concurrent working set +
+native inference transients. GCConserveMemory=9: endWs 188 vs 542 — major resting-state
+win, no peak effect; recommended worker environment. Accuracy regression-free: 40/40
+pages byte-identical to pre-change baseline. Recommendation: Job Object limit 768 MB-1 GB
+until tiled detection or smaller-model investigation happens.

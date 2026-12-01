@@ -209,8 +209,13 @@ public sealed class LiteOcrEngine : IDisposable
                 detData[2 * plane + y * rsW + x] = ((resized[si + 0] / 255f) - DetMean[2]) / DetStd[2];
             }
 
+            // resized is dead once normalized into detData — return immediately instead
+            // of holding it through the inference native-memory peak
+            BytePool.Return(resizedPooled); resizedPooled = null;
             var detTensor = new DenseTensor<float>(new Memory<float>(detData, 0, 3 * rsH * rsW), new[] { 1, 3, rsH, rsW });
+            MemProbe($"det-enter {rsW}x{rsH}");
             using var detResults = GuardedInference(() => _det.Run(new[] { NamedOnnxValue.CreateFromTensor(_detInput, detTensor) }));
+            MemProbe("det-inference-done");
             var probTensor = detResults[0].AsTensor<float>();
             var dims = probTensor.Dimensions.ToArray();
             int oh = dims[^2], ow = dims[^1];
@@ -252,6 +257,12 @@ public sealed class LiteOcrEngine : IDisposable
         }
         finally
         {
+            // detection arrays MUST return to the pool — the empty finally here rented
+            // 16+ MB per page (x2 with adaptive) straight into LOH garbage, inflating the
+            // managed heap to ~250 MB before gen2 collection (measured via memdiag).
+            // pooled arrays are zeroed on return — no document content lingers.
+            if (resizedPooled != null) BytePool.Return(resizedPooled);
+            if (detPooled != null) FloatPool.Return(detPooled);
         }
     }
 
@@ -347,6 +358,7 @@ public sealed class LiteOcrEngine : IDisposable
 
             var recTensor = new DenseTensor<float>(new Memory<float>(recData, 0, recLen), new[] { 1, 3, targetH, bucketW });
             using var recResults = GuardedInference(() => _rec.Run(new[] { NamedOnnxValue.CreateFromTensor(_recInput, recTensor) }));
+            MemProbe($"rec-done w{bucketW}");
             var outTensor = recResults[0].AsTensor<float>();
             var od = outTensor.Dimensions.ToArray();
             // zero-copy decode — ToArray() duplicates up to 0.5 MB per row into LOH churn
@@ -705,19 +717,30 @@ public sealed class LiteOcrEngine : IDisposable
         // so plaintext never lingers in reused memory (defense for shared-process hosting)
         private static class BytePool
     {
-        private static readonly System.Buffers.ArrayPool<byte> Pool = System.Buffers.ArrayPool<byte>.Create(32 * 1024 * 1024, 2);
+        private static readonly System.Buffers.ArrayPool<byte> Pool = System.Buffers.ArrayPool<byte>.Create(32 * 1024 * 1024, 1);
         public static byte[] Rent(int len) => Pool.Rent(len);
         public static void Return(byte[] arr) { Array.Clear(arr, 0, arr.Length); Pool.Return(arr); }
     }
     private static class FloatPool
     {
-        private static readonly System.Buffers.ArrayPool<float> Pool = System.Buffers.ArrayPool<float>.Create(16 * 1024 * 1024, 2);
+        private static readonly System.Buffers.ArrayPool<float> Pool = System.Buffers.ArrayPool<float>.Create(16 * 1024 * 1024, 1);
         public static float[] Rent(int len) => Pool.Rent(len);
         public static void Return(float[] arr) { Array.Clear(arr, 0, arr.Length); Pool.Return(arr); }
     }
 
     // global limit on concurrent native ONNX inferences across ALL nested parallel loops
     // (orientation probes x row loops x caller-level page parallelism) — bounds native memory
+    private static readonly bool MemDiag = Environment.GetEnvironmentVariable("HUB_OCR_MEMDIAG") == "1";
+
+    internal static void MemProbe(string phase)
+    {
+        if (!MemDiag) return;
+        var ws = System.Diagnostics.Process.GetCurrentProcess().WorkingSet64 / 1048576.0;
+        var priv = System.Diagnostics.Process.GetCurrentProcess().PrivateMemorySize64 / 1048576.0;
+        var gc = GC.GetTotalMemory(false) / 1048576.0;
+        Console.Error.WriteLine($"[mem] {phase}: ws={ws:F0} priv={priv:F0} gc={gc:F0}");
+    }
+
     private static readonly System.Threading.SemaphoreSlim GlobalInferenceSlots = new(4, 4);
     private static T GuardedInference<T>(Func<T> run)
     {
