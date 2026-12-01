@@ -208,3 +208,33 @@ in reused memory). Global SemaphoreSlim(4) bounds concurrent native ONNX inferen
 across all nested parallel loops (probes x rows x pages). Correctness verified:
 identical output chars before/after. Memory impact of global limit NOT yet measured —
 needs sequential 40-page harness run.
+
+
+## Stage 3 memory breakthrough — measured decomposition (sequential 100 pages)
+
+Direct-dll measurement methodology (previous dotnet-run measured the launcher, not the app):
+- baseline (arena on, no page GC): peak 2799 MB, monotonic growth 500→2600 — NO plateau;
+- per-page aggressive GC (OCR_PAGE_GC=1): peak 2131, floor ~650-700, managed retained flat 235 MB;
+- arena disabled (OCR_DISABLE_ARENA=1) + page GC: floor ~350-370 MB SUSTAINED, peak spikes from probing pages;
+- speed cost of arena-off: p50 781→830 ms (+6%), p95 1353→1411 (+4%).
+
+Conclusions: (1) onnxruntime CPU arena is the native memory floor — retains every warmed shape
+forever; disabling it halves memory for +6% time; (2) managed side is flat 235 MB (pools +
+thread-local grow-only buffers); (3) per-page full compacting GC is a legitimate batch-worker
+pattern (~10-30 ms vs ~800 ms/page). Target 300-500 MB sequential ACHIEVED in arena-off+GC config.
+
+Bug found by measurement: 9 rotated pages failed with GDI+ «Parameter is not valid» — transform
+patch read disposed clone dimensions; fixed (computed from rotation index), verified errors=0/100.
+
+
+## Stage 4 progress — v30 measured improvements
+
+- punctuation spacing (letter-comma-letter glue): WER 0.407→0.362, CER 0.101→0.097;
+- homoglyph segment restoration + Ф→F mapping: CF251A/CF254A verified fully Latin in output
+  (was Cyrillic СФ); segment approach restores model codes inside glued tokens while КАБЕЛЬ-251
+  stays untouched (Б/Л/Ь break segments);
+- serials recall unchanged 0.85 — residual misses are rotated/smallprint recognition quality
+  (digit dropout, absent lines), NOT postprocessing; needs accuracy work not regex;
+- errors=0/100 across full corpus (disposed-bitmap fix verified);
+- defaults flipped: arena OFF + per-page GC are now default (memory-safe worker config),
+  OCR_ENABLE_ARENA=1 / OCR_PAGE_GC=0 opt out.
