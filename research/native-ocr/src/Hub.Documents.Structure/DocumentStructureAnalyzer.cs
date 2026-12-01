@@ -95,6 +95,7 @@ public sealed class DocumentStructureAnalyzer : IDisposable
                 block.TableRows = rows;
                 var homoglyphCorrected = rows.Select(r => r.Select(HomoglyphCorrector.NormalizeMixedScript).ToList()).ToList();
                 block.CorrectedTableRows = NumericCellCorrector.CorrectNumericColumns(homoglyphCorrected);
+                block.Cells = CellProvenance.Build(rows, homoglyphCorrected, block.CorrectedTableRows);
             }
             block.CorrectedText = HomoglyphCorrector.NormalizeMixedScript(block.RawText);
             blocks.Add(block);
@@ -137,4 +138,73 @@ public sealed class StructuredBlock
     public string? TableHtml { get; set; }
     public List<List<string>>? TableRows { get; set; }
     public List<List<string>>? CorrectedTableRows { get; set; }
+    public List<TableCell>? Cells { get; set; }
+}
+
+/// <summary>
+/// One table cell with full correction provenance (mandate P3 — no silent edits of requisites):
+/// raw and corrected text, why the correction happened, and whether it is a context-based
+/// assumption rather than confirmed recognition. Numeric shape substitution inferred from
+/// column context is always marked as an assumption; it must never be presented as fact.
+/// </summary>
+public sealed class TableCell
+{
+    public int Row { get; init; }
+    public int Column { get; init; }
+    public required string RawText { get; init; }
+    public required string CorrectedText { get; init; }
+    /// <summary>null when the cell is untouched; otherwise the machine-readable reason key.</summary>
+    public string? CorrectionReason { get; init; }
+    /// <summary>true when the correction is inferred from context (column type) rather than
+    /// confirmed by re-recognition or unambiguous script rules.</summary>
+    public bool CorrectionIsAssumption { get; init; }
+}
+
+internal static class CellProvenance
+{
+    public static List<TableCell> Build(
+        List<List<string>> raw,
+        List<List<string>> homoglyphCorrected,
+        List<List<string>> fullyCorrected)
+    {
+        var cells = new List<TableCell>();
+        for (var r = 0; r < raw.Count; r++)
+        {
+            for (var c = 0; c < raw[r].Count; c++)
+            {
+                var rawText = raw[r][c];
+                var final = r < fullyCorrected.Count && c < fullyCorrected[r].Count ? fullyCorrected[r][c] : rawText;
+                var homoglyph = r < homoglyphCorrected.Count && c < homoglyphCorrected[r].Count ? homoglyphCorrected[r][c] : rawText;
+                string? reason = null;
+                var assumption = false;
+                if (final != rawText)
+                {
+                    if (homoglyph != rawText && final == homoglyph)
+                    {
+                        reason = "homoglyph-mixedscript";
+                    }
+                    else if (homoglyph != rawText)
+                    {
+                        reason = "homoglyph-mixedscript+numeric-shape-column-context";
+                        assumption = true;
+                    }
+                    else
+                    {
+                        reason = "numeric-shape-column-context";
+                        assumption = true;
+                    }
+                }
+                cells.Add(new TableCell
+                {
+                    Row = r,
+                    Column = c,
+                    RawText = rawText,
+                    CorrectedText = final,
+                    CorrectionReason = reason,
+                    CorrectionIsAssumption = assumption
+                });
+            }
+        }
+        return cells;
+    }
 }

@@ -133,4 +133,64 @@ public class StructureTests
         var result = NumericCellCorrector.CorrectNumericColumns(rows);
         Assert.Equal("8", result[3][1]);
     }
+
+    // P3 negative scenarios — genuine content must survive correction untouched
+
+    [Fact]
+    public void UnitsSuffixPreservedInNumericColumn()
+    {
+        // "3шт" has a non-mappable cyrillic ш — all-or-nothing rule must reject substitution
+        var rows = new List<List<string>>
+        {
+            new() { "N", "Qty" },
+            new() { "1", "10" },
+            new() { "2", "20" },
+            new() { "3", "3шт" }
+        };
+        var result = NumericCellCorrector.CorrectNumericColumns(rows);
+        Assert.Equal("3шт", result[3][1]);
+    }
+
+    [Fact]
+    public void ArticleCodeNeverNumericCorrected()
+    {
+        // letter article codes in a text column: no numeric detection, no touching
+        var rows = new List<List<string>>
+        {
+            new() { "Article", "Qty" },
+            new() { "CF251A", "1" },
+            new() { "CE252A", "2" }
+        };
+        var result = NumericCellCorrector.CorrectNumericColumns(rows);
+        Assert.Equal("CF251A", result[1][0]);
+        Assert.Equal("CE252A", result[2][0]);
+    }
+
+    [Fact]
+    public void HomoglyphDoesNotTouchRealLatinArticle()
+    {
+        Assert.Equal("CF251A", HomoglyphCorrector.NormalizeMixedScript("CF251A"));
+    }
+
+    [Fact]
+    public void HomoglyphDoesNotInventMixedTokens()
+    {
+        // pure cyrillic word with letters that look latin — no latin present, untouched
+        Assert.Equal("Сумма", HomoglyphCorrector.NormalizeMixedScript("Сумма"));
+    }
+
+    [Fact]
+    public void MostlyTextColumnNotNumericEvenWithDigits()
+    {
+        // column with mostly non-numeric content is not a numeric column
+        var rows = new List<List<string>>
+        {
+            new() { "Desc", "Qty" },
+            new() { "item one", "1" },
+            new() { "item two", "2" },
+            new() { "item 3", "3" }
+        };
+        var result = NumericCellCorrector.CorrectNumericColumns(rows);
+        Assert.Equal("item 3", result[3][0]);
+    }
 }
