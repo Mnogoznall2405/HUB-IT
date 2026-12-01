@@ -46,8 +46,40 @@ test('a brief network outage keeps the same editor and local text', async ({ pag
   await expect(contentsOf(page)).toHaveText('Важные неотправленные правки');
   expect(state.calls).toBe(1);
   await frameOf(page).getByRole('button', { name: 'Отправить правки' }).click();
-  await expect(page.getByTestId('my-files-office-save-state')).toHaveText('Правки на сервере редактора');
+  await expect(page.getByTestId('my-files-office-save-state')).toContainText('Синхронизировано');
   await expect(page.getByText('Сохранено в HUB', { exact: true })).toHaveCount(0);
+});
+
+test('sync and coeditor chips stay in a top status strip outside the editor frame', async ({ page }) => {
+  await page.route('**/my-files/recovery-file/office/presence*', (route) => route.fulfill({
+    json: { others: ['Мария Соавтор'], others_count: 1 },
+  }));
+  const state = {
+    handler: (route) => {
+      const response = configFor('version-one');
+      response.config.documentType = 'cell';
+      response.config.document.fileType = 'xlsx';
+      return route.fulfill({ json: response });
+    },
+  };
+  await openEditor(page, state);
+  const strip = page.getByTestId('my-files-office-status-strip');
+  await expect(strip).toBeVisible();
+  await expect(page.getByTestId('my-files-office-coeditors')).toContainText('фильтры общие');
+  await contentsOf(page).fill('Правка для синхронизации');
+  await frameOf(page).getByRole('button', { name: 'Отправить правки' }).click();
+  await expect(page.getByTestId('my-files-office-save-state')).toContainText('Синхронизировано');
+
+  const stripBox = await strip.boundingBox();
+  const frameBox = await page.locator('iframe').boundingBox();
+  const coeditorsBox = await page.getByTestId('my-files-office-coeditors').boundingBox();
+  expect(stripBox).not.toBeNull();
+  expect(frameBox).not.toBeNull();
+  expect(coeditorsBox).not.toBeNull();
+  expect(stripBox.y).toBeGreaterThanOrEqual(0);
+  expect(stripBox.y + stripBox.height).toBeLessThanOrEqual(frameBox.y + 1);
+  expect(coeditorsBox.y).toBeGreaterThanOrEqual(stripBox.y);
+  expect(coeditorsBox.y + coeditorsBox.height).toBeLessThanOrEqual(stripBox.y + stripBox.height + 1);
 });
 
 test('a refresh after reconnect retries HUB and updates the version without replacing the iframe', async ({ page }) => {
