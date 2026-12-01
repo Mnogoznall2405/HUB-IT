@@ -11,7 +11,7 @@ const configFor = (state) => ({
   config: {
     documentType: 'word', document: { key: 'same-session-key', fileType: 'docx', title: state.title || 'План.docx', url: '/fixture.docx', permissions: { edit: true } },
     editorConfig: { user: { id: String(state.user || 1) }, mode: 'edit',
-      ...(state.native ? { customization: { close: { visible: true, text: 'Закрыть документ' } } } : {}) }, token: 'local-fixture-only',
+      customization: { zoom: 70, ...(state.native ? { close: { visible: true, text: 'Закрыть документ' } } : {}) } }, token: 'local-fixture-only',
   },
 });
 

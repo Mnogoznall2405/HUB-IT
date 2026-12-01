@@ -87,7 +87,9 @@
   становится «Синхронизировано HH:MM» (время последнего `onDocumentStateChange clean`).
   Тема редактора следует теме HUB: фронт передаёт
   `GET /office/config?ui_theme=theme-dark|theme-light` → `customization.uiTheme` (значения
-  белого списка `build_editor_config`).
+  белого списка `build_editor_config`). Начальный масштаб просмотра и редактирования — 70%
+  (`customization.zoom=70`); перед созданием нового SDK-редактора HUB очищает `de/sse/pe/pdfe-settings-zoom`,
+  потому что ONLYOFFICE иначе переиспользует масштаб, вручную выбранный в прошлом сеансе.
 - Оформление редактора на `TMN-SRV-AI-01` изменено на **HUB-IT** (2026-11-03, пакет `10.0.0-169`): шапка,
   «О программе» и заголовки. В «О программе» сохранены авторство ONLYOFFICE/Ascensio System SIA, отметка
   модификации, лицензия и исходники изменений. Штатный branding API относится к Developer Edition;

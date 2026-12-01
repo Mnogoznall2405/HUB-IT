@@ -460,6 +460,7 @@ def test_everyone_opening_a_document_during_a_session_joins_the_same_session(env
 
     assert first["document"]["key"] == joined["document"]["key"] == refreshed["document"]["key"]
     assert first["editorConfig"]["customization"]["forcesave"] is True
+    assert first["editorConfig"]["customization"]["zoom"] == 70
     assert first["editorConfig"]["customization"]["close"] == {"visible": True, "text": "Закрыть документ"}
     assert jwt.decode(first["token"], SECRET, algorithms=["HS256"])["editorConfig"] == first["editorConfig"]
     env.callback(first, status_code=2, document=b"done", users=[str(OWNER), str(COLLAB)])

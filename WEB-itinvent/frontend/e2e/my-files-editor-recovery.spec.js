@@ -10,7 +10,7 @@ const configFor = (key, user = 1) => ({
   role: 'edit', public_path: '/e2e/fixtures/office-sdk',
   config: {
     documentType: 'word', document: { key, fileType: 'docx', title: 'План.docx', url: '/fixture.docx', permissions: { edit: true } },
-    editorConfig: { user: { id: String(user), name: `editor-${user}` }, mode: 'edit', customization: { autosave: true, forcesave: false } },
+    editorConfig: { user: { id: String(user), name: `editor-${user}` }, mode: 'edit', customization: { autosave: true, forcesave: false, zoom: 70 } },
     token: `test-only-${key}-${user}`,
   },
 });
@@ -80,6 +80,15 @@ test('sync and coeditor chips stay in a top status strip outside the editor fram
   expect(stripBox.y + stripBox.height).toBeLessThanOrEqual(frameBox.y + 1);
   expect(coeditorsBox.y).toBeGreaterThanOrEqual(stripBox.y);
   expect(coeditorsBox.y + coeditorsBox.height).toBeLessThanOrEqual(stripBox.y + stripBox.height + 1);
+});
+
+test('opening resets a saved OnlyOffice zoom so the server default 70 applies', async ({ page }) => {
+  const zoomKeys = ['de-settings-zoom', 'sse-settings-zoom', 'pe-settings-zoom', 'pdfe-settings-zoom'];
+  await page.addInitScript((keys) => {
+    if (window === window.top) keys.forEach((key) => localStorage.setItem(key, '150'));
+  }, zoomKeys);
+  await openEditor(page);
+  expect(await page.evaluate((keys) => keys.map((key) => localStorage.getItem(key)), zoomKeys)).toEqual([null, null, null, null]);
 });
 
 test('a refresh after reconnect retries HUB and updates the version without replacing the iframe', async ({ page }) => {

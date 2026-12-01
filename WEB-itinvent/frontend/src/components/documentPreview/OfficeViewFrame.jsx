@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Alert, Box, CircularProgress } from '@mui/material';
-import { loadDocsApi } from '../myFiles/useMyFilesEditorSession';
+import { loadDocsApi, resetOfficeZoomPreferences } from '../myFiles/useMyFilesEditorSession';
 
 let officeViewSeq = 0;
 
@@ -51,6 +51,7 @@ export default function OfficeViewFrame({ config, publicPath, onError }) {
     loadDocsApi(publicPath)
       .then(() => {
         if (disposed || !hostRef.current) return;
+        resetOfficeZoomPreferences();
         editor = new window.DocsAPI.DocEditor(target.id, {
           ...config,
           width: '100%',
