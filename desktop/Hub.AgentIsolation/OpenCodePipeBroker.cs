@@ -11,6 +11,7 @@ public sealed partial class OpenCodePipeBroker : IAsyncDisposable
     private readonly OpenCodeEgressExecutor _egressExecutor;
     private readonly Action? _peerTerminator;
     private readonly OpenCodePipeBrokerOptions _options;
+    private readonly OpenCodeSessionFamilyTracker _sessionFamily = new();
     private readonly object _sync = new();
     private readonly CancellationTokenSource _sessionCancellation = new();
     private readonly SemaphoreSlim _apiLifecycleLock = new(1, 1);

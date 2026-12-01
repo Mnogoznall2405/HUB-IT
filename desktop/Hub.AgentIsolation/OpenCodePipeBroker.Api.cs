@@ -40,7 +40,10 @@ public sealed partial class OpenCodePipeBroker
                 }
 
                 var streamId = ++_nextApiStreamId;
-                streamState = new ApiStreamState(streamId, _options.MaxApiResponseBufferedFrames, this);
+                // `/api/event` is intentionally unbounded in time. Per-frame and channel
+                // backpressure limits still apply; only the cumulative finite-response cap is lifted.
+                var isInfiniteEventStream = normalizedRequest.Method == "GET" && normalizedRequest.Path.Split('?', 2)[0] == "/api/event";
+                streamState = new ApiStreamState(streamId, _options.MaxApiResponseBufferedFrames, this, isInfiniteEventStream);
                 _apiStreams.Add(streamId, streamState);
             }
         }
@@ -49,6 +52,7 @@ public sealed partial class OpenCodePipeBroker
             _apiLifecycleLock.Release();
         }
 
+        var createSessionTracking = OpenCodeApiResponseProjection.BeginCreateSessionTracking(normalizedRequest, _sessionFamily);
         try
         {
             using var linkedCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _sessionCancellation.Token);
@@ -56,6 +60,7 @@ public sealed partial class OpenCodePipeBroker
         }
         catch
         {
+            createSessionTracking?.Abandon();
             lock (_sync)
             {
                 _apiStreams.Remove(streamState.StreamId);
@@ -65,7 +70,12 @@ public sealed partial class OpenCodePipeBroker
             throw;
         }
 
-        return streamState.PublicStream;
+        return OpenCodeApiResponseProjection.Decorate(
+            streamState.PublicStream,
+            normalizedRequest,
+            _options,
+            _sessionFamily,
+            createSessionTracking);
     }
 
     private void CancelApiStream(uint streamId)
@@ -159,7 +169,8 @@ public sealed partial class OpenCodePipeBroker
                 {
                     streamFailure = new OpenCodePipeBrokerException("response-frame-too-large", "An API response data frame exceeds the broker frame limit.");
                 }
-                else if (streamState.ResponseBodyBytes + frame.Payload.Length > _options.MaxApiResponseBodyBytes)
+                else if (!(streamState.ExemptFromCumulativeResponseBodyLimit && IsEventStreamMetadata(streamState.Metadata))
+                    && streamState.ResponseBodyBytes + frame.Payload.Length > _options.MaxApiResponseBodyBytes)
                 {
                     streamFailure = new OpenCodePipeBrokerException("response-too-large", "An API response body exceeds the broker byte limit.");
                 }
@@ -485,11 +496,21 @@ public sealed partial class OpenCodePipeBroker
         return char.IsControl(character) && character != '\t';
     }
 
+    private static bool IsEventStreamMetadata(OpenCodeApiResponseMetadata? metadata)
+    {
+        return metadata is not null
+            && metadata.Status is >= 200 and < 300
+            && metadata.Headers.Any(header =>
+                string.Equals(header.Key, "content-type", StringComparison.OrdinalIgnoreCase)
+                && header.Value.Contains("text/event-stream", StringComparison.OrdinalIgnoreCase));
+    }
+
     private sealed class ApiStreamState
     {
-        public ApiStreamState(uint streamId, int bodyChannelCapacity, OpenCodePipeBroker owner)
+        public ApiStreamState(uint streamId, int bodyChannelCapacity, OpenCodePipeBroker owner, bool exemptFromCumulativeResponseBodyLimit)
         {
             StreamId = streamId;
+            ExemptFromCumulativeResponseBodyLimit = exemptFromCumulativeResponseBodyLimit;
             Body = Channel.CreateBounded<byte[]>(new BoundedChannelOptions(bodyChannelCapacity)
             {
                 SingleWriter = true,
@@ -511,6 +532,7 @@ public sealed partial class OpenCodePipeBroker
         public TaskCompletionSource Completion { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public bool ResponseStarted { get; set; }
         public OpenCodeApiResponseMetadata? Metadata { get; set; }
+        public bool ExemptFromCumulativeResponseBodyLimit { get; }
         public long ResponseBodyBytes { get; set; }
         public List<OpenCodePipeErrorInfo> Errors { get; } = [];
 

@@ -134,6 +134,33 @@ public sealed class OpenCodePipeBrokerTests
         await first.Completion.WaitAsync(TestTimeout);
     }
 
+    [Fact]
+    public async Task EventStreamProjectionIsNotBoundedByTheCumulativeCatalogResponseLimit()
+    {
+        using var duplex = new TestDuplex();
+        var peer = new FakeShimPeer(duplex);
+        var options = new OpenCodePipeBrokerOptions
+        {
+            InitEnvironmentAllowlist = ["SYSTEMROOT", "TEMP"],
+            IsolatedWorkingDirectory = @"C:\workspace\project",
+            MaxApiResponseBodyBytes = 32,
+        };
+        await using var broker = await StartBrokerAsync(duplex, peer, options: options);
+        var stream = await broker.StartApiRequestAsync(new OpenCodeApiRequestMetadata("GET", "/api/event", [])).AsTask();
+        _ = await peer.ReadFrameAsync();
+        var connected = Encoding.UTF8.GetBytes("data: {\"id\":\"evt_test\",\"type\":\"server.connected\",\"data\":{}}\n\n");
+        Assert.True(connected.Length > options.MaxApiResponseBodyBytes);
+
+        await peer.WriteFrameAsync(PipeFrameType.ResponseStart, stream.StreamId, ApiResponseStartPayload(200, "text/event-stream"));
+        await peer.WriteFrameAsync(PipeFrameType.ResponseData, stream.StreamId, connected);
+        await peer.WriteFrameAsync(PipeFrameType.ResponseEnd, stream.StreamId, ReadOnlyMemory<byte>.Empty);
+
+        var metadata = await stream.ResponseStart.WaitAsync(TestTimeout);
+        Assert.Equal(200, metadata.Status);
+        Assert.Equal(Encoding.UTF8.GetString(connected), Encoding.UTF8.GetString(await ReadChunkAsync(stream)));
+        await stream.Completion.WaitAsync(TestTimeout);
+    }
+
     [Theory]
     [InlineData("GET", "/api/info")]
     [InlineData("GET", "/api/event")]
@@ -993,13 +1020,13 @@ public sealed class OpenCodePipeBrokerTests
             body);
     }
 
-    private static byte[] ApiResponseStartPayload(int status)
+    private static byte[] ApiResponseStartPayload(int status, string contentType = "application/json")
     {
         return JsonSerializer.SerializeToUtf8Bytes(new
         {
             status,
             statusText = "OK",
-            headers = new Dictionary<string, string> { ["content-type"] = "application/json" },
+            headers = new Dictionary<string, string> { ["content-type"] = contentType },
         });
     }
 
