@@ -1,20 +1,44 @@
 <?xml version="1.0" encoding="utf-8"?>
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
      xmlns:util="http://wixtoolset.org/schemas/v4/wxs/util">
-  <Package Name="HUB Desktop"
+<?if $(InstallerFlavor) = "Diagnostic" ?>
+  <?define ProductName = "HUB Assistant Diagnostic" ?>
+  <?define ProductDescription = "Диагностический клиент HUB Assistant" ?>
+  <?define InstallFolderName = "HUB Assistant Diagnostic" ?>
+  <?define AppUserModelId = "HUBIT.Assistant.Diagnostic" ?>
+  <?define UpgradeCode = "D192F4DD-0F7A-431D-891E-EAD0B3294493" ?>
+  <?define InstallerRegistryKey = "Software\HUB-IT\AssistantDiagnostic" ?>
+  <?define ShortcutName = "HUB Assistant Diagnostic" ?>
+  <?define MainExecutableComponentGuid = "8F7A84E1-F19E-4FB6-AD70-71A171348C75" ?>
+  <?define StartMenuComponentGuid = "ECE2ED14-7E5D-44A5-8B47-92FD2A5FAE21" ?>
+  <?define DesktopShortcutComponentGuid = "A55CE901-0138-4E91-950F-AFB89AF40E4D" ?>
+<?else?>
+  <?define ProductName = "HUB Desktop" ?>
+  <?define ProductDescription = "Windows-клиент корпоративного портала HUB" ?>
+  <?define InstallFolderName = "HUB Desktop" ?>
+  <?define AppUserModelId = "HUB-IT.HUBDesktop" ?>
+  <?define UpgradeCode = "E6CBB09A-A4C5-458B-995B-544B999F4A1F" ?>
+  <?define InstallerRegistryKey = "Software\HUB-IT\Desktop" ?>
+  <?define ShortcutName = "HUB Desktop" ?>
+  <?define MainExecutableComponentGuid = "BA7E279C-9E40-47D6-9FE7-2BDBD9FCAB4A" ?>
+  <?define StartMenuComponentGuid = "E3B4A7F8-5C9D-4E1B-8F2A-3D6E7C0B9A5F" ?>
+  <?define DesktopShortcutComponentGuid = "A7C9E2B1-4D3F-4A6B-9E2C-1F5D8B0E7A3C" ?>
+<?endif?>
+
+  <Package Name="$(ProductName)"
            Manufacturer="HUB-IT"
            Version="$(DesktopVersion)"
-           UpgradeCode="E6CBB09A-A4C5-458B-995B-544B999F4A1F"
+           UpgradeCode="$(UpgradeCode)"
            Scope="perMachine"
            Language="1049"
            Codepage="1251"
            InstallerVersion="500"
            Compressed="yes">
-    <SummaryInformation Description="Windows-клиент корпоративного портала HUB"
+    <SummaryInformation Description="$(ProductDescription)"
                         Manufacturer="HUB-IT"
                         Codepage="1251" />
 
-    <MajorUpgrade DowngradeErrorMessage="Установлена более новая версия HUB Desktop."
+    <MajorUpgrade DowngradeErrorMessage="Установлена более новая версия $(ProductName)."
                   Schedule="afterInstallInitialize" />
     <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
 
@@ -38,11 +62,11 @@
     </Property>
 
     <Launch Condition="VersionNT64 AND WINDOWSBUILDNUMBER &gt;= 17763"
-            Message="HUB Desktop поддерживает только 64-разрядные Windows 10 и Windows 11." />
+            Message="$(ProductName) поддерживает только 64-разрядные Windows 10 и Windows 11." />
 
     <StandardDirectory Id="ProgramFiles64Folder">
       <Directory Id="HUBITFOLDER" Name="HUB-IT">
-        <Directory Id="INSTALLFOLDER" Name="HUB Desktop" />
+        <Directory Id="INSTALLFOLDER" Name="$(InstallFolderName)" />
       </Directory>
     </StandardDirectory>
 
@@ -50,29 +74,41 @@
       <Directory Id="ProgramMenuDirectory" Name="HUB-IT" />
     </StandardDirectory>
 
+<?if $(InstallerFlavor) = "Diagnostic" ?>
+    <ComponentGroup Id="ApplicationFiles" Directory="INSTALLFOLDER">
+      <Files Include="!(bindpath.Publish)\**">
+        <Exclude Files="!(bindpath.Publish)\**\*.pdb" />
+        <Exclude Files="!(bindpath.Publish)\HUB.Desktop.exe" />
+        <Exclude Files="!(bindpath.Publish)\HUB.Desktop.UpdateRunner.exe" />
+        <Exclude Files="!(bindpath.Publish)\HUB.Desktop.UpdateRunner.exe.sha256" />
+      </Files>
+    </ComponentGroup>
+<?else?>
     <ComponentGroup Id="ApplicationFiles" Directory="INSTALLFOLDER">
       <Files Include="!(bindpath.Publish)\**">
         <Exclude Files="!(bindpath.Publish)\**\*.pdb" />
         <Exclude Files="!(bindpath.Publish)\HUB.Desktop.exe" />
       </Files>
     </ComponentGroup>
+<?endif?>
 
     <Component Id="MainExecutable"
                Directory="INSTALLFOLDER"
-               Guid="BA7E279C-9E40-47D6-9FE7-2BDBD9FCAB4A">
+               Guid="$(MainExecutableComponentGuid)">
       <File Id="HubDesktopExecutable"
             Source="!(bindpath.Publish)\HUB.Desktop.exe"
             KeyPath="yes" />
       <RegistryValue Root="HKLM"
-                     Key="Software\HUB-IT\Desktop"
+                     Key="$(InstallerRegistryKey)"
                      Name="InstallerVersion"
                      Type="string"
                      Value="$(DesktopVersion)" />
       <RegistryValue Root="HKLM"
-                     Key="Software\HUB-IT\Desktop"
+                     Key="$(InstallerRegistryKey)"
                      Name="InstalledPath"
                      Type="string"
                      Value="[INSTALLFOLDER]HUB.Desktop.exe" />
+<?if $(InstallerFlavor) != "Diagnostic" ?>
       <RegistryValue Root="HKLM"
                      Key="Software\Classes\hubit"
                      Type="string"
@@ -94,26 +130,27 @@
                          Root="HKLM"
                          Key="Software\Classes\hubit"
                          Action="removeOnUninstall" />
+<?endif?>
     </Component>
 
     <Component Id="StartMenuShortcut"
                Directory="ProgramMenuDirectory"
-               Guid="E3B4A7F8-5C9D-4E1B-8F2A-3D6E7C0B9A5F">
+               Guid="$(StartMenuComponentGuid)">
       <Shortcut Id="HubDesktopStartMenuShortcut"
-                Name="HUB Desktop"
-                Description="Корпоративный портал HUB"
+                Name="$(ShortcutName)"
+                Description="$(ProductDescription)"
                 Target="[INSTALLFOLDER]HUB.Desktop.exe"
                 WorkingDirectory="INSTALLFOLDER"
                 Icon="HubDesktop.ico"
                 IconIndex="0">
         <ShortcutProperty Key="System.AppUserModel.ID"
-                          Value="HUB-IT.HUBDesktop" />
+                          Value="$(AppUserModelId)" />
       </Shortcut>
       <RemoveFolder Id="RemoveProgramMenuFolder"
                     Directory="ProgramMenuDirectory"
                     On="uninstall" />
       <RegistryValue Root="HKCU"
-                     Key="Software\HUB-IT\Desktop\InstallerOptions"
+                     Key="$(InstallerRegistryKey)\InstallerOptions"
                      Name="StartMenu"
                      Type="integer"
                      Value="1"
@@ -122,25 +159,49 @@
 
     <Component Id="DesktopShortcut"
                Directory="DesktopFolder"
-               Guid="A7C9E2B1-4D3F-4A6B-9E2C-1F5D8B0E7A3C">
+               Guid="$(DesktopShortcutComponentGuid)">
       <Shortcut Id="HubDesktopDesktopShortcut"
-                Name="HUB Desktop"
-                Description="Корпоративный портал HUB"
+                Name="$(ShortcutName)"
+                Description="$(ProductDescription)"
                 Target="[INSTALLFOLDER]HUB.Desktop.exe"
                 WorkingDirectory="INSTALLFOLDER"
                 Icon="HubDesktop.ico"
                 IconIndex="0">
         <ShortcutProperty Key="System.AppUserModel.ID"
-                          Value="HUB-IT.HUBDesktop" />
+                          Value="$(AppUserModelId)" />
       </Shortcut>
       <RegistryValue Root="HKCU"
-                     Key="Software\HUB-IT\Desktop\InstallerOptions"
+                     Key="$(InstallerRegistryKey)\InstallerOptions"
                      Name="Desktop"
                      Type="integer"
                      Value="1"
                      KeyPath="yes" />
     </Component>
 
+<?if $(InstallerFlavor) = "Diagnostic" ?>
+    <!-- Current desktop policy storage is machine-wide. These two values are intentional
+         for controlled diagnostic stations; they are removed with this component. -->
+    <Component Id="DiagnosticRuntimePolicy"
+               Directory="INSTALLFOLDER"
+               Guid="308A677B-9512-4012-A965-8254C1CBB23C">
+      <RegistryValue Root="HKLM"
+                     Key="Software\Policies\HUB-IT\Desktop"
+                     Name="UpdatesEnabled"
+                     Type="integer"
+                     Value="0" />
+      <RegistryValue Root="HKLM"
+                     Key="Software\Policies\HUB-IT\Desktop"
+                     Name="AutostartMode"
+                     Type="integer"
+                     Value="2" />
+      <RegistryValue Root="HKLM"
+                     Key="$(InstallerRegistryKey)\InstallerOptions"
+                     Name="DiagnosticPolicy"
+                     Type="integer"
+                     Value="1"
+                     KeyPath="yes" />
+    </Component>
+<?else?>
     <Component Id="TaskbarPinOption"
                Directory="INSTALLFOLDER"
                Guid="B8D1F3C2-5E4A-4B7C-8F3D-2A6E9C1F8B4D">
@@ -163,15 +224,19 @@
                      Value="1"
                      KeyPath="yes" />
     </Component>
+<?endif?>
 
     <Feature Id="Complete"
-             Title="HUB Desktop"
+             Title="$(ProductName)"
              Level="1"
              AllowAbsent="no"
              Display="expand"
-             Description="Корпоративный портал HUB">
+             Description="$(ProductDescription)">
       <ComponentGroupRef Id="ApplicationFiles" />
       <ComponentRef Id="MainExecutable" />
+<?if $(InstallerFlavor) = "Diagnostic" ?>
+      <ComponentRef Id="DiagnosticRuntimePolicy" />
+<?endif?>
 
       <Feature Id="StartMenuFeature"
                Title="Ярлык в меню Пуск"
@@ -187,6 +252,7 @@
         <ComponentRef Id="DesktopShortcut" />
       </Feature>
 
+<?if $(InstallerFlavor) != "Diagnostic" ?>
       <Feature Id="TaskbarPinFeature"
                Title="Закрепить на панели задач"
                Level="1"
@@ -194,8 +260,10 @@
         <ComponentRef Id="StartMenuShortcut" />
         <ComponentRef Id="TaskbarPinOption" />
       </Feature>
+<?endif?>
     </Feature>
 
+<?if $(InstallerFlavor) != "Diagnostic" ?>
     <util:CloseApplication Id="CloseHubDesktop"
                            Target="HUB.Desktop.exe"
                            Description="HUB Desktop необходимо закрыть для продолжения установки."
@@ -204,5 +272,6 @@
                            Timeout="5"
                            TerminateProcess="0"
                            RebootPrompt="no" />
+<?endif?>
   </Package>
 </Wix>
