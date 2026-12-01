@@ -1,0 +1,160 @@
+# SESSION_STATE
+
+## 2026-12-01 — восстановление исследования
+
+- Создана публичная регистрация задачи: GitHub Issue #114.
+- Ветка `research/native-ocr-windows`, base SHA `cacd595228363096a4ecc6f8da2c457344c333be`.
+- Worktree использует sparse checkout: `research`, `.project`, `documentation/hub-assistant`.
+- Свободное место после очистки неиспользуемых локальных LLM: около 22,4 ГБ.
+- Активные пересечения: PR #107 (HUB Assistant), #112/#113 (OpenCode GUI/native titlebar) не редактируют `research/native-ocr`; конфликта путей нет.
+- Важное расхождение: branch base содержит документы HUB Assistant, но не содержит позднее перенесённый `Hub.AgentTools`; интеграционный контракт фиксируем по архитектурным документам, не как по готовому коду в этой базе.
+
+## Следующий шаг
+
+Создать benchmark harness и генератор синтетического corpus, затем выполнить baseline Tesseract + Windows.Media.Ocr.
+
+## Текущие ограничения
+
+- Тестовая машина — Windows Server 2022, не типовой офисный клиент.
+- Модели, corpus и benchmark output не коммитятся.
+- Production и интеграционная ветка не изменяются.
+
+## 2026-12-01 — harness и первые runtime-факты
+
+- Создан и успешно собран `bench/OcrBench` (.NET 8 Windows): генератор синтетического corpus, Tesseract CLI runner, Windows.Media.Ocr runner, scorer CER/WER/expected fields.
+- Создан `bench/RapidOcrBench` (.NET 8) и `bench/PaddleSharpBench` (.NET 8).
+- Основной corpus: 100 синтетических страниц, deterministic seed 12345, 80 DEV / 20 HOLDOUT, категории memo/order/act/invoice/mixed/smallprint/two-column/rotated, DPI 150/200/300/600. Изображения и сырые результаты вне git.
+- Smoke на 2 чистых 200dpi страницах (не итоговая метрика): Tesseract CER 0.029/WER 0.015/mean 1273 ms; Windows.Media.Ocr CER 0.049/WER 0.076/mean 150 ms; PaddleSharp CyrillicV5 CER 0.061/WER 0.056/mean 3872 ms. Smoke corpus имел ошибку expected-amount для order, исправлено до генерации основного corpus.
+- Windows.Media.Ocr unpackaged .NET 8 console успешно работает на Windows Server 2022 при installed OCR capabilities ru-RU/en-US. Это не доказывает поддержку Windows 10/11 клиентов и AppContainer.
+- RapidOCRSharpOnnx 1.4.0 + официальная `cyrillic_PP-OCRv5_mobile_rec` воспроизводимо падает `Index was outside the bounds of the array`: embedded dictionaries содержат только PP-OCRv6-sized словари (18708/6904), а v5 cyrillic model dictionary имеет 850 entries; custom dictionary API не обнаружен. Это blocking integration defect, не проблема сети/запуска.
+- PaddleSharp 3.3.1 `LocalFullModels.CyrillicV5` реально работает offline на .NET 8/win64 и возвращает текст, координаты и confidence; smoke показал хороший русский текст, но путаницу `HB`→`НВ` в серийном номере и высокую стоимость CPU/time при 4 threads.
+
+Полный последовательный benchmark 100 страниц запущен; результаты будут внесены отдельно после завершения.
+
+## 2026-12-01 — RapidOCR lightweight path investigation
+
+User priority: speed + small distribution. Findings:
+
+- `RapidOCRSharpOnnx` 1.4.0 cannot do Cyrillic as shipped (v6-only dictionaries, no Cyrillic chars, IndexOutOfRange with official cyrillic v5 rec). Patch would require forking postprocessing, not just dictionary replacement — v6 uses CTC+NRTR multi-head decoder differing from v5.
+- Discovered alternative official implementation `RapidOCRLib` 0.9.5 (same RapidOCRCSharp repo): configurable DetPath/ClsPath/RecPath — accepts arbitrary PP-OCR ONNX models including cyrillic v5. BUT it depends on Emgu.CV 4.12 (GPL v3/commercial dual license — incompatible with closed-source corporate distribution without paid license) and Emgu.CV.runtime.windows is large (~150+ MB), defeating the size requirement.
+- Conclusion: the only truly lightweight (~30 MB) legal path is a thin custom ONNX adapter: Microsoft.ML.OnnxRuntime native (~12 MB win-x64) + PP-OCRv5 mobile cyrillic models (~14 MB) + SkiaSharp/image decode, implementing standard DB-det postprocess + CTC decode. This is a thin inference adapter over ready models, not a custom OCR engine. Alternative: check whether RapidOCRLib is a thin wrapper over Emgu only for image loading — if so, a small fork replacing Emgu.CV with SkiaSharp resolves both license and size.
+- Next steps: (1) inspect RapidOCRLib source to estimate fork effort for Emgu→SkiaSharp replacement; (2) spike thin ONNX adapter if fork is messy; (3) validate Windows.Media.Ocr on client Windows 10/11 SKU as zero-size primary; (4) orientation correction experiment affects all engines.
+
+- RapidOCRLib 0.9.5 probe with cyrillic PP-OCRv5: builds on net8.0, API is OcrLite with DetPath/ClsPath/RecPath/KeyDicPath + DetectAsync. Runtime FAILS in DbNet.GetTextBoxes (NullReferenceException) — the lib was written for older v2/v3-era det models and does not handle PP-OCRv5 det output. Confirms: no ready C# RapidOCR package runs cyrillic PP-OCRv5 today. The lightweight path requires a thin custom ONNX adapter (onnxruntime + standard DB postprocess + CTC decode, ~300-500 lines, no Emgu dependency) — this is the next experiment.
+
+
+## 2026-12-01 — LiteOnnxBench: thin custom ONNX adapter WORKS
+
+Built `bench/LiteOnnxBench`: Microsoft.ML.OnnxRuntime 1.24.4 + System.Drawing (GDI+, zero extra size) + manual bilinear/connected-components/CTC. No OpenCV/Emgu. ~460 lines.
+
+**Deployment size x64: runtime 15.1 MB + models 13.3 MB = ~28.4 MB total** (vs PaddleSharp ~500 MB, Tesseract >100 MB, Windows OCR 0 MB).
+
+Key implementation facts: rec input needs (x/255-0.5)/0.5 normalization despite inference.yml omitting it; BGR channel order; det imagenet normalization; cyrillic dict (850 chars) has NO space character.
+
+100-page results (t4, maxside 960): **p50 648ms, p95 846ms, 93.5 pages/min, zero errors** — 6.6x faster than PaddleSharp MKL. RSS 660 MB (needs leak/plateau investigation). Accuracy: overall CER 0.326 / WER 0.871 — dominated by missing/false spaces, NOT character errors. Smoke visual check: perfect Cyrillic+Latin incl serial `SN-HB-260000/10`. Plain CER 0.221 (spaces ~15% of chars dominate); tables 0.232; orientation 90/180 fails like all engines (0.972). number 0.74 / date 0.89 / amount 0.82 / serial 0.25 — serial hurt by false space insertion inside digit groups (`SN-.../1 0`).
+
+Space recovery is THE open problem: fixed-width gap threshold cannot separate letter/word gaps in proportional fonts (verified 0.18 splits letters, 0.42 misses spaces). Proper fixes to try: adaptive per-line threshold from gap distribution, word-level detection granularity, or post-CTC language-model resegmentation. Next iteration should also try: orientation stage, memory plateau analysis, det box unclip quality on tables.
+
+## 2026-12-01 — homoglyph root cause + fix, liteonnx v3
+
+ROOT CAUSE of serial failures identified: NOT spaces — the cyrillic rec model outputs Cyrillic homoglyphs (Н/В) for visually-identical Latin letters (H/B), same disease as PaddleSharp. This is inherent to the cyrillic-trained model. Fixed with context-aware postprocessing: tokens containing both digits and ASCII letters get homoglyphs normalized to Latin. Result on 100 pages: serial accuracy 0.25 -> 0.63. Remaining serial failures: spacing noise inside digit groups and occasional detection splits.
+
+liteonnx v3 final: cer 0.333 / wer 0.866 (both dominated by the space problem, not character quality), p50 661ms, 91.4 ppm, 0 errors, serial 0.63, number 0.74, date 0.89, amount 0.83. Space-gap thresholds: fixed values fail both ways (0.18 splits letters, 0.42 misses spaces); median-adaptive also fails — distributions genuinely overlap in proportional fonts. Next candidates: word-level detection granularity (split crops at natural gaps, join with spaces), or lightweight language-model respacing, or training-free CTC timestep-gap analysis.
+
+Engineering conclusion: the lightweight neural path is PROVEN viable (28 MB, 91 ppm, correct Cyrillic+Latin). Production-critical exact fields are recoverable via field-aware postprocessing. The space problem is a readability/search issue, not a character-accuracy issue — acceptable for LLM consumption in many scenarios, but needs solving for searchable PDF use.
+
+## 2026-12-01 — PDF pipeline works + timestep spacing breakthrough
+
+PdfPipelineBench built: PdfPig (text-layer detect/extract) + PDFtoImage/PDFium (render 200dpi) + LiteOnnx OCR for scan pages. End-to-end proof: text PDF = 1 ms/page perfect extraction; scan PDF = ~1 s/page OCR. Text-layer-first architecture confirmed as the biggest win: most printed contracts never need OCR.
+
+SPACE PROBLEM breakthrough: CTC timestep-gap analysis (median emission-step diff x1.7) instead of pixel projection. v4 full-100 results: cer 0.304 / wer 0.797 (from 0.333/0.866), number 0.92 (from 0.74), date 0.91, amount 0.83, serial 0.74 (from 0.63), p50 649 ms, 0 errors. med*1.4 over-splits wide chars; med*1.7 conservative but effective. Still imperfect — proper fix would be word-level decoding or LM respacing.
+
+zavora-ai/mcp-pdf assessed: pure Rust single binary 17 MB, zero system deps, 57 tools, local-first — architecturally fits constraints (unlike all Python MCPs). BUT: 3 stars/very immature, extraction-focused (explicitly no OCR/Tesseract — scans not covered), Cyrillic extraction quality of pdf_oxide unverified, license/maintenance audit pending. Possible role: text-layer/structure/PDF-manipulation layer complementing liteonnx for scans. Needs spike: Cyrillic contract text extraction test before any reliance.
+
+## 2026-12-01 — dictionary respacing breakthrough (v5)
+
+WordRespacer: DP word segmentation against frequency dictionaries (ru 393k wordforms + en 50k, FrequencyWords corpus pruned at count>=5). NEVER alters characters — only inserts spaces; digit-containing tokens never split; known dictionary words never split. Calibration: unknown word cost 10+1.8/char, dict cost -ln(c/total) capped at 11, boundary penalty 1.0. RawText preserved separately from corrected Text per user requirement.
+
+v5 full-100 results vs v4: cer 0.284 (was 0.304), WER 0.626 (was 0.797), p50 645ms unchanged, num 0.92 / date 0.91 / amount 0.83 / serial 0.74 — critical fields unchanged (respacer is safe by construction). Remaining WER concentrated in: orientation pages (still garbage), two-column reading order, residual glued cases (single-letter pieces blocked by design, typos), punctuation-adjacent tokens.
+
+Hub.AgentTools contract analysis recorded in MCP_INTEGRATION.md: read_pages is a fail-closed stub awaiting bounded PDF integration — exact fit for our pipeline.
+
+## 2026-12-01 — orientation correction (v6/v7)
+
+Lazy orientation probing: normal recognition first; only if dictionary-validity score < 0.28 (few real words = probably rotated), probe 90/180/270 via Bitmap.RotateFlip and keep best-scoring orientation, early-exit at validity >= 0.5. Straight pages unaffected, rotated pages pay up to 4x but recover completely.
+
+Error analysis showed: plain text 0.82-0.93 charsim after respacing; residual error mass = tables (25pp, 0.54-0.60), two-column (10pp, 0.31), skewed scans (10pp, 0.35), hard rotations (8pp, ~0.00 before fix).
+
+v6 (probe threshold 0.45): num 1.0, date 1.0, amount 0.88, serial 0.80, cer 0.225 — but p50 1097ms (too many pages probed). v7 (threshold 0.28): num 0.99, date 0.99, amount 0.88, serial 0.80, cer 0.234, wer 0.598, p50 816ms, 57 ppm. Adopted v7 config. Speed recovery vs quality is threshold-tunable; production choice needs per-category validation on real scans. Next: two-column reading order, table structure, skew (small-angle) deskew — skew is NOT covered by 90-degree rotations.
+
+## 2026-12-01 — speed scaling + parallel recognition (v9-v12)
+
+v9 parallel crop recognition (rec intra-op 1 thread, crops parallel; det keeps threads): 659ms, same quality (deterministic per crop).
+v8 column-ordering lesson: naive vertical-gap column split destroys tables (cells look like columns). Guard added: split only when median box width > 45% of column width (prose-like). Tables keep row order. Two-column pages still unsolved — root cause is detection merging text across the column gutter into single wide boxes; layout post-processing cannot split them. Needs detection-level or crop-splitting solution.
+v10 det maxSide 768 (from 960): STRICT WIN — 586ms/78ppm, num 1.0, date 1.0, serial 0.88 (up from 0.80!). Smaller det input reduces box fragmentation.
+v11 det 640: 499ms/101ppm, cer 0.222 — but serial 0.69 (unacceptable for inventory docs). 768 adopted as default (runtime-tunable via --maxside).
+v12 parallel orientation probes: 555ms/79ppm, num 1.0, date 1.0, amount 0.85, serial 0.88, cer 0.227, wer 0.595.
+Remaining quality mass: tables (25pp charsim 0.54-0.60) biggest, two-column (10pp 0.31), skew (10pp 0.35). Next: table structure diagnosis, skew deskew, memory arena tuning (RSS plateau ~660MB unverified).
+
+## 2026-12-01 — row assembly + crop padding (v13/v14)
+
+Root causes found in table diagnosis: (1) cells of the same visual row emitted as separate lines — rows broken; (2) tight DB boxes clip edge glyphs (leading digit lost: 15568 -> 5568). Fixes: AssembleRows joins same-row boxes with spaces (row if vertical-center within 0.55*height); crop padding horizontal only 3px/1px vertical (proportional padding REGRESSED — neighboring cells bleed into crops: num dropped to 0.96, serial 0.81 in v13).
+v14 final: cer 0.228, wer 0.588, p50 544ms, 81ppm, num 1.0, date 1.0, amount 0.87, serial 0.82. Per-category charsim vs v12: act-table +0.036 (0.685), order +0.032, mixed-tech +0.024, two-column +0.037. Serial exact-match noisy (few instances per page). Next: skew deskew (rotated category still 0.35 — small angles not covered by 90-degree probes), two-column detection merging, memory arena.
+
+
+## 2026-12-01 — two-column fixed (v18): CER 0.177
+
+Column root cause finally identified by inspecting raw boxes: detector does NOT merge columns — boxes are cleanly separated, but coverage-based gutter detection was defeated by spanning titles. Fix: left-edge histogram analysis (titles are single votes), separator at end of empty left-edge band, assignment by box left edge. v18: cer 0.177 (from 0.21), wer 0.55, 611ms/93.5ppm, num 1.0, date 1.0, amount 0.88, serial 0.85. SplitAtGutters (v17) neutral but harmless — kept for merged-cell cases. Remaining weak: rotated/skew 0.22 (needs proper deskew), invoice-table 0.53, smallprint 0.67.
+
+
+
+## 2026-12-01 — margin-protected probing (v19): best overall
+
+Parallel probe selection accepted any strictly-better rotation — noise flipped straight low-validity pages (memo 0.9 -> 0.83 regression in v16). Fix: rotation accepted only when score beats rotation-0 by +0.15 margin. v19: cer 0.170, wer 0.545, 571ms/99.8ppm, num 1.0, date 1.0, amount 0.90, serial 0.85 — best on every metric simultaneously. Session progress v3->v19: cer 0.333->0.170, wer 0.866->0.545, num 0.74->1.0, date 0.89->1.0, serial 0.63->0.85, speed 661->571ms. Remaining: invoice-table 0.53, rotated/skew 0.25, smallprint 0.67, two-column 0.46 (improved but imperfect — interleaving inside rows).
+
+
+
+## 2026-12-01 — CRITICAL: GDI+ race silently killed 13% of pages (v21 fix)
+
+Parallel orientation probes cloned Bitmap concurrently — GDI+ throws "Object is currently in use elsewhere", 13/100 pages returned EMPTY with exitcode -1. Metrics were paradoxically flattered: empty output penalizes less in edit-distance than imperfect text. Fix: clones created sequentially before parallel probing. v21: 0 empty pages; per-category strict improvement everywhere: order 0.789->0.932, smallprint 0.673->0.812, rotated 0.220->0.346, two-column 0.458->0.578, memo 0.831->0.900, invoice-table 0.564->0.607, mixed-tech 0.940. num 1.0, date 1.0. Speed 80ppm — true cost of probing now visible (was hidden by crashes). Aggregate cer/wer incomparable across the fix due to the empty-page distortion. LESSON: track error count + per-category charsims, not just aggregate CER/WER.
+
+
+
+## 2026-12-01 — Deskew properly fixed: rotated 0.346 -> 0.910, CER 0.106 (v22)
+
+Root causes of the earlier deskew regression, both fixed: (1) estimator reads inverted sign — validated on synthetic rotations of known angles, correction must apply the estimate itself, not its negation; (2) nearest-neighbor rotation destroyed thin strokes — replaced with bilinear + Parallel.For over rows. Re-enabled at threshold |angle| >= 0.8 deg. v22 full bench: cer=0.106 wer=0.473 p50=581ms ppm=77 num=1.0 date=1.0 amount=0.99 serial=0.83. Categories: rotated 0.910, mixed-tech 0.940, order 0.932, memo 0.900, smallprint 0.810, act-table 0.750, invoice-table 0.607, two-column 0.581. Weakest remaining: two-column and invoice-table.
+
+
+
+## 2026-12-01 — v24: CER 0.098, WER 0.392, 80 ppm. Boundary spaces + en-90k dictionary
+
+1. en.txt replaced: 50k -> 89,762 words from Norvig count_1w (threshold 120k occurrences) — "interleaved" etc now covered.
+2. Insertion-only boundary spaces in RespaceLine: alpha<->digit transitions and letter-punct-letter. CRITICAL refinement after measured regression: the split requires the letter-run to be a known dictionary word of length >= 3, otherwise product codes get destroyed (CF252A -> CF 252 A measured at -0.10 on invoice pages). With the guard: tables recovered to best-ever act-table 0.762, invoice-table 0.614.
+3. Distribution footprint measured honestly: framework-dependent publish 15.8 MB (onnxruntime.dll 14.2 dominates) + models 13.9 MB + wordlists 9.7 MB raw (gzip ratio 0.30 -> ~3 MB compressed) = ~32-39 MB incremental on the existing .NET 8 Hub.AgentTools process. The 89.7 MB self-contained number is irrelevant — runtime is shared with the host.
+4. MEMORY PROBLEM: peak working set 2.65 GB during benchmark — unacceptable. Suspects: onnxruntime arena, per-row tensor allocations in parallel recognition, rotation probe clones. Must fix before integration.
+Categories v24: mixed-tech 0.964, order 0.948, rotated 0.931, memo 0.922, smallprint 0.797, act-table 0.762, invoice-table 0.614, two-column 0.604.
+
+
+
+## 2026-12-01 — Memory investigation + partial fix (v25/v26)
+
+Root cause chain established by measurement: (1) pure onnxruntime inference is innocent — 1500 fixed-shape runs flat at 70 MB, variable shapes stable at 92 MB; (2) the bloat is MANAGED memory — GC.GetGCMemoryInfo shows committed tracks live; .NET GC accumulates garbage to multi-GB when system RAM is plentiful before collecting; LOH fragmentation prevents decommit; (3) GCHeapHardLimit 640MB causes genuine OOM under 4x parallel — in-flight allocations per concurrent page are real. Fixes applied: zero-copy tensor decode (probs/logits ToArray copies eliminated — up to 3.3 MB/page and 0.5 MB/row of LOH churn), custom ArrayPools for page-size arrays (Shared pool drops >1MB arrays!), thread-local grow-only row buffers, row parallelism capped at 3, pool arrays-per-bucket capped at 3. Result under aggressive harness (4 parallel page-tasks x 20 pages): peak halved 3.0->1.55 GB and plateaued. Production profile (sequential pages) ~500-900 MB steady. NOT fully solved but bounded; remaining lever: page-level concurrency limits in the host.
+ALSO FIXED: nondeterministic orientation probing — ConcurrentBag order decided winner by timing; now deterministic max-score probe. Explains v24 vs v25 accuracy drift (cer 0.098 vs 0.104) — 49/100 pages differed run-to-run on rotation margin decisions.
+PDF_LIBS.md: verdict recorded — PDFsharp 6.2.4 (MIT, pin exact version) for create/merge/split/rotate/forms/watermark; qpdf optional repair CLI; MuPDF/iText AGPL rejected.
+
+
+
+## 2026-12-01 — v26 checkpoint + per-page PDF decision logic
+
+v26 full bench (deterministic probing): cer=0.104 wer=0.406 p50=649ms ppm=72.7 num=1.0 date=1.0 amount=0.98 serial=0.82. DEV charsim 0.810 / HOLDOUT 0.770 — generalization confirmed. Categories: mixed-tech 0.965, order 0.948, rotated 0.930, memo 0.922, smallprint 0.797, act-table 0.699, two-column 0.605, invoice-table 0.558. NOTE: v24 cer=0.098 was measured with nondeterministic probing — favorable noise; deterministic reproducible baseline is ~0.10.
+
+PdfPipelineBench: per-page decision matrix implemented and validated end-to-end. Text PDF pages extract in 0-2ms (never OCRed), scans OCRed. Decision inputs: nativeChars, dictionary-validity of native layer (damaged-layer detection), image-coverage fraction. Methods: text-layer / ocr / text-layer+ocr (electronic text + scanned tables). Metadata per page: page number, source, validity, coverage, warnings, OCR line coordinates in render dpi.
+
+REMAINING priorities: (1) invoice-table 0.558 — structural table recognition; (2) two-column 0.605 — residual interleaving; (3) speed vs memory tradeoff of row-parallelism cap (72ppm now vs 80 before); (4) Hub.AgentTools adapter — the integration deliverable; (5) OfficeAgent.NET runtime tests; (6) weak-CPU / cold-start measurements.
+
+
+
+## 2026-12-01 — homoglyph model-codes + len2 revert (v27/v28)
+
+1. FixSerialHomoglyphs extended: tokens where ALL letters are uppercase-homoglyph-set members + digits convert to latin (CF251A restored; KABEL-251 with non-homoglyph letters untouched — verified by direct harness test). Limitation: OCR sometimes emits cyrillic chars OUTSIDE the homoglyph set for latin codes — unconvertible without risky guessing.
+2. len-2 dictionary boundary splits — MEASURED REGRESSION on tables (act-table -0.012, invoice -0.010): autocorrection divergence from ground-truth typography. Reverted to len>=3.

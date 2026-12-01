@@ -1,0 +1,248 @@
+using System.Diagnostics;
+using System.Text;
+using System.Text.Encodings.Web;
+using System.Text.Json;
+using LiteOnnxBench;
+using PDFtoImage;
+using UglyToad.PdfPig;
+
+namespace PdfPipelineBench;
+
+internal static class Program
+{
+    private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web)
+    {
+        WriteIndented = false,
+        Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping
+    };
+
+    public static async Task<int> Main(string[] args)
+    {
+        if (args.Length == 0 || args[0] is "-h" or "--help")
+        {
+            Console.WriteLine("gen-test --out <dir> | run --pdf <file> --models <dir> --out <jsonl> [--dpi 200] [--maxpages N]");
+            return 0;
+        }
+        try
+        {
+            return args[0] switch
+            {
+                "gen-test" => GenTest(args),
+                "run" => await RunPdfAsync(args),
+                _ => throw new ArgumentException($"Unknown command {args[0]}")
+            };
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"ERROR: {ex.GetType().Name}: {ex.Message}");
+            return 2;
+        }
+    }
+
+    // Generate: contract-text.pdf (real text layer) + contract-scan.pdf (image-only pages)
+    private static int GenTest(string[] args)
+    {
+        var outDir = Required(args, "--out");
+        Directory.CreateDirectory(outDir);
+
+        var contractLines = new[]
+        {
+            "ДОГОВОР ПОСТАВКИ № 145/2026",
+            "г. Москва                                                    15 ноября 2026 г.",
+            "",
+            "Общество с ограниченной ответственностью «Вектор», именуемое в дальнейшем",
+            "«Поставщик», в лице генерального директора Иванова И. И., и Общество",
+            "с ограниченной ответственностью «Контур», именуемое «Покупатель», заключили",
+            "настоящий договор о нижеследующем:",
+            "",
+            "1. ПРЕДМЕТ ДОГОВОРА",
+            "1.1. Поставщик обязуется передать в собственность Покупателя оборудование",
+            "и расходные материалы, а Покупатель обязуется принять и оплатить их.",
+            "1.2. Общая сумма договора составляет 245 300,00 руб., включая НДС 20 %.",
+            "1.3. Срок поставки — не позднее 20 рабочих дней с даты подписания договора.",
+            "",
+            "2. ПОРЯДОК РАСЧЕТОВ",
+            "2.1. Оплата производится в течение 10 банковских дней с момента подписания",
+            "акта приема-передачи. Payment reference: CONTRACT-145-RUB.",
+            "2.2. Обязательство считается исполненным с момента зачисления средств.",
+            "",
+            "3. ОТВЕТСТВЕННОСТЬ СТОРОН",
+            "3.1. За нарушение срока поставки Поставщик уплачивает пеню 0,1 % от суммы",
+            "договора за каждый день просрочки, но не более 10 % от общей суммы.",
+            "",
+            "Поставщик: ООО «Вектор»               Покупатель: ООО «Контур»",
+            "_______________/Иванов И. И./          _______________/Петров П. П./"
+        };
+
+        var textPdf = Path.Combine(outDir, "contract-text.pdf");
+        using (var doc = new PdfSharpCore.Pdf.PdfDocument())
+        {
+            var font = new PdfSharpCore.Drawing.XFont("Arial", 11);
+            for (int page = 0; page < 2; page++)
+            {
+                var pg = doc.AddPage();
+                using var g = PdfSharpCore.Drawing.XGraphics.FromPdfPage(pg);
+                double y = 60;
+                foreach (var line in page == 0 ? contractLines : contractLines.Take(12))
+                {
+                    g.DrawString(line, font, PdfSharpCore.Drawing.XBrushes.Black, 60, y);
+                    y += 20;
+                }
+            }
+            doc.Save(textPdf);
+        }
+
+        // scanned: embed corpus page images as image-only PDF
+        var scanPdf = Path.Combine(outDir, "contract-scan.pdf");
+        var imgDir = @"C:\Project\ocr-research-artifacts\corpus-smoke\images";
+        using (var doc = new PdfSharpCore.Pdf.PdfDocument())
+        {
+            foreach (var img in Directory.GetFiles(imgDir, "*.png").Take(2))
+            {
+                var pg = doc.AddPage();
+                using var g = PdfSharpCore.Drawing.XGraphics.FromPdfPage(pg);
+                using var xi = PdfSharpCore.Drawing.XImage.FromFile(img);
+                pg.Width = xi.PixelWidth * 72.0 / 200.0;
+                pg.Height = xi.PixelHeight * 72.0 / 200.0;
+                g.DrawImage(xi, 0, 0, pg.Width.Point, pg.Height.Point);
+            }
+            doc.Save(scanPdf);
+        }
+        Console.WriteLine($"generated: {textPdf}, {scanPdf}");
+        return 0;
+    }
+
+    private static async Task<int> RunPdfAsync(string[] args)
+    {
+        var pdfPath = Path.GetFullPath(Required(args, "--pdf"));
+        var models = Path.GetFullPath(Required(args, "--models"));
+        var outPath = Path.GetFullPath(Required(args, "--out"));
+        var dpi = GetIntArg(args, "--dpi", 200);
+        var maxPages = GetIntArg(args, "--maxpages", 10);
+        Directory.CreateDirectory(Path.GetDirectoryName(outPath)!);
+
+        var wl = GetArg(args, "--wordlists");
+        if (wl.Length > 0 && Directory.Exists(wl) && LiteOcrEngine.RespacerInstance == null)
+            LiteOcrEngine.RespacerInstance = new LiteOnnxBench.WordRespacer(wl);
+        using var engine = new LiteOcrEngine(models, 4, 768);
+        var pdfBytes = File.ReadAllBytes(pdfPath);
+        var base64 = Convert.ToBase64String(pdfBytes);
+        var tmpDir = Path.Combine(Path.GetTempPath(), "pdfpipe");
+        Directory.CreateDirectory(tmpDir);
+
+        await using var output = new StreamWriter(outPath, false, new UTF8Encoding(false));
+        int processed = 0;
+        using (var doc = PdfDocument.Open(pdfBytes))
+        {
+            foreach (var page in doc.GetPages().Take(maxPages))
+            {
+                processed++;
+                var sw = Stopwatch.StartNew();
+                var warnings = new List<string>();
+                var nativeText = page.Text ?? "";
+                var nativeChars = nativeText.Count(char.IsLetterOrDigit);
+
+                // image coverage: fraction of page area covered by embedded images
+                double pageArea = page.Width * page.Height;
+                double imgArea = 0;
+                foreach (var img in page.GetImages())
+                {
+                    try { imgArea += img.Bounds.Width * img.Bounds.Height; } catch { }
+                }
+                double imageCoverage = pageArea > 0 ? Math.Min(1.0, imgArea / pageArea) : 0;
+
+                // validity of the native text layer: damaged/incomplete layers score low
+                double nativeValidity = 1.0;
+                if (nativeChars > 0 && LiteOcrEngine.RespacerInstance != null)
+                {
+                    int total = 0, valid = 0;
+                    foreach (var tok in nativeText.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).Take(300))
+                    {
+                        var alpha = new string(tok.Where(char.IsLetter).ToArray());
+                        if (alpha.Length < 4) continue;
+                        total++;
+                        if (LiteOcrEngine.RespacerInstance.IsKnownWord(alpha.ToLowerInvariant())) valid++;
+                    }
+                    nativeValidity = total == 0 ? 0.5 : (double)valid / total;
+                }
+
+                // per-page decision matrix:
+                //  - enough valid text, no big scans        -> text-layer (never OCR)
+                //  - no/garbled text layer                  -> ocr
+                //  - valid text BUT large embedded scan     -> text-layer+ocr (scanned tables/images)
+                bool hasUsableText = nativeChars > 100 && nativeValidity >= 0.30;
+                bool hasScanRegions = imageCoverage > 0.25;
+                string method, text;
+                List<LiteOnnxBench.OcrLineRecord>? ocrLines = null;
+                if (hasUsableText && !hasScanRegions)
+                {
+                    method = "text-layer";
+                    text = nativeText;
+                }
+                else
+                {
+                    var png = Path.Combine(tmpDir, $"p{page.Number}.png");
+                    Conversion.SavePng(png, base64, page.Number - 1, options: new RenderOptions { Dpi = dpi });
+                    ocrLines = engine.Recognize(png);
+                    var ocrText = string.Join("\n", ocrLines.Select(l => l.Text));
+                    try { File.Delete(png); } catch { }
+                    if (hasUsableText)
+                    {
+                        method = "text-layer+ocr";
+                        text = nativeText + "\n[ocr-scan-regions]\n" + ocrText;
+                        warnings.Add("page has electronic text plus scanned regions (possible scanned tables); both extracted");
+                    }
+                    else
+                    {
+                        method = "ocr";
+                        text = ocrText;
+                        if (nativeChars > 100 && nativeValidity < 0.30)
+                            warnings.Add($"native text layer present but low dictionary-validity {nativeValidity:F2} — damaged/incomplete layer, fell back to OCR");
+                    }
+                }
+                sw.Stop();
+                var rec = new
+                {
+                    pdf = Path.GetFileName(pdfPath),
+                    page = page.Number,
+                    method,
+                    nativeChars,
+                    nativeValidity = Math.Round(nativeValidity, 3),
+                    imageCoverage = Math.Round(imageCoverage, 3),
+                    ocrLineCount = ocrLines?.Count ?? 0,
+                    // coordinates of OCR lines in render-dpi pixels — enough to map back to page space
+                    ocrLines = ocrLines?.Take(100).Select(l => new { l.Text, x = Math.Round(l.X, 1), y = Math.Round(l.Y, 1), w = Math.Round(l.Width, 1), h = Math.Round(l.Height, 1) }).ToArray(),
+                    renderDpi = ocrLines != null ? dpi : 0,
+                    warnings = warnings.ToArray(),
+                    elapsedMs = sw.Elapsed.TotalMilliseconds,
+                    chars = text.Length,
+                    text
+                };
+                await output.WriteLineAsync(JsonSerializer.Serialize(rec, JsonOptions));
+                Console.WriteLine($"page {page.Number}: method={method} chars={text.Length} ms={sw.ElapsedMilliseconds}");
+            }
+        }
+        Console.WriteLine($"done: pages={processed}, out={outPath}");
+        return 0;
+    }
+
+    private static string GetArg(string[] args, string name)
+    {
+        for (var i = 1; i < args.Length - 1; i++)
+            if (string.Equals(args[i], name, StringComparison.OrdinalIgnoreCase)) return args[i + 1];
+        return "";
+    }
+
+    private static int GetIntArg(string[] args, string name, int def)
+    {
+        var v = GetArg(args, name);
+        return int.TryParse(v, out var p) ? p : def;
+    }
+
+    private static string Required(string[] args, string name)
+    {
+        var v = GetArg(args, name);
+        if (string.IsNullOrWhiteSpace(v)) throw new ArgumentException($"Missing {name}");
+        return v;
+    }
+}

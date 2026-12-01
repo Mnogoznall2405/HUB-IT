@@ -1,0 +1,15 @@
+# Generated benchmark inputs/outputs and third-party binaries/models
+artifacts/
+corpus/
+models/
+packages/
+tmp/
+*.onnx
+*.traineddata
+*.nupkg
+
+# .NET build output
+bin/
+obj/
+**/bin/
+**/obj/
