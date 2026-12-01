@@ -132,7 +132,9 @@ public sealed class OpenCodeBrokerSession : IOpenCodeBrokerSession
                 EnvironmentVariables = environment,
                 Limits = new AgentIsolationLimits
                 {
-                    ActiveProcessLimit = 4,
+                    // bun plus the pinned document-MCP child need headroom for transient overlap
+                    // when a pooled MCP connection is restarted after a failure.
+                    ActiveProcessLimit = 8,
                     ProcessMemoryLimitBytes = 1536L * 1024 * 1024,
                     JobMemoryLimitBytes = 2048L * 1024 * 1024,
                     // Agent tasks can legitimately stream and reason for far longer than the
