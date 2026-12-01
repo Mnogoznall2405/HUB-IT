@@ -342,6 +342,84 @@ public sealed class LiteOcrEngine : IDisposable
         return total == 0 ? 0.0 : (double)valid / total;
     }
 
+
+    // detection extracted for adaptive resolution: dense table-like pages re-detect at
+    // higher resolution (measured: invoice-table +0.20 at ms1280, but memo/order regress
+    // when applied indiscriminately). Pooling is self-contained, returned in finally.
+    private List<(float x, float y, float w, float h, float score)> DetectAndExtractRects(
+        byte[] src, int srcW, int srcH, int maxSide)
+    {
+        byte[]? resizedPooled = null;
+        float[]? detPooled = null;
+        try
+        {
+            // --- detection preprocess: resize long side to maxSide, round to 32 ---
+            double scale = (double)maxSide / Math.Max(srcW, srcH);
+            if (scale > 1.0) scale = 1.0;
+            var rsW = Math.Max(32, (int)(Math.Round(srcW * scale / 32.0) * 32));
+            var rsH = Math.Max(32, (int)(Math.Round(srcH * scale / 32.0) * 32));
+            resizedPooled = BytePool.Rent(rsW * rsH * 3);
+            var resized = ResizeBilinear(src, srcW, srcH, rsW, rsH, resizedPooled);
+
+            detPooled = FloatPool.Rent(3 * rsH * rsW);
+            var detData = detPooled;
+            int plane = rsH * rsW;
+            for (int y = 0; y < rsH; y++)
+            for (int x = 0; x < rsW; x++)
+            {
+                int si = (y * rsW + x) * 3;
+                // model trained on BGR order per inference.yml
+                detData[0 * plane + y * rsW + x] = ((resized[si + 2] / 255f) - DetMean[0]) / DetStd[0];      // R? note: normalized per-channel imagenet expects RGB; yml says BGR decode but NormalizeImage order hwc then ToCHW. Use BGR channel order as decoded.
+                detData[1 * plane + y * rsW + x] = ((resized[si + 1] / 255f) - DetMean[1]) / DetStd[1];
+                detData[2 * plane + y * rsW + x] = ((resized[si + 0] / 255f) - DetMean[2]) / DetStd[2];
+            }
+
+            var detTensor = new DenseTensor<float>(new Memory<float>(detData, 0, 3 * rsH * rsW), new[] { 1, 3, rsH, rsW });
+            using var detResults = GuardedInference(() => _det.Run(new[] { NamedOnnxValue.CreateFromTensor(_detInput, detTensor) }));
+            var probTensor = detResults[0].AsTensor<float>();
+            var dims = probTensor.Dimensions.ToArray();
+            int oh = dims[^2], ow = dims[^1];
+            // zero-copy access — ToArray() duplicates ~3 MB/page into LOH churn
+            var probs = ((DenseTensor<float>)probTensor).Buffer.Span;
+
+            // --- binarize + connected components (DB-lite) ---
+            var binary = new bool[oh * ow];
+            for (int i = 0; i < probs.Length; i++) binary[i] = probs[i] > 0.3f;
+            var boxes = ConnectedComponents(binary, ow, oh);
+
+            // scale boxes back to source image coords, expand slightly, merge into lines
+            double sx = (double)srcW / ow;
+            double sy = (double)srcH / oh;
+            var rects = new List<(float x, float y, float w, float h, float score)>();
+            foreach (var b in boxes)
+            {
+                float bx = (float)(b.x0 * sx), by = (float)(b.y0 * sy);
+                float bw = (float)((b.x1 - b.x0 + 1) * sx), bh = (float)((b.y1 - b.y0 + 1) * sy);
+                if (bw < 6 || bh < 6) continue;
+                // drop extreme vertical slivers (table rules/noise), but KEEP narrow text —
+                // single digits (qty columns, row numbers) have aspect ~0.5
+                if (bw / Math.Max(1f, bh) < 0.28f) continue;
+                // expansion approximating unclip for line boxes
+                float padX = bh * 0.5f, padY = bh * 0.20f;
+                bx -= padX; by -= padY; bw += 2 * padX; bh += 2 * padY;
+                bx = Math.Max(0, bx); by = Math.Max(0, by);
+                bw = Math.Min(srcW - bx, bw); bh = Math.Min(srcH - by, bh);
+                rects.Add((bx, by, bw, bh, b.mean));
+            }
+
+            // merge boxes on same line that are close horizontally
+            rects = MergeLineBoxes(rects);
+
+            // split merged-column boxes: a large continuous zero-ink vertical band inside
+            // a wide box means the detector glued separate columns/cells across a gutter
+            rects = SplitAtGutters(rects, src, srcW, srcH);
+            return rects;
+        }
+        finally
+        {
+        }
+    }
+
     private List<OcrLineRecord> RecognizeCore(Bitmap bmp0, RotateFlipType rotation, out double validity, out double appliedSkew)
     {
         using var bmp = new Bitmap(bmp0);
@@ -354,8 +432,7 @@ public sealed class LiteOcrEngine : IDisposable
             throw new InvalidDataException($"image {srcW}x{srcH} exceeds buffer limits");
         int srcLen = (int)srcLenLong;
         var srcPooled = BytePool.Rent(srcLen);
-        byte[]? rotPooled = null, resizedPooled = null;
-        float[]? detPooled = null;
+        byte[]? rotPooled = null;
         List<OcrLineRecord> resultLines;
         try
         {
@@ -371,67 +448,18 @@ public sealed class LiteOcrEngine : IDisposable
             src = RotateBgr(src, srcW, srcH, skew, rotPooled);
         }
 
-        // --- detection preprocess: resize long side to maxSide, round to 32 ---
-        double scale = (double)_maxSide / Math.Max(srcW, srcH);
-        if (scale > 1.0) scale = 1.0;
-        var rsW = Math.Max(32, (int)(Math.Round(srcW * scale / 32.0) * 32));
-        var rsH = Math.Max(32, (int)(Math.Round(srcH * scale / 32.0) * 32));
-        resizedPooled = BytePool.Rent(rsW * rsH * 3);
-        var resized = ResizeBilinear(src, srcW, srcH, rsW, rsH, resizedPooled);
-
-        detPooled = FloatPool.Rent(3 * rsH * rsW);
-        var detData = detPooled;
-        int plane = rsH * rsW;
-        for (int y = 0; y < rsH; y++)
-        for (int x = 0; x < rsW; x++)
+        var rects = DetectAndExtractRects(src, srcW, srcH, _maxSide);
+        // adaptive resolution: dense pages (tables ~43-45 lines vs 9-13 plain, measured)
+        // re-detect at higher resolution — tables need it, plain docs never pay
         {
-            int si = (y * rsW + x) * 3;
-            // model trained on BGR order per inference.yml
-            detData[0 * plane + y * rsW + x] = ((resized[si + 2] / 255f) - DetMean[0]) / DetStd[0];      // R? note: normalized per-channel imagenet expects RGB; yml says BGR decode but NormalizeImage order hwc then ToCHW. Use BGR channel order as decoded.
-            detData[1 * plane + y * rsW + x] = ((resized[si + 1] / 255f) - DetMean[1]) / DetStd[1];
-            detData[2 * plane + y * rsW + x] = ((resized[si + 0] / 255f) - DetMean[2]) / DetStd[2];
+            var probe = new List<(float x, float y, float w, float h, float score)>(rects);
+            probe.Sort((a, b) => a.y.CompareTo(b.y));
+            int lineCount = ReadingOrder(probe).Count;
+            if (lineCount >= 25 && _maxSide < 1280)
+                rects = DetectAndExtractRects(src, srcW, srcH, 1280);
         }
 
-        var detTensor = new DenseTensor<float>(new Memory<float>(detData, 0, 3 * rsH * rsW), new[] { 1, 3, rsH, rsW });
-        using var detResults = GuardedInference(() => _det.Run(new[] { NamedOnnxValue.CreateFromTensor(_detInput, detTensor) }));
-        var probTensor = detResults[0].AsTensor<float>();
-        var dims = probTensor.Dimensions.ToArray();
-        int oh = dims[^2], ow = dims[^1];
-        // zero-copy access — ToArray() duplicates ~3 MB/page into LOH churn
-        var probs = ((DenseTensor<float>)probTensor).Buffer.Span;
-
-        // --- binarize + connected components (DB-lite) ---
-        var binary = new bool[oh * ow];
-        for (int i = 0; i < probs.Length; i++) binary[i] = probs[i] > 0.3f;
-        var boxes = ConnectedComponents(binary, ow, oh);
-
-        // scale boxes back to source image coords, expand slightly, merge into lines
-        double sx = (double)srcW / ow;
-        double sy = (double)srcH / oh;
         var lines = new List<OcrLineRecord>();
-        var rects = new List<(float x, float y, float w, float h, float score)>();
-        foreach (var b in boxes)
-        {
-            float bx = (float)(b.x0 * sx), by = (float)(b.y0 * sy);
-            float bw = (float)((b.x1 - b.x0 + 1) * sx), bh = (float)((b.y1 - b.y0 + 1) * sy);
-            if (bw < 6 || bh < 6) continue;
-            // drop extreme vertical slivers (table rules/noise), but KEEP narrow text —
-            // single digits (qty columns, row numbers) have aspect ~0.5
-            if (bw / Math.Max(1f, bh) < 0.28f) continue;
-            // expansion approximating unclip for line boxes
-            float padX = bh * 0.5f, padY = bh * 0.20f;
-            bx -= padX; by -= padY; bw += 2 * padX; bh += 2 * padY;
-            bx = Math.Max(0, bx); by = Math.Max(0, by);
-            bw = Math.Min(srcW - bx, bw); bh = Math.Min(srcH - by, bh);
-            rects.Add((bx, by, bw, bh, b.mean));
-        }
-
-        // merge boxes on same line that are close horizontally
-        rects = MergeLineBoxes(rects);
-
-        // split merged-column boxes: a large continuous zero-ink vertical band inside
-        // a wide box means the detector glued separate columns/cells across a gutter
-        rects = SplitAtGutters(rects, src, srcW, srcH);
 
         // reading order: cluster by vertical center then x
         rects.Sort((a, b) => a.y.CompareTo(b.y));
@@ -576,8 +604,6 @@ public sealed class LiteOcrEngine : IDisposable
         {
             BytePool.Return(srcPooled);
             if (rotPooled != null) BytePool.Return(rotPooled);
-            if (resizedPooled != null) BytePool.Return(resizedPooled);
-            if (detPooled != null) FloatPool.Return(detPooled);
         }
         return resultLines;
     }

@@ -238,3 +238,23 @@ patch read disposed clone dimensions; fixed (computed from rotation index), veri
 - errors=0/100 across full corpus (disposed-bitmap fix verified);
 - defaults flipped: arena OFF + per-page GC are now default (memory-safe worker config),
   OCR_ENABLE_ARENA=1 / OCR_PAGE_GC=0 opt out.
+
+
+## Stage 4 — adaptive detection resolution (v33, best result)
+
+Evidence chain: ms1280 helped tables (+0.13/+0.20) but hurt memo/order (-0.08) via giant glued
+tokens; root cause one: respacer 60-char bail — raised to 200 (WER 0.362→0.324 even at ms768);
+root cause two: tables need detection resolution plain docs do not. Calibration: table pages
+produce 43-45 lines/page vs 9-13 plain — clean density separation. Adaptive: detect at 768,
+re-detect at 1280 only when ReadingOrder count >= 25.
+
+v33 measured (100 pages, corrected methodology):
+- CER 0.087, WER 0.323 — best ever; numbers 1.0, dates 1.0, amounts 0.988, serials 0.85;
+- act-table 0.62→0.75, invoice-table 0.57→0.76; memo/order/rotated/smallprint EXACTLY flat (+0.000);
+- speed p50 731 ms (faster than v30 baseline), p95 1777 (tables pay double detection);
+- dev/validation CER 0.085/0.086 — no split overfitting.
+
+Architectural finding for stage 5: no read_pages or document-tool contract exists anywhere in
+the integration lineage — adapter is greenfield, must follow OpenCodePipeBroker patterns;
+Hub.AgentIsolation already provides AgentIsolationLimits (memory/process/time) + AppContainer
++ WindowsJobObject — the worker must fit these contracts rather than invent new ones.
