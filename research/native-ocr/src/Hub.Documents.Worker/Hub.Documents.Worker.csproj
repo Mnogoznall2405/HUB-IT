@@ -4,6 +4,7 @@
     <TargetFramework>net8.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
+    <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
     <Description>Isolated OCR/PDF worker process. Designed for broker-controlled isolation: no network, bounded memory, stdin/stdout protocol. Launchable via Hub.AgentIsolation IsolatedProcess with AgentIsolationLimits.</Description>
   </PropertyGroup>
   <ItemGroup>
