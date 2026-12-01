@@ -432,3 +432,31 @@ Exposed by fixed scorer: v15-v20 had 12-13 page ERRORS with coverage 0.87-0.88 â
 failures the old methodology hid. Coverage 1.0 with zero errors only since v21.
 Program-wide honest progression: CER 0.325->0.087 (3.7x), WER 0.864->0.323,
 numbers 0.82->1.00, serials 0.26->0.85 (plateau since v28).
+
+## V4.1 hybrid implementation (HEAD 7573b532, snapshot e3c9651e)
+
+Hub.Documents.Structure library implemented on net8: DocumentStructureAnalyzer
+wrapping vendored EasyOcrSharp PP-StructureV3 (layout + SLANet + reading order),
+TableHtmlMatrix parser, HomoglyphCorrector (mirrors validated python reference â€”
+mixed-script tokens unified toward latin).
+
+End-to-end verification on 26 corpus table pages (net8, StructVerify harness):
+- dim accuracy: 26/26 (Hub v34 own algorithm: 0/26)
+- raw cell positional exact: 0.740; homoglyph-corrected: 0.838
+- p50 5.7s, p95 9.3s per page (structure analysis, no cell re-recognition yet)
+- peak working set 6.0GB over sequential 26-page run; memory profile analysis:
+  pages of same dpi stay flat (no leak), peaks driven by max dpi (600dpi pages
+  push 4.6GB -> 6.3GB). Mitigation path: cap analysis dpi, native arenas retain
+  memory by design. Not a per-page leak.
+- 9 automatic tests (homoglyph corrector, matrix parser) all passing.
+
+Vendored upstream: research/native-ocr/ext/EasyOcrSharp at upstream 6d32e705
+with net8 patches (System.Threading.Lock shim, OrderedDictionary exclusion,
+GetMiniBox overload fix), provenance in ext/EasyOcrSharp/PROVENANCE.md.
+
+Open items for hybrid completion:
+- cell re-recognition via Hub pipeline (corrected 0.838 -> target higher using
+  Hub recognizer on cell crops with dictionary correction)
+- dpi capping experiment for memory
+- offline verification with network blocked, license audit per-file finalization
+- Tesseract structural comparison, PaddleSharp TableRecognizer benchmark

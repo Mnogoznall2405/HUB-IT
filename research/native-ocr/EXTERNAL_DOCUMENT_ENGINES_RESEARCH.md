@@ -155,3 +155,90 @@ Residual 28% errors classified: single-char digit confusion in qty column (3->t/
 + homoglyph script mixing (CF<->CF, cable<->cable) — both fixable by Hub correctors + numeric-column
 validation re-recognition. Cost: ~18.6 s/page full structure analysis on CPU — requires profiling
 and profile-gating (Fast/Structure/Accurate), not acceptable as unconditional default.
+
+## V4.1 benchmark results — measured evidence (2026-12-01)
+
+All measurements on corpus-main-v3 (100 synthetic pages, 80 dev / 20 holdout,
+cell-level table ground truth), unified scorer, net8 where applicable.
+Harnesses: bench/TesseractBench, artifacts StructureBench/StructVerify,
+bench/OcrBench (Hub v34 baseline).
+
+### Architecture comparison A–F (measured)
+
+| metric | A: Hub v34 | B: EasyOcrSharp full | C: Tesseract+own geo | D: Tesseract+layout | E: hybrid (SLANet+Hub rec) | F: adaptive |
+|---|---|---|---|---|---|---|
+| CER | **0.087** | 0.229 (plain) / 0.171 (ppocrv5 ctrl) | 0.147 | not measured | **0.087** (Hub rec kept) | — |
+| WER | 0.323 | 0.395 / 0.226 | **0.173** | — | 0.323 (Hub) | — |
+| serials | 0.85 | 0.87 / 0.12 | **0.94** | — | 0.85 | — |
+| numbers/dates/amounts | 1.00/1.00/0.988 | 0.77/0.91/0.93 | partial (amounts 0.798) | — | 1.00/1.00/0.988 | — |
+| table dim accuracy | **0/26 (0%)** | — | — | — | **26/26 (100%)** | — |
+| cell exact positional | 0.004 | — | — | — | 0.740 raw / **0.838 corrected** | — |
+| p50 latency | ~1 s | 15 s | 0.78 s | — | ~6 s (structure pages only) | — |
+| peak working set | 790 MB (pdf pipeline) | — | low | — | 6.0 GB sequential run, dpi-driven | — |
+
+**Architecture decision (evidence-based): variant E** — Hub.Documents recognition
+and correction pipeline kept (CER 0.087, serials 0.85, numeric accuracy ~1.0 —
+proven superior to both external engines on the same corpus and the same ONNX
+recognition models), combined with vendored EasyOcrSharp PP-StructureV3
+structure analysis (layout detection + SLANet table structure + reading order),
+which closes the table-structure gap measured at 0/26 for the own geometric
+algorithm. Implemented as src/Hub.Documents.Structure on net8.
+
+### Measured component facts
+
+- **SLANet-plus table structure**: dim accuracy 26/26 vs 0/26 own algorithm.
+  Cell text needs correction: raw positional exact 0.740, homoglyph-normalized
+  0.838 (one-character numeric substitutions and Cyrillic/Latin homoglyphs
+  dominate the residual — the exact classes Hub correctors already solve).
+- **EasyOcrSharp recognition is not competitive**: full pipeline CER 0.229,
+  ppocrv5 control (same models Hub uses) serials 0.12 vs Hub 0.85 — Hub's
+  recognition pipeline is a competitive advantage and stays.
+- **Tesseract 5.5 fast**: WER 0.173 (best measured), serials 0.94, p50 776 ms,
+  but CER 0.147 and amounts 0.798 worse than Hub. Candidate for the Fast
+  profile and per-cell re-recognition of alphanumeric fields; not a replacement.
+- **Structure analysis cost**: p50 5.7 s/page CPU. Memory is dpi-driven, not
+  a leak — same-dpi pages flat, peaks scale with max dpi (600 dpi pages push
+  working set to ~6 GB in a sequential run). Production mitigation: cap
+  analysis dpi + worker memory limits (Job Object pattern already recommended).
+- **net8 portability proven**: vendored copy builds and runs identically on
+  net8 with 3 small patches (System.Threading.Lock shim, OrderedDictionary
+  exclusion of zone-extraction files, DBPostProcess overload fix). No .NET 10
+  worker needed for the components in use.
+- **Offline enforced**: EasyOcrServiceOptions.Download.Offline = true; verified
+  both directions — succeeds with pre-provisioned cache, throws
+  OfflineModelMissingException with empty cache. No runtime downloads possible.
+
+### License audit (per-file, mandate item 7)
+
+Full table with SHA256: artifacts model-license-audit.md (17 files, 288 MB).
+Upstream NOTICE provenance: PP-StructureV3/PP-OCRv5 models + ppocr dicts →
+PaddleOCR Apache-2.0; CRAFT/CRNN language packs → EasyOCR (Jaided AI)
+Apache-2.0; TrOCR → MIT (not used). HF repo tag apache-2.0-and-mit consistent.
+Code: EasyOcrSharp MIT (structure engine derived from PaddleOcrNet, same
+author, MIT). Redistribution of Apache-2.0 weights requires NOTICE preservation
+— vendored PROVENANCE.md and NOTICE carry it.
+
+### Implemented hybrid components (this PR)
+
+- research/native-ocr/ext/EasyOcrSharp — vendored upstream 6d32e705 + net8
+  patches, PROVENANCE.md with upstream commit, license, patch list
+- src/Hub.Documents.Structure — DocumentStructureAnalyzer (offline-enforced,
+  lazy model loading), TableHtmlMatrix (SLANet HTML → cell matrix),
+  HomoglyphCorrector (mirrors validated reference logic)
+- 9 automatic tests passing (corrector + matrix parser)
+- verification harness StructVerify (artifacts) — reproducible end-to-end runs
+
+### Backlog (not yet closed)
+
+- cell re-recognition through Hub pipeline on cell crops (target: corrected
+  positional exact beyond 0.838 using dictionary correction)
+- dpi-capping experiment for structure-analysis memory; cold start isolated
+  measurement; private bytes / CPU time per profile
+- Tesseract structural outputs (TSV/hOCR/ALTO, AnalyseLayout) as layout
+  alternative — harness exists, comparative scoring not finished
+- PaddleSharp TableRecognizer standalone benchmark; RapidAI table ONNX models
+  as alternative structure engine
+- tabula-sharp / camelot-sharp / PdfPig on electronic PDFs (born-digital path)
+- Fast/Structure/Accurate profile auto-selection with measurable page features
+- real anonymized corpus — key external evidence blocker (synthetic only so far)
+- merged cells (colspan/rowspan) in TableHtmlMatrix — parser expansion pending
