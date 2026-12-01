@@ -194,6 +194,11 @@ internal static class OpenCodeApiResponseProjection
                 projectedBody = ProjectCatalogBody(kind, projectedBody);
                 projectedMetadata = WithFixedContentLength(metadata, projectedBody.Length);
             }
+            else
+            {
+                projectedBody = CreateSanitizedUpstreamErrorBody(metadata.Status);
+                projectedMetadata = WithSanitizedUpstreamErrorMetadata(metadata, projectedBody.Length);
+            }
 
             responseStart.TrySetResult(projectedMetadata);
             if (projectedBody.Length > 0)
@@ -239,7 +244,13 @@ internal static class OpenCodeApiResponseProjection
         var metadata = await inner.ResponseStart.ConfigureAwait(false);
         if (!IsEventStreamResponse(metadata))
         {
-            return metadata;
+            if (metadata.Status is >= 200 and < 300)
+            {
+                return metadata;
+            }
+
+            var sanitizedBody = CreateSanitizedUpstreamErrorBody(metadata.Status);
+            return WithSanitizedUpstreamErrorMetadata(metadata, sanitizedBody.Length);
         }
 
         return metadata with { Headers = WithoutFramingHeaders(metadata.Headers, stripTransferEncoding: true) };
@@ -257,9 +268,23 @@ internal static class OpenCodeApiResponseProjection
             var metadata = await inner.ResponseStart.WaitAsync(cancellation.Token).ConfigureAwait(false);
             if (!IsEventStreamResponse(metadata))
             {
-                await foreach (var chunk in inner.Body.ReadAllAsync(cancellation.Token).ConfigureAwait(false))
+                if (metadata.Status is >= 200 and < 300)
                 {
-                    await output.Writer.WriteAsync(chunk, cancellation.Token).ConfigureAwait(false);
+                    await foreach (var chunk in inner.Body.ReadAllAsync(cancellation.Token).ConfigureAwait(false))
+                    {
+                        await output.Writer.WriteAsync(chunk, cancellation.Token).ConfigureAwait(false);
+                    }
+                }
+                else
+                {
+                    // Error bodies are upstream-controlled implementation details. Return the
+                    // host-generated shape and drain the original bytes without forwarding them.
+                    var sanitizedBody = CreateSanitizedUpstreamErrorBody(metadata.Status);
+                    await output.Writer.WriteAsync(sanitizedBody, cancellation.Token).ConfigureAwait(false);
+                    await foreach (var chunk in inner.Body.ReadAllAsync(cancellation.Token).ConfigureAwait(false))
+                    {
+                        _ = chunk;
+                    }
                 }
             }
             else
@@ -420,6 +445,55 @@ internal static class OpenCodeApiResponseProjection
         return metadata with { Headers = headers };
     }
 
+    private static byte[] CreateSanitizedUpstreamErrorBody(int status)
+    {
+        using var output = new MemoryStream();
+        using (var writer = new Utf8JsonWriter(output))
+        {
+            writer.WriteStartObject();
+            writer.WriteNumber("status", status);
+            writer.WriteString("message", "The upstream OpenCode request failed.");
+            writer.WriteEndObject();
+        }
+
+        return output.ToArray();
+    }
+
+    private static OpenCodeApiResponseMetadata WithSanitizedUpstreamErrorMetadata(
+        OpenCodeApiResponseMetadata metadata,
+        int contentLength)
+    {
+        return metadata with
+        {
+            StatusText = SanitizedStatusText(metadata.Status),
+            Headers =
+            [
+                new KeyValuePair<string, string>("content-type", "application/json"),
+                new KeyValuePair<string, string>("content-length", contentLength.ToString(CultureInfo.InvariantCulture)),
+            ],
+        };
+    }
+
+    private static string SanitizedStatusText(int status)
+    {
+        return status switch
+        {
+            400 => "Bad Request",
+            401 => "Unauthorized",
+            403 => "Forbidden",
+            404 => "Not Found",
+            405 => "Method Not Allowed",
+            408 => "Request Timeout",
+            409 => "Conflict",
+            429 => "Too Many Requests",
+            500 => "Internal Server Error",
+            502 => "Bad Gateway",
+            503 => "Service Unavailable",
+            504 => "Gateway Timeout",
+            _ => "Upstream error",
+        };
+    }
+
     private static List<KeyValuePair<string, string>> WithoutFramingHeaders(
         IReadOnlyList<KeyValuePair<string, string>> headers,
         bool stripTransferEncoding)
@@ -557,27 +631,125 @@ internal static class OpenCodeApiResponseProjection
         }
 
         WriteOptionalString(model, writer, "package");
-        WriteRequiredObject(model, writer, "capabilities");
+        WriteProjectedCapabilities(model, writer);
         WriteProjectedVariants(model, writer);
-        if (model.TryGetProperty("experimental", out var experimental))
-        {
-            RequireKind(experimental, JsonValueKind.Object, "Model experimental data");
-            if (experimental.TryGetProperty("speed", out var speed))
-            {
-                RequireKind(speed, JsonValueKind.Object, "Model speed data");
-                writer.WritePropertyName("experimental");
-                writer.WriteStartObject();
-                writer.WritePropertyName("speed");
-                speed.WriteTo(writer);
-                writer.WriteEndObject();
-            }
-        }
-
-        WriteRequiredObject(model, writer, "time");
-        WriteRequiredArray(model, writer, "cost");
+        WriteProjectedExperimental(model, writer);
+        WriteProjectedTime(model, writer);
+        WriteProjectedCost(model, writer);
         WriteRequiredString(model, writer, "status");
         WriteRequiredBoolean(model, writer, "enabled");
-        WriteRequiredObject(model, writer, "limit");
+        WriteProjectedLimit(model, writer);
+        writer.WriteEndObject();
+    }
+
+    private static void WriteProjectedCapabilities(JsonElement model, Utf8JsonWriter writer)
+    {
+        if (!model.TryGetProperty("capabilities", out var capabilities) || capabilities.ValueKind != JsonValueKind.Object)
+        {
+            throw InvalidCatalogResponse("A catalog entry must contain the object field 'capabilities'.");
+        }
+
+        writer.WritePropertyName("capabilities");
+        writer.WriteStartObject();
+        WriteRequiredBoolean(capabilities, writer, "tools");
+        WriteOptionalStringArray(capabilities, writer, "freeform");
+        WriteRequiredStringArray(capabilities, writer, "input");
+        WriteRequiredStringArray(capabilities, writer, "output");
+        WriteOptionalBoolean(capabilities, writer, "temperature");
+        writer.WriteEndObject();
+    }
+
+    private static void WriteProjectedExperimental(JsonElement model, Utf8JsonWriter writer)
+    {
+        if (!model.TryGetProperty("experimental", out var experimental))
+        {
+            return;
+        }
+
+        RequireKind(experimental, JsonValueKind.Object, "Model experimental data");
+        if (!experimental.TryGetProperty("speed", out var speed))
+        {
+            return;
+        }
+
+        RequireKind(speed, JsonValueKind.Object, "Model speed data");
+        writer.WritePropertyName("experimental");
+        writer.WriteStartObject();
+        writer.WritePropertyName("speed");
+        writer.WriteStartObject();
+        WriteRequiredString(speed, writer, "base");
+        WriteRequiredString(speed, writer, "id");
+        WriteRequiredBoolean(speed, writer, "faster");
+        writer.WriteEndObject();
+        writer.WriteEndObject();
+    }
+
+    private static void WriteProjectedTime(JsonElement model, Utf8JsonWriter writer)
+    {
+        if (!model.TryGetProperty("time", out var time) || time.ValueKind != JsonValueKind.Object)
+        {
+            throw InvalidCatalogResponse("A catalog entry must contain the object field 'time'.");
+        }
+
+        writer.WritePropertyName("time");
+        writer.WriteStartObject();
+        WriteRequiredNumber(time, writer, "released");
+        writer.WriteEndObject();
+    }
+
+    private static void WriteProjectedCost(JsonElement model, Utf8JsonWriter writer)
+    {
+        if (!model.TryGetProperty("cost", out var cost) || cost.ValueKind != JsonValueKind.Array)
+        {
+            throw InvalidCatalogResponse("A catalog entry must contain the array field 'cost'.");
+        }
+
+        writer.WritePropertyName("cost");
+        writer.WriteStartArray();
+        foreach (var entry in cost.EnumerateArray())
+        {
+            RequireKind(entry, JsonValueKind.Object, "A model cost entry");
+            writer.WriteStartObject();
+            if (entry.TryGetProperty("tier", out var tier))
+            {
+                RequireKind(tier, JsonValueKind.Object, "A model cost tier");
+                writer.WritePropertyName("tier");
+                writer.WriteStartObject();
+                WriteRequiredString(tier, writer, "type");
+                WriteRequiredInteger(tier, writer, "size");
+                writer.WriteEndObject();
+            }
+
+            WriteRequiredNumber(entry, writer, "input");
+            WriteRequiredNumber(entry, writer, "output");
+            if (!entry.TryGetProperty("cache", out var cache) || cache.ValueKind != JsonValueKind.Object)
+            {
+                throw InvalidCatalogResponse("A model cost entry must contain the object field 'cache'.");
+            }
+
+            writer.WritePropertyName("cache");
+            writer.WriteStartObject();
+            WriteRequiredNumber(cache, writer, "read");
+            WriteRequiredNumber(cache, writer, "write");
+            writer.WriteEndObject();
+            writer.WriteEndObject();
+        }
+
+        writer.WriteEndArray();
+    }
+
+    private static void WriteProjectedLimit(JsonElement model, Utf8JsonWriter writer)
+    {
+        if (!model.TryGetProperty("limit", out var limit) || limit.ValueKind != JsonValueKind.Object)
+        {
+            throw InvalidCatalogResponse("A catalog entry must contain the object field 'limit'.");
+        }
+
+        writer.WritePropertyName("limit");
+        writer.WriteStartObject();
+        WriteRequiredInteger(limit, writer, "context");
+        WriteOptionalInteger(limit, writer, "input");
+        WriteRequiredInteger(limit, writer, "output");
         writer.WriteEndObject();
     }
 
@@ -678,18 +850,47 @@ internal static class OpenCodeApiResponseProjection
         value.WriteTo(writer);
     }
 
-    private static void WriteRequiredObject(JsonElement source, Utf8JsonWriter writer, string propertyName)
+    private static void WriteRequiredNumber(JsonElement source, Utf8JsonWriter writer, string propertyName)
     {
-        if (!source.TryGetProperty(propertyName, out var value) || value.ValueKind != JsonValueKind.Object)
+        if (!source.TryGetProperty(propertyName, out var value) || value.ValueKind != JsonValueKind.Number)
         {
-            throw InvalidCatalogResponse($"A catalog entry must contain the object field '{propertyName}'.");
+            throw InvalidCatalogResponse($"A catalog entry must contain the numeric field '{propertyName}'.");
         }
 
         writer.WritePropertyName(propertyName);
         value.WriteTo(writer);
     }
 
-    private static void WriteRequiredArray(JsonElement source, Utf8JsonWriter writer, string propertyName)
+    private static void WriteRequiredInteger(JsonElement source, Utf8JsonWriter writer, string propertyName)
+    {
+        if (!source.TryGetProperty(propertyName, out var value)
+            || value.ValueKind != JsonValueKind.Number
+            || !value.TryGetInt64(out _))
+        {
+            throw InvalidCatalogResponse($"A catalog entry must contain the integer field '{propertyName}'.");
+        }
+
+        writer.WritePropertyName(propertyName);
+        value.WriteTo(writer);
+    }
+
+    private static void WriteOptionalInteger(JsonElement source, Utf8JsonWriter writer, string propertyName)
+    {
+        if (!source.TryGetProperty(propertyName, out var value))
+        {
+            return;
+        }
+
+        if (value.ValueKind != JsonValueKind.Number || !value.TryGetInt64(out _))
+        {
+            throw InvalidCatalogResponse($"Catalog field '{propertyName}' has an invalid JSON shape.");
+        }
+
+        writer.WritePropertyName(propertyName);
+        value.WriteTo(writer);
+    }
+
+    private static void WriteRequiredStringArray(JsonElement source, Utf8JsonWriter writer, string propertyName)
     {
         if (!source.TryGetProperty(propertyName, out var value) || value.ValueKind != JsonValueKind.Array)
         {
@@ -697,7 +898,39 @@ internal static class OpenCodeApiResponseProjection
         }
 
         writer.WritePropertyName(propertyName);
-        value.WriteTo(writer);
+        WriteStringArray(value, writer, propertyName);
+    }
+
+    private static void WriteOptionalStringArray(JsonElement source, Utf8JsonWriter writer, string propertyName)
+    {
+        if (!source.TryGetProperty(propertyName, out var value))
+        {
+            return;
+        }
+
+        if (value.ValueKind != JsonValueKind.Array)
+        {
+            throw InvalidCatalogResponse($"Catalog field '{propertyName}' has an invalid JSON shape.");
+        }
+
+        writer.WritePropertyName(propertyName);
+        WriteStringArray(value, writer, propertyName);
+    }
+
+    private static void WriteStringArray(JsonElement value, Utf8JsonWriter writer, string propertyName)
+    {
+        writer.WriteStartArray();
+        foreach (var item in value.EnumerateArray())
+        {
+            if (item.ValueKind != JsonValueKind.String)
+            {
+                throw InvalidCatalogResponse($"Catalog array field '{propertyName}' must contain only strings.");
+            }
+
+            item.WriteTo(writer);
+        }
+
+        writer.WriteEndArray();
     }
 
     private static void WriteRequiredBoolean(JsonElement source, Utf8JsonWriter writer, string propertyName)
@@ -706,6 +939,22 @@ internal static class OpenCodeApiResponseProjection
             || value.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
         {
             throw InvalidCatalogResponse($"A catalog entry must contain the boolean field '{propertyName}'.");
+        }
+
+        writer.WritePropertyName(propertyName);
+        value.WriteTo(writer);
+    }
+
+    private static void WriteOptionalBoolean(JsonElement source, Utf8JsonWriter writer, string propertyName)
+    {
+        if (!source.TryGetProperty(propertyName, out var value))
+        {
+            return;
+        }
+
+        if (value.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+        {
+            throw InvalidCatalogResponse($"Catalog field '{propertyName}' has an invalid JSON shape.");
         }
 
         writer.WritePropertyName(propertyName);

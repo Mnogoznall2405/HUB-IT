@@ -72,6 +72,11 @@ MCP_SERVER_TITLE = "HUB Assistant Corporate Tools"
 MCP_SERVER_VERSION = "0.1.0"
 MCP_PROTOCOL_VERSION_DEFAULT = "2025-06-18"
 MCP_MAX_MESSAGE_BYTES = 256 * 1024
+MCP_MAX_BATCH_MESSAGES = 8
+# Symmetric with the inbound message budget. The aggregate is measured over the
+# serialized MCP CallToolResult objects in one HTTP request, before they can be
+# amplified by batching or duplicated into structuredContent.
+MCP_MAX_TOOL_OUTPUT_BYTES = 256 * 1024
 MCP_INSTRUCTIONS = (
     "Corporate read-only tools of the HUB portal for the calling user. "
     "Task tools search Hub tasks (status: new, in_progress, review, done; "
@@ -84,6 +89,8 @@ _JSONRPC_INVALID_REQUEST = -32600
 _JSONRPC_METHOD_NOT_FOUND = -32601
 _JSONRPC_INVALID_PARAMS = -32602
 _JSONRPC_INTERNAL_ERROR = -32603
+# Implementation-defined server error (JSON-RPC reserves -32000..-32099).
+_JSONRPC_TOOL_OUTPUT_LIMIT = -32000
 
 _LEGACY_VERSION_RE = re.compile(r"^202[45]-\d{2}-\d{2}$")
 
@@ -251,11 +258,29 @@ def _jsonrpc_error(msg_id: Any, code: int, message: str, data: Any = None) -> di
     return {"jsonrpc": "2.0", "id": msg_id, "error": error}
 
 
+def _serialized_json_bytes(value: Any) -> int:
+    """UTF-8 size of the compact JSON shape returned by JSONResponse."""
+    return len(json.dumps(value, ensure_ascii=False, default=str, separators=(",", ":")).encode("utf-8"))
+
+
+def _tool_output_limit_error(msg_id: Any) -> dict[str, Any]:
+    return _jsonrpc_error(
+        msg_id,
+        _JSONRPC_TOOL_OUTPUT_LIMIT,
+        "Tool output limit exceeded",
+        {"limitBytes": MCP_MAX_TOOL_OUTPUT_BYTES},
+    )
+
+
 class _JsonRpcFailure(Exception):
     def __init__(self, code: int, message: str) -> None:
         super().__init__(message)
         self.code = code
         self.message = message
+
+
+class _ToolOutputLimitExceeded(Exception):
+    pass
 
 
 def _tool_error_result(text: str) -> dict[str, Any]:
@@ -342,6 +367,8 @@ def _execute_tool_call(
             call_result["structuredContent"] = json.loads(json.dumps(payload, default=str))
         except (TypeError, ValueError):
             pass
+    if _serialized_json_bytes(call_result) > MCP_MAX_TOOL_OUTPUT_BYTES:
+        raise _ToolOutputLimitExceeded
     return call_result
 
 
@@ -396,6 +423,8 @@ def _handle_tools_call(
         )
     except AiToolValidationError as exc:
         raise _JsonRpcFailure(_JSONRPC_INVALID_PARAMS, str(exc)) from exc
+    except _ToolOutputLimitExceeded as exc:
+        raise _JsonRpcFailure(_JSONRPC_TOOL_OUTPUT_LIMIT, "Tool output limit exceeded") from exc
     except PermissionError as exc:
         return _tool_error_result(str(exc) or "Нет доступа к данным.")
     except Exception:
@@ -535,15 +564,55 @@ async def assistant_mcp_post(
             _jsonrpc_error(None, _JSONRPC_INVALID_REQUEST, "Invalid request"),
             status_code=status.HTTP_400_BAD_REQUEST,
         )
-    responses = []
-    for message in messages:
-        response_object = await run_in_threadpool(
-            _process_message,
-            message,
-            claims=claims,
-            user=user,
-            user_payload=user_payload,
+    if len(messages) > MCP_MAX_BATCH_MESSAGES:
+        return JSONResponse(
+            _jsonrpc_error(
+                None,
+                _JSONRPC_INVALID_REQUEST,
+                f"Batch size exceeds the limit of {MCP_MAX_BATCH_MESSAGES} messages",
+            ),
+            status_code=status.HTTP_400_BAD_REQUEST,
         )
+
+    responses = []
+    tool_output_bytes = 0
+    tool_output_limit_exceeded = False
+    for message in messages:
+        is_tool_call = (
+            isinstance(message, dict)
+            and message.get("method") == "tools/call"
+            and "id" in message
+        )
+        if is_tool_call and tool_output_limit_exceeded:
+            # Do not amplify one HTTP request into further database-backed tool
+            # executions after the aggregate output budget has been exhausted.
+            response_object = _tool_output_limit_error(message.get("id"))
+        else:
+            response_object = await run_in_threadpool(
+                _process_message,
+                message,
+                claims=claims,
+                user=user,
+                user_payload=user_payload,
+            )
+
+        if is_tool_call and response_object is not None:
+            error = response_object.get("error") if isinstance(response_object, dict) else None
+            if isinstance(error, dict) and error.get("code") == _JSONRPC_TOOL_OUTPUT_LIMIT:
+                tool_output_limit_exceeded = True
+            elif isinstance(response_object, dict) and "result" in response_object:
+                result_bytes = _serialized_json_bytes(response_object["result"])
+                if tool_output_bytes + result_bytes > MCP_MAX_TOOL_OUTPUT_BYTES:
+                    tool_output_limit_exceeded = True
+                    response_object = _tool_output_limit_error(message.get("id"))
+                    logger.warning(
+                        "assistant_mcp_tool_output_limit user_id=%s limit_bytes=%s",
+                        int(claims.user_id),
+                        MCP_MAX_TOOL_OUTPUT_BYTES,
+                    )
+                else:
+                    tool_output_bytes += result_bytes
+
         if response_object is not None:
             responses.append(response_object)
 

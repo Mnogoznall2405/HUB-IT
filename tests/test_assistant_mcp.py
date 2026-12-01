@@ -38,6 +38,7 @@ os.environ.setdefault("APP_ENV", "development")
 os.environ.setdefault("ENVIRONMENT", "development")
 
 import backend.api.deps as deps  # noqa: E402
+import backend.assistant_gateway.mcp as assistant_mcp  # noqa: E402
 from backend.assistant_gateway.grants import issue_assistant_grant  # noqa: E402
 from backend.assistant_gateway.mcp import MCP_EXPOSED_TOOL_IDS, mcp_tool_name  # noqa: E402
 from backend.assistant_gateway.mcp import router as assistant_mcp_router  # noqa: E402
@@ -601,6 +602,44 @@ def test_batch_messages_are_processed(mcp_runtime) -> None:
     assert by_id["b"]["result"] == {}
 
 
+def test_batch_at_message_cap_is_processed(mcp_runtime) -> None:
+    grant = _grant(mcp_runtime)
+    batch = [_jsonrpc("ping", msg_id=index) for index in range(assistant_mcp.MCP_MAX_BATCH_MESSAGES)]
+    response = mcp_runtime.client.post(MCP_PATH, json=batch, headers=_mcp_headers(grant))
+    assert response.status_code == 200
+    results = response.json()
+    assert isinstance(results, list)
+    assert len(results) == assistant_mcp.MCP_MAX_BATCH_MESSAGES
+    assert all(item["result"] == {} for item in results)
+
+
+def test_batch_over_message_cap_is_rejected_before_tool_execution(mcp_runtime, monkeypatch) -> None:
+    calls = []
+
+    def fake_execute_tool_call(**kwargs):
+        calls.append(kwargs["tool_id"])
+        return {"content": [{"type": "text", "text": "{\"ok\":true}"}], "isError": False}
+
+    monkeypatch.setattr(assistant_mcp, "_execute_tool_call", fake_execute_tool_call)
+    grant = _grant(mcp_runtime)
+    batch = [
+        _jsonrpc(
+            "tools/call",
+            {"name": "hub_office_tasks_search", "arguments": {"limit": 1}},
+            msg_id=index,
+        )
+        for index in range(assistant_mcp.MCP_MAX_BATCH_MESSAGES + 1)
+    ]
+
+    response = mcp_runtime.client.post(MCP_PATH, json=batch, headers=_mcp_headers(grant))
+
+    assert response.status_code == 400
+    body = response.json()
+    assert body["error"]["code"] == -32600
+    assert str(assistant_mcp.MCP_MAX_BATCH_MESSAGES) in body["error"]["message"]
+    assert calls == []
+
+
 def test_batch_of_notifications_only_returns_202(mcp_runtime) -> None:
     grant = _grant(mcp_runtime)
     batch = [
@@ -609,6 +648,65 @@ def test_batch_of_notifications_only_returns_202(mcp_runtime) -> None:
     ]
     response = mcp_runtime.client.post(MCP_PATH, json=batch, headers=_mcp_headers(grant))
     assert response.status_code == 202
+
+
+def test_batch_aggregate_tool_output_limit_stops_further_tool_execution(mcp_runtime, monkeypatch) -> None:
+    monkeypatch.setattr(assistant_mcp, "MCP_MAX_TOOL_OUTPUT_BYTES", 500)
+    calls = []
+    large_text = "x" * 300
+
+    def fake_execute_tool_call(**kwargs):
+        calls.append(kwargs["tool_id"])
+        return {"content": [{"type": "text", "text": large_text}], "isError": False}
+
+    monkeypatch.setattr(assistant_mcp, "_execute_tool_call", fake_execute_tool_call)
+    grant = _grant(mcp_runtime)
+    batch = [
+        _jsonrpc(
+            "tools/call",
+            {"name": "hub_office_tasks_search", "arguments": {"limit": 1}},
+            msg_id=f"call-{index}",
+        )
+        for index in range(3)
+    ]
+
+    response = mcp_runtime.client.post(MCP_PATH, json=batch, headers=_mcp_headers(grant))
+
+    assert response.status_code == 200
+    results = response.json()
+    assert isinstance(results, list)
+    by_id = {item["id"]: item for item in results}
+    assert by_id["call-0"]["result"]["content"][0]["text"] == large_text
+    assert by_id["call-1"]["error"]["code"] == -32000
+    assert by_id["call-2"]["error"]["code"] == -32000
+    assert "Tool output limit exceeded" in by_id["call-1"]["error"]["message"]
+    # The second call is the one that reveals the aggregate overflow; the third
+    # must never reach the registry.
+    assert len(calls) == 2
+
+
+def test_single_oversized_tool_output_returns_jsonrpc_error(mcp_runtime, monkeypatch) -> None:
+    monkeypatch.setattr(assistant_mcp, "MCP_MAX_TOOL_OUTPUT_BYTES", 500)
+    calls = []
+
+    def fake_execute_tool_call(**kwargs):
+        calls.append(kwargs["tool_id"])
+        return {"content": [{"type": "text", "text": "x" * 450}], "isError": False}
+
+    monkeypatch.setattr(assistant_mcp, "_execute_tool_call", fake_execute_tool_call)
+    grant = _grant(mcp_runtime)
+    response = _call(
+        mcp_runtime,
+        grant,
+        _jsonrpc("tools/call", {"name": "hub_office_tasks_search", "arguments": {"limit": 1}}),
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["error"]["code"] == -32000
+    assert "Tool output limit exceeded" in body["error"]["message"]
+    assert "x" * 450 not in response.text
+    assert len(calls) == 1
 
 
 def test_malformed_json_returns_parse_error(mcp_runtime) -> None:

@@ -168,6 +168,119 @@ public sealed class OpenCodeApiResponseProjectionTests
     }
 
     [Fact]
+    public void ModelProjectionDropsUnknownKeysRecursivelyInsideAllowlistedNestedObjects()
+    {
+        const string nestedSecret = "SENTINEL-NESTED-SECRET";
+        var body = Encoding.UTF8.GetBytes("""
+            {
+              "location": { "directory": "C:\\workspace\\project" },
+              "data": [
+                {
+                  "id": "chat",
+                  "modelID": "chat-api",
+                  "providerID": "hub",
+                  "name": "Chat",
+                  "capabilities": {
+                    "tools": true,
+                    "freeform": ["regex"],
+                    "input": ["text"],
+                    "output": ["text"],
+                    "temperature": true,
+                    "apiKey": "SENTINEL-NESTED-SECRET",
+                    "nested": { "secret": "SENTINEL-NESTED-SECRET", "array": [{ "apiKey": "SENTINEL-NESTED-SECRET" }] }
+                  },
+                  "variants": [],
+                  "experimental": {
+                    "speed": {
+                      "base": "chat",
+                      "id": "fast",
+                      "faster": true,
+                      "apiKey": "SENTINEL-NESTED-SECRET",
+                      "nested": [{ "secret": "SENTINEL-NESTED-SECRET" }]
+                    },
+                    "future": { "apiKey": "SENTINEL-NESTED-SECRET" }
+                  },
+                  "time": { "released": 1760000000000, "apiKey": "SENTINEL-NESTED-SECRET" },
+                  "cost": [
+                    {
+                      "tier": { "type": "context", "size": 200000, "apiKey": "SENTINEL-NESTED-SECRET" },
+                      "input": 3,
+                      "output": 15,
+                      "cache": { "read": 0.3, "write": 3.75, "apiKey": "SENTINEL-NESTED-SECRET" },
+                      "apiKey": "SENTINEL-NESTED-SECRET",
+                      "unknownArray": [{ "apiKey": "SENTINEL-NESTED-SECRET" }]
+                    }
+                  ],
+                  "status": "active",
+                  "enabled": true,
+                  "limit": {
+                    "context": 200000,
+                    "input": 64000,
+                    "output": 64000,
+                    "apiKey": "SENTINEL-NESTED-SECRET",
+                    "nested": { "secret": "SENTINEL-NESTED-SECRET" }
+                  }
+                }
+              ]
+            }
+            """);
+
+        var projected = OpenCodeApiResponseProjection.ProjectCatalogBody(OpenCodeCatalogProjectionKind.ModelList, body);
+        var projectedText = Encoding.UTF8.GetString(projected);
+        using var document = JsonDocument.Parse(projected);
+        var model = document.RootElement.GetProperty("data").EnumerateArray().Single();
+        var capabilities = model.GetProperty("capabilities");
+        var speed = model.GetProperty("experimental").GetProperty("speed");
+        var time = model.GetProperty("time");
+        var cost = model.GetProperty("cost")[0];
+        var cache = cost.GetProperty("cache");
+        var tier = cost.GetProperty("tier");
+        var limit = model.GetProperty("limit");
+
+        Assert.Equal(["tools", "freeform", "input", "output", "temperature"], capabilities.EnumerateObject().Select(property => property.Name).ToArray());
+        Assert.Equal(["base", "id", "faster"], speed.EnumerateObject().Select(property => property.Name).ToArray());
+        Assert.Equal(["released"], time.EnumerateObject().Select(property => property.Name).ToArray());
+        Assert.Equal(["tier", "input", "output", "cache"], cost.EnumerateObject().Select(property => property.Name).ToArray());
+        Assert.Equal(["type", "size"], tier.EnumerateObject().Select(property => property.Name).ToArray());
+        Assert.Equal(["read", "write"], cache.EnumerateObject().Select(property => property.Name).ToArray());
+        Assert.Equal(["context", "input", "output"], limit.EnumerateObject().Select(property => property.Name).ToArray());
+        Assert.DoesNotContain(nestedSecret, projectedText, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ModelProjectionFailsClosedWhenAnAllowlistedScalarArrayContainsObjects()
+    {
+        var body = Encoding.UTF8.GetBytes("""
+            {
+              "location": { "directory": "C:\\workspace\\project" },
+              "data": [
+                {
+                  "id": "chat",
+                  "modelID": "chat-api",
+                  "providerID": "hub",
+                  "name": "Chat",
+                  "capabilities": {
+                    "tools": true,
+                    "input": ["text", { "apiKey": "SENTINEL-ARRAY-SECRET" }],
+                    "output": ["text"]
+                  },
+                  "variants": [],
+                  "time": { "released": 0 },
+                  "cost": [],
+                  "status": "active",
+                  "enabled": true,
+                  "limit": { "context": 1000, "output": 100 }
+                }
+              ]
+            }
+            """);
+
+        var failure = Assert.Throws<OpenCodePipeBrokerException>(() =>
+            OpenCodeApiResponseProjection.ProjectCatalogBody(OpenCodeCatalogProjectionKind.ModelList, body));
+        Assert.Equal("projection-invalid-response", failure.Code);
+    }
+
+    [Fact]
     public void ModelDefaultProjectionAppliesTheSameRewriteAndPreservesNull()
     {
         var modelListBody = Encoding.UTF8.GetBytes("""
@@ -507,6 +620,95 @@ public sealed class OpenCodeApiResponseProjectionTests
         await Assert.ThrowsAsync<OpenCodePipeBrokerException>(async () => await decorated.Completion.WaitAsync(TestTimeout));
     }
 
+    [Theory]
+    [InlineData("/api/provider")]
+    [InlineData("/api/model")]
+    [InlineData("/api/model/default")]
+    [InlineData("/api/agent")]
+    public async Task CatalogDecorationSanitizesUpstreamErrorBodiesHeadersAndStatusText(string path)
+    {
+        const string upstreamSecret = "SENTINEL-UPSTREAM-ERROR-SECRET";
+        var inner = new ControlledApiStream();
+        var decorated = OpenCodeApiResponseProjection.Decorate(
+            inner.Stream,
+            new OpenCodeApiRequestMetadata("GET", path, []),
+            CreateOptions(),
+            new OpenCodeSessionFamilyTracker(),
+            createSessionTracking: null);
+        var upstreamBody = Encoding.UTF8.GetBytes(
+            "{\"error\":{\"message\":\"provider failed\",\"internals\":{\"apiKey\":\""
+            + upstreamSecret
+            + "\",\"path\":\"C:\\\\secret\\\\config.json\"}}}");
+        inner.StartResponse(new OpenCodeApiResponseMetadata(
+            502,
+            "Bad Gateway " + upstreamSecret,
+            [
+                new KeyValuePair<string, string>("content-type", "application/json"),
+                new KeyValuePair<string, string>("x-upstream-secret", upstreamSecret),
+                new KeyValuePair<string, string>("content-length", "999999"),
+            ]));
+        inner.Write(upstreamBody[..17]);
+        inner.Write(upstreamBody[17..]);
+        inner.CompleteSuccess();
+
+        var metadata = await decorated.ResponseStart.WaitAsync(TestTimeout);
+        var body = await ReadAllBodyAsync(decorated);
+        await decorated.Completion.WaitAsync(TestTimeout);
+        var bodyText = Encoding.UTF8.GetString(body);
+
+        Assert.Equal(502, metadata.Status);
+        Assert.Equal("Bad Gateway", metadata.StatusText);
+        Assert.Equal(["content-type", "content-length"], metadata.Headers.Select(header => header.Key).ToArray());
+        Assert.Equal(body.Length.ToString(), metadata.Headers.Single(header => header.Key == "content-length").Value);
+        Assert.DoesNotContain(upstreamSecret, metadata.StatusText, StringComparison.Ordinal);
+        Assert.DoesNotContain(metadata.Headers, header => header.Value.Contains(upstreamSecret, StringComparison.Ordinal));
+        Assert.DoesNotContain(upstreamSecret, bodyText, StringComparison.Ordinal);
+        using var document = JsonDocument.Parse(body);
+        Assert.Equal(502, document.RootElement.GetProperty("status").GetInt32());
+        Assert.Equal("The upstream OpenCode request failed.", document.RootElement.GetProperty("message").GetString());
+        Assert.Equal(2, document.RootElement.EnumerateObject().Count());
+    }
+
+    [Fact]
+    public async Task EventStreamDecorationSanitizesNonSuccessResponsesInsteadOfForwardingUpstreamJson()
+    {
+        const string upstreamSecret = "SENTINEL-EVENT-ERROR-SECRET";
+        var inner = new ControlledApiStream();
+        var decorated = OpenCodeApiResponseProjection.Decorate(
+            inner.Stream,
+            new OpenCodeApiRequestMetadata("GET", "/api/event", []),
+            CreateOptions(),
+            new OpenCodeSessionFamilyTracker(),
+            createSessionTracking: null);
+        var upstreamBody = Encoding.UTF8.GetBytes(
+            "{\"type\":\"error\",\"message\":\"event bus failed\",\"apiKey\":\""
+            + upstreamSecret
+            + "\"}");
+        inner.StartResponse(new OpenCodeApiResponseMetadata(
+            500,
+            "Internal Server Error " + upstreamSecret,
+            [
+                new KeyValuePair<string, string>("content-type", "application/json"),
+                new KeyValuePair<string, string>("x-upstream-secret", upstreamSecret),
+            ]));
+        inner.Write(upstreamBody);
+        inner.CompleteSuccess();
+
+        var metadata = await decorated.ResponseStart.WaitAsync(TestTimeout);
+        var body = await ReadAllBodyAsync(decorated);
+        await decorated.Completion.WaitAsync(TestTimeout);
+        var bodyText = Encoding.UTF8.GetString(body);
+
+        Assert.Equal(500, metadata.Status);
+        Assert.Equal("Internal Server Error", metadata.StatusText);
+        Assert.Equal(["content-type", "content-length"], metadata.Headers.Select(header => header.Key).ToArray());
+        Assert.DoesNotContain(upstreamSecret, bodyText, StringComparison.Ordinal);
+        Assert.DoesNotContain(metadata.Headers, header => header.Value.Contains(upstreamSecret, StringComparison.Ordinal));
+        using var document = JsonDocument.Parse(body);
+        Assert.Equal(500, document.RootElement.GetProperty("status").GetInt32());
+        Assert.Equal("The upstream OpenCode request failed.", document.RootElement.GetProperty("message").GetString());
+    }
+
     [Fact]
     public async Task DecoratedStreamCancellationPropagatesToInnerStream()
     {
@@ -540,6 +742,17 @@ public sealed class OpenCodeApiResponseProjectionTests
             "/api/session",
             [new KeyValuePair<string, string>("content-type", "application/json")],
             Encoding.UTF8.GetBytes("{\"id\":\"" + sessionId + "\"}"));
+    }
+
+    private static async Task<byte[]> ReadAllBodyAsync(OpenCodeApiStream stream)
+    {
+        using var output = new MemoryStream();
+        await foreach (var chunk in stream.Body.ReadAllAsync())
+        {
+            output.Write(chunk, 0, chunk.Length);
+        }
+
+        return output.ToArray();
     }
 
     private static async Task<string> ProjectSseAsync(OpenCodeSessionFamilyTracker tracker, params byte[][] chunks)
