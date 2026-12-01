@@ -53,7 +53,7 @@ public sealed class WordRespacer
         if (_cost.ContainsKey(lower)) return token; // already a known word
 
         int n = lower.Length;
-        if (n > 60) return token; // pathological, skip
+        if (n > 200) return token; // pathological, skip — DP is linear, 60 was too low: long glued runs are exactly what needs respacing
         var dp = new double[n + 1];
         var back = new int[n + 1];
         dp[0] = 0;
