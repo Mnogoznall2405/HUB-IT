@@ -267,3 +267,13 @@ cell assignment with coordinate binding. Verified on dev-003 invoice: 13x8 grid,
 properly aligned [1, Кабель, CF251A, cable-1, 2, 1286,00, 2572,00]. Non-table pages correctly
 return null (memo/order/smallprint/two-column/rotated). Known noise: stray single-char cells
 in spurious columns, model codes span column boundary — refinement pending.
+
+
+## Stage 5 started — Hub.Documents.Ocr library extracted
+
+src/Hub.Documents.Ocr: net8.0 classlib (OnnxRuntime 1.24.4, System.Drawing.Common 8.0.10 —
+same pinned versions as bench). LiteOcrEngine, OcrLineRecord, OcrPageTransform, WordRespacer,
+TableExtractor/TableGrid/TableCell moved out of bench harness. Both benches (LiteOnnxBench,
+PdfPipelineBench) reference the library as consumers — no duplication. Verified: library-powered
+bench recognizes 6/6 pages identical output. Remaining: Hub.Documents.Pdf extraction,
+Hub.Documents.Worker skeleton fitted to Hub.AgentIsolation contracts, tests project.
