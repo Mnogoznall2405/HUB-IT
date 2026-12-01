@@ -21,6 +21,12 @@
       "appliesTo": "packages/server/src/pipe-shim.ts",
       "sha256": "F8F0CC7BF1652C47F2A90FA7DC5A3F6323A29B418571B951B66E9D241F779C38",
       "sizeBytes": 47785
+    },
+    {
+      "path": "upstream-patches/v2.4.2/0002-restricted-mcp-spawner.patch",
+      "appliesTo": "packages/server/src/pipe-shim.ts",
+      "sha256": "14D000FBEEAB711C9D69C90ECD29F57E0EFADBBA7A59A5C37B0C8C6CB0052318",
+      "sizeBytes": 10385
     }
   ],
   "pty": {
@@ -45,8 +51,8 @@
     },
     {
       "path": "pipe-shim.js",
-      "sha256": "DF5B25A67B8756B9B1F4E22587847CE7CD3F4714B86AFC7D36A0948267E5C146",
-      "sizeBytes": 18983159
+      "sha256": "A8757FE4866A988B9BBEABE1D68412A4F7C9882B8428690F2C60FBEE44D8D33E",
+      "sizeBytes": 18985069
     },
     {
       "path": "photon_rs_bg-bq08arze.wasm",
@@ -57,6 +63,11 @@
       "path": "node_modules/@opencode/pty-win32-x64/package.json",
       "sha256": "2C2F2FFB2BC9B81E581DB2C1A3B4EE92839660C9BC58EB9998510319BBF62DDA",
       "sizeBytes": 538
+    },
+    {
+      "path": "agent-tools/Hub.AgentTools.exe",
+      "sha256": "60F8CF54A64319776275A314333D6F3593C7DF48D530EAA96597F814C3B1F4D9",
+      "sizeBytes": 41036213
     }
   ]
 }

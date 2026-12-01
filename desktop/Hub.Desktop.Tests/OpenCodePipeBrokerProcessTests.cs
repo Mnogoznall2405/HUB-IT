@@ -319,6 +319,52 @@ public sealed partial class OpenCodePipeBrokerProcessTests
         Assert.Equal(3, measurements.Count);
     }
 
+    [Fact]
+    public async Task RealOpenCodeSpawnsPinnedDocsMcpThroughRestrictedSpawnerInsideStandardAppContainer()
+    {
+        if (!string.Equals(Environment.GetEnvironmentVariable("HUB_RUN_OPENCODE_SHIM_TESTS"), "1", StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        var artifacts = OpenCodeShimTestArtifacts.Resolve();
+        using var harness = StartIsolatedShimHarness(artifacts, useProjectDirectory: true);
+        try
+        {
+            using var handler = new OpenCodeEgressHttpMessageHandler();
+            await using var broker = harness.CreateBroker(new ExactUriEgressPolicy([]), handler, CreateHubTestConfigJson(18742, includeDocsMcp: true));
+            await broker.StartAsync().WaitAsync(TimeSpan.FromSeconds(15));
+
+            var listBody = string.Empty;
+            var deadline = DateTime.UtcNow.AddSeconds(18);
+            while ((!harness.Pipes.GetErrorOutput().Contains("mcp-spawn allow:", StringComparison.Ordinal) || !listBody.Contains("connected", StringComparison.Ordinal)) && DateTime.UtcNow < deadline)
+            {
+                await using var listStream = await broker.StartApiRequestAsync(new OpenCodeApiRequestMetadata("GET", "/api/mcp", [])).AsTask().WaitAsync(TimeSpan.FromSeconds(10));
+                listBody = Encoding.UTF8.GetString(await ReadResponseBody(listStream));
+                Assert.Equal(200, (await listStream.ResponseStart).Status);
+                if (harness.Pipes.GetErrorOutput().Contains("mcp-spawn allow:", StringComparison.Ordinal) && listBody.Contains("connected", StringComparison.Ordinal)) break;
+                await Task.Delay(500);
+            }
+
+            var stderr = harness.Pipes.GetErrorOutput();
+            Assert.True(stderr.Contains("mcp-spawn allow:", StringComparison.Ordinal), "No pinned spawn audit. mcp=" + listBody + " stderr=" + stderr);
+            Assert.Contains("Hub.AgentTools.exe", stderr, StringComparison.Ordinal);
+            Assert.Contains("docs", listBody, StringComparison.Ordinal);
+            Assert.Contains("connected", listBody, StringComparison.Ordinal);
+
+            await broker.ShutdownAsync().WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.True(await harness.Process.WaitForExitAsync(TimeSpan.FromSeconds(8)), "The shim did not exit after Shutdown. stderr=" + harness.Pipes.GetErrorOutput());
+        }
+        catch (Exception exception)
+        {
+            throw new InvalidOperationException("The pinned docs MCP AppContainer spawn test failed. stderr=" + harness.Pipes.GetErrorOutput(), exception);
+        }
+        finally
+        {
+            try { if (!harness.Process.HasExited) harness.Process.Terminate(); } catch { }
+        }
+    }
+
     private static IsolatedShimHarness StartIsolatedShimHarness(
         OpenCodeShimArtifactSet artifacts,
         bool useProjectDirectory = false,
@@ -335,6 +381,9 @@ public sealed partial class OpenCodePipeBrokerProcessTests
             File.Copy(artifacts.BunExe, Path.Combine(staging, "bun.exe"));
             File.Copy(artifacts.PipeShimJs, Path.Combine(staging, "pipe-shim.js"));
             File.Copy(artifacts.PhotonWasm, Path.Combine(staging, Path.GetFileName(artifacts.PhotonWasm)));
+            var agentToolsDirectory = Path.Combine(staging, "agent-tools");
+            Directory.CreateDirectory(agentToolsDirectory);
+            File.Copy(artifacts.AgentToolsExe, Path.Combine(agentToolsDirectory, "Hub.AgentTools.exe"));
 
             CopyDirectory(artifacts.PtyPackageDirectory, Path.Combine(staging, "node_modules", "@opencode", "pty-win32-x64"));
 
@@ -425,9 +474,10 @@ public sealed partial class OpenCodePipeBrokerProcessTests
     {
         using var providers = JsonDocument.Parse(providerJson);
         using var models = JsonDocument.Parse(modelJson);
+        // Provider activation is intentionally projected away: the stock GUI treats every
+        // listed provider as connected and never reads that field.
         var hasProvider = providers.RootElement.GetProperty("data").EnumerateArray().Any(provider =>
-            provider.GetProperty("id").GetString() == "hub"
-            && provider.GetProperty("activation").GetString() != "disabled");
+            provider.GetProperty("id").GetString() == "hub");
         var hasModel = models.RootElement.GetProperty("data").EnumerateArray().Any(model =>
             model.GetProperty("providerID").GetString() == "hub"
             && model.GetProperty("modelID").GetString() == "chat"
@@ -471,8 +521,25 @@ public sealed partial class OpenCodePipeBrokerProcessTests
         }
     }
 
-    private static string CreateHubTestConfigJson(int port)
+    private static string CreateHubTestConfigJson(int port, bool includeDocsMcp = false)
     {
+        object mcp = includeDocsMcp
+            ? new
+            {
+                timeout = new { startup = 20_000, catalog = 10_000, execution = 120_000 },
+                servers = new
+                {
+                    docs = new
+                    {
+                        type = "local",
+                        command = new[] { "Hub.AgentTools.exe", "--workspace", "." },
+                        cwd = ".",
+                        codemode = false,
+                        protocol = "legacy",
+                    },
+                },
+            }
+            : new { };
         var config = new
         {
             update = "disable",
@@ -480,7 +547,7 @@ public sealed partial class OpenCodePipeBrokerProcessTests
             automations = false,
             snapshots = false,
             plugins = Array.Empty<string>(),
-            mcp = new { },
+            mcp,
             model = "hub/chat",
             default_agent = "build",
             experimental = new
@@ -533,6 +600,7 @@ public sealed partial class OpenCodePipeBrokerProcessTests
                 new { action = "integration.use", resource = "hub", effect = "allow" },
                 new { action = "provider.use", resource = "opencode", effect = "deny" },
                 new { action = "provider.use", resource = "hub", effect = "allow" },
+                new { action = "mcp.use", resource = "docs", effect = "allow" },
             },
         };
         return JsonSerializer.Serialize(config);

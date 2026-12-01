@@ -1,6 +1,7 @@
 [CmdletBinding()]
 param(
     [string]$UpstreamRoot = "",
+    [string]$DotnetExe = "C:\Project\dotnet-sdk\dotnet.exe",
     [switch]$SkipDependencyInstall,
     [switch]$AllowDependencyScripts
 )
@@ -198,6 +199,69 @@ function Clear-RuntimeRoot() {
     }
 }
 
+function Publish-AgentToolsPayload() {
+    if (-not (Test-Path -LiteralPath $DotnetExe -PathType Leaf)) {
+        throw "dotnet SDK executable not found: $DotnetExe"
+    }
+
+    $project = Join-Path $repoRoot "desktop\Hub.AgentTools\Hub.AgentTools.csproj"
+    if (-not (Test-Path -LiteralPath $project -PathType Leaf)) {
+        throw "Hub.AgentTools project not found: $project"
+    }
+
+    $publishRoot = Join-Path $buildRoot "agent-tools-publish"
+    if (Test-Path -LiteralPath $publishRoot) { Remove-Item -LiteralPath $publishRoot -Recurse -Force }
+    New-Item -ItemType Directory -Force $publishRoot | Out-Null
+    & $DotnetExe publish $project `
+        --configuration Release `
+        --runtime win-x64 `
+        --self-contained true `
+        --output $publishRoot `
+        --nologo `
+        -p:PublishSingleFile=true `
+        -p:EnableCompressionInSingleFile=true `
+        -p:DebugType=None `
+        -p:DebugSymbols=false | Out-Host
+    if ($LASTEXITCODE -ne 0) { throw "Hub.AgentTools publish failed with exit code $LASTEXITCODE" }
+
+    $published = Join-Path $publishRoot "Hub.AgentTools.exe"
+    if (-not (Test-Path -LiteralPath $published -PathType Leaf)) { throw "Hub.AgentTools publish did not produce $published" }
+    $targetDirectory = Join-Path $runtimeRoot "agent-tools"
+    New-Item -ItemType Directory -Force $targetDirectory | Out-Null
+    Copy-Item -LiteralPath $published -Destination (Join-Path $targetDirectory "Hub.AgentTools.exe") -Force
+    return (Join-Path $targetDirectory "Hub.AgentTools.exe")
+}
+
+function Update-RuntimeManifestEntries([object[]]$Entries) {
+    $json = Read-TextNormalizedLf $manifestPath
+    foreach ($item in $Entries) {
+        $relativePath = [string]$item.RelativePath
+        $filePath = [string]$item.FilePath
+        $sha256 = Get-Sha256Hex $filePath
+        $sizeBytes = [string](Get-Item -LiteralPath $filePath).Length
+        $escapedPath = [regex]::Escape($relativePath)
+        $pattern = '(?ms)(    \{\r?\n      "path": "' + $escapedPath + '",\r?\n      "sha256": ")[0-9A-Fa-f]{64}(",\r?\n      "sizeBytes": )\d+(\r?\n    \})'
+        if ([regex]::IsMatch($json, $pattern)) {
+            $replacement = '${1}' + $sha256 + '${2}' + $sizeBytes + '${3}'
+            $json = [regex]::Replace($json, $pattern, $replacement)
+            continue
+        }
+
+        if ([bool]$item.Required) { throw "Manifest is missing required runtime entry: $relativePath" }
+        $tail = "`n  ]`n}"
+        $insertAt = $json.LastIndexOf($tail, [StringComparison]::Ordinal)
+        if ($insertAt -lt 0) { throw "Manifest runtimeFiles closing shape is not recognized" }
+        $entryText = "    {`n      `"path`": `"$relativePath`",`n      `"sha256`": `"$sha256`",`n      `"sizeBytes`": $sizeBytes`n    }"
+        $json = $json.Substring(0, $insertAt) + ",`n" + $entryText + $json.Substring($insertAt)
+    }
+
+    $current = Read-TextNormalizedLf $manifestPath
+    if ($json -ne $current) {
+        [IO.File]::WriteAllText($manifestPath, $json, [System.Text.UTF8Encoding]::new($false))
+    }
+    $script:manifest = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json
+}
+
 New-Item -ItemType Directory -Force $buildRoot,$runtimeRoot | Out-Null
 
 if ([string]::IsNullOrWhiteSpace($UpstreamRoot)) {
@@ -225,14 +289,13 @@ foreach ($patchInfo in $manifest.patches) {
     $normalizedPatch = Join-Path $buildRoot (([IO.Path]::GetFileNameWithoutExtension($patchInfo.path)) + '.lf.patch')
     Copy-TextNormalizedLf $patch $normalizedPatch
     $target = Join-Path $UpstreamRoot $patchInfo.appliesTo
-    if (Test-Path $target) {
-        git -C $UpstreamRoot apply --reverse --check $normalizedPatch 2>$null | Out-Null
-        if ($LASTEXITCODE -ne 0) { throw "Patch target already exists but does not match the reviewed patch: $target" }
+    git -C $UpstreamRoot apply --check $normalizedPatch 2>$null | Out-Null
+    if ($LASTEXITCODE -eq 0) {
+        git -C $UpstreamRoot apply $normalizedPatch | Out-Host
     }
     else {
-        git -C $UpstreamRoot apply --check $normalizedPatch | Out-Null
-        if ($LASTEXITCODE -ne 0) { throw "Patch does not apply cleanly: $patch" }
-        git -C $UpstreamRoot apply $normalizedPatch | Out-Host
+        git -C $UpstreamRoot apply --reverse --check $normalizedPatch 2>$null | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw "Patch neither applies cleanly nor matches an already-applied state: $patch (primary target $target)" }
     }
 }
 
@@ -285,6 +348,15 @@ New-Item -ItemType Directory -Force $ptyTarget | Out-Null
 # opencode-pty executable is deliberately withheld: shell/PTY routes are outside the broker
 # allowlist and the shim is booted without a local execution plane.
 [IO.File]::Copy((Join-Path $ptySource "package.json"), (Join-Path $ptyTarget "package.json"), $true)
+
+$agentToolsExe = Publish-AgentToolsPayload
+# pipe-shim.js is content-derived from the pinned upstream+patchset and therefore
+# stable for a fixed patchset/build tool, but its bytes still enter the same exact
+# runtime manifest as every other executable payload.
+Update-RuntimeManifestEntries @(
+    [pscustomobject]@{ RelativePath = "agent-tools/Hub.AgentTools.exe"; FilePath = $agentToolsExe; Required = $false },
+    [pscustomobject]@{ RelativePath = "pipe-shim.js"; FilePath = (Join-Path $runtimeRoot "pipe-shim.js"); Required = $true }
+)
 
 Assert-RuntimeTree
 

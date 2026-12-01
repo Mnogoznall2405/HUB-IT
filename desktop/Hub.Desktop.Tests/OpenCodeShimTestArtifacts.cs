@@ -8,7 +8,8 @@ internal sealed record OpenCodeShimArtifactSet(
     string BunExe,
     string PipeShimJs,
     string PhotonWasm,
-    string PtyPackageDirectory);
+    string PtyPackageDirectory,
+    string AgentToolsExe);
 
 internal static class OpenCodeShimTestArtifacts
 {
@@ -45,8 +46,10 @@ internal static class OpenCodeShimTestArtifacts
             Path.Combine(runtimeRoot, "bun.exe"),
             Path.Combine(runtimeRoot, "pipe-shim.js"),
             Path.Combine(runtimeRoot, "photon_rs_bg-bq08arze.wasm"),
-            Path.Combine(runtimeRoot, "node_modules", "@opencode", "pty-win32-x64"));
+            Path.Combine(runtimeRoot, "node_modules", "@opencode", "pty-win32-x64"),
+            Path.Combine(runtimeRoot, "agent-tools", "Hub.AgentTools.exe"));
         AssertRegularDirectory(result.PtyPackageDirectory);
+        if (!File.Exists(result.AgentToolsExe)) throw MissingArtifact(result.AgentToolsExe);
         return result;
     }
 
