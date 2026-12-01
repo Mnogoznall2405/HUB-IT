@@ -713,6 +713,13 @@ OcrBench commands:
             }
         }
 
+        // empty results = failed benchmark run, never a valid summary (V3 methodology)
+        if (results.Count == 0)
+        {
+            Console.Error.WriteLine($"BENCHMARK FAILED: results file {resultsPath} contains no records — the run itself failed, scoring an empty result set as a valid benchmark is forbidden");
+            return 2;
+        }
+
         var rows = new List<object>();
         foreach (var group in results.GroupBy(x => x.Engine))
         {
@@ -724,9 +731,23 @@ OcrBench commands:
                 if (!byImage.TryAdd(r.ImageId, r)) duplicates++;
             }
 
-            // EVERY corpus page is scored: missing results count as total failure
+            // subset-aware scoring: the scored population is restricted to the splits
+            // actually present in the results — an intentional `--split dev` run must not
+            // count holdout pages as failures (V3 methodology). Within the population,
+            // EVERY page is still scored: missing results count as total failure.
+            var resultSplits = byImage.Keys.Select(SplitOf).ToHashSet();
+            bool hasHoldoutResults = resultSplits.Contains("holdout");
+            var population = corpusItems.Values.Where(item =>
+            {
+                var s = SplitOf(item.Id);
+                // holdout items are only in population when the results include holdout pages
+                if (s == "holdout") return hasHoldoutResults;
+                // dev/validation items are in population when results include non-holdout pages
+                return resultSplits.Contains("dev") || resultSplits.Contains("validation");
+            }).ToList();
+            // results whose ids match no corpus item are anomalies — counted, never silently dropped
             var scored = new List<PageScore>();
-            foreach (var item in corpusItems.Values)
+            foreach (var item in population)
             {
                 if (byImage.TryGetValue(item.Id, out var result))
                     scored.Add(ScorePage(item, result));
@@ -778,6 +799,11 @@ OcrBench commands:
         return new
         {
             engine,
+            // corpus caveat: DEV/validation/holdout all come from ONE synthetic generator —
+            // holdout is independent only by split, not by source. No real anonymized corpus
+            // exists yet; treat split gaps as generator-level evidence only.
+            corpusCaveat = "synthetic-single-generator",
+            scoredPopulation = scored.Count,
             pages = scored.Count,
             missing = scored.Count(x => x.Missing),
             errors = scored.Count(x => x.ExitCode != 0 || !string.IsNullOrWhiteSpace(x.Error)),
