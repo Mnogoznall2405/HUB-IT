@@ -30,7 +30,7 @@ public class PipelineBehaviorTests
         // valid document, cancellation mid-flight — the previous test used garbage bytes
         // (parse failure, not cancellation) and asserted ThrowsAny (defect V3.0-6)
         var pdf = GenerateTextPdf(300);
-        var processor = new PdfDocumentProcessor(null!);
+        var processor = new PdfDocumentProcessor((Hub.Documents.Ocr.LiteOcrEngine)null!);
         using var cts = new CancellationTokenSource();
         cts.CancelAfter(TimeSpan.FromMilliseconds(10));
         // must be exactly OperationCanceledException (or subclass), not a wrapped failure
@@ -41,7 +41,7 @@ public class PipelineBehaviorTests
     public void TextLayerPdf_ProcessesWithoutOcr()
     {
         var pdf = GenerateTextPdf(3);
-        var processor = new PdfDocumentProcessor(null!);
+        var processor = new PdfDocumentProcessor((Hub.Documents.Ocr.LiteOcrEngine)null!);
         // text-layer pages never touch the engine — a null engine proves the fast path
         var results = processor.Process(pdf);
         Assert.Equal(3, results.Count);

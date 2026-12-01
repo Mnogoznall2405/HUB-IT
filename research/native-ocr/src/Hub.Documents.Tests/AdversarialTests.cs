@@ -10,7 +10,7 @@ namespace Hub.Documents.Tests;
 public class AdversarialTests
 {
     private static PdfDocumentProcessor Processor(PdfPipelineOptions? options = null) =>
-        new(null!, options ?? new PdfPipelineOptions());
+        new((Hub.Documents.Ocr.LiteOcrEngine)null!, options ?? new PdfPipelineOptions());
 
     [Fact]
     public void OversizedPdf_RejectedBeforeParsing()
