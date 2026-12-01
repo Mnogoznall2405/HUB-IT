@@ -368,3 +368,44 @@ native inference transients. GCConserveMemory=9: endWs 188 vs 542 — major rest
 win, no peak effect; recommended worker environment. Accuracy regression-free: 40/40
 pages byte-identical to pre-change baseline. Recommendation: Job Object limit 768 MB-1 GB
 until tiled detection or smaller-model investigation happens.
+
+
+## 2026-03-13 session 3 — V3.2 table metrics + soak verification
+
+### Cell-level table metrics (new infrastructure)
+
+Corpus generator now emits structured ground truth per table page: tableRows
+(rows x cols cell matrix) + tableColumnFractions (width fractions used for drawing).
+Analyzer table-metrics.py computes: cell exact recall, fragment-tolerant best-CER,
+row coherence (>=80% cells in one extracted row), x-based column assignment
+(upright pages only).
+
+HONEST BASELINE on corpus-main-v3 (100 pages, 26 table pages, 962 truth cells),
+results v34:
+- cell exact recall: 0.723
+- cell mean best-CER: 0.062 fragment-tolerant (content quality GOOD)
+- row coherence: 0.707
+- column assignment x-based: 0.338 (STRUCTURAL WEAKNESS)
+
+Root cause identified by inspection: item-name text with internal spaces
+('CF251A / cable-1') fragments into 3-4 separate 'columns' (c1,c2,c4), inflating
+the grid to 8 cols vs 5 truth — numeric columns shift right and column-index
+matching collapses. Numeric values themselves extract correctly (visible in raw
+cells: qty/price/amount consistently at c5/c6/c7). Non-table header lines also
+enter the grid rows (r1/r2 are document header, not table). Fix direction:
+gap-consistency column detection (structural gaps repeat across rows, intra-cell
+gaps do not) or word-level reassembly inside wide columns.
+
+### Soak tests (worker process, soak-100.pdf = 100 scan pages, 5.9 MB)
+
+- single worker: peak 791 MB, second-half growth -2 MB (NO monotonic growth),
+  113 s elapsed
+- 3 parallel workers: peaks 716/771/766 MB each, second-half growth
+  -117/-98/-184 MB (memory SHRINKS over time — no leak), 155 s each
+- PDF pipeline peak (~790) exceeds bench peak (~560) by ~230 MB: PDF rendering
+  adds in-memory image buffers per page
+- capacity planning data point: 3 concurrent workers ~2.3 GB combined peak
+
+### Commits
+
+- 62569aae local -> 326c4b43 remote snapshot: cell-level ground truth in generator
