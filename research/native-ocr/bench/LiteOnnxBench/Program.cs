@@ -376,7 +376,7 @@ public sealed class LiteOcrEngine : IDisposable
         }
 
         var detTensor = new DenseTensor<float>(new Memory<float>(detData, 0, 3 * rsH * rsW), new[] { 1, 3, rsH, rsW });
-        using var detResults = _det.Run(new[] { NamedOnnxValue.CreateFromTensor(_detInput, detTensor) });
+        using var detResults = GuardedInference(() => _det.Run(new[] { NamedOnnxValue.CreateFromTensor(_detInput, detTensor) }));
         var probTensor = detResults[0].AsTensor<float>();
         var dims = probTensor.Dimensions.ToArray();
         int oh = dims[^2], ow = dims[^1];
@@ -462,7 +462,7 @@ public sealed class LiteOcrEngine : IDisposable
             }
 
             var recTensor = new DenseTensor<float>(new Memory<float>(recData, 0, recLen), new[] { 1, 3, targetH, bucketW });
-            using var recResults = _rec.Run(new[] { NamedOnnxValue.CreateFromTensor(_recInput, recTensor) });
+            using var recResults = GuardedInference(() => _rec.Run(new[] { NamedOnnxValue.CreateFromTensor(_recInput, recTensor) }));
             var outTensor = recResults[0].AsTensor<float>();
             var od = outTensor.Dimensions.ToArray();
             // zero-copy decode — ToArray() duplicates up to 0.5 MB per row into LOH churn
@@ -800,10 +800,30 @@ public sealed class LiteOcrEngine : IDisposable
 
     // large-array pools: ArrayPool.Shared drops arrays >1MB (allocates fresh each rent),
     // which defeats pooling for page-size buffers (11+ MB at 200 dpi)
-    private static readonly System.Buffers.ArrayPool<byte> BytePool =
-        System.Buffers.ArrayPool<byte>.Create(32 * 1024 * 1024, 3);
-    private static readonly System.Buffers.ArrayPool<float> FloatPool =
-        System.Buffers.ArrayPool<float>.Create(16 * 1024 * 1024, 3);
+            // pooled buffers carry sensitive document content — always zero before return
+        // so plaintext never lingers in reused memory (defense for shared-process hosting)
+        private static class BytePool
+    {
+        private static readonly System.Buffers.ArrayPool<byte> Pool = System.Buffers.ArrayPool<byte>.Create(32 * 1024 * 1024, 3);
+        public static byte[] Rent(int len) => Pool.Rent(len);
+        public static void Return(byte[] arr) { Array.Clear(arr, 0, arr.Length); Pool.Return(arr); }
+    }
+    private static class FloatPool
+    {
+        private static readonly System.Buffers.ArrayPool<float> Pool = System.Buffers.ArrayPool<float>.Create(16 * 1024 * 1024, 3);
+        public static float[] Rent(int len) => Pool.Rent(len);
+        public static void Return(float[] arr) { Array.Clear(arr, 0, arr.Length); Pool.Return(arr); }
+    }
+
+    // global limit on concurrent native ONNX inferences across ALL nested parallel loops
+    // (orientation probes x row loops x caller-level page parallelism) — bounds native memory
+    private static readonly System.Threading.SemaphoreSlim GlobalInferenceSlots = new(4, 4);
+    private static T GuardedInference<T>(Func<T> run)
+    {
+        GlobalInferenceSlots.Wait();
+        try { return run(); }
+        finally { GlobalInferenceSlots.Release(); }
+    }
 
     private static byte[] ReadPixels(Bitmap bmp, byte[]? dstBuf = null)
     {

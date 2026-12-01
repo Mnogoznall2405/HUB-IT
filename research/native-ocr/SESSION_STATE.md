@@ -199,3 +199,12 @@ Inverse coordinate transforms: OcrPageTransform (orientation/skew/dims) + Invers
 PdfPipeline emits xPdf/yPdf in PDF points bottom-left origin — verified in-bounds on A4.
 Stage 3 limits: PDF <=100MB, pages hard cap 500, pixel-bomb guard (100MP/600MB RGB),
 int-overflow-safe buffer sizing. Corrupted PDF: clean error, temp cleanup verified on exception.
+
+
+## Stage 3 continued — pool sanitization + global inference limit
+
+Pooled byte/float buffers zeroed on Return (sensitive document content never lingers
+in reused memory). Global SemaphoreSlim(4) bounds concurrent native ONNX inferences
+across all nested parallel loops (probes x rows x pages). Correctness verified:
+identical output chars before/after. Memory impact of global limit NOT yet measured —
+needs sequential 40-page harness run.
