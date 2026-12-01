@@ -119,12 +119,20 @@ public sealed class LiteOcrEngine : IDisposable
             var rotations = new[] { RotateFlipType.Rotate90FlipNone, RotateFlipType.Rotate180FlipNone, RotateFlipType.Rotate270FlipNone };
             var clones = rotations.Select(_ => new Bitmap(bmp)).ToArray();
             var probeResults = new System.Collections.Concurrent.ConcurrentBag<(List<OcrLineRecord> lines, double score, int rot, double skew)>();
-            Parallel.For(0, rotations.Length, pi =>
+            try
             {
-                var lines = RecognizeCore(clones[pi], rotations[pi], out double score, out double probeSkew);
-                probeResults.Add((lines, score, pi, probeSkew));
-            });
-            foreach (var c in clones) c.Dispose();
+                Parallel.For(0, rotations.Length, pi =>
+                {
+                    var lines = RecognizeCore(clones[pi], rotations[pi], out double score, out double probeSkew);
+                    probeResults.Add((lines, score, pi, probeSkew));
+                });
+            }
+            finally
+            {
+                // guaranteed release even if a probe throws — GDI+ clones are large unmanaged
+                // allocations and must never leak on the exception path
+                foreach (var c in clones) c.Dispose();
+            }
             // accept rotation only if clearly better — noise-level score differences
             // must not flip straight pages. Deterministic winner: max score probe, since
             // ConcurrentBag order is timing-dependent (measured nondeterminism across runs)

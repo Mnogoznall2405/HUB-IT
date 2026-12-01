@@ -326,3 +326,18 @@ profile, backward compatibility, open questions. NOT implemented, no production 
 Cold start: ~2.8 s end-to-end per document invocation (dotnet host + model init + 1 page).
 Adversarial tests: 13/13 xunit pass — oversized/corrupted/truncated PDF rejection, temp
 cleanup after failure, cancellation, all validated model-free in CI-compatible form.
+
+
+## V3.0 batch 1 — review-driven corrections
+
+ADAPTER_DESIGN corrected: read_pages EXISTS in base branch (Hub.AgentTools/Documents) with
+workspace authorization, BoundedPdfFilterProvider, fail-closed needs_ocr warning. CCITT scans
+structurally rejected in-proc — isolated worker is the designed OCR path. No new MCP.
+Defects fixed with tests: mixed-PDF duplication (scan-region OCR, 9 dup lines dropped verified
+end-to-end), RawText/CorrectedText plumbed to worker output, size check before ReadAllBytes and
+model load, hard limits clamped against caller/CLI bypass (6 ceilings), cancellation test now
+valid-document + exact OperationCanceledException, four-corner inverse mapping incl 90/270 w/h
+swap + PDF page rotation to user space (3 geometry tests), SHA256 manifest verification before
+load (5 integrity tests), rotation clones try/finally disposal, per-page error isolation with
+IsPartial marking + worker exit code 5 for partial results. PdfPipelineBench rewritten thin
+over production library — duplication eliminated. Tests 25/25 pass.

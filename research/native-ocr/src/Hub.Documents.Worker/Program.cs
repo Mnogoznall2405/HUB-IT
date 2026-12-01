@@ -10,14 +10,17 @@ namespace Hub.Documents.Worker;
 // launch with AgentIsolationLimits (memory/process/time) and no network access.
 //
 // Protocol: single-invocation batch mode.
-//   hub-documents-worker --pdf <path> --models <dir> --out <jsonl> [--dpi 200] [--maxpages N]
+//   hub-documents-worker --pdf <path> --models <dir> --out <jsonl> [--dpi 200] [--maxpages N] [--manifest <path>]
 //   hub-documents-worker --image <path> --models <dir> --out <jsonl>
 //
 // Output: one JSON object per line, page order preserved. All document text is
 // untrusted data — never interpreted, never executed, only serialized.
-// Exit codes: 0 ok, 2 bad args/input, 3 input limits exceeded, 4 processing failure.
+// Exit codes: 0 all pages ok, 2 bad args/input, 3 input limits exceeded,
+//             4 processing failure, 5 partial results (some pages error/skipped).
 internal static class Program
 {
+    private const long HardMaxInputBytes = 100L * 1024 * 1024;
+
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web)
     {
         WriteIndented = false,
@@ -39,6 +42,43 @@ internal static class Program
             var dpi = GetInt(args, "--dpi", 200);
             var maxPages = GetInt(args, "--maxpages", 500);
             var wordlists = GetArg(args, "--wordlists");
+            var manifest = GetArg(args, "--manifest");
+
+            var pdfPath = GetArg(args, "--pdf");
+            var imagePath = GetArg(args, "--image");
+            var inputPath = pdfPath.Length > 0 ? pdfPath : imagePath;
+            if (inputPath.Length == 0)
+            {
+                Console.Error.WriteLine("either --pdf or --image required");
+                return 2;
+            }
+
+            // input size is validated BEFORE reading bytes and BEFORE loading any models
+            // (defect V3.0-3: ReadAllBytes and model load both cost memory proportional to
+            // input size / fixed cost — a hostile oversized input must be rejected first)
+            if (!File.Exists(inputPath))
+            {
+                Console.Error.WriteLine("input file not found");
+                return 2;
+            }
+            var inputSize = new FileInfo(inputPath).Length;
+            if (inputSize > HardMaxInputBytes)
+            {
+                Console.Error.WriteLine($"LIMITS: input file {inputSize / 1024 / 1024} MB exceeds {HardMaxInputBytes / 1024 / 1024} MB hard limit");
+                return 3;
+            }
+
+            // model/dictionary integrity is verified BEFORE loading — a tampered or corrupt
+            // model must never reach the inference session (defect V3.0-8)
+            if (manifest.Length > 0)
+            {
+                var integrity = ModelIntegrity.Verify(manifest, models, wordlists, out var integrityError);
+                if (!integrity)
+                {
+                    Console.Error.WriteLine($"INTEGRITY: {integrityError}");
+                    return 3;
+                }
+            }
 
             if (wordlists.Length > 0 && Directory.Exists(wordlists) && LiteOcrEngine.RespacerInstance == null)
                 LiteOcrEngine.RespacerInstance = new WordRespacer(wordlists);
@@ -46,13 +86,8 @@ internal static class Program
             using var engine = new LiteOcrEngine(models, threads: 2, maxSide: 768);
             Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(outPath))!);
 
-            var pdfPath = GetArg(args, "--pdf");
-            var imagePath = GetArg(args, "--image");
-
             if (pdfPath.Length > 0) return RunPdf(pdfPath, engine, outPath, dpi, maxPages);
-            if (imagePath.Length > 0) return RunImage(imagePath, engine, outPath);
-            Console.Error.WriteLine("either --pdf or --image required");
-            return 2;
+            return RunImage(imagePath, engine, outPath);
         }
         catch (InvalidDataException ex)
         {
@@ -69,6 +104,8 @@ internal static class Program
     private static int RunPdf(string pdfPath, LiteOcrEngine engine, string outPath, int dpi, int maxPages)
     {
         var pdfBytes = File.ReadAllBytes(pdfPath);
+        // CLI values pass through PdfPipelineOptions clamping — hard limits cannot be
+        // bypassed by inflating --maxpages/--dpi (defect V3.0-5)
         var processor = new PdfDocumentProcessor(engine, new PdfPipelineOptions { Dpi = dpi, MaxPages = maxPages });
         var results = processor.Process(pdfBytes);
 
@@ -80,6 +117,7 @@ internal static class Program
                 pdf = Path.GetFileName(pdfPath),
                 page = r.Page,
                 method = r.Method,
+                partial = r.IsPartial,
                 nativeChars = r.NativeChars,
                 nativeValidity = r.NativeValidity,
                 imageCoverage = r.ImageCoverage,
@@ -94,11 +132,17 @@ internal static class Program
                 warnings = r.Warnings,
                 elapsedMs = r.ElapsedMs,
                 chars = r.Text.Length,
+                rawText = r.RawText,
                 text = r.Text
             }, JsonOptions));
         }
-        Console.WriteLine($"done: pages={results.Count}");
-        return 0;
+
+        // explicit partial-result semantics: any error/skipped/partial page means the
+        // output is NOT the complete document — callers must not treat it as complete
+        int failed = results.Count(r => r.Method == "error");
+        int partial = results.Count(r => r.IsPartial && r.Method != "error");
+        Console.WriteLine($"done: pages={results.Count} failed={failed} partial={partial}");
+        return failed > 0 || partial > 0 ? 5 : 0;
     }
 
     private static int RunImage(string imagePath, LiteOcrEngine engine, string outPath)
@@ -110,9 +154,10 @@ internal static class Program
             image = Path.GetFileName(imagePath),
             orientationDegrees = transform.OrientationDegrees,
             skewDegrees = transform.SkewDegrees,
-            lines = lines.Select(l => new { l.Text, l.X, l.Y, l.Width, l.Height }).ToArray(),
+            lines = lines.Select(l => new { l.Text, l.RawText, l.X, l.Y, l.Width, l.Height }).ToArray(),
             table = TableExtractor.ExtractTable(lines),
-            text = string.Join("\n", lines.Select(l => l.Text))
+            text = string.Join("\n", lines.Select(l => l.Text)),
+            rawText = string.Join("\n", lines.Select(l => l.RawText))
         }, JsonOptions));
         Console.WriteLine("done: 1 image");
         return 0;

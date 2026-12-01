@@ -54,13 +54,4 @@ public class AdversarialTests
         Assert.Equal(before, after);
     }
 
-    [Fact]
-    public void CancellationToken_IsRespected()
-    {
-        var processor = Processor();
-        var cts = new CancellationTokenSource();
-        cts.Cancel();
-        var garbage = new byte[2048];
-        Assert.ThrowsAny<Exception>(() => processor.Process(garbage, cts.Token));
-    }
 }

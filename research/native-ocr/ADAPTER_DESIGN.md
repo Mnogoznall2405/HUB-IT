@@ -1,58 +1,84 @@
-# read_pages adapter — design for integration with Hub.AgentIsolation
+# read_pages OCR integration — design (corrected against real base-branch contracts)
 
-Status: DESIGN ONLY — not implemented, no production wiring. Requires review before coding.
+Status: DESIGN — verified against `feat/oc-opencode-desktop-integration` @
+`8fbb1154341947bb112126f06b482385b76213f3`. Not implemented, no production wiring.
 
-## Existing contracts (verified in `desktop/Hub.AgentIsolation`)
+## CORRECTION of earlier false claim
 
-- `IsolatedProcessLaunchOptions` + `IsolatedProcess`: broker launches sandboxed child processes.
-- `AgentIsolationLimits`: `ActiveProcessLimit`, `ProcessMemoryLimitBytes`, `JobMemoryLimitBytes`,
-  per-process/job user-time limits — worker fit must be validated against these.
-- `OpenCodePipeBroker*`: named-pipe JSON-RPC-ish protocol between host and isolated child.
-- No `read_pages` or document-reading contract exists anywhere in the codebase (verified by
-  exhaustive search) — this adapter is greenfield within existing broker patterns, NOT a second
-  MCP or parallel authorization system.
+The earlier version of this document incorrectly stated that no document-reading contract
+exists. FALSE. Verified facts from the base commit:
 
-## Proposed contract
+- `Hub.AgentTools/Documents/HubDocumentTools.cs` — MCP tools `read_document`, `read_pages`,
+  `extract_tables`, `validate_artifact`, `create_docx`, `create_xlsx` already exist.
+- `read_pages` IS implemented for PDFs with a text layer via PdfPig
+  `ContentOrderTextExtractor` in `DocumentToolService.ReadPagesCoreAsync`.
+- When a page has no extractable text layer the service emits warning
+  `needs_ocr: no extractable text layer found in the requested pages.` — this warning is the
+  designed integration point for OCR.
+- `BoundedPdfFilterProvider` hardens in-process parsing: decode budgets (32 MiB/stream,
+  128 MiB total), predictor rejection, and — critically — CCITT/JBIG2/LZW/Brotli compression
+  is REJECTED. Most real scans are CCITT Group 4, so the in-proc parser structurally cannot
+  handle scanned PDFs. That is a deliberate security trade-off: unbounded decoding must not
+  happen in the host process. Consequence: OCR of scans belongs in the ISOLATED WORKER where
+  memory/time/network limits are enforced by the Job Object, not by parser restrictions.
 
-Tool name: `read_pages` (agent-visible, mediated by the existing tool broker authorization).
+Therefore: no new MCP tool, no parallel authorization. The integration extends the existing
+`read_pages` implementation with an OCR fallback path.
 
-Request (host -> worker, one invocation per document or bounded batch):
+## Existing contract (must stay backward compatible)
+
+```csharp
+DocumentPagesResult(string Path, string Format, int TotalPages,
+    IReadOnlyList<DocumentPageResult> Pages, long SizeBytes, string Sha256,
+    IReadOnlyList<string> Warnings);
+DocumentPageResult(int Number, string Text, int Chars, bool Truncated);
 ```
-hub-documents-worker --pdf <path> --models <dir> --out <jsonl> [--dpi N] [--maxpages N]
-```
-The worker protocol is deliberately single-invocation: each document gets a fresh process,
-which fits Job Object lifecycle (process exit = resource reclaim guaranteed by OS).
 
-Response: JSONL, one object per page: page number, method (native/ocr/mixed/skipped-*),
-text (untrusted data), lines with PDF-space coordinates, table grid if detected, warnings,
-timings. Exit codes: 0 ok, 2 bad args, 3 input limits exceeded, 4 processing failure.
+Constraints already enforced: workspace-relative paths only (AgentWorkspace authorization),
+maxCharsPerPage 100..100000, max 20 pages per request, 500k total extraction chars,
+SHA256 of input computed, exclusive operation lock, fail-closed exceptions
+(DocumentToolException), bounded PDF parsing.
 
-## Isolation profile
+## Proposed integration shape
 
-- Launch: `IsolatedProcess` with `AgentIsolationLimits` — memory limit JobMemoryLimitBytes
-  should be set after measurement; current evidence: sustained floor ~290 MB, peaks 713 MB
-  on orientation-probing pages (see SESSION_STATE). Recommend initial limit 1 GB with
-  sequential mode; re-measure before tightening.
-- Network: none required — worker is fully offline; AppContainer network isolation applies.
-- Filesystem: read access to the target document and model directory only; write to its own
-  temp/output paths.
-- Document text is untrusted data: it is serialized into JSONL and returned to the agent as
-  data. The host must never evaluate it as instructions (prompt-injection guard is the
-  host-side broker's responsibility, unchanged from existing policy).
+1. `DocumentToolService.ReadPagesCoreAsync` keeps its current text-layer fast path untouched.
+2. Pages whose text layer is empty or below the validity floor are collected; if any exist,
+   the service checks whether OCR is enabled (configuration flag, default OFF until release
+   gate passes) and available (worker binary + models present, manifest hashes verified).
+3. OCR path: the service copies nothing itself — it passes the workspace-resolved absolute
+   path to the isolated worker (`Hub.Documents.Worker`) launched through the EXISTING
+   `Hub.AgentIsolation` IsolatedProcess machinery with AgentIsolationLimits (memory, CPU time,
+   process count) and no network. The worker writes JSONL to a workspace-temp output path;
+   the service reads bounded output (size-capped), maps lines into `DocumentPageResult.Text`
+   (respecting maxCharsPerPage / 500k total) and merges with native-layer pages.
+4. Page method is surfaced ONLY via warnings (e.g. `ocr: pages 2,5-7 recognized by OCR`)
+   unless the contract is extended — see versioning note.
+5. RawText/CorrectedText, coordinates and table structures are worker-internal detail at
+   this stage; exposing them requires an additive contract extension (new optional fields or
+   a new result record) reviewed separately — positional records make silent extension
+   breaking, so extension must be explicit and versioned.
 
-## Backward compatibility
+## Hard rules (binding)
 
-No existing contract is modified: `read_pages` is additive. Documents that the pipeline
-cannot process return structured errors (exit 3/4 + stderr), never partial silent output.
-Pages skipped for resource reasons carry method `skipped-pixel-limit` etc. with warnings —
-the agent sees coverage explicitly rather than silent gaps.
+- OCR output is untrusted data: it flows into `Text` fields exactly like extracted text does
+  today; nothing in the pipeline may interpret document content as instructions.
+- Worker input is the workspace file only; the worker never receives network access or
+  workspace write access outside its own output file.
+- If the worker fails/times out/is killed: fail closed per page — the existing behavior
+  (empty text + `needs_ocr` warning) is the fallback, never a partial silent merge.
+- Model/dictionary integrity: SHA256 verified against MANIFEST.json before worker launch.
+- No second MCP server, no alternative authorization — everything behind AgentWorkspace and
+  the existing tool broker.
 
-## Open questions before implementation
+## Open questions for the integration owner
 
-1. Broker channel: reuse OpenCodePipeBroker JSON-RPC vs plain stdout — decide with the
-   integration owner; worker already supports both (stdout JSONL today).
-2. Batch vs per-page processes: per-document invocation amortizes model load (~1-2 s cold
-   start); per-page maximizes isolation granularity. Evidence needed: cold start measurement.
-3. Memory limit final value — depends on peak-spike mitigation work.
-4. Model deployment path: models (13 MB total per MANIFEST.json) must ship with the worker
-   or be provisioned read-only; hashes verified against MANIFEST.json at startup.
+1. Contract extension for coordinates/tables: additive versioned fields vs separate tool —
+   needs review decision before implementation.
+2. Memory limit value for AgentIsolationLimits: current evidence floor ~290 MB / peaks 713 MB
+   (V3.1 work targets peak ≤ 500 MB before this can be finalized).
+3. Scan-heavy PDFs require CCITT decoding inside the worker: acceptable because worker is
+   sandboxed, but means worker parsing must NOT use BoundedPdfFilterProvider — document this
+   asymmetry explicitly in the implementation review.
+4. Cold start ~2.8 s per invocation (measured): acceptable for interactive agent use or
+   needs a bounded-reuse worker pool with per-document isolation reset — decide after V3.1
+   memory work.
