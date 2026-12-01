@@ -127,3 +127,31 @@ KEY FINDINGS (evidence-backed):
 Models pulled once into cache (108MB OCR + structure models), --offline flag verified
 working (air-gapped mode built into the CLI). .NET 10.0.404 SDK portable in artifacts
 (research-only tooling, not production).
+
+
+## 7. net8 portability verdict (PROVEN end-to-end)
+
+Upstream commit: 6d32e705be4ee58d86752f42357e8dea35e166ef (2026-11-15), v3.2.0, MIT.
+Retargeting EasyOcrSharp to net8.0 requires exactly:
+1. PdfRasterizer.cs: System.Threading.Lock -> object (1 line, lock() semantics identical)
+2. DBPostProcess.cs: explicit ReadOnlySpan cast at one overload call (net10 span resolution)
+3. Internal/Net8Compat.cs: minimal OrderedDictionary shim (45 lines, Add/Count/enumeration)
+4. EXCLUDE Extraction/ZoneOcr*.cs (3 files, net9+ API use beyond shim; feature unneeded for structure)
+
+Verification: structure analysis produces byte-identical TableHtml and block layout on net8
+as on net10 (dev-003 invoice-table, 7 blocks, correct cyrillic with Languages=[ru,en]).
+NO .NET 10 runtime needed for production integration. Structure subtree is 114 files/1.1MB —
+vendoring rejected as too heavy; integration via project reference on pinned patched upstream.
+Microsoft.Extensions.* 10.0.x packages multi-target and load fine on net8.
+
+Control experiment same-models isolation: EasyOcrSharp ppocrv5 scan vs Hub pipeline:
+serials 0.12 vs our 0.85, CER 0.171 vs 0.087 — Hub post-processing (homoglyph/wordlist/respacer)
+is a competitive advantage to KEEP. Their WER 0.226 vs our 0.323 — word assembly worth adopting.
+
+Cell-level structural comparison (26 table pages, 962 truth cells):
+- Hub v34 algorithm: dim accuracy 0/26, positional cell exact 0.004, x-based column assignment 0.338
+- PP-StructureV3 SLANet: dim accuracy 26/26 = 100%, positional cell exact 0.719, anywhere 0.736
+Residual 28% errors classified: single-char digit confusion in qty column (3->t/omega, 6->9, 8->infinity)
++ homoglyph script mixing (CF<->CF, cable<->cable) — both fixable by Hub correctors + numeric-column
+validation re-recognition. Cost: ~18.6 s/page full structure analysis on CPU — requires profiling
+and profile-gating (Fast/Structure/Accurate), not acceptable as unconditional default.
