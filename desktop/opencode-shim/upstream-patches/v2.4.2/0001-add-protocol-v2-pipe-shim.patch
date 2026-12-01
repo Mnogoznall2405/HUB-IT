@@ -423,7 +423,7 @@ index 00000000..5bc6d8c7
 +  scope = await Effect.runPromise(Scope.make())
 +  handler = await Effect.runPromise(
 +    ServerFetch.make({
-+      app: { name: "opencode-pipe-shim", version: "2.4.2" },
++      app: { name: "opencode-pipe-shim", version: "2.4.3" },
 +      password,
 +      database: { path: ":memory:" },
 +      models: { fetch: false },

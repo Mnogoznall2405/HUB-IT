@@ -185,7 +185,8 @@ public static class OpenCodeAssistantRuntimeFactory
                 build = new
                 {
                     mode = "primary",
-                    description = "HUB assistant. Uses only the broker-mediated corporate model and cannot access local tools.",
+                    description = "HUB assistant with corporate and workspace document tools.",
+                    prompt = "Use docs tools to read user attachments under input/. For generated Word and Excel documents use output/<filename>, with ASCII letters, digits, hyphens or underscores in the filename stem. Validate the document, then return a Markdown download link such as [Download report](https://hub-opencode.local/api/hub-documents/download?name=report.xlsx). Never include an absolute file path.",
                 },
                 plan = new
                 {

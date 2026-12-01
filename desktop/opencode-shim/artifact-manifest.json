@@ -3,10 +3,10 @@
   "artifactSet": "hub-opencode-pipe-shim",
   "platform": "win-x64",
   "opencode": {
-    "version": "2.4.2",
+    "version": "2.4.3",
     "repository": "https://github.com/anomalyco/opencode.git",
-    "tag": "v2.4.2",
-    "commit": "fc31a485317970bcf6be7b431a9830aaef875731",
+    "tag": "v2.4.3",
+    "commit": "4e517ca4987fd57daffef1b47dd16c31c165b114",
     "license": "MIT"
   },
   "bun": {
@@ -19,7 +19,7 @@
     {
       "path": "upstream-patches/v2.4.2/0001-add-protocol-v2-pipe-shim.patch",
       "appliesTo": "packages/server/src/pipe-shim.ts",
-      "sha256": "F8F0CC7BF1652C47F2A90FA7DC5A3F6323A29B418571B951B66E9D241F779C38",
+      "sha256": "42D6D46A6E7D330892DE35C9AAB4EF521A5A62309926E9A0FA466EFE484DE390",
       "sizeBytes": 47785
     },
     {
@@ -27,6 +27,12 @@
       "appliesTo": "packages/server/src/pipe-shim.ts",
       "sha256": "14D000FBEEAB711C9D69C90ECD29F57E0EFADBBA7A59A5C37B0C8C6CB0052318",
       "sizeBytes": 10385
+    },
+    {
+      "path": "upstream-patches/v2.4.2/0003-hub-document-transfer.patch",
+      "appliesTo": "packages/server/src/pipe-shim.ts",
+      "sha256": "D08CE41C472A2B9F250F9ED1C1D9AE4A5089895B5D2AC80308F6401C3A0EB544",
+      "sizeBytes": 4953
     }
   ],
   "pty": {
@@ -51,8 +57,8 @@
     },
     {
       "path": "pipe-shim.js",
-      "sha256": "A8757FE4866A988B9BBEABE1D68412A4F7C9882B8428690F2C60FBEE44D8D33E",
-      "sizeBytes": 18985069
+      "sha256": "50AAF662821664C19232FEF410DF9A5449DE9EC4F72F4D069A37C625BCDA32A3",
+      "sizeBytes": 19504282
     },
     {
       "path": "photon_rs_bg-bq08arze.wasm",
@@ -66,8 +72,8 @@
     },
     {
       "path": "agent-tools/Hub.AgentTools.exe",
-      "sha256": "cf6dea675139a41eaf293e29b0889e54044766114fe1b9b68de9871f3bca4479",
-      "sizeBytes": 41036330
+      "sha256": "8E24F6BF14430747D61E4A82F60F181642057F4454E71C15E35F179C97273F4A",
+      "sizeBytes": 41036324
     }
   ]
 }

@@ -724,10 +724,18 @@ public static class OpenCodeApiPolicy
 
                     break;
                 case "comments":
-                case "attachments":
                     if (property.Value.ValueKind != JsonValueKind.Array || property.Value.GetArrayLength() != 0)
                     {
                         rejection = new OpenCodeApiPolicyRejection("metadata-denied", "Prompt metadata comments and attachments must be empty arrays in the first relay slice.");
+                        return false;
+                    }
+
+                    break;
+                case "attachments":
+                    if (property.Value.ValueKind != JsonValueKind.Array || property.Value.GetArrayLength() > 8
+                        || !property.Value.EnumerateArray().All(IsDocumentAttachment))
+                    {
+                        rejection = new OpenCodeApiPolicyRejection("metadata-denied", "Attachments must reference bounded HUB document uploads.");
                         return false;
                     }
 
@@ -757,12 +765,26 @@ public static class OpenCodeApiPolicy
         return true;
     }
 
+    private static bool IsDocumentAttachment(JsonElement attachment)
+    {
+        return attachment.ValueKind == JsonValueKind.Object
+            && attachment.EnumerateObject().Count() == 3
+            && TryGetSingle(attachment, "path", out var path) && path.ValueKind == JsonValueKind.String
+            && path.GetString() is { Length: 43 } value && value.StartsWith("input/", StringComparison.Ordinal)
+            && value.AsSpan(6, 32).ToArray().All(Uri.IsHexDigit)
+            && (value.EndsWith(".docx", StringComparison.Ordinal) || value.EndsWith(".xlsx", StringComparison.Ordinal))
+            && TryGetSingle(attachment, "name", out var name) && name.ValueKind == JsonValueKind.String
+            && name.GetString() is { Length: > 0 and <= 255 } filename && !filename.Any(char.IsControl)
+            && TryGetSingle(attachment, "mime", out var mime) && mime.ValueKind == JsonValueKind.String
+            && mime.GetString() is { Length: <= 150 } mediaType && !mediaType.Any(char.IsControl);
+    }
+
     private static void WriteNormalizedPromptMetadata(Utf8JsonWriter writer, JsonElement metadata)
     {
         writer.WriteStartObject();
         foreach (var property in metadata.EnumerateObject())
         {
-            if (property.Name is "comments" or "attachments")
+            if (property.Name == "comments")
             {
                 writer.WritePropertyName(property.Name);
                 writer.WriteStartArray();
@@ -961,6 +983,24 @@ public static class OpenCodeApiPolicy
 
     private static bool IsEndpointAllowed(string method, string path, IReadOnlyDictionary<string, string> query)
     {
+        if (path == "/api/hub-documents/upload")
+        {
+            return method == "POST" && query.Count == 3
+                && query.TryGetValue("id", out var id) && id.Length == 32 && id.All(Uri.IsHexDigit)
+                && query.TryGetValue("ext", out var ext) && ext is "docx" or "xlsx"
+                && query.TryGetValue("last", out var last) && last is "0" or "1";
+        }
+
+        if (path == "/api/hub-documents/download")
+        {
+            return method == "GET" && query.Count == 1
+                && query.TryGetValue("name", out var name)
+                && name.Length is > 5 and <= 100
+                && char.IsAsciiLetterOrDigit(name[0])
+                && (name.EndsWith(".docx", StringComparison.Ordinal) || name.EndsWith(".xlsx", StringComparison.Ordinal))
+                && name[..^5].All(ch => char.IsAsciiLetterOrDigit(ch) || ch is '-' or '_');
+        }
+
         if (IsExplicitlyDenied(method, path))
         {
             return false;
@@ -1486,5 +1526,3 @@ public static class OpenCodeApiPolicy
         return found;
     }
 }
-
-

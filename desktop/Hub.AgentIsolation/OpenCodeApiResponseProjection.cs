@@ -1477,7 +1477,16 @@ internal sealed class OpenCodeSseEventProjector
 
             if (SessionlessEventTypes.Contains(type))
             {
-                // The handshake and catalog-invalidation wire types have an empty payload.
+                // OpenCode 2.4.3 includes a subscription identifier in the handshake.
+                if (type == "server.connected" && data.TryGetProperty("stream", out var stream))
+                {
+                    return data.EnumerateObject().Count() == 1
+                        && stream.ValueKind == JsonValueKind.String
+                        && stream.GetString() is { Length: > 0 and <= 80 } id
+                        && id.All(ch => char.IsAsciiLetterOrDigit(ch) || ch is '-' or '_');
+                }
+
+                // Catalog-invalidation wire types have an empty payload.
                 // Project updates carry the already-isolated project record and pass verbatim.
                 return type == "project.updated" || !data.EnumerateObject().Any();
             }

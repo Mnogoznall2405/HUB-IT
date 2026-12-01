@@ -74,7 +74,28 @@ public sealed class OpenCodeBrokerHostIntegrationTests
         var infoMetadata = await infoStream.ResponseStart.WaitAsync(TimeSpan.FromSeconds(10));
         var infoBody = await ReadResponseBody(infoStream);
         Assert.Equal(200, infoMetadata.Status);
-        Assert.Contains("2.4.2", Encoding.UTF8.GetString(infoBody), StringComparison.Ordinal);
+        Assert.Contains("2.4.3", Encoding.UTF8.GetString(infoBody), StringComparison.Ordinal);
+
+        var uploadId = Guid.NewGuid().ToString("N");
+        using var fixture = new MemoryStream();
+        using (var zip = new System.IO.Compression.ZipArchive(fixture, System.IO.Compression.ZipArchiveMode.Create, leaveOpen: true))
+        using (var item = zip.CreateEntry("word/document.xml").Open())
+        {
+            item.Write("<document>synthetic fixture</document>"u8);
+        }
+        var fixtureBytes = fixture.ToArray();
+        var uploadRoute = $"/api/hub-documents/upload?id={uploadId}&ext=docx&last=";
+        await using var chunk = StartValidatedRequest(host, validationOptions, workingDirectory!, "POST", uploadRoute + "0", fixtureBytes[..16]);
+        Assert.Equal(204, (await chunk.ResponseStart.WaitAsync(TimeSpan.FromSeconds(10))).Status);
+        await using var upload = StartValidatedRequest(host, validationOptions, workingDirectory!, "POST", uploadRoute + "1", fixtureBytes[16..]);
+        using var uploadResult = JsonDocument.Parse(await ReadResponseBody(upload));
+        var relativePath = uploadResult.RootElement.GetProperty("path").GetString();
+        Assert.Equal($"input/{uploadId}.docx", relativePath);
+        Assert.Equal(fixtureBytes, await File.ReadAllBytesAsync(Path.Combine(workingDirectory!, relativePath!)));
+        var output = Directory.CreateDirectory(Path.Combine(workingDirectory!, "output"));
+        await File.WriteAllBytesAsync(Path.Combine(output.FullName, "report.docx"), fixtureBytes);
+        await using var download = StartValidatedRequest(host, validationOptions, workingDirectory!, "GET", "/api/hub-documents/download?name=report.docx");
+        Assert.Equal(fixtureBytes, await ReadResponseBody(download));
 
         await using var eventStream = StartValidatedRequest(host, validationOptions, workingDirectory!, "GET", "/api/event");
         var eventMetadata = await eventStream.ResponseStart.WaitAsync(TimeSpan.FromSeconds(10));
@@ -84,9 +105,11 @@ public sealed class OpenCodeBrokerHostIntegrationTests
             eventMetadata.Headers.FirstOrDefault(header => string.Equals(header.Key, "content-type", StringComparison.OrdinalIgnoreCase)).Value,
             StringComparison.OrdinalIgnoreCase);
         using var firstEventTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-        var firstEventChunk = await eventStream.Body.ReadAsync(firstEventTimeout.Token);
-        var eventText = new StringBuilder(Encoding.UTF8.GetString(firstEventChunk));
-        Assert.Contains("server.connected", eventText.ToString(), StringComparison.Ordinal);
+        var eventText = new StringBuilder();
+        while (!eventText.ToString().Contains("server.connected", StringComparison.Ordinal))
+        {
+            eventText.Append(Encoding.UTF8.GetString(await eventStream.Body.ReadAsync(firstEventTimeout.Token)));
+        }
         var eventReader = Task.Run(async () =>
         {
             try
