@@ -44,7 +44,7 @@ export function installMemoryLocalStorage(storage: Storage) {
       })
       return true
     } catch (error) {
-      console.warn("HUB OpenCode mock: unable to replace unavailable localStorage", error)
+      console.warn("HUB OpenCode: unable to replace unavailable localStorage", error)
       return false
     }
   }

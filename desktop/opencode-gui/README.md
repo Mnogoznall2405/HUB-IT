@@ -21,34 +21,27 @@ powershell -NoProfile -ExecutionPolicy Bypass -File desktop/opencode-gui/build-o
 
 Параметры `-UpstreamRoot` и `-BunExe` можно переопределить для другой Windows-машины. `-SkipDependencyInstall` допустим только при повторном использовании уже подготовленного workspace; обычный прогон должен устанавливать зависимости сам.
 
-## Что именно является mock
+## Backend transport: bridge, не mock
 
-Mock находится в `upstream-package/v2.4.2/packages/app/src/hub-mock.ts` и реализуется через `Platform.fetch` — это штатная точка расширения upstream, а не второй AI backend.
+В текущей интеграционной ветке in-frame mock backend удалён. `hub-entry.tsx` подключает `Platform.fetch` к `hub-bridge.ts` — postMessage transport, который проксирует `/api` запросы через React host в доверенный native WebView2 host (pipe broker). Все данные приходят от изолированного реального OpenCode runtime; никаких фиктивных каталогов, sessions или ответов в bundle нет. При отсутствии native host bridge возвращает явный `503 hub.bridge.unavailable` без fallback в mock.
 
-Mock поддерживает bootstrap catalogs и ограниченный интерактивный session roundtrip в памяти:
+Server hardwired: единственное подключение — canonical `https://hub-opencode.local/` с `authToken: false`; в URL нет ни `auth_token`, ни выбора произвольного сервера.
 
-- `GET /api/info` — фиктивная версия `2.4.2-hub-mock`;
-- `GET /api/event` — SSE stream с durable `session.*` events и heartbeat-комментариями;
-- `GET /api/location` — фиктивный location `C:/HUB/OpenCodeMock` и один project id `hub-opencode-prototype`;
-- `GET /api/project` — один project `HUB OpenCode prototype`;
-- `GET /api/session/active`, `/api/session` — active/archived session lists;
-- `POST /api/session` — создание in-memory session;
-- `POST /api/session/{id}/prompt` — enqueue prompt, streaming mock assistant response и durable execution events;
-- `GET /api/session/{id}/message` — transcript user/assistant messages в upstream wire format;
-- `GET/POST /api/session/{id}/inbox` — совместимость с client inbox flow;
-- `POST /api/session/{id}/interrupt` — остановка незавершённого mock streaming;
-- `POST /api/experimental/session/{id}/wait` — ожидание terminal execution state;
-- catalogs `/api/agent`, `/api/model`, `/api/provider` — один mock primary agent `build`, одна mock model `HUB Mock Chat`, один mock provider;
-- catalogs `/api/command`, `/api/integration`, `/api/mcp`, `/api/reference`, `/api/skill`, `/api/plugin`, `/api/permission/request`, `/api/form`, `/api/shell` — пустые массивы;
-- `/api/mcp/resource` — пустые resources/templates;
-- `/api/config`, `/api/config/shell`, `/api/permission/saved` — пустые массивы;
-- `/api/vcs*` — фиктивная ветка `hub-mock`, пустые status/diff;
-- `/api/websearch/providers` — пустой список;
-- `/api/experimental/usage/limits` — `null`.
+## Employee lockdown (patch 0006)
 
-Mock ответ детерминирован и честно сообщает, что real OpenCode runtime, documents, tools и LLM Gateway ещё не подключены. Все sessions живут только в памяти текущего iframe и исчезают после reload.
+Patch `0006-employee-lockdown-ui.patch` добавляет модуль `packages/app/src/runtime/employee-lockdown.ts` с проверкой глобального флага `__HUB_ASSISTANT_EMPLOYEE__`, который `hub-entry.tsx` устанавливает в `true` до любого lazy чтения, а также ставит `html[data-hub-assistant="employee"]` для CSS-гейтов из `public/hub-assistant.css`. Флаг — compile-time corporate embedding gate; upstream build без overlay не затрагивается.
 
-Неперечисленные endpoints и mutations возвращают `404` с `hub.mock.unimplemented`. Shell/tools, terminal/PTY, filesystem, MCP servers, integrations, permissions, provider configuration, public sharing, updates и реальные LLM calls в этом прототипе **не работают by design**. Скрытие upstream GUI plugins не является security boundary: ограничение должен enforcing'ить будущий host/pipe broker.
+При активном lockdown:
+
+- composer не регистрирует ни одной команды (`commands.tsx`) — command palette пуст для composer scope;
+- shell mode полностью отключён: пункт меню скрыт (`editor.tsx`), ввод `!` не переключает режим (`suggestions/machine.ts` — и в input trigger, и в самом `enterShell`), touch-bar action `composer-shell` скрыт;
+- фильтруются `prompt.mode.*` команды из других источников (`composer/model.ts`);
+- выбор модели закрыт на всех уровнях: agent/model chips скрыты (`editor.tsx` + CSS на `composer-controls`), `DialogSelectModel` самозакрывается и рендерит null (`select-dialog.tsx`), `ProviderTip` не показывается (`tip.tsx`), `DialogConnectProvider` самозакрывается (`connect/dialog.tsx`);
+- server picker закрыт: `DialogServer` самозакрывается (`servers/connect/dialog.tsx`), `ConnectServerScreen` не рендерит server management (`servers/connect/screen.tsx`);
+- settings: server-scoped pages (projects, workspaces, providers, models, extensions, servers), experimental и pairing скрыты из навигации (`shell.tsx`); прямые URL на эти табы (включая project-scoped settings views и legacy `tab=plugins`) редиректятся на general (`route.ts`); search index не выдаёт скрытые страницы и их записи (`search-index.ts`);
+- upstream GUI plugins debug/terminal/review/pairing/updater/ssh/wsl удалены из `gui-plugins/renderer.ts` compose (defense-in-depth поверх пустого overlay `builtins.ts`).
+
+Lockdown — UX hardening, а не security boundary: enforcing capabilities принадлежит host/pipe broker.
 
 ## Хранение и sandbox
 
@@ -129,7 +122,7 @@ Bridge собирает chunks в настоящий `Response` с `ReadableStre
 ## Известные ограничения прототипа
 
 - Это UI embedding и narrow transport milestone, а не production agent: document context, real OpenCode runtime authorization model и backend proxy зависят от отдельной host/Pipe Broker интеграции.
-- Mock streaming эмулирует SSE/protocol ordering, но не доказывает настоящий LLM lifecycle.
+- Employee lockdown в GUI — UX hardening поверх policy enforcements host/pipe broker; он не заменяет server-side mediation провайдеров и моделей. Runtime QA lockdown-сценариев (direct URLs, shell-mode ввод, model chip, command palette, server dialogs) ещё не выполнялся в живом WebView2.
 - После reload iframe все sessions и transcript исчезают.
 - Статический bundle всё ещё содержит часть unused upstream assets/chunks. Они не должны загружаться без соответствующих actions, но увеличивают generated output. Bundle optimization — отдельная задача.
 - Настройки и routing внутри GUI работают только на memory state.

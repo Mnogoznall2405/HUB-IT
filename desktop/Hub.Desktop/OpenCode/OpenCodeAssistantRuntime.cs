@@ -113,7 +113,21 @@ public static class OpenCodeAssistantRuntimeFactory
             InjectedHeaderSource = headerSource,
         };
 
-        var models = grant.ModelIds.ToDictionary(alias => alias, _ => new object(), StringComparer.Ordinal);
+        // DeepSeek V4.1 Flash is text-only: without an explicit capabilities entry upstream defaults
+        // to input ["text","image"], which would let the GUI offer image attachments the model cannot
+        // accept. Tool calling stays enabled — the corporate and document MCPs depend on it.
+        var models = grant.ModelIds.ToDictionary(
+            alias => alias,
+            _ => (object)new
+            {
+                capabilities = new
+                {
+                    tools = true,
+                    input = new[] { "text" },
+                    output = new[] { "text" },
+                },
+            },
+            StringComparer.Ordinal);
         var config = new
         {
             update = "disable",

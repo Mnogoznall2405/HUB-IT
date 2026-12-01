@@ -1,0 +1,559 @@
+diff --git a/packages/app/src/composer/commands.tsx b/packages/app/src/composer/commands.tsx
+index 04bd2ff..ba88f5d 100644
+--- a/packages/app/src/composer/commands.tsx
++++ b/packages/app/src/composer/commands.tsx
+@@ -11,6 +11,7 @@ import { formatServerError } from "@/runtime/server/errors"
+ import { showToast } from "@/shell/notifications/toast"
+ import { toaster } from "@opencode/ui/toast"
+ import { createConfigReloadState, transitionConfigReload, type ConfigReloadEvent } from "@/composer/reload-machine"
++import { employeeLockdown } from "@/runtime/employee-lockdown"
+ 
+ const withCategory = (category: string) => {
+   return (option: Omit<CommandOption, "category">): CommandOption => ({
+@@ -106,7 +107,13 @@ export const useComposerCommands = (input: { model?: ModelSelection } = {}) => {
+     ))
+   }
+ 
+-  command.register("composer", () => [
++  // Employee lockdown registers no composer commands at all: model/agent/variant/speed selection, provider
++  // connect, usage and config reload are corporate-mediator concerns, not employee ones. Their keybinds and
++  // slash commands vanish with the registration.
++  command.register("composer", () => {
++    if (employeeLockdown()) return []
++
++    return [
+     modelCommand({
+       id: "model.choose",
+       title: language.t("command.model.choose"),
+@@ -171,5 +178,6 @@ export const useComposerCommands = (input: { model?: ModelSelection } = {}) => {
+       disabled: !local.agent.visible(),
+       onSelect: () => local.agent.move(-1),
+     }),
+-  ])
++    ]
++  })
+ }
+diff --git a/packages/app/src/composer/editor/editor.tsx b/packages/app/src/composer/editor/editor.tsx
+index 45fc69a..06a553d 100644
+--- a/packages/app/src/composer/editor/editor.tsx
++++ b/packages/app/src/composer/editor/editor.tsx
+@@ -49,6 +49,7 @@ import type {
+ } from "../types"
+ import type { ComposerEditorModel, ComposerSelectControl } from "./interaction"
+ import { isAttachment, promptLength } from "../prompt-parts"
++import { employeeLockdown } from "@/runtime/employee-lockdown"
+ import { editorMatchesPrompt, getCursorPosition, isEditorDomBlank, isPromptInlineBlank } from "./dom"
+ import {
+   INITIAL_EDITOR_SYNC_STATE,
+@@ -499,7 +500,9 @@ export function ComposerEditor(props: ComposerEditorProps) {
+             style={buttons()}
+           >
+             <div ref={controlsContent} class="flex h-full w-max min-w-full items-center gap-0.5">
+-              <Show when={view.agent} keyed>
++              {/* Employee lockdown renders no agent/model/variant/speed selectors: the corporate mediator pins one
++                  agent and one model, so the strip leaves the attach menu and the submit actions only. */}
++              <Show when={!employeeLockdown() && view.agent} keyed>
+                 {(control) => (
+                   <ComposerEditorConfiguredSelect
+                     fitMenuToOptions
+@@ -509,7 +512,7 @@ export function ComposerEditor(props: ComposerEditorProps) {
+                   />
+                 )}
+               </Show>
+-              <Show when={props.modelControlsVisible ?? true}>
++              <Show when={!employeeLockdown() && (props.modelControlsVisible ?? true)}>
+                 {props.modelControl}
+                 <Show when={view.variant} keyed>
+                   {(control) => (
+@@ -1056,9 +1059,11 @@ function ComposerEditorAddMenu(props: {
+             <Menu.Item onSelect={props.onContext} shortcut="@">
+               {props.contextLabel}
+             </Menu.Item>
+-            <Menu.Item onSelect={props.onShell} shortcut="!">
+-              {props.shellLabel}
+-            </Menu.Item>
++            {!employeeLockdown() && (
++              <Menu.Item onSelect={props.onShell} shortcut="!">
++                {props.shellLabel}
++              </Menu.Item>
++            )}
+           </Menu.Content>
+         </Menu.Portal>
+       </Menu>
+@@ -1685,16 +1690,19 @@ function ComposerEditorTouchBar(props: { controller: ComposerEditorModel; docked
+           }
+         >
+           {(key) => (
+-            <IconButton
+-              data-action={key.action}
+-              variant="ghost-muted"
+-              class="size-11 rounded-lg"
+-              icon={<span class="font-mono text-[17px] leading-5">{key.glyph}</span>}
+-              aria-label={i18n.t(key.label)}
+-              disabled={view.draftOnly}
+-              onMouseDown={keep}
+-              onClick={() => props.controller[key.run]()}
+-            />
++            // The shell-mode glyph is employee-lockdown-hidden here as in the desktop add menu.
++            <Show when={!employeeLockdown() || key.action !== "composer-shell"}>
++              <IconButton
++                data-action={key.action}
++                variant="ghost-muted"
++                class="size-11 rounded-lg"
++                icon={<span class="font-mono text-[17px] leading-5">{key.glyph}</span>}
++                aria-label={i18n.t(key.label)}
++                disabled={view.draftOnly}
++                onMouseDown={keep}
++                onClick={() => props.controller[key.run]()}
++              />
++            </Show>
+           )}
+         </For>
+       </Show>
+diff --git a/packages/app/src/composer/model.ts b/packages/app/src/composer/model.ts
+index b694530..00dc602 100644
+--- a/packages/app/src/composer/model.ts
++++ b/packages/app/src/composer/model.ts
+@@ -28,6 +28,7 @@ import { createKnownServerSessions, createServerSessionEntries } from "@/shell/c
+ import { rankSessionTitle } from "./session-match"
+ import { useTabs } from "@/shell/tabs/tabs"
+ import type { ComposerAdapter, ComposerControls, ComposerQueue } from "./adapter"
++import { employeeLockdown } from "@/runtime/employee-lockdown"
+ import { isAttachment } from "./prompt-parts"
+ import { isCommentItem } from "./state"
+ import type { PromptHistoryComment } from "./history/entry"
+@@ -649,7 +650,8 @@ export function createComposerModel(adapter: ComposerAdapter, options?: { queue?
+         (event.key === "Escape" && (!!options?.queue?.editing() || mode() === "shell")),
+       onSelect: () => void submission.stop(),
+     },
+-  ])
++    // Employee lockdown drops every prompt.mode.* command, shell mode included; file.attach and prompt.stop stay.
++  ].filter((item) => !employeeLockdown() || !item.id.startsWith("prompt.mode.")))
+ 
+   // SAFETY: the `model` getter defined on the controller above completes `ComposerModel`.
+   return controller as ComposerModel
+diff --git a/packages/app/src/composer/suggestions/machine.ts b/packages/app/src/composer/suggestions/machine.ts
+index 9d2028b..bc5603d 100644
+--- a/packages/app/src/composer/suggestions/machine.ts
++++ b/packages/app/src/composer/suggestions/machine.ts
+@@ -1,5 +1,6 @@
+ import type { ComposerHistoryEntry, ComposerPersistedState, ComposerSuggestion } from "../types"
+ import { isAttachment } from "../prompt-parts"
++import { employeeLockdown } from "@/runtime/employee-lockdown"
+ 
+ export type ComposerMode = "normal" | "shell"
+ 
+@@ -207,7 +208,8 @@ function inputChanged(
+   persist: boolean,
+   persisted: ComposerPersistedState,
+ ): ComposerEditorTransition {
+-  if (selectComposerMode(persisted) === "normal" && value === "!") {
++  // Employee lockdown keeps `!` an ordinary character: shell mode does not exist in the corporate embedding.
++  if (!employeeLockdown() && selectComposerMode(persisted) === "normal" && value === "!") {
+     return changed({ ...state, popover: CLOSED, focus: "editor" }, [SHELL, { type: "draft.setText", value: "" }])
+   }
+ 
+@@ -511,6 +513,9 @@ function keyDown(
+ }
+ 
+ function enterShell(state: ComposerInteractionState, mode: ComposerMode): ComposerEditorTransition {
++  // Employee lockdown refuses every shell entry, whatever the dispatching surface was.
++  if (employeeLockdown()) return unchanged(state)
++
+   if (mode === "shell" && state.popover.type === "closed") return unchanged(state)
+ 
+   // A history preview is cancelled, not kept: its entry belongs to the prompt history.
+diff --git a/packages/app/src/providers/connect/dialog.tsx b/packages/app/src/providers/connect/dialog.tsx
+index 402fbf6..f412f22 100644
+--- a/packages/app/src/providers/connect/dialog.tsx
++++ b/packages/app/src/providers/connect/dialog.tsx
+@@ -14,6 +14,7 @@ import { type Component, createMemo, createUniqueId, For, type JSX, Match, onMou
+ import { createStore } from "solid-js/store"
+ import { useParams } from "@solidjs/router"
+ import { useLanguage } from "@/runtime/i18n/language"
++import { employeeLockdown } from "@/runtime/employee-lockdown"
+ import { usePlatform } from "@/runtime/platform/platform"
+ import { useServerSDK } from "@/runtime/server/client"
+ import { consoleProviderName } from "@/providers/catalog/console"
+@@ -76,6 +77,14 @@ export const DialogConnectProvider: Component<{
+   const dialog = useDialog()
+   const params = useParams()
+ 
++  // Employee lockdown never connects providers or accounts. Any residual opener finds the dialog closing
++  // itself; the corporate mediator owns the sole provider and its credentials server-side.
++  onMount(() => {
++    if (employeeLockdown()) dialog.close()
++  })
++
++  if (employeeLockdown()) return null
++
+   const [welcome, setWelcome, , welcomeReady] = persisted(
+     Persist.global("chatgpt-plan-welcome.v1"),
+     Persistence.struct({ seen: Schema.Boolean }),
+diff --git a/packages/app/src/providers/connect/tip.tsx b/packages/app/src/providers/connect/tip.tsx
+index ee538aa..a6b00c8 100644
+--- a/packages/app/src/providers/connect/tip.tsx
++++ b/packages/app/src/providers/connect/tip.tsx
+@@ -9,6 +9,7 @@ import { useLanguage } from "@/runtime/i18n/language"
+ import { Persistence } from "@/runtime/persistence/schema"
+ import { Persist, persisted } from "@/runtime/persistence/storage"
+ import { createPresence } from "@/runtime/presence"
++import { employeeLockdown } from "@/runtime/employee-lockdown"
+ 
+ const dismissalDuration = 30 * 24 * 60 * 60 * 1000
+ 
+@@ -26,8 +27,13 @@ export function createProviderTip(directory: Accessor<string | undefined>) {
+ 
+   return {
+     directory,
++    // Employee lockdown never offers provider connection, not even when the mediated catalog is empty.
+     visible: createMemo(
+-      () => ready() && providers.anyConnection() === false && Date.now() - state.dismissedAt >= dismissalDuration,
++      () =>
++        !employeeLockdown() &&
++        ready() &&
++        providers.anyConnection() === false &&
++        Date.now() - state.dismissedAt >= dismissalDuration,
+     ),
+     dismiss: () => setState("dismissedAt", Date.now()),
+   }
+diff --git a/packages/app/src/providers/models/select-dialog.tsx b/packages/app/src/providers/models/select-dialog.tsx
+index 75c8c1f..2cc246b 100644
+--- a/packages/app/src/providers/models/select-dialog.tsx
++++ b/packages/app/src/providers/models/select-dialog.tsx
+@@ -14,6 +14,7 @@ import {
+   lazy,
+   on,
+   onCleanup,
++  onMount,
+   untrack,
+ } from "solid-js"
+ import { createStore } from "solid-js/store"
+@@ -34,6 +35,7 @@ import { TextInput } from "@opencode/ui/text-input"
+ import { ModelTooltip } from "./tooltip"
+ import { ModelDetails } from "./details"
+ import { useLanguage } from "@/runtime/i18n/language"
++import { employeeLockdown } from "@/runtime/employee-lockdown"
+ import { ExternalLink } from "@/runtime/platform/external-link"
+ import { useData } from "@/runtime/server/current"
+ import { useWorkspaceLocation } from "@/workspaces/location"
+@@ -632,6 +634,14 @@ export function DialogSelectModel(props: { provider?: string; model?: ModelState
+   const dialog = useDialog()
+   const language = useLanguage()
+ 
++  // Employee lockdown never selects models: the corporate mediator pins one provider and one model.
++  // Any residual opener finds the dialog closing itself.
++  onMount(() => {
++    if (employeeLockdown()) dialog.close()
++  })
++
++  if (employeeLockdown()) return null
++
+   const controller = createModelSelectorController({
+     model: props.model,
+     provider: () => props.provider,
+diff --git a/packages/app/src/runtime/employee-lockdown.ts b/packages/app/src/runtime/employee-lockdown.ts
+new file mode 100644
+index 0000000..003c620
+--- /dev/null
++++ b/packages/app/src/runtime/employee-lockdown.ts
+@@ -0,0 +1,4 @@
++/** Compile-time corporate embedding gate. hub-entry.tsx sets the global before any upstream module reads it. */
++export function employeeLockdown() {
++  return (globalThis as { __HUB_ASSISTANT_EMPLOYEE__?: boolean }).__HUB_ASSISTANT_EMPLOYEE__ === true
++}
+diff --git a/packages/app/src/servers/connect/dialog.tsx b/packages/app/src/servers/connect/dialog.tsx
+index 1d662f3..ce4bd01 100644
+--- a/packages/app/src/servers/connect/dialog.tsx
++++ b/packages/app/src/servers/connect/dialog.tsx
+@@ -4,9 +4,10 @@ import { Divider } from "@opencode/ui/divider"
+ import { Icon } from "@opencode/ui/icon"
+ import { TextInput } from "@opencode/ui/text-input"
+ import { useDialog } from "@opencode/ui/context/dialog"
+-import { type Component, type ComponentProps, Show, Suspense, createMemo, lazy, untrack } from "solid-js"
++import { type Component, type ComponentProps, Show, Suspense, createMemo, lazy, onMount, untrack } from "solid-js"
+ import { useGlobal } from "@/runtime/server/runtime"
+ import { useLanguage } from "@/runtime/i18n/language"
++import { employeeLockdown } from "@/runtime/employee-lockdown"
+ import { ServerConnection, useServers } from "@/runtime/server/registry"
+ import { useTabs } from "@/shell/tabs/tabs"
+ import { isServerUnauthorized } from "@/runtime/server/health-machine"
+@@ -33,6 +34,15 @@ export function DialogServer(props: {
+   const dialog = useDialog()
+   const Scanner = props.scanner ?? PairingScanner
+ 
++  // Employee lockdown never adds, edits or re-authenticates a server connection. Every surface that could
++  // still open this dialog (a sign-in retry, a project action) finds it closing itself rather than offering
++  // a server picker; the corporate bridge hardwires exactly one host-injected server.
++  onMount(() => {
++    if (employeeLockdown()) dialog.close()
++  })
++
++  if (employeeLockdown()) return null
++
+   const createForm =
+     props.createForm ??
+     ((dialog: DialogLifecycle) => createRegistryForm(dialog, props.mode === "edit" ? props.server : undefined))
+diff --git a/packages/app/src/servers/connect/screen.tsx b/packages/app/src/servers/connect/screen.tsx
+index 9a0968a..2f301cc 100644
+--- a/packages/app/src/servers/connect/screen.tsx
++++ b/packages/app/src/servers/connect/screen.tsx
+@@ -3,6 +3,7 @@ import { Button } from "@opencode/ui/button"
+ import { TextInput } from "@opencode/ui/text-input"
+ import { Wordmark } from "@opencode/ui/wordmark"
+ import { useLanguage } from "@/runtime/i18n/language"
++import { employeeLockdown } from "@/runtime/employee-lockdown"
+ import { createServerConnectController } from "./controller"
+ import { ConnectMethodSwitch } from "./method"
+ import "./screen.css"
+@@ -10,6 +11,23 @@ import "./screen.css"
+ const PairingScanner = lazy(() => import("./scanner").then((module) => ({ default: module.PairingScanner })))
+ 
+ export function ConnectServerScreen(props: { url?: string } = {}) {
++  const language = useLanguage()
++
++  // Employee lockdown replaces the server picker with a static notice: the corporate bridge hardwires exactly
++  // one host-injected server, so a signed-out or unreachable state has no employee remediation to offer.
++  if (employeeLockdown()) {
++    return (
++      <main data-component="connect-server" aria-labelledby="server-connect-title">
++        <div class="server-connect-content">
++          <header>
++            <h1 id="server-connect-title">{language.t("session.error.unreachable")}</h1>
++            <p>{language.t("session.error.unreachable.description", { server: "HUB" })}</p>
++          </header>
++        </div>
++      </main>
++    )
++  }
++
+   // Read once: the screen leaves when the server it signs in to answers, so its address does not change while it shows.
+   const form = createServerConnectController({ surface: "screen", target: { kind: "connect", url: props.url } })
+ 
+diff --git a/packages/app/src/settings/route.ts b/packages/app/src/settings/route.ts
+index 2d64da6..b1f14fd 100644
+--- a/packages/app/src/settings/route.ts
++++ b/packages/app/src/settings/route.ts
+@@ -1,4 +1,5 @@
+ import { canHoldProjectRoute, type SettingsServerAvailability } from "./servers/machine"
++import { employeeLockdown } from "@/runtime/employee-lockdown"
+ 
+ export type SettingsRootTab =
+   | "general"
+@@ -45,6 +46,17 @@ export type SettingsHostView = ({ type: "root"; tab: SettingsRootTab; server?: s
+ 
+ export type SettingsTransientView = Pick<SettingsView, "target" | "searchActivation">
+ 
++/** Server-scoped, project and developer pages an employee embedding never shows, indexed for the parse gate. */
++const employeeHiddenRootTabs: ReadonlySet<SettingsRootTab> = new Set([
++  "projects",
++  "workspaces",
++  "providers",
++  "models",
++  "extensions",
++  "servers",
++  "experimental",
++])
++
+ const rootTabs: Record<SettingsRootTab, true> = {
+   general: true,
+   appearance: true,
+@@ -85,6 +97,17 @@ export function parseSettingsView(
+   const subtab = params.get("subtab")
+   const nested = subtab && isSubtab(subtab) && tab === "extensions" ? subtab : undefined
+ 
++  // Employee lockdown: hidden pages resolve to Preferences no matter how they were reached. This parser is the
++  // single chokepoint of every settings navigation, typed URLs included, because each surface transition
++  // re-enters through the location search string. The stock aliases below name hidden pages too — a bare
++  // `server` parameter lands on Servers and `tab=plugins` on Extensions — so they normalize before the test.
++  if (employeeLockdown()) {
++    if (project) return { type: "root", tab: "general", ...transient }
++    const aliased = tab === "plugins" ? "extensions" : server && !params.has("tab") ? "servers" : tab
++
++    if (isRootTab(aliased) && employeeHiddenRootTabs.has(aliased)) return { type: "root", tab: "general", ...transient }
++  }
++
+   if (project && server && isProjectTab(tab))
+     return { type: "project", server, project, tab, subtab: nested, ...transient }
+ 
+diff --git a/packages/app/src/settings/search-index.ts b/packages/app/src/settings/search-index.ts
+index 62ae72d..14f0e07 100644
+--- a/packages/app/src/settings/search-index.ts
++++ b/packages/app/src/settings/search-index.ts
+@@ -3,6 +3,7 @@ import type { useLanguage } from "@/runtime/i18n/language"
+ import type { LocalProject } from "@/shell/state/layout"
+ import { displayName } from "@opencode/ui/project-avatar"
+ import { clientSettings, projectSettings, serverSettings } from "./search-catalog"
++import { employeeLockdown } from "@/runtime/employee-lockdown"
+ import { pageIcons, pageLabels } from "./pages"
+ import type { SettingsSearchResult } from "./search-results"
+ import type { SettingsPluginTab, SettingsHostView, SettingsServerTab, SettingsView } from "./surface"
+@@ -17,6 +18,16 @@ export type SettingsSearchServer = {
+ /** A plugin setting that applies to this platform. */
+ export type SettingsSearchPlugin = { plugin: string; value: SettingsPage }
+ 
++/** Preference rows the employee embedding hides on otherwise visible pages; their search entries go with them. */
++const employeeHiddenTargets: ReadonlySet<string> = new Set([
++  "settings-workspace-destination",
++  "settings-shared-side-panel",
++  "settings-show-custom-agents",
++  "settings-show-turn-diffs",
++  "settings-wrap-code-blocks",
++  "settings-terminal-font",
++])
++
+ export function settingsSearchIndex(input: {
+   servers: readonly SettingsSearchServer[]
+   /** The server per-server pages show; only its settings and projects are indexed. */
+@@ -91,7 +102,14 @@ export function settingsSearchIndex(input: {
+       view,
+     })
+ 
++  const employee = employeeLockdown()
++
+   clientSettings.forEach((entry) => {
++    // Employee lockdown drops the experimental page and the rows its own settings pages hide visually.
++    if (employee && entry.tab === "experimental") return
++
++    if (employee && entry.target && employeeHiddenTargets.has(entry.target)) return
++
+     if (entry.available === "desktop" && !input.desktop) return
+ 
+     if (entry.available === "browser" && !input.browser) return
+@@ -132,7 +150,8 @@ export function settingsSearchIndex(input: {
+     const view = (tab: SettingsServerTab | "servers", target?: string, subtab?: SettingsView["subtab"]) =>
+       ({ type: "root", tab, server: multiple ? server.key : undefined, target, subtab }) satisfies SettingsHostView
+ 
+-    items.push({
++    // Employee lockdown indexes no server entity, no server-scoped page and no project: none of them is reachable.
++    if (!employee) items.push({
+       id: `server:${server.key}`,
+       entity: true,
+       title: server.name,
+@@ -145,7 +164,8 @@ export function settingsSearchIndex(input: {
+     })
+ 
+     if (!server.connected || server.key !== input.selected) return
+-    serverSettings.forEach((entry) => add(entry, view(entry.tab, entry.target, entry.subtab), server.name, server.key))
++    if (!employee)
++      serverSettings.forEach((entry) => add(entry, view(entry.tab, entry.target, entry.subtab), server.name, server.key))
+     // Sections on the servers page render with each server's connection.
+     plugins.forEach((item) => {
+       if (item.value.page !== "servers") return
+@@ -153,7 +173,7 @@ export function settingsSearchIndex(input: {
+         addPlugin(item, entry, view("servers", entry.id), item.value.title, server.name, server.key),
+       )
+     })
+-    server.projects.forEach((project) => {
++    if (!employee) server.projects.forEach((project) => {
+       const destination: SettingsView = {
+         type: "project",
+         server: server.key,
+diff --git a/packages/app/src/settings/shell.tsx b/packages/app/src/settings/shell.tsx
+index 455bbd5..f5602ea 100644
+--- a/packages/app/src/settings/shell.tsx
++++ b/packages/app/src/settings/shell.tsx
+@@ -33,6 +33,7 @@ import { useSettingsSurface } from "./surface"
+ import { settingsViewRedirect } from "./route"
+ import { pageIcons, pageLabels } from "./pages"
+ import { PluginSettingsPages } from "@/runtime/plugin/settings-page-view"
++import { employeeLockdown } from "@/runtime/employee-lockdown"
+ import "@/settings/settings.css"
+ 
+ const rootClientTabs = [
+@@ -209,25 +210,32 @@ function RootSettings() {
+       { items: rootClientTabs.map((item) => ({ ...item, label: language.t(item.label) })) },
+       {
+         items: [
+-          ...serverTabs.map((item) => ({
++          // Employee lockdown hides every server-scoped page (providers, models, extensions, projects,
++          // workspaces), the Servers page itself and the pairing plugin page from the navigation.
++          ...(employeeLockdown() ? [] : serverTabs).map((item) => ({
+             ...item,
+             label: language.t(item.label),
+             onPrefetch: item.value === "workspaces" ? prefetchWorkspaces : undefined,
+           })),
+-          {
+-            value: "servers",
+-            icon: pageIcons.servers,
+-            label: language.t(multiple() ? "settings.tab.servers" : pageLabels.servers),
+-          },
++          ...(employeeLockdown()
++            ? []
++            : [
++                {
++                  value: "servers",
++                  icon: pageIcons.servers,
++                  label: language.t(multiple() ? "settings.tab.servers" : pageLabels.servers),
++                },
++              ]),
+           // Pairing is a built-in plugin page, but it belongs with Servers rather than with other plugins' pages.
+-          ...pluginTabs((page) => page.id === "pairing"),
++          ...pluginTabs((page) => !employeeLockdown() && page.id === "pairing"),
+         ],
+       },
+       { items: pluginTabs((page) => !page.group && page.id !== "pairing") },
+       {
+         items: [
+           ...pluginTabs((page) => page.group === "about"),
+-          ...(experimentalSettingsAvailable
++          // Experimental carries developer-facing mechanics, so employee lockdown hides it with the server pages.
++          ...(experimentalSettingsAvailable && !employeeLockdown()
+             ? experimentalTab.map((item) => ({ ...item, label: language.t(item.label) }))
+             : []),
+           ...aboutTab.map((item) => ({ ...item, label: language.t(item.label) })),
+diff --git a/packages/gui-plugins/src/renderer.ts b/packages/gui-plugins/src/renderer.ts
+index 5c131e2..c2a8c1b 100644
+--- a/packages/gui-plugins/src/renderer.ts
++++ b/packages/gui-plugins/src/renderer.ts
+@@ -3,26 +3,12 @@ import context from "./context"
+ import contextRenderer from "./context/renderer"
+ import btw from "./btw"
+ import btwRenderer from "./btw/renderer"
+-import debug from "./debug"
+-import debugRenderer from "./debug/renderer"
+-import terminal from "./terminal"
+-import terminalRenderer from "./terminal/renderer"
+ import file from "./file"
+ import fileRenderer from "./file/renderer"
+-import review from "./review"
+-import reviewRenderer from "./review/renderer"
+ import details from "./details"
+ import detailsRenderer from "./details/renderer"
+ import browser from "./browser"
+ import browserRenderer from "./browser/renderer"
+-import pairing from "./pairing"
+-import pairingRenderer from "./pairing/renderer"
+-import updater from "./updater"
+-import updaterRenderer from "./updater/renderer"
+-import ssh from "./ssh"
+-import sshRenderer from "./ssh/renderer"
+-import wsl from "./wsl"
+-import wslRenderer from "./wsl/renderer"
+ import microsoftOffice from "./microsoft-office"
+ import microsoftOfficeRenderer from "./microsoft-office/renderer"
+ import sources from "./sources"
+@@ -36,19 +22,16 @@ const eager = (setup: Awaited<ReturnType<NonNullable<Entry["windowEntry"]>>>["de
+   Promise.resolve({ default: setup })
+ 
+ /** Built-in plugins with their window entries, by id. The only place host builds name built-ins. */
++// HUB employee lockdown: debug, terminal, review, pairing, updater, ssh and wsl are unconditional
++// non-employable capabilities (shell/PTY, diagnostics, pairing, self-update, remote hosts), so the
++// corporate embedding does not even register them. This list is belt-and-braces behind the HUB
++// overlay, which empties the app-side builtins re-export entirely.
+ export const builtins = compose({
+   context: { ...context, windowEntry: eager(contextRenderer) },
+   btw: { ...btw, windowEntry: eager(btwRenderer) },
+-  debug: { ...debug, windowEntry: eager(debugRenderer) },
+-  terminal: { ...terminal, windowEntry: eager(terminalRenderer) },
+   file: { ...file, windowEntry: eager(fileRenderer) },
+-  review: { ...review, windowEntry: eager(reviewRenderer) },
+   details: { ...details, windowEntry: eager(detailsRenderer) },
+   browser: { ...browser, windowEntry: eager(browserRenderer) },
+-  pairing: { ...pairing, windowEntry: eager(pairingRenderer) },
+-  updater: { ...updater, windowEntry: eager(updaterRenderer) },
+-  ssh: { ...ssh, windowEntry: eager(sshRenderer) },
+-  wsl: { ...wsl, windowEntry: eager(wslRenderer) },
+   "microsoft-office": { ...microsoftOffice, windowEntry: eager(microsoftOfficeRenderer) },
+   sources: { ...sources, windowEntry: eager(sourcesRenderer) },
+   goal: { ...goal, windowEntry: eager(goalRenderer) },

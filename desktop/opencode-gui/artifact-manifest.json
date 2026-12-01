@@ -39,6 +39,12 @@
       "appliesTo": "packages/app/src/runtime/server/runtime.tsx",
       "sha256": "D9B45332A49585C90F9C401A6CDF1981BFD098F6E1F526E4BEEB00050FC0BFE8",
       "sizeBytes": 868
+    },
+    {
+      "path": "upstream-patches/v2.4.2/0006-employee-lockdown-ui.patch",
+      "appliesTo": "packages/app/src/composer/commands.tsx, packages/app/src/composer/editor/editor.tsx, packages/app/src/composer/model.ts, packages/app/src/composer/suggestions/machine.ts, packages/app/src/providers/connect/dialog.tsx, packages/app/src/providers/connect/tip.tsx, packages/app/src/providers/models/select-dialog.tsx, packages/app/src/runtime/employee-lockdown.ts, packages/app/src/servers/connect/dialog.tsx, packages/app/src/servers/connect/screen.tsx, packages/app/src/settings/route.ts, packages/app/src/settings/search-index.ts, packages/app/src/settings/shell.tsx, packages/gui-plugins/src/renderer.ts",
+      "sha256": "2BC2EC4B01EBD7205BFDDFF2CDEB31325085B1281B9425EA61C436EA7DBFE894",
+      "sizeBytes": 27058
     }
   ],
   "packageOverlay": "upstream-package/v2.4.2",

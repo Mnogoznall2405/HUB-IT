@@ -7,9 +7,12 @@
       content="width=device-width, initial-scale=1, interactive-widget=resizes-content, viewport-fit=cover"
     />
     <!-- data-sm lets the MetaProvider replace this pre-load title with the app's <Title> tags. -->
-    <title data-sm>HUB OpenCode prototype</title>
+    <title data-sm>HUB Assistant</title>
     <link rel="icon" type="image/x-icon" href="%OPENCODE_FAVICON%" />
     <link rel="apple-touch-icon" sizes="180x180" href="%OPENCODE_APPLE_TOUCH_ICON%" />
+    <!-- Corporate lockdown chrome: hides composer controls, updates and feedback surfaces; scoped to
+         html[data-hub-assistant="employee"] so it inertly ships in every build. -->
+    <link rel="stylesheet" href="%BASE_URL%hub-assistant.css" />
     <meta name="theme-color" content="#fafafa" />
   </head>
   <body

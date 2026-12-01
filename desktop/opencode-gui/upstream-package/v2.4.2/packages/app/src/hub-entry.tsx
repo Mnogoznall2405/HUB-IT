@@ -13,6 +13,13 @@ import { ServerConnection } from "@/runtime/server/registry"
 import pkg from "../package.json"
 import { createHubBridgeFetch, HUB_SERVER_URL } from "./hub-bridge"
 
+// HUB Assistant employee lockdown. Upstream patch 0006 gates model/provider selection, shell mode, dangerous
+// settings pages and the server picker on this flag. ES module imports above are hoisted, but every upstream
+// consumer reads the flag lazily inside components, commands and machine transitions — never at module-eval
+// time — so this assignment still precedes every read.
+;(globalThis as { __HUB_ASSISTANT_EMPLOYEE__?: boolean }).__HUB_ASSISTANT_EMPLOYEE__ = true
+document.documentElement.dataset.hubAssistant = "employee"
+
 const getLocale = () => {
   if (typeof navigator === "undefined") return "en" as const
   const languages = navigator.languages?.length ? navigator.languages : [navigator.language]
