@@ -172,7 +172,7 @@ bench/OcrBench (Hub v34 baseline).
 | serials | 0.85 | 0.87 / 0.12 | **0.94** | — | 0.85 | — |
 | numbers/dates/amounts | 1.00/1.00/0.988 | 0.77/0.91/0.93 | partial (amounts 0.798) | — | 1.00/1.00/0.988 | — |
 | table dim accuracy | **0/26 (0%)** | — | — | — | **26/26 (100%)** | — |
-| cell exact positional | 0.004 | — | — | — | 0.740 raw / **0.838 corrected** | — |
+| cell exact positional | 0.004 | — | — | — | 0.740 raw / **0.875 corrected** | — |
 | p50 latency | ~1 s | 15 s | 0.78 s | — | ~6 s (structure pages only) | — |
 | peak working set | 790 MB (pdf pipeline) | — | low | — | 6.0 GB sequential run, dpi-driven | — |
 
@@ -230,8 +230,8 @@ author, MIT). Redistribution of Apache-2.0 weights requires NOTICE preservation
 
 ### Backlog (not yet closed)
 
-- cell re-recognition through Hub pipeline on cell crops (target: corrected
-  positional exact beyond 0.838 using dictionary correction)
+- cell re-recognition through Hub pipeline on cell crops (corrected positional
+  exact already 0.875 via post-correction; recognition-level gains still open)
 - dpi-capping experiment for structure-analysis memory; cold start isolated
   measurement; private bytes / CPU time per profile
 - Tesseract structural outputs (TSV/hOCR/ALTO, AnalyseLayout) as layout
@@ -242,3 +242,27 @@ author, MIT). Redistribution of Apache-2.0 weights requires NOTICE preservation
 - Fast/Structure/Accurate profile auto-selection with measurable page features
 - real anonymized corpus — key external evidence blocker (synthetic only so far)
 - merged cells (colspan/rowspan) in TableHtmlMatrix — parser expansion pending
+
+### Distribution size (measured, mandate item 5)
+
+- structure-critical models: 151.7 MB — dominated by PP-DocLayoutV3.onnx
+  (123.9 MB); SLANet_plus 7.4 MB; PP-OCRv5 det/rec 20.3 MB shared with the
+  existing Hub OCR distribution (no incremental cost). Incremental cost of
+  structure analysis over the current OCR distribution: ~131 MB.
+- runtime: onnxruntime native 33.4 MB + managed deps; full harness output
+  280 MB including all dependencies unfiltered.
+- full model cache with optional components (craft/cyrillic latin packs,
+  orientation models): 280.5 MB.
+- layout-model size is the top minification target: PicoDet-layout variants
+  in upstream are an order of magnitude smaller than PP-DocLayoutV3.
+
+### Numeric cell correction (implemented, measured)
+
+Column-aware digit-shape substitution (NumericCellCorrector): in columns whose
+data cells are predominantly numeric, glyphs that are visual digit shapes
+(т/ω→3, ∞→8, о/O→0) are substituted — but only when every letter in the cell
+maps, so genuine text is never corrupted. Measured effect on the 26-page table
+corpus: corrected positional exact 0.838 → 0.875 (+38/1040 cells, exactly the
+predicted numeric_shape error class — the prediction validates the error
+taxonomy). Residual 130 errors: single-char text substitutions (F/E, ь/l,
+№/N) and non-shape numeric misreads, requiring recognition-level improvement.

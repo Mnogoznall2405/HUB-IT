@@ -460,3 +460,16 @@ Open items for hybrid completion:
 - dpi capping experiment for memory
 - offline verification with network blocked, license audit per-file finalization
 - Tesseract structural comparison, PaddleSharp TableRecognizer benchmark
+
+## V4.1 numeric cell correction (HEAD 6034f2b6)
+
+Error taxonomy of the 168 residual cell errors measured: numeric_shape 23%,
+numeric_other 19%, text_residual 48%, len_mismatch 11%. Implemented
+NumericCellCorrector (column-aware digit-shape substitution, all-or-nothing
+mapping to protect genuine text). Verified end-to-end: corrected positional
+exact 0.838 -> 0.875 (+38 cells = exactly the predicted numeric_shape class).
+13/13 automatic tests passing. Distribution measured: structure-critical models
+151.7 MB (PP-DocLayoutV3 123.9 dominates, minification target), incremental
+cost over existing OCR distribution ~131 MB, onnxruntime native 33.4 MB.
+Offline enforcement verified both directions (works with pre-provisioned cache,
+OfflineModelMissingException with empty cache — zero network path possible).
