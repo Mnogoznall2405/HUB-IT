@@ -1,0 +1,65 @@
+{
+  "generated": "2026-12-01T13:25:59.584605Z",
+  "purpose": "verifiable manifest of models, dictionaries and licenses for offline OCR pipeline reproducibility",
+  "files": [
+    {
+      "kind": "model",
+      "file": "cyrillic_keys.txt",
+      "bytes": 3631,
+      "sha256": "54d92ec6d2873654d1def513c7a95951402eac2f3b90f5c9c382640bb3f6bbb5"
+    },
+    {
+      "kind": "model",
+      "file": "cyrillic_PP-OCRv5_mobile_rec.inference.yml",
+      "bytes": 6991,
+      "sha256": "5c76cc91fa98410178a09f498db10050d0ec1634a660053d3005ab7be581f501"
+    },
+    {
+      "kind": "model",
+      "file": "cyrillic_PP-OCRv5_mobile_rec.onnx",
+      "bytes": 8048799,
+      "sha256": "5371ee1ddaa7983cc62d0818d99e982b6804638c85e4f960d59a574094e172e5"
+    },
+    {
+      "kind": "model",
+      "file": "det.inference.yml",
+      "bytes": 903,
+      "sha256": "98069072e1b6b37d727fd9d9f11725faa46d6ea0de012f2ed26caea011c37699"
+    },
+    {
+      "kind": "model",
+      "file": "PP-LCNet_x0_25_textline_ori.onnx",
+      "bytes": 1019454,
+      "sha256": "94a6a0a0425f2b5f08b5df72086f2d72abe40f1d22f6d12d2cd83674f11f2ff3"
+    },
+    {
+      "kind": "model",
+      "file": "PP-OCRv5_mobile_det.onnx",
+      "bytes": 4826518,
+      "sha256": "a431985659dc921974177a95adcfbb90fd9e51989a5e04d70d0b75f597b6e61d"
+    },
+    {
+      "kind": "dictionary",
+      "file": "en.txt",
+      "bytes": 1477503,
+      "sha256": "7d4cfb6ac39a41b8c3db5f3e0aae7ebfeb14a739ddb787ed4287a97b85071945"
+    },
+    {
+      "kind": "dictionary",
+      "file": "ru.txt",
+      "bytes": 8189426,
+      "sha256": "128a5b273d1a54311ccca0422a88d907d02511351310e9888324470fd9bcdd66"
+    }
+  ],
+  "licenses": {
+    "PP-OCRv5 models": "Apache-2.0 (PaddleOCR, github.com/PaddlePaddle/PaddleOCR)",
+    "cyrillic_PP-OCRv5_mobile_rec": "Apache-2.0 (PaddleOCR cyrillic fork)",
+    "count_1w english frequency list": "public domain data compilation (norvig.com)",
+    "ru frequency list": "opensource russian frequency dictionaries",
+    "Microsoft.ML.OnnxRuntime": "MIT",
+    "PdfPig": "Apache-2.0",
+    "PDFtoImage": "MIT",
+    "PdfSharpCore": "MIT (fork of PDFsharp 1.x); NOTE PDFsharp 6.2.4 is last MIT original, 6.5+ is AGPL",
+    "System.Drawing.Common": "MIT"
+  }
+}
