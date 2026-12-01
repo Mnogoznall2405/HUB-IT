@@ -316,3 +316,13 @@ Absolute paths eliminated from bench runners (gen-test --images parameter).
 research-native-ocr.yml: windows-latest, dotnet 8, locked-mode restore, build all four
 Hub.Documents projects, xunit test run. Scoped to research/native-ocr paths only —
 does not interfere with any production pipeline.
+
+
+## Stage 5/6 final artifacts
+
+ADAPTER_DESIGN.md: read_pages contract design within Hub.AgentIsolation patterns — verified
+greenfield (no existing document contracts), single-invocation worker protocol, isolation
+profile, backward compatibility, open questions. NOT implemented, no production wiring.
+Cold start: ~2.8 s end-to-end per document invocation (dotnet host + model init + 1 page).
+Adversarial tests: 13/13 xunit pass — oversized/corrupted/truncated PDF rejection, temp
+cleanup after failure, cancellation, all validated model-free in CI-compatible form.
