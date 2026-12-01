@@ -1,3 +1,31 @@
+## Состояние на 2026-12-01 (поздний вечер) — ЭТАП 1 ЗАВЕРШЁН: причина найдена, чат работает end-to-end
+
+**Ветка:** feat/oc-opencode-desktop-integration, PR #116 (не мержить).
+
+### Корневая причина — УСТАРЕВШАЯ БИНАРНАЯ СБОРКА, не код
+Вся многодневная потеря `server.connected` объяснилась одним фактом: запущенная Hub.AgentIsolation.dll была собрана в 13:34, а коммит миграции 2.4.3 (f5b347c5) приземлился в 16:35. Production работал на проекции до-2.4.3 формата: `server.connected` с непустым `data:{"stream":"..."}` падал в ветку `return type == "project.updated" || !data.EnumerateObject().Any()` → DROP. Heartbeat (comment-блок) проходил — отсюда селективная потеря. Тесты были зелёны, потому что гоняют текущий код, а не развёрнутый бинарник. Слепая зона тестов: хелпер `EventJson` генерировал `data:{}` (формат 2.4.2) — регрессия 2.4.3 было невидима даже в тестах проекции.
+
+### Доказательная цепочка фикса
+1. Регрессионные тесты с ТОЧНЫМИ production-байтами (3 новых): `SseProjectionForwardsProduction243HandshakeVerbatimAcrossChunkSplittings` (coalesced/split/byte-by-byte/split-in-terminator), `SseProjectionDrops243HandshakeWhenStreamSubscriptionIdIsMalformed`, `EventStreamDecorationBuffersHandshakeWrittenBeforeConsumerAttaches` (позднее подключение потребителя). 25/25 PASS.
+2. Пересборка PerfBench из HEAD → pump-log показал server.connected len=130 (`data:{"id":"evt`) текущим через цепочку.
+3. Живая цепочка: 0 disconnect-ошибок за 8с (раньше — каждые 2с), сессия создана, **модель ответила «Да.» стримингом 16,7 ток/с** через настоящий HUB Desktop.
+4. Очистка: оригинальный shim восстановлен побайтово (sha 50AAF662, size 19504282, manifest синхронизирован), pump-инструментация удалена, DesktopBridgeHost.cs побайтово равен HEAD.
+5. Холодные запуски с чистыми профилями: harness `artifacts/shim-harness/cold-start-acceptance.js` (kill chain → clean webview2-profile+desktop-root → boot → /ai-agent → capture server.connected chunk on host page). Результаты — см. ниже после завершения серии.
+
+### Хеши сборок (зафиксировано по требованию)
+- Устаревшие (инцидент): AgentIsolation 38F684E635F7668E (13:34), Hub.Desktop 263304ADE5DD924B.
+- Текущие после пересборки: AgentIsolation E59A4953B7B32BB6, Hub.Desktop C51D0D56D5385D97, exe 590D729BB21269DA.
+- Урок для Этапа 2: артефакт-манифест покрывает shim/GUI, но НИЧТО не связывает бинарник desktop с SHA исходников — staleness не detectable. Нужен build-kit id, вшитый и в бинарь, и в комплект.
+
+### Ответы на вопросы из задания
+- Гонки IsRequestCurrent/cancel/binding: код прочитан целиком, дефектов нет — регистрация до старта pump, каналы буферизуют независимо от тайминга потребителя, поздние чанки отсекаются клиентом. Подтверждено тестом EventStreamDecorationBuffersHandshakeWrittenBeforeConsumerAttaches.
+- Сквозная 9-звенная диагностика: заменена точечными измерениями (shim content-sniffer + pump log + host capture) — потеря локализована за один цикл, после чего причина нашлась вне этих звеньев (в версии бинарника).
+- Плейсхолдер ~2с при открытии страницы агента: НЕ транспорт. Это bootstrap-цепочка EmployeeChat (tabs.ready→servers→ctx→location.get→newDraft) + retry backoff ровно 2000мс в патче 0009 при промахе первой попытки на холодном старте. Кандидат в Этап 3: backoff 300-400мс или реактивное срабатывание без polling.
+
+### Следующее
+- Этап 2: комплект сборки. Разрывы: (а) бинарь desktop не привязан к SHA/комплекту; (б) ошибка валидации сейчас «relay-unavailable» — надо проверить, как она доходит до UI (ложный баннер «Только в HUB Desktop»); (в) негативный тест подмены shim частично есть (ValidationRejectsAHashMismatch) — нужен end-to-end: подмена → ошибка до запуска агентного UI.
+- Этап 3 UI: плейсхолдер backoff, «Новый проект»/бейдж OpenCode в lockdown.
+
 ## Состояние на 2026-12-01 (вечер) — SSE-канал: server.connected теряется внутри desktop-процесса
 
 **Ветка:** feat/oc-opencode-desktop-integration. Коммит ec0b4d7d (chat-first fix) зафиксирован.
