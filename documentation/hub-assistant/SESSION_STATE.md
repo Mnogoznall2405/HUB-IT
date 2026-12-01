@@ -17,6 +17,6 @@
 
 ## Агенты в работе (2026-11-30)
 - 64944d8a V3-миграция (config от сервера, единый validator, удаление патчей, real-модель через Desktop broker)
-- 82363a22 MCP: scenario-3 live + план расширения инструментов
+- 82363a22 MCP: ЗАВЕРШЁН. Scenario-3 PASS live: stock OpenCode сам сделал tools/list+tools/call, обе просроченные задачи в ответе, чужие не утекли. Оговорки: вызов шёл через Code Mode wrapper (нужен rerun с codemode:false для прямого tool call); cost `- 82363a22 MCP: scenario-3 live + план расширения инструментов.15 (первый tool-selection `- 82363a22 MCP: scenario-3 live + план расширения инструментов.12). План расширения: MCP_EXPANSION_PLAN.md
 - 4462df98 Документы: OC4 Hub.AgentTools Excel через stock agent loop
 - 7805966a GUI v3: инвентарь скрываемых поверхностей + минимальный overlay в research-ветке
