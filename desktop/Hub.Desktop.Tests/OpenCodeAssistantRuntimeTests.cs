@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Hub.AgentIsolation;
 using Hub.Desktop.Interop;
 using Hub.Desktop.OpenCode;
@@ -30,5 +31,65 @@ public sealed class OpenCodeAssistantRuntimeTests
         Assert.NotNull(decision.Permit);
         Assert.Equal(OpenCodeEgressNetworkScope.PrivateNetworkAllowed, decision.Permit.NetworkScope);
         Assert.Equal("Bearer hubag1.claims.signature", decision.Permit.InjectedHeaders["authorization"]);
+    }
+
+    [Fact]
+    public void GeneratedConfigIsExplicitStockLockdownWithoutMergeDependentFields()
+    {
+        var runtime = OpenCodeAssistantRuntimeFactory.Create(
+            new Uri("https://hub.corp.example"),
+            new OpenCodeAssistantGrantEvidence(
+                "hubag1.claims.signature",
+                "2099-01-01T00:00:00Z",
+                "auto",
+                ["auto", "fast"]));
+
+        using var document = JsonDocument.Parse(runtime.ConfigJson);
+        var root = document.RootElement;
+        Assert.Equal("disable", root.GetProperty("update").GetString());
+        Assert.Equal("disabled", root.GetProperty("share").GetString());
+        Assert.False(root.GetProperty("automations").GetBoolean());
+        Assert.False(root.GetProperty("snapshots").GetBoolean());
+        Assert.Empty(root.GetProperty("plugins").EnumerateArray());
+        Assert.Equal("hub/auto", root.GetProperty("model").GetString());
+        Assert.Equal("build", root.GetProperty("default_agent").GetString());
+        Assert.Equal(0, root.GetProperty("experimental").GetProperty("subagent_depth").GetInt32());
+        Assert.True(root.GetProperty("agents").GetProperty("general").GetProperty("disabled").GetBoolean());
+        Assert.True(root.GetProperty("agents").GetProperty("explore").GetProperty("disabled").GetBoolean());
+
+        var providers = root.GetProperty("providers");
+        Assert.Single(providers.EnumerateObject());
+        var hub = providers.GetProperty("hub");
+        Assert.Equal("https://hub.corp.example/api/v1/assistant/llm/v1", hub.GetProperty("settings").GetProperty("baseURL").GetString());
+        Assert.Equal("broker-injected", hub.GetProperty("settings").GetProperty("apiKey").GetString());
+        Assert.True(hub.GetProperty("models").TryGetProperty("auto", out _));
+        Assert.True(hub.GetProperty("models").TryGetProperty("fast", out _));
+
+        var deniedPermissions = root.GetProperty("permissions").EnumerateArray()
+            .Where(rule => rule.GetProperty("effect").GetString() == "deny" && rule.GetProperty("resource").GetString() == "*")
+            .Select(rule => rule.GetProperty("action").GetString())
+            .ToHashSet(StringComparer.Ordinal);
+        foreach (var action in new[] { "shell", "edit", "webfetch", "websearch", "external_directory", "subagent", "question" })
+        {
+            Assert.Contains(action, deniedPermissions);
+        }
+
+        var policies = root.GetProperty("policies").EnumerateArray().ToArray();
+        foreach (var action in new[] { "plugin.use", "mcp.use", "skill.use", "websearch.use", "integration.connect" })
+        {
+            Assert.Contains(policies, rule =>
+                rule.GetProperty("action").GetString() == action
+                && rule.GetProperty("resource").GetString() == "*"
+                && rule.GetProperty("effect").GetString() == "deny");
+        }
+
+        Assert.Contains(policies, rule =>
+            rule.GetProperty("action").GetString() == "provider.use"
+            && rule.GetProperty("resource").GetString() == "opencode"
+            && rule.GetProperty("effect").GetString() == "deny");
+        Assert.Contains(policies, rule =>
+            rule.GetProperty("action").GetString() == "provider.use"
+            && rule.GetProperty("resource").GetString() == "hub"
+            && rule.GetProperty("effect").GetString() == "allow");
     }
 }

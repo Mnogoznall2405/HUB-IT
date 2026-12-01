@@ -16,7 +16,6 @@ public enum OpenCodeBrokerSessionState
 
 public sealed record OpenCodeBrokerRuntimeOptions
 {
-    public int? MockLlmPort { get; init; }
     public OpenCodeAssistantRuntime? AssistantRuntime { get; init; }
     public TimeSpan HandshakeTimeout { get; init; } = TimeSpan.FromSeconds(15);
     public TimeSpan ShutdownTimeout { get; init; } = TimeSpan.FromSeconds(8);
@@ -97,10 +96,6 @@ public sealed class OpenCodeBrokerSession : IOpenCodeBrokerSession
         ArgumentNullException.ThrowIfNull(binding);
         ArgumentNullException.ThrowIfNull(artifacts);
         var effectiveOptions = options ?? new OpenCodeBrokerRuntimeOptions();
-        effectiveOptions = effectiveOptions with
-        {
-            MockLlmPort = effectiveOptions.MockLlmPort is >= 1 and <= 65535 ? effectiveOptions.MockLlmPort : null,
-        };
         handlerFactory ??= () => new OpenCodeEgressHttpMessageHandler();
 
         AppContainerSession? container = null;
@@ -126,13 +121,6 @@ public sealed class OpenCodeBrokerSession : IOpenCodeBrokerSession
             environment["XDG_DATA_HOME"] = Path.Combine(container.WorkspacePath, ".local", "share");
             environment["XDG_STATE_HOME"] = Path.Combine(container.WorkspacePath, ".local", "state");
             var allowlist = BaseInitEnvironmentAllowlist.ToList();
-            if (effectiveOptions.MockLlmPort is int mockPort)
-            {
-                // Explicit test/development composition only. Production OpenCodeBrokerHost creates options without a mock port.
-                environment["OPENCODE_MOCK_PORT"] = mockPort.ToString(System.Globalization.CultureInfo.InvariantCulture);
-                allowlist.Add("OPENCODE_MOCK_PORT");
-            }
-
             var workingDirectory = Path.Combine(container.WorkspacePath, "project");
             Directory.CreateDirectory(workingDirectory);
             pipes = new IsolatedProcessPipeSet();
@@ -167,6 +155,11 @@ public sealed class OpenCodeBrokerSession : IOpenCodeBrokerSession
                 {
                     InitEnvironmentAllowlist = allowlist,
                     InitConfigJson = effectiveOptions.AssistantRuntime?.ConfigJson,
+                    IsolatedWorkingDirectory = workingDirectory,
+                    ApiPolicy = new OpenCodeApiPolicyOptions
+                    {
+                        ApprovedModels = effectiveOptions.AssistantRuntime?.ApprovedModels ?? new HashSet<string>(StringComparer.Ordinal),
+                    },
                     HandshakeTimeout = effectiveOptions.HandshakeTimeout,
                 });
             return new OpenCodeBrokerSession(
@@ -177,7 +170,7 @@ public sealed class OpenCodeBrokerSession : IOpenCodeBrokerSession
                 process,
                 broker,
                 handler,
-                OpenCodeRelayRequestValidator.NormalizeDirectory(workingDirectory));
+                OpenCodeApiPolicy.NormalizeDirectory(workingDirectory));
         }
         catch
         {
@@ -258,33 +251,9 @@ public sealed class OpenCodeBrokerSession : IOpenCodeBrokerSession
 
     private static IOpenCodeEgressPolicy CreateEgressPolicy(OpenCodeBrokerRuntimeOptions options)
     {
-        if (options.AssistantRuntime is not null)
-        {
-            return options.AssistantRuntime.EgressPolicy;
-        }
-
-        if (options.MockLlmPort is not int port)
-        {
-            return new ExactUriEgressPolicy([]);
-        }
-
-        return new ExactUriEgressPolicy([
-            new OpenCodeEgressRule
-            {
-                Scheme = "http",
-                Host = "127.0.0.1",
-                Port = port,
-                Methods = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "POST" },
-                ExactPaths = new HashSet<string>(StringComparer.Ordinal) { "/v1/chat/completions" },
-                ExactQuery = string.Empty,
-                AllowedRequestHeaders = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "content-type", "accept", "user-agent" },
-                NetworkScope = OpenCodeEgressNetworkScope.PrivateNetworkAllowed,
-                MaxRequestBodyBytes = 1024 * 1024,
-                MaxResponseBodyBytes = 1024 * 1024,
-                TotalTimeout = TimeSpan.FromSeconds(30),
-                InjectedHeaders = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase),
-            },
-        ]);
+        // A missing assistant runtime is deliberately fail-closed: the shim also requires an
+        // explicit configuration, so no hidden fallback provider or network path can appear here.
+        return options.AssistantRuntime?.EgressPolicy ?? new ExactUriEgressPolicy([]);
     }
 }
 

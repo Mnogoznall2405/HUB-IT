@@ -94,6 +94,32 @@ public static class OpenCodeAssistantRuntimeFactory
             plugins = Array.Empty<string>(),
             mcp = new { },
             model = "hub/" + grant.DefaultModel,
+            default_agent = "build",
+            experimental = new
+            {
+                subagent_depth = 0,
+            },
+            agents = new
+            {
+                build = new
+                {
+                    mode = "primary",
+                    description = "HUB assistant. Uses only the broker-mediated corporate model and cannot access local tools.",
+                },
+                plan = new
+                {
+                    mode = "primary",
+                    description = "HUB planning assistant. Uses only the broker-mediated corporate model and cannot edit files.",
+                },
+                general = new
+                {
+                    disabled = true,
+                },
+                explore = new
+                {
+                    disabled = true,
+                },
+            },
             providers = new
             {
                 hub = new

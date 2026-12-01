@@ -3,7 +3,7 @@ new file mode 100644
 index 00000000..5bc6d8c7
 --- /dev/null
 +++ b/packages/server/src/pipe-shim.ts
-@@ -0,0 +1,1214 @@
+@@ -0,0 +1,1207 @@
 +import { Effect, Exit, Layer, Scope } from "effect"
 +import { randomBytes } from "node:crypto"
 +import fs from "node:fs/promises"
@@ -347,83 +347,76 @@ index 00000000..5bc6d8c7
 +  }
 +  await Promise.all(Object.values(globalPaths).map((directory) => fs.mkdir(directory, { recursive: true })))
 +  const globalLayer = Layer.succeed(Global.Service, Global.make(globalPaths))
-+  const mockEmbeddedConfig = {
-+    update: "disable",
-+    share: "disabled",
-+    automations: false,
-+    snapshots: false,
-+    plugins: [],
-+    mcp: {},
-+    model: "mock/chat",
-+    providers: {
-+      mock: {
-+        package: "@opencode/ai/providers/openai-compatible",
-+        settings: {
-+          baseURL: `http://127.0.0.1:${process.env.OPENCODE_MOCK_PORT ?? "18742"}/v1`,
-+          apiKey: "mock",
-+          headerTimeout: 10000,
-+          chunkTimeout: 30000,
-+        },
-+        models: {
-+          chat: {},
-+        },
-+      },
-+    },
-+    permissions: [
-+      { action: "shell", resource: "*", effect: "deny" },
-+      { action: "edit", resource: "*", effect: "deny" },
-+      { action: "webfetch", resource: "*", effect: "deny" },
-+      { action: "websearch", resource: "*", effect: "deny" },
-+      { action: "external_directory", resource: "*", effect: "deny" },
-+      { action: "subagent", resource: "*", effect: "deny" },
-+      { action: "question", resource: "*", effect: "deny" },
-+    ],
-+    policies: [
-+      { action: "plugin.use", resource: "*", effect: "deny" },
-+      { action: "mcp.use", resource: "*", effect: "deny" },
-+      { action: "skill.use", resource: "*", effect: "deny" },
-+      { action: "websearch.use", resource: "*", effect: "deny" },
-+      { action: "integration.connect", resource: "*", effect: "deny" },
-+      { action: "integration.use", resource: "*", effect: "deny" },
-+      { action: "integration.use", resource: "mock", effect: "allow" },
-+      { action: "provider.use", resource: "opencode", effect: "deny" },
-+      { action: "provider.use", resource: "mock", effect: "allow" },
-+    ],
-+  }
-+  let embeddedConfig: string
++  // The host is the only source of configuration. Earlier embedded fallback and merge logic
++  // could silently resurrect a mock provider or weaken a malformed host document, so the shim
++  // now fails closed and consumes exactly one explicit stock OpenCode configuration object.
 +  if (init.config === undefined) {
-+    embeddedConfig = JSON.stringify(mockEmbeddedConfig)
-+  } else {
-+    const suppliedConfig = init.config
-+    if (typeof suppliedConfig !== "object" || suppliedConfig === null || Array.isArray(suppliedConfig)) {
-+      throw new ProtocolViolation("Init config must be a plain object")
++    throw new ProtocolViolation("Init config is required; the shim does not provide a fallback configuration")
++  }
++  const suppliedConfig = init.config
++  if (typeof suppliedConfig !== "object" || suppliedConfig === null || Array.isArray(suppliedConfig)) {
++    throw new ProtocolViolation("Init config must be a plain object")
++  }
++  const embeddedConfig = JSON.stringify(suppliedConfig)
++  if (Buffer.byteLength(embeddedConfig, "utf8") > 64 * 1024) {
++    throw new ProtocolViolation("Init config exceeds the 64 KiB protocol limit")
++  }
++  const supplied = suppliedConfig as Record<string, unknown>
++  const exactScalar = (key: string, expected: unknown) => {
++    if (supplied[key] !== expected) {
++      throw new ProtocolViolation(`Init config must contain ${key}=${JSON.stringify(expected)}`)
 +    }
-+    const suppliedSerialized = JSON.stringify(suppliedConfig)
-+    if (Buffer.byteLength(suppliedSerialized, "utf8") > 64 * 1024) {
-+      throw new ProtocolViolation("Init config exceeds the 64 KiB protocol limit")
++  }
++  exactScalar("update", "disable")
++  exactScalar("share", "disabled")
++  exactScalar("automations", false)
++  exactScalar("snapshots", false)
++  if (!Array.isArray(supplied.plugins) || supplied.plugins.length !== 0) {
++    throw new ProtocolViolation("Init config must disable plugins with an empty plugins array")
++  }
++  const rules = (key: "permissions" | "policies") => {
++    const value = supplied[key]
++    if (!Array.isArray(value)) {
++      throw new ProtocolViolation(`Init config must contain a ${key} array`)
 +    }
-+    const supplied = suppliedConfig as Record<string, unknown>
-+    const permissions = Array.isArray(supplied.permissions) ? [...supplied.permissions] : []
-+    permissions.push(
-+      { action: "shell", resource: "*", effect: "deny" },
-+      { action: "external_directory", resource: "*", effect: "deny" },
-+    )
-+    const policies = Array.isArray(supplied.policies) ? [...supplied.policies] : []
-+    policies.push(
-+      { action: "plugin.use", resource: "*", effect: "deny" },
-+      { action: "provider.use", resource: "opencode", effect: "deny" },
-+      { action: "integration.connect", resource: "*", effect: "deny" },
-+    )
-+    embeddedConfig = JSON.stringify({
-+      ...supplied,
-+      update: "disable",
-+      share: "disabled",
-+      automations: false,
-+      snapshots: false,
-+      plugins: [],
-+      permissions,
-+      policies,
-+    })
++    return value
++  }
++  const hasExactRule = (value: unknown[], action: string, resource: string, effect: string) =>
++    value.some((candidate) =>
++      typeof candidate === "object"
++      && candidate !== null
++      && !Array.isArray(candidate)
++      && (candidate as Record<string, unknown>).action === action
++      && (candidate as Record<string, unknown>).resource === resource
++      && (candidate as Record<string, unknown>).effect === effect)
++  const permissions = rules("permissions")
++  for (const action of ["shell", "edit", "webfetch", "websearch", "external_directory", "subagent", "question"]) {
++    if (!hasExactRule(permissions, action, "*", "deny")) {
++      throw new ProtocolViolation(`Init config is missing the deny-all permission for ${action}`)
++    }
++  }
++  const policies = rules("policies")
++  for (const [action, resource] of [
++    ["plugin.use", "*"],
++    ["mcp.use", "*"],
++    ["skill.use", "*"],
++    ["websearch.use", "*"],
++    ["integration.connect", "*"],
++    ["provider.use", "opencode"],
++  ] as const) {
++    if (!hasExactRule(policies, action, resource, "deny")) {
++      throw new ProtocolViolation(`Init config is missing the deny policy for ${action} ${resource}`)
++    }
++  }
++  if (!hasExactRule(policies, "provider.use", "hub", "allow")) {
++    throw new ProtocolViolation("Init config is missing the explicit provider.use hub allow policy")
++  }
++  if (typeof supplied.providers !== "object" || supplied.providers === null || Array.isArray(supplied.providers)) {
++    throw new ProtocolViolation("Init config must contain a providers object")
++  }
++  const providers = Object.keys(supplied.providers as Record<string, unknown>)
++  if (providers.length !== 1 || providers[0] !== "hub") {
++    throw new ProtocolViolation("Init config must define exactly one provider named hub")
 +  }
 +  const password = randomBytes(32).toString("base64url")
 +  authorization = `Basic ${Buffer.from(`opencode:${password}`).toString("base64")}`
