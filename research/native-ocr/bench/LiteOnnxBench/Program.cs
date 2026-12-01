@@ -82,14 +82,23 @@ internal static class Program
             }
             catch (Exception ex)
             {
-                result.Error = ex.Message;
+                result.Error = ex.ToString().Substring(0, Math.Min(600, ex.ToString().Length));
                 result.ExitCode = -1;
             }
             sw.Stop();
             result.ElapsedMs = sw.Elapsed.TotalMilliseconds;
             result.CompletedAtUtc = DateTimeOffset.UtcNow;
             await output.WriteLineAsync(JsonSerializer.Serialize(result, JsonOptions));
-            if (index % 5 == 0) Console.WriteLine($"liteonnx {index}/{items.Count}");
+            // batch-worker memory hygiene: OCR pages allocate tens of MB transients into LOH;
+            // without a full compacting GC the runtime retains committed segments (measured
+            // peak 2.8 GB over 100 sequential pages). Per-page cost ~10-30ms vs ~650ms/page.
+            // Controlled by OCR_PAGE_GC=1 — sequential batch workers should enable it.
+            if (Environment.GetEnvironmentVariable("OCR_PAGE_GC") != "0")
+            {
+                GC.Collect(2, GCCollectionMode.Aggressive, blocking: true, compacting: true);
+                GC.WaitForPendingFinalizers();
+            }
+            if (index % 5 == 0) Console.WriteLine($"liteonnx {index}/{items.Count} managedMB={GC.GetTotalMemory(false) / 1048576}");
         }
         Console.WriteLine($"liteonnx done: pages={items.Count}, out={outPath}");
         return 0;
@@ -245,11 +254,18 @@ public sealed class LiteOcrEngine : IDisposable
         var opts = new SessionOptions();
         opts.IntraOpNumThreads = threads;
         opts.GraphOptimizationLevel = GraphOptimizationLevel.ORT_ENABLE_ALL;
+        // arena retains every warmed shape natively forever (measured ~400-450MB floor);
+        // OCR_DISABLE_ARENA=1 trades inference speed for memory return — measure both
+        // memory-safe default: arena OFF (measured floor 650-700→350-370 MB for +6% time);
+        // OCR_ENABLE_ARENA=1 opts into speed at 2x memory cost
+        bool noArena = Environment.GetEnvironmentVariable("OCR_ENABLE_ARENA") != "1";
+        if (noArena) opts.EnableCpuMemArena = false;
         _det = new InferenceSession(Path.Combine(modelsDir, "PP-OCRv5_mobile_det.onnx"), opts);
         // recognition runs in parallel across crops; intra-op threads would oversubscribe
         var optsRec = new SessionOptions();
         optsRec.IntraOpNumThreads = 1;
         optsRec.GraphOptimizationLevel = GraphOptimizationLevel.ORT_ENABLE_ALL;
+        if (noArena) optsRec.EnableCpuMemArena = false;
         _rec = new InferenceSession(Path.Combine(modelsDir, "cyrillic_PP-OCRv5_mobile_rec.onnx"), optsRec);
         _detInput = _det.InputMetadata.Keys.First();
         _recInput = _rec.InputMetadata.Keys.First();
@@ -299,9 +315,10 @@ public sealed class LiteOcrEngine : IDisposable
                 bestScore = bestProbe.score; bestLines = bestProbe.lines;
                 transform.OrientationDegrees = bestProbe.rot switch { 0 => 90, 1 => 180, _ => 270 };
                 transform.SkewDegrees = bestProbe.skew;
-                // rotated clones swap dimensions for 90/270
-                transform.WidthPx = clones[bestProbe.rot].Width;
-                transform.HeightPx = clones[bestProbe.rot].Height;
+                // rotated clones swap dimensions for 90/270 — computed, not read:
+                // clones are already disposed here (GDI+ throws on disposed access)
+                transform.WidthPx = bestProbe.rot == 1 ? bmp.Width : bmp.Height;
+                transform.HeightPx = bestProbe.rot == 1 ? bmp.Height : bmp.Width;
             }
         }
         pageTransform = transform;
@@ -515,6 +532,9 @@ public sealed class LiteOcrEngine : IDisposable
             // Cyrillic (H->Н, B->В...). In alphanumeric serial-like tokens (digit present
             // plus ASCII letter present) normalize homoglyphs back to Latin.
             if (text.Length > 2) text = FixSerialHomoglyphs(text);
+            // punctuation spacing: letter-comma-letter glue ("RUB,control") gets a space;
+            // digit-comma-digit ("22560,00" amounts) never touched — typography rule
+            text = System.Text.RegularExpressions.Regex.Replace(text, @"(?<=[\p{L}][,;:])(?=\p{L})", " ");
             // dictionary respacing: only inserts spaces, never alters characters
             if (RespacerInstance != null && text.Length > 6) text = RespacerInstance.RespaceLine(text);
             if (text.Length > 2)
@@ -579,7 +599,7 @@ public sealed class LiteOcrEngine : IDisposable
 
     private static readonly System.Collections.Generic.Dictionary<char,char> Homoglyphs = new()
     {
-        ['А']='A',['В']='B',['Е']='E',['К']='K',['М']='M',['Н']='H',['О']='O',['Р']='P',['С']='C',['Т']='T',['Х']='X',['а']='a',['е']='e',['о']='o',['р']='p',['с']='c',['х']='x',['у']='y'
+        ['А']='A',['В']='B',['Е']='E',['К']='K',['М']='M',['Н']='H',['О']='O',['Р']='P',['С']='C',['Т']='T',['Х']='X',['а']='a',['е']='e',['о']='o',['р']='p',['с']='c',['х']='x',['у']='y',['Ф']='F'
     };
 
     private static string FixSerialHomoglyphs(string text)
@@ -587,25 +607,38 @@ public sealed class LiteOcrEngine : IDisposable
         return System.Text.RegularExpressions.Regex.Replace(text, @"[A-Za-zА-Яа-я0-9][A-Za-zА-Яа-я0-9\-/]{3,}", m =>
         {
             var tok = m.Value;
-            bool hasDigit = tok.Any(char.IsDigit);
-            bool hasAsciiLetter = tok.Any(c => c < 128 && char.IsLetter(c));
-            // unambiguous model-code case: token has digits and EVERY letter belongs to
-            // the uppercase homoglyph set (АВЕКМНОРСТХ/latin) — Russian words with digits
-            // essentially never satisfy this (Л,Ь,И... absent), so CF251A-style codes
-            // misread as cyrillic get restored without touching real text
-            bool allHomoglyphUpper = tok.Any(char.IsLetter) && tok.All(c =>
-                char.IsDigit(c) || c == '-' || c == '/' ||
-                (char.IsLetter(c) && (c < 128 ? char.IsUpper(c) : HomoglyphUpperSet.Contains(c))));
-            if (!hasDigit || (!hasAsciiLetter && !allHomoglyphUpper)) return tok;
             var chars = tok.ToCharArray();
-            for (int i = 0; i < chars.Length; i++)
-                if (Homoglyphs.TryGetValue(chars[i], out var latin)) chars[i] = latin;
-            return new string(chars);
+            bool changed = false;
+            int i = 0;
+            while (i < chars.Length)
+            {
+                // maximal run of uppercase-homoglyph/latin-uppercase letters, digits, -, /
+                if (!(char.IsDigit(chars[i]) || chars[i] == '-' || chars[i] == '/' ||
+                      (char.IsLetter(chars[i]) && (chars[i] < 128 ? char.IsUpper(chars[i]) : HomoglyphUpperSet.Contains(chars[i])))))
+                { i++; continue; }
+                int start = i;
+                while (i < chars.Length && (char.IsDigit(chars[i]) || chars[i] == '-' || chars[i] == '/' ||
+                       (char.IsLetter(chars[i]) && (chars[i] < 128 ? char.IsUpper(chars[i]) : HomoglyphUpperSet.Contains(chars[i])))))
+                    i++;
+                int len = i - start;
+                if (len < 4) continue;
+                bool hasDigit = false, hasLetter = false, hasCyrillic = false;
+                for (int k = start; k < i; k++)
+                {
+                    if (char.IsDigit(chars[k])) hasDigit = true;
+                    else if (char.IsLetter(chars[k])) { hasLetter = true; if (chars[k] >= 128) hasCyrillic = true; }
+                }
+                // restore only mixed letter+digit segments containing cyrillic homoglyphs
+                if (!hasDigit || !hasLetter || !hasCyrillic) continue;
+                for (int k = start; k < i; k++)
+                    if (Homoglyphs.TryGetValue(chars[k], out var latin)) { chars[k] = latin; changed = true; }
+            }
+            return changed ? new string(chars) : tok;
         });
     }
 
     private static readonly System.Collections.Generic.HashSet<char> HomoglyphUpperSet = new()
-        { 'А','В','Е','К','М','Н','О','Р','С','Т','Х' };
+        { 'А','В','Е','К','М','Н','О','Р','С','Т','Х', 'Ф'};
     private static List<int> FindSpaceGaps(byte[] img, int w, int h)
     {
         // columns with no dark pixels; a run wider than ~0.22*h is a word gap
@@ -804,13 +837,13 @@ public sealed class LiteOcrEngine : IDisposable
         // so plaintext never lingers in reused memory (defense for shared-process hosting)
         private static class BytePool
     {
-        private static readonly System.Buffers.ArrayPool<byte> Pool = System.Buffers.ArrayPool<byte>.Create(32 * 1024 * 1024, 3);
+        private static readonly System.Buffers.ArrayPool<byte> Pool = System.Buffers.ArrayPool<byte>.Create(32 * 1024 * 1024, 2);
         public static byte[] Rent(int len) => Pool.Rent(len);
         public static void Return(byte[] arr) { Array.Clear(arr, 0, arr.Length); Pool.Return(arr); }
     }
     private static class FloatPool
     {
-        private static readonly System.Buffers.ArrayPool<float> Pool = System.Buffers.ArrayPool<float>.Create(16 * 1024 * 1024, 3);
+        private static readonly System.Buffers.ArrayPool<float> Pool = System.Buffers.ArrayPool<float>.Create(16 * 1024 * 1024, 2);
         public static float[] Rent(int len) => Pool.Rent(len);
         public static void Return(float[] arr) { Array.Clear(arr, 0, arr.Length); Pool.Return(arr); }
     }
