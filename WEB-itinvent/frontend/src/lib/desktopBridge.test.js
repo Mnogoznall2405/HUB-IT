@@ -98,6 +98,25 @@ describe('desktopBridge', () => {
       history: true,
     });
 
+    const status = {
+      save: 'submitted', phase: 'ready', offline: false, busy: false, savedAt: 1762444800000,
+      othersCount: 2, others: ['Мария', 'Иван'], docType: 'cell', message: '', warning: '',
+    };
+    expect(syncDesktopWorkspaceChrome({ ...snapshot, status })).toBe(true);
+    expect(transport.postMessage.mock.calls.at(-1)[0].status).toBeUndefined();
+    transport.emit({ type: 'desktop.capabilities', version: 1, capabilities: ['workspace-window', 'workspace-chrome', 'workspace-chrome-status'] });
+    expect(syncDesktopWorkspaceChrome({ ...snapshot, status })).toBe(true);
+    expect(transport.postMessage).toHaveBeenLastCalledWith({
+      type: 'workspace.chrome',
+      version: 1,
+      documents: snapshot.documents,
+      activeId: 'doc-1',
+      history: true,
+      status,
+    });
+    expect(syncDesktopWorkspaceChrome({ ...snapshot, status: { ...status, save: 'lost' } })).toBe(false);
+    expect(syncDesktopWorkspaceChrome({ ...snapshot, status: { ...status, extra: true } })).toBe(false);
+
     // Невалидные снимки не уходят: activeId вне списка, лишние поля, слишком длинный id.
     expect(syncDesktopWorkspaceChrome({ ...snapshot, activeId: 'other' })).toBe(false);
     expect(syncDesktopWorkspaceChrome({ ...snapshot, documents: [{ id: 'a b', title: 't', dirty: false }] })).toBe(false);

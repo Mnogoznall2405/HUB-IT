@@ -56,6 +56,19 @@ public enum DesktopWorkspaceChromeCommand
 /// <summary>Одна вкладка документа, присланная страницей workspace.</summary>
 public sealed record DesktopWorkspaceChromeDocument(string Id, string Title, bool Dirty);
 
+/// <summary>Состояние активного редактора для компактных индикаторов нативной шапки.</summary>
+public sealed record DesktopWorkspaceChromeStatus(
+    string Save,
+    string Phase,
+    bool Offline,
+    bool Busy,
+    long SavedAt,
+    int OthersCount,
+    IReadOnlyList<string> Others,
+    string DocType,
+    string Message,
+    string Warning);
+
 /// <summary>
 /// Снимок вкладочной полосы редактора документов: список вкладок, активная и
 /// доступность кнопки «История» (frameReady/online/не заблокировано на стороне веба).
@@ -65,7 +78,8 @@ public sealed record DesktopWorkspaceChromeDocument(string Id, string Title, boo
 public sealed record DesktopWorkspaceChromeState(
     IReadOnlyList<DesktopWorkspaceChromeDocument> Documents,
     string ActiveId,
-    bool HistoryEnabled);
+    bool HistoryEnabled,
+    DesktopWorkspaceChromeStatus? Status = null);
 
 public sealed record DesktopNotificationRequest(string Id, string Title, string Body, string Route);
 public sealed record DesktopMailComposeWindowCommand(string RequestId, string Route = "", string Status = "");
@@ -128,6 +142,7 @@ public static class DesktopBridgeProtocol
     public const string MicrophoneDiagnosticsCapability = "microphone-diagnostics";
     /// <summary>Окно рисует вкладки документов само — веб-полоса workspace скрывается.</summary>
     public const string WorkspaceChromeCapability = "workspace-chrome";
+    public const string WorkspaceChromeStatusCapability = "workspace-chrome-status";
     /// <summary>Хост умеет печатать сам документ (PDF/HTML), а не DOM страницы.</summary>
     public const string DocumentPrintCapability = "print-document";
     public const int MaximumDocumentPrintUrlLength = 2048;
@@ -336,6 +351,7 @@ public static class DesktopBridgeProtocol
         if (workspaceChrome)
         {
             capabilities.Add(WorkspaceChromeCapability);
+            capabilities.Add(WorkspaceChromeStatusCapability);
         }
 
         return JsonSerializer.Serialize(new
@@ -748,7 +764,9 @@ public static class DesktopBridgeProtocol
     private static bool TryParseWorkspaceChrome(JsonElement root, out DesktopInboundMessage message)
     {
         message = default!;
-        if (!HasExactProperties(root, "type", "version", "documents", "activeId", "history")
+        var hasLegacyShape = HasExactProperties(root, "type", "version", "documents", "activeId", "history");
+        var hasStatusShape = HasExactProperties(root, "type", "version", "documents", "activeId", "history", "status");
+        if ((!hasLegacyShape && !hasStatusShape)
             || !root.TryGetProperty("documents", out var documentsElement)
             || documentsElement.ValueKind != JsonValueKind.Array
             || documentsElement.GetArrayLength() > MaximumWorkspaceDocuments
@@ -790,9 +808,59 @@ public static class DesktopBridgeProtocol
             return false;
         }
 
+        DesktopWorkspaceChromeStatus? status = null;
+        if (hasStatusShape && !TryParseWorkspaceChromeStatus(root, out status))
+        {
+            return false;
+        }
+
         message = new DesktopInboundMessage(
             DesktopInboundMessageType.UpdateWorkspaceChrome,
-            WorkspaceChrome: new DesktopWorkspaceChromeState(documents, activeId, historyEnabled));
+            WorkspaceChrome: new DesktopWorkspaceChromeState(documents, activeId, historyEnabled, status));
+        return true;
+    }
+
+    private static bool TryParseWorkspaceChromeStatus(JsonElement root, out DesktopWorkspaceChromeStatus? status)
+    {
+        status = null;
+        if (!root.TryGetProperty("status", out var element)
+            || element.ValueKind != JsonValueKind.Object
+            || !HasExactProperties(element, "save", "phase", "offline", "busy", "savedAt", "othersCount", "others", "docType", "message", "warning")
+            || !TryGetOptionalString(element, "save", 16, out var save)
+            || save is not ("clean" or "dirty" or "submitted")
+            || !TryGetOptionalString(element, "phase", 32, out var phase)
+            || phase is null
+            || !TryGetBoolean(element, "offline", out var offline)
+            || !TryGetBoolean(element, "busy", out var busy)
+            || !element.TryGetProperty("savedAt", out var savedAtElement)
+            || !savedAtElement.TryGetInt64(out var savedAt)
+            || savedAt < 0
+            || !element.TryGetProperty("othersCount", out var othersCountElement)
+            || !othersCountElement.TryGetInt32(out var othersCount)
+            || othersCount < 0
+            || othersCount > 200
+            || !TryGetOptionalStringArray(element, "others", 8, 120, out var others)
+            || !TryGetOptionalString(element, "docType", 16, out var docType)
+            || docType is null
+            || !TryGetOptionalString(element, "message", 240, out var messageText)
+            || messageText is null
+            || !TryGetOptionalString(element, "warning", 240, out var warning)
+            || warning is null)
+        {
+            return false;
+        }
+
+        status = new DesktopWorkspaceChromeStatus(
+            save,
+            phase,
+            offline,
+            busy,
+            savedAt,
+            othersCount,
+            others,
+            docType,
+            messageText,
+            warning);
         return true;
     }
 

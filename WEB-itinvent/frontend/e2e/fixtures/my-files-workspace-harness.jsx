@@ -6,6 +6,9 @@ import AuthContext from '../../src/contexts/AuthContext';
 import theme from '../../src/theme';
 import MyFilesEditorWorkspace from '../../src/components/myFiles/MyFilesEditorWorkspace';
 import MyFilesEditorShell from '../../src/components/myFiles/MyFilesEditorShell';
+import { initializeDesktopBridge } from '../../src/lib/desktopBridge';
+
+initializeDesktopBridge();
 
 function Workspace() {
   const { fileId } = useParams();

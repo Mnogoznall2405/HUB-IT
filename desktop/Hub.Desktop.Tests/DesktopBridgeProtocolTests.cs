@@ -420,6 +420,18 @@ public sealed class DesktopBridgeProtocolTests
             out var empty));
         Assert.Empty(empty.WorkspaceChrome!.Documents);
         Assert.Equal(string.Empty, empty.WorkspaceChrome.ActiveId);
+
+        Assert.True(DesktopBridgeProtocol.TryParseInbound(
+            """{"type":"workspace.chrome","version":1,"documents":[{"id":"doc-1","title":"Отчёт.xlsx","dirty":false}],"activeId":"doc-1","history":true,"status":{"save":"submitted","phase":"ready","offline":false,"busy":false,"savedAt":1762444800000,"othersCount":3,"others":["Мария","Иван"],"docType":"cell","message":"","warning":""}}""",
+            out var withStatus));
+        var status = withStatus.WorkspaceChrome!.Status;
+        Assert.NotNull(status);
+        Assert.Equal("submitted", status.Save);
+        Assert.Equal("ready", status.Phase);
+        Assert.Equal(1762444800000, status.SavedAt);
+        Assert.Equal(3, status.OthersCount);
+        Assert.Equal(new[] { "Мария", "Иван" }, status.Others);
+        Assert.Equal("cell", status.DocType);
     }
 
     [Theory]
@@ -437,6 +449,10 @@ public sealed class DesktopBridgeProtocolTests
     [InlineData("""{"type":"workspace.chrome","version":1,"documents":[{"id":"a","title":"t","dirty":"yes"}],"activeId":"a","history":false}""")]
     // title длиннее 128.
     [InlineData("""{"type":"workspace.chrome","version":1,"documents":[{"id":"a","title":"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx","dirty":false}],"activeId":"a","history":false}""")]
+    // Неизвестное состояние сохранения.
+    [InlineData("""{"type":"workspace.chrome","version":1,"documents":[{"id":"a","title":"t","dirty":false}],"activeId":"a","history":false,"status":{"save":"lost","phase":"ready","offline":false,"busy":false,"savedAt":0,"othersCount":0,"others":[],"docType":"word","message":"","warning":""}}""")]
+    // Лишнее поле в статусе.
+    [InlineData("""{"type":"workspace.chrome","version":1,"documents":[{"id":"a","title":"t","dirty":false}],"activeId":"a","history":false,"status":{"save":"clean","phase":"ready","offline":false,"busy":false,"savedAt":0,"othersCount":0,"others":[],"docType":"word","message":"","warning":"","x":1}}""")]
     public void RejectsMalformedWorkspaceChromeSnapshots(string json)
     {
         Assert.False(DesktopBridgeProtocol.TryParseInbound(json, out _));
@@ -480,6 +496,9 @@ public sealed class DesktopBridgeProtocolTests
             DesktopBridgeProtocol.CreateCapabilitiesMessage(notificationsAvailable: true, workspaceChrome: true));
         Assert.Contains(
             "workspace-chrome",
+            withChrome.RootElement.GetProperty("capabilities").EnumerateArray().Select(item => item.GetString()));
+        Assert.Contains(
+            "workspace-chrome-status",
             withChrome.RootElement.GetProperty("capabilities").EnumerateArray().Select(item => item.GetString()));
         using var withoutChrome = JsonDocument.Parse(
             DesktopBridgeProtocol.CreateCapabilitiesMessage(notificationsAvailable: true));

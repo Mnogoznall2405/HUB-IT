@@ -22,6 +22,7 @@ const MyFilesEditorShell = forwardRef(function MyFilesEditorShell({
   onSessionState,
   active = true,
   compareVersion = '',
+  hideStatusStrip = false,
 }, ref) {
   const theme = useTheme();
   const isMobile = useMediaQuery(theme.breakpoints.down('md'));
@@ -155,7 +156,7 @@ const MyFilesEditorShell = forwardRef(function MyFilesEditorShell({
           sx={{ display: 'flex', flex: 1, minWidth: 0, minHeight: 0, visibility: historyActive || !active ? 'hidden' : 'visible' }}>
           <MyFilesEditorSurface
             key={fileId} ref={editorRef} fileId={fileId} initialCompare={compareVersion} onConfig={handleConfig}
-            active={active} onStatusChange={handleStatus} onRequestClose={onClose} onTitleChange={handleTitle}
+            active={active} hideStatusStrip={hideStatusStrip} onStatusChange={handleStatus} onRequestClose={onClose} onTitleChange={handleTitle}
             onRequestHistory={() => { if (active) setNativeHistoryScope(scope); }}
             onRequestRename={title => actionsRef.current?.rename(title)}
             onRequestSharingSettings={() => actionsRef.current?.share()}

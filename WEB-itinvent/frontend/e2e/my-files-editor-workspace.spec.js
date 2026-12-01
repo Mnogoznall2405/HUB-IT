@@ -225,3 +225,30 @@ test('switching open tabs removes repeated config requests and editor starts', a
     notes: 'Local real UI with a fixture SDK, 20 identical route switches. Not Document Server conversion or production first-open latency.' }, null, 2));
   await testInfo.attach('tab-switch-benchmark', { path, contentType: 'application/json' });
 });
+
+test('native chrome capability moves the editor status into the bridge payload and hides the duplicate strip', async ({ page }) => {
+  await page.addInitScript(() => {
+    const listeners = [];
+    window.__desktopMessages = [];
+    window.chrome = { webview: {
+      postMessage(message) { window.__desktopMessages.push(message); },
+      addEventListener(type, listener) { if (type === 'message') listeners.push(listener); },
+      removeEventListener() {},
+    } };
+    window.__emitDesktop = message => listeners.forEach(listener => listener({ data: message }));
+  });
+  await setup(page);
+  await expect(page.getByTestId('my-files-office-status-strip')).toBeVisible();
+  await page.evaluate(() => {
+    window.__emitDesktop({ type: 'desktop.hostReady', version: 1, capabilities: { notifications: false } });
+    window.__emitDesktop({ type: 'desktop.capabilities', version: 1, capabilities: ['workspace-window', 'workspace-chrome', 'workspace-chrome-status'] });
+  });
+  await expect(page.getByTestId('my-files-office-status-strip')).toBeHidden();
+  await expect.poll(() => page.evaluate(() => {
+    const message = window.__desktopMessages.findLast(item => item.type === 'workspace.chrome');
+    return message?.status?.save;
+  })).toBe('clean');
+  const message = await page.evaluate(() => window.__desktopMessages.findLast(item => item.type === 'workspace.chrome'));
+  expect(message.status).toMatchObject({ phase: 'ready', offline: false, busy: false, docType: 'word', othersCount: 0 });
+  expect(message.status).not.toHaveProperty('frameReady');
+});

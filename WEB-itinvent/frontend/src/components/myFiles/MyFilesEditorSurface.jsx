@@ -16,7 +16,7 @@ const statusChipSx = {
 
 /** The same live document surface serves the dialog, browser tab and Desktop workspace. */
 const MyFilesEditorSurface = forwardRef(function MyFilesEditorSurface({
-  fileId, initialCompare = '', onError, onConfig, onStatusChange, onRequestClose, onTitleChange, onRequestHistory, onRequestRename, onRequestSharingSettings, active = true,
+  fileId, initialCompare = '', onError, onConfig, onStatusChange, onRequestClose, onTitleChange, onRequestHistory, onRequestRename, onRequestSharingSettings, active = true, hideStatusStrip = false,
 }, ref) {
   const session = useMyFilesEditorSession({ fileId, initialCompare, onError, onConfig, onStatusChange, onRequestClose, onTitleChange, onRequestHistory, onRequestRename, onRequestSharingSettings });
   const { status } = session;
@@ -74,12 +74,14 @@ const MyFilesEditorSurface = forwardRef(function MyFilesEditorSurface({
           </Stack>
         </Alert>
       ) : null}
+      {hideStatusStrip ? <Box role="status" aria-live="polite" sx={{ position: 'absolute', width: 1, height: 1, overflow: 'hidden', clipPath: 'inset(50%)' }}>{saveLabel}</Box> : null}
       <Stack
         data-testid="my-files-office-status-strip"
         direction="row"
         spacing={0.75}
         alignItems="center"
         sx={{
+          display: hideStatusStrip ? 'none' : 'flex',
           flexShrink: 0,
           minHeight: 26,
           px: 0.75,
