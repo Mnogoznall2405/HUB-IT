@@ -1,0 +1,81 @@
+using Hub.Documents.Structure;
+using Xunit;
+
+namespace Hub.Documents.Tests;
+
+/// <summary>
+/// Pure-function tests for the structure post-processing: homoglyph normalization and
+/// SLANet HTML matrix parsing. E2E would miss these because failure modes are subtle
+/// per-character substitutions inside otherwise correct output.
+/// </summary>
+public class StructureTests
+{
+    [Fact]
+    public void HomoglyphMixedTokenUnifiesToLatin()
+    {
+        // cyrillic С/Е mixed with latin in one token -> all latin (validated python reference)
+        var result = HomoglyphCorrector.NormalizeMixedScript("Картридж СЕ252A");
+        Assert.Equal("Картридж CE252A", result);
+    }
+
+    [Fact]
+    public void HomoglyphPureCyrillicTokenUntouched()
+    {
+        Assert.Equal("Наименование", HomoglyphCorrector.NormalizeMixedScript("Наименование"));
+    }
+
+    [Fact]
+    public void HomoglyphPureLatinTokenUntouched()
+    {
+        Assert.Equal("CF251A", HomoglyphCorrector.NormalizeMixedScript("CF251A"));
+    }
+
+    [Fact]
+    public void HomoglyphEmptyAndNullSafe()
+    {
+        Assert.Equal("", HomoglyphCorrector.NormalizeMixedScript(""));
+        Assert.Null(HomoglyphCorrector.NormalizeMixedScript(null!));
+    }
+
+    [Fact]
+    public void HomoglyphDigitsDoNotCountAsCyrillic()
+    {
+        // regression: digits must be script-neutral, not counted as cyrillic
+        var result = HomoglyphCorrector.NormalizeMixedScript("СF251A");
+        Assert.Equal("CF251A", result);
+    }
+
+    [Fact]
+    public void MatrixParsesSimpleTable()
+    {
+        var html = "<table><tr><td>a</td><td>b</td></tr><tr><td>c</td><td>d</td></tr></table>";
+        var rows = TableHtmlMatrix.Parse(html);
+        Assert.Equal(2, rows.Count);
+        Assert.Equal(new[] { "a", "b" }, rows[0]);
+        Assert.Equal(new[] { "c", "d" }, rows[1]);
+    }
+
+    [Fact]
+    public void MatrixHandlesTheadTbody()
+    {
+        var html = "<table><thead><tr><th>h1</th><th>h2</th></tr></thead><tbody><tr><td>1</td><td>2</td></tr></tbody></table>";
+        var rows = TableHtmlMatrix.Parse(html);
+        Assert.Equal(2, rows.Count);
+        Assert.Equal(new[] { "h1", "h2" }, rows[0]);
+        Assert.Equal(new[] { "1", "2" }, rows[1]);
+    }
+
+    [Fact]
+    public void MatrixStripsInnerWhitespace()
+    {
+        var html = "<table><tr><td>  padded  </td></tr></table>";
+        var rows = TableHtmlMatrix.Parse(html);
+        Assert.Equal("padded", rows[0][0]);
+    }
+
+    [Fact]
+    public void MatrixEmptyOnNoTable()
+    {
+        Assert.Empty(TableHtmlMatrix.Parse("<div>not a table</div>"));
+    }
+}

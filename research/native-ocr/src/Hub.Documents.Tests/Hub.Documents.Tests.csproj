@@ -15,5 +15,6 @@
   <ItemGroup>
     <ProjectReference Include="..\Hub.Documents.Ocr\Hub.Documents.Ocr.csproj" />
     <ProjectReference Include="..\Hub.Documents.Pdf\Hub.Documents.Pdf.csproj" />
+    <ProjectReference Include="..\Hub.Documents.Structure\Hub.Documents.Structure.csproj" />
   </ItemGroup>
 </Project>
