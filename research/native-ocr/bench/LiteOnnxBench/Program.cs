@@ -237,17 +237,20 @@ public sealed class LiteOcrEngine : IDisposable
             // "Object is currently in use elsewhere" under concurrent access
             var rotations = new[] { RotateFlipType.Rotate90FlipNone, RotateFlipType.Rotate180FlipNone, RotateFlipType.Rotate270FlipNone };
             var clones = rotations.Select(_ => new Bitmap(bmp)).ToArray();
-            var probeResults = new System.Collections.Concurrent.ConcurrentBag<(List<OcrLineRecord> lines, double score)>();
+            var probeResults = new System.Collections.Concurrent.ConcurrentBag<(List<OcrLineRecord> lines, double score, int rot)>();
             Parallel.For(0, rotations.Length, pi =>
             {
                 var lines = RecognizeCore(clones[pi], rotations[pi], out double score);
-                probeResults.Add((lines, score));
+                probeResults.Add((lines, score, pi));
             });
             foreach (var c in clones) c.Dispose();
             // accept rotation only if clearly better — noise-level score differences
             // must not flip straight pages. Deterministic winner: max score probe, since
             // ConcurrentBag order is timing-dependent (measured nondeterminism across runs)
-            var bestProbe = probeResults.OrderByDescending(p => p.score).FirstOrDefault();
+            // deterministic winner: max score; exact ties resolve to the smallest rotation
+            // (ConcurrentBag enumeration order is timing-dependent, so a stable sort over
+            // it alone would still be nondeterministic — the explicit index breaks ties)
+            var bestProbe = probeResults.OrderByDescending(p => p.score).ThenBy(p => p.rot).FirstOrDefault();
             if (bestProbe.lines != null && bestProbe.score > bestScore + 0.15) { bestScore = bestProbe.score; bestLines = bestProbe.lines; }
         }
         return bestLines;

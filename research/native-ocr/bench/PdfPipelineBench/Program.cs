@@ -125,11 +125,14 @@ internal static class Program
         if (wl.Length > 0 && Directory.Exists(wl) && LiteOcrEngine.RespacerInstance == null)
             LiteOcrEngine.RespacerInstance = new LiteOnnxBench.WordRespacer(wl);
         using var engine = new LiteOcrEngine(models, 4, 768);
+        // no Base64 copy: PDFtoImage accepts byte[] directly — halves transient memory
         var pdfBytes = File.ReadAllBytes(pdfPath);
-        var base64 = Convert.ToBase64String(pdfBytes);
-        var tmpDir = Path.Combine(Path.GetTempPath(), "pdfpipe");
+        // unique per-run temp dir: no collisions across documents/users/concurrent runs
+        var tmpDir = Path.Combine(Path.GetTempPath(), "pdfpipe-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(tmpDir);
 
+        try
+        {
         await using var output = new StreamWriter(outPath, false, new UTF8Encoding(false));
         int processed = 0;
         using (var doc = PdfDocument.Open(pdfBytes))
@@ -182,7 +185,7 @@ internal static class Program
                 else
                 {
                     var png = Path.Combine(tmpDir, $"p{page.Number}.png");
-                    Conversion.SavePng(png, base64, page.Number - 1, options: new RenderOptions { Dpi = dpi });
+                    Conversion.SavePng(png, pdfBytes, page.Number - 1, options: new RenderOptions { Dpi = dpi });
                     ocrLines = engine.Recognize(png);
                     var ocrText = string.Join("\n", ocrLines.Select(l => l.Text));
                     try { File.Delete(png); } catch { }
@@ -213,6 +216,13 @@ internal static class Program
                     // coordinates of OCR lines in render-dpi pixels — enough to map back to page space
                     ocrLines = ocrLines?.Take(100).Select(l => new { l.Text, x = Math.Round(l.X, 1), y = Math.Round(l.Y, 1), w = Math.Round(l.Width, 1), h = Math.Round(l.Height, 1) }).ToArray(),
                     renderDpi = ocrLines != null ? dpi : 0,
+                    pageWidthPt = page.Width,
+                    pageHeightPt = page.Height,
+                    pageRotation = page.Rotation.Value,
+                    // inverse transform: pdf_x = ocr_x * 72/renderDpi, pdf_y = ocr_y * 72/renderDpi
+                    // (before undoing auto-orientation rotation — engine-internal transform
+                    // not yet exposed; see SESSION_STATE remaining risks)
+                    coordScale = ocrLines != null ? 72.0 / dpi : 0,
                     warnings = warnings.ToArray(),
                     elapsedMs = sw.Elapsed.TotalMilliseconds,
                     chars = text.Length,
@@ -224,6 +234,12 @@ internal static class Program
         }
         Console.WriteLine($"done: pages={processed}, out={outPath}");
         return 0;
+        }
+        finally
+        {
+            // guaranteed cleanup on exceptions/cancellation — temp PNGs never linger
+            try { if (Directory.Exists(tmpDir)) Directory.Delete(tmpDir, recursive: true); } catch { }
+        }
     }
 
     private static string GetArg(string[] args, string name)

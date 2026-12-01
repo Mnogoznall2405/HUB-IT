@@ -158,3 +158,36 @@ REMAINING priorities: (1) invoice-table 0.558 — structural table recognition; 
 
 1. FixSerialHomoglyphs extended: tokens where ALL letters are uppercase-homoglyph-set members + digits convert to latin (CF251A restored; KABEL-251 with non-homoglyph letters untouched — verified by direct harness test). Limitation: OCR sometimes emits cyrillic chars OUTSIDE the homoglyph set for latin codes — unconvertible without risky guessing.
 2. len-2 dictionary boundary splits — MEASURED REGRESSION on tables (act-table -0.012, invoice -0.010): autocorrection divergence from ground-truth typography. Reverted to len>=3.
+
+
+## Stage 1 — benchmark methodology repaired (V2 hardening program)
+
+Scorer defects fixed in bench/OcrBench/Program.cs:
+- corpus is the denominator: every corpus page scored, missing/error/duplicate rows counted as failures (before: silently absent);
+- failures included in quality metrics (CER/WER=1);
+- substring matching replaced with exact whitespace-flexible sequence match with digit boundaries — 19272 inside 3192721 is a miss, fragmented «19272, 00» is a hit;
+- pages without an expected field excluded from denominator, reported as pagesWithField coverage;
+- precision/recall/F1 per field type with consistent digit-boundary candidate counting;
+- splits: dev/validation/holdout reported separately.
+
+Honest re-measurement of v28 results (same OCR output, corrected scoring):
+- numbers recall 0.996, dates recall 1.0, amounts recall 0.947, serials recall 0.85;
+- CER 0.104 / WER 0.406 unchanged (edit-distance metrics were already honest);
+- dev cer 0.101, validation cer 0.103, holdout cer 0.112 — no holdout overfitting gap in CER terms;
+- old 'accuracy' numbers (1.00/1.00/0.98/0.82) were substring-inflated; serials real recall 0.85 confirms.
+- precision values are candidate-density dependent (numeric-heavy docs) and mainly informational; recall is the accuracy signal.
+
+
+## Stage 2 partial — PDF pipeline hardening (in progress)
+
+Fixed:
+- temp-file collisions: per-run GUID dir (pdfpipe-<guid>), verified cleanup before=0/after=0;
+- guaranteed cleanup: try/finally recursive delete on exceptions/cancellation;
+- Base64 copy eliminated: PDFtoImage byte[] overload — halves transient PDF memory;
+- orientation tie-break deterministic: rotation index, equal scores resolve to smallest rotation;
+- coordinate metadata: pageWidthPt/pageHeightPt/pageRotation/coordScale emitted for inverse mapping.
+
+Remaining honestly open:
+- OCR coordinates still in processed-image space — engine-internal orientation/deskew transform not yet exposed for full inverse mapping;
+- scan-region OCR is still full-page, not region-clipped;
+- corrupted/short text-layer handling exists (dictionary-validity) but needs adversarial tests.

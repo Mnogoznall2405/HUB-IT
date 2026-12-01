@@ -716,39 +716,25 @@ OcrBench commands:
         var rows = new List<object>();
         foreach (var group in results.GroupBy(x => x.Engine))
         {
-            var scored = new List<PageScore>();
-            foreach (var result in group)
+            // duplicates: first wins, counted as anomalies
+            var byImage = new Dictionary<string, OcrResult>();
+            int duplicates = 0;
+            foreach (var r in group)
             {
-                if (!corpusItems.TryGetValue(result.ImageId, out var item)) continue;
-                scored.Add(ScorePage(item, result));
+                if (!byImage.TryAdd(r.ImageId, r)) duplicates++;
             }
-            var ok = scored.Where(x => x.ExitCode == 0).ToList();
-            rows.Add(new
+
+            // EVERY corpus page is scored: missing results count as total failure
+            var scored = new List<PageScore>();
+            foreach (var item in corpusItems.Values)
             {
-                engine = group.Key,
-                pages = scored.Count,
-                errors = scored.Count(x => x.ExitCode != 0 || !string.IsNullOrWhiteSpace(x.Error)),
-                cer = Average(ok.Select(x => x.Cer)),
-                wer = Average(ok.Select(x => x.Wer)),
-                numberAccuracy = Average(ok.Select(x => x.NumberAccuracy)),
-                dateAccuracy = Average(ok.Select(x => x.DateAccuracy)),
-                amountAccuracy = Average(ok.Select(x => x.AmountAccuracy)),
-                serialAccuracy = Average(ok.Select(x => x.SerialAccuracy)),
-                p50Ms = Percentile(ok.Select(x => x.ElapsedMs).ToArray(), 0.50),
-                p95Ms = Percentile(ok.Select(x => x.ElapsedMs).ToArray(), 0.95),
-                meanMs = Average(ok.Select(x => x.ElapsedMs)),
-                maxRssBytes = ok.Select(x => x.PeakRssBytes).DefaultIfEmpty(0).Max(),
-                pagesPerMinute = ok.Count == 0 ? 0 : ok.Count / Math.Max(0.001, ok.Sum(x => x.ElapsedMs) / 60000.0),
-                perPage = scored.OrderBy(x => x.ImageId).Select(x => new
-                {
-                    imageId = x.ImageId,
-                    cer = x.Cer,
-                    wer = x.Wer,
-                    elapsedMs = x.ElapsedMs,
-                    peakRssBytes = x.PeakRssBytes,
-                    error = x.Error
-                })
-            });
+                if (byImage.TryGetValue(item.Id, out var result))
+                    scored.Add(ScorePage(item, result));
+                else
+                    scored.Add(PageScore.ForMissing(item));
+            }
+
+            rows.Add(BuildEngineRow(group.Key, scored, duplicates));
         }
         Directory.CreateDirectory(Path.GetDirectoryName(outPath)!);
         File.WriteAllText(outPath, JsonSerializer.Serialize(rows, JsonOptions), new UTF8Encoding(false));
@@ -757,10 +743,106 @@ OcrBench commands:
         return 0;
     }
 
-    private static PageScore ScorePage(CorpusItem item, OcrResult result)
+    // split: holdout-* is the truly independent holdout; dev-* splits deterministically
+    // into dev/validation by stable hash — validation is for tuning decisions, holdout
+    // is touched only for final verification
+    private static string SplitOf(string imageId)
+    {
+        if (imageId.StartsWith("holdout", StringComparison.OrdinalIgnoreCase)) return "holdout";
+        unchecked
+        {
+            int h = 0;
+            foreach (var ch in imageId) h = h * 31 + ch;
+            return (h & 0xF) < 3 ? "validation" : "dev"; // ~19% validation
+        }
+    }
+
+    private static object BuildEngineRow(string engine, List<PageScore> scored, int duplicates)
+    {
+        object SplitMetrics(IEnumerable<PageScore> pages)
+        {
+            var list = pages.ToList();
+            return new
+            {
+                pages = list.Count,
+                coverage = list.Count == 0 ? 0 : (double)list.Count(x => !x.Missing && x.ExitCode == 0 && !string.IsNullOrWhiteSpace(x.Text)) / list.Count,
+                cer = Average(list.Select(x => x.Cer)),
+                wer = Average(list.Select(x => x.Wer)),
+                numbers = FieldMetrics(list, x => x.NumberExpected, x => x.NumberTp, x => x.NumberExtracted),
+                dates = FieldMetrics(list, x => x.DateExpected, x => x.DateTp, x => x.DateExtracted),
+                amounts = FieldMetrics(list, x => x.AmountExpected, x => x.AmountTp, x => x.AmountExtracted),
+                serials = FieldMetrics(list, x => x.SerialExpected, x => x.SerialTp, x => x.SerialExtracted)
+            };
+        }
+        var ok = scored.Where(x => x.ExitCode == 0 && !x.Missing).ToList();
+        return new
+        {
+            engine,
+            pages = scored.Count,
+            missing = scored.Count(x => x.Missing),
+            errors = scored.Count(x => x.ExitCode != 0 || !string.IsNullOrWhiteSpace(x.Error)),
+            duplicates,
+            coverage = scored.Count == 0 ? 0 : (double)scored.Count(x => !x.Missing && x.ExitCode == 0 && !string.IsNullOrWhiteSpace(x.Text)) / scored.Count,
+            cer = Average(scored.Select(x => x.Cer)),
+            wer = Average(scored.Select(x => x.Wer)),
+            numbers = FieldMetrics(scored, x => x.NumberExpected, x => x.NumberTp, x => x.NumberExtracted),
+            dates = FieldMetrics(scored, x => x.DateExpected, x => x.DateTp, x => x.DateExtracted),
+            amounts = FieldMetrics(scored, x => x.AmountExpected, x => x.AmountTp, x => x.AmountExtracted),
+            serials = FieldMetrics(scored, x => x.SerialExpected, x => x.SerialTp, x => x.SerialExtracted),
+            p50Ms = Percentile(ok.Select(x => x.ElapsedMs).ToArray(), 0.50),
+            p95Ms = Percentile(ok.Select(x => x.ElapsedMs).ToArray(), 0.95),
+            meanMs = Average(ok.Select(x => x.ElapsedMs)),
+            maxRssBytes = ok.Select(x => x.PeakRssBytes).DefaultIfEmpty(0).Max(),
+            pagesPerMinute = ok.Count == 0 ? 0 : ok.Count / Math.Max(0.001, ok.Sum(x => x.ElapsedMs) / 60000.0),
+            splits = new[]
+            {
+                new { split = "dev", metrics = SplitMetrics(scored.Where(x => SplitOf(x.ImageId) == "dev")) },
+                new { split = "validation", metrics = SplitMetrics(scored.Where(x => SplitOf(x.ImageId) == "validation")) },
+                new { split = "holdout", metrics = SplitMetrics(scored.Where(x => SplitOf(x.ImageId) == "holdout")) }
+            },
+            perPage = scored.OrderBy(x => x.ImageId).Select(x => new
+            {
+                imageId = x.ImageId,
+                split = SplitOf(x.ImageId),
+                cer = x.Cer,
+                wer = x.Wer,
+                missing = x.Missing,
+                elapsedMs = x.ElapsedMs,
+                peakRssBytes = x.PeakRssBytes,
+                error = x.Error
+            })
+        };
+    }
+
+    // field metrics: pages WITHOUT the expected field are excluded from the denominator
+    // (never counted as vacuous 100%); recall/precision/F1 over exact token matches
+    private static object FieldMetrics(List<PageScore> pages, Func<PageScore, int> expectedCount, Func<PageScore, int> tpCount, Func<PageScore, int> extractedCount)
+    {
+        var withField = pages.Where(x => expectedCount(x) > 0).ToList();
+        if (withField.Count == 0)
+            return new { pagesWithField = 0, recall = (double?)null, precision = (double?)null, f1 = (double?)null };
+        int tp = withField.Sum(tpCount);
+        int expected = withField.Sum(expectedCount);
+        int extracted = withField.Sum(extractedCount);
+        double recall = expected == 0 ? 0 : (double)tp / expected;
+        double precision = extracted == 0 ? 0 : (double)tp / extracted;
+        double f1 = precision + recall == 0 ? 0 : 2 * precision * recall / (precision + recall);
+        return new
+        {
+            pagesWithField = withField.Count,
+            recall,
+            precision,
+            f1,
+            expectedTotal = expected,
+            extractedTotal = extracted
+        };
+    }
+
+private static PageScore ScorePage(CorpusItem item, OcrResult result)
     {
         var reference = NormalizeText(item.GroundTruthText);
         var hypothesis = NormalizeText(result.Text ?? "");
+        var failed = result.ExitCode != 0 || !string.IsNullOrWhiteSpace(result.Error) || string.IsNullOrWhiteSpace(result.Text);
         var score = new PageScore
         {
             ImageId = item.Id,
@@ -768,26 +850,80 @@ OcrBench commands:
             PeakRssBytes = result.PeakRssBytes,
             ExitCode = result.ExitCode,
             Error = result.Error,
-            Cer = result.ExitCode == 0 ? CharErrorRate(reference, hypothesis) : 1,
-            Wer = result.ExitCode == 0 ? WordErrorRate(reference, hypothesis) : 1,
-            NumberAccuracy = ExpectedAccuracy(item.Expected.Numbers, hypothesis),
-            DateAccuracy = ExpectedAccuracy(item.Expected.Dates, hypothesis),
-            AmountAccuracy = ExpectedAccuracy(item.Expected.Amounts, hypothesis),
-            SerialAccuracy = ExpectedAccuracy(item.Expected.Serials, hypothesis)
+            Text = result.Text,
+            // failed/empty pages count as total failure — never excluded from quality metrics
+            Cer = failed ? 1 : CharErrorRate(reference, hypothesis),
+            Wer = failed ? 1 : WordErrorRate(reference, hypothesis)
         };
+        score.FillFields(item, hypothesis);
         return score;
     }
 
-    private static string NormalizeText(string text)
-    {
-        return string.Join(' ', (text ?? "").Replace('\u00A0', ' ').Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
-    }
-
+    // exact structured-field comparison: a field matches only when a hypothesis token
+    // is EXACTLY equal after normalization — substring hits (19272 inside 3192721) do not count
     private static double ExpectedAccuracy(IReadOnlyList<string> expected, string normalizedHypothesis)
     {
         if (expected.Count == 0) return 1;
-        var hits = expected.Count(x => normalizedHypothesis.Contains(NormalizeText(x), StringComparison.Ordinal));
+        var hits = expected.Count(x => FieldHits(normalizedHypothesis, x) > 0);
         return (double)hits / expected.Count;
+    }
+
+    // exact structured-field comparison: the field's exact character sequence must appear
+    // (whitespace-insensitive) and must NOT be digit-extended on either side — so 19272
+    // inside 3192721 is a miss, while glue with letters (a separate WER-level defect) does
+    // not hide a correctly recognized digit sequence
+    private static readonly System.Collections.Generic.Dictionary<string, System.Text.RegularExpressions.Regex> FieldRegexCache = new();
+    private static readonly object FieldRegexLock = new();
+
+    private static int FieldHits(string normalizedHypothesis, string expectedField)
+    {
+        var norm = NormalizeField(expectedField);
+        if (norm.Length == 0) return 0;
+        System.Text.RegularExpressions.Regex rx;
+        lock (FieldRegexLock)
+        {
+            if (!FieldRegexCache.TryGetValue(norm, out rx))
+            {
+                // whitespace-flexible exact sequence: every character must appear in order,
+                // optional whitespace allowed between characters (fragmentation tolerance),
+                // digit boundaries guard against digit-extension — spaces are NOT stripped,
+                // so separate tokens can never glue into false candidates
+                var chars = norm.Select(c => System.Text.RegularExpressions.Regex.Escape(c.ToString()));
+                var flex = string.Join("\\s*", chars);
+                var left = char.IsDigit(norm[0]) ? "(?<!\\d)" : "";
+                var right = char.IsDigit(norm[^1]) ? "(?!\\d)" : "";
+                rx = new System.Text.RegularExpressions.Regex(left + flex + right, System.Text.RegularExpressions.RegexOptions.Compiled);
+                FieldRegexCache[norm] = rx;
+            }
+        }
+        return rx.Matches(normalizedHypothesis).Count;
+    }
+
+    private static string NormalizeField(string value)
+    {
+        var v = (value ?? "").Replace('\u00A0', ' ').Trim();
+        v = v.Replace(" ", ""); // spaces inside numbers/amounts are formatting, not content
+        return v.TrimEnd('.', ',', ';', ':');
+    }
+
+    private static HashSet<string> TokenizeFields(string normalizedText)
+    {
+        var set = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var raw in normalizedText.Split(' ', StringSplitOptions.RemoveEmptyEntries))
+        {
+            var t = raw.Trim('(', ')', '[', ']', '\"');
+            var norm = t.Replace(" ", "").TrimEnd('.', ',', ';', ':');
+            if (norm.Length > 0) set.Add(norm);
+            // trailing punctuation is ambiguous in OCR text — index both forms
+            var hard = t.TrimEnd('.', ',', ';', ':');
+            if (hard.Length > 0) set.Add(hard.Replace(" ", ""));
+        }
+        return set;
+    }
+
+private static string NormalizeText(string text)
+    {
+        return string.Join(' ', (text ?? "").Replace('\u00A0', ' ').Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
     }
 
     private static double CharErrorRate(string reference, string hypothesis)
@@ -908,6 +1044,62 @@ OcrBench commands:
 
     private sealed class PageScore
     {
+        public bool Missing { get; set; }
+        public string? Text { get; set; }
+        public int NumberExpected { get; set; }
+        public int DateExpected { get; set; }
+        public int AmountExpected { get; set; }
+        public int SerialExpected { get; set; }
+        public int NumberTp { get; set; }
+        public int DateTp { get; set; }
+        public int AmountTp { get; set; }
+        public int SerialTp { get; set; }
+        public int NumberExtracted { get; set; }
+        public int DateExtracted { get; set; }
+        public int AmountExtracted { get; set; }
+        public int SerialExtracted { get; set; }
+
+        public static PageScore ForMissing(CorpusItem item)
+        {
+            var s = new PageScore
+            {
+                ImageId = item.Id,
+                Missing = true,
+                ExitCode = -1,
+                Error = "missing result for corpus page",
+                Cer = 1,
+                Wer = 1,
+                ElapsedMs = 0
+            };
+            s.FillFields(item, "");
+            return s;
+        }
+
+        public void FillFields(CorpusItem item, string normalizedHypothesis)
+        {
+            NumberExpected = item.Expected.Numbers.Count;
+            DateExpected = item.Expected.Dates.Count;
+            AmountExpected = item.Expected.Amounts.Count;
+            SerialExpected = item.Expected.Serials.Count;
+            NumberAccuracy = ExpectedAccuracy(item.Expected.Numbers, normalizedHypothesis);
+            DateAccuracy = ExpectedAccuracy(item.Expected.Dates, normalizedHypothesis);
+            AmountAccuracy = ExpectedAccuracy(item.Expected.Amounts, normalizedHypothesis);
+            SerialAccuracy = ExpectedAccuracy(item.Expected.Serials, normalizedHypothesis);
+            var tokens = TokenizeFields(normalizedHypothesis);
+            NumberTp = item.Expected.Numbers.Count(x => FieldHits(normalizedHypothesis, x) > 0);
+            DateTp = item.Expected.Dates.Count(x => FieldHits(normalizedHypothesis, x) > 0);
+            AmountTp = item.Expected.Amounts.Count(x => FieldHits(normalizedHypothesis, x) > 0);
+            SerialTp = item.Expected.Serials.Count(x => FieldHits(normalizedHypothesis, x) > 0);
+            // extracted candidates per type: dates dd.mm.yyyy-ish, amounts decimal-comma,
+            // serials letter+digit mixes, numbers pure digit runs
+            // candidates counted with the same digit-boundary semantics as hits,
+            // over the compact (whitespace-free) hypothesis — consistent precision denominators
+            DateExtracted = System.Text.RegularExpressions.Regex.Matches(normalizedHypothesis, @"(?<!\d)\d{1,2}[./-]\d{1,2}[./-]\d{2,4}(?!\d)").Count;
+            AmountExtracted = System.Text.RegularExpressions.Regex.Matches(normalizedHypothesis, @"(?<!\d)\d{1,3}([ \u00A0]?\d{3})*,\d{2}(?!\d)|(?<!\d)\d+,\d{2}(?!\d)").Count;
+            SerialExtracted = System.Text.RegularExpressions.Regex.Matches(normalizedHypothesis, @"(?<![\p{L}\d])[\p{L}]*\d[\p{L}\d\-/]{3,}(?![\p{L}\d])").Count;
+            NumberExtracted = System.Text.RegularExpressions.Regex.Matches(normalizedHypothesis, @"(?<!\d)\d{3,}(?!\d)").Count;
+        }
+
         public string ImageId { get; set; } = "";
         public double Cer { get; set; }
         public double Wer { get; set; }
