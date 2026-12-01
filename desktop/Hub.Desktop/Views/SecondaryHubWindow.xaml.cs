@@ -674,9 +674,11 @@ public partial class SecondaryHubWindow : Window, IDesktopHubWindow
         var othersCount = Math.Max(status.OthersCount, status.Others.Count);
         WorkspaceParticipantsButton.Visibility = othersCount > 0 ? Visibility.Visible : Visibility.Collapsed;
         WorkspaceParticipantsCount.Text = othersCount > 9 ? "9+" : othersCount.ToString();
-        WorkspaceParticipantsButton.ToolTip = othersCount == 1
-            ? "В документе работает ещё 1 участник. Нажмите для списка."
-            : $"В документе работают ещё {othersCount} участника. Нажмите для списка.";
+        var participantsState = othersCount == 1
+            ? "В документе работает ещё 1 участник."
+            : $"В документе работают ещё {othersCount} участника.";
+        WorkspaceParticipantsButton.ToolTip = participantsState + " Нажмите для списка.";
+        AutomationProperties.SetName(WorkspaceParticipantsButton, participantsState);
         WorkspaceFilterButton.Visibility = status.DocType == "cell" && othersCount > 0 ? Visibility.Visible : Visibility.Collapsed;
         WorkspaceFilterButton.ToolTip = "Фильтры и сортировка общие: изменения могут быть видны другим участникам. Для личной фильтрации используйте «Вид → Представление листа» в OnlyOffice.";
 

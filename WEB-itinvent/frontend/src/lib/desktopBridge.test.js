@@ -104,7 +104,12 @@ describe('desktopBridge', () => {
     };
     expect(syncDesktopWorkspaceChrome({ ...snapshot, status })).toBe(true);
     expect(transport.postMessage.mock.calls.at(-1)[0].status).toBeUndefined();
-    transport.emit({ type: 'desktop.capabilities', version: 1, capabilities: ['workspace-window', 'workspace-chrome', 'workspace-chrome-status'] });
+    transport.emit({ type: 'desktop.capabilities', version: 1, capabilities: [
+      'command-palette', 'desktop-actions', 'equipment-qr-print', 'file-actions-v2', 'file-actions-v3',
+      'file-actions-v4', 'mail-compose-window', 'microphone-diagnostics', 'print-document',
+      'notification-clear-group', 'print', 'quick-routes', 'shell-status', 'vnc-preflight',
+      'workspace-window', 'workspace-chrome', 'workspace-chrome-status',
+    ] });
     expect(syncDesktopWorkspaceChrome({ ...snapshot, status })).toBe(true);
     expect(transport.postMessage).toHaveBeenLastCalledWith({
       type: 'workspace.chrome',
