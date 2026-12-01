@@ -129,13 +129,25 @@ public sealed class DocumentStructureAnalyzer : IDisposable
                 block.CorrectedTableRows = NumericCellCorrector.CorrectNumericColumns(homoglyphCorrected);
                 block.Cells = CellProvenance.Build(rows, homoglyphCorrected, block.CorrectedTableRows);
 
-                if (CellRecognizer != null && b.CellBounds is { Count: > 0 } cellBounds && rows.Count > 0)
+                // mandate P5: cell coordinates are always populated when upstream provides them,
+                // regardless of whether re-recognition is enabled; a count/structure mismatch
+                // produces an explicit warning rather than silent omission
+                if (b.CellBounds is { Count: > 0 } cellBounds && rows.Count > 0)
                 {
-                    // crop cells from the ORIGINAL-resolution image, not the analysis-scale bitmap:
-                    // evidence — re-recognizing the same already-downscaled pixels cannot beat the
-                    // upstream pass; original-resolution crops carry detail the analysis never saw.
-                    // CellBounds are in analysis scale — multiply by invScale for original coords.
-                    ProcessCellRecognition(image, cellBounds, rows, block.Cells!, block.CorrectedTableRows, invScale);
+                    var reliable = MapCellBounds(cellBounds, rows, block.Cells!, invScale);
+                    if (!reliable)
+                        block.Warnings.Add("cellbounds-matrix-mismatch");
+                    if (CellRecognizer != null && reliable)
+                    {
+                        // crop cells from the ORIGINAL-resolution image, not the analysis-scale bitmap:
+                        // evidence — re-recognizing the same already-downscaled pixels cannot beat the
+                        // upstream pass; original-resolution crops carry detail the analysis never saw.
+                        ProcessCellRecognition(image, block.Cells!, block.CorrectedTableRows);
+                    }
+                }
+                else if (rows.Count > 0)
+                {
+                    block.Warnings.Add("cellbounds-missing");
                 }
             }
             block.CorrectedText = HomoglyphCorrector.NormalizeMixedScript(block.RawText);
@@ -152,36 +164,55 @@ public sealed class DocumentStructureAnalyzer : IDisposable
     }
 
     /// <summary>
-    /// Cell-level re-recognition pass. CellBounds are in analysis-bitmap pixel space and row-major
-    /// ordered (verified empirically: count equals rows×cols, y-non-decreasing runs per row).
+    /// Maps upstream CellBounds (analysis-bitmap pixel space, row-major ordered — verified
+    /// empirically: count equals rows×cols, y-non-decreasing runs per row) onto matrix cells in
+    /// original page coordinates. Returns false when the count does not match the matrix —
+    /// colspan/rowspan or irregular structure makes row-major mapping unreliable.
+    /// </summary>
+    private static bool MapCellBounds(
+        IReadOnlyList<OcrBoundingBox> cellBounds,
+        List<List<string>> rows,
+        List<TableCell> cells,
+        double invScale)
+    {
+        var expected = rows.Sum(r => r.Count);
+        if (cellBounds.Count != expected)
+            return false;
+        var idx = 0;
+        foreach (var cell in cells)
+        {
+            var cb = cellBounds[idx++];
+            cell.BoundsX = cb.MinX * invScale;
+            cell.BoundsY = cb.MinY * invScale;
+            cell.BoundsWidth = (cb.MaxX - cb.MinX) * invScale;
+            cell.BoundsHeight = (cb.MaxY - cb.MinY) * invScale;
+        }
+        return true;
+    }
+
+    /// <summary>
+    /// Cell-level re-recognition pass consuming already-mapped original-resolution cell bounds.
     /// Only cells passing the adaptive trigger are re-recognized; candidates are applied by
     /// selection rules and always recorded as alternatives with engine provenance.
     /// </summary>
     private void ProcessCellRecognition(
         Image<Rgb24> originalImage,
-        IReadOnlyList<OcrBoundingBox> cellBounds,
-        List<List<string>> rows,
         List<TableCell> cells,
-        List<List<string>> correctedRows,
-        double invScale)
+        List<List<string>> correctedRows)
     {
-        var expected = rows.Sum(r => r.Count);
-        if (cellBounds.Count != expected)
-            return; // colspan/rowspan or irregular structure — row-major mapping unsafe, skip
-
         var width = originalImage.Width;
         var height = originalImage.Height;
-        var idx = 0;
         foreach (var cell in cells)
         {
-            var bounds = cellBounds[idx++];
             if (!CellReRecognitionTrigger(cell))
                 continue;
+            if (cell.BoundsWidth is not { } bw || cell.BoundsHeight is not { } bh)
+                continue;
 
-            var x = Math.Max(0, (int)(bounds.MinX * invScale) - 6);
-            var y = Math.Max(0, (int)(bounds.MinY * invScale) - 3);
-            var x2 = Math.Min(width, (int)Math.Ceiling(bounds.MaxX * invScale) + 6);
-            var y2 = Math.Min(height, (int)Math.Ceiling(bounds.MaxY * invScale) + 3);
+            var x = Math.Max(0, (int)cell.BoundsX.Value - 6);
+            var y = Math.Max(0, (int)cell.BoundsY.Value - 3);
+            var x2 = Math.Min(width, (int)Math.Ceiling(cell.BoundsX.Value + bw) + 6);
+            var y2 = Math.Min(height, (int)Math.Ceiling(cell.BoundsY.Value + bh) + 3);
             if (x2 - x < 4 || y2 - y < 4)
                 continue;
 
@@ -285,6 +316,8 @@ public sealed class StructuredBlock
     public List<List<string>>? TableRows { get; set; }
     public List<List<string>>? CorrectedTableRows { get; set; }
     public List<TableCell>? Cells { get; set; }
+    /// <summary>Machine-readable structural warnings (e.g. cellbounds-matrix-mismatch).</summary>
+    public List<string> Warnings { get; } = new();
 }
 
 /// <summary>
@@ -312,6 +345,12 @@ public sealed class TableCell
     public double? AltConfidence { get; set; }
     /// <summary>Alternative readings considered but not selected, for audit.</summary>
     public IReadOnlyList<string> Alternatives { get; set; } = Array.Empty<string>();
+    /// <summary>Cell bounds in original page pixel coordinates; null when upstream did not
+    /// provide reliable bounds (colspan/rowspan or count mismatch).</summary>
+    public double? BoundsX { get; set; }
+    public double? BoundsY { get; set; }
+    public double? BoundsWidth { get; set; }
+    public double? BoundsHeight { get; set; }
 }
 
 internal static class CellProvenance
