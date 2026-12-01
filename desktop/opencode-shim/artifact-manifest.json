@@ -49,6 +49,18 @@
     "tool": "tools/build-pipe-shim.ts",
     "toolSha256": "96D090DAFC5746156D7FB576683C2BEBDC14883A95900D463105B34D820B0CD6"
   },
+  "kit": {
+    "kitId": "kit-20251202-5bfa082e",
+    "hubitSha": "5bfa082efd83538c2a6436d0d4d561182b404c91",
+    "protocols": {
+      "frame": 1,
+      "pipe": 2
+    },
+    "dependencies": {
+      "bun": "1.4.4",
+      "dotnet": "8.0"
+    }
+  },
   "runtimeFiles": [
     {
       "path": "bun.exe",

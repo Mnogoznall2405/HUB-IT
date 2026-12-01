@@ -7,7 +7,8 @@ namespace Hub.Desktop.OpenCode;
 public sealed record OpenCodeRuntimeArtifactSet(
     string RuntimeRoot,
     string BunExe,
-    string PipeShimJs);
+    string PipeShimJs,
+    string? KitId = null);
 
 public sealed record OpenCodeRuntimeArtifactManifestEntry(string RelativePath, long SizeBytes, string Sha256);
 
@@ -50,7 +51,29 @@ public static class OpenCodeRuntimeArtifactValidator
             throw new InvalidOperationException("The OpenCode artifact manifest must list bun.exe and pipe-shim.js at the runtime root.");
         }
 
-        return new OpenCodeRuntimeArtifactSet(fullRuntimeRoot, bunExe, pipeShim);
+        return new OpenCodeRuntimeArtifactSet(fullRuntimeRoot, bunExe, pipeShim, ReadKitId(manifestPath));
+    }
+
+    /// <summary>
+    /// Reads the build-kit identifier stamped into the manifest by the kit build orchestrator.
+    /// Returns null for artifact trees that predate kit stamping; enforcement of presence and
+    /// compatibility is the provider's responsibility, not the tree validator's.
+    /// </summary>
+    public static string? ReadKitId(string manifestPath)
+    {
+        using var manifest = JsonDocument.Parse(File.ReadAllBytes(manifestPath), new JsonDocumentOptions { MaxDepth = 16 });
+        if (!manifest.RootElement.TryGetProperty("kit", out var kit) || kit.ValueKind != JsonValueKind.Object)
+        {
+            return null;
+        }
+
+        if (!kit.TryGetProperty("kitId", out var id) || id.ValueKind != JsonValueKind.String)
+        {
+            return null;
+        }
+
+        var value = id.GetString();
+        return string.IsNullOrWhiteSpace(value) ? null : value;
     }
 
     public static IReadOnlyDictionary<string, OpenCodeRuntimeArtifactManifestEntry> ReadManifest(string manifestPath)
@@ -215,6 +238,41 @@ public static class OpenCodeRuntimeArtifactValidator
     }
 }
 
+/// <summary>
+/// Kit compatibility rules. A stamped production binary must run against artifacts of the exact
+/// same build kit; an unstamped development build skips comparison only on development/test
+/// resolution paths, and is refused outright in the production layout so an unstamped binary can
+/// never masquerade as a production install.
+/// </summary>
+public static class OpenCodeKitCompatibility
+{
+    public static void AssertCompatible(string expectedKitId, string? artifactKitId, bool productionLayout)
+    {
+        if (string.IsNullOrEmpty(expectedKitId))
+        {
+            if (productionLayout)
+            {
+                throw new InvalidOperationException(
+                    "This HUB Desktop binary carries no build-kit stamp. Production installs must be produced by the kit build orchestrator; the Assistant initialization is terminated.");
+            }
+
+            return;
+        }
+
+        if (artifactKitId is null)
+        {
+            throw new InvalidOperationException(
+                "The OpenCode artifact manifest predates build-kit stamping. The artifact set is incompatible with this HUB Desktop binary; reinstall matching kit artifacts.");
+        }
+
+        if (!string.Equals(expectedKitId, artifactKitId, StringComparison.Ordinal))
+        {
+            throw new InvalidOperationException(
+                $"OpenCode build-kit mismatch: this binary expects kit '{expectedKitId}' but the artifacts belong to kit '{artifactKitId}'. Reinstall matching kit artifacts.");
+        }
+    }
+}
+
 public interface IOpenCodeRuntimeArtifactProvider
 {
     OpenCodeRuntimeArtifactSet ResolveAndValidate();
@@ -229,21 +287,24 @@ public sealed class OpenCodeRuntimeArtifactProvider : IOpenCodeRuntimeArtifactPr
     private readonly string _artifactRoot;
     private readonly string _manifestPath;
 
-    private OpenCodeRuntimeArtifactProvider(string artifactRoot, string manifestPath)
+    private readonly bool _productionLayout;
+
+    private OpenCodeRuntimeArtifactProvider(string artifactRoot, string manifestPath, bool productionLayout)
     {
         _artifactRoot = Path.GetFullPath(artifactRoot);
         _manifestPath = Path.GetFullPath(manifestPath);
+        _productionLayout = productionLayout;
     }
 
     public static OpenCodeRuntimeArtifactProvider ForProductionLayout(string applicationBaseDirectory)
     {
         var root = Path.Combine(applicationBaseDirectory, "opencode");
-        return new OpenCodeRuntimeArtifactProvider(root, Path.Combine(root, "artifact-manifest.json"));
+        return new OpenCodeRuntimeArtifactProvider(root, Path.Combine(root, "artifact-manifest.json"), productionLayout: true);
     }
 
     public static OpenCodeRuntimeArtifactProvider ForDevelopmentOrTest(string artifactRoot, string manifestPath)
     {
-        return new OpenCodeRuntimeArtifactProvider(artifactRoot, manifestPath);
+        return new OpenCodeRuntimeArtifactProvider(artifactRoot, manifestPath, productionLayout: false);
     }
 
     public static OpenCodeRuntimeArtifactProvider? TryCreateDevelopmentFromEnvironment()
@@ -261,7 +322,7 @@ public sealed class OpenCodeRuntimeArtifactProvider : IOpenCodeRuntimeArtifactPr
             var candidate = Path.Combine(directory.FullName, "desktop", "opencode-shim", "artifact-manifest.json");
             if (File.Exists(candidate))
             {
-                return new OpenCodeRuntimeArtifactProvider(fullRoot, candidate);
+                return new OpenCodeRuntimeArtifactProvider(fullRoot, candidate, productionLayout: false);
             }
 
             directory = directory.Parent;
@@ -272,8 +333,10 @@ public sealed class OpenCodeRuntimeArtifactProvider : IOpenCodeRuntimeArtifactPr
 
     public OpenCodeRuntimeArtifactSet ResolveAndValidate()
     {
-        return OpenCodeRuntimeArtifactValidator.Validate(
+        var set = OpenCodeRuntimeArtifactValidator.Validate(
             Path.Combine(_artifactRoot, "runtime"),
             _manifestPath);
+        OpenCodeKitCompatibility.AssertCompatible(OpenCodeKitIdentity.ExpectedKitId, set.KitId, _productionLayout);
+        return set;
     }
 }
