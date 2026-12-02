@@ -9,7 +9,9 @@ real HUB Desktop -> WebView2 -> Broker -> AppContainer shim -> real DeepSeek mod
 2. HUB Desktop built in Release and started with WebView2 remote debugging enabled.
    The debugging endpoint plus frontend/backend URLs are passed through a state file:
    `{"cdp":"http://127.0.0.1:<port>","frontend":"http://127.0.0.2:15176/","backend":"http://127.0.0.2:15176"}`
-3. A logged-in portal session inside that Desktop instance (the GUI requires auth).
+3. A logged-in QA portal session inside that Desktop instance (the GUI requires auth).
+   `modelb-acceptance.js` only accepts loopback URLs and refuses to navigate a
+   WebView on a different origin.
 4. Node.js on PATH; Playwright is resolved from `WEB-itinvent/frontend/node_modules`.
 
 ## Usage
@@ -21,6 +23,12 @@ node desktop/opencode-shim/acceptance/modelb-acceptance.js <state-file.json> [sc
 node desktop/opencode-shim/acceptance/modelb-combined-attach.js <state-file.json>
 node desktop/opencode-shim/acceptance/modelb-cancel-test.js <state-file.json>
 ```
+
+For an isolated search run, use `write-read,edit,glob,grep-probe` as the
+scenario filter. The first two scenarios create and update `qa-note.txt` in
+the current workspace. Glob and Grep require correlated successful tool
+events with the expected filename and, for Grep, the expected matching
+text. A missing result makes the driver exit nonzero.
 
 - `modelb-acceptance.js` drives 9 scenarios: write-read, edit, glob, grep-probe,
   question (with a real GUI answer), subagent-explore, combined-mcp, negative-shell,
@@ -37,11 +45,17 @@ Evidence (tool events, token usage, replies) lands in the gitignored
 python desktop/opencode-shim/acceptance/verify-workspace-files.py qa-note.txt
 ```
 
-Memory of the whole process tree (Desktop, WebView2, bun, AgentTools) is sampled with:
+Memory and CPU of the Desktop process tree (Desktop, WebView2, Bun, AgentTools)
+are sampled with:
 
 ```
 powershell -File desktop/opencode-shim/acceptance/memory-sampler.ps1 -DesktopPid <pid>
 ```
+
+Use `-MaxSamples 3` for a bounded sanity check. `cpuCorePercent` is normalized
+to one logical core (100% = one core); `cpuTracked` counts processes observed
+in both samples. Short-lived children can be missed, so sampled CPU is a lower
+bound. Capture idle and active samples from the same QA instance.
 
 ## Evidence model
 

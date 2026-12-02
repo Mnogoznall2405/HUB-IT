@@ -1,4 +1,132 @@
-## 2026-12-02 — Приёмка Model B в живой цепочке Desktop/WebView2/DeepSeek: 8/8 сценариев, комбинированный MCP+stock, отмена
+## Model B — штатный сценарий Skills прошёл живую приёмку
+
+- Обычная сборка добавляет `skills/hub-document-review.md` в манифест runtime. Shim назначает единственный локальный источник внутри runtime, отбрасывает Init с `skills`, отключает глобальный и проектный discovery и сохраняет wildcard deny с точечным allow для `hub-document-review`. Ядро OpenCode не изменено.
+- `modelb-acceptance.js <state.json> approved-skill` завершился с кодом 0: `session.tool.success` вернул текст навыка, `resultVerified: true`; DeepSeek применил инструкции к синтетической заметке. Перед прогоном в свежем QA-профиле закрыт локальный диалог предложения почты кнопкой «Не включать».
+- Матрица оставляет Skills в статусе «частично работает» до негативных проверок: посторонний каталог, URL и подмена имени утверждённого навыка. Далее — SQLite OpenCode и отдельные привязки владельца/диалога в PostgreSQL HUB.
+
+---
+
+## Model B — Glob/Grep подтверждены в живом QA
+
+- После удаления десяти согласованных статических QA-превью поднят отдельный PerfBench с каноническим runtime. В активной запечатанной копии AppContainer все шесть файлов совпали с манифестом по размеру и SHA-256.
+- Причина `uv_spawn EPERM` подтверждена минимальным A/B-прогоном одного pinned `rg.exe` и одинаковых аргументов в реальном AppContainer: `stdin: "ignore"` дал `EPERM`, overlapped pipe с EOF вернул `canary.txt` и код 0. Патч заменяет ignored stdin на пустой поток только у уже разрешённого pinned Ripgrep. ACL, Job Object, spawner allowlist и upstream pin не изменены.
+- Стандартная сборка прошла с сохранёнными зависимостями. Живой Desktop → WebView2 → AppContainer → DeepSeek: `write-read` и `edit` создали и обновили `qa-note.txt`; терминальные `session.tool.success` дали путь файла в Glob и `Вторая проверка` в Grep. Фактическое содержимое файла совпало. Изначальный отчёт ложно отметил поиски как неуспешные, так как `executed: false` штатно для локально выполненного tool; наблюдатель больше не использует этот флаг как критерий. Повторный прогон не завершился из-за закрытия окна, но сохранённые исходные события обоих поисков перепроверены.
+- Следующие ворота: утверждённые Skills из закреплённого источника; полный регресс всей матрицы остаётся отдельным этапом.
+
+---
+
+## Model B — QA-вход восстановлен, runtime не стартует
+
+- На прежнем локальном QA-стенде созданы два синтетических пользователя с одним правом `chat.ai.sandbox`. Запись выполнена через `UserService` в выделенную SQLite QA после сверки PID и адресов. Оба получили HTTP 200 на входе, один авторизован в WebView2; production не использован.
+- На маршруте `/login` уже существовала действующая сессия (`/api/v1/auth/me` → 200). QA-наблюдатель теперь отличает этот случай от отсутствия авторизации и переходит в `/ai-agent`.
+- Живой прогон дошёл до страницы ассистента, но Desktop показал «Встроенный runtime агента отсутствует или повреждён». Composer не появился; запросы к DeepSeek не отправлены. Существующий PerfBench запускать с `HUB_DESKTOP_ENABLE_OPENCODE_DEV=1` и `HUB_OPENCODE_ARTIFACT_ROOT` на каноническом комплекте. Повторный запуск не выполнен: свободного места на `C:` меньше 30 МиБ, runtime занимает около 174 МиБ и копируется в AppContainer. Причину сообщения Desktop окончательно проверять только после запуска изолированного PerfBench с правильным комплектом и достаточным местом.
+
+---
+
+## Model B — зафиксирован baseline 2.4.3 и единый реестр
+
+- Канонический реестр возможностей и критериев: [COVERAGE_MATRIX.md](COVERAGE_MATRIX.md). Зафиксированы Model B и OpenCode `v2.4.3` (`4e517ca4987fd57daffef1b47dd16c31c165b114`). Автоматизация обновлений — после функциональной приёмки и аудита.
+- Повторная локальная проверка: все шесть runtime-файлов на хосте совпали с манифестом по размеру и SHA-256. Это не доказывает наличие `rg.exe` в новом активном AppContainer или успешный поиск.
+- CDP подтвердил локальный экран входа. Активный CPU/RAM-замер и Glob/Grep ждут авторизованной QA-сессии. Три контрольных среза нового CPU/RAM-сэмплера прошли на реальном Desktop/WebView2 в простое; это проверка измерителя, не результат нагрузочной приёмки.
+- Два параллельных исследования (Skills и QA-запуск) завершились по квоте, результатов нет. Следующая независимая задача — проверить минимальный штатный discovery Skills из закреплённого источника; не разрешать настройки пользователя или удалённые источники.
+
+---
+
+## Model B — локальная приёмка: требуется QA-вход
+
+- Точка продолжения PR #116, ветка `feat/oc-opencode-desktop-integration`, проверенная `origin/main`: `0e3527a28b9e5be0e1994f55d04f3c57c8fd92d2`. Изменения этого этапа ограничены сборкой shim и QA-наблюдателем; production и SSE-транспорт не менять.
+- CDP `127.0.0.1:19246` видит WebView на `http://127.0.0.2:15176/login`. Модельные запросы не отправлены: локальный портал требует входа, авторизованной QA-сессии нет. После входа: `node desktop/opencode-shim/acceptance/modelb-acceptance.js artifacts/shim-harness/live-state.json write-read,edit,glob,grep-probe`. Проверить фактический файл, `rg-spawn allow` и два `resultVerified: true`; зелёные shim-тесты не означают зелёную живую приёмку.
+- Наблюдатель связывает события по `sessionID`, `assistantMessageID` и id инструмента; проверяет содержимое успешного результата, хранит структурную ошибку и отдельно декодирует потоки каждого запроса. Локальный replay подтвердил корреляцию, декодирование interleaved SSE и сохранение ошибки.
+- Сборка проверяет отдельный git-root до fetch/checkout/apply и не удаляет существующее upstream-дерево без `.git`. Негативная проверка с `-UpstreamRoot desktop` отклонила родительский checkout, HEAD HUB-IT не изменился. Автоматическое формирование исходных патчей и ограниченная очистка старых сборок ещё не реализованы.
+- Для персистентности PostgreSQL HUB хранит корпоративную привязку владельца к диалогу, SQLite OpenCode хранит runtime-историю. Сохранение только в `DisposeAsync` не переживает аварийное завершение: завершённые операции должны быть записаны в устойчивое локальное хранилище до подтверждения, а SQLite должна сохраняться вместе с WAL либо восстанавливаться из консистентной копии. Приёмка должна покрыть обычное закрытие, аварийное завершение после подтверждённой операции, восстановление вложений и результатов, а также отрицательные проверки между пользователями и между диалогами одного пользователя. Skills и персистентность пока не включены.
+
+---
+
+## 2026-12-02 — Канонический pipeline rg ЗАВЕРШЁН; live-валидация на финальном шаге
+
+### Достигнуто
+
+1. **Каноническая сборка прошла полностью** (коммиты `f469a4d7`, `732bad54`, запушены): patch chain применяется из pristine clone, bundle компилируется, `agent-tools/rg.exe` (4 266 496 байт) в runtime tree, все 6 runtimeFiles совпадают с манифестом по sha256. Ручных правок generated-артефактов не осталось.
+2. **Harness-тесты 8/8 PASS** (`HUB_RUN_OPENCODE_SHIM_TESTS=1`, реальный AppContainer, канонический bundle).
+3. **Проверка опасных флагов rg 15.1.0 завершена**: `--pre` и `--hostname-bin` реально существуют и исполняют команды — медиация их верно запрещает. Сокращённые формы (`--pr`) НЕ принимаются (unrecognized), case-варианты (`--PRE`) не принимаются, single-dash `-pre` — это short-flag combination без execution-семантики. Итог: запрет exact `--pre`, `--pre=*`, `--hostname-bin`, `--hostname-bin=*` ПОЛНОСТЬЮ покрывает execution-поверхность; `--no-config` эмитится самим upstream.
+4. Build-tree уроки записаны в предыдущей записи; сборка выполнена через `-UpstreamRoot .../opencode-upstream-b` (свежее дерево, созданное вручную `git clone` — параметр предполагает существующий клон).
+
+### Точка продолжения (live-валидация, остался один шаг)
+
+Desktop перезапущен с каноническим kit: `HUB_DESKTOP_WEBVIEW2_CDP_PORT=19246` (именно эта переменная, НЕ WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS — она игнорируется новыми runtime). CDP 200 OK, frontend 127.0.0.2:15176 отвечает 200. Запуск `node desktop/opencode-shim/acceptance/modelb-acceptance.js artifacts/shim-harness/live-state.json glob` упал на `page.goto net::ERR_ABORTED /ai-agent` — вероятно harness-проблема навигации (auth-редирект или уже открытая страница в WebView2), НЕ продуктовая. В прошлой сессии это решалось входом/маршрутом — см. логику навигации в modelb-acceptance.js (возможно нужна повторная авторизация в свежем Desktop или goto с waitUntil commit). Далее:
+
+1. Починить навигацию harness, прогнать glob + grep-probe.
+2. Проверить `rg-spawn allow` в stderr shim'а профиля и `session.tool.success` для glob/grep.
+3. Если спавн падает — смотреть stderr профиля AC/runtime-<hash>: verifySpawnCommand deny-причины пишутся туда.
+4. Затем программа: Skills (policy+config paths), персистентность (схема в прошлой записи), input/work/output/temp, автоочистка (включая залоченное старое дерево opencode-upstream и 41+ профилей hubit.oc1.*), субагенты, WebSearch/WebFetch, CPU-замеры.
+
+
+---
+
+## 2026-12-02 — Канонизация rg-proof в патчах, уроки build-tree, исследование персистентности
+
+### Канонизация rg (в процессе — сборка запущена)
+
+1. Патч `0002-restricted-mcp-spawner.patch` канонизирован: verifySpawnCommand получил параметр rgPinnedPath, ветка rg-медиации (~24 строки), makeRestrictedMcpSpawner пробрасывает параметр, boot wiring вычисляет pinned path и передаёт `rg: Effect.succeed(rgPinnedPath)` в Environment.make — без env-хака. Ошибочный запрет `-j` (это threads, не execution) удалён.
+2. Найден и исправлен дефект канонизации: потерянная третья закрывающая скобка в строке makeChildProcessSpawner — `realSpawner.spawn(verified)))`. Симптом: bun build `Expected ) but found }` на строке 473.
+3. Цепочка 0001→0002→0003 валидирована в scratch: применяется чисто, генерирует 58400-char pipe-shim.ts с маркерами, bundle компилируется.
+4. Хэши патчей в artifact-manifest.json обновлены (нормализация CRLF→LF — как в build script).
+5. Provisioning rg в build-opencode-shim.ps1: pinned download/verify по ripgrep-pin.json аналогично bun, копирование в agent-tools, учёт в runtimeFiles манифеста.
+
+### КРИТИЧЕСКИЕ уроки build-tree (для автоочистки и hardening)
+
+1. **Защита build script от mixed state работала**, но wipe затруднён: QA dev-серверы (vite stories pid 38592/21832/27580, bun dev pid 54436 — все стартовали ~10:15 из opencode-gui harness) держали node_modules в `artifacts/opencode/build/opencode-upstream` открытыми — rd/Remove-Item/rmtree не справлялись. Серверы остановлены; часть файлов осталась залочена неизвестным процессом (rolldown/tailwind/lightningcss .node) — **не read-only атрибут и не видимые в cmdline процессы**. Обход: `-UpstreamRoot .../opencode-upstream-b`. Старое дерево — кандидат для автоочистки.
+2. **Опасность git-резолюции в родительский репозиторий**: когда `.git` в дереве отсутствует (неполный wipe), все `git -C` команды build script резолвятся ВВЕРХ в HUB-IT-репозиторий — checkout/fetch/apply выполнялись в контексте родителя. Ущерба не было (коммит 4e517ca отсутствует в HUB-IT, пути патчей не существуют), HEAD родителя не сдвинулся (проверено). Но guard в build script на это НЕ сработал — TODO hardening: fail-fast если `git clone` завершился с ошибкой, и проверка gitTopLevel ДО любых checkout/fetch.
+3. Scratch-валидация патчей была ложно-зелёной из-за копирования файлов из master-дерева, которое само в patched-состоянии (master `cross-spawn-spawner.ts` без export, upstream 4e517ca — с export). Валидировать только против свежего clone или pristine reference.
+
+### Исследование персистентности (subagent, read-only) — ключевые факты
+
+1. **Durable-привязки диалогов НЕТ**: `_sessionOwners` в OpenCodeBrokerHost — in-memory, стирается при dispose; grant/binding не содержат conversation id; GUI localStorage принудительно memory-only (`hub-storage.ts`).
+2. **OpenCode 2.4.3 ШТАТНО персистит сессии в SQLite**: `database.path` в ServerFetch.make; upstream CLI использует `opencode.db` в Global.data с WAL+migrations+durable execution claims (crash recovery!). HUB shim хардкодит `:memory:`.
+3. **Pipeline вложений без durable staging**: GUI шлёт чанки 48КБ прямо в shim → `input/<uuid32hex>.<ext>` только внутри AppContainer; ни Desktop ни backend не хранят canonical copy. Output выносится только как одноразовый HTTP response.
+4. **Готовый архитектурный шаблон — ai_sandbox** (server-side, Linux/Podman, OpenCode 1.18): таблицы `app.ai_sandbox_sessions` (conversation_id+user_id+workspace_key+opencode_session_id), `ai_sandbox_files` (sha256, provenance, delivery), `ai_sandbox_transfer_grants` (one-time); layout workspace root + XDG внутрь durable workspace — доказывает схему «workspace+sqlite вместе переживают контейнер».
+5. **`IsolatedWorkspaceOutputAccess` существует** (reparse-point-safe host reader) но используется только в тестах — не подключён к production lifecycle.
+6. Рекомендуемая схема: canonical dialog id = UUID chat_conversations; durable workspace вне AppContainer под профилем пользователя; restore/export при boot/dispose с фильтрами (без reparse points, executables, config); sqlite state в `project/.hub-opencode/opencode.db`; lease/fencing на (user, conversation); input через verified copy с sha256; output через host read + durable export.
+
+### Проверка флагов ripgrep (запрошена пользователем)
+
+- Upstream emission устанавливает `--no-config` на всех вызовах (проверено в ripgrep.ts) — config-injection закрыт самим upstream.
+- Медиация запрещает `--pre`, `--pre=*`, `--hostname-bin`, `--hostname-bin=*` (defense-in-depth; upstream их никогда не эмитит).
+- TODO до закрытия задачи: проверить сокращённые/альтернативные формы опасных флагов против pinned rg 15.1.0 (--pre принимает ли одно dash, case-sensitivity на Windows, существует ли --hostname-bin в 15.1.0 вообще).
+
+### Следующие шаги
+
+1. Дождаться canonical build (opencode-upstream-b), проверить: rg.exe в runtime tree + манифест, harness тесты (HUB_RUN_OPENCODE_SHIM_TESTS=1), live glob/grep PASS через Desktop/DeepSeek с `rg-spawn allow` в stderr shim'а.
+2. Закоммитить: patch 0002 + build script + manifest + pin (одним коммитом после зелёной валидации).
+3. Skills: policy change `skill.use` + config `skills:[...]` — embedded config передаётся как inline content, нужно проверить разрешение путей skill-источников. Корпоративные skills — в sealed kit (read+execute ACL читаемы).
+4. Персистентность по схеме выше; input/work/output/temp; автоочистка (включая opencode-upstream старое дерево и 41+ профилей).
+
+
+---
+
+## 2026-12-02 — Pinned ripgrep: proof реализован, harness 2/2 зелёный, live-валидация требует диагностики provisioning'а
+
+### Сделано
+
+1. **Приёмочный harness перенесён в репозиторий**: `desktop/opencode-shim/acceptance/` — modelb-acceptance.js (9 сценариев), modelb-combined-attach.js, modelb-cancel-test.js, probe-reply.js, verify-workspace-files.py, memory-sampler.ps1, fixtures/ (14 файлов), README.md с процедурой. Пути playwright/fixtures/evidence адаптированы; smoke-валидация на живом Desktop зелёная. Коммит `503eede9`.
+2. **Pinned ripgrep 15.1.0 приобретён и верифицирован**: zip sha256 `124510b94b...7493a` совпал с upstream-пином в `ripgrep/binary.ts`; rg.exe 4 266 496 байт, sha256 `decdd4992f...64e408`. Пин зафиксирован в `desktop/opencode-shim/ripgrep-pin.json` (коммит `6f5893e5`), бинарь помещён в `artifacts/opencode/runtime/agent-tools/rg.exe`, внесён в artifact-manifest.json.
+3. **Proof-правка сгенерированного pipe-shim.ts** (точное содержание — `artifacts/shim-harness/apply-rg-proof.py`, НЕ канонизировано в патчах):
+   - `verifySpawnCommand`: ветка ripgrep — exact-match исполняемого пути (case-insensitive win32) с pinned `agent-tools/rg.exe`; запрет флагов `--pre`/`--pre=*`/`--hostname-bin*` (execution-altering, upstream их не эмитит); cwd внутри launch dir. Бинарь работает в том же AppContainer — ACL остаётся файловой границей.
+   - `Environment.make(..., { rg: Effect.succeed(rgPinnedPath) })` — при `local:false` upstream берёт команду напрямую из `environment.rg` (доказано чтением `ripgrep.ts`).
+   - `rgPinnedPath` вычисляется из runtimeDir в boot; временно передаётся в замыкание спавнера через `process.env.HUB_SHIM_RG_PATH` — **при канонизации заменить прямым параметром**.
+4. **Harness 2/2 зелёный** (`OpenCodeBrokerHostIntegrationTests` с `HUB_RUN_OPENCODE_SHIM_TESTS=1`): валидация артефактов + core flow в реальном AppContainer с rg-enabled бандлом.
+
+### Не завершено — состояние и гипотезы
+
+- **Live-валидация glob/grep**: новый shim (bun pid 8900, старт 15:48:06) загрузился с rg-бандлом, но в живом прогоне 2 из 3 tool-вызовов glob-сценария failed. **Гипотезы по приоритету**:
+  1. runtime копируется в профиль как `AC/runtime-<hash>` (видно в старых логах) — шаг копирования может не включать `agent-tools/rg.exe` (если копируется манифест-список устаревшей компоновки или подмножество) либо ACL на скопированном файле не даёт execute AppContainer SID;
+  2. рассинхрон путей в медиации (standard.command форма vs pinned path);
+  3. shim-debug.log для текущего профиля не найден — сначала восстановить видимость stderr.
+  Диагностический путь: найти stderr текущего shim'а (bun pid), проверить наличие `agent-tools/rg.exe` внутри `AC/runtime-*` активного профиля и его ACL (`icacls`), затем deny-записи спавнера.
+- **КРИТИЧНО — mixed state**: artifact-manifest.json соответствует proof-бандлю (прямая правка generated shim'а), НЕ каноническим патчам. **До канонизации в патчи 0001/0002 пересборка shim'а ЗАПРЕЩЕНА** — она откатит правку и сломает валидацию манифеста. Канонизация: перенести три правки из apply-rg-proof.py в patch 0002 (spawner) и patch 0001 или 0002 (Environment.make options), прогнать fix-patch-counts.py, полную сборку, 5/5 shim-тестов и живую валидацию.
+- Манифест-обновлятор `artifacts/shim-harness/update-shim-manifest.py` устарел (пишет ключ `files`, реальная схема — `runtimeFiles`) — обновлено вручную; при канонизации починить скрипт.
+
+## 2026-12-02 — Приёмка Model B в живой цепочке Desktop/WebView2/DeepSeek: 8/8 сценариев, комбинированный MCP+stock, отмена в живой цепочке Desktop/WebView2/DeepSeek: 8/8 сценариев, комбинированный MCP+stock, отмена
 
 **Живая цепочка полностью работоспособна.** Все 8 базовых сценариев выполнены в настоящем HUB Desktop (WebView2 → Broker → AppContainer shim → реальный DeepSeek) с тройным доказательством: SSE-события инструментов, DOM-состояние интерфейса, фактическое состояние файлов в workspace.
 
