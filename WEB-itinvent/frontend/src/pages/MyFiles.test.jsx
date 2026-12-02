@@ -343,7 +343,10 @@ describe('MyFiles page', () => {
     fireEvent.change(screen.getByTestId('my-files-input'), { target: { files: [file] } });
 
     const dialog = await screen.findByRole('dialog');
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Загрузить' }));
+    // Mandatory choice: nothing uploads until a retention is picked explicitly.
+    expect(within(dialog).getByTestId('my-files-upload-submit')).toBeDisabled();
+    fireEvent.click(within(dialog).getByTestId('my-files-retention-option-1'));
+    fireEvent.click(within(dialog).getByTestId('my-files-upload-submit'));
 
     await waitFor(() => expect(mockUploadFile).toHaveBeenCalledWith(expect.objectContaining({ file })));
     expect(mockNotifyWarning).not.toHaveBeenCalledWith(expect.stringContaining('1 ГБ'), expect.anything());
@@ -360,7 +363,8 @@ describe('MyFiles page', () => {
     fireEvent.click(within(dialog).getByRole('button', { name: 'Добавить файлы' }));
     expect(picker).toHaveBeenCalledOnce();
     fireEvent.change(input, { target: { files: files.slice(2) } });
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Загрузить файлы (3)' }));
+    fireEvent.click(within(dialog).getByTestId('my-files-retention-option-7'));
+    fireEvent.click(within(dialog).getByTestId('my-files-upload-submit'));
     await waitFor(() => expect(mockUploadFile).toHaveBeenCalledTimes(3));
     expect(mockUploadFile.mock.calls.map(([args]) => args.file)).toEqual(files);
   });
@@ -506,7 +510,8 @@ describe('MyFiles page', () => {
     const dialog = await screen.findByRole('dialog');
     expect(within(dialog).getByTestId('my-files-folder-structure-notice')).toHaveTextContent('Docs');
     expect(mockUploadFile).not.toHaveBeenCalled();
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Загрузить папку' }));
+    fireEvent.click(within(dialog).getByTestId('my-files-retention-option-1'));
+    fireEvent.click(within(dialog).getByTestId('my-files-upload-submit'));
 
     await waitFor(() => {
       expect(mockCreateFolder).toHaveBeenCalledWith({ name: 'Docs', parentId: null });

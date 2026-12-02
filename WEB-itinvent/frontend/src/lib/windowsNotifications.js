@@ -219,6 +219,11 @@ export function getHubNotificationNavigateTo(item) {
     }
     return '/database';
   }
+  if (entityType === 'my_file_expiry') {
+    // Expiry warnings group per owner, so the link opens the owner's own
+    // listing pre-filtered to everything that is about to be deleted.
+    return '/my-files?expiring=1';
+  }
   if (entityType === 'my_file') {
     return '/my-files?view=shared';
   }
@@ -235,6 +240,7 @@ export function getHubNotificationNavigateTo(item) {
 
 export function getHubNotificationActionLabel(item) {
   const entityType = String(item?.entity_type || '').trim().toLowerCase();
+  if (entityType === 'my_file_expiry') return 'Открыть файлы';
   if (entityType === 'my_file') return 'Открыть файлы';
   if (entityType === 'my_file_folder') return 'Открыть папку';
   if (entityType === 'my_file_library') return 'Открыть общую папку';

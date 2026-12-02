@@ -115,9 +115,13 @@ const clearUploadResume = (file, folderId, account, fileId) => {
   }
 };
 
+// Strict pass-through: the server is the authority on retention and rejects
+// missing/invalid values with 422. Never silently substitute a default here —
+// a hidden 1-day fallback is exactly the data-loss bug this redesign removes.
 const normalizeRetentionDays = (value) => {
+  if (value === null || value === undefined || value === '') return null;
   const days = Number(value);
-  return RETENTION_OPTIONS.includes(days) ? days : 1;
+  return RETENTION_OPTIONS.includes(days) ? days : null;
 };
 
 export const formatMyFilesRetentionLabel = (days) => (
@@ -253,7 +257,7 @@ export const myFilesRetentionOptions = RETENTION_OPTIONS;
 export const myFilesAPI = {
   listFiles: async ({
     folderId = null, view = '', q = '', libraryId = null, include = '', ifNoneMatch = '',
-    limit = 0, cursor = '', sort = '', order = '', typeFilter = '', dateFilter = '', tzOffset = null, signal,
+    limit = 0, cursor = '', sort = '', order = '', typeFilter = '', dateFilter = '', tzOffset = null, expiring = false, signal,
   } = {}) => {
     const params = {};
     if (folderId) params.folder_id = folderId;
@@ -268,6 +272,7 @@ export const myFilesAPI = {
     if (typeFilter) params.type_filter = typeFilter;
     if (dateFilter) params.date_filter = dateFilter;
     if (tzOffset !== null && tzOffset !== undefined) params.tz_offset_minutes = tzOffset;
+    if (expiring) params.expiring = 'true';
     const response = await apiClient.get('/my-files', {
       params,
       signal,
@@ -332,6 +337,13 @@ export const myFilesAPI = {
       `/my-files/${encodeURIComponent(fileId)}`,
       payload,
     );
+    return response.data;
+  },
+  updateRetention: async (fileIds, retentionDays) => {
+    const response = await apiClient.post('/my-files/retention', {
+      file_ids: fileIds.map((id) => String(id)),
+      retention_days: Number(retentionDays),
+    });
     return response.data;
   },
   moveFileToLibrary: async (fileId, { libraryId, folderId = null }) => {
@@ -433,7 +445,7 @@ export const myFilesAPI = {
     const response = await apiClient.get('/my-files/quota', { signal });
     return response.data;
   },
-  createUploadSession: async ({ file, retentionDays = 1, folderId = null, libraryId = null, signal } = {}) => {
+  createUploadSession: async ({ file, retentionDays, folderId = null, libraryId = null, signal } = {}) => {
     const response = await apiClient.post('/my-files/upload-sessions', {
       file_name: String(file?.name || 'file.bin'),
       file_size: Number(file?.size || 0),
@@ -483,7 +495,7 @@ export const myFilesAPI = {
     );
     return response.data;
   },
-  uploadFile: async ({ file, retentionDays = 1, folderId = null, libraryId = null, onUploadProgress, signal: outerSignal, parallelChunks = UPLOAD_PARALLEL_CHUNKS, accountSession = captureBrowserAccountSession() } = {}) => {
+  uploadFile: async ({ file, retentionDays, folderId = null, libraryId = null, onUploadProgress, signal: outerSignal, parallelChunks = UPLOAD_PARALLEL_CHUNKS, accountSession = captureBrowserAccountSession() } = {}) => {
     if (!accountSession.isCurrent()) throw sessionChangedError();
     const accountController = new AbortController();
     const operationController = new AbortController();

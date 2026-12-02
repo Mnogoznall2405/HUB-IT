@@ -50,6 +50,7 @@ import InfoOutlinedIcon from '@mui/icons-material/InfoOutlined';
 import LinkOutlinedIcon from '@mui/icons-material/LinkOutlined';
 import MenuOutlinedIcon from '@mui/icons-material/MenuOutlined';
 import MoreHorizRoundedIcon from '@mui/icons-material/MoreHorizRounded';
+import MoreTimeRoundedIcon from '@mui/icons-material/MoreTimeRounded';
 import RefreshOutlinedIcon from '@mui/icons-material/RefreshOutlined';
 import SettingsOutlinedIcon from '@mui/icons-material/SettingsOutlined';
 import StarOutlineRoundedIcon from '@mui/icons-material/StarOutlineRounded';
@@ -60,6 +61,8 @@ import ShareOutlinedIcon from '@mui/icons-material/ShareOutlined';
 import ViewListOutlinedIcon from '@mui/icons-material/ViewListOutlined';
 import MainLayout from '../components/layout/MainLayout';
 import MyFileAuditDialog from '../components/myFiles/MyFileAuditDialog';
+import MyFilesRetentionDialog from '../components/myFiles/MyFilesRetentionDialog';
+import MyFilesRetentionPicker, { formatRetentionDaysFull } from '../components/myFiles/MyFilesRetentionPicker';
 import MyFilesCollaboratorsDialog from '../components/myFiles/MyFilesCollaboratorsDialog';
 import MyFilesCopyDialog from '../components/myFiles/MyFilesCopyDialog';
 import MyFilesLibraryMoveDialog from '../components/myFiles/MyFilesLibraryMoveDialog';
@@ -111,6 +114,7 @@ import {
   FolderCard,
   FolderRow,
   ownerLabel,
+  ROW_COL_EXPIRES_MIN,
   ROW_COL_OWNER_MIN,
   ROW_COL_SIZE_MIN,
   ROW_COL_TRASH_DATE_MIN,
@@ -181,6 +185,16 @@ const reconcileById = (previous, next) => {
   return changed ? merged : previous;
 };
 
+
+// Mirrors the backend expiring=1 filter: finite retention whose deadline is
+// within 72h or already passed (the sweeper may not have claimed the row yet).
+const EXPIRING_SOON_WINDOW_MS = 72 * 3600000;
+const matchesExpiringSoon = (item, now = new Date()) => {
+  if (!(Number(item?.retention_days) > 0)) return false;
+  const target = new Date(String(item?.expires_at || '')).getTime();
+  if (!Number.isFinite(target)) return false;
+  return target <= now.getTime() + EXPIRING_SOON_WINDOW_MS;
+};
 
 export default function MyFiles() {
   const theme = useTheme();
@@ -273,6 +287,9 @@ export default function MyFiles() {
   const [searchQuery, setSearchQuery] = useState('');
   const [typeFilter, setTypeFilter] = useState('');
   const [dateFilter, setDateFilter] = useState('');
+  const [expiringFilter, setExpiringFilter] = useState(() => searchParams.get('expiring') === '1');
+  const [retentionDialog, setRetentionDialog] = useState({ open: false, files: [] });
+  const [retentionBusy, setRetentionBusy] = useState(false);
   const [filterMenu, setFilterMenu] = useState({ kind: '', anchor: null });
   const [debouncedSearchQuery, setDebouncedSearchQuery] = useState('');
   useEffect(() => {
@@ -499,6 +516,7 @@ export default function MyFiles() {
               typeFilter,
               dateFilter,
               tzOffset: new Date().getTimezoneOffset(),
+              expiring: expiringFilter,
             }
             : null),
         });
@@ -579,7 +597,7 @@ export default function MyFiles() {
         setRefreshing(false);
       }
     }
-  }, [applyListingsPayload, beginLoad, currentFolderId, dateFilter, debouncedSearchQuery, isSharedView, isTrashView, libraryId, listView, locationKey, notifyApiError, notifyWarning, paginatedView, setSearchParams, sortDir, sortField, typeFilter]);
+  }, [applyListingsPayload, beginLoad, currentFolderId, dateFilter, debouncedSearchQuery, expiringFilter, isSharedView, isTrashView, libraryId, listView, locationKey, notifyApiError, notifyWarning, paginatedView, setSearchParams, sortDir, sortField, typeFilter]);
 
   // Keyset page fetch: appends the next slice without re-entering loadData's
   // cache/etag flow. The dedupe-by-id merge tolerates rows that moved between
@@ -665,6 +683,7 @@ export default function MyFiles() {
         typeFilter,
         dateFilter,
         tzOffset: new Date().getTimezoneOffset(),
+        expiring: expiringFilter,
         cursor: nextCursor,
         signal: controller.signal,
       });
@@ -716,7 +735,7 @@ export default function MyFiles() {
         setLoadingMore(false);
       }
     }
-  }, [applyListingsPayload, commitFetchedPage, currentFolderId, dateFilter, libraryId, listView, locationKey, nextCursor, notifyApiError, paginatedView, rowsStale, schedulePendingPageFlush, sortDir, sortField, typeFilter]);
+  }, [applyListingsPayload, commitFetchedPage, currentFolderId, dateFilter, expiringFilter, libraryId, listView, locationKey, nextCursor, notifyApiError, paginatedView, rowsStale, schedulePendingPageFlush, sortDir, sortField, typeFilter]);
 
   // Infinite scroll: when the document end approaches, pull the next page —
   // the loaded window keeps virtualizing regardless of how many pages landed.
@@ -976,6 +995,7 @@ export default function MyFiles() {
     openUploadDialog,
     closeUploadDialog,
     confirmUpload,
+    removePendingUploadFile,
     handleInputChange,
     handleFolderInputChange,
     handleDrop,
@@ -1743,6 +1763,10 @@ export default function MyFiles() {
       const aDate = String(a.updated_at || a.created_at || '');
       const bDate = String(b.updated_at || b.created_at || '');
       result = aDate < bDate ? -1 : aDate > bDate ? 1 : 0;
+    } else if (sortField === 'expires') {
+      const aDate = String(a.expires_at || '');
+      const bDate = String(b.expires_at || '');
+      result = aDate < bDate ? -1 : aDate > bDate ? 1 : 0;
     } else if (sortField === 'owner') {
       result = ROW_NAME_COLLATOR.compare(ownerLabel(a, currentUsername), ownerLabel(b, currentUsername));
     } else {
@@ -1772,6 +1796,7 @@ export default function MyFiles() {
         (matchesSearch(item.original_file_name) || matchesSearch(item.download_file_name))
         && matchesTypeFilter(item, 'file', typeFilter)
         && matchesDateFilter(item, dateFilter, now)
+        && (!expiringFilter || paginatedView || matchesExpiringSoon(item, now))
       ));
       // Server ordering is authoritative while paginating: re-sorting only the
       // loaded slice by the client collator would produce an order the whole
@@ -1939,6 +1964,61 @@ export default function MyFiles() {
       return Object.keys(next).length === Object.keys(current).length ? current : next;
     });
   }, [isTrashView, viewMode, visibleItems]);
+
+  // A file's retention can only be extended by its owner (or admin) and only
+  // while it has a finite lifetime — mirrors the backend rules exactly:
+  // libraries never expire, forever-files have nothing to extend.
+  const retentionExtendEligible = useCallback((file) => Boolean(
+    file
+    && !file.shared_with_me
+    && !file.library_id
+    && Number(file.retention_days || 0) > 0
+  ), []);
+
+  const retentionExtendCandidates = useMemo(
+    () => selectedFiles.filter((file) => retentionExtendEligible(file)),
+    [retentionExtendEligible, selectedFiles],
+  );
+
+  const openRetentionDialog = useCallback((files) => {
+    const eligible = (Array.isArray(files) ? files : []).filter((file) => retentionExtendEligible(file));
+    if (eligible.length === 0) return;
+    setRetentionDialog({ open: true, files: eligible });
+  }, [retentionExtendEligible]);
+
+  const confirmRetentionUpdate = useCallback(async (days) => {
+    const files = retentionDialog.files;
+    if (!files.length || retentionBusy) return;
+    setRetentionBusy(true);
+    try {
+      const result = await myFilesAPI.updateRetention(files.map((file) => file.id), days);
+      const updated = Math.max(0, Number(result?.updated || 0));
+      const failed = files.length - updated;
+      setRetentionDialog({ open: false, files: [] });
+      clearSelection();
+      if (updated > 0) {
+        notifySuccess(
+          `Срок хранения продлён: ${updated} из ${files.length}.`,
+          { source: 'my-files-retention', dedupeMode: 'none' },
+        );
+      }
+      if (failed > 0) {
+        notifyWarning(
+          `Не удалось продлить срок для ${failed} файл. — проверьте права и состояние файлов.`,
+          { source: 'my-files-retention-failed', dedupeMode: 'none', durationMs: 9000 },
+        );
+      }
+      if (updated > 0) {
+        listingsCacheRef.current.clear();
+        void postMutationLoadData({ silent: true });
+        void refreshQuota();
+      }
+    } catch (error) {
+      notifyApiError(error, 'Не удалось продлить срок хранения.', { dedupeMode: 'none' });
+    } finally {
+      setRetentionBusy(false);
+    }
+  }, [clearSelection, notifyApiError, notifySuccess, notifyWarning, postMutationLoadData, refreshQuota, retentionBusy, retentionDialog.files]);
 
   const handleBulkDelete = useCallback(() => {
     if (selectedKeys.size === 0 || bulkBusy) return;
@@ -2726,6 +2806,21 @@ export default function MyFiles() {
                         aria-controls={options.length ? `my-files-filter-menu-${kind}` : undefined}
                       />
                     ))}
+                    {!isLibraryView ? (
+                      <Chip
+                        clickable
+                        variant={expiringFilter ? 'filled' : 'outlined'}
+                        color={expiringFilter ? 'warning' : 'default'}
+                        label="Скоро будут удалены"
+                        data-testid="my-files-expiring-filter"
+                        onClick={() => setExpiringFilter((current) => !current)}
+                        onDelete={expiringFilter ? () => setExpiringFilter(false) : undefined}
+                        deleteIcon={expiringFilter ? <ClearRoundedIcon /> : undefined}
+                        sx={{ borderRadius: '8px' }}
+                        aria-label="Фильтр: скоро будут удалены"
+                        aria-pressed={expiringFilter}
+                      />
+                    ) : null}
                   </Stack>
                 ) : null}
                 <ToggleButtonGroup
@@ -2845,6 +2940,17 @@ export default function MyFiles() {
                     Создать ссылку
                   </Button>
                 )}
+                {retentionExtendCandidates.length > 0 && canWrite && !isLibraryView ? (
+                  <Button
+                    size="small"
+                    startIcon={<MoreTimeRoundedIcon />}
+                    disabled={bulkBusy}
+                    onClick={() => openRetentionDialog(retentionExtendCandidates)}
+                    data-testid="my-files-bulk-retention"
+                  >
+                    Продлить срок
+                  </Button>
+                ) : null}
                 <Button
                   size="small"
                   color="error"
@@ -3037,6 +3143,17 @@ export default function MyFiles() {
                 >
                   Размер
                 </TableSortLabel>
+                {isTrashView ? null : (
+                  <TableSortLabel
+                    active={sortField === 'expires'}
+                    direction={sortField === 'expires' ? sortDir : 'asc'}
+                    onClick={() => toggleSort('expires')}
+                    sx={{ fontSize: '0.75rem', fontWeight: 700, color: 'text.secondary', ...secondaryColumnSx(ROW_COL_EXPIRES_MIN) }}
+                    data-testid="my-files-sort-expires"
+                  >
+                    Срок
+                  </TableSortLabel>
+                )}
                 <Box />
               </Box>
 
@@ -3339,6 +3456,10 @@ export default function MyFiles() {
             onAudit={fileActionsMenu.item && !fileActionsMenu.item.shared_with_me && (!fileMenuAccess.library || fileMenuAccess.canManage)
               ? () => setAuditDialogFile(fileActionsMenu.item)
               : undefined}
+            onExtendRetention={fileActionsMenu.item && fileMenuAccess.canWrite && !fileMenuAccess.library && !isTrashView
+              && retentionExtendEligible(fileActionsMenu.item)
+              ? () => openRetentionDialog([fileActionsMenu.item])
+              : undefined}
             onToggleFavorite={fileActionsMenu.item && fileMenuAccess.canWrite && !fileMenuAccess.library && !fileActionsMenu.item.shared_with_me
               ? () => { void handleToggleFavorite(fileActionsMenu.item, 'file'); }
               : undefined}
@@ -3363,6 +3484,14 @@ export default function MyFiles() {
               if (sameSpace && sameFolder) void postMutationLoadData({ silent: true });
               if (!target.libraryId) void refreshQuota();
             }}
+          />
+
+          <MyFilesRetentionDialog
+            open={retentionDialog.open}
+            files={retentionDialog.files}
+            busy={retentionBusy}
+            onClose={() => { if (!retentionBusy) setRetentionDialog({ open: false, files: [] }); }}
+            onConfirm={(days) => void confirmRetentionUpdate(days)}
           />
 
           <MyFilesLibraryDialog
@@ -3483,57 +3612,6 @@ export default function MyFiles() {
                   {quotaLimit > 0 ? ` Лимит папки: ${formatFileSize(quotaLimit)}.` : ''}
                 </Typography>
               ) : null}
-              {pendingFolderSummary ? (
-                <Alert severity="info" data-testid="my-files-folder-structure-notice">
-                  Папка «{pendingFolderSummary.folderName}» ({pendingFolderSummary.fileCount} файл., {formatFileSize(pendingFolderSummary.totalBytes)})
-                  будет создана на диске, файлы загрузятся с сохранением структуры — их можно будет открывать и делиться по отдельности.
-                </Alert>
-              ) : null}
-              {pendingFolderSummary && pendingFolderSummary.totalBytes >= 200 * 1024 * 1024 ? (
-                <Alert severity="warning" data-testid="my-files-folder-size-warn">
-                  Большая папка ({formatFileSize(pendingFolderSummary.totalBytes)}): загрузка может
-                  занять несколько минут. Не закрывайте вкладку до завершения.
-                </Alert>
-              ) : null}
-              {!isLibraryView ? (
-                <Box>
-                  <Typography variant="subtitle2" sx={{ mb: 0.75, fontWeight: 700 }}>Срок хранения</Typography>
-                  <ToggleButtonGroup
-                    exclusive
-                    size="small"
-                    value={retentionDays}
-                    onChange={(_event, value) => { if (value !== null) setRetentionDays(Number(value)); }}
-                    data-testid="my-files-retention-picker"
-                    sx={{ flexWrap: 'wrap', gap: 0.5, '& .MuiToggleButton-root': { borderRadius: '8px !important', px: 1.5 } }}
-                  >
-                    {myFilesRetentionOptions.map((days) => (
-                      <ToggleButton
-                        key={days}
-                        value={days}
-                        data-testid={`my-files-retention-option-${days}`}
-                        aria-label={formatMyFilesRetentionLabel(days)}
-                      >
-                        {formatMyFilesRetentionLabel(days)}
-                      </ToggleButton>
-                    ))}
-                  </ToggleButtonGroup>
-                  {retentionDays !== null && Number(retentionDays) > 0 ? (
-                    <Typography
-                      variant="caption"
-                      data-testid="my-files-expiry-date"
-                      color={Number(retentionDays) === 1 ? 'error.main' : 'text.secondary'}
-                      sx={{ display: 'block', mt: 0.75 }}
-                    >
-                      {`Файлы будут удалены ${new Date(Date.now() + Number(retentionDays) * 86400000).toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' })}. Публичные ссылки перестанут работать.`}
-                    </Typography>
-                  ) : null}
-                  {Number(retentionDays) === 0 ? (
-                    <Typography variant="caption" color="text.secondary" data-testid="my-files-expiry-date" sx={{ display: 'block', mt: 0.75 }}>
-                      Файлы не будут удаляться автоматически и занимают место в квоте.
-                    </Typography>
-                  ) : null}
-                </Box>
-              ) : null}
               <Paper variant="outlined" sx={{ maxHeight: 260, overflow: 'auto', p: 1 }}>
                 <Stack spacing={0.75}>
                   {pendingFolderSummary ? (
@@ -3588,11 +3666,44 @@ export default function MyFiles() {
                           </Typography>
                           <Typography variant="caption" color="text.secondary">{meta.label} · {formatFileSize(file.size)}</Typography>
                         </Box>
+                        <IconButton
+                          size="small"
+                          aria-label={`Убрать файл ${file.name} из загрузки`}
+                          data-testid={`my-files-upload-remove-${index}`}
+                          disabled={uploading}
+                          onClick={() => removePendingUploadFile(index)}
+                          sx={{ flex: '0 0 auto' }}
+                        >
+                          <ClearRoundedIcon fontSize="small" />
+                        </IconButton>
                       </Stack>
                     );
                   })}
                 </Stack>
               </Paper>
+              {!isLibraryView ? (
+                <Box>
+                  <Typography variant="subtitle2" sx={{ mb: 0.75, fontWeight: 700 }}>Срок хранения</Typography>
+                  <MyFilesRetentionPicker value={retentionDays} onChange={setRetentionDays} />
+                </Box>
+              ) : null}
+              {pendingFolderSummary ? (
+                <Alert severity="info" data-testid="my-files-folder-structure-notice">
+                  Папка «{pendingFolderSummary.folderName}» ({pendingFolderSummary.fileCount} файл., {formatFileSize(pendingFolderSummary.totalBytes)})
+                  будет создана на диске, файлы загрузятся с сохранением структуры — их можно будет открывать и делиться по отдельности.
+                </Alert>
+              ) : null}
+              {pendingFolderSummary && pendingFolderSummary.totalBytes >= 200 * 1024 * 1024 ? (
+                <Alert severity="warning" data-testid="my-files-folder-size-warn">
+                  Большая папка ({formatFileSize(pendingFolderSummary.totalBytes)}): загрузка может
+                  занять несколько минут. Не закрывайте вкладку до завершения.
+                </Alert>
+              ) : null}
+              {!isLibraryView && quota ? (
+                <Typography variant="caption" color="text.secondary" sx={{ display: 'block' }}>
+                  {`Свободно ${formatFileSize(Math.max(0, Number(quota.remaining_bytes ?? 0)))} из ${formatFileSize(Math.max(0, Number(quota.limit_bytes ?? 0)))}`}
+                </Typography>
+              ) : null}
             </Stack>
           </DialogContent>
           <DialogActions>
@@ -3613,7 +3724,7 @@ export default function MyFiles() {
                 const base = pendingFolderSummary ? 'Загрузить папку' : pendingUploadFiles.length > 1
                   ? `Загрузить файлы (${pendingUploadFiles.length})` : 'Загрузить';
                 if (isLibraryView || retentionDays === null) return base;
-                return Number(retentionDays) === 0 ? `${base} навсегда` : `${base} на ${formatMyFilesRetentionLabel(Number(retentionDays)).toLowerCase()}`;
+                return Number(retentionDays) === 0 ? `${base} навсегда` : `${base} на ${formatRetentionDaysFull(Number(retentionDays)).toLowerCase()}`;
               })()}
             </Button>
           </DialogActions>

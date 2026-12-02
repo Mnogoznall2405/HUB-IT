@@ -301,13 +301,13 @@ export function useMyFilesUpload({
         resetFileInputs();
         return;
       }
-            setPendingFolderFiles(selected);
+      setPendingFolderFiles(selected);
       setPendingUploadFiles([]);
       setUploadDialogOpen(true);
       return;
     }
 
-        setPendingFolderFiles([]);
+    setPendingFolderFiles([]);
     setPendingUploadFiles(selected);
     setUploadDialogOpen(true);
   }, [accountSession, canWrite, notifyWarning, quota, quotaLimitBytes, resetFileInputs]);
@@ -533,6 +533,10 @@ export function useMyFilesUpload({
     [pendingFolderFiles],
   );
 
+  const removePendingUploadFile = useCallback((index) => {
+    setPendingUploadFiles((current) => current.filter((_, itemIndex) => itemIndex !== index));
+  }, []);
+
   const cancelUpload = useCallback(() => {
     if (!accountSession.isCurrent()) return;
     uploadAbortRef.current?.abort();
@@ -570,6 +574,7 @@ export function useMyFilesUpload({
     pendingUploadFiles,
     pendingFolderFiles,
     pendingFolderSummary,
+    removePendingUploadFile,
     retentionDays,
     setRetentionDays,
     dragActive,
