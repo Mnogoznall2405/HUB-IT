@@ -25,8 +25,8 @@
     {
       "path": "upstream-patches/v2.4.2/0002-restricted-mcp-spawner.patch",
       "appliesTo": "packages/server/src/pipe-shim.ts",
-      "sha256": "CB4838FE0643C7F7F6092EC12F7BEEF8112D6208C7AC9971E2F6E979D94909E4",
-      "sizeBytes": 14040
+      "sha256": "CEEAE28A8F918B311B72E16C27903FAB777C568D90083D4A73928225D1700405",
+      "sizeBytes": 14387
     },
     {
       "path": "upstream-patches/v2.4.2/0003-hub-document-transfer.patch",
@@ -71,8 +71,8 @@
     },
     {
       "path": "pipe-shim.js",
-      "sha256": "192F233B3CCE1F95C238BB97F219931194570A982673A9B6497A37A7C10EF9AB",
-      "sizeBytes": 19523033
+      "sha256": "E3D444CF7C06D112D4976563BF5E36A086472EEA4AEE18A6F054C3BB82D2B8CE",
+      "sizeBytes": 19523111
     },
     {
       "path": "photon_rs_bg-bq08arze.wasm",
@@ -86,8 +86,8 @@
     },
     {
       "path": "agent-tools/Hub.AgentTools.exe",
-      "sha256": "A969ABF70CA969C51CFB121DA85D84F61223EF715065122CAA40ED40E6A9C7B9",
-      "sizeBytes": 41042342
+      "sha256": "2C01B3C90DA41976AB56BD2FBE8FA30D25DA9D66B6BDA43122E4D1E5899E74F5",
+      "sizeBytes": 41042337
     },
     {
       "path": "agent-tools/rg.exe",

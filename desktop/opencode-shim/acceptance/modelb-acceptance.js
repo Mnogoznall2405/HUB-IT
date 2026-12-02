@@ -186,7 +186,8 @@ function observeTools() {
     if (scenario.expectTools) outcome.missing = scenario.expectTools.filter(t => !qa.tools.includes(t));
     if (scenario.expectResult) {
       const { tool, text } = scenario.expectResult;
-      outcome.resultVerified = qa.toolCalls.some(call => call.tool === tool && call.executed === true
+      // `executed` marks provider-side execution, not whether a local tool ran.
+      outcome.resultVerified = qa.toolCalls.some(call => call.tool === tool
         && call.event === 'session.tool.success' && text.every(value => call.output?.includes(value)));
     }
     if (scenario.expectAny) outcome.missingAny = !scenario.expectAny.some(t => qa.tools.includes(t));

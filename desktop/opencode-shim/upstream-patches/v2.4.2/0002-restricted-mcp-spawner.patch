@@ -4,7 +4,7 @@ index 00ef54b..22b96e7 100644
 +++ b/packages/server/src/pipe-shim.ts
 @@ -1,10 +1,15 @@
 -import { Effect, Exit, Layer, Scope } from "effect"
-+import { Effect, Exit, Layer, PlatformError, Scope } from "effect"
++import { Effect, Exit, Layer, PlatformError, Scope, Stream } from "effect"
 +import { ChildProcess } from "effect/process"
 +import { make as makeChildProcessSpawner } from "effect/process/ChildProcessSpawner"
  import { randomBytes } from "node:crypto"
@@ -20,7 +20,7 @@ index 00ef54b..22b96e7 100644
  import { ServerFetch } from "./fetch"
  
  const protocolWrite = process.stdout.write.bind(process.stdout)
-@@ -293,6 +298,178 @@ function firstNonEmpty(...values: Array<string | undefined>) {
+@@ -293,6 +298,183 @@ function firstNonEmpty(...values: Array<string | undefined>) {
    return values.find((value) => value !== undefined && value.length > 0)
  }
  
@@ -143,6 +143,11 @@ index 00ef54b..22b96e7 100644
 +      return denied(`ripgrep cwd escapes the launch directory: ${rgCwd}`)
 +    }
 +    stderrWrite("rg-spawn allow: " + boundedText(standard.command, 240, "path") + "\n")
++    // Bun's Windows spawn cannot use ignored stdin inside this AppContainer.
++    // An empty stream uses the existing pipe transport and closes stdin at EOF.
++    if (standard.options.stdin === "ignore") {
++      return Effect.succeed(ChildProcess.make(rgPinnedPath, standard.args, { ...standard.options, stdin: Stream.empty }))
++    }
 +    return Effect.succeed(standard)
 +  }
 +
@@ -199,7 +204,7 @@ index 00ef54b..22b96e7 100644
  let handler: ((request: Request) => Promise<Response>) | undefined
  let scope: Scope.Closeable | undefined
  let initialized = false
-@@ -412,6 +551,40 @@ async function boot(payload: Uint8Array) {
+@@ -412,6 +556,40 @@ async function boot(payload: Uint8Array) {
    if (providers.length !== 1 || providers[0] !== "hub") {
      throw new ProtocolViolation("Init config must define exactly one provider named hub")
    }
@@ -240,7 +245,7 @@ index 00ef54b..22b96e7 100644
    const password = randomBytes(32).toString("base64url")
    authorization = `Basic ${Buffer.from(`opencode:${password}`).toString("base64")}`
    scope = await Effect.runPromise(Scope.make())
-@@ -428,10 +579,12 @@ async function boot(payload: Uint8Array) {
+@@ -428,10 +584,12 @@ async function boot(payload: Uint8Array) {
        overrides: [
          Global.node.replace(globalLayer),
          // The Windows AppContainer/Bun combination cannot complete realpath() even for an
