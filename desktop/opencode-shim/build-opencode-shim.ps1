@@ -281,6 +281,12 @@ if ($head -ne $manifest.opencode.commit) {
 }
 if ($head -ne $manifest.opencode.commit) { throw "OpenCode commit mismatch: expected $($manifest.opencode.commit), got $head" }
 
+# The patchset is a chain: later patches may modify files created by earlier ones, so
+# per-patch reverse checking can never prove the applied state of earlier patches once a
+# later one landed. The only meaningful idempotence test is reverse-checking the whole
+# chain in reverse order; anything short of that is either a pristine tree (apply all in
+# order) or a mixed state that must be wiped rather than silently continued.
+$normalizedPatches = @()
 foreach ($patchInfo in $manifest.patches) {
     $patch = Join-Path $shimRoot $patchInfo.path
     $hash = Get-Sha256HexNormalizedLf $patch
@@ -288,15 +294,32 @@ foreach ($patchInfo in $manifest.patches) {
     New-Item -ItemType Directory -Force $buildRoot | Out-Null
     $normalizedPatch = Join-Path $buildRoot (([IO.Path]::GetFileNameWithoutExtension($patchInfo.path)) + '.lf.patch')
     Copy-TextNormalizedLf $patch $normalizedPatch
-    $target = Join-Path $UpstreamRoot $patchInfo.appliesTo
-    git -C $UpstreamRoot apply --check $normalizedPatch 2>$null | Out-Null
-    if ($LASTEXITCODE -eq 0) {
-        git -C $UpstreamRoot apply $normalizedPatch | Out-Host
+    $normalizedPatches += ,([pscustomobject]@{ Path = $normalizedPatch; Info = $patchInfo })
+}
+
+# Reverse-checking individual patches cannot work for a chain (later patches modify files
+# created by earlier ones), so applied-state detection uses a stamp file written into the
+# build clone after successful application. The stamp carries the normalized patch hashes,
+# so any patch change forces re-application from a pristine tree.
+$stampPath = Join-Path $UpstreamRoot '.hub-patchset-stamp'
+$stampValue = ($normalizedPatches | ForEach-Object { (Get-Sha256HexNormalizedLf $_.Path) }) -join '|'
+$skipPatching = $false
+if ((Test-Path $stampPath) -and ([System.IO.File]::ReadAllText($stampPath).Trim() -eq $stampValue)) {
+    $skipPatching = $true
+    Write-Host "Patchset stamp matches; skipping patch application."
+}
+
+if (-not $skipPatching) {
+    git -C $UpstreamRoot apply --check $normalizedPatches[0].Path 2>$null | Out-Null
+    if ($LASTEXITCODE -ne 0) {
+        throw "Upstream checkout is in a mixed patch state: it neither carries a valid patchset stamp nor accepts the first patch. Wipe '$UpstreamRoot' and rebuild; never hand-edit the build clone."
     }
-    else {
-        git -C $UpstreamRoot apply --reverse --check $normalizedPatch 2>$null | Out-Null
-        if ($LASTEXITCODE -ne 0) { throw "Patch neither applies cleanly nor matches an already-applied state: $patch (primary target $target)" }
+
+    foreach ($entry in $normalizedPatches) {
+        git -C $UpstreamRoot apply $entry.Path | Out-Host
+        if ($LASTEXITCODE -ne 0) { throw "Failed to apply $($entry.Info.path) - the upstream checkout is inconsistent; wipe '$UpstreamRoot' and rebuild" }
     }
+    [System.IO.File]::WriteAllText($stampPath, $stampValue, [System.Text.UTF8Encoding]::new($false))
 }
 
 $buildTool = Join-Path $shimRoot ([string]$manifest.build.tool -replace '/', '\')
