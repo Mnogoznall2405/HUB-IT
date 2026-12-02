@@ -1,3 +1,24 @@
+## 2026-12-02 — Канонический pipeline rg ЗАВЕРШЁН; live-валидация на финальном шаге
+
+### Достигнуто
+
+1. **Каноническая сборка прошла полностью** (коммиты `f469a4d7`, `732bad54`, запушены): patch chain применяется из pristine clone, bundle компилируется, `agent-tools/rg.exe` (4 266 496 байт) в runtime tree, все 6 runtimeFiles совпадают с манифестом по sha256. Ручных правок generated-артефактов не осталось.
+2. **Harness-тесты 8/8 PASS** (`HUB_RUN_OPENCODE_SHIM_TESTS=1`, реальный AppContainer, канонический bundle).
+3. **Проверка опасных флагов rg 15.1.0 завершена**: `--pre` и `--hostname-bin` реально существуют и исполняют команды — медиация их верно запрещает. Сокращённые формы (`--pr`) НЕ принимаются (unrecognized), case-варианты (`--PRE`) не принимаются, single-dash `-pre` — это short-flag combination без execution-семантики. Итог: запрет exact `--pre`, `--pre=*`, `--hostname-bin`, `--hostname-bin=*` ПОЛНОСТЬЮ покрывает execution-поверхность; `--no-config` эмитится самим upstream.
+4. Build-tree уроки записаны в предыдущей записи; сборка выполнена через `-UpstreamRoot .../opencode-upstream-b` (свежее дерево, созданное вручную `git clone` — параметр предполагает существующий клон).
+
+### Точка продолжения (live-валидация, остался один шаг)
+
+Desktop перезапущен с каноническим kit: `HUB_DESKTOP_WEBVIEW2_CDP_PORT=19246` (именно эта переменная, НЕ WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS — она игнорируется новыми runtime). CDP 200 OK, frontend 127.0.0.2:15176 отвечает 200. Запуск `node desktop/opencode-shim/acceptance/modelb-acceptance.js artifacts/shim-harness/live-state.json glob` упал на `page.goto net::ERR_ABORTED /ai-agent` — вероятно harness-проблема навигации (auth-редирект или уже открытая страница в WebView2), НЕ продуктовая. В прошлой сессии это решалось входом/маршрутом — см. логику навигации в modelb-acceptance.js (возможно нужна повторная авторизация в свежем Desktop или goto с waitUntil commit). Далее:
+
+1. Починить навигацию harness, прогнать glob + grep-probe.
+2. Проверить `rg-spawn allow` в stderr shim'а профиля и `session.tool.success` для glob/grep.
+3. Если спавн падает — смотреть stderr профиля AC/runtime-<hash>: verifySpawnCommand deny-причины пишутся туда.
+4. Затем программа: Skills (policy+config paths), персистентность (схема в прошлой записи), input/work/output/temp, автоочистка (включая залоченное старое дерево opencode-upstream и 41+ профилей hubit.oc1.*), субагенты, WebSearch/WebFetch, CPU-замеры.
+
+
+---
+
 ## 2026-12-02 — Канонизация rg-proof в патчах, уроки build-tree, исследование персистентности
 
 ### Канонизация rg (в процессе — сборка запущена)
