@@ -25,8 +25,8 @@
     {
       "path": "upstream-patches/v2.4.2/0002-restricted-mcp-spawner.patch",
       "appliesTo": "packages/server/src/pipe-shim.ts",
-      "sha256": "46F34A1B68E45F7134303B5921DF0699142B84AE96CFDEDD532F5500C2849725",
-      "sizeBytes": 12317
+      "sha256": "CB4838FE0643C7F7F6092EC12F7BEEF8112D6208C7AC9971E2F6E979D94909E4",
+      "sizeBytes": 14040
     },
     {
       "path": "upstream-patches/v2.4.2/0003-hub-document-transfer.patch",
@@ -71,8 +71,8 @@
     },
     {
       "path": "pipe-shim.js",
-      "sha256": "73E6B1BCC16369CD08112EB5EEC0FE9392519F3C30899946AA8F82CA7808EC4C",
-      "sizeBytes": 19523075
+      "sha256": "192F233B3CCE1F95C238BB97F219931194570A982673A9B6497A37A7C10EF9AB",
+      "sizeBytes": 19523033
     },
     {
       "path": "photon_rs_bg-bq08arze.wasm",

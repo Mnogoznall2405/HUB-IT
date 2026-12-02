@@ -20,7 +20,7 @@ index 00ef54b..22b96e7 100644
  import { ServerFetch } from "./fetch"
  
  const protocolWrite = process.stdout.write.bind(process.stdout)
-@@ -293,6 +298,156 @@ function firstNonEmpty(...values: Array<string | undefined>) {
+@@ -293,6 +298,178 @@ function firstNonEmpty(...values: Array<string | undefined>) {
    return values.find((value) => value !== undefined && value.length > 0)
  }
  
@@ -100,6 +100,7 @@ index 00ef54b..22b96e7 100644
 +  command: ChildProcess.Command,
 +  pinned: readonly PinnedLocalMcpCommand[],
 +  launchCwd: string,
++  rgPinnedPath: string,
 +): Effect.Effect<ChildProcess.StandardCommand, PlatformError.PlatformError> {
 +  const denied = (reason: string) => {
 +    stderrWrite("mcp-spawn deny: " + boundedText(reason, 1024, "unpinned command") + "\n")
@@ -123,6 +124,27 @@ index 00ef54b..22b96e7 100644
 +    return denied("additional file descriptors are not permitted")
 +  }
 +  if (!standard.args.every((arg) => typeof arg === "string")) return denied("redacted or non-string argv tokens are not permitted")
++
++  // Pinned ripgrep: stock glob/grep spawn the environment-resolved absolute rg path
++  // with upstream-constructed argv. The binary is hash-pinned inside the sealed runtime,
++  // executes inside the same AppContainer, and upstream never emits execution-altering
++  // flags, so --pre/--hostname-bin forms are rejected here as defense in depth. The ACL
++  // stays the filesystem boundary regardless of the paths rg is asked to scan.
++  if (path.win32.resolve(standard.command).toLowerCase() === path.win32.resolve(rgPinnedPath).toLowerCase()) {
++    const forbidden = standard.args.find((arg) =>
++      arg === "--pre"
++      || arg.startsWith("--pre=")
++      || arg === "--hostname-bin"
++      || arg.startsWith("--hostname-bin="))
++    if (forbidden) return denied(`ripgrep execution-altering flag is not permitted: ${forbidden}`)
++    const rgCwd = standard.options.cwd ?? launchCwd
++    if (rgCwd.includes("\0")) return denied("cwd contains a NUL character")
++    if (!isLexicallyWithinWindows(launchCwd, rgCwd)) {
++      return denied(`ripgrep cwd escapes the launch directory: ${rgCwd}`)
++    }
++    stderrWrite("rg-spawn allow: " + boundedText(standard.command, 240, "path") + "\n")
++    return Effect.succeed(standard)
++  }
 +
 +  const match = pinned.find(
 +    (candidate) =>
@@ -164,20 +186,20 @@ index 00ef54b..22b96e7 100644
 +  }
 +}
 +
-+async function makeRestrictedMcpSpawner(pinned: readonly PinnedLocalMcpCommand[], launchCwd: string) {
++async function makeRestrictedMcpSpawner(pinned: readonly PinnedLocalMcpCommand[], launchCwd: string, rgPinnedPath: string) {
 +  const realSpawner = await Effect.runPromise(
 +    makeCrossSpawnSpawner.pipe(
 +      Effect.provide(Layer.merge(NodeFileSystem.layer, NodePath.layer)),
 +    ),
 +  )
 +  return makeChildProcessSpawner((command: ChildProcess.Command) =>
-+    Effect.flatMap(verifySpawnCommand(command, pinned, launchCwd), (verified) => realSpawner.spawn(verified)))
++    Effect.flatMap(verifySpawnCommand(command, pinned, launchCwd, rgPinnedPath), (verified) => realSpawner.spawn(verified)))
 +}
 +
  let handler: ((request: Request) => Promise<Response>) | undefined
  let scope: Scope.Closeable | undefined
  let initialized = false
-@@ -412,6 +551,34 @@ async function boot(payload: Uint8Array) {
+@@ -412,6 +551,40 @@ async function boot(payload: Uint8Array) {
    if (providers.length !== 1 || providers[0] !== "hub") {
      throw new ProtocolViolation("Init config must define exactly one provider named hub")
    }
@@ -187,7 +209,8 @@ index 00ef54b..22b96e7 100644
 +  const runtimeDir = path.dirname(process.execPath)
 +  const launchCwd = process.cwd()
 +  const pinnedSpawnCommands = pinnedLocalMcpCommands(supplied, runtimeDir)
-+  const restrictedSpawner = await makeRestrictedMcpSpawner(pinnedSpawnCommands, launchCwd)
++  const rgPinnedPath = path.win32.resolve(runtimeDir, "agent-tools", "rg.exe")
++  const restrictedSpawner = await makeRestrictedMcpSpawner(pinnedSpawnCommands, launchCwd, rgPinnedPath)
 +  const restrictedEnvironmentLayer = Layer.succeed(
 +    Environment.Service,
 +    // Model B: the stock local driver inside the AppContainer, with exactly one
@@ -206,7 +229,12 @@ index 00ef54b..22b96e7 100644
 +    // ACL-inaccessible, and bisect evidence (artifacts/shim-harness/bisect-*.log) shows
 +    // home resolution breaks MCP tool discovery. The shim is the only configuration
 +    // source, so nothing may read user-level ~/.opencode state anyway.
-+    Environment.make(Environment.localID, makeTolerantLocalDriver(restrictedSpawner), {}),
++    Environment.make(Environment.localID, makeTolerantLocalDriver(restrictedSpawner), {
++      // Stock ripgrep restoration: with local:false upstream resolves the command straight
++      // from environment.rg and spawns it through this environment's spawner, so the pinned
++      // sealed-kit binary above is the only rg the model can reach. PATH is never consulted.
++      rg: Effect.succeed(rgPinnedPath),
++    }),
 +  )
 +
    const password = randomBytes(32).toString("base64url")

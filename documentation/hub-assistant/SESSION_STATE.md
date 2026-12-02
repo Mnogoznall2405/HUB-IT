@@ -1,3 +1,44 @@
+## 2026-12-02 — Канонизация rg-proof в патчах, уроки build-tree, исследование персистентности
+
+### Канонизация rg (в процессе — сборка запущена)
+
+1. Патч `0002-restricted-mcp-spawner.patch` канонизирован: verifySpawnCommand получил параметр rgPinnedPath, ветка rg-медиации (~24 строки), makeRestrictedMcpSpawner пробрасывает параметр, boot wiring вычисляет pinned path и передаёт `rg: Effect.succeed(rgPinnedPath)` в Environment.make — без env-хака. Ошибочный запрет `-j` (это threads, не execution) удалён.
+2. Найден и исправлен дефект канонизации: потерянная третья закрывающая скобка в строке makeChildProcessSpawner — `realSpawner.spawn(verified)))`. Симптом: bun build `Expected ) but found }` на строке 473.
+3. Цепочка 0001→0002→0003 валидирована в scratch: применяется чисто, генерирует 58400-char pipe-shim.ts с маркерами, bundle компилируется.
+4. Хэши патчей в artifact-manifest.json обновлены (нормализация CRLF→LF — как в build script).
+5. Provisioning rg в build-opencode-shim.ps1: pinned download/verify по ripgrep-pin.json аналогично bun, копирование в agent-tools, учёт в runtimeFiles манифеста.
+
+### КРИТИЧЕСКИЕ уроки build-tree (для автоочистки и hardening)
+
+1. **Защита build script от mixed state работала**, но wipe затруднён: QA dev-серверы (vite stories pid 38592/21832/27580, bun dev pid 54436 — все стартовали ~10:15 из opencode-gui harness) держали node_modules в `artifacts/opencode/build/opencode-upstream` открытыми — rd/Remove-Item/rmtree не справлялись. Серверы остановлены; часть файлов осталась залочена неизвестным процессом (rolldown/tailwind/lightningcss .node) — **не read-only атрибут и не видимые в cmdline процессы**. Обход: `-UpstreamRoot .../opencode-upstream-b`. Старое дерево — кандидат для автоочистки.
+2. **Опасность git-резолюции в родительский репозиторий**: когда `.git` в дереве отсутствует (неполный wipe), все `git -C` команды build script резолвятся ВВЕРХ в HUB-IT-репозиторий — checkout/fetch/apply выполнялись в контексте родителя. Ущерба не было (коммит 4e517ca отсутствует в HUB-IT, пути патчей не существуют), HEAD родителя не сдвинулся (проверено). Но guard в build script на это НЕ сработал — TODO hardening: fail-fast если `git clone` завершился с ошибкой, и проверка gitTopLevel ДО любых checkout/fetch.
+3. Scratch-валидация патчей была ложно-зелёной из-за копирования файлов из master-дерева, которое само в patched-состоянии (master `cross-spawn-spawner.ts` без export, upstream 4e517ca — с export). Валидировать только против свежего clone или pristine reference.
+
+### Исследование персистентности (subagent, read-only) — ключевые факты
+
+1. **Durable-привязки диалогов НЕТ**: `_sessionOwners` в OpenCodeBrokerHost — in-memory, стирается при dispose; grant/binding не содержат conversation id; GUI localStorage принудительно memory-only (`hub-storage.ts`).
+2. **OpenCode 2.4.3 ШТАТНО персистит сессии в SQLite**: `database.path` в ServerFetch.make; upstream CLI использует `opencode.db` в Global.data с WAL+migrations+durable execution claims (crash recovery!). HUB shim хардкодит `:memory:`.
+3. **Pipeline вложений без durable staging**: GUI шлёт чанки 48КБ прямо в shim → `input/<uuid32hex>.<ext>` только внутри AppContainer; ни Desktop ни backend не хранят canonical copy. Output выносится только как одноразовый HTTP response.
+4. **Готовый архитектурный шаблон — ai_sandbox** (server-side, Linux/Podman, OpenCode 1.18): таблицы `app.ai_sandbox_sessions` (conversation_id+user_id+workspace_key+opencode_session_id), `ai_sandbox_files` (sha256, provenance, delivery), `ai_sandbox_transfer_grants` (one-time); layout workspace root + XDG внутрь durable workspace — доказывает схему «workspace+sqlite вместе переживают контейнер».
+5. **`IsolatedWorkspaceOutputAccess` существует** (reparse-point-safe host reader) но используется только в тестах — не подключён к production lifecycle.
+6. Рекомендуемая схема: canonical dialog id = UUID chat_conversations; durable workspace вне AppContainer под профилем пользователя; restore/export при boot/dispose с фильтрами (без reparse points, executables, config); sqlite state в `project/.hub-opencode/opencode.db`; lease/fencing на (user, conversation); input через verified copy с sha256; output через host read + durable export.
+
+### Проверка флагов ripgrep (запрошена пользователем)
+
+- Upstream emission устанавливает `--no-config` на всех вызовах (проверено в ripgrep.ts) — config-injection закрыт самим upstream.
+- Медиация запрещает `--pre`, `--pre=*`, `--hostname-bin`, `--hostname-bin=*` (defense-in-depth; upstream их никогда не эмитит).
+- TODO до закрытия задачи: проверить сокращённые/альтернативные формы опасных флагов против pinned rg 15.1.0 (--pre принимает ли одно dash, case-sensitivity на Windows, существует ли --hostname-bin в 15.1.0 вообще).
+
+### Следующие шаги
+
+1. Дождаться canonical build (opencode-upstream-b), проверить: rg.exe в runtime tree + манифест, harness тесты (HUB_RUN_OPENCODE_SHIM_TESTS=1), live glob/grep PASS через Desktop/DeepSeek с `rg-spawn allow` в stderr shim'а.
+2. Закоммитить: patch 0002 + build script + manifest + pin (одним коммитом после зелёной валидации).
+3. Skills: policy change `skill.use` + config `skills:[...]` — embedded config передаётся как inline content, нужно проверить разрешение путей skill-источников. Корпоративные skills — в sealed kit (read+execute ACL читаемы).
+4. Персистентность по схеме выше; input/work/output/temp; автоочистка (включая opencode-upstream старое дерево и 41+ профилей).
+
+
+---
+
 ## 2026-12-02 — Pinned ripgrep: proof реализован, harness 2/2 зелёный, live-валидация требует диагностики provisioning'а
 
 ### Сделано

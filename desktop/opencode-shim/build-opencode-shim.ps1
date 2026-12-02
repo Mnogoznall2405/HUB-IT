@@ -389,11 +389,43 @@ New-Item -ItemType Directory -Force $ptyTarget | Out-Null
 [IO.File]::Copy((Join-Path $ptySource "package.json"), (Join-Path $ptyTarget "package.json"), $true)
 
 $agentToolsExe = Publish-AgentToolsPayload
+
+# Pinned ripgrep provisioning: the same trust model as bun - a pinned release URL,
+# exact zip SHA256 pinned by upstream itself (packages/core/src/ripgrep/binary.ts),
+# plus exact exe SHA256/size verification from ripgrep-pin.json. The binary is the
+# only rg the restricted spawner will ever launch (exact-path mediation), so the
+# hash chain matters end to end.
+function Publish-RipgrepPayload() {
+    $pinPath = Join-Path $shimRoot "ripgrep-pin.json"
+    if (-not (Test-Path -LiteralPath $pinPath -PathType Leaf)) { throw "ripgrep pin manifest not found: $pinPath" }
+    $pin = Get-Content -LiteralPath $pinPath -Raw | ConvertFrom-Json
+    $downloadDir = Join-Path $artifactRoot "downloads"
+    New-Item -ItemType Directory -Force $downloadDir | Out-Null
+    $zipPath = Join-Path $downloadDir "ripgrep-$($pin.version)-x86_64-pc-windows-msvc.zip"
+    if (-not (Test-Path -LiteralPath $zipPath -PathType Leaf)) { Invoke-WebRequest -Uri $pin.url -OutFile $zipPath }
+    if ((Get-Sha256Hex $zipPath) -ne ([string]$pin.zipSha256).ToUpperInvariant()) {
+        throw "ripgrep zip SHA256 mismatch: expected $($pin.zipSha256); delete '$zipPath' and rebuild"
+    }
+    $extractRoot = Join-Path $buildRoot "ripgrep-extract"
+    if (Test-Path -LiteralPath $extractRoot) { Remove-Item -LiteralPath $extractRoot -Recurse -Force }
+    Expand-Archive -Path $zipPath -DestinationPath $extractRoot
+    $extracted = Get-ChildItem -LiteralPath $extractRoot -Recurse -Filter "rg.exe" | Select-Object -First 1
+    if (-not $extracted) { throw "rg.exe not found inside the pinned ripgrep archive" }
+    if ((Get-Item -LiteralPath $extracted.FullName).Length -ne [long]$pin.exeSize) { throw "Unexpected rg.exe size" }
+    if ((Get-Sha256Hex $extracted.FullName) -ne ([string]$pin.exeSha256).ToUpperInvariant()) { throw "Unexpected rg.exe SHA256" }
+    $targetDirectory = Join-Path $runtimeRoot "agent-tools"
+    New-Item -ItemType Directory -Force $targetDirectory | Out-Null
+    $target = Join-Path $targetDirectory "rg.exe"
+    Copy-Item -LiteralPath $extracted.FullName -Destination $target -Force
+    return $target
+}
+$ripgrepExe = Publish-RipgrepPayload
 # pipe-shim.js is content-derived from the pinned upstream+patchset and therefore
 # stable for a fixed patchset/build tool, but its bytes still enter the same exact
 # runtime manifest as every other executable payload.
 Update-RuntimeManifestEntries @(
     [pscustomobject]@{ RelativePath = "agent-tools/Hub.AgentTools.exe"; FilePath = $agentToolsExe; Required = $false },
+    [pscustomobject]@{ RelativePath = "agent-tools/rg.exe"; FilePath = $ripgrepExe; Required = $false },
     [pscustomobject]@{ RelativePath = "pipe-shim.js"; FilePath = (Join-Path $runtimeRoot "pipe-shim.js"); Required = $true }
 )
 
