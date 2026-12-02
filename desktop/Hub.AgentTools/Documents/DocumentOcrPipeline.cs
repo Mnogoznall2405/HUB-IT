@@ -103,6 +103,13 @@ public static class DocumentOcrPipeline
         if (!string.Equals(actualHash, expectedSha256, StringComparison.OrdinalIgnoreCase))
             throw new DocumentToolException("Document changed between verification and OCR processing.");
 
+        // lifecycle-wide deadline: provisioning, sealing, ACL grants, input copy, launch, wait,
+        // parsing and cleanup all run under one linked token — a slow or hostile filesystem step
+        // cannot suspend the operation past the configured budget
+        using var timeoutCts = new CancellationTokenSource(options.TimeoutMs);
+        using var lifecycle = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeoutCts.Token);
+        var lifecycleToken = lifecycle.Token;
+
         AppContainerSession? container = null;
         IsolatedProcessPipeSet? pipes = null;
         IsolatedProcess? process = null;
@@ -110,11 +117,12 @@ public static class DocumentOcrPipeline
         string? invocationDir = null;
         try
         {
+            lifecycleToken.ThrowIfCancellationRequested();
             container = AppContainerSession.Create();
             invocationDir = Path.Combine(container.WorkspacePath, "ocr-inv");
             Directory.CreateDirectory(invocationDir);
             var inputPath = Path.Combine(invocationDir, "input.pdf");
-            await File.WriteAllBytesAsync(inputPath, inputBytes, cancellationToken).ConfigureAwait(false);
+            await File.WriteAllBytesAsync(inputPath, inputBytes, lifecycleToken).ConfigureAwait(false);
             var outPath = Path.Combine(invocationDir, "result.jsonl");
 
             var workerDir = Path.GetDirectoryName(Path.GetFullPath(options.WorkerPath))
@@ -123,7 +131,10 @@ public static class DocumentOcrPipeline
             var workerExeName = Path.GetFileName(options.WorkerPath);
 
             foreach (var grantDir in GrantDirectories(options))
+            {
+                lifecycleToken.ThrowIfCancellationRequested();
                 grants.Add(AppContainerReadOnlyGrant.Grant(container, grantDir));
+            }
 
             // the manifest is small and security-critical: hand the worker a private copy
             // inside the workspace rather than granting the original location
@@ -184,14 +195,12 @@ public static class DocumentOcrPipeline
             // stdin is never used by the worker — close the input side immediately
             pipes.InputWriter.Dispose();
 
-            using var timeoutCts = new CancellationTokenSource(options.TimeoutMs);
-            using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeoutCts.Token);
-            var stdoutDrain = DrainWithoutRetentionAsync(pipes.OutputReader, linked.Token);
+            var stdoutDrain = DrainWithoutRetentionAsync(pipes.OutputReader, lifecycleToken);
 
             bool exited;
             try
             {
-                exited = await process.WaitForExitAsync(TimeSpan.FromMilliseconds(options.TimeoutMs), linked.Token).ConfigureAwait(false);
+                exited = await process.WaitForExitAsync(TimeSpan.FromMilliseconds(options.TimeoutMs + 5_000), lifecycleToken).ConfigureAwait(false);
             }
             catch (OperationCanceledException)
             {
@@ -214,12 +223,44 @@ public static class DocumentOcrPipeline
             // carry document-derived text. What remains available for operations is counts and exit state.
             var stderrChars = pipes.GetErrorOutput()?.Length ?? 0;
 
+            // strict exit-code contract (documented in the worker CLI): 0 full success,
+            // 5 partial success, 2 usage/configuration, 3 integrity/hard-limit, 4 unexpected.
+            // the process has exited at this point, so ExitCode is stable.
+            var exitCode = process.ExitCode;
+            if (exitCode is 2 or 3 or 4)
+                throw new DocumentToolException(
+                    "OCR worker invocation failed.",
+                    new InvalidOperationException("worker exit code: " + exitCode + ", stderrChars: " + stderrChars));
+            if (exitCode is not (0 or 5))
+                throw new DocumentToolException(
+                    "OCR worker invocation failed.",
+                    new InvalidOperationException("unknown worker exit code: " + exitCode));
+
+            // grants are no longer needed once the process has exited — revoke BEFORE parsing and
+            // fail closed when a revoke cannot be verified: leftover read access to model directories
+            // is a detectable security defect, not a cleanup footnote
+            foreach (var grant in grants)
+            {
+                grant.Dispose();
+                if (!grant.VerifyRevoked())
+                    throw new DocumentToolException("OCR isolation cleanup failed: access grant revocation could not be verified.");
+            }
+            grants.Clear();
+
             if (!File.Exists(outPath))
                 throw new DocumentToolException(
                     "OCR worker produced no result file.",
-                    new InvalidOperationException("exitState: exited, stderrChars: " + stderrChars));
+                    new InvalidOperationException("exitState: exited, exitCode: " + exitCode + ", stderrChars: " + stderrChars));
 
-            return await ParseOutputAsync(outPath, pageNumbers, cancellationToken).ConfigureAwait(false);
+            var parsed = await ParseOutputAsync(outPath, pageNumbers, lifecycleToken).ConfigureAwait(false);
+
+            // contract consistency: a clean exit (0) means every requested page was processed —
+            // silent omission on exit 0 is a contract violation, not a partial result
+            if (exitCode == 0 && parsed.Pages.Count < pageNumbers.Count)
+                throw new DocumentToolException("OCR worker violated the output contract: clean exit with missing pages.");
+            if (exitCode == 5 && !parsed.WorkerReportedPartial)
+                parsed = parsed with { WorkerReportedPartial = true };
+            return parsed;
         }
         catch (Exception exception) when (exception is not DocumentToolException and not OperationCanceledException)
         {
@@ -300,9 +341,6 @@ public static class DocumentOcrPipeline
         {
             if (line.Length == 0)
                 return;
-            if (bytesSeen + line.Length > MaxOutputFileBytes)
-                throw new DocumentToolException("OCR worker output exceeded the size budget.");
-            bytesSeen += line.Length + 1;
             var text = Encoding.UTF8.GetString(line.ToArray());
             line.SetLength(0);
             if (text.Length == 0 || text == "\r")
@@ -314,7 +352,10 @@ public static class DocumentOcrPipeline
         while ((read = await stream.ReadAsync(chunk, cancellationToken).ConfigureAwait(false)) > 0)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            if (bytesSeen + read > MaxOutputFileBytes)
+            // every byte received counts against the budget the moment it is read — regardless of
+            // whether it ever becomes part of a terminated line
+            bytesSeen += read;
+            if (bytesSeen > MaxOutputFileBytes)
                 throw new DocumentToolException("OCR worker output exceeded the size budget.");
             var lineStart = 0;
             for (var i = 0; i < read; i++)
