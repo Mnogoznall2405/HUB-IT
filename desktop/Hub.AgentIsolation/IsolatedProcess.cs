@@ -457,9 +457,25 @@ public sealed class IsolatedProcess : IDisposable
                 throw new DirectoryNotFoundException($"Working directory does not exist: {options.WorkingDirectory}");
             }
 
-            if (!IsWithinDirectory(options.WorkingDirectory, options.AppContainer.ProfilePath))
+            if (options.PersistentWorkspaceRoot is not null)
             {
-                throw new ArgumentException("Working directory must be inside the AppContainer profile.", nameof(options));
+                if (!Path.IsPathFullyQualified(options.PersistentWorkspaceRoot))
+                {
+                    throw new ArgumentException("Persistent workspace root must be fully qualified.", nameof(options));
+                }
+
+                if (!Directory.Exists(options.PersistentWorkspaceRoot))
+                {
+                    throw new DirectoryNotFoundException($"Persistent workspace root does not exist: {options.PersistentWorkspaceRoot}");
+                }
+            }
+
+            var insidePersistentRoot = options.PersistentWorkspaceRoot is not null
+                && IsWithinDirectory(options.WorkingDirectory, options.PersistentWorkspaceRoot);
+            if (!IsWithinDirectory(options.WorkingDirectory, options.AppContainer.ProfilePath)
+                && !insidePersistentRoot)
+            {
+                throw new ArgumentException("Working directory must be inside the AppContainer profile or the explicitly declared persistent workspace root.", nameof(options));
             }
         }
 
