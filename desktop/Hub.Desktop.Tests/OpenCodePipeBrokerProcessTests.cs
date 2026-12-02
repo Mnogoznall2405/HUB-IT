@@ -1,6 +1,8 @@
 using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
+using System.Security.AccessControl;
+using System.Security.Principal;
 using System.Text;
 using System.Text.Json;
 using Hub.AgentIsolation;
@@ -10,6 +12,51 @@ namespace Hub.Desktop.Tests;
 
 public sealed partial class OpenCodePipeBrokerProcessTests
 {
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task PersistentSqliteReopensSessionWithoutCopyingAcrossAppContainers(bool crash)
+    {
+        if (Environment.GetEnvironmentVariable("HUB_RUN_OPENCODE_SHIM_TESTS") != "1") return;
+
+        using var fixture = new ShimFixture();
+        Directory.CreateDirectory(Path.Combine(fixture.Path, "project"));
+        const string title = "Persistent session canary";
+        string id;
+        string previousProfile;
+        using (var source = StartIsolatedShimHarness(OpenCodeShimTestArtifacts.Resolve(), persistentTestRoot: fixture.Path))
+        {
+            previousProfile = source.ProfilePath;
+            using var handler = new OpenCodeEgressHttpMessageHandler();
+            await using var broker = source.CreateBroker(new ExactUriEgressPolicy([]), handler);
+            await broker.StartAsync().WaitAsync(TimeSpan.FromSeconds(15));
+            var body = JsonSerializer.SerializeToUtf8Bytes(new { title, model = new { providerID = "hub", id = "chat" } });
+            await using (var created = await broker.StartApiRequestAsync(new OpenCodeApiRequestMetadata(
+                "POST", "/api/session", [new("content-type", "application/json")], body)).AsTask().WaitAsync(TimeSpan.FromSeconds(10)))
+            {
+                Assert.True((await created.ResponseStart.WaitAsync(TimeSpan.FromSeconds(10))).Status is 200 or 201);
+                using var result = JsonDocument.Parse(await ReadResponseBody(created));
+                id = result.RootElement.GetProperty("data").GetProperty("id").GetString()!;
+                Assert.False(string.IsNullOrEmpty(id));
+            }
+            if (crash) source.Process.Terminate();
+            else await broker.ShutdownAsync().WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.True(await source.Process.WaitForExitAsync(TimeSpan.FromSeconds(10)), source.Pipes.GetErrorOutput());
+        }
+
+        using var restored = StartIsolatedShimHarness(OpenCodeShimTestArtifacts.Resolve(), persistentTestRoot: fixture.Path);
+        Assert.NotEqual(previousProfile, restored.ProfilePath);
+        using var restoreHandler = new OpenCodeEgressHttpMessageHandler();
+        await using var reader = restored.CreateBroker(new ExactUriEgressPolicy([]), restoreHandler);
+        await reader.StartAsync().WaitAsync(TimeSpan.FromSeconds(15));
+        await using var list = await reader.StartApiRequestAsync(new OpenCodeApiRequestMetadata("GET", "/api/session", [])).AsTask().WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Equal(200, (await list.ResponseStart.WaitAsync(TimeSpan.FromSeconds(10))).Status);
+        using var sessions = JsonDocument.Parse(await ReadResponseBody(list));
+        Assert.Contains(sessions.RootElement.GetProperty("data").EnumerateArray(), entry =>
+            entry.GetProperty("id").GetString() == id && entry.GetProperty("title").GetString() == title);
+        await reader.ShutdownAsync().WaitAsync(TimeSpan.FromSeconds(10));
+    }
+
     [Fact]
     public async Task BrokerCanUseCoreApisFromShimInsideStandardAppContainerWithoutNetworkCapabilities()
     {
@@ -437,7 +484,8 @@ public sealed partial class OpenCodePipeBrokerProcessTests
     private static IsolatedShimHarness StartIsolatedShimHarness(
         OpenCodeShimArtifactSet artifacts,
         bool useProjectDirectory = false,
-        Action<Dictionary<string, string?>>? configureEnvironment = null)
+        Action<Dictionary<string, string?>>? configureEnvironment = null,
+        string? persistentTestRoot = null)
     {
         var fixture = new ShimFixture();
         AppContainerSession? container = null;
@@ -473,7 +521,19 @@ public sealed partial class OpenCodePipeBrokerProcessTests
             configureEnvironment?.Invoke(environment);
 
             var workingDirectory = container.WorkspacePath;
-            if (useProjectDirectory)
+            if (persistentTestRoot is not null)
+            {
+                // Only the synthetic test fixture is granted access here; production needs a trusted ACL issuer.
+                var directory = new DirectoryInfo(persistentTestRoot);
+                var acl = directory.GetAccessControl();
+                acl.AddAccessRule(new FileSystemAccessRule(new SecurityIdentifier(container.PackageSid),
+                    FileSystemRights.Modify, InheritanceFlags.ObjectInherit | InheritanceFlags.ContainerInherit,
+                    PropagationFlags.None, AccessControlType.Allow));
+                directory.SetAccessControl(acl);
+                environment["XDG_DATA_HOME"] = Path.Combine(persistentTestRoot, "data");
+                workingDirectory = Path.Combine(persistentTestRoot, "project");
+            }
+            else if (useProjectDirectory)
             {
                 workingDirectory = Path.Combine(container.WorkspacePath, "project");
                 Directory.CreateDirectory(workingDirectory);
@@ -491,13 +551,16 @@ public sealed partial class OpenCodePipeBrokerProcessTests
             var process = IsolatedProcess.Start(new IsolatedProcessLaunchOptions
             {
                 Executable = executable,
-                Arguments = [Path.Combine(runtime.RootPath, "pipe-shim.js")],
+                Arguments = persistentTestRoot is null
+                    ? [Path.Combine(runtime.RootPath, "pipe-shim.js")]
+                    : [Path.Combine(runtime.RootPath, "pipe-shim.js"), "--persistent-sqlite"],
                 WorkingDirectory = workingDirectory,
                 EnvironmentVariables = environment,
                 Limits = limits,
                 AppContainer = container,
                 StandardPipes = pipes,
                 AppContainerMode = AppContainerIsolationMode.Standard,
+                PersistentWorkspaceRoot = persistentTestRoot,
             });
             return new IsolatedShimHarness(fixture, container, pipes, process, workingDirectory, limits);
         }

@@ -444,7 +444,7 @@ index 00000000..5bc6d8c7
 +    ServerFetch.make({
 +      app: { name: "opencode-pipe-shim", version: "2.4.3" },
 +      password,
-+      database: { path: ":memory:" },
++      database: { path: process.argv.includes("--persistent-sqlite", 2) ? path.join(data, "opencode.sqlite") : ":memory:" },
 +      models: { fetch: false },
 +      fetch: brokeredFetch,
 +      config: { project: false, global: false, claude: false, content: runtimeConfig },
