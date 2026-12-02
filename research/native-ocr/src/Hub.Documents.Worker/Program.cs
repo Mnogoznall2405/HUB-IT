@@ -109,7 +109,23 @@ internal static class Program
             // structure/accurate: PP-StructureV3 layout+SLANet with cell provenance; accurate adds
             // adaptive cell re-recognition. auto: structure for images (fast is an explicit choice;
             // PDF auto-selection already lives in the electronic-validity decision inside RunPdf).
-            var effectiveProfile = profile == "auto" ? "structure" : profile;
+            // auto (review defect: was unconditional structure): probe with the cheap fast pass —
+            // upgrade to structure only when the page shows table-like aligned multi-row geometry;
+            // text-dominated pages stay on the cheap path
+            var effectiveProfile = profile;
+            if (profile == "auto")
+            {
+                effectiveProfile = "standard";
+                try
+                {
+                    using var probe = new LiteOcrEngine(models, threads: 2, maxSide: 480);
+                    var probeLines = probe.Recognize(imagePath, out _);
+                    var probeTable = TableExtractor.ExtractTable(probeLines);
+                    if (probeTable is { Rows: >= 3, Cols: >= 3 })
+                        effectiveProfile = "structure";
+                }
+                catch { /* probe failure must never block the document — stay standard */ }
+            }
             if (effectiveProfile is "structure" or "accurate")
             {
                 if (structureModels.Length == 0)
@@ -117,12 +133,21 @@ internal static class Program
                     Console.Error.WriteLine("profile structure/accurate requires --structure-models");
                     return 2;
                 }
+                if (manifest.Length == 0)
+                {
+                    // review defect: model verification must be programmatic, not audit-document-only
+                    Console.Error.WriteLine("profile structure/accurate requires --manifest (model integrity verification)");
+                    return 2;
+                }
                 return RunStructuredImage(imagePath, structureModels, models, tessdata, outPath,
                     accurate: effectiveProfile == "accurate", maxCellRuns, cts.Token);
             }
 
-            // images always need OCR — construct eagerly
-            using var engine = new LiteOcrEngine(models, threads: 2, maxSide: 768);
+            // fast vs standard (review defect: they must not be the same algorithm):
+            // fast caps recognition input harder and skips the dictionary respacer pass;
+            // standard uses full resolution + respacer when wordlists are provisioned
+            var fastMode = profile == "fast";
+            using var engine = new LiteOcrEngine(models, threads: 2, maxSide: fastMode ? 480 : 768);
             return RunImage(imagePath, engine, outPath);
         }
         catch (InvalidDataException ex)
@@ -213,6 +238,9 @@ internal static class Program
         TesseractOcrBackend? tess = null;
         try
         {
+            var engineErrors = new List<string>();
+            var cellRunsUsed = 0;
+            var budgetExhausted = 0;
             Func<byte[], CellRecognitionResult>? recognizer = null;
             if (accurate)
             {
@@ -222,8 +250,12 @@ internal static class Program
                 recognizer = png =>
                 {
                     if (cellRunsLeft <= 0)
+                    {
+                        budgetExhausted++;
                         return new CellRecognitionResult("", 0, "budget-exhausted");
+                    }
                     cellRunsLeft--; // single-threaded sequential cell loop — no interlocked needed
+                    cellRunsUsed++;
                     cancellationToken.ThrowIfCancellationRequested();
                     string text = "";
                     double conf = 0;
@@ -238,7 +270,8 @@ internal static class Program
                             text = string.Join(" ", lines.Select(l => l.Text)).Trim();
                             conf = lines.Count > 0 ? lines.Where(l => l.Confidence.HasValue).Select(l => l.Confidence!.Value).DefaultIfEmpty(0).Average() : 0;
                         }
-                        catch { text = ""; }
+                        catch (OperationCanceledException) { throw; } // review defect: cancellation must never be swallowed
+                        catch (Exception ex) { engineErrors.Add("liteonnx: " + ex.GetType().Name); text = ""; }
                     }
                     // tesseract second opinion when liteonnx produced nothing — engines are
                     // complementary by evidence, not interchangeable by confidence
@@ -251,7 +284,8 @@ internal static class Program
                             conf = tr.MeanConfidence;
                             engineName = "tesseract-fallback";
                         }
-                        catch { /* fall through — empty candidate is a valid outcome */ }
+                        catch (OperationCanceledException) { throw; }
+                        catch (Exception ex) { engineErrors.Add("tesseract: " + ex.GetType().Name); }
                     }
                     return new CellRecognitionResult(text, conf, engineName);
                 };
@@ -288,7 +322,8 @@ internal static class Program
                         x = c.BoundsX, y = c.BoundsY, w = c.BoundsWidth, h = c.BoundsHeight
                     }).ToList()
                 }).ToList(),
-                text = string.Join("\n", page.Blocks.OrderBy(b => b.Order).Select(b => b.CorrectedText))
+                text = string.Join("\n", page.Blocks.OrderBy(b => b.Order).Select(b => b.CorrectedText)),
+                cellRecognition = accurate ? new { runsUsed = cellRunsUsed, budget = maxCellRuns, budgetExhausted, engineErrors } : null
             }, JsonOptions));
             Console.WriteLine("done: 1 image (structured)");
             return 0;

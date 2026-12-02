@@ -82,9 +82,14 @@ def main():
             error_pages.append(tid + " (no table)")
             continue  # missing table: zero recall contribution
         pages_present += 1
-        got = tables[0].get("rows") or []
-        gotc = tables[0].get("correctedRows") or got
-        out_cells += sum(len(row) for row in got)
+        # defect fix (V4.4 review): previously only tables[0] was scored and additional tables
+        # were free — extra table cells now count in the precision denominator, and the scored
+        # table is the one with the most rows (best-match approximation for the one-table corpus)
+        best = max(tables, key=lambda t: len(t.get("rows") or []))
+        got = best.get("rows") or []
+        gotc = best.get("correctedRows") or got
+        for t in tables:
+            out_cells += sum(len(row) for row in (t.get("correctedRows") or t.get("rows") or []))
         # dim accuracy over the full expected set — missing table already excluded above
         if len(got) == len(exp) and all(len(got[i]) == len(exp[i]) for i in range(len(exp))):
             dim_ok += 1
