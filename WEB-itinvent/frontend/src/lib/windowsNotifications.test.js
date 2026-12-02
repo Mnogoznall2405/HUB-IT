@@ -100,6 +100,28 @@ describe('windowsNotifications helper', () => {
       .toBe('/my-files?view=shared');
   });
 
+  it('creates a system notification for my_file_expiry and opens the expiring files filter', () => {
+    notificationPermission = 'granted';
+    const onNavigate = vi.fn();
+    const payload = {
+      id: 'hub-file-expiry-1',
+      title: 'Файлы скоро будут удалены',
+      body: 'Срок хранения 2 файлов скоро истечёт',
+      entity_type: 'my_file_expiry',
+      entity_id: 'expiring',
+    };
+
+    const created = createHubSystemNotification(payload, { onNavigate });
+
+    expect(created).toBeTruthy();
+    expect(notificationInstances).toHaveLength(1);
+    expect(notificationInstances[0].options.tag).toBe('my_files:hub-file-expiry-1');
+    expect(hasShownHubSystemNotification('hub-file-expiry-1')).toBe(true);
+
+    notificationInstances[0].onclick?.();
+    expect(onNavigate).toHaveBeenCalledWith('/my-files?expiring=1', payload);
+  });
+
   it('stores the local enabled toggle and updates permission state after explicit request', async () => {
     expect(isWindowsNotificationsEnabled()).toBe(false);
     expect(getBrowserNotificationPermission()).toBe('default');

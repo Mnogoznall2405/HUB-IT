@@ -221,12 +221,15 @@ export const APP_LOCK_TIMEOUT_LABELS: Record<number, string> = {
   900: 'Через 15 минут',
 };
 
-export const NOTIFICATION_CHANNEL_LABELS: Array<[string, string]> = [
+export type NotificationChannelLabel = [key: string, label: string, description?: string];
+
+export const NOTIFICATION_CHANNEL_LABELS: NotificationChannelLabel[] = [
   ['mail', 'Почта'],
   ['tasks', 'Задачи'],
   ['docflow', '1С ДО'],
   ['task_email', 'Email по задачам'],
   ['announcements', 'Лента компании'],
+  ['my_files', 'Мои файлы', 'Истечение срока хранения файлов'],
 ];
 
 export const CHAT_NOTIFICATION_CHANNEL_LABELS: Array<[string, string]> = [

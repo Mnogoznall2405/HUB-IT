@@ -255,7 +255,7 @@ export function hasShownHubSystemNotification(notificationId) {
   const normalizedId = String(notificationId || '').trim();
   if (!normalizedId) return false;
   if (readShownNotificationIds().includes(`hub:${normalizedId}`)) return true;
-  return ['task', 'feed', 'ticket', 'scan']
+  return ['task', 'feed', 'ticket', 'scan', 'my_files']
     .some((channel) => hasDeliveredSystemNotification(buildSystemNotificationId(channel, normalizedId)))
     || hasDeliveredSystemNotification(buildSystemNotificationId('chat', `hub:${normalizedId}`));
 }
@@ -310,6 +310,7 @@ function resolveHubNotificationChannel(item) {
   if (entityType === 'announcement') return 'feed';
   if (entityType === 'ticket') return 'ticket';
   if (entityType === 'scan') return 'scan';
+  if (entityType === 'my_file_expiry') return 'my_files';
   if (entityType === 'chat') {
     const eventType = String(item?.event_type || '').trim().toLowerCase();
     return eventType.includes('mention') ? 'mention' : 'chat';

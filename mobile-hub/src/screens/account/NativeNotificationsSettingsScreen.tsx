@@ -120,11 +120,12 @@ export function NativeNotificationsSettingsScreen() {
                 onValueChange={(value) => { void toggleChannel(key, value); }}
               />
             ))}
-            {NOTIFICATION_CHANNEL_LABELS.map(([key, label]) => (
+            {NOTIFICATION_CHANNEL_LABELS.map(([key, label, description]) => (
               <ToggleRow
                 key={key}
                 tokens={tokens}
                 label={label}
+                description={description}
                 value={Boolean(channels[key as keyof NotificationChannels])}
                 disabled={saving || loading || offlineMode}
                 onValueChange={(value) => { void toggleChannel(key, value); }}
@@ -176,6 +177,7 @@ export function NativeNotificationsSettingsScreen() {
 function ToggleRow({
   tokens,
   label,
+  description,
   value,
   onValueChange,
   disabled,
@@ -183,15 +185,23 @@ function ToggleRow({
 }: {
   tokens: ReturnType<typeof useFluentTokens>;
   label: string;
+  description?: string;
   value: boolean;
   onValueChange: (value: boolean) => void;
   disabled?: boolean;
   indent?: boolean;
 }) {
   return (
-    <View style={[styles.toggle, indent ? styles.toggleIndent : null]}>
-      <Text style={{ color: tokens.textPrimary, fontWeight: '700', flex: 1 }}>{label}</Text>
-      <Switch value={value} onValueChange={onValueChange} disabled={disabled} />
+    <View style={indent ? styles.toggleIndent : null}>
+      <View style={styles.toggle}>
+        <Text style={{ color: tokens.textPrimary, fontWeight: '700', flex: 1 }}>{label}</Text>
+        <Switch value={value} onValueChange={onValueChange} disabled={disabled} />
+      </View>
+      {description ? (
+        <Text style={{ color: tokens.textSecondary, fontSize: 12, marginTop: -4, marginBottom: 6, paddingRight: 52 }}>
+          {description}
+        </Text>
+      ) : null}
     </View>
   );
 }
