@@ -1,5 +1,42 @@
 # SESSION_STATE
 
+## 2026-12-02 — V4.4 Row-Level Recognition (измеренный вердикт)
+
+**Полный корпус 26 страниц / 1040 ячеек, симуляция над данными RowStripBench:**
+
+| стратегия | exact | дельта |
+|---|---:|---:|
+| upstream corrected baseline | 945/1040 = 0.909 | — |
+| rowstrip tb6 raw без selection | 578/1040 = 0.556 | -367 — сырой rowstrip непригоден напрямую |
+| naive agreement voting | 857/1040 = 0.824 | -88 — подтверждённо катастрофично, отвергнуто |
+| validity-only selection | 955/1040 = 0.918 | +10 |
+| **type-aware + unanimity** | **971/1040 = 0.934** | **+26 нетто, ноль регрессий** |
+| oracle ceiling | 1020/1040 = 0.981 | +75 — запас для будущих итераций |
+
+Архитектура (evidence-ranked): полноширинные row strips из оригинального разрешения,
+распознавание целиком tessdata fast/best x PSM 6/7, геометрическая сегментация слов по
+x-overlap с границами колонок. Selection: колоночный type-inference, fold-agreement с
+max-validity spelling, консенсус-override только при type-fit и не худшей validity,
+unanimity-override для независимого кросс-движкового согласия. Overrides остаются
+assumptions; agreements повышают corrections до confirmed.
+
+Негативные результаты (не повторять): изолированные cell crops всех вариантов (V4.3),
+white-padding, naive confidence comparison, naive agreement voting.
+
+Серийные токены в truth корпуса: 494 (token-level recall — мандатная метрика, вайринг
+в процессе). Остаточные классы ошибок: split-consensus digit confusion, garbage strips
+на noise/skew страницах, bracket-артефакты линий таблицы (частично фильтруются validity).
+
+Интеграция: DocumentStructureAnalyzer.RowRecognizers — production code path.
+
+**Интеграционная верификация strict eval-structure (production pipeline, 4 tesseract voices):**
+corrected positional P/R/F1 0.918 (955/1040 exact) против baseline 0.909 — верифицированное
+улучшение +10 нетто ячеек, coverage 1.000, dim accuracy 26/26. Разрыв с симуляцией 0.934
+объясним: интеграция использует 4 голоса tesseract без liteonnx-rowstrip 5-го голоса —
+unanimity требует >=3 согласных, меньше голосов = меньше возможностей консенсуса.
+Память 1613 MB peak (row recognition добавляет стоимость), p50 21.3s — профиль accurate,
+не fast. 1 corrupt jsonl line — harness emission bug (surrogate pair), не pipeline.
+
 ## 2026-12-01 — восстановление исследования
 
 - Создана публичная регистрация задачи: GitHub Issue #114.
