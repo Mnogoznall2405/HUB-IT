@@ -1755,7 +1755,7 @@ public sealed class MyFilesViewModel : ObservableObject
 
         var uploadCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         _uploadCancellationSource = uploadCancellation;
-        var uploadToken = uploadCancellation.Token;
+        var cancellation = uploadCancellation.Token;
         var failures = new List<string>();
         var successfulUploads = 0;
         var cancelled = false;
@@ -1765,7 +1765,7 @@ public sealed class MyFilesViewModel : ObservableObject
         {
             for (var index = 0; index < paths.Count; index++)
             {
-                uploadToken.ThrowIfCancellationRequested();
+                cancellation.ThrowIfCancellationRequested();
                 var path = paths[index];
                 var label = Path.GetFileName(path.Trim());
                 UploadStatusText = paths.Count == 1
@@ -1773,10 +1773,10 @@ public sealed class MyFilesViewModel : ObservableObject
                     : $"Загрузка «{label}» ({index + 1}/{paths.Count})…";
                 try
                 {
-                    await UploadOneAsync(path, retentionDays, target, uploadToken);
+                    await UploadOneAsync(path, retentionDays, target, cancellation);
                     successfulUploads++;
                 }
-                catch (OperationCanceledException) when (uploadToken.IsCancellationRequested)
+                catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
                 {
                     throw;
                 }
@@ -1798,10 +1798,10 @@ public sealed class MyFilesViewModel : ObservableObject
                 _librariesLoaded = false;
             }
 
-            await LoadAsync(uploadToken);
+            await LoadAsync(cancellation);
             BannerErrorText = FormatUploadFailureSummary(failures);
         }
-        catch (OperationCanceledException) when (uploadToken.IsCancellationRequested)
+        catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
         {
             cancelled = true;
             if (target.LibraryId is not null && successfulUploads > 0)
