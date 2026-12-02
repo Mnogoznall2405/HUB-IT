@@ -14,6 +14,7 @@ public class VectorTableExtractionTests
     {
         using var doc = new PdfSharpCore.Pdf.PdfDocument();
         var page = doc.AddPage();
+        page.Size = PdfSharpCore.PageSize.A4;
         if (rotation != 0) page.Rotate = rotation;
         using var g = PdfSharpCore.Drawing.XGraphics.FromPdfPage(page);
         var font = new PdfSharpCore.Drawing.XFont("Arial", 10);
