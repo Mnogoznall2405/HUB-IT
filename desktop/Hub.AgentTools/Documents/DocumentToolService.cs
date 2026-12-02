@@ -386,12 +386,6 @@ public sealed partial class DocumentToolService
         TableExtractionBudget budget,
         CancellationToken cancellationToken)
     {
-        if (!_ocrOptions.Enabled)
-            throw new DocumentToolException("PDF table extraction requires native OCR for scanned content, and OCR is disabled.");
-
-        if (!_ocrOptions.IsLaunchable(out var notLaunchable))
-            throw new DocumentToolException($"PDF table extraction requires native OCR, which is not launchable ({notLaunchable}).");
-
         // decide which pages need OCR: extract text layer first, only OCR pages below threshold —
         // a well-formed electronic PDF must never be re-recognized
         var scanPages = new List<int>();
@@ -403,16 +397,80 @@ public sealed partial class DocumentToolService
             for (var n = 1; n <= pageCount; n++)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                var text = ContentOrderTextExtractor.GetText(document.GetPage(n)) ?? string.Empty;
+                var page = document.GetPage(n);
+                var text = ContentOrderTextExtractor.GetText(page) ?? string.Empty;
                 if (text.Trim().Length < DocumentOcrOptions.MinUsefulTextChars)
+                {
                     scanPages.Add(n);
+                    continue;
+                }
+
+                // electronic page: vector table extraction in-process — no OCR, no worker.
+                // failure of the extractor must never cost the document its tables silently:
+                // it degrades to a warning, exactly as in the research worker contract
+                if (tables.Count >= 32 || budget.Truncated)
+                    continue;
+                try
+                {
+                    var vector = global::Hub.Documents.Pdf.VectorTableExtractor.ExtractTables(page);
+                    foreach (var w in vector.Warnings)
+                        warnings.Add("vector_extraction: " + w);
+                    foreach (var grid in vector.Tables)
+                    {
+                        if (tables.Count >= 32) break;
+                        var gridRows = new List<IReadOnlyList<string>>();
+                        for (var r = 0; r < grid.Rows && gridRows.Count < maxRows; r++)
+                        {
+                            var rowCells = new string[grid.Cols];
+                            for (var c = 0; c < grid.Cols; c++) rowCells[c] = "";
+                            foreach (var cell in grid.Cells.Where(cell => cell.Row == r))
+                            {
+                                if (cell.Col >= 0 && cell.Col < grid.Cols)
+                                    rowCells[cell.Col] = cell.Text;
+                            }
+                            gridRows.Add(rowCells);
+                        }
+                        if (gridRows.Count == 0) continue;
+                        var truncatedGrid = grid.Rows > maxRows;
+                        tables.Add(new DocumentTableResult(
+                            $"page {n} {grid.Extraction ?? "vector"}",
+                            gridRows,
+                            gridRows.Count,
+                            truncatedGrid));
+                    }
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    warnings.Add($"vector_extraction_failed page {n}: {ex.GetType().Name}");
+                }
             }
         }
 
         if (scanPages.Count == 0)
         {
-            warnings.Add("no_scanned_pages: every page has a usable text layer; scanned-table OCR was not needed. Electronic vector-table extraction is not yet wired in this slice.");
+            if (tables.Count == 0)
+                warnings.Add("no_tables_found: every page has a usable text layer but no table structures were detected.");
             return;
+        }
+
+        if (!_ocrOptions.Enabled)
+        {
+            if (tables.Count > 0)
+            {
+                warnings.Add($"ocr_disabled: {scanPages.Count} scanned page(s) could not be table-recognized because native OCR is disabled; electronic tables returned partially.");
+                return;
+            }
+            throw new DocumentToolException("PDF table extraction requires native OCR for scanned content, and OCR is disabled.");
+        }
+
+        if (!_ocrOptions.IsLaunchable(out var notLaunchable))
+        {
+            if (tables.Count > 0)
+            {
+                warnings.Add($"ocr_unavailable: scanned pages could not be recognized ({notLaunchable}); electronic tables returned partially.");
+                return;
+            }
+            throw new DocumentToolException($"PDF table extraction requires native OCR, which is not launchable ({notLaunchable}).");
         }
 
         var fullPath = _workspace.ResolveExistingFile(path, new HashSet<string>(StringComparer.OrdinalIgnoreCase) { ".pdf" }).FullPath;
