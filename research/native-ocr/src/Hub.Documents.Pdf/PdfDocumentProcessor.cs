@@ -116,6 +116,10 @@ public sealed class PdfPageResult
     public PdfPageLine[] Lines { get; set; } = [];
     public double ElapsedMs { get; set; }
     public TableGrid? Table { get; set; }
+    // additive: every vector table detected on the electronic text layer, in reading order
+    // (page top first). null when the page has no usable text layer or no tables were found.
+    // Table mirrors the first entry for backward compatibility with the singular field.
+    public List<TableGrid>? Tables { get; set; }
 }
 
 public sealed class PdfDocumentProcessor : IDisposable
@@ -124,6 +128,7 @@ public sealed class PdfDocumentProcessor : IDisposable
     private readonly Func<LiteOcrEngine>? _engineFactory;
     private LiteOcrEngine? _lazyEngine;
     private readonly PdfPipelineOptions _options;
+    private int _vectorCellsEmitted;
 
     public PdfDocumentProcessor(LiteOcrEngine engine, PdfPipelineOptions? options = null)
     {
@@ -159,6 +164,7 @@ public sealed class PdfDocumentProcessor : IDisposable
         var results = new List<PdfPageResult>();
         var tmpDir = Path.Combine(Path.GetTempPath(), "hubdocpdf-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(tmpDir);
+        _vectorCellsEmitted = 0;
         try
         {
             using var doc = PdfDocument.Open(pdfBytes);
@@ -266,11 +272,47 @@ public sealed class PdfDocumentProcessor : IDisposable
         bool hasUsableText = nativeChars > _options.MinUsableChars && nativeValidity >= _options.MinTextValidity;
         bool hasScanRegions = imageCoverage > _options.ScanRegionCoverage;
 
+        // vector table extraction runs on every page with a usable electronic text layer —
+        // pure text-layer pages and mixed pages alike (scan regions themselves carry no
+        // vector text). It is additive metadata: extraction failure must never cost the
+        // page its text, so failures degrade to a warning with no tables. Results are
+        // applied in the method branches below — the OCR branch computes its own heuristic
+        // grid and must not clobber the vector one.
+        List<TableGrid>? vectorTables = null;
+        if (hasUsableText && _vectorCellsEmitted < PdfPipelineOptions.HardMaxTableCells)
+        {
+            try
+            {
+                var extracted = VectorTableExtractor.ExtractTables(page);
+                foreach (var w in extracted.Warnings) warnings.Add("vector tables: " + w);
+                if (extracted.Tables.Count > 0)
+                {
+                    var totalCells = extracted.Tables.Sum(t => t.Cells.Count);
+                    if (_vectorCellsEmitted + totalCells > PdfPipelineOptions.HardMaxTableCells)
+                    {
+                        warnings.Add($"document table cell limit {PdfPipelineOptions.HardMaxTableCells} reached: page tables dropped");
+                        result.IsPartial = true;
+                    }
+                    else
+                    {
+                        _vectorCellsEmitted += totalCells;
+                        vectorTables = extracted.Tables.ToList();
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                warnings.Add($"vector table extraction failed: {ex.GetType().Name}");
+            }
+        }
+
         if (hasUsableText && !hasScanRegions)
         {
             result.Method = "text-layer";
             result.RawText = nativeText;
             result.Text = LimitText(nativeText, result, warnings);
+            result.Tables = vectorTables;
+            result.Table = vectorTables?.Count > 0 ? vectorTables[0] : null;
         }
         else
         {
@@ -362,7 +404,11 @@ public sealed class PdfDocumentProcessor : IDisposable
                 result.Method = "scan-regions-ocr";
                 result.RawText = nativeText + "\n[ocr-scan-regions]\n" + regionalRaw;
                 result.Text = LimitText(nativeText + "\n" + regionalText, result, warnings);
-                result.Table = null; // table extraction is only meaningful for full-page OCR
+                // the OCR heuristic grid is meaningless on region-restricted OCR output, but
+                // vector tables extracted from the electronic text layer remain valid —
+                // they describe the electronic content, not the scan regions
+                result.Tables = vectorTables;
+                result.Table = vectorTables?.Count > 0 ? vectorTables[0] : null;
                 warnings.Add("page has electronic text plus scanned regions; OCR restricted to scan regions");
             }
             else
