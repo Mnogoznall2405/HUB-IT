@@ -145,4 +145,31 @@ public sealed class DocumentOcrParserRegressionTests : IDisposable
         await Assert.ThrowsAsync<DocumentToolException>(() => DocumentOcrPipeline.ParseOutputAsync(path, new[] { 1 }, CancellationToken.None));
     }
 
+
+    [Fact]
+    public void CorruptedTextLayerIsNotUsable()
+    {
+        var corrupted = new string('\uFFFD', 200);
+        Assert.False(Hub.AgentTools.Documents.DocumentToolService.IsTextLayerUsable(corrupted));
+    }
+
+    [Fact]
+    public void CleanElectronicTextIsUsableIncludingCyrillic()
+    {
+        Assert.True(Hub.AgentTools.Documents.DocumentToolService.IsTextLayerUsable("Накладная № 12345 от 12.03.2026, поставщик ООО Ромашка, сумма 15000 руб."));
+    }
+
+    [Fact]
+    public void ShortTextIsNotUsableRegardlessOfQuality()
+    {
+        Assert.False(Hub.AgentTools.Documents.DocumentToolService.IsTextLayerUsable("hi"));
+    }
+
+    [Fact]
+    public void OccasionalOddGlyphsDoNotPoisonGoodText()
+    {
+        var text = "Invoice number 12345 total amount 1500 rubles " + '\uFFFD' + " end of document text here";
+        Assert.True(Hub.AgentTools.Documents.DocumentToolService.IsTextLayerUsable(text));
+    }
+
 }

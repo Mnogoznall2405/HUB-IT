@@ -220,7 +220,7 @@ public sealed partial class DocumentToolService
             // worker output is untrusted data — it passes through the same character budgets
             // as the electronic path, and every OCR-sourced page is marked for uncertainty.
             var ocrNeeded = results
-                .Where(r => r.Text.Trim().Length < DocumentOcrOptions.MinUsefulTextChars)
+                .Where(r => !IsTextLayerUsable(r.Text))
                 .Select(r => r.Number)
                 .ToArray();
             if (ocrNeeded.Length > 0 && _ocrOptions.Enabled)
@@ -373,6 +373,32 @@ public sealed partial class DocumentToolService
             warnings);
     }
 
+    // text-layer usability is more than length: corrupted encodings produce long strings of
+    // replacement glyphs and CID junk that pass a character count while carrying no information.
+    // a layer is usable when it clears the length floor AND most of its non-whitespace content
+    // is letters/digits/punctuation rather than replacement or control characters.
+    internal static bool IsTextLayerUsable(string text)
+    {
+        var trimmed = text.Trim();
+        if (trimmed.Length < DocumentOcrOptions.MinUsefulTextChars)
+            return false;
+        var inspected = 0;
+        var bad = 0;
+        var limit = Math.Min(trimmed.Length, 4096);
+        for (var i = 0; i < limit; i++)
+        {
+            var c = trimmed[i];
+            if (char.IsWhiteSpace(c)) continue;
+            inspected++;
+            if (c == '\uFFFD' || (char.IsControl(c) && c != '\n' && c != '\r' && c != '\t'))
+                bad++;
+        }
+        if (inspected == 0)
+            return false;
+        // tolerance: real documents carry occasional odd glyphs; systematic corruption does not
+        return bad * 20 <= inspected;
+    }
+
     // scan-only PDF table extraction through the isolated structure-OCR pipeline. Electronic vector
     // table extraction (PdfPig) is delivered on the research-integration track; this path never
     // re-OCRs pages whose text layer is already good — only pages below the useful-text threshold
@@ -399,7 +425,7 @@ public sealed partial class DocumentToolService
                 cancellationToken.ThrowIfCancellationRequested();
                 var page = document.GetPage(n);
                 var text = ContentOrderTextExtractor.GetText(page) ?? string.Empty;
-                if (text.Trim().Length < DocumentOcrOptions.MinUsefulTextChars)
+                if (!IsTextLayerUsable(text))
                 {
                     scanPages.Add(n);
                     continue;
