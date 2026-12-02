@@ -1,5 +1,33 @@
 # SESSION_STATE
 
+## 2026-12-02 — V5 Integration & Stabilization (частичный прогресс)
+
+**Интеграция выполнена (НЕ benchmark — production worker code path):**
+
+- RowRecognizers перенесены в Hub.Documents.Worker: каскад tessfast baseline → tessbest
+  escalation при meanConf < 60, бюджет row runs, escalation diagnostics, cancellation
+  не подавляется. E2E верифицировано на accurate image: исправление Сумма с reason
+  rowstrip-spelling, rowRunsUsed/rowEscalations/engineErrors в выводе.
+- PDF structure/accurate профили: страницы рендерятся PDFtoImage, полный structure-анализ
+  как для PNG — E2E верифицировано на contract-scan.pdf (2 стр, 9 блоков, exit 0).
+- Электронный PDF fast: text-layer без OCR-моделей, exit 0 (сохранено).
+- Cancellation/timeout: проброшены в PDF pipeline; timeout-сценарий завершается exit 4.
+- Pre-decode pixel limit: Image.Identify headers, 200 MP hard cap до декодирования.
+- Row recognition engine failures — в cell provenance, не silent swallow.
+- 9 новых RowStripTests: fold/validity/segmentation — 58/58 тестов проходят.
+- Manifest обязателен для structure/accurate (оба пути: image и PDF).
+
+**Честно не закрыто в V5 (backlog приоритеты):**
+
+- P3: память accurate не измерена отдельно для worker (1613 MB был harness); cascade
+  эскалирует почти каждую строку — threshold 60 требует калибровки по данным
+- P4: electronic vector tables (PdfPig lattice) — feasibility доказана в V4.3, реализация нет
+- P5: broker/AppContainer интеграция — требует отдельного PR с зависимостью от #115
+- P6: token-level serial scoring, corrupt jsonl emission fix (surrogate pairs)
+- P7 acceptance покрыт частично: scenarios 1,2,5,9,11 verified; 3,4,6,7,8,10,12 + MCP нет
+- Согласие PSM6/PSM7 одного движка не считается независимым подтверждением (по мандату)
+
+
 ## 2026-12-02 — V4.4 Row-Level Recognition (измеренный вердикт)
 
 **Полный корпус 26 страниц / 1040 ячеек, симуляция над данными RowStripBench:**
