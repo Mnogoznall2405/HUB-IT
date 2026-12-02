@@ -61,6 +61,10 @@ public static class DocumentOcrPipeline
 {
     private const long MaxOutputFileBytes = 8L * 1024 * 1024;
     private const int MaxPagesPerInvocation = 20;
+    // two concurrent workers machine-wide: each may hold a multi-hundred-MiB working set plus
+    // saturated CPU on office hardware; beyond two, queuing is cheaper than thrashing. the
+    // kernel semaphore is cross-process, so the cap holds across separate sessions/hosts
+    private const int MaxConcurrentWorkersMachineWide = 2;
     private const int MaxWarningChars = 200;
     private const int MaxWarningsPerPage = 8;
     private const int MaxPageTextChars = 100_000;
@@ -113,8 +117,23 @@ public static class DocumentOcrPipeline
         IsolatedProcess? process = null;
         var grants = new List<AppContainerReadOnlyGrant>();
         string? invocationDir = null;
+        Semaphore? workerSlot = null;
+        var slotAcquired = false;
         try
         {
+            // machine-wide bounded queue: every workspace session spawns its own agent-tools
+            // host, so in-process serialization alone cannot bound total OCR load — concurrency
+            // probing proved N sessions run N workers unbounded (4 simultaneous, >1 GiB aggregate).
+            // each worker may hold up to JobMemoryLimitBytes of memory plus heavy CPU, so the
+            // kernel-object semaphore caps concurrent workers machine-wide; queue waiting counts
+            // against the same lifecycle budget as provisioning and recognition
+            workerSlot = new Semaphore(MaxConcurrentWorkersMachineWide, MaxConcurrentWorkersMachineWide, @"Local\HubIT.OC1.OcrWorkerSlots");
+            while (!workerSlot.WaitOne(250))
+            {
+                lifecycle.Token.ThrowIfCancellationRequested();
+            }
+            slotAcquired = true;
+
             lifecycle.Token.ThrowIfCancellationRequested();
             container = AppContainerSession.Create();
             invocationDir = Path.Combine(container.WorkspacePath, "ocr-inv");
@@ -268,6 +287,12 @@ public static class DocumentOcrPipeline
         }
         finally
         {
+            if (slotAcquired)
+            {
+                try { workerSlot?.Release(); } catch (SemaphoreFullException) { }
+            }
+            workerSlot?.Dispose();
+
             if (process is not null && !process.HasExited)
                 TerminateQuietly(process);
             process?.Dispose();
