@@ -571,3 +571,38 @@ Contachment-relevant stock facts (packages/core/src/filesystem.ts):
 - FileSystem.write is NOT confined even in stock upstream ("clients can stage files in
   the environment's temp directory") - write containment must come from ACL/permission
   layers, not the filesystem service.
+
+## 2026-12-02 Session checkpoint: Model B validated, committed, pushed to PR #116
+
+Commits pushed (branch feat/oc-opencode-desktop-integration):
+- 9b6269d0 agent-tools: bounded PDF + text extraction
+- ae8d17ef assistant: max reasoning effort for DeepSeek V4.1 Flash
+- 19bb6e88 opencode: Model B composition + question/profile restoration + build hardening
+- d4f941d9 isolation: empirical ACL containment proof
+
+Validated state:
+- 5/5 real AppContainer process tests (HUB_RUN_OPENCODE_SHIM_TESTS=1) incl. pinned MCP catalog
+- 30/30 relay validation + runtime profile tests
+- 1/1 containment probe: junction-preplant worst case, private data unreachable, writes confined
+- Disk recovered to ~12.7 GB free; prune-build-workspaces.py exists and works
+
+CONTINUATION PLAN (next session, in order):
+1. WebView2/Desktop live E2E of restored tools: Read/Edit/Write/Grep/Glob/Question/
+   General/Explore/subagents with real DeepSeek - the tools are proven at process level
+   but not yet end-to-end through the GUI bridge.
+2. Hook prune-build-workspaces.py into the kit build orchestrator (script exists,
+   integration pending); consider moving shim-harness scripts into a tracked location
+   (currently artifacts/ is gitignored - bisect-driver.py, fix-patch-counts.py,
+   update-runtime-hashes.py are NOT in the repo).
+3. Build automation completion: canonical patch generation workflow (never hand-edit
+   patch files; regenerate from a scratch diff); hash control is already enforced.
+4. Skills investigation: project-level .opencode/skills loading with the new driver
+   (home intentionally unresolved - user-level skills stay out by design).
+5. Snapshots/Automations remain disabled - separate decisions, need git spawn mediation.
+6. Full Model A vs Model B comparison table in the capability review.
+7. World-readable object exposure inside AppContainer: probe recorded but not captured
+   in test output; rerun with visible logging if the security review needs it.
+
+Diagnostic tooling worth keeping: bisect-driver.py factorial harness pattern -
+edit generated pipe-shim.ts, bundle-only rebuild (bun tools/build-pipe-shim.ts),
+update-runtime-hashes.py, single-test dotnet run. ~4 min per experiment vs 15+ naive.
