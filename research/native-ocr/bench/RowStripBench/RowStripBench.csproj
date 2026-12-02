@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Hub.Documents.Structure\Hub.Documents.Structure.csproj" />
+    <ProjectReference Include="..\..\src\Hub.Documents.Ocr.Tesseract\Hub.Documents.Ocr.Tesseract.csproj" />
+    <ProjectReference Include="..\..\src\Hub.Documents.Ocr\Hub.Documents.Ocr.csproj" />
+  </ItemGroup>
+</Project>
