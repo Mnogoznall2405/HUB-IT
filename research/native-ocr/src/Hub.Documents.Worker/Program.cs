@@ -543,8 +543,7 @@ internal static class Program
     private static int RunImage(string imagePath, LiteOcrEngine engine, string outPath)
     {
         var lines = engine.Recognize(imagePath, out var transform);
-        using var output = new StreamWriter(outPath, false, new UTF8Encoding(false));
-        output.WriteLine(JsonSerializer.Serialize(new
+        var payload = JsonSerializer.Serialize(new
         {
             image = Path.GetFileName(imagePath),
             orientationDegrees = transform.OrientationDegrees,
@@ -553,7 +552,20 @@ internal static class Program
             table = TableExtractor.ExtractTable(lines),
             text = string.Join("\n", lines.Select(l => l.Text)),
             rawText = string.Join("\n", lines.Select(l => l.RawText))
-        }, JsonOptions));
+        }, JsonOptions);
+        // cooperative output cap in the image path as well: an oversized payload is refused
+        // before it reaches disk — the caller must see a hard failure, not partial truth
+        var budget = new CooperativeOutputBudget(DefaultOutputBudgetBytes);
+        budget.Account(payload);
+        if (budget.OverBudget)
+        {
+            Console.Error.WriteLine("OUTPUT_BUDGET: single-image result exceeds the cooperative output budget; refusing to write");
+            return 3;
+        }
+        using (var output = new StreamWriter(outPath, false, new UTF8Encoding(false)))
+        {
+            output.WriteLine(payload);
+        }
         Console.WriteLine("done: 1 image");
         return 0;
     }
@@ -641,7 +653,7 @@ internal static class Program
 
             var page = analyzer.AnalyzeAsync(imagePath, cancellationToken).GetAwaiter().GetResult();
             using var output = new StreamWriter(outPath, false, new UTF8Encoding(false));
-            output.WriteLine(JsonSerializer.Serialize(new
+            var structuredPayload = JsonSerializer.Serialize(new
             {
                 image = Path.GetFileName(imagePath),
                 profile = accurate ? "accurate" : "structure",
@@ -670,7 +682,15 @@ internal static class Program
                 }).ToList(),
                 text = string.Join("\n", page.Blocks.OrderBy(b => b.Order).Select(b => b.CorrectedText)),
                 cellRecognition = accurate ? new { runsUsed = cellRunsUsed, budget = maxCellRuns, budgetExhausted, rowRunsUsed, rowEscalations, engineErrors } : null
-            }, JsonOptions));
+            }, JsonOptions);
+            var structuredBudget = new CooperativeOutputBudget(DefaultOutputBudgetBytes);
+            structuredBudget.Account(structuredPayload);
+            if (structuredBudget.OverBudget)
+            {
+                Console.Error.WriteLine("OUTPUT_BUDGET: structured-image result exceeds the cooperative output budget; refusing to write");
+                return 3;
+            }
+            output.WriteLine(structuredPayload);
             Console.WriteLine("done: 1 image (structured)");
             return 0;
         }

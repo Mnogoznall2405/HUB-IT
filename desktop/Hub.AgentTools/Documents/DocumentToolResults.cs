@@ -30,7 +30,14 @@ public sealed record DocumentTableResult(
     string Source,
     IReadOnlyList<IReadOnlyList<string>> Rows,
     int RowCount,
-    bool Truncated);
+    bool Truncated,
+    // structural provenance preserved through the MCP boundary: analysis-scale bounding box
+    // and reading order for OCR-structure tables, pdf-points box for vector tables
+    double? X = null,
+    double? Y = null,
+    double? Width = null,
+    double? Height = null,
+    int? ReadingOrder = null);
 
 public sealed record ExtractTablesResult(
     string Path,

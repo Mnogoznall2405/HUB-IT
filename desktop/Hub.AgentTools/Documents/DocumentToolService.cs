@@ -470,7 +470,8 @@ public sealed partial class DocumentToolService
                             $"page {n} {grid.Extraction ?? "vector"}",
                             gridRows,
                             gridRows.Count,
-                            truncatedGrid));
+                            truncatedGrid,
+                            grid.XPdf, grid.YPdf, grid.WPdf, grid.HPdf));
                     }
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException)
@@ -511,41 +512,77 @@ public sealed partial class DocumentToolService
         }
 
         var fullPath = _workspace.ResolveExistingFile(path, new HashSet<string>(StringComparer.OrdinalIgnoreCase) { ".pdf" }).FullPath;
-        var invocation = await DocumentOcrPipeline.RecognizePagesAsync(fullPath, payload.Sha256, scanPages, "structure", _ocrOptions, cancellationToken);
 
-        foreach (var (pageNumber, outcome) in invocation.Pages.OrderBy(kv => kv.Key))
+        // scanned pages are processed in bounded batches: a large document must never become
+        // a single monolithic invocation whose total failure destroys the whole result.
+        // batch failure degrades to a warning — already extracted electronic tables and the
+        // results of successful batches are preserved, never discarded
+        const int ScanBatchSize = 20;
+        var scanFailedPages = 0;
+        var scanSucceededPages = 0;
+        var workerReportedPartial = false;
+        for (var batchStart = 0; batchStart < scanPages.Count; batchStart += ScanBatchSize)
         {
-            if (outcome.Blocks is null) continue;
-            foreach (var block in outcome.Blocks)
+            cancellationToken.ThrowIfCancellationRequested();
+            var batch = scanPages.Skip(batchStart).Take(ScanBatchSize).ToList();
+            OcrInvocationResult invocation;
+            try
             {
-                if (block.Rows.Count == 0) continue;
-                if (!budget.TryAddTable(tables.Count)) break;
-                var rows = new List<IReadOnlyList<string>>();
-                var budgetCut = false;
-                foreach (var sourceRow in block.Rows.Take(maxRows))
+                invocation = await DocumentOcrPipeline.RecognizePagesAsync(fullPath, payload.Sha256, batch, "structure", _ocrOptions, cancellationToken);
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
+            catch (Exception ex) when (ex is not WorkspaceAccessException)
+            {
+                // OCR failure must never cost the caller the electronic tables already extracted.
+                // remaining pages are not retried: a hard batch failure is almost always systemic
+                scanFailedPages += batch.Count + (scanPages.Count - batchStart - batch.Count);
+                warnings.Add($"ocr_batch_failed: {scanFailedPages} scanned page(s) could not be recognized ({ex.GetType().Name}); results for other pages are preserved.");
+                break;
+            }
+
+            workerReportedPartial |= invocation.WorkerReportedPartial;
+            foreach (var (pageNumber, outcome) in invocation.Pages.OrderBy(kv => kv.Key))
+            {
+                scanSucceededPages++;
+                if (outcome.Blocks is null) continue;
+                foreach (var block in outcome.Blocks)
                 {
-                    var rowChars = sourceRow.Sum(cell => cell?.Length ?? 0);
-                    if (!budget.TryAddRow(sourceRow.Count, rowChars))
+                    if (block.Rows.Count == 0) continue;
+                    if (!budget.TryAddTable(tables.Count)) break;
+                    var rows = new List<IReadOnlyList<string>>();
+                    var budgetCut = false;
+                    foreach (var sourceRow in block.Rows.Take(maxRows))
                     {
-                        budgetCut = true;
-                        break;
+                        var rowChars = sourceRow.Sum(cell => cell?.Length ?? 0);
+                        if (!budget.TryAddRow(sourceRow.Count, rowChars))
+                        {
+                            budgetCut = true;
+                            break;
+                        }
+                        rows.Add((IReadOnlyList<string>)sourceRow);
                     }
-                    rows.Add((IReadOnlyList<string>)sourceRow);
+                    if (rows.Count == 0) continue;
+                    tables.Add(new DocumentTableResult(
+                        $"page {pageNumber} ocr-structure",
+                        rows,
+                        rows.Count,
+                        block.Rows.Count > maxRows || budgetCut,
+                        block.X, block.Y, block.Width, block.Height, block.Order));
                 }
-                if (rows.Count == 0) continue;
-                tables.Add(new DocumentTableResult(
-                    $"page {pageNumber} ocr-structure",
-                    rows,
-                    rows.Count,
-                    block.Rows.Count > maxRows || budgetCut));
             }
         }
 
-        if (tables.Count == 0)
+        if (tables.Count == 0 && scanFailedPages == 0)
             warnings.Add("ocr_no_tables: structure OCR ran on scanned pages but recognized no table structures.");
-        if (invocation.WorkerReportedPartial)
+        if (workerReportedPartial)
             warnings.Add("ocr_partial: some scanned pages could not be fully recognized; table coverage may be incomplete.");
-        warnings.Add("ocr_applied: tables on scanned pages come from offline OCR with structure recognition; verify critical values against the source document.");
+        if (scanSucceededPages > 0)
+            warnings.Add("ocr_applied: tables on scanned pages come from offline OCR with structure recognition; verify critical values against the source document.");
+        if (tables.Count == 0 && scanFailedPages > 0)
+            throw new DocumentToolException($"PDF table extraction failed: OCR could not recognize any of the {scanFailedPages} scanned page(s), and no electronic tables exist.");
         AddTableBudgetWarning(warnings, budget);
         _ = pageCount;
     }
