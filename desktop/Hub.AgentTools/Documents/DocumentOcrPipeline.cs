@@ -186,37 +186,14 @@ public static class DocumentOcrPipeline
             try { await stdoutDrain.ConfigureAwait(false); }
             catch (OperationCanceledException) { /* drain racing the deadline — output already bounded by job kill */ }
 
-            var stderrForDiagnostics = pipes.GetErrorOutput() ?? "";
-            var debugDir = Environment.GetEnvironmentVariable("HUB_OCR_DEBUG_DIR");
-            if (!string.IsNullOrEmpty(debugDir) && stderrForDiagnostics.Length > 0)
-            {
-                try
-                {
-                    Directory.CreateDirectory(debugDir);
-                    File.WriteAllText(
-                        Path.Combine(debugDir, "ocr-worker-stderr-" + DateTimeOffset.UtcNow.ToString("HHmmss") + ".log"),
-                        stderrForDiagnostics[..Math.Min(4000, stderrForDiagnostics.Length)]);
-                }
-                catch { /* diagnostics must never break the pipeline */ }
-            }
+            // content-free diagnostics only: stderr/stdout never leave the host boundary — they can
+            // carry document-derived text. What remains available for operations is counts and exit state.
+            var stderrChars = pipes.GetErrorOutput()?.Length ?? 0;
 
             if (!File.Exists(outPath))
-            {
-                // stderr travels only inside the inner exception for host-side diagnostics —
-                // the LLM-facing outer message stays generic and path-free
-                var stderrTail = pipes.GetErrorOutput() is { Length: > 0 } err ? err[..Math.Min(600, err.Length)] : "(empty)";
-                throw new DocumentToolException("OCR worker produced no result file.", new InvalidOperationException("worker stderr tail: " + stderrTail));
-            }
-
-            if (!string.IsNullOrEmpty(debugDir) && File.Exists(outPath))
-            {
-                try
-                {
-                    Directory.CreateDirectory(debugDir!);
-                    File.Copy(outPath, Path.Combine(debugDir!, "ocr-worker-out-" + DateTimeOffset.UtcNow.ToString("HHmmss") + ".jsonl"), overwrite: true);
-                }
-                catch { }
-            }
+                throw new DocumentToolException(
+                    "OCR worker produced no result file.",
+                    new InvalidOperationException("exitState: exited, stderrChars: " + stderrChars));
 
             return await ParseOutputAsync(outPath, pageNumbers, cancellationToken).ConfigureAwait(false);
         }
@@ -274,7 +251,7 @@ public static class DocumentOcrPipeline
         }
     }
 
-    private static async Task<OcrInvocationResult> ParseOutputAsync(
+    internal static async Task<OcrInvocationResult> ParseOutputAsync(
         string outPath,
         IReadOnlyCollection<int> requestedPages,
         CancellationToken cancellationToken)
@@ -283,106 +260,57 @@ public static class DocumentOcrPipeline
         var aggregateWarnings = new List<string>();
         var workerReportedPartial = false;
         var rejected = 0;
+        // every emitted page is tracked — error and empty entries included — so duplicated
+        // output is detected regardless of whether the page counts as recognized
+        var seenPages = new HashSet<int>();
 
+        // streaming parser with a hard UTF-8 byte budget enforced BEFORE line allocation:
+        // bytes are counted as they arrive from disk; a line is decoded only after its length
+        // is already known to fit the remaining budget
         await using var stream = new FileStream(outPath, FileMode.Open, FileAccess.Read, FileShare.Read);
-        using var reader = new StreamReader(stream, Encoding.UTF8);
+        var chunk = new byte[8192];
+        var lineBuffer = new MemoryStream();
         long bytesSeen = 0;
-        string? line;
-        while ((line = await reader.ReadLineAsync(cancellationToken).ConfigureAwait(false)) is not null)
+
+        void ProcessLineBytes(MemoryStream line)
+        {
+            if (line.Length == 0)
+                return;
+            if (bytesSeen + line.Length > MaxOutputFileBytes)
+                throw new DocumentToolException("OCR worker output exceeded the size budget.");
+            bytesSeen += line.Length + 1;
+            var text = Encoding.UTF8.GetString(line.ToArray());
+            line.SetLength(0);
+            if (text.Length == 0 || text == "\r")
+                return;
+            ProcessJsonLine(text.TrimEnd('\r'), outcomes, seenPages, requestedPages, ref workerReportedPartial, ref rejected);
+        }
+
+        int read;
+        while ((read = await stream.ReadAsync(chunk, cancellationToken).ConfigureAwait(false)) > 0)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            bytesSeen += line.Length + 2;
-            if (bytesSeen > MaxOutputFileBytes)
+            if (bytesSeen + read > MaxOutputFileBytes)
                 throw new DocumentToolException("OCR worker output exceeded the size budget.");
-            if (line.Length == 0)
-                continue;
-
-            JsonDocument json;
-            try
+            var lineStart = 0;
+            for (var i = 0; i < read; i++)
             {
-                json = JsonDocument.Parse(line);
-            }
-            catch (JsonException)
-            {
-                rejected++;
-                continue;
-            }
-
-            using (json)
-            {
-                var root = json.RootElement;
-                if (root.ValueKind != JsonValueKind.Object)
-                {
-                    rejected++;
+                if (chunk[i] != (byte)'\n')
                     continue;
-                }
-
-                if (!root.TryGetProperty("page", out var pageEl) || pageEl.ValueKind != JsonValueKind.Number || !pageEl.TryGetInt32(out var page) || page <= 0)
-                {
-                    rejected++;
-                    continue;
-                }
-
-                if (!requestedPages.Contains(page) || outcomes.ContainsKey(page))
-                {
-                    // out-of-request or duplicated page: the worker contract is broken — reject strictly
-                    throw new DocumentToolException("OCR worker returned pages outside the request or duplicated pages.");
-                }
-
-                var method = "ocr";
-                if (root.TryGetProperty("method", out var methodEl))
-                {
-                    if (methodEl.ValueKind != JsonValueKind.String)
-                        throw new DocumentToolException("OCR worker output has malformed method entries.");
-                    method = methodEl.GetString() ?? "ocr";
-                }
-
-                if (!KnownMethods.Contains(method))
-                    throw new DocumentToolException("OCR worker returned an unknown page method.");
-
-                var text = "";
-                if (root.TryGetProperty("text", out var textEl))
-                {
-                    if (textEl.ValueKind != JsonValueKind.String)
-                        throw new DocumentToolException("OCR worker output has malformed text entries.");
-                    text = textEl.GetString() ?? "";
-                }
-
-                if (text.Length > MaxPageTextChars)
-                    text = text[..MaxPageTextChars];
-
-                var partial = root.TryGetProperty("partial", out var partialEl) && partialEl.ValueKind == JsonValueKind.True;
-                workerReportedPartial |= partial;
-
-                var pageWarnings = new List<string>();
-                if (root.TryGetProperty("warnings", out var warnEl))
-                {
-                    if (warnEl.ValueKind != JsonValueKind.Array)
-                        throw new DocumentToolException("OCR worker output has malformed warning entries.");
-                    foreach (var w in warnEl.EnumerateArray())
-                    {
-                        if (pageWarnings.Count >= MaxWarningsPerPage)
-                            break;
-                        if (w.ValueKind != JsonValueKind.String)
-                            continue;
-                        var s = w.GetString() ?? "";
-                        if (s.Length == 0)
-                            continue;
-                        pageWarnings.Add(s.Length > MaxWarningChars ? s[..MaxWarningChars] : s);
-                    }
-                }
-
-                // error pages and empty results are never successful recognitions — they are not
-                // merged downstream; the invocation is marked partial so nothing is silently lost
-                if (method == "error" || text.Trim().Length == 0)
-                {
-                    workerReportedPartial = true;
-                    continue;
-                }
-
-                outcomes[page] = new OcrPageOutcome(page, text, method, partial, pageWarnings);
+                var segment = i - lineStart;
+                if (segment > 0)
+                    lineBuffer.Write(chunk, lineStart, segment);
+                ProcessLineBytes(lineBuffer);
+                lineStart = i + 1;
             }
+            if (lineStart < read)
+                lineBuffer.Write(chunk, lineStart, read - lineStart);
+            if (lineBuffer.Length > MaxOutputFileBytes)
+                throw new DocumentToolException("OCR worker output exceeded the size budget.");
         }
+
+        if (lineBuffer.Length > 0)
+            ProcessLineBytes(lineBuffer);
 
         if (rejected > 0)
             aggregateWarnings.Add($"ocr_output_rejected_lines: {rejected}");
@@ -390,5 +318,101 @@ public static class DocumentOcrPipeline
             workerReportedPartial = true;
 
         return new OcrInvocationResult(outcomes, workerReportedPartial, aggregateWarnings);
+    }
+
+    private static void ProcessJsonLine(
+        string text,
+        Dictionary<int, OcrPageOutcome> outcomes,
+        HashSet<int> seenPages,
+        IReadOnlyCollection<int> requestedPages,
+        ref bool workerReportedPartial,
+        ref int rejected)
+    {
+        JsonDocument json;
+        try
+        {
+            json = JsonDocument.Parse(text);
+        }
+        catch (JsonException)
+        {
+            rejected++;
+            return;
+        }
+
+        using (json)
+        {
+            var root = json.RootElement;
+            if (root.ValueKind != JsonValueKind.Object)
+            {
+                rejected++;
+                return;
+            }
+
+            if (!root.TryGetProperty("page", out var pageEl) || pageEl.ValueKind != JsonValueKind.Number || !pageEl.TryGetInt32(out var page) || page <= 0)
+            {
+                rejected++;
+                return;
+            }
+
+            if (!requestedPages.Contains(page) || !seenPages.Add(page))
+            {
+                // out-of-request or duplicated page — error/empty entries included: the worker
+                // contract is broken, reject strictly
+                throw new DocumentToolException("OCR worker returned pages outside the request or duplicated pages.");
+            }
+
+            var method = "ocr";
+            if (root.TryGetProperty("method", out var methodEl))
+            {
+                if (methodEl.ValueKind != JsonValueKind.String)
+                    throw new DocumentToolException("OCR worker output has malformed method entries.");
+                method = methodEl.GetString() ?? "ocr";
+            }
+
+            if (!KnownMethods.Contains(method))
+                throw new DocumentToolException("OCR worker returned an unknown page method.");
+
+            var pageText = "";
+            if (root.TryGetProperty("text", out var textEl))
+            {
+                if (textEl.ValueKind != JsonValueKind.String)
+                    throw new DocumentToolException("OCR worker output has malformed text entries.");
+                pageText = textEl.GetString() ?? "";
+            }
+
+            if (pageText.Length > MaxPageTextChars)
+                pageText = pageText[..MaxPageTextChars];
+
+            var partial = root.TryGetProperty("partial", out var partialEl) && partialEl.ValueKind == JsonValueKind.True;
+            workerReportedPartial |= partial;
+
+            var pageWarnings = new List<string>();
+            if (root.TryGetProperty("warnings", out var warnEl))
+            {
+                if (warnEl.ValueKind != JsonValueKind.Array)
+                    throw new DocumentToolException("OCR worker output has malformed warning entries.");
+                foreach (var w in warnEl.EnumerateArray())
+                {
+                    if (pageWarnings.Count >= MaxWarningsPerPage)
+                        break;
+                    if (w.ValueKind != JsonValueKind.String)
+                        continue;
+                    var s = w.GetString() ?? "";
+                    if (s.Length == 0)
+                        continue;
+                    pageWarnings.Add(s.Length > MaxWarningChars ? s[..MaxWarningChars] : s);
+                }
+            }
+
+            // error pages and empty results are never successful recognitions — they are not
+            // merged downstream; the invocation is marked partial so nothing is silently lost
+            if (method == "error" || pageText.Trim().Length == 0)
+            {
+                workerReportedPartial = true;
+                return;
+            }
+
+            outcomes[page] = new OcrPageOutcome(page, pageText, method, partial, pageWarnings);
+        }
     }
 }

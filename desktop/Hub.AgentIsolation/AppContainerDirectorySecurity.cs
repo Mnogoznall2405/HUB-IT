@@ -77,7 +77,7 @@ internal static class AppContainerDirectorySecurity
     }
 
 
-    private static void ValidateNoReparsePoints(string root)
+    internal static void ValidateNoReparsePoints(string root)
     {
         var pending = new Stack<string>();
         ValidateNotReparsePoint(root);

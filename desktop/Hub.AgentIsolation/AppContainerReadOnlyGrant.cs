@@ -35,11 +35,15 @@ public sealed class AppContainerReadOnlyGrant : IDisposable
         }
 
         var fullPath = Path.GetFullPath(directory).TrimEnd(Path.DirectorySeparatorChar);
+        // junctions/reparse points inside the granted tree would silently extend the container's
+        // read access beyond the approved directory — reject them exactly like the sealing path does
+        AppContainerDirectorySecurity.ValidateNoReparsePoints(fullPath);
         var packageSid = new SecurityIdentifier(session.PackageSid);
         var grant = new AppContainerReadOnlyGrant(fullPath, packageSid);
         try
         {
             grant.GrantTree();
+            grant.VerifyGranted();
         }
         catch
         {
@@ -94,6 +98,8 @@ public sealed class AppContainerReadOnlyGrant : IDisposable
 
     private void RevokeAll()
     {
+        if (_grantedNodesSnapshot.Count == 0)
+            _grantedNodesSnapshot.AddRange(_grantedNodes);
         // reverse order: files and deep nodes first, root last
         for (var i = _grantedNodes.Count - 1; i >= 0; i--)
         {
@@ -142,6 +148,59 @@ public sealed class AppContainerReadOnlyGrant : IDisposable
             security.RemoveAccessRuleSpecific(rule);
         }
     }
+
+    private void VerifyGranted()
+    {
+        // post-grant verification: if the ACL write was lost to a concurrent modification the
+        // container would fail closed inside — surface it here instead, before any launch
+        var security = new DirectoryInfo(_root).GetAccessControl();
+        var rules = security.GetAccessRules(includeExplicit: true, includeInherited: false, typeof(SecurityIdentifier));
+        foreach (FileSystemAccessRule rule in rules)
+        {
+            if (rule.IdentityReference.Equals(_packageSid) && rule.AccessControlType == AccessControlType.Allow)
+                return;
+        }
+
+        throw new InvalidOperationException("Read-only grant verification failed: the package rule is absent after granting.");
+    }
+
+    /// <summary>
+    /// Verifies the revocation actually removed the package rules — detectable evidence of
+    /// concurrent ACL modification or a failed revoke rather than a silent leftover grant.
+    /// Returns true when no package ACEs remain on any granted node.
+    /// </summary>
+    public bool VerifyRevoked()
+    {
+        var leftovers = 0;
+        foreach (var node in _grantedNodesSnapshot)
+        {
+            try
+            {
+                FileSystemSecurity security;
+                if (Directory.Exists(node))
+                    security = new DirectoryInfo(node).GetAccessControl();
+                else if (File.Exists(node))
+                    security = new FileInfo(node).GetAccessControl();
+                else
+                    continue;
+                var rules = security.GetAccessRules(includeExplicit: true, includeInherited: false, typeof(SecurityIdentifier));
+                foreach (FileSystemAccessRule rule in rules)
+                {
+                    if (rule.IdentityReference.Equals(_packageSid) && rule.AccessControlType == AccessControlType.Allow)
+                        leftovers++;
+                }
+            }
+            catch
+            {
+                // unreadable node after revoke — conservative: count as leftover evidence
+                leftovers++;
+            }
+        }
+
+        return leftovers == 0;
+    }
+
+    private readonly List<string> _grantedNodesSnapshot = new();
 
     public void Dispose()
     {
