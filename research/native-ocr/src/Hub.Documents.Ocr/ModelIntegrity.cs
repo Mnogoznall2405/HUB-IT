@@ -24,7 +24,7 @@ public static class ModelIntegrity
     // modelDir/wordlistDir: directories the files must resolve in. Every manifest entry
     // of a present kind must exist on disk and match its hash; extra files on disk are
     // reported as errors too — an unexpected .onnx next to verified ones is suspicious.
-    public static bool Verify(string manifestPath, string modelDir, string wordlistDir, out string error)
+    public static bool Verify(string manifestPath, string modelDir, string wordlistDir, out string error, string structureDir = "", string tessdataDir = "", string tessdataBestDir = "")
     {
         error = "";
         if (!File.Exists(manifestPath))
@@ -54,7 +54,12 @@ public static class ModelIntegrity
         foreach (var entry in manifest.files)
         {
             if (entry.file == null || entry.sha256 == null || entry.kind == null) continue;
-            var dir = entry.kind == "model" ? modelDir : entry.kind == "dictionary" ? wordlistDir : null;
+            var dir = entry.kind == "model" ? modelDir
+                : entry.kind == "dictionary" ? wordlistDir
+                : entry.kind == "structure" ? structureDir
+                : entry.kind == "tessdata" ? tessdataDir
+                : entry.kind == "tessdatabest" ? tessdataBestDir
+                : null;
             if (dir == null || dir.Length == 0) continue;
             // path traversal guard: manifest entries must be bare filenames
             if (entry.file != Path.GetFileName(entry.file))

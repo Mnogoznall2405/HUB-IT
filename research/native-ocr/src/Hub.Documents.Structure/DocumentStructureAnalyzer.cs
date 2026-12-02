@@ -81,8 +81,51 @@ public sealed class DocumentStructureAnalyzer : IDisposable
     }
 
     /// <summary>Analyzes one page image and returns the corrected structured document.</summary>
-    public async Task<StructuredPage> AnalyzeAsync(string imagePath, CancellationToken cancellationToken = default)
+    public Task<StructuredPage> AnalyzeAsync(string imagePath, CancellationToken cancellationToken = default)
     {
+        // pre-decode size enforcement (V5 P0): probe headers before allocating pixel memory —
+        // a hostile or corrupt image must not force a multi-GB decode before limits apply
+        var info = Image.Identify(imagePath);
+        if (info == null)
+            throw new InvalidDataException("unreadable or unsupported image format");
+        EnforcePixelBudget(info.Width, info.Height);
+        var image = Image.Load<Rgb24>(imagePath);
+        return AnalyzeCoreAsync(image, cancellationToken); // core owns disposal — wrapper must not dispose before task completion
+    }
+
+    /// <summary>In-memory variant for rendered PDF pages — no temp files, no disk residue.</summary>
+    public Task<StructuredPage> AnalyzeAsync(byte[] pngBytes, CancellationToken cancellationToken = default)
+    {
+        ImageInfo? info;
+        try
+        {
+            info = Image.Identify(pngBytes);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            throw new InvalidDataException("unreadable or unsupported image format", ex);
+        }
+        if (info == null)
+            throw new InvalidDataException("unreadable or unsupported image format");
+        EnforcePixelBudget(info.Width, info.Height);
+        var image = Image.Load<Rgb24>(pngBytes);
+        return AnalyzeCoreAsync(image, cancellationToken); // core owns disposal
+    }
+
+    private static void EnforcePixelBudget(int width, int height)
+    {
+        // justified limit (V5.1 P0.11): Rgb24 = 3 B/px decoded; analyzer holds original +
+        // analysis-scale copy + strip crops concurrently. 600dpi A4 = 34.8 MP worst legitimate
+        // case; 40 MP costs ~120 MB decode and fits the accurate memory budget — beyond that
+        // is poster scans (out of scope) or memory attacks
+        const long HardMaxPixels = 40_000_000;
+        if ((long)width * height > HardMaxPixels)
+            throw new InvalidDataException($"image {width}x{height} exceeds the {HardMaxPixels / 1_000_000} MP safety limit");
+    }
+
+    private async Task<StructuredPage> AnalyzeCoreAsync(Image<Rgb24> image, CancellationToken cancellationToken)
+    {
+        using var ownedImage = image; // ownership contract: the caller never disposes
         var options = new DocumentAnalysisOptions
         {
             Languages = new List<string> { "ru", "en" },
@@ -90,16 +133,6 @@ public sealed class DocumentStructureAnalyzer : IDisposable
             RecognizeSeals = false
         };
 
-        // pre-decode size enforcement (V5 P0): probe headers before allocating pixel memory —
-        // a hostile or corrupt image must not force a multi-GB decode before limits apply
-        var info = Image.Identify(imagePath);
-        if (info == null)
-            throw new InvalidDataException("unreadable or unsupported image format");
-        const long HardMaxPixels = 200_000_000; // ~200 MP — far beyond 600dpi A4, below memory attack range
-        if ((long)info.Width * info.Height > HardMaxPixels)
-            throw new InvalidDataException($"image {info.Width}x{info.Height} exceeds the {HardMaxPixels / 1_000_000} MP safety limit");
-
-        using var image = Image.Load<Rgb24>(imagePath);
         var originalWidth = image.Width;
         var originalHeight = image.Height;
         var longest = Math.Max(image.Width, image.Height);
@@ -455,6 +488,7 @@ public sealed class DocumentStructureAnalyzer : IDisposable
             {
                 alt = CellRecognizer!(png);
             }
+            catch (OperationCanceledException) { throw; } // cancellation is never an engine failure
             catch
             {
                 continue; // engine failure on one cell must never fail the page

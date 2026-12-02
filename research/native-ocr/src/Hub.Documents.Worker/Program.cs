@@ -22,6 +22,10 @@ namespace Hub.Documents.Worker;
 internal static class Program
 {
     private const long HardMaxInputBytes = 100L * 1024 * 1024;
+    // tesseract word confidence is normalized to 0-1 in the backend (TSV conf/100) — the
+    // escalation floor must use the same scale. 0.60 measured: strips above it rarely improve
+    // under tessdata-best; below it the best model earns its cost (V5.1 P0.1 regression fix)
+    private const double EscalationConfidenceFloor = 0.60;
 
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web)
     {
@@ -76,11 +80,15 @@ internal static class Program
                 return 3;
             }
 
+            var structureModels = GetArg(args, "--structure-models");
+            var tessdata = GetArg(args, "--tessdata");
+            var tessdataBest = GetArg(args, "--tessdata-best");
+
             // model/dictionary integrity is verified BEFORE loading — a tampered or corrupt
             // model must never reach the inference session (defect V3.0-8)
             if (manifest.Length > 0)
             {
-                var integrity = ModelIntegrity.Verify(manifest, models, wordlists, out var integrityError);
+                var integrity = ModelIntegrity.Verify(manifest, models, wordlists, out var integrityError, structureModels, tessdata, tessdataBest);
                 if (!integrity)
                 {
                     Console.Error.WriteLine($"INTEGRITY: {integrityError}");
@@ -95,8 +103,6 @@ internal static class Program
 
             var profile = GetArg(args, "--profile");
             if (profile.Length == 0) profile = "standard";
-            var structureModels = GetArg(args, "--structure-models");
-            var tessdata = GetArg(args, "--tessdata");
             var maxCellRuns = GetInt(args, "--maxcellruns", 200);
             var timeoutSec = GetInt(args, "--timeout", 0);
             using var cts = timeoutSec > 0
@@ -121,7 +127,7 @@ internal static class Program
                         Console.Error.WriteLine("profile structure/accurate requires --manifest (model integrity verification)");
                         return 2;
                     }
-                    return RunPdfStructured(pdfPath, structureModels, models, tessdata, outPath,
+                    return RunPdfStructured(pdfPath, structureModels, models, tessdata, tessdataBest, outPath,
                         accurate: profile == "accurate", maxCellRuns, dpi, maxPages, cts.Token);
                 }
                 return RunPdf(pdfPath, models, outPath, dpi, maxPages, cts.Token);
@@ -161,7 +167,7 @@ internal static class Program
                     Console.Error.WriteLine("profile structure/accurate requires --manifest (model integrity verification)");
                     return 2;
                 }
-                return RunStructuredImage(imagePath, structureModels, models, tessdata, outPath,
+                return RunStructuredImage(imagePath, structureModels, models, tessdata, tessdataBest, outPath,
                     accurate: effectiveProfile == "accurate", maxCellRuns, cts.Token);
             }
 
@@ -191,13 +197,16 @@ internal static class Program
     /// explicitly asks for structure), but analysis cost is bounded by maxPages + cell budget.
     /// </summary>
     static int RunPdfStructured(
-        string pdfPath, string structureModels, string ocrModels, string tessdata,
+        string pdfPath, string structureModels, string ocrModels, string tessdata, string tessdataBest,
         string outPath, bool accurate, int maxCellRuns, int dpi, int maxPages,
         CancellationToken cancellationToken)
     {
         var pdfBytes = File.ReadAllBytes(pdfPath);
         if (pdfBytes.Length > PdfPipelineOptions.HardMaxPdfBytes)
             throw new InvalidDataException("PDF exceeds size limit");
+        // unified limits (P0.4): same hard clamps as the electronic pipeline — no bypass path
+        dpi = Math.Clamp(dpi, PdfPipelineOptions.HardMinDpi, PdfPipelineOptions.HardMaxDpi);
+        maxPages = Math.Clamp(maxPages, 1, PdfPipelineOptions.HardMaxPages);
 
         // lazy backends — created only when accurate actually runs, disposed in reverse order
         LiteOcrEngine? lite = null;
@@ -212,11 +221,12 @@ internal static class Program
             if (accurate)
             {
                 var rowRunsLeft = Math.Clamp(maxCellRuns, 0, 1000);
-                lite = new LiteOcrEngine(ocrModels, threads: 2, maxSide: 1650);
+                // no LiteONNX here (P0.8): the accurate-PDF cascade is tesseract-only — loading
+                // an unused engine cost 200+ MB RSS and seconds of cold start for zero votes
                 if (tessdata.Length > 0 && Directory.Exists(tessdata))
                 {
                     tessFast = new TesseractOcrBackend(tessdata);
-                    var bestDir = tessdata.Replace("tessdata-fast", "tessdata-best");
+                    var bestDir = tessdataBest;
                     if (Directory.Exists(bestDir))
                         tessBest = new TesseractOcrBackend(bestDir);
                 }
@@ -235,7 +245,7 @@ internal static class Program
                             var fast = tessFast.RecognizePng(png, TesseractPsm.SingleBlock);
                             var words = fast.Words.Select(w => new RowWord(w.Text, w.X, w.X + w.Width, w.Y, w.Height, w.Confidence)).ToList();
                             var meanConf = words.Count > 0 ? words.Average(w => w.Confidence) : 0;
-                            if (words.Count > 0 && meanConf >= 60)
+                            if (words.Count > 0 && meanConf >= EscalationConfidenceFloor)
                                 return new RowRecognition(words, "tessfast-psm6");
                             if (tessBest == null || rowRunsLeft <= 0)
                                 return new RowRecognition(words, "tessfast-psm6-lowconf");
@@ -275,12 +285,17 @@ internal static class Program
                 {
                     cancellationToken.ThrowIfCancellationRequested();
                     pageCount++;
-                    var pngPath = Path.Combine(tmpDir, $"page-{page.Number}.png");
                     try
                     {
-                        using (var fs = File.Create(pngPath))
-                            PDFtoImage.Conversion.SavePng(fs, pdfBytes, page.Number - 1, options: new PDFtoImage.RenderOptions { Dpi = dpi });
-                        var analyzed = analyzer.AnalyzeAsync(pngPath, cancellationToken).GetAwaiter().GetResult();
+                        // in-memory rendering (P0.6): no temp PNG files — documents must not
+                        // leave residue on disk; the analyzer accepts bytes directly
+                        byte[] pngBytes;
+                        using (var ms = new MemoryStream())
+                        {
+                            PDFtoImage.Conversion.SavePng(ms, pdfBytes, page.Number - 1, options: new PDFtoImage.RenderOptions { Dpi = dpi });
+                            pngBytes = ms.ToArray();
+                        }
+                        var analyzed = analyzer.AnalyzeAsync(pngBytes, cancellationToken).GetAwaiter().GetResult();
                         output.WriteLine(JsonSerializer.Serialize(new
                         {
                             pdf = Path.GetFileName(pdfPath),
@@ -318,8 +333,11 @@ internal static class Program
                         }, JsonOptions));
                     }
                 }
-                Console.WriteLine($"done: pages={pageCount} failed={failed} rowRuns={rowRunsUsed} escalations={rowEscalations} engineErrors={engineErrors.Count}");
-                return failed > 0 ? 5 : 0;
+                // no silent truncation (P0.5): a document cut by maxPages is partial by definition
+                var totalPages = doc.GetPages().Count();
+                var truncated = totalPages > maxPages;
+                Console.WriteLine($"done: pages={pageCount} total={totalPages} truncated={truncated} failed={failed} rowRuns={rowRunsUsed} escalations={rowEscalations} engineErrors={engineErrors.Count}");
+                return failed > 0 || truncated ? 5 : 0;
             }
             finally
             {
@@ -399,7 +417,7 @@ internal static class Program
     }
 
     private static int RunStructuredImage(
-        string imagePath, string structureModels, string ocrModels, string tessdata,
+        string imagePath, string structureModels, string ocrModels, string tessdata, string tessdataBest,
         string outPath, bool accurate, int maxCellRuns, CancellationToken cancellationToken)
     {
         // cell re-recognition budget: hard cap regardless of trigger behavior — accurate must
@@ -473,7 +491,7 @@ internal static class Program
             RowStripRecognizer? rowCascade = null;
             if (accurate && tess != null)
             {
-                var tessdataBestDir = tessdata.Replace("tessdata-fast", "tessdata-best");
+                var tessdataBestDir = tessdataBest;
                 if (Directory.Exists(tessdataBestDir))
                     tessBest = new TesseractOcrBackend(tessdataBestDir);
                 rowCascade = png =>
@@ -492,7 +510,7 @@ internal static class Program
                         var meanConf = words.Count > 0 ? words.Average(w => w.Confidence) : 0;
                         // escalation trigger: empty recognition or low mean confidence — measured
                         // tesseract confidence is within-engine comparable, unlike cross-engine
-                        if (words.Count > 0 && meanConf >= 60)
+                        if (words.Count > 0 && meanConf >= EscalationConfidenceFloor)
                             return new RowRecognition(words, "tessfast-psm6");
                         if (tessBest == null || rowRunsLeft <= 0)
                             return new RowRecognition(words, "tessfast-psm6-lowconf");
@@ -504,7 +522,7 @@ internal static class Program
                             .Select(w => new RowWord(w.Text, w.X, w.X + w.Width, w.Y, w.Height, w.Confidence))
                             .ToList();
                         // keep the better within-tesseract result — confidence IS comparable here
-                        return bestWords.Average(w => w.Confidence) >= meanConf
+                        return bestWords.Count > 0 && bestWords.Average(w => w.Confidence) >= meanConf
                             ? new RowRecognition(bestWords, "tessbest-psm6-escalated")
                             : new RowRecognition(words, "tessfast-psm6-kept");
                     }
