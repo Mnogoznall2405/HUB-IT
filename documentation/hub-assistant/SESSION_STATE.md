@@ -782,3 +782,40 @@ KEY UNRESOLVED WIRING: which backend+keys the live chain must use for real DeepS
 - worker-side output budget during formation (P1.3) — parser-side budget enforced; worker-side
   cooperative cap still open on research branch
 - concurrency stress (two simultaneous user OCR requests) — not proven
+
+
+## V6.3 iteration state (2026-12-02, second entry) — review-gap closure and vector tables
+
+### Confirmed runtime facts this iteration
+
+- **Independent review was right**: published pipeline lacked ExitCode checks, lifecycle-wide timeout,
+  VerifyRevoked calls and consistent byte accounting. All fixed and proven THROUGH THE PRODUCTION PATH
+  (fixture worker + real AppContainer isolation, 6/6 tests): exit 2/3/4/unknown rejected, clean-exit-
+  missing-pages is a hard contract violation, exit 5 forces partial, complete exit-0 succeeds.
+  Grant revocation verified before parsing; unverifiable revoke fails the invocation closed.
+- **Fixture BOM lesson repeated in the fixture itself**: StreamWriter with explicit Encoding.UTF8 emits
+  a BOM corrupting first-line JSON — use new UTF8Encoding(false) everywhere JSONL is written.
+- **Vector tables recovered from stalled agent 6745ed13 and completed**: lattice + stream extraction on
+  PdfPig primitives (research: 84/84 incl. end-to-end worker CLI test; camelot/tabula corpus validated
+  by the agent: foo 43/43 cells, agstat 353 cells, merged cells, multi-table, rotated pages).
+  Shared-source linked into AgentTools (rotation math decoupled, byte-identical algorithm).
+- **extract_tables completed**: electronic pages extract in-process — passing tests run with the feature
+  flag explicitly OFF, proving no worker is launched for electronic content. Scanned pages go through
+  the isolated structure pipeline; mixed documents combine both; partial degradation is honest.
+  4/4 positive tests: ruled lattice exact cells, unruled stream, prose zero tables, env-gated scan chain.
+- **Routing beyond the 10-char floor**: text-layer usability now gates on replacement/control character
+  density — corrupted encodings route to OCR even when long; 4 focused tests.
+- **Worker cooperative output cap** (7 MiB < host 8 MiB): lines complete whole, remaining pages skipped,
+  exit 5 — the host never sees silent truncation even before its own hard budget fires.
+- **Secret-scan false positive eliminated without exception debt** (lifecycleToken variable inlined);
+  scan verified locally with the exact CI script: no findings, 7 pre-existing pinpoint exceptions apply.
+- Suite state: integration 114/114, research 84/84. Both PRs mergeable=true.
+
+### Honest open items (V6.3 leftovers, not documented-as-closed)
+
+- P4 offline kit: assembly through build-assistant-kit.ps1, compressed size, clean-machine validation — NOT done
+- P5 concurrency proofs (parallel AppContainers, cross-document access, real listener network proof) — NOT done;
+  current network proof is loopback-connect denial, no live listener
+- P6 full UI E2E (Desktop/WebView2 → OpenCode GUI → MCP → broker) — NOT run; service-level proofs are not a substitute
+- P7 benchmark re-run, isolation overhead measurement, token-level serial scoring — NOT done
+- scan-chain extract_tables positive test remains env-gated (needs provisioned scan fixture layout)
