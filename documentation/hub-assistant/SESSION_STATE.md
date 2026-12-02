@@ -1,4 +1,26 @@
-## 2026-12-02 — Приёмка Model B в живой цепочке Desktop/WebView2/DeepSeek: 8/8 сценариев, комбинированный MCP+stock, отмена
+## 2026-12-02 — Pinned ripgrep: proof реализован, harness 2/2 зелёный, live-валидация требует диагностики provisioning'а
+
+### Сделано
+
+1. **Приёмочный harness перенесён в репозиторий**: `desktop/opencode-shim/acceptance/` — modelb-acceptance.js (9 сценариев), modelb-combined-attach.js, modelb-cancel-test.js, probe-reply.js, verify-workspace-files.py, memory-sampler.ps1, fixtures/ (14 файлов), README.md с процедурой. Пути playwright/fixtures/evidence адаптированы; smoke-валидация на живом Desktop зелёная. Коммит `503eede9`.
+2. **Pinned ripgrep 15.1.0 приобретён и верифицирован**: zip sha256 `124510b94b...7493a` совпал с upstream-пином в `ripgrep/binary.ts`; rg.exe 4 266 496 байт, sha256 `decdd4992f...64e408`. Пин зафиксирован в `desktop/opencode-shim/ripgrep-pin.json` (коммит `6f5893e5`), бинарь помещён в `artifacts/opencode/runtime/agent-tools/rg.exe`, внесён в artifact-manifest.json.
+3. **Proof-правка сгенерированного pipe-shim.ts** (точное содержание — `artifacts/shim-harness/apply-rg-proof.py`, НЕ канонизировано в патчах):
+   - `verifySpawnCommand`: ветка ripgrep — exact-match исполняемого пути (case-insensitive win32) с pinned `agent-tools/rg.exe`; запрет флагов `--pre`/`--pre=*`/`--hostname-bin*` (execution-altering, upstream их не эмитит); cwd внутри launch dir. Бинарь работает в том же AppContainer — ACL остаётся файловой границей.
+   - `Environment.make(..., { rg: Effect.succeed(rgPinnedPath) })` — при `local:false` upstream берёт команду напрямую из `environment.rg` (доказано чтением `ripgrep.ts`).
+   - `rgPinnedPath` вычисляется из runtimeDir в boot; временно передаётся в замыкание спавнера через `process.env.HUB_SHIM_RG_PATH` — **при канонизации заменить прямым параметром**.
+4. **Harness 2/2 зелёный** (`OpenCodeBrokerHostIntegrationTests` с `HUB_RUN_OPENCODE_SHIM_TESTS=1`): валидация артефактов + core flow в реальном AppContainer с rg-enabled бандлом.
+
+### Не завершено — состояние и гипотезы
+
+- **Live-валидация glob/grep**: новый shim (bun pid 8900, старт 15:48:06) загрузился с rg-бандлом, но в живом прогоне 2 из 3 tool-вызовов glob-сценария failed. **Гипотезы по приоритету**:
+  1. runtime копируется в профиль как `AC/runtime-<hash>` (видно в старых логах) — шаг копирования может не включать `agent-tools/rg.exe` (если копируется манифест-список устаревшей компоновки или подмножество) либо ACL на скопированном файле не даёт execute AppContainer SID;
+  2. рассинхрон путей в медиации (standard.command форма vs pinned path);
+  3. shim-debug.log для текущего профиля не найден — сначала восстановить видимость stderr.
+  Диагностический путь: найти stderr текущего shim'а (bun pid), проверить наличие `agent-tools/rg.exe` внутри `AC/runtime-*` активного профиля и его ACL (`icacls`), затем deny-записи спавнера.
+- **КРИТИЧНО — mixed state**: artifact-manifest.json соответствует proof-бандлю (прямая правка generated shim'а), НЕ каноническим патчам. **До канонизации в патчи 0001/0002 пересборка shim'а ЗАПРЕЩЕНА** — она откатит правку и сломает валидацию манифеста. Канонизация: перенести три правки из apply-rg-proof.py в patch 0002 (spawner) и patch 0001 или 0002 (Environment.make options), прогнать fix-patch-counts.py, полную сборку, 5/5 shim-тестов и живую валидацию.
+- Манифест-обновлятор `artifacts/shim-harness/update-shim-manifest.py` устарел (пишет ключ `files`, реальная схема — `runtimeFiles`) — обновлено вручную; при канонизации починить скрипт.
+
+## 2026-12-02 — Приёмка Model B в живой цепочке Desktop/WebView2/DeepSeek: 8/8 сценариев, комбинированный MCP+stock, отмена в живой цепочке Desktop/WebView2/DeepSeek: 8/8 сценариев, комбинированный MCP+stock, отмена
 
 **Живая цепочка полностью работоспособна.** Все 8 базовых сценариев выполнены в настоящем HUB Desktop (WebView2 → Broker → AppContainer shim → реальный DeepSeek) с тройным доказательством: SSE-события инструментов, DOM-состояние интерфейса, фактическое состояние файлов в workspace.
 
