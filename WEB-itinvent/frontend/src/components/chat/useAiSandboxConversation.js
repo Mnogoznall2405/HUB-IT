@@ -154,7 +154,7 @@ export default function useAiSandboxConversation({
     }
   }, [conversationId, load]);
 
-  const saveToMyFiles = useCallback(async (item, itemKind = 'file') => {
+  const saveToMyFiles = useCallback(async (item, itemKind = 'file', retentionDays = null) => {
     const { messageId, attachmentId } = getAttachmentReference(item);
     if (!messageId || !attachmentId) return null;
     const itemId = String(item?.id || item?.file_id || attachmentId).trim();
@@ -162,7 +162,11 @@ export default function useAiSandboxConversation({
     setError('');
     setNotice('');
     try {
-      const payload = await chatDirectoryAPI.saveAttachmentToMyFiles(messageId, attachmentId);
+      if (retentionDays === null || retentionDays === undefined) {
+        setError('Выберите срок хранения файла.');
+        return null;
+      }
+      const payload = await chatDirectoryAPI.saveAttachmentToMyFiles(messageId, attachmentId, retentionDays);
       setNotice(itemKind === 'archive'
         ? 'Архив отправлен на проверку и сохранение в «Мои файлы».'
         : 'Файл отправлен на проверку и сохранение в «Мои файлы».');

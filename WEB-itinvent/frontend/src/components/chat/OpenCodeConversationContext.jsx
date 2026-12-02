@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { useMemo, useState } from 'react';
 import {
   Alert,
   Box,
@@ -6,6 +6,9 @@ import {
   Chip,
   CircularProgress,
   Divider,
+  ListSubheader,
+  Menu,
+  MenuItem,
   Stack,
   Typography,
 } from '@mui/material';
@@ -16,6 +19,7 @@ import DownloadRoundedIcon from '@mui/icons-material/DownloadRounded';
 import FolderOpenRoundedIcon from '@mui/icons-material/FolderOpenRounded';
 import PlaylistAddCheckRoundedIcon from '@mui/icons-material/PlaylistAddCheckRounded';
 
+import { formatMyFilesRetentionLabel, myFilesRetentionOptions } from '../../api/myFiles';
 import useAiSandboxConversation from './useAiSandboxConversation';
 
 const text = (value) => String(value ?? '').trim();
@@ -66,6 +70,18 @@ const fileName = (item) => text(item?.path || item?.relative_path || item?.name 
 export default function OpenCodeConversationContext({ conversationId, refreshKey = '' }) {
   const sandbox = useAiSandboxConversation({ available: true, conversationId, refreshKey });
   const diffEntries = useMemo(() => collectDiffEntries(sandbox.diff), [sandbox.diff]);
+  const [saveMenu, setSaveMenu] = useState(null);
+
+  const openSaveMenu = (event, item, itemKind) => {
+    setSaveMenu({ anchorEl: event.currentTarget, item, itemKind });
+  };
+  const closeSaveMenu = () => setSaveMenu(null);
+  const handleSaveToMyFiles = (retentionDays) => {
+    if (!saveMenu) return;
+    const { item, itemKind } = saveMenu;
+    closeSaveMenu();
+    void sandbox.saveToMyFiles(item, itemKind, retentionDays);
+  };
 
   return (
     <Stack spacing={1.5} sx={{ py: 2 }} data-testid="opencode-conversation-context">
@@ -211,7 +227,7 @@ export default function OpenCodeConversationContext({ conversationId, refreshKey
                       <Button
                         startIcon={<PlaylistAddCheckRoundedIcon />}
                         disabled={sandbox.busyKey === `save:${id || attachmentId}`}
-                        onClick={() => void sandbox.saveToMyFiles(file)}
+                        onClick={(event) => openSaveMenu(event, file, 'file')}
                         sx={{ minHeight: 44 }}
                       >
                         Сохранить в Мои файлы
@@ -273,7 +289,7 @@ export default function OpenCodeConversationContext({ conversationId, refreshKey
                   <Button
                     startIcon={<PlaylistAddCheckRoundedIcon />}
                     disabled={sandbox.busyKey === `save:${text(sandbox.archive.id) || attachmentReference(sandbox.archive).attachmentId}`}
-                    onClick={() => void sandbox.saveToMyFiles(sandbox.archive, 'archive')}
+                    onClick={(event) => openSaveMenu(event, sandbox.archive, 'archive')}
                     sx={{ minHeight: 44 }}
                   >
                     Сохранить архив в Мои файлы
@@ -284,6 +300,18 @@ export default function OpenCodeConversationContext({ conversationId, refreshKey
           ) : null}
         </>
       ) : null}
+      <Menu
+        anchorEl={saveMenu?.anchorEl}
+        open={Boolean(saveMenu)}
+        onClose={closeSaveMenu}
+      >
+        <ListSubheader disableSticky sx={{ lineHeight: '32px' }}>Хранить в «Мои файлы»</ListSubheader>
+        {myFilesRetentionOptions.map((days) => (
+          <MenuItem key={days} onClick={() => handleSaveToMyFiles(days)}>
+            {formatMyFilesRetentionLabel(days)}
+          </MenuItem>
+        ))}
+      </Menu>
     </Stack>
   );
 }

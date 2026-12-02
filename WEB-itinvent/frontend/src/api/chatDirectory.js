@@ -106,10 +106,17 @@ export const chatDirectoryAPI = {
   },
 
   saveAttachmentToMyFiles: async (messageId, attachmentId, retentionDays) => {
+    if (retentionDays === null || retentionDays === undefined || retentionDays === '') {
+      throw new Error('saveAttachmentToMyFiles requires explicit retentionDays');
+    }
+    const days = Number(retentionDays);
+    if (!Number.isInteger(days) || days < 0) {
+      throw new Error('saveAttachmentToMyFiles requires a valid retentionDays value');
+    }
     const response = await apiClient.post(
       `/chat/messages/${encodeURIComponent(messageId)}/attachments/${encodeURIComponent(attachmentId)}/save-to-my-files`,
       null,
-      retentionDays === undefined || retentionDays === null ? undefined : { params: { retention_days: retentionDays } },
+      { params: { retention_days: days } },
     );
     return response.data;
   },
