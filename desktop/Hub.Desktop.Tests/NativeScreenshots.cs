@@ -2723,6 +2723,7 @@ public sealed class NativeScreenshots
                         Status = "ready",
                         RetentionDays = 30,
                         CreatedAt = now.AddDays(-3),
+                        ExpiresAt = now.AddDays(27),
                     },
                     new HubMyFileItem
                     {
@@ -2734,6 +2735,7 @@ public sealed class NativeScreenshots
                         RetentionDays = 30,
                         IsShared = true,
                         CreatedAt = now.AddDays(-6),
+                        ExpiresAt = now.AddDays(2),
                     },
                     new HubMyFileItem
                     {
@@ -2745,6 +2747,7 @@ public sealed class NativeScreenshots
                         RetentionDays = 7,
                         IsFavorite = true,
                         CreatedAt = now.AddDays(-1),
+                        ExpiresAt = now.AddHours(20),
                     },
                     new HubMyFileItem
                     {
@@ -2755,6 +2758,7 @@ public sealed class NativeScreenshots
                         Status = "ready",
                         RetentionDays = 30,
                         CreatedAt = now.AddHours(-8),
+                        ExpiresAt = now.AddDays(29),
                     },
                 ],
             },

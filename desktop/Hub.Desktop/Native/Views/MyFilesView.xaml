@@ -14,6 +14,7 @@
                 <ResourceDictionary Source="../Themes/HubTheme.xaml" />
             </ResourceDictionary.MergedDictionaries>
             <BooleanToVisibilityConverter x:Key="BoolToVisibility" />
+            <local:InverseBoolConverter x:Key="InverseBool" />
             <local:InverseBoolToVisibilityConverter x:Key="InverseBoolToVisibility" />
             <local:NonEmptyStringToVisibilityConverter x:Key="NonEmptyStringToVisibility" />
 
@@ -80,6 +81,7 @@
                          ItemContainerStyle="{StaticResource LocationItemStyle}"
                          ItemsSource="{Binding Locations}"
                          SelectedItem="{Binding SelectedLocation, Mode=TwoWay}"
+                         IsEnabled="{Binding IsUploading, Converter={StaticResource InverseBool}}"
                          AutomationProperties.Name="Диски и общие папки">
                     <ListBox.ItemTemplate>
                         <DataTemplate>
@@ -690,13 +692,16 @@
         </Grid>
 
         <!-- Модальный overlay загрузки: скрим + staging-диалог (паттерн CreateOverlay задач). -->
-        <Grid Grid.ColumnSpan="2"
+        <Grid x:Name="UploadDialogOverlay"
+              Grid.ColumnSpan="2"
               Panel.ZIndex="3"
               Background="#B3000000"
               Visibility="{Binding IsUploadDialogOpen, Converter={StaticResource BoolToVisibility}}">
-            <Border MaxWidth="560"
+            <Border x:Name="UploadDialogBorder"
+                    MaxWidth="560"
                     MaxHeight="720"
                     Padding="24"
+                    KeyboardNavigation.TabNavigation="Cycle"
                     VerticalAlignment="Center"
                     Background="{DynamicResource HubSurfaceBrush}"
                     BorderBrush="{DynamicResource HubBorderBrush}"
@@ -814,7 +819,9 @@
                         <TextBlock FontSize="13"
                                    FontWeight="SemiBold"
                                    Text="Срок хранения" />
-                        <ItemsControl Margin="0,8,0,0" ItemsSource="{Binding RetentionOptions}">
+                        <ItemsControl x:Name="RetentionOptionsControl"
+                                      Margin="0,8,0,0"
+                                      ItemsSource="{Binding RetentionOptions}">
                             <ItemsControl.ItemsPanel>
                                 <ItemsPanelTemplate>
                                     <WrapPanel />
@@ -855,12 +862,20 @@
                                    Text="{Binding ErrorText}"
                                    TextWrapping="Wrap"
                                    Visibility="{Binding HasError, Converter={StaticResource BoolToVisibility}}" />
-                        <Button HorizontalAlignment="Right"
-                                MinWidth="180"
-                                Style="{StaticResource HubPrimaryButtonStyle}"
-                                Command="{Binding SubmitCommand}"
-                                Content="{Binding SubmitText}"
-                                AutomationProperties.Name="Подтвердить загрузку файлов" />
+                        <StackPanel HorizontalAlignment="Right"
+                                    Orientation="Horizontal">
+                            <Button x:Name="UploadCancelButton"
+                                    Style="{StaticResource HubGhostButtonStyle}"
+                                    Command="{Binding CloseCommand}"
+                                    Content="Отмена"
+                                    AutomationProperties.Name="Отменить загрузку файлов" />
+                            <Button Margin="8,0,0,0"
+                                    MinWidth="180"
+                                    Style="{StaticResource HubPrimaryButtonStyle}"
+                                    Command="{Binding SubmitCommand}"
+                                    Content="{Binding SubmitText}"
+                                    AutomationProperties.Name="Подтвердить загрузку файлов" />
+                        </StackPanel>
                     </StackPanel>
                 </Grid>
             </Border>

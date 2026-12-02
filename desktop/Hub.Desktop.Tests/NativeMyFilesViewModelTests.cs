@@ -476,6 +476,272 @@ public sealed class NativeMyFilesViewModelTests
     }
 
     [Fact]
+    public async Task RetentionEchoNullFromLegacyBackendFailsBeforeChunks()
+    {
+        var api = new FakeHubApiClient
+        {
+            MyFilesUploadChunkSize = 4,
+            // Старый backend не знает поля retention_days в ответе сессии: null,
+            // а не другой корректный срок. Клиент обязан fail-closed, как и при mismatch.
+            MyFilesUploadSession = new HubMyFileUploadSession
+            {
+                FileId = "legacy-upload-x",
+                ChunkSizeBytes = 4,
+                FileSizeBytes = 5,
+                RetentionDays = null,
+                Ranges = [],
+            },
+        };
+        var model = new MyFilesViewModel(api);
+        model.FilePicker = () => ["a.bin"];
+        model.OpenUploadStream = _ => new MemoryStream([1, 2, 3, 4, 5]);
+        model.DelayAsync = (_, _) => Task.CompletedTask;
+
+        await ((NativeAsyncCommand)model.UploadCommand).ExecuteAsync(null);
+        var dialog = model.UploadDialog;
+        Assert.NotNull(dialog);
+        dialog.RetentionDays = 7;
+        await ((NativeAsyncCommand)dialog.SubmitCommand).ExecuteAsync(null);
+
+        Assert.Empty(api.MyFilesUploadedChunks);
+        Assert.Empty(api.MyFilesUploadCompleteAttempts);
+        var cancel = Assert.Single(api.MyFilesUploadCancelAttempts);
+        Assert.Equal(("legacy-upload-x", "Retention echo mismatch"), cancel);
+        Assert.True(model.HasBannerError);
+        Assert.Contains("не подтвердил выбранный срок", model.BannerErrorText);
+    }
+
+    [Fact]
+    public async Task BatchKeepsConfirmedTargetWhenLocationChangesMidUpload()
+    {
+        var api = new FakeHubApiClient
+        {
+            MyFileLibraries = Libraries(Library("lib-1", "Общая")),
+            MyFilesUploadChunkSize = 1024,
+            MyFilesPageFactory = (folderId, libraryId) => (folderId, libraryId) switch
+            {
+                ("f9", "lib-1") => Page(
+                    items: [File("inner-1", "внутри.txt")],
+                    breadcrumbs: [Folder("f9", "Подпапка")]),
+                (null, "lib-1") => Page(folders: [Folder("f9", "Подпапка")]),
+                _ => Page(items: [File("personal-1", "личное.txt")]),
+            },
+        };
+        var model = new MyFilesViewModel(api);
+        await model.LoadAsync();
+        await ((NativeAsyncCommand)model.SelectLocationCommand).ExecuteAsync(model.Locations[1]);
+        await ((NativeAsyncCommand)model.OpenEntryCommand).ExecuteAsync(model.Items[0]);
+        model.FilePicker = () => ["slow.bin", "fast.bin"];
+        model.OpenUploadStream = _ => new MemoryStream([1, 2, 3]);
+        var firstChunkStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseFirstChunk = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var chunkCalls = 0;
+        api.MyFilesUploadChunkInterceptor = async (_, _, _, cancellationToken) =>
+        {
+            if (Interlocked.Increment(ref chunkCalls) != 1)
+            {
+                return;
+            }
+
+            firstChunkStarted.TrySetResult();
+            await releaseFirstChunk.Task.WaitAsync(cancellationToken);
+        };
+
+        await ((NativeAsyncCommand)model.UploadCommand).ExecuteAsync(null);
+        var dialog = model.UploadDialog;
+        Assert.NotNull(dialog);
+        Assert.True(dialog.IsLibrary);
+        var uploadTask = ((NativeAsyncCommand)dialog.SubmitCommand).ExecuteAsync(null);
+        await firstChunkStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.True(model.IsUploading);
+        Assert.False(model.SelectLocationCommand.CanExecute(model.Locations[0]));
+        Assert.False(model.OpenEntryCommand.CanExecute(model.Items[0]));
+
+        // Прямой вызов обходит UX-блокировку команд — именно его должен перекрыть snapshot.
+        await model.SelectLocationAsync(model.Locations[0]);
+        Assert.True(model.SelectedLocation?.IsPersonal);
+        Assert.Null(api.MyFilesListCalls[^1].LibraryId);
+        releaseFirstChunk.SetResult();
+        await uploadTask.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.Equal(2, api.MyFilesUploadSessionRequests.Count);
+        Assert.All(api.MyFilesUploadSessionRequests, request =>
+        {
+            Assert.Equal("f9", request.FolderId);
+            Assert.Equal("lib-1", request.LibraryId);
+            Assert.Equal(0, request.RetentionDays);
+        });
+        Assert.Equal(2, api.MyFilesCompletedSessions.Count);
+        Assert.False(model.HasBannerError);
+    }
+
+    [Fact]
+    public async Task ResetCancelsBatchWithoutUploadingOrReportingRemainingFiles()
+    {
+        var api = new FakeHubApiClient { MyFilesUploadChunkSize = 1024 };
+        var model = new MyFilesViewModel(api);
+        model.FilePicker = () => ["slow.bin", "never.bin"];
+        model.OpenUploadStream = _ => new MemoryStream([1, 2, 3]);
+        var firstChunkStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var chunkCalls = 0;
+        api.MyFilesUploadChunkInterceptor = async (_, _, _, cancellationToken) =>
+        {
+            if (Interlocked.Increment(ref chunkCalls) != 1)
+            {
+                return;
+            }
+
+            firstChunkStarted.TrySetResult();
+            await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+        };
+
+        await ((NativeAsyncCommand)model.UploadCommand).ExecuteAsync(null);
+        var dialog = model.UploadDialog;
+        Assert.NotNull(dialog);
+        dialog.RetentionDays = 3;
+        var uploadTask = ((NativeAsyncCommand)dialog.SubmitCommand).ExecuteAsync(null);
+        await firstChunkStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        model.Reset();
+        await uploadTask.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.Single(api.MyFilesUploadSessionRequests);
+        Assert.Equal(1, api.MyFilesUploadChunkCalls);
+        Assert.Empty(api.MyFilesUploadedChunks);
+        Assert.Empty(api.MyFilesUploadCompleteAttempts);
+        var cancel = Assert.Single(api.MyFilesUploadCancelAttempts);
+        Assert.Equal("Upload cancelled", cancel.Reason);
+        Assert.Equal("Загрузка отменена", model.UploadStatusText);
+        Assert.False(model.HasBannerError);
+        Assert.False(model.IsUploading);
+    }
+
+    [Fact]
+    public async Task CompleteFailureCancelsUploadSessionAndMarksFileFailed()
+    {
+        var api = new FakeHubApiClient
+        {
+            MyFilesUploadChunkSize = 1024,
+            MyFilesUploadCompleteException = new HubApiException(
+                HubApiErrorKind.Transport, "complete lost"),
+        };
+        var model = new MyFilesViewModel(api);
+        model.FilePicker = () => ["a.bin"];
+        model.OpenUploadStream = _ => new MemoryStream([1, 2, 3]);
+
+        await ((NativeAsyncCommand)model.UploadCommand).ExecuteAsync(null);
+        var dialog = model.UploadDialog;
+        Assert.NotNull(dialog);
+        dialog.RetentionDays = 7;
+        await ((NativeAsyncCommand)dialog.SubmitCommand).ExecuteAsync(null);
+
+        Assert.Single(api.MyFilesUploadedChunks);
+        Assert.Single(api.MyFilesUploadCompleteAttempts);
+        Assert.Empty(api.MyFilesCompletedSessions);
+        Assert.Single(api.MyFilesCancelledSessions);
+        Assert.True(model.HasBannerError);
+        Assert.Contains("Не удалось загрузить 1 файл", model.BannerErrorText);
+    }
+
+    [Fact]
+    public async Task CancelFailureDoesNotEscapeAndFileStillCountsAsFailed()
+    {
+        var api = new FakeHubApiClient
+        {
+            MyFilesUploadChunkSize = 1024,
+            MyFilesUploadCompleteException = new InvalidOperationException("complete exploded"),
+            MyFilesUploadCancelException = new InvalidOperationException("cancel exploded"),
+        };
+        var model = new MyFilesViewModel(api);
+        model.FilePicker = () => ["a.bin"];
+        model.OpenUploadStream = _ => new MemoryStream([1, 2, 3]);
+
+        await ((NativeAsyncCommand)model.UploadCommand).ExecuteAsync(null);
+        var dialog = model.UploadDialog;
+        Assert.NotNull(dialog);
+        dialog.RetentionDays = 7;
+        await ((NativeAsyncCommand)dialog.SubmitCommand).ExecuteAsync(null);
+
+        Assert.Single(api.MyFilesUploadCompleteAttempts);
+        Assert.Empty(api.MyFilesCompletedSessions);
+        Assert.Single(api.MyFilesUploadCancelAttempts);
+        Assert.Empty(api.MyFilesCancelledSessions); // cancel сам упал — успешной отмены не было
+        Assert.True(model.HasBannerError);
+        Assert.Contains("Не удалось загрузить 1 файл", model.BannerErrorText);
+        Assert.Contains("complete exploded", model.BannerErrorText);
+        Assert.False(model.IsUploading);
+    }
+
+    [Theory]
+    [InlineData(2, "2 файла")]
+    [InlineData(5, "5 файлов")]
+    public async Task MultiErrorBatchSummaryUsesRussianPluralization(int count, string expectedCount)
+    {
+        var api = new FakeHubApiClient();
+        var model = new MyFilesViewModel(api);
+        var paths = Enumerable.Range(1, count).Select(index => $"bad{index}.bin").ToArray();
+        model.FilePicker = () => paths;
+        model.OpenUploadStream = _ => throw new IOException("disk gone");
+
+        await ((NativeAsyncCommand)model.UploadCommand).ExecuteAsync(null);
+        var dialog = model.UploadDialog;
+        Assert.NotNull(dialog);
+        dialog.RetentionDays = 1;
+        await ((NativeAsyncCommand)dialog.SubmitCommand).ExecuteAsync(null);
+
+        Assert.Empty(api.MyFilesUploadSessionRequests);
+        Assert.True(model.HasBannerError);
+        Assert.Contains($"Не удалось загрузить {expectedCount}", model.BannerErrorText);
+        Assert.Contains("bad1.bin", model.BannerErrorText);
+        Assert.Contains($"bad{count}.bin", model.BannerErrorText);
+    }
+
+    [Fact]
+    public async Task SuccessfulLibraryUploadInvalidatesCachedLibraryQuota()
+    {
+        const long megabyte = 1024L * 1024L;
+        var api = new FakeHubApiClient
+        {
+            MyFilesUploadChunkSize = 1024,
+            MyFilesPageFactory = (_, libraryId) => libraryId == "lib-1"
+                ? Page(items: [File("lib-file", "общий.bin")])
+                : Page(),
+        };
+        api.MyFileLibrariesFactory = () => Libraries(new HubMyFileLibrary
+        {
+            Id = "lib-1",
+            Name = "Общая",
+            MyRole = "edit",
+            QuotaBytes = 10 * megabyte,
+            UsedBytes = megabyte + api.MyFilesCompletedSessions.Count * megabyte,
+            FilesCount = 3,
+            MembersCount = 2,
+        });
+        var model = new MyFilesViewModel(api);
+        await model.LoadAsync();
+        await ((NativeAsyncCommand)model.SelectLocationCommand).ExecuteAsync(model.Locations[1]);
+        model.FilePicker = () => ["quota.bin"];
+        model.OpenUploadStream = _ => new MemoryStream([1, 2, 3]);
+        var librariesCallsBeforeUpload = api.MyFilesLibrariesCallCount;
+
+        await ((NativeAsyncCommand)model.UploadCommand).ExecuteAsync(null);
+        var firstDialog = model.UploadDialog;
+        Assert.NotNull(firstDialog);
+        Assert.Equal("Свободно 9 МБ из 10 МБ", firstDialog.QuotaText);
+        await ((NativeAsyncCommand)firstDialog.SubmitCommand).ExecuteAsync(null);
+
+        Assert.Single(api.MyFilesCompletedSessions);
+        Assert.True(api.MyFilesLibrariesCallCount > librariesCallsBeforeUpload);
+
+        await ((NativeAsyncCommand)model.UploadCommand).ExecuteAsync(null);
+        var refreshedDialog = model.UploadDialog;
+        Assert.NotNull(refreshedDialog);
+        Assert.Equal("Свободно 8 МБ из 10 МБ", refreshedDialog.QuotaText);
+        refreshedDialog.CloseCommand.Execute(null);
+    }
+
+    [Fact]
     public async Task FailingFileDoesNotStopBatchAndSummaryGoesToBanner()
     {
         var api = new FakeHubApiClient { MyFilesUploadChunkSize = 1024 };
@@ -620,6 +886,32 @@ public sealed class NativeMyFilesViewModelTests
         Assert.Equal("срок истёк", model.Items[3].ExpiryText);
         Assert.Equal("error", model.Items[3].ExpirySeverity);
         Assert.Equal(string.Empty, model.Items[4].ExpiryText); // бессрочный — без текста
+    }
+
+    [Fact]
+    public async Task ExpirySeverityUsesInclusive24HourAndThreeDayBoundaries()
+    {
+        var now = DateTimeOffset.Now;
+        var exact24h = File("exp-24", "граница24.bin",
+            retentionDays: 1, expiresAt: now.AddHours(24));
+        var after24h = File("exp-24plus", "после24.bin",
+            retentionDays: 3, expiresAt: now.AddHours(25));
+        var exact3d = File("exp-3d", "граница3д.bin",
+            retentionDays: 3, expiresAt: now.AddDays(3));
+        var after3d = File("exp-3dplus", "после3д.bin",
+            retentionDays: 7, expiresAt: now.AddDays(3).AddHours(1));
+        var api = new FakeHubApiClient
+        {
+            MyFilesPage = Page(items: [exact24h, after24h, exact3d, after3d]),
+        };
+        var model = new MyFilesViewModel(api);
+
+        await model.LoadAsync();
+
+        Assert.Equal("error", model.Items[0].ExpirySeverity);   // ровно 24ч входит в error
+        Assert.Equal("warning", model.Items[1].ExpirySeverity); // после 24ч — warning
+        Assert.Equal("warning", model.Items[2].ExpirySeverity); // ровно 3д входит в warning
+        Assert.Equal("neutral", model.Items[3].ExpirySeverity); // после 3д — neutral
     }
 
     // ---- Создание папки / переименование / удаление ----

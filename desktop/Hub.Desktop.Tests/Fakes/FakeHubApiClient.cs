@@ -6330,15 +6330,31 @@ public class FakeHubApiClient : IHubApiClient
 
     // ---- Мои файлы ----
 
+    private sealed class MyFileUploadState
+    {
+        public required HubMyFileUploadSessionCreate Request { get; init; }
+        public required HubMyFileUploadSession Session { get; init; }
+        public List<long[]> Ranges { get; } = [];
+        public long UploadedBytes { get; set; }
+        public DateTimeOffset CreatedAt { get; init; } = DateTimeOffset.UtcNow;
+    }
+
+    private readonly Dictionary<string, MyFileUploadState> _myFileUploadStates = new(StringComparer.Ordinal);
+
     public Task<HubMyFileLibraryList> GetMyFileLibrariesAsync(
         CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
+        MyFilesLibrariesCallCount++;
         if (MyFilesLibrariesException is not null)
         {
             return Task.FromException<HubMyFileLibraryList>(MyFilesLibrariesException);
         }
 
-        return Task.FromResult(MyFileLibraries ?? new HubMyFileLibraryList { Items = [] });
+        return Task.FromResult(
+            MyFileLibrariesFactory?.Invoke()
+            ?? MyFileLibraries
+            ?? new HubMyFileLibraryList { Items = [] });
     }
 
     public Task<HubMyFileListPage> GetMyFilesAsync(
@@ -6456,76 +6472,122 @@ public class FakeHubApiClient : IHubApiClient
         HubMyFileUploadSessionCreate request,
         CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         if (MyFilesUploadException is not null)
         {
             return Task.FromException<HubMyFileUploadSession>(MyFilesUploadException);
         }
 
         MyFilesUploadSessionRequests.Add(request);
-        var template = MyFilesUploadSession ?? new HubMyFileUploadSession
+        // Явно заданный шаблон возвращается как есть: null retention_days моделирует
+        // старый backend. Без шаблона фейк, как актуальный backend, отражает выбор клиента.
+        var session = MyFilesUploadSession ?? new HubMyFileUploadSession
         {
             FileId = "my-upload-" + MyFilesUploadSessionRequests.Count,
             ChunkSizeBytes = MyFilesUploadChunkSize,
             FileSizeBytes = request.FileSize,
+            RetentionDays = request.RetentionDays,
             Ranges = [],
         };
-        // Эхо retention_days: явно заданное в шаблоне значение сохраняется
-        // (так тест hard-fail получает mismatch), иначе отражаем запрос — как backend.
-        var session = template.RetentionDays is null
-            ? new HubMyFileUploadSession
+        if (!string.IsNullOrWhiteSpace(session.FileId))
+        {
+            var state = new MyFileUploadState
             {
-                FileId = template.FileId,
-                ChunkSizeBytes = template.ChunkSizeBytes,
-                UploadedBytes = template.UploadedBytes,
-                FileSizeBytes = template.FileSizeBytes,
-                RetentionDays = request.RetentionDays,
-                Ranges = template.Ranges,
+                Request = request,
+                Session = session,
+                UploadedBytes = session.UploadedBytes,
+            };
+            if (session.Ranges is not null)
+            {
+                foreach (var range in session.Ranges)
+                {
+                    state.Ranges.Add((long[])range.Clone());
+                }
             }
-            : template;
+
+            _myFileUploadStates[session.FileId] = state;
+        }
+
         return Task.FromResult(session);
     }
 
-    public Task<HubMyFileUploadSession> UploadMyFileChunkAsync(
+    public async Task<HubMyFileUploadSession> UploadMyFileChunkAsync(
         string fileId,
         long offset,
         ReadOnlyMemory<byte> data,
         CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         MyFilesUploadChunkCalls++;
         if (MyFilesUploadChunkException is not null)
         {
-            return Task.FromException<HubMyFileUploadSession>(MyFilesUploadChunkException);
+            throw MyFilesUploadChunkException;
         }
 
-        MyFilesUploadedChunks.Add((fileId, offset, data.ToArray()));
-        return Task.FromResult(new HubMyFileUploadSession
+        if (MyFilesUploadChunkInterceptor is not null)
         {
-            FileId = fileId,
-            ChunkSizeBytes = MyFilesUploadChunkSize,
-            UploadedBytes = offset + data.Length,
-            Ranges = [[offset, offset + data.Length]],
-        });
+            await MyFilesUploadChunkInterceptor(fileId, offset, data, cancellationToken);
+        }
+
+        if (!_myFileUploadStates.TryGetValue(fileId, out var state))
+        {
+            throw UnknownMyFileUploadSession(fileId);
+        }
+
+        var end = offset + data.Length;
+        MyFilesUploadedChunks.Add((fileId, offset, data.ToArray()));
+        state.UploadedBytes = Math.Max(state.UploadedBytes, end);
+        if (!state.Ranges.Any(range => range.Length >= 2 && range[0] == offset && range[1] == end))
+        {
+            state.Ranges.Add([offset, end]);
+        }
+
+        return state.Session with
+        {
+            UploadedBytes = state.UploadedBytes,
+            FileSizeBytes = state.Request.FileSize,
+            Ranges = state.Ranges.Select(range => (long[])range.Clone()).ToArray(),
+            Complete = state.UploadedBytes >= state.Request.FileSize,
+        };
     }
 
     public Task<HubMyFileItem> CompleteMyFileUploadSessionAsync(
         string fileId,
         CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
+        MyFilesUploadCompleteAttempts.Add(fileId);
         if (MyFilesUploadCompleteException is not null)
         {
             return Task.FromException<HubMyFileItem>(MyFilesUploadCompleteException);
         }
 
+        if (!_myFileUploadStates.TryGetValue(fileId, out var state))
+        {
+            return Task.FromException<HubMyFileItem>(UnknownMyFileUploadSession(fileId));
+        }
+
         MyFilesCompletedSessions.Add(fileId);
-        var request = MyFilesUploadSessionRequests.LastOrDefault();
-        return Task.FromResult(MyFilesUploadCompletedFile ?? new HubMyFileItem
+        if (MyFilesUploadCompletedFile is not null)
+        {
+            return Task.FromResult(MyFilesUploadCompletedFile);
+        }
+
+        var request = state.Request;
+        var retentionDays = state.Session.RetentionDays ?? request.RetentionDays;
+        return Task.FromResult(new HubMyFileItem
         {
             Id = fileId,
-            OriginalFileName = request?.FileName ?? "uploaded.bin",
-            FolderId = request?.FolderId,
-            LibraryId = request?.LibraryId,
-            OriginalSizeBytes = request?.FileSize ?? 0,
+            OriginalFileName = request.FileName,
+            MimeType = request.MimeType,
+            FolderId = request.FolderId,
+            LibraryId = request.LibraryId,
+            OriginalSizeBytes = request.FileSize,
+            RetentionDays = retentionDays,
             Status = "ready",
+            CreatedAt = state.CreatedAt,
+            UpdatedAt = state.CreatedAt,
+            ExpiresAt = state.CreatedAt.AddDays(retentionDays == 0 ? 36500 : retentionDays),
         });
     }
 
@@ -6534,9 +6596,23 @@ public class FakeHubApiClient : IHubApiClient
         string? reason,
         CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
+        MyFilesUploadCancelAttempts.Add((fileId, reason));
+        if (MyFilesUploadCancelException is not null)
+        {
+            return Task.FromException(MyFilesUploadCancelException);
+        }
+
         MyFilesCancelledSessions.Add(fileId);
+        _myFileUploadStates.Remove(fileId);
         return Task.CompletedTask;
     }
+
+    private static HubApiException UnknownMyFileUploadSession(string fileId) =>
+        new(
+            HubApiErrorKind.Http,
+            "Upload session not found: " + fileId,
+            System.Net.HttpStatusCode.NotFound);
 
     public Task<HubMyFileShare> CreateMyFileShareAsync(
         string fileId,
@@ -6598,6 +6674,9 @@ public class FakeHubApiClient : IHubApiClient
 
     public Exception? MyFilesLibrariesException { get; set; }
     public HubMyFileLibraryList? MyFileLibraries { get; set; }
+    /// <summary>Динамический ответ /my-files/libraries — нужен проверкам свежести квоты.</summary>
+    public Func<HubMyFileLibraryList>? MyFileLibrariesFactory { get; set; }
+    public int MyFilesLibrariesCallCount { get; private set; }
     public Exception? MyFilesListException { get; set; }
     public HubMyFileListPage? MyFilesPage { get; set; }
     /// <summary>Если задана — отвечает на listing по (folderId, libraryId).</summary>
@@ -6612,6 +6691,9 @@ public class FakeHubApiClient : IHubApiClient
     public Exception? MyFilesUploadException { get; set; }
     public Exception? MyFilesUploadChunkException { get; set; }
     public Exception? MyFilesUploadCompleteException { get; set; }
+    public Exception? MyFilesUploadCancelException { get; set; }
+    /// <summary>Асинхронный перехватчик перед фиксацией чанка — контролирует гонки навигации/cancellation.</summary>
+    public Func<string, long, ReadOnlyMemory<byte>, CancellationToken, Task>? MyFilesUploadChunkInterceptor { get; set; }
     /// <summary>Размер чанка, который фейк сообщает в сессии загрузки.</summary>
     public int MyFilesUploadChunkSize { get; set; } = 4;
     public HubMyFileUploadSession? MyFilesUploadSession { get; set; }
@@ -6625,7 +6707,11 @@ public class FakeHubApiClient : IHubApiClient
     /// <summary>Счётчик всех вызовов chunk-upload, включая упавшие попытки.</summary>
     public int MyFilesUploadChunkCalls { get; private set; }
     public List<(string FileId, long Offset, byte[] Data)> MyFilesUploadedChunks { get; } = [];
+    /// <summary>Все попытки complete, включая завершившиеся настроенной ошибкой.</summary>
+    public List<string> MyFilesUploadCompleteAttempts { get; } = [];
     public List<string> MyFilesCompletedSessions { get; } = [];
+    /// <summary>Все попытки cancel с reason; успешные дополнительно попадают в MyFilesCancelledSessions.</summary>
+    public List<(string FileId, string? Reason)> MyFilesUploadCancelAttempts { get; } = [];
     public List<string> MyFilesCancelledSessions { get; } = [];
     public Exception? MyFilesShareException { get; set; }
     public Exception? MyFilesShareRevokeException { get; set; }

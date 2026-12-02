@@ -665,6 +665,7 @@ public sealed class MyFilesViewModel : ObservableObject
     private bool _isPreviewLoading;
     private ImageSource? _previewImage;
     private string _previewTitle = string.Empty;
+    private CancellationTokenSource? _uploadCancellationSource;
 
     public MyFilesViewModel(IHubApiClient api)
     {
@@ -676,22 +677,25 @@ public sealed class MyFilesViewModel : ObservableObject
         SelectLocationCommand = new NativeAsyncCommand(
             (parameter, ct) => SelectLocationAsync(
                 parameter as MyFilesLocationViewModel ?? MyFilesLocationViewModel.Personal, ct),
-            ex => BannerErrorText = TasksViewModel.DescribeError(ex));
+            ex => BannerErrorText = TasksViewModel.DescribeError(ex),
+            _ => !IsUploading);
         OpenEntryCommand = new NativeAsyncCommand(
             (parameter, ct) => OpenEntryAsync(
                 parameter as MyFileEntryViewModel ?? SelectedItem, ct),
             ex => BannerErrorText = TasksViewModel.DescribeError(ex),
-            parameter => parameter is MyFileEntryViewModel { CanOpen: true }
-                || (parameter is null && SelectedItem is { CanOpen: true }));
+            parameter => !IsUploading
+                && (parameter is MyFileEntryViewModel { CanOpen: true }
+                    || (parameter is null && SelectedItem is { CanOpen: true })));
         GoUpCommand = new NativeAsyncCommand(
             (_, ct) => GoUpAsync(ct),
             ex => BannerErrorText = TasksViewModel.DescribeError(ex),
-            _ => CanGoUp);
+            _ => CanGoUp && !IsUploading);
         GoToCrumbCommand = new NativeAsyncCommand(
             (parameter, ct) => parameter is MyFileCrumbViewModel crumb
                 ? GoToFolderAsync(crumb.FolderId, ct)
                 : Task.CompletedTask,
-            ex => BannerErrorText = TasksViewModel.DescribeError(ex));
+            ex => BannerErrorText = TasksViewModel.DescribeError(ex),
+            _ => !IsUploading);
         DownloadEntryCommand = new NativeAsyncCommand(
             (parameter, ct) => DownloadFileAsync(
                 parameter as MyFileEntryViewModel ?? SelectedItem),
@@ -1284,6 +1288,10 @@ public sealed class MyFilesViewModel : ObservableObject
             await LoadQuotaSafelyAsync(cancellationToken);
             BannerErrorText = null;
         }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
         catch (Exception ex)
         {
             BannerErrorText = TasksViewModel.DescribeError(ex);
@@ -1457,6 +1465,7 @@ public sealed class MyFilesViewModel : ObservableObject
     /// <summary>Сброс содержимого при выходе из сессии: назад к личному диску.</summary>
     public void Reset()
     {
+        CancelActiveUpload();
         Locations.Clear();
         Items.Clear();
         Breadcrumbs.Clear();
@@ -1467,7 +1476,13 @@ public sealed class MyFilesViewModel : ObservableObject
         BannerErrorText = null;
         UploadStatusText = null;
         IsLoading = false;
-        IsUploading = false;
+        if (_uploadCancellationSource is null)
+        {
+            // Активный batch сам снимет флаг в finally после cooperative cancellation;
+            // преждевременный false разрешил бы перекрывающуюся загрузку новой сессии.
+            IsUploading = false;
+        }
+
         _librariesLoaded = false;
         _downloadsInFlight.Clear();
         CloseNameEditor();
@@ -1485,6 +1500,19 @@ public sealed class MyFilesViewModel : ObservableObject
         OnPropertyChanged(nameof(CanGoUp));
         OnPropertyChanged(nameof(SelectedLocation));
         RaiseCommandStates();
+    }
+
+    /// <summary>Logout/смена аккаунта cooperative-отменяют активный batch загрузки.</summary>
+    private void CancelActiveUpload()
+    {
+        try
+        {
+            _uploadCancellationSource?.Cancel();
+        }
+        catch (ObjectDisposedException)
+        {
+            // Гонка завершения upload-метода с Reset: ссылка уже снята или вот-вот будет disposed.
+        }
     }
 
     // ---- Навигация ----
@@ -1706,14 +1734,18 @@ public sealed class MyFilesViewModel : ObservableObject
         IReadOnlyList<string> paths,
         CancellationToken cancellationToken)
     {
+        // Снимок цели делается до первого await и до закрытия диалога: batch больше
+        // не зависит от мутабельной навигации, даже если UX-блокировку обошли.
+        var target = (FolderId: _currentFolderId, LibraryId: _currentLibraryId);
         CloseUploadDialog(dialog);
-        return UploadFilesAsync(paths, retentionDays, cancellationToken);
+        return UploadFilesAsync(paths, retentionDays, target, cancellationToken);
     }
 
     /// <summary>Per-file continuation: ошибка одного файла не отменяет остальные, сводка — в баннере.</summary>
-    internal async Task UploadFilesAsync(
+    private async Task UploadFilesAsync(
         IReadOnlyList<string> paths,
         int retentionDays,
+        (string? FolderId, string? LibraryId) target,
         CancellationToken cancellationToken)
     {
         if (!CanWrite || IsTrashView || IsUploading || paths.Count == 0)
@@ -1721,12 +1753,19 @@ public sealed class MyFilesViewModel : ObservableObject
             return;
         }
 
-        IsUploading = true;
+        var uploadCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        _uploadCancellationSource = uploadCancellation;
+        var uploadToken = uploadCancellation.Token;
         var failures = new List<string>();
+        var successfulUploads = 0;
+        var cancelled = false;
+        IsUploading = true;
+        UploadStatusText = null;
         try
         {
             for (var index = 0; index < paths.Count; index++)
             {
+                uploadToken.ThrowIfCancellationRequested();
                 var path = paths[index];
                 var label = Path.GetFileName(path.Trim());
                 UploadStatusText = paths.Count == 1
@@ -1734,7 +1773,12 @@ public sealed class MyFilesViewModel : ObservableObject
                     : $"Загрузка «{label}» ({index + 1}/{paths.Count})…";
                 try
                 {
-                    await UploadOneAsync(path, retentionDays, cancellationToken);
+                    await UploadOneAsync(path, retentionDays, target, uploadToken);
+                    successfulUploads++;
+                }
+                catch (OperationCanceledException) when (uploadToken.IsCancellationRequested)
+                {
+                    throw;
                 }
                 catch (Exception ex)
                 {
@@ -1747,20 +1791,52 @@ public sealed class MyFilesViewModel : ObservableObject
                 }
             }
 
-            await LoadAsync(cancellationToken);
-            BannerErrorText = failures.Count == 0
-                ? null
-                : $"Не удалось загрузить {NativeRuPlural.Count(failures.Count, "файл", "файла", "файлов")}: "
-                    + string.Join(" ", failures);
+            if (target.LibraryId is not null && successfulUploads > 0)
+            {
+                // Квота библиотеки расходуется на сервере: следующий диалог обязан
+                // получить свежий объект, а не закэшированный до загрузки.
+                _librariesLoaded = false;
+            }
+
+            await LoadAsync(uploadToken);
+            BannerErrorText = FormatUploadFailureSummary(failures);
+        }
+        catch (OperationCanceledException) when (uploadToken.IsCancellationRequested)
+        {
+            cancelled = true;
+            if (target.LibraryId is not null && successfulUploads > 0)
+            {
+                _librariesLoaded = false;
+            }
+
+            // Ошибки уже обработанных файлов остаются фактом, но незапущенные
+            // элементы batch не превращаются в фиктивную сводку ошибок.
+            BannerErrorText = FormatUploadFailureSummary(failures);
         }
         finally
         {
+            if (ReferenceEquals(_uploadCancellationSource, uploadCancellation))
+            {
+                _uploadCancellationSource = null;
+            }
+
+            uploadCancellation.Dispose();
             IsUploading = false;
-            UploadStatusText = null;
+            UploadStatusText = cancelled ? "Загрузка отменена" : null;
         }
     }
 
-    private async Task UploadOneAsync(string path, int retentionDays, CancellationToken cancellationToken)
+    private static string? FormatUploadFailureSummary(IReadOnlyCollection<string> failures) =>
+        failures.Count == 0
+            ? null
+            : $"Не удалось загрузить {NativeRuPlural.Count(failures.Count, "файл", "файла", "файлов")}: "
+                + string.Join(" ", failures);
+
+    private async Task UploadOneAsync(
+        string path,
+        int retentionDays,
+        (string? FolderId, string? LibraryId) target,
+        CancellationToken cancellationToken)
     {
         var fileName = Path.GetFileName(path.Trim());
         if (string.IsNullOrEmpty(fileName))
@@ -1795,8 +1871,8 @@ public sealed class MyFilesViewModel : ObservableObject
                 FileSize = size,
                 RetentionDays = retentionDays,
                 MimeType = GuessMimeType(fileName),
-                FolderId = _currentFolderId,
-                LibraryId = _currentLibraryId,
+                FolderId = target.FolderId,
+                LibraryId = target.LibraryId,
             },
             cancellationToken);
         var fileId = session.FileId;
@@ -1830,6 +1906,7 @@ public sealed class MyFilesViewModel : ObservableObject
         {
             foreach (var (offset, end) in BuildUploadTasks(session.Ranges, size, chunkSize))
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 var buffer = new byte[end - offset];
                 stream.Position = offset;
                 await ReadExactlyAsync(stream, buffer, cancellationToken);
@@ -2579,6 +2656,9 @@ public sealed class MyFilesViewModel : ObservableObject
 
     private void RaiseCommandStates()
     {
+        ((NativeAsyncCommand)SelectLocationCommand).RaiseCanExecuteChanged();
+        ((NativeAsyncCommand)GoUpCommand).RaiseCanExecuteChanged();
+        ((NativeAsyncCommand)GoToCrumbCommand).RaiseCanExecuteChanged();
         ((NativeAsyncCommand)BeginUploadCommand).RaiseCanExecuteChanged();
         ((NativeAsyncCommand)BeginNewFolderCommand).RaiseCanExecuteChanged();
         ((NativeAsyncCommand)BeginRenameCommand).RaiseCanExecuteChanged();
