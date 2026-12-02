@@ -257,9 +257,10 @@ export const secondaryColumnSx = (minWidth, display = 'block') => {
   return sx;
 };
 
-const _rowGridColumnsCache = [null, null];
-export const rowGridColumns = (isTrashView) => {
-  const cached = _rowGridColumnsCache[isTrashView ? 1 : 0];
+const _rowGridColumnsCache = new Map();
+export const rowGridColumns = (isTrashView, showExpiresColumn = true) => {
+  const cacheKey = `${isTrashView ? 1 : 0}:${showExpiresColumn ? 1 : 0}`;
+  const cached = _rowGridColumnsCache.get(cacheKey);
   if (cached) return cached;
   const columns = isTrashView
   ? {
@@ -282,11 +283,13 @@ export const rowGridColumns = (isTrashView) => {
     [`@container (min-width: ${ROW_COL_OWNER_MIN}px)`]: {
       gridTemplateColumns: '40px minmax(0,1fr) 140px 160px 96px 48px',
     },
-    [`@container (min-width: ${ROW_COL_EXPIRES_MIN}px)`]: {
-      gridTemplateColumns: '40px minmax(0,1fr) 140px 160px 96px 88px 48px',
-    },
+    ...(showExpiresColumn ? {
+      [`@container (min-width: ${ROW_COL_EXPIRES_MIN}px)`]: {
+        gridTemplateColumns: '40px minmax(0,1fr) 140px 160px 96px 88px 48px',
+      },
+    } : {}),
   };
-  _rowGridColumnsCache[isTrashView ? 1 : 0] = columns;
+  _rowGridColumnsCache.set(cacheKey, columns);
   return columns;
 };
 
@@ -314,6 +317,7 @@ function OwnerCell({ entry, currentUsername }) {
 export const FolderRow = memo(function FolderRow({
   folder,
   isTrashView,
+  showExpiresColumn = true,
   currentUsername,
   canWrite,
   canShare,
@@ -357,7 +361,7 @@ export const FolderRow = memo(function FolderRow({
         ...VIRTUALIZED_ROW_SX,
         position: 'relative',
         display: 'grid',
-        ...rowGridColumns(isTrashView),
+        ...rowGridColumns(isTrashView, showExpiresColumn),
         gap: 1,
         alignItems: 'center',
         px: 1,
@@ -428,7 +432,7 @@ export const FolderRow = memo(function FolderRow({
       <Typography variant="body2" color="text.secondary" sx={secondaryColumnSx(isTrashView ? ROW_COL_TRASH_RETENTION_MIN : ROW_COL_SIZE_MIN)}>
         {Number(folder.file_count || 0) > 0 ? `${folder.file_count} шт.` : '—'}
       </Typography>
-      {isTrashView ? null : <Box sx={secondaryColumnSx(ROW_COL_EXPIRES_MIN)} />}
+      {!isTrashView && showExpiresColumn ? <Box sx={secondaryColumnSx(ROW_COL_EXPIRES_MIN)} /> : null}
       <Box className="row-actions" sx={ROW_ACTIONS_SX}>
         {isTrashView ? (
           <>
@@ -551,6 +555,7 @@ export const FolderRow = memo(function FolderRow({
 export const FileRow = memo(function FileRow({
   item,
   isTrashView,
+  showExpiresColumn = true,
   currentUsername,
   canWrite,
   canShare,
@@ -608,7 +613,7 @@ export const FileRow = memo(function FileRow({
         ...VIRTUALIZED_ROW_SX,
         position: 'relative',
         display: 'grid',
-        ...rowGridColumns(isTrashView),
+        ...rowGridColumns(isTrashView, showExpiresColumn),
         gap: 1,
         alignItems: 'center',
         px: 1,
@@ -678,7 +683,7 @@ export const FileRow = memo(function FileRow({
       <Typography variant="body2" color="text.secondary" sx={secondaryColumnSx(isTrashView ? ROW_COL_TRASH_RETENTION_MIN : ROW_COL_SIZE_MIN)}>
         {formatFileSize(item.original_size_bytes)}
       </Typography>
-      {isTrashView ? null : (
+      {!isTrashView && showExpiresColumn ? (
         <Typography
           variant="caption"
           data-testid={`my-files-expires-cell-${item.id}`}
@@ -692,7 +697,7 @@ export const FileRow = memo(function FileRow({
         >
           {Number(item.retention_days) > 0 ? getRetentionRemainingText(item) : ''}
         </Typography>
-      )}
+      ) : null}
       <Box className="row-actions" sx={ROW_ACTIONS_SX}>
         {isTrashView ? (
           <>

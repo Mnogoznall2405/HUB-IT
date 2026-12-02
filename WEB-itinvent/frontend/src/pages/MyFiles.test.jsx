@@ -650,6 +650,65 @@ describe('MyFiles page', () => {
     await waitFor(() => expect(mockUploadFile).toHaveBeenCalledWith(expect.objectContaining({ file, libraryId: 'lib-1' })));
   });
 
+  it('hides the retention column and its cells in a library list', async () => {
+    mockListLibraries.mockResolvedValue({ items: [bookkeeping], can_manage: false });
+    mockListFiles.mockResolvedValue({
+      items: [{
+        ...readyFile,
+        id: 'lib-file',
+        original_file_name: 'balance.xlsx',
+        retention_days: 0,
+        expires_at: null,
+        my_role: 'edit',
+      }],
+      folders: [{ id: 'lib-folder', name: 'Архив', parent_id: null, file_count: 1 }],
+      library: { id: 'lib-1', name: 'Бухгалтерия', my_role: 'edit' },
+    });
+    renderPage('/?library=lib-1');
+
+    await screen.findByText('balance.xlsx');
+    expect(screen.queryByTestId('my-files-sort-expires')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('my-files-expires-cell-lib-file')).not.toBeInTheDocument();
+    // Only retention leaves the grid; the regular library columns remain.
+    expect(screen.getByTestId('my-files-sort-owner')).toBeInTheDocument();
+    expect(screen.getByTestId('my-files-sort-updated')).toBeInTheDocument();
+    expect(screen.getByTestId('my-files-sort-size')).toBeInTheDocument();
+  });
+
+  it('resets an expiry ordering when navigating into a library', async () => {
+    mockListLibraries.mockResolvedValue({ items: [bookkeeping], can_manage: false });
+    mockListFiles.mockImplementation(async ({ libraryId }) => (libraryId
+      ? {
+        items: [{ ...readyFile, id: 'lib-file', original_file_name: 'balance.xlsx', retention_days: 0, expires_at: null, my_role: 'edit' }],
+        folders: [],
+        library: { id: 'lib-1', name: 'Бухгалтерия', my_role: 'edit' },
+      }
+      : { items: [readyFile], folders: [], breadcrumbs: [], folder: null }));
+    renderPage();
+    await screen.findByText('report.txt');
+
+    fireEvent.click(screen.getByTestId('my-files-sort-expires'));
+    await waitFor(() => {
+      expect(mockListFiles.mock.calls.some(([params]) => params?.sort === 'expires')).toBe(true);
+    });
+
+    fireEvent.click(await screen.findByTestId('my-files-library-lib-1'));
+    await screen.findByText('balance.xlsx');
+
+    expect(screen.queryByTestId('my-files-sort-expires')).not.toBeInTheDocument();
+    const libraryCalls = mockListFiles.mock.calls
+      .map(([params]) => params)
+      .filter((params) => params?.libraryId === 'lib-1');
+    expect(libraryCalls.length).toBeGreaterThan(0);
+    expect(libraryCalls.every((params) => params.sort === 'name')).toBe(true);
+
+    fireEvent.click(screen.getByTestId('my-files-nav-drive'));
+    await screen.findByText('report.txt');
+    const lastParams = mockListFiles.mock.calls[mockListFiles.mock.calls.length - 1][0];
+    // The hidden library ordering must not resurrect when the user returns.
+    expect(lastParams).toEqual(expect.objectContaining({ sort: 'name' }));
+  });
+
   it('keeps a view-only library member from changing anything', async () => {
     mockListLibraries.mockResolvedValue({ items: [{ ...bookkeeping, my_role: 'view' }], can_manage: false });
     mockListFiles.mockResolvedValue({

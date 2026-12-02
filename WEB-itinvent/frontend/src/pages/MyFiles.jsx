@@ -197,6 +197,39 @@ const matchesExpiringSoon = (item, now = new Date()) => {
   return target <= now.getTime() + EXPIRING_SOON_WINDOW_MS;
 };
 
+// The admin design renders tonal (not solid) color chips. MUI's filled-color
+// interaction state would otherwise switch only the background to
+// warning.dark while the custom tonal foreground is the same warning.dark —
+// a 1:1 hover contrast. Keep the tonal pair theme-derived in every state.
+const getExpiringFilterChipSx = (theme, active) => {
+  if (!active) return { borderRadius: '8px' };
+  const warning = theme.palette.warning;
+  const isDark = theme.palette.mode === 'dark';
+  const toneColor = isDark ? warning.main : (warning.dark || warning.main);
+  return {
+    borderRadius: '8px',
+    color: toneColor,
+    backgroundColor: alpha(warning.main, isDark ? 0.18 : 0.12),
+    '&:hover, &.Mui-focusVisible, &:focus-visible': {
+      color: toneColor,
+      backgroundColor: alpha(warning.main, isDark ? 0.26 : 0.2),
+    },
+    '&:active': {
+      color: toneColor,
+      backgroundColor: alpha(warning.main, isDark ? 0.32 : 0.26),
+    },
+    '& .MuiChip-label': {
+      color: 'inherit',
+    },
+    '& .MuiChip-deleteIcon': {
+      color: alpha(toneColor, 0.78),
+      '&:hover, &:active': {
+        color: toneColor,
+      },
+    },
+  };
+};
+
 // Blank-document titles in the creation dialog; mirrors BLANK_DOCUMENTS on the backend.
 const CREATE_DOCUMENT_TITLES = {
   docx: 'Новый документ',
@@ -222,6 +255,9 @@ export default function MyFiles() {
   // A shared library ("Общие папки") is opened with ?library=<id>; its trash is ?view=trash&library=<id>.
   const libraryId = !isRecentView && !isFavoritesView && !isSharedView ? (searchParams.get('library') || null) : null;
   const isLibraryView = Boolean(libraryId);
+  // Retention is a personal-drive concept: library entries are permanent, so
+  // their list grid does not get the expiry column even on wide layouts.
+  const showExpiresColumn = !isTrashView && !isLibraryView;
   const [libraries, setLibraries] = useState([]);
   const [canManageLibraries, setCanManageLibraries] = useState(false);
   const [libraryDialog, setLibraryDialog] = useState({ open: false, library: null });
@@ -300,6 +336,18 @@ export default function MyFiles() {
   // is hidden). It must not silently empty the listing when the user navigates
   // into a library with the filter still on.
   const expiringActive = expiringFilter && !libraryId;
+  // The expiry sort is equally meaningless in a permanent library. Use the
+  // name ordering immediately (including the first render after navigation),
+  // then normalize the stored state so returning to the drive does not revive
+  // an invisible library-inapplicable ordering.
+  const expirySortInapplicable = isLibraryView && sortField === 'expires';
+  const effectiveSortField = expirySortInapplicable ? 'name' : sortField;
+  const effectiveSortDir = expirySortInapplicable ? 'asc' : sortDir;
+  useEffect(() => {
+    if (!isLibraryView || sortField !== 'expires') return;
+    setSortField('name');
+    setSortDir('asc');
+  }, [isLibraryView, sortField]);
   const [retentionDialog, setRetentionDialog] = useState({ open: false, files: [] });
   const [retentionBusy, setRetentionBusy] = useState(false);
   const [filterMenu, setFilterMenu] = useState({ kind: '', anchor: null });
@@ -400,7 +448,7 @@ export default function MyFiles() {
   // inputs that form the SWR cache key. While a navigation is in flight the
   // previous rows stay painted (delayed skeleton) but must not be acted on in
   // the new context: rowsStale marks them inert until fresh data applies.
-  const locationKey = `${authUserKey}|${isTrashView ? 'trash' : listView}|${libraryId || ''}|${currentFolderId || ''}|${debouncedSearchQuery}|${sortField}${sortDir}|${typeFilter}|${dateFilter}|${expiringActive ? 'exp1' : ''}`;
+  const locationKey = `${authUserKey}|${isTrashView ? 'trash' : listView}|${libraryId || ''}|${currentFolderId || ''}|${debouncedSearchQuery}|${effectiveSortField}${effectiveSortDir}|${typeFilter}|${dateFilter}|${expiringActive ? 'exp1' : ''}`;
   const [rowsKey, setRowsKey] = useState('');
   const rowsStale = rowsKey !== locationKey && (items.length > 0 || folders.length > 0);
   // Keyset pagination feeds the plain folder/library listing only: bounded
@@ -523,8 +571,8 @@ export default function MyFiles() {
           ...(paginatedView
             ? {
               limit: MY_FILES_PAGE_SIZE,
-              sort: sortField,
-              order: sortDir,
+              sort: effectiveSortField,
+              order: effectiveSortDir,
               typeFilter,
               dateFilter,
               tzOffset: new Date().getTimezoneOffset(),
@@ -609,7 +657,7 @@ export default function MyFiles() {
         setRefreshing(false);
       }
     }
-  }, [applyListingsPayload, beginLoad, currentFolderId, dateFilter, debouncedSearchQuery, expiringFilter, isSharedView, isTrashView, libraryId, listView, locationKey, notifyApiError, notifyWarning, paginatedView, setSearchParams, sortDir, sortField, typeFilter]);
+  }, [applyListingsPayload, beginLoad, currentFolderId, dateFilter, debouncedSearchQuery, expiringFilter, isSharedView, isTrashView, libraryId, listView, locationKey, notifyApiError, notifyWarning, paginatedView, setSearchParams, effectiveSortDir, effectiveSortField, typeFilter]);
 
   // Keyset page fetch: appends the next slice without re-entering loadData's
   // cache/etag flow. The dedupe-by-id merge tolerates rows that moved between
@@ -690,8 +738,8 @@ export default function MyFiles() {
         q: '',
         libraryId,
         limit: MY_FILES_PAGE_SIZE,
-        sort: sortField,
-        order: sortDir,
+        sort: effectiveSortField,
+        order: effectiveSortDir,
         typeFilter,
         dateFilter,
         tzOffset: new Date().getTimezoneOffset(),
@@ -747,7 +795,7 @@ export default function MyFiles() {
         setLoadingMore(false);
       }
     }
-  }, [applyListingsPayload, commitFetchedPage, currentFolderId, dateFilter, expiringFilter, libraryId, listView, locationKey, nextCursor, notifyApiError, paginatedView, rowsStale, schedulePendingPageFlush, sortDir, sortField, typeFilter]);
+  }, [applyListingsPayload, commitFetchedPage, currentFolderId, dateFilter, expiringFilter, libraryId, listView, locationKey, nextCursor, notifyApiError, paginatedView, rowsStale, schedulePendingPageFlush, effectiveSortDir, effectiveSortField, typeFilter]);
 
   // Infinite scroll: when the document end approaches, pull the next page —
   // the loaded window keeps virtualizing regardless of how many pages landed.
@@ -1731,8 +1779,8 @@ export default function MyFiles() {
         view: listView,
         q: '',
         libraryId,
-        sort: sortField,
-        order: sortDir,
+        sort: effectiveSortField,
+        order: effectiveSortDir,
         typeFilter,
         dateFilter,
         expiring: expiringActive,
@@ -1752,7 +1800,7 @@ export default function MyFiles() {
     } finally {
       setSelectAllBusy(false);
     }
-  }, [authUserKey, currentFolderId, dateFilter, expiringFilter, libraryId, listView, locationKey, notifyApiError, paginatedView, rowsStale, selectAllBusy, sortDir, sortField, typeFilter]);
+  }, [authUserKey, currentFolderId, dateFilter, expiringFilter, libraryId, listView, locationKey, notifyApiError, paginatedView, rowsStale, selectAllBusy, effectiveSortDir, effectiveSortField, typeFilter]);
 
   const clearSelection = useCallback(
     () => {
@@ -1798,18 +1846,18 @@ export default function MyFiles() {
 
   const compareRows = useCallback((a, b) => {
     let result = 0;
-    if (sortField === 'size') {
+    if (effectiveSortField === 'size') {
       result = Number(a.original_size_bytes || 0) - Number(b.original_size_bytes || 0);
-    } else if (sortField === 'updated') {
+    } else if (effectiveSortField === 'updated') {
       // ISO-8601 timestamps compare lexicographically — no collator needed.
       const aDate = String(a.updated_at || a.created_at || '');
       const bDate = String(b.updated_at || b.created_at || '');
       result = aDate < bDate ? -1 : aDate > bDate ? 1 : 0;
-    } else if (sortField === 'expires') {
+    } else if (effectiveSortField === 'expires') {
       const aDate = String(a.expires_at || '');
       const bDate = String(b.expires_at || '');
       result = aDate < bDate ? -1 : aDate > bDate ? 1 : 0;
-    } else if (sortField === 'owner') {
+    } else if (effectiveSortField === 'owner') {
       result = ROW_NAME_COLLATOR.compare(ownerLabel(a, currentUsername), ownerLabel(b, currentUsername));
     } else {
       result = ROW_NAME_COLLATOR.compare(
@@ -1817,8 +1865,8 @@ export default function MyFiles() {
         String(b.name || b.original_file_name || ''),
       );
     }
-    return sortDir === 'desc' ? -result : result;
-  }, [currentUsername, sortDir, sortField]);
+    return effectiveSortDir === 'desc' ? -result : result;
+  }, [currentUsername, effectiveSortDir, effectiveSortField]);
 
   const visibleFolders = useMemo(
     () => {
@@ -1875,13 +1923,14 @@ export default function MyFiles() {
     [visibleFolders, visibleItems],
   );
   const toggleSort = useCallback((field) => {
-    if (sortField === field) {
+    if (field === 'expires' && !showExpiresColumn) return;
+    if (effectiveSortField === field) {
       setSortDir((current) => (current === 'asc' ? 'desc' : 'asc'));
     } else {
       setSortField(field);
       setSortDir('asc');
     }
-  }, [sortField]);
+  }, [effectiveSortField, showExpiresColumn]);
 
   const allRowKeys = useMemo(
     () => [
@@ -2865,7 +2914,7 @@ export default function MyFiles() {
                         onClick={() => setExpiringFilter((current) => !current)}
                         onDelete={expiringFilter ? () => setExpiringFilter(false) : undefined}
                         deleteIcon={expiringFilter ? <ClearRoundedIcon /> : undefined}
-                        sx={{ borderRadius: '8px' }}
+                        sx={(chipTheme) => getExpiringFilterChipSx(chipTheme, expiringFilter)}
                         aria-label="Фильтр: скоро будут удалены"
                         aria-pressed={expiringFilter}
                       />
@@ -3133,7 +3182,7 @@ export default function MyFiles() {
               <Box
                 sx={{
                   display: 'grid',
-                  ...rowGridColumns(isTrashView),
+                  ...rowGridColumns(isTrashView, showExpiresColumn),
                   gap: 1,
                   alignItems: 'center',
                   px: 1,
@@ -3155,8 +3204,8 @@ export default function MyFiles() {
                   />
                 )}
                 <TableSortLabel
-                  active={sortField === 'name'}
-                  direction={sortField === 'name' ? sortDir : 'asc'}
+                  active={effectiveSortField === 'name'}
+                  direction={effectiveSortField === 'name' ? effectiveSortDir : 'asc'}
                   onClick={() => toggleSort('name')}
                   sx={{ fontSize: '0.75rem', fontWeight: 700, color: 'text.secondary' }}
                   data-testid="my-files-sort-name"
@@ -3165,8 +3214,8 @@ export default function MyFiles() {
                 </TableSortLabel>
                 {isTrashView ? null : (
                   <TableSortLabel
-                    active={sortField === 'owner'}
-                    direction={sortField === 'owner' ? sortDir : 'asc'}
+                    active={effectiveSortField === 'owner'}
+                    direction={effectiveSortField === 'owner' ? effectiveSortDir : 'asc'}
                     onClick={() => toggleSort('owner')}
                     sx={{ fontSize: '0.75rem', fontWeight: 700, color: 'text.secondary', ...secondaryColumnSx(ROW_COL_OWNER_MIN, 'flex') }}
                     data-testid="my-files-sort-owner"
@@ -3175,8 +3224,8 @@ export default function MyFiles() {
                   </TableSortLabel>
                 )}
                 <TableSortLabel
-                  active={sortField === 'updated'}
-                  direction={sortField === 'updated' ? sortDir : 'asc'}
+                  active={effectiveSortField === 'updated'}
+                  direction={effectiveSortField === 'updated' ? effectiveSortDir : 'asc'}
                   onClick={() => toggleSort('updated')}
                   sx={{ fontSize: '0.75rem', fontWeight: 700, color: 'text.secondary', ...secondaryColumnSx(isTrashView ? ROW_COL_TRASH_DATE_MIN : ROW_COL_UPDATED_MIN, 'flex') }}
                   data-testid="my-files-sort-updated"
@@ -3184,18 +3233,18 @@ export default function MyFiles() {
                   {isTrashView ? 'Удалён' : 'Изменён'}
                 </TableSortLabel>
                 <TableSortLabel
-                  active={sortField === 'size'}
-                  direction={sortField === 'size' ? sortDir : 'asc'}
+                  active={effectiveSortField === 'size'}
+                  direction={effectiveSortField === 'size' ? effectiveSortDir : 'asc'}
                   onClick={() => toggleSort('size')}
                   sx={{ fontSize: '0.75rem', fontWeight: 700, color: 'text.secondary', ...secondaryColumnSx(isTrashView ? ROW_COL_TRASH_RETENTION_MIN : ROW_COL_SIZE_MIN, 'flex') }}
                   data-testid="my-files-sort-size"
                 >
                   Размер
                 </TableSortLabel>
-                {isTrashView ? null : (
+                {showExpiresColumn ? (
                   <TableSortLabel
-                    active={sortField === 'expires'}
-                    direction={sortField === 'expires' ? sortDir : 'asc'}
+                    active={effectiveSortField === 'expires'}
+                    direction={effectiveSortField === 'expires' ? effectiveSortDir : 'asc'}
                     onClick={() => toggleSort('expires')}
                     sx={{ fontSize: '0.75rem', fontWeight: 700, color: 'text.secondary', whiteSpace: 'nowrap', ...secondaryColumnSx(ROW_COL_EXPIRES_MIN) }}
                     data-testid="my-files-sort-expires"
@@ -3203,7 +3252,7 @@ export default function MyFiles() {
                   >
                     Срок хранения
                   </TableSortLabel>
-                )}
+                ) : null}
                 <Box />
               </Box>
 
@@ -3265,6 +3314,7 @@ export default function MyFiles() {
                         key={`folder-${row.entry.id}`}
                         folder={row.entry}
                         isTrashView={isTrashView}
+                        showExpiresColumn={showExpiresColumn}
                         currentUsername={currentUsername}
                         canWrite={accessOfEntry(row.entry).canWrite}
                         canShare={accessOfEntry(row.entry).canShare}
@@ -3288,6 +3338,7 @@ export default function MyFiles() {
                         key={row.entry.id}
                         item={row.entry}
                         isTrashView={isTrashView}
+                        showExpiresColumn={showExpiresColumn}
                         currentUsername={currentUsername}
                         canWrite={accessOfEntry(row.entry).canWrite}
                         canShare={accessOfEntry(row.entry).canShare}
