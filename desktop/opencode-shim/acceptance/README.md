@@ -45,11 +45,17 @@ Evidence (tool events, token usage, replies) lands in the gitignored
 python desktop/opencode-shim/acceptance/verify-workspace-files.py qa-note.txt
 ```
 
-Memory of the whole process tree (Desktop, WebView2, bun, AgentTools) is sampled with:
+Memory and CPU of the Desktop process tree (Desktop, WebView2, Bun, AgentTools)
+are sampled with:
 
 ```
 powershell -File desktop/opencode-shim/acceptance/memory-sampler.ps1 -DesktopPid <pid>
 ```
+
+Use `-MaxSamples 3` for a bounded sanity check. `cpuCorePercent` is normalized
+to one logical core (100% = one core); `cpuTracked` counts processes observed
+in both samples. Short-lived children can be missed, so sampled CPU is a lower
+bound. Capture idle and active samples from the same QA instance.
 
 ## Evidence model
 
