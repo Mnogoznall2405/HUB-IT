@@ -121,6 +121,7 @@ public static class DocumentOcrPipeline
         var grants = new List<AppContainerReadOnlyGrant>();
         string? invocationDir = null;
         WorkerSlotLease? workerSlotLease = null;
+        Stream? diagCapture = null;
         try
         {
             // bounded cross-process queue: every workspace session spawns its own agent-tools
@@ -185,6 +186,14 @@ public static class DocumentOcrPipeline
                 args.Add("--structure-models");
                 args.Add(options.StructureModelsDir);
             }
+            if (options.WordlistsDir.Length > 0)
+            {
+                // explicit dictionary path: the worker verifies these bytes against the
+                // manifest before the respacer reads them; implicit fallback resolution
+                // would silently miss the grant boundary inside the container
+                args.Add("--wordlists");
+                args.Add(options.WordlistsDir);
+            }
             args.Add("--manifest");
             args.Add(manifestCopy);
 
@@ -211,15 +220,20 @@ public static class DocumentOcrPipeline
             // stdin is never used by the worker — close the input side immediately
             pipes.InputWriter.Dispose();
 
-            Stream? diagCapture = null;
+            // test-only diagnostic capture: requires BOTH the capture directory and the explicit
+            // test-mode flag. production never sets HUB_OCR_TEST_MODE, so document-derived worker
+            // output can never reach disk outside a controlled test harness. the bounded wrapper
+            // caps total persisted bytes so a runaway worker cannot fill the disk
+            diagCapture = null;
             var diagDir = Environment.GetEnvironmentVariable("HUB_OCR_DIAG_CAPTURE_DIR") ?? "";
-            if (diagDir.Length > 0 && Directory.Exists(diagDir))
+            var diagTestMode = string.Equals(Environment.GetEnvironmentVariable("HUB_OCR_TEST_MODE"), "1", StringComparison.Ordinal);
+            if (diagTestMode && diagDir.Length > 0 && Directory.Exists(diagDir))
             {
                 try
                 {
-                    diagCapture = new FileStream(
+                    diagCapture = new BoundedCaptureStream(new FileStream(
                         Path.Combine(diagDir, "ocr-worker-" + Guid.NewGuid().ToString("N") + ".log"),
-                        FileMode.CreateNew, FileAccess.Write, FileShare.Read, 4096, useAsync: true);
+                        FileMode.CreateNew, FileAccess.Write, FileShare.Read, 4096, useAsync: true));
                 }
                 catch (IOException) { /* diagnostics must never break the invocation */ }
             }
@@ -341,6 +355,7 @@ public static class DocumentOcrPipeline
             container?.Dispose();
 
             workerSlotLease?.Dispose();
+            try { diagCapture?.Dispose(); } catch { /* best effort */ }
         }
     }
 
@@ -369,6 +384,53 @@ public static class DocumentOcrPipeline
     // acquire/release correctly paired while preserving the crash semantics the design needs:
     // if the host process dies, the owner thread dies with it and the kernel abandons the mutex,
     // transferring ownership to the next waiter instead of leaking the slot
+    // caps persisted diagnostic bytes: writes beyond the budget are discarded so the
+    // capture file stays bounded regardless of worker output volume
+    private sealed class BoundedCaptureStream : Stream
+    {
+        private const long BudgetBytes = 64 * 1024;
+        private readonly Stream _inner;
+        private long _written;
+
+        public BoundedCaptureStream(Stream inner) => _inner = inner;
+
+        public override bool CanRead => false;
+        public override bool CanSeek => false;
+        public override bool CanWrite => true;
+        public override long Length => _written;
+        public override long Position { get => _written; set => throw new NotSupportedException(); }
+        public override void Flush() => _inner.Flush();
+        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+
+        public override void Write(byte[] buffer, int offset, int count)
+        {
+            var allowed = (int)Math.Min(count, Math.Max(0, BudgetBytes - _written));
+            if (allowed > 0)
+            {
+                _inner.Write(buffer, offset, allowed);
+                _written += allowed;
+            }
+        }
+
+        public override async Task WriteAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
+        {
+            var allowed = (int)Math.Min(count, Math.Max(0, BudgetBytes - _written));
+            if (allowed > 0)
+            {
+                await _inner.WriteAsync(buffer, offset, allowed, cancellationToken).ConfigureAwait(false);
+                _written += allowed;
+            }
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing) _inner.Dispose();
+            base.Dispose(disposing);
+        }
+    }
+
     private sealed class WorkerSlotLease : IDisposable
     {
         private readonly ManualResetEventSlim _releaseSignal = new(false);
