@@ -235,7 +235,8 @@ public sealed partial class DocumentToolService
                     try
                     {
                         var fullPath = _workspace.ResolveExistingFile(path, new HashSet<string>(StringComparer.OrdinalIgnoreCase) { ".pdf" }).FullPath;
-                        var ocrOutcomes = await DocumentOcrPipeline.RecognizePagesAsync(fullPath, ocrNeeded, _ocrOptions, cancellationToken);
+                        var invocation = await DocumentOcrPipeline.RecognizePagesAsync(fullPath, payload.Sha256, ocrNeeded, "fast", _ocrOptions, cancellationToken);
+                        var ocrOutcomes = invocation.Pages;
                         var ocrApplied = 0;
                         for (var i = 0; i < results.Count; i++)
                         {
@@ -260,6 +261,10 @@ public sealed partial class DocumentToolService
                         if (ocrApplied > 0)
                             warnings.Add($"ocr_applied: {ocrApplied} page(s) recognized by offline OCR; text is machine-recognized, verify critical values against the document.");
                         var ocrMissing = ocrNeeded.Count(n => !ocrOutcomes.ContainsKey(n));
+                        if (invocation.WorkerReportedPartial)
+                            warnings.Add("ocr_partial: the worker reported incomplete recognition; absent pages were not recognized.");
+                        foreach (var aggregateWarning in invocation.Warnings.Take(2))
+                            warnings.Add(aggregateWarning);
                         if (ocrMissing > 0)
                             warnings.Add($"ocr_incomplete: {ocrMissing} page(s) could not be recognized; partial result returned.");
                     }

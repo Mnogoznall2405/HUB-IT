@@ -60,14 +60,31 @@ public sealed record DocumentOcrOptions
             reason = "disabled";
             return false;
         }
-        if (WorkerPath.Length == 0 || !File.Exists(WorkerPath))
+        if (WorkerPath.Length == 0 || !Path.IsPathFullyQualified(WorkerPath) || !File.Exists(WorkerPath))
         {
             reason = "worker executable not found";
             return false;
         }
-        if (ModelsDir.Length == 0 || !Directory.Exists(ModelsDir))
+        if (!WorkerPath.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+        {
+            reason = "worker path is not an executable";
+            return false;
+        }
+        if (ModelsDir.Length == 0 || !Path.IsPathFullyQualified(ModelsDir) || !Directory.Exists(ModelsDir))
         {
             reason = "OCR model directory not found";
+            return false;
+        }
+        // the integrity manifest is mandatory for every backend — without it the worker has no
+        // trusted baseline and must not launch at all
+        if (ManifestPath.Length == 0 || !Path.IsPathFullyQualified(ManifestPath) || !File.Exists(ManifestPath))
+        {
+            reason = "integrity manifest not found";
+            return false;
+        }
+        if (TessdataDir.Length > 0 && !Directory.Exists(TessdataDir))
+        {
+            reason = "tessdata directory not found";
             return false;
         }
         reason = "";

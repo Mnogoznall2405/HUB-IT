@@ -1,6 +1,7 @@
-using System.Diagnostics;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using Hub.AgentIsolation;
 
 namespace Hub.AgentTools.Documents;
 
@@ -16,42 +17,110 @@ public sealed record OcrPageOutcome(
     IReadOnlyList<string> Warnings);
 
 /// <summary>
-/// Invokes the offline Hub.Documents.Worker as a bounded subprocess for pages whose text layer
-/// is missing or unusable. Security contract:
-/// - direct executable launch, never a shell, arguments are never string-interpolated into a command line;
-/// - stdin closed, stdout/stderr captured with hard caps;
-/// - timeout and cancellation both kill the whole process tree;
-/// - the worker validates its own inputs (integrity manifest, pixel/page budgets) — this layer
-///   treats worker output as untrusted data and re-applies the LLM-facing character budgets.
+/// Aggregate outcome of one isolated worker invocation. Pages absent from <see cref="Pages"/>
+/// were not recognized — error pages, empty results and unrequested output never count as success.
+/// </summary>
+public sealed record OcrInvocationResult(
+    IReadOnlyDictionary<int, OcrPageOutcome> Pages,
+    bool WorkerReportedPartial,
+    IReadOnlyList<string> Warnings);
+
+/// <summary>
+/// Invokes the offline Hub.Documents.Worker inside a per-invocation AppContainer through the
+/// existing Hub.AgentIsolation primitives. Security contract:
+/// - the worker never runs outside an AppContainer; if isolation cannot be established the
+///   invocation fails closed — there is no plain-subprocess fallback;
+/// - the container is created with no capabilities (no network), the runtime is a sealed
+///   read-execute copy, models are additive read-only grants revoked after use;
+/// - the input document is a hash-verified private copy inside the container workspace —
+///   the original path is never exposed to the worker, closing the verify/open TOCTOU race;
+/// - stdin closed, stdout drained without retention, stderr bounded by the pipe set;
+/// - timeout and cancellation cover the whole lifecycle and terminate the job object tree;
+/// - worker output is untrusted data: strictly typed parsing, duplicate/unknown/out-of-request
+///   rejection, size budgets enforced while streaming, LLM-facing warnings length-capped.
 /// </summary>
 public static class DocumentOcrPipeline
 {
-    private const int MaxStderrChars = 4_000;
     private const long MaxOutputFileBytes = 8L * 1024 * 1024;
     private const int MaxPagesPerInvocation = 20;
+    private const int MaxWarningChars = 200;
+    private const int MaxWarningsPerPage = 8;
+    private const int MaxPageTextChars = 100_000;
+    private const long JobMemoryLimitBytes = 2L * 1024 * 1024 * 1024;
 
-    public static async Task<IReadOnlyDictionary<int, OcrPageOutcome>> RecognizePagesAsync(
+    private static readonly IReadOnlySet<string> KnownMethods = new HashSet<string>(StringComparer.Ordinal)
+    {
+        "ocr",
+        "scan-regions-ocr",
+        "text-layer",
+        "skipped-pixel-limit",
+        "error",
+    };
+
+    public static async Task<OcrInvocationResult> RecognizePagesAsync(
         string pdfFullPath,
+        string expectedSha256,
         IReadOnlyCollection<int> pageNumbers,
+        string profile,
         DocumentOcrOptions options,
         CancellationToken cancellationToken)
     {
         if (pageNumbers.Count == 0)
-            return new Dictionary<int, OcrPageOutcome>();
+            return new OcrInvocationResult(new Dictionary<int, OcrPageOutcome>(), false, Array.Empty<string>());
         if (pageNumbers.Count > MaxPagesPerInvocation)
             throw new DocumentToolException($"OCR fallback is limited to {MaxPagesPerInvocation} pages per request.");
+        if (pageNumbers.Any(n => n <= 0))
+            throw new DocumentToolException("OCR page numbers must be positive.");
+        if (profile is not ("fast" or "structure" or "accurate"))
+            throw new DocumentToolException("Unknown OCR profile requested.");
+        if (!options.IsLaunchable(out var notLaunchable))
+            throw new DocumentToolException($"OCR worker is not launchable: {notLaunchable}");
 
-        var outDir = Path.Combine(Path.GetTempPath(), "hubdoc-ocr-" + Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(outDir);
-        var outPath = Path.Combine(outDir, "result.jsonl");
+        // the input document travels as a hash-verified private copy inside the container
+        // workspace: even if the original workspace file is swapped after verification, the
+        // worker reads exactly the bytes the host validated
+        var inputBytes = await File.ReadAllBytesAsync(pdfFullPath, cancellationToken).ConfigureAwait(false);
+        var actualHash = Convert.ToHexString(SHA256.HashData(inputBytes)).ToLowerInvariant();
+        if (!string.Equals(actualHash, expectedSha256, StringComparison.OrdinalIgnoreCase))
+            throw new DocumentToolException("Document changed between verification and OCR processing.");
+
+        AppContainerSession? container = null;
+        IsolatedProcessPipeSet? pipes = null;
+        IsolatedProcess? process = null;
+        var grants = new List<AppContainerReadOnlyGrant>();
+        string? invocationDir = null;
         try
         {
-            var pagesSpec = string.Join(",", pageNumbers.OrderBy(n => n));
+            container = AppContainerSession.Create();
+            invocationDir = Path.Combine(container.WorkspacePath, "ocr-inv");
+            Directory.CreateDirectory(invocationDir);
+            var inputPath = Path.Combine(invocationDir, "input.pdf");
+            await File.WriteAllBytesAsync(inputPath, inputBytes, cancellationToken).ConfigureAwait(false);
+            var outPath = Path.Combine(invocationDir, "result.jsonl");
+
+            var workerDir = Path.GetDirectoryName(Path.GetFullPath(options.WorkerPath))
+                ?? throw new DocumentToolException("OCR worker path has no parent directory.");
+            var runtime = container.SealRuntimeCopyReadExecute(workerDir);
+            var workerExeName = Path.GetFileName(options.WorkerPath);
+
+            foreach (var grantDir in GrantDirectories(options))
+                grants.Add(AppContainerReadOnlyGrant.Grant(container, grantDir));
+
+            // the manifest is small and security-critical: hand the worker a private copy
+            // inside the workspace rather than granting the original location
+            var manifestCopy = Path.Combine(invocationDir, "manifest.json");
+            File.Copy(options.ManifestPath, manifestCopy, overwrite: true);
+
+            var environment = container.CreateBaseEnvironment().ToDictionary(x => x.Key, x => x.Value, StringComparer.OrdinalIgnoreCase);
+            environment["HOME"] = container.WorkspacePath;
+            environment["USERPROFILE"] = container.WorkspacePath;
+            environment["DOTNET_CLI_TELEMETRY_OPTOUT"] = "1";
+
             var args = new List<string>
             {
-                "--pdf", pdfFullPath,
-                "--profile", "fast",
-                "--pages", pagesSpec,
+                "--pdf", inputPath,
+                "--profile", profile,
+                "--pages", string.Join(",", pageNumbers.OrderBy(n => n)),
                 "--models", options.ModelsDir,
                 "--out", outPath,
             };
@@ -60,108 +129,266 @@ public static class DocumentOcrPipeline
                 args.Add("--tessdata");
                 args.Add(options.TessdataDir);
             }
-            if (options.ManifestPath.Length > 0)
+            if (options.TessdataBestDir.Length > 0)
             {
-                args.Add("--manifest");
-                args.Add(options.ManifestPath);
+                args.Add("--tessdata-best");
+                args.Add(options.TessdataBestDir);
             }
+            args.Add("--manifest");
+            args.Add(manifestCopy);
 
-            var startInfo = new ProcessStartInfo
+            pipes = new IsolatedProcessPipeSet();
+            process = IsolatedProcess.Start(new IsolatedProcessLaunchOptions
             {
-                FileName = options.WorkerPath,
-                UseShellExecute = false,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                RedirectStandardInput = true,
-                CreateNoWindow = true,
-            };
-            foreach (var arg in args)
-                startInfo.ArgumentList.Add(arg);
+                Executable = runtime.GetExecutable(workerExeName),
+                Arguments = args,
+                WorkingDirectory = invocationDir,
+                EnvironmentVariables = environment,
+                Limits = new AgentIsolationLimits
+                {
+                    ActiveProcessLimit = 8,
+                    ProcessMemoryLimitBytes = JobMemoryLimitBytes,
+                    JobMemoryLimitBytes = JobMemoryLimitBytes,
+                    PerProcessUserTimeLimit = TimeSpan.FromMilliseconds(options.TimeoutMs + 30_000),
+                    PerJobUserTimeLimit = TimeSpan.FromMilliseconds(options.TimeoutMs + 30_000),
+                },
+                AppContainer = container,
+                StandardPipes = pipes,
+                AppContainerMode = AppContainerIsolationMode.Standard,
+            });
 
-            using var process = new Process { StartInfo = startInfo, EnableRaisingEvents = false };
-            var stderr = new StringBuilder();
-            try
-            {
-                process.Start();
-            }
-            catch (Exception exception)
-            {
-                throw new DocumentToolException("OCR worker could not be started.", exception);
-            }
-            process.StandardInput.Close();
+            // stdin is never used by the worker — close the input side immediately
+            pipes.InputWriter.Dispose();
 
             using var timeoutCts = new CancellationTokenSource(options.TimeoutMs);
             using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeoutCts.Token);
-            var stderrTask = ReadBoundedAsync(process.StandardError, stderr, MaxStderrChars);
+            var stdoutDrain = DrainWithoutRetentionAsync(pipes.OutputReader, linked.Token);
+
+            bool exited;
             try
             {
-                // drain stdout without buffering unbounded — the machine-readable result is the output file
-                var stdoutDrain = process.StandardOutput.ReadToEndAsync();
-                await process.WaitForExitAsync(linked.Token).ConfigureAwait(false);
-                await stdoutDrain.ConfigureAwait(false);
+                exited = await process.WaitForExitAsync(TimeSpan.FromMilliseconds(options.TimeoutMs), linked.Token).ConfigureAwait(false);
             }
             catch (OperationCanceledException)
             {
-                try { process.Kill(entireProcessTree: true); } catch { /* best effort */ }
+                TerminateQuietly(process);
                 if (cancellationToken.IsCancellationRequested)
                     throw;
                 throw new DocumentToolException("OCR worker timed out.");
             }
-            await stderrTask.ConfigureAwait(false);
+
+            if (!exited)
+            {
+                TerminateQuietly(process);
+                throw new DocumentToolException("OCR worker timed out.");
+            }
+
+            try { await stdoutDrain.ConfigureAwait(false); }
+            catch (OperationCanceledException) { /* drain racing the deadline — output already bounded by job kill */ }
+
+            var stderrForDiagnostics = pipes.GetErrorOutput() ?? "";
+            var debugDir = Environment.GetEnvironmentVariable("HUB_OCR_DEBUG_DIR");
+            if (!string.IsNullOrEmpty(debugDir) && stderrForDiagnostics.Length > 0)
+            {
+                try
+                {
+                    Directory.CreateDirectory(debugDir);
+                    File.WriteAllText(
+                        Path.Combine(debugDir, "ocr-worker-stderr-" + DateTimeOffset.UtcNow.ToString("HHmmss") + ".log"),
+                        stderrForDiagnostics[..Math.Min(4000, stderrForDiagnostics.Length)]);
+                }
+                catch { /* diagnostics must never break the pipeline */ }
+            }
 
             if (!File.Exists(outPath))
             {
-                var detail = stderr.Length > 0 ? ": " + stderr.ToString()[..Math.Min(200, stderr.Length)] : "";
-                throw new DocumentToolException($"OCR worker produced no result file (exit {process.ExitCode}){detail}");
+                // stderr travels only inside the inner exception for host-side diagnostics —
+                // the LLM-facing outer message stays generic and path-free
+                var stderrTail = pipes.GetErrorOutput() is { Length: > 0 } err ? err[..Math.Min(600, err.Length)] : "(empty)";
+                throw new DocumentToolException("OCR worker produced no result file.", new InvalidOperationException("worker stderr tail: " + stderrTail));
             }
 
-            var outcome = new Dictionary<int, OcrPageOutcome>();
-            var fileLength = new FileInfo(outPath).Length;
-            if (fileLength > MaxOutputFileBytes)
-                throw new DocumentToolException("OCR worker output exceeded the size budget.");
-
-            foreach (var line in await File.ReadAllLinesAsync(outPath, cancellationToken).ConfigureAwait(false))
+            if (!string.IsNullOrEmpty(debugDir) && File.Exists(outPath))
             {
-                if (line.Length == 0)
-                    continue;
-                using var json = JsonDocument.Parse(line);
-                var root = json.RootElement;
-                var page = root.TryGetProperty("page", out var pageEl) ? pageEl.GetInt32() : 0;
-                if (page <= 0 || !pageNumbers.Contains(page))
-                    continue;
-                var text = root.TryGetProperty("text", out var textEl) ? textEl.GetString() ?? "" : "";
-                var method = root.TryGetProperty("method", out var methodEl) ? methodEl.GetString() ?? "ocr" : "ocr";
-                var partial = root.TryGetProperty("partial", out var partialEl) && partialEl.ValueKind == JsonValueKind.True;
-                var warnings = new List<string>();
-                if (root.TryGetProperty("warnings", out var warnEl) && warnEl.ValueKind == JsonValueKind.Array)
+                try
                 {
-                    foreach (var w in warnEl.EnumerateArray())
-                    {
-                        var s = w.GetString();
-                        if (s != null && warnings.Count < 8)
-                            warnings.Add(s);
-                    }
+                    Directory.CreateDirectory(debugDir!);
+                    File.Copy(outPath, Path.Combine(debugDir!, "ocr-worker-out-" + DateTimeOffset.UtcNow.ToString("HHmmss") + ".jsonl"), overwrite: true);
                 }
-                outcome[page] = new OcrPageOutcome(page, text, method, partial, warnings);
+                catch { }
             }
-            return outcome;
+
+            return await ParseOutputAsync(outPath, pageNumbers, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception exception) when (exception is not DocumentToolException and not OperationCanceledException)
+        {
+            // internal detail (container names, paths, stderr) must not reach the model context —
+            // the caller-facing failure is deliberately generic
+            throw new DocumentToolException("OCR worker invocation failed.", exception);
         }
         finally
         {
-            try { Directory.Delete(outDir, recursive: true); } catch { /* temp cleanup best-effort */ }
+            if (process is not null && !process.HasExited)
+                TerminateQuietly(process);
+            process?.Dispose();
+            pipes?.Dispose();
+            foreach (var grant in grants)
+                grant.Dispose();
+            if (invocationDir is not null)
+            {
+                try { Directory.Delete(invocationDir, recursive: true); } catch { /* best effort */ }
+            }
+            container?.Dispose();
         }
     }
 
-    private static async Task ReadBoundedAsync(StreamReader reader, StringBuilder sink, int maxChars)
+    private static IEnumerable<string> GrantDirectories(DocumentOcrOptions options)
     {
-        var buffer = new char[1024];
-        int read;
-        while ((read = await reader.ReadAsync(buffer, 0, buffer.Length).ConfigureAwait(false)) > 0)
+        yield return options.ModelsDir;
+        if (options.TessdataDir.Length > 0)
+            yield return options.TessdataDir;
+        if (options.TessdataBestDir.Length > 0 && !string.Equals(options.TessdataBestDir, options.TessdataDir, StringComparison.OrdinalIgnoreCase))
+            yield return options.TessdataBestDir;
+        if (options.StructureModelsDir.Length > 0 && !string.Equals(options.StructureModelsDir, options.ModelsDir, StringComparison.OrdinalIgnoreCase))
+            yield return options.StructureModelsDir;
+    }
+
+    private static void TerminateQuietly(IsolatedProcess process)
+    {
+        try { process.Terminate(); } catch { /* best effort */ }
+    }
+
+    private static async Task DrainWithoutRetentionAsync(Stream stream, CancellationToken cancellationToken)
+    {
+        var buffer = new byte[4096];
+        try
         {
-            var remaining = maxChars - sink.Length;
-            if (remaining <= 0)
-                continue; // keep draining so the process never blocks on a full pipe
-            sink.Append(buffer, 0, Math.Min(read, remaining));
+            while (await stream.ReadAsync(buffer, cancellationToken).ConfigureAwait(false) > 0)
+            {
+                // progress output is deliberately discarded — it must never reach the model context
+            }
         }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            // pipe closed underneath the reader as the process died — not a cancellation of the operation
+        }
+    }
+
+    private static async Task<OcrInvocationResult> ParseOutputAsync(
+        string outPath,
+        IReadOnlyCollection<int> requestedPages,
+        CancellationToken cancellationToken)
+    {
+        var outcomes = new Dictionary<int, OcrPageOutcome>();
+        var aggregateWarnings = new List<string>();
+        var workerReportedPartial = false;
+        var rejected = 0;
+
+        await using var stream = new FileStream(outPath, FileMode.Open, FileAccess.Read, FileShare.Read);
+        using var reader = new StreamReader(stream, Encoding.UTF8);
+        long bytesSeen = 0;
+        string? line;
+        while ((line = await reader.ReadLineAsync(cancellationToken).ConfigureAwait(false)) is not null)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            bytesSeen += line.Length + 2;
+            if (bytesSeen > MaxOutputFileBytes)
+                throw new DocumentToolException("OCR worker output exceeded the size budget.");
+            if (line.Length == 0)
+                continue;
+
+            JsonDocument json;
+            try
+            {
+                json = JsonDocument.Parse(line);
+            }
+            catch (JsonException)
+            {
+                rejected++;
+                continue;
+            }
+
+            using (json)
+            {
+                var root = json.RootElement;
+                if (root.ValueKind != JsonValueKind.Object)
+                {
+                    rejected++;
+                    continue;
+                }
+
+                if (!root.TryGetProperty("page", out var pageEl) || pageEl.ValueKind != JsonValueKind.Number || !pageEl.TryGetInt32(out var page) || page <= 0)
+                {
+                    rejected++;
+                    continue;
+                }
+
+                if (!requestedPages.Contains(page) || outcomes.ContainsKey(page))
+                {
+                    // out-of-request or duplicated page: the worker contract is broken — reject strictly
+                    throw new DocumentToolException("OCR worker returned pages outside the request or duplicated pages.");
+                }
+
+                var method = "ocr";
+                if (root.TryGetProperty("method", out var methodEl))
+                {
+                    if (methodEl.ValueKind != JsonValueKind.String)
+                        throw new DocumentToolException("OCR worker output has malformed method entries.");
+                    method = methodEl.GetString() ?? "ocr";
+                }
+
+                if (!KnownMethods.Contains(method))
+                    throw new DocumentToolException("OCR worker returned an unknown page method.");
+
+                var text = "";
+                if (root.TryGetProperty("text", out var textEl))
+                {
+                    if (textEl.ValueKind != JsonValueKind.String)
+                        throw new DocumentToolException("OCR worker output has malformed text entries.");
+                    text = textEl.GetString() ?? "";
+                }
+
+                if (text.Length > MaxPageTextChars)
+                    text = text[..MaxPageTextChars];
+
+                var partial = root.TryGetProperty("partial", out var partialEl) && partialEl.ValueKind == JsonValueKind.True;
+                workerReportedPartial |= partial;
+
+                var pageWarnings = new List<string>();
+                if (root.TryGetProperty("warnings", out var warnEl))
+                {
+                    if (warnEl.ValueKind != JsonValueKind.Array)
+                        throw new DocumentToolException("OCR worker output has malformed warning entries.");
+                    foreach (var w in warnEl.EnumerateArray())
+                    {
+                        if (pageWarnings.Count >= MaxWarningsPerPage)
+                            break;
+                        if (w.ValueKind != JsonValueKind.String)
+                            continue;
+                        var s = w.GetString() ?? "";
+                        if (s.Length == 0)
+                            continue;
+                        pageWarnings.Add(s.Length > MaxWarningChars ? s[..MaxWarningChars] : s);
+                    }
+                }
+
+                // error pages and empty results are never successful recognitions — they are not
+                // merged downstream; the invocation is marked partial so nothing is silently lost
+                if (method == "error" || text.Trim().Length == 0)
+                {
+                    workerReportedPartial = true;
+                    continue;
+                }
+
+                outcomes[page] = new OcrPageOutcome(page, text, method, partial, pageWarnings);
+            }
+        }
+
+        if (rejected > 0)
+            aggregateWarnings.Add($"ocr_output_rejected_lines: {rejected}");
+        if (outcomes.Count < requestedPages.Count)
+            workerReportedPartial = true;
+
+        return new OcrInvocationResult(outcomes, workerReportedPartial, aggregateWarnings);
     }
 }
