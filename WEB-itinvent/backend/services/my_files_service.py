@@ -1824,6 +1824,8 @@ class MyFilesService:
                         AppMyFile.deleted_at.is_(None),
                         AppMyFile.original_file_name == safe_name,
                         AppMyFile.original_size_bytes == size,
+                        AppMyFile.retention_days == safe_days,
+                        AppMyFile.expires_at > now,
                         AppMyFile.updated_at > resume_cutoff,
                     )
                     if in_library:
@@ -2021,6 +2023,7 @@ class MyFilesService:
             "chunk_size_bytes": UPLOAD_CHUNK_SIZE_BYTES,
             "uploaded_bytes": uploaded_bytes,
             "file_size_bytes": expected_size,
+            "retention_days": int(row.retention_days),
             "ranges": ranges,
             "complete": uploaded_bytes == expected_size,
         }
@@ -2865,7 +2868,12 @@ class MyFilesService:
         safe_days: int,
         meta: MyFilesRequestMeta | None,
     ) -> dict[str, Any]:
-        with app_session(database_url) as session:
+        # Reservation and expiry extension must serialize the shared quota check,
+        # not just mutations of the same file. Match reservation lock order:
+        # global advisory lock first, then row lock. Scope 0 still acquires the
+        # global lock that every owner reservation acquires.
+        with self._reservation_lock, app_session(database_url) as session:
+            self._lock_reservation_locked(session, 0)
             row = session.get(AppMyFile, file_id, with_for_update=True)
             if row is None or row.deleted_at is not None or not self.may_act_locked(
                 session, actor_id, row.owner_user_id, need="edit"
@@ -2894,6 +2902,10 @@ class MyFilesService:
             old_retention = int(row.retention_days or 0)
             old_expires_iso = current_expiry.isoformat() if current_expiry is not None else ""
             new_expires = now + timedelta(days=FOREVER_EXPIRES_DAYS if safe_days == 0 else safe_days)
+            if (old_retention == 0 and safe_days != 0) or (
+                current_expiry is not None and new_expires < current_expiry
+            ):
+                return {"file_id": file_id, "ok": False, "error": "would_shorten"}
             row.retention_days = safe_days
             row.expires_at = new_expires
             row.updated_at = now

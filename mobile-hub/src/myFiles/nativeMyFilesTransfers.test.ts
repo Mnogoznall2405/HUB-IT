@@ -330,6 +330,7 @@ const uploadSession = (overrides: Record<string, unknown> = {}) => ({
   chunk_size_bytes: 8,
   uploaded_bytes: 0,
   file_size_bytes: 20,
+  retention_days: 7,
   complete: false,
   ...overrides,
 });
@@ -374,6 +375,16 @@ describe('resumable upload sessions', () => {
     expect(completeMyFileUploadSession).toHaveBeenCalledWith('sess-1', undefined);
     expect(progress.at(-1)?.progress).toBe(1);
     expect(readResumeMap()).toEqual({});
+  });
+
+  it('does not resume a reservation created with a different retention', async () => {
+    seedResumeMap({ 'report.pdf|20||123': { fileId: 'old-file', savedAt: Date.now() } });
+    jest.mocked(getMyFileUploadSession).mockResolvedValue(uploadSession({
+      file_id: 'old-file', retention_days: 1,
+    }));
+    await uploadNativeMyFile(pickedFile, 7, {});
+    expect(createMyFileUploadSession).toHaveBeenCalledWith(expect.objectContaining({ retentionDays: 7 }));
+    expect(jest.mocked(uploadMyFileChunk).mock.calls.every(([id]) => id !== 'old-file')).toBe(true);
   });
 
   it('resumes a matching unfinished session instead of reserving a new upload', async () => {

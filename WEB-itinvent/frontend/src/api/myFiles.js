@@ -54,7 +54,7 @@ const uploadResumeKey = (file, folderId) => [
 const resumeStorageKey = (account) => `${UPLOAD_RESUME_KEY}:${encodeURIComponent(account.userKey)}`;
 const sessionChangedError = () => Object.assign(new Error('Сессия изменилась. Повторите загрузку в своём аккаунте.'), { code: 'ERR_SESSION_CHANGED' });
 
-const findResumableSession = async ({ file, folderId, signal, account, assertCurrent }) => {
+const findResumableSession = async ({ file, folderId, retentionDays, signal, account, assertCurrent }) => {
   assertCurrent();
   const key = uploadResumeKey(file, folderId);
   const ownEntry = readUploadResumeMap(resumeStorageKey(account))[key];
@@ -68,6 +68,9 @@ const findResumableSession = async ({ file, folderId, signal, account, assertCur
     assertCurrent();
     if (Number(status?.file_size_bytes || 0) !== Number(file?.size || 0)) return null;
     if (String(status?.file_id || '') !== fileId) return null;
+    // A cached reservation may have been created under a different explicit term.
+    // Unknown or mismatched terms must go through a new authoritative reservation.
+    if (status?.retention_days !== retentionDays) return null;
     if (!ownEntry) {
       // The protected endpoint verifies ownership. Migrate only that entry;
       // unknown legacy entries may still belong to another account.
@@ -83,6 +86,7 @@ const findResumableSession = async ({ file, folderId, signal, account, assertCur
       file_id: fileId,
       chunk_size_bytes: status?.chunk_size_bytes,
       uploaded_bytes: status?.uploaded_bytes,
+      retention_days: status.retention_days,
       ranges: status?.ranges,
     };
   } catch {
@@ -497,6 +501,8 @@ export const myFilesAPI = {
   },
   uploadFile: async ({ file, retentionDays, folderId = null, libraryId = null, onUploadProgress, signal: outerSignal, parallelChunks = UPLOAD_PARALLEL_CHUNKS, accountSession = captureBrowserAccountSession() } = {}) => {
     if (!accountSession.isCurrent()) throw sessionChangedError();
+    const chosenRetention = normalizeRetentionDays(retentionDays);
+    if (chosenRetention === null) throw new Error('Выберите допустимый срок хранения файла');
     const accountController = new AbortController();
     const operationController = new AbortController();
     const signal = operationController.signal;
@@ -519,9 +525,12 @@ export const myFilesAPI = {
     let fileId = '';
     emitUploadProgress(onUploadProgress, 0, totalBytes);
     try {
-      const session = (await findResumableSession({ file, folderId: resumeScope, signal, account: accountSession, assertCurrent }))
-        || await createUploadSessionWithCapacityRetry({ file, retentionDays, folderId, libraryId, signal, assertCurrent });
+      const session = (await findResumableSession({ file, folderId: resumeScope, retentionDays: chosenRetention, signal, account: accountSession, assertCurrent }))
+        || await createUploadSessionWithCapacityRetry({ file, retentionDays: chosenRetention, folderId, libraryId, signal, assertCurrent });
       assertCurrent();
+      if (session?.retention_days !== chosenRetention) {
+        throw new Error('Сервер не подтвердил выбранный срок хранения. Обновите приложение и повторите загрузку.');
+      }
       fileId = String(session?.file_id || '').trim();
       const chunkSizeBytes = Number(session?.chunk_size_bytes || 0);
       if (!fileId || !Number.isFinite(chunkSizeBytes) || chunkSizeBytes <= 0) {

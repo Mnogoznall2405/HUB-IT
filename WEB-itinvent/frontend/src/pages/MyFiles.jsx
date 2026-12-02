@@ -1980,15 +1980,9 @@ export default function MyFiles() {
     && Number(file.retention_days || 0) > 0
   ), []);
 
-  // The retention dialog/backend accept a wider set: any owned non-library file,
-  // including forever-files (retention_days = 0) — switching forever back to a
-  // finite term is explicitly supported. Bulk selection uses this wider set so
-  // the capability stays reachable even though the context menu hides it.
-  const retentionUpdatable = useCallback((file) => Boolean(
-    file
-    && !file.shared_with_me
-    && !file.library_id
-  ), []);
+  // An extension must never shorten an existing deadline or convert a
+  // non-expiring file into an expiring one.
+  const retentionUpdatable = retentionExtendEligible;
 
   const retentionExtendCandidates = useMemo(
     () => selectedFiles.filter((file) => retentionUpdatable(file)),

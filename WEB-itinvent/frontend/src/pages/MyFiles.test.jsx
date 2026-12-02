@@ -1593,7 +1593,7 @@ describe('MyFiles page', () => {
     expect(screen.queryByTestId('file-action-extend-retention')).not.toBeInTheDocument();
   });
 
-  it('offers bulk retention extension for forever files (forever to term is supported)', async () => {
+  it('does not offer bulk retention extension for forever files', async () => {
     mockListFiles.mockResolvedValue({
       items: [{
         ...readyFile, id: 'forever-1', original_file_name: 'keep.bin', download_file_name: 'keep.bin', retention_days: 0, expires_at: null,
@@ -1605,14 +1605,8 @@ describe('MyFiles page', () => {
 
     fireEvent.click(screen.getByTestId('my-files-select-all'));
     expect(await screen.findByTestId('my-files-selection-bar')).toHaveTextContent('Выбрано: 1');
-    fireEvent.click(screen.getByTestId('my-files-bulk-retention'));
-
-    const dialog = await screen.findByRole('dialog');
-    expect(within(dialog).getByText(/сейчас хранится бессрочно/)).toBeInTheDocument();
-    fireEvent.click(within(dialog).getByTestId('my-files-retention-option-3'));
-    fireEvent.click(within(dialog).getByTestId('my-files-retention-confirm'));
-
-    await waitFor(() => expect(mockUpdateRetention).toHaveBeenCalledWith(['forever-1'], 3));
+    expect(screen.queryByTestId('my-files-bulk-retention')).not.toBeInTheDocument();
+    expect(mockUpdateRetention).not.toHaveBeenCalled();
   });
 
 });

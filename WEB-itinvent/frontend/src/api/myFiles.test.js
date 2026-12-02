@@ -31,13 +31,14 @@ describe('myFilesAPI', () => {
     mockPut.mockReset();
     mockDelete.mockReset();
     mockGet.mockResolvedValue({ data: { file_name: 'public.txt' } });
-    mockPost.mockImplementation((url) => Promise.resolve({
+    mockPost.mockImplementation((url, payload) => Promise.resolve({
       data: url.endsWith('/complete')
         ? { id: 'queued-file', status: 'queued' }
         : {
           file_id: 'reserved-file',
           chunk_size_bytes: 8,
           uploaded_bytes: 0,
+          retention_days: payload?.retention_days,
         },
     }));
     mockPut.mockImplementation((_url, chunk, options) => Promise.resolve({
@@ -88,14 +89,14 @@ describe('myFilesAPI', () => {
   it('recovers when a chunk was stored but its response was lost', async () => {
     const file = new File(['retry-safe'], 'retry.bin', { type: 'application/octet-stream' });
     mockPost.mockResolvedValueOnce({
-      data: { file_id: 'reserved-file', chunk_size_bytes: 16, uploaded_bytes: 0 },
+      data: { file_id: 'reserved-file', chunk_size_bytes: 16, uploaded_bytes: 0, retention_days: 7 },
     });
     mockPut.mockRejectedValueOnce(new Error('network response lost'));
     mockGet.mockResolvedValueOnce({
       data: { file_id: 'reserved-file', uploaded_bytes: file.size },
     });
 
-    await expect(myFilesAPI.uploadFile({ file })).resolves.toEqual({ id: 'queued-file', status: 'queued' });
+    await expect(myFilesAPI.uploadFile({ file, retentionDays: 7 })).resolves.toEqual({ id: 'queued-file', status: 'queued' });
 
     expect(mockGet).toHaveBeenCalledWith(
       '/my-files/upload-sessions/reserved-file',
@@ -108,7 +109,7 @@ describe('myFilesAPI', () => {
     vi.useFakeTimers();
     const file = new File(['fail-me'], 'fail.bin', { type: 'application/octet-stream' });
     mockPost.mockResolvedValueOnce({
-      data: { file_id: 'reserved-file', chunk_size_bytes: 16, uploaded_bytes: 0 },
+      data: { file_id: 'reserved-file', chunk_size_bytes: 16, uploaded_bytes: 0, retention_days: 7 },
     });
     const networkError = Object.assign(new Error('timeout of 300000ms exceeded'), {
       response: { status: 504, data: { detail: 'Gateway timeout while writing chunk' } },
@@ -117,7 +118,7 @@ describe('myFilesAPI', () => {
     mockGet.mockRejectedValue(new Error('session status unavailable'));
 
     try {
-      const pending = myFilesAPI.uploadFile({ file });
+      const pending = myFilesAPI.uploadFile({ file, retentionDays: 7 });
       const expectation = expect(pending).rejects.toBe(networkError);
       await vi.runAllTimersAsync();
       await expectation;
@@ -132,16 +133,36 @@ describe('myFilesAPI', () => {
     }
   });
 
+  it('rejects upload without an explicit term before any reservation or resume lookup', async () => {
+    const file = new File(['missing'], 'missing.bin');
+    await expect(myFilesAPI.uploadFile({ file })).rejects.toThrow('Выберите допустимый срок');
+    expect(mockGet).not.toHaveBeenCalled();
+    expect(mockPost).not.toHaveBeenCalled();
+  });
+
+  it('does not resume a cached reservation with a different retention', async () => {
+    const file = new File(['resume-me'], 'resume.bin');
+    window.localStorage.setItem('hubit-my-files-uploads:7', JSON.stringify({
+      [`resume.bin|${file.size}||${file.lastModified}`]: { fileId: 'old-file', savedAt: Date.now() },
+    }));
+    mockGet.mockResolvedValueOnce({
+      data: { file_id: 'old-file', chunk_size_bytes: 8, uploaded_bytes: 0, file_size_bytes: file.size, retention_days: 1 },
+    });
+    await myFilesAPI.uploadFile({ file, retentionDays: 7 });
+    expect(mockPost).toHaveBeenCalledWith('/my-files/upload-sessions', expect.objectContaining({ retention_days: 7 }), expect.anything());
+    expect(mockPut.mock.calls.every(([url]) => !url.includes('old-file'))).toBe(true);
+  });
+
   it('resumes a persisted session instead of creating a new one', async () => {
     const file = new File(['resume-me'], 'resume.bin', { type: 'application/octet-stream' });
     window.localStorage.setItem('hubit-my-files-uploads:7', JSON.stringify({
       [`resume.bin|${file.size}||${file.lastModified}`]: { fileId: 'reserved-file', savedAt: Date.now() },
     }));
     mockGet.mockResolvedValueOnce({
-      data: { file_id: 'reserved-file', chunk_size_bytes: 8, uploaded_bytes: 0, file_size_bytes: file.size },
+      data: { file_id: 'reserved-file', chunk_size_bytes: 8, uploaded_bytes: 0, file_size_bytes: file.size, retention_days: 7 },
     });
 
-    await expect(myFilesAPI.uploadFile({ file })).resolves.toEqual({ id: 'queued-file', status: 'queued' });
+    await expect(myFilesAPI.uploadFile({ file, retentionDays: 7 })).resolves.toEqual({ id: 'queued-file', status: 'queued' });
 
     expect(mockPost).not.toHaveBeenCalledWith('/my-files/upload-sessions', expect.anything(), expect.anything());
     expect(mockPut).toHaveBeenCalled();
@@ -151,14 +172,14 @@ describe('myFilesAPI', () => {
   it('does not retry permanent client errors while still aborting with the real reason', async () => {
     const file = new File(['fail-me'], 'fail.bin', { type: 'application/octet-stream' });
     mockPost.mockResolvedValueOnce({
-      data: { file_id: 'reserved-file', chunk_size_bytes: 16, uploaded_bytes: 0 },
+      data: { file_id: 'reserved-file', chunk_size_bytes: 16, uploaded_bytes: 0, retention_days: 7 },
     });
     const quotaError = Object.assign(new Error('Request failed with status code 413'), {
       response: { status: 413, data: { detail: 'Quota exceeded' } },
     });
     mockPut.mockRejectedValue(quotaError);
 
-    await expect(myFilesAPI.uploadFile({ file })).rejects.toBe(quotaError);
+    await expect(myFilesAPI.uploadFile({ file, retentionDays: 7 })).rejects.toBe(quotaError);
 
     expect(mockPut).toHaveBeenCalledTimes(1);
     expect(mockDelete).toHaveBeenCalledWith(
@@ -173,7 +194,7 @@ describe('myFilesAPI', () => {
   it('keeps at most four chunks in flight', async () => {
     const file = new File(['x'.repeat(80)], 'big.bin', { type: 'application/octet-stream' });
     mockPost.mockResolvedValueOnce({
-      data: { file_id: 'reserved-file', chunk_size_bytes: 8, uploaded_bytes: 0 },
+      data: { file_id: 'reserved-file', chunk_size_bytes: 8, uploaded_bytes: 0, retention_days: 7 },
     });
     let inFlight = 0;
     let maxInFlight = 0;
@@ -187,7 +208,7 @@ describe('myFilesAPI', () => {
       });
     }));
 
-    const pending = myFilesAPI.uploadFile({ file });
+    const pending = myFilesAPI.uploadFile({ file, retentionDays: 7 });
     for (let guard = 0; guard < 100 && (resolvers.length > 0 || mockPut.mock.calls.length < 10); guard += 1) {
       resolvers.splice(0).forEach((resolve) => resolve());
       await Promise.resolve();
@@ -207,7 +228,7 @@ describe('myFilesAPI', () => {
     vi.useFakeTimers();
     const file = new File(['fail-me'], 'fail.bin', { type: 'application/octet-stream' });
     mockPost.mockResolvedValueOnce({
-      data: { file_id: 'reserved-file', chunk_size_bytes: 16, uploaded_bytes: 0 },
+      data: { file_id: 'reserved-file', chunk_size_bytes: 16, uploaded_bytes: 0, retention_days: 7 },
     });
     const droppedBody = Object.assign(new Error('Request failed with status code 400'), {
       response: { status: 400, data: {} },
@@ -218,7 +239,7 @@ describe('myFilesAPI', () => {
     });
 
     try {
-      const pending = myFilesAPI.uploadFile({ file });
+      const pending = myFilesAPI.uploadFile({ file, retentionDays: 7 });
       const expectation = expect(pending).resolves.toEqual({ id: 'queued-file', status: 'queued' });
       await vi.runAllTimersAsync();
       await expectation;
@@ -233,7 +254,7 @@ describe('myFilesAPI', () => {
   it('does not retry a backend HTTP 400 that carries a detail', async () => {
     const file = new File(['fail-me'], 'fail.bin', { type: 'application/octet-stream' });
     mockPost.mockResolvedValueOnce({
-      data: { file_id: 'reserved-file', chunk_size_bytes: 16, uploaded_bytes: 0 },
+      data: { file_id: 'reserved-file', chunk_size_bytes: 16, uploaded_bytes: 0, retention_days: 7 },
     });
     const backendError = Object.assign(new Error('Request failed with status code 400'), {
       response: { status: 400, data: { detail: 'Upload chunk is empty' } },
@@ -243,7 +264,7 @@ describe('myFilesAPI', () => {
       data: { file_id: 'reserved-file', uploaded_bytes: 0, ranges: [] },
     });
 
-    await expect(myFilesAPI.uploadFile({ file })).rejects.toBe(backendError);
+    await expect(myFilesAPI.uploadFile({ file, retentionDays: 7 })).rejects.toBe(backendError);
 
     expect(mockPut).toHaveBeenCalledTimes(1);
     expect(mockDelete).toHaveBeenCalledWith(

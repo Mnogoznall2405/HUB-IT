@@ -34,6 +34,12 @@ export default function MyFilesRetentionDialog({ open, files, busy = false, onCl
   const single = list.length === 1 ? list[0] : null;
   const finiteSingle = single && Number(single.retention_days || 0) > 0;
   const currentExpiry = finiteSingle ? formatExpiryDateTime(single.expires_at) : '';
+  const latestExpiry = Math.max(0, ...list.map((file) => Date.parse(String(file.expires_at || '')) || 0));
+  const now = Date.now();
+  const disabledOptions = [1, 3, 7, 10, 30].filter((days) =>
+    list.some((file) => Number(file.retention_days) === 0)
+    || now + days * 86400000 < latestExpiry);
+  const canConfirm = retention !== null && !disabledOptions.includes(retention);
 
   return (
     <Dialog open={open} onClose={busy ? undefined : onClose} maxWidth="sm" fullWidth>
@@ -56,9 +62,13 @@ export default function MyFilesRetentionDialog({ open, files, busy = false, onCl
           <MyFilesRetentionPicker
             value={retention}
             onChange={setRetention}
+            disabledOptions={disabledOptions}
             expiryHintPrefix={list.length > 1 ? 'Файлы будут удалены' : 'Новая дата удаления'}
-            expiryHintSuffix="Публичные ссылки продолжат работать."
+            expiryHintSuffix="Действующие публичные ссылки сохранятся, если не были отозваны."
           />
+          {disabledOptions.length > 0 ? <Typography variant="caption" color="text.secondary">
+            Недоступные варианты сокращают текущий срок хранения.
+          </Typography> : null}
         </Stack>
       </DialogContent>
       <DialogActions>
@@ -66,7 +76,7 @@ export default function MyFilesRetentionDialog({ open, files, busy = false, onCl
         <Button
           variant="contained"
           data-testid="my-files-retention-confirm"
-          disabled={busy || retention === null}
+          disabled={busy || !canConfirm}
           onClick={() => onConfirm(Number(retention))}
         >
           {retention === null

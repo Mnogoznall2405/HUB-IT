@@ -266,6 +266,7 @@ class FakeMyFilesService:
             "chunk_size_bytes": 16 * 1024 * 1024,
             "uploaded_bytes": uploaded_bytes,
             "file_size_bytes": expected_size,
+            "retention_days": self.upload["retention_days"],
             "complete": uploaded_bytes == expected_size,
         }
 
@@ -553,6 +554,7 @@ def test_authenticated_chunked_upload_reserves_appends_and_completes(monkeypatch
 
     assert created.status_code == 201
     assert created.json()["uploaded_bytes"] == 0
+    assert created.json()["retention_days"] == 30
     assert first.status_code == 200
     assert first.json()["uploaded_bytes"] == 7
     assert second.json()["complete"] is True

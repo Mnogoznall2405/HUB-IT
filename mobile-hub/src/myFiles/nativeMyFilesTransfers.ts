@@ -195,6 +195,7 @@ async function findResumableUploadSession(
   key: string,
   expectedSize: number,
   folderId: string | null | undefined,
+  retentionDays: number,
   signal?: AbortSignal,
 ): Promise<{ kind: 'session'; session: MyFileUploadSession } | { kind: 'completed'; record: MyFileRecord } | null> {
   const entry = (await readUploadResumeMap())[key];
@@ -202,7 +203,7 @@ async function findResumableUploadSession(
   if (!fileId || Date.now() - Number(entry?.savedAt || 0) > UPLOAD_RESUME_MAX_AGE_MS) return null;
   try {
     const session = await getMyFileUploadSession(fileId, signal);
-    if (session.file_size_bytes !== expectedSize) return null;
+    if (session.file_size_bytes !== expectedSize || session.retention_days !== retentionDays) return null;
     return { kind: 'session', session };
   } catch (error) {
     if (signal?.aborted) throw error;
@@ -211,7 +212,7 @@ async function findResumableUploadSession(
     // Only a proven list hit counts as a duplicate — a failed lookup must
     // propagate instead of silently falling back to a new upload session.
     const record = await findCompletedUploadRecord(fileId, folderId, signal);
-    return record ? { kind: 'completed', record } : null;
+    return record && record.retention_days === retentionDays ? { kind: 'completed', record } : null;
   }
 }
 
@@ -387,7 +388,7 @@ export async function uploadNativeMyFile(
   let fileId = '';
   emitUploadProgress(options.onProgress, 0, actualSize);
   try {
-    const resumable = await findResumableUploadSession(resumeKey, actualSize, options.folderId, signal);
+    const resumable = await findResumableUploadSession(resumeKey, actualSize, options.folderId, selectedRetention, signal);
     if (resumable?.kind === 'completed') {
       // The earlier complete response was lost but the server committed the
       // upload — return its record instead of uploading the file a second time.
@@ -403,6 +404,9 @@ export async function uploadNativeMyFile(
       folderId: options.folderId || null,
       signal,
     });
+    if (session.retention_days !== selectedRetention) {
+      throw new Error('Сервер не подтвердил выбранный срок хранения. Обновите приложение и повторите загрузку.');
+    }
     fileId = session.file_id;
     await saveUploadResume(resumeKey, fileId);
     const chunkSizeBytes = Number(session.chunk_size_bytes || 0);

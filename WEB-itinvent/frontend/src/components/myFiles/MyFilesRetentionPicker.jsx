@@ -31,6 +31,7 @@ export default function MyFilesRetentionPicker({
   value,
   onChange,
   showExpiryHint = true,
+  disabledOptions = [],
   expiryHintPrefix = 'Файлы будут удалены',
   expiryHintSuffix = 'Публичные ссылки перестанут работать.',
 }) {
@@ -40,7 +41,7 @@ export default function MyFilesRetentionPicker({
         exclusive
         size="small"
         value={value}
-        onChange={(_event, next) => { if (next !== null) onChange(Number(next)); }}
+        onChange={(_event, next) => { if (next !== null && !disabledOptions.includes(Number(next))) onChange(Number(next)); }}
         data-testid="my-files-retention-picker"
         sx={{
           flexWrap: 'wrap',
@@ -56,6 +57,7 @@ export default function MyFilesRetentionPicker({
           <ToggleButton
             key={days}
             value={days}
+            disabled={disabledOptions.includes(days)}
             data-testid={`my-files-retention-option-${days}`}
             aria-label={formatRetentionDaysFull(days)}
           >

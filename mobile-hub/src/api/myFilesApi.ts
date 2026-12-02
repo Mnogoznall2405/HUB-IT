@@ -407,6 +407,7 @@ export type MyFileUploadSession = {
   chunk_size_bytes: number;
   uploaded_bytes: number;
   file_size_bytes: number;
+  retention_days?: number | null;
   complete: boolean;
 };
 
@@ -417,6 +418,7 @@ export function normalizeMyFileUploadSession(value: unknown): MyFileUploadSessio
     chunk_size_bytes: Math.max(0, asNumber(row.chunk_size_bytes)),
     uploaded_bytes: Math.max(0, asNumber(row.uploaded_bytes)),
     file_size_bytes: Math.max(0, asNumber(row.file_size_bytes)),
+    retention_days: typeof row.retention_days === 'number' ? row.retention_days : null,
     complete: asBoolean(row.complete),
   };
 }

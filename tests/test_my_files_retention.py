@@ -105,6 +105,37 @@ def test_extend_retention_forever(tmp_path):
     assert new_expiry > datetime.now(timezone.utc) + timedelta(days=36000)
 
 
+def test_extend_retention_never_shortens_existing_deadline(tmp_path):
+    service = _new_service(tmp_path)
+    actor = _user()
+    long_term = _ready_file(service, actor, "long.bin", 30)
+    forever = _ready_file(service, actor, "forever.bin", 0)
+    result = service.extend_files_retention(
+        actor=actor, file_ids=[long_term["id"], forever["id"]], retention_days=1
+    )
+    assert result["updated"] == 0
+    assert [item["error"] for item in result["results"]] == ["would_shorten", "would_shorten"]
+    with app_session(service._database_url_or_raise()) as session:
+        assert session.get(AppMyFile, long_term["id"]).retention_days == 30
+        assert session.get(AppMyFile, forever["id"]).retention_days == 0
+
+
+def test_upload_reservation_reuse_preserves_explicit_retention(tmp_path):
+    service = _new_service(tmp_path)
+    actor = _user()
+    def reserve(days):
+        return service.reserve_upload(
+            actor=actor, original_file_name="retry.bin", mime_type="application/octet-stream",
+            spool_path=service.new_spool_path("retry.bin"), expected_size_bytes=100,
+            retention_days=days, reuse_existing=True,
+        )
+    first = reserve(1)
+    second = reserve(7)
+    assert first["id"] != second["id"]
+    assert reserve(7)["id"] == second["id"]
+    assert service.get_upload_session(file_id=second["id"], user_id=actor.id)["retention_days"] == 7
+
+
 def test_extend_retention_rejects_invalid_days(tmp_path):
     service = _new_service(tmp_path)
     actor = _user()

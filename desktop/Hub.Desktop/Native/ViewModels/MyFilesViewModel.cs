@@ -387,7 +387,7 @@ public sealed class MyFilesViewModel : ObservableObject
                     RetentionDays = option.Days;
                 }
                 else if (parameter is string text && int.TryParse(text, out var days)
-                    && RetentionOptions.Any(option => option.Days == days))
+                    && RetentionOptions.Any(candidate => candidate.Days == days))
                 {
                     RetentionDays = days;
                 }

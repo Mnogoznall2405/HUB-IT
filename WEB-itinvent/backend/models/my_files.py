@@ -154,6 +154,7 @@ class MyFileUploadSessionResponse(BaseModel):
     chunk_size_bytes: int
     uploaded_bytes: int
     file_size_bytes: int
+    retention_days: int
     ranges: list[list[int]] = Field(default_factory=list)
     complete: bool = False
 
