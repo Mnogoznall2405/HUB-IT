@@ -37,7 +37,11 @@ public sealed record DocumentTableResult(
     double? Y = null,
     double? Width = null,
     double? Height = null,
-    int? ReadingOrder = null);
+    int? ReadingOrder = null,
+    // coordinate-space discriminator: pdf-points for vector tables, analysis-scale pixels
+    // for OCR-structure output; null for non-pdf formats. PageNumber is 1-based when known
+    string? CoordinateSpace = null,
+    int? PageNumber = null);
 
 public sealed record ExtractTablesResult(
     string Path,

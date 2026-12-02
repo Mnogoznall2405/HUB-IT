@@ -167,4 +167,72 @@ public sealed class DocumentExtractTablesPdfTests
         Assert.True(table.Truncated, "rows beyond maxRows must surface through the truncated flag");
     }
 
+    private static byte[] MixedPdfWithElectronicTableAndScanPage()
+    {
+        using var doc = new PdfSharpCore.Pdf.PdfDocument();
+        // page 1: electronic ruled table, same geometry as RuledTablePdf
+        var page1 = doc.AddPage();
+        page1.Size = PdfSharpCore.PageSize.A4;
+        using (var g = PdfSharpCore.Drawing.XGraphics.FromPdfPage(page1))
+        {
+            var font = new PdfSharpCore.Drawing.XFont("Arial", 10);
+            var pen = new PdfSharpCore.Drawing.XPen(PdfSharpCore.Drawing.XColors.Black, 1);
+            // 2 cols x 2 rows grid
+            for (var r = 0; r <= 2; r++) g.DrawLine(pen, 60, 100 + r * 30, 260, 100 + r * 30);
+            for (var c = 0; c <= 2; c++) g.DrawLine(pen, 60 + c * 100, 100, 60 + c * 100, 160);
+            g.DrawString("Name", font, PdfSharpCore.Drawing.XBrushes.Black, 70, 115);
+            g.DrawString("Qty", font, PdfSharpCore.Drawing.XBrushes.Black, 170, 115);
+            g.DrawString("Widget", font, PdfSharpCore.Drawing.XBrushes.Black, 70, 145);
+            g.DrawString("3", font, PdfSharpCore.Drawing.XBrushes.Black, 170, 145);
+        }
+        // page 2: scan-like — a filled rectangle and NO text layer at all
+        var page2 = doc.AddPage();
+        page2.Size = PdfSharpCore.PageSize.A4;
+        using (var g = PdfSharpCore.Drawing.XGraphics.FromPdfPage(page2))
+        {
+            g.DrawRectangle(PdfSharpCore.Drawing.XBrushes.Gray, 100, 100, 200, 100);
+        }
+        using var ms = new MemoryStream();
+        doc.Save(ms);
+        return ms.ToArray();
+    }
+
+    [Fact]
+    public async Task OcrFailurePreservesElectronicTablesWithWarning()
+    {
+        using var fixture = new TestWorkspace();
+        fixture.WriteFile("input/mixed.pdf", MixedPdfWithElectronicTableAndScanPage());
+        // OCR "enabled" but pointed at a worker that does not exist — the batch must fail,
+        // and the electronic table from page 1 must survive with a degradation warning
+        var service = ServiceWith(fixture.RootPath, new DocumentOcrOptions
+        {
+            Enabled = true,
+            WorkerPath = Path.Combine(fixture.RootPath, "nonexistent-worker", "Hub.Documents.Worker.exe"),
+            ModelsDir = Path.Combine(fixture.RootPath, "nonexistent-models")
+        });
+
+        var result = await service.ExtractTablesAsync("input/mixed.pdf");
+
+        var table = Assert.Single(result.Tables);
+        Assert.Contains("vector", table.Source, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal("Widget", table.Rows[1][0]);
+        Assert.Contains(result.Warnings, w => w.StartsWith("ocr_unavailable", StringComparison.Ordinal) || w.StartsWith("ocr_batch_failed", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task VectorTableCarriesCoordinateSpaceAndPageNumber()
+    {
+        using var fixture = new TestWorkspace();
+        fixture.WriteFile("input/invoice.pdf", RuledTablePdf());
+        var service = ServiceWith(fixture.RootPath);
+
+        var result = await service.ExtractTablesAsync("input/invoice.pdf");
+
+        var table = Assert.Single(result.Tables);
+        Assert.Equal("pdf-points", table.CoordinateSpace);
+        Assert.Equal(1, table.PageNumber);
+        Assert.NotNull(table.X);
+        Assert.NotNull(table.Width);
+    }
+
 }

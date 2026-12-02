@@ -471,7 +471,8 @@ public sealed partial class DocumentToolService
                             gridRows,
                             gridRows.Count,
                             truncatedGrid,
-                            grid.XPdf, grid.YPdf, grid.WPdf, grid.HPdf));
+                            grid.XPdf, grid.YPdf, grid.WPdf, grid.HPdf,
+                            null, "pdf-points", n));
                     }
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException)
@@ -524,6 +525,12 @@ public sealed partial class DocumentToolService
         for (var batchStart = 0; batchStart < scanPages.Count; batchStart += ScanBatchSize)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            if (budget.Truncated)
+            {
+                scanFailedPages += scanPages.Count - batchStart;
+                warnings.Add($"ocr_budget_exhausted: remaining {scanPages.Count - batchStart} scanned page(s) were not OCR-processed because the shared table budget is exhausted.");
+                break;
+            }
             var batch = scanPages.Skip(batchStart).Take(ScanBatchSize).ToList();
             OcrInvocationResult invocation;
             try
@@ -570,7 +577,8 @@ public sealed partial class DocumentToolService
                         rows,
                         rows.Count,
                         block.Rows.Count > maxRows || budgetCut,
-                        block.X, block.Y, block.Width, block.Height, block.Order));
+                        block.X, block.Y, block.Width, block.Height, block.Order,
+                        "analysis-pixels", pageNumber));
                 }
             }
         }
