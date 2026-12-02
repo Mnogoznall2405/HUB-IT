@@ -52,18 +52,18 @@ public partial class MyFilesView : UserControl
             MessageBoxImage.Warning) == MessageBoxResult.Yes;
     }
 
-    /// <summary>Кнопка «Хранить: … ▾» — меню сроков хранения (паттерн фильтров адресной книги).</summary>
-    private void RetentionMenuButton_Click(object sender, RoutedEventArgs e)
+    /// <summary>Escape закрывает overlay загрузки независимо от того, где фокус.</summary>
+    private void Root_PreviewKeyDown(object sender, KeyEventArgs e)
     {
-        if (sender is not Button { ContextMenu: { } menu } button
-            || DataContext is not MyFilesViewModel viewModel)
+        if (e.Key != System.Windows.Input.Key.Escape
+            || DataContext is not MyFilesViewModel viewModel
+            || viewModel.UploadDialog is null)
         {
             return;
         }
 
-        menu.PlacementTarget = button;
-        menu.ItemsSource = viewModel.RetentionOptions;
-        menu.IsOpen = true;
+        viewModel.UploadDialog.CloseCommand.Execute(null);
+        e.Handled = true;
     }
 
     /// <summary>Enter — подтвердить имя, Esc — отменить редактирование.</summary>

@@ -6462,13 +6462,26 @@ public class FakeHubApiClient : IHubApiClient
         }
 
         MyFilesUploadSessionRequests.Add(request);
-        var session = MyFilesUploadSession ?? new HubMyFileUploadSession
+        var template = MyFilesUploadSession ?? new HubMyFileUploadSession
         {
             FileId = "my-upload-" + MyFilesUploadSessionRequests.Count,
             ChunkSizeBytes = MyFilesUploadChunkSize,
             FileSizeBytes = request.FileSize,
             Ranges = [],
         };
+        // Эхо retention_days: явно заданное в шаблоне значение сохраняется
+        // (так тест hard-fail получает mismatch), иначе отражаем запрос — как backend.
+        var session = template.RetentionDays is null
+            ? new HubMyFileUploadSession
+            {
+                FileId = template.FileId,
+                ChunkSizeBytes = template.ChunkSizeBytes,
+                UploadedBytes = template.UploadedBytes,
+                FileSizeBytes = template.FileSizeBytes,
+                RetentionDays = request.RetentionDays,
+                Ranges = template.Ranges,
+            }
+            : template;
         return Task.FromResult(session);
     }
 

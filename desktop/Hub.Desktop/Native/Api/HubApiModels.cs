@@ -3239,7 +3239,8 @@ public sealed record HubMyFileUploadSessionCreate
 {
     [JsonPropertyName("file_name")] public string FileName { get; init; } = string.Empty;
     [JsonPropertyName("file_size")] public long FileSize { get; init; }
-    [JsonPropertyName("retention_days")] public int RetentionDays { get; init; } = 1;
+    /// <summary>Обязательный явный срок: сервер больше не принимает скрытый клиентский дефолт.</summary>
+    [JsonPropertyName("retention_days")] public required int RetentionDays { get; init; }
     [JsonPropertyName("mime_type")] public string? MimeType { get; init; }
     [JsonPropertyName("folder_id")] public string? FolderId { get; init; }
     [JsonPropertyName("library_id")] public string? LibraryId { get; init; }
@@ -3255,6 +3256,8 @@ public sealed record HubMyFileUploadSession
     [JsonPropertyName("chunk_size_bytes")] public int ChunkSizeBytes { get; init; }
     [JsonPropertyName("uploaded_bytes")] public long UploadedBytes { get; init; }
     [JsonPropertyName("file_size_bytes")] public long FileSizeBytes { get; init; }
+    /// <summary>Эхо выбранного срока; null у старого backend — fail-closed перед чанками.</summary>
+    [JsonPropertyName("retention_days")] public int? RetentionDays { get; init; }
     [JsonPropertyName("ranges")] public IReadOnlyList<long[]>? Ranges { get; init; }
     [JsonPropertyName("complete")] public bool Complete { get; init; }
 }

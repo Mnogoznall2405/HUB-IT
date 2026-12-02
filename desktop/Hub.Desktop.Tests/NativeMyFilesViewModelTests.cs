@@ -30,7 +30,9 @@ public sealed class NativeMyFilesViewModelTests
         string id,
         string name,
         long size = 128,
-        string status = "ready") =>
+        string status = "ready",
+        int retentionDays = 0,
+        DateTimeOffset? expiresAt = null) =>
         new()
         {
             Id = id,
@@ -39,6 +41,8 @@ public sealed class NativeMyFilesViewModelTests
             Status = status,
             MimeType = "application/octet-stream",
             CreatedAt = new DateTimeOffset(2026, 2, 1, 10, 0, 0, TimeSpan.Zero),
+            RetentionDays = retentionDays,
+            ExpiresAt = expiresAt,
         };
 
     private static HubMyFileListPage Page(
@@ -270,16 +274,24 @@ public sealed class NativeMyFilesViewModelTests
         model.OpenUploadStream = _ => new MemoryStream(bytes, writable: false);
         model.DelayAsync = (_, _) => Task.CompletedTask;
 
-        Assert.Null(model.RetentionDays);
-        Assert.False(model.UploadCommand.CanExecute(null));
-        await ((NativeAsyncCommand)model.UploadCommand).ExecuteAsync(null);
-        Assert.Empty(api.MyFilesUploadSessionRequests);
-
-        model.SelectRetentionCommand.Execute("7");
         Assert.True(model.UploadCommand.CanExecute(null));
         await ((NativeAsyncCommand)model.UploadCommand).ExecuteAsync(null);
-        Assert.Null(model.RetentionDays);
-        Assert.False(model.UploadCommand.CanExecute(null));
+
+        // Picker открыл staging-диалог: загрузка не стартует, пока не выбран срок.
+        var dialog = model.UploadDialog;
+        Assert.NotNull(dialog);
+        Assert.Empty(api.MyFilesUploadSessionRequests);
+        var candidate = Assert.Single(dialog.Files);
+        Assert.Equal("новый.bin", candidate.Name);
+        Assert.False(dialog.SubmitCommand.CanExecute(null));
+        Assert.Equal("Загрузить", dialog.SubmitText);
+        Assert.Null(dialog.RetentionDays);
+
+        dialog.RetentionDays = 7;
+        Assert.True(dialog.SubmitCommand.CanExecute(null));
+        Assert.Equal("Загрузить 1 файл на 7 дней", dialog.SubmitText);
+        await ((NativeAsyncCommand)dialog.SubmitCommand).ExecuteAsync(null);
+        Assert.Null(model.UploadDialog); // диалог закрыт при подтверждении
 
         var request = Assert.Single(api.MyFilesUploadSessionRequests);
         Assert.Equal("новый.bin", request.FileName);
@@ -302,17 +314,40 @@ public sealed class NativeMyFilesViewModelTests
     }
 
     [Fact]
-    public async Task CancelledFilePickerConsumesRetentionChoice()
+    public async Task CancelledFilePickerDoesNotOpenDialog()
     {
         var api = new FakeHubApiClient();
         var model = new MyFilesViewModel(api);
         model.FilePicker = () => [];
-        model.SelectRetentionCommand.Execute("1");
-        Assert.True(model.UploadCommand.CanExecute(null));
+
         await ((NativeAsyncCommand)model.UploadCommand).ExecuteAsync(null);
+
+        // Отмена picker — диалог даже не появляется, выбора срока ещё не существует.
+        Assert.Null(model.UploadDialog);
         Assert.Empty(api.MyFilesUploadSessionRequests);
-        Assert.Null(model.RetentionDays);
-        Assert.False(model.UploadCommand.CanExecute(null));
+    }
+
+    [Fact]
+    public async Task ReopeningDialogResetsStagingAndRetention()
+    {
+        var api = new FakeHubApiClient();
+        var model = new MyFilesViewModel(api);
+        model.FilePicker = () => ["one.bin"];
+
+        await ((NativeAsyncCommand)model.UploadCommand).ExecuteAsync(null);
+        var first = model.UploadDialog;
+        Assert.NotNull(first);
+        first.RetentionDays = 3;
+        first.CloseCommand.Execute(null);
+        Assert.Null(model.UploadDialog);
+
+        await ((NativeAsyncCommand)model.UploadCommand).ExecuteAsync(null);
+        var second = model.UploadDialog;
+        Assert.NotNull(second);
+        Assert.NotSame(first, second);
+        Assert.Null(second.RetentionDays);
+        Assert.False(second.SubmitCommand.CanExecute(null));
+        Assert.All(second.RetentionOptions, option => Assert.False(option.IsSelected));
     }
 
     [Fact]
@@ -342,6 +377,16 @@ public sealed class NativeMyFilesViewModelTests
 
         await ((NativeAsyncCommand)model.UploadCommand).ExecuteAsync(null);
 
+        // В библиотеке сегменты скрыты, submit активен сразу, срок всегда 0.
+        var dialog = model.UploadDialog;
+        Assert.NotNull(dialog);
+        Assert.True(dialog.IsLibrary);
+        Assert.False(dialog.AreRetentionOptionsVisible);
+        Assert.True(dialog.HasLibraryNotice);
+        Assert.True(dialog.SubmitCommand.CanExecute(null));
+        Assert.Equal("Загрузить 1 файл навсегда", dialog.SubmitText);
+        await ((NativeAsyncCommand)dialog.SubmitCommand).ExecuteAsync(null);
+
         var request = Assert.Single(api.MyFilesUploadSessionRequests);
         Assert.Equal("f9", request.FolderId);
         Assert.Equal("lib-1", request.LibraryId);
@@ -367,8 +412,11 @@ public sealed class NativeMyFilesViewModelTests
             return Task.CompletedTask;
         };
 
-        model.SelectRetentionCommand.Execute("1");
         await ((NativeAsyncCommand)model.UploadCommand).ExecuteAsync(null);
+        var dialog = model.UploadDialog;
+        Assert.NotNull(dialog);
+        dialog.RetentionDays = 1;
+        await ((NativeAsyncCommand)dialog.SubmitCommand).ExecuteAsync(null);
 
         Assert.Equal(1, delays); // одна повторная попытка после паузы
         Assert.Equal(2, api.MyFilesUploadChunkCalls); // обе попытки одного чанка
@@ -390,6 +438,188 @@ public sealed class NativeMyFilesViewModelTests
         var gap = MyFilesViewModel.BuildUploadTasks(
             [[4, 8]], totalBytes: 12, chunkSizeBytes: 4);
         Assert.Equal([(0L, 4L), (8L, 12L)], gap);
+    }
+
+    [Fact]
+    public async Task RetentionEchoMismatchFailsBeforeChunksAndCancelsSession()
+    {
+        var api = new FakeHubApiClient
+        {
+            MyFilesUploadChunkSize = 4,
+            // Эхо не совпадает с запрошенным сроком — fail-closed.
+            MyFilesUploadSession = new HubMyFileUploadSession
+            {
+                FileId = "my-upload-x",
+                ChunkSizeBytes = 4,
+                FileSizeBytes = 5,
+                RetentionDays = 3,
+                Ranges = [],
+            },
+        };
+        var model = new MyFilesViewModel(api);
+        model.FilePicker = () => ["a.bin"];
+        model.OpenUploadStream = _ => new MemoryStream([1, 2, 3, 4, 5]);
+        model.DelayAsync = (_, _) => Task.CompletedTask;
+
+        await ((NativeAsyncCommand)model.UploadCommand).ExecuteAsync(null);
+        var dialog = model.UploadDialog;
+        Assert.NotNull(dialog);
+        dialog.RetentionDays = 7;
+        await ((NativeAsyncCommand)dialog.SubmitCommand).ExecuteAsync(null);
+
+        Assert.Empty(api.MyFilesUploadedChunks); // чанки не ушли
+        Assert.Empty(api.MyFilesCompletedSessions);
+        Assert.Single(api.MyFilesCancelledSessions); // висячая сессия отменена
+        Assert.True(model.HasBannerError);
+        Assert.Contains("не подтвердил выбранный срок", model.BannerErrorText);
+        Assert.False(model.IsUploading);
+    }
+
+    [Fact]
+    public async Task FailingFileDoesNotStopBatchAndSummaryGoesToBanner()
+    {
+        var api = new FakeHubApiClient { MyFilesUploadChunkSize = 1024 };
+        var model = new MyFilesViewModel(api);
+        model.FilePicker = () => ["bad.bin", "good.bin"];
+        model.OpenUploadStream = path => path.Contains("bad", StringComparison.Ordinal)
+            ? throw new IOException("disk gone")
+            : new MemoryStream([1, 2, 3]);
+        model.DelayAsync = (_, _) => Task.CompletedTask;
+
+        await ((NativeAsyncCommand)model.UploadCommand).ExecuteAsync(null);
+        var dialog = model.UploadDialog;
+        Assert.NotNull(dialog);
+        dialog.RetentionDays = 3;
+        await ((NativeAsyncCommand)dialog.SubmitCommand).ExecuteAsync(null);
+
+        // Второй файл доехал несмотря на падение первого (у него сессия даже
+        // не создавалась — файл не открылся с диска).
+        Assert.Single(api.MyFilesCompletedSessions);
+        Assert.Single(api.MyFilesUploadSessionRequests);
+        Assert.True(model.HasBannerError);
+        Assert.Contains("Не удалось загрузить 1 файл", model.BannerErrorText);
+        Assert.Contains("bad.bin", model.BannerErrorText);
+        Assert.False(model.IsUploading);
+    }
+
+    // ---- Плюрализация и подписи диалога ----
+
+    [Theory]
+    [InlineData(1, "1 файл")]
+    [InlineData(2, "2 файла")]
+    [InlineData(3, "3 файла")]
+    [InlineData(4, "4 файла")]
+    [InlineData(5, "5 файлов")]
+    [InlineData(11, "11 файлов")]
+    [InlineData(12, "12 файлов")]
+    [InlineData(14, "14 файлов")]
+    [InlineData(21, "21 файл")]
+    [InlineData(111, "111 файлов")]
+    [InlineData(122, "122 файла")]
+    public void FileCountPluralizationFollowsRussianRules(int count, string expected) =>
+        Assert.Equal(expected, MyFilesUploadDialogViewModel.FormatCountRu(count));
+
+    [Theory]
+    [InlineData(1, "1 день")]
+    [InlineData(3, "3 дня")]
+    [InlineData(7, "7 дней")]
+    [InlineData(11, "11 дней")]
+    [InlineData(30, "30 дней")]
+    [InlineData(0, "Навсегда")]
+    public void DaysPluralizationFollowsRussianRules(int days, string expected) =>
+        Assert.Equal(expected, MyFilesUploadDialogViewModel.FormatDaysRu(days));
+
+    [Fact]
+    public void DialogStagingSupportsRemoveAndDedupesPaths()
+    {
+        var picks = new Queue<IReadOnlyList<string>>([["b.bin", "c.bin"]]);
+        long SizeOf(string path) => path.Contains('b') ? 2048 : 512;
+        var dialog = new MyFilesUploadDialogViewModel(
+            ["a.bin", "a.bin", "A.BIN"],
+            addFilesPicker: () => picks.Count > 0 ? picks.Dequeue() : [],
+            fileSizeProvider: SizeOf);
+
+        Assert.Single(dialog.Files); // «a.bin»/«A.BIN» — один файл без учёта регистра
+        Assert.Equal("2 КБ", dialog.Files[0].SizeText);
+        Assert.False(dialog.SubmitCommand.CanExecute(null)); // срок не выбран
+
+        dialog.AddFilesCommand.Execute(null);
+        Assert.Equal(3, dialog.Files.Count);
+
+        dialog.RemoveFileCommand.Execute(dialog.Files[0]);
+        Assert.Equal(2, dialog.Files.Count);
+        Assert.Equal("Загрузить", dialog.SubmitText);
+
+        dialog.RetentionDays = 0;
+        Assert.Equal("Загрузить 2 файла навсегда", dialog.SubmitText);
+        Assert.True(dialog.SubmitCommand.CanExecute(null));
+    }
+
+    [Fact]
+    public void ExpiryHintIsErrorOnlyForSingleDayAndMatchesWebCopy()
+    {
+        var dialog = new MyFilesUploadDialogViewModel(["a.bin"], fileSizeProvider: _ => 1);
+        Assert.False(dialog.HasExpiryHint);
+
+        dialog.RetentionDays = 1;
+        Assert.True(dialog.IsExpiryHintError);
+        Assert.Contains("Публичные ссылки перестанут работать", dialog.ExpiryHintText);
+
+        dialog.RetentionDays = 7;
+        Assert.False(dialog.IsExpiryHintError);
+        Assert.Contains("Файлы будут удалены", dialog.ExpiryHintText);
+
+        dialog.RetentionDays = 0;
+        Assert.False(dialog.IsExpiryHintError);
+        Assert.Contains("не будут удаляться автоматически", dialog.ExpiryHintText);
+    }
+
+    [Fact]
+    public void QuotaTextShowsFreeSpace()
+    {
+        var dialog = new MyFilesUploadDialogViewModel(
+            ["a.bin"],
+            quota: new HubMyFileQuota
+            {
+                UsedBytes = 3L * 1024 * 1024 * 1024,
+                LimitBytes = 10L * 1024 * 1024 * 1024,
+                RemainingBytes = 7L * 1024 * 1024 * 1024,
+            },
+            fileSizeProvider: _ => 1);
+
+        Assert.True(dialog.IsQuotaVisible);
+        Assert.Equal("Свободно 7 ГБ из 10 ГБ", dialog.QuotaText);
+    }
+
+    // ---- Срок хранения в строке списка ----
+
+    [Fact]
+    public async Task ListRowShowsExpiryTextAndSeverity()
+    {
+        var soon = File("exp-soon", "скоро.bin",
+            retentionDays: 1, expiresAt: DateTimeOffset.Now.AddHours(20));
+        var warning = File("exp-warn", "предупреждение.bin",
+            retentionDays: 3, expiresAt: DateTimeOffset.Now.AddDays(2));
+        var neutral = File("exp-ok", "спокойный.bin",
+            retentionDays: 30, expiresAt: DateTimeOffset.Now.AddDays(20));
+        var expired = File("exp-dead", "старый.bin",
+            retentionDays: 1, expiresAt: DateTimeOffset.Now.AddHours(-2));
+        var forever = File("exp-none", "вечный.bin");
+        var api = new FakeHubApiClient
+        {
+            MyFilesPage = Page(items: [soon, warning, neutral, expired, forever]),
+        };
+        var model = new MyFilesViewModel(api);
+        await model.LoadAsync();
+
+        Assert.Equal("error", model.Items[0].ExpirySeverity);
+        Assert.Contains("ещё", model.Items[0].ExpiryText);
+        Assert.Contains("до ", model.Items[0].ExpiryText);
+        Assert.Equal("warning", model.Items[1].ExpirySeverity);
+        Assert.Equal("neutral", model.Items[2].ExpirySeverity);
+        Assert.Equal("срок истёк", model.Items[3].ExpiryText);
+        Assert.Equal("error", model.Items[3].ExpirySeverity);
+        Assert.Equal(string.Empty, model.Items[4].ExpiryText); // бессрочный — без текста
     }
 
     // ---- Создание папки / переименование / удаление ----

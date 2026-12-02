@@ -54,6 +54,7 @@ public sealed class NotificationItemViewModel : ObservableObject
         "chat" => "💬",
         "mail" => "✉",
         "docflow" => "📄",
+        "my_file_expiry" => "⏳",
         _ => "🔔",
     };
 
