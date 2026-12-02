@@ -3,7 +3,7 @@ new file mode 100644
 index 00000000..5bc6d8c7
 --- /dev/null
 +++ b/packages/server/src/pipe-shim.ts
-@@ -0,0 +1,1231 @@
+@@ -0,0 +1,1243 @@
 +import { Effect, Exit, Layer, Scope } from "effect"
 +import { randomBytes } from "node:crypto"
 +import fs from "node:fs/promises"
@@ -417,6 +417,8 @@ index 00000000..5bc6d8c7
 +  if (!hasExactRule(policies, "provider.use", "hub", "allow")) {
 +    throw new ProtocolViolation("Init config is missing the explicit provider.use hub allow policy")
 +  }
++  // Skill directories are assigned by the shim, not by Init or workspace config.
++  if (supplied.skills !== undefined) throw new ProtocolViolation("Init config cannot select skill sources")
 +  if (typeof supplied.providers !== "object" || supplied.providers === null || Array.isArray(supplied.providers)) {
 +    throw new ProtocolViolation("Init config must contain a providers object")
 +  }
@@ -428,6 +430,16 @@ index 00000000..5bc6d8c7
 +  authorization = `Basic ${Buffer.from(`opencode:${password}`).toString("base64")}`
 +  scope = await Effect.runPromise(Scope.make())
 +  configuredLlmCompletionsUrl = readConfiguredLlmCompletionsUrl(supplied.providers)
++  const skillRoot = path.join(path.dirname(process.execPath), "skills")
++  const skillId = "hub-document-review"
++  const hasBundledSkill = await Bun.file(path.join(skillRoot, `${skillId}.md`)).exists()
++  const runtimeConfig = JSON.stringify({
++    ...supplied,
++    skills: hasBundledSkill ? [skillRoot] : [],
++    policies: [...policies,
++      { action: "skill.use", resource: "*", effect: "deny" },
++      ...(hasBundledSkill ? [{ action: "skill.use", resource: skillId, effect: "allow" }] : [])],
++  })
 +  handler = await Effect.runPromise(
 +    ServerFetch.make({
 +      app: { name: "opencode-pipe-shim", version: "2.4.3" },
@@ -435,7 +447,7 @@ index 00000000..5bc6d8c7
 +      database: { path: ":memory:" },
 +      models: { fetch: false },
 +      fetch: brokeredFetch,
-+      config: { project: false, claude: false, content: embeddedConfig },
++      config: { project: false, global: false, claude: false, content: runtimeConfig },
 +      fs: { filewatcher: false, fff: false },
 +    }, {
 +      overrides: [

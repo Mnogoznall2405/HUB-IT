@@ -19,14 +19,14 @@
     {
       "path": "upstream-patches/v2.4.2/0001-add-protocol-v2-pipe-shim.patch",
       "appliesTo": "packages/server/src/pipe-shim.ts",
-      "sha256": "FDEC856B07A5793C70A2DC7CC5ECDCB282D2325F046407ACD0694A72C0A8D185",
-      "sizeBytes": 48880
+      "sha256": "20BBDFFCDDA6B8D3EB593EEAB1A56DB355FE6022C00B72B5A533F5BF5267AF55",
+      "sizeBytes": 49596
     },
     {
       "path": "upstream-patches/v2.4.2/0002-restricted-mcp-spawner.patch",
       "appliesTo": "packages/server/src/pipe-shim.ts",
-      "sha256": "46F34A1B68E45F7134303B5921DF0699142B84AE96CFDEDD532F5500C2849725",
-      "sizeBytes": 12317
+      "sha256": "CEEAE28A8F918B311B72E16C27903FAB777C568D90083D4A73928225D1700405",
+      "sizeBytes": 14387
     },
     {
       "path": "upstream-patches/v2.4.2/0003-hub-document-transfer.patch",
@@ -71,8 +71,8 @@
     },
     {
       "path": "pipe-shim.js",
-      "sha256": "C7159D672BD76878273AD1AF2749A6AA954375C7D02F4B6992A2347D94A9A4C6",
-      "sizeBytes": 19522479
+      "sha256": "55A1B2B1F962033220ACE270361BD004432D0D0B61BA30E1756CFA81934BF76A",
+      "sizeBytes": 19523498
     },
     {
       "path": "photon_rs_bg-bq08arze.wasm",
@@ -86,8 +86,18 @@
     },
     {
       "path": "agent-tools/Hub.AgentTools.exe",
-      "sha256": "C17F74FAA13E60D544422500DBB383AA63C971681DB4CC9D381049A6C8EBEB00",
+      "sha256": "2E8E269956C7E920D6B584C4F2CAA9063849D3D45BA9223FFB35DEE2050675A5",
       "sizeBytes": 41042337
+    },
+    {
+      "path": "agent-tools/rg.exe",
+      "sha256": "DECDD4992F3F1B9A5EF9898F1B40AB16886D579D6516B4EFD3D5EAA19364E408",
+      "sizeBytes": 4266496
+    },
+    {
+      "path": "skills/hub-document-review.md",
+      "sha256": "B7E3122B8C0F5B35C18C72E216BB1FA3E8EC728A246D6F13E759B94D392A8A19",
+      "sizeBytes": 801
     }
   ]
 }

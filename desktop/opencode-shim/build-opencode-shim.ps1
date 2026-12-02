@@ -266,18 +266,31 @@ New-Item -ItemType Directory -Force $buildRoot,$runtimeRoot | Out-Null
 
 if ([string]::IsNullOrWhiteSpace($UpstreamRoot)) {
     $UpstreamRoot = Join-Path $buildRoot "opencode-upstream"
-    if (-not (Test-Path (Join-Path $UpstreamRoot ".git"))) {
-        if (Test-Path $UpstreamRoot) { Remove-Item -Recurse -Force $UpstreamRoot }
+    if (-not (Test-Path -LiteralPath $UpstreamRoot)) {
         git clone --filter=blob:none --config core.autocrlf=false $manifest.opencode.repository $UpstreamRoot | Out-Host
+        if ($LASTEXITCODE -ne 0) { throw "OpenCode clone failed with exit code $LASTEXITCODE" }
     }
 }
 $UpstreamRoot = (Resolve-Path -LiteralPath $UpstreamRoot).Path
 
-git -C $UpstreamRoot fetch --filter=blob:none origin $manifest.opencode.commit | Out-Host
-$head = (git -C $UpstreamRoot rev-parse HEAD).Trim()
+# Validate before fetch or checkout, including when the patchset stamp matches.
+$gitTopLevel = git -C $UpstreamRoot rev-parse --show-toplevel
+if ($LASTEXITCODE -ne 0) { throw "Cannot resolve OpenCode git root (exit code $LASTEXITCODE)" }
+$treeRoot = [IO.Path]::GetFullPath($UpstreamRoot).TrimEnd('\')
+$gitTopLevel = [IO.Path]::GetFullPath($gitTopLevel).TrimEnd('\')
+if ($gitTopLevel -ne $treeRoot -or $treeRoot -eq $repoRoot) {
+    throw "OpenCode requires a separate checkout root; '$treeRoot' resolves to '$gitTopLevel'. Pass an existing upstream checkout with -UpstreamRoot."
+}
+
+$head = git -C $UpstreamRoot rev-parse HEAD
+if ($LASTEXITCODE -ne 0) { throw "Cannot resolve OpenCode HEAD (exit code $LASTEXITCODE)" }
 if ($head -ne $manifest.opencode.commit) {
+    git -C $UpstreamRoot fetch --filter=blob:none origin $manifest.opencode.commit | Out-Host
+    if ($LASTEXITCODE -ne 0) { throw "OpenCode fetch failed with exit code $LASTEXITCODE" }
     git -C $UpstreamRoot checkout --detach $manifest.opencode.commit | Out-Host
-    $head = (git -C $UpstreamRoot rev-parse HEAD).Trim()
+    if ($LASTEXITCODE -ne 0) { throw "OpenCode checkout failed with exit code $LASTEXITCODE" }
+    $head = git -C $UpstreamRoot rev-parse HEAD
+    if ($LASTEXITCODE -ne 0) { throw "Cannot resolve OpenCode HEAD (exit code $LASTEXITCODE)" }
 }
 if ($head -ne $manifest.opencode.commit) { throw "OpenCode commit mismatch: expected $($manifest.opencode.commit), got $head" }
 
@@ -310,23 +323,14 @@ if ((Test-Path $stampPath) -and ([System.IO.File]::ReadAllText($stampPath).Trim(
 }
 
 if (-not $skipPatching) {
-    # git apply resolves patch paths against the repository top-level, not the
-    # invocation directory. If the tree is not its own repository (empty or missing
-    # .git), paths silently resolve against an outer repository and git exits 0 while
-    # skipping every patch. Fail loudly instead of producing an unpatched bundle.
-    $gitTopLevel = ((git -C $UpstreamRoot rev-parse --show-toplevel 2>$null) | Select-Object -First 1) -replace '/', '\'
-    $treeRoot = ([IO.Path]::GetFullPath($UpstreamRoot)).TrimEnd('\')
-    if ($gitTopLevel -ne $treeRoot) {
-        throw "git resolves the upstream tree to repository '$gitTopLevel' instead of '$treeRoot'; patches would silently misapply. Run git init inside the tree or repair its .git marker."
-    }
     git -C $UpstreamRoot apply --check $normalizedPatches[0].Path 2>$null | Out-Null
     if ($LASTEXITCODE -ne 0) {
-        throw "Upstream checkout is in a mixed patch state: it neither carries a valid patchset stamp nor accepts the first patch. Wipe '$UpstreamRoot' and rebuild; never hand-edit the build clone."
+        throw "Upstream checkout is in a mixed patch state: it neither carries a valid patchset stamp nor accepts the first patch. Pass a pristine checkout with -UpstreamRoot."
     }
 
     foreach ($entry in $normalizedPatches) {
         git -C $UpstreamRoot apply $entry.Path | Out-Host
-        if ($LASTEXITCODE -ne 0) { throw "Failed to apply $($entry.Info.path) - the upstream checkout is inconsistent; wipe '$UpstreamRoot' and rebuild" }
+        if ($LASTEXITCODE -ne 0) { throw "Failed to apply $($entry.Info.path) (exit code $LASTEXITCODE). Pass a pristine checkout with -UpstreamRoot." }
     }
     # Proof of application: the chain creates pipe-shim.ts, so its absence after a
     # successful apply loop means git silently skipped every patch (wrong repo root).
@@ -389,11 +393,48 @@ New-Item -ItemType Directory -Force $ptyTarget | Out-Null
 [IO.File]::Copy((Join-Path $ptySource "package.json"), (Join-Path $ptyTarget "package.json"), $true)
 
 $agentToolsExe = Publish-AgentToolsPayload
+
+# Pinned ripgrep provisioning: the same trust model as bun - a pinned release URL,
+# exact zip SHA256 pinned by upstream itself (packages/core/src/ripgrep/binary.ts),
+# plus exact exe SHA256/size verification from ripgrep-pin.json. The binary is the
+# only rg the restricted spawner will ever launch (exact-path mediation), so the
+# hash chain matters end to end.
+function Publish-RipgrepPayload() {
+    $pinPath = Join-Path $shimRoot "ripgrep-pin.json"
+    if (-not (Test-Path -LiteralPath $pinPath -PathType Leaf)) { throw "ripgrep pin manifest not found: $pinPath" }
+    $pin = Get-Content -LiteralPath $pinPath -Raw | ConvertFrom-Json
+    $downloadDir = Join-Path $artifactRoot "downloads"
+    New-Item -ItemType Directory -Force $downloadDir | Out-Null
+    $zipPath = Join-Path $downloadDir "ripgrep-$($pin.version)-x86_64-pc-windows-msvc.zip"
+    if (-not (Test-Path -LiteralPath $zipPath -PathType Leaf)) { Invoke-WebRequest -Uri $pin.url -OutFile $zipPath }
+    if ((Get-Sha256Hex $zipPath) -ne ([string]$pin.zipSha256).ToUpperInvariant()) {
+        throw "ripgrep zip SHA256 mismatch: expected $($pin.zipSha256); delete '$zipPath' and rebuild"
+    }
+    $extractRoot = Join-Path $buildRoot "ripgrep-extract"
+    if (Test-Path -LiteralPath $extractRoot) { Remove-Item -LiteralPath $extractRoot -Recurse -Force }
+    Expand-Archive -Path $zipPath -DestinationPath $extractRoot
+    $extracted = Get-ChildItem -LiteralPath $extractRoot -Recurse -Filter "rg.exe" | Select-Object -First 1
+    if (-not $extracted) { throw "rg.exe not found inside the pinned ripgrep archive" }
+    if ((Get-Item -LiteralPath $extracted.FullName).Length -ne [long]$pin.exeSize) { throw "Unexpected rg.exe size" }
+    if ((Get-Sha256Hex $extracted.FullName) -ne ([string]$pin.exeSha256).ToUpperInvariant()) { throw "Unexpected rg.exe SHA256" }
+    $targetDirectory = Join-Path $runtimeRoot "agent-tools"
+    New-Item -ItemType Directory -Force $targetDirectory | Out-Null
+    $target = Join-Path $targetDirectory "rg.exe"
+    Copy-Item -LiteralPath $extracted.FullName -Destination $target -Force
+    return $target
+}
+$ripgrepExe = Publish-RipgrepPayload
+$skillDirectory = Join-Path $runtimeRoot "skills"
+New-Item -ItemType Directory -Force $skillDirectory | Out-Null
+$documentReviewSkill = Join-Path $skillDirectory "hub-document-review.md"
+Copy-TextNormalizedLf (Join-Path $shimRoot "hub-document-review.md") $documentReviewSkill
 # pipe-shim.js is content-derived from the pinned upstream+patchset and therefore
 # stable for a fixed patchset/build tool, but its bytes still enter the same exact
 # runtime manifest as every other executable payload.
 Update-RuntimeManifestEntries @(
     [pscustomobject]@{ RelativePath = "agent-tools/Hub.AgentTools.exe"; FilePath = $agentToolsExe; Required = $false },
+    [pscustomobject]@{ RelativePath = "agent-tools/rg.exe"; FilePath = $ripgrepExe; Required = $false },
+    [pscustomobject]@{ RelativePath = "skills/hub-document-review.md"; FilePath = $documentReviewSkill; Required = $false },
     [pscustomobject]@{ RelativePath = "pipe-shim.js"; FilePath = (Join-Path $runtimeRoot "pipe-shim.js"); Required = $true }
 )
 
