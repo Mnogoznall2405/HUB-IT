@@ -103,7 +103,29 @@ internal static class Program
                 ? new CancellationTokenSource(TimeSpan.FromSeconds(timeoutSec))
                 : new CancellationTokenSource();
 
-            if (pdfPath.Length > 0) return RunPdf(pdfPath, models, outPath, dpi, maxPages);
+            if (pdfPath.Length > 0)
+            {
+                // PDF profile dispatch (V5 P0/P1): fast/standard/auto keep the electronic-first
+                // pipeline; structure/accurate render each page and run the full structure
+                // analysis — scanned PDFs get the same table capabilities as PNG.
+                // cancellation/timeout are always honored.
+                if (profile is "structure" or "accurate")
+                {
+                    if (structureModels.Length == 0)
+                    {
+                        Console.Error.WriteLine("profile structure/accurate requires --structure-models");
+                        return 2;
+                    }
+                    if (manifest.Length == 0)
+                    {
+                        Console.Error.WriteLine("profile structure/accurate requires --manifest (model integrity verification)");
+                        return 2;
+                    }
+                    return RunPdfStructured(pdfPath, structureModels, models, tessdata, outPath,
+                        accurate: profile == "accurate", maxCellRuns, dpi, maxPages, cts.Token);
+                }
+                return RunPdf(pdfPath, models, outPath, dpi, maxPages, cts.Token);
+            }
 
             // image path profile dispatch. fast/standard: LiteONNX full-page OCR (the V3 pipeline).
             // structure/accurate: PP-StructureV3 layout+SLANet with cell provenance; accurate adds
@@ -162,7 +184,157 @@ internal static class Program
         }
     }
 
-    private static int RunPdf(string pdfPath, string modelsDir, string outPath, int dpi, int maxPages)
+    /// <summary>
+    /// Structure/accurate PDF path: renders each page with PDFtoImage and runs the same
+    /// structure analysis as PNG input — unified per-page result format regardless of source.
+    /// Pages with a valid electronic text layer are still analyzed structurally (the profile
+    /// explicitly asks for structure), but analysis cost is bounded by maxPages + cell budget.
+    /// </summary>
+    static int RunPdfStructured(
+        string pdfPath, string structureModels, string ocrModels, string tessdata,
+        string outPath, bool accurate, int maxCellRuns, int dpi, int maxPages,
+        CancellationToken cancellationToken)
+    {
+        var pdfBytes = File.ReadAllBytes(pdfPath);
+        if (pdfBytes.Length > PdfPipelineOptions.HardMaxPdfBytes)
+            throw new InvalidDataException("PDF exceeds size limit");
+
+        // lazy backends — created only when accurate actually runs, disposed in reverse order
+        LiteOcrEngine? lite = null;
+        TesseractOcrBackend? tessFast = null;
+        TesseractOcrBackend? tessBest = null;
+        var engineErrors = new List<string>();
+        var rowRunsUsed = 0;
+        var rowEscalations = 0;
+        try
+        {
+            DocumentStructureAnalyzer? analyzerAccurate = null;
+            if (accurate)
+            {
+                var rowRunsLeft = Math.Clamp(maxCellRuns, 0, 1000);
+                lite = new LiteOcrEngine(ocrModels, threads: 2, maxSide: 1650);
+                if (tessdata.Length > 0 && Directory.Exists(tessdata))
+                {
+                    tessFast = new TesseractOcrBackend(tessdata);
+                    var bestDir = tessdata.Replace("tessdata-fast", "tessdata-best");
+                    if (Directory.Exists(bestDir))
+                        tessBest = new TesseractOcrBackend(bestDir);
+                }
+                RowStripRecognizer? cascade = null;
+                if (tessFast != null)
+                {
+                    cascade = png =>
+                    {
+                        if (rowRunsLeft <= 0)
+                            return new RowRecognition(Array.Empty<RowWord>(), "budget-exhausted");
+                        rowRunsLeft--;
+                        rowRunsUsed++;
+                        cancellationToken.ThrowIfCancellationRequested();
+                        try
+                        {
+                            var fast = tessFast.RecognizePng(png, TesseractPsm.SingleBlock);
+                            var words = fast.Words.Select(w => new RowWord(w.Text, w.X, w.X + w.Width, w.Y, w.Height, w.Confidence)).ToList();
+                            var meanConf = words.Count > 0 ? words.Average(w => w.Confidence) : 0;
+                            if (words.Count > 0 && meanConf >= 60)
+                                return new RowRecognition(words, "tessfast-psm6");
+                            if (tessBest == null || rowRunsLeft <= 0)
+                                return new RowRecognition(words, "tessfast-psm6-lowconf");
+                            rowRunsLeft--;
+                            rowRunsUsed++;
+                            rowEscalations++;
+                            var best = tessBest.RecognizePng(png, TesseractPsm.SingleBlock);
+                            var bestWords = best.Words.Select(w => new RowWord(w.Text, w.X, w.X + w.Width, w.Y, w.Height, w.Confidence)).ToList();
+                            return bestWords.Count > 0 && bestWords.Average(w => w.Confidence) >= meanConf
+                                ? new RowRecognition(bestWords, "tessbest-psm6-escalated")
+                                : new RowRecognition(words, "tessfast-psm6-kept");
+                        }
+                        catch (OperationCanceledException) { throw; }
+                        catch (Exception ex)
+                        {
+                            engineErrors.Add("rowcascade: " + ex.GetType().Name);
+                            return new RowRecognition(Array.Empty<RowWord>(), "error");
+                        }
+                    };
+                }
+                analyzerAccurate = new DocumentStructureAnalyzer(structureModels)
+                {
+                    RowRecognizers = cascade != null ? new RowStripRecognizer[] { cascade } : null
+                };
+            }
+            using var analyzer = analyzerAccurate ?? new DocumentStructureAnalyzer(structureModels);
+
+            var tmpDir = Path.Combine(Path.GetTempPath(), "hubdocstruct-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(tmpDir);
+            try
+            {
+                using var output = new StreamWriter(outPath, false, new UTF8Encoding(false));
+                using var doc = UglyToad.PdfPig.PdfDocument.Open(pdfBytes);
+                var pageCount = 0;
+                var failed = 0;
+                foreach (var page in doc.GetPages().Take(maxPages))
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    pageCount++;
+                    var pngPath = Path.Combine(tmpDir, $"page-{page.Number}.png");
+                    try
+                    {
+                        using (var fs = File.Create(pngPath))
+                            PDFtoImage.Conversion.SavePng(fs, pdfBytes, page.Number - 1, options: new PDFtoImage.RenderOptions { Dpi = dpi });
+                        var analyzed = analyzer.AnalyzeAsync(pngPath, cancellationToken).GetAwaiter().GetResult();
+                        output.WriteLine(JsonSerializer.Serialize(new
+                        {
+                            pdf = Path.GetFileName(pdfPath),
+                            page = page.Number,
+                            method = "structure-ocr",
+                            analysisScale = analyzed.AnalysisScale,
+                            blocks = analyzed.Blocks.Select(b => new
+                            {
+                                b.Type, b.Order, b.X, b.Y, b.Width, b.Height,
+                                text = b.CorrectedText,
+                                rows = b.CorrectedTableRows,
+                                warnings = b.Warnings,
+                                cells = b.Cells?.Select(c => new
+                                {
+                                    c.Row, c.Column, raw = c.RawText, corrected = c.CorrectedText,
+                                    alt = c.AltText, altEngine = c.AltEngine, reason = c.CorrectionReason,
+                                    assumption = c.CorrectionIsAssumption,
+                                    x = c.BoundsX, y = c.BoundsY, w = c.BoundsWidth, h = c.BoundsHeight
+                                })
+                            }),
+                            text = string.Join("\n", analyzed.Blocks.OrderBy(b => b.Order).Select(b => b.CorrectedText))
+                        }, JsonOptions));
+                    }
+                    catch (OperationCanceledException) { throw; }
+                    catch (Exception ex)
+                    {
+                        failed++;
+                        output.WriteLine(JsonSerializer.Serialize(new
+                        {
+                            pdf = Path.GetFileName(pdfPath),
+                            page = page.Number,
+                            method = "error",
+                            partial = true,
+                            warnings = new[] { "page analysis failed: " + ex.GetType().Name }
+                        }, JsonOptions));
+                    }
+                }
+                Console.WriteLine($"done: pages={pageCount} failed={failed} rowRuns={rowRunsUsed} escalations={rowEscalations} engineErrors={engineErrors.Count}");
+                return failed > 0 ? 5 : 0;
+            }
+            finally
+            {
+                try { Directory.Delete(tmpDir, recursive: true); } catch { /* temp cleanup best-effort */ }
+            }
+        }
+        finally
+        {
+            lite?.Dispose();
+            tessFast?.Dispose();
+            tessBest?.Dispose();
+        }
+    }
+
+    private static int RunPdf(string pdfPath, string modelsDir, string outPath, int dpi, int maxPages, CancellationToken cancellationToken = default)
     {
         var pdfBytes = File.ReadAllBytes(pdfPath);
         // lazy engine factory: pure electronic-text PDFs never load OCR models —
@@ -170,7 +342,7 @@ internal static class Program
         using var processor = new PdfDocumentProcessor(
             () => new LiteOcrEngine(modelsDir, threads: 2, maxSide: 768),
             new PdfPipelineOptions { Dpi = dpi, MaxPages = maxPages });
-        var results = processor.Process(pdfBytes);
+        var results = processor.Process(pdfBytes, cancellationToken);
 
         using var output = new StreamWriter(outPath, false, new UTF8Encoding(false));
         foreach (var r in results)
@@ -236,6 +408,7 @@ internal static class Program
 
         LiteOcrEngine? lite = null;
         TesseractOcrBackend? tess = null;
+        TesseractOcrBackend? tessBest = null;
         try
         {
             var engineErrors = new List<string>();
@@ -291,7 +464,64 @@ internal static class Program
                 };
             }
 
-            using var analyzer = new DocumentStructureAnalyzer(structureModels) { CellRecognizer = recognizer };
+            // row-level recognition (V5 P0/P2): cascade — fast first, best only on poor quality.
+            // row budget is a hard cap shared with the cell budget family; cancellation is never
+            // swallowed; engine failures land in diagnostics, never abort the document.
+            var rowRunsLeft = accurate ? 200 : 0; // rows x escalations worst-case cap per document
+            var rowRunsUsed = 0;
+            var rowEscalations = 0;
+            RowStripRecognizer? rowCascade = null;
+            if (accurate && tess != null)
+            {
+                var tessdataBestDir = tessdata.Replace("tessdata-fast", "tessdata-best");
+                if (Directory.Exists(tessdataBestDir))
+                    tessBest = new TesseractOcrBackend(tessdataBestDir);
+                rowCascade = png =>
+                {
+                    if (rowRunsLeft <= 0)
+                        return new RowRecognition(Array.Empty<RowWord>(), "budget-exhausted");
+                    rowRunsLeft--;
+                    rowRunsUsed++;
+                    cancellationToken.ThrowIfCancellationRequested();
+                    try
+                    {
+                        var fast = tess.RecognizePng(png, TesseractPsm.SingleBlock);
+                        var words = fast.Words
+                            .Select(w => new RowWord(w.Text, w.X, w.X + w.Width, w.Y, w.Height, w.Confidence))
+                            .ToList();
+                        var meanConf = words.Count > 0 ? words.Average(w => w.Confidence) : 0;
+                        // escalation trigger: empty recognition or low mean confidence — measured
+                        // tesseract confidence is within-engine comparable, unlike cross-engine
+                        if (words.Count > 0 && meanConf >= 60)
+                            return new RowRecognition(words, "tessfast-psm6");
+                        if (tessBest == null || rowRunsLeft <= 0)
+                            return new RowRecognition(words, "tessfast-psm6-lowconf");
+                        rowRunsLeft--;
+                        rowRunsUsed++;
+                        rowEscalations++;
+                        var best = tessBest.RecognizePng(png, TesseractPsm.SingleBlock);
+                        var bestWords = best.Words
+                            .Select(w => new RowWord(w.Text, w.X, w.X + w.Width, w.Y, w.Height, w.Confidence))
+                            .ToList();
+                        // keep the better within-tesseract result — confidence IS comparable here
+                        return bestWords.Average(w => w.Confidence) >= meanConf
+                            ? new RowRecognition(bestWords, "tessbest-psm6-escalated")
+                            : new RowRecognition(words, "tessfast-psm6-kept");
+                    }
+                    catch (OperationCanceledException) { throw; }
+                    catch (Exception ex)
+                    {
+                        engineErrors.Add("rowcascade: " + ex.GetType().Name);
+                        return new RowRecognition(Array.Empty<RowWord>(), "error");
+                    }
+                };
+            }
+
+            using var analyzer = new DocumentStructureAnalyzer(structureModels)
+            {
+                CellRecognizer = recognizer,
+                RowRecognizers = rowCascade != null ? new RowStripRecognizer[] { rowCascade } : null
+            };
 
             var page = analyzer.AnalyzeAsync(imagePath, cancellationToken).GetAwaiter().GetResult();
             using var output = new StreamWriter(outPath, false, new UTF8Encoding(false));
@@ -323,7 +553,7 @@ internal static class Program
                     }).ToList()
                 }).ToList(),
                 text = string.Join("\n", page.Blocks.OrderBy(b => b.Order).Select(b => b.CorrectedText)),
-                cellRecognition = accurate ? new { runsUsed = cellRunsUsed, budget = maxCellRuns, budgetExhausted, engineErrors } : null
+                cellRecognition = accurate ? new { runsUsed = cellRunsUsed, budget = maxCellRuns, budgetExhausted, rowRunsUsed, rowEscalations, engineErrors } : null
             }, JsonOptions));
             Console.WriteLine("done: 1 image (structured)");
             return 0;
@@ -332,6 +562,7 @@ internal static class Program
         {
             lite?.Dispose();
             tess?.Dispose();
+            tessBest?.Dispose();
         }
     }
 
