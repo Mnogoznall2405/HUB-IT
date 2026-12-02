@@ -94,6 +94,7 @@ public sealed class OpenCodeBrokerSession : IOpenCodeBrokerSession
     public OpenCodeBrokerSessionState State { get; private set; }
     public string WorkingDirectory { get; }
     public string? FaultCode { get; private set; }
+    internal bool HasBoundPersistentStorage => _runtimeLock is not null;
 
     public static OpenCodeBrokerSession Create(
         OpenCodeUserBinding binding,
@@ -120,6 +121,7 @@ public sealed class OpenCodeBrokerSession : IOpenCodeBrokerSession
                 persistentUserRoot = OpenCodePersistentStorage.PrepareUserRoot(effectiveOptions.PersistentDataRoot, binding);
                 // A contender must not touch the ACL while the active runtime holds this lock.
                 runtimeLock = OpenCodePersistentStorage.AcquireRuntimeLock(persistentUserRoot);
+                OpenCodePersistentStorage.VerifyOrInitializeBinding(persistentUserRoot, binding);
             }
 
             container = AppContainerSession.Create();

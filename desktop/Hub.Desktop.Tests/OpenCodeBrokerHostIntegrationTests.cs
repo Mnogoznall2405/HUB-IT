@@ -321,6 +321,11 @@ public sealed class OpenCodeBrokerHostIntegrationTests
                     Assert.Equal(200, (await otherList.ResponseStart.WaitAsync(TimeSpan.FromSeconds(10))).Status);
                     using var otherSessions = JsonDocument.Parse(await ReadResponseBody(otherList));
                     Assert.Empty(otherSessions.RootElement.GetProperty("data").EnumerateArray());
+                    Assert.True(OpenCodeApiPolicy.TryValidate("GET", $"/api/session/{sessionId}", [], null,
+                        otherResult.WorkingDirectory!, validationOptions, out var foreignRequest, out _));
+                    Assert.False(otherHubUser.TryStartApiRequest(BridgeInstanceId, foreignRequest!, bindTimeout.Token,
+                        out _, out var error, out _));
+                    Assert.Equal("session-not-owned", error);
                 }
 
                 await first.CloseAsync();
@@ -350,6 +355,11 @@ public sealed class OpenCodeBrokerHostIntegrationTests
                 Assert.Contains(sessions.RootElement.GetProperty("data").EnumerateArray(), entry =>
                     entry.GetProperty("id").GetString() == sessionId
                     && entry.GetProperty("title").GetString() == canaryTitle);
+                await using var restored = StartValidatedRequest(
+                    second, validationOptions, workingDirectory, "GET", $"/api/session/{sessionId}");
+                Assert.Equal(200, (await restored.ResponseStart.WaitAsync(TimeSpan.FromSeconds(10))).Status);
+                using var restoredSession = JsonDocument.Parse(await ReadResponseBody(restored));
+                Assert.Equal(canaryTitle, restoredSession.RootElement.GetProperty("data").GetProperty("title").GetString());
                 await second.CloseAsync();
             }
         }
@@ -392,6 +402,31 @@ public sealed class OpenCodeBrokerHostIntegrationTests
             {
                 Directory.Delete(directory);
             }
+        }
+        finally
+        {
+            fixture.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
+    public void StorageBindingRejectsUnboundExistingDataAndAnotherHubUser()
+    {
+        var fixture = Directory.CreateTempSubdirectory("hub-opencode-binding-");
+        try
+        {
+            var binding = new StructuredOpenCodeUserBindingIssuer().Issue(
+                new OpenCodeUserBindingEvidence(9143, "opencode-persist-test", 7), Environment.UserName);
+            var cleanRoot = OpenCodePersistentStorage.PrepareUserRoot(fixture.FullName, binding);
+            var other = binding with { HubUserId = 9144 };
+            var otherRoot = OpenCodePersistentStorage.PrepareUserRoot(fixture.FullName, other);
+            OpenCodePersistentStorage.VerifyOrInitializeBinding(cleanRoot, binding);
+            OpenCodePersistentStorage.VerifyOrInitializeBinding(cleanRoot, binding);
+            Assert.Throws<InvalidOperationException>(() => OpenCodePersistentStorage.VerifyOrInitializeBinding(cleanRoot, other));
+
+            var database = Directory.CreateDirectory(Path.Combine(otherRoot, "data", "opencode"));
+            File.WriteAllText(Path.Combine(database.FullName, "opencode.sqlite"), "unbound fixture");
+            Assert.Throws<InvalidOperationException>(() => OpenCodePersistentStorage.VerifyOrInitializeBinding(otherRoot, other));
         }
         finally
         {

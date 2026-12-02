@@ -145,6 +145,25 @@ def test_grant_issue_roundtrip_contains_session_binding_and_profile(assistant_ru
     assert verified.binding_id == "desktop-binding-1"
 
 
+def test_grant_binding_returns_verified_subject_and_rejects_invalid_token(assistant_runtime) -> None:
+    response = assistant_runtime.client.post(
+        "/api/v1/assistant/grant",
+        json={"binding_id": "desktop-binding-1"},
+        headers=_user_headers(assistant_runtime),
+    )
+    assert response.status_code == 200
+    grant = response.json()["grant"]
+    path = "/api/v1/assistant/grant/binding"
+    verified = assistant_runtime.client.get(path, headers={"Authorization": f"Bearer {grant}"})
+    assert verified.status_code == 200
+    assert verified.headers["cache-control"] == "no-store"
+    assert verified.json() == {
+        "user_id": assistant_runtime.raw_user["id"],
+        "binding_id": "desktop-binding-1",
+    }
+    assert assistant_runtime.client.get(path, headers={"Authorization": "Bearer invalid"}).status_code == 401
+
+
 def test_tampered_grant_signature_is_rejected(assistant_runtime) -> None:
     grant = _grant_headers(assistant_runtime)["Authorization"].split(" ", 1)[1]
     parts = grant.split(".")

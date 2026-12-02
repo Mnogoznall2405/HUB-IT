@@ -1,3 +1,5 @@
+using System.IO;
+using System.Text.Json;
 using Hub.AgentIsolation;
 
 namespace Hub.Desktop.OpenCode;
@@ -127,7 +129,7 @@ public sealed class OpenCodeBrokerHost : IOpenCodeAssistantBrokerHost
         await _lifecycleLock.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            if (Binding == binding && _session?.State == OpenCodeBrokerSessionState.Running)
+            if (assistantRuntime is null && Binding == binding && _session?.State == OpenCodeBrokerSessionState.Running)
             {
                 State = OpenCodeBrokerHostState.Running;
                 return OpenCodeBrokerBindResult.Success(WorkingDirectory!);
@@ -297,14 +299,18 @@ public sealed class OpenCodeBrokerHost : IOpenCodeAssistantBrokerHost
             if (request.Kind is OpenCodeValidatedEndpointKind.SessionBound or OpenCodeValidatedEndpointKind.Prompt)
             {
                 var ownerKey = OwnerKey(binding);
+                bool owned;
                 lock (_ownershipLock)
                 {
-                    if (!_sessionOwners.TryGetValue(request.SessionId!, out var owner) || owner != ownerKey)
-                    {
-                        errorCode = "session-not-owned";
-                        errorMessage = "The session is unknown to this user bridge or belongs to another bridge.";
-                        return false;
-                    }
+                    owned = _sessionOwners.TryGetValue(request.SessionId!, out var owner) && owner == ownerKey;
+                }
+
+                if (!owned && (session is not OpenCodeBrokerSession { HasBoundPersistentStorage: true }
+                    || !RestoreOwnerAsync(session, request.SessionId!, ownerKey, cancellationToken).GetAwaiter().GetResult()))
+                {
+                    errorCode = "session-not-owned";
+                    errorMessage = "The session is unknown to this user bridge or belongs to another bridge.";
+                    return false;
                 }
             }
 
@@ -418,6 +424,48 @@ public sealed class OpenCodeBrokerHost : IOpenCodeAssistantBrokerHost
         {
             await session.DisposeAsync().ConfigureAwait(false);
         }
+    }
+
+    private async Task<bool> RestoreOwnerAsync(
+        IOpenCodeBrokerSession session, string sessionId, string ownerKey, CancellationToken cancellationToken)
+    {
+        if (!OpenCodeApiPolicy.IsValidSessionId(sessionId))
+        {
+            return false;
+        }
+
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeout.CancelAfter(TimeSpan.FromSeconds(5));
+        var token = timeout.Token;
+        await using var lookup = await session.StartApiRequestAsync(
+            new OpenCodeApiRequestMetadata("GET", "/api/session/" + sessionId, []), token).ConfigureAwait(false);
+        if ((await lookup.ResponseStart.WaitAsync(token).ConfigureAwait(false)).Status != 200)
+        {
+            return false;
+        }
+
+        using var body = new MemoryStream();
+        await foreach (var chunk in lookup.Body.ReadAllAsync(token).ConfigureAwait(false))
+        {
+            if (body.Length + chunk.Length > 128 * 1024)
+            {
+                return false;
+            }
+            body.Write(chunk);
+        }
+        await lookup.Completion.WaitAsync(token).ConfigureAwait(false);
+        body.Position = 0;
+        using var result = JsonDocument.Parse(body);
+        if (!result.RootElement.GetProperty("data").GetProperty("id").ValueEquals(sessionId))
+        {
+            return false;
+        }
+
+        lock (_ownershipLock)
+        {
+            _sessionOwners[sessionId] = ownerKey;
+        }
+        return true;
     }
 
     private static string OwnerKey(OpenCodeUserBinding binding) => binding.RuntimeKey;
