@@ -29,10 +29,10 @@ public class PipelineBehaviorTests
     {
         // valid document, cancellation mid-flight — the previous test used garbage bytes
         // (parse failure, not cancellation) and asserted ThrowsAny (defect V3.0-6)
-        var pdf = GenerateTextPdf(300);
+        var pdf = GenerateTextPdf(3000);
         var processor = new PdfDocumentProcessor((Hub.Documents.Ocr.LiteOcrEngine)null!);
         using var cts = new CancellationTokenSource();
-        cts.CancelAfter(TimeSpan.FromMilliseconds(10));
+        cts.CancelAfter(TimeSpan.FromMilliseconds(15));
         // must be exactly OperationCanceledException (or subclass), not a wrapped failure
         Assert.Throws<OperationCanceledException>(() => processor.Process(pdf, cts.Token));
     }
@@ -146,6 +146,7 @@ public class PipelineBehaviorTests
         // a null engine additionally proves OCR never starts.
         using var doc = new PdfSharpCore.Pdf.PdfDocument();
         var page = doc.AddPage();
+        page.Size = PdfSharpCore.PageSize.A4;
         page.MediaBox = new PdfSharpCore.Pdf.PdfRectangle(
             new PdfSharpCore.Drawing.XPoint(0, 0),
             new PdfSharpCore.Drawing.XPoint(20_000, 20_000));
