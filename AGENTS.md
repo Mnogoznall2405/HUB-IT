@@ -88,6 +88,18 @@ Source of truth for legacy ITINVENT and equipment. `pyodbc`: parameterized `?` q
 - Keep the design system, responsiveness and dark theme; handle loading, empty, error, reconnect and expired-session states.
 - Do not break silent refresh, tab return, WebSocket reconnect or the auth flow. API data is not trusted HTML.
 
+## Desktop architecture decision (owner-approved, binding)
+
+HUB-IT Desktop will gradually migrate to a fully native WPF interface. Today the production user interface is the WebView2 shell hosting the web app; the native implementation (Hub.Desktop/Native/) is the prospective mode, NOT dead or legacy code.
+
+Binding rules for all agents:
+- Never treat, describe or remove the native WPF implementation as dead/obsolete code.
+- Keep Web and native WPF at functional parity; design new features for the future native transition.
+- Do not duplicate business logic in the backend per client; keep a single API contract for all clients (web, WPF-native, Android).
+- In development and testing always distinguish the current production path (WebView2 shell) from the prospective native mode; verify the one relevant to the task and state which was verified.
+- Do not enable the native interface by default (e.g. flipping OpenNativeHub or shell routing) without explicit owner approval.
+- Desktop features must be implemented/verified in both modes when they touch user-facing behavior; backend contracts stay unified either way.
+
 ## Subsystem invariants
 
 - **LLM:** all OpenRouter/LLM calls only through `shared/llm/`; no local `OpenAI()` clients; never log confidential prompts/responses without redaction.
