@@ -41,12 +41,16 @@ describe('myFilesAPI', () => {
           retention_days: payload?.retention_days,
         },
     }));
-    mockPut.mockImplementation((_url, chunk, options) => Promise.resolve({
-      data: {
-        file_id: 'reserved-file',
-        uploaded_bytes: Number(options?.params?.offset || 0) + Number(chunk?.size || 0),
-      },
-    }));
+    mockPut.mockImplementation((_url, chunk, options) => {
+      const end = Number(options?.params?.offset || 0) + Number(chunk?.size || 0);
+      return Promise.resolve({
+        data: {
+          file_id: 'reserved-file',
+          uploaded_bytes: end,
+          ranges: [[0, end]],
+        },
+      });
+    });
     mockDelete.mockResolvedValue({ data: null });
   });
 
@@ -191,6 +195,84 @@ describe('myFilesAPI', () => {
     );
   });
 
+  it('cancels the reservation and sends no chunks when the echo omits retention_days', async () => {
+    const file = new File(['echo-missing'], 'echo.bin', { type: 'application/octet-stream' });
+    mockPost.mockResolvedValueOnce({
+      data: { file_id: 'reserved-file', chunk_size_bytes: 16, uploaded_bytes: 0 },
+    });
+
+    await expect(myFilesAPI.uploadFile({ file, retentionDays: 7 }))
+      .rejects.toThrow('Сервер не подтвердил выбранный срок хранения');
+
+    expect(mockPut).not.toHaveBeenCalled();
+    expect(mockDelete).toHaveBeenCalledWith(
+      '/my-files/upload-sessions/reserved-file',
+      {
+        params: { reason: 'Сервер не подтвердил выбранный срок хранения. Обновите приложение и повторите загрузку.' },
+        signal: expect.any(AbortSignal),
+      },
+    );
+    // A cancelled reservation must not stay resumable for the next attempt.
+    expect(JSON.parse(window.localStorage.getItem('hubit-my-files-uploads:7') || '{}')).toEqual({});
+  });
+
+  it('cancels the reservation when the echo retention mismatches the chosen term', async () => {
+    const file = new File(['echo-mismatch'], 'echo.bin', { type: 'application/octet-stream' });
+    mockPost.mockResolvedValueOnce({
+      data: { file_id: 'reserved-file', chunk_size_bytes: 16, uploaded_bytes: 0, retention_days: 1 },
+    });
+
+    await expect(myFilesAPI.uploadFile({ file, retentionDays: 7 }))
+      .rejects.toThrow('Сервер не подтвердил выбранный срок хранения');
+
+    expect(mockPut).not.toHaveBeenCalled();
+    expect(mockDelete).toHaveBeenCalledWith(
+      '/my-files/upload-sessions/reserved-file',
+      {
+        params: { reason: 'Сервер не подтвердил выбранный срок хранения. Обновите приложение и повторите загрузку.' },
+        signal: expect.any(AbortSignal),
+      },
+    );
+  });
+
+  it('still cancels when the cleanup request itself fails', async () => {
+    const file = new File(['echo-mismatch'], 'echo.bin', { type: 'application/octet-stream' });
+    mockPost.mockResolvedValueOnce({
+      data: { file_id: 'reserved-file', chunk_size_bytes: 16, uploaded_bytes: 0, retention_days: 1 },
+    });
+    mockDelete.mockRejectedValueOnce(new Error('cancel unavailable'));
+
+    // The cancel failure must not mask the original protocol error.
+    await expect(myFilesAPI.uploadFile({ file, retentionDays: 7 }))
+      .rejects.toThrow('Сервер не подтвердил выбранный срок хранения');
+
+    expect(mockDelete).toHaveBeenCalledTimes(1);
+  });
+
+  it('cancels without retrying when a chunk acknowledgement is malformed', async () => {
+    const file = new File(['ack-mismatch'], 'ack.bin', { type: 'application/octet-stream' });
+    mockPost.mockResolvedValueOnce({
+      data: { file_id: 'reserved-file', chunk_size_bytes: 16, uploaded_bytes: 0, retention_days: 7 },
+    });
+    // The ack carries no range map, so the bytes are not verifiably confirmed.
+    mockPut.mockResolvedValue({ data: { file_id: 'reserved-file', uploaded_bytes: 12 } });
+    mockGet.mockResolvedValue({
+      data: { file_id: 'reserved-file', uploaded_bytes: 0, ranges: [] },
+    });
+
+    await expect(myFilesAPI.uploadFile({ file, retentionDays: 7 }))
+      .rejects.toThrow('Сервер подтвердил некорректный объём загрузки');
+
+    expect(mockPut).toHaveBeenCalledTimes(1);
+    expect(mockDelete).toHaveBeenCalledWith(
+      '/my-files/upload-sessions/reserved-file',
+      {
+        params: { reason: 'Сервер подтвердил некорректный объём загрузки' },
+        signal: expect.any(AbortSignal),
+      },
+    );
+  });
+
   it('keeps at most four chunks in flight', async () => {
     const file = new File(['x'.repeat(80)], 'big.bin', { type: 'application/octet-stream' });
     mockPost.mockResolvedValueOnce({
@@ -199,12 +281,13 @@ describe('myFilesAPI', () => {
     let inFlight = 0;
     let maxInFlight = 0;
     const resolvers = [];
-    mockPut.mockImplementation(() => new Promise((resolve) => {
+    mockPut.mockImplementation((_url, chunk, options) => new Promise((resolve) => {
       inFlight += 1;
       maxInFlight = Math.max(maxInFlight, inFlight);
       resolvers.push(() => {
         inFlight -= 1;
-        resolve({ data: {} });
+        const end = Number(options?.params?.offset || 0) + Number(chunk?.size || 0);
+        resolve({ data: { file_id: 'reserved-file', uploaded_bytes: end, ranges: [[0, end]] } });
       });
     }));
 

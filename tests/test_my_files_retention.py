@@ -336,6 +336,63 @@ def test_expiring_filter_and_expires_sort(tmp_path):
     assert expiry_order.index("soon.bin") < expiry_order.index("later.bin")
 
 
+def test_expiring_filter_recent_view_reaches_beyond_limit_window(tmp_path):
+    service = _new_service(tmp_path)
+    actor = _user()
+    now = datetime.now(timezone.utc).replace(microsecond=0)
+    # The expiring file is older than 50 fresher non-expiring rows: without a
+    # server-side predicate the ORDER BY updated_at DESC LIMIT 50 window pushes
+    # it out and a client-side postfilter would render an empty view.
+    expiring = _ready_file(service, actor, "expiring.bin", 1)
+    fresh = [
+        _ready_file(service, actor, f"fresh-{index:02d}.bin", 0, payload=f"payload-{index}".encode())
+        for index in range(50)
+    ]
+    with app_session(service._database_url_or_raise()) as session:
+        session.execute(
+            update(AppMyFile)
+            .where(AppMyFile.id == expiring["id"])
+            .values(updated_at=now - timedelta(days=1))
+        )
+        for index, item in enumerate(fresh):
+            session.execute(
+                update(AppMyFile)
+                .where(AppMyFile.id == item["id"])
+                .values(updated_at=now - timedelta(minutes=index))
+            )
+
+    # Control: the file is live but sits outside the unfiltered recent window.
+    unfiltered = service.list_files(user_id=int(actor.id), view="recent")
+    assert len(unfiltered["items"]) == 50
+    assert "expiring.bin" not in {item["original_file_name"] for item in unfiltered["items"]}
+
+    result = service.list_files(user_id=int(actor.id), view="recent", expiring=True)
+
+    assert [item["original_file_name"] for item in result["items"]] == ["expiring.bin"]
+
+
+def test_expiring_filter_applies_in_favorites_view(tmp_path):
+    service = _new_service(tmp_path)
+    actor = _user()
+    expiring_fav = _ready_file(service, actor, "expiring-fav.bin", 1)
+    forever_fav = _ready_file(service, actor, "forever-fav.bin", 0)
+    later_fav = _ready_file(service, actor, "later-fav.bin", 30)
+    _ready_file(service, actor, "expiring-not-fav.bin", 1)
+    for item in (expiring_fav, forever_fav, later_fav):
+        service.update_file(actor=actor, file_id=item["id"], is_favorite=True)
+
+    all_favorites = service.list_files(user_id=int(actor.id), view="favorites")
+    assert {item["original_file_name"] for item in all_favorites["items"]} == {
+        "expiring-fav.bin", "forever-fav.bin", "later-fav.bin",
+    }
+
+    result = service.list_files(user_id=int(actor.id), view="favorites", expiring=True)
+
+    # Forever files have no finite deadline, the 30-day file expires beyond the
+    # 72h window, and the non-favorite expiring file stays out of this view.
+    assert {item["original_file_name"] for item in result["items"]} == {"expiring-fav.bin"}
+
+
 def test_notify_expiring_files_windows_and_grouping(tmp_path, _capture_notification_side_effects):
     service = _new_notification_service(tmp_path)
     actor = _user()

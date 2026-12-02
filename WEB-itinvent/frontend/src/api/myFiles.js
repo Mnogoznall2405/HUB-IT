@@ -161,6 +161,24 @@ const rangeIsCovered = (ranges, start, end) => (
   Array.isArray(ranges) && ranges.some(([rs, re]) => rs <= start && re >= end)
 );
 
+/**
+ * Protocol violations are never retriable: the server did answer, so the
+ * network is fine — re-sending the same bytes would hit the same mismatch.
+ * They must cancel the reservation instead of keeping it for resume.
+ */
+const uploadProtocolError = (message) => Object.assign(new Error(message), { code: 'ERR_UPLOAD_PROTOCOL' });
+
+// The server merges a chunk's range before building its ack, so a well-formed
+// ack always covers the bytes it confirms. Anything else — a mangled body from
+// a middlebox, a foreign session id, a missing range map — means the bytes can
+// no longer be trusted to line up with the server's state.
+const chunkAckIsWellFormed = (ack, fileId, offset, end, totalBytes) => {
+  if (!ack || typeof ack !== 'object') return false;
+  if (String(ack?.file_id || '') !== String(fileId || '')) return false;
+  const ranges = normalizeUploadRanges(ack?.ranges, totalBytes);
+  return Boolean(ranges && rangeIsCovered(ranges, offset, end));
+};
+
 const buildUploadTasks = (coveredRanges, totalBytes, chunkSizeBytes) => {
   const tasks = [];
   let cursor = 0;
@@ -217,6 +235,7 @@ const describeUploadFailure = (error, { aborted = false } = {}) => {
 const isRetriableUploadError = (error) => {
   if (!error) return false;
   if (error?.code === 'ERR_STALLED') return true;
+  if (error?.code === 'ERR_UPLOAD_PROTOCOL') return false;
   if (error?.name === 'AbortError' || error?.code === 'ERR_CANCELED') return false;
   const status = Number(error?.response?.status || 0);
   if (!status) return true; // network / timeout without HTTP status
@@ -528,13 +547,16 @@ export const myFilesAPI = {
       const session = (await findResumableSession({ file, folderId: resumeScope, retentionDays: chosenRetention, signal, account: accountSession, assertCurrent }))
         || await createUploadSessionWithCapacityRetry({ file, retentionDays: chosenRetention, folderId, libraryId, signal, assertCurrent });
       assertCurrent();
-      if (session?.retention_days !== chosenRetention) {
-        throw new Error('Сервер не подтвердил выбранный срок хранения. Обновите приложение и повторите загрузку.');
-      }
+      // The session id is read before any echo validation: every protocol
+      // failure below must still cancel the reservation it came from — otherwise
+      // it leaks server-side until the reservation TTL expires two hours later.
       fileId = String(session?.file_id || '').trim();
+      if (session?.retention_days !== chosenRetention) {
+        throw uploadProtocolError('Сервер не подтвердил выбранный срок хранения. Обновите приложение и повторите загрузку.');
+      }
       const chunkSizeBytes = Number(session?.chunk_size_bytes || 0);
       if (!fileId || !Number.isFinite(chunkSizeBytes) || chunkSizeBytes <= 0) {
-        throw new Error('My files upload session response is invalid');
+        throw uploadProtocolError('My files upload session response is invalid');
       }
       saveUploadResume(file, resumeScope, fileId, accountSession);
 
@@ -600,8 +622,11 @@ export const myFilesAPI = {
         };
         for (let attempt = 0; ; attempt += 1) {
           try {
-            await uploadChunkWithWatchdog();
+            const ack = await uploadChunkWithWatchdog();
             assertCurrent();
+            if (!chunkAckIsWellFormed(ack, fileId, offset, end, totalBytes)) {
+              throw uploadProtocolError('Сервер подтвердил некорректный объём загрузки');
+            }
             inFlight.delete(taskIndex);
             confirmedBytes += end - offset;
             emitAggregate();

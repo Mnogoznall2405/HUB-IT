@@ -3432,6 +3432,16 @@ class MyFilesService:
                     AppMyFile.deleted_at.is_(None),
                     AppMyFile.expires_at > now,
                 )
+                if expiring_filter:
+                    # Same "expiring soon" predicate as the folder listing: finite
+                    # retention whose deadline is within 72h or already passed.
+                    # It must filter the query itself — recent caps at 50 rows, so
+                    # a client-side postfilter would blank the view whenever fresh
+                    # non-expiring rows push an expiring file past the limit.
+                    file_query = file_query.where(
+                        AppMyFile.retention_days > 0,
+                        AppMyFile.expires_at <= _utc_now() + timedelta(hours=72),
+                    )
                 if normalized_view == "favorites":
                     file_query = file_query.where(AppMyFile.is_favorite.is_(True)).order_by(AppMyFile.updated_at.desc())
                     flat_folders = session.scalars(
