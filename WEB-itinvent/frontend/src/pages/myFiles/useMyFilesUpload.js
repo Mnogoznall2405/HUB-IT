@@ -44,7 +44,7 @@ export function useMyFilesUpload({
   const fileInputRef = useRef(null);
   const folderInputRef = useRef(null);
   const [dragActive, setDragActive] = useState(false);
-  const [retentionDays, setRetentionDays] = useState(1);
+  const [retentionDays, setRetentionDays] = useState(null);
   const [pendingUploadFiles, setPendingUploadFiles] = useState([]);
   const [pendingFolderFiles, setPendingFolderFiles] = useState([]);
   const [uploadDialogOpen, setUploadDialogOpen] = useState(false);
@@ -185,7 +185,7 @@ export function useMyFilesUpload({
             try {
               await myFilesAPI.uploadFile({
                 file,
-                retentionDays: selectedRetentionDays,
+                retentionDays: libraryId ? 0 : selectedRetentionDays,
                 folderId: targetFolderId,
                 libraryId,
                 parallelChunks,
@@ -301,15 +301,13 @@ export function useMyFilesUpload({
         resetFileInputs();
         return;
       }
-      setRetentionDays(1);
-      setPendingFolderFiles(selected);
+            setPendingFolderFiles(selected);
       setPendingUploadFiles([]);
       setUploadDialogOpen(true);
       return;
     }
 
-    setRetentionDays(1);
-    setPendingFolderFiles([]);
+        setPendingFolderFiles([]);
     setPendingUploadFiles(selected);
     setUploadDialogOpen(true);
   }, [accountSession, canWrite, notifyWarning, quota, quotaLimitBytes, resetFileInputs]);

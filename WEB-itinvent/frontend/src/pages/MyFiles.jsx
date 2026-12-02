@@ -3478,21 +3478,11 @@ export default function MyFiles() {
           <DialogContent>
             <Stack spacing={2} sx={{ pt: 1 }}>
               {isLibraryView ? (
-                <Alert severity="info" data-testid="my-files-library-upload-notice">
+                <Typography variant="caption" color="text.secondary" data-testid="my-files-library-upload-notice" sx={{ display: 'block' }}>
                   Файлы общей папки «{libraryName}» хранятся бессрочно и занимают её лимит, а не ваш личный.
                   {quotaLimit > 0 ? ` Лимит папки: ${formatFileSize(quotaLimit)}.` : ''}
-                </Alert>
-              ) : Number(retentionDays) === 0 ? (
-                <Alert severity="info">
-                  Файлы будут храниться бессрочно, пока вы их не удалите. Они занимают место в квоте.
-                  {quotaLimit > 0 ? ` Лимит хранилища: ${formatFileSize(quotaLimit)}.` : ''}
-                </Alert>
-              ) : (
-                <Alert severity="warning">
-                  Файлы будут удалены по окончании выбранного срока хранения. Публичные ссылки также перестанут работать.
-                  {quotaLimit > 0 ? ` Лимит хранилища: ${formatFileSize(quotaLimit)}.` : ''}
-                </Alert>
-              )}
+                </Typography>
+              ) : null}
               {pendingFolderSummary ? (
                 <Alert severity="info" data-testid="my-files-folder-structure-notice">
                   Папка «{pendingFolderSummary.folderName}» ({pendingFolderSummary.fileCount} файл., {formatFileSize(pendingFolderSummary.totalBytes)})
@@ -3505,20 +3495,45 @@ export default function MyFiles() {
                   занять несколько минут. Не закрывайте вкладку до завершения.
                 </Alert>
               ) : null}
-              <Box sx={isLibraryView ? { display: 'none' } : undefined}>
-                <Typography variant="subtitle2" sx={{ mb: 0.75, fontWeight: 700 }}>Срок хранения</Typography>
-                <Select
-                  fullWidth
-                  size="small"
-                  value={retentionDays}
-                  onChange={(event) => setRetentionDays(Number(event.target.value))}
-                  inputProps={{ 'aria-label': 'Срок хранения' }}
-                >
-                  {myFilesRetentionOptions.map((days) => (
-                    <MenuItem key={days} value={days}>{formatMyFilesRetentionLabel(days)}</MenuItem>
-                  ))}
-                </Select>
-              </Box>
+              {!isLibraryView ? (
+                <Box>
+                  <Typography variant="subtitle2" sx={{ mb: 0.75, fontWeight: 700 }}>Срок хранения</Typography>
+                  <ToggleButtonGroup
+                    exclusive
+                    size="small"
+                    value={retentionDays}
+                    onChange={(_event, value) => { if (value !== null) setRetentionDays(Number(value)); }}
+                    data-testid="my-files-retention-picker"
+                    sx={{ flexWrap: 'wrap', gap: 0.5, '& .MuiToggleButton-root': { borderRadius: '8px !important', px: 1.5 } }}
+                  >
+                    {myFilesRetentionOptions.map((days) => (
+                      <ToggleButton
+                        key={days}
+                        value={days}
+                        data-testid={`my-files-retention-option-${days}`}
+                        aria-label={formatMyFilesRetentionLabel(days)}
+                      >
+                        {formatMyFilesRetentionLabel(days)}
+                      </ToggleButton>
+                    ))}
+                  </ToggleButtonGroup>
+                  {retentionDays !== null && Number(retentionDays) > 0 ? (
+                    <Typography
+                      variant="caption"
+                      data-testid="my-files-expiry-date"
+                      color={Number(retentionDays) === 1 ? 'error.main' : 'text.secondary'}
+                      sx={{ display: 'block', mt: 0.75 }}
+                    >
+                      {`Файлы будут удалены ${new Date(Date.now() + Number(retentionDays) * 86400000).toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' })}. Публичные ссылки перестанут работать.`}
+                    </Typography>
+                  ) : null}
+                  {Number(retentionDays) === 0 ? (
+                    <Typography variant="caption" color="text.secondary" data-testid="my-files-expiry-date" sx={{ display: 'block', mt: 0.75 }}>
+                      Файлы не будут удаляться автоматически и занимают место в квоте.
+                    </Typography>
+                  ) : null}
+                </Box>
+              ) : null}
               <Paper variant="outlined" sx={{ maxHeight: 260, overflow: 'auto', p: 1 }}>
                 <Stack spacing={0.75}>
                   {pendingFolderSummary ? (
@@ -3589,11 +3604,17 @@ export default function MyFiles() {
             <Button onClick={closeUploadDialog} disabled={uploading}>Отмена</Button>
             <Button
               variant="contained"
+              data-testid="my-files-upload-submit"
               onClick={confirmUpload}
-              disabled={uploading || (pendingUploadFiles.length === 0 && pendingFolderFiles.length === 0)}
+              disabled={uploading || (pendingUploadFiles.length === 0 && pendingFolderFiles.length === 0)
+                || (!isLibraryView && retentionDays === null)}
             >
-              {pendingFolderSummary ? 'Загрузить папку' : pendingUploadFiles.length > 1
-                ? `Загрузить файлы (${pendingUploadFiles.length})` : 'Загрузить'}
+              {(() => {
+                const base = pendingFolderSummary ? 'Загрузить папку' : pendingUploadFiles.length > 1
+                  ? `Загрузить файлы (${pendingUploadFiles.length})` : 'Загрузить';
+                if (isLibraryView || retentionDays === null) return base;
+                return Number(retentionDays) === 0 ? `${base} навсегда` : `${base} на ${formatMyFilesRetentionLabel(Number(retentionDays)).toLowerCase()}`;
+              })()}
             </Button>
           </DialogActions>
         </Dialog>

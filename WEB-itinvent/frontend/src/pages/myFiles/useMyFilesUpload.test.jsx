@@ -70,8 +70,9 @@ describe('useMyFilesUpload', () => {
     act(() => result.current.openUploadDialog([file]));
     expect(result.current.uploadDialogOpen).toBe(true);
     expect(result.current.pendingUploadFiles).toHaveLength(1);
-    expect(result.current.retentionDays).toBe(1);
+    expect(result.current.retentionDays).toBeNull();
 
+    act(() => { result.current.setRetentionDays(1); });
     await act(async () => { result.current.confirmUpload(); });
     await waitFor(() => {
       expect(mockUploadFile).toHaveBeenCalledWith(expect.objectContaining({
@@ -105,6 +106,7 @@ describe('useMyFilesUpload', () => {
     }));
 
     act(() => result.current.openUploadDialog(files));
+    act(() => { result.current.setRetentionDays(1); });
     await act(async () => { result.current.confirmUpload(); });
 
     for (let guard = 0; guard < 20 && (mockUploadFile.mock.calls.length < 3 || resolvers.length > 0); guard += 1) {
@@ -132,6 +134,7 @@ describe('useMyFilesUpload', () => {
     const ok = makeFile('ok.txt');
 
     act(() => result.current.openUploadDialog([big, ok]));
+    act(() => { result.current.setRetentionDays(1); });
     await act(async () => { result.current.confirmUpload(); });
 
     await waitFor(() => {
@@ -156,6 +159,7 @@ describe('useMyFilesUpload', () => {
     act(() => result.current.openUploadDialog([nested], { asFolder: true }));
     expect(result.current.pendingFolderFiles).toHaveLength(1);
 
+    act(() => { result.current.setRetentionDays(1); });
     await act(async () => { result.current.confirmUpload(); });
     await waitFor(() => {
       expect(mockCreateFolder).toHaveBeenCalledWith({ name: 'Docs', parentId: 'folder-root' });
@@ -198,6 +202,7 @@ describe('useMyFilesUpload', () => {
     });
 
     act(() => result.current.openUploadDialog([file]));
+    act(() => { result.current.setRetentionDays(1); });
     await act(async () => { result.current.confirmUpload(); });
     await waitFor(() => expect(mockUploadFile).toHaveBeenCalled());
     expect(progressCb).toBeInstanceOf(Function);
@@ -213,6 +218,7 @@ describe('useMyFilesUpload', () => {
     }));
 
     act(() => result.current.openUploadDialog(files));
+    act(() => { result.current.setRetentionDays(1); });
     await act(async () => { result.current.confirmUpload(); });
 
     await waitFor(() => {
@@ -240,6 +246,7 @@ describe('useMyFilesUpload', () => {
     }));
 
     act(() => result.current.openUploadDialog([makeFile('a.txt')]));
+    act(() => { result.current.setRetentionDays(1); });
     await act(async () => { result.current.confirmUpload(); });
     await waitFor(() => expect(mockUploadFile).toHaveBeenCalled());
 
@@ -261,6 +268,7 @@ describe('useMyFilesUpload', () => {
     const { result, unmount } = renderUpload();
 
     act(() => result.current.openUploadDialog([makeFile('a.txt')]));
+    act(() => { result.current.setRetentionDays(1); });
     await act(async () => { result.current.confirmUpload(); });
     await waitFor(() => expect(mockUploadFile).toHaveBeenCalled());
 
@@ -282,6 +290,7 @@ describe('useMyFilesUpload', () => {
 
     const nested = makeFile('f.txt', { path: 'A/B/f.txt' });
     act(() => result.current.openUploadDialog([nested], { asFolder: true }));
+    act(() => { result.current.setRetentionDays(1); });
     await act(async () => { result.current.confirmUpload(); });
 
     await waitFor(() => expect(result.current.prepareStats).toEqual({ total: 2, done: 0 }));
@@ -307,6 +316,7 @@ describe('useMyFilesUpload', () => {
       makeFile('f2.txt', { path: 'Docs/Other/f2.txt' }),
     ];
     act(() => result.current.openUploadDialog(files, { asFolder: true }));
+    act(() => { result.current.setRetentionDays(1); });
     await act(async () => { result.current.confirmUpload(); });
     await waitFor(() => expect(mockCreateFolder).toHaveBeenCalledTimes(1));
     expect(result.current.uploading).toBe(true);
@@ -327,6 +337,7 @@ describe('useMyFilesUpload', () => {
     );
 
     act(() => result.current.openUploadDialog(files, { asFolder: true }));
+    act(() => { result.current.setRetentionDays(1); });
     await act(async () => { result.current.confirmUpload(); });
     for (let guard = 0; guard < 20 && mockUploadFile.mock.calls.length === 0; guard += 1) {
       resolvers.splice(0).forEach((resolve) => resolve());
@@ -342,6 +353,7 @@ describe('useMyFilesUpload', () => {
     const { result } = renderUpload();
 
     act(() => result.current.openUploadDialog([makeFile('f.txt')]));
+    act(() => { result.current.setRetentionDays(1); });
     await act(async () => { result.current.confirmUpload(); });
     await waitFor(() => {
       expect(mockNotifyWarning).toHaveBeenCalledWith(
@@ -359,6 +371,7 @@ describe('useMyFilesUpload', () => {
     });
 
     act(() => result.current.openUploadDialog([makeFile('big.bin', { size: 300 })]));
+    act(() => { result.current.setRetentionDays(1); });
     await act(async () => { result.current.confirmUpload(); });
 
     await waitFor(() => {
