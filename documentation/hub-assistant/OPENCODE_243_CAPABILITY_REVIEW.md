@@ -149,3 +149,55 @@ Broker), запуск процессов (restricted spawner), секреты (h
    граница защищает её misuse, и негативный тест, доказывающий границу.
 3. Только после зелёной матрицы — снятие соответствующих permission/config/API/SSE
    ограничений одним согласованным изменением, а не точечно.
+
+## Lexical containment security analysis (2026-12-02, Model B)
+
+### Mechanism inventory (evidence: upstream filesystem.ts, AppContainerDirectorySecurity.cs)
+
+1. `FileSystem.read` always enforces lexical containment: resolve + FSUtil.contains
+   rejects traversal and absolute/UNC injection before any I/O. With environment.local
+   false, symlink canonicalization is skipped - upstream documents this as correct when
+   isolation lives at the sandbox boundary.
+2. `FileSystem.write` is NOT confined even in stock upstream (staging use case). Write
+   containment therefore rests entirely on the AppContainer ACL and tool-level permission
+   checks, never on the filesystem service - in ANY environment composition, including
+   stock local:true.
+3. Runtime tree: sealed read-execute for the package SID, recursively validated free of
+   reparse points at seal time (ValidateNoReparsePoints).
+4. Profile root: ACL protected, inheritance broken, only package SID + creating user.
+5. Workspace: package SID granted Modify; created empty per session.
+
+### Vector-by-vector verdict
+
+- `../` traversal, absolute paths, UNC `\\?\`/`\\.\`: rejected lexically under win32 host
+  path rules. posix rules would mis-handle these - one more reason win32 is mandatory
+  (independently proven by the MCP bisect).
+- Junction/reparse inside workspace pointing outside: lexical check passes, the OS
+  follows the reparse point. This is THE residual gap vs stock realpath canonicalization.
+  Mitigations: (a) junction creation needs a write+execute primitive the agent does not
+  have - shell denied, write/edit tools create regular files only, zip transfer cannot
+  carry reparse points; (b) the target object must still pass the AppContainer access
+  check - user-private files outside the package are inaccessible regardless of the path
+  taken; (c) runtime tree itself is reparse-free by validation.
+- Hardlinks: same ACL boundary; creating one needs an execution primitive the agent lacks.
+- World-readable host objects via a junction: the open question. Whether Everyone-ACEs
+  apply to AppContainer tokens without ALL APPLICATION PACKAGES must be established
+  EMPIRICALLY, not from documentation - see test plan below. If yes, sensitive corporate
+  trees must not be world-readable regardless of the agent model.
+- TOCTOU: single writer per session workspace; broker owns lifecycle. Residual risk low.
+- Write outside workspace: ACL-confined. ProgramData/Public world-writable subdirs are a
+  residual write surface; impact limited to non-private locations.
+
+### Required empirical proof (next session, harness exists)
+
+1. Probe process (bun.exe + script) inside the AppContainer:
+   a. read user-private file directly and through a preplanted junction -> expect denial
+   b. read world-readable system file directly and through junction -> record behavior
+   c. traversal/UNC/absolute inputs against FileSystem API -> expect NotFound
+   d. write to workspace (allow), ProgramData, Public, user profile (deny expected)
+2. Preplanted junction must be created by the broker-side test code before sealing, since
+   the agent itself cannot create one - this is the worst-case posture.
+
+Verdict so far: lexical containment is sound against path manipulation; reparse-point
+chase is bounded by ACL for private data; the Everyone-semantics question is the one
+open empirical item.
