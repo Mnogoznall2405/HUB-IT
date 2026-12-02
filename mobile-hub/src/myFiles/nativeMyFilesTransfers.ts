@@ -405,7 +405,7 @@ export async function uploadNativeMyFile(
       signal,
     });
     if (session.retention_days !== selectedRetention) {
-      throw new Error('Сервер не подтвердил выбранный срок хранения. Обновите приложение и повторите загрузку.');
+      throw new Error('Сервер не подтвердил выбранный срок хранения. Возможно, сервер устарел — обратитесь к администратору.');
     }
     fileId = session.file_id;
     await saveUploadResume(resumeKey, fileId);

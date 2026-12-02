@@ -2,9 +2,12 @@ import type { MyFileRecord } from '../api/myFilesApi';
 import {
   buildMyFilePublicUrl,
   formatMyFileSize,
+  formatMyFilesUploadSubmitLabel,
+  isMyFileExpiringSoon,
   isMyFileProcessing,
   isMyFileReady,
   myFileIcon,
+  myFilesRetentionExtensionDisabledOptions,
   nativeMyFilePreviewKind,
   myFileStatusLabel,
   normalizeMyFilesRetention,
@@ -88,4 +91,49 @@ it('distinguishes blocked and unavailable security scans from a clean ready file
   expect(myFileStatusLabel(file({ security_scan_status: 'error' }))).toBe('Готов · проверка безопасности недоступна');
   expect(myFileStatusLabel(file({ security_scan_status: 'skipped' }))).toBe('Готов · проверка безопасности пропущена');
   expect(isMyFileReady(file({ security_scan_status: 'error' }))).toBe(true);
+});
+
+const pluralize = (n: number, forms: [string, string, string]): string => {
+  const mod10 = n % 10;
+  const mod100 = n % 100;
+  if (mod10 === 1 && mod100 !== 11) return forms[0];
+  if (mod10 >= 2 && mod10 <= 4 && (mod100 < 10 || mod100 >= 20)) return forms[1];
+  return forms[2];
+};
+
+it('marks only finite files expiring inside the 72h window as expiring soon', () => {
+  const now = Date.parse('2026-03-01T12:00:00Z');
+  const soon = Date.parse('2026-03-03T11:59:00Z');
+  const later = Date.parse('2026-03-05T12:00:00Z');
+  expect(isMyFileExpiringSoon(file({ retention_days: 3, expires_at: new Date(soon).toISOString() }), now)).toBe(true);
+  // Already passed deadlines count: the sweeper may not have claimed the row yet.
+  expect(isMyFileExpiringSoon(file({ retention_days: 1, expires_at: '2026-02-28T00:00:00Z' }), now)).toBe(true);
+  expect(isMyFileExpiringSoon(file({ retention_days: 30, expires_at: new Date(later).toISOString() }), now)).toBe(false);
+  expect(isMyFileExpiringSoon(file({ retention_days: 0, expires_at: null }), now)).toBe(false);
+  expect(isMyFileExpiringSoon(file({ retention_days: 7, expires_at: null }), now)).toBe(false);
+  expect(isMyFileExpiringSoon(file({ retention_days: 7, expires_at: 'not-a-date' }), now)).toBe(false);
+});
+
+it('disables shortening extension options but never the forever one', () => {
+  const now = Date.parse('2026-03-01T12:00:00Z');
+  const in5Days = new Date(now + 5 * 86_400_000).toISOString();
+  const finite = file({ retention_days: 7, expires_at: in5Days });
+  // 1 and 3 days end before the current 5-day deadline: disabled. 7+ extend: allowed.
+  expect(myFilesRetentionExtensionDisabledOptions([finite], now)).toEqual([1, 3]);
+  // A non-expiring file disables every finite term but keeps 0 selectable.
+  const forever = file({ retention_days: 0, expires_at: null });
+  expect(myFilesRetentionExtensionDisabledOptions([forever], now)).toEqual([1, 3, 7, 10, 30]);
+  expect(myFilesRetentionExtensionDisabledOptions([], now)).toEqual([]);
+  // Missing expiry means nothing is disabled.
+  const undated = file({ retention_days: 7, expires_at: null });
+  expect(myFilesRetentionExtensionDisabledOptions([undated], now)).toEqual([]);
+});
+
+it('pluralizes the staged upload submit label for counts and terms', () => {
+  expect(formatMyFilesUploadSubmitLabel(0, 7, pluralize)).toBe('Загрузить файлы');
+  expect(formatMyFilesUploadSubmitLabel(1, 7, pluralize)).toBe('Загрузить 1 файл на 7 дней');
+  expect(formatMyFilesUploadSubmitLabel(2, 1, pluralize)).toBe('Загрузить 2 файла на 1 день');
+  expect(formatMyFilesUploadSubmitLabel(5, 10, pluralize)).toBe('Загрузить 5 файлов на 10 дней');
+  expect(formatMyFilesUploadSubmitLabel(3, 0, pluralize)).toBe('Загрузить 3 файла навсегда');
+  expect(formatMyFilesUploadSubmitLabel(4, null, pluralize)).toBe('Загрузить 4 файла');
 });

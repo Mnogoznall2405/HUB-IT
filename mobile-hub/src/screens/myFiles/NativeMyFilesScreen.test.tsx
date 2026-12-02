@@ -61,6 +61,7 @@ jest.mock('../../api/myFilesApi', () => ({
   getMyFilePreview: jest.fn(),
   revokeMyFileShare: jest.fn(),
   deleteMyFile: jest.fn(),
+  updateMyFilesRetention: jest.fn(),
 }));
 jest.mock('../../cache/nativeSnapshotCache', () => ({
   readNativeCollectionSnapshot: jest.fn(async () => null),
@@ -313,12 +314,20 @@ it('streams picked files with the selected retention and refreshes the list', as
   const view = await render(<NativeMyFilesScreen />);
   expect(view.queryByTestId('native-my-files-upload')).toBeNull();
   await pressAndFlush(view.getByTestId('native-my-files-open-upload'));
+  // Submit stays disabled while nothing is staged or the retention is unset.
   expect(view.getByTestId('native-my-files-upload').props.accessibilityState.disabled).toBe(true);
-  expect(view.getByTestId('native-my-files-upload-folder').props.accessibilityState.disabled).toBe(true);
   await pressAndFlush(view.getByTestId('native-my-files-upload'));
   expect(transfers.pickNativeMyFiles).not.toHaveBeenCalled();
+  await pressAndFlush(view.getByTestId('native-my-files-add-files'));
+  await waitFor(() => expect(transfers.pickNativeMyFiles).toHaveBeenCalled());
+  await waitFor(() => expect(view.getByTestId('native-my-files-pending-list')).toBeTruthy());
+  // Files staged, but the term is still missing: submit must not fire.
+  expect(view.getByTestId('native-my-files-upload').props.accessibilityState.disabled).toBe(true);
+  await pressAndFlush(view.getByTestId('native-my-files-upload'));
+  expect(transfers.uploadNativeMyFile).not.toHaveBeenCalled();
   await pressAndFlush(view.getByText('7 дней'));
-  await waitFor(() => expect(view.getByTestId('native-my-files-upload')).toBeTruthy());
+  expect(view.getByTestId('native-my-files-upload').props.accessibilityState.disabled).toBe(false);
+  expect(view.getByText('Загрузить 1 файл на 7 дней')).toBeTruthy();
   await pressAndFlush(view.getByTestId('native-my-files-upload'));
   await waitFor(() => expect(transfers.uploadNativeMyFile).toHaveBeenCalledWith(
     expect.objectContaining({ name: 'a.txt' }),
@@ -341,6 +350,8 @@ it('uploads picked files in parallel and keeps the list refresh', async () => {
   const view = await render(<NativeMyFilesScreen />);
   await pressAndFlush(view.getByTestId('native-my-files-open-upload'));
   await pressAndFlush(view.getByText('1 день'));
+  await pressAndFlush(view.getByTestId('native-my-files-add-files'));
+  await waitFor(() => expect(view.getByTestId('native-my-files-pending-list')).toBeTruthy());
   await pressAndFlush(view.getByTestId('native-my-files-upload'));
   await waitFor(() => expect(pending).toHaveLength(2));
   expect(transfers.uploadNativeMyFile).toHaveBeenCalledTimes(2);
@@ -364,13 +375,84 @@ it('packs a selected Android folder as ZIP and uploads the resulting archive', a
   const view = await render(<NativeMyFilesScreen />);
   await pressAndFlush(view.getByTestId('native-my-files-open-upload'));
   await pressAndFlush(view.getByText('1 день'));
-  await waitFor(() => expect(view.getByTestId('native-my-files-upload-folder')).toBeTruthy());
-  await pressAndFlush(view.getByTestId('native-my-files-upload-folder'));
+  await pressAndFlush(view.getByTestId('native-my-files-add-folder'));
+  await waitFor(() => expect(view.getByTestId('native-my-files-pending-list')).toBeTruthy());
+  await pressAndFlush(view.getByTestId('native-my-files-upload'));
   await waitFor(() => expect(transfers.uploadNativeMyFile).toHaveBeenCalledWith(
     expect.objectContaining({ name: 'Проект.zip', mimeType: 'application/zip' }),
     1,
     expect.objectContaining({ signal: expect.anything(), onProgress: expect.any(Function) }),
   ));
+});
+
+it('extends the file retention through the sheet with disabled shortening options', async () => {
+  const expiresSoon = new Date(Date.now() + 5 * 86_400_000).toISOString();
+  (myFilesApi.listMyFiles as jest.Mock).mockResolvedValue(listPayload([
+    { ...readyFile, retention_days: 7, expires_at: expiresSoon },
+  ]));
+  (myFilesApi.updateMyFilesRetention as jest.Mock).mockResolvedValue({
+    updated: 1,
+    results: [{ file_id: 'f-1', ok: true, expires_at: '2026-10-01T00:00:00Z', retention_days: 30 }],
+  });
+  const view = await render(<NativeMyFilesScreen />);
+  await waitFor(() => expect(view.getByTestId('native-my-file-more-f-1')).toBeTruthy());
+  await pressAndFlush(view.getByTestId('native-my-file-more-f-1'));
+  await pressAndFlush(view.getByTestId('native-my-file-retention-action-f-1'));
+  // 1 и 3 дня сокращают текущий 5-дневный срок — недоступны; «Навсегда» доступно всегда.
+  expect(view.getByTestId('native-my-files-retention-sheet-1').props.accessibilityState.disabled).toBe(true);
+  expect(view.getByTestId('native-my-files-retention-sheet-3').props.accessibilityState.disabled).toBe(true);
+  expect(view.getByTestId('native-my-files-retention-sheet-0').props.accessibilityState.disabled).toBeFalsy();
+  // Ничего не предвыбрано: подтверждение недоступно до выбора срока.
+  expect(view.getByTestId('native-my-files-retention-confirm').props.accessibilityState.disabled).toBe(true);
+  await pressAndFlush(view.getByTestId('native-my-files-retention-sheet-30'));
+  expect(view.getByTestId('native-my-files-retention-confirm').props.accessibilityState.disabled).toBe(false);
+  await pressAndFlush(view.getByTestId('native-my-files-retention-confirm'));
+  await waitFor(() => expect(myFilesApi.updateMyFilesRetention).toHaveBeenCalledWith(['f-1'], 30));
+  await waitFor(() => expect(view.getByText('Срок хранения продлён.')).toBeTruthy());
+});
+
+it('surfaces per-file retention errors instead of a success notice', async () => {
+  (myFilesApi.updateMyFilesRetention as jest.Mock).mockResolvedValue({
+    updated: 0,
+    results: [{ file_id: 'f-1', ok: false, error: 'would_shorten' }],
+  });
+  const view = await render(<NativeMyFilesScreen />);
+  await waitFor(() => expect(view.getByTestId('native-my-file-more-f-1')).toBeTruthy());
+  await pressAndFlush(view.getByTestId('native-my-file-more-f-1'));
+  await pressAndFlush(view.getByTestId('native-my-file-retention-action-f-1'));
+  await pressAndFlush(view.getByTestId('native-my-files-retention-sheet-0'));
+  await pressAndFlush(view.getByTestId('native-my-files-retention-confirm'));
+  await waitFor(() => expect(view.getByText(/новый срок короче текущего/)).toBeTruthy());
+  expect(view.queryByText('Срок хранения продлён.')).toBeNull();
+});
+
+it('requests the expiring filter from the server and post-filters client-side', async () => {
+  const soon = new Date(Date.now() + 2 * 3_600_000).toISOString();
+  (myFilesApi.listMyFiles as jest.Mock).mockResolvedValue(listPayload([
+    { ...readyFile, id: 'f-1', original_file_name: 'report.pdf', download_file_name: 'report.pdf', retention_days: 1, expires_at: soon },
+    { ...readyFile, id: 'f-2', original_file_name: 'archive.zip', download_file_name: 'archive.zip', retention_days: 30, expires_at: null },
+  ]));
+  const view = await render(<NativeMyFilesScreen />);
+  await waitFor(() => expect(view.getByText('archive.zip')).toBeTruthy());
+  await pressAndFlush(view.getByTestId('native-my-files-expiring-filter'));
+  await waitFor(() => expect(myFilesApi.listMyFiles).toHaveBeenLastCalledWith(expect.objectContaining({ expiring: true })));
+  // Клиентская страховка: файл без близкого срока скрыт, даже если сервер вернул всё подряд.
+  await waitFor(() => expect(view.queryByText('archive.zip')).toBeNull());
+  expect(view.getByText('report.pdf')).toBeTruthy();
+});
+
+it('stages files before upload and supports removing them from the list', async () => {
+  (transfers.pickNativeMyFiles as jest.Mock).mockResolvedValue([{ uri: 'file://a.txt', name: 'a.txt', mimeType: 'text/plain', size: 10 }]);
+  const view = await render(<NativeMyFilesScreen />);
+  await pressAndFlush(view.getByTestId('native-my-files-open-upload'));
+  await pressAndFlush(view.getByTestId('native-my-files-add-files'));
+  await waitFor(() => expect(view.getByText('a.txt')).toBeTruthy());
+  await pressAndFlush(view.getByText('1 день'));
+  expect(view.getByText('Загрузить 1 файл на 1 день')).toBeTruthy();
+  await pressAndFlush(view.getByTestId('native-my-files-pending-remove-0'));
+  await waitFor(() => expect(view.queryByText('a.txt')).toBeNull());
+  expect(view.getByText('Загрузить файлы')).toBeTruthy();
+  expect(view.getByTestId('native-my-files-upload').props.accessibilityState.disabled).toBe(true);
 });
 
 it('does not load data without read permission or expose a web fallback', async () => {
@@ -496,7 +578,7 @@ it.each(['unmount', 'offline'])('does not upload a late picker result after %s',
   const view = await render(<NativeMyFilesScreen />);
   await fireEvent.press(view.getByTestId('native-my-files-open-upload'));
   await fireEvent.press(view.getByText('7 дней'));
-  await fireEvent.press(view.getByLabelText('Выбрать и загрузить файлы'));
+  await fireEvent.press(view.getByTestId('native-my-files-add-files'));
   if (change === 'unmount') await view.unmount();
   else { mockOfflineMode = true; await view.rerender(<NativeMyFilesScreen />); }
   await act(async () => { finish([{ uri: 'file://synthetic.txt', name: 'synthetic.txt', size: 10, mimeType: 'text/plain' }]); });
@@ -622,6 +704,8 @@ it('uploads into the currently open folder', async () => {
 
   await pressAndFlush(view.getByTestId('native-my-files-open-upload'));
   await pressAndFlush(view.getByText('1 день'));
+  await pressAndFlush(view.getByTestId('native-my-files-add-files'));
+  await waitFor(() => expect(view.getByTestId('native-my-files-pending-list')).toBeTruthy());
   await pressAndFlush(view.getByTestId('native-my-files-upload'));
 
   await waitFor(() => expect(transfers.uploadNativeMyFile).toHaveBeenCalledWith(

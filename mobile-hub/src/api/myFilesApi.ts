@@ -144,11 +144,12 @@ export function normalizeMyFileFolder(value: unknown): MyFileFolder | null {
 }
 
 export async function listMyFiles(
-  options: { folderId?: string | null; view?: MyFilesView; signal?: AbortSignal } = {},
+  options: { folderId?: string | null; view?: MyFilesView; expiring?: boolean; signal?: AbortSignal } = {},
 ): Promise<MyFileListPayload> {
   const params: Record<string, string> = {};
   if (options.folderId) params.folder_id = options.folderId;
   if (options.view === 'recent' || options.view === 'favorites') params.view = options.view;
+  if (options.expiring) params.expiring = '1';
   const { data } = await apiClient.get('/my-files', { params, signal: options.signal });
   const payload = asRecord(data);
   const mapRows = <T>(key: string, normalize: (value: unknown) => T | null): T[] =>
@@ -400,6 +401,58 @@ export async function deleteMyFile(fileId: string): Promise<void> {
   const normalized = asText(fileId);
   if (!normalized) throw new Error('Не выбран файл');
   await apiClient.delete(`/my-files/${encodeURIComponent(normalized)}`);
+}
+
+export type MyFileRetentionUpdateResult = {
+  file_id: string;
+  ok: boolean;
+  error: string;
+  expires_at: string | null;
+  retention_days: number | null;
+};
+
+export type MyFileRetentionUpdatePayload = {
+  results: MyFileRetentionUpdateResult[];
+  updated: number;
+};
+
+function normalizeMyFileRetentionResult(value: unknown): MyFileRetentionUpdateResult | null {
+  const row = asRecord(value);
+  const fileId = asText(row.file_id);
+  if (!fileId) return null;
+  return {
+    file_id: fileId,
+    ok: asBoolean(row.ok),
+    error: asText(row.error),
+    expires_at: asText(row.expires_at) || null,
+    retention_days: typeof row.retention_days === 'number' && Number.isFinite(row.retention_days)
+      ? Math.max(0, row.retention_days)
+      : null,
+  };
+}
+
+/**
+ * Bulk retention change (a single-file extension is a one-item list). The
+ * backend answers per file — partial failures are data, not exceptions, so
+ * callers must read `results` instead of assuming all-or-nothing.
+ */
+export async function updateMyFilesRetention(
+  fileIds: readonly string[],
+  retentionDays: number,
+): Promise<MyFileRetentionUpdatePayload> {
+  const normalizedIds = [...new Set((fileIds || []).map((id) => asText(id)).filter(Boolean))];
+  if (!normalizedIds.length) throw new Error('Не выбраны файлы');
+  const { data } = await apiClient.post('/my-files/retention', {
+    file_ids: normalizedIds.slice(0, 200),
+    retention_days: normalizeMyFilesRetention(retentionDays),
+  });
+  const payload = asRecord(data);
+  return {
+    results: (Array.isArray(payload.results) ? payload.results as unknown[] : [])
+      .map(normalizeMyFileRetentionResult)
+      .filter((item): item is MyFileRetentionUpdateResult => Boolean(item)),
+    updated: Math.max(0, asNumber(payload.updated)),
+  };
 }
 
 export type MyFileUploadSession = {

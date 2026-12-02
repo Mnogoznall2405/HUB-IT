@@ -357,6 +357,15 @@ describe('resumable upload sessions', () => {
     jest.mocked(cancelMyFileUploadSession).mockResolvedValue(undefined);
   });
 
+  it('fails closed when the server echoes a different retention than requested', async () => {
+    // Устаревший сервер молча игнорирует retention_days — это жёсткая ошибка,
+    // файл нельзя загружать с неправильным сроком.
+    jest.mocked(createMyFileUploadSession).mockResolvedValueOnce(uploadSession({ retention_days: 30 }));
+    await expect(uploadNativeMyFile(pickedFile, 7, {})).rejects.toThrow('Возможно, сервер устарел');
+    expect(uploadMyFileChunk).not.toHaveBeenCalled();
+    expect(completeMyFileUploadSession).not.toHaveBeenCalled();
+  });
+
   it('uploads a file in chunks and completes the session', async () => {
     const progress: Array<{ loaded: number; total: number | null; progress: number | null }> = [];
 
