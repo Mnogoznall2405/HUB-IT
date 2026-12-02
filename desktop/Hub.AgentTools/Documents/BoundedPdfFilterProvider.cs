@@ -8,8 +8,8 @@ namespace Hub.AgentTools.Documents;
 
 public sealed class BoundedPdfFilterProvider : BaseFilterProvider
 {
-    internal const int MaxDecodedStreamBytes = 32 * 1024 * 1024;
-    internal const long MaxTotalDecodedBytes = 128L * 1024 * 1024;
+    internal const int MaxDecodedStreamBytes = 16 * 1024 * 1024;
+    internal const long MaxTotalDecodedBytes = 32L * 1024 * 1024;
 
     public BoundedPdfFilterProvider()
         : base(CreateFilters())
@@ -28,12 +28,13 @@ public sealed class BoundedPdfFilterProvider : BaseFilterProvider
             Add(abbreviation, filter);
         }
 
-        var rejectedAsciiTransport = new RejectedCompressionFilter();
-        AddPair(NameToken.Ascii85Decode, NameToken.Ascii85DecodeAbbreviation, rejectedAsciiTransport);
-        AddPair(NameToken.AsciiHexDecode, NameToken.AsciiHexDecodeAbbreviation, rejectedAsciiTransport);
+        var budget = new DecodeBudget();
+        var ascii85 = new BoundedAscii85Filter(budget);
+        AddPair(NameToken.Ascii85Decode, NameToken.Ascii85DecodeAbbreviation, ascii85);
+        var asciiHex = new BoundedAsciiHexFilter(budget);
+        AddPair(NameToken.AsciiHexDecode, NameToken.AsciiHexDecodeAbbreviation, asciiHex);
         AddPair(NameToken.DctDecode, NameToken.DctDecodeAbbreviation, defaults[nameof(DctDecodeFilter)]);
 
-        var budget = new DecodeBudget();
         var flate = new BoundedFlateFilter(budget);
         AddPair(NameToken.FlateDecode, NameToken.FlateDecodeAbbreviation, flate);
 
@@ -177,13 +178,160 @@ public sealed class BoundedPdfFilterProvider : BaseFilterProvider
         }
     }
 
+    private sealed class BoundedAsciiHexFilter : IFilter
+    {
+        private readonly DecodeBudget budget;
+
+        public BoundedAsciiHexFilter(DecodeBudget budget)
+        {
+            this.budget = budget;
+        }
+
+        public bool IsSupported => true;
+
+        public Memory<byte> Decode(Memory<byte> input, DictionaryToken streamDictionary, IFilterProvider filterProvider, int filterIndex)
+        {
+            using var output = new MemoryStream();
+            var highNibble = -1;
+            var ended = false;
+            foreach (var value in input.Span)
+            {
+                if (ended)
+                {
+                    if (!IsPdfWhiteSpace(value)) throw new InvalidDataException("ASCIIHexDecode has non-whitespace data after the end marker.");
+                    continue;
+                }
+
+                if (IsPdfWhiteSpace(value)) continue;
+                if (value == (byte)'>')
+                {
+                    if (highNibble >= 0) WriteByte(output, (byte)(highNibble << 4));
+                    ended = true;
+                    continue;
+                }
+
+                var digit = value switch
+                {
+                    >= (byte)'0' and <= (byte)'9' => value - (byte)'0',
+                    >= (byte)'a' and <= (byte)'f' => value - (byte)'a' + 10,
+                    >= (byte)'A' and <= (byte)'F' => value - (byte)'A' + 10,
+                    _ => -1,
+                };
+                if (digit < 0) throw new InvalidDataException("ASCIIHexDecode contains an invalid hexadecimal digit.");
+                if (highNibble < 0)
+                {
+                    highNibble = digit;
+                    continue;
+                }
+
+                WriteByte(output, (byte)((highNibble << 4) | digit));
+                highNibble = -1;
+            }
+
+            if (!ended) throw new InvalidDataException("ASCIIHexDecode is missing its end marker.");
+            return output.ToArray();
+
+            void WriteByte(MemoryStream target, byte value)
+            {
+                budget.EnsureCanAdd(target.Length, 1, "ASCIIHexDecode");
+                target.WriteByte(value);
+            }
+        }
+    }
+
+    private sealed class BoundedAscii85Filter : IFilter
+    {
+        private readonly DecodeBudget budget;
+
+        public BoundedAscii85Filter(DecodeBudget budget)
+        {
+            this.budget = budget;
+        }
+
+        public bool IsSupported => true;
+
+        public Memory<byte> Decode(Memory<byte> input, DictionaryToken streamDictionary, IFilterProvider filterProvider, int filterIndex)
+        {
+            using var output = new MemoryStream();
+            var digits = new int[5];
+            var count = 0;
+            var ended = false;
+            for (var index = 0; index < input.Length; index++)
+            {
+                var value = input.Span[index];
+                if (ended)
+                {
+                    if (!IsPdfWhiteSpace(value)) throw new InvalidDataException("ASCII85Decode has non-whitespace data after the end marker.");
+                    continue;
+                }
+
+                if (IsPdfWhiteSpace(value)) continue;
+                if (value == (byte)'~' && index + 1 < input.Length && input.Span[index + 1] == (byte)'>')
+                {
+                    FlushPartial();
+                    ended = true;
+                    index++;
+                    continue;
+                }
+
+                if (value == (byte)'z')
+                {
+                    if (count != 0) throw new InvalidDataException("ASCII85Decode zero shorthand is split across a group.");
+                    budget.EnsureCanAdd(output.Length, 4, "ASCII85Decode");
+                    output.WriteByte(0);
+                    output.WriteByte(0);
+                    output.WriteByte(0);
+                    output.WriteByte(0);
+                    continue;
+                }
+
+                var digit = value - (byte)'!';
+                if (digit < 0 || digit > 84) throw new InvalidDataException("ASCII85Decode contains an invalid digit.");
+                digits[count++] = digit;
+                if (count == 5) FlushGroup(5);
+            }
+
+            if (!ended) throw new InvalidDataException("ASCII85Decode is missing its end marker.");
+            return output.ToArray();
+
+            void FlushPartial()
+            {
+                if (count == 0) return;
+                if (count == 1) throw new InvalidDataException("ASCII85Decode ends with a single-digit partial group.");
+                FlushGroup(count);
+            }
+
+            void FlushGroup(int groupLength)
+            {
+                ulong value = 0;
+                for (var position = 0; position < 5; position++)
+                {
+                    value = value * 85 + (ulong)(position < groupLength ? digits[position] : 84);
+                }
+                if (value > uint.MaxValue) throw new InvalidDataException("ASCII85Decode group exceeds 32 bits.");
+
+                var byteCount = groupLength == 5 ? 4 : groupLength - 1;
+                budget.EnsureCanAdd(output.Length, byteCount, "ASCII85Decode");
+                Span<byte> bytes = stackalloc byte[4];
+                bytes[0] = (byte)(value >> 24);
+                bytes[1] = (byte)(value >> 16);
+                bytes[2] = (byte)(value >> 8);
+                bytes[3] = (byte)value;
+                output.Write(bytes[..byteCount]);
+                count = 0;
+            }
+        }
+    }
+
+    private static bool IsPdfWhiteSpace(byte value) => value is 0 or 9 or 10 or 12 or 13 or 32;
+
     private sealed class RejectedCompressionFilter : IFilter
     {
         public bool IsSupported => false;
 
         public Memory<byte> Decode(Memory<byte> input, DictionaryToken streamDictionary, IFilterProvider filterProvider, int filterIndex)
         {
-            throw new NotSupportedException("ASCII85Decode, ASCIIHexDecode, CCITT, JBIG2, JPX, LZWDecode and BrotliDecode are disabled until a bounded decoder is available.");
+            throw new NotSupportedException("CCITT, JBIG2, JPX, LZWDecode and BrotliDecode are disabled until a bounded decoder is available.");
         }
     }
 }

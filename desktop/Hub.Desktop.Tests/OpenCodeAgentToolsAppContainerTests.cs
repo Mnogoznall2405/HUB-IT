@@ -8,7 +8,7 @@ namespace Hub.Desktop.Tests;
 public sealed class OpenCodeAgentToolsAppContainerTests
 {
     [Fact]
-    public async Task AgentToolsRunsInsideStandardAppContainerAndAnswersMcpToolsListOverStdio()
+    public async Task AgentToolsCreatesAndExtractsXlsxInsideStandardAppContainerOverMcp()
     {
         if (!string.Equals(Environment.GetEnvironmentVariable("HUB_RUN_OPENCODE_SHIM_TESTS"), "1", StringComparison.Ordinal)) return;
         var artifacts = OpenCodeShimTestArtifacts.Resolve();
@@ -77,6 +77,31 @@ public sealed class OpenCodeAgentToolsAppContainerTests
             var structured = create.RootElement.GetProperty("result").GetProperty("structuredContent");
             Assert.True(structured.GetProperty("valid").GetBoolean(), "create_xlsx validation failed inside the standard AppContainer: " + create.RootElement.GetRawText());
             Assert.True(structured.GetProperty("reopenedOk").GetBoolean(), "create_xlsx did not reopen inside the standard AppContainer: " + create.RootElement.GetRawText());
+
+            await WriteJsonLine(writer, new
+            {
+                jsonrpc = "2.0",
+                id = 4,
+                method = "tools/call",
+                @params = new { name = "extract_tables", arguments = new { path = "output/probe.xlsx" } },
+            });
+            using var extract = await ReadJsonLine(reader, 4);
+            var extracted = extract.RootElement.GetProperty("result");
+            Assert.True(extracted.TryGetProperty("structuredContent", out var contents), extracted.GetRawText());
+            Assert.Equal("1", contents.GetProperty("tables")[0].GetProperty("rows")[1][0].GetString());
+
+            await WriteJsonLine(writer, new
+            {
+                jsonrpc = "2.0",
+                id = 5,
+                method = "tools/call",
+                @params = new { name = "read_document", arguments = new { path = "output/probe.xlsx" } },
+            });
+            using var read = await ReadJsonLine(reader, 5);
+            var result = read.RootElement.GetProperty("result");
+            Assert.True(result.TryGetProperty("structuredContent", out var document), result.GetRawText());
+            Assert.Contains("1", document.GetProperty("text").GetString()!.Split(Environment.NewLine));
+
             pipes.InputWriter.Dispose();
             Assert.True(await process.WaitForExitAsync(TimeSpan.FromSeconds(8)), "AgentTools did not exit after stdin closed. stderr=" + pipes.GetErrorOutput());
         }

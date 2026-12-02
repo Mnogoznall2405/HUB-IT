@@ -13,7 +13,7 @@ public sealed class HubDocumentTools
         _service = service;
     }
 
-    [McpServerTool(Name = "read_document", ReadOnly = true, OpenWorld = false, UseStructuredContent = true), Description("Read text from a DOCX or XLSX document already staged in the broker-approved workspace. Paths are workspace-relative; absolute paths are forbidden. PDF input is disabled in this security-hardened slice.")]
+    [McpServerTool(Name = "read_document", ReadOnly = true, OpenWorld = false, UseStructuredContent = true), Description("Read bounded text from a staged DOCX, XLSX, TXT, Markdown, CSV, TSV, LOG, JSON, XML, or YAML document. Text formats are read literally. Use workspace-relative paths only. PDF input is limited to bounded text-layer extraction; scans report needs_ocr.")]
     public Task<DocumentReadResult> ReadDocument(
         [Description("Workspace-relative document path, for example 'input/act.docx'.")] string path,
         [Description("Maximum characters to return, 100..100000.")] int maxChars = 20_000,
@@ -22,7 +22,7 @@ public sealed class HubDocumentTools
         return _service.ReadDocumentAsync(path, maxChars, cancellationToken);
     }
 
-    [McpServerTool(Name = "read_pages", ReadOnly = true, OpenWorld = false, UseStructuredContent = true), Description("PDF page reading is disabled in this security-hardened slice; calls fail closed until a bounded PDF parser integration exists.")]
+    [McpServerTool(Name = "read_pages", ReadOnly = true, OpenWorld = false, UseStructuredContent = true), Description("Read bounded text-layer pages from a PDF document. OCR is not performed; scans report needs_ocr and malformed or resource-intensive PDF structures fail closed. Use workspace-relative paths only.")]
     public Task<DocumentPagesResult> ReadPages(
         [Description("Workspace-relative PDF path.")] string path,
         [Description("Comma-separated page numbers/ranges, for example '1-3,7'. Maximum 20 pages.")] string pages,
@@ -32,17 +32,17 @@ public sealed class HubDocumentTools
         return _service.ReadPagesAsync(path, pages, maxCharsPerPage, cancellationToken);
     }
 
-    [McpServerTool(Name = "extract_tables", ReadOnly = true, OpenWorld = false, UseStructuredContent = true), Description("Extract bounded tables from XLSX worksheets or DOCX tables in the broker-approved workspace. PDF table extraction is not part of this MVP slice.")]
+    [McpServerTool(Name = "extract_tables", ReadOnly = true, OpenWorld = false, UseStructuredContent = true), Description("Extract bounded tables from staged XLSX, DOCX, comma-separated CSV, or tab-separated TSV documents. Values are literal and never evaluated.")]
     public Task<ExtractTablesResult> ExtractTables(
-        [Description("Workspace-relative DOCX/XLSX path.")] string path,
-        [Description("Optional XLSX worksheet name. Ignored for DOCX.")] string? sheet = null,
+        [Description("Workspace-relative DOCX, XLSX, CSV, or TSV path.")] string path,
+        [Description("Optional XLSX worksheet name. Ignored for other formats.")] string? sheet = null,
         [Description("Maximum rows per table, 1..5000.")] int maxRows = 500,
         CancellationToken cancellationToken = default)
     {
         return _service.ExtractTablesAsync(path, sheet, maxRows, cancellationToken);
     }
 
-    [McpServerTool(Name = "validate_artifact", ReadOnly = true, OpenWorld = false, UseStructuredContent = true), Description("Validate that a DOCX/XLSX artifact in the broker-approved workspace can be reopened and parsed. Returns structural errors without mutating the file. PDF input is disabled in this slice.")]
+    [McpServerTool(Name = "validate_artifact", ReadOnly = true, OpenWorld = false, UseStructuredContent = true), Description("Validate a staged DOCX/XLSX artifact, or check the encoding and contents of a supported text file without interpreting its syntax. PDF input is limited to bounded text-layer extraction; scans report needs_ocr.")]
     public Task<ValidateArtifactResult> ValidateArtifact(
         [Description("Workspace-relative document path.")] string path,
         [Description("When true, parse the document structure; otherwise verify only the container signature.")] bool deep = true,
