@@ -51,6 +51,14 @@ public sealed class DocumentStructureAnalyzer : IDisposable
     /// </summary>
     public Func<TableCell, bool> CellReRecognitionTrigger { get; init; } = DefaultTrigger;
 
+    /// <summary>
+    /// Row-strip recognition engines (V4.4 P1). When non-empty, each table row is cropped as a
+    /// full-width strip from the original-resolution image and recognized by every engine;
+    /// words are segmented into cells geometrically and merged by measured consensus rules.
+    /// Engines are complementary evidence, not interchangeable by confidence.
+    /// </summary>
+    public IReadOnlyList<RowStripRecognizer>? RowRecognizers { get; init; }
+
     private static bool DefaultTrigger(TableCell cell)
     {
         var t = cell.CorrectedText;
@@ -151,6 +159,10 @@ public sealed class DocumentStructureAnalyzer : IDisposable
                         // upstream pass; original-resolution crops carry detail the analysis never saw.
                         ProcessCellRecognition(image, block.Cells!, block.CorrectedTableRows);
                     }
+                    if (RowRecognizers is { Count: > 0 } && block.Cells != null)
+                    {
+                        ProcessRowRecognition(image, block.Cells!, block.CorrectedTableRows);
+                    }
                 }
                 else if (rows.Count > 0)
                 {
@@ -202,6 +214,181 @@ public sealed class DocumentStructureAnalyzer : IDisposable
     /// Only cells passing the adaptive trigger are re-recognized; candidates are applied by
     /// selection rules and always recorded as alternatives with engine provenance.
     /// </summary>
+    /// <summary>
+    /// Row-level recognition pass (V4.4 P1): full-width row strips recognized whole — the
+    /// evidence-ranked replacement for unreliable isolated cell crops. Words are segmented
+    /// into cells by x-overlap and merged with upstream text by the measured type-aware +
+    /// unanimity consensus rules. Overrides are always recorded with provenance; agreements
+    /// upgrade corrections from assumption to confirmed.
+    /// </summary>
+    private void ProcessRowRecognition(
+        Image<Rgb24> originalImage,
+        List<TableCell> cells,
+        List<List<string>> correctedRows)
+    {
+        var width = originalImage.Width;
+        var height = originalImage.Height;
+        var bounded = cells.Where(c => c.BoundsX.HasValue).ToList();
+        if (bounded.Count == 0) return;
+
+        // column-type inference over upstream corrected values — majority-numeric columns
+        // carry a type prior used in candidate selection (principled, not instance-fitted)
+        var colStats = new Dictionary<int, (int total, int numeric)>();
+        foreach (var c in cells)
+        {
+            var v = RowStripRecognition.NormalizeSpace(c.CorrectedText);
+            if (v.Length == 0) continue;
+            var st = colStats.GetValueOrDefault(c.Column);
+            st.total++;
+            if (RowStripRecognition.IsNumericish(v)) st.numeric++;
+            colStats[c.Column] = st;
+        }
+        var colTypes = colStats.ToDictionary(
+            kv => kv.Key,
+            kv => kv.Value.total >= 4 && (double)kv.Value.numeric / kv.Value.total >= 0.6 ? "numeric" : "other");
+
+        double tx0 = bounded.Min(c => c.BoundsX!.Value);
+        double tx1 = bounded.Max(c => c.BoundsX!.Value + c.BoundsWidth!.Value);
+
+        foreach (var rowNum in bounded.Select(c => c.Row).Distinct().OrderBy(r => r))
+        {
+            var rowCells = bounded.Where(c => c.Row == rowNum).OrderBy(c => c.Column).ToList();
+            double ry0 = rowCells.Min(c => c.BoundsY!.Value);
+            double ry1 = rowCells.Max(c => c.BoundsY!.Value + c.BoundsHeight!.Value);
+            var rowH = ry1 - ry0;
+            var pad = Math.Max(3, rowH * 0.12);
+            var cx = Math.Max(0, (int)Math.Floor(tx0));
+            var cy = Math.Max(0, (int)Math.Floor(ry0 - pad));
+            var cx2 = Math.Min(width, (int)Math.Ceiling(tx1));
+            var cy2 = Math.Min(height, (int)Math.Ceiling(ry1 + pad));
+            if (cx2 - cx < 10 || cy2 - cy < 5) continue;
+
+            byte[] stripPng;
+            using (var crop = originalImage.Clone(ctx => ctx.Crop(new Rectangle(cx, cy, cx2 - cx, cy2 - cy))))
+            using (var ms = new MemoryStream())
+            {
+                crop.SaveAsPng(ms);
+                stripPng = ms.ToArray();
+            }
+
+            var cols = rowCells.Select(c => (
+                col: c.Column,
+                x0: c.BoundsX!.Value - cx,
+                x1: c.BoundsX!.Value + c.BoundsWidth!.Value - cx)).ToList();
+
+            // recognize the strip with every engine; engine failure yields an empty vote, never aborts
+            var variantTexts = new Dictionary<int, List<(string text, string engine)>>();
+            foreach (var recognizer in RowRecognizers!)
+            {
+                RowRecognition rec;
+                try
+                {
+                    rec = recognizer(stripPng);
+                }
+                catch
+                {
+                    continue;
+                }
+                foreach (var c in rowCells)
+                {
+                    var seg = RowStripRecognition.SegmentCell(rec.Words, cols, c.Column);
+                    if (seg.Length > 0)
+                    {
+                        if (!variantTexts.TryGetValue(c.Column, out var list))
+                            variantTexts[c.Column] = list = new List<(string, string)>();
+                        list.Add((RowStripRecognition.NormalizeSpace(seg), rec.Engine));
+                    }
+                }
+            }
+
+            foreach (var c in rowCells)
+            {
+                var variants = variantTexts.GetValueOrDefault(c.Column) ?? new List<(string text, string engine)>();
+                if (variants.Count == 0) continue;
+                var corr = RowStripRecognition.NormalizeSpace(c.CorrectedText);
+                var ct = colTypes.GetValueOrDefault(c.Column, "other");
+                var foldCorr = RowStripRecognition.Fold(corr);
+                var folds = variants.Select(v => RowStripRecognition.Fold(v.text)).ToList();
+
+                string? pick = null;
+                string? reason = null;
+                string? pickEngine = null;
+
+                if (folds.Contains(foldCorr) && foldCorr.Length > 0)
+                {
+                    // fold-agreement confirms identity; emit the max-validity spelling among agreeing forms
+                    var agreeing = new List<(string text, string engine)> { (corr, "upstream") };
+                    agreeing.AddRange(variants.Where(v => RowStripRecognition.Fold(v.text) == foldCorr));
+                    var best = agreeing.OrderByDescending(a => RowStripRecognition.Validity(a.text)).First();
+                    if (RowStripRecognition.Validity(corr) >= RowStripRecognition.Validity(best.text) - 0.01)
+                    {
+                        if (c.CorrectionIsAssumption)
+                        {
+                            c.CorrectionIsAssumption = false;
+                            c.CorrectionReason = (c.CorrectionReason ?? "correction") + "+rowstrip-confirmed";
+                        }
+                        continue; // upstream stands, possibly upgraded — no override needed
+                    }
+                    pick = best.text;
+                    pickEngine = best.engine;
+                    reason = "rowstrip-spelling";
+                }
+                else
+                {
+                    // consensus detection over non-empty variants
+                    var groups = variants.GroupBy(v => RowStripRecognition.Fold(v.text))
+                        .Select(g => (fold: g.Key, items: g.ToList()))
+                        .OrderByDescending(g => g.items.Count)
+                        .ToList();
+                    var top = groups.First();
+                    var allSame = groups.Count == 1;
+                    if ((allSame && variants.Count >= 3) || top.items.Count >= 3)
+                    {
+                        var consensus = top.items.OrderByDescending(i => RowStripRecognition.Validity(i.text)).First();
+                        var fitC = TypeFit(consensus.text, ct);
+                        var fitU = TypeFit(corr, ct);
+                        var valC = RowStripRecognition.Validity(consensus.text);
+                        var valU = RowStripRecognition.Validity(corr);
+                        var unanimous = allSame && variants.Count >= 3 && valC >= valU - 0.01;
+                        var typed = top.items.Count >= 3 && fitC >= fitU && fitC > 0 && valC >= valU - 0.01;
+                        if (unanimous || typed)
+                        {
+                            pick = consensus.text;
+                            pickEngine = consensus.engine;
+                            reason = unanimous ? "rowstrip-unanimous" : "rowstrip-consensus";
+                        }
+                    }
+                }
+
+                // provenance: record compact alternatives always, override conservatively
+                var distinct = variants.Select(v => v.text).Distinct().Where(v => v != corr).Take(4).ToList();
+                if (distinct.Count > 0)
+                    c.Alternatives = c.Alternatives.Concat(distinct).Distinct().Take(6).ToList();
+                if (pick != null && pick != corr)
+                {
+                    c.AltText = pick;
+                    c.AltEngine = pickEngine;
+                    c.AltConfidence = null; // cross-engine confidence is not comparable — provenance only
+                    c.CorrectedText = pick;
+                    if (c.Row < correctedRows.Count && c.Column < correctedRows[c.Row].Count)
+                        correctedRows[c.Row][c.Column] = pick;
+                    c.CorrectionReason = reason;
+                    // unanimity is independent-engine agreement — strong evidence but still not
+                    // ground truth; consensus overrides remain marked as assumptions per mandate
+                    c.CorrectionIsAssumption = true;
+                }
+            }
+        }
+    }
+
+    private static double TypeFit(string text, string colType)
+    {
+        var t = RowStripRecognition.NormalizeSpace(text);
+        if (t.Length == 0) return 0.5;
+        if (colType == "numeric") return RowStripRecognition.IsNumericish(t) ? 1.0 : 0.0;
+        return 0.5;
+    }
+
     private void ProcessCellRecognition(
         Image<Rgb24> originalImage,
         List<TableCell> cells,
