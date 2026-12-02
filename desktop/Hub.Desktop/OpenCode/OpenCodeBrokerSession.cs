@@ -161,6 +161,7 @@ public sealed class OpenCodeBrokerSession : IOpenCodeBrokerSession
                     ApiPolicy = new OpenCodeApiPolicyOptions
                     {
                         ApprovedModels = effectiveOptions.AssistantRuntime?.ApprovedModels ?? new HashSet<string>(StringComparer.Ordinal),
+                        EnableQuestionReplies = effectiveOptions.AssistantRuntime is not null,
                     },
                     HandshakeTimeout = effectiveOptions.HandshakeTimeout,
                 });

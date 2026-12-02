@@ -38,6 +38,18 @@ const requestMessage = (overrides = {}) => ({
   ...overrides,
 });
 
+it('only relays DELETE for a bodyless session form dismissal', () => {
+  const session = `/api/session/ses_${'a'.repeat(26)}`;
+  const form = `${session}/form/frm_choice`;
+  const request = (path, bodyBase64 = null) => requestMessage({
+    method: 'DELETE', path, url: `https://hub-opencode.local${path}`, bodyBase64,
+  });
+  expect(validateOpencodeFrameMessage(request(form), TOKEN)).toBeTruthy();
+  expect(validateOpencodeFrameMessage(request(session), TOKEN)).toBeFalsy();
+  expect(validateOpencodeFrameMessage(request(`${form}?message=feedback`), TOKEN)).toBeFalsy();
+  expect(validateOpencodeFrameMessage(request(form, 'e30='), TOKEN)).toBeFalsy();
+});
+
 const hostPostByController = new WeakMap();
 
 const defaultAssistantGrant = (offsetMs = 3600_000) => ({

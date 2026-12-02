@@ -310,6 +310,15 @@ if ((Test-Path $stampPath) -and ([System.IO.File]::ReadAllText($stampPath).Trim(
 }
 
 if (-not $skipPatching) {
+    # git apply resolves patch paths against the repository top-level, not the
+    # invocation directory. If the tree is not its own repository (empty or missing
+    # .git), paths silently resolve against an outer repository and git exits 0 while
+    # skipping every patch. Fail loudly instead of producing an unpatched bundle.
+    $gitTopLevel = ((git -C $UpstreamRoot rev-parse --show-toplevel 2>$null) | Select-Object -First 1) -replace '/', '\'
+    $treeRoot = ([IO.Path]::GetFullPath($UpstreamRoot)).TrimEnd('\')
+    if ($gitTopLevel -ne $treeRoot) {
+        throw "git resolves the upstream tree to repository '$gitTopLevel' instead of '$treeRoot'; patches would silently misapply. Run git init inside the tree or repair its .git marker."
+    }
     git -C $UpstreamRoot apply --check $normalizedPatches[0].Path 2>$null | Out-Null
     if ($LASTEXITCODE -ne 0) {
         throw "Upstream checkout is in a mixed patch state: it neither carries a valid patchset stamp nor accepts the first patch. Wipe '$UpstreamRoot' and rebuild; never hand-edit the build clone."
@@ -318,6 +327,13 @@ if (-not $skipPatching) {
     foreach ($entry in $normalizedPatches) {
         git -C $UpstreamRoot apply $entry.Path | Out-Host
         if ($LASTEXITCODE -ne 0) { throw "Failed to apply $($entry.Info.path) - the upstream checkout is inconsistent; wipe '$UpstreamRoot' and rebuild" }
+    }
+    # Proof of application: the chain creates pipe-shim.ts, so its absence after a
+    # successful apply loop means git silently skipped every patch (wrong repo root).
+    # A git-based re-check is avoided on purpose: an expected failure writes to stderr,
+    # which terminates the script under $ErrorActionPreference='Stop'.
+    if (-not (Test-Path (Join-Path $UpstreamRoot 'packages\server\src\pipe-shim.ts') -PathType Leaf)) {
+        throw "The patch chain applied without error but pipe-shim.ts does not exist: git silently skipped the patchset instead of writing files. Inspect the upstream tree before rebuilding."
     }
     [System.IO.File]::WriteAllText($stampPath, $stampValue, [System.Text.UTF8Encoding]::new($false))
 }

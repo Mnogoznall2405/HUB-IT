@@ -37,6 +37,7 @@ const ASSISTANT_MODEL_ID_CHARS = 32;
 const ASSISTANT_MODEL_COUNT_LIMIT = 4;
 const BASE64_PATTERN = /^[A-Za-z0-9+/]*={0,2}$/;
 const ALLOWED_METHODS = new Set(['GET', 'POST']);
+const QUESTION_CANCEL_PATH = /^\/api\/session\/ses_[A-Za-z0-9]{26}\/form\/frm_[A-Za-z0-9]{1,60}$/;
 const SAFE_REQUEST_HEADERS = new Set(['accept', 'content-type']);
 const SAFE_RESPONSE_HEADERS = new Set([
   'cache-control',
@@ -341,7 +342,7 @@ export const createOpencodeUserBinding = (user) => {
 
 /**
  * Validates frame input against the closed transport contract — exactly what the stock embedded
- * GUI emit schema (hub-bridge.ts) can produce: GET/POST methods, accept/content-type headers,
+ * GUI emit schema (hub-bridge.ts) can produce: GET/POST/DELETE methods, accept/content-type headers,
  * canonical /api targets on the synthetic origin and bounded base64 bodies. This is transport
  * framing, not security policy: endpoint allowlists, session ownership and model approval are
  * enforced authoritatively by the desktop OpenCodeApiPolicy and must not be re-decided here,
@@ -383,8 +384,11 @@ export const validateOpencodeFrameMessage = (value, expectedToken) => {
     ])
     && isValidOpencodeRequestId(value.requestId)
     && typeof value.method === 'string'
-    && ALLOWED_METHODS.has(value.method)
     && isValidOpencodeRequestTarget(value.url, value.path)
+    && (
+      ALLOWED_METHODS.has(value.method)
+      || (value.method === 'DELETE' && QUESTION_CANCEL_PATH.test(value.path) && value.bodyBase64 === null)
+    )
     && isValidRequestHeaders(value.headers)
     && (
       value.bodyBase64 === null
