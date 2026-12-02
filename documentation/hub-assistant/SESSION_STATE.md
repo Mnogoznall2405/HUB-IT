@@ -666,3 +666,54 @@ window.modelBQa.events, (b) what backend serves LLM for this chain, (c) whether
 shim validation passed inside Desktop (check desktop-perf.jsonl in the live dir).
 
 KEY UNRESOLVED WIRING: which backend+keys the live chain must use for real DeepSeek.
+
+
+## V6.2 iteration state (2026-12-02) — security closure and structure contract
+
+### Confirmed runtime facts this iteration
+
+- **P1 residual security defects fixed and regression-pinned** (commit cb03d401): strict worker
+  exit-code contract (0 requires all pages present — silent omission is a hard violation; 5 partial
+  enforced; 2/3/4 rejected), streaming JSONL parser with UTF-8 byte budget enforced before line
+  allocation, duplicate detection covering error/empty entries, lifecycle-wide timeout/cancellation,
+  HUB_OCR_DEBUG_DIR content capture REMOVED (confidential document text must never persist),
+  AppContainerReadOnlyGrant rejects reparse points/junctions and verifies grant ACE presence
+  before launch plus revoke evidence after cleanup. 8 parser regression tests; fixture BOM lesson:
+  UTF8 BOM corrupted first-line JSON and produced misleading silent rejection — fixtures must be BOMless.
+- **P2 negative isolation proofs — REAL RUNTIME, 5/5 pass** (commit 1a77d4d1): dedicated attack probe
+  (OcrIsolationProbe, self-contained, artifact at ocr-research-artifacts/probe-sc) inside the same
+  AppContainer+Job machinery: network connect denied even to loopback; read of world-readable canary
+  outside workspace denied (token-based filtering, not ACL-only); write into additive read-only
+  granted models dir denied; 4 GB allocation inside 256 MB job does not survive; terminate path
+  destroys the process tree promptly. Tests emit explicit NOT-RUN lines when unprovisioned —
+  skipped coverage is never silent. Run: set HUB_OCR_PROBE_DIR then dotnet test filter OcrIsolationNegativeTests.
+- **P3 structure contract + extract_tables scan path** (commit 92abd3ae): structure-ocr in
+  KnownMethods; blocks parse with strict validation (bounded counts/text/rows/cells, finite
+  coordinates); OcrBlockOutcome carries order/coords/corrected+raw text/confidence/rows; structure
+  pages assemble reading-order text from blocks so the empty-page contract evaluates real content;
+  --structure-models passed when configured, dir joins read-only ACL grants; extract_tables PDF
+  branch: per-page probing decides OCR need (electronic pages never re-recognized), structure
+  profile through isolated pipeline, table blocks become DocumentTableResult with provenance
+  warnings; OCR off/unlaunchable = hard deterministic failure. 12/12 parser regression, 100/100 suite.
+
+### Measured distribution footprint (V6.2)
+
+- self-contained worker: 211.9 MB / 239 files (win-x64, includes ONNX runtime native)
+- recognition models: 13.3 MB / 7 files; tessdata-fast 7.6 MB; tessdata-best 29.3 MB
+- installed OCR kit estimate ~262 MB uncompressed; compressed distribution not yet measured
+- per-invocation runtime copy of ~212 MB remains the dominant launch cost — immutable-runtime
+  reuse investigation is OPEN and must not be adopted without parallel-concurrency safety proof
+
+### Honest open items (not closed, not documented-as-closed)
+
+- P4 electronic vector tables (PdfPig lattice/stream) — NOT implemented; scan tables work, electronic
+  PDFs report the gap in warnings. Background agent 6745ed13 appears stalled — treat as lost.
+- P5 offline kit assembly through build-assistant-kit.ps1 — footprint measured, kit NOT assembled,
+  clean-machine validation not performed
+- P6 full UI E2E (Desktop/WebView2 → MCP → broker → worker) — NOT run; service-boundary proofs exist
+  but the mandate explicitly says they are not a substitute
+- P7 benchmark re-run on hardened worker, isolation overhead measurement, token-level serial scoring —
+  NOT performed
+- worker-side output budget during formation (P1.3) — parser-side budget enforced; worker-side
+  cooperative cap still open on research branch
+- concurrency stress (two simultaneous user OCR requests) — not proven
