@@ -45,6 +45,12 @@ from .profile import (
 logger = logging.getLogger(__name__)
 router = APIRouter()
 _assistant_permission = require_permission(PERM_CHAT_AI_SANDBOX)
+_MAX_REASONING_MODELS = frozenset({
+    "deepseek-v4.1-flash",
+    "deepseek/deepseek-v4.1-flash",
+    "deepseek-v4.1-flash-1017",
+    "deepseek/deepseek-v4.1-flash-1017",
+})
 
 
 class AssistantGrantRequest(BaseModel):
@@ -239,6 +245,7 @@ async def assistant_chat_completions(
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Invalid gateway request") from exc
 
     purpose = ASSISTANT_ALIAS_PURPOSES[alias]
+    reasoning_effort = "max" if resolved_model in _MAX_REASONING_MODELS else None
     started_at = time.monotonic()
     if not bool(normalized.get("stream", True)):
         try:
@@ -253,6 +260,7 @@ async def assistant_chat_completions(
                     tool_choice=normalized.get("tool_choice"),
                     timeout=900.0,
                     session_id=grant.jti,
+                    reasoning_effort=reasoning_effort,
                 )
             )
             response_payload = _completion_payload(completion)
@@ -297,6 +305,7 @@ async def assistant_chat_completions(
             tool_choice=normalized.get("tool_choice"),
             timeout=900.0,
             session_id=grant.jti,
+            reasoning_effort=reasoning_effort,
         )
         return iter(iter_openai_sse(_tracked_chunks(chunks), model_override=alias))
 

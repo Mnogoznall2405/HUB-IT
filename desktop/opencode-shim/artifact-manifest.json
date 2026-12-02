@@ -19,20 +19,20 @@
     {
       "path": "upstream-patches/v2.4.2/0001-add-protocol-v2-pipe-shim.patch",
       "appliesTo": "packages/server/src/pipe-shim.ts",
-      "sha256": "42D6D46A6E7D330892DE35C9AAB4EF521A5A62309926E9A0FA466EFE484DE390",
-      "sizeBytes": 47785
+      "sha256": "FDEC856B07A5793C70A2DC7CC5ECDCB282D2325F046407ACD0694A72C0A8D185",
+      "sizeBytes": 48880
     },
     {
       "path": "upstream-patches/v2.4.2/0002-restricted-mcp-spawner.patch",
       "appliesTo": "packages/server/src/pipe-shim.ts",
-      "sha256": "14D000FBEEAB711C9D69C90ECD29F57E0EFADBBA7A59A5C37B0C8C6CB0052318",
-      "sizeBytes": 10385
+      "sha256": "46F34A1B68E45F7134303B5921DF0699142B84AE96CFDEDD532F5500C2849725",
+      "sizeBytes": 12317
     },
     {
       "path": "upstream-patches/v2.4.2/0003-hub-document-transfer.patch",
       "appliesTo": "packages/server/src/pipe-shim.ts",
-      "sha256": "D08CE41C472A2B9F250F9ED1C1D9AE4A5089895B5D2AC80308F6401C3A0EB544",
-      "sizeBytes": 4953
+      "sha256": "DE32FC740B86C3A1034279303A10163FC0019E5E732F8B7DDCE5117B81447109",
+      "sizeBytes": 5770
     }
   ],
   "pty": {
@@ -50,9 +50,9 @@
     "toolSha256": "96D090DAFC5746156D7FB576683C2BEBDC14883A95900D463105B34D820B0CD6"
   },
   "kit": {
-    "kitId": "kit-20261201-154429-d62e2655",
-    "hubitSha": "d62e2655984e36cdccc6fc22260305aa6c7a9d43",
-    "generatedUtc": "2026-12-01T15:46:20.7551645Z",
+    "kitId": "kit-20261202-045044-447091f3",
+    "hubitSha": "447091f3b7e97db4d08a3eb137cd035748a290da",
+    "generatedUtc": "2026-12-02T04:53:44.2018975Z",
     "protocols": {
       "frame": 1,
       "pipe": 2
@@ -71,8 +71,8 @@
     },
     {
       "path": "pipe-shim.js",
-      "sha256": "50AAF662821664C19232FEF410DF9A5449DE9EC4F72F4D069A37C625BCDA32A3",
-      "sizeBytes": 19504282
+      "sha256": "C7159D672BD76878273AD1AF2749A6AA954375C7D02F4B6992A2347D94A9A4C6",
+      "sizeBytes": 19522479
     },
     {
       "path": "photon_rs_bg-bq08arze.wasm",
@@ -86,8 +86,8 @@
     },
     {
       "path": "agent-tools/Hub.AgentTools.exe",
-      "sha256": "DFB93021CE1136A248EC113E4C9D5AF70C2DAD7BBE51A1B7B9FEE64B58284ABA",
-      "sizeBytes": 41035913
+      "sha256": "C17F74FAA13E60D544422500DBB383AA63C971681DB4CC9D381049A6C8EBEB00",
+      "sizeBytes": 41042337
     }
   ]
 }

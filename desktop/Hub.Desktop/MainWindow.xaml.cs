@@ -1847,6 +1847,7 @@ public partial class MainWindow : Window, IDesktopHubWindow, IDesktopGlobalActio
         {
             ApprovedAgents = new HashSet<string>(StringComparer.Ordinal) { "build", "plan" },
             ApprovedModels = new HashSet<string>(StringComparer.Ordinal),
+            EnableQuestionReplies = true,
         };
     }
 

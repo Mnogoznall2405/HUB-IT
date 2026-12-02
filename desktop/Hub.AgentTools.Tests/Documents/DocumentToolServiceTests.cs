@@ -12,6 +12,62 @@ namespace Hub.AgentTools.Tests.Documents;
 
 public sealed class DocumentToolServiceTests
 {
+    [Theory]
+    [InlineData("txt")]
+    [InlineData("md")]
+    [InlineData("markdown")]
+    [InlineData("csv")]
+    [InlineData("tsv")]
+    [InlineData("log")]
+    [InlineData("json")]
+    [InlineData("xml")]
+    [InlineData("yaml")]
+    [InlineData("yml")]
+    public async Task ReadDocument_ReadsBoundedUnicodeAsLiteralText(string extension)
+    {
+        using var fixture = new TestWorkspace();
+        var path = $"input/test.{extension}";
+        var contents = "\u041f\u0440\u0438\u0432\u0435\u0442 " + new string('x', 92) + "\U0001f642 suffix";
+        fixture.WriteFile(path, [.. Encoding.Unicode.GetPreamble(), .. Encoding.Unicode.GetBytes(contents)]);
+        var service = CreateService(fixture);
+
+        var result = await service.ReadDocumentAsync(path, maxChars: 100);
+
+        Assert.Equal(extension, result.Format);
+        Assert.True(result.Truncated);
+        Assert.Equal(contents[..99], result.Text);
+        Assert.Equal(64, result.Sha256.Length);
+    }
+
+    [Fact]
+    public async Task TextValidation_RejectsInvalidEncodingAndBinaryControls()
+    {
+        using var fixture = new TestWorkspace();
+        fixture.WriteFile("input/binary.txt", [0x61, 0, 0x62]);
+        fixture.WriteFile("input/bad.md", [0xC3, 0x28]);
+        var service = CreateService(fixture);
+
+        foreach (var path in new[] { "input/binary.txt", "input/bad.md" })
+        {
+            var result = await service.ValidateArtifactAsync(path);
+            Assert.False(result.Valid);
+            Assert.Contains(result.Errors, error => error.Code == "document_rejected");
+        }
+    }
+
+    [Fact]
+    public async Task ExtractTables_TsvKeepsEmptyCellsAndEnforcesRowLimit()
+    {
+        using var fixture = new TestWorkspace();
+        fixture.WriteFile("input/table.tsv", "A\tB\tC\nx\t\t\nz\t1\t2"u8.ToArray());
+        var service = CreateService(fixture);
+
+        var result = await service.ExtractTablesAsync("input/table.tsv", maxRows: 2);
+        var table = Assert.Single(result.Tables);
+        Assert.True(table.Truncated);
+        Assert.Equal(new[] { "x", "", "" }, table.Rows[1]);
+    }
+
     [Fact]
     public async Task ReadDocument_Extracts_xlsx_cells_with_provenance()
     {
@@ -34,17 +90,31 @@ public sealed class DocumentToolServiceTests
 
 
     [Theory]
-    [InlineData("/ASCII85Decode", "z~>")]
-    [InlineData("/ASCIIHexDecode", "00>")]
-    public async Task ReadDocument_RejectsPdfAsciiTransportFiltersEndToEnd(string filterName, string encodedContent)
+    [InlineData("/ASCII85Decode")]
+    [InlineData("/ASCIIHexDecode")]
+    public async Task ReadDocument_DecodesBoundedPdfAsciiTransportFiltersEndToEnd(string filterName)
+    {
+        using var fixture = new TestWorkspace();
+        var content = Encoding.ASCII.GetBytes("BT /F1 12 Tf 72 720 Td (ASCII transport inventory) Tj ET");
+        var encodedContent = filterName == "/ASCII85Decode" ? EncodeAscii85(content) : EncodeAsciiHex(content);
+        fixture.WriteFile("input/ascii-filter.pdf", CreatePdfWithNamedContentFilter(filterName, encodedContent));
+        var service = CreateService(fixture);
+
+        var result = await service.ReadDocumentAsync("input/ascii-filter.pdf");
+
+        Assert.Contains("ASCII transport inventory", result.Text);
+    }
+
+    [Theory]
+    [InlineData("/ASCII85Decode", "!")]
+    [InlineData("/ASCIIHexDecode", "0x>")]
+    public async Task ReadDocument_RejectsMalformedPdfAsciiTransportFilters(string filterName, string encodedContent)
     {
         using var fixture = new TestWorkspace();
         fixture.WriteFile("input/ascii-filter.pdf", CreatePdfWithNamedContentFilter(filterName, Encoding.ASCII.GetBytes(encodedContent)));
         var service = CreateService(fixture);
 
-        var exception = await Assert.ThrowsAsync<WorkspaceAccessException>(() => service.ReadDocumentAsync("input/ascii-filter.pdf"));
-
-        Assert.Contains("File type '.pdf' is not allowed", exception.Message, StringComparison.OrdinalIgnoreCase);
+        await Assert.ThrowsAsync<DocumentToolException>(() => service.ReadDocumentAsync("input/ascii-filter.pdf"));
     }
 
     [Fact]
@@ -54,9 +124,9 @@ public sealed class DocumentToolServiceTests
         fixture.WriteFile("input/repeated-content.pdf", CreateRepeatedContentPdf(repeatCount: 129, streamBytes: 1024 * 1024));
         var service = CreateService(fixture);
 
-        var exception = await Assert.ThrowsAsync<WorkspaceAccessException>(() => service.ReadDocumentAsync("input/repeated-content.pdf"));
+        var exception = await Assert.ThrowsAsync<DocumentToolException>(() => service.ReadDocumentAsync("input/repeated-content.pdf"));
 
-        Assert.Contains("File type '.pdf' is not allowed", exception.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("content", exception.Message, StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]
@@ -66,21 +136,22 @@ public sealed class DocumentToolServiceTests
         fixture.WriteFile("input/deep-pages.pdf", CreateNestedPageTreePdf(levels: 70));
         var service = CreateService(fixture);
 
-        var exception = await Assert.ThrowsAsync<WorkspaceAccessException>(() => service.ReadDocumentAsync("input/deep-pages.pdf"));
+        var exception = await Assert.ThrowsAsync<DocumentToolException>(() => service.ReadDocumentAsync("input/deep-pages.pdf"));
 
-        Assert.Contains("File type '.pdf' is not allowed", exception.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("page tree", exception.Message, StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]
-    public async Task ReadDocument_RejectsUppercasePdfExtensionBeforeParsing()
+    public async Task ReadDocument_ExtractsUppercasePdfExtensionThroughSameBoundedPath()
     {
         using var fixture = new TestWorkspace();
         fixture.WriteFile("input/SCANLESS.PDF", CreatePdf("Uppercase extension"));
         var service = CreateService(fixture);
 
-        var exception = await Assert.ThrowsAsync<WorkspaceAccessException>(() => service.ReadDocumentAsync("input/SCANLESS.PDF"));
+        var result = await service.ReadDocumentAsync("input/SCANLESS.PDF");
 
-        Assert.Contains("File type '.pdf' is not allowed", exception.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal("pdf", result.Format);
+        Assert.Contains("Uppercase extension", result.Text);
     }
 
     [Fact]
@@ -99,17 +170,32 @@ public sealed class DocumentToolServiceTests
     }
 
     [Fact]
-    public async Task ReadDocument_still_rejects_pdf_while_read_pages_parses_it()
+    public async Task ReadDocument_AndReadPagesExtractTextLayerPdf()
     {
         using var fixture = new TestWorkspace();
         fixture.WriteFile("input/scanless.pdf", CreatePdf("Inventory act 42"));
         var service = CreateService(fixture);
 
-        // read_document keeps the hardened slice unchanged: pdf admission is scoped to the
-        // bounded read_pages/extract pipeline only
-        await Assert.ThrowsAsync<WorkspaceAccessException>(() => service.ReadDocumentAsync("input/scanless.pdf"));
+        var document = await service.ReadDocumentAsync("input/scanless.pdf");
         var pages = await service.ReadPagesAsync("input/scanless.pdf", "1");
-        Assert.Single(pages.Pages);
+
+        Assert.Equal("pdf", document.Format);
+        Assert.Contains("Inventory act 42", document.Text);
+        Assert.Equal(1, pages.TotalPages);
+        Assert.Contains("Inventory act 42", pages.Pages[0].Text);
+    }
+
+    [Fact]
+    public async Task ReadDocument_TextlessPdfReportsNeedsOcrWithoutInvokingOcr()
+    {
+        using var fixture = new TestWorkspace();
+        fixture.WriteFile("input/scanned.pdf", CreatePdfWithContentStream([], filtered: false));
+        var service = CreateService(fixture);
+
+        var result = await service.ReadDocumentAsync("input/scanned.pdf");
+
+        Assert.Equal(string.Empty, result.Text);
+        Assert.Contains(result.Warnings, warning => warning.StartsWith("needs_ocr:", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -631,12 +717,7 @@ public sealed class DocumentToolServiceTests
         fixture.WriteFile("input/doc.pdf", CreatePdf("one"));
         var service = CreateService(fixture);
 
-        // the bounded pdf pipeline now serves read_pages: a valid one-page document parses
-        var result = await service.ReadPagesAsync("input/doc.pdf", "1");
-        Assert.Single(result.Pages);
-
-        // range abuse stays bounded even though pdf is admitted — the input length limit
-        // exists independently of the document type
+        await Assert.ThrowsAsync<DocumentToolException>(() => service.ReadPagesAsync("input/doc.pdf", "2"));
         await Assert.ThrowsAsync<DocumentToolException>(() => service.ReadPagesAsync("input/doc.pdf", "1-1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1"));
     }
 
@@ -650,8 +731,21 @@ public sealed class DocumentToolServiceTests
         fixture.WriteFile("input/bomb.pdf", CreatePdfWithContentStream(bombContent, filtered: true));
         var service = CreateService(fixture);
 
-        await Assert.ThrowsAsync<WorkspaceAccessException>(() => service.ReadDocumentAsync("input/normal.pdf"));
-        await Assert.ThrowsAsync<WorkspaceAccessException>(() => service.ReadDocumentAsync("input/bomb.pdf"));
+        var normal = await service.ReadDocumentAsync("input/normal.pdf");
+        Assert.Contains("Compressed inventory", normal.Text);
+        await Assert.ThrowsAsync<DocumentToolException>(() => service.ReadDocumentAsync("input/bomb.pdf"));
+    }
+
+    [Fact]
+    public async Task ReadDocument_RejectsPdfOperatorTokenAmplification()
+    {
+        using var fixture = new TestWorkspace();
+        var operations = Encoding.ASCII.GetBytes(string.Concat(Enumerable.Repeat("q\n", 50_001)));
+        fixture.WriteFile("input/operators.pdf", CreatePdfWithContentStream(operations, filtered: false));
+        var service = CreateService(fixture);
+
+        var exception = await Assert.ThrowsAsync<DocumentToolException>(() => service.ReadDocumentAsync("input/operators.pdf"));
+        Assert.Contains("operator-token", exception.Message, StringComparison.OrdinalIgnoreCase);
     }
 
     private static DocumentToolService CreateService(TestWorkspace fixture)
@@ -830,6 +924,43 @@ public sealed class DocumentToolServiceTests
         await writer.WriteAsync(content);
     }
 
+    private static byte[] EncodeAsciiHex(byte[] bytes)
+    {
+        return Encoding.ASCII.GetBytes(Convert.ToHexString(bytes) + ">");
+    }
+
+    private static byte[] EncodeAscii85(byte[] bytes)
+    {
+        var output = new StringBuilder(bytes.Length + (bytes.Length / 4) + 2);
+        for (var offset = 0; offset < bytes.Length; offset += 4)
+        {
+            var length = Math.Min(4, bytes.Length - offset);
+            uint value = 0;
+            for (var index = 0; index < 4; index++)
+            {
+                value = (value << 8) | (index < length ? bytes[offset + index] : (byte)0);
+            }
+
+            if (length == 4 && value == 0)
+            {
+                output.Append('z');
+                continue;
+            }
+
+            var encoded = new char[5];
+            for (var index = 4; index >= 0; index--)
+            {
+                encoded[index] = (char)(value % 85 + 33);
+                value /= 85;
+            }
+
+            output.Append(encoded, 0, length == 4 ? 5 : length + 1);
+        }
+
+        output.Append("~>");
+        return Encoding.ASCII.GetBytes(output.ToString());
+    }
+
     private static byte[] CreatePdf(string text)
     {
         static string EscapePdf(string value) => value.Replace("\\", "\\\\", StringComparison.Ordinal).Replace("(", "\\(", StringComparison.Ordinal).Replace(")", "\\)", StringComparison.Ordinal);
@@ -950,5 +1081,3 @@ public sealed class DocumentToolServiceTests
         stream.Write(bytes, 0, bytes.Length);
     }
 }
-
-

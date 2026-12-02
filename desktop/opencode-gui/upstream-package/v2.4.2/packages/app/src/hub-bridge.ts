@@ -34,6 +34,7 @@ const RESPONSE_HEADERS = new Set([
   "x-content-type-options",
 ])
 const METHODS = new Set(["GET", "POST"])
+const QUESTION_CANCEL_PATH = /^\/api\/session\/ses_[A-Za-z0-9]{26}\/form\/frm_[A-Za-z0-9]{1,60}$/
 const TOKEN_PATTERN = /^[0-9a-f]{32}$/
 const REQUEST_ID_PATTERN = /^req_[0-9a-f]{32}$/
 const BASE64_PATTERN = /^[A-Za-z0-9+/]*={0,2}$/
@@ -363,10 +364,6 @@ const normalizeRequest = async (input: RequestInfo | URL, init?: RequestInit): P
   }
 
   const method = request.method.toUpperCase()
-  if (!METHODS.has(method)) {
-    throw new HubBridgeRequestError(405, "hub.bridge.method-denied", "The bridge does not allow this HTTP method.")
-  }
-
   const path = requestTarget(request.url)
   if (!path) {
     throw new HubBridgeRequestError(
@@ -374,6 +371,9 @@ const normalizeRequest = async (input: RequestInfo | URL, init?: RequestInit): P
       "hub.bridge.target-denied",
       "The bridge only accepts canonical OpenCode API paths on the embedded server origin.",
     )
+  }
+  if (!METHODS.has(method) && !(method === "DELETE" && QUESTION_CANCEL_PATH.test(path))) {
+    throw new HubBridgeRequestError(405, "hub.bridge.method-denied", "The bridge does not allow this HTTP method.")
   }
 
   let body: Uint8Array | null = null
@@ -804,4 +804,3 @@ export function createHubBridgeFetch(input?: {
     })
   }) as typeof fetch
 }
-

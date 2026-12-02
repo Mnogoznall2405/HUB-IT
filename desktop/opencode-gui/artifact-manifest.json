@@ -1,4 +1,4 @@
-﻿{
+{
     "schemaVersion":  1,
     "artifactSet":  "hub-opencode-gui-prototype",
     "platform":  "web-static-win-x64-build",
@@ -55,14 +55,20 @@
                     {
                         "path":  "upstream-patches/v2.4.2/0008-broker-document-uploads.patch",
                         "appliesTo":  "packages/app/src/composer/attachments/destination.ts",
-                        "sha256":  "312484B398E32297A6B41FDD8FD608A834F709F74F07020E4E2436CB6DDD0420",
-                        "sizeBytes":  2775
+                        "sha256":  "9FA51632075C0C70FE7B7BB77BD1CD2987CB8078948E011D575C567B0F8D8EAB",
+                        "sizeBytes":  2936
                     },
                     {
                         "path":  "upstream-patches/v2.4.2/0009-chat-first-experience.patch",
                         "appliesTo":  "packages/app/src/home/route.tsx, packages/app/src/shell/routes/routes.tsx, packages/app/src/settings/command.tsx, packages/app/src/shell/titlebar/titlebar.tsx",
                         "sha256":  "FCC6F60312BCC2F333557DD0DABA9C5B483792E08E33334BB209B6D24827B3FD",
                         "sizeBytes":  15897
+                    },
+                    {
+                        "path":  "upstream-patches/v2.4.2/0010-opaque-origin-markdown-worker.patch",
+                        "appliesTo":  "packages/session-ui/src/components/markdown-worker.ts",
+                        "sha256":  "4CC428DB1280D131C5FCE3346B67BF1D3B57D867A25A80526498CDF308A3504C",
+                        "sizeBytes":  1155
                     }
                 ],
     "packageOverlay":  "upstream-package/v2.4.2",

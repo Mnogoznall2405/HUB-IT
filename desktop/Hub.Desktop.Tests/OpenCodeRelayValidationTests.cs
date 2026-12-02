@@ -15,6 +15,31 @@ public sealed class OpenCodeRelayValidationTests
     private const string SessionPath = "/api/session/" + SessionId;
     private const string InstanceId = "0123456789abcdef0123456789abcdef";
 
+    [Theory]
+    [InlineData("POST", "/form/frm_0123456789abcdefghijklmnop/reply", """{"answer":{"q0":"First","q1":["Second"]}}""", true)]
+    [InlineData("DELETE", "/form/frm_0123456789abcdefghijklmnop", null, true)]
+    [InlineData("DELETE", "/form/frm_0123456789abcdefghijklmnop?message=feedback", null, false)]
+    [InlineData("DELETE", "/form/frm_0123456789abcdefghijklmnop", "{}", false)]
+    [InlineData("DELETE", "", null, false)]
+    [InlineData("POST", "/form", "{}", false)]
+    [InlineData("POST", "/permission/perm_abc/reply", """{"reply":"always"}""", false)]
+    [InlineData("POST", "/form/frm_0123456789abcdefghijklmnop/reply", """{"answer":{"secret":"value"}}""", false)]
+    [InlineData("POST", "/form/frm_0123456789abcdefghijklmnop/reply", """{"answer":{"q0":"one","q0":"two"}}""", false)]
+    public void QuestionRoutesOnlyAdmitBoundedSessionActions(string method, string suffix, string? json, bool allowed)
+    {
+        var body = json is null ? null : Encoding.UTF8.GetBytes(json);
+        var options = new OpenCodeApiPolicyOptions();
+        Assert.False(OpenCodeApiPolicy.TryValidate(method, SessionPath + suffix, [], body, WorkingDirectory,
+            options, out _, out _));
+        Assert.Equal(allowed, OpenCodeApiPolicy.TryValidate(method, SessionPath + suffix, [], body, WorkingDirectory,
+            options with { EnableQuestionReplies = true }, out var validated, out _));
+        if (allowed)
+        {
+            Assert.Equal(SessionId, validated!.SessionId);
+            Assert.Equal(OpenCodeValidatedEndpointKind.SessionBound, validated.Kind);
+        }
+    }
+
     [Fact]
     public void PromptValidationRejectsNonEmptyArraysUnknownFieldsBadDeliveryAndResumeFalse()
     {

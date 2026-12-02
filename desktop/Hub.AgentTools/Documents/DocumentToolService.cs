@@ -13,12 +13,13 @@ using UglyToad.PdfPig;
 using UglyToad.PdfPig.Core;
 using UglyToad.PdfPig.Tokens;
 using UglyToad.PdfPig.DocumentLayoutAnalysis.TextExtractor;
+using Spreadsheet = DocumentFormat.OpenXml.Spreadsheet;
 using WordprocessingTable = DocumentFormat.OpenXml.Wordprocessing.Table;
 using WordprocessingText = DocumentFormat.OpenXml.Wordprocessing.Text;
 
 namespace Hub.AgentTools.Documents;
 
-public sealed class DocumentToolService
+public sealed partial class DocumentToolService
 {
     private const int MinChars = 100;
     private const int MaxChars = 100_000;
@@ -35,10 +36,12 @@ public sealed class DocumentToolService
     private const int MaxPdfPagesPerScan = 200;
     private const int MaxPdfPageTreeDepth = 64;
     private const int MaxPdfPageTreeNodes = 2_048;
-    private const int MaxPdfContentReferencesPerPage = 256;
-    private const int MaxPdfContentReferencesTotal = 4_096;
-    private const long MaxPdfRawContentStreamBytes = 128L * 1024 * 1024;
-    private const long MaxPdfRawContentStreamBytesPerStream = 32L * 1024 * 1024;
+    private const int MaxPdfContentReferencesPerPage = 64;
+    private const int MaxPdfContentReferencesTotal = 1_024;
+    private const long MaxPdfRawContentStreamBytes = 32L * 1024 * 1024;
+    private const long MaxPdfRawContentStreamBytesPerStream = 16L * 1024 * 1024;
+    private const int MaxPdfContentTokensPerStream = 50_000;
+    private const int MaxPdfContentTokensTotal = 150_000;
     private const int MaxExtractedTables = 100;
     private const int MaxXlsxSheets = 50;
     private const int MaxTableRowsTotal = 5_000;
@@ -58,8 +61,7 @@ public sealed class DocumentToolService
 
     private static readonly IReadOnlySet<string> SupportedExtensions = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
     {
-        ".docx",
-        ".xlsx",
+        ".docx", ".xlsx", ".pdf", ".txt", ".md", ".markdown", ".csv", ".tsv", ".log", ".json", ".xml", ".yaml", ".yml",
     };
 
     // pdf admission is scoped to the entry points backed by the bounded pipeline (PdfPig
@@ -129,7 +131,8 @@ public sealed class DocumentToolService
                     (text, pagesOrSheets, tablesCount, extractionTruncated) = ExtractXlsxText(stream, warnings, cancellationToken);
                     break;
                 default:
-                    throw new DocumentToolException("Unsupported document type.");
+                    (text, extractionTruncated) = DecodeText(stream, maxChars, cancellationToken);
+                    break;
             }
         }
         catch (Exception exception) when (exception is not DocumentToolException and not WorkspaceAccessException and not OperationCanceledException)
@@ -186,7 +189,7 @@ public sealed class DocumentToolService
         try
         {
             using var stream = payload.OpenBytes();
-            using var document = OpenPdf(stream);
+            using var document = OpenPdf(stream, out _);
             var pageNumbers = ParsePageRanges(pages, document.NumberOfPages);
             var results = new List<DocumentPageResult>(pageNumbers.Count);
             var totalTextChars = 0;
@@ -338,6 +341,11 @@ public sealed class DocumentToolService
                 case ".docx":
                     ExtractDocxTables(stream, maxRows, tables, warnings, budget, cancellationToken);
                     break;
+                case ".csv":
+                case ".tsv":
+                    tables.Add(ExtractDelimitedTable(stream, payload.Extension == ".csv" ? ',' : '\t', maxRows, budget, cancellationToken));
+                    AddTableBudgetWarning(warnings, budget);
+                    break;
                 case ".pdf":
                     throw new DocumentToolException("PDF table extraction is not enabled in the read-only MVP slice.");
                 default:
@@ -436,7 +444,12 @@ public sealed class DocumentToolService
         try
         {
             using var stream = payload.OpenBytes();
-            if (!deep)
+            if (payload.Extension is not (".docx" or ".xlsx" or ".pdf"))
+            {
+                _ = DecodeText(stream, MaxExtractionCharacters, cancellationToken);
+                reopenedOk = deep;
+            }
+            else if (!deep)
             {
                 ValidateSignature(stream, payload.Extension);
                 reopenedOk = false;
@@ -822,60 +835,37 @@ public sealed class DocumentToolService
             ? _workspace.ResolveExistingFile(path, PdfSupportedExtensions)
             : ResolveDocument(path);
         await using var stream = _workspace.OpenRead(file);
-        using var memory = new MemoryStream((int)Math.Min(file.LengthBytes, _workspace.MaxFileBytes));
-        using var hashAlgorithm = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-        var buffer = new byte[81920];
-        while (true)
+        var bytes = new byte[checked((int)file.LengthBytes)];
+        await stream.ReadExactlyAsync(bytes.AsMemory(), cancellationToken);
+        if (stream.ReadByte() != -1)
         {
-            var read = await stream.ReadAsync(buffer, cancellationToken);
-            if (read == 0)
-            {
-                break;
-            }
-
-            if (memory.Length + read > _workspace.MaxFileBytes)
-            {
-                throw new WorkspaceAccessException($"Document exceeds the {_workspace.MaxFileBytes} byte workspace limit.");
-            }
-
-            memory.Write(buffer, 0, read);
-            hashAlgorithm.AppendData(buffer, 0, read);
+            throw new WorkspaceAccessException("Document size changed while reading the staged file.");
         }
 
         return new LoadedDocument(
             file.RelativePath,
             file.Extension,
-            memory.ToArray(),
-            Convert.ToHexString(hashAlgorithm.GetHashAndReset()).ToLowerInvariant());
+            bytes,
+            Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant());
     }
 
     private sealed record LoadedDocument(string RelativePath, string Extension, byte[] Bytes, string Sha256)
     {
         public long SizeBytes => Bytes.LongLength;
 
-        public MemoryStream OpenBytes()
-        {
-            // DocumentFormat.OpenXml enables a writeable in-memory backing stream even for read-only
-            // package inspection. A non-writable MemoryStream makes it fall back to Path.GetTempFileName(),
-            // whose host-shaped absolute path is not valid inside a standard Windows AppContainer. The
-            // payload is already fully memory-resident and bounded, so provide writable memory without
-            // ever exposing a mutable file path.
-            var stream = new MemoryStream(Bytes.Length);
-            stream.Write(Bytes, 0, Bytes.Length);
-            stream.Position = 0;
-            return stream;
-        }
+        public MemoryStream OpenBytes() => new(Bytes, writable: false);
     }
 
-    private static PdfDocument OpenPdf(Stream stream)
+    private static PdfDocument OpenPdf(Stream stream, out BoundedPdfFilterProvider filterProvider)
     {
+        filterProvider = new BoundedPdfFilterProvider();
         var document = PdfDocument.Open(stream, new ParsingOptions
         {
-            FilterProvider = new BoundedPdfFilterProvider(),
+            FilterProvider = filterProvider,
         });
         try
         {
-            ValidatePdfResourceBoundaries(document);
+            ValidatePdfResourceBoundaries(document, filterProvider);
             return document;
         }
         catch
@@ -885,7 +875,7 @@ public sealed class DocumentToolService
         }
     }
 
-    private static void ValidatePdfResourceBoundaries(PdfDocument document)
+    private static void ValidatePdfResourceBoundaries(PdfDocument document, BoundedPdfFilterProvider filterProvider)
     {
         if (!document.Structure.Catalog.CatalogDictionary.TryGet(NameToken.Pages, out var pagesToken))
         {
@@ -910,6 +900,7 @@ public sealed class DocumentToolService
         var inspectedNodes = 0;
         var totalContentReferences = 0;
         long totalRawContentStreamBytes = 0;
+        var totalContentTokens = 0;
         while (pending.Count > 0)
         {
             var (nodeDictionary, depth) = pending.Dequeue();
@@ -961,8 +952,10 @@ public sealed class DocumentToolService
                 document,
                 nodeDictionary,
                 tokenCache,
+                filterProvider,
                 ref totalContentReferences,
-                ref totalRawContentStreamBytes);
+                ref totalRawContentStreamBytes,
+                ref totalContentTokens);
         }
     }
 
@@ -970,8 +963,10 @@ public sealed class DocumentToolService
         PdfDocument document,
         DictionaryToken pageDictionary,
         Dictionary<IndirectReference, IToken> tokenCache,
+        BoundedPdfFilterProvider filterProvider,
         ref int totalContentReferences,
-        ref long totalRawContentStreamBytes)
+        ref long totalRawContentStreamBytes,
+        ref int totalContentTokens)
     {
         if (!pageDictionary.TryGet(NameToken.Contents, out var contentsToken))
         {
@@ -988,21 +983,23 @@ public sealed class DocumentToolService
 
             foreach (var item in contentArray.Data)
             {
-                AccountPdfContentStream(document, item, tokenCache, ref totalContentReferences, ref totalRawContentStreamBytes);
+                AccountPdfContentStream(document, item, tokenCache, filterProvider, ref totalContentReferences, ref totalRawContentStreamBytes, ref totalContentTokens);
             }
 
             return;
         }
 
-        AccountPdfContentStream(document, contentsToken, tokenCache, ref totalContentReferences, ref totalRawContentStreamBytes);
+        AccountPdfContentStream(document, contentsToken, tokenCache, filterProvider, ref totalContentReferences, ref totalRawContentStreamBytes, ref totalContentTokens);
     }
 
     private static void AccountPdfContentStream(
         PdfDocument document,
         IToken contentToken,
         Dictionary<IndirectReference, IToken> tokenCache,
+        BoundedPdfFilterProvider filterProvider,
         ref int totalContentReferences,
-        ref long totalRawContentStreamBytes)
+        ref long totalRawContentStreamBytes,
+        ref int totalContentTokens)
     {
         var resolved = ResolvePdfToken(document, contentToken, tokenCache);
         if (resolved.Token is not StreamToken stream)
@@ -1028,6 +1025,107 @@ public sealed class DocumentToolService
         }
 
         totalRawContentStreamBytes += rawBytes;
+        ValidatePdfContentStream(stream, filterProvider, ref totalContentTokens);
+    }
+
+    private static void ValidatePdfContentStream(StreamToken stream, BoundedPdfFilterProvider filterProvider, ref int totalContentTokens)
+    {
+        Memory<byte> decoded;
+        try
+        {
+            decoded = stream.Decode(filterProvider);
+        }
+        catch (Exception exception) when (exception is not DocumentToolException and not OperationCanceledException)
+        {
+            throw new DocumentToolException("PDF content stream cannot be decoded within the bounded filters.", exception);
+        }
+
+        var span = decoded.Span;
+        var index = 0;
+        var streamTokens = 0;
+        static bool IsWhiteSpace(byte value) => value is 0 or 9 or 10 or 12 or 13 or 32;
+        static bool IsDelimiter(byte value) => value is (byte)'(' or (byte)')' or (byte)'<' or (byte)'>' or (byte)'[' or (byte)']' or (byte)'{' or (byte)'}' or (byte)'/' or (byte)'%';
+
+        static void CountToken(ref int streamTokens, ref int totalContentTokens)
+        {
+            streamTokens++;
+            totalContentTokens++;
+            if (streamTokens > MaxPdfContentTokensPerStream || totalContentTokens > MaxPdfContentTokensTotal)
+            {
+                throw new DocumentToolException("PDF page content exceeds the operator-token budget.");
+            }
+        }
+
+        while (index < span.Length)
+        {
+            var current = span[index];
+            if (IsWhiteSpace(current))
+            {
+                index++;
+                continue;
+            }
+
+            if (current == (byte)'%')
+            {
+                while (index < span.Length && span[index] is not ((byte)'\r') && span[index] is not ((byte)'\n')) index++;
+                continue;
+            }
+
+            if (current == (byte)'(')
+            {
+                index++;
+                var depth = 1;
+                while (index < span.Length && depth != 0)
+                {
+                    var value = span[index++];
+                    if (value == (byte)'\\' && index < span.Length)
+                    {
+                        index++;
+                        continue;
+                    }
+                    if (value == (byte)'(') depth++;
+                    if (value == (byte)')') depth--;
+                    if (depth > 64) throw new DocumentToolException("PDF content contains an excessively nested string.");
+                }
+                if (depth != 0) throw new DocumentToolException("PDF content contains an unterminated string.");
+                CountToken(ref streamTokens, ref totalContentTokens);
+                continue;
+            }
+
+            if (current == (byte)'<')
+            {
+                if (index + 1 < span.Length && span[index + 1] == (byte)'<')
+                {
+                    index += 2;
+                    CountToken(ref streamTokens, ref totalContentTokens);
+                    continue;
+                }
+                index++;
+                while (index < span.Length && span[index] != (byte)'>') index++;
+                if (index == span.Length) throw new DocumentToolException("PDF content contains an unterminated hexadecimal string.");
+                index++;
+                CountToken(ref streamTokens, ref totalContentTokens);
+                continue;
+            }
+
+            var start = index;
+            if (current == (byte)'/')
+            {
+                index++;
+                while (index < span.Length && !IsWhiteSpace(span[index]) && !IsDelimiter(span[index])) index++;
+            }
+            else
+            {
+                while (index < span.Length && !IsWhiteSpace(span[index]) && !IsDelimiter(span[index])) index++;
+                if (index == start) index++;
+            }
+
+            if (index - start == 2 && span[start] == (byte)'B' && span[start + 1] == (byte)'I')
+            {
+                throw new DocumentToolException("PDF inline images are not supported by the bounded text extractor.");
+            }
+            CountToken(ref streamTokens, ref totalContentTokens);
+        }
     }
 
     private static (IToken Token, IndirectReference? Reference) ResolvePdfToken(
@@ -1070,7 +1168,7 @@ public sealed class DocumentToolService
     }
     private static (string Text, int Pages, bool Truncated) ExtractPdfText(Stream stream, List<string> warnings, CancellationToken cancellationToken)
     {
-        using var document = OpenPdf(stream);
+        using var document = OpenPdf(stream, out _);
         var builder = new BoundedTextBuilder();
         var totalPages = document.NumberOfPages;
         var pagesToScan = Math.Min(totalPages, MaxPdfPagesPerScan);
@@ -1185,7 +1283,9 @@ public sealed class DocumentToolService
     private static (string Text, int Sheets, int TablesCount, bool Truncated) ExtractXlsxText(Stream stream, List<string> warnings, CancellationToken cancellationToken)
     {
         ValidateOpenXmlBudget(stream);
-        using var workbook = new XLWorkbook(stream);
+        using var workbook = SpreadsheetDocument.Open(stream, isEditable: false, openSettings: CreateOpenXmlOpenSettings());
+        var workbookPart = GetWorkbookPart(workbook);
+        var sharedStrings = ReadXlsxSharedStrings(workbookPart);
         var builder = new BoundedTextBuilder();
         var sheets = 0;
         var tablesCount = 0;
@@ -1193,7 +1293,7 @@ public sealed class DocumentToolService
         var formulaCells = 0;
         var truncated = false;
 
-        foreach (var worksheet in workbook.Worksheets)
+        foreach (var (name, worksheet) in EnumerateXlsxSheets(workbookPart))
         {
             cancellationToken.ThrowIfCancellationRequested();
             if (sheets >= MaxXlsxSheets || rowsTotal >= MaxTableRowsTotal || builder.Truncated)
@@ -1204,14 +1304,15 @@ public sealed class DocumentToolService
 
             sheets++;
             var wroteHeader = false;
-            var firstUsedColumn = worksheet.FirstColumnUsed()?.ColumnNumber() ?? 1;
-            foreach (var row in worksheet.RowsUsed())
+            var rows = GetXlsxRows(worksheet);
+            var firstUsedColumn = GetFirstXlsxColumn(rows, cancellationToken);
+            foreach (var row in rows)
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 if (!wroteHeader)
                 {
                     tablesCount++;
-                    builder.AppendLine("# " + worksheet.Name);
+                    builder.AppendLine("# " + name);
                     wroteHeader = true;
                 }
 
@@ -1221,7 +1322,7 @@ public sealed class DocumentToolService
                     break;
                 }
 
-                var values = ReadBoundedXlsxRowValues(row, ref formulaCells, out var columnsTruncated, firstUsedColumn);
+                var values = ReadBoundedXlsxRowValues(row, sharedStrings, ref formulaCells, out var columnsTruncated, firstUsedColumn);
                 truncated |= columnsTruncated;
                 rowsTotal++;
                 builder.AppendLine(string.Join('\t', values).TrimEnd());
@@ -1257,17 +1358,21 @@ public sealed class DocumentToolService
         CancellationToken cancellationToken)
     {
         ValidateOpenXmlBudget(stream);
-        using var workbook = new XLWorkbook(stream);
-        var worksheets = string.IsNullOrWhiteSpace(sheet)
-            ? workbook.Worksheets
-            : workbook.Worksheets.Where(item => string.Equals(item.Name, sheet, StringComparison.OrdinalIgnoreCase));
+        using var workbook = SpreadsheetDocument.Open(stream, isEditable: false, openSettings: CreateOpenXmlOpenSettings());
+        var workbookPart = GetWorkbookPart(workbook);
+        var sharedStrings = ReadXlsxSharedStrings(workbookPart);
 
         var matched = false;
         var sheetsProcessed = 0;
         var formulaCells = 0;
-        foreach (var worksheet in worksheets)
+        foreach (var (name, worksheet) in EnumerateXlsxSheets(workbookPart))
         {
             cancellationToken.ThrowIfCancellationRequested();
+            if (!string.IsNullOrWhiteSpace(sheet) && !string.Equals(name, sheet, StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
             matched = true;
             sheetsProcessed++;
             if (sheetsProcessed > MaxXlsxSheets)
@@ -1283,8 +1388,9 @@ public sealed class DocumentToolService
 
             var rows = new List<IReadOnlyList<string>>();
             var truncated = false;
-            var firstUsedColumn = worksheet.FirstColumnUsed()?.ColumnNumber() ?? 1;
-            foreach (var row in worksheet.RowsUsed())
+            var sourceRows = GetXlsxRows(worksheet);
+            var firstUsedColumn = GetFirstXlsxColumn(sourceRows, cancellationToken);
+            foreach (var row in sourceRows)
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 if (rows.Count >= maxRows)
@@ -1293,7 +1399,7 @@ public sealed class DocumentToolService
                     break;
                 }
 
-                var values = ReadBoundedXlsxRowValues(row, ref formulaCells, out var columnsTruncated, firstUsedColumn);
+                var values = ReadBoundedXlsxRowValues(row, sharedStrings, ref formulaCells, out var columnsTruncated, firstUsedColumn);
                 truncated |= columnsTruncated;
                 if (!budget.TryAddRow(values.Length, values.Sum(value => value.Length)))
                 {
@@ -1304,7 +1410,7 @@ public sealed class DocumentToolService
                 rows.Add(values);
             }
 
-            tables.Add(new DocumentTableResult(worksheet.Name, rows, rows.Count, truncated));
+            tables.Add(new DocumentTableResult(name, rows, rows.Count, truncated));
             if (budget.Truncated)
             {
                 break;
@@ -1663,18 +1769,105 @@ public sealed class DocumentToolService
         }
     }
 
-    private static string[] ReadBoundedXlsxRowValues(IXLRow row, ref int formulaCells, out bool columnsTruncated, int firstColumn)
+    private static WorkbookPart GetWorkbookPart(SpreadsheetDocument document) =>
+        document.WorkbookPart ?? throw new DocumentToolException("XLSX workbook has no workbook part.");
+
+    private static IEnumerable<(string Name, WorksheetPart Part)> EnumerateXlsxSheets(WorkbookPart workbook)
+    {
+        foreach (var sheet in workbook.Workbook?.Sheets?.Elements<Spreadsheet.Sheet>() ?? [])
+        {
+            if (sheet.Id?.Value is { } id && workbook.TryGetPartById(id, out var part) && part is WorksheetPart worksheet)
+            {
+                yield return (sheet.Name?.Value ?? string.Empty, worksheet);
+            }
+        }
+    }
+
+    private static string[] ReadXlsxSharedStrings(WorkbookPart workbook) =>
+        workbook.SharedStringTablePart?.SharedStringTable?.Elements<Spreadsheet.SharedStringItem>()
+            .Select(ReadXlsxString).ToArray() ?? [];
+
+    private static string ReadXlsxString(Spreadsheet.RstType value) =>
+        value.Text?.Text ?? string.Concat(value.Elements<Spreadsheet.Run>().Select(run => run.Text?.Text));
+
+    private static IEnumerable<Spreadsheet.Row> GetXlsxRows(WorksheetPart worksheet) =>
+        worksheet.Worksheet?.GetFirstChild<Spreadsheet.SheetData>()?.Elements<Spreadsheet.Row>()
+            .Where(row => row.Elements<Spreadsheet.Cell>().Any(HasXlsxValue)) ?? [];
+
+    private static bool HasXlsxValue(Spreadsheet.Cell cell) =>
+        cell.CellValue is not null || cell.InlineString is not null || cell.CellFormula is not null;
+
+    private static int GetFirstXlsxColumn(IEnumerable<Spreadsheet.Row> rows, CancellationToken cancellationToken)
+    {
+        const int lastColumn = 16_384;
+        var firstColumn = lastColumn;
+        foreach (var row in rows)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            foreach (var (column, _) in EnumerateXlsxCells(row))
+            {
+                firstColumn = Math.Min(firstColumn, column);
+                if (firstColumn == 1)
+                {
+                    return firstColumn;
+                }
+            }
+        }
+
+        return firstColumn;
+    }
+
+    private static IEnumerable<(int Column, Spreadsheet.Cell Cell)> EnumerateXlsxCells(Spreadsheet.Row row)
+    {
+        var column = 0;
+        foreach (var cell in row.Elements<Spreadsheet.Cell>())
+        {
+            var reference = cell.CellReference?.Value;
+            column = string.IsNullOrEmpty(reference) ? column + 1 : ParseXlsxColumn(reference);
+            if (column is < 1 or > 16_384)
+            {
+                throw new DocumentToolException("XLSX cell column is outside the worksheet bounds.");
+            }
+
+            if (HasXlsxValue(cell))
+            {
+                yield return (column, cell);
+            }
+        }
+    }
+
+    private static int ParseXlsxColumn(string reference)
+    {
+        var column = 0;
+        for (var i = 0; i < reference.Length && reference[i] is >= 'A' and <= 'Z'; i++)
+        {
+            if (i >= 3)
+            {
+                throw new DocumentToolException("XLSX cell column is outside the worksheet bounds.");
+            }
+
+            column = (26 * column) + reference[i] - 'A' + 1;
+        }
+
+        return column;
+    }
+
+    private static string[] ReadBoundedXlsxRowValues(
+        Spreadsheet.Row row,
+        string[] sharedStrings,
+        ref int formulaCells,
+        out bool columnsTruncated,
+        int firstColumn)
     {
         var values = new List<string>();
         columnsTruncated = false;
-        foreach (var cell in row.CellsUsed())
+        foreach (var (column, cell) in EnumerateXlsxCells(row))
         {
-            var column = cell.Address.ColumnNumber;
             var offset = column - firstColumn;
             if (offset >= MaxTableColumns)
             {
                 columnsTruncated = true;
-                break;
+                continue;
             }
 
             while (values.Count < offset)
@@ -1682,7 +1875,7 @@ public sealed class DocumentToolService
                 values.Add(string.Empty);
             }
 
-            var text = LimitCellText(GetSafeCellText(cell, ref formulaCells));
+            var text = LimitCellText(GetSafeCellText(cell, sharedStrings, ref formulaCells));
             if (values.Count == offset)
             {
                 values.Add(text);
@@ -1696,15 +1889,33 @@ public sealed class DocumentToolService
         return values.ToArray();
     }
 
-    private static string GetSafeCellText(IXLCell cell, ref int formulaCells)
+    private static string GetSafeCellText(Spreadsheet.Cell cell, string[] sharedStrings, ref int formulaCells)
     {
-        if (cell.HasFormula)
+        if (cell.CellFormula is not null)
         {
             formulaCells++;
         }
 
-        var cached = cell.CachedValue;
-        return cached.IsBlank ? string.Empty : cached.ToString(CultureInfo.InvariantCulture);
+        if (cell.InlineString is { } inline)
+        {
+            return ReadXlsxString(inline);
+        }
+
+        var cached = cell.CellValue?.Text ?? string.Empty;
+        if (cell.DataType?.Value == Spreadsheet.CellValues.SharedString)
+        {
+            if (!int.TryParse(cached, NumberStyles.None, CultureInfo.InvariantCulture, out var index)
+                || index >= sharedStrings.Length)
+            {
+                throw new DocumentToolException("XLSX cell references an invalid shared string.");
+            }
+
+            return sharedStrings[index];
+        }
+
+        return cell.DataType?.Value == Spreadsheet.CellValues.Boolean
+            ? cached switch { "1" => "TRUE", "0" => "FALSE", _ => cached }
+            : cached;
     }
 
     private static void AddFormulaWarning(List<string> warnings, int formulaCells)
@@ -2001,9 +2212,6 @@ public sealed class DocumentToolService
         return extension.TrimStart('.').ToLowerInvariant();
     }
 }
-
-
-
 
 
 

@@ -346,7 +346,7 @@ public sealed partial class OpenCodePipeBroker
 
         var pathOnly = request.Path.Split('?', 2)[0];
         var isProjected = pathOnly is "/api/config" or "/api/vcs" or "/api/command" or "/api/integration"
-            or "/api/mcp" or "/api/mcp/resource" or "/api/reference" or "/api/skill" or "/api/shell" or "/api/form";
+            or "/api/mcp/resource" or "/api/reference" or "/api/skill" or "/api/shell" or "/api/form";
         if (!isProjected)
         {
             return false;

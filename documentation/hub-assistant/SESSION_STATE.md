@@ -1,3 +1,34 @@
+## 2026-12-01 — Финальный QA-проход: текстовые форматы, текстовый PDF, >5 минут и отмена
+
+**Рабочее дерево не коммитили и не пушили.** Финальный development-kit: `kit-20261201-204503-447091f3`; идентификатор проверен внутри скомпилированного `HUB.Desktop.dll`. Сборка выполнена с `-SkipGui`, потому что GUI не менялся после предыдущей полной сборки; runtime/Desktop собраны одним оркестратором, artifact roots надо публиковать только как единый комплект. Stream/cancel QA-стенд `office-v3-stream-4j75i7b2` запущен после этой сборки в `2026-12-01T20:49:25Z`; document QA-стенд `C:\Project\opencode-artifacts\v3-qa` запущен в `2026-12-01T20:57:46Z`, поэтому живые прогоны ниже относятся именно к финальному kit.
+
+### Документы и безопасность
+- Разрешённый входной allowlist офисного профиля: DOCX/XLSX, `txt`, `md`, `markdown`, `csv`, `tsv`, `log`, `json`, `xml`, `yaml`, `yml`, PDF с извлекаемым текстовым слоем.
+- PDF остаётся ограниченным: без OCR, без выполнения embedded content, без внешних ресурсов; malformed/resource-intensive структуры fail-closed. Поддержаны bounded `ASCIIHexDecode` и `ASCII85Decode`; чрезмерные фильтры, expansion bomb, глубокое дерево страниц, повторные content-stream ссылки и операторная амплификация отклоняются.
+- AppContainer, workspace confinement, iframe sandbox, WebView navigation policy, exact-URI egress, artifact hashes/kit enforcement не ослаблялись. Разрешение egress на 15 минут применяется только при точном совпадении POST URL LLM completions; MCP остаётся на 5 минутах.
+- Инструмент `read_pages` теперь корректно описан как bounded text-layer reader; старое описание ошибочно утверждало, что PDF pages полностью отключены.
+
+### Доказательства
+- `Hub.AgentTools.Tests`: 74/74 PASS Release.
+- Pinned real broker/AppContainer integration test `ProductionHostCompositionRunsPinnedRuntimeCoreFlowAndCleansUp`: 1/1 PASS на финальном `kit-20261201-204503-447091f3`; upload DOCX/PDF/TXT/YAML и rejection PDF с неверной сигнатурой (`415`) входят в сценарий.
+- Broker/policy/runtime targeted tests ранее на этом же дереве: 53/53 PASS, включая `interrupt` без query, `interrupt?resume=true`, отказ `resume=false` и `resume=true&extra=1`, а также deadline/egress негативы.
+- Живой Desktop/WebView2 на controlled QA: 3 повторных Excel-сценария прошли. В каждом были успешные `docs_extract_tables`, `docs_read_document`, `docs_create_xlsx`, `docs_validate_artifact`; Markdown-таблица содержала серийники/стоимость, DOCX marker найден, download HTTP 200 и файл 6679 bytes сохранён для независимой проверки.
+- Текстовые форматы на финальном kit: TXT/CSV/MD/TSV/LOG/JSON/XML/YAML загружались параллельно, все upload 200; в повторном прогоне было ровно 8 `docs_read_document` tool-input starts/successes и все 8 контрольных маркеров. Text-layer PDF upload 200; PDF-only прогон дал ровно один `docs_read_document` start/success, точный `QA-PDF-MARKER bounded text layer 42`, явное подтверждение text layer без OCR и `session.execution.succeeded`.
+- Scanned/image-only PDF на финальном kit: файл 1 506 552 bytes прошёл chunked upload за ~313 ms как 31 chunk request (30 промежуточных 204 + финальный 200). Модель вызвала `docs_read_document` ровно один раз; tool success и terminal `session.execution.succeeded` есть. Ответ корректно сообщил, что PDF валидный, но extractable text layer отсутствует (`needs_ocr`), OCR не выполняется, содержимое не выдумано. Первоначальный провал harness был слишком коротким ожиданием финального `last=1` chunk, а не зависанием upload.
+- Контролируемый непрерывный поток через реальный Desktop/WebView2/shim/broker/gateway: 321 record, `session.execution.succeeded` на 327.7 c, последний видимый текст на 320.6 c, first visible text 474 ms, usage output 2247 tokens, UI сообщил `7,0 ток/с`; render frames n=10244, p50 31.2 ms, p95 31.4 ms, p99 31.9 ms, max 32.6 ms, 0 frames >50 ms. Интервалы render gaps около 1 c отражают искусственную подачу loopback-provider'а по одному chunk в секунду, а не UI jank.
+- Отмена через реальную кнопку `Остановить`: GUI отправил `/interrupt?resume=true`, broker вернул HTTP 200, события завершились `session.step.failed` + `session.execution.interrupted` с reason `user`; появились только 3 records, composer вернулся в состояние `Отправить`, поток не продолжался.
+- Pause fixture ранее на том же runtime path: 14 records завершились несмотря на 8-секундную паузу provider'а; max frame 32.5 ms, 0 frames >50 ms.
+- Память на финальном controlled stream-run: `HUB.Desktop` private 55.9→58.1 MiB, `Hub.AgentTools` 28.6→28.4 MiB, `bun` 470.3→430.7 MiB; WebView2 297.9→330.8 MiB private с ростом числа процессов 7→8.
+- Память на финальном repeated document-run: `HUB.Desktop` после first-use стабилизировался около 61–65 MiB private; `Hub.AgentTools` поднимался до ~64 MiB во время PDF и исчезал после выхода из Assistant; `bun` поднимался до ~494 MiB во время активной сессии и тоже исчезал после выхода. WebView2 достигал 403.7 MiB private / 683.4 MiB working на scanned PDF, а после выхода и ~60 c простоя стабилизировался на 283.2 MiB private / 528.5 MiB working (renderer ~193.9 MiB private). Post-exit значения по циклам 296.4→310.1→325.3→283.2 MiB не показывают монотонного роста. Прогрессивная утечка не подтверждена; остаток выглядит как Chromium first-use/cache retention.
+
+### Ограничения и наблюдения
+- Реальная внешняя модель в проверке завершала длинный ответ самостоятельно примерно через 46 секунд; доказательство выносливости >5 минут получено именно controlled paced provider через реальную Desktop/WebView2/broker цепочку.
+- `POST /api/worktree/refresh` по-прежнему отклоняется broker как `endpoint-denied`; это наблюдается в успешных сессиях и не мешает prompt/stream/view. Не расширять без отдельного security review.
+- Composer может сохранять attachments после prompt, отклонённого broker до принятия сервером; это даёт пользователю шанс исправить/повторить отправку, но broker policy допускает максимум 8 attachments, поэтому девятый корректно получает `metadata-denied`. Это не regression документной поддержки и не ослаблялось.
+- MCP `docs` поднимается асинхронно. После достижения `connected` инструменты вызываются стабильно; при отправке слишком рано модель может не вызвать document tool. Это не обход политики и не доказанный документный сбой, но отдельный UX/gating improvement: composer мог бы блокировать или явно помечать отправку до готовности tools.
+- Subagents в office profile остаются запрещены (`subagent_depth=0`, deny); это ожидаемая политика, а не сбой. Строго ограниченная делегация потребует отдельного дизайна без shell/дополнительных прав.
+- OCR/scanned PDF не извлекаются; fail-closed поведение для image-only PDF теперь подтверждено live. Поддержка OCR была бы отдельным security/performance решением и не должна включаться неявно.
+
 ## 2025-12-02 (4) — Этап 2 почти закрыт: оркестратор + kit-enforcement проверены end-to-end
 
 ### Сделано и проверено (коммиты 8080278f, f88dd231)
@@ -303,3 +334,240 @@ desktop стартует через start-desktop.js (без очистки пр
 
 Следующая сессия: прочитать artifacts/shim-harness/stage4-out.log (прогон после фикса),
 при FAIL — смотреть evidence-скриншоты и итерировать. Затем Этапы 5-6.
+
+## Контрольная точка: MCP и память в WebView2
+
+- В QA с синтетическими данными вызов из чата дошёл до корпоративного MCP:
+  `tools/call office.tasks.search ok` в серверном аудите и ожидаемые задачи в чате.
+  Документный MCP создал `mcp-probe.xlsx`; заголовки и две контрольные ячейки
+  независимо прочитаны `openpyxl`. Это не закрывает скачивание, DOCX или PDF.
+- До исправления `GET /api/mcp` трижды возвращал успешный, но искусственно пустой
+  каталог на уровне брокера. Теперь маршрут проходит через штатную ограниченную
+  проекцию: только имена `hub`/`docs` и состояния OpenCode; сырые диагностические
+  строки не передаются. Редактирование, запуск и отключение MCP со стороны GUI
+  не разрешены. В живом WebView2 подтверждена последовательность
+  `[]` → `pending` → `hub` и `docs` в состоянии `connected`: каталог
+  перечитывается по отфильтрованным SSE-событиям `mcp.status.changed`, без polling.
+  Отдельный диалог статусов по горячей клавише не открылся; визуальная проверка не закрыта.
+- Полный переход со страницы Assistant оставлял Bun и AgentTools живыми:
+  после трёх уходов дерево занимало примерно 804/848/860 МиБ private memory.
+  При смене документа Desktop теперь ставит `revoke` в существующую очередь
+  жизненного цикла и отменяет запросы старого экземпляра. Через 5 секунд после
+  ухода дочерних процессов больше не было (3/3); дерево занимало 327–378 МиБ.
+  Открытый Assistant всё ещё требует около 0,8 ГиБ, из них 428–463 МиБ Bun.
+- В том же замере p95 интервала кадра в простое был 31,3 мс и до, и после;
+  за 90 кадров на запуск не было интервала свыше 50 мс. Это не замер скролла
+  или потокового ответа. Полное возвращение на страницу после освобождения
+  runtime снова холодное: около 4,6 с до композера (ранее тёплые 1,0–1,1 с).
+- Сборка PerfBench и 137 целевых Release-тестов брокера, проекции, валидации
+  и жизненного цикла прошли. Локальные доказательства: `mcp-perf-nav-fix.jsonl`
+  и `mcp-perf-combined.jsonl` в `artifacts/shim-harness`, скриншоты MCP — в
+  `live` изолированного QA-стенда. Это проверка рабочих правок, не финального SHA/MSI.
+
+Для офисного профиля не требуется открывать shell, PTY, Git или произвольный спавн.
+При проверке длинных ответов важно различать бюджеты: Desktop задаёт LLM-маршруту
+15 минут, но shim по проводу запрашивает не более 5 минут и брокер выбирает
+меньший дедлайн. Лимиты доступа и AppContainer не менялись.
+
+Ускоренная проверка через настоящий pipe-брокер и синтетический HTTP-поток:
+порции каждые 100 мс, дедлайн 1 с, ответ дольше дедлайна. До правки данные
+переставали идти, но shim не получал завершающего кадра: брокер путал свой
+дедлайн с отменой, инициированной shim. Теперь дедлайн отправляет
+`EgressError(timeout)` до освобождения очереди потока, а явная отмена
+и остановка Desktop не отправляют лишнего ответа. Численные бюджеты не
+изменены. Прогон реального ответа длиннее 5 минут ещё не выполнен.
+
+## 2026-12-01 PDF/text formats checkpoint (2026-12-02 00:17:06)
+
+- Implemented bounded text-layer PDF input in the working tree (no OCR, no PDF creation): .pdf added to the worker allowlist; page tree/reference/raw-stream limits tightened; content streams are decoded only through the bounded filter provider and scanned for an operator-token budget; inline images fail closed; unsupported ASCII/CCITT/JBIG2/JPX/LZW/Brotli filters fail closed. Valid text PDFs and Flate PDFs extract in unit tests; expansion bombs, deep page trees, repeated content references, unsupported filters and operator amplification fail closed.
+- Fixed text artifact validation bug: validation now decodes up to the normal extraction character budget instead of maxChars=0.
+- Hub.AgentTools.Tests: 71/71 passed after PDF/test updates. This is test-only evidence, not live Desktop evidence.
+- GUI/shim/policy upload chain updated for PDF and text extensions. Patch hashes updated: GUI 0008 9FA51632075C0C70FE7B7BB77BD1CD2987CB8078948E011D575C567B0F8D8EAB size 2936; shim 0003 DE32FC740B86C3A1034279303A10163FC0019E5E732F8B7DDCE5117B81447109 size 5770. GUI patch applies cleanly to upstream v2.4.3.
+- New QA fixtures in rtifacts/shim-harness/doc-fixtures:
+ixture-text.pdf plus TSV/LOG/JSON/XML/YAML fixtures; TXT/CSV/MD now carry QA-* markers. rtifacts/shim-harness/office-v3-live.js was updated to upload TXT/CSV/MD/TSV/LOG/JSON/XML/YAML/PDF and require docs_read_document for each.
+- Shim runtime with PDF support was built successfully, then a full kit build was started as background shell 7b95ef (kit-20261201-191422-447091f3). At this checkpoint GUI build output was still in progress; do not assume the kit is complete until the shell exits successfully and the binary kit id is verified.
+- Not yet live-verified after PDF enablement: real WebView2 upload chips/tool success for the full format matrix, scanned-PDF
+eeds_ocr behavior, clear unsupported-PDF failures, memory across repetitions/idle/exit, pause/cancel, and the >5 minute LLM-route budget. Do not claim these as verified yet.
+
+
+## 2026-12-01 PDF/text-format QA checkpoint
+
+Built kit-20261201-193242-447091f3. Hub.AgentTools.Tests: 74/74 Release. Real pinned broker/AppContainer integration test: 1/1, including DOCX plus PDF/TXT/YAML upload and invalid PDF signature rejection (415). Live WebView2 QA: three Excel repetitions passed with docs_extract_tables/docs_read_document/docs_create_xlsx/docs_validate_artifact, table layout wide+narrow, composer usable, downloads HTTP 200. Eight parallel text uploads (TXT/CSV/MD/TSV/LOG/JSON/XML/YAML) returned 200 and all eight control markers were read/reported; streaming frames p50/p95 about 31.2/31.7 ms. PDF upload and prompt admission passed live and the model reported QA-PDF-MARKER, but the model did not invoke docs_read_document in that run, so live PDF extraction is not yet independently proven; parser extraction is proven by unit tests. ASCII85/ASCIIHex PDF transport decoding is implemented with bounded decoding and malformed-input tests. PDF remains no-OCR/fail-closed. CAUTION: opencode composer attachments persist into a later draft; the broker policy cap is 8 attachments, so a ninth accumulated attachment is correctly metadata-denied. Memory/long-stream verification after the final build is incomplete; do not claim no leaks or >5-minute streaming yet. No commit/push/deploy.
+
+## 2026-12-02 диагностика read/search/MCP и Markdown-таблиц
+
+Controlled QA на финальном `kit-20261201-204503-447091f3` воспроизвёл точные пользовательские ошибки: модель вызвала built-in `read`, затем built-in `grep`; оба завершились `session.tool.failed`, а модель вернула точные строки `Unable to read C:\Users\Администратор\AppData\Local\Packages\hubit.oc1.<id>\AC\workspace\project` и `Search is not available on local yet.` Это не MCP-вызовы. В том же QA `/api/mcp` прошёл путь `[] -> pending -> connected` для обоих серверов `docs` и `hub`; ошибок MCP не воспроизведено. Причина read/search: office profile запрещает shell/edit/webfetch/websearch/subagent/question, но не скрывает built-in coding-tools `read`, `grep`, `glob`; upstream `Tool.snapshot` скрывает инструмент только если его permission action denied. Минимальный кандидат исправления — deny для `read`, `grep`, `glob` в `OpenCodeAssistantRuntime.cs` плюс regression test; это скрытие неработающих coding-tools, не ослабление политики. Product fix пока не внесён.
+
+Markdown: на финальном QA валидная Markdown-таблица рендерится (`H2/STRONG/TABLE/CODE/PRE` в DOM, worker создан через data URL, sandbox не менялся). В таблице на скриншоте 8 колонок и 7 ячеек-разделителей; без поправки worker возвращает `<p>`. Отдельный read-only GET `/opencode-gui/` на production вернул главный React index вместо GUI. Версия сборки, использованной на скриншоте, не подтверждена. Не было commit/push/deploy.
+
+Локальные исправления после диагностики:
+
+- Добавлены `deny` для `read`, `grep`, `glob` в конфигурацию Desktop. Целевые Release-тесты `OpenCodeAssistantRuntimeTests`: 4/4. Каталог инструментов после изменения в живом Desktop не перепроверен.
+- GUI patch `0011` восстанавливает одну недостающую ячейку-разделитель, если ширину заголовка подтверждает первая строка данных. Preview собран отдельно. Тот же тест собранного worker в Edge с opaque iframe падает на старом артефакте (0 колонок) и проходит на новом (8 колонок, те же значения, что в правильной таблице); обычный текст после таблицы и отказ от неоднозначной разметки проверены. Полный Desktop/WebView2-прогон нового preview не выполнен.
+- Включение `shell/edit/webfetch/websearch/subagent/question` — отдельная задача на изменение модели доступа. Shim требует явного deny для всех шести при инициализации; shell также ограничен spawner, веб-вызовы — egress, делегирование — `subagent_depth = 0`. Эти границы не менялись. Перед изменением нужен согласованный профиль полномочий, отдельный от офисного, и независимое ревью; снятие deny только в Desktop не запускает runtime.
+
+## 2026-12-02 дифференциальная проверка Markdown 2.4.3
+
+Сравнили одинаковый синтетический ответ из четырёх фрагментов в штатном компоненте Markdown OpenCode 2.4.3 (`4e517ca4987fd57daffef1b47dd16c31c165b114`, upstream component fixture в Edge) и в реальном HUB Desktop/WebView2 на PerfBench kit `kit-20261202-045044-447091f3`. Для финальной проверки новый GUI без `0011` подан в окно QA из отдельного preview `artifacts/opencode-gui/preview-markdown-parity-stock`; перехват только статических GUI-ассетов, живые API/Gateway/Desktop/Broker/AppContainer не подменялись. Проверено, что именно preview worker `markdown.worker-BHrKrPx2.js` загрузился и iframe остался без `allow-same-origin`.
+
+- Корректный GFM: оба рендерера показывают заголовок, выделение, маркеры и нумерацию, таблицу из трёх колонок с точными значениями, fenced code и ссылку с ожидаемым `href`. Первый текст виден до последнего фрагмента.
+- Удаление одной ячейки разделителя (три заголовка против двух разделителей) оставляет строки таблицы текстом в обоих рендерерах; прочая разметка сохраняется. Это тот же класс ошибки, что исходные 8/7 на скриншоте. Исторический сетевой ответ со скриншота не захвачен.
+- SHA-256 объединённых текстовых фрагментов совпадает с фикстурой у loopback provider, на выходе Gateway, в SSE Desktop Bridge после Broker/Shim и после передачи в iframe. В WebView2 сравнили отдельно и конкатенацию `session.text.delta`, и `session.text.ended.text` для одного сообщения. Хеш корректного варианта `e8deced4fb3514e97aa6c84542a953602274747a93d69bb1bab3578c2e4dff24`; некорректного `f57f4e3799a29189f8599c25e76528a87770b7afd7d1934a5650e3278a43bf5e`. Это проверка сохранности текста через всю цепочку, не идентичности форматов и не отдельный tap внутри каждого процесса.
+- `—` → `вЂ”` из первого прогона было декодированием файла фикстуры в Python до SSE (системная кодировка Windows). После явного UTF-8 DOM в обоих рендерах содержит точное `First visible — Привет 🔎`. Кодировку production не меняли.
+- `0011` исключён из манифеста: для этой ошибки нет дефекта интеграции, а нормализация только в worker не охватывает все штатные пути рендера. Экспериментальный patch-файл оставлен вне сборки. `0010` сохранён: он только запускает штатный worker в opaque iframe.
+
+QA: `artifacts/shim-harness/markdown-parity.cjs`, `markdown-parity.json`, `qa_markdown_gateway.py`. Сравнение с upstream выполнено на реальном компоненте, но не на полном upstream Desktop с собственным сервером. Production и полномочия агента не менялись.
+
+## 2026-12-02 — этап question, промежуточная точка
+
+- Реализация ещё не завершена и не считается E2E-доказанной. Коммитов/push/deploy нет.
+- В office profile permission `question` переведён с deny на allow; shell/edit/webfetch/websearch/external_directory/subagent остаются deny.
+- Shim patch 0001 теперь fail-closed требует exact `question/*=allow` и по-прежнему требует deny для shell/edit/webfetch/websearch/external_directory/subagent; manifest пересчитан.
+- Broker API policy получил узкие маршруты только для существующих форм: POST `/api/session/{sid}/form/{frm}/reply` с телом `{"answer":{"q0..q3":string<=512|string[]<=8}}`, общий body<=4096, без query; DELETE `/api/session/{sid}/form/{frm}` без query/body. Флаг `OpenCodeApiPolicyOptions.EnableQuestionReplies` public, default false; production MainWindow/Desktop broker включают его только для assistant runtime. GUI bridge и outer frame bridge допускают DELETE только для exact cancel-path.
+- Тесты `OpenCodeRelayValidationTests|OpenCodeAssistantRuntimeTests`: 30/30 passed Release через `C:\Project\dotnet-sdk\dotnet.exe` (в `C:\Program Files\dotnet` SDK отсутствует).
+- Не сделано: rebuild shim/GUI kit, патч входных ограничений question в upstream tool schema, mock provider tool-call scenario, живой WebView2 E2E reply/cancel/negative, решение по учёту metadata.kind формы. Дальше начинать с rebuild pinned kit и QA fixture; не включать subagent до зелёного question E2E.
+
+## 2026-12-02 Model B experiment (in progress, unverified)
+
+Architectural pivot per user directive: stock OpenCode inside AppContainer, protection at real
+boundaries. Analysis written to OPENCODE_243_CAPABILITY_REVIEW.md (section "Ревизия модели").
+
+Changes made, NOT yet built/boot-verified:
+- patch 0002: Environment now uses the stock local driver `Environment.local(restrictedSpawner)`
+  instead of the bare no-local driver. Spawn still restricted; network still brokered.
+  Open question: upstream comment claimed realpath() fails in AppContainer+Bun — must be
+  confirmed or refuted by boot test.
+- patch 0001: init validation now requires deny for shell/webfetch/websearch/external_directory
+  and allow for question/subagent/edit (was: deny edit/subagent, allow question only).
+- OpenCodeAssistantRuntime.cs: edit/subagent now allow; read/grep/glob denies removed;
+  general/explore agents enabled as mode subagent; subagent_depth 0 -> 1.
+- patch 0004 (question input bounds) DROPPED per directive "no upstream patches without proven
+  upstream defect"; broker-side reply validation stays as boundary input hygiene.
+- update-shim-manifest.py no longer re-adds 0004; manifest has 3 patches.
+
+Known consequences to verify next iteration:
+- OpenCodeAssistantRuntimeTests expectations for deny rules will fail until updated.
+- ripgrep tool: local env uses bundled rg binary + spawner.spawn("rg") -> restricted spawner
+  denies -> search fail-closed. Decide: pin rg.exe in sealed runtime or accept absence.
+- snapshots: git spawn denied -> capture best-effort undefined. Decision pending on pinned git.
+- Explore agent upstream permissions may include shell/web; spawner/egress hard-fail makes
+  escalation impossible in practice, but permission-intersection semantics must be verified
+  (negative E2E: child cannot escalate).
+- automations/snapshots config flags unchanged (still false/off) pending evidence.
+
+Build/test state: shim rebuild in progress at context checkpoint; no boot test yet.
+
+## 2026-12-02 Root causes of the patch/build instability (solved)
+
+Three independent root causes were identified and fixed; no more blind re-cloning:
+
+1. **Empty `.git` in the build tree.** `artifacts/opencode/build/opencode-upstream` lost its
+   valid git metadata. git then resolved the outer HUB-IT repo as top-level and `git apply`
+   SILENTLY SKIPPED patches (exit 0, "Skipped patch") because `packages/...` paths do not
+   exist relative to the HUB-IT root. This explains earlier truncated/missing pipe-shim.ts
+   states. Repair: git init + objects via `.git/objects/info/alternates` pointing at the
+   master clone `artifacts/opencode-gui/opencode-upstream` + origin pointing at the same
+   path + detached HEAD written as the pinned commit hash. No re-clone, ~zero disk.
+2. **CRLF vs LF.** Files rewritten by git under a repo without `core.autocrlf=false` got
+   CRLF endings, and LF patches then failed to match context. Fix: `git config
+   core.autocrlf false` in the build tree; pristine files must be copied byte-exact.
+3. **Hand-edited patch hunk counts.** Editing patch files with string replacement breaks
+   `@@ -a,b +c,d @@` counts; git apply then truncates silently. Fix: after any patch edit
+   run `python artifacts/shim-harness/fix-patch-counts.py <patch>` then verify with
+   `git apply --check` inside the build tree before rebuilding.
+4. PowerShell hazard: `$ErrorActionPreference='Stop'` makes expected-failure git stderr
+   terminate the build script even through `2>$null`. Guard added in build-opencode-shim.ps1:
+   git top-level must equal the tree root; post-apply verification uses Test-Path on
+   pipe-shim.ts instead of a git re-check.
+
+Disk cleanup: ~70 GB were wasted by 27 intermediate GUI-kit build workspaces
+`artifacts/opencode-gui/run-2026*` (2.6 GB each) plus stale experiment trees
+(llmtimeout/pdf/qa/textformats/mixed/pre-question-backup ~2.6 GB each). All deleted;
+only the master upstream copy, one build tree and the last two run dirs remain.
+Bun global cache (~2.5 GB) is hardlink-shared, not per-tree duplication.
+
+## 2026-12-02 Model B experiment: decisive AppContainer/realpath evidence
+
+Real boot test (HUB_RUN_OPENCODE_SHIM_TESTS=1, OpenCodePipeBrokerProcessTests) proved:
+
+1. **The upstream comment was correct**: `fs.realpath()` inside AppContainer fails with
+   EPERM even for the readable/writable workspace root. A stock `local:true` driver
+   therefore cannot boot: filesystem.ts boot canonicalization does `fs.realPath` keyed
+   on `environment.local` and fails construction with DirectoryAccessDeniedError.
+2. **Upstream sanctions lexical containment for exactly our case**: filesystem.ts
+   comments state non-local placements use lexical containment because "isolation lives
+   at the remote sandbox or worker boundary" — the AppContainer/ACL model precisely.
+3. **read/edit/write tools do NOT gate on environment.local** — the local consumers are
+   filesystem boot canonicalization, shell, snapshots, vcs, formatter, ripgrep binary
+   resolution, mcp/plugin host, cd tool. The original shim broke file tools for a
+   different reason: its bare driver implements file operations via shell exec
+   (makeFiles exec-defaults), and spawn is denied.
+4. **Correct composition** (now in patch 0002): full makeLocalDriver file overrides
+   (real node:fs operations) WITHOUT local:true, plus tolerant realpath fallback
+   (EPERM -> lexical win32.resolve) for consumers that consult environment.files.realpath.
+   Spawn stays restricted, network brokered, ACL is the FS boundary.
+5. ripgrep/grep needs a pinned rg.exe decision separately; rg effect left unset so
+   search reports unavailable instead of spawn-denied noise.
+
+Build/boot status at checkpoint: runtime rebuilt with this composition; boot test pending.
+Disk cleanup: ~70 GB of run-* workspaces deleted (rmdir fast path); master upstream copy
+and single build tree retained.
+
+## 2026-12-02 Model B boot test results: 4/5 real AppContainer tests pass
+
+With the composition "full makeLocalDriver file overrides WITHOUT local:true + restricted
+spawner + tolerant realpath fallback":
+
+PASSING (real boots inside standard AppContainer, HUB_RUN_OPENCODE_SHIM_TESTS=1):
+- BrokerCanUseCoreApisFromShimInsideStandardAppContainerWithoutNetworkCapabilities
+- RealOpenCodeCompletesConsecutivePromptsThroughHubGatewayEgress
+- RealOpenCodeCanUsePermittedMockLlmThroughBrokerInsideStandardAppContainer
+- BrokerProjectDirectory variant
+
+FAILING (1): RealOpenCodeSpawnsPinnedDocsMcpThroughRestrictedSpawner — the pinned
+Hub.AgentTools.exe spawn itself SUCCEEDS ("mcp-spawn allow" audit line present, "mcp
+connected" logged), but tools/list never reaches the model catalog even after the second
+turn and 20s deadline. Not a boot/driver failure: catalog propagation timing or shape.
+Needs investigation: whether the full-driver boot does more I/O delaying tools/list, or
+the catalog refresh semantics differ. Previously passed with the bare driver.
+
+Test configs updated to Model B profile (allow question/subagent/edit, depth 1,
+general/explore as subagents). OpenCodeAssistantRuntimeTests 4/4 pass.
+
+## 2026-12-02 MCP catalog root cause SOLVED by factorial bisect
+
+Symptom: with the full filesystem driver the pinned docs MCP spawned and connected
+("mcp-spawn allow", "mcp connected") but tools/list never reached the model catalog.
+
+Method (artifacts/shim-harness/bisect-driver.py, logs bisect-T*.log): 2x2-ish factorial
+over driver aspects, single variable per run, real AppContainer test as the oracle:
+
+| composition                                  | result |
+|----------------------------------------------|--------|
+| bare driver, posix, no home (original shim)  | PASS   |
+| full driver, win32 host path, home           | FAIL   |
+| full driver, posix path, home                | FAIL   |
+| full driver, win32 host path, NO home        | PASS   |
+| full driver, posix path, NO home             | FAIL   |
+
+TWO independent breakers isolated:
+
+1. **home resolution**: win32+home FAIL vs win32-nohome PASS (single-variable pair).
+   Mechanism: Global.Path.home inside AppContainer resolves to the ACL-inaccessible
+   real user profile; user-level config reads break the MCP discovery effect chain.
+   Correct by architecture: the shim is the only configuration source; nothing may
+   read user-level ~/.opencode state.
+2. **posix path rules + working file operations**: posix-nohome FAIL vs win32-nohome
+   PASS (single-variable pair). The original bare driver masked this because its file
+   operations never executed at all. posix rules on a Windows host are also a
+   containment hazard (drive/UNC semantics), so win32 host rules are mandatory.
+
+Canonical composition (now in patch 0002): full makeLocalDriver file overrides +
+tolerant realpath fallback + host path rules + NO home + restricted spawner.
+
+Contachment-relevant stock facts (packages/core/src/filesystem.ts):
+- FileSystem.read enforces lexical containment always; realpath canonicalization only
+  when environment.local (impossible in AppContainer - EPERM). ACL is the real boundary.
+- FileSystem.write is NOT confined even in stock upstream ("clients can stage files in
+  the environment's temp directory") - write containment must come from ACL/permission
+  layers, not the filesystem service.

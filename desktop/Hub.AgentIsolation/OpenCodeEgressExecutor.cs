@@ -69,7 +69,11 @@ internal sealed class OpenCodeEgressExecutor
         _disposeHandler = disposeHandler;
     }
 
-    public async Task ExecuteAsync(uint streamId, OpenCodeEgressExecutionRequest execution, CancellationToken cancellationToken)
+    public async Task ExecuteAsync(
+        uint streamId,
+        OpenCodeEgressExecutionRequest execution,
+        CancellationToken cancellationToken,
+        Func<Task>? onCancellation = null)
     {
         ArgumentNullException.ThrowIfNull(execution);
         var terminalWritten = false;
@@ -124,7 +128,10 @@ internal sealed class OpenCodeEgressExecutor
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
-            // Shim cancellation is terminal locally; no error frame is useful because the shim already abandoned the stream.
+            if (onCancellation is not null)
+            {
+                await onCancellation().ConfigureAwait(false);
+            }
         }
         catch (Exception exception)
         {

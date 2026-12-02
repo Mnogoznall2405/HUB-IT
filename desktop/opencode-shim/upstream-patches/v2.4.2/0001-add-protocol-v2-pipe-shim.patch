@@ -3,7 +3,7 @@ new file mode 100644
 index 00000000..5bc6d8c7
 --- /dev/null
 +++ b/packages/server/src/pipe-shim.ts
-@@ -0,0 +1,1207 @@
+@@ -0,0 +1,1231 @@
 +import { Effect, Exit, Layer, Scope } from "effect"
 +import { randomBytes } from "node:crypto"
 +import fs from "node:fs/promises"
@@ -51,6 +51,7 @@ index 00000000..5bc6d8c7
 +const MaxEgressDrainFrames = 64
 +const MaxEgressDrainBytes = 2 * 1024 * 1024
 +const DefaultEgressTimeoutMs = 5 * 60 * 1000
++const LlmEgressTimeoutMs = 15 * 60 * 1000
 +
 +const enum Type {
 +  Init = 0x01,
@@ -390,9 +391,14 @@ index 00000000..5bc6d8c7
 +      && (candidate as Record<string, unknown>).resource === resource
 +      && (candidate as Record<string, unknown>).effect === effect)
 +  const permissions = rules("permissions")
-+  for (const action of ["shell", "edit", "webfetch", "websearch", "external_directory", "subagent", "question"]) {
++  for (const action of ["shell", "webfetch", "websearch", "external_directory"]) {
 +    if (!hasExactRule(permissions, action, "*", "deny")) {
 +      throw new ProtocolViolation(`Init config is missing the deny-all permission for ${action}`)
++    }
++  }
++  for (const action of ["question", "subagent", "edit"]) {
++    if (!hasExactRule(permissions, action, "*", "allow")) {
++      throw new ProtocolViolation(`Init config is missing the allow permission for ${action}`)
 +    }
 +  }
 +  const policies = rules("policies")
@@ -421,6 +427,7 @@ index 00000000..5bc6d8c7
 +  const password = randomBytes(32).toString("base64url")
 +  authorization = `Basic ${Buffer.from(`opencode:${password}`).toString("base64")}`
 +  scope = await Effect.runPromise(Scope.make())
++  configuredLlmCompletionsUrl = readConfiguredLlmCompletionsUrl(supplied.providers)
 +  handler = await Effect.runPromise(
 +    ServerFetch.make({
 +      app: { name: "opencode-pipe-shim", version: "2.4.3" },
@@ -527,6 +534,7 @@ index 00000000..5bc6d8c7
 +}
 +
 +const activeEgress = new Map<number, PendingEgress>()
++let configuredLlmCompletionsUrl: string | undefined
 +const drainingEgress = new Map<number, { frames: number; bytes: number }>()
 +let nextEgressStreamId = 1
 +
@@ -645,12 +653,28 @@ index 00000000..5bc6d8c7
 +  })
 +}
 +
-+function egressTimeout(init: RequestInit | undefined) {
++function readConfiguredLlmCompletionsUrl(providersValue: unknown) {
++  try {
++    const hub = (providersValue as { hub?: { settings?: { baseURL?: unknown } } } | undefined)?.hub
++    const baseURL = hub?.settings?.baseURL
++    if (typeof baseURL !== "string" || baseURL.length === 0) return undefined
++    const base = new URL(baseURL.endsWith("/") ? baseURL : `${baseURL}/`)
++    if (base.username || base.password || base.search || base.hash) return undefined
++    return new URL("chat/completions", base).toString()
++  } catch {
++    return undefined
++  }
++}
++
++function egressTimeout(init: RequestInit | undefined, url: URL) {
++  const maximum = configuredLlmCompletionsUrl !== undefined && url.toString() === configuredLlmCompletionsUrl
++    ? LlmEgressTimeoutMs
++    : DefaultEgressTimeoutMs
 +  const value = (init as { timeout?: unknown } | undefined)?.timeout
 +  if (typeof value === "number" && Number.isFinite(value) && value > 0) {
-+    return Math.min(Math.ceil(value), DefaultEgressTimeoutMs)
++    return Math.min(Math.ceil(value), maximum)
 +  }
-+  return DefaultEgressTimeoutMs
++  return maximum
 +}
 +
 +async function streamRequestBody(pending: PendingEgress, request: Request) {
@@ -755,7 +779,7 @@ index 00000000..5bc6d8c7
 +  signal.addEventListener("abort", onAbort, { once: true })
 +
 +  if (signal.aborted) terminateEgress(pending, egressAbortError(), true)
-+  else void sendEgressRequest(pending, request, headers, egressTimeout(init))
++  else void sendEgressRequest(pending, request, headers, egressTimeout(init, url))
 +  return startPromise
 +}
 +

@@ -1,4 +1,5 @@
 using System.IO.Pipelines;
+using System.Text;
 using ClosedXML.Excel;
 using Hub.AgentTools.Documents;
 using Hub.AgentTools.Workspace;
@@ -17,6 +18,7 @@ public sealed class HubDocumentToolsMcpTests
     {
         using var fixture = new TestWorkspace();
         CreateXlsx(fixture.WriteFile("input/report.xlsx", []));
+        fixture.WriteFile("input/table.csv", Encoding.UTF8.GetBytes("Name,Note\r\nAlpha,\"line one\r\nline two, \"\"quoted\"\"\"\r\n"));
 
         var clientToServer = new Pipe();
         var serverToClient = new Pipe();
@@ -59,6 +61,14 @@ public sealed class HubDocumentToolsMcpTests
             var text = Assert.IsType<TextContentBlock>(result.Content[0]).Text;
             Assert.Contains("Alpha", text);
             Assert.Contains("sha256", text, StringComparison.OrdinalIgnoreCase);
+
+            var extracted = await client.CallToolAsync(
+                "extract_tables",
+                new Dictionary<string, object?> { ["path"] = "input/table.csv" },
+                cancellationToken: cancellation.Token);
+            Assert.False(extracted.IsError == true);
+            Assert.Equal("line one\r\nline two, \"quoted\"",
+                extracted.StructuredContent!.Value.GetProperty("tables")[0].GetProperty("rows")[1][1].GetString());
 
             var createResult = await client.CallToolAsync(
                 "create_xlsx",
