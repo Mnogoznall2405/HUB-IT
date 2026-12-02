@@ -84,7 +84,9 @@ class MyFileBlankDocumentRequest(BaseModel):
     # Conscious choice on the personal disk, exactly like an upload: the value is
     # required there and validated against ALLOWED_RETENTION_DAYS by the service.
     # Inside a library it is ignored — library documents are kept forever by policy.
-    retention_days: int | None = None
+    # StrictInt matches the upload/retention contracts: lax JSON values
+    # (7.0, "7", true) must not be silently coerced into a retention decision.
+    retention_days: StrictInt | None = None
 
     @model_validator(mode="after")
     def _require_retention_on_personal_disk(self):

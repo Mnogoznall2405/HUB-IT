@@ -611,6 +611,47 @@ def test_send_notification_skips_non_system_push_during_quiet_hours(monkeypatch)
     assert result.quiet_hours_skipped is True
 
 
+def test_send_notification_bypasses_quiet_hours_when_flagged(monkeypatch):
+    import backend.chat.push_service as push_service_module
+
+    service = ChatPushService()
+    quiet_calls: list[dict[str, object]] = []
+    monkeypatch.setattr(
+        push_service_module.notification_preferences_service,
+        "is_quiet_hours_active",
+        lambda **kwargs: quiet_calls.append(kwargs) or True,
+    )
+    monkeypatch.setattr(
+        service,
+        "_get_active_subscriptions",
+        lambda **_: [object()],
+    )
+    monkeypatch.setattr(
+        service,
+        "_send_payload_to_subscriptions",
+        lambda **_: ChatPushSendResult(sent=1),
+    )
+    monkeypatch.setattr(
+        "backend.services.native_push_service.native_push_service.send_notification",
+        lambda **_: NativePushSendResult(),
+    )
+
+    result = service.send_notification(
+        recipient_user_id=7,
+        title="Файл скоро будет удалён",
+        body="Срок хранения истекает",
+        channel="my_files",
+        route="/my-files?expiring=1",
+        bypass_quiet_hours=True,
+    )
+
+    # The quiet-hours check is not even consulted: delivery proceeds and the
+    # result is a real send, not a quiet-hours skip marker for the outbox.
+    assert quiet_calls == []
+    assert result.sent == 1
+    assert result.quiet_hours_skipped is False
+
+
 import backend.chat.push_service as push_module
 from backend.chat.push_service import assert_public_push_endpoint
 from fastapi import HTTPException

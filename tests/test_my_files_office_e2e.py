@@ -1644,6 +1644,18 @@ def test_blank_documents_on_the_personal_disk_need_an_explicit_retention(env):
     assert datetime.fromisoformat(forever.json()["expires_at"]) > datetime.now(timezone.utc) + timedelta(days=36000)
 
 
+@pytest.mark.parametrize("lax_value", [7.0, "7", True])
+def test_blank_document_retention_rejects_lax_json_types(env, lax_value):
+    # Same contract as upload/retention-update: a retention decision must be a
+    # real JSON integer. Floats, numeric strings and bools are 422 schema errors
+    # rather than silently coerced values, and nothing reaches the storage.
+    response = env.client.post("/api/v1/my-files/office/new", json={"kind": "docx", "retention_days": lax_value})
+
+    assert response.status_code == 422, response.text
+    assert env.client.get("/api/v1/my-files").json()["items"] == []
+    assert list((env.service.spool_root).glob("*.docx")) == []
+
+
 def test_blank_document_service_rejects_a_missing_retention_before_touching_storage(env):
     # Defense in depth under the API layer: a direct service call without a term
     # fails fast instead of falling back to a hidden default.

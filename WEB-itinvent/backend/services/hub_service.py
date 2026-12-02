@@ -4067,6 +4067,7 @@ class HubService(TaskEmailOutboxMixin, TaskParticipantMixin):
         entity_type: str,
         entity_id: str,
         notification_id: str,
+        bypass_quiet_hours: bool = False,
     ) -> dict[str, Any] | None:
         normalized_entity_type = _normalize_text(entity_type).lower()
         recipient = self._as_int(recipient_user_id)
@@ -4087,7 +4088,7 @@ class HubService(TaskEmailOutboxMixin, TaskParticipantMixin):
             route = f"/feed?post={announcement_entity}" if announcement_entity else "/feed"
             if comment_entity:
                 route += f"#feed-comment-{comment_entity}"
-        return {
+        push_job = {
             "recipient_user_id": recipient,
             "title": _normalize_text(title) or "Новое уведомление",
             "body": _normalize_text(body) or _normalize_text(title) or "Откройте приложение, чтобы посмотреть подробности.",
@@ -4101,6 +4102,11 @@ class HubService(TaskEmailOutboxMixin, TaskParticipantMixin):
             },
             "ttl": 12 * 60 * 60,
         }
+        if bypass_quiet_hours:
+            # Data-loss-prevention deliveries (e.g. the my-files expiry warning
+            # inside its critical window) must reach the user even at night.
+            push_job["bypass_quiet_hours"] = True
+        return push_job
 
     def _register_notification_push_after_commit(self, conn: Any, push_job: dict[str, Any]) -> bool:
         add_after_commit = getattr(conn, "add_after_commit", None)
@@ -4246,6 +4252,7 @@ class HubService(TaskEmailOutboxMixin, TaskParticipantMixin):
         body: str = "",
         entity_type: str = "",
         entity_id: str = "",
+        bypass_quiet_hours: bool = False,
     ) -> Optional[str]:
         """Insert one notification inside the caller's SQLAlchemy transaction.
 
@@ -4303,6 +4310,7 @@ class HubService(TaskEmailOutboxMixin, TaskParticipantMixin):
                     entity_type=entity_type,
                     entity_id=entity_id,
                     notification_id=notification_id,
+                    bypass_quiet_hours=bypass_quiet_hours,
                 )
                 if push_job is not None:
                     self._enqueue_notification_push_job(push_job)

@@ -557,9 +557,19 @@ class ChatPushService:
         native_channel: Optional[str] = None,
         skip_web_push: bool = False,
         skip_native_push: bool = False,
+        bypass_quiet_hours: bool = False,
     ) -> ChatPushSendResult:
         normalized_channel = _normalize_text(channel) or "system"
-        if notification_preferences_service.is_quiet_hours_active(
+        if bypass_quiet_hours:
+            # Data-loss-prevention deliveries (e.g. the my-files expiry warning
+            # inside its critical window) deliberately override the user's quiet
+            # hours: a file deleted while the push sat deferred is unrecoverable.
+            logger.info(
+                "APP_PUSH_BYPASS quiet_hours user_id=%s channel=%s",
+                int(recipient_user_id),
+                normalized_channel,
+            )
+        elif notification_preferences_service.is_quiet_hours_active(
             user_id=int(recipient_user_id),
             channel=normalized_channel,
         ):

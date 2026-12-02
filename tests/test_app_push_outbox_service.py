@@ -130,6 +130,141 @@ def test_expired_job_is_not_delivered(outbox_env, monkeypatch):
         assert session.get(AppPushOutbox, created.job_id).status == outbox_module.STATUS_EXPIRED
 
 
+def test_bypass_quiet_hours_survives_enqueue_claim_and_reaches_delivery(outbox_env, monkeypatch):
+    service, database_url = outbox_env
+    created = service.enqueue_notification(
+        recipient_user_id=17,
+        title="Файл скоро будет удалён",
+        body="Срок хранения истекает",
+        channel="my_files",
+        route="/my-files?expiring=1",
+        tag="hub:expiry-1",
+        data={"notification_id": "expiry-1"},
+        ttl=3600,
+        bypass_quiet_hours=True,
+    )
+    assert created.created is True
+
+    job = service.claim_jobs()[0]
+
+    # The envelope key rides inside data_json through the queue but is unwrapped
+    # at claim time: it must never leak into the payload rendered on the device.
+    assert job.bypass_quiet_hours is True
+    assert job.data == {"notification_id": "expiry-1"}
+    with app_session(database_url) as session:
+        row = session.get(AppPushOutbox, created.job_id)
+        assert "_bypass_quiet_hours" in row.data_json
+    calls = []
+    monkeypatch.setattr(
+        outbox_module.chat_push_service,
+        "send_notification",
+        lambda **payload: calls.append(payload) or SimpleNamespace(sent=1, failed=0, disabled=0),
+    )
+
+    assert service.process_job(job) == outbox_module.STATUS_SENT
+
+    assert calls[0]["bypass_quiet_hours"] is True
+    assert calls[0]["data"] == {"notification_id": "expiry-1"}
+
+
+def test_jobs_without_bypass_do_not_carry_the_flag(outbox_env, monkeypatch):
+    service, _database_url = outbox_env
+    _enqueue(service)
+    calls = []
+    monkeypatch.setattr(
+        outbox_module.chat_push_service,
+        "send_notification",
+        lambda **payload: calls.append(payload) or SimpleNamespace(sent=1, failed=0, disabled=0),
+    )
+
+    job = service.claim_jobs()[0]
+    assert job.bypass_quiet_hours is False
+    assert service.process_job(job) == outbox_module.STATUS_SENT
+    assert calls[0]["bypass_quiet_hours"] is False
+
+
+def test_caller_supplied_envelope_key_cannot_smuggle_a_bypass(outbox_env):
+    service, database_url = outbox_env
+
+    created = service.enqueue_notification(
+        recipient_user_id=17,
+        title="Mail",
+        body="Preview",
+        channel="mail",
+        route="/mail",
+        tag="mail:smuggle",
+        data={"message_id": "m-1", "_bypass_quiet_hours": True},
+        ttl=3600,
+    )
+
+    assert created.created is True
+    job = service.claim_jobs()[0]
+    # The bypass is a pipeline decision, not payload data: a producer that puts
+    # the reserved key into data must not escalate itself past quiet hours.
+    assert job.bypass_quiet_hours is False
+    assert job.data == {"message_id": "m-1"}
+
+
+def test_bypassed_job_is_delivered_during_active_quiet_hours(outbox_env, monkeypatch, tmp_path):
+    import backend.chat.push_service as push_module
+    from backend.services.native_push_service import NativePushSendResult
+
+    service, database_url = outbox_env
+    preferences = NotificationPreferencesService(tmp_path / "notification_preferences.json")
+    monkeypatch.setattr(outbox_module, "notification_preferences_service", preferences)
+    monkeypatch.setattr(push_module, "notification_preferences_service", preferences)
+    _enable_quiet_hours_around_now(preferences, user_id=17, end_offset=timedelta(minutes=30))
+    # Real send_notification down to the subscription fan-out boundary: only the
+    # device-facing edges are stubbed, so the quiet-hours gate itself is exercised.
+    monkeypatch.setattr(
+        push_module.chat_push_service,
+        "_get_active_subscriptions",
+        lambda **_: [object()],
+    )
+    monkeypatch.setattr(
+        push_module.chat_push_service,
+        "_send_payload_to_subscriptions",
+        lambda **_: SimpleNamespace(sent=1, failed=0, disabled=0),
+    )
+    monkeypatch.setattr(
+        "backend.services.native_push_service.native_push_service.send_notification",
+        lambda **_: NativePushSendResult(),
+    )
+
+    bypassed = service.enqueue_notification(
+        recipient_user_id=17,
+        title="Файл скоро будет удалён",
+        body="Срок хранения истекает",
+        channel="my_files",
+        route="/my-files?expiring=1",
+        tag="hub:expiry-critical",
+        data={"notification_id": "expiry-critical"},
+        ttl=3600,
+        bypass_quiet_hours=True,
+    )
+    regular = service.enqueue_notification(
+        recipient_user_id=17,
+        title="New mail",
+        body="Sender: preview",
+        channel="mail",
+        route="/mail?message=message-quiet",
+        tag="mail:message-quiet",
+        data={"message_id": "message-quiet"},
+        ttl=3600,
+    )
+
+    jobs = {job.tag: job for job in service.claim_jobs(limit=10)}
+    assert service.process_job(jobs["hub:expiry-critical"]) == outbox_module.STATUS_SENT
+    assert service.process_job(jobs["mail:message-quiet"]) == outbox_module.OUTCOME_QUIET_HOURS
+
+    with app_session(database_url) as session:
+        bypassed_row = session.get(AppPushOutbox, bypassed.job_id)
+        assert bypassed_row.status == outbox_module.STATUS_SENT
+        regular_row = session.get(AppPushOutbox, regular.job_id)
+        assert regular_row.status == outbox_module.STATUS_QUEUED
+        assert regular_row.last_error.startswith("quiet_hours: deferred_until=")
+
+
 def _enable_quiet_hours_around_now(preferences, *, user_id: int, end_offset: timedelta) -> None:
     now = datetime.now(timezone.utc)
     preferences.update_preferences(

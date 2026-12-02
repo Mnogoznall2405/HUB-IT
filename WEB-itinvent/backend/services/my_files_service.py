@@ -2669,7 +2669,7 @@ class MyFilesService:
         database_url = self._database_url_or_raise()
         actor_id = _actor_id(actor)
         with app_session(database_url) as session:
-            row = session.get(AppMyFileFolder, _normalize_text(folder_id))
+            row = session.get(AppMyFileFolder, _normalize_text(folder_id), with_for_update=True)
             if (
                 row is None
                 or row.deleted_at is None
@@ -2688,15 +2688,27 @@ class MyFilesService:
                 ),
             ]
             now = _utc_now()
+            # The file rows are locking reads serialized against ``cleanup_expired``:
+            # a row the sweeper has already terminally deleted no longer matches the
+            # predicates once the lock is granted (and is re-checked below), so a
+            # restore can never resurrect a file whose blob is physically gone.
             files = session.scalars(
-                select(AppMyFile).where(
+                select(AppMyFile)
+                .where(
                     AppMyFile.owner_user_id == owner_user_id,
                     AppMyFile.folder_id.in_(folder_ids),
                     AppMyFile.deleted_at.is_not(None),
                     AppMyFile.status != STATUS_DELETED,
                 )
+                .order_by(AppMyFile.id.asc())
+                .with_for_update()
             ).all()
-            for file_row in files:
+            restored_files = [
+                file_row
+                for file_row in files
+                if file_row.deleted_at is not None and _normalize_text(file_row.status) != STATUS_DELETED
+            ]
+            for file_row in restored_files:
                 file_row.deleted_at = None
                 self._renew_retention_on_restore_locked(file_row, now=now)
                 file_row.updated_at = now
@@ -2706,7 +2718,7 @@ class MyFilesService:
                 folder_row.deleted_at = None
                 folder_row.updated_at = now
             self._write_audit(session, action="folder_restored", row=None, actor=actor, meta=meta)
-            return len(files)
+            return len(restored_files)
 
     def purge_folder(
         self,
@@ -4530,6 +4542,12 @@ class MyFilesService:
                         .values(updated_at=now)
                         .execution_options(synchronize_session=False)
                     )
+                # Bound the per-owner batch so one owner with many due rows cannot
+                # turn the flush into one long lock-holding transaction. The order is
+                # deterministic and nearest-expiry-first, so rows beyond the limit stay
+                # pending for the next passes and the force-send checkpoint of the
+                # processed rows is never later than that of the postponed ones.
+                owner_batch = _env_int("MY_FILES_EXPIRY_OWNER_BATCH", 200, minimum=1, maximum=1000)
                 query = (
                     select(AppMyFileExpiryNotice)
                     .where(
@@ -4538,6 +4556,7 @@ class MyFilesService:
                         AppMyFileExpiryNotice.notify_after <= now,
                     )
                     .order_by(AppMyFileExpiryNotice.expires_at.asc(), AppMyFileExpiryNotice.file_id.asc())
+                    .limit(owner_batch)
                 )
                 if is_postgres:
                     query = query.with_for_update(skip_locked=True)
@@ -4578,7 +4597,14 @@ class MyFilesService:
                     elif file_row.deleted_at is not None or _normalize_text(file_row.status) != STATUS_READY:
                         # Trash and transient scanning are reversible. Keep the row pending,
                         # but take it out of the live group and retry after the configured delay.
-                        notice.notify_after = now + transient_defer
+                        # The defer is clamped to the force-send checkpoint: a file that becomes
+                        # ready again inside its critical window must still be warned about, so
+                        # past the checkpoint the row simply stays due and is re-verified on every
+                        # flush pass (cadence-bound, not a busy-loop) until it leaves the transient
+                        # state or expires unsent. ``notify_after`` therefore never passes expiry.
+                        force_checkpoint = file_expiry - force_send_within
+                        notify_at = min(now + transient_defer, force_checkpoint)
+                        notice.notify_after = max(notify_at, now)
                         notice.updated_at = now
                         result["deferred"] += 1
                         continue
@@ -4650,6 +4676,10 @@ class MyFilesService:
                     body=body,
                     entity_type="my_file_expiry",
                     entity_id="expiring",
+                    # Inside the critical window the push bypasses quiet hours
+                    # end-to-end: losing the file forever is worse than a night-time
+                    # notification, and the bell alone is easy to miss.
+                    bypass_quiet_hours=force_send,
                 )
                 if not notification_id:
                     raise RuntimeError("transactional hub notification was not created")
@@ -5509,10 +5539,16 @@ class MyFilesService:
         A file expiring now or within one hour is renewed to ``now + retention_days``
         because restore explicitly signals intent to keep it. Forever files and
         files with more than one hour left keep their original expiry instant.
+
+        The row lock (``with_for_update``) serializes against ``cleanup_expired``
+        the same way the retention extension does: either the restore wins and the
+        sweeper skips/re-reads the row, or the sweeper has already terminally
+        deleted it and the post-lock ``status`` check fails the restore instead of
+        resurrecting a file whose blob is physically gone.
         """
         database_url = self._database_url_or_raise()
         with app_session(database_url) as session:
-            row = session.get(AppMyFile, _normalize_text(file_id))
+            row = session.get(AppMyFile, _normalize_text(file_id), with_for_update=True)
             if (
                 row is None
                 or row.deleted_at is None

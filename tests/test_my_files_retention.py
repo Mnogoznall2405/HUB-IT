@@ -11,10 +11,11 @@ from sqlalchemy import select, text, update
 from sqlalchemy.exc import IntegrityError
 
 from backend.appdb.db import app_session
-from backend.appdb.models import AppMyFile, AppMyFileAudit, AppMyFileExpiryNotice
+from backend.appdb.models import AppMyFile, AppMyFileAudit, AppMyFileExpiryNotice, AppMyFileFolder
 from backend.services.notification_preferences_service import NotificationPreferencesService
 from backend.models.auth import User
 from backend.services.my_files_service import (
+    MyFilesNotFoundError,
     MyFilesService,
     MyFilesValidationError,
 )
@@ -1118,3 +1119,275 @@ def test_cleanup_expiry_notice_ledger_removes_only_old_terminal_rows(tmp_path):
     assert deleted == 1
     remaining = {row.file_id: row.status for row in _ledger_rows(service)}
     assert remaining == {"fresh-terminal": "superseded", "old-pending": "pending"}
+
+
+def _mark_file_status(service: MyFilesService, file_id: str, status: str, updated_at: datetime) -> None:
+    with app_session(service._database_url_or_raise()) as session:
+        session.execute(
+            update(AppMyFile)
+            .where(AppMyFile.id == file_id)
+            .values(status=status, updated_at=updated_at)
+        )
+
+
+def test_transient_defer_is_clamped_to_the_force_checkpoint(tmp_path):
+    # A scanning file outside the critical window must still resurface at the
+    # force-send checkpoint when that checkpoint is nearer than the transient
+    # defer: the file can become ready again long after the defer but the
+    # warning has to fire no later than the critical window boundary.
+    service = _new_notification_service(tmp_path)
+    actor = _user()
+    now = datetime.now(timezone.utc).replace(microsecond=0)
+    created = _ready_file(service, actor, "clamped-scan.bin", 7)
+    _set_expiry(service, created["id"], now + timedelta(minutes=60))
+    assert service.scan_and_claim_expiry_notices(now=now)["claimed"] == 1
+    _mark_file_status(service, created["id"], "scanning", now)
+
+    flush = service.flush_pending_expiry_notices(now=now)
+
+    assert flush["deferred"] == 1
+    assert flush["notified"] == 0
+    row = _ledger_rows(service)[0]
+    assert row.status == "pending"
+    # The nominal transient defer is now+30min (default 1800s); the force
+    # checkpoint is expiry-45min = now+15min and must win.
+    assert _as_utc(row.notify_after) == now + timedelta(minutes=15)
+    assert _as_utc(row.notify_after) <= now + timedelta(minutes=60)
+
+
+def test_scanning_inside_critical_window_stays_due_and_sends_once_ready(tmp_path):
+    # Inside the critical window a transient state no longer defers into the
+    # future: the row stays due and every flush pass re-verifies it, so the
+    # warning fires on the first pass after the file becomes ready again.
+    service = _new_notification_service(tmp_path)
+    actor = _user()
+    now = datetime.now(timezone.utc).replace(microsecond=0)
+    created = _ready_file(service, actor, "critical-scan.bin", 1)
+    _set_expiry(service, created["id"], now + timedelta(minutes=30))
+    assert service.scan_and_claim_expiry_notices(now=now)["claimed"] == 1
+    _mark_file_status(service, created["id"], "scanning", now)
+
+    first = service.flush_pending_expiry_notices(now=now)
+
+    assert first["deferred"] == 1
+    assert first["notified"] == 0
+    row = _ledger_rows(service)[0]
+    assert row.status == "pending"
+    # The checkpoint (expiry-45min) is already in the past, so the row remains due now.
+    assert _as_utc(row.notify_after) == now
+
+    # Still scanning at the next cadence pass: re-verified, still due, never past expiry.
+    second = service.flush_pending_expiry_notices(now=now + timedelta(minutes=10))
+    assert second["deferred"] == 1
+    assert second["notified"] == 0
+    row = _ledger_rows(service)[0]
+    assert _as_utc(row.notify_after) == now + timedelta(minutes=10)
+    assert _as_utc(row.notify_after) <= now + timedelta(minutes=30)
+
+    _mark_file_status(service, created["id"], "ready", now + timedelta(minutes=20))
+    third = service.flush_pending_expiry_notices(now=now + timedelta(minutes=20))
+
+    assert third["notified"] == 1
+    assert len(_notifications(service)) == 1
+    assert [row.status for row in _ledger_rows(service)] == ["sent"]
+
+
+def test_scanning_until_expiry_is_expired_unsent_not_infinite_pending(tmp_path):
+    # A file that never leaves the transient state must terminate as
+    # expired_unsent at its deadline instead of staying pending forever.
+    service = _new_notification_service(tmp_path)
+    actor = _user()
+    now = datetime.now(timezone.utc).replace(microsecond=0)
+    created = _ready_file(service, actor, "forever-scan.bin", 1)
+    _set_expiry(service, created["id"], now + timedelta(minutes=30))
+    assert service.scan_and_claim_expiry_notices(now=now)["claimed"] == 1
+    _mark_file_status(service, created["id"], "scanning", now)
+
+    first = service.flush_pending_expiry_notices(now=now)
+    assert first["deferred"] == 1
+
+    flush = service.flush_pending_expiry_notices(now=now + timedelta(minutes=30, seconds=1))
+
+    assert flush["notified"] == 0
+    assert flush["deferred"] == 0
+    assert flush["expired_unsent"] == 1
+    assert _notifications(service) == []
+    assert [row.status for row in _ledger_rows(service)] == ["expired_unsent"]
+
+
+def test_restore_file_refuses_after_cleanup_won_the_row(tmp_path):
+    # cleanup_expired terminal-deletes an expired trashed file: the blob is
+    # physically released, so a later restore must fail instead of resurrecting
+    # a row whose bytes are gone.
+    service = _new_service(tmp_path)
+    actor = _user()
+    created = _ready_file(service, actor, "cleanup-won.bin", 1)
+    _set_expiry(service, created["id"], datetime.now(timezone.utc) - timedelta(seconds=5))
+    service.delete_file(file_id=created["id"], user_id=int(actor.id), actor=actor)
+
+    assert service.cleanup_expired() == 1
+
+    with pytest.raises(MyFilesNotFoundError):
+        service.restore_file(file_id=created["id"], user_id=int(actor.id), actor=actor)
+    with app_session(service._database_url_or_raise()) as session:
+        row = session.get(AppMyFile, created["id"])
+        assert row.status == "deleted"
+        assert row.deleted_at is not None
+        actions = [
+            audit.action
+            for audit in session.scalars(
+                select(AppMyFileAudit).where(AppMyFileAudit.file_id == created["id"])
+            ).all()
+        ]
+        assert "restored" not in actions
+
+
+def test_restore_file_still_works_for_a_normally_trashed_file(tmp_path):
+    service = _new_service(tmp_path)
+    actor = _user()
+    created = _ready_file(service, actor, "normal-restore.bin", 7)
+    service.delete_file(file_id=created["id"], user_id=int(actor.id), actor=actor)
+
+    service.restore_file(file_id=created["id"], user_id=int(actor.id), actor=actor)
+
+    with app_session(service._database_url_or_raise()) as session:
+        row = session.get(AppMyFile, created["id"])
+        assert row.deleted_at is None
+        assert row.status == "ready"
+
+
+def test_restore_folder_skips_files_cleanup_already_won(tmp_path):
+    # Bulk restore must not resurrect terminally swept files either: they drop
+    # out of the locked restore set while the folder itself is restored.
+    service = _new_service(tmp_path)
+    actor = _user()
+    folder = service.create_folder(actor=actor, name="Свернутые")
+    created = _ready_file(service, actor, "folder-cleanup.bin", 1, folder_id=folder["id"])
+    _set_expiry(service, created["id"], datetime.now(timezone.utc) - timedelta(seconds=5))
+    assert service.delete_folder(actor=actor, folder_id=folder["id"]) == 1
+
+    assert service.cleanup_expired() == 1
+
+    assert service.restore_folder(actor=actor, folder_id=folder["id"]) == 0
+    with app_session(service._database_url_or_raise()) as session:
+        file_row = session.get(AppMyFile, created["id"])
+        assert file_row.status == "deleted"
+        assert file_row.deleted_at is not None
+        folder_row = session.get(AppMyFileFolder, folder["id"])
+        assert folder_row.deleted_at is None
+
+
+def test_owner_batch_limits_rows_processed_per_flush_pass(tmp_path, monkeypatch):
+    # With the owner batch capped at two rows a pass processes only the two
+    # nearest due rows; the rest stay pending and later passes pick them up in
+    # the same deterministic expiry order, so no warning is lost.
+    monkeypatch.setenv("MY_FILES_EXPIRY_OWNER_BATCH", "2")
+    service = _new_notification_service(tmp_path)
+    actor = _user()
+    now = datetime.now(timezone.utc).replace(microsecond=0)
+    created = []
+    for index, minutes in enumerate((20, 22, 24, 26, 28)):
+        item = _ready_file(service, actor, f"batch-{index}.bin", 7)
+        # All five expire inside the 45min critical window: force-send fires on
+        # every pass, so the batching itself is what limits each notification.
+        _set_expiry(service, item["id"], now + timedelta(minutes=minutes))
+        created.append(item)
+    assert service.scan_and_claim_expiry_notices(now=now)["claimed"] == 5
+
+    first = service.flush_pending_expiry_notices(now=now)
+
+    assert first["files"] == 2
+    assert first["notified"] == 1
+    statuses = {row.file_id: row.status for row in _ledger_rows(service)}
+    assert [statuses[item["id"]] for item in created] == ["sent", "sent", "pending", "pending", "pending"]
+    first_note = _notifications(service)[0]
+    assert "batch-0.bin" in first_note["body"]
+    assert "batch-1.bin" in first_note["body"]
+    assert "batch-2.bin" not in first_note["body"]
+
+    second = service.flush_pending_expiry_notices(now=now)
+
+    assert second["files"] == 2
+    assert second["notified"] == 1
+    statuses = {row.file_id: row.status for row in _ledger_rows(service)}
+    assert [statuses[item["id"]] for item in created] == ["sent", "sent", "sent", "sent", "pending"]
+
+    third = service.flush_pending_expiry_notices(now=now)
+
+    assert third["files"] == 1
+    assert third["notified"] == 1
+    assert [row.status for row in _ledger_rows(service)] == ["sent"] * 5
+    notifications = _notifications(service)
+    assert len(notifications) == 3
+    # The grouped text never claims completeness beyond the processed batch:
+    # each notification counts exactly the files it covers.
+    assert notifications[-1]["title"] == "Файл «batch-4.bin» скоро будет удалён"
+
+
+def test_expiry_force_critical_push_bypasses_quiet_hours_end_to_end(
+    tmp_path,
+    _isolated_notification_preferences,
+    _capture_notification_side_effects,
+):
+    # The bell is created in the critical window even during quiet hours, and the
+    # push job must carry the end-to-end bypass: deferring delivery to the quiet
+    # end could mean the file is already deleted when the user finds out.
+    service = _new_notification_service(tmp_path)
+    actor = _user()
+    _isolated_notification_preferences.update_preferences(
+        user_id=int(actor.id),
+        patch={
+            "quiet_hours_enabled": True,
+            "quiet_hours_start": "11:00",
+            "quiet_hours_end": "13:00",
+            "quiet_hours_timezone": "UTC",
+        },
+    )
+    now = datetime(2026, 6, 1, 12, 0, tzinfo=timezone.utc)
+    urgent = _ready_file(service, actor, "quiet-critical.bin", 1)
+    _set_expiry(service, urgent["id"], now + timedelta(minutes=30))
+    assert service.scan_and_claim_expiry_notices(now=now)["claimed"] == 1
+
+    totals = service.flush_pending_expiry_notices(now=now)
+
+    assert totals["notified"] == 1
+    assert len(_notifications(service)) == 1
+    pushes = _capture_notification_side_effects["pushes"]
+    assert len(pushes) == 1
+    assert pushes[0]["bypass_quiet_hours"] is True
+    assert pushes[0]["channel"] == "my_files"
+
+
+def test_expiry_non_critical_push_does_not_bypass_quiet_hours(
+    tmp_path,
+    _isolated_notification_preferences,
+    _capture_notification_side_effects,
+):
+    # Regression guard for the standard path: outside the critical window the
+    # bell is deferred to the quiet end and no bypass flag ever leaves the pipeline.
+    service = _new_notification_service(tmp_path)
+    actor = _user()
+    _isolated_notification_preferences.update_preferences(
+        user_id=int(actor.id),
+        patch={
+            "quiet_hours_enabled": True,
+            "quiet_hours_start": "11:00",
+            "quiet_hours_end": "13:00",
+            "quiet_hours_timezone": "UTC",
+        },
+    )
+    now = datetime(2026, 6, 1, 12, 0, tzinfo=timezone.utc)
+    created = _ready_file(service, actor, "quiet-normal.bin", 7)
+    _set_expiry(service, created["id"], now + timedelta(hours=20))
+    assert service.scan_and_claim_expiry_notices(now=now)["claimed"] == 1
+
+    deferred = service.flush_pending_expiry_notices(now=now)
+    assert deferred["deferred"] == 1
+    assert _capture_notification_side_effects["pushes"] == []
+
+    due = service.flush_pending_expiry_notices(now=datetime(2026, 6, 1, 13, 0, tzinfo=timezone.utc))
+
+    assert due["notified"] == 1
+    pushes = _capture_notification_side_effects["pushes"]
+    assert len(pushes) == 1
+    assert "bypass_quiet_hours" not in pushes[0]

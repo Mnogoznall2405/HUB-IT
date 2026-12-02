@@ -30,6 +30,10 @@ STATUS_FAILED = "failed"
 STATUS_EXPIRED = "expired"
 OUTCOME_SUPERSEDED = "superseded"  # Worker outcome only, never a persisted status.
 OUTCOME_QUIET_HOURS = "quiet_hours"  # Worker outcome only; persisted state stays queued/expired.
+# Reserved envelope key inside data_json: carries the quiet-hours bypass through
+# enqueue/dequeue without a schema change and is stripped back out when the row
+# is materialized, so it never leaks into the payload rendered on the device.
+BYPASS_QUIET_HOURS_DATA_KEY = "_bypass_quiet_hours"
 
 
 def _utc_now() -> datetime:
@@ -91,6 +95,7 @@ class AppPushOutboxJob:
     app_badge_count: int | None
     attempt_count: int
     expires_at: datetime
+    bypass_quiet_hours: bool = False
 
 
 class AppPushOutboxService:
@@ -174,6 +179,7 @@ class AppPushOutboxService:
         ttl: int = 86400,
         app_badge_count: int | None = None,
         dedupe_key: str | None = None,
+        bypass_quiet_hours: bool = False,
     ) -> AppPushEnqueueResult:
         if not self.enabled or not is_app_database_configured():
             if self.enabled:
@@ -192,6 +198,7 @@ class AppPushOutboxService:
                 data=data,
                 ttl=ttl,
                 app_badge_count=app_badge_count,
+                bypass_quiet_hours=bypass_quiet_hours,
             )
             return AppPushEnqueueResult(
                 accepted=int(getattr(direct, "sent", 0) or 0) > 0,
@@ -217,7 +224,14 @@ class AppPushOutboxService:
         normalized_badge = _normalize_text(badge, "/hubit-badge.svg", max_length=255)
         normalized_ttl = max(60, min(int(ttl or 86400), 28 * 24 * 60 * 60))
         normalized_badge_count = None if app_badge_count is None else max(0, int(app_badge_count))
-        data_json = self._payload_json(data)
+        stored_data = dict(data) if isinstance(data, dict) else {}
+        if bypass_quiet_hours:
+            stored_data[BYPASS_QUIET_HOURS_DATA_KEY] = True
+        else:
+            # Never trust a caller-supplied envelope key: the bypass is a
+            # delivery-policy decision of the pipeline, not of arbitrary payloads.
+            stored_data.pop(BYPASS_QUIET_HOURS_DATA_KEY, None)
+        data_json = self._payload_json(stored_data)
         resolved_dedupe_key = self._dedupe_key(
             recipient_user_id=normalized_user_id,
             channel=normalized_channel,
@@ -334,6 +348,11 @@ class AppPushOutboxService:
             data = json.loads(row.data_json or "{}")
         except (TypeError, ValueError, json.JSONDecodeError):
             data = {}
+        if not isinstance(data, dict):
+            data = {}
+        # The bypass flag rides inside data_json as an envelope key; unwrap it
+        # here so the delivery payload stays exactly what the producer intended.
+        bypass_quiet_hours = bool(data.pop(BYPASS_QUIET_HOURS_DATA_KEY, False))
         return AppPushOutboxJob(
             id=int(row.id),
             recipient_user_id=int(row.recipient_user_id),
@@ -344,11 +363,12 @@ class AppPushOutboxService:
             tag=_normalize_text(row.tag),
             icon=_normalize_text(row.icon, "/pwa-192.png"),
             badge=_normalize_text(row.badge, "/hubit-badge.svg"),
-            data=data if isinstance(data, dict) else {},
+            data=data,
             ttl_seconds=max(60, int(row.ttl_seconds or 86400)),
             app_badge_count=None if row.app_badge_count is None else int(row.app_badge_count),
             attempt_count=int(row.attempt_count or 0),
             expires_at=_coerce_utc(row.expires_at) or _utc_now(),
+            bypass_quiet_hours=bypass_quiet_hours,
         )
 
     def recover_stale_jobs(self) -> int:
@@ -470,6 +490,7 @@ class AppPushOutboxService:
                 data=job.data,
                 ttl=min(job.ttl_seconds, max(1, int((job.expires_at - _utc_now()).total_seconds()))),
                 app_badge_count=job.app_badge_count,
+                bypass_quiet_hours=job.bypass_quiet_hours,
             )
             sent = int(getattr(result, "sent", 0) or 0)
             failed = int(getattr(result, "failed", 0) or 0)
