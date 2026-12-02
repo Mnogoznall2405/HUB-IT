@@ -143,7 +143,7 @@ class MyFileQuotaResponse(BaseModel):
 class MyFileUploadSessionCreateRequest(BaseModel):
     file_name: str = Field(min_length=1, max_length=512)
     file_size: int = Field(gt=0)
-    retention_days: int = 1
+    retention_days: int
     mime_type: str = Field(default="application/octet-stream", max_length=255)
     folder_id: str | None = Field(default=None, max_length=64)
     library_id: str | None = Field(default=None, max_length=64)
@@ -156,6 +156,24 @@ class MyFileUploadSessionResponse(BaseModel):
     file_size_bytes: int
     ranges: list[list[int]] = Field(default_factory=list)
     complete: bool = False
+
+
+class MyFileRetentionUpdateRequest(BaseModel):
+    file_ids: list[str] = Field(min_length=1, max_length=200)
+    retention_days: int
+
+
+class MyFileRetentionUpdateItem(BaseModel):
+    file_id: str
+    ok: bool = False
+    expires_at: str | None = None
+    retention_days: int | None = None
+    error: str = ''
+
+
+class MyFileRetentionUpdateResponse(BaseModel):
+    results: list[MyFileRetentionUpdateItem] = Field(default_factory=list)
+    updated: int = 0
 
 
 class MyFileShareResponse(BaseModel):

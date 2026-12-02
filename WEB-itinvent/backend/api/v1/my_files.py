@@ -39,6 +39,8 @@ from backend.models.my_files import (
     MyFileListResponse,
     MyFileQuotaResponse,
     MyFileResponse,
+    MyFileRetentionUpdateRequest,
+    MyFileRetentionUpdateResponse,
     MyFileSelectionShareRequest,
     MyFileSelectionShareResponse,
     MyFileShareResponse,
@@ -295,6 +297,7 @@ async def list_my_files(
     type_filter: str = Query(default="", max_length=16),
     date_filter: str = Query(default="", max_length=16),
     tz_offset_minutes: int = Query(default=0, ge=-840, le=840),
+    expiring: bool = Query(default=False),
     response: Response = None,
     if_none_match: str | None = Header(default=None),
     current_user: User = Depends(require_permission(PERM_MY_FILES_READ)),
@@ -316,6 +319,7 @@ async def list_my_files(
             type_filter=type_filter,
             date_filter=date_filter,
             tz_offset_minutes=tz_offset_minutes,
+            expiring=expiring,
         )
         etag = str(result.pop("etag", "") or "")
         if result.get("not_modified"):
@@ -812,7 +816,7 @@ async def upload_my_file(
     request: Request,
     file_name: str = Query(..., min_length=1, max_length=512),
     file_size: int = Query(..., gt=0, le=MAX_FILE_SIZE_BYTES),
-    retention_days: int = Query(DEFAULT_RETENTION_DAYS),
+    retention_days: int = Query(...),
     folder_id: str | None = Query(default=None, max_length=64),
     library_id: str | None = Query(default=None, max_length=64),
     current_user: User = Depends(require_permission(PERM_MY_FILES_WRITE)),
@@ -1231,6 +1235,26 @@ async def update_my_file(
             name=payload.name if "name" in fields_set else _UNSET,
             folder_id=payload.folder_id if "folder_id" in fields_set else _UNSET,
             is_favorite=payload.is_favorite if "is_favorite" in fields_set else _UNSET,
+            meta=_request_meta(request),
+        )
+    except Exception as exc:
+        raise _service_error_to_http(exc) from exc
+
+
+@router.post("/retention", response_model=MyFileRetentionUpdateResponse)
+async def update_my_files_retention(
+    payload: MyFileRetentionUpdateRequest,
+    request: Request,
+    current_user: User = Depends(require_permission(PERM_MY_FILES_WRITE)),
+) -> dict:
+    """Bulk retention change for existing files (single-file case is a one-item list)."""
+    _enforce_trusted_browser_origin(request)
+    try:
+        return await run_in_threadpool(
+            my_files_service.extend_files_retention,
+            actor=current_user,
+            file_ids=payload.file_ids,
+            retention_days=payload.retention_days,
             meta=_request_meta(request),
         )
     except Exception as exc:

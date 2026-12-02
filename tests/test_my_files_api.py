@@ -99,6 +99,7 @@ class FakeMyFilesService:
         type_filter: str = "",
         date_filter: str = "",
         tz_offset_minutes: int = 0,
+        expiring: bool = False,
     ):
         self.seen_user_id = user_id
         self.seen_folder_id = folder_id

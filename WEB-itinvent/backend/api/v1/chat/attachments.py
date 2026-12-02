@@ -140,7 +140,7 @@ async def save_chat_attachment_to_my_files(
     message_id: str,
     attachment_id: str,
     request: Request,
-    retention_days: int = Query(DEFAULT_RETENTION_DAYS),
+    retention_days: int = Query(...),
     current_user: User = Depends(require_permission(PERM_CHAT_READ)),
 ) -> dict:
     """Queue an authorized chat attachment through the regular My Files pipeline."""
