@@ -11,12 +11,23 @@ export const myFilesOfficeAPI = {
     const response = await apiClient.get('/my-files/office/status', { signal });
     return response.data;
   },
-  createBlank: async ({ kind, name = '', folderId = null, libraryId = null } = {}) => {
+  createBlank: async ({ kind, name = '', folderId = null, libraryId = null, retentionDays = null } = {}) => {
+    // Strict pass-through like the upload client: a blank document on the personal
+    // disk needs a conscious retention choice and the server rejects a missing one
+    // with 422. Never substitute a hidden default here. A library keeps documents
+    // forever by policy, so the term is neither needed nor sent as meaningful there.
+    const days = retentionDays === null || retentionDays === undefined || retentionDays === ''
+      ? null
+      : Number(retentionDays);
+    if (!libraryId && (days === null || !Number.isInteger(days) || days < 0)) {
+      throw new Error('createBlank requires explicit retentionDays on the personal disk');
+    }
     const response = await apiClient.post('/my-files/office/new', {
       kind,
       name: String(name || '').trim() || null,
       folder_id: folderId || null,
       library_id: libraryId || null,
+      retention_days: Number.isInteger(days) && days >= 0 ? days : null,
     });
     return response.data;
   },

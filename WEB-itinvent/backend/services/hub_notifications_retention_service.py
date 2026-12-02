@@ -73,6 +73,7 @@ class RetentionConfig:
     chat_read_retention_days: int = 90
     task_read_retention_days: int = 180
     announcement_read_retention_days: int = 180
+    my_file_expiry_read_retention_days: int = 30
 
     @classmethod
     def from_env(cls) -> "RetentionConfig":
@@ -106,6 +107,9 @@ class RetentionConfig:
             announcement_read_retention_days=_env_int(
                 "HUB_NOTIFICATIONS_RETENTION_ANNOUNCEMENT_READ_DAYS", 180, minimum=1, maximum=3650
             ),
+            my_file_expiry_read_retention_days=_env_int(
+                "HUB_NOTIFICATIONS_RETENTION_MY_FILE_EXPIRY_READ_DAYS", 30, minimum=1, maximum=3650
+            ),
         )
 
     def policies(self, *, now: datetime | None = None) -> list[dict[str, Any]]:
@@ -125,6 +129,11 @@ class RetentionConfig:
                 "entity_type": "announcement",
                 "retention_days": self.announcement_read_retention_days,
                 "cutoff_iso": _iso(moment - timedelta(days=self.announcement_read_retention_days)),
+            },
+            {
+                "entity_type": "my_file_expiry",
+                "retention_days": self.my_file_expiry_read_retention_days,
+                "cutoff_iso": _iso(moment - timedelta(days=self.my_file_expiry_read_retention_days)),
             },
         ]
 

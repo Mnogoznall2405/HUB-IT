@@ -79,6 +79,12 @@ export async function hubNotificationPortalPath(
     if (dbId) query.set('db_id', dbId);
     return `/database?${query.toString()}`;
   }
+  if (entityType === 'my_file_expiry') {
+    return '/my-files?expiring=1';
+  }
+  if (entityType === 'my_file' || entityType === 'my_file_folder') {
+    return '/my-files';
+  }
   return '/dashboard';
 }
 

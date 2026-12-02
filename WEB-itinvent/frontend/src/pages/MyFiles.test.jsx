@@ -37,6 +37,7 @@ const {
   mockListLibraries,
   mockCopyFile,
   mockMoveFileToLibrary,
+  mockUpdateRetention,
   mockListSelectionShares,
   mockCreateSelectionShare,
   mockRevokeSelectionShare,
@@ -77,6 +78,7 @@ const {
   mockListLibraries: vi.fn(),
   mockCopyFile: vi.fn(),
   mockMoveFileToLibrary: vi.fn(),
+  mockUpdateRetention: vi.fn(),
   mockListSelectionShares: vi.fn(),
   mockCreateSelectionShare: vi.fn(),
   mockRevokeSelectionShare: vi.fn(),
@@ -93,7 +95,8 @@ vi.mock('../lib/myFilesFolderZip', async () => {
 });
 
 vi.mock('../api/myFiles', () => ({
-  myFilesRetentionOptions: [1, 3, 7, 10, 30],
+  // Mirrors RETENTION_OPTIONS in the real module, «Навсегда» (0) included.
+  myFilesRetentionOptions: [1, 3, 7, 10, 30, 0],
   MY_FILES_MAX_UPLOAD_BYTES: 400 * 1024 * 1024 * 1024,
   formatMyFilesRetentionLabel: (days) => (Number(days) === 0 ? 'Навсегда' : `${days} дн.`),
   myFilesAPI: {
@@ -124,6 +127,7 @@ vi.mock('../api/myFiles', () => ({
     emptyTrash: mockEmptyTrash,
     copyFile: mockCopyFile,
     moveFileToLibrary: mockMoveFileToLibrary,
+    updateRetention: mockUpdateRetention,
     listSelectionShares: mockListSelectionShares,
     createSelectionShare: mockCreateSelectionShare,
     revokeSelectionShare: mockRevokeSelectionShare,
@@ -279,6 +283,8 @@ describe('MyFiles page', () => {
     mockEmptyTrash.mockReset();
     mockListLibraries.mockReset();
     mockCopyFile.mockReset();
+    mockUpdateRetention.mockReset();
+    mockUpdateRetention.mockResolvedValue({ updated: 1, errors: [] });
     mockCreateBlank.mockReset();
     mockOfficeStatus.mockReset();
     mockOfficeStatus.mockResolvedValue({ enabled: false, editable_extensions: [] });
@@ -343,7 +349,10 @@ describe('MyFiles page', () => {
     fireEvent.change(screen.getByTestId('my-files-input'), { target: { files: [file] } });
 
     const dialog = await screen.findByRole('dialog');
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Загрузить' }));
+    // Mandatory choice: nothing uploads until a retention is picked explicitly.
+    expect(within(dialog).getByTestId('my-files-upload-submit')).toBeDisabled();
+    fireEvent.click(within(dialog).getByTestId('my-files-retention-option-1'));
+    fireEvent.click(within(dialog).getByTestId('my-files-upload-submit'));
 
     await waitFor(() => expect(mockUploadFile).toHaveBeenCalledWith(expect.objectContaining({ file })));
     expect(mockNotifyWarning).not.toHaveBeenCalledWith(expect.stringContaining('1 ГБ'), expect.anything());
@@ -360,7 +369,8 @@ describe('MyFiles page', () => {
     fireEvent.click(within(dialog).getByRole('button', { name: 'Добавить файлы' }));
     expect(picker).toHaveBeenCalledOnce();
     fireEvent.change(input, { target: { files: files.slice(2) } });
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Загрузить файлы (3)' }));
+    fireEvent.click(within(dialog).getByTestId('my-files-retention-option-7'));
+    fireEvent.click(within(dialog).getByTestId('my-files-upload-submit'));
     await waitFor(() => expect(mockUploadFile).toHaveBeenCalledTimes(3));
     expect(mockUploadFile.mock.calls.map(([args]) => args.file)).toEqual(files);
   });
@@ -506,7 +516,8 @@ describe('MyFiles page', () => {
     const dialog = await screen.findByRole('dialog');
     expect(within(dialog).getByTestId('my-files-folder-structure-notice')).toHaveTextContent('Docs');
     expect(mockUploadFile).not.toHaveBeenCalled();
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Загрузить папку' }));
+    fireEvent.click(within(dialog).getByTestId('my-files-retention-option-1'));
+    fireEvent.click(within(dialog).getByTestId('my-files-upload-submit'));
 
     await waitFor(() => {
       expect(mockCreateFolder).toHaveBeenCalledWith({ name: 'Docs', parentId: null });
@@ -634,9 +645,68 @@ describe('MyFiles page', () => {
     fireEvent.change(screen.getByTestId('my-files-input'), { target: { files: [file] } });
     const dialog = await screen.findByRole('dialog');
     expect(within(dialog).getByTestId('my-files-library-upload-notice')).toHaveTextContent('бессрочно');
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Загрузить' }));
+    fireEvent.click(within(dialog).getByTestId('my-files-upload-submit'));
 
     await waitFor(() => expect(mockUploadFile).toHaveBeenCalledWith(expect.objectContaining({ file, libraryId: 'lib-1' })));
+  });
+
+  it('hides the retention column and its cells in a library list', async () => {
+    mockListLibraries.mockResolvedValue({ items: [bookkeeping], can_manage: false });
+    mockListFiles.mockResolvedValue({
+      items: [{
+        ...readyFile,
+        id: 'lib-file',
+        original_file_name: 'balance.xlsx',
+        retention_days: 0,
+        expires_at: null,
+        my_role: 'edit',
+      }],
+      folders: [{ id: 'lib-folder', name: 'Архив', parent_id: null, file_count: 1 }],
+      library: { id: 'lib-1', name: 'Бухгалтерия', my_role: 'edit' },
+    });
+    renderPage('/?library=lib-1');
+
+    await screen.findByText('balance.xlsx');
+    expect(screen.queryByTestId('my-files-sort-expires')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('my-files-expires-cell-lib-file')).not.toBeInTheDocument();
+    // Only retention leaves the grid; the regular library columns remain.
+    expect(screen.getByTestId('my-files-sort-owner')).toBeInTheDocument();
+    expect(screen.getByTestId('my-files-sort-updated')).toBeInTheDocument();
+    expect(screen.getByTestId('my-files-sort-size')).toBeInTheDocument();
+  });
+
+  it('resets an expiry ordering when navigating into a library', async () => {
+    mockListLibraries.mockResolvedValue({ items: [bookkeeping], can_manage: false });
+    mockListFiles.mockImplementation(async ({ libraryId }) => (libraryId
+      ? {
+        items: [{ ...readyFile, id: 'lib-file', original_file_name: 'balance.xlsx', retention_days: 0, expires_at: null, my_role: 'edit' }],
+        folders: [],
+        library: { id: 'lib-1', name: 'Бухгалтерия', my_role: 'edit' },
+      }
+      : { items: [readyFile], folders: [], breadcrumbs: [], folder: null }));
+    renderPage();
+    await screen.findByText('report.txt');
+
+    fireEvent.click(screen.getByTestId('my-files-sort-expires'));
+    await waitFor(() => {
+      expect(mockListFiles.mock.calls.some(([params]) => params?.sort === 'expires')).toBe(true);
+    });
+
+    fireEvent.click(await screen.findByTestId('my-files-library-lib-1'));
+    await screen.findByText('balance.xlsx');
+
+    expect(screen.queryByTestId('my-files-sort-expires')).not.toBeInTheDocument();
+    const libraryCalls = mockListFiles.mock.calls
+      .map(([params]) => params)
+      .filter((params) => params?.libraryId === 'lib-1');
+    expect(libraryCalls.length).toBeGreaterThan(0);
+    expect(libraryCalls.every((params) => params.sort === 'name')).toBe(true);
+
+    fireEvent.click(screen.getByTestId('my-files-nav-drive'));
+    await screen.findByText('report.txt');
+    const lastParams = mockListFiles.mock.calls[mockListFiles.mock.calls.length - 1][0];
+    // The hidden library ordering must not resurrect when the user returns.
+    expect(lastParams).toEqual(expect.objectContaining({ sort: 'name' }));
   });
 
   it('keeps a view-only library member from changing anything', async () => {
@@ -1311,10 +1381,10 @@ describe('MyFiles page', () => {
     expect(mockUpdateFolder).not.toHaveBeenCalled();
   });
 
-  it('creates a blank document from the create menu and opens it in an editor tab once it is ready', async () => {
+  it('creates a blank document only after a conscious retention choice and opens it in an editor tab once it is ready', async () => {
     mockOfficeStatus.mockResolvedValue({ enabled: true, editable_extensions: ['.docx', '.xlsx', '.pptx'] });
     const created = {
-      ...readyFile, id: 'new-1', original_file_name: 'Новый документ.docx', download_file_name: 'Новый документ.docx', status: 'queued',
+      ...readyFile, id: 'new-1', original_file_name: 'Новый документ.docx', download_file_name: 'Новый документ.docx', status: 'queued', retention_days: 7,
     };
     mockCreateBlank.mockResolvedValue(created);
     mockListFiles.mockResolvedValueOnce({ items: [] });
@@ -1326,9 +1396,90 @@ describe('MyFiles page', () => {
     fireEvent.click(screen.getByTestId('my-files-create-button'));
     fireEvent.click(await screen.findByTestId('my-files-create-docx'));
 
-    await waitFor(() => expect(mockCreateBlank).toHaveBeenCalledWith({ kind: 'docx', folderId: null, libraryId: null }));
+    // Nothing is created before the user consciously picks a retention term.
+    expect(mockCreateBlank).not.toHaveBeenCalled();
+    const dialog = await screen.findByRole('dialog', { name: 'Новый документ' });
+    const submit = within(dialog).getByTestId('my-files-create-document-submit');
+    expect(submit).toBeDisabled();
+    expect(submit.textContent).toBe('Создать');
+    expect(within(dialog).queryByTestId('my-files-expiry-date')).not.toBeInTheDocument();
+
+    fireEvent.click(within(dialog).getByTestId('my-files-retention-option-7'));
+
+    expect(submit).toBeEnabled();
+    expect(submit.textContent).toBe('Создать на 7 дней');
+    expect(within(dialog).getByTestId('my-files-expiry-date')).toHaveTextContent('Документ будет удалён');
+    fireEvent.click(submit);
+
+    await waitFor(() => expect(mockCreateBlank).toHaveBeenCalledWith({
+      kind: 'docx', folderId: null, libraryId: null, retentionDays: 7,
+    }));
     await waitFor(() => expect(openTab).toHaveBeenCalledWith('/my-files/edit/new-1', '_blank'));
     openTab.mockRestore();
+  });
+
+  it('creates a blank document forever only when that term is picked explicitly', async () => {
+    mockOfficeStatus.mockResolvedValue({ enabled: true, editable_extensions: ['.xlsx'] });
+    mockCreateBlank.mockResolvedValue({ ...readyFile, id: 'new-2', status: 'queued', retention_days: 0 });
+    renderPage();
+    await waitFor(() => expect(mockOfficeStatus).toHaveBeenCalled());
+
+    fireEvent.click(screen.getByTestId('my-files-create-button'));
+    fireEvent.click(await screen.findByTestId('my-files-create-xlsx'));
+
+    const dialog = await screen.findByRole('dialog', { name: 'Новая таблица' });
+    const submit = within(dialog).getByTestId('my-files-create-document-submit');
+    // Zero is a real choice, not a missing one: the button must enable on «Навсегда».
+    fireEvent.click(within(dialog).getByTestId('my-files-retention-option-0'));
+    expect(submit).toBeEnabled();
+    expect(submit.textContent).toBe('Создать навсегда');
+    expect(within(dialog).getByTestId('my-files-expiry-date')).toHaveTextContent('не будут удаляться автоматически');
+    fireEvent.click(submit);
+
+    await waitFor(() => expect(mockCreateBlank).toHaveBeenCalledWith({
+      kind: 'xlsx', folderId: null, libraryId: null, retentionDays: 0,
+    }));
+  });
+
+  it('does not create a document when the retention dialog is cancelled and resets the choice on reopen', async () => {
+    mockOfficeStatus.mockResolvedValue({ enabled: true, editable_extensions: ['.docx'] });
+    renderPage();
+    await waitFor(() => expect(mockOfficeStatus).toHaveBeenCalled());
+
+    fireEvent.click(screen.getByTestId('my-files-create-button'));
+    fireEvent.click(await screen.findByTestId('my-files-create-docx'));
+    const dialog = await screen.findByRole('dialog', { name: 'Новый документ' });
+    fireEvent.click(within(dialog).getByTestId('my-files-retention-option-3'));
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Отмена' }));
+
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(mockCreateBlank).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByTestId('my-files-create-button'));
+    fireEvent.click(await screen.findByTestId('my-files-create-docx'));
+    const reopened = await screen.findByRole('dialog', { name: 'Новый документ' });
+    expect(within(reopened).getByTestId('my-files-create-document-submit')).toBeDisabled();
+  });
+
+  it('creates a library document immediately without a retention choice', async () => {
+    mockOfficeStatus.mockResolvedValue({ enabled: true, editable_extensions: ['.docx', '.xlsx', '.pptx'] });
+    mockListLibraries.mockResolvedValue({ items: [bookkeeping], can_manage: false });
+    mockListFiles.mockImplementation(async ({ libraryId }) => (libraryId
+      ? { items: [], folders: [], library: { id: 'lib-1', name: 'Бухгалтерия', my_role: 'edit' } }
+      : { items: [] }));
+    mockCreateBlank.mockResolvedValue({ ...readyFile, id: 'lib-doc', status: 'queued', retention_days: 0 });
+    renderPage('/?library=lib-1');
+    await screen.findByRole('heading', { name: 'Бухгалтерия' });
+    await waitFor(() => expect(mockOfficeStatus).toHaveBeenCalled());
+
+    fireEvent.click(screen.getByTestId('my-files-create-button'));
+    fireEvent.click(await screen.findByTestId('my-files-create-pptx'));
+
+    // Library documents are kept forever by policy: no dialog, no choice, instant creation.
+    expect(screen.queryByTestId('my-files-create-document-submit')).not.toBeInTheDocument();
+    await waitFor(() => expect(mockCreateBlank).toHaveBeenCalledWith({
+      kind: 'pptx', folderId: null, libraryId: 'lib-1', retentionDays: null,
+    }));
   });
 
   it('falls back to the editor window when the browser blocks the new tab', async () => {
@@ -1542,6 +1693,61 @@ describe('MyFiles page', () => {
     await waitFor(() => expect(screen.queryByTestId('my-files-selection-bar')).not.toBeInTheDocument());
     expect(screen.queryByText('report.txt')).not.toBeInTheDocument();
     expect(screen.getByText('photo.png')).toBeInTheDocument();
+  });
+
+  it('extends the retention of a finite file through the context menu dialog', async () => {
+    mockListFiles.mockResolvedValue({ items: [readyFile], folders: [] });
+    renderPage();
+    await screen.findByText('report.txt');
+
+    fireEvent.contextMenu(screen.getByTestId('my-files-card-file-1'));
+    fireEvent.click(await screen.findByTestId('file-action-group-organize'));
+    fireEvent.click(await screen.findByTestId('file-action-extend-retention'));
+
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByText(/сейчас удалится/)).toBeInTheDocument();
+    const confirm = within(dialog).getByTestId('my-files-retention-confirm');
+    // Mandatory explicit choice: nothing is preselected, confirm stays disabled.
+    expect(confirm).toBeDisabled();
+
+    fireEvent.click(within(dialog).getByTestId('my-files-retention-option-7'));
+    expect(confirm).toBeEnabled();
+    expect(confirm).toHaveTextContent('Продлить на 7 дней');
+    fireEvent.click(confirm);
+
+    await waitFor(() => expect(mockUpdateRetention).toHaveBeenCalledWith(['file-1'], 7));
+    await waitFor(() => expect(mockNotifySuccess).toHaveBeenCalledWith('Срок продлён для 1 файла.', expect.anything()));
+  });
+
+  it('hides the extend-retention menu item for forever files', async () => {
+    mockListFiles.mockResolvedValue({
+      items: [{
+        ...readyFile, id: 'forever-1', original_file_name: 'keep.bin', download_file_name: 'keep.bin', retention_days: 0, expires_at: null,
+      }],
+      folders: [],
+    });
+    renderPage();
+    await screen.findByText('keep.bin');
+
+    fireEvent.contextMenu(screen.getByTestId('my-files-card-forever-1'));
+    fireEvent.click(await screen.findByTestId('file-action-group-organize'));
+    expect(screen.queryByTestId('file-action-extend-retention')).not.toBeInTheDocument();
+  });
+
+  it('does not offer bulk retention extension for forever files', async () => {
+    mockListFiles.mockResolvedValue({
+      items: [{
+        ...readyFile, id: 'forever-1', original_file_name: 'keep.bin', download_file_name: 'keep.bin', retention_days: 0, expires_at: null,
+      }],
+      folders: [],
+    });
+    renderPage();
+    await screen.findByText('keep.bin');
+
+    fireEvent.click(screen.getByTestId('my-files-select-all'));
+    expect(await screen.findByTestId('my-files-selection-bar')).toHaveTextContent('Выбрано: 1');
+    expect(screen.queryByTestId('my-files-bulk-retention')).not.toBeInTheDocument();
+    expect(mockUpdateRetention).not.toHaveBeenCalled();
   });
 
 });

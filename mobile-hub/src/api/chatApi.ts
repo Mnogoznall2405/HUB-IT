@@ -28,6 +28,7 @@ import {
 } from '../chat/chatModels';
 import { detectChatBodyFormat } from '../chat/chatMarkdown';
 import type { ChatGroupActivityItem } from '../chat/chatGroupActivity';
+import { normalizeMyFilesRetention } from '../myFiles/nativeMyFilesModel';
 
 const CHAT_TRANSIENT_READ_RETRY_DELAY_MS = 150;
 
@@ -463,10 +464,21 @@ export async function sendSticker(
   return requiredMessage(data);
 }
 
-export async function saveAttachmentToMyFiles(messageId: string, attachmentId: string): Promise<void> {
+/**
+ * Queue a chat attachment into «Мои файлы». The backend makes `retention_days`
+ * a mandatory query parameter (422 without it), so the term is a required
+ * argument here — normalized fail-fast, never silently defaulted: a save
+ * without an explicit user-chosen term must not reach the network.
+ */
+export async function saveAttachmentToMyFiles(
+  messageId: string,
+  attachmentId: string,
+  retentionDays: number,
+): Promise<void> {
   await apiClient.post(
     `/chat/messages/${messageId}/attachments/${attachmentId}/save-to-my-files`,
     {},
+    { params: { retention_days: normalizeMyFilesRetention(retentionDays) } },
   );
 }
 

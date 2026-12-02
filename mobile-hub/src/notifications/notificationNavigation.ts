@@ -35,7 +35,7 @@ export function portalPathFromNotificationResponse(response: NotificationRespons
   const taskId = String(data.task_id || data.taskId || '').trim();
   if (taskId) return `/tasks?task=${encodeURIComponent(taskId)}`;
   const route = String(data.route || '').trim();
-  if (route) {
+  if (route && normalizeNativeRoutePath(route) !== '/') {
     const normalized = normalizeNativeRoutePath(route);
     return workspace ? mergeChatWorkspaceParam(normalized, workspace) : normalized;
   }
@@ -44,6 +44,13 @@ export function portalPathFromNotificationResponse(response: NotificationRespons
   if (conversationId) {
     return `/chat?conversation=${encodeURIComponent(conversationId)}${workspace ? `&workspace=${workspace}` : ''}`;
   }
+
+  // Some pushes carry only the entity type (the route is absent or a bare
+  // '/'). Map the my-files family explicitly so expiry warnings land on the
+  // expiring filter instead of the generic dashboard.
+  const entityType = String(data.entity_type || data.entityType || '').trim().toLowerCase();
+  if (entityType === 'my_file_expiry') return '/my-files?expiring=1';
+  if (entityType === 'my_file' || entityType === 'my_file_folder') return '/my-files';
 
   return '/dashboard';
 }

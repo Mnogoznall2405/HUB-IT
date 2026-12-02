@@ -195,6 +195,8 @@ describe('MyFiles mobile list rows', () => {
       .toBe('40px minmax(0,1fr) 160px 96px 48px');
     expect(normal['@container (min-width: 960px)'].gridTemplateColumns)
       .toBe('40px minmax(0,1fr) 140px 160px 96px 48px');
+    expect(normal['@container (min-width: 1020px)'].gridTemplateColumns)
+      .toBe('40px minmax(0,1fr) 140px 160px 96px 88px 48px');
     // The name column never gets a fixed minimum that could overflow the row.
     const allTemplates = [normal, ...Object.values(normal).filter((v) => typeof v === 'object')];
     allTemplates.forEach((tier) => {
@@ -206,6 +208,17 @@ describe('MyFiles mobile list rows', () => {
     expect(trash.gridTemplateColumns).toBe('minmax(0,1fr) 80px');
     expect(trash['@container (min-width: 400px)'].gridTemplateColumns).toBe('minmax(0,1fr) 110px 80px');
     expect(trash['@container (min-width: 560px)'].gridTemplateColumns).toBe('minmax(0,1fr) 170px 110px 80px');
+  });
+
+  it('omits the wide expiry tier entirely when the expiry column is disabled', () => {
+    const withoutExpires = rowGridColumns(false, false);
+    expect(withoutExpires.gridTemplateColumns).toBe('40px minmax(0,1fr) 48px');
+    expect(withoutExpires['@container (min-width: 960px)'].gridTemplateColumns)
+      .toBe('40px minmax(0,1fr) 140px 160px 96px 48px');
+    expect(withoutExpires['@container (min-width: 1020px)']).toBeUndefined();
+
+    renderWithTheme(<FileRow {...fileRowProps({ showExpiresColumn: false })} />);
+    expect(screen.queryByTestId('my-files-expires-cell-file-1')).not.toBeInTheDocument();
   });
 
   it('row emits real @container CSS for secondary cells (emotion serializes it)', () => {

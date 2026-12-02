@@ -89,6 +89,39 @@ describe('windowsNotifications helper', () => {
     expect(getHubNotificationActionLabel({ entity_type: 'other' })).toBe('Открыть центр');
   });
 
+  it('routes my_file_expiry notifications to the expiring filter of My Files', () => {
+    // Must win over the generic my_file branch: expiry warnings open the
+    // owner's own listing pre-filtered to everything about to be deleted.
+    expect(getHubNotificationNavigateTo({ entity_type: 'my_file_expiry', entity_id: 'file-1' }))
+      .toBe('/my-files?expiring=1');
+    expect(getHubNotificationActionLabel({ entity_type: 'my_file_expiry' })).toBe('Открыть файлы');
+    // The generic my_file routing is unaffected.
+    expect(getHubNotificationNavigateTo({ entity_type: 'my_file', entity_id: 'file-1' }))
+      .toBe('/my-files?view=shared');
+  });
+
+  it('creates a system notification for my_file_expiry and opens the expiring files filter', () => {
+    notificationPermission = 'granted';
+    const onNavigate = vi.fn();
+    const payload = {
+      id: 'hub-file-expiry-1',
+      title: 'Файлы скоро будут удалены',
+      body: 'Срок хранения 2 файлов скоро истечёт',
+      entity_type: 'my_file_expiry',
+      entity_id: 'expiring',
+    };
+
+    const created = createHubSystemNotification(payload, { onNavigate });
+
+    expect(created).toBeTruthy();
+    expect(notificationInstances).toHaveLength(1);
+    expect(notificationInstances[0].options.tag).toBe('my_files:hub-file-expiry-1');
+    expect(hasShownHubSystemNotification('hub-file-expiry-1')).toBe(true);
+
+    notificationInstances[0].onclick?.();
+    expect(onNavigate).toHaveBeenCalledWith('/my-files?expiring=1', payload);
+  });
+
   it('stores the local enabled toggle and updates permission state after explicit request', async () => {
     expect(isWindowsNotificationsEnabled()).toBe(false);
     expect(getBrowserNotificationPermission()).toBe('default');

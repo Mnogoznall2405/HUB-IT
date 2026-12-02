@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import threading
-from datetime import datetime, timezone
+from datetime import datetime, time as clock_time, timedelta, timezone
 from pathlib import Path
 from typing import Optional
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -16,10 +16,21 @@ CHAT_NOTIFICATION_CHANNELS = {
     "task": "chat_task",
 }
 
+ENTITY_TYPE_NOTIFICATION_CHANNELS = {
+    "task": "tasks",
+    "announcement": "announcements",
+    "my_file_expiry": "my_files",
+}
+
 
 def chat_notification_channel(conversation_kind: object) -> str:
     normalized_kind = str(conversation_kind or "").strip().lower()
     return CHAT_NOTIFICATION_CHANNELS.get(normalized_kind, "chat")
+
+
+def notification_channel_for_entity_type(entity_type: object) -> str:
+    normalized_entity_type = str(entity_type or "").strip().lower()
+    return ENTITY_TYPE_NOTIFICATION_CHANNELS.get(normalized_entity_type, "system")
 
 
 class NotificationPreferencesService:
@@ -30,6 +41,7 @@ class NotificationPreferencesService:
         "docflow": True,
         "task_email": True,
         "announcements": True,
+        "my_files": True,
         "chat": True,
         "chat_direct": True,
         "chat_group": True,
@@ -39,7 +51,7 @@ class NotificationPreferencesService:
         "chat_sound": True,
     }
     CHAT_CATEGORY_CHANNELS = frozenset(CHAT_NOTIFICATION_CHANNELS.values())
-    QUIET_HOURS_CHANNELS = frozenset({"chat", "chat_ai", "mail", "tasks", "docflow", "hub", "announcements"})
+    QUIET_HOURS_CHANNELS = frozenset({"chat", "chat_ai", "mail", "tasks", "docflow", "hub", "announcements", "my_files"})
     QUIET_HOURS_DEFAULTS = {
         "enabled": False,
         "start": "22:00",
@@ -223,6 +235,61 @@ class NotificationPreferencesService:
         if start_minutes < end_minutes:
             return start_minutes <= current_minutes < end_minutes
         return current_minutes >= start_minutes or current_minutes < end_minutes
+
+    def quiet_hours_end(
+        self,
+        *,
+        user_id: int,
+        channel: str,
+        now: datetime | None = None,
+    ) -> datetime | None:
+        """UTC end of the quiet-hours interval active at ``now``.
+
+        The date arithmetic intentionally mirrors ``is_quiet_hours_active``:
+        same-day windows end on the local date, while overnight windows end on
+        the next local date when the interval started yesterday evening.  The
+        wall-clock end is then converted through the user's configured timezone
+        so DST transitions are handled by ``ZoneInfo``.
+        """
+        normalized_channel = str(channel or "").strip().lower()
+        if normalized_channel not in self.QUIET_HOURS_CHANNELS:
+            return None
+        quiet_hours = self.get_preferences(user_id=int(user_id))["quiet_hours"]
+        if not bool(quiet_hours.get("enabled")):
+            return None
+        start = self._normalize_clock(quiet_hours.get("start"), "")
+        end = self._normalize_clock(quiet_hours.get("end"), "")
+        if not start or not end or start == end:
+            return None
+        timezone_name = self._normalize_timezone(quiet_hours.get("timezone"), "UTC")
+        current_utc = now or datetime.now(timezone.utc)
+        if current_utc.tzinfo is None:
+            current_utc = current_utc.replace(tzinfo=timezone.utc)
+        else:
+            current_utc = current_utc.astimezone(timezone.utc)
+        tz = ZoneInfo(timezone_name)
+        local_now = current_utc.astimezone(tz)
+        current_minutes = local_now.hour * 60 + local_now.minute
+        start_hour, start_minute = (int(part) for part in start.split(":"))
+        end_hour, end_minute = (int(part) for part in end.split(":"))
+        start_minutes = start_hour * 60 + start_minute
+        end_minutes = end_hour * 60 + end_minute
+        if start_minutes < end_minutes:
+            active = start_minutes <= current_minutes < end_minutes
+            end_date = local_now.date()
+        else:
+            active = current_minutes >= start_minutes or current_minutes < end_minutes
+            end_date = local_now.date()
+            if current_minutes >= start_minutes:
+                end_date = end_date + timedelta(days=1)
+        if not active:
+            return None
+        local_end = datetime.combine(
+            end_date,
+            clock_time(hour=end_hour, minute=end_minute),
+            tzinfo=tz,
+        )
+        return local_end.astimezone(timezone.utc)
 
     def is_enabled(self, *, user_id: int, channel: str) -> bool:
         normalized = str(channel or "").strip().lower()

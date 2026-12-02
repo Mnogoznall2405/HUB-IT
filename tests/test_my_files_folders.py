@@ -6,11 +6,21 @@ import pytest
 
 from backend.models.auth import User
 from backend.services.my_files_service import (
+    MyFilesGrantConsumedError,
     MyFilesNotFoundError,
     MyFilesService,
     MyFilesValidationError,
 )
 from backend.services.my_files_antivirus_service import SecurityScanResult
+from backend.services.secret_crypto_service import _build_fernet
+
+
+@pytest.fixture(autouse=True)
+def _configure_share_token_key(monkeypatch):
+    monkeypatch.setenv("MY_FILES_SHARE_TOKEN_KEY", "test-my-files-share-token-key")
+    _build_fernet.cache_clear()
+    yield
+    _build_fernet.cache_clear()
 
 
 @pytest.fixture(autouse=True)
@@ -365,9 +375,9 @@ def test_folder_archive_grant_builds_zip(tmp_path):
         assert sorted(archive.namelist()) == ["top.bin", "Внутренняя/nested.bin"]
     payload.path.unlink(missing_ok=True)
 
-    retry = service.consume_download_grant(token=grant["token"])
-    assert retry.file_name == "Внешняя.zip"
-    retry.path.unlink(missing_ok=True)
+    # LOW-03: grant сжигается при первом успешном выкупе.
+    with pytest.raises(MyFilesGrantConsumedError):
+        service.consume_download_grant(token=grant["token"])
 
 
 def test_folder_archive_stores_already_compressed_entries(tmp_path):

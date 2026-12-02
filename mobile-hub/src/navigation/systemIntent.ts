@@ -108,7 +108,8 @@ function portalPathFromNativeRoute(destination: string): string | null {
       return `/database${suffix ? `?${suffix}` : ''}`;
     }
     if (parsed.pathname === '/my-files' || parsed.pathname === '/(shell)/my-files') {
-      return '/my-files';
+      const expiring = parsed.searchParams.get('expiring');
+      return expiring === '1' || expiring === 'true' ? '/my-files?expiring=1' : '/my-files';
     }
     if (parsed.pathname === '/company-structure' || parsed.pathname === '/(shell)/company-structure') {
       const query = new URLSearchParams();

@@ -24,6 +24,11 @@ import {
   normalizeMyFilesRetention,
 } from './nativeMyFilesModel';
 import { getNativeMyFilesOfflineFile } from './nativeMyFilesOfflineStore';
+import {
+  createMyFileUploadProtocolError,
+  isMyFileUploadProtocolError,
+  isRetriableUploadError,
+} from './nativeMyFilesUploadErrors';
 
 const CACHE_DIRECTORY_NAME = 'hubit-my-files';
 const NATIVE_PREVIEW_MAX_BYTES = 64 * 1024 * 1024;
@@ -195,6 +200,7 @@ async function findResumableUploadSession(
   key: string,
   expectedSize: number,
   folderId: string | null | undefined,
+  retentionDays: number,
   signal?: AbortSignal,
 ): Promise<{ kind: 'session'; session: MyFileUploadSession } | { kind: 'completed'; record: MyFileRecord } | null> {
   const entry = (await readUploadResumeMap())[key];
@@ -202,7 +208,7 @@ async function findResumableUploadSession(
   if (!fileId || Date.now() - Number(entry?.savedAt || 0) > UPLOAD_RESUME_MAX_AGE_MS) return null;
   try {
     const session = await getMyFileUploadSession(fileId, signal);
-    if (session.file_size_bytes !== expectedSize) return null;
+    if (session.file_size_bytes !== expectedSize || session.retention_days !== retentionDays) return null;
     return { kind: 'session', session };
   } catch (error) {
     if (signal?.aborted) throw error;
@@ -211,7 +217,7 @@ async function findResumableUploadSession(
     // Only a proven list hit counts as a duplicate — a failed lookup must
     // propagate instead of silently falling back to a new upload session.
     const record = await findCompletedUploadRecord(fileId, folderId, signal);
-    return record ? { kind: 'completed', record } : null;
+    return record && record.retention_days === retentionDays ? { kind: 'completed', record } : null;
   }
 }
 
@@ -283,16 +289,6 @@ function waitForUploadRetry(delayMs: number, signal?: AbortSignal): Promise<void
     }, delayMs);
     signal?.addEventListener?.('abort', onAbort, { once: true });
   });
-}
-
-function isRetriableUploadError(error: unknown): boolean {
-  if (!error || typeof error !== 'object') return false;
-  const candidate = error as { name?: string; code?: string; response?: { status?: number } };
-  if (candidate.name === 'AbortError' || candidate.code === 'ERR_CANCELED') return false;
-  const status = Number(candidate.response?.status || 0);
-  if (!status) return true;
-  if (status === 408 || status === 425 || status === 429) return true;
-  return status >= 500;
 }
 
 function describeUploadFailure(error: unknown, aborted = false): string {
@@ -374,6 +370,7 @@ export async function uploadNativeMyFile(
     onProgress?: (progress: MyFileTransferProgress) => void;
   } = {},
 ): Promise<MyFileRecord> {
+  const selectedRetention = normalizeMyFilesRetention(retentionDays);
   assertNativeRuntime();
   const source = new File(picked.uri);
   const actualSize = Math.max(0, Number(source.size || picked.size || 0));
@@ -386,7 +383,7 @@ export async function uploadNativeMyFile(
   let fileId = '';
   emitUploadProgress(options.onProgress, 0, actualSize);
   try {
-    const resumable = await findResumableUploadSession(resumeKey, actualSize, options.folderId, signal);
+    const resumable = await findResumableUploadSession(resumeKey, actualSize, options.folderId, selectedRetention, signal);
     if (resumable?.kind === 'completed') {
       // The earlier complete response was lost but the server committed the
       // upload — return its record instead of uploading the file a second time.
@@ -397,17 +394,23 @@ export async function uploadNativeMyFile(
     const session = resumable?.session ?? await createUploadSessionWithCapacityRetry({
       fileName: safeName,
       fileSize: actualSize,
-      retentionDays: normalizeMyFilesRetention(retentionDays),
+      retentionDays: selectedRetention,
       mimeType,
       folderId: options.folderId || null,
       signal,
     });
-    fileId = session.file_id;
-    await saveUploadResume(resumeKey, fileId);
+    // Capture the reservation id before validating any echoed field. A
+    // protocol failure below must still be able to cancel this reservation;
+    // otherwise it occupies server quota until the backend TTL expires.
+    fileId = String(session.file_id || '').trim();
+    if (session.retention_days !== selectedRetention) {
+      throw createMyFileUploadProtocolError('Сервер не подтвердил выбранный срок хранения. Возможно, сервер устарел — обратитесь к администратору.');
+    }
+    if (fileId) await saveUploadResume(resumeKey, fileId);
     const chunkSizeBytes = Number(session.chunk_size_bytes || 0);
     let uploadedBytes = Math.max(0, Number(session.uploaded_bytes || 0));
     if (!fileId || !Number.isFinite(chunkSizeBytes) || chunkSizeBytes <= 0 || uploadedBytes > actualSize) {
-      throw new Error('Сервер вернул некорректную сессию загрузки');
+      throw createMyFileUploadProtocolError('Сервер вернул некорректную сессию загрузки');
     }
 
     emitUploadProgress(options.onProgress, uploadedBytes, actualSize);
@@ -432,7 +435,7 @@ export async function uploadNativeMyFile(
           });
           const nextUploadedBytes = Math.max(0, Number(result.uploaded_bytes || 0));
           if (nextUploadedBytes <= chunkOffset || nextUploadedBytes > actualSize) {
-            throw new Error('Сервер подтвердил некорректный объём загрузки');
+            throw createMyFileUploadProtocolError('Сервер подтвердил некорректный объём загрузки');
           }
           uploadedBytes = nextUploadedBytes;
           acknowledged = true;
@@ -440,6 +443,10 @@ export async function uploadNativeMyFile(
         } catch (error) {
           lastError = error;
           if (signal?.aborted) throw error;
+          // A malformed acknowledgement is a server-contract violation, not a
+          // transport failure: probing status and retrying the same chunk
+          // cannot repair it, and the outer cleanup must cancel the session.
+          if (isMyFileUploadProtocolError(error)) throw error;
           try {
             const status = await getMyFileUploadSession(fileId, signal);
             const recoveredBytes = Math.max(0, Number(status.uploaded_bytes || 0));

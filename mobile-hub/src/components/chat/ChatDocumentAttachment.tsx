@@ -48,7 +48,11 @@ export function formatChatFileSize(value?: number | null): string {
 
 function transferLabel(transfer?: ChatAttachmentTransfer | null): string {
   if (!transfer) return '';
-  if (transfer.status === 'failed') return transfer.action === 'upload' ? 'Не отправлено' : 'Ошибка загрузки';
+  if (transfer.status === 'failed') {
+    if (transfer.action === 'upload') return 'Не отправлено';
+    if (transfer.action === 'save') return 'Не сохранено';
+    return 'Ошибка загрузки';
+  }
   if (transfer.status === 'cancelled') return transfer.action === 'upload' ? 'Отправка отменена' : 'Загрузка отменена';
   if (transfer.action === 'upload') {
     if (transfer.progress == null || transfer.progress <= 0) return 'Отправка…';

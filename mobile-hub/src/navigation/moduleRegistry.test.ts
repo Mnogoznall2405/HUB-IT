@@ -39,6 +39,8 @@ describe('native-only route registry', () => {
       params: { taskMode: 'board', taskView: 'department' },
     });
     expect(routePathForPortalPath('/tasks?task_mode=board')).toBe('/tasks?task_mode=board');
+    expect(routePathForPortalPath('/my-files?expiring=1')).toBe('/my-files?expiring=1');
+    expect(routePathForPortalPath('/my-files?expiring=true')).toBe('/my-files?expiring=1');
     expect(hrefForPortalPath('/mail?compose=new')).toEqual({
       pathname: '/(shell)/mail/compose',
       params: { mode: 'new' },

@@ -4,7 +4,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Annotated
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator, StrictInt
 
 
 class MyFileResponse(BaseModel):
@@ -81,6 +81,21 @@ class MyFileBlankDocumentRequest(BaseModel):
     name: str | None = Field(default=None, max_length=255)
     folder_id: str | None = Field(default=None, max_length=64)
     library_id: str | None = Field(default=None, max_length=64)
+    # Conscious choice on the personal disk, exactly like an upload: the value is
+    # required there and validated against ALLOWED_RETENTION_DAYS by the service.
+    # Inside a library it is ignored — library documents are kept forever by policy.
+    # StrictInt matches the upload/retention contracts: lax JSON values
+    # (7.0, "7", true) must not be silently coerced into a retention decision.
+    retention_days: StrictInt | None = None
+
+    @model_validator(mode="after")
+    def _require_retention_on_personal_disk(self):
+        if not (self.library_id or "").strip() and self.retention_days is None:
+            raise ValueError(
+                "retention_days is required for a document on the personal disk "
+                "(one of 0, 1, 3, 7, 10 or 30; 0 keeps the document forever)"
+            )
+        return self
 
 
 class MyFileFolderCreateRequest(BaseModel):
@@ -143,7 +158,7 @@ class MyFileQuotaResponse(BaseModel):
 class MyFileUploadSessionCreateRequest(BaseModel):
     file_name: str = Field(min_length=1, max_length=512)
     file_size: int = Field(gt=0)
-    retention_days: int = 1
+    retention_days: StrictInt
     mime_type: str = Field(default="application/octet-stream", max_length=255)
     folder_id: str | None = Field(default=None, max_length=64)
     library_id: str | None = Field(default=None, max_length=64)
@@ -154,8 +169,27 @@ class MyFileUploadSessionResponse(BaseModel):
     chunk_size_bytes: int
     uploaded_bytes: int
     file_size_bytes: int
+    retention_days: int
     ranges: list[list[int]] = Field(default_factory=list)
     complete: bool = False
+
+
+class MyFileRetentionUpdateRequest(BaseModel):
+    file_ids: list[str] = Field(min_length=1, max_length=200)
+    retention_days: StrictInt
+
+
+class MyFileRetentionUpdateItem(BaseModel):
+    file_id: str
+    ok: bool = False
+    expires_at: str | None = None
+    retention_days: int | None = None
+    error: str = ''
+
+
+class MyFileRetentionUpdateResponse(BaseModel):
+    results: list[MyFileRetentionUpdateItem] = Field(default_factory=list)
+    updated: int = 0
 
 
 class MyFileShareResponse(BaseModel):

@@ -11,6 +11,7 @@ import HistoryRoundedIcon from '@mui/icons-material/HistoryRounded';
 import InfoOutlinedIcon from '@mui/icons-material/InfoOutlined';
 import LinkOutlinedIcon from '@mui/icons-material/LinkOutlined';
 import MoreHorizRoundedIcon from '@mui/icons-material/MoreHorizRounded';
+import MoreTimeRoundedIcon from '@mui/icons-material/MoreTimeRounded';
 import RestoreRoundedIcon from '@mui/icons-material/RestoreRounded';
 import OpenInNewRoundedIcon from '@mui/icons-material/OpenInNewRounded';
 import PictureAsPdfRoundedIcon from '@mui/icons-material/PictureAsPdfRounded';
@@ -109,6 +110,7 @@ export default function FileActionsContextMenu({
   onExportPdf,
   onSaveAll,
   onRename,
+  onExtendRetention,
   onMove,
   onCopyTo,
   onDelete,
@@ -236,6 +238,10 @@ export default function FileActionsContextMenu({
           ? <StarRoundedIcon fontSize="small" sx={{ color: 'warning.main' }} />
           : <StarOutlineRoundedIcon fontSize="small" />,
         isFavorite ? 'Убрать из избранного' : 'В избранное')
+      : null,
+    typeof onExtendRetention === 'function'
+      ? leaf('extend-retention', 'file-action-extend-retention', actionBusy, () => runDirectAction(onExtendRetention),
+        <MoreTimeRoundedIcon fontSize="small" />, 'Продлить срок…')
       : null,
     typeof onRename === 'function'
       ? leaf('rename', 'file-action-rename', actionBusy, () => runDirectAction(onRename),

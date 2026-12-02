@@ -58,12 +58,22 @@ describe('chatDirectoryAPI AI conversations and memory', () => {
   it('saves a chat attachment to My Files only through the explicit endpoint', async () => {
     apiClient.post.mockResolvedValue({ data: { id: 'my-file-1' } });
 
-    await chatDirectoryAPI.saveAttachmentToMyFiles('message/1', 'attachment/1');
+    await chatDirectoryAPI.saveAttachmentToMyFiles('message/1', 'attachment/1', 7);
 
     expect(apiClient.post).toHaveBeenCalledWith(
       '/chat/messages/message%2F1/attachments/attachment%2F1/save-to-my-files',
       null,
-      undefined,
+      { params: { retention_days: 7 } },
     );
+  });
+
+  it('rejects saving to My Files without an explicit retention period', async () => {
+    await expect(chatDirectoryAPI.saveAttachmentToMyFiles('message/1', 'attachment/1')).rejects.toThrow(
+      'explicit retentionDays',
+    );
+    await expect(chatDirectoryAPI.saveAttachmentToMyFiles('message/1', 'attachment/1', null)).rejects.toThrow(
+      'explicit retentionDays',
+    );
+    expect(apiClient.post).not.toHaveBeenCalled();
   });
 });

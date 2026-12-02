@@ -9,6 +9,21 @@ using Hub.Desktop.Native.Api;
 
 namespace Hub.Desktop.Native.ViewModels;
 
+/// <summary>Общая русская плюрализация: mod10/mod100, включая исключение 11–14.</summary>
+internal static class NativeRuPlural
+{
+    public static string Form(int count, string one, string few, string many)
+    {
+        var mod100 = Math.Abs(count) % 100;
+        var mod10 = mod100 % 10;
+        if (mod100 is >= 11 and <= 14) return many;
+        return mod10 == 1 ? one : mod10 is >= 2 and <= 4 ? few : many;
+    }
+
+    public static string Count(int count, string one, string few, string many) =>
+        count.ToString(CultureInfo.InvariantCulture) + " " + Form(count, one, few, many);
+}
+
 /// <summary>Локация в левой рейке «Моих файлов»: личный диск или общая папка (библиотека).</summary>
 public sealed class MyFilesLocationViewModel
 {
@@ -89,6 +104,10 @@ public sealed class MyFileEntryViewModel : ObservableObject
     public string ModifiedText { get; private init; } = string.Empty;
     /// <summary>Статус обработки для не-готовых файлов («Обрабатывается…»), у ready — пусто.</summary>
     public string StatusText { get; private init; } = string.Empty;
+    /// <summary>Остаток срока хранения в строке списка; у бессрочных файлов пусто.</summary>
+    public string ExpiryText { get; private init; } = string.Empty;
+    /// <summary>error|warning|neutral — цвет ExpiryText; пусто, когда срока нет.</summary>
+    public string ExpirySeverity { get; private init; } = string.Empty;
     /// <summary>Скачивание разрешено только у готовых файлов (backend: ready only).</summary>
     public bool CanOpen { get; private init; }
     /// <summary>Кнопка «Просмотр» — сервер отдаёт /preview/content и тип — image.</summary>
@@ -159,6 +178,7 @@ public sealed class MyFileEntryViewModel : ObservableObject
             : file.OriginalFileName.Trim();
         var status = (file.Status ?? string.Empty).Trim().ToLowerInvariant();
         var ready = status == "ready";
+        var (expiryText, expirySeverity) = FormatExpiry(file);
         return new MyFileEntryViewModel
         {
             Id = file.Id ?? string.Empty,
@@ -168,6 +188,8 @@ public sealed class MyFileEntryViewModel : ObservableObject
             SizeText = MyFilesViewModel.FormatSize(file.OriginalSizeBytes),
             ModifiedText = FormatDate(file.UpdatedAt ?? file.CreatedAt),
             StatusText = ready ? string.Empty : StatusLabel(status),
+            ExpiryText = expiryText,
+            ExpirySeverity = expirySeverity,
             CanOpen = ready && !forTrash,
             CanPreview = !forTrash
                 && file.PreviewAvailable
@@ -185,8 +207,43 @@ public sealed class MyFileEntryViewModel : ObservableObject
         _ => "Обрабатывается…",
     };
 
+    /// <summary>Текст и severity остатка срока: error ≤24ч, warning ≤3д, как web.</summary>
+    private static (string Text, string Severity) FormatExpiry(HubMyFileItem file)
+    {
+        if (file.RetentionDays <= 0 || file.ExpiresAt is not { } expiresAt)
+        {
+            return (string.Empty, string.Empty);
+        }
+
+        var now = DateTimeOffset.Now;
+        var remaining = expiresAt - now;
+        var severity = remaining <= TimeSpan.FromHours(24)
+            ? "error"
+            : remaining <= TimeSpan.FromDays(3) ? "warning" : "neutral";
+        if (remaining <= TimeSpan.Zero)
+        {
+            return ("срок истёк", severity);
+        }
+
+        string remainingText;
+        if (remaining < TimeSpan.FromHours(1))
+        {
+            remainingText = "меньше часа";
+        }
+        else if (remaining < TimeSpan.FromDays(1))
+        {
+            remainingText = ((int)remaining.TotalHours).ToString(CultureInfo.InvariantCulture) + " ч.";
+        }
+        else
+        {
+            remainingText = ((int)Math.Ceiling(remaining.TotalDays)).ToString(CultureInfo.InvariantCulture) + " дн.";
+        }
+
+        return ($"до {expiresAt.ToLocalTime().ToString("dd.MM.yyyy", CultureInfo.InvariantCulture)} · ещё {remainingText}", severity);
+    }
+
     /// <summary>Иконка по расширению — как в веб-списке «Моих файлов».</summary>
-    private static string FileIcon(string name)
+    internal static string FileIcon(string name)
     {
         var extension = Path.GetExtension(name)?.ToLowerInvariant() ?? string.Empty;
         return extension switch
@@ -227,16 +284,304 @@ public sealed class MyFileCrumbViewModel
 }
 
 /// <summary>Опция срока хранения загружаемого файла (RETENTION_OPTIONS веб-клиента).</summary>
-public sealed class MyFileRetentionOption
+public sealed class MyFileRetentionOption : ObservableObject
 {
+    private bool _isSelected;
+
     public MyFileRetentionOption(int days)
     {
         Days = days;
         Label = days == 0 ? "Навсегда" : $"{days.ToString(CultureInfo.InvariantCulture)} дн.";
+        FullLabel = MyFilesUploadDialogViewModel.FormatDaysRu(days);
     }
 
     public int Days { get; }
+    /// <summary>Компактная подпись («7 дн.») для узких мест.</summary>
     public string Label { get; }
+    /// <summary>Полная подпись («7 дней»/«Навсегда») сегмента и accessibility.</summary>
+    public string FullLabel { get; }
+    public bool IsSelected
+    {
+        get => _isSelected;
+        set => SetProperty(ref _isSelected, value);
+    }
+}
+
+/// <summary>Файл в staging-списке диалога загрузки.</summary>
+public sealed class MyFileUploadCandidateViewModel
+{
+    public MyFileUploadCandidateViewModel(string path, long sizeBytes)
+    {
+        var trimmed = (path ?? string.Empty).Trim();
+        Path = trimmed;
+        Name = System.IO.Path.GetFileName(trimmed);
+        if (Name.Length == 0) Name = "file.bin";
+        SizeBytes = Math.Max(0, sizeBytes);
+        SizeText = MyFilesViewModel.FormatSize(SizeBytes);
+        IconGlyph = MyFileEntryViewModel.FileIcon(Name);
+    }
+
+    public string Path { get; }
+    public string Name { get; }
+    public long SizeBytes { get; }
+    public string SizeText { get; }
+    public string IconGlyph { get; }
+}
+
+/// <summary>VM overlay-диалога загрузки: staging, обязательный срок, квота и подтверждение.</summary>
+public sealed class MyFilesUploadDialogViewModel : ObservableObject
+{
+    private readonly Func<IReadOnlyList<string>>? _addFilesPicker;
+    private readonly Func<string, long> _fileSizeProvider;
+    private readonly HashSet<string> _paths = new(StringComparer.OrdinalIgnoreCase);
+    private bool _isBusy;
+    private bool _syncingRetention;
+    private int? _retentionDays;
+    private string? _errorText;
+
+    public MyFilesUploadDialogViewModel(
+        IEnumerable<string> initialPaths,
+        bool isLibrary = false,
+        string? libraryName = null,
+        HubMyFileQuota? quota = null,
+        HubMyFileLibrary? library = null,
+        Func<IReadOnlyList<string>>? addFilesPicker = null,
+        Func<string, long>? fileSizeProvider = null)
+    {
+        IsLibrary = isLibrary;
+        _addFilesPicker = addFilesPicker;
+        _fileSizeProvider = fileSizeProvider ?? (path => new FileInfo(path).Length);
+        SubmitCommand = new NativeAsyncCommand(
+            (_, ct) => SubmitAsync(ct),
+            ex => ErrorText = TasksViewModel.DescribeError(ex),
+            _ => CanSubmit);
+        CloseCommand = new NativeRelayCommand(Close, () => !IsBusy);
+        AddFilesCommand = new NativeRelayCommand(AddFiles, () => CanAddFiles);
+        RemoveFileCommand = new NativeRelayCommand(RemoveFile);
+        RetentionOptions = [new(1), new(3), new(7), new(10), new(30), new(0)];
+        foreach (var option in RetentionOptions)
+        {
+            option.PropertyChanged += (_, args) =>
+            {
+                if (args.PropertyName != nameof(MyFileRetentionOption.IsSelected) || _syncingRetention) return;
+                if (option.IsSelected) RetentionDays = option.Days;
+                else if (RetentionDays == option.Days) RetentionDays = null;
+            };
+        }
+
+        Files.CollectionChanged += (_, _) =>
+        {
+            OnPropertyChanged(nameof(HasFiles));
+            OnPropertyChanged(nameof(SubmitText));
+            OnPropertyChanged(nameof(CanSubmit));
+            ((NativeAsyncCommand)SubmitCommand).RaiseCanExecuteChanged();
+        };
+        LibraryNoticeText = BuildLibraryNotice(isLibrary, libraryName, library);
+        (QuotaText, IsQuotaVisible) = BuildQuota(quota, library);
+        AddPaths(initialPaths);
+    }
+
+    public ObservableCollection<MyFileUploadCandidateViewModel> Files { get; } = [];
+    public IReadOnlyList<MyFileRetentionOption> RetentionOptions { get; }
+    public bool IsLibrary { get; }
+    public bool AreRetentionOptionsVisible => !IsLibrary;
+    public string LibraryNoticeText { get; }
+    public bool HasLibraryNotice => IsLibrary && LibraryNoticeText.Length > 0;
+    public string QuotaText { get; }
+    public bool IsQuotaVisible { get; }
+    public bool HasFiles => Files.Count > 0;
+
+    internal Func<int, IReadOnlyList<string>, CancellationToken, Task>? Confirmed;
+    internal Action? Closed;
+
+    public int? RetentionDays
+    {
+        get => _retentionDays;
+        set
+        {
+            if (value.HasValue && RetentionOptions.All(option => option.Days != value.Value))
+                throw new ArgumentOutOfRangeException(nameof(value));
+            if (!SetProperty(ref _retentionDays, value)) return;
+            SyncRetentionOptions();
+            OnPropertyChanged(nameof(ExpiryHintText));
+            OnPropertyChanged(nameof(HasExpiryHint));
+            OnPropertyChanged(nameof(IsExpiryHintError));
+            OnPropertyChanged(nameof(SubmitText));
+            OnPropertyChanged(nameof(CanSubmit));
+            ((NativeAsyncCommand)SubmitCommand).RaiseCanExecuteChanged();
+        }
+    }
+
+    public int? EffectiveRetentionDays => IsLibrary ? 0 : RetentionDays;
+    public bool CanSubmit => Files.Count > 0 && !IsBusy && (IsLibrary || RetentionDays.HasValue);
+    public bool CanAddFiles => _addFilesPicker is not null && !IsBusy;
+
+    public bool IsBusy
+    {
+        get => _isBusy;
+        private set
+        {
+            if (!SetProperty(ref _isBusy, value)) return;
+            OnPropertyChanged(nameof(CanSubmit));
+            OnPropertyChanged(nameof(CanAddFiles));
+            ((NativeAsyncCommand)SubmitCommand).RaiseCanExecuteChanged();
+            ((NativeRelayCommand)CloseCommand).RaiseCanExecuteChanged();
+            ((NativeRelayCommand)AddFilesCommand).RaiseCanExecuteChanged();
+        }
+    }
+
+    public string? ErrorText
+    {
+        get => _errorText;
+        private set
+        {
+            if (SetProperty(ref _errorText, value)) OnPropertyChanged(nameof(HasError));
+        }
+    }
+
+    public bool HasError => !string.IsNullOrEmpty(ErrorText);
+
+    public string ExpiryHintText
+    {
+        get
+        {
+            if (IsLibrary || RetentionDays is not { } days) return string.Empty;
+            if (days == 0)
+                return "Файлы не будут удаляться автоматически и занимают место в квоте.";
+            return $"Файлы будут удалены {DateTimeOffset.Now.AddDays(days).ToString("dd.MM.yyyy HH:mm", CultureInfo.InvariantCulture)}. Публичные ссылки перестанут работать.";
+        }
+    }
+
+    public bool HasExpiryHint => ExpiryHintText.Length > 0;
+    public bool IsExpiryHintError => !IsLibrary && RetentionDays == 1;
+
+    public string SubmitText
+    {
+        get
+        {
+            var effective = EffectiveRetentionDays;
+            if (effective is null) return "Загрузить";
+            var text = "Загрузить " + FormatCountRu(Files.Count);
+            return effective == 0
+                ? text + " навсегда"
+                : text + " на " + FormatDaysRu(effective.Value).ToLowerInvariant();
+        }
+    }
+
+    public ICommand SubmitCommand { get; }
+    public ICommand CloseCommand { get; }
+    public ICommand AddFilesCommand { get; }
+    public ICommand RemoveFileCommand { get; }
+
+    public static string FormatDaysRu(int days) => days == 0
+        ? "Навсегда"
+        : NativeRuPlural.Count(days, "день", "дня", "дней");
+
+    public static string FormatCountRu(int count) =>
+        NativeRuPlural.Count(count, "файл", "файла", "файлов");
+
+    public async Task<bool> SubmitAsync(CancellationToken cancellationToken = default)
+    {
+        if (!CanSubmit) return false;
+        var retentionDays = EffectiveRetentionDays ?? 0;
+        var paths = Files.Select(file => file.Path).ToArray();
+        var confirmed = Confirmed;
+        IsBusy = true;
+        ErrorText = null;
+        try
+        {
+            Closed?.Invoke();
+            if (confirmed is not null)
+            {
+                await confirmed(retentionDays, paths, cancellationToken);
+            }
+            return true;
+        }
+        finally
+        {
+            IsBusy = false;
+        }
+    }
+
+    private void Close()
+    {
+        if (!IsBusy) Closed?.Invoke();
+    }
+
+    private void AddFiles()
+    {
+        if (_addFilesPicker is null) return;
+        AddPaths(_addFilesPicker() ?? []);
+    }
+
+    private void AddPaths(IEnumerable<string>? paths)
+    {
+        foreach (var raw in paths ?? [])
+        {
+            var path = (raw ?? string.Empty).Trim();
+            if (path.Length == 0 || !_paths.Add(path)) continue;
+            long size = 0;
+            try { size = _fileSizeProvider(path); } catch { }
+            Files.Add(new MyFileUploadCandidateViewModel(path, size));
+        }
+    }
+
+    private void RemoveFile(object? parameter)
+    {
+        var candidate = parameter as MyFileUploadCandidateViewModel
+            ?? Files.FirstOrDefault(file => string.Equals(file.Path, parameter as string, StringComparison.OrdinalIgnoreCase));
+        if (candidate is null) return;
+        _paths.Remove(candidate.Path);
+        Files.Remove(candidate);
+    }
+
+    private void SyncRetentionOptions()
+    {
+        _syncingRetention = true;
+        try
+        {
+            foreach (var option in RetentionOptions) option.IsSelected = option.Days == RetentionDays;
+        }
+        finally
+        {
+            _syncingRetention = false;
+        }
+    }
+
+    private static string BuildLibraryNotice(bool isLibrary, string? libraryName, HubMyFileLibrary? library)
+    {
+        if (!isLibrary) return string.Empty;
+        var name = !string.IsNullOrWhiteSpace(libraryName) ? libraryName!.Trim()
+            : !string.IsNullOrWhiteSpace(library?.Name) ? library!.Name!.Trim() : "Общая папка";
+        var text = $"Файлы общей папки «{name}» хранятся бессрочно и занимают её лимит, а не ваш личный.";
+        return library is { QuotaBytes: > 0 } value
+            ? text + $" Лимит папки: {MyFilesViewModel.FormatSize(value.QuotaBytes)}."
+            : text;
+    }
+
+    private static (string Text, bool Visible) BuildQuota(HubMyFileQuota? quota, HubMyFileLibrary? library)
+    {
+        long limit;
+        long remaining;
+        if (library is not null)
+        {
+            limit = library.QuotaBytes;
+            if (limit <= 0) return (string.Empty, false);
+            remaining = Math.Max(0, limit - library.UsedBytes);
+        }
+        else if (quota is not null)
+        {
+            limit = quota.LimitBytes;
+            remaining = quota.RemainingBytes > 0 ? quota.RemainingBytes : Math.Max(0, limit - quota.UsedBytes);
+            if (limit <= 0 && remaining <= 0) return (string.Empty, false);
+        }
+        else
+        {
+            return (string.Empty, false);
+        }
+
+        return ($"Свободно {MyFilesViewModel.FormatSize(remaining)} из {MyFilesViewModel.FormatSize(limit)}", true);
+    }
 }
 
 /// <summary>
@@ -301,7 +646,7 @@ public sealed class MyFilesViewModel : ObservableObject
     private string _nameEditorConfirmText = "Сохранить";
     private string _nameEditorText = string.Empty;
     private MyFileEntryViewModel? _renameTarget;
-    private int _retentionDays = 1;
+    private MyFilesUploadDialogViewModel? _uploadDialog;
     private bool _isSharePanelOpen;
     private bool _isShareBusy;
     private string _shareTargetText = string.Empty;
@@ -320,6 +665,7 @@ public sealed class MyFilesViewModel : ObservableObject
     private bool _isPreviewLoading;
     private ImageSource? _previewImage;
     private string _previewTitle = string.Empty;
+    private CancellationTokenSource? _uploadCancellationSource;
 
     public MyFilesViewModel(IHubApiClient api)
     {
@@ -331,32 +677,36 @@ public sealed class MyFilesViewModel : ObservableObject
         SelectLocationCommand = new NativeAsyncCommand(
             (parameter, ct) => SelectLocationAsync(
                 parameter as MyFilesLocationViewModel ?? MyFilesLocationViewModel.Personal, ct),
-            ex => BannerErrorText = TasksViewModel.DescribeError(ex));
+            ex => BannerErrorText = TasksViewModel.DescribeError(ex),
+            _ => !IsUploading);
         OpenEntryCommand = new NativeAsyncCommand(
             (parameter, ct) => OpenEntryAsync(
                 parameter as MyFileEntryViewModel ?? SelectedItem, ct),
             ex => BannerErrorText = TasksViewModel.DescribeError(ex),
-            parameter => parameter is MyFileEntryViewModel { CanOpen: true }
-                || (parameter is null && SelectedItem is { CanOpen: true }));
+            parameter => !IsUploading
+                && (parameter is MyFileEntryViewModel { CanOpen: true }
+                    || (parameter is null && SelectedItem is { CanOpen: true })));
         GoUpCommand = new NativeAsyncCommand(
             (_, ct) => GoUpAsync(ct),
             ex => BannerErrorText = TasksViewModel.DescribeError(ex),
-            _ => CanGoUp);
+            _ => CanGoUp && !IsUploading);
         GoToCrumbCommand = new NativeAsyncCommand(
             (parameter, ct) => parameter is MyFileCrumbViewModel crumb
                 ? GoToFolderAsync(crumb.FolderId, ct)
                 : Task.CompletedTask,
-            ex => BannerErrorText = TasksViewModel.DescribeError(ex));
+            ex => BannerErrorText = TasksViewModel.DescribeError(ex),
+            _ => !IsUploading);
         DownloadEntryCommand = new NativeAsyncCommand(
             (parameter, ct) => DownloadFileAsync(
                 parameter as MyFileEntryViewModel ?? SelectedItem),
             ex => BannerErrorText = TasksViewModel.DescribeError(ex),
             parameter => (parameter as MyFileEntryViewModel ?? SelectedItem)
                 is { IsFolder: false, CanOpen: true });
-        UploadCommand = new NativeAsyncCommand(
-            (_, ct) => UploadAsync(ct),
+        BeginUploadCommand = new NativeAsyncCommand(
+            (_, ct) => BeginUploadAsync(ct),
             ex => BannerErrorText = TasksViewModel.DescribeError(ex),
-            _ => CanWrite && !IsUploading);
+            _ => CanWrite && !IsTrashView && !IsUploading);
+        UploadCommand = BeginUploadCommand;
         BeginNewFolderCommand = new NativeAsyncCommand(
             (_, ct) => BeginNewFolderAsync(ct),
             ex => BannerErrorText = TasksViewModel.DescribeError(ex),
@@ -378,18 +728,6 @@ public sealed class MyFilesViewModel : ObservableObject
             ex => BannerErrorText = TasksViewModel.DescribeError(ex),
             parameter => CanWrite && !IsUploading
                 && (parameter as MyFileEntryViewModel ?? SelectedItem) is not null);
-        SelectRetentionCommand = new NativeRelayCommand(
-            parameter =>
-            {
-                if (parameter is MyFileRetentionOption option)
-                {
-                    RetentionDays = option.Days;
-                }
-                else if (parameter is string text && int.TryParse(text, out var days))
-                {
-                    RetentionDays = days;
-                }
-            });
         BeginShareCommand = new NativeAsyncCommand(
             (parameter, ct) => OpenSharePanelAsync(
                 parameter as MyFileEntryViewModel ?? SelectedItem, ct),
@@ -756,24 +1094,20 @@ public sealed class MyFilesViewModel : ObservableObject
         }
     }
 
-    /// <summary>Срок хранения загружаемых файлов (только личный диск; у библиотек — своя квота).</summary>
-    public int RetentionDays
+    /// <summary>Новый VM диалога при каждом открытии; null — overlay закрыт.</summary>
+    public MyFilesUploadDialogViewModel? UploadDialog
     {
-        get => _retentionDays;
-        set
+        get => _uploadDialog;
+        private set
         {
-            if (SetProperty(ref _retentionDays, value))
+            if (SetProperty(ref _uploadDialog, value))
             {
-                OnPropertyChanged(nameof(RetentionLabel));
+                OnPropertyChanged(nameof(IsUploadDialogOpen));
             }
         }
     }
 
-    public string RetentionLabel =>
-        RetentionDays == 0 ? "Навсегда" : $"{RetentionDays.ToString(CultureInfo.InvariantCulture)} дн.";
-
-    public IReadOnlyList<MyFileRetentionOption> RetentionOptions { get; } =
-        [new(1), new(3), new(7), new(10), new(30), new(0)];
+    public bool IsUploadDialogOpen => UploadDialog is not null;
 
     // ---- Панель «Поделиться» (публичная ссылка) ----
 
@@ -843,13 +1177,15 @@ public sealed class MyFilesViewModel : ObservableObject
     public ICommand GoUpCommand { get; }
     public ICommand GoToCrumbCommand { get; }
     public ICommand DownloadEntryCommand { get; }
+    /// <summary>Открыть picker и staging-диалог загрузки (новый контракт UX).</summary>
+    public ICommand BeginUploadCommand { get; }
+    /// <summary>Совместимое имя команды загрузки для существующих потребителей.</summary>
     public ICommand UploadCommand { get; }
     public ICommand BeginNewFolderCommand { get; }
     public ICommand BeginRenameCommand { get; }
     public ICommand ConfirmNameEditorCommand { get; }
     public ICommand CancelNameEditorCommand { get; }
     public ICommand DeleteEntryCommand { get; }
-    public ICommand SelectRetentionCommand { get; }
     /// <summary>«Поделиться» на строке: открывает панель и получает ссылку (rotate=false).</summary>
     public ICommand BeginShareCommand { get; }
     /// <summary>Создать ссылку в пустой панели (после отзыва): rotate=false.</summary>
@@ -924,6 +1260,10 @@ public sealed class MyFilesViewModel : ObservableObject
     /// </summary>
     internal Func<string, Stream> OpenUploadStream { get; set; } = File.OpenRead;
 
+    /// <summary>Шов размера файла для staging-диалога (тесты подменяют без диска).</summary>
+    internal Func<string, long> FileSizeProvider { get; set; } =
+        path => new FileInfo(path).Length;
+
     // ---- Загрузка ----
 
     /// <summary>Локации + содержимое текущего места (ошибка — в баннер, как у соседних страниц).</summary>
@@ -947,6 +1287,10 @@ public sealed class MyFilesViewModel : ObservableObject
 
             await LoadQuotaSafelyAsync(cancellationToken);
             BannerErrorText = null;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
         }
         catch (Exception ex)
         {
@@ -1121,6 +1465,7 @@ public sealed class MyFilesViewModel : ObservableObject
     /// <summary>Сброс содержимого при выходе из сессии: назад к личному диску.</summary>
     public void Reset()
     {
+        CancelActiveUpload();
         Locations.Clear();
         Items.Clear();
         Breadcrumbs.Clear();
@@ -1131,7 +1476,13 @@ public sealed class MyFilesViewModel : ObservableObject
         BannerErrorText = null;
         UploadStatusText = null;
         IsLoading = false;
-        IsUploading = false;
+        if (_uploadCancellationSource is null)
+        {
+            // Активный batch сам снимет флаг в finally после cooperative cancellation;
+            // преждевременный false разрешил бы перекрывающуюся загрузку новой сессии.
+            IsUploading = false;
+        }
+
         _librariesLoaded = false;
         _downloadsInFlight.Clear();
         CloseNameEditor();
@@ -1143,12 +1494,25 @@ public sealed class MyFilesViewModel : ObservableObject
         SetQuota(null);
         CanManageLibraries = false;
         _libraryById.Clear();
-        RetentionDays = 1;
+        CloseUploadDialog();
         HeaderText = "Мои файлы";
         OnPropertyChanged(nameof(CanWrite));
         OnPropertyChanged(nameof(CanGoUp));
         OnPropertyChanged(nameof(SelectedLocation));
         RaiseCommandStates();
+    }
+
+    /// <summary>Logout/смена аккаунта cooperative-отменяют активный batch загрузки.</summary>
+    private void CancelActiveUpload()
+    {
+        try
+        {
+            _uploadCancellationSource?.Cancel();
+        }
+        catch (ObjectDisposedException)
+        {
+            // Гонка завершения upload-метода с Reset: ссылка уже снята или вот-вот будет disposed.
+        }
     }
 
     // ---- Навигация ----
@@ -1162,6 +1526,7 @@ public sealed class MyFilesViewModel : ObservableObject
         _selectedLocation = location;
         OnPropertyChanged(nameof(SelectedLocation));
         _currentLibraryId = location.LibraryId;
+        CloseUploadDialog();
         _currentFolderId = null;
         SelectedItem = null;
         ExitTrashView();
@@ -1312,48 +1677,166 @@ public sealed class MyFilesViewModel : ObservableObject
 
     // ---- Загрузка файлов (сессия → чанки → complete) ----
 
-    private async Task UploadAsync(CancellationToken cancellationToken)
+    private Task BeginUploadAsync(CancellationToken cancellationToken)
     {
-        if (FilePicker is null)
+        if (!CanWrite || IsTrashView || IsUploading || FilePicker is null)
         {
-            return;
+            return Task.CompletedTask;
         }
 
         var paths = FilePicker() ?? [];
         if (paths.Count == 0)
         {
+            // Отмена picker — диалог вообще не открывается, выбора срока ещё не было.
+            return Task.CompletedTask;
+        }
+
+        OpenUploadDialog(paths);
+        return Task.CompletedTask;
+    }
+
+    /// <summary>Каждое открытие создаёт новый VM: staging и выбор срока никогда не переиспользуются.</summary>
+    internal void OpenUploadDialog(IReadOnlyList<string> initialPaths)
+    {
+        var isLibrary = _currentLibraryId is not null;
+        HubMyFileLibrary? library = null;
+        if (_currentLibraryId is not null)
+        {
+            _libraryById.TryGetValue(_currentLibraryId, out library);
+        }
+
+        var dialog = new MyFilesUploadDialogViewModel(
+            initialPaths,
+            isLibrary,
+            isLibrary ? SelectedLocation?.Name : null,
+            isLibrary ? null : _quota,
+            library,
+            FilePicker,
+            FileSizeProvider);
+        dialog.Closed = () => CloseUploadDialog(dialog);
+        dialog.Confirmed = (days, paths, ct) => ConfirmUploadAsync(dialog, days, paths, ct);
+        UploadDialog = dialog;
+    }
+
+    private void CloseUploadDialog(MyFilesUploadDialogViewModel? expected = null)
+    {
+        if (expected is not null && !ReferenceEquals(UploadDialog, expected))
+        {
             return;
         }
 
+        UploadDialog = null;
+    }
+
+    private Task ConfirmUploadAsync(
+        MyFilesUploadDialogViewModel dialog,
+        int retentionDays,
+        IReadOnlyList<string> paths,
+        CancellationToken cancellationToken)
+    {
+        // Снимок цели делается до первого await и до закрытия диалога: batch больше
+        // не зависит от мутабельной навигации, даже если UX-блокировку обошли.
+        var target = (FolderId: _currentFolderId, LibraryId: _currentLibraryId);
+        CloseUploadDialog(dialog);
+        return UploadFilesAsync(paths, retentionDays, target, cancellationToken);
+    }
+
+    /// <summary>Per-file continuation: ошибка одного файла не отменяет остальные, сводка — в баннере.</summary>
+    private async Task UploadFilesAsync(
+        IReadOnlyList<string> paths,
+        int retentionDays,
+        (string? FolderId, string? LibraryId) target,
+        CancellationToken cancellationToken)
+    {
+        if (!CanWrite || IsTrashView || IsUploading || paths.Count == 0)
+        {
+            return;
+        }
+
+        var uploadCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        _uploadCancellationSource = uploadCancellation;
+        var cancellation = uploadCancellation.Token;
+        var failures = new List<string>();
+        var successfulUploads = 0;
+        var cancelled = false;
         IsUploading = true;
+        UploadStatusText = null;
         try
         {
             for (var index = 0; index < paths.Count; index++)
             {
+                cancellation.ThrowIfCancellationRequested();
                 var path = paths[index];
                 var label = Path.GetFileName(path.Trim());
                 UploadStatusText = paths.Count == 1
                     ? $"Загрузка «{label}»…"
                     : $"Загрузка «{label}» ({index + 1}/{paths.Count})…";
-                await UploadOneAsync(path, cancellationToken);
+                try
+                {
+                    await UploadOneAsync(path, retentionDays, target, cancellation);
+                    successfulUploads++;
+                }
+                catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
+                {
+                    throw;
+                }
+                catch (Exception ex)
+                {
+                    // Ошибки API — через локализованный DescribeError; локальные
+                    // (диск, hard-fail эха) уже несут осмысленный русский текст.
+                    var reason = ex is HubApiException
+                        ? TasksViewModel.DescribeError(ex)
+                        : ex.Message;
+                    failures.Add($"«{label}»: {reason}");
+                }
             }
 
-            UploadStatusText = null;
-            await LoadAsync(cancellationToken);
-            BannerErrorText = null;
+            if (target.LibraryId is not null && successfulUploads > 0)
+            {
+                // Квота библиотеки расходуется на сервере: следующий диалог обязан
+                // получить свежий объект, а не закэшированный до загрузки.
+                _librariesLoaded = false;
+            }
+
+            await LoadAsync(cancellation);
+            BannerErrorText = FormatUploadFailureSummary(failures);
         }
-        catch (Exception ex)
+        catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
         {
-            BannerErrorText = TasksViewModel.DescribeError(ex);
+            cancelled = true;
+            if (target.LibraryId is not null && successfulUploads > 0)
+            {
+                _librariesLoaded = false;
+            }
+
+            // Ошибки уже обработанных файлов остаются фактом, но незапущенные
+            // элементы batch не превращаются в фиктивную сводку ошибок.
+            BannerErrorText = FormatUploadFailureSummary(failures);
         }
         finally
         {
+            if (ReferenceEquals(_uploadCancellationSource, uploadCancellation))
+            {
+                _uploadCancellationSource = null;
+            }
+
+            uploadCancellation.Dispose();
             IsUploading = false;
-            UploadStatusText = null;
+            UploadStatusText = cancelled ? "Загрузка отменена" : null;
         }
     }
 
-    private async Task UploadOneAsync(string path, CancellationToken cancellationToken)
+    private static string? FormatUploadFailureSummary(IReadOnlyCollection<string> failures) =>
+        failures.Count == 0
+            ? null
+            : $"Не удалось загрузить {NativeRuPlural.Count(failures.Count, "файл", "файла", "файлов")}: "
+                + string.Join(" ", failures);
+
+    private async Task UploadOneAsync(
+        string path,
+        int retentionDays,
+        (string? FolderId, string? LibraryId) target,
+        CancellationToken cancellationToken)
     {
         var fileName = Path.GetFileName(path.Trim());
         if (string.IsNullOrEmpty(fileName))
@@ -1386,16 +1869,34 @@ public sealed class MyFilesViewModel : ObservableObject
             {
                 FileName = fileName,
                 FileSize = size,
-                RetentionDays = RetentionDays,
+                RetentionDays = retentionDays,
                 MimeType = GuessMimeType(fileName),
-                FolderId = _currentFolderId,
-                LibraryId = _currentLibraryId,
+                FolderId = target.FolderId,
+                LibraryId = target.LibraryId,
             },
             cancellationToken);
         var fileId = session.FileId;
         if (string.IsNullOrWhiteSpace(fileId))
         {
             throw new InvalidOperationException("Сервер вернул сессию загрузки без идентификатора.");
+        }
+
+        // Fail-closed: без подтверждённого эхом сервера срока чанки не уходят —
+        // иначе файл молча получил бы серверный дефолт вместо выбора пользователя.
+        if (session.RetentionDays != retentionDays)
+        {
+            try
+            {
+                await _api.CancelMyFileUploadSessionAsync(
+                    fileId, "Retention echo mismatch", CancellationToken.None);
+            }
+            catch
+            {
+                // best-effort
+            }
+
+            throw new InvalidOperationException(
+                "Сервер не подтвердил выбранный срок хранения. Обновите сервер и повторите загрузку.");
         }
 
         var chunkSize = session.ChunkSizeBytes > 0
@@ -1405,6 +1906,7 @@ public sealed class MyFilesViewModel : ObservableObject
         {
             foreach (var (offset, end) in BuildUploadTasks(session.Ranges, size, chunkSize))
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 var buffer = new byte[end - offset];
                 stream.Position = offset;
                 await ReadExactlyAsync(stream, buffer, cancellationToken);
@@ -2154,7 +2656,10 @@ public sealed class MyFilesViewModel : ObservableObject
 
     private void RaiseCommandStates()
     {
-        ((NativeAsyncCommand)UploadCommand).RaiseCanExecuteChanged();
+        ((NativeAsyncCommand)SelectLocationCommand).RaiseCanExecuteChanged();
+        ((NativeAsyncCommand)GoUpCommand).RaiseCanExecuteChanged();
+        ((NativeAsyncCommand)GoToCrumbCommand).RaiseCanExecuteChanged();
+        ((NativeAsyncCommand)BeginUploadCommand).RaiseCanExecuteChanged();
         ((NativeAsyncCommand)BeginNewFolderCommand).RaiseCanExecuteChanged();
         ((NativeAsyncCommand)BeginRenameCommand).RaiseCanExecuteChanged();
         ((NativeAsyncCommand)DeleteEntryCommand).RaiseCanExecuteChanged();
