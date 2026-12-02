@@ -41,7 +41,13 @@ public sealed record DocumentTableResult(
     // coordinate-space discriminator: pdf-points for vector tables, analysis-scale pixels
     // for OCR-structure output; null for non-pdf formats. PageNumber is 1-based when known
     string? CoordinateSpace = null,
-    int? PageNumber = null);
+    int? PageNumber = null,
+    // mean structure-block confidence for OCR tables: the consumer-visible uncertainty signal.
+    // null for vector tables (electronic text is exact) and non-pdf formats
+    double? Confidence = null,
+    // merged-cell spans that the flat string matrix cannot express: "row,col,rowSpan,colSpan"
+    // for every cell whose span exceeds 1x1. null when no merged cells exist
+    IReadOnlyList<string>? MergedCells = null);
 
 public sealed record ExtractTablesResult(
     string Path,

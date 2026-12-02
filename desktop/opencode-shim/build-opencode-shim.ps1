@@ -3,7 +3,8 @@ param(
     [string]$UpstreamRoot = "",
     [string]$DotnetExe = "C:\Project\dotnet-sdk\dotnet.exe",
     [switch]$SkipDependencyInstall,
-    [switch]$AllowDependencyScripts
+    [switch]$AllowDependencyScripts,
+    [string]$OcrPayloadRoot = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -232,6 +233,42 @@ function Publish-AgentToolsPayload() {
     return (Join-Path $targetDirectory "Hub.AgentTools.exe")
 }
 
+function Install-OcrRuntimePayload([string]$SourceRoot) {
+    if ([string]::IsNullOrWhiteSpace($SourceRoot)) { return @() }
+    if (-not (Test-Path -LiteralPath $SourceRoot -PathType Container)) { throw "OCR payload directory not found: $SourceRoot" }
+
+    $fullSource = [IO.Path]::GetFullPath((Resolve-Path -LiteralPath $SourceRoot).Path).TrimEnd([char[]]@([char]92, [char]47))
+    $fullRuntime = [IO.Path]::GetFullPath($runtimeRoot).TrimEnd([char[]]@([char]92, [char]47))
+    if ($fullSource.StartsWith($fullRuntime + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)) {
+        throw "OCR payload must be staged outside the runtime root: $fullSource"
+    }
+    Assert-RegularDirectory $fullSource
+    Assert-NoReparsePointsBelow $fullSource
+
+    $targetRoot = Join-Path $runtimeRoot "ocr"
+    New-Item -ItemType Directory -Force -Path $targetRoot | Out-Null
+    # The orchestrator stages this payload on the same volume inside artifacts/opencode/build.
+    # Moving avoids a transient second 460+ MiB copy of the model set; the staged input is a
+    # single-use build artifact and is rebuilt from verified sources on every orchestrator run.
+    foreach ($child in Get-ChildItem -LiteralPath $fullSource -Force) {
+        Move-Item -LiteralPath $child.FullName -Destination $targetRoot -Force
+    }
+    Assert-NoReparsePointsBelow $targetRoot
+
+    $files = @(Get-ChildItem -LiteralPath $targetRoot -File -Recurse -Force | Sort-Object FullName)
+    if ($files.Count -eq 0) { throw "OCR payload is empty: $fullSource" }
+    $entries = [System.Collections.Generic.List[object]]::new()
+    foreach ($file in $files) {
+        if ($file.Extension -eq ".pdb") { throw "OCR payload must not contain debug symbols: $($file.FullName)" }
+        $relativePath = Get-RuntimeRelativePath $file.FullName
+        if (-not $relativePath.StartsWith("ocr/", [StringComparison]::Ordinal)) {
+            throw "OCR payload escaped its runtime directory: $($file.FullName)"
+        }
+        $entries.Add([pscustomobject]@{ RelativePath = $relativePath; FilePath = $file.FullName; Required = $false })
+    }
+    return $entries.ToArray()
+}
+
 function Update-RuntimeManifestEntries([object[]]$Entries) {
     $json = Read-TextNormalizedLf $manifestPath
     foreach ($item in $Entries) {
@@ -273,7 +310,10 @@ if ([string]::IsNullOrWhiteSpace($UpstreamRoot)) {
 }
 $UpstreamRoot = (Resolve-Path -LiteralPath $UpstreamRoot).Path
 
-git -C $UpstreamRoot fetch --filter=blob:none origin $manifest.opencode.commit | Out-Host
+# GitHub does not always serve an arbitrary unadvertised SHA as a direct want.
+# Fetch the immutable version tag instead; the strict commit equality check below
+# still rejects any tag that does not resolve to the pinned commit.
+git -C $UpstreamRoot fetch --filter=blob:none origin ("refs/tags/v" + $manifest.opencode.version) | Out-Host
 $head = (git -C $UpstreamRoot rev-parse HEAD).Trim()
 if ($head -ne $manifest.opencode.commit) {
     git -C $UpstreamRoot checkout --detach $manifest.opencode.commit | Out-Host
@@ -389,13 +429,18 @@ New-Item -ItemType Directory -Force $ptyTarget | Out-Null
 [IO.File]::Copy((Join-Path $ptySource "package.json"), (Join-Path $ptyTarget "package.json"), $true)
 
 $agentToolsExe = Publish-AgentToolsPayload
+$ocrEntries = Install-OcrRuntimePayload $OcrPayloadRoot
 # pipe-shim.js is content-derived from the pinned upstream+patchset and therefore
 # stable for a fixed patchset/build tool, but its bytes still enter the same exact
-# runtime manifest as every other executable payload.
-Update-RuntimeManifestEntries @(
+# runtime manifest as every other executable payload. OCR files use the same exact
+# inventory: the orchestrator stages verified offline inputs, and every shipped byte
+# is hashed here before the strict whole-tree validation runs.
+$runtimeEntries = @(
     [pscustomobject]@{ RelativePath = "agent-tools/Hub.AgentTools.exe"; FilePath = $agentToolsExe; Required = $false },
     [pscustomobject]@{ RelativePath = "pipe-shim.js"; FilePath = (Join-Path $runtimeRoot "pipe-shim.js"); Required = $true }
 )
+$runtimeEntries += $ocrEntries
+Update-RuntimeManifestEntries $runtimeEntries
 
 Assert-RuntimeTree
 

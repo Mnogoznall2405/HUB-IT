@@ -1,5 +1,7 @@
 using System.Security.AccessControl;
+using System.Security.Cryptography;
 using System.Security.Principal;
+using System.Text;
 
 namespace Hub.AgentIsolation;
 
@@ -40,15 +42,24 @@ public sealed class AppContainerReadOnlyGrant : IDisposable
         AppContainerDirectorySecurity.ValidateNoReparsePoints(fullPath);
         var packageSid = new SecurityIdentifier(session.PackageSid);
         var grant = new AppContainerReadOnlyGrant(fullPath, packageSid);
+        var treeLock = AcquireTreeLock(fullPath);
         try
         {
-            grant.GrantTree();
-            grant.VerifyGranted();
+            try
+            {
+                grant.GrantTree();
+                grant.VerifyGranted();
+            }
+            catch
+            {
+                grant.RevokeAll();
+                throw;
+            }
         }
-        catch
+        finally
         {
-            grant.RevokeAll();
-            throw;
+            treeLock.ReleaseMutex();
+            treeLock.Dispose();
         }
 
         return grant;
@@ -209,6 +220,27 @@ public sealed class AppContainerReadOnlyGrant : IDisposable
             return;
         }
 
-        RevokeAll();
+        var treeLock = AcquireTreeLock(_root);
+        try
+        {
+            RevokeAll();
+        }
+        finally
+        {
+            treeLock.ReleaseMutex();
+            treeLock.Dispose();
+        }
+    }
+
+    // machine-wide (session-scope) serialization of the ACL read-modify-write cycle per
+    // canonical tree path: without it, concurrent invocations sharing the same models or
+    // tessdata tree overwrite each other's DACLs — lost grants fail closed, lost revokes
+    // leave permanent leftover ACEs. same naming pattern as the profile mutex
+    private static Mutex AcquireTreeLock(string canonicalPath)
+    {
+        var hash = Convert.ToHexString(SHA256.HashData(Encoding.ASCII.GetBytes(canonicalPath.ToUpperInvariant())))[..24];
+        var mutex = new Mutex(initiallyOwned: false, name: @"Local\HubIT.OC1.AclGrant." + hash);
+        mutex.WaitOne();
+        return mutex;
     }
 }

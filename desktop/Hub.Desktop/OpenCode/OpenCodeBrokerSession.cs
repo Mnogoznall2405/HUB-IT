@@ -120,6 +120,38 @@ public sealed class OpenCodeBrokerSession : IOpenCodeBrokerSession
             environment["XDG_CONFIG_HOME"] = Path.Combine(container.WorkspacePath, ".config");
             environment["XDG_DATA_HOME"] = Path.Combine(container.WorkspacePath, ".local", "share");
             environment["XDG_STATE_HOME"] = Path.Combine(container.WorkspacePath, ".local", "state");
+
+            // The kit carries the OCR payload under the same sealed, manifest-verified runtime root.
+            // Point the pinned document-MCP child at those bytes but do not enable OCR here: the
+            // existing HUB_DOCUMENTS_OCR_ENABLED host flag remains the explicit opt-in. Wordlists
+            // intentionally have no variable; the worker resolves ocr/wordlists from the models path.
+            var ocrRoot = Path.Combine(runtime.RootPath, "ocr");
+            var ocrWorker = Path.Combine(ocrRoot, "worker", "Hub.Documents.Worker.exe");
+            var ocrModels = Path.Combine(ocrRoot, "models", "ppocrv5-cyrillic");
+            var ocrStructureModels = Path.Combine(ocrRoot, "models", "structure");
+            var ocrTessdata = Path.Combine(ocrRoot, "tessdata-fast");
+            var ocrTessdataBest = Path.Combine(ocrRoot, "tessdata-best");
+            var ocrManifest = Path.Combine(ocrRoot, "MANIFEST.json");
+            if (File.Exists(ocrWorker)
+                && Directory.Exists(ocrModels)
+                && Directory.Exists(ocrStructureModels)
+                && Directory.Exists(ocrTessdata)
+                && Directory.Exists(ocrTessdataBest)
+                && File.Exists(ocrManifest))
+            {
+                environment["HUB_DOCUMENTS_OCR_WORKER"] = ocrWorker;
+                environment["HUB_DOCUMENTS_OCR_MODELS"] = ocrModels;
+                environment["HUB_DOCUMENTS_OCR_STRUCTURE_MODELS"] = ocrStructureModels;
+                environment["HUB_DOCUMENTS_OCR_TESSDATA"] = ocrTessdata;
+                environment["HUB_DOCUMENTS_OCR_TESSDATA_BEST"] = ocrTessdataBest;
+                environment["HUB_DOCUMENTS_OCR_MANIFEST"] = ocrManifest;
+                var ocrEnabled = System.Environment.GetEnvironmentVariable("HUB_DOCUMENTS_OCR_ENABLED");
+                if (!string.IsNullOrWhiteSpace(ocrEnabled))
+                {
+                    environment["HUB_DOCUMENTS_OCR_ENABLED"] = ocrEnabled;
+                }
+            }
+
             var allowlist = BaseInitEnvironmentAllowlist.ToList();
             var workingDirectory = Path.Combine(container.WorkspacePath, "project");
             Directory.CreateDirectory(workingDirectory);

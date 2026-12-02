@@ -466,13 +466,18 @@ public sealed partial class DocumentToolService
                         }
                         if (gridRows.Count == 0) continue;
                         var truncatedGrid = grid.Rows > maxRows || budgetCut;
+                        var mergedSpans = grid.Cells
+                            .Where(cell => (cell.RowSpan ?? 1) > 1 || (cell.ColSpan ?? 1) > 1)
+                            .Select(cell => $"{cell.Row},{cell.Col},{cell.RowSpan ?? 1},{cell.ColSpan ?? 1}")
+                            .ToList();
+                        IReadOnlyList<string>? mergedSpansOrNull = mergedSpans.Count > 0 ? mergedSpans : null;
                         tables.Add(new DocumentTableResult(
                             $"page {n} {grid.Extraction ?? "vector"}",
                             gridRows,
                             gridRows.Count,
                             truncatedGrid,
                             grid.XPdf, grid.YPdf, grid.WPdf, grid.HPdf,
-                            null, "pdf-points", n));
+                            null, "pdf-points", n, null, mergedSpansOrNull));
                     }
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException)
@@ -578,7 +583,7 @@ public sealed partial class DocumentToolService
                         rows.Count,
                         block.Rows.Count > maxRows || budgetCut,
                         block.X, block.Y, block.Width, block.Height, block.Order,
-                        "analysis-pixels", pageNumber));
+                        "analysis-pixels", pageNumber, block.Confidence));
                 }
             }
         }
