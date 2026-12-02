@@ -426,6 +426,23 @@ public sealed partial class OpenCodePipeBrokerProcessTests
             var sessionId = createdDocument.RootElement.GetProperty("data").GetProperty("id").GetString();
             Assert.False(string.IsNullOrWhiteSpace(sessionId));
 
+            // A completed turn does not imply the background MCP catalog is ready.
+            var catalogDeadline = DateTime.UtcNow.AddSeconds(30);
+            var docsConnected = false;
+            while (DateTime.UtcNow < catalogDeadline)
+            {
+                await using var catalog = await broker.StartApiRequestAsync(new OpenCodeApiRequestMetadata(
+                    "GET", "/api/mcp", [])).AsTask().WaitAsync(TimeSpan.FromSeconds(10));
+                Assert.Equal(200, (await catalog.ResponseStart.WaitAsync(TimeSpan.FromSeconds(10))).Status);
+                using var entries = JsonDocument.Parse(await ReadResponseBody(catalog));
+                docsConnected = entries.RootElement.GetProperty("data").EnumerateArray().Any(entry =>
+                    entry.GetProperty("name").GetString() == "docs"
+                    && entry.GetProperty("status").GetProperty("status").GetString() == "connected");
+                if (docsConnected) break;
+                await Task.Delay(200);
+            }
+            Assert.True(docsConnected, "The pinned docs MCP did not connect. stderr=" + harness.Pipes.GetErrorOutput());
+
             var promptBody = Encoding.UTF8.GetBytes("{\"text\":\"ping\"}");
             await using var promptStream = await broker.StartApiRequestAsync(new OpenCodeApiRequestMetadata(
                 "POST",
@@ -433,24 +450,6 @@ public sealed partial class OpenCodePipeBrokerProcessTests
                 [new KeyValuePair<string, string>("content-type", "application/json")],
                 promptBody)).AsTask().WaitAsync(TimeSpan.FromSeconds(10));
             _ = await ReadResponseBody(promptStream);
-            await llm.FirstChatRequest.Task.WaitAsync(TimeSpan.FromSeconds(20));
-            await using var firstWaitStream = await broker.StartApiRequestAsync(new OpenCodeApiRequestMetadata(
-                "POST",
-                $"/api/experimental/session/{sessionId}/wait",
-                [])).AsTask().WaitAsync(TimeSpan.FromSeconds(10));
-            _ = await ReadResponseBody(firstWaitStream);
-            Assert.Equal(204, (await firstWaitStream.ResponseStart).Status);
-
-            // The first turn can race the cold start of the self-contained .NET MCP child: OpenCode's
-            // startup grace is deliberately short, while connection setup continues in the background.
-            // A second turn is the stable observable point at which tools/list must already have reached
-            // the model catalog. This still exercises the real Bun→dotnet spawn inside the AppContainer.
-            await using var secondPromptStream = await broker.StartApiRequestAsync(new OpenCodeApiRequestMetadata(
-                "POST",
-                $"/api/session/{sessionId}/prompt",
-                [new KeyValuePair<string, string>("content-type", "application/json")],
-                promptBody)).AsTask().WaitAsync(TimeSpan.FromSeconds(10));
-            _ = await ReadResponseBody(secondPromptStream);
 
             var deadline = DateTime.UtcNow.AddSeconds(20);
             while ((!harness.Pipes.GetErrorOutput().Contains("mcp-spawn allow:", StringComparison.Ordinal)
@@ -481,6 +480,25 @@ public sealed partial class OpenCodePipeBrokerProcessTests
         }
     }
 
+    [Fact]
+    public async Task ShimRejectsSkillSourcesFromInitInsideAppContainer()
+    {
+        if (Environment.GetEnvironmentVariable("HUB_RUN_OPENCODE_SHIM_TESTS") != "1")
+        {
+            return;
+        }
+
+        using var harness = StartIsolatedShimHarness(OpenCodeShimTestArtifacts.Resolve());
+        using var handler = new OpenCodeEgressHttpMessageHandler();
+        var config = System.Text.Json.Nodes.JsonNode.Parse(CreateHubTestConfigJson(18742))!.AsObject();
+        config["skills"] = new System.Text.Json.Nodes.JsonArray(".");
+        await using var broker = harness.CreateBroker(new ExactUriEgressPolicy([]), handler, config.ToJsonString());
+        await Assert.ThrowsAsync<OpenCodePipeBrokerException>(
+            () => broker.StartAsync().WaitAsync(TimeSpan.FromSeconds(15)));
+        await harness.Pipes.ErrorDrainCompleted.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Contains("Init config cannot select skill sources", harness.Pipes.GetErrorOutput(), StringComparison.Ordinal);
+    }
+
     private static IsolatedShimHarness StartIsolatedShimHarness(
         OpenCodeShimArtifactSet artifacts,
         bool useProjectDirectory = false,
@@ -493,18 +511,7 @@ public sealed partial class OpenCodePipeBrokerProcessTests
         try
         {
             container = AppContainerSession.Create();
-            var staging = Path.Combine(fixture.Path, "runtime-source");
-            Directory.CreateDirectory(staging);
-            File.Copy(artifacts.BunExe, Path.Combine(staging, "bun.exe"));
-            File.Copy(artifacts.PipeShimJs, Path.Combine(staging, "pipe-shim.js"));
-            File.Copy(artifacts.PhotonWasm, Path.Combine(staging, Path.GetFileName(artifacts.PhotonWasm)));
-            var agentToolsDirectory = Path.Combine(staging, "agent-tools");
-            Directory.CreateDirectory(agentToolsDirectory);
-            File.Copy(artifacts.AgentToolsExe, Path.Combine(agentToolsDirectory, "Hub.AgentTools.exe"));
-
-            CopyDirectory(artifacts.PtyPackageDirectory, Path.Combine(staging, "node_modules", "@opencode", "pty-win32-x64"));
-
-            var runtime = container.SealRuntimeCopyReadExecute(staging);
+            var runtime = container.SealRuntimeCopyReadExecute(artifacts.RuntimeRoot);
             var executable = runtime.GetExecutable("bun.exe");
             var environment = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
             foreach (var variable in container.CreateBaseEnvironment())
@@ -628,18 +635,6 @@ public sealed partial class OpenCodePipeBrokerProcessTests
 
         await stream.Completion.WaitAsync(TimeSpan.FromSeconds(10));
         return body.ToArray();
-    }
-
-    private static void CopyDirectory(string source, string target)
-    {
-        Directory.CreateDirectory(target);
-        foreach (var file in Directory.EnumerateFiles(source, "*", SearchOption.AllDirectories))
-        {
-            var relative = Path.GetRelativePath(source, file);
-            var destination = Path.Combine(target, relative);
-            Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
-            File.Copy(file, destination, overwrite: true);
-        }
     }
 
     private readonly record struct ShimResourceUsage(long? PeakWorkingSetBytes, TimeSpan? UserCpuTime, TimeSpan? TotalCpuTime)

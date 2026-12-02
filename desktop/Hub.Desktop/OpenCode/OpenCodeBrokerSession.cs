@@ -112,8 +112,16 @@ public sealed class OpenCodeBrokerSession : IOpenCodeBrokerSession
         OpenCodePipeBroker? broker = null;
         HttpMessageHandler? handler = null;
         FileStream? runtimeLock = null;
+        string? persistentUserRoot = null;
         try
         {
+            if (effectiveOptions.PersistentDataRoot is not null)
+            {
+                persistentUserRoot = OpenCodePersistentStorage.PrepareUserRoot(effectiveOptions.PersistentDataRoot, binding);
+                // A contender must not touch the ACL while the active runtime holds this lock.
+                runtimeLock = OpenCodePersistentStorage.AcquireRuntimeLock(persistentUserRoot);
+            }
+
             container = AppContainerSession.Create();
             var runtime = container.SealRuntimeCopyReadExecute(artifacts.RuntimeRoot);
             var executable = runtime.GetExecutable("bun.exe");
@@ -131,15 +139,12 @@ public sealed class OpenCodeBrokerSession : IOpenCodeBrokerSession
             environment["XDG_STATE_HOME"] = Path.Combine(container.WorkspacePath, ".local", "state");
             var allowlist = BaseInitEnvironmentAllowlist.ToList();
             var workingDirectory = Path.Combine(container.WorkspacePath, "project");
-            string? persistentUserRoot = null;
-            if (effectiveOptions.PersistentDataRoot is not null)
+            if (persistentUserRoot is not null)
             {
                 // The permanent tree lives outside the disposable profile: the SQLite database and the
                 // OpenCode project workspace survive restarts and crash recovery through the stock WAL
                 // mechanics, and only this exact container SID receives a data grant.
-                persistentUserRoot = OpenCodePersistentStorage.PrepareUserRoot(effectiveOptions.PersistentDataRoot, binding);
                 OpenCodePersistentStorage.GrantContainerAccess(persistentUserRoot, container.PackageSid);
-                runtimeLock = OpenCodePersistentStorage.AcquireRuntimeLock(persistentUserRoot);
                 environment["XDG_DATA_HOME"] = Path.Combine(persistentUserRoot, "data");
                 workingDirectory = Path.Combine(persistentUserRoot, "project");
             }
@@ -323,4 +328,3 @@ public sealed class DefaultOpenCodeBrokerSessionFactory : IOpenCodeAssistantBrok
         return OpenCodeBrokerSession.Create(binding, artifacts, _options with { AssistantRuntime = assistantRuntime });
     }
 }
-

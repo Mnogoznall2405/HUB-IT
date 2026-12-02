@@ -15,10 +15,11 @@ public static class OpenCodePersistentStorage
     private const string DefaultRootFolderName = "OpenCode";
     private const string AppContainerSidPrefix = "S-1-15-2-";
 
-    public static string ResolveDataRoot()
+    public static string ResolveDataRoot(bool developmentEnabled)
     {
-        var overrideRoot = Environment.GetEnvironmentVariable(DataRootEnvironmentVariable);
-        if (!string.IsNullOrWhiteSpace(overrideRoot))
+        if (developmentEnabled
+            && Environment.GetEnvironmentVariable(DataRootEnvironmentVariable) is { } overrideRoot
+            && !string.IsNullOrWhiteSpace(overrideRoot))
         {
             return Path.GetFullPath(overrideRoot);
         }
@@ -40,7 +41,8 @@ public static class OpenCodePersistentStorage
         var key = string.Create(
             System.Globalization.CultureInfo.InvariantCulture,
             $"u{binding.HubUserId}.w{SanitizeSegment(binding.WindowsUsername)}");
-        var userRoot = Path.Combine(dataRoot, key);
+        var userRoot = Path.Combine(Path.GetFullPath(dataRoot), key);
+        ValidateStoragePaths(userRoot);
         Directory.CreateDirectory(Path.Combine(userRoot, "project"));
         Directory.CreateDirectory(Path.Combine(userRoot, "data"));
         return userRoot;
@@ -53,6 +55,7 @@ public static class OpenCodePersistentStorage
     /// </summary>
     public static void GrantContainerAccess(string userRoot, string packageSidString)
     {
+        ValidateStoragePaths(userRoot);
         var directory = new DirectoryInfo(userRoot);
         var acl = directory.GetAccessControl();
         var currentSid = new SecurityIdentifier(packageSidString);
@@ -103,6 +106,39 @@ public static class OpenCodePersistentStorage
             throw new InvalidOperationException(
                 "Another active HUB Assistant runtime already owns this user's persistent workspace.", exception);
         }
+    }
+
+    private static void ValidateStoragePaths(string userRoot)
+    {
+        // These checks reject existing redirects; they do not authenticate a tree owned by the Windows user.
+        for (var directory = new DirectoryInfo(userRoot); directory is not null; directory = directory.Parent)
+        {
+            RejectReparsePoint(directory.FullName);
+        }
+
+        RejectReparsePoint(Path.Combine(userRoot, "project"));
+        RejectReparsePoint(Path.Combine(userRoot, "runtime.lock"));
+        var data = Path.Combine(userRoot, "data");
+        RejectReparsePoint(data);
+        var databaseDirectory = Path.Combine(data, "opencode");
+        RejectReparsePoint(databaseDirectory);
+        foreach (var suffix in new[] { "", "-wal", "-shm", "-journal" })
+        {
+            RejectReparsePoint(Path.Combine(databaseDirectory, "opencode.sqlite" + suffix));
+        }
+    }
+
+    private static void RejectReparsePoint(string path)
+    {
+        try
+        {
+            if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
+            {
+                throw new InvalidOperationException("OpenCode persistent storage does not allow reparse points.");
+            }
+        }
+        catch (FileNotFoundException) { }
+        catch (DirectoryNotFoundException) { }
     }
 
     private static string SanitizeSegment(string value)

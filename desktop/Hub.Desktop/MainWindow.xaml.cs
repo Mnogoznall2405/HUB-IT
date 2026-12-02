@@ -1838,7 +1838,7 @@ public partial class MainWindow : Window, IDesktopHubWindow, IDesktopGlobalActio
             artifactProvider,
             new DefaultOpenCodeBrokerSessionFactory(new OpenCodeBrokerRuntimeOptions
             {
-                PersistentDataRoot = OpenCodePersistentStorage.ResolveDataRoot(),
+                PersistentDataRoot = OpenCodePersistentStorage.ResolveDataRoot(developmentEnabled),
             }),
             new StructuredOpenCodeUserBindingIssuer(),
             Environment.UserName);

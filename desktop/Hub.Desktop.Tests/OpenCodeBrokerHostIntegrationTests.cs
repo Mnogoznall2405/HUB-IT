@@ -1,7 +1,9 @@
+using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
 using System.Text;
 using System.Runtime.InteropServices;
+using System.Security.AccessControl;
 using System.Text.Json;
 using Hub.AgentIsolation;
 using Hub.Desktop.Interop;
@@ -298,6 +300,29 @@ public sealed class OpenCodeBrokerHostIntegrationTests
                 sessionId = createdJson.RootElement.GetProperty("data").GetProperty("id").GetString()!;
                 Assert.False(string.IsNullOrEmpty(sessionId));
 
+                var userRoot = new DirectoryInfo(Path.GetDirectoryName(workingDirectory)!);
+                var activeAcl = userRoot.GetAccessControl().GetSecurityDescriptorSddlForm(AccessControlSections.Access);
+                await using (var contender = CreatePersistentHost(artifactProvider, runtime, dataRoot))
+                {
+                    Assert.True(contender.TryValidateBindingEvidence(evidence, out var competingBinding, out _));
+                    Assert.False((await contender.BindAsync(competingBinding!, bindTimeout.Token)).IsSuccess);
+                    Assert.Equal(activeAcl, userRoot.GetAccessControl().GetSecurityDescriptorSddlForm(AccessControlSections.Access));
+                }
+
+                await using (var otherHubUser = CreatePersistentHost(artifactProvider, runtime, dataRoot))
+                {
+                    Assert.True(otherHubUser.TryValidateBindingEvidence(
+                        new OpenCodeUserBindingEvidence(9144, "opencode-other-hub-user", 7), out var otherBinding, out _));
+                    var otherResult = await otherHubUser.BindAsync(otherBinding!, bindTimeout.Token);
+                    Assert.True(otherResult.IsSuccess, $"Other HUB user bind failed: {otherResult.ErrorCode}");
+                    Assert.NotEqual(workingDirectory, otherResult.WorkingDirectory, StringComparer.OrdinalIgnoreCase);
+                    await using var otherList = StartValidatedRequest(
+                        otherHubUser, validationOptions, otherResult.WorkingDirectory!, "GET", "/api/session");
+                    Assert.Equal(200, (await otherList.ResponseStart.WaitAsync(TimeSpan.FromSeconds(10))).Status);
+                    using var otherSessions = JsonDocument.Parse(await ReadResponseBody(otherList));
+                    Assert.Empty(otherSessions.RootElement.GetProperty("data").EnumerateArray());
+                }
+
                 await first.CloseAsync();
                 Assert.True(Directory.Exists(workingDirectory), "The persistent workspace must survive CloseAsync: " + workingDirectory);
                 Assert.Equal(OpenCodeBrokerHostState.Unbound, first.State);
@@ -334,6 +359,46 @@ public sealed class OpenCodeBrokerHostIntegrationTests
         }
     }
 
+    [Theory]
+    [InlineData("data")]
+    [InlineData("project")]
+    public void PersistentStorageRejectsRedirectedWorkspaceComponents(string component)
+    {
+        var fixture = Directory.CreateTempSubdirectory("hub-opencode-path-");
+        try
+        {
+            var binding = new StructuredOpenCodeUserBindingIssuer().Issue(
+                new OpenCodeUserBindingEvidence(9143, "opencode-persist-test", 7), Environment.UserName);
+            var userRoot = OpenCodePersistentStorage.PrepareUserRoot(fixture.FullName, binding);
+            var directory = Path.Combine(userRoot, component);
+            var target = Path.Combine(fixture.FullName, "target");
+            Directory.Move(directory, target);
+            var startInfo = new ProcessStartInfo("cmd.exe", $"/c mklink /J \"{directory}\" \"{target}\"")
+            {
+                CreateNoWindow = true,
+                UseShellExecute = false,
+            };
+            using var process = Process.Start(startInfo)!;
+            Assert.True(process.WaitForExit(5000));
+            Assert.Equal(0, process.ExitCode);
+
+            try
+            {
+                var exception = Assert.Throws<InvalidOperationException>(
+                    () => OpenCodePersistentStorage.PrepareUserRoot(fixture.FullName, binding));
+                Assert.Contains("reparse points", exception.Message, StringComparison.Ordinal);
+            }
+            finally
+            {
+                Directory.Delete(directory);
+            }
+        }
+        finally
+        {
+            fixture.Delete(recursive: true);
+        }
+    }
+
     private static OpenCodeBrokerHost CreatePersistentHost(
         IOpenCodeRuntimeArtifactProvider artifactProvider,
         OpenCodeAssistantRuntime runtime,
@@ -352,8 +417,10 @@ public sealed class OpenCodeBrokerHostIntegrationTests
             Environment.UserName);
     }
 
-    [Fact]
-    public void SubstitutedShimIsRejectedAtArtifactResolutionBeforeAnySessionStarts()
+    [Theory]
+    [InlineData("pipe-shim.js")]
+    [InlineData("skills/hub-document-review.md")]
+    public void SubstitutedRuntimeFileIsRejectedBeforeAnySessionStarts(string relativePath)
     {
         if (!string.Equals(Environment.GetEnvironmentVariable("HUB_RUN_OPENCODE_SHIM_TESTS"), "1", StringComparison.Ordinal))
         {
@@ -381,22 +448,21 @@ public sealed class OpenCodeBrokerHostIntegrationTests
                 }
             }
 
-            // Simulate the incident: a stale shim substituted into an otherwise valid pinned tree.
             // The hardlink is deleted before writing so the original artifact bytes stay untouched.
             // The substitute matches the pinned size exactly, so only the SHA256 comparison can catch it.
-            var mirrorShim = Path.Combine(mirrorRuntime, "pipe-shim.js");
-            var pinnedSize = new FileInfo(realArtifacts.PipeShimJs).Length;
-            File.Delete(mirrorShim);
+            var mirrorFile = Path.Combine(mirrorRuntime, relativePath);
+            var pinnedSize = new FileInfo(mirrorFile).Length;
+            File.Delete(mirrorFile);
             var substitute = new byte[pinnedSize];
             Array.Fill(substitute, (byte)'x');
-            File.WriteAllBytes(mirrorShim, substitute);
+            File.WriteAllBytes(mirrorFile, substitute);
 
             var corruptedProvider = OpenCodeRuntimeArtifactProvider.ForDevelopmentOrTest(
                 mirrorRoot,
                 Path.Combine(FindRepositoryRoot(), "desktop", "opencode-shim", "artifact-manifest.json"));
             var exception = Assert.Throws<InvalidOperationException>(() => corruptedProvider.ResolveAndValidate());
             Assert.Contains("SHA256", exception.Message, StringComparison.Ordinal);
-            Assert.Contains("pipe-shim.js", exception.Message, StringComparison.Ordinal);
+            Assert.Contains(Path.GetFileName(relativePath), exception.Message, StringComparison.Ordinal);
         }
         finally
         {
