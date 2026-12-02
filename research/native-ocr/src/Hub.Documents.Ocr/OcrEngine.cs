@@ -485,9 +485,9 @@ public sealed class LiteOcrEngine : IDisposable
         ['А']='A',['В']='B',['Е']='E',['К']='K',['М']='M',['Н']='H',['О']='O',['Р']='P',['С']='C',['Т']='T',['Х']='X',['а']='a',['е']='e',['о']='o',['р']='p',['с']='c',['х']='x',['у']='y',['Ф']='F'
     };
 
-    private static string FixSerialHomoglyphs(string text)
+    internal static string FixSerialHomoglyphs(string text)
     {
-        return System.Text.RegularExpressions.Regex.Replace(text, @"[A-Za-zА-Яа-я0-9][A-Za-zА-Яа-я0-9\-/]{3,}", m =>
+        return System.Text.RegularExpressions.Regex.Replace(text, @"[A-Za-zА-Яа-я0-9№][A-Za-zА-Яа-я0-9\-/№]{3,}", m =>
         {
             var tok = m.Value;
             var chars = tok.ToCharArray();
@@ -496,25 +496,32 @@ public sealed class LiteOcrEngine : IDisposable
             while (i < chars.Length)
             {
                 // maximal run of uppercase-homoglyph/latin-uppercase letters, digits, -, /
-                if (!(char.IsDigit(chars[i]) || chars[i] == '-' || chars[i] == '/' ||
+                if (!(char.IsDigit(chars[i]) || chars[i] == '-' || chars[i] == '/' || chars[i] == '\u2116' ||
                       (char.IsLetter(chars[i]) && (chars[i] < 128 ? char.IsUpper(chars[i]) : HomoglyphUpperSet.Contains(chars[i])))))
                 { i++; continue; }
                 int start = i;
-                while (i < chars.Length && (char.IsDigit(chars[i]) || chars[i] == '-' || chars[i] == '/' ||
+                while (i < chars.Length && (char.IsDigit(chars[i]) || chars[i] == '-' || chars[i] == '/' || chars[i] == '\u2116' ||
                        (char.IsLetter(chars[i]) && (chars[i] < 128 ? char.IsUpper(chars[i]) : HomoglyphUpperSet.Contains(chars[i])))))
                     i++;
                 int len = i - start;
                 if (len < 4) continue;
-                bool hasDigit = false, hasLetter = false, hasCyrillic = false;
+                bool hasDigit = false, hasLetter = false, hasCyrillic = false, hasNumero = false;
                 for (int k = start; k < i; k++)
                 {
                     if (char.IsDigit(chars[k])) hasDigit = true;
+                    else if (chars[k] == '\u2116') hasNumero = true;
                     else if (char.IsLetter(chars[k])) { hasLetter = true; if (chars[k] >= 128) hasCyrillic = true; }
                 }
-                // restore only mixed letter+digit segments containing cyrillic homoglyphs
-                if (!hasDigit || !hasLetter || !hasCyrillic) continue;
+                // restore only mixed letter+digit segments containing cyrillic homoglyphs or
+                // an embedded numero sign (the cyrillic recognition model emits U+2116 for the
+                // Latin N glyph inside technical identifiers; legitimate numero usage is always
+                // a standalone token separated by whitespace, so embedded context is unambiguous)
+                if (!hasDigit || !hasLetter || !(hasCyrillic || hasNumero)) continue;
                 for (int k = start; k < i; k++)
-                    if (Homoglyphs.TryGetValue(chars[k], out var latin)) { chars[k] = latin; changed = true; }
+                {
+                    if (chars[k] == '\u2116') { chars[k] = 'N'; changed = true; }
+                    else if (Homoglyphs.TryGetValue(chars[k], out var latin)) { chars[k] = latin; changed = true; }
+                }
             }
             return changed ? new string(chars) : tok;
         });
