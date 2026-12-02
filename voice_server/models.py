@@ -34,7 +34,7 @@ class VoiceJob(Base):
     status = Column(String(16), nullable=False, default="queued")  # queued|processing|done|failed|cancelled
 
     # Meeting/file identity
-    base_filename = Column(String(512), nullable=True, index=True)
+    base_filename = Column(String(512), nullable=True)
     original_filename = Column(String(1024), nullable=True)
     stored_path = Column(Text, nullable=True)
     file_size = Column(BigInteger, nullable=True)
@@ -66,8 +66,10 @@ class VoiceJob(Base):
     )
 
     __table_args__ = (
+        Index("ix_voice_jobs_base_filename", "base_filename"),
         Index("ix_voice_jobs_status", "status"),
         Index("ix_voice_jobs_created_at", "created_at"),
+        Index("ix_voice_jobs_archive_at", "archive_at"),
         {"schema": VOICE_SCHEMA},
     )
 
@@ -99,7 +101,7 @@ class VoiceAssignmentStatus(Base):
     num = Column(String(16), nullable=False)  # display number at the time of marking
     item_key = Column(String(64), nullable=True)  # stable id (pipeline.assignment_key); NULL = legacy row
     task_id = Column(String(64), nullable=True)  # hub task created from this assignment
-    status = Column(String(16), nullable=False, default="pending")
+    status = Column(String(16), nullable=False, default="pending", server_default="pending")
     comment = Column(Text, nullable=True)
     marked_by = Column(String(256), nullable=True)
     created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
@@ -125,7 +127,7 @@ class VoiceLabelProject(Base):
     media_path = Column(Text, nullable=True)
     audio_path = Column(Text, nullable=True)  # browser-playable mp3 from the draft run
     duration = Column(Float, nullable=True)
-    status = Column(String(16), nullable=False, default="queued")  # queued|processing|ready|failed
+    status = Column(String(16), nullable=False, default="queued", server_default="queued")  # queued|processing|ready|failed
     job_id = Column(String(36), nullable=True)  # latest draft job
     aux_job_id = Column(String(36), nullable=True)  # latest variant/enroll job
     settings = Column(JSON, nullable=True)
@@ -133,7 +135,7 @@ class VoiceLabelProject(Base):
     auto_segments = Column(JSON, nullable=True)  # pyannote draft, kept for comparison
     segments = Column(JSON, nullable=True)  # current (human-corrected) labeling
     speakers = Column(JSON, nullable=True)  # {label: {name, user_id}}
-    version = Column(Integer, nullable=False, default=0)  # optimistic lock for saves
+    version = Column(Integer, nullable=False, default=0, server_default="0")  # optimistic lock for saves
     error = Column(Text, nullable=True)
 
     created_by = Column(String(256), nullable=True)
@@ -158,12 +160,12 @@ class VoiceGlossaryTerm(Base):
     id = Column(String(36), primary_key=True)
     term = Column(String(120), nullable=False)
     term_key = Column(String(120), nullable=False)  # нормализованный термин (нижний регистр, ё->е): уникален
-    kind = Column(String(16), nullable=False, default="other")  # abbr|object|org|doc|person|other
+    kind = Column(String(16), nullable=False, default="other", server_default="other")  # abbr|object|org|doc|person|other
     expansion = Column(Text, nullable=True)  # расшифровка (для аббревиатур и документов)
     aliases = Column(JSON, nullable=True)  # неверные написания (ошибки распознавания) -> заменяются на term
-    status = Column(String(16), nullable=False, default="candidate")  # candidate|confirmed|rejected
-    core = Column(Boolean, nullable=False, default=False)  # общий термин компании: всегда в ядре промпта
-    occurrences = Column(Integer, nullable=False, default=1)  # в скольких записях встретился как кандидат
+    status = Column(String(16), nullable=False, default="candidate", server_default="candidate")  # candidate|confirmed|rejected
+    core = Column(Boolean, nullable=False, default=False, server_default="false")  # общий термин компании: всегда в ядре промпта
+    occurrences = Column(Integer, nullable=False, default=1, server_default="1")  # в скольких записях встретился как кандидат
     first_base = Column(String(512), nullable=True)
     last_base = Column(String(512), nullable=True)
     evidence = Column(Text, nullable=True)

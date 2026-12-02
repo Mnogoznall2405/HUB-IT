@@ -15,20 +15,30 @@ depends_on = None
 
 
 def upgrade() -> None:
-    op.add_column(
-        "voice_jobs", sa.Column("archive_path", sa.Text(), nullable=True), schema="voice"
-    )
-    op.add_column(
-        "voice_jobs",
-        sa.Column("archive_at", sa.DateTime(timezone=True), nullable=True),
-        schema="voice",
-    )
-    op.create_index(
-        "ix_voice_jobs_archive_at", "voice_jobs", ["archive_at"], schema="voice"
-    )
+    inspector = sa.inspect(op.get_bind())
+    columns = {item["name"] for item in inspector.get_columns("voice_jobs", schema="voice")}
+    if "archive_path" not in columns:
+        op.add_column(
+            "voice_jobs", sa.Column("archive_path", sa.Text(), nullable=True), schema="voice"
+        )
+    if "archive_at" not in columns:
+        op.add_column(
+            "voice_jobs",
+            sa.Column("archive_at", sa.DateTime(timezone=True), nullable=True),
+            schema="voice",
+        )
+    inspector = sa.inspect(op.get_bind())
+    indexes = {str(item.get("name") or "") for item in inspector.get_indexes("voice_jobs", schema="voice")}
+    if "ix_voice_jobs_archive_at" not in indexes:
+        op.create_index(
+            "ix_voice_jobs_archive_at", "voice_jobs", ["archive_at"], schema="voice"
+        )
 
 
 def downgrade() -> None:
-    op.drop_index("ix_voice_jobs_archive_at", table_name="voice_jobs", schema="voice")
-    op.drop_column("voice_jobs", "archive_at", schema="voice")
-    op.drop_column("voice_jobs", "archive_path", schema="voice")
+    inspector = sa.inspect(op.get_bind())
+    columns = {item["name"] for item in inspector.get_columns("voice_jobs", schema="voice")}
+    if "archive_at" in columns:
+        op.drop_column("voice_jobs", "archive_at", schema="voice")
+    if "archive_path" in columns:
+        op.drop_column("voice_jobs", "archive_path", schema="voice")
