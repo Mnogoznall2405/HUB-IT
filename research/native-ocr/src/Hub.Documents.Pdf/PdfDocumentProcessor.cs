@@ -25,6 +25,10 @@ public sealed record PdfPipelineOptions
     public const int HardMaxPageTextChars = 100_000;
     public const int HardMaxTableCells = 10_000;
 
+    // explicit page selection (1-based). when set, exactly these pages are processed in
+    // document order — never silently truncated; selection size is still hard-capped by
+    // MaxPages. null means sequential processing up to MaxPages.
+    public IReadOnlySet<int>? SelectedPages { get; init; }
     public int Dpi { get; init; } = 200;
     public int MaxPages { get; init; } = HardMaxPages;
     public long MaxPdfBytes { get; init; } = HardMaxPdfBytes;
@@ -47,6 +51,7 @@ public sealed record PdfPipelineOptions
         ScanRegionCoverage = ScanRegionCoverage,
         MaxLinesPerPage = Math.Clamp(MaxLinesPerPage, 1, HardMaxLinesPerPage),
         MaxPageTextChars = Math.Clamp(MaxPageTextChars, 100, HardMaxPageTextChars),
+        SelectedPages = SelectedPages,
     };
 }
 
@@ -128,7 +133,25 @@ public sealed class PdfDocumentProcessor : IDisposable
         try
         {
             using var doc = PdfDocument.Open(pdfBytes);
-            foreach (var page in doc.GetPages().Take(_options.MaxPages))
+            IEnumerable<UglyToad.PdfPig.Content.Page> pagesToProcess;
+            if (_options.SelectedPages != null)
+            {
+                var wanted = _options.SelectedPages;
+                if (wanted.Count > _options.MaxPages)
+                    throw new InvalidDataException($"page selection of {wanted.Count} pages exceeds the {_options.MaxPages} page limit");
+                var available = new HashSet<int>();
+                foreach (var pg in doc.GetPages())
+                    available.Add(pg.Number);
+                var missingPages = wanted.Where(w => !available.Contains(w)).OrderBy(w => w).ToArray();
+                if (missingPages.Length > 0)
+                    throw new InvalidDataException($"requested pages do not exist in the document: {string.Join(",", missingPages)}");
+                pagesToProcess = doc.GetPages().Where(pg => wanted.Contains(pg.Number));
+            }
+            else
+            {
+                pagesToProcess = doc.GetPages().Take(_options.MaxPages);
+            }
+            foreach (var page in pagesToProcess)
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 try

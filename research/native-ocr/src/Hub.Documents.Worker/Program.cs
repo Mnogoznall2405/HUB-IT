@@ -47,6 +47,16 @@ internal static class Program
             var outPath = Required(args, "--out");
             var dpi = GetInt(args, "--dpi", 200);
             var maxPages = GetInt(args, "--maxpages", 500);
+            HashSet<int>? pageSelection = null;
+            try
+            {
+                pageSelection = ParsePageSelection(GetArg(args, "--pages"));
+            }
+            catch (ArgumentException ex)
+            {
+                Console.Error.WriteLine($"invalid --pages: {ex.Message}");
+                return 2;
+            }
             var wordlists = GetArg(args, "--wordlists");
             var manifest = GetArg(args, "--manifest");
 
@@ -128,9 +138,9 @@ internal static class Program
                         return 2;
                     }
                     return RunPdfStructured(pdfPath, structureModels, models, tessdata, tessdataBest, outPath,
-                        accurate: profile == "accurate", maxCellRuns, dpi, maxPages, cts.Token);
+                        accurate: profile == "accurate", maxCellRuns, dpi, maxPages, pageSelection, cts.Token);
                 }
-                return RunPdf(pdfPath, models, outPath, dpi, maxPages, cts.Token);
+                return RunPdf(pdfPath, models, outPath, dpi, maxPages, pageSelection, cts.Token);
             }
 
             // image path profile dispatch. fast/standard: LiteONNX full-page OCR (the V3 pipeline).
@@ -199,7 +209,7 @@ internal static class Program
     static int RunPdfStructured(
         string pdfPath, string structureModels, string ocrModels, string tessdata, string tessdataBest,
         string outPath, bool accurate, int maxCellRuns, int dpi, int maxPages,
-        CancellationToken cancellationToken)
+        HashSet<int>? pageSelection, CancellationToken cancellationToken)
     {
         var pdfBytes = File.ReadAllBytes(pdfPath);
         if (pdfBytes.Length > PdfPipelineOptions.HardMaxPdfBytes)
@@ -273,15 +283,29 @@ internal static class Program
             }
             using var analyzer = analyzerAccurate ?? new DocumentStructureAnalyzer(structureModels);
 
-            var tmpDir = Path.Combine(Path.GetTempPath(), "hubdocstruct-" + Guid.NewGuid().ToString("N"));
-            Directory.CreateDirectory(tmpDir);
-            try
             {
                 using var output = new StreamWriter(outPath, false, new UTF8Encoding(false));
                 using var doc = UglyToad.PdfPig.PdfDocument.Open(pdfBytes);
                 var pageCount = 0;
                 var failed = 0;
-                foreach (var page in doc.GetPages().Take(maxPages))
+                IEnumerable<UglyToad.PdfPig.Content.Page> pagesToProcess;
+                if (pageSelection != null)
+                {
+                    if (pageSelection.Count > maxPages)
+                        throw new InvalidDataException($"page selection exceeds the {maxPages} page limit");
+                    var available = new HashSet<int>();
+                    foreach (var pg in doc.GetPages())
+                        available.Add(pg.Number);
+                    var missingPages = pageSelection.Where(w => !available.Contains(w)).OrderBy(w => w).ToArray();
+                    if (missingPages.Length > 0)
+                        throw new InvalidDataException($"requested pages do not exist in the document: {string.Join(",", missingPages)}");
+                    pagesToProcess = doc.GetPages().Where(pg => pageSelection.Contains(pg.Number));
+                }
+                else
+                {
+                    pagesToProcess = doc.GetPages().Take(maxPages);
+                }
+                foreach (var page in pagesToProcess)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
                     pageCount++;
@@ -339,10 +363,6 @@ internal static class Program
                 Console.WriteLine($"done: pages={pageCount} total={totalPages} truncated={truncated} failed={failed} rowRuns={rowRunsUsed} escalations={rowEscalations} engineErrors={engineErrors.Count}");
                 return failed > 0 || truncated ? 5 : 0;
             }
-            finally
-            {
-                try { Directory.Delete(tmpDir, recursive: true); } catch { /* temp cleanup best-effort */ }
-            }
         }
         finally
         {
@@ -352,14 +372,14 @@ internal static class Program
         }
     }
 
-    private static int RunPdf(string pdfPath, string modelsDir, string outPath, int dpi, int maxPages, CancellationToken cancellationToken = default)
+    private static int RunPdf(string pdfPath, string modelsDir, string outPath, int dpi, int maxPages, HashSet<int>? pageSelection = null, CancellationToken cancellationToken = default)
     {
         var pdfBytes = File.ReadAllBytes(pdfPath);
         // lazy engine factory: pure electronic-text PDFs never load OCR models —
         // saves ~1-2 s cold start and 200+ MB RSS for the common corporate case
         using var processor = new PdfDocumentProcessor(
             () => new LiteOcrEngine(modelsDir, threads: 2, maxSide: 768),
-            new PdfPipelineOptions { Dpi = dpi, MaxPages = maxPages });
+            new PdfPipelineOptions { Dpi = dpi, MaxPages = maxPages, SelectedPages = pageSelection });
         var results = processor.Process(pdfBytes, cancellationToken);
 
         using var output = new StreamWriter(outPath, false, new UTF8Encoding(false));
@@ -618,7 +638,34 @@ internal static class Program
         return "";
     }
 
-    private static int GetInt(string[] args, string name, int def)
+        // parses '1-3,7' style ranges into a 1-based page set; invalid input is a hard usage
+    // error — silent partial selection is forbidden by contract
+    private static HashSet<int>? ParsePageSelection(string spec)
+    {
+        if (spec.Length == 0) return null;
+        if (spec.Length > 200)
+            throw new ArgumentException("page selection spec too long");
+        var result = new HashSet<int>();
+        foreach (var part in spec.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            var dash = part.IndexOf('-');
+            if (dash > 0)
+            {
+                if (!int.TryParse(part[..dash], out var from) || !int.TryParse(part[(dash + 1)..], out var to) || from < 1 || to < from || to - from > 500)
+                    throw new ArgumentException($"invalid page range: {part}");
+                for (var n = from; n <= to; n++) result.Add(n);
+            }
+            else
+            {
+                if (!int.TryParse(part, out var single) || single < 1 || single > 100000)
+                    throw new ArgumentException($"invalid page number: {part}");
+                result.Add(single);
+            }
+        }
+        return result.Count > 0 ? result : null;
+    }
+
+private static int GetInt(string[] args, string name, int def)
     {
         var v = GetArg(args, name);
         return int.TryParse(v, out var p) ? p : def;
