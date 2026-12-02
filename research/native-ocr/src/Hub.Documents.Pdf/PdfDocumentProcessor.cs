@@ -55,10 +55,39 @@ public sealed record PdfPipelineOptions
     };
 }
 
+// Shared pre-rasterization budget arithmetic. This is deliberately independent of a
+// rendered bitmap: callers must be able to reject a pixel bomb before PDFtoImage allocates
+// or decodes even one pixel.
+public static class PdfRenderLimits
+{
+    public static bool ExceedsBudget(
+        double pageWidthPt,
+        double pageHeightPt,
+        int dpi,
+        double maxRenderMegapixels,
+        out double pixelWidth,
+        out double pixelHeight)
+    {
+        pixelWidth = 0;
+        pixelHeight = 0;
+        if (!double.IsFinite(pageWidthPt) || !double.IsFinite(pageHeightPt) ||
+            pageWidthPt <= 0 || pageHeightPt <= 0)
+            return true;
+        double scale = dpi / 72.0;
+        pixelWidth = pageWidthPt * scale;
+        pixelHeight = pageHeightPt * scale;
+        double pixels = pixelWidth * pixelHeight;
+        return !double.IsFinite(pixels) ||
+               pixels > maxRenderMegapixels * 1_000_000 ||
+               pixels * 3 > 600_000_000;
+    }
+}
+
 public sealed class PdfPageLine
 {
     public string Text { get; set; } = "";       // corrected text (homoglyphs, spacing, respacing)
     public string RawText { get; set; } = "";    // raw recognizer output before post-processing
+    public double? Confidence { get; set; }      // recognizer confidence when the engine exposes it
     public double XPdf { get; set; }   // PDF points, bottom-left origin, user space (page rotation undone)
     public double YPdf { get; set; }
     public double WPdf { get; set; }
@@ -159,9 +188,10 @@ public sealed class PdfDocumentProcessor : IDisposable
                     results.Add(ProcessPage(page, pdfBytes, tmpDir));
                 }
                 catch (OperationCanceledException) { throw; }
-                catch (Exception ex)
+                catch (Exception ex) when (ex is not ModelIntegrityException)
                 {
                     // per-page isolation: record the failure explicitly, continue with other pages.
+                    // integrity failures are process-security failures and propagate instead.
                     // partial output is always marked — silent gaps are forbidden
                     results.Add(new PdfPageResult
                     {
@@ -244,10 +274,10 @@ public sealed class PdfDocumentProcessor : IDisposable
         }
         else
         {
-            // pixel-bomb guard before render
-            double scaleCheck = _options.Dpi / 72.0;
-            double pxW = page.Width * scaleCheck, pxH = page.Height * scaleCheck;
-            if (pxW * pxH > _options.MaxRenderMegapixels * 1_000_000 || pxW * pxH * 3 > 600_000_000)
+            // pixel-bomb guard before render: dimensions x DPI decide the allocation size;
+            // the renderer must never run first and be checked afterwards
+            if (PdfRenderLimits.ExceedsBudget(page.Width, page.Height, _options.Dpi,
+                    _options.MaxRenderMegapixels, out var pxW, out var pxH))
             {
                 warnings.Add($"page render skipped: {pxW:F0}x{pxH:F0}px exceeds pixel/memory limits");
                 result.Method = "skipped-pixel-limit";
@@ -298,6 +328,7 @@ public sealed class PdfDocumentProcessor : IDisposable
                 {
                     Text = l.Text,
                     RawText = l.RawText,
+                    Confidence = l.Confidence,
                     XPdf = Math.Round(ux, 2),
                     YPdf = Math.Round(uy, 2),
                     WPdf = Math.Round(uw, 2),

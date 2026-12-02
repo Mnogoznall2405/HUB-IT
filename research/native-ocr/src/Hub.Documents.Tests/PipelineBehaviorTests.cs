@@ -137,4 +137,26 @@ public class PipelineBehaviorTests
         Assert.Equal(100, w, 1);
         Assert.Equal(20, h, 1);
     }
+
+    [Fact]
+    public void HugeMediaBox_RejectedBeforeRasterization()
+    {
+        // 20_000 x 20_000 pt at 200 dpi would allocate billions of pixels. The blank page
+        // has no usable text layer, so any missing pre-render guard reaches rasterization;
+        // a null engine additionally proves OCR never starts.
+        using var doc = new PdfSharpCore.Pdf.PdfDocument();
+        var page = doc.AddPage();
+        page.MediaBox = new PdfSharpCore.Pdf.PdfRectangle(
+            new PdfSharpCore.Drawing.XPoint(0, 0),
+            new PdfSharpCore.Drawing.XPoint(20_000, 20_000));
+        using var ms = new MemoryStream();
+        doc.Save(ms);
+
+        var processor = new PdfDocumentProcessor((Hub.Documents.Ocr.LiteOcrEngine)null!,
+            new PdfPipelineOptions { Dpi = 200 });
+        var result = Assert.Single(processor.Process(ms.ToArray()));
+        Assert.Equal("skipped-pixel-limit", result.Method);
+        Assert.True(result.IsPartial);
+        Assert.Contains("exceeds pixel/memory limits", Assert.Single(result.Warnings));
+    }
 }
