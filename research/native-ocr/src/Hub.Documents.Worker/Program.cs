@@ -21,6 +21,35 @@ namespace Hub.Documents.Worker;
 //             4 processing failure, 5 partial results (some pages error/skipped).
 internal static class Program
 {
+        // cooperative output cap: the host parser hard-caps result bytes, but a cooperative worker
+        // stops emitting before the host ever sees overflow — lines are always completed whole
+        // (JSONL validity is preserved), the flag is checked per page and remaining pages are
+        // skipped with the document marked partial. Default sits below the host budget.
+        private sealed class CooperativeOutputBudget
+        {
+            private readonly long _limit;
+            public long Written;
+            public bool OverBudget;
+
+            public CooperativeOutputBudget(long limit) => _limit = limit;
+
+            public void Account(string line)
+            {
+                Written += System.Text.Encoding.UTF8.GetByteCount(line) + 1;
+                if (Written > _limit)
+                    OverBudget = true;
+            }
+        }
+
+        private const long DefaultOutputBudgetBytes = 7L * 1024 * 1024;
+
+        private static void WriteAccounted(StreamWriter output, CooperativeOutputBudget budget, string line)
+        {
+            // complete lines only: the line is written whole, then accounted — never truncate mid-JSON
+            output.WriteLine(line);
+            budget.Account(line);
+        }
+
     private const long HardMaxInputBytes = 100L * 1024 * 1024;
     // tesseract word confidence is normalized to 0-1 in the backend (TSV conf/100) — the
     // escalation floor must use the same scale. 0.60 measured: strips above it rarely improve
@@ -341,6 +370,7 @@ internal static class Program
 
             {
                 using var output = new StreamWriter(outPath, false, new UTF8Encoding(false));
+                var outputBudget = new CooperativeOutputBudget(DefaultOutputBudgetBytes);
                 using var doc = UglyToad.PdfPig.PdfDocument.Open(pdfBytes);
                 var pageCount = 0;
                 var failed = 0;
@@ -365,6 +395,13 @@ internal static class Program
                 foreach (var page in pagesToProcess)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
+                    if (outputBudget.OverBudget)
+                    {
+                        // cooperative stop: remaining pages are unprocessed — the document is partial
+                        partial++;
+                        Console.WriteLine("output budget reached: remaining pages skipped");
+                        break;
+                    }
                     pageCount++;
                     try
                     {
@@ -374,7 +411,7 @@ internal static class Program
                                 PdfPipelineOptions.HardMaxRenderMegapixels, out var pxW, out var pxH))
                         {
                             partial++;
-                            output.WriteLine(JsonSerializer.Serialize(new
+                            WriteAccounted(output, outputBudget, JsonSerializer.Serialize(new
                             {
                                 pdf = Path.GetFileName(pdfPath),
                                 page = page.Number,
@@ -394,7 +431,7 @@ internal static class Program
                             pngBytes = ms.ToArray();
                         }
                         var analyzed = analyzer.AnalyzeAsync(pngBytes, cancellationToken).GetAwaiter().GetResult();
-                        output.WriteLine(JsonSerializer.Serialize(new
+                        WriteAccounted(output, outputBudget, JsonSerializer.Serialize(new
                         {
                             pdf = Path.GetFileName(pdfPath),
                             page = page.Number,
@@ -423,7 +460,7 @@ internal static class Program
                     catch (Exception ex)
                     {
                         failed++;
-                        output.WriteLine(JsonSerializer.Serialize(new
+                        WriteAccounted(output, outputBudget, JsonSerializer.Serialize(new
                         {
                             pdf = Path.GetFileName(pdfPath),
                             page = page.Number,
@@ -459,9 +496,17 @@ internal static class Program
         var results = processor.Process(pdfBytes, cancellationToken);
 
         using var output = new StreamWriter(outPath, false, new UTF8Encoding(false));
+        var outputBudget = new CooperativeOutputBudget(DefaultOutputBudgetBytes);
+        var resultsDropped = 0;
         foreach (var r in results)
         {
-            output.WriteLine(JsonSerializer.Serialize(new
+            if (outputBudget.OverBudget)
+            {
+                resultsDropped++;
+                Console.WriteLine("output budget reached: remaining results skipped");
+                break;
+            }
+            WriteAccounted(output, outputBudget, JsonSerializer.Serialize(new
             {
                 pdf = Path.GetFileName(pdfPath),
                 page = r.Page,
@@ -492,7 +537,7 @@ internal static class Program
         int failed = results.Count(r => r.Method == "error");
         int partial = results.Count(r => r.IsPartial && r.Method != "error");
         Console.WriteLine($"done: pages={results.Count} failed={failed} partial={partial}");
-        return failed > 0 || partial > 0 ? 5 : 0;
+        return failed > 0 || partial > 0 || resultsDropped > 0 ? 5 : 0;
     }
 
     private static int RunImage(string imagePath, LiteOcrEngine engine, string outPath)
