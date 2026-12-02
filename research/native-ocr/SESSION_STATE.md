@@ -30,6 +30,13 @@ numeric-shape +10/-0; cell-rerecognition-tesseract-fallback 0/-34 (удалён 
 Важно: crop numeric-override разрушал пустые ячейки артефактами границ ("|") — cell-crop pass
 удалён полностью, LiteONNX более не загружается в accurate image path (экономия 200+ MB).
 
+**Память (P1/P3, измерено на accurate image page, реальный worker exe):** peak RSS 603 MB,
+wall 20.1s — после удаления LiteONNX из accurate path. Бюджет Accurate 1500 MB выполнен с запасом
+2.5x; даже в бюджет Standard (800) укладывается. Историческая регрессия 1613 MB закрыта.
+Известный эксплуатационный факт: пути с кириллицей (cache в профиле пользователя) корректно
+fail-closed при запуске через PowerShell native-args — не дефект продукта, но требует
+внимания при интеграции.
+
 **Ключевой факт честной методологии:** upstream 0.777 в worker pipeline ниже исторического 0.909
 из V4.4 harness — контексты несопоставимы, поэтому контроль измерен в том же pipeline через
 reverse-provenance. Выводы делаются только внутри однородного сравнения.
