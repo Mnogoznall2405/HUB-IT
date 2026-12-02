@@ -1,5 +1,37 @@
 # SESSION_STATE
 
+## 2026-12-03 — V5.2/V6: интеграция реализована, PR #118 создан
+
+**Обязательный результат выполнен: зависимый PR #118 (feat/native-ocr-hub-integration → research/native-ocr-windows).**
+
+- read_pages обслуживает PDF через bounded pipeline; гейт снят ТОЛЬКО для read_pages —
+  read_document hardening неизменен (подтверждено тестами)
+- OCR fallback сканов: офлайн worker одним batched subprocess, --pages выбор, timeout/cancel
+  убивают дерево процессов, stdin закрыт, лимиты stderr/output
+- feature flag HUB_DOCUMENTS_OCR_ENABLED выключен по умолчанию — при выключенном поведение
+  идентично hardened slice, процесс не запускается никогда
+- 62/62 AgentTools тестов, включая 4 новых boundary-теста с реальными запусками процессов
+- worker --pages 1-3,7 для обоих PDF-путей; out-of-range — жёсткая ошибка, не тихое усечение
+
+**Критический дефект, найденный верификацией:** PdfPipelineOptions.Clamped() пересоздавал record
+без SelectedPages — выбор страниц молча терялся. Поймано только потому, что позитивная проверка
+--pages 2 была выполнена до коммита: pages=2 вместо 1. Урок: verification-проверки контракта
+важнее статического чтения кода.
+
+**A1 CI fix:** ImageInputValidator вынесен — тесты границы модельно-независимы, без skip,
+62/62 локально. Отставание от base (4 коммита) устранено merge.
+
+**Честно не закрыто (приоритет для следующей итерации):**
+- B3: запуск worker через Hub.AgentIsolation (AppContainer/Job Object) — спроектировано,
+  не подключено; текущий запуск — bounded subprocess без токен-изоляции
+- Позитивный OCR-merge путь end-to-end через service+real worker — parsing/cascade верифицированы
+  по частям; полная цепочка не собрана одним прогоном
+- A2: unicode/кириллические пути — известная PowerShell-проблема кодировки не в продукте,
+  но валидных тестов нет; полный manifest-набор для всех backend не доведён до enforcement
+- A3: vector tables PdfPig в worker — не начато; token-level serial scoring — не начато
+- B4 offline distribution bundle, B5 полная UI-цепочка — не начаты
+
+
 ## 2026-12-03 — V5.1 Hardening: измеренные результаты
 
 **P0 review defects — исправлены и покрыты тестами (60/60 проходят):**
