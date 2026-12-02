@@ -365,10 +365,77 @@ if ((Test-Path $stampPath) -and ([System.IO.File]::ReadAllText($stampPath).Trim(
     Write-Host "Patchset stamp matches; skipping patch application."
 }
 
+function Reset-PatchChainTargets([array]$Patches, [string]$TreeRoot) {
+    # Scoped recovery for a dirty build clone: restore exactly the upstream files the
+    # chain modifies and delete exactly the files the chain creates. Nothing else in the
+    # tree is touched; if the tree still refuses the first patch afterwards, the build
+    # stops instead of silently continuing in a mixed state.
+    $chainCreated = @{}
+    $entries = @()
+    foreach ($entry in $Patches) {
+        $lines = [System.IO.File]::ReadAllText($entry.Path).Split("`n")
+        for ($i = 0; $i -lt $lines.Length; $i++) {
+            $m = [regex]::Match($lines[$i], '^diff --git a/(.+) b/(.+)$')
+            if (-not $m.Success) { continue }
+            $target = $m.Groups[2].Value
+            if ($target.Contains('..') -or $target.StartsWith('/') -or $target.Contains(':') -or $target.Contains([char]0)) {
+                throw "Patch chain contains an unsafe target path: $target"
+            }
+            $isNewFile = $false
+            for ($j = $i + 1; $j -lt $lines.Length -and -not $lines[$j].StartsWith('diff --git'); $j++) {
+                if ($lines[$j].StartsWith('new file mode')) { $isNewFile = $true; break }
+            }
+            if ($isNewFile) { $chainCreated[$target] = $true }
+            $entries += ,([pscustomobject]@{ Target = $target; IsNewFile = $isNewFile })
+        }
+    }
+    $handled = @{}
+    foreach ($item in $entries) {
+        if ($handled.ContainsKey($item.Target)) { continue }
+        $handled[$item.Target] = $true
+        $absolute = Join-Path $TreeRoot ($item.Target -replace '/', '\')
+        if ($chainCreated.ContainsKey($item.Target)) {
+            # Files the chain creates never exist in upstream HEAD: later patches only
+            # modify them, so deleting the artifact once resets every patch touching it.
+            if (Test-Path -LiteralPath $absolute) { Remove-Item -LiteralPath $absolute -Force }
+        }
+        else {
+            $previousPreference = $ErrorActionPreference
+            try {
+                $ErrorActionPreference = 'Continue'
+                git -C $TreeRoot checkout HEAD -- $item.Target 2>$null | Out-Null
+                $restored = $LASTEXITCODE -eq 0
+            }
+            finally {
+                $ErrorActionPreference = $previousPreference
+            }
+            if (-not $restored) { throw "Failed to restore upstream file '$($item.Target)' before re-applying the patch chain" }
+        }
+    }
+}
+
+function Test-PatchApplicable([string]$TreeRoot, [string]$PatchPath) {
+    # git apply --check writes diagnostics to stderr on an expected failure, and Windows
+    # PowerShell turns any native stderr into a terminating error under
+    # $ErrorActionPreference='Stop' even when redirected. The exit code is the only
+    # signal needed here, so stderr is detached through cmd instead.
+    # Windows PowerShell turns native stderr into a terminating error under
+    # $ErrorActionPreference='Stop' even when redirected, so the preference is relaxed
+    # inside this function scope; only the exit code matters here.
+    $ErrorActionPreference = 'Continue'
+    git -C $TreeRoot apply --check $PatchPath 2>$null | Out-Null
+    return $LASTEXITCODE -eq 0
+}
+
 if (-not $skipPatching) {
-    git -C $UpstreamRoot apply --check $normalizedPatches[0].Path 2>$null | Out-Null
-    if ($LASTEXITCODE -ne 0) {
-        throw "Upstream checkout is in a mixed patch state: it neither carries a valid patchset stamp nor accepts the first patch. Pass a pristine checkout with -UpstreamRoot."
+    $firstPatchApplicable = Test-PatchApplicable $UpstreamRoot $normalizedPatches[0].Path
+    if (-not $firstPatchApplicable) {
+        Reset-PatchChainTargets $normalizedPatches $UpstreamRoot
+        Remove-Item -LiteralPath $stampPath -Force -ErrorAction SilentlyContinue
+        $firstPatchApplicable = Test-PatchApplicable $UpstreamRoot $normalizedPatches[0].Path
+        if (-not $firstPatchApplicable) {
+            throw "Upstream checkout is in a mixed patch state: it neither carries a valid patchset stamp nor accepts the first patch even after resetting the chain targets. Pass a pristine checkout with -UpstreamRoot."
+        }
     }
 
     foreach ($entry in $normalizedPatches) {

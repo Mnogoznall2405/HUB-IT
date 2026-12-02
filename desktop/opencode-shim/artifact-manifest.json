@@ -19,8 +19,8 @@
     {
       "path": "upstream-patches/v2.4.2/0001-add-protocol-v2-pipe-shim.patch",
       "appliesTo": "packages/server/src/pipe-shim.ts",
-      "sha256": "20BBDFFCDDA6B8D3EB593EEAB1A56DB355FE6022C00B72B5A533F5BF5267AF55",
-      "sizeBytes": 49596
+      "sha256": "F03940BDD38EE0D53CD6C44A393F310E3F381D4A332825913C1B52F4C54BD31F",
+      "sizeBytes": 49683
     },
     {
       "path": "upstream-patches/v2.4.2/0002-restricted-mcp-spawner.patch",
@@ -71,8 +71,8 @@
     },
     {
       "path": "pipe-shim.js",
-      "sha256": "55A1B2B1F962033220ACE270361BD004432D0D0B61BA30E1756CFA81934BF76A",
-      "sizeBytes": 19523498
+      "sha256": "AC1BA0BE31320E5E5D9D22B5CD41B271C9172639C8E7BC676018AE8B529878E6",
+      "sizeBytes": 19523574
     },
     {
       "path": "photon_rs_bg-bq08arze.wasm",

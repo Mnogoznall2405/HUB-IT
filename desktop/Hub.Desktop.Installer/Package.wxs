@@ -12,6 +12,8 @@
   <?define MainExecutableComponentGuid = "8F7A84E1-F19E-4FB6-AD70-71A171348C75" ?>
   <?define StartMenuComponentGuid = "ECE2ED14-7E5D-44A5-8B47-92FD2A5FAE21" ?>
   <?define DesktopShortcutComponentGuid = "A55CE901-0138-4E91-950F-AFB89AF40E4D" ?>
+  <?define OpenCodeDataFolderName = "OpenCode Diagnostic" ?>
+  <?define OpenCodeDataComponentGuid = "1C6F0B8D-9974-4EBA-9D41-F5D665989CC3" ?>
 <?else?>
   <?define ProductName = "HUB Desktop" ?>
   <?define ProductDescription = "Windows-клиент корпоративного портала HUB" ?>
@@ -23,6 +25,8 @@
   <?define MainExecutableComponentGuid = "BA7E279C-9E40-47D6-9FE7-2BDBD9FCAB4A" ?>
   <?define StartMenuComponentGuid = "E3B4A7F8-5C9D-4E1B-8F2A-3D6E7C0B9A5F" ?>
   <?define DesktopShortcutComponentGuid = "A7C9E2B1-4D3F-4A6B-9E2C-1F5D8B0E7A3C" ?>
+  <?define OpenCodeDataFolderName = "OpenCode" ?>
+  <?define OpenCodeDataComponentGuid = "613696E6-DF5E-4CB9-AB33-55A63A7892C7" ?>
 <?endif?>
 
   <Package Name="$(ProductName)"
@@ -73,6 +77,22 @@
     <StandardDirectory Id="ProgramMenuFolder">
       <Directory Id="ProgramMenuDirectory" Name="HUB-IT" />
     </StandardDirectory>
+
+    <StandardDirectory Id="CommonAppDataFolder">
+      <Directory Id="HubDataParent" Name="HUB-IT">
+        <Directory Id="OpenCodeDataRoot" Name="$(OpenCodeDataFolderName)" />
+      </Directory>
+    </StandardDirectory>
+
+    <!-- Machine-managed data root survives uninstall. Grant dialog-specific access separately. -->
+    <Component Id="OpenCodeDataDirectory"
+               Directory="OpenCodeDataRoot"
+               Guid="$(OpenCodeDataComponentGuid)"
+               Permanent="yes">
+      <CreateFolder>
+        <PermissionEx Id="OpenCodeDataRootAcl" Sddl="O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;;0x000004;;;BU)(A;OICIIO;FA;;;CO)" />
+      </CreateFolder>
+    </Component>
 
 <?if $(InstallerFlavor) = "Diagnostic" ?>
     <ComponentGroup Id="ApplicationFiles" Directory="INSTALLFOLDER">
@@ -234,6 +254,7 @@
              Description="$(ProductDescription)">
       <ComponentGroupRef Id="ApplicationFiles" />
       <ComponentRef Id="MainExecutable" />
+      <ComponentRef Id="OpenCodeDataDirectory" />
 <?if $(InstallerFlavor) = "Diagnostic" ?>
       <ComponentRef Id="DiagnosticRuntimePolicy" />
 <?endif?>
