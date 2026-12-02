@@ -435,7 +435,10 @@ internal static class Program
             Func<byte[], CellRecognitionResult>? recognizer = null;
             if (accurate)
             {
-                lite = new LiteOcrEngine(ocrModels, threads: 2, maxSide: 1650);
+                // measured on the full corpus (V5.1 P1): isolated-cell crop re-recognition
+                // produced 0 correct and 34 destroyed cells — empty cells gain border artifacts
+                // like "|" and numeric overrides lack row context. the lite engine (200+ MB)
+                // is no longer loaded here at all; corrections come from row-level strips only.
                 if (tessdata.Length > 0 && Directory.Exists(tessdata))
                     tess = new TesseractOcrBackend(tessdata);
                 recognizer = png =>
@@ -537,7 +540,7 @@ internal static class Program
 
             using var analyzer = new DocumentStructureAnalyzer(structureModels)
             {
-                CellRecognizer = recognizer,
+                CellRecognizer = null, // crop pass disabled by measurement — see above
                 RowRecognizers = rowCascade != null ? new RowStripRecognizer[] { rowCascade } : null
             };
 
