@@ -571,3 +571,98 @@ Contachment-relevant stock facts (packages/core/src/filesystem.ts):
 - FileSystem.write is NOT confined even in stock upstream ("clients can stage files in
   the environment's temp directory") - write containment must come from ACL/permission
   layers, not the filesystem service.
+
+## 2026-12-02 Session checkpoint: Model B validated, committed, pushed to PR #116
+
+Commits pushed (branch feat/oc-opencode-desktop-integration):
+- 9b6269d0 agent-tools: bounded PDF + text extraction
+- ae8d17ef assistant: max reasoning effort for DeepSeek V4.1 Flash
+- 19bb6e88 opencode: Model B composition + question/profile restoration + build hardening
+- d4f941d9 isolation: empirical ACL containment proof
+
+Validated state:
+- 5/5 real AppContainer process tests (HUB_RUN_OPENCODE_SHIM_TESTS=1) incl. pinned MCP catalog
+- 30/30 relay validation + runtime profile tests
+- 1/1 containment probe: junction-preplant worst case, private data unreachable, writes confined
+- Disk recovered to ~12.7 GB free; prune-build-workspaces.py exists and works
+
+CONTINUATION PLAN (next session, in order):
+1. WebView2/Desktop live E2E of restored tools: Read/Edit/Write/Grep/Glob/Question/
+   General/Explore/subagents with real DeepSeek - the tools are proven at process level
+   but not yet end-to-end through the GUI bridge.
+2. Hook prune-build-workspaces.py into the kit build orchestrator (script exists,
+   integration pending); consider moving shim-harness scripts into a tracked location
+   (currently artifacts/ is gitignored - bisect-driver.py, fix-patch-counts.py,
+   update-runtime-hashes.py are NOT in the repo).
+3. Build automation completion: canonical patch generation workflow (never hand-edit
+   patch files; regenerate from a scratch diff); hash control is already enforced.
+4. Skills investigation: project-level .opencode/skills loading with the new driver
+   (home intentionally unresolved - user-level skills stay out by design).
+5. Snapshots/Automations remain disabled - separate decisions, need git spawn mediation.
+6. Full Model A vs Model B comparison table in the capability review.
+7. World-readable object exposure inside AppContainer: probe recorded but not captured
+   in test output; rerun with visible logging if the security review needs it.
+
+Diagnostic tooling worth keeping: bisect-driver.py factorial harness pattern -
+edit generated pipe-shim.ts, bundle-only rebuild (bun tools/build-pipe-shim.ts),
+update-runtime-hashes.py, single-test dotnet run. ~4 min per experiment vs 15+ naive.
+
+## 2026-12-02 Live E2E operational procedure (Model B acceptance)
+
+Chain (all in artifacts/shim-harness):
+1. Backend must run at 127.0.0.2:15176 with assistant gateway + real DeepSeek keys
+   (it was already up this session - verify with any 200/404 response, not connection error).
+2. node start-desktop.js - spawns HUB.Desktop.exe (PerfBench build) detached with
+   isolated roots under C:\Project\opencode-artifacts\v3-e2e-fc81eeaa\live,
+   CDP port 19246, HUB_OPENCODE_ARTIFACT_ROOT pointing at artifacts/opencode.
+   Exits 0 when CDP answers. Perf login: oc-live-user / qa-fixed-test-secret-18.
+3. State json for harnesses: {"cdp":"http://127.0.0.1:19246","frontend":"http://127.0.0.2:15176/","backend":"http://127.0.0.2:15176"}
+4. node office-v3-live.js <state.json> - Playwright CDP observes top-frame WebView2,
+   records opencode.request/response/SSE into window.officeQa, drives scenarios.
+   Evidence written to artifacts/shim-harness/evidence.
+5. restart-desktop.ps1 exists for teardown/restart; office-v3-memory.ps1 captures RAM.
+
+CRITICAL: the Desktop runtime consumes artifacts/opencode/runtime - the Model B
+canonical build (full driver, no home, win32 rules). Rebuilds require Desktop restart.
+
+## 2026-12-02 Live E2E in-progress state (continuation-critical)
+
+DONE:
+- artifacts/shim-harness/modelb-acceptance.js written: 8 real user scenarios
+  (write-read, edit, glob, grep-probe, question+answer, subagent-explore,
+  negative-shell, negative-outside) with SSE tool-invocation observer injected
+  into top WebView2 frame. Input: artifacts/shim-harness/live-state.json (created,
+  cdp 19246, backend 127.0.0.2:15176). Run: node artifacts/shim-harness/modelb-acceptance.js artifacts/shim-harness/live-state.json [comma-scenario-ids]
+  Evidence output: artifacts/shim-harness/evidence/modelb-acceptance.json
+- Stale Desktop killed; PerfBench rebuild launched in background (shell 332f85,
+  log artifacts/shim-harness/desktop-perfbench-build.log). After build: node
+  artifacts/shim-harness/start-desktop.js then the acceptance script.
+
+OPEN QUESTION - real DeepSeek wiring: 127.0.0.2:15176 serves frontend but answers
+404 on /api/v1/assistant/* - it is NOT the assistant QA backend. Prior QA used
+start-office-v3-stream-qa.py which imports C:\Project\opencode-artifacts\v3-qa\start_qa_env.py
+and substitutes a SYNTHETIC OpenAI stream (controllable: OFFICE-QA-QUESTION mode exists,
+drives tool calls deterministically). For real DeepSeek the QA backend must start with
+the real assistant gateway + corporate keys; investigate how start_qa_env.py assembles
+the backend and whether it supports real provider mode. The synthetic path is still
+valuable for deterministic tool-driver scenarios (question/subagent orchestration),
+but the user asked for real DeepSeek acceptance - check WEB-itinvent/backend
+assistant_gateway config env names and .env for the DeepSeek-compatible endpoint.
+
+## 2026-12-02 Live smoke progress (context handoff)
+
+CHAIN ALIVE: real Desktop login (Acceptance user), /ai-agent renders opencode-gui
+iframe (/opencode-gui/new-session), composer = contenteditable div placeholder
+"Промпт" INSIDE the opencode-gui frame, send button aria-label "Отправить".
+modelb-acceptance.js fixed for frame targeting (fix-acceptance-frames.py) - prompt
+sent successfully through real WebView2.
+
+FIRST RESULT: write-read scenario completed in ~2min but tools[] EMPTY - either
+model did not invoke tools or SSE observer misses events or backend lacks working
+LLM gateway (api/v1/assistant/* answered 404 on this 15176 instance!). NEXT STEP:
+open the assistant page manually via probe and READ the actual visible reply text -
+did the model respond at all? Then verify: (a) whether SSE /api/event frames reach
+window.modelBQa.events, (b) what backend serves LLM for this chain, (c) whether
+shim validation passed inside Desktop (check desktop-perf.jsonl in the live dir).
+
+KEY UNRESOLVED WIRING: which backend+keys the live chain must use for real DeepSeek.
