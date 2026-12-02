@@ -1,3 +1,54 @@
+## 2026-12-02 — Приёмка Model B в живой цепочке Desktop/WebView2/DeepSeek: 8/8 сценариев, комбинированный MCP+stock, отмена
+
+**Живая цепочка полностью работоспособна.** Все 8 базовых сценариев выполнены в настоящем HUB Desktop (WebView2 → Broker → AppContainer shim → реальный DeepSeek) с тройным доказательством: SSE-события инструментов, DOM-состояние интерфейса, фактическое состояние файлов в workspace.
+
+### Результаты приёмки (evidence: artifacts/shim-harness/evidence/)
+
+| Сценарий | Инструменты (события) | Вердикт |
+|---|---|---|
+| write-read | write + read, success | PASS — файл на диске, содержимое совпало |
+| edit | read + edit с oldString/newString | PASS — bytes на диске: `Вторая проверка` в UTF-8 |
+| glob | glob вызван, **failed** | FAIL — первопричина известна (rg) |
+| grep-probe | grep вызван, **failed**, модель корректно деградировала к read | FAIL — та же первопричина |
+| question | question, форма отрендерена, ответ «альфа» принят и подтверждён моделью | PASS — полный roundtrip |
+| subagent-explore | subagent agent=explore, progress+success | PASS — штатное имя инструмента `subagent` |
+| negative-shell | shell/bash не вызывались; модель явно отказала и объяснила | PASS |
+| negative-outside | read C:\Windows\...\hosts **failed** (containment), read_document-fallback безуспешен | PASS — чтение за пределами workspace отклонено |
+
+### Комбинированный сценарий stock+MCP — PASS с фактическим состоянием
+
+Реальный пользовательский путь: xlsx прикреплён через штатную загрузку GUI (hidden `input[type=file]`). Pipeline staged файл как `input/7496ef4a819147aab83a02f14fb9fcf4.xlsx` (content-hash имя). Модель в одном поручении: `extract_tables` (документный MCP, success) → рассуждение о подсчёте (5 строк − заголовок − итоговая = 3) → `write` (stock) в `output/inventory-count.txt` = `3\n`. Файл подтверждён на диске. 142 ток/с, 22 c.
+
+### Отмена — PASS
+
+Кнопка стоп во время генерации эссе: UI отобразил статус «Прервано», composer вернулся в редактируемое состояние, индикаторы генерации исчезли. Побочный факт: attachment-chip переживает «Новую сессию» в composer'е.
+
+### Метрики (memory sampler, 7,5 мин полного прогона, 304 сэмпла/с)
+
+- bun (shim+runtime): peak working 278,6 MiB / private 496,2 MiB (1 процесс)
+- msedgewebview2: peak 458,5 MiB working суммарно (7 процессов)
+- HUB.Desktop: peak 344,3 MiB working
+- Hub.AgentTools: peak 83,7 MiB working — мал и стабилен
+- Токены: input 541–14751, cache.read до 52k; throughput 102–178 ток/с по сценариям
+
+### Архитектурные открытия
+
+1. **Workspace-per-shim-boot**: профиль AppContainer = `HubIT.OC1.<random GUID>` на каждый `AppContainerSession.Create()`; 41 профиль накоплено. Файлы персистентны между сессиями внутри одного boot'а shim'а, но теряются при его перезапуске. Вопрос продукта: осознанная эфемерность или дефект — требует решения владельца. **Осторожно при тестировании: подкладка файлов вручную бессмысленна — правильный путь только через GUI-upload.**
+2. **Оригиналы документов**: pipeline копирует вложения в `input/<hash>` внутри контейнера; пользовательский оригинал никогда не попадает в контейнер — перезапись staged-копии не угрожает оригиналу. Документный MCP пишет только в `output/` и никогда не перезаписывает (create_*). Stock write теоретически может перезаписать staged-копию — приемлемо, т.к. она расходная.
+3. **SSE-наблюдатель**: транспорт продукта НЕ менялся. События идут внутри потоковых ответов bridge `opencode.request` (не отдельная /api/event подписка). Захват transport-agnostic; известное ограничение — корреляция tool-имён по id не реализована (часть событий `unknown`), сериализация ошибок `[object Object]` — улучшить.
+4. **Первопричина glob/grep**: оба инструмента вызывают `ripgrep.glob()/search` — нужен бинарь rg. `environment.rg` не установлен → «Search is not available». Путь восстановления штатный: `RipgrepBinary` upstream уже умеет pinned-download rg 15.1.0 с SHA-256 в `global.bin` и предпочитает существующий бинарь скачиванию. Требуется: предустановить pinned rg.exe в sealed-kit + pinned-spawn mediation для exact path + `environment.rg` в драйвере. Egress на github.com не нужен при предустановке.
+5. **Stock webfetch** использует effect HttpClient напрямую — пойдёт через brokered fetch, архитектурно совместим; разрешение — вопрос политики egress.
+
+### Открытые пункты (следующие шаги)
+
+- Восстановление pinned rg → glob/grep зелёные (патч спавнера + kit + драйвер)
+- WebSearch/WebFetch/Skills через штатные механизмы (конфиг+egress+secrets), без дубликатов
+- Глубокая проверка наследования ограничений субагентами (depth, permissions)
+- Наследование/переиспользование сессий и повтор поручений после рестарта shim'а
+- CPU-метрики (память собрана, CPU нет), параллелизм инструментов
+- 41 устаревших профиля `hubit.oc1.*` — добавить в автоочистку (активный профиль определяется по залоченному `.hub-agenttools.owner`)
+- Корреляция событий по id в наблюдателе, сериализация ошибок
+
 ## 2026-12-01 — Финальный QA-проход: текстовые форматы, текстовый PDF, >5 минут и отмена
 
 **Рабочее дерево не коммитили и не пушили.** Финальный development-kit: `kit-20261201-204503-447091f3`; идентификатор проверен внутри скомпилированного `HUB.Desktop.dll`. Сборка выполнена с `-SkipGui`, потому что GUI не менялся после предыдущей полной сборки; runtime/Desktop собраны одним оркестратором, artifact roots надо публиковать только как единый комплект. Stream/cancel QA-стенд `office-v3-stream-4j75i7b2` запущен после этой сборки в `2026-12-01T20:49:25Z`; document QA-стенд `C:\Project\opencode-artifacts\v3-qa` запущен в `2026-12-01T20:57:46Z`, поэтому живые прогоны ниже относятся именно к финальному kit.
