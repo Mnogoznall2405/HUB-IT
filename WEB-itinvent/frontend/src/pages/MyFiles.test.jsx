@@ -95,7 +95,8 @@ vi.mock('../lib/myFilesFolderZip', async () => {
 });
 
 vi.mock('../api/myFiles', () => ({
-  myFilesRetentionOptions: [1, 3, 7, 10, 30],
+  // Mirrors RETENTION_OPTIONS in the real module, «Навсегда» (0) included.
+  myFilesRetentionOptions: [1, 3, 7, 10, 30, 0],
   MY_FILES_MAX_UPLOAD_BYTES: 400 * 1024 * 1024 * 1024,
   formatMyFilesRetentionLabel: (days) => (Number(days) === 0 ? 'Навсегда' : `${days} дн.`),
   myFilesAPI: {
@@ -1321,10 +1322,10 @@ describe('MyFiles page', () => {
     expect(mockUpdateFolder).not.toHaveBeenCalled();
   });
 
-  it('creates a blank document from the create menu and opens it in an editor tab once it is ready', async () => {
+  it('creates a blank document only after a conscious retention choice and opens it in an editor tab once it is ready', async () => {
     mockOfficeStatus.mockResolvedValue({ enabled: true, editable_extensions: ['.docx', '.xlsx', '.pptx'] });
     const created = {
-      ...readyFile, id: 'new-1', original_file_name: 'Новый документ.docx', download_file_name: 'Новый документ.docx', status: 'queued',
+      ...readyFile, id: 'new-1', original_file_name: 'Новый документ.docx', download_file_name: 'Новый документ.docx', status: 'queued', retention_days: 7,
     };
     mockCreateBlank.mockResolvedValue(created);
     mockListFiles.mockResolvedValueOnce({ items: [] });
@@ -1336,9 +1337,90 @@ describe('MyFiles page', () => {
     fireEvent.click(screen.getByTestId('my-files-create-button'));
     fireEvent.click(await screen.findByTestId('my-files-create-docx'));
 
-    await waitFor(() => expect(mockCreateBlank).toHaveBeenCalledWith({ kind: 'docx', folderId: null, libraryId: null }));
+    // Nothing is created before the user consciously picks a retention term.
+    expect(mockCreateBlank).not.toHaveBeenCalled();
+    const dialog = await screen.findByRole('dialog', { name: 'Новый документ' });
+    const submit = within(dialog).getByTestId('my-files-create-document-submit');
+    expect(submit).toBeDisabled();
+    expect(submit.textContent).toBe('Создать');
+    expect(within(dialog).queryByTestId('my-files-expiry-date')).not.toBeInTheDocument();
+
+    fireEvent.click(within(dialog).getByTestId('my-files-retention-option-7'));
+
+    expect(submit).toBeEnabled();
+    expect(submit.textContent).toBe('Создать на 7 дней');
+    expect(within(dialog).getByTestId('my-files-expiry-date')).toHaveTextContent('Документ будет удалён');
+    fireEvent.click(submit);
+
+    await waitFor(() => expect(mockCreateBlank).toHaveBeenCalledWith({
+      kind: 'docx', folderId: null, libraryId: null, retentionDays: 7,
+    }));
     await waitFor(() => expect(openTab).toHaveBeenCalledWith('/my-files/edit/new-1', '_blank'));
     openTab.mockRestore();
+  });
+
+  it('creates a blank document forever only when that term is picked explicitly', async () => {
+    mockOfficeStatus.mockResolvedValue({ enabled: true, editable_extensions: ['.xlsx'] });
+    mockCreateBlank.mockResolvedValue({ ...readyFile, id: 'new-2', status: 'queued', retention_days: 0 });
+    renderPage();
+    await waitFor(() => expect(mockOfficeStatus).toHaveBeenCalled());
+
+    fireEvent.click(screen.getByTestId('my-files-create-button'));
+    fireEvent.click(await screen.findByTestId('my-files-create-xlsx'));
+
+    const dialog = await screen.findByRole('dialog', { name: 'Новая таблица' });
+    const submit = within(dialog).getByTestId('my-files-create-document-submit');
+    // Zero is a real choice, not a missing one: the button must enable on «Навсегда».
+    fireEvent.click(within(dialog).getByTestId('my-files-retention-option-0'));
+    expect(submit).toBeEnabled();
+    expect(submit.textContent).toBe('Создать навсегда');
+    expect(within(dialog).getByTestId('my-files-expiry-date')).toHaveTextContent('не будут удаляться автоматически');
+    fireEvent.click(submit);
+
+    await waitFor(() => expect(mockCreateBlank).toHaveBeenCalledWith({
+      kind: 'xlsx', folderId: null, libraryId: null, retentionDays: 0,
+    }));
+  });
+
+  it('does not create a document when the retention dialog is cancelled and resets the choice on reopen', async () => {
+    mockOfficeStatus.mockResolvedValue({ enabled: true, editable_extensions: ['.docx'] });
+    renderPage();
+    await waitFor(() => expect(mockOfficeStatus).toHaveBeenCalled());
+
+    fireEvent.click(screen.getByTestId('my-files-create-button'));
+    fireEvent.click(await screen.findByTestId('my-files-create-docx'));
+    const dialog = await screen.findByRole('dialog', { name: 'Новый документ' });
+    fireEvent.click(within(dialog).getByTestId('my-files-retention-option-3'));
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Отмена' }));
+
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(mockCreateBlank).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByTestId('my-files-create-button'));
+    fireEvent.click(await screen.findByTestId('my-files-create-docx'));
+    const reopened = await screen.findByRole('dialog', { name: 'Новый документ' });
+    expect(within(reopened).getByTestId('my-files-create-document-submit')).toBeDisabled();
+  });
+
+  it('creates a library document immediately without a retention choice', async () => {
+    mockOfficeStatus.mockResolvedValue({ enabled: true, editable_extensions: ['.docx', '.xlsx', '.pptx'] });
+    mockListLibraries.mockResolvedValue({ items: [bookkeeping], can_manage: false });
+    mockListFiles.mockImplementation(async ({ libraryId }) => (libraryId
+      ? { items: [], folders: [], library: { id: 'lib-1', name: 'Бухгалтерия', my_role: 'edit' } }
+      : { items: [] }));
+    mockCreateBlank.mockResolvedValue({ ...readyFile, id: 'lib-doc', status: 'queued', retention_days: 0 });
+    renderPage('/?library=lib-1');
+    await screen.findByRole('heading', { name: 'Бухгалтерия' });
+    await waitFor(() => expect(mockOfficeStatus).toHaveBeenCalled());
+
+    fireEvent.click(screen.getByTestId('my-files-create-button'));
+    fireEvent.click(await screen.findByTestId('my-files-create-pptx'));
+
+    // Library documents are kept forever by policy: no dialog, no choice, instant creation.
+    expect(screen.queryByTestId('my-files-create-document-submit')).not.toBeInTheDocument();
+    await waitFor(() => expect(mockCreateBlank).toHaveBeenCalledWith({
+      kind: 'pptx', folderId: null, libraryId: 'lib-1', retentionDays: null,
+    }));
   });
 
   it('falls back to the editor window when the browser blocks the new tab', async () => {

@@ -197,6 +197,13 @@ const matchesExpiringSoon = (item, now = new Date()) => {
   return target <= now.getTime() + EXPIRING_SOON_WINDOW_MS;
 };
 
+// Blank-document titles in the creation dialog; mirrors BLANK_DOCUMENTS on the backend.
+const CREATE_DOCUMENT_TITLES = {
+  docx: 'Новый документ',
+  xlsx: 'Новая таблица',
+  pptx: 'Новая презентация',
+};
+
 export default function MyFiles() {
   const theme = useTheme();
   const ui = useMemo(() => buildOfficeUiTokens(theme), [theme]);
@@ -893,10 +900,12 @@ export default function MyFiles() {
   const [copyDialogFile, setCopyDialogFile] = useState(null);
   const [pendingOpenId, setPendingOpenId] = useState('');
   const [creatingDocument, setCreatingDocument] = useState(false);
-  const handleCreateDocument = useCallback(async (kind) => {
+  const [createDocumentDialog, setCreateDocumentDialog] = useState({ open: false, kind: '' });
+  const [createDocumentRetention, setCreateDocumentRetention] = useState(null);
+  const createDocument = useCallback(async (kind, retentionDays) => {
     setCreatingDocument(true);
     try {
-      const created = await myFilesOfficeAPI.createBlank({ kind, folderId: currentFolderId, libraryId });
+      const created = await myFilesOfficeAPI.createBlank({ kind, folderId: currentFolderId, libraryId, retentionDays });
       if (created?.id) setPendingOpenId(String(created.id));
       await loadData({ silent: true });
     } catch (error) {
@@ -905,6 +914,33 @@ export default function MyFiles() {
       setCreatingDocument(false);
     }
   }, [currentFolderId, libraryId, loadData, notifyApiError]);
+
+  // Entry from the create menu: a library document is kept forever by the library
+  // policy and needs no choice; on the personal disk the user picks the term
+  // consciously in a small dialog, exactly like in the upload dialog.
+  const handleCreateDocument = useCallback((kind) => {
+    if (libraryId) {
+      void createDocument(kind, null);
+      return;
+    }
+    setCreateDocumentRetention(null);
+    setCreateDocumentDialog({ open: true, kind });
+  }, [libraryId, createDocument]);
+
+  const closeCreateDocumentDialog = useCallback(() => {
+    if (creatingDocument) return;
+    setCreateDocumentDialog({ open: false, kind: '' });
+    setCreateDocumentRetention(null);
+  }, [creatingDocument]);
+
+  const confirmCreateDocument = useCallback(() => {
+    const kind = createDocumentDialog.kind;
+    const days = createDocumentRetention;
+    if (!kind || days === null || creatingDocument) return;
+    setCreateDocumentDialog({ open: false, kind: '' });
+    setCreateDocumentRetention(null);
+    void createDocument(kind, days);
+  }, [createDocument, createDocumentDialog.kind, createDocumentRetention, creatingDocument]);
 
   useEffect(() => {
     if (!pendingOpenId) return;
@@ -3615,6 +3651,41 @@ export default function MyFiles() {
               </MenuItem>
             )}
           </Menu>
+
+        <Dialog open={createDocumentDialog.open} onClose={closeCreateDocumentDialog} maxWidth="xs" fullWidth>
+          <DialogTitle>{CREATE_DOCUMENT_TITLES[createDocumentDialog.kind] || 'Новый документ'}</DialogTitle>
+          <DialogContent>
+            <Stack spacing={2} sx={{ pt: 1 }}>
+              <Box>
+                <Typography variant="subtitle2" sx={{ mb: 0.75, fontWeight: 700 }}>Срок хранения</Typography>
+                <MyFilesRetentionPicker
+                  value={createDocumentRetention}
+                  onChange={setCreateDocumentRetention}
+                  expiryHintPrefix="Документ будет удалён"
+                />
+              </Box>
+            </Stack>
+          </DialogContent>
+          <DialogActions>
+            <Button onClick={closeCreateDocumentDialog} disabled={creatingDocument}>Отмена</Button>
+            <Button
+              variant="contained"
+              data-testid="my-files-create-document-submit"
+              onClick={confirmCreateDocument}
+              disabled={creatingDocument || createDocumentRetention === null}
+            >
+              {(() => {
+                // Same spec as the upload dialog: a plain base label before the
+                // term is picked; afterwards the button names the chosen term.
+                const base = 'Создать';
+                if (createDocumentRetention === null) return base;
+                return Number(createDocumentRetention) === 0
+                  ? `${base} навсегда`
+                  : `${base} на ${formatRetentionDaysFull(Number(createDocumentRetention)).toLowerCase()}`;
+              })()}
+            </Button>
+          </DialogActions>
+        </Dialog>
 
         <Dialog open={uploadDialogOpen} onClose={closeUploadDialog} maxWidth="sm" fullWidth>
           <DialogTitle>{pendingFolderSummary ? 'Загрузка папки' : 'Загрузка файлов'}</DialogTitle>
