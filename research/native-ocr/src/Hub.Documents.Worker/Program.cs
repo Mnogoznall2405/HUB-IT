@@ -33,6 +33,52 @@ internal static class Program
         Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping
     };
 
+    // Usage-time integrity gate. Verification is deliberately lazy: an electronic PDF that
+    // never needs OCR does not require model files, but the instant a backend is about to
+    // load its first byte the matching manifest kind must verify completely. There is no
+    // bypass through profile selection, optional directories or lazy engine construction.
+    private sealed class WorkerIntegrity
+    {
+        private readonly string _manifest;
+        private readonly string _models;
+        private readonly string _wordlists;
+        private readonly string _structureModels;
+        private readonly string _tessdata;
+        private readonly string _tessdataBest;
+        private readonly HashSet<string> _verified = new(StringComparer.Ordinal);
+
+        public WorkerIntegrity(string manifest, string models, string wordlists, string structureModels, string tessdata, string tessdataBest)
+        {
+            _manifest = manifest;
+            _models = models;
+            _wordlists = wordlists;
+            _structureModels = structureModels;
+            _tessdata = tessdata;
+            _tessdataBest = tessdataBest;
+        }
+
+        public void Ensure(string kind)
+        {
+            if (_verified.Contains(kind)) return;
+            if (_manifest.Length == 0)
+                throw new ModelIntegrityException($"backend '{kind}' requires --manifest (fail-closed model verification)");
+            if (!ModelIntegrity.Verify(
+                    _manifest, _models, _wordlists, out var error,
+                    _structureModels, _tessdata, _tessdataBest,
+                    requiredKinds: new[] { kind }))
+                throw new ModelIntegrityException(error);
+            _verified.Add(kind);
+        }
+    }
+
+    private static LiteOcrEngine CreateVerifiedLiteEngine(WorkerIntegrity integrity, string modelsDir, int threads, int maxSide)
+    {
+        integrity.Ensure(ModelIntegrity.KindLiteOnnx);
+        // worker-owned wordlist loading happens explicitly after dictionary verification;
+        // the library's implicit ../../wordlists fallback must not bypass the manifest
+        return new LiteOcrEngine(modelsDir, threads, maxSide, loadImplicitWordlists: false);
+    }
+
     public static int Main(string[] args)
     {
         try
@@ -94,20 +140,21 @@ internal static class Program
             var tessdata = GetArg(args, "--tessdata");
             var tessdataBest = GetArg(args, "--tessdata-best");
 
-            // model/dictionary integrity is verified BEFORE loading — a tampered or corrupt
-            // model must never reach the inference session (defect V3.0-8)
-            if (manifest.Length > 0)
+            // Preserve the historical worker wordlist layout (models/<backend>/../../wordlists),
+            // but make it explicit so the dictionary bytes are verified before WordRespacer reads
+            // them. An explicit --wordlists path never falls back to another directory.
+            if (wordlists.Length == 0)
             {
-                var integrity = ModelIntegrity.Verify(manifest, models, wordlists, out var integrityError, structureModels, tessdata, tessdataBest);
-                if (!integrity)
-                {
-                    Console.Error.WriteLine($"INTEGRITY: {integrityError}");
-                    return 3;
-                }
+                var implicitWordlists = Path.GetFullPath(Path.Combine(models, "..", "..", "wordlists"));
+                if (Directory.Exists(implicitWordlists)) wordlists = implicitWordlists;
             }
+            var integrity = new WorkerIntegrity(manifest, models, wordlists, structureModels, tessdata, tessdataBest);
 
             if (wordlists.Length > 0 && Directory.Exists(wordlists) && LiteOcrEngine.RespacerInstance == null)
+            {
+                integrity.Ensure(ModelIntegrity.KindDictionary);
                 LiteOcrEngine.RespacerInstance = new WordRespacer(wordlists);
+            }
 
             Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(outPath))!);
 
@@ -138,14 +185,14 @@ internal static class Program
                         return 2;
                     }
                     return RunPdfStructured(pdfPath, structureModels, models, tessdata, tessdataBest, outPath,
-                        accurate: profile == "accurate", maxCellRuns, dpi, maxPages, pageSelection, cts.Token);
+                        accurate: profile == "accurate", maxCellRuns, dpi, maxPages, pageSelection, integrity, cts.Token);
                 }
-                return RunPdf(pdfPath, models, outPath, dpi, maxPages, pageSelection, cts.Token);
+                return RunPdf(pdfPath, models, outPath, dpi, maxPages, pageSelection, integrity, cts.Token);
             }
 
             // image path profile dispatch. fast/standard: LiteONNX full-page OCR (the V3 pipeline).
             // structure/accurate: PP-StructureV3 layout+SLANet with cell provenance; accurate adds
-            // adaptive cell re-recognition. auto: structure for images (fast is an explicit choice;
+            // row-strip re-recognition. auto: structure for images (fast is an explicit choice;
             // PDF auto-selection already lives in the electronic-validity decision inside RunPdf).
             // auto (review defect: was unconditional structure): probe with the cheap fast pass —
             // upgrade to structure only when the page shows table-like aligned multi-row geometry;
@@ -156,12 +203,13 @@ internal static class Program
                 effectiveProfile = "standard";
                 try
                 {
-                    using var probe = new LiteOcrEngine(models, threads: 2, maxSide: 480);
+                    using var probe = CreateVerifiedLiteEngine(integrity, models, threads: 2, maxSide: 480);
                     var probeLines = probe.Recognize(imagePath, out _);
                     var probeTable = TableExtractor.ExtractTable(probeLines);
                     if (probeTable is { Rows: >= 3, Cols: >= 3 })
                         effectiveProfile = "structure";
                 }
+                catch (ModelIntegrityException) { throw; } // fail-closed: integrity is never a probe fallback
                 catch { /* probe failure must never block the document — stay standard */ }
             }
             if (effectiveProfile is "structure" or "accurate")
@@ -177,16 +225,21 @@ internal static class Program
                     Console.Error.WriteLine("profile structure/accurate requires --manifest (model integrity verification)");
                     return 2;
                 }
-                return RunStructuredImage(imagePath, structureModels, models, tessdata, tessdataBest, outPath,
-                    accurate: effectiveProfile == "accurate", maxCellRuns, cts.Token);
+                return RunStructuredImage(imagePath, structureModels, tessdata, tessdataBest, outPath,
+                    accurate: effectiveProfile == "accurate", maxCellRuns, integrity, cts.Token);
             }
 
             // fast vs standard (review defect: they must not be the same algorithm):
             // fast caps recognition input harder and skips the dictionary respacer pass;
             // standard uses full resolution + respacer when wordlists are provisioned
             var fastMode = profile == "fast";
-            using var engine = new LiteOcrEngine(models, threads: 2, maxSide: fastMode ? 480 : 768);
+            using var engine = CreateVerifiedLiteEngine(integrity, models, threads: 2, maxSide: fastMode ? 480 : 768);
             return RunImage(imagePath, engine, outPath);
+        }
+        catch (ModelIntegrityException ex)
+        {
+            Console.Error.WriteLine($"INTEGRITY: {ex.Message}");
+            return 3;
         }
         catch (InvalidDataException ex)
         {
@@ -204,12 +257,12 @@ internal static class Program
     /// Structure/accurate PDF path: renders each page with PDFtoImage and runs the same
     /// structure analysis as PNG input — unified per-page result format regardless of source.
     /// Pages with a valid electronic text layer are still analyzed structurally (the profile
-    /// explicitly asks for structure), but analysis cost is bounded by maxPages + cell budget.
+    /// explicitly asks for structure), but analysis cost is bounded by maxPages + row budget.
     /// </summary>
     static int RunPdfStructured(
         string pdfPath, string structureModels, string ocrModels, string tessdata, string tessdataBest,
         string outPath, bool accurate, int maxCellRuns, int dpi, int maxPages,
-        HashSet<int>? pageSelection, CancellationToken cancellationToken)
+        HashSet<int>? pageSelection, WorkerIntegrity integrity, CancellationToken cancellationToken)
     {
         var pdfBytes = File.ReadAllBytes(pdfPath);
         if (pdfBytes.Length > PdfPipelineOptions.HardMaxPdfBytes)
@@ -219,7 +272,6 @@ internal static class Program
         maxPages = Math.Clamp(maxPages, 1, PdfPipelineOptions.HardMaxPages);
 
         // lazy backends — created only when accurate actually runs, disposed in reverse order
-        LiteOcrEngine? lite = null;
         TesseractOcrBackend? tessFast = null;
         TesseractOcrBackend? tessBest = null;
         var engineErrors = new List<string>();
@@ -227,18 +279,22 @@ internal static class Program
         var rowEscalations = 0;
         try
         {
+            integrity.Ensure(ModelIntegrity.KindStructure);
             DocumentStructureAnalyzer? analyzerAccurate = null;
             if (accurate)
             {
                 var rowRunsLeft = Math.Clamp(maxCellRuns, 0, 1000);
                 // no LiteONNX here (P0.8): the accurate-PDF cascade is tesseract-only — loading
                 // an unused engine cost 200+ MB RSS and seconds of cold start for zero votes
-                if (tessdata.Length > 0 && Directory.Exists(tessdata))
+                if (tessdata.Length > 0)
                 {
+                    integrity.Ensure(ModelIntegrity.KindTessdataFast);
                     tessFast = new TesseractOcrBackend(tessdata);
-                    var bestDir = tessdataBest;
-                    if (Directory.Exists(bestDir))
-                        tessBest = new TesseractOcrBackend(bestDir);
+                    if (tessdataBest.Length > 0)
+                    {
+                        integrity.Ensure(ModelIntegrity.KindTessdataBest);
+                        tessBest = new TesseractOcrBackend(tessdataBest);
+                    }
                 }
                 RowStripRecognizer? cascade = null;
                 if (tessFast != null)
@@ -288,6 +344,7 @@ internal static class Program
                 using var doc = UglyToad.PdfPig.PdfDocument.Open(pdfBytes);
                 var pageCount = 0;
                 var failed = 0;
+                var partial = 0;
                 IEnumerable<UglyToad.PdfPig.Content.Page> pagesToProcess;
                 if (pageSelection != null)
                 {
@@ -311,6 +368,23 @@ internal static class Program
                     pageCount++;
                     try
                     {
+                        // structured rendering uses the same pre-rasterization budget as the
+                        // electronic pipeline — no alternate pixel-bomb path through profiles
+                        if (PdfRenderLimits.ExceedsBudget(page.Width, page.Height, dpi,
+                                PdfPipelineOptions.HardMaxRenderMegapixels, out var pxW, out var pxH))
+                        {
+                            partial++;
+                            output.WriteLine(JsonSerializer.Serialize(new
+                            {
+                                pdf = Path.GetFileName(pdfPath),
+                                page = page.Number,
+                                method = "skipped-pixel-limit",
+                                partial = true,
+                                warnings = new[] { $"page render skipped: {pxW:F0}x{pxH:F0}px exceeds pixel/memory limits" }
+                            }, JsonOptions));
+                            continue;
+                        }
+
                         // in-memory rendering (P0.6): no temp PNG files — documents must not
                         // leave residue on disk; the analyzer accepts bytes directly
                         byte[] pngBytes;
@@ -330,6 +404,8 @@ internal static class Program
                             {
                                 b.Type, b.Order, b.X, b.Y, b.Width, b.Height,
                                 text = b.CorrectedText,
+                                rawText = b.RawText,
+                                b.Confidence,
                                 rows = b.CorrectedTableRows,
                                 warnings = b.Warnings,
                                 cells = b.Cells?.Select(c => new
@@ -360,25 +436,25 @@ internal static class Program
                 // no silent truncation (P0.5): a document cut by maxPages is partial by definition
                 var totalPages = doc.GetPages().Count();
                 var truncated = totalPages > maxPages;
-                Console.WriteLine($"done: pages={pageCount} total={totalPages} truncated={truncated} failed={failed} rowRuns={rowRunsUsed} escalations={rowEscalations} engineErrors={engineErrors.Count}");
-                return failed > 0 || truncated ? 5 : 0;
+                Console.WriteLine($"done: pages={pageCount} total={totalPages} truncated={truncated} failed={failed} partial={partial} rowRuns={rowRunsUsed} escalations={rowEscalations} engineErrors={engineErrors.Count}");
+                return failed > 0 || partial > 0 || truncated ? 5 : 0;
             }
         }
         finally
         {
-            lite?.Dispose();
             tessFast?.Dispose();
             tessBest?.Dispose();
         }
     }
 
-    private static int RunPdf(string pdfPath, string modelsDir, string outPath, int dpi, int maxPages, HashSet<int>? pageSelection = null, CancellationToken cancellationToken = default)
+    private static int RunPdf(string pdfPath, string modelsDir, string outPath, int dpi, int maxPages, HashSet<int>? pageSelection, WorkerIntegrity integrity, CancellationToken cancellationToken)
     {
         var pdfBytes = File.ReadAllBytes(pdfPath);
         // lazy engine factory: pure electronic-text PDFs never load OCR models —
-        // saves ~1-2 s cold start and 200+ MB RSS for the common corporate case
+        // saves ~1-2 s cold start and 200+ MB RSS for the common corporate case.
+        // Verification is lazy for the same reason, but is mandatory before the first load.
         using var processor = new PdfDocumentProcessor(
-            () => new LiteOcrEngine(modelsDir, threads: 2, maxSide: 768),
+            () => CreateVerifiedLiteEngine(integrity, modelsDir, threads: 2, maxSide: 768),
             new PdfPipelineOptions { Dpi = dpi, MaxPages = maxPages, SelectedPages = pageSelection });
         var results = processor.Process(pdfBytes, cancellationToken);
 
@@ -427,7 +503,7 @@ internal static class Program
             image = Path.GetFileName(imagePath),
             orientationDegrees = transform.OrientationDegrees,
             skewDegrees = transform.SkewDegrees,
-            lines = lines.Select(l => new { l.Text, l.RawText, l.X, l.Y, l.Width, l.Height }).ToArray(),
+            lines = lines.Select(l => new { l.Text, l.RawText, l.Confidence, l.X, l.Y, l.Width, l.Height }).ToArray(),
             table = TableExtractor.ExtractTable(lines),
             text = string.Join("\n", lines.Select(l => l.Text)),
             rawText = string.Join("\n", lines.Select(l => l.RawText))
@@ -437,72 +513,24 @@ internal static class Program
     }
 
     private static int RunStructuredImage(
-        string imagePath, string structureModels, string ocrModels, string tessdata, string tessdataBest,
-        string outPath, bool accurate, int maxCellRuns, CancellationToken cancellationToken)
+        string imagePath, string structureModels, string tessdata, string tessdataBest,
+        string outPath, bool accurate, int maxCellRuns, WorkerIntegrity integrity, CancellationToken cancellationToken)
     {
-        // cell re-recognition budget: hard cap regardless of trigger behavior — accurate must
-        // never degrade into re-recognizing every cell of a pathological document
-        var cellRunsLeft = Math.Clamp(maxCellRuns, 0, 1000);
-
-        LiteOcrEngine? lite = null;
         TesseractOcrBackend? tess = null;
         TesseractOcrBackend? tessBest = null;
         try
         {
+            integrity.Ensure(ModelIntegrity.KindStructure);
             var engineErrors = new List<string>();
-            var cellRunsUsed = 0;
-            var budgetExhausted = 0;
-            Func<byte[], CellRecognitionResult>? recognizer = null;
-            if (accurate)
+            // Crop-level re-recognition is removed by measurement (V5.1: 0 correct / 34 harmed).
+            // The legacy diagnostic key is kept below for output compatibility, but no recognizer,
+            // budget counter or LiteONNX engine remains in this path.
+            const int cellRunsUsed = 0;
+            const int budgetExhausted = 0;
+            if (accurate && tessdata.Length > 0)
             {
-                // measured on the full corpus (V5.1 P1): isolated-cell crop re-recognition
-                // produced 0 correct and 34 destroyed cells — empty cells gain border artifacts
-                // like "|" and numeric overrides lack row context. the lite engine (200+ MB)
-                // is no longer loaded here at all; corrections come from row-level strips only.
-                if (tessdata.Length > 0 && Directory.Exists(tessdata))
-                    tess = new TesseractOcrBackend(tessdata);
-                recognizer = png =>
-                {
-                    if (cellRunsLeft <= 0)
-                    {
-                        budgetExhausted++;
-                        return new CellRecognitionResult("", 0, "budget-exhausted");
-                    }
-                    cellRunsLeft--; // single-threaded sequential cell loop — no interlocked needed
-                    cellRunsUsed++;
-                    cancellationToken.ThrowIfCancellationRequested();
-                    string text = "";
-                    double conf = 0;
-                    var engineName = "liteonnx-hub";
-                    if (lite != null)
-                    {
-                        try
-                        {
-                            using var ms = new MemoryStream(png);
-                            using var bmp = new System.Drawing.Bitmap(ms);
-                            var lines = lite.RecognizeBitmap(bmp, out _);
-                            text = string.Join(" ", lines.Select(l => l.Text)).Trim();
-                            conf = lines.Count > 0 ? lines.Where(l => l.Confidence.HasValue).Select(l => l.Confidence!.Value).DefaultIfEmpty(0).Average() : 0;
-                        }
-                        catch (OperationCanceledException) { throw; } // review defect: cancellation must never be swallowed
-                        catch (Exception ex) { engineErrors.Add("liteonnx: " + ex.GetType().Name); text = ""; }
-                    }
-                    // tesseract second opinion when liteonnx produced nothing — engines are
-                    // complementary by evidence, not interchangeable by confidence
-                    if (text.Length == 0 && tess != null)
-                    {
-                        try
-                        {
-                            var tr = tess.RecognizePng(png, TesseractPsm.SingleBlock);
-                            text = tr.Text.Replace("\n", " ").Trim();
-                            conf = tr.MeanConfidence;
-                            engineName = "tesseract-fallback";
-                        }
-                        catch (OperationCanceledException) { throw; }
-                        catch (Exception ex) { engineErrors.Add("tesseract: " + ex.GetType().Name); }
-                    }
-                    return new CellRecognitionResult(text, conf, engineName);
-                };
+                integrity.Ensure(ModelIntegrity.KindTessdataFast);
+                tess = new TesseractOcrBackend(tessdata);
             }
 
             // row-level recognition (V5 P0/P2): cascade — fast first, best only on poor quality.
@@ -514,9 +542,11 @@ internal static class Program
             RowStripRecognizer? rowCascade = null;
             if (accurate && tess != null)
             {
-                var tessdataBestDir = tessdataBest;
-                if (Directory.Exists(tessdataBestDir))
-                    tessBest = new TesseractOcrBackend(tessdataBestDir);
+                if (tessdataBest.Length > 0)
+                {
+                    integrity.Ensure(ModelIntegrity.KindTessdataBest);
+                    tessBest = new TesseractOcrBackend(tessdataBest);
+                }
                 rowCascade = png =>
                 {
                     if (rowRunsLeft <= 0)
@@ -560,7 +590,6 @@ internal static class Program
 
             using var analyzer = new DocumentStructureAnalyzer(structureModels)
             {
-                CellRecognizer = null, // crop pass disabled by measurement — see above
                 RowRecognizers = rowCascade != null ? new RowStripRecognizer[] { rowCascade } : null
             };
 
@@ -601,7 +630,6 @@ internal static class Program
         }
         finally
         {
-            lite?.Dispose();
             tess?.Dispose();
             tessBest?.Dispose();
         }

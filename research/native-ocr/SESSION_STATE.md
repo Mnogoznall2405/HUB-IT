@@ -1,5 +1,42 @@
 # SESSION_STATE
 
+## 2026-12-03 — V6.1: изоляция и hardening реализованы, runtime-доказательства получены
+
+**Главный результат итерации: OCR worker запускается внутри настоящего AppContainer через
+существующие примитивы Hub.AgentIsolation — позитивная цепочка доказана на реальных моделях.**
+
+### Runtime-доказательства (не тесты-предположения, а факты выполнения)
+
+- DocumentOcrIsolatedLaunchTests: сканированная страница распознана end-to-end ВНУТРИ
+  AppContainer (1/1, 5 s на страницу включая создание контейнера и sealing runtime)
+- ReadPagesMergesIsolatedOcrTextIntoResult: scan → read_pages → изолированный worker →
+  OCR-текст в DocumentPagesResult с ocr_applied, без needs_ocr — 5/5 пакет
+- Контейнер: ноль capabilities (нет сети by construction), sealed runtime copy read-execute,
+  additive reversible read-only grants для моделей, SHA256-pinned input copy, Job limits,
+  tree termination, cleanup grants+workspace после каждого вызова
+- Runtime-находка: LPAC блокирует загрузку onnxruntime native dll в контейнере;
+  Standard mode работает — сеть всё равно отсутствует из-за capabilities. Зафиксировано для review
+- Self-contained worker publish: 222 MB / 239 files — footprint для P6
+- Framework-dependent apphost НЕ работает в контейнере (shared runtime resolution) — self-contained обязателен
+
+### P5 worker hardening (агент B, 75/75 независимо перепроверено)
+
+- Manifest = обязательный exact inventory per backend; integrity errors exit 3 fail-closed
+- Pixel budget ДО растеризации в обоих PDF-путях
+- Unicode/кириллица/пробелы в путях — worker boundary tests через реальный запуск
+- Мёртвый cell-crop удалён (~178 строк); OUTPUT_CONTRACT.md задокументирован
+
+### P1 — все 12 дефектов pipeline исправлены (см. коммит 7fc564ec)
+
+### Открыто (следующая итерация)
+
+- P3/P4: profile routing (сейчас fast), vector tables PdfPig, mixed-PDF routing
+- P6: offline kit assembly + измерение инкремента (baseline данные есть: 222 MB publish)
+- P7 full UI chain; memory-budget/cancellation e2e сценарии; concurrency stress
+- TOCTOU verify→lazy-load в worker (agent-отмеченный риск; mitigation: immutable provisioning)
+- CI research-native-ocr на snapshot 9e2fea0a не обнаружен в runs — проверить причину в следующей итерации
+
+
 ## 2026-12-03 — V5.2/V6: интеграция реализована, PR #118 создан
 
 **Обязательный результат выполнен: зависимый PR #118 (feat/native-ocr-hub-integration → research/native-ocr-windows).**

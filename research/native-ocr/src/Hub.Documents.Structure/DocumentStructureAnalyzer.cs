@@ -39,46 +39,12 @@ public sealed class DocumentStructureAnalyzer : IDisposable
     public int MaxAnalysisSide { get; init; } = 1650;
 
     /// <summary>
-    /// Optional cell re-recognition engine (Hub LiteONNX, Tesseract, …) invoked per-cell through
-    /// <see cref="CellRecognitionCallback"/>. Null disables cell-level re-recognition entirely.
-    /// </summary>
-    public Func<byte[], CellRecognitionResult>? CellRecognizer { get; init; }
-
-    /// <summary>
-    /// Adaptive trigger deciding whether a cell is re-recognized at all (mandate: never run engines
-    /// on every cell unconditionally). Default triggers on error signatures: empty text with significant
-    /// bounds area, residual shape-substitution characters, or mixed-script residue after correction.
-    /// </summary>
-    public Func<TableCell, bool> CellReRecognitionTrigger { get; init; } = DefaultTrigger;
-
-    /// <summary>
     /// Row-strip recognition engines (V4.4 P1). When non-empty, each table row is cropped as a
     /// full-width strip from the original-resolution image and recognized by every engine;
     /// words are segmented into cells geometrically and merged by measured consensus rules.
     /// Engines are complementary evidence, not interchangeable by confidence.
     /// </summary>
     public IReadOnlyList<RowStripRecognizer>? RowRecognizers { get; init; }
-
-    private static bool DefaultTrigger(TableCell cell)
-    {
-        var t = cell.CorrectedText;
-        if (t.Length == 0)
-            return true; // empty cell — possibly missed text
-        // evidence (V4.3 celleng experiment, 592+ cells): re-recognition value concentrates in
-        // SHORT cells — upstream errors there are recoverable («№»/«N», «6»/«9», «7»/«L») and
-        // crop degradation is minimal; long text cells degrade systematically in crops and
-        // re-recognition only adds noise (oracle 30/57 but regression risk 240/535 if applied naively)
-        if (t.Length <= 4)
-            return true;
-        // residual digit-shape glyphs or mixed-script fragments signal uncertain recognition
-        foreach (var c in t)
-        {
-            if (c is 'т' or 'ω' or '∞' or 'б')
-                return true;
-        }
-        // corrections inferred from column context deserve confirmation when affordable
-        return cell.CorrectionIsAssumption;
-    }
 
     /// <summary>Analyzes one page image and returns the corrected structured document.</summary>
     public Task<StructuredPage> AnalyzeAsync(string imagePath, CancellationToken cancellationToken = default)
@@ -114,8 +80,8 @@ public sealed class DocumentStructureAnalyzer : IDisposable
         var longest = Math.Max(image.Width, image.Height);
         var scale = longest > MaxAnalysisSide ? (double)MaxAnalysisSide / longest : 1.0;
 
-        // the analysis-scale bitmap is kept alive through cell processing: CellBounds are expressed
-        // in its pixel space, so cell crops are taken from it directly
+        // the analysis-scale bitmap is kept alive through structure processing: CellBounds are
+        // expressed in its pixel space and are rescaled for provenance/row-strip segmentation
         using var analysisBitmap = scale < 1.0
             ? image.Clone(ctx => ctx.Resize(new ResizeOptions
             {
@@ -163,20 +129,13 @@ public sealed class DocumentStructureAnalyzer : IDisposable
                 block.Cells = CellProvenance.Build(rows, homoglyphCorrected, block.CorrectedTableRows);
 
                 // mandate P5: cell coordinates are always populated when upstream provides them,
-                // regardless of whether re-recognition is enabled; a count/structure mismatch
+                // regardless of whether row recognition is enabled; a count/structure mismatch
                 // produces an explicit warning rather than silent omission
                 if (b.CellBounds is { Count: > 0 } cellBounds && rows.Count > 0)
                 {
                     var reliable = MapCellBounds(cellBounds, rows, block.Cells!, invScale);
                     if (!reliable)
                         block.Warnings.Add("cellbounds-matrix-mismatch");
-                    if (CellRecognizer != null && reliable)
-                    {
-                        // crop cells from the ORIGINAL-resolution image, not the analysis-scale bitmap:
-                        // evidence — re-recognizing the same already-downscaled pixels cannot beat the
-                        // upstream pass; original-resolution crops carry detail the analysis never saw.
-                        ProcessCellRecognition(image, block.Cells!, block.CorrectedTableRows);
-                    }
                     if (RowRecognizers is { Count: > 0 } && block.Cells != null)
                     {
                         ProcessRowRecognition(image, block.Cells!, block.CorrectedTableRows);
@@ -227,11 +186,6 @@ public sealed class DocumentStructureAnalyzer : IDisposable
         return true;
     }
 
-    /// <summary>
-    /// Cell-level re-recognition pass consuming already-mapped original-resolution cell bounds.
-    /// Only cells passing the adaptive trigger are re-recognized; candidates are applied by
-    /// selection rules and always recorded as alternatives with engine provenance.
-    /// </summary>
     /// <summary>
     /// Row-level recognition pass (V4.4 P1): full-width row strips recognized whole — the
     /// evidence-ranked replacement for unreliable isolated cell crops. Words are segmented
@@ -411,128 +365,8 @@ public sealed class DocumentStructureAnalyzer : IDisposable
         return 0.5;
     }
 
-    private void ProcessCellRecognition(
-        Image<Rgb24> originalImage,
-        List<TableCell> cells,
-        List<List<string>> correctedRows)
-    {
-        var width = originalImage.Width;
-        var height = originalImage.Height;
-        foreach (var cell in cells)
-        {
-            if (!CellReRecognitionTrigger(cell))
-                continue;
-            if (cell.BoundsWidth is not { } bw || cell.BoundsHeight is not { } bh)
-                continue;
-
-            var x = Math.Max(0, (int)cell.BoundsX.Value - 6);
-            var y = Math.Max(0, (int)cell.BoundsY.Value - 3);
-            var x2 = Math.Min(width, (int)Math.Ceiling(cell.BoundsX.Value + bw) + 6);
-            var y2 = Math.Min(height, (int)Math.Ceiling(cell.BoundsY.Value + bh) + 3);
-            if (x2 - x < 4 || y2 - y < 4)
-                continue;
-
-            byte[] png;
-            using (var crop = originalImage.Clone(ctx => ctx.Crop(new Rectangle(x, y, x2 - x, y2 - y))))
-            {
-                // evidence: det-in-crop fails because at analysis scale a cell is 30-80 px tall and
-                // text becomes sub-resolution for the detection model; upscale tight crops so the
-                // height is at least ~96px (measured: alt never fixed a wrong cell without this)
-                var upscale = Math.Min(4.0, Math.Max(1.0, 96.0 / crop.Height));
-                using (var ms = new MemoryStream())
-                {
-                    if (upscale > 1.05)
-                    {
-                        using var up = crop.Clone(ctx => ctx.Resize(new ResizeOptions
-                        {
-                            Size = new Size((int)Math.Round(crop.Width * upscale), (int)Math.Round(crop.Height * upscale)),
-                            Mode = ResizeMode.Stretch,
-                            Sampler = KnownResamplers.Bicubic
-                        }));
-                        up.SaveAsPng(ms);
-                    }
-                    else
-                    {
-                        crop.SaveAsPng(ms);
-                    }
-                    png = ms.ToArray();
-                }
-            }
-
-            CellRecognitionResult alt;
-            try
-            {
-                alt = CellRecognizer!(png);
-            }
-            catch (OperationCanceledException) { throw; } // cancellation is never an engine failure
-            catch
-            {
-                continue; // engine failure on one cell must never fail the page
-            }
-
-            var altNormalized = HomoglyphCorrector.NormalizeMixedScript(alt.Text);
-            cell.AltText = altNormalized;
-            cell.AltEngine = alt.Engine;
-            cell.AltConfidence = alt.Confidence;
-            cell.Alternatives = altNormalized.Length > 0 && altNormalized != cell.CorrectedText
-                ? new[] { altNormalized }
-                : Array.Empty<string>();
-
-            if (altNormalized.Length == 0)
-                continue;
-
-            // selection rules (conservative, evidence-oriented):
-            // 1. empty upstream cell + nonempty candidate -> fill the gap
-            // 2. numeric-context column: candidate wins when it parses fully numeric and upstream does not
-            // otherwise upstream text stays and the candidate is recorded only as an alternative
-            var upstreamEmpty = cell.CorrectedText.Length == 0;
-            var altNumeric = NumericCellCorrector.IsNumericCell(altNormalized);
-            var upstreamNumeric = NumericCellCorrector.IsNumericCell(cell.CorrectedText);
-            var isNumericColumn = cell.CorrectionReason?.Contains("numeric") == true || (upstreamNumeric && altNumeric);
-
-                        // measured on the full corpus (V5.1 P1): the numeric-override arm of crop-based
-            // re-recognition produced 0 correct and 34 destroyed cells — isolated crops lose
-            // the row context the type-aware rowstrip consensus relies on, exactly as the V4
-            // crop experiments predicted. only gap-filling empty upstream cells is kept;
-            // content disputes belong to the row-level recognizer.
-            var apply = upstreamEmpty;
-            if (apply)
-            {
-                correctedRows[cell.Row][cell.Column] = altNormalized;
-                cell.CorrectedText = altNormalized;
-                cell.CorrectionReason = (cell.CorrectionReason != null ? cell.CorrectionReason + "+" : "") + "cell-rerecognition-" + alt.Engine;
-                cell.CorrectionIsAssumption = false; // re-recognition is evidence, not inference
-            }
-            else if (cell.CorrectionIsAssumption && cell.CorrectionReason != null)
-            {
-                // confirmation path (mandate: corrections must be confirmed by re-OCR or marked as
-                // assumptions): when the independent re-recognition agrees with the corrected value,
-                // the correction is confirmed evidence rather than column-context inference.
-                // Agreement is judged on normalized forms — the same correction layer both paths use.
-                if (NormalizedEquals(altNormalized, cell.CorrectedText))
-                {
-                    cell.CorrectionIsAssumption = false;
-                    cell.CorrectionReason += "+confirmed-" + alt.Engine;
-                }
-            }
-        }
-    }
-
-    private static bool NormalizedEquals(string a, string b)
-    {
-        return string.Equals(NormalizeWs(a), NormalizeWs(b), StringComparison.Ordinal);
-    }
-
-    private static string NormalizeWs(string s)
-    {
-        return string.Join(' ', s.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
-    }
-
     public void Dispose() => _service.Dispose();
 }
-
-/// <summary>Result of a single-cell re-recognition by an external engine.</summary>
-public sealed record CellRecognitionResult(string Text, double Confidence, string Engine);
 
 public sealed class StructuredPage
 {
@@ -581,11 +415,11 @@ public sealed class TableCell
     /// <summary>true when the correction is inferred from context (column type) rather than
     /// confirmed by re-recognition or unambiguous script rules.</summary>
     public bool CorrectionIsAssumption { get; set; }
-    /// <summary>Text produced by the cell re-recognition engine, when invoked; null otherwise.</summary>
+    /// <summary>Alternative reading selected/recorded by row-level recognition; null otherwise.</summary>
     public string? AltText { get; set; }
-    /// <summary>Engine that produced <see cref="AltText"/> (e.g. liteonnx-hub, tesseract-fast).</summary>
+    /// <summary>Row-level engine that produced <see cref="AltText"/> (for example tessfast-psm6).</summary>
     public string? AltEngine { get; set; }
-    /// <summary>Confidence reported by the re-recognition engine, when available.</summary>
+    /// <summary>Confidence reported by the row-level engine when comparable; usually null by design.</summary>
     public double? AltConfidence { get; set; }
     /// <summary>Alternative readings considered but not selected, for audit.</summary>
     public IReadOnlyList<string> Alternatives { get; set; } = Array.Empty<string>();
