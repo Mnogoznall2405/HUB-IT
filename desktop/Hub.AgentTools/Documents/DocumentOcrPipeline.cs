@@ -61,10 +61,13 @@ public static class DocumentOcrPipeline
 {
     private const long MaxOutputFileBytes = 8L * 1024 * 1024;
     private const int MaxPagesPerInvocation = 20;
-    // two concurrent workers machine-wide: each may hold a multi-hundred-MiB working set plus
-    // saturated CPU on office hardware; beyond two, queuing is cheaper than thrashing. the
-    // kernel semaphore is cross-process, so the cap holds across separate sessions/hosts
-    private const int MaxConcurrentWorkersMachineWide = 2;
+    // two concurrent workers per Windows logon session: each may hold a multi-hundred-MiB
+    // working set plus saturated CPU on office hardware; beyond two, queuing is cheaper than
+    // thrashing. the slot mutexes live in the Local\ kernel namespace, so the cap is
+    // cross-process across every host in the same interactive session (all HUB Assistant
+    // broker/agent-tools hosts of one signed-in user) — it is NOT machine-wide across separate
+    // terminal/RDP sessions, which run as different users with separate desktops anyway
+    private const int MaxConcurrentWorkersPerSession = 2;
     private const int MaxWarningChars = 200;
     private const int MaxWarningsPerPage = 8;
     private const int MaxPageTextChars = 100_000;
@@ -117,22 +120,18 @@ public static class DocumentOcrPipeline
         IsolatedProcess? process = null;
         var grants = new List<AppContainerReadOnlyGrant>();
         string? invocationDir = null;
-        Semaphore? workerSlot = null;
-        var slotAcquired = false;
+        WorkerSlotLease? workerSlotLease = null;
         try
         {
-            // machine-wide bounded queue: every workspace session spawns its own agent-tools
+            // bounded cross-process queue: every workspace session spawns its own agent-tools
             // host, so in-process serialization alone cannot bound total OCR load — concurrency
             // probing proved N sessions run N workers unbounded (4 simultaneous, >1 GiB aggregate).
-            // each worker may hold up to JobMemoryLimitBytes of memory plus heavy CPU, so the
-            // kernel-object semaphore caps concurrent workers machine-wide; queue waiting counts
+            // slots are named mutexes rather than a counting semaphore for crash semantics: if a
+            // host process dies holding a slot, the kernel abandons the mutex and the next waiter
+            // acquires it (AbandonedMutexException still transfers ownership), whereas a semaphore
+            // count taken by a crashed process would leak permanently. queue waiting counts
             // against the same lifecycle budget as provisioning and recognition
-            workerSlot = new Semaphore(MaxConcurrentWorkersMachineWide, MaxConcurrentWorkersMachineWide, @"Local\HubIT.OC1.OcrWorkerSlots");
-            while (!workerSlot.WaitOne(250))
-            {
-                lifecycle.Token.ThrowIfCancellationRequested();
-            }
-            slotAcquired = true;
+            workerSlotLease = WorkerSlotLease.Acquire(lifecycle.Token);
 
             lifecycle.Token.ThrowIfCancellationRequested();
             container = AppContainerSession.Create();
@@ -212,7 +211,19 @@ public static class DocumentOcrPipeline
             // stdin is never used by the worker — close the input side immediately
             pipes.InputWriter.Dispose();
 
-            var stdoutDrain = DrainWithoutRetentionAsync(pipes.OutputReader, lifecycle.Token);
+            Stream? diagCapture = null;
+            var diagDir = Environment.GetEnvironmentVariable("HUB_OCR_DIAG_CAPTURE_DIR") ?? "";
+            if (diagDir.Length > 0 && Directory.Exists(diagDir))
+            {
+                try
+                {
+                    diagCapture = new FileStream(
+                        Path.Combine(diagDir, "ocr-worker-" + Guid.NewGuid().ToString("N") + ".log"),
+                        FileMode.CreateNew, FileAccess.Write, FileShare.Read, 4096, useAsync: true);
+                }
+                catch (IOException) { /* diagnostics must never break the invocation */ }
+            }
+            var stdoutDrain = DrainWithoutRetentionAsync(pipes.OutputReader, lifecycle.Token, diagCapture);
 
             bool exited;
             try
@@ -233,12 +244,39 @@ public static class DocumentOcrPipeline
                 throw new DocumentToolException("OCR worker timed out.");
             }
 
-            try { await stdoutDrain.ConfigureAwait(false); }
+            if (diagCapture is not null)
+            {
+                try
+                {
+                    var early = System.Text.Encoding.UTF8.GetBytes("[diag-early] exited=" + exited + " exitCode=" + (exited ? process.ExitCode.ToString() : "n/a") + "\n");
+                    diagCapture.Write(early, 0, early.Length);
+                    diagCapture.Flush();
+                }
+                catch { }
+            }
+
+            try
+            {
+                await stdoutDrain.ConfigureAwait(false);
+
+            }
             catch (OperationCanceledException) { /* drain racing the deadline — output already bounded by job kill */ }
 
             // content-free diagnostics only: stderr/stdout never leave the host boundary — they can
             // carry document-derived text. What remains available for operations is counts and exit state.
             var stderrChars = pipes.GetErrorOutput()?.Length ?? 0;
+            if (diagCapture is not null)
+            {
+                try
+                {
+                    var diagText = "\n[diag] exitCode=" + process.ExitCode + " stderrChars=" + stderrChars + "\n" + (pipes.GetErrorOutput() ?? "");
+                    var diagBytes = System.Text.Encoding.UTF8.GetBytes(diagText);
+                    diagCapture.Write(diagBytes, 0, diagBytes.Length);
+                    diagCapture.Flush();
+                    diagCapture.Dispose();
+                }
+                catch { /* best effort diagnostics */ }
+            }
 
             // strict exit-code contract (documented in the worker CLI): 0 full success,
             // 5 partial success, 2 usage/configuration, 3 integrity/hard-limit, 4 unexpected.
@@ -287,12 +325,9 @@ public static class DocumentOcrPipeline
         }
         finally
         {
-            if (slotAcquired)
-            {
-                try { workerSlot?.Release(); } catch (SemaphoreFullException) { }
-            }
-            workerSlot?.Dispose();
-
+            // the slot is held until the worker process is dead and the invocation workspace,
+            // ACL grants and container are fully cleaned up: only then are the resources the
+            // slot was guarding actually free for the next worker
             if (process is not null && !process.HasExited)
                 TerminateQuietly(process);
             process?.Dispose();
@@ -304,6 +339,8 @@ public static class DocumentOcrPipeline
                 try { Directory.Delete(invocationDir, recursive: true); } catch { /* best effort */ }
             }
             container?.Dispose();
+
+            workerSlotLease?.Dispose();
         }
     }
 
@@ -316,6 +353,117 @@ public static class DocumentOcrPipeline
             yield return options.TessdataBestDir;
         if (options.StructureModelsDir.Length > 0 && !string.Equals(options.StructureModelsDir, options.ModelsDir, StringComparison.OrdinalIgnoreCase))
             yield return options.StructureModelsDir;
+        // the worker resolves correction dictionaries as <models>/../../wordlists — outside every
+        // model directory. without an explicit grant the AppContainer denies the read and dictionary
+        // correction silently degrades, so the directory travels as its own explicit configuration
+        if (options.WordlistsDir.Length > 0)
+            yield return options.WordlistsDir;
+    }
+
+    // a worker slot whose mutex is acquired and released on ONE dedicated owner thread.
+    // kernel mutexes have thread affinity: the threadpool continuation the async pipeline
+    // resumes on is almost never the thread that ran the synchronous acquisition, so a naive
+    // ReleaseMutex in the finally block throws ApplicationException — and swallowing it leaks
+    // the slot for the remaining lifetime of that threadpool thread, degrading the throttle to
+    // a permanent denial after the first two invocations. the owner thread pattern keeps
+    // acquire/release correctly paired while preserving the crash semantics the design needs:
+    // if the host process dies, the owner thread dies with it and the kernel abandons the mutex,
+    // transferring ownership to the next waiter instead of leaking the slot
+    private sealed class WorkerSlotLease : IDisposable
+    {
+        private readonly ManualResetEventSlim _releaseSignal = new(false);
+        private readonly ManualResetEventSlim _acquiredSignal = new(false);
+        private readonly ManualResetEventSlim _exitedSignal = new(false);
+        private readonly Thread _ownerThread;
+        private volatile Exception? _acquireFailure;
+
+        private WorkerSlotLease()
+        {
+            _ownerThread = new Thread(OwnerThreadMain) { IsBackground = true, Name = "ocr-worker-slot-owner" };
+        }
+
+        public static WorkerSlotLease Acquire(CancellationToken cancellationToken)
+        {
+            var lease = new WorkerSlotLease();
+            lease._ownerThread.Start();
+            try
+            {
+                while (!lease._acquiredSignal.Wait(100))
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    if (lease._acquireFailure is not null)
+                        throw lease._acquireFailure;
+                }
+                if (lease._acquireFailure is not null)
+                    throw lease._acquireFailure;
+                return lease;
+            }
+            catch
+            {
+                lease.Dispose();
+                throw;
+            }
+        }
+
+        private void OwnerThreadMain()
+        {
+            var slots = new Mutex[MaxConcurrentWorkersPerSession];
+            Mutex? owned = null;
+            try
+            {
+                for (var i = 0; i < slots.Length; i++)
+                    slots[i] = new Mutex(false, @"Local\HubIT.OC1.OcrWorker.Slot" + i);
+                while (owned is null && !_releaseSignal.Wait(0))
+                {
+                    for (var i = 0; i < slots.Length && owned is null; i++)
+                    {
+                        try
+                        {
+                            if (slots[i].WaitOne(0))
+                                owned = slots[i];
+                        }
+                        catch (AbandonedMutexException)
+                        {
+                            // ownership is still transferred despite the exception — a slot whose
+                            // owning host crashed is recovered, not leaked
+                            owned = slots[i];
+                        }
+                    }
+                    if (owned is null)
+                        Thread.Sleep(100);
+                }
+                if (owned is not null)
+                {
+                    _acquiredSignal.Set();
+                    // hold the slot until the pipeline signals release after worker cleanup;
+                    // the release then happens on this same thread that acquired it
+                    _releaseSignal.Wait();
+                    try { owned.ReleaseMutex(); } catch (ApplicationException) { /* ownership lost */ }
+                }
+            }
+            catch (Exception exception)
+            {
+                _acquireFailure = exception;
+                _acquiredSignal.Set();
+            }
+            finally
+            {
+                foreach (var slot in slots)
+                    slot.Dispose();
+                _exitedSignal.Set();
+            }
+        }
+
+        public void Dispose()
+        {
+            _releaseSignal.Set();
+            // bounded wait: the owner thread is background and never blocks on user input,
+            // so a clean release completes in milliseconds; do not hang pipeline teardown on it
+            _exitedSignal.Wait(TimeSpan.FromSeconds(10));
+            _releaseSignal.Dispose();
+            _acquiredSignal.Dispose();
+            _exitedSignal.Dispose();
+        }
     }
 
     private static void TerminateQuietly(IsolatedProcess process)
@@ -323,14 +471,21 @@ public static class DocumentOcrPipeline
         try { process.Terminate(); } catch { /* best effort */ }
     }
 
-    private static async Task DrainWithoutRetentionAsync(Stream stream, CancellationToken cancellationToken)
+    private static async Task DrainWithoutRetentionAsync(Stream stream, CancellationToken cancellationToken, Stream? diagCapture = null)
     {
         var buffer = new byte[4096];
         try
         {
-            while (await stream.ReadAsync(buffer, cancellationToken).ConfigureAwait(false) > 0)
+            int read;
+            while ((read = await stream.ReadAsync(buffer, cancellationToken).ConfigureAwait(false)) > 0)
             {
-                // progress output is deliberately discarded — it must never reach the model context
+                // progress output is deliberately discarded — it must never reach the model context.
+                // the optional diagnostic capture is an explicit local-only debugging channel
+                if (diagCapture is not null)
+                {
+                    try { await diagCapture.WriteAsync(buffer.AsMemory(0, read), cancellationToken).ConfigureAwait(false); }
+                    catch { /* best effort diagnostics */ }
+                }
             }
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)

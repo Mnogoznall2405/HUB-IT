@@ -14,6 +14,7 @@ public sealed record DocumentOcrOptions
     public string StructureModelsDir { get; init; } = "";
     public string TessdataDir { get; init; } = "";
     public string TessdataBestDir { get; init; } = "";
+    public string WordlistsDir { get; init; } = "";
     public string ManifestPath { get; init; } = "";
 
     // hard ceiling — caller configuration can only tighten, never loosen. a scanned page costs
@@ -43,6 +44,7 @@ public sealed record DocumentOcrOptions
             StructureModelsDir = Environment.GetEnvironmentVariable("HUB_DOCUMENTS_OCR_STRUCTURE_MODELS") ?? "",
             TessdataDir = Environment.GetEnvironmentVariable("HUB_DOCUMENTS_OCR_TESSDATA") ?? "",
             TessdataBestDir = Environment.GetEnvironmentVariable("HUB_DOCUMENTS_OCR_TESSDATA_BEST") ?? "",
+            WordlistsDir = Environment.GetEnvironmentVariable("HUB_DOCUMENTS_OCR_WORDLISTS") ?? "",
             ManifestPath = Environment.GetEnvironmentVariable("HUB_DOCUMENTS_OCR_MANIFEST") ?? "",
             TimeoutMs = timeout,
         };
@@ -85,6 +87,11 @@ public sealed record DocumentOcrOptions
         if (TessdataDir.Length > 0 && !Directory.Exists(TessdataDir))
         {
             reason = "tessdata directory not found";
+            return false;
+        }
+        if (WordlistsDir.Length > 0 && !Directory.Exists(WordlistsDir))
+        {
+            reason = "wordlists directory not found";
             return false;
         }
         reason = "";

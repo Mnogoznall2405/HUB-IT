@@ -16,7 +16,8 @@ namespace Hub.AgentTools.Tests.Documents;
 /// When prerequisites are absent the tests emit an explicit NOT-RUN line into test output —
 /// skipped coverage is never silently confused with executed runtime proof.
 /// </summary>
-public sealed class OcrIsolationNegativeTests
+[Collection("OcrPipelineIsolation")]
+    public sealed class OcrIsolationNegativeTests
 {
     private readonly ITestOutputHelper _output;
     private readonly List<AppContainerReadOnlyGrant> _grantsForCleanup = new();

@@ -41,6 +41,11 @@ public interface IOpenCodeBrokerSessionFactory
 /// </summary>
 public sealed class OpenCodeBrokerSession : IOpenCodeBrokerSession
 {
+    // top-level runtime directories validated in place and granted read-only instead of being
+    // copied into every session profile — see the seal call in Create
+    private static readonly IReadOnlySet<string> SessionCopyExcludedTopLevelDirectories =
+        new HashSet<string>(StringComparer.Ordinal) { "ocr" };
+
     private static readonly string[] BaseInitEnvironmentAllowlist =
     [
         "HOME",
@@ -54,7 +59,8 @@ public sealed class OpenCodeBrokerSession : IOpenCodeBrokerSession
     ];
 
     private readonly OpenCodeBrokerRuntimeOptions _options;
-    private readonly Func<HttpMessageHandler> _handlerFactory;
+        private readonly AppContainerReadOnlyGrant? _ocrPayloadGrant;
+private readonly Func<HttpMessageHandler> _handlerFactory;
     private readonly AppContainerSession _container;
     private readonly IsolatedProcessPipeSet _pipes;
     private readonly IsolatedProcess _process;
@@ -70,9 +76,11 @@ public sealed class OpenCodeBrokerSession : IOpenCodeBrokerSession
         IsolatedProcess process,
         OpenCodePipeBroker broker,
         HttpMessageHandler handler,
-        string workingDirectory)
+        string workingDirectory,
+        AppContainerReadOnlyGrant? ocrPayloadGrant)
     {
         _options = options;
+        _ocrPayloadGrant = ocrPayloadGrant;
         _handlerFactory = handlerFactory;
         _container = container;
         _pipes = pipes;
@@ -103,10 +111,17 @@ public sealed class OpenCodeBrokerSession : IOpenCodeBrokerSession
         IsolatedProcess? process = null;
         OpenCodePipeBroker? broker = null;
         HttpMessageHandler? handler = null;
+        AppContainerReadOnlyGrant? ocrPayloadGrant = null;
         try
         {
             container = AppContainerSession.Create();
-            var runtime = container.SealRuntimeCopyReadExecute(artifacts.RuntimeRoot);
+            // the OCR payload (466+ MiB of models/tessdata) is integrity-validated in place by
+            // the whole-tree manifest validation and reaches the container through a read-only
+            // ACL grant below — copying it into every session profile would multiply session
+            // startup cost and disk usage for zero isolation benefit: the container only ever
+            // reads those bytes, exactly as the grant permits. excluding it keeps per-session
+            // provisioning cost at the pre-OCR baseline whether the feature is enabled or not
+            var runtime = container.SealRuntimeCopyReadExecute(artifacts.RuntimeRoot, SessionCopyExcludedTopLevelDirectories);
             var executable = runtime.GetExecutable("bun.exe");
             var environment = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
             foreach (var variable in container.CreateBaseEnvironment())
@@ -125,12 +140,13 @@ public sealed class OpenCodeBrokerSession : IOpenCodeBrokerSession
             // Point the pinned document-MCP child at those bytes but do not enable OCR here: the
             // existing HUB_DOCUMENTS_OCR_ENABLED host flag remains the explicit opt-in. Wordlists
             // intentionally have no variable; the worker resolves ocr/wordlists from the models path.
-            var ocrRoot = Path.Combine(runtime.RootPath, "ocr");
+            var ocrRoot = Path.Combine(artifacts.RuntimeRoot, "ocr");
             var ocrWorker = Path.Combine(ocrRoot, "worker", "Hub.Documents.Worker.exe");
             var ocrModels = Path.Combine(ocrRoot, "models", "ppocrv5-cyrillic");
             var ocrStructureModels = Path.Combine(ocrRoot, "models", "structure");
             var ocrTessdata = Path.Combine(ocrRoot, "tessdata-fast");
             var ocrTessdataBest = Path.Combine(ocrRoot, "tessdata-best");
+            var ocrWordlists = Path.Combine(ocrRoot, "wordlists");
             var ocrManifest = Path.Combine(ocrRoot, "MANIFEST.json");
             if (File.Exists(ocrWorker)
                 && Directory.Exists(ocrModels)
@@ -144,6 +160,14 @@ public sealed class OpenCodeBrokerSession : IOpenCodeBrokerSession
                 environment["HUB_DOCUMENTS_OCR_STRUCTURE_MODELS"] = ocrStructureModels;
                 environment["HUB_DOCUMENTS_OCR_TESSDATA"] = ocrTessdata;
                 environment["HUB_DOCUMENTS_OCR_TESSDATA_BEST"] = ocrTessdataBest;
+                if (Directory.Exists(ocrWordlists))
+                {
+                    environment["HUB_DOCUMENTS_OCR_WORDLISTS"] = ocrWordlists;
+                }
+                // the document-MCP child runs inside this session container and must read the
+                // payload in place; one read-only grant replaces the former 466 MiB private copy.
+                // the grant is session-scoped and disposed with the session
+                ocrPayloadGrant = AppContainerReadOnlyGrant.Grant(container, ocrRoot);
                 environment["HUB_DOCUMENTS_OCR_MANIFEST"] = ocrManifest;
                 var ocrEnabled = System.Environment.GetEnvironmentVariable("HUB_DOCUMENTS_OCR_ENABLED");
                 if (!string.IsNullOrWhiteSpace(ocrEnabled))
@@ -197,7 +221,7 @@ public sealed class OpenCodeBrokerSession : IOpenCodeBrokerSession
                     },
                     HandshakeTimeout = effectiveOptions.HandshakeTimeout,
                 });
-            return new OpenCodeBrokerSession(
+            var session = new OpenCodeBrokerSession(
                 effectiveOptions,
                 handlerFactory,
                 container,
@@ -205,7 +229,10 @@ public sealed class OpenCodeBrokerSession : IOpenCodeBrokerSession
                 process,
                 broker,
                 handler,
-                OpenCodeApiPolicy.NormalizeDirectory(workingDirectory));
+                OpenCodeApiPolicy.NormalizeDirectory(workingDirectory),
+                ocrPayloadGrant);
+            ocrPayloadGrant = null;
+            return session;
         }
         catch
         {
@@ -213,6 +240,7 @@ public sealed class OpenCodeBrokerSession : IOpenCodeBrokerSession
             try { process?.Dispose(); } catch { }
             try { pipes?.Dispose(); } catch { }
             try { handler?.Dispose(); } catch { }
+            try { ocrPayloadGrant?.Dispose(); } catch { }
             try { container?.Dispose(); } catch { }
             throw;
         }
@@ -271,6 +299,7 @@ public sealed class OpenCodeBrokerSession : IOpenCodeBrokerSession
         try { _process.Dispose(); } catch (Exception exception) { failures.Add(exception); }
         try { _pipes.Dispose(); } catch (Exception exception) { failures.Add(exception); }
         try { _handler.Dispose(); } catch (Exception exception) { failures.Add(exception); }
+        try { _ocrPayloadGrant?.Dispose(); } catch (Exception exception) { failures.Add(exception); }
         try { _container.Dispose(); } catch (Exception exception) { failures.Add(exception); }
         State = OpenCodeBrokerSessionState.Disposed;
         if (failures.Count == 1)

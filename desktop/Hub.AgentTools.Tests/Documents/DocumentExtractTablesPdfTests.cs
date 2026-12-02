@@ -122,6 +122,7 @@ public sealed class DocumentExtractTablesPdfTests
         var models = Environment.GetEnvironmentVariable("HUB_OCR_TEST_MODELS") ?? "";
         var tessdata = Environment.GetEnvironmentVariable("HUB_OCR_TEST_TESSDATA") ?? "";
         var manifest = Environment.GetEnvironmentVariable("HUB_OCR_TEST_MANIFEST") ?? "";
+        var structureModels = Environment.GetEnvironmentVariable("HUB_OCR_TEST_STRUCTURE_MODELS") ?? "";
         if (scanPdf.Length == 0 || !File.Exists(scanPdf) || worker.Length == 0 || models.Length == 0 || manifest.Length == 0)
             return; // env-gated: skipped coverage is reported in the session summary, not silently counted
 
@@ -133,6 +134,7 @@ public sealed class DocumentExtractTablesPdfTests
             WorkerPath = worker,
             ModelsDir = models,
             TessdataDir = tessdata,
+            StructureModelsDir = structureModels,
             ManifestPath = manifest,
             TimeoutMs = 240_000,
         });

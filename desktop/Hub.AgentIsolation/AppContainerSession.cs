@@ -328,6 +328,15 @@ public sealed class AppContainerSession : IDisposable
 
     public IsolatedRuntime SealRuntimeCopyReadExecute(string sourceDirectory)
     {
+        return SealRuntimeCopyReadExecute(sourceDirectory, null);
+    }
+
+    // excludedTopLevelDirectoryNames skips whole top-level directories of the source tree. the
+    // only legitimate use is payload that is integrity-validated in place and reaches the
+    // container through explicit read-only ACL grants instead of a private copy — sealing a
+    // partial tree must never be used to smuggle mutable bytes into the session
+    public IsolatedRuntime SealRuntimeCopyReadExecute(string sourceDirectory, IReadOnlySet<string>? excludedTopLevelDirectoryNames)
+    {
         if (string.IsNullOrWhiteSpace(sourceDirectory) || !Path.IsPathFullyQualified(sourceDirectory))
         {
             throw new ArgumentException("A fully qualified runtime source directory is required.", nameof(sourceDirectory));
@@ -347,7 +356,7 @@ public sealed class AppContainerSession : IDisposable
 
         try
         {
-            CopyRuntimeTree(fullSource, runtimeRoot);
+            CopyRuntimeTree(fullSource, runtimeRoot, excludedTopLevelDirectoryNames);
             return new IsolatedRuntime(AppContainerDirectorySecurity.SealRuntimeReadExecute(this, runtimeRoot), this);
         }
         catch
@@ -367,7 +376,7 @@ public sealed class AppContainerSession : IDisposable
         }
     }
 
-    private void CopyRuntimeTree(string sourceDirectory, string targetDirectory)
+    private void CopyRuntimeTree(string sourceDirectory, string targetDirectory, IReadOnlySet<string>? excludedTopLevelDirectoryNames = null)
     {
         var sourceRoot = Path.GetFullPath(sourceDirectory).TrimEnd(Path.DirectorySeparatorChar);
         var targetRoot = Path.GetFullPath(targetDirectory).TrimEnd(Path.DirectorySeparatorChar);
@@ -394,6 +403,12 @@ public sealed class AppContainerSession : IDisposable
             foreach (var child in Directory.EnumerateDirectories(source))
             {
                 ValidateRuntimeCopyEntry(child);
+                if (source == sourceRoot
+                    && excludedTopLevelDirectoryNames is not null
+                    && excludedTopLevelDirectoryNames.Contains(Path.GetFileName(child)))
+                {
+                    continue;
+                }
                 var childTarget = Path.Combine(target, Path.GetFileName(child));
                 Directory.CreateDirectory(childTarget);
                 pending.Push((child, childTarget));

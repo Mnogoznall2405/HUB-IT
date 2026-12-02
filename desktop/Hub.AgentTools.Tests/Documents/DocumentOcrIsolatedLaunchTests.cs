@@ -11,7 +11,8 @@ namespace Hub.AgentTools.Tests.Documents;
 /// variables — the CI gate covers the boundary behavior with the no-isolation-fallback
 /// contract instead. When enabled they prove the positive path end to end on Windows.
 /// </summary>
-public sealed class DocumentOcrIsolatedLaunchTests
+[Collection("OcrPipelineIsolation")]
+    public sealed class DocumentOcrIsolatedLaunchTests
 {
     private static DocumentOcrOptions? RealOptions()
     {

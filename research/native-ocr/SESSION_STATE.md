@@ -1,5 +1,62 @@
 # SESSION_STATE
 
+## 2026-12-03 — Final Integration Gate: throttle crash-safety, session copy regression eliminated, benchmark на hardened worker
+
+### Закрытые замечания review
+
+1. **Throttle переделан в crash-safe design**: named mutex slots (`Local\HubIT.OC1.OcrWorker.Slot0/1`)
+   с dedicated owner thread — kernel mutex thread-affinity делает naive ReleaseMutex в async finally
+   нерабочим (слоты утекали бы молча). Область честно: per Windows logon session (Local\ namespace),
+   НЕ machine-wide across terminal sessions. Слот освобождается только после завершения worker и cleanup.
+   Crash recovery доказан тестом `InvocationRecoversSlotAbandonedByDeadHost` — abandoned mutex
+   восстанавливается kernel'ом. Max-2 доказан: fanout 4 → max simultaneous container workers = 2,
+   elapsed 51s (сериализация), zero dropped invocations.
+2. **Test parallelism fix**: классы, гоняющие реальный pipeline, собраны в xunit collection
+   `OcrPipelineIsolation` — параллельное исполнение классов было genuine production resource
+   competition, а не test parallelism.
+3. **OCR payload больше НЕ копируется в каждую OpenCode-сессию** (регрессия 466 MiB/session устранена):
+   `SealRuntimeCopyReadExecute` с exclusion top-level `ocr`; install-путь достигает session container
+   через один read-only ACL grant. Trust chain сохранён полностью: whole-tree manifest validation
+   покрывает ocr/* в install tree при каждом ResolveAndValidate, worker hash-verifies модели при
+   каждом invocation. Per-session provisioning вернулся к pre-OCR baseline (~180 MiB copy).
+   Известная остаточная стоимость: whole-tree validation хеширует 645 MiB на создание сессии —
+   documented, не устранено в этом gate.
+4. **Wordlists ACL defect**: `ocr/wordlists` был вне всех grant-директорий — dictionary correction
+   молча деградировала в контейнере. Добавлены `HUB_DOCUMENTS_OCR_WORDLISTS` + validation +
+   explicit grant. Env transmission chain до document-MCP child подтверждена на уровне источника:
+   opencode local MCP driver extends spawn env с host process.env (broker → shim → child).
+5. **42 stale broker profiles = 6.9 GB** (`%LOCALAPPDATA%\Packages\hubit.oc1.*`, возраст 3-51 ч):
+   residue убитых/упавших test hosts периода V6.4. DeleteAppContainerProfile вызывается в Dispose —
+   residue возникает только при hard kill. Не удалены: часть может принадлежать активным прогонам.
+   Рекомендация: janitor для профилей старше N часов без живых processes — за пределами этого gate.
+
+### Benchmark на hardened worker (bench-final, real artifacts)
+
+| Метрика | V5.1 baseline | hardened worker | Вердикт |
+|---|---|---|---|
+| exact cell (V5.1 dev subset) | 0.9212 (958/1040) | **0.9238** (776/840) | соответствует/лучше |
+| raw control | 0.7769 | 0.7750 | согласуется |
+| corrections good/bad | 150/0 | **125/0**/12 neutral | zero bad сохранено |
+| escalation fast→accurate | ~12% | **12.04%** (23/191) | точно в baseline |
+| accurate max RSS | 603 MB | 788.2 MiB (private 769.2) | +185 MiB — регрессия, см. ниже |
+| fast max RSS | — | 413.5 MiB | — |
+| fast CER/WER | — | 0.0859 / 0.3243 | новые метрики |
+| serial token recall strict/flexible | — | 0.6375 / 0.8500 | новые метрики |
+| fast latency p50/p95/p99 | — | 4156/5748/7281 ms | — |
+| accurate latency p50/p95/p99 | — | 26074/30482/31485 ms | — |
+| cold vs warm fast | — | 5268 vs 4783 ms | cold-start overhead минимален |
+
+Честные оговорки: accurate RSS 788 vs baseline 603 — измерено на hardened worker через внешний
+sampler; различие методологии (job object, другой harness) ограничивает сопоставимость, но цифра
+зафиксирована как факт текущего worker'а. Serial recall strict низкий потому что strict token
+match; flexible 0.85. Все артефакты в `ocr-research-artifacts/bench-final/` (summary.md, memory-samples.jsonl).
+
+### E2E пакет для владельца
+
+`research/native-ocr/E2E_OWNER_INSTRUCTIONS.md` + `scripts/start-e2e-desktop.ps1` + state file.
+Release build готов. Интерактивный логин — единственный оставшийся блокер полного UI E2E.
+
+
 ## 2026-12-03 — V6.4: offline kit собран реально, concurrency доказан с исправленным production-дефектом, throttle внедрён
 
 ### Ключевые результаты

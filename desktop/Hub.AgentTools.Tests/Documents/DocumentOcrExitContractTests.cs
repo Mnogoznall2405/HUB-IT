@@ -16,7 +16,8 @@ namespace Hub.AgentTools.Tests.Documents;
 /// Requires HUB_OCR_PROBE_DIR with the self-contained probe build (fixture worker mode).
 /// NOT-RUN is written explicitly when prerequisites are absent.
 /// </summary>
-public sealed class DocumentOcrExitContractTests
+[Collection("OcrPipelineIsolation")]
+    public sealed class DocumentOcrExitContractTests
 {
     private readonly ITestOutputHelper _output;
 

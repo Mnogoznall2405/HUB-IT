@@ -31,7 +31,8 @@ namespace Hub.AgentTools.Tests.Documents;
 /// HUB_OCR_TEST_SCANPDF for the real-OCR proof. Missing prerequisites produce an explicit
 /// NOT-RUN line — skipped coverage is never silently confused with executed proof.
 /// </summary>
-public sealed class OcrConcurrencyIsolationTests
+[Collection("OcrPipelineIsolation")]
+    public sealed class OcrConcurrencyIsolationTests
 {
     private readonly ITestOutputHelper _output;
 
@@ -892,12 +893,43 @@ public sealed class OcrConcurrencyIsolationTests
     }
 
     // ------------------------------------------------------------------
-    // proof 7: concurrency is unbounded — nothing in the pipeline throttles
-    //          simultaneous worker launches (documented behavior evidence)
+    // proof 6b: a worker slot abandoned by a dead host is recovered — the
+    //           kernel transfers ownership of the abandoned mutex to the
+    //           next waiter instead of leaking the slot permanently
     // ------------------------------------------------------------------
 
     [Fact]
-    public async Task ConcurrentInvocationsAreNotThrottled()
+    public async Task InvocationRecoversSlotAbandonedByDeadHost()
+    {
+        var probeDir = ProbeDir();
+        if (probeDir is null) return;
+
+        // simulate a crashed host: a short-lived thread acquires slot 0 and exits without
+        // releasing it — exactly what the kernel does to mutexes owned by a dying process
+        using var slot0 = new Mutex(false, @"Local\HubIT.OC1.OcrWorker.Slot0");
+        var abandoned = new Thread(() =>
+        {
+            slot0.WaitOne();
+            // thread exits here without ReleaseMutex — the mutex is abandoned
+        });
+        abandoned.Start();
+        abandoned.Join();
+
+        using var fixture = CreateFixtureInvocation(probeDir, "abandoned", SyntheticPdfBytes("abandoned-slot"));
+        fixture.WriteScenario(new { exitCode = 0, lines = new[] { PageLine(1, "recovered after crash") } });
+        var result = await DocumentOcrPipeline.RecognizePagesAsync(fixture.PdfPath, fixture.Hash, new[] { 1 }, "fast", fixture.Options, CancellationToken.None);
+        Assert.Single(result.Pages);
+        Assert.Equal("recovered after crash", result.Pages[1].Text);
+    }
+
+    // ------------------------------------------------------------------
+    // proof 7: concurrency is bounded — at most two workers are ever
+    //          simultaneously resident no matter how many invocations are
+    //          launched, and the excess work is queued, not dropped
+    // ------------------------------------------------------------------
+
+    [Fact]
+    public async Task ConcurrentInvocationsAreThrottledToTwoWorkers()
     {
         var probeDir = ProbeDir();
         if (probeDir is null) return;
@@ -905,6 +937,7 @@ public sealed class OcrConcurrencyIsolationTests
         const int fanout = 4;
         var fixtures = new List<FixtureInvocation>();
         var tasks = new List<Task<OcrInvocationResult>>();
+        var started = System.Diagnostics.Stopwatch.StartNew();
         try
         {
             var before = SnapshotProfiles();
@@ -918,18 +951,28 @@ public sealed class OcrConcurrencyIsolationTests
 
             var observation = await ObserveWhileInFlightAsync(before, () => tasks.Any(t => !t.IsCompleted), minObserveMs: 0);
             var results = await Task.WhenAll(tasks);
+            started.Stop();
 
+            // queued work is never dropped: every invocation still completes with its result
             foreach (var result in results)
                 Assert.Single(result.Pages);
 
             var residentPids = observation.Profiles.Values.Count(p => p.WorkerPid is not null);
             _output.WriteLine("fanout=" + fanout + "; workers observed resident via pid files: " + residentPids
                 + "; max simultaneous worker processes sampled: " + observation.MaxSimultaneousWorkerPids
-                + "; max simultaneous container-attributed workers: " + observation.MaxSimultaneousContainerPids);
-            Assert.True(observation.MaxSimultaneousContainerPids >= 3,
-                "fewer than 3 container-attributed workers were ever simultaneously resident out of " + fanout +
+                + "; max simultaneous container-attributed workers: " + observation.MaxSimultaneousContainerPids
+                + "; total elapsed: " + started.ElapsedMilliseconds + " ms");
+            Assert.True(observation.MaxSimultaneousContainerPids >= 1,
+                "no container-attributed worker was ever observed — observation failed");
+            Assert.True(observation.MaxSimultaneousContainerPids <= 2,
+                "more than 2 workers were simultaneously resident out of " + fanout +
                 " concurrent invocations (max " + observation.MaxSimultaneousContainerPids +
-                ") — either a hidden throttle exists (contradicting the pipeline source) or observation failed");
+                ") — the slot throttle does not bound concurrency");
+            // four 9-second invocations cannot finish in one 9+overhead second wave when at most
+            // two run at a time: the second wave alone costs another full worker duration
+            Assert.True(started.ElapsedMilliseconds >= 16_000,
+                "4x9s invocations completed in " + started.ElapsedMilliseconds +
+                " ms — impossible if at most two workers run concurrently; queueing unproven");
         }
         finally
         {
