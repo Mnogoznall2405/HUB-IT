@@ -90,7 +90,7 @@
                Guid="$(OpenCodeDataComponentGuid)"
                Permanent="yes">
       <CreateFolder>
-        <PermissionEx Id="OpenCodeDataRootAcl" Sddl="O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)" />
+        <PermissionEx Id="OpenCodeDataRootAcl" Sddl="O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;;0x000004;;;BU)(A;OICIIO;FA;;;CO)" />
       </CreateFolder>
     </Component>
 
