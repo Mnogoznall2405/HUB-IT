@@ -11,6 +11,7 @@ internal enum OpenCodeCatalogProjectionKind
     ModelList,
     ModelDefault,
     AgentList,
+    McpStatusList,
 }
 
 /// <summary>
@@ -56,6 +57,7 @@ internal static class OpenCodeApiResponseProjection
                 "/api/model" => OpenCodeCatalogProjectionKind.ModelList,
                 "/api/model/default" => OpenCodeCatalogProjectionKind.ModelDefault,
                 "/api/agent" => OpenCodeCatalogProjectionKind.AgentList,
+                "/api/mcp" => OpenCodeCatalogProjectionKind.McpStatusList,
                 _ => (OpenCodeCatalogProjectionKind?)null,
             };
             if (catalogKind.HasValue)
@@ -128,6 +130,9 @@ internal static class OpenCodeApiResponseProjection
                         break;
                     case OpenCodeCatalogProjectionKind.AgentList:
                         WriteProjectedAgentList(data, writer);
+                        break;
+                    case OpenCodeCatalogProjectionKind.McpStatusList:
+                        WriteProjectedMcpStatusList(data, writer);
                         break;
                     default:
                         throw new ArgumentOutOfRangeException(nameof(kind), kind, "Unknown catalog projection kind.");
@@ -230,7 +235,7 @@ internal static class OpenCodeApiResponseProjection
         var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var cancellation = new CancellationTokenSource();
         var responseStart = AwaitEventResponseStartAsync(inner);
-        _ = Task.Run(() => PumpEventProjectionAsync(inner, output, completion, cancellation, sessionFamily));
+        _ = Task.Run(() => PumpEventProjectionAsync(inner, output, completion, cancellation, sessionFamily, options.IsolatedWorkingDirectory));
         return new OpenCodeApiStream(
             inner.StreamId,
             responseStart,
@@ -261,7 +266,8 @@ internal static class OpenCodeApiResponseProjection
         Channel<byte[]> output,
         TaskCompletionSource completion,
         CancellationTokenSource cancellation,
-        OpenCodeSessionFamilyTracker sessionFamily)
+        OpenCodeSessionFamilyTracker sessionFamily,
+        string isolatedDirectory)
     {
         try
         {
@@ -289,7 +295,7 @@ internal static class OpenCodeApiResponseProjection
             }
             else
             {
-                var projector = new OpenCodeSseEventProjector(sessionFamily, MaxSseEventBlockBytes);
+                var projector = new OpenCodeSseEventProjector(sessionFamily, MaxSseEventBlockBytes, isolatedDirectory);
                 await foreach (var chunk in inner.Body.ReadAllAsync(cancellation.Token).ConfigureAwait(false))
                 {
                     var blocks = await projector.AppendAsync(chunk, cancellation.Token).ConfigureAwait(false);
@@ -564,6 +570,47 @@ internal static class OpenCodeApiResponseProjection
         {
             return false;
         }
+    }
+
+    private static void WriteProjectedMcpStatusList(JsonElement data, Utf8JsonWriter writer)
+    {
+        RequireKind(data, JsonValueKind.Array, "MCP status list data");
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        writer.WriteStartArray();
+        foreach (var server in data.EnumerateArray())
+        {
+            if (server.ValueKind != JsonValueKind.Object
+                || !server.TryGetProperty("name", out var nameElement)
+                || nameElement.ValueKind != JsonValueKind.String
+                || nameElement.GetString() is not ("hub" or "docs") || !server.TryGetProperty("status", out var status)
+                || status.ValueKind != JsonValueKind.Object
+                || !status.TryGetProperty("status", out var valueElement)
+                || valueElement.ValueKind != JsonValueKind.String)
+            {
+                continue;
+            }
+
+            var name = nameElement.GetString()!;
+            var value = valueElement.GetString();
+            if (value is not ("connected" or "pending" or "disabled" or "failed" or "needs_auth") || !seen.Add(name))
+            {
+                continue;
+            }
+
+            writer.WriteStartObject();
+            writer.WriteString("name", name);
+            writer.WriteStartObject("status");
+            writer.WriteString("status", value);
+            if (value is "failed" or "needs_auth")
+            {
+                // The upstream error may include a URL, command line, or credentials.
+                writer.WriteString("error", value == "failed" ? "MCP connection failed." : "MCP authentication required.");
+            }
+            writer.WriteEndObject();
+            writer.WriteEndObject();
+        }
+
+        writer.WriteEndArray();
     }
 
     private static void WriteProjectedProviderList(JsonElement data, Utf8JsonWriter writer)
@@ -1303,10 +1350,11 @@ internal sealed class OpenCodeSseEventProjector
 
     private readonly OpenCodeSessionFamilyTracker _sessionFamily;
     private readonly long _maxBlockBytes;
+    private readonly string? _isolatedDirectory;
     private readonly MemoryStream _partialLine = new();
     private readonly MemoryStream _currentBlock = new();
 
-    internal OpenCodeSseEventProjector(OpenCodeSessionFamilyTracker sessionFamily, long maxBlockBytes)
+    internal OpenCodeSseEventProjector(OpenCodeSessionFamilyTracker sessionFamily, long maxBlockBytes, string? isolatedDirectory = null)
     {
         _sessionFamily = sessionFamily ?? throw new ArgumentNullException(nameof(sessionFamily));
         if (maxBlockBytes <= 0)
@@ -1315,6 +1363,7 @@ internal sealed class OpenCodeSseEventProjector
         }
 
         _maxBlockBytes = maxBlockBytes;
+        _isolatedDirectory = isolatedDirectory is null ? null : OpenCodeApiPolicy.NormalizeDirectory(isolatedDirectory);
     }
 
     internal async ValueTask<IReadOnlyList<byte[]>> AppendAsync(ReadOnlyMemory<byte> chunk, CancellationToken cancellationToken)
@@ -1470,6 +1519,11 @@ internal sealed class OpenCodeSseEventProjector
                 return false;
             }
 
+            if (type == "mcp.status.changed")
+            {
+                return IsPinnedMcpStatusEvent(root, data);
+            }
+
             if (!ForwardedEventTypes.Contains(type))
             {
                 return false;
@@ -1511,6 +1565,43 @@ internal sealed class OpenCodeSseEventProjector
             }
 
             return true;
+        }
+    }
+
+    private bool IsPinnedMcpStatusEvent(JsonElement root, JsonElement data)
+    {
+        // This event only invalidates the catalog. Do not relay raw status details or metadata.
+        if (_isolatedDirectory is null
+            || root.EnumerateObject().Count() != 5
+            || !root.TryGetProperty("id", out var idElement) || idElement.ValueKind != JsonValueKind.String
+            || idElement.GetString() is not { Length: > 4 and <= 80 } id
+            || !id.StartsWith("evt_", StringComparison.Ordinal)
+            || !id.All(ch => char.IsAsciiLetterOrDigit(ch) || ch is '-' or '_')
+            || !root.TryGetProperty("created", out var created) || created.ValueKind != JsonValueKind.Number
+            || !created.TryGetInt64(out var timestamp) || timestamp < 0
+            || data.EnumerateObject().Count() != 1
+            || !data.TryGetProperty("server", out var server) || server.ValueKind != JsonValueKind.String
+            || server.GetString() is not ("hub" or "docs")
+            || !root.TryGetProperty("location", out var location) || location.ValueKind != JsonValueKind.Object
+            || location.EnumerateObject().Count() != 1
+            || !location.TryGetProperty("directory", out var directoryElement) || directoryElement.ValueKind != JsonValueKind.String)
+        {
+            return false;
+        }
+
+        var directory = directoryElement.GetString()!;
+        if (!Path.IsPathFullyQualified(directory))
+        {
+            return false;
+        }
+
+        try
+        {
+            return string.Equals(OpenCodeApiPolicy.NormalizeDirectory(directory), _isolatedDirectory, StringComparison.OrdinalIgnoreCase);
+        }
+        catch (ArgumentException)
+        {
+            return false;
         }
     }
 

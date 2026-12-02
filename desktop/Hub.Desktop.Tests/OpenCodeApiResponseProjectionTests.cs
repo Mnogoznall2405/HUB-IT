@@ -465,6 +465,25 @@ public sealed class OpenCodeApiResponseProjectionTests
     }
 
     [Fact]
+    public async Task SseMcpStatusInvalidatesOnlyPinnedServersInTheIsolatedDirectory()
+    {
+        const string directory = @"C:\workspace\project";
+        var valid = SseFrame("""
+            {"id":"evt_status","created":1,"type":"mcp.status.changed","location":{"directory":"C:\\workspace\\project"},"data":{"server":"hub"}}
+            """);
+        var input = valid
+            + valid.Replace("\"hub\"", "\"unapproved\"", StringComparison.Ordinal)
+            + valid.Replace("workspace", "foreign", StringComparison.Ordinal)
+            + valid.Replace("\"server\":", "\"error\":\"private-error\",\"server\":", StringComparison.Ordinal)
+            + valid.Replace("\"created\":", "\"metadata\":{\"private\":true},\"created\":", StringComparison.Ordinal);
+        var projector = new OpenCodeSseEventProjector(new OpenCodeSessionFamilyTracker(), 1024 * 1024, directory);
+
+        var blocks = await projector.AppendAsync(Encoding.UTF8.GetBytes(input), default);
+
+        Assert.Equal(valid, Encoding.UTF8.GetString(Assert.Single(blocks)));
+    }
+
+    [Fact]
     public async Task SseSessionFamilyProjectionAdmitsTrackedRootChildChainAndStopsDescendantsAfterDelete()
     {
         var tracker = new OpenCodeSessionFamilyTracker();

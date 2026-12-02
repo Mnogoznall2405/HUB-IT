@@ -20,7 +20,7 @@ index 00ef54b..22b96e7 100644
  import { ServerFetch } from "./fetch"
  
  const protocolWrite = process.stdout.write.bind(process.stdout)
-@@ -293,6 +298,140 @@ function firstNonEmpty(...values: Array<string | undefined>) {
+@@ -293,6 +298,156 @@ function firstNonEmpty(...values: Array<string | undefined>) {
    return values.find((value) => value !== undefined && value.length > 0)
  }
  
@@ -148,6 +148,22 @@ index 00ef54b..22b96e7 100644
 +  return Effect.succeed(verified)
 +}
 +
++// The stock local driver with a tolerant realpath: inside the AppContainer the
++// realpath syscall is denied even for readable paths, so containment resolution
++// degrades to lexical normalization instead of failing every file operation.
++function makeTolerantLocalDriver(spawner: ChildProcessSpawner["Service"]) {
++  const base = Environment.makeLocalDriver(spawner)
++  const upstreamRealpath = base.overrides.realpath
++  return {
++    spawner: base.spawner,
++    overrides: {
++      ...base.overrides,
++      realpath: (value: string) =>
++        upstreamRealpath(value).pipe(Effect.catchAll(() => Effect.succeed(path.win32.resolve(value)))),
++    },
++  }
++}
++
 +async function makeRestrictedMcpSpawner(pinned: readonly PinnedLocalMcpCommand[], launchCwd: string) {
 +  const realSpawner = await Effect.runPromise(
 +    makeCrossSpawnSpawner.pipe(
@@ -161,7 +177,7 @@ index 00ef54b..22b96e7 100644
  let handler: ((request: Request) => Promise<Response>) | undefined
  let scope: Scope.Closeable | undefined
  let initialized = false
-@@ -412,6 +551,18 @@ async function boot(payload: Uint8Array) {
+@@ -412,6 +551,34 @@ async function boot(payload: Uint8Array) {
    if (providers.length !== 1 || providers[0] !== "hub") {
      throw new ProtocolViolation("Init config must define exactly one provider named hub")
    }
@@ -174,7 +190,23 @@ index 00ef54b..22b96e7 100644
 +  const restrictedSpawner = await makeRestrictedMcpSpawner(pinnedSpawnCommands, launchCwd)
 +  const restrictedEnvironmentLayer = Layer.succeed(
 +    Environment.Service,
-+    Environment.make(Environment.localID, { spawner: restrictedSpawner }, { path: path.posix }),
++    // Model B: the stock local driver inside the AppContainer, with exactly one
++    // platform workaround at the driver seam. realpath() is impossible inside the
++    // Windows AppContainer (EPERM even for the writable workspace), so realpath
++    // falls back to the lexically resolved absolute path; containment stays lexical
++    // while the AppContainer ACL remains the enforced filesystem boundary.
++    // The full local filesystem driver WITHOUT local:true. Boot canonicalization and
++    // symlink realpath containment are keyed on local:true upstream, and realpath is
++    // impossible inside the AppContainer; upstream deliberately uses lexical containment
++    // for non-local placements because isolation belongs to the sandbox boundary, which
++    // is exactly the AppContainer/ACL model here. File operations themselves do not
++    // consult the local flag, so stock read/write/edit tooling works through the driver.
++    //
++    // home is deliberately unresolved: inside the AppContainer the real user profile is
++    // ACL-inaccessible, and bisect evidence (artifacts/shim-harness/bisect-*.log) shows
++    // home resolution breaks MCP tool discovery. The shim is the only configuration
++    // source, so nothing may read user-level ~/.opencode state anyway.
++    Environment.make(Environment.localID, makeTolerantLocalDriver(restrictedSpawner), {}),
 +  )
 +
    const password = randomBytes(32).toString("base64url")
@@ -188,9 +220,9 @@ index 00ef54b..22b96e7 100644
 -        // plane, matching the workerd profile: shell/PTY are already denied, while model traffic
 -        // remains brokered. File access then uses lexical containment instead of boot-time realpath.
 +        // otherwise writable workspace. The raw spawner service therefore stays hard-fail for
-+        // every ordinary consumer, preserving the workerd-shaped no-local-execution plane and
-+        // lexical file containment. Only Environment receives the restricted wrapper above; its
-+        // driver shape deliberately omits local:true, so this does not re-enter makeLocalDriver.
++        // every unrelated consumer; only the Environment service receives the restricted
++        // wrapper above. Its driver is the stock local driver, so file access uses the
++        // upstream containment semantics; AppContainer ACLs remain the filesystem boundary.
          CrossSpawnSpawner.node.replace(EnvironmentUnavailable.layer),
 +        Environment.node.replace(restrictedEnvironmentLayer),
        ],

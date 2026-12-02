@@ -388,8 +388,14 @@ public sealed partial class OpenCodePipeBroker
                 await streamState.PolicyTask.ConfigureAwait(false);
             }
 
-            if (streamState.Cancellation.IsCancellationRequested || streamState.TerminalErrorQueued)
+            if (streamState.TerminalErrorQueued)
             {
+                return;
+            }
+
+            if (streamState.Cancellation.IsCancellationRequested)
+            {
+                await ReportEgressDeadlineAsync(streamState).ConfigureAwait(false);
                 return;
             }
 
@@ -418,7 +424,11 @@ public sealed partial class OpenCodePipeBroker
             }
 
             var execution = new OpenCodeEgressExecutionRequest(metadata, streamState.Permit, streamState.FinalBody);
-            await _egressExecutor.ExecuteAsync(streamState.StreamId, execution, streamState.Cancellation.Token).ConfigureAwait(false);
+            await _egressExecutor.ExecuteAsync(
+                streamState.StreamId,
+                execution,
+                streamState.Cancellation.Token,
+                () => ReportEgressDeadlineAsync(streamState)).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (streamState.Cancellation.IsCancellationRequested)
         {
@@ -525,6 +535,28 @@ public sealed partial class OpenCodePipeBroker
                 _writePump.ReleaseStream(PipeFrameWriteStreamNamespace.Egress, streamId);
             }
         });
+    }
+
+    private async Task ReportEgressDeadlineAsync(EgressStreamState streamState)
+    {
+        lock (_sync)
+        {
+            if (streamState.ExplicitlyCanceled
+                || _state is OpenCodePipeBrokerState.Shutdown or OpenCodePipeBrokerState.Faulted or OpenCodePipeBrokerState.Disposed)
+            {
+                return;
+            }
+        }
+
+        // The request token has expired; use a separate bounded token for the terminal frame.
+        using var timeout = new CancellationTokenSource(_options.ControlWriteTimeout);
+        var receipt = await _writePump.EnqueueAsync(
+            new PipeFrame(
+                PipeFrameType.EgressError,
+                streamState.StreamId,
+                OpenCodePipeBrokerProtocol.SerializeError("timeout", "The egress request exceeded its end-to-end lifetime allowance.")),
+            timeout.Token).ConfigureAwait(false);
+        await receipt.Completion.WaitAsync(timeout.Token).ConfigureAwait(false);
     }
 
     private static bool IsValidPermit(OpenCodeEgressPermit? permit)

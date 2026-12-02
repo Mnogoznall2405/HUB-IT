@@ -93,6 +93,38 @@ public sealed class OpenCodeBrokerHostIntegrationTests
         var relativePath = uploadResult.RootElement.GetProperty("path").GetString();
         Assert.Equal($"input/{uploadId}.docx", relativePath);
         Assert.Equal(fixtureBytes, await File.ReadAllBytesAsync(Path.Combine(workingDirectory!, relativePath!)));
+
+        foreach (var (extension, bytes) in new[]
+        {
+            ("pdf", "%PDF-1.4\n%QA-PDF\n%%EOF\n"u8.ToArray()),
+            ("txt", "synthetic text upload"u8.ToArray()),
+            ("yaml", "marker: synthetic-yaml\n"u8.ToArray()),
+        })
+        {
+            var id = Guid.NewGuid().ToString("N");
+            await using var stream = StartValidatedRequest(
+                host,
+                validationOptions,
+                workingDirectory!,
+                "POST",
+                $"/api/hub-documents/upload?id={id}&ext={extension}&last=1",
+                bytes);
+            Assert.Equal(200, (await stream.ResponseStart.WaitAsync(TimeSpan.FromSeconds(10))).Status);
+            using var result = JsonDocument.Parse(await ReadResponseBody(stream));
+            Assert.Equal($"input/{id}.{extension}", result.RootElement.GetProperty("path").GetString());
+            Assert.Equal(bytes, await File.ReadAllBytesAsync(Path.Combine(workingDirectory!, "input", $"{id}.{extension}")));
+        }
+
+        var invalidPdfId = Guid.NewGuid().ToString("N");
+        await using var invalidPdf = StartValidatedRequest(
+            host,
+            validationOptions,
+            workingDirectory!,
+            "POST",
+            $"/api/hub-documents/upload?id={invalidPdfId}&ext=pdf&last=1",
+            "not a pdf"u8.ToArray());
+        Assert.Equal(415, (await invalidPdf.ResponseStart.WaitAsync(TimeSpan.FromSeconds(10))).Status);
+
         var output = Directory.CreateDirectory(Path.Combine(workingDirectory!, "output"));
         await File.WriteAllBytesAsync(Path.Combine(output.FullName, "report.docx"), fixtureBytes);
         await using var download = StartValidatedRequest(host, validationOptions, workingDirectory!, "GET", "/api/hub-documents/download?name=report.docx");
