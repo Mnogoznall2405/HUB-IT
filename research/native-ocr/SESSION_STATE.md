@@ -28,7 +28,14 @@ white-padding, naive confidence comparison, naive agreement voting.
 на noise/skew страницах, bracket-артефакты линий таблицы (частично фильтруются validity).
 
 Интеграция: DocumentStructureAnalyzer.RowRecognizers — production code path.
-Интеграционная верификация strict eval-structure: измерение завершено ниже.
+
+**Интеграционная верификация strict eval-structure (production pipeline, 4 tesseract voices):**
+corrected positional P/R/F1 0.918 (955/1040 exact) против baseline 0.909 — верифицированное
+улучшение +10 нетто ячеек, coverage 1.000, dim accuracy 26/26. Разрыв с симуляцией 0.934
+объясним: интеграция использует 4 голоса tesseract без liteonnx-rowstrip 5-го голоса —
+unanimity требует >=3 согласных, меньше голосов = меньше возможностей консенсуса.
+Память 1613 MB peak (row recognition добавляет стоимость), p50 21.3s — профиль accurate,
+не fast. 1 corrupt jsonl line — harness emission bug (surrogate pair), не pipeline.
 
 ## 2026-12-01 — восстановление исследования
 
