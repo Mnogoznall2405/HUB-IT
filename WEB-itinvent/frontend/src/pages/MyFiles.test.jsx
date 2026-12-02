@@ -37,6 +37,7 @@ const {
   mockListLibraries,
   mockCopyFile,
   mockMoveFileToLibrary,
+  mockUpdateRetention,
   mockListSelectionShares,
   mockCreateSelectionShare,
   mockRevokeSelectionShare,
@@ -77,6 +78,7 @@ const {
   mockListLibraries: vi.fn(),
   mockCopyFile: vi.fn(),
   mockMoveFileToLibrary: vi.fn(),
+  mockUpdateRetention: vi.fn(),
   mockListSelectionShares: vi.fn(),
   mockCreateSelectionShare: vi.fn(),
   mockRevokeSelectionShare: vi.fn(),
@@ -124,6 +126,7 @@ vi.mock('../api/myFiles', () => ({
     emptyTrash: mockEmptyTrash,
     copyFile: mockCopyFile,
     moveFileToLibrary: mockMoveFileToLibrary,
+    updateRetention: mockUpdateRetention,
     listSelectionShares: mockListSelectionShares,
     createSelectionShare: mockCreateSelectionShare,
     revokeSelectionShare: mockRevokeSelectionShare,
@@ -279,6 +282,8 @@ describe('MyFiles page', () => {
     mockEmptyTrash.mockReset();
     mockListLibraries.mockReset();
     mockCopyFile.mockReset();
+    mockUpdateRetention.mockReset();
+    mockUpdateRetention.mockResolvedValue({ updated: 1, errors: [] });
     mockCreateBlank.mockReset();
     mockOfficeStatus.mockReset();
     mockOfficeStatus.mockResolvedValue({ enabled: false, editable_extensions: [] });
@@ -639,7 +644,7 @@ describe('MyFiles page', () => {
     fireEvent.change(screen.getByTestId('my-files-input'), { target: { files: [file] } });
     const dialog = await screen.findByRole('dialog');
     expect(within(dialog).getByTestId('my-files-library-upload-notice')).toHaveTextContent('бессрочно');
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Загрузить' }));
+    fireEvent.click(within(dialog).getByTestId('my-files-upload-submit'));
 
     await waitFor(() => expect(mockUploadFile).toHaveBeenCalledWith(expect.objectContaining({ file, libraryId: 'lib-1' })));
   });
@@ -1547,6 +1552,67 @@ describe('MyFiles page', () => {
     await waitFor(() => expect(screen.queryByTestId('my-files-selection-bar')).not.toBeInTheDocument());
     expect(screen.queryByText('report.txt')).not.toBeInTheDocument();
     expect(screen.getByText('photo.png')).toBeInTheDocument();
+  });
+
+  it('extends the retention of a finite file through the context menu dialog', async () => {
+    mockListFiles.mockResolvedValue({ items: [readyFile], folders: [] });
+    renderPage();
+    await screen.findByText('report.txt');
+
+    fireEvent.contextMenu(screen.getByTestId('my-files-card-file-1'));
+    fireEvent.click(await screen.findByTestId('file-action-group-organize'));
+    fireEvent.click(await screen.findByTestId('file-action-extend-retention'));
+
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByText(/сейчас удалится/)).toBeInTheDocument();
+    const confirm = within(dialog).getByTestId('my-files-retention-confirm');
+    // Mandatory explicit choice: nothing is preselected, confirm stays disabled.
+    expect(confirm).toBeDisabled();
+
+    fireEvent.click(within(dialog).getByTestId('my-files-retention-option-7'));
+    expect(confirm).toBeEnabled();
+    expect(confirm).toHaveTextContent('Продлить на 7 дней');
+    fireEvent.click(confirm);
+
+    await waitFor(() => expect(mockUpdateRetention).toHaveBeenCalledWith(['file-1'], 7));
+    await waitFor(() => expect(mockNotifySuccess).toHaveBeenCalledWith('Срок продлён для 1 файла.', expect.anything()));
+  });
+
+  it('hides the extend-retention menu item for forever files', async () => {
+    mockListFiles.mockResolvedValue({
+      items: [{
+        ...readyFile, id: 'forever-1', original_file_name: 'keep.bin', download_file_name: 'keep.bin', retention_days: 0, expires_at: null,
+      }],
+      folders: [],
+    });
+    renderPage();
+    await screen.findByText('keep.bin');
+
+    fireEvent.contextMenu(screen.getByTestId('my-files-card-forever-1'));
+    fireEvent.click(await screen.findByTestId('file-action-group-organize'));
+    expect(screen.queryByTestId('file-action-extend-retention')).not.toBeInTheDocument();
+  });
+
+  it('offers bulk retention extension for forever files (forever to term is supported)', async () => {
+    mockListFiles.mockResolvedValue({
+      items: [{
+        ...readyFile, id: 'forever-1', original_file_name: 'keep.bin', download_file_name: 'keep.bin', retention_days: 0, expires_at: null,
+      }],
+      folders: [],
+    });
+    renderPage();
+    await screen.findByText('keep.bin');
+
+    fireEvent.click(screen.getByTestId('my-files-select-all'));
+    expect(await screen.findByTestId('my-files-selection-bar')).toHaveTextContent('Выбрано: 1');
+    fireEvent.click(screen.getByTestId('my-files-bulk-retention'));
+
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByText(/сейчас хранится бессрочно/)).toBeInTheDocument();
+    fireEvent.click(within(dialog).getByTestId('my-files-retention-option-3'));
+    fireEvent.click(within(dialog).getByTestId('my-files-retention-confirm'));
+
+    await waitFor(() => expect(mockUpdateRetention).toHaveBeenCalledWith(['forever-1'], 3));
   });
 
 });

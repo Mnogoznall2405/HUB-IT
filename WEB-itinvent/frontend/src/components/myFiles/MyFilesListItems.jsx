@@ -103,10 +103,10 @@ export const getRetentionRemainingText = (item) => {
   const diffMs = target - Date.now();
   if (diffMs <= 0) return 'срок истёк';
   const minutes = Math.floor(diffMs / 60000);
-  if (minutes < 60) return `${Math.max(1, minutes)} мин`;
+  if (minutes < 60) return `${Math.max(1, minutes)} мин.`;
   const hours = Math.floor(diffMs / 3600000);
-  if (hours < 24) return `${hours} ч`;
-  return `${Math.ceil(diffMs / 86400000)} дн`;
+  if (hours < 24) return `${hours} ч.`;
+  return `${Math.ceil(diffMs / 86400000)} дн.`;
 };
 
 // Severity scale: >3d neutral, <=3d warning, <=24h error (incl. already expired).
@@ -236,7 +236,7 @@ function RowStatusIcons({ entry, kind }) {
 export const ROW_COL_UPDATED_MIN = 620;
 export const ROW_COL_SIZE_MIN = 760;
 export const ROW_COL_OWNER_MIN = 960;
-export const ROW_COL_EXPIRES_MIN = 1100;
+export const ROW_COL_EXPIRES_MIN = 1020;
 export const ROW_COL_TRASH_RETENTION_MIN = 400;
 export const ROW_COL_TRASH_DATE_MIN = 560;
 

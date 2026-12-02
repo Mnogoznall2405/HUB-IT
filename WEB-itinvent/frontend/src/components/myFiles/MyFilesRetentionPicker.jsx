@@ -32,6 +32,7 @@ export default function MyFilesRetentionPicker({
   onChange,
   showExpiryHint = true,
   expiryHintPrefix = 'Файлы будут удалены',
+  expiryHintSuffix = 'Публичные ссылки перестанут работать.',
 }) {
   return (
     <Box>
@@ -69,10 +70,10 @@ export default function MyFilesRetentionPicker({
           color={Number(value) === 1 ? 'error.main' : 'text.secondary'}
           sx={{ display: 'block', mt: 0.75 }}
         >
-          {`${expiryHintPrefix} ${formatRetentionExpiryDateTime(value)}. Публичные ссылки перестанут работать.`}
+          {`${expiryHintPrefix} ${formatRetentionExpiryDateTime(value)}. ${expiryHintSuffix}`}
         </Typography>
       ) : null}
-      {showExpiryHint && Number(value) === 0 ? (
+      {showExpiryHint && value !== null && Number(value) === 0 ? (
         <Typography
           variant="caption"
           color="text.secondary"

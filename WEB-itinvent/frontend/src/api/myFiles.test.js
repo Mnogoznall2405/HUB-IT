@@ -288,4 +288,28 @@ describe('myFilesAPI', () => {
       suppressAuthRequired: true,
     });
   });
+
+  it('posts retention updates with stringified ids and numeric days', async () => {
+    mockPost.mockResolvedValueOnce({ data: { updated: 2, errors: [] } });
+
+    await expect(myFilesAPI.updateRetention(['a1', 42], 7)).resolves.toEqual({ updated: 2, errors: [] });
+    expect(mockPost).toHaveBeenCalledWith('/my-files/retention', {
+      file_ids: ['a1', '42'],
+      retention_days: 7,
+    });
+  });
+
+  it('passes the expiring filter as expiring=1 and omits it otherwise', async () => {
+    mockGet.mockResolvedValue({ data: { items: [] } });
+
+    await myFilesAPI.listFiles({ expiring: true });
+    expect(mockGet).toHaveBeenLastCalledWith('/my-files', expect.objectContaining({
+      params: expect.objectContaining({ expiring: '1' }),
+    }));
+
+    await myFilesAPI.listFiles({});
+    expect(mockGet).toHaveBeenLastCalledWith('/my-files', expect.objectContaining({
+      params: expect.not.objectContaining({ expiring: expect.anything() }),
+    }));
+  });
 });

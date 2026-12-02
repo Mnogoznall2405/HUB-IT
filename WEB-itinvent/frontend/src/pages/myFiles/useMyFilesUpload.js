@@ -304,12 +304,14 @@ export function useMyFilesUpload({
       setPendingFolderFiles(selected);
       setPendingUploadFiles([]);
       setUploadDialogOpen(true);
+      setRetentionDays(null);
       return;
     }
 
     setPendingFolderFiles([]);
     setPendingUploadFiles(selected);
     setUploadDialogOpen(true);
+    setRetentionDays(null);
   }, [accountSession, canWrite, notifyWarning, quota, quotaLimitBytes, resetFileInputs]);
 
   const acceptDesktopSharedFiles = useCallback(() => {

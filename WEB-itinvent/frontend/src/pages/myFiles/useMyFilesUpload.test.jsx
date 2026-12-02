@@ -90,6 +90,19 @@ describe('useMyFilesUpload', () => {
     expect(result.current.uploading).toBe(false);
   });
 
+  it('resets the retention choice when the dialog is reopened', () => {
+    const { result } = renderUpload();
+
+    act(() => result.current.openUploadDialog([makeFile('a.txt')]));
+    act(() => { result.current.setRetentionDays(7); });
+    expect(result.current.retentionDays).toBe(7);
+
+    act(() => result.current.closeUploadDialog());
+    act(() => result.current.openUploadDialog([makeFile('b.txt')]));
+    // Mandatory-choice contract: every fresh dialog opens with nothing picked.
+    expect(result.current.retentionDays).toBeNull();
+  });
+
   it('uploads a batch with parallelChunks 2 and at most two files in flight', async () => {
     const { result } = renderUpload();
     const files = [makeFile('a.txt'), makeFile('b.txt'), makeFile('c.txt')];

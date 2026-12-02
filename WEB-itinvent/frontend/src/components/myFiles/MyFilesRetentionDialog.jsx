@@ -57,6 +57,7 @@ export default function MyFilesRetentionDialog({ open, files, busy = false, onCl
             value={retention}
             onChange={setRetention}
             expiryHintPrefix={list.length > 1 ? 'Файлы будут удалены' : 'Новая дата удаления'}
+            expiryHintSuffix="Публичные ссылки продолжат работать."
           />
         </Stack>
       </DialogContent>

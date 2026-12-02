@@ -108,6 +108,7 @@ import { useMyFilesUpload } from './myFiles/useMyFilesUpload';
 import { MeasuredBox, VirtualFileGrid, VirtualFolderGrid, VirtualListRows } from './myFiles/MyFilesVirtualViews';
 import { collectDataTransferFiles } from '../lib/myFilesFolderZip';
 import { folderIsInsideSubtree } from '../lib/myFilesFolderTree';
+import { formatRuCount } from '../lib/ruPlural';
 import {
   FileCard,
   FileRow,
@@ -288,6 +289,10 @@ export default function MyFiles() {
   const [typeFilter, setTypeFilter] = useState('');
   const [dateFilter, setDateFilter] = useState('');
   const [expiringFilter, setExpiringFilter] = useState(() => searchParams.get('expiring') === '1');
+  // Library files never expire — the filter is meaningless there (and its chip
+  // is hidden). It must not silently empty the listing when the user navigates
+  // into a library with the filter still on.
+  const expiringActive = expiringFilter && !libraryId;
   const [retentionDialog, setRetentionDialog] = useState({ open: false, files: [] });
   const [retentionBusy, setRetentionBusy] = useState(false);
   const [filterMenu, setFilterMenu] = useState({ kind: '', anchor: null });
@@ -388,7 +393,7 @@ export default function MyFiles() {
   // inputs that form the SWR cache key. While a navigation is in flight the
   // previous rows stay painted (delayed skeleton) but must not be acted on in
   // the new context: rowsStale marks them inert until fresh data applies.
-  const locationKey = `${authUserKey}|${isTrashView ? 'trash' : listView}|${libraryId || ''}|${currentFolderId || ''}|${debouncedSearchQuery}|${sortField}${sortDir}|${typeFilter}|${dateFilter}`;
+  const locationKey = `${authUserKey}|${isTrashView ? 'trash' : listView}|${libraryId || ''}|${currentFolderId || ''}|${debouncedSearchQuery}|${sortField}${sortDir}|${typeFilter}|${dateFilter}|${expiringActive ? 'exp1' : ''}`;
   const [rowsKey, setRowsKey] = useState('');
   const rowsStale = rowsKey !== locationKey && (items.length > 0 || folders.length > 0);
   // Keyset pagination feeds the plain folder/library listing only: bounded
@@ -516,7 +521,7 @@ export default function MyFiles() {
               typeFilter,
               dateFilter,
               tzOffset: new Date().getTimezoneOffset(),
-              expiring: expiringFilter,
+              expiring: expiringActive,
             }
             : null),
         });
@@ -683,7 +688,7 @@ export default function MyFiles() {
         typeFilter,
         dateFilter,
         tzOffset: new Date().getTimezoneOffset(),
-        expiring: expiringFilter,
+        expiring: expiringActive,
         cursor: nextCursor,
         signal: controller.signal,
       });
@@ -1694,6 +1699,7 @@ export default function MyFiles() {
         order: sortDir,
         typeFilter,
         dateFilter,
+        expiring: expiringActive,
         tzOffset: new Date().getTimezoneOffset(),
         signal: controller.signal,
       });
@@ -1710,7 +1716,7 @@ export default function MyFiles() {
     } finally {
       setSelectAllBusy(false);
     }
-  }, [authUserKey, currentFolderId, dateFilter, libraryId, listView, locationKey, notifyApiError, paginatedView, rowsStale, selectAllBusy, sortDir, sortField, typeFilter]);
+  }, [authUserKey, currentFolderId, dateFilter, expiringFilter, libraryId, listView, locationKey, notifyApiError, paginatedView, rowsStale, selectAllBusy, sortDir, sortField, typeFilter]);
 
   const clearSelection = useCallback(
     () => {
@@ -1725,7 +1731,7 @@ export default function MyFiles() {
   // the selection. Anything else (user, view, library, folder, query, filters)
   // clears selection AND aborts a pending "select all N" materialization —
   // selected ids from a foreign context must never reach a bulk op.
-  const selectionContextKey = `${authUserKey}|${isTrashView ? 'trash' : listView}|${libraryId || ''}|${currentFolderId || ''}|${debouncedSearchQuery}|${typeFilter}|${dateFilter}`;
+  const selectionContextKey = `${authUserKey}|${isTrashView ? 'trash' : listView}|${libraryId || ''}|${currentFolderId || ''}|${debouncedSearchQuery}|${typeFilter}|${dateFilter}|${expiringActive ? 'exp1' : ''}`;
   useEffect(() => {
     clearSelection();
     selectAllAbortRef.current?.abort();
@@ -1796,7 +1802,7 @@ export default function MyFiles() {
         (matchesSearch(item.original_file_name) || matchesSearch(item.download_file_name))
         && matchesTypeFilter(item, 'file', typeFilter)
         && matchesDateFilter(item, dateFilter, now)
-        && (!expiringFilter || paginatedView || matchesExpiringSoon(item, now))
+        && (!expiringActive || paginatedView || matchesExpiringSoon(item, now))
       ));
       // Server ordering is authoritative while paginating: re-sorting only the
       // loaded slice by the client collator would produce an order the whole
@@ -1965,9 +1971,8 @@ export default function MyFiles() {
     });
   }, [isTrashView, viewMode, visibleItems]);
 
-  // A file's retention can only be extended by its owner (or admin) and only
-  // while it has a finite lifetime — mirrors the backend rules exactly:
-  // libraries never expire, forever-files have nothing to extend.
+  // Context-menu visibility rule from the spec: «Продлить срок» shows only for
+  // files with a finite retention (retention_days > 0), owned, non-library.
   const retentionExtendEligible = useCallback((file) => Boolean(
     file
     && !file.shared_with_me
@@ -1975,16 +1980,26 @@ export default function MyFiles() {
     && Number(file.retention_days || 0) > 0
   ), []);
 
+  // The retention dialog/backend accept a wider set: any owned non-library file,
+  // including forever-files (retention_days = 0) — switching forever back to a
+  // finite term is explicitly supported. Bulk selection uses this wider set so
+  // the capability stays reachable even though the context menu hides it.
+  const retentionUpdatable = useCallback((file) => Boolean(
+    file
+    && !file.shared_with_me
+    && !file.library_id
+  ), []);
+
   const retentionExtendCandidates = useMemo(
-    () => selectedFiles.filter((file) => retentionExtendEligible(file)),
-    [retentionExtendEligible, selectedFiles],
+    () => selectedFiles.filter((file) => retentionUpdatable(file)),
+    [retentionUpdatable, selectedFiles],
   );
 
   const openRetentionDialog = useCallback((files) => {
-    const eligible = (Array.isArray(files) ? files : []).filter((file) => retentionExtendEligible(file));
+    const eligible = (Array.isArray(files) ? files : []).filter((file) => retentionUpdatable(file));
     if (eligible.length === 0) return;
     setRetentionDialog({ open: true, files: eligible });
-  }, [retentionExtendEligible]);
+  }, [retentionUpdatable]);
 
   const confirmRetentionUpdate = useCallback(async (days) => {
     const files = retentionDialog.files;
@@ -1996,15 +2011,19 @@ export default function MyFiles() {
       const failed = files.length - updated;
       setRetentionDialog({ open: false, files: [] });
       clearSelection();
-      if (updated > 0) {
+      if (updated > 0 && failed === 0) {
         notifySuccess(
-          `Срок хранения продлён: ${updated} из ${files.length}.`,
+          `Срок продлён для ${formatRuCount(updated, 'файла', 'файлов', 'файлов')}.`,
           { source: 'my-files-retention', dedupeMode: 'none' },
         );
-      }
-      if (failed > 0) {
+      } else if (updated > 0) {
         notifyWarning(
-          `Не удалось продлить срок для ${failed} файл. — проверьте права и состояние файлов.`,
+          `Срок продлён не для всех файлов: успешно ${updated} из ${files.length}.`,
+          { source: 'my-files-retention-failed', dedupeMode: 'none', durationMs: 9000 },
+        );
+      } else {
+        notifyWarning(
+          `Не удалось продлить срок: 0 из ${files.length} — проверьте права и состояние файлов.`,
           { source: 'my-files-retention-failed', dedupeMode: 'none', durationMs: 9000 },
         );
       }
@@ -2940,7 +2959,7 @@ export default function MyFiles() {
                     Создать ссылку
                   </Button>
                 )}
-                {retentionExtendCandidates.length > 0 && canWrite && !isLibraryView ? (
+                {retentionExtendCandidates.length > 0 && canWrite && !isLibraryView && !isTrashView ? (
                   <Button
                     size="small"
                     startIcon={<MoreTimeRoundedIcon />}
@@ -3148,10 +3167,11 @@ export default function MyFiles() {
                     active={sortField === 'expires'}
                     direction={sortField === 'expires' ? sortDir : 'asc'}
                     onClick={() => toggleSort('expires')}
-                    sx={{ fontSize: '0.75rem', fontWeight: 700, color: 'text.secondary', ...secondaryColumnSx(ROW_COL_EXPIRES_MIN) }}
+                    sx={{ fontSize: '0.75rem', fontWeight: 700, color: 'text.secondary', whiteSpace: 'nowrap', ...secondaryColumnSx(ROW_COL_EXPIRES_MIN) }}
                     data-testid="my-files-sort-expires"
+                    title="По сроку хранения"
                   >
-                    Срок
+                    Срок хранения
                   </TableSortLabel>
                 )}
                 <Box />
@@ -3681,6 +3701,18 @@ export default function MyFiles() {
                   })}
                 </Stack>
               </Paper>
+              {!pendingFolderSummary ? (
+                <Button
+                  size="small"
+                  variant="text"
+                  data-testid="my-files-upload-add-more"
+                  onClick={() => fileInputRef.current?.click()}
+                  disabled={uploading || !canWrite}
+                  sx={{ alignSelf: 'flex-start', mt: -1.25, textTransform: 'none' }}
+                >
+                  Добавить файлы
+                </Button>
+              ) : null}
               {!isLibraryView ? (
                 <Box>
                   <Typography variant="subtitle2" sx={{ mb: 0.75, fontWeight: 700 }}>Срок хранения</Typography>
@@ -3707,11 +3739,6 @@ export default function MyFiles() {
             </Stack>
           </DialogContent>
           <DialogActions>
-            {!pendingFolderSummary ? (
-              <Button onClick={() => fileInputRef.current?.click()} disabled={uploading || !canWrite}>
-                Добавить файлы
-              </Button>
-            ) : null}
             <Button onClick={closeUploadDialog} disabled={uploading}>Отмена</Button>
             <Button
               variant="contained"
@@ -3721,8 +3748,14 @@ export default function MyFiles() {
                 || (!isLibraryView && retentionDays === null)}
             >
               {(() => {
-                const base = pendingFolderSummary ? 'Загрузить папку' : pendingUploadFiles.length > 1
-                  ? `Загрузить файлы (${pendingUploadFiles.length})` : 'Загрузить';
+                // Spec: before a retention is picked the label is a plain base
+                // («Загрузить» / «Загрузить папку»); after picking it names the
+                // count with proper plural and the chosen term.
+                const base = pendingFolderSummary
+                  ? 'Загрузить папку'
+                  : (retentionDays === null && !isLibraryView)
+                    ? 'Загрузить'
+                    : `Загрузить ${formatRuCount(pendingUploadFiles.length, 'файл', 'файла', 'файлов')}`;
                 if (isLibraryView || retentionDays === null) return base;
                 return Number(retentionDays) === 0 ? `${base} навсегда` : `${base} на ${formatRetentionDaysFull(Number(retentionDays)).toLowerCase()}`;
               })()}

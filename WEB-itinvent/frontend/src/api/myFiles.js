@@ -272,7 +272,7 @@ export const myFilesAPI = {
     if (typeFilter) params.type_filter = typeFilter;
     if (dateFilter) params.date_filter = dateFilter;
     if (tzOffset !== null && tzOffset !== undefined) params.tz_offset_minutes = tzOffset;
-    if (expiring) params.expiring = 'true';
+    if (expiring) params.expiring = '1';
     const response = await apiClient.get('/my-files', {
       params,
       signal,
