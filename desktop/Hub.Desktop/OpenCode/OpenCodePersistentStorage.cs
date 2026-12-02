@@ -4,6 +4,9 @@ using System.Security.Principal;
 
 namespace Hub.Desktop.OpenCode;
 
+internal sealed class OpenCodeUnboundStorageException()
+    : InvalidOperationException("Existing OpenCode data has no verified storage binding.");
+
 /// <summary>
 /// Manages the permanent per-user OpenCode data tree under the centrally provisioned HUB-IT root.
 /// The Desktop user owns their subtree through the installer-provisioned CREATOR OWNER inheritance,
@@ -136,7 +139,7 @@ public static class OpenCodePersistentStorage
         var databaseDirectory = Path.Combine(userRoot, "data", "opencode");
         if (Directory.Exists(databaseDirectory) && Directory.EnumerateFileSystemEntries(databaseDirectory).Any())
         {
-            throw new InvalidOperationException("Existing OpenCode data has no verified storage binding.");
+            throw new OpenCodeUnboundStorageException();
         }
 
         var acl = new FileSecurity();

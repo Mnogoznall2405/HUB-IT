@@ -426,7 +426,7 @@ public sealed class OpenCodeBrokerHostIntegrationTests
 
             var database = Directory.CreateDirectory(Path.Combine(otherRoot, "data", "opencode"));
             File.WriteAllText(Path.Combine(database.FullName, "opencode.sqlite"), "unbound fixture");
-            Assert.Throws<InvalidOperationException>(() => OpenCodePersistentStorage.VerifyOrInitializeBinding(otherRoot, other));
+            Assert.Throws<OpenCodeUnboundStorageException>(() => OpenCodePersistentStorage.VerifyOrInitializeBinding(otherRoot, other));
         }
         finally
         {

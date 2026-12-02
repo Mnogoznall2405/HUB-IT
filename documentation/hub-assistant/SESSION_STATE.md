@@ -1,5 +1,7 @@
 ## Model B — проверка персистентности и регресса MCP (PR #116)
 
+- Живой QA на `4b04bae7`: свежие loopback backend и WebView2 прошли вход и запуск AppContainer; локально созданы `storage.binding` и SQLite. Новый маршрут через frontend proxy вернул `401` без гранта и с недействительным грантом. Сценарий `write-read` не прошёл: GUI принял текст, но остался на `/opencode-gui/new-session`. Трасса WebView подтверждает ответы `200` для каталогов, но не содержит `POST /api/session` или обращения к DeepSeek. Параллельно backend фиксирует `database is locked` в своей QA SQLite; причинная связь с отсутствием POST не установлена. История, файлы и рестарты не зачтены.
+- Проверка потока: WPF-обработчик передаёт lifecycle/API операции в очередь на `TaskScheduler.Default`; lookup владельца синхронно ждёт ответ на worker, поэтому не занимает Dispatcher, но может задержать следующие команды очереди. Живой замер на восстановленной сессии ещё не выполнен. Старое дерево с БД без маркера возвращает отдельный код `storage-binding-missing`, не открывая и не удаляя базу.
 - Desktop перед открытием runtime сверяет существующий bearer-грант с `/api/v1/assistant/grant/binding`: сервер проверяет подпись, активную HUB-сессию и право на ассистента; Desktop сравнивает возвращённые субъект и `binding_id` с запросом WebView. Обновление гранта проходит ту же проверку. Новая система авторизации и БД не добавлены.
 - Происхождение локального дерева: вне доступной агенту записи хранится `storage.binding` с Windows SID и подтверждённым HUB ID. Несовпадение или существующая БД без маркера отклоняются без миграции и удаления. Маркер не подписывает SQLite: обычные процессы с тем же Windows SID находятся внутри локальной границы доверия и могут изменять файлы этого пользователя. Защита от них потребовала бы отдельного привилегированного субъекта ОС. Не считать эту схему доказательством целостности БД после вмешательства процесса с тем же SID.
 - Broker лениво восстанавливает запись в памяти по штатному `GET /api/session/{id}` в уже привязанном runtime. Только совпадающий ID из успешного ответа даёт доступ; неизвестная сессия не принимается из WebView. Интеграционный тест проверяет открытие восстановленной сессии и отказ второму HUB-аккаунту под тем же Windows SID. Сквозной QA на обновлённом backend ещё нужен.
@@ -908,3 +910,40 @@ window.modelBQa.events, (b) what backend serves LLM for this chain, (c) whether
 shim validation passed inside Desktop (check desktop-perf.jsonl in the live dir).
 
 KEY UNRESOLVED WIRING: which backend+keys the live chain must use for real DeepSeek.
+
+## Контрольная точка живой приёмки персистентности (2026-12-02, HEAD 4b04bae7 + локальные правки)
+
+### Доказанное в живом QA-стенде (порты 15186/18056/19371, каталог .codex_tmp/pr116-live-dafcaec5)
+- Backend запущен из ветки PR #116, маршрут /api/v1/assistant/grant/binding активен (401 без гранта).
+- Автологин PerfBench, вход, создание сессии ses_dc7e993b4ffezMctzBJ2xpkKZ5, ответ DeepSeek видимый в GUI («проверка», 4 шлюзовых вызова outcome=ok в gateway_llm_calls.jsonl).
+- Вложение fixture-inventory.xlsx прошло через штатный upload: input/c841bf9df4674168b94a3795c7eba834.xlsx, хэш совпадает с фикстурой; результат output/qa-persistence.txt = QA-PERSIST-116; GUI показал маркер завершения QA-PERSIST-DONE.
+- Штатное закрытие Desktop (CloseMainWindow) и перезапуск с теми же env (storage root общий): runtime.lock освободился корректно.
+
+### КЛЮЧЕВОЕ: SQLite хранит всё корректно
+Прямая проверка opencode.sqlite после перезапуска: таблица project=1 строка (worktree = постоянный путь u3.wАдминистратор, time_active свежее), session_v2=1 (title, tokens, model hub/auto, idle_outcome=succeeded), session_message=11, session_part=8. Данные НЕ потеряны.
+project_directory=0, workspace=0 — пусто.
+
+### Текущий блокер (точная локализация)
+После перезапуска GUI открывается на /opencode-gui/new-session. Трассировка моста за 12 с: все каталоги (project, location, command, integration, config, model, agent, provider, mcp, skill, shell, form, reference, vcs, session/active) возвращают 200, но НИ ОДНОГО запроса GET /api/session со стороны GUI нет — список сессий не запрашивается вовсе. Home (`/`) рендерит «HUB Assistant…» (14 символов) и редиректит/показывает new-session.
+Гипотезы по рангу:
+1. Home сессии запрашивает только для проектов из какого-то источника, который пуст (project_directory=0 или /api/location не возвращает project). Проверить: что возвращает GET /api/project телом (200, но содержимое не проверено), как home/sessions/controller.ts собирает проекты, откуда project_directory должен заполняться в stock (возможно при создании worktree/vcs — а /api/worktree у нас endpoint-denied!).
+2. /api/worktree и /api/worktree/refresh отклонены relay (endpoint-denied) — в stock это часть регистрации проекта/worktree; при первом запуске сессия создаётся и без них, но повторное открытие/листинг может зависеть от worktree-записей.
+3. Редирект на new-session выполняет projectNavigation() в home/route.tsx — проверить условие.
+
+### ВАЖНО про предыдущий ложный вывод
+«GUI не отправляет POST /api/session» было ЛОЖНЫМ: причина — fill() не активировал composer; после click+keyboard.insertText кнопка стала активной, POST /api/session вернул 200, prompt 200, ответ DeepSeek получен. В harness modelb-acceptance нужно заменить composer().fill() на click+insertText.
+
+### Незакоммиченные локальные правки (нужно закоммитить)
+- OpenCodeUnboundStorageException + код storage-binding-missing в BrokerHost bind (диагностика старых хранилищ).
+- Тест StorageBindingRejectsUnboundExistingDataAndAnotherHubUser обновлён; PortalWithoutGrantCannotBindEvenWithAValidWebViewUserShape добавлен ранее.
+- Целевые тесты проходили 11/11 и 2/2 до этой точки; полный регресс 2427/2427 был до них.
+
+### Следующие шаги по порядку
+1. Проверить тело GET /api/project (через мост/в БД уже видно: project есть — значит list должен вернуть 1 проект!). Тогда почему Home не запрашивает сессии? Читать home/sessions/controller.ts + home/model.ts: откуда берутся проекты для запроса сессий.
+2. Проверить роль project_directory/workspace в stock: grep в core/src для project_directory — кто пишет туда.
+3. Проверить, зависит ли листинг от location[directory] query и не отклоняет ли relay его (exact worktree match) после рестарта.
+4. Исправить первопричину минимально, затем: живой прогон восстановления истории + продолжение диалога + аварийное завершение.
+5. Далее по программе /goal: input-защита, Skills негативы, WebSearch/WebFetch, документы, производительность, MSI.
+
+### QA-стенд как перезапустить
+Desktop QA pid 61948 (2-й запуск). Скрипт .codex_tmp/pr116-restart-desktop.ps1 -QaPid <pid> [-Crash]. Backend/frontend alive: 63080/42220(uvicorn+vite). CDP 19371.

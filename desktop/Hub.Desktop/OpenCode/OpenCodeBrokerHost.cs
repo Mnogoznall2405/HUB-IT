@@ -172,6 +172,12 @@ public sealed class OpenCodeBrokerHost : IOpenCodeAssistantBrokerHost
 
                 return OpenCodeBrokerBindResult.Failure(State, "artifact-kit-mismatch", exception.Message);
             }
+            catch (OpenCodeUnboundStorageException exception)
+            {
+                State = OpenCodeBrokerHostState.Unavailable;
+                Binding = null;
+                return OpenCodeBrokerBindResult.Failure(State, "storage-binding-missing", exception.Message);
+            }
             catch (InvalidOperationException exception) when (exception.Message.Contains("artifact", StringComparison.OrdinalIgnoreCase))
             {
                 State = OpenCodeBrokerHostState.Unavailable;
