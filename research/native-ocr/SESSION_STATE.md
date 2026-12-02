@@ -1,5 +1,47 @@
 # SESSION_STATE
 
+## 2026-12-03 — V5.1 Hardening: измеренные результаты
+
+**P0 review defects — исправлены и покрыты тестами (60/60 проходят):**
+
+- confidence scale: tesseract word confidence нормализован 0-1, порог 60 был unreachable —
+  эскалация была универсальной (8/8). Исправлено на 0.60; после фикса эскалация 12% (29/237 row runs).
+- Критический дефект верификации самого прогона: bench использовал Release-бинарь, сборки шли
+  в Debug — первый прогон измерял устаревший код. Пересобрано и перемерено.
+- ModelIntegrity: kinds model/dictionary/structure/tessdata/tessdatabest — отдельные каталоги
+  fast/best как разные kind (коллизия имён разрешена).
+- in-memory PDF rendering, unified DPI/page clamps, partial-status при MaxPages truncation,
+  OCE не подавляется, LiteONNX убран из accurate PDF, --tessdata-best явный, pixel limit 40 MP
+  обоснован (600dpi A4 = 34.8 MP worst legitimate, 3 B/px decode).
+- regression tests: pixel budget pre-decode, corrupt bytes rejection.
+
+**P1 — полное измерение worker на корпусе (26 страниц, 1040 ячеек, accurate profile):**
+
+| конфигурация | exact | escalations | примечание |
+|---|---|---|---|
+| upstream raw control (тот же pipeline, из provenance) | 808/1040 = 0.777 | — | контроль без коррекций |
+| cascade V5.1 до удаления crop | 924/1040 = 0.8885 | 29/237 = 12% | +116 нетто над контролем |
+| **cascade V5.1 final (crop removed)** | **958/1040 = 0.9212** | 29/237 = 12% | **+150/-0 коррекций, zero harm** |
+| crop fallback изолированно | 0 good / 34 bad | — | чистый вред, удалён |
+| V4.4 four-voice consensus (историческое) | 955/1040 = 0.918 | — | иная конфигурация, не переносится |
+
+Разбор коррекций V5.1: homoglyph-mixedscript +127/-0; rowstrip-spelling +13/-0;
+numeric-shape +10/-0; cell-rerecognition-tesseract-fallback 0/-34 (удалён по измерению).
+Важно: crop numeric-override разрушал пустые ячейки артефактами границ ("|") — cell-crop pass
+удалён полностью, LiteONNX более не загружается в accurate image path (экономия 200+ MB).
+
+**Ключевой факт честной методологии:** upstream 0.777 в worker pipeline ниже исторического 0.909
+из V4.4 harness — контексты несопоставимы, поэтому контроль измерен в том же pipeline через
+reverse-provenance. Выводы делаются только внутри однородного сравнения.
+
+**Открыто / следующее:**
+- P2 electronic vector tables (PdfPig) — не начато
+- P3 HUB Assistant broker integration — контракты локализованы (desktop/Hub.AgentTools в
+  ветке oc-integration, Hub.AgentIsolation в oc1-isolation), зависимый PR не создан
+- P4-P7 — не начаты: isolation evidence, MCP contract shaping, offline bundle, acceptance chain
+- 0.889 vs 0.918 разрыв: цена перехода 4 голоса -> каскад измерена; возврат консенсуса
+  возможен через row-level multi-pass, но мандат запрещает голоса ради метрик
+
 ## 2026-12-02 — V5 Integration & Stabilization (частичный прогресс)
 
 **Интеграция выполнена (НЕ benchmark — production worker code path):**

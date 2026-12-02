@@ -514,7 +514,12 @@ public sealed class DocumentStructureAnalyzer : IDisposable
             var upstreamNumeric = NumericCellCorrector.IsNumericCell(cell.CorrectedText);
             var isNumericColumn = cell.CorrectionReason?.Contains("numeric") == true || (upstreamNumeric && altNumeric);
 
-                        var apply = upstreamEmpty || (isNumericColumn && altNumeric && !upstreamNumeric);
+                        // measured on the full corpus (V5.1 P1): the numeric-override arm of crop-based
+            // re-recognition produced 0 correct and 34 destroyed cells — isolated crops lose
+            // the row context the type-aware rowstrip consensus relies on, exactly as the V4
+            // crop experiments predicted. only gap-filling empty upstream cells is kept;
+            // content disputes belong to the row-level recognizer.
+            var apply = upstreamEmpty;
             if (apply)
             {
                 correctedRows[cell.Row][cell.Column] = altNormalized;
