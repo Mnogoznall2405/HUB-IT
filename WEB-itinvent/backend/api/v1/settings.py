@@ -173,6 +173,7 @@ class NotificationPreferencesPatchRequest(BaseModel):
     docflow: Optional[bool] = None
     task_email: Optional[bool] = None
     announcements: Optional[bool] = None
+    my_files: Optional[bool] = None
     chat: Optional[bool] = None
     chat_direct: Optional[bool] = None
     chat_group: Optional[bool] = None

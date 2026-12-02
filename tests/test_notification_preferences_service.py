@@ -58,6 +58,40 @@ def test_notification_preferences_patch_request_accepts_chat_ai():
     assert payload.model_dump(exclude_unset=True) == {"chat_ai": False}
 
 
+def test_my_files_channel_defaults_enabled_and_accepts_patch(temp_dir):
+    from backend.api.v1.settings import NotificationPreferencesPatchRequest
+
+    service = _service(temp_dir)
+
+    assert NotificationPreferencesPatchRequest.model_validate({"my_files": False}).my_files is False
+    assert service.get_preferences(user_id=42)["channels"]["my_files"] is True
+    assert service.enabled_user_ids(user_ids=[42, 43], channel="my_files") == {42, 43}
+
+    updated = service.update_preferences(user_id=42, patch={"my_files": False})
+
+    assert updated["channels"]["my_files"] is False
+    assert service.enabled_user_ids(user_ids=[42, 43], channel="my_files") == {43}
+
+
+def test_my_files_channel_participates_in_quiet_hours(temp_dir):
+    service = _service(temp_dir)
+    service.update_preferences(
+        user_id=11,
+        patch={
+            "quiet_hours_enabled": True,
+            "quiet_hours_start": "22:00",
+            "quiet_hours_end": "07:00",
+            "quiet_hours_timezone": "Asia/Yekaterinburg",
+        },
+    )
+
+    assert service.is_quiet_hours_active(
+        user_id=11,
+        channel="my_files",
+        now_utc=datetime(2026, 8, 22, 18, 0, tzinfo=timezone.utc),
+    ) is True
+
+
 def test_legacy_chat_preference_is_inherited_by_new_chat_categories(temp_dir):
     service = _service(temp_dir)
 
@@ -138,6 +172,72 @@ def test_quiet_hours_support_overnight_windows_and_keep_system_events_enabled(te
         channel="system",
         now_utc=datetime(2026, 8, 22, 18, 0, tzinfo=timezone.utc),
     ) is False
+
+
+def test_quiet_hours_end_matches_active_same_day_and_overnight_windows(temp_dir):
+    service = _service(temp_dir)
+    service.update_preferences(
+        user_id=21,
+        patch={
+            "quiet_hours_enabled": True,
+            "quiet_hours_start": "09:00",
+            "quiet_hours_end": "17:00",
+            "quiet_hours_timezone": "UTC",
+        },
+    )
+    assert service.quiet_hours_end(
+        user_id=21,
+        channel="my_files",
+        now=datetime(2026, 8, 22, 12, 0, tzinfo=timezone.utc),
+    ) == datetime(2026, 8, 22, 17, 0, tzinfo=timezone.utc)
+    assert service.quiet_hours_end(
+        user_id=21,
+        channel="my_files",
+        now=datetime(2026, 8, 22, 18, 0, tzinfo=timezone.utc),
+    ) is None
+
+    service.update_preferences(
+        user_id=21,
+        patch={
+            "quiet_hours_start": "22:00",
+            "quiet_hours_end": "07:00",
+            "quiet_hours_timezone": "Asia/Yekaterinburg",
+        },
+    )
+    # 23:00 local: an overnight interval started this evening and ends tomorrow.
+    assert service.quiet_hours_end(
+        user_id=21,
+        channel="my_files",
+        now=datetime(2026, 8, 22, 18, 0, tzinfo=timezone.utc),
+    ) == datetime(2026, 8, 23, 2, 0, tzinfo=timezone.utc)
+    # 01:00 local: the same overnight interval still ends at 07:00 local (02:00 UTC).
+    assert service.quiet_hours_end(
+        user_id=21,
+        channel="my_files",
+        now=datetime(2026, 8, 22, 20, 0, tzinfo=timezone.utc),
+    ) == datetime(2026, 8, 23, 2, 0, tzinfo=timezone.utc)
+
+
+def test_quiet_hours_end_uses_zoneinfo_dst_offset_at_end_instant(temp_dir):
+    service = _service(temp_dir)
+    service.update_preferences(
+        user_id=22,
+        patch={
+            "quiet_hours_enabled": True,
+            "quiet_hours_start": "22:00",
+            "quiet_hours_end": "07:00",
+            "quiet_hours_timezone": "America/New_York",
+        },
+    )
+
+    # 2026-03-08 is the US spring-forward date. At 00:30 EST quiet hours are active;
+    # their 07:00 end is already in EDT (UTC-4), so the correct UTC instant is 11:00,
+    # not the fixed-winter-offset 12:00.
+    assert service.quiet_hours_end(
+        user_id=22,
+        channel="my_files",
+        now=datetime(2026, 3, 8, 5, 30, tzinfo=timezone.utc),
+    ) == datetime(2026, 3, 8, 11, 0, tzinfo=timezone.utc)
 
 
 def test_quiet_hours_reject_equal_start_and_end_when_enabled(temp_dir):

@@ -18,7 +18,6 @@ from backend.models.auth import User
 from backend.models.my_files import MyFileResponse
 from backend.services.authorization_service import PERM_CHAT_READ, PERM_MY_FILES_WRITE
 from backend.services.my_files_service import (
-    DEFAULT_RETENTION_DAYS,
     MAX_FILE_SIZE_BYTES,
     MyFilesRequestMeta,
     my_files_service,

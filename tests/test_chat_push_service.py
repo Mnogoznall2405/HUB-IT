@@ -608,6 +608,7 @@ def test_send_notification_skips_non_system_push_during_quiet_hours(monkeypatch)
 
     assert result.sent == 0
     assert result.failed == 0
+    assert result.quiet_hours_skipped is True
 
 
 import backend.chat.push_service as push_module

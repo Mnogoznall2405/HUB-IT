@@ -4,7 +4,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Annotated
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator, StrictInt
 
 
 class MyFileResponse(BaseModel):
@@ -81,6 +81,19 @@ class MyFileBlankDocumentRequest(BaseModel):
     name: str | None = Field(default=None, max_length=255)
     folder_id: str | None = Field(default=None, max_length=64)
     library_id: str | None = Field(default=None, max_length=64)
+    # Conscious choice on the personal disk, exactly like an upload: the value is
+    # required there and validated against ALLOWED_RETENTION_DAYS by the service.
+    # Inside a library it is ignored — library documents are kept forever by policy.
+    retention_days: int | None = None
+
+    @model_validator(mode="after")
+    def _require_retention_on_personal_disk(self):
+        if not (self.library_id or "").strip() and self.retention_days is None:
+            raise ValueError(
+                "retention_days is required for a document on the personal disk "
+                "(one of 0, 1, 3, 7, 10 or 30; 0 keeps the document forever)"
+            )
+        return self
 
 
 class MyFileFolderCreateRequest(BaseModel):
@@ -143,7 +156,7 @@ class MyFileQuotaResponse(BaseModel):
 class MyFileUploadSessionCreateRequest(BaseModel):
     file_name: str = Field(min_length=1, max_length=512)
     file_size: int = Field(gt=0)
-    retention_days: int
+    retention_days: StrictInt
     mime_type: str = Field(default="application/octet-stream", max_length=255)
     folder_id: str | None = Field(default=None, max_length=64)
     library_id: str | None = Field(default=None, max_length=64)
@@ -161,7 +174,7 @@ class MyFileUploadSessionResponse(BaseModel):
 
 class MyFileRetentionUpdateRequest(BaseModel):
     file_ids: list[str] = Field(min_length=1, max_length=200)
-    retention_days: int
+    retention_days: StrictInt
 
 
 class MyFileRetentionUpdateItem(BaseModel):

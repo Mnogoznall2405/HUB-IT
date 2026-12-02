@@ -1156,7 +1156,7 @@ class AppMyFile(AppBase):
     download_mime_type: Mapped[str] = mapped_column(String(255), nullable=False, default="application/octet-stream")
     original_size_bytes: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
     stored_size_bytes: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
-    retention_days: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    retention_days: Mapped[int] = mapped_column(Integer, nullable=False)
     status: Mapped[str] = mapped_column(String(32), nullable=False, default="queued", index=True)
     storage_mode: Mapped[str] = mapped_column(String(32), nullable=False, default="")
     original_sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
@@ -1183,6 +1183,43 @@ class AppMyFile(AppBase):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, index=True)
     deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class AppMyFileExpiryNotice(AppBase):
+    """Durable idempotency ledger for per-version expiry notifications."""
+
+    __tablename__ = "my_file_expiry_notices"
+    __table_args__ = _table_args(
+        Index(
+            "ix_my_file_expiry_notices_pending",
+            "owner_user_id",
+            "notify_after",
+            postgresql_where=text("status = 'pending'"),
+            sqlite_where=text("status = 'pending'"),
+        ),
+        Index(
+            "ix_my_file_expiry_notices_due_scan",
+            "notify_after",
+            "owner_user_id",
+            "expires_at",
+            postgresql_where=text("status = 'pending'"),
+            sqlite_where=text("status = 'pending'"),
+        ),
+        Index("ix_my_file_expiry_notices_terminal_cleanup", "status", "created_at"),
+        Index("ix_my_file_expiry_notices_owner_sent", "owner_user_id", "sent_at"),
+        schema=APP_SCHEMA,
+    )
+
+    file_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), primary_key=True)
+    owner_user_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="pending", server_default="pending")
+    notify_after: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    notification_id: Mapped[str | None] = mapped_column(Text, nullable=True)
+    claimed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow, server_default=text("CURRENT_TIMESTAMP"))
+    sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow, server_default=text("CURRENT_TIMESTAMP"))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow, server_default=text("CURRENT_TIMESTAMP"))
 
 
 class AppMyFileAudit(AppBase):

@@ -140,6 +140,9 @@ class ChatPushSendResult:
     sent: int = 0
     disabled: int = 0
     failed: int = 0
+    # Delivery was not attempted because the recipient is inside quiet hours.
+    # Outbox workers use this explicit marker instead of guessing from zero counters.
+    quiet_hours_skipped: bool = False
     # Deliveries deliberately skipped by policy (e.g. HUB Desktop is active).
     suppressed: int = 0
     suppressed_reason: str = ""
@@ -565,7 +568,7 @@ class ChatPushService:
                 int(recipient_user_id),
                 normalized_channel,
             )
-            return ChatPushSendResult()
+            return ChatPushSendResult(quiet_hours_skipped=True)
         if normalized_channel == "mail":
             try:
                 if not notification_preferences_service.is_enabled(

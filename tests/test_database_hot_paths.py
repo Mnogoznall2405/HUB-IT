@@ -23,7 +23,7 @@ def test_idle_preview_poll_has_bounded_query_count(tmp_path, kind):
                 id=f'file-{i}', blob_id=f'blob-{i}', owner_user_id=7,
                 status='ready', original_file_name=name, download_file_name=name,
                 mime_type=mime, download_mime_type=mime, original_size_bytes=10,
-                security_scan_status='clean', expires_at=now + timedelta(days=1),
+                retention_days=1, security_scan_status='clean', expires_at=now + timedelta(days=1),
             ))
             if kind == 'ready_pdf':
                 session.add(AppMyFilePreview(blob_id=f'blob-{i}', status='ready'))
@@ -91,7 +91,7 @@ def test_backfill_does_not_rewrite_preview_already_queued_by_another_worker(tmp_
             id='file-0', blob_id='blob-0', owner_user_id=7, status='ready',
             original_file_name='report.pdf', download_file_name='report.pdf',
             mime_type='application/pdf', download_mime_type='application/pdf',
-            original_size_bytes=10, security_scan_status='clean',
+            original_size_bytes=10, retention_days=1, security_scan_status='clean',
             created_at=now, expires_at=now + timedelta(days=1),
         ))
         session.add(AppMyFilePreview(blob_id='blob-0', status='queued', updated_at=old))
@@ -135,7 +135,8 @@ def test_preview_backfill_still_queues_missing_supported_file(tmp_path, monkeypa
             session.add(AppMyFile(
                 id=f'file-{i}', blob_id=f'blob-{i}', owner_user_id=7, status='ready',
                 original_file_name=name, download_file_name=name, mime_type=mime,
-                download_mime_type=mime, original_size_bytes=10, security_scan_status=security,
+                download_mime_type=mime, original_size_bytes=10, retention_days=1,
+                security_scan_status=security,
                 created_at=now + timedelta(seconds=i), expires_at=now + timedelta(days=1),
             ))
     processed = []

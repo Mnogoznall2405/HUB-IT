@@ -137,6 +137,33 @@ def test_different_retention_per_entity_type(retention_env):
     assert _count(hub, id=task_mid) == 1
 
 
+def test_my_file_expiry_notifications_use_thirty_day_retention(retention_env, monkeypatch):
+    monkeypatch.setenv("HUB_NOTIFICATIONS_RETENTION_MY_FILE_EXPIRY_READ_DAYS", "30")
+    hub = retention_env["hub"]
+    retention = retention_env["retention"]
+    old_id = _insert(
+        hub,
+        recipient=1,
+        entity_type="my_file_expiry",
+        entity_id="expiring",
+        created_at=_iso_days_ago(31),
+        read=True,
+    )
+    recent_id = _insert(
+        hub,
+        recipient=1,
+        entity_type="my_file_expiry",
+        entity_id="expiring",
+        created_at=_iso_days_ago(29),
+        read=True,
+    )
+
+    retention.run_once(dry_run=False, acquire_lock=False, force_enabled=True)
+
+    assert _count(hub, id=old_id) == 0
+    assert _count(hub, id=recent_id) == 1
+
+
 def test_max_batches_and_multiple_batches(retention_env, monkeypatch):
     hub = retention_env["hub"]
     retention = retention_env["retention"]

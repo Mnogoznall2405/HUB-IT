@@ -21,6 +21,7 @@ if str(WEB_ROOT) not in sys.path:
 
 from backend.appdb.db import app_session, initialize_app_schema
 from backend.appdb.models import AppPushOutbox
+from backend.services.notification_preferences_service import NotificationPreferencesService
 
 
 outbox_module = importlib.import_module("backend.services.app_push_outbox_service")
@@ -127,6 +128,104 @@ def test_expired_job_is_not_delivered(outbox_env, monkeypatch):
     assert calls == []
     with app_session(database_url) as session:
         assert session.get(AppPushOutbox, created.job_id).status == outbox_module.STATUS_EXPIRED
+
+
+def _enable_quiet_hours_around_now(preferences, *, user_id: int, end_offset: timedelta) -> None:
+    now = datetime.now(timezone.utc)
+    preferences.update_preferences(
+        user_id=user_id,
+        patch={
+            "quiet_hours_enabled": True,
+            "quiet_hours_start": (now - timedelta(minutes=30)).strftime("%H:%M"),
+            "quiet_hours_end": (now + end_offset).strftime("%H:%M"),
+            "quiet_hours_timezone": "UTC",
+        },
+    )
+
+
+def test_quiet_hours_requeue_instead_of_false_no_subscriptions(outbox_env, monkeypatch, tmp_path):
+    service, database_url = outbox_env
+    created = _enqueue(service)
+    preferences = NotificationPreferencesService(tmp_path / "notification_preferences.json")
+    monkeypatch.setattr(outbox_module, "notification_preferences_service", preferences)
+    _enable_quiet_hours_around_now(preferences, user_id=17, end_offset=timedelta(minutes=30))
+    calls = []
+    monkeypatch.setattr(
+        outbox_module.chat_push_service,
+        "send_notification",
+        lambda **payload: calls.append(payload) or SimpleNamespace(
+            sent=0, failed=0, disabled=0, quiet_hours_skipped=True
+        ),
+    )
+
+    job = service.claim_jobs()[0]
+    assert service.process_job(job) == outbox_module.OUTCOME_QUIET_HOURS
+
+    assert len(calls) == 1
+    with app_session(database_url) as session:
+        row = session.get(AppPushOutbox, created.job_id)
+        assert row.status == outbox_module.STATUS_QUEUED
+        assert row.next_attempt_at > row.updated_at
+        assert row.last_error.startswith("quiet_hours: deferred_until=")
+
+    # Once quiet hours are over/disabled the same row remains deliverable: it was
+    # deferred, not terminal-misclassified as a user with no subscriptions.
+    preferences.update_preferences(user_id=17, patch={"quiet_hours_enabled": False})
+    monkeypatch.setattr(
+        outbox_module.chat_push_service,
+        "send_notification",
+        lambda **_payload: SimpleNamespace(sent=1, failed=0, disabled=0),
+    )
+    with app_session(database_url) as session:
+        row = session.get(AppPushOutbox, created.job_id)
+        row.next_attempt_at = datetime.now(timezone.utc) - timedelta(seconds=1)
+    retry = service.claim_jobs()[0]
+    assert service.process_job(retry) == outbox_module.STATUS_SENT
+
+
+def test_quiet_hours_end_after_ttl_expires_job_without_delivery(outbox_env, monkeypatch, tmp_path):
+    service, database_url = outbox_env
+    created = _enqueue(service)
+    preferences = NotificationPreferencesService(tmp_path / "notification_preferences.json")
+    monkeypatch.setattr(outbox_module, "notification_preferences_service", preferences)
+    _enable_quiet_hours_around_now(preferences, user_id=17, end_offset=timedelta(hours=2))
+    calls = []
+    monkeypatch.setattr(
+        outbox_module.chat_push_service,
+        "send_notification",
+        lambda **payload: calls.append(payload) or SimpleNamespace(
+            sent=0, failed=0, disabled=0, quiet_hours_skipped=True
+        ),
+    )
+
+    job = service.claim_jobs()[0]
+    assert service.process_job(job) == outbox_module.OUTCOME_QUIET_HOURS
+
+    assert len(calls) == 1
+    with app_session(database_url) as session:
+        row = session.get(AppPushOutbox, created.job_id)
+        assert row.status == outbox_module.STATUS_EXPIRED
+        assert "quiet hours end" in row.last_error
+
+
+@pytest.mark.asyncio
+async def test_poll_once_reports_quiet_hours_as_separate_outcome(outbox_env, monkeypatch, tmp_path):
+    service, _database_url = outbox_env
+    _enqueue(service, tag="mail:quiet")
+    preferences = NotificationPreferencesService(tmp_path / "notification_preferences.json")
+    monkeypatch.setattr(outbox_module, "notification_preferences_service", preferences)
+    _enable_quiet_hours_around_now(preferences, user_id=17, end_offset=timedelta(minutes=30))
+    monkeypatch.setattr(
+        outbox_module.chat_push_service,
+        "send_notification",
+        lambda **_payload: SimpleNamespace(sent=0, failed=0, disabled=0, quiet_hours_skipped=True),
+    )
+
+    result = await service.poll_once()
+
+    assert result["quiet_hours"] == 1
+    assert result["no_subscriptions"] == 0
+    assert result["requeued"] == 0
 
 
 @pytest.mark.asyncio

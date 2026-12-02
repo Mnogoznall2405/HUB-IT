@@ -17,6 +17,7 @@ from sqlalchemy.exc import IntegrityError
 from backend.appdb.db import app_session, is_app_database_configured
 from backend.appdb.models import AppPushOutbox
 from backend.chat.push_service import chat_push_service
+from backend.services.notification_preferences_service import notification_preferences_service
 
 
 logger = logging.getLogger("backend.app.push_outbox")
@@ -28,6 +29,7 @@ STATUS_NO_SUBSCRIPTIONS = "no_subscriptions"
 STATUS_FAILED = "failed"
 STATUS_EXPIRED = "expired"
 OUTCOME_SUPERSEDED = "superseded"  # Worker outcome only, never a persisted status.
+OUTCOME_QUIET_HOURS = "quiet_hours"  # Worker outcome only; persisted state stays queued/expired.
 
 
 def _utc_now() -> datetime:
@@ -416,12 +418,21 @@ class AppPushOutboxService:
                     claimed_jobs.append(self._serialize_job(claimed))
             return claimed_jobs
 
-    def _update_job(self, job_id: int, *, attempt_count: int, status: str, error: str | None = None, retry_delay: int = 0) -> bool:
+    def _update_job(
+        self,
+        job_id: int,
+        *,
+        attempt_count: int,
+        status: str,
+        error: str | None = None,
+        retry_delay: int = 0,
+        next_attempt_at: datetime | None = None,
+    ) -> bool:
         now = _utc_now()
         values = {
             "status": status,
             "updated_at": now,
-            "next_attempt_at": now + timedelta(seconds=max(0, int(retry_delay))),
+            "next_attempt_at": next_attempt_at or now + timedelta(seconds=max(0, int(retry_delay))),
             "last_error": _normalize_text(error, max_length=2000) or None,
         }
         if status == STATUS_SENT:
@@ -463,7 +474,27 @@ class AppPushOutboxService:
             sent = int(getattr(result, "sent", 0) or 0)
             failed = int(getattr(result, "failed", 0) or 0)
             disabled = int(getattr(result, "disabled", 0) or 0)
-            if sent > 0:
+            if bool(getattr(result, "quiet_hours_skipped", False)):
+                quiet_end = notification_preferences_service.quiet_hours_end(
+                    user_id=job.recipient_user_id,
+                    channel=job.channel,
+                    now=_utc_now(),
+                )
+                if quiet_end is not None and quiet_end >= job.expires_at:
+                    note = "quiet_hours: notification TTL expires before quiet hours end"
+                    applied = self._update_job(job.id, attempt_count=job.attempt_count, status=STATUS_EXPIRED, error=note)
+                else:
+                    retry_at = quiet_end or _utc_now()
+                    note = f"quiet_hours: deferred_until={retry_at.isoformat()}"
+                    applied = self._update_job(
+                        job.id,
+                        attempt_count=job.attempt_count,
+                        status=STATUS_QUEUED,
+                        error=note,
+                        next_attempt_at=retry_at,
+                    )
+                outcome = OUTCOME_QUIET_HOURS
+            elif sent > 0:
                 note = f"partial_delivery failed={failed} disabled={disabled}" if failed > 0 else None
                 applied = self._update_job(job.id, attempt_count=job.attempt_count, status=STATUS_SENT, error=note)
                 outcome = STATUS_SENT
@@ -581,6 +612,7 @@ class AppPushOutboxService:
             "sent": 0,
             "no_subscriptions": 0,
             "requeued": 0,
+            "quiet_hours": 0,
             "superseded": 0,
             "failed": 0,
             "expired": 0,
@@ -598,17 +630,20 @@ class AppPushOutboxService:
                     result["failed"] += 1
                 elif outcome == STATUS_EXPIRED:
                     result["expired"] += 1
+                elif outcome == OUTCOME_QUIET_HOURS:
+                    result["quiet_hours"] += 1
                 elif outcome == OUTCOME_SUPERSEDED:
                     result["superseded"] += 1
                 else:
                     result["requeued"] += 1
         await self._emit_heartbeat_if_due()
         logger.info(
-            "app.push_outbox.poll claimed=%s sent=%s no_subscriptions=%s requeued=%s failed=%s expired=%s recovered=%s superseded=%s duration_ms=%.1f",
+            "app.push_outbox.poll claimed=%s sent=%s no_subscriptions=%s requeued=%s quiet_hours=%s failed=%s expired=%s recovered=%s superseded=%s duration_ms=%.1f",
             result["claimed"],
             result["sent"],
             result["no_subscriptions"],
             result["requeued"],
+            result["quiet_hours"],
             result["failed"],
             result["expired"],
             result["recovered"],

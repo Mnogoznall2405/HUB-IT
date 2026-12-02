@@ -66,7 +66,6 @@ from backend.services.my_files_copy_service import my_files_copy_service
 from backend.services.my_files_admin_service import my_files_admin_service
 from backend.services.my_files_service import (
     _UNSET,
-    DEFAULT_RETENTION_DAYS,
     CHUNK_SIZE,
     MAX_FILE_SIZE_BYTES,
     STORAGE_ZSTD,

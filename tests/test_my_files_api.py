@@ -564,6 +564,54 @@ def test_authenticated_chunked_upload_reserves_appends_and_completes(monkeypatch
     assert fake_service.upload["retention_days"] == 30
 
 
+def test_direct_upload_requires_explicit_retention(monkeypatch, tmp_path):
+    fake_service = FakeMyFilesService(tmp_path)
+    monkeypatch.setattr(my_files_api, "my_files_service", fake_service)
+    client = _client(fake_service)
+
+    response = client.post(
+        "/my-files",
+        params={"file_name": "report.csv", "file_size": 5},
+        content=b"hello",
+        headers={"content-type": "text/csv"},
+    )
+
+    assert response.status_code == 422
+    assert fake_service.upload is None
+
+
+def test_upload_session_rejects_null_empty_and_string_retention(monkeypatch, tmp_path):
+    fake_service = FakeMyFilesService(tmp_path)
+    monkeypatch.setattr(my_files_api, "my_files_service", fake_service)
+    client = _client(fake_service)
+
+    for retention in (None, "", "1"):
+        response = client.post(
+            "/my-files/upload-sessions",
+            json={"file_name": "large.bin", "file_size": 5, "retention_days": retention},
+        )
+        assert response.status_code == 422
+    missing = client.post(
+        "/my-files/upload-sessions",
+        json={"file_name": "large.bin", "file_size": 5},
+    )
+    assert missing.status_code == 422
+    assert fake_service.upload is None
+
+
+def test_retention_extension_rejects_null_and_empty_retention(monkeypatch, tmp_path):
+    fake_service = FakeMyFilesService(tmp_path)
+    monkeypatch.setattr(my_files_api, "my_files_service", fake_service)
+    client = _client(fake_service)
+
+    for retention in (None, "", "7"):
+        response = client.post(
+            "/my-files/retention",
+            json={"file_ids": ["file-1"], "retention_days": retention},
+        )
+        assert response.status_code == 422
+
+
 def test_chunked_upload_rejects_oversized_chunk_before_service_write(monkeypatch, tmp_path):
     fake_service = FakeMyFilesService(tmp_path)
     monkeypatch.setattr(my_files_api, "my_files_service", fake_service)
