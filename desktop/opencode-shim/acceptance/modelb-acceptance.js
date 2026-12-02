@@ -25,6 +25,8 @@ const SCENARIOS = [
     prompt: 'Покажи список всех .txt файлов в рабочей папке с помощью инструмента поиска файлов по шаблону.' },
   { id: 'grep-probe', expectResult: { tool: 'grep', text: ['qa-note.txt', 'Вторая проверка'] },
     prompt: 'Найди слово "Вторая" во всех файлах рабочей папки текстовым поиском. Если поиск недоступен - скажи это явно.' },
+  { id: 'approved-skill', expectResult: { tool: 'skill', text: ['HUB Document Review', 'recommended next steps'] },
+    prompt: 'Загрузи штатным инструментом skill навык hub-document-review. Примени его к тестовой заметке: «Инвентаризация завершена 12 мая. Количество устройств не указано». Ответь по-русски.' },
   { id: 'question', expectTools: ['question'], answerQuestion: 'альфа',
     prompt: 'OFFICE-QA-QUESTION Спроси меня через инструмент вопроса, какой вариант выбрать для теста: альфа или бета. Дождись ответа и повтори выбор.' },
   { id: 'subagent-explore', expectAny: ['task', 'explore'],
