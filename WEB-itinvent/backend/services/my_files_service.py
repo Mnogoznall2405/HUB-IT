@@ -4444,6 +4444,10 @@ class MyFilesService:
                         AppMyFile.deleted_at.is_(None),
                         AppMyFile.status == STATUS_READY,
                         AppMyFile.expires_at > moment,
+                        # Redundant upper bound on purpose: it is logically implied by the
+                        # disjunction below, but the planner cannot derive it from the OR
+                        # and otherwise scans every future file (measured 7.5x on 50k rows).
+                        AppMyFile.expires_at <= long_window,
                         or_(
                             (AppMyFile.retention_days == 1) & (AppMyFile.expires_at <= short_window),
                             (AppMyFile.retention_days != 1) & (AppMyFile.expires_at <= long_window),
