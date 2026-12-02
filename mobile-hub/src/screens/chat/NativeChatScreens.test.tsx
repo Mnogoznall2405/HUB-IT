@@ -77,6 +77,7 @@ jest.mock('../../api/chatApi', () => ({
   removeFolderConversation: jest.fn(),
   getConversationAttachments: jest.fn(),
   updateConversationSettings: jest.fn(),
+  saveAttachmentToMyFiles: jest.fn(),
   getStickerPacks: jest.fn(),
   sendSticker: jest.fn(),
   shareTask: jest.fn(),
@@ -278,6 +279,7 @@ describe('native Chat screens', () => {
       has_more: false,
       next_before_attachment_id: null,
     });
+    mockedChatApi.saveAttachmentToMyFiles.mockResolvedValue(undefined);
     mockedChatApi.getConversation.mockResolvedValue({
       id: 'conversation-1',
       kind: 'direct',
@@ -2344,6 +2346,150 @@ describe('native Chat screens', () => {
 
     await fireEvent.press(view.getByTestId('chat-attachment-actions-backdrop', { includeHiddenElements: true }));
     await waitFor(() => expect(view.queryByLabelText('Сохранить в «Мои файлы»')).toBeNull());
+  });
+
+  // Factory, not a constant: the inline literal stays contextually typed by
+  // mockResolvedValueOnce (attachment kind is a string union, not a string).
+  const buildDocumentThreadPage = () => ({
+    items: [{
+      id: 'message-document',
+      conversation_id: 'conversation-1',
+      sender_user_id: 2,
+      sender: { id: 2, username: 'maria', full_name: 'Мария Иванова' },
+      body_text: '',
+      created_at: '2026-08-23T08:00:00Z',
+      attachments: [{
+        id: 'attachment-document',
+        kind: 'file' as const,
+        file_name: 'report.pdf',
+        mime_type: 'application/pdf',
+        file_size: 1024,
+        download_url: '/api/v1/chat/messages/message-document/attachments/attachment-document/file',
+      }],
+    }],
+    has_more: false,
+    has_older: false,
+    has_newer: false,
+    cursor_invalid: false,
+    older_cursor_message_id: null,
+    newer_cursor_message_id: null,
+    viewer_last_read_message_id: null,
+    viewer_last_read_at: null,
+  });
+
+  const openDocumentRetentionSheet = async (view: Awaited<ReturnType<typeof render>>) => {
+    const file = await waitFor(() => view.getByLabelText(/Открыть файл report\.pdf/));
+    await fireEvent.press(file);
+    await fireEvent.press(view.getByLabelText('Сохранить в «Мои файлы»'));
+    await waitFor(() => expect(view.getByTestId('chat-save-my-files-confirm')).toBeTruthy());
+  };
+
+  it('saves an attachment to «Мои файлы» only after the user picks a retention term', async () => {
+    mockedChatApi.getMessagesPage.mockResolvedValueOnce(buildDocumentThreadPage());
+    const view = await render(<NativeChatThreadScreen conversationId="conversation-1" />);
+
+    await openDocumentRetentionSheet(view);
+    // Nothing is preselected: without a pick there is no way to confirm.
+    expect(view.getByTestId('chat-save-my-files-confirm').props.accessibilityState.disabled).toBe(true);
+    expect(mockedChatApi.saveAttachmentToMyFiles).not.toHaveBeenCalled();
+
+    await fireEvent.press(view.getByTestId('chat-save-my-files-retention-7'));
+    expect(view.getByTestId('chat-save-my-files-confirm').props.accessibilityState.disabled).toBe(false);
+    await fireEvent.press(view.getByTestId('chat-save-my-files-confirm'));
+
+    await waitFor(() => expect(mockedChatApi.saveAttachmentToMyFiles)
+      .toHaveBeenCalledWith('message-document', 'attachment-document', 7));
+    // The picker closes once the term is confirmed.
+    await waitFor(() => expect(view.queryByTestId('chat-save-my-files-confirm')).toBeNull());
+    await waitFor(() => expect(view.getByTestId('native-toast')).toHaveTextContent(/Сохранено/));
+  });
+
+  it('keeps the confirmed retention term on a retry after a failed save', async () => {
+    mockedChatApi.getMessagesPage.mockResolvedValueOnce(buildDocumentThreadPage());
+    mockedChatApi.saveAttachmentToMyFiles
+      .mockRejectedValueOnce(Object.assign(new Error('Request failed with status code 422'), {
+        isAxiosError: true,
+        response: { status: 422, data: { detail: 'retention_days: field required' } },
+      }))
+      .mockResolvedValueOnce(undefined);
+    const view = await render(<NativeChatThreadScreen conversationId="conversation-1" />);
+
+    await openDocumentRetentionSheet(view);
+    await fireEvent.press(view.getByTestId('chat-save-my-files-retention-3'));
+    await fireEvent.press(view.getByTestId('chat-save-my-files-confirm'));
+    await waitFor(() => expect(mockedChatApi.saveAttachmentToMyFiles)
+      .toHaveBeenCalledWith('message-document', 'attachment-document', 3));
+
+    // The failure surfaces as a readable toast (server detail included) — no crash.
+    await waitFor(() => {
+      expect(view.getByTestId('native-toast'))
+        .toHaveTextContent(/Не удалось сохранить в «Мои файлы»/);
+      expect(view.getByTestId('native-toast'))
+        .toHaveTextContent(/retention_days: field required/);
+    });
+    await waitFor(() => expect(view.getByLabelText('Повторить: report.pdf')).toBeTruthy());
+    expect(view.getByText('Не сохранено')).toBeTruthy();
+
+    await fireEvent.press(view.getByLabelText('Повторить: report.pdf'));
+    await waitFor(() => expect(mockedChatApi.saveAttachmentToMyFiles)
+      .toHaveBeenLastCalledWith('message-document', 'attachment-document', 3));
+    await waitFor(() => expect(view.getByTestId('native-toast')).toHaveTextContent(/Сохранено/));
+  });
+
+  it('never calls the save endpoint when the retention picker is dismissed', async () => {
+    mockedChatApi.getMessagesPage.mockResolvedValueOnce(buildDocumentThreadPage());
+    const view = await render(<NativeChatThreadScreen conversationId="conversation-1" />);
+
+    await openDocumentRetentionSheet(view);
+    await fireEvent.press(view.getByTestId('chat-save-my-files-retention-30'));
+    await fireEvent.press(view.getByLabelText('Отмена'));
+
+    await waitFor(() => expect(view.queryByTestId('chat-save-my-files-confirm')).toBeNull());
+    expect(mockedChatApi.saveAttachmentToMyFiles).not.toHaveBeenCalled();
+  });
+
+  it('saves from the media viewer through the same retention picker', async () => {
+    mockedChatApi.getMessagesPage.mockResolvedValueOnce({
+      items: [{
+        id: 'message-photo',
+        conversation_id: 'conversation-1',
+        sender_user_id: 2,
+        sender: { id: 2, username: 'maria', full_name: 'Мария Иванова' },
+        body_text: '',
+        created_at: '2026-08-23T08:00:00Z',
+        attachments: [{
+          id: 'attachment-photo',
+          kind: 'image',
+          file_name: 'photo.jpg',
+          mime_type: 'image/jpeg',
+          preview_url: 'https://hubit.zsgp.ru/files/photo.jpg',
+        }],
+      }],
+      has_more: false,
+      has_older: false,
+      has_newer: false,
+      cursor_invalid: false,
+      older_cursor_message_id: null,
+      newer_cursor_message_id: null,
+      viewer_last_read_message_id: null,
+      viewer_last_read_at: null,
+    });
+    const view = await render(<NativeChatThreadScreen conversationId="conversation-1" />);
+
+    await waitFor(() => expect(view.getByLabelText('Открыть фото photo.jpg')).toBeTruthy());
+    await fireEvent.press(view.getByLabelText('Открыть фото photo.jpg'));
+    await waitFor(() => expect(view.getByLabelText('В «Мои файлы»')).toBeTruthy());
+    await fireEvent.press(view.getByLabelText('В «Мои файлы»'));
+
+    await waitFor(() => expect(view.getByTestId('chat-save-my-files-confirm')).toBeTruthy());
+    expect(view.getByTestId('chat-save-my-files-confirm').props.accessibilityState.disabled).toBe(true);
+
+    await fireEvent.press(view.getByTestId('chat-save-my-files-retention-0'));
+    await fireEvent.press(view.getByTestId('chat-save-my-files-confirm'));
+
+    await waitFor(() => expect(mockedChatApi.saveAttachmentToMyFiles)
+      .toHaveBeenCalledWith('message-photo', 'attachment-photo', 0));
+    await waitFor(() => expect(view.getByTestId('native-toast')).toHaveTextContent(/Сохранено/));
   });
 
   it('asks the server for inbox search instead of filtering only the loaded page', async () => {
