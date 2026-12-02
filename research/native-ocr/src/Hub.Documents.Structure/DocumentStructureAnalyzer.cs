@@ -85,10 +85,7 @@ public sealed class DocumentStructureAnalyzer : IDisposable
     {
         // pre-decode size enforcement (V5 P0): probe headers before allocating pixel memory —
         // a hostile or corrupt image must not force a multi-GB decode before limits apply
-        var info = Image.Identify(imagePath);
-        if (info == null)
-            throw new InvalidDataException("unreadable or unsupported image format");
-        EnforcePixelBudget(info.Width, info.Height);
+        ImageInputValidator.ValidateHeader(imagePath);
         var image = Image.Load<Rgb24>(imagePath);
         return AnalyzeCoreAsync(image, cancellationToken); // core owns disposal — wrapper must not dispose before task completion
     }
@@ -96,32 +93,11 @@ public sealed class DocumentStructureAnalyzer : IDisposable
     /// <summary>In-memory variant for rendered PDF pages — no temp files, no disk residue.</summary>
     public Task<StructuredPage> AnalyzeAsync(byte[] pngBytes, CancellationToken cancellationToken = default)
     {
-        ImageInfo? info;
-        try
-        {
-            info = Image.Identify(pngBytes);
-        }
-        catch (Exception ex) when (ex is not OperationCanceledException)
-        {
-            throw new InvalidDataException("unreadable or unsupported image format", ex);
-        }
-        if (info == null)
-            throw new InvalidDataException("unreadable or unsupported image format");
-        EnforcePixelBudget(info.Width, info.Height);
+        ImageInputValidator.ValidateHeader(pngBytes);
         var image = Image.Load<Rgb24>(pngBytes);
         return AnalyzeCoreAsync(image, cancellationToken); // core owns disposal
     }
 
-    private static void EnforcePixelBudget(int width, int height)
-    {
-        // justified limit (V5.1 P0.11): Rgb24 = 3 B/px decoded; analyzer holds original +
-        // analysis-scale copy + strip crops concurrently. 600dpi A4 = 34.8 MP worst legitimate
-        // case; 40 MP costs ~120 MB decode and fits the accurate memory budget — beyond that
-        // is poster scans (out of scope) or memory attacks
-        const long HardMaxPixels = 40_000_000;
-        if ((long)width * height > HardMaxPixels)
-            throw new InvalidDataException($"image {width}x{height} exceeds the {HardMaxPixels / 1_000_000} MP safety limit");
-    }
 
     private async Task<StructuredPage> AnalyzeCoreAsync(Image<Rgb24> image, CancellationToken cancellationToken)
     {
