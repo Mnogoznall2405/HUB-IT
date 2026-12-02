@@ -266,18 +266,31 @@ New-Item -ItemType Directory -Force $buildRoot,$runtimeRoot | Out-Null
 
 if ([string]::IsNullOrWhiteSpace($UpstreamRoot)) {
     $UpstreamRoot = Join-Path $buildRoot "opencode-upstream"
-    if (-not (Test-Path (Join-Path $UpstreamRoot ".git"))) {
-        if (Test-Path $UpstreamRoot) { Remove-Item -Recurse -Force $UpstreamRoot }
+    if (-not (Test-Path -LiteralPath $UpstreamRoot)) {
         git clone --filter=blob:none --config core.autocrlf=false $manifest.opencode.repository $UpstreamRoot | Out-Host
+        if ($LASTEXITCODE -ne 0) { throw "OpenCode clone failed with exit code $LASTEXITCODE" }
     }
 }
 $UpstreamRoot = (Resolve-Path -LiteralPath $UpstreamRoot).Path
 
-git -C $UpstreamRoot fetch --filter=blob:none origin $manifest.opencode.commit | Out-Host
-$head = (git -C $UpstreamRoot rev-parse HEAD).Trim()
+# Validate before fetch or checkout, including when the patchset stamp matches.
+$gitTopLevel = git -C $UpstreamRoot rev-parse --show-toplevel
+if ($LASTEXITCODE -ne 0) { throw "Cannot resolve OpenCode git root (exit code $LASTEXITCODE)" }
+$treeRoot = [IO.Path]::GetFullPath($UpstreamRoot).TrimEnd('\')
+$gitTopLevel = [IO.Path]::GetFullPath($gitTopLevel).TrimEnd('\')
+if ($gitTopLevel -ne $treeRoot -or $treeRoot -eq $repoRoot) {
+    throw "OpenCode requires a separate checkout root; '$treeRoot' resolves to '$gitTopLevel'. Pass an existing upstream checkout with -UpstreamRoot."
+}
+
+$head = git -C $UpstreamRoot rev-parse HEAD
+if ($LASTEXITCODE -ne 0) { throw "Cannot resolve OpenCode HEAD (exit code $LASTEXITCODE)" }
 if ($head -ne $manifest.opencode.commit) {
+    git -C $UpstreamRoot fetch --filter=blob:none origin $manifest.opencode.commit | Out-Host
+    if ($LASTEXITCODE -ne 0) { throw "OpenCode fetch failed with exit code $LASTEXITCODE" }
     git -C $UpstreamRoot checkout --detach $manifest.opencode.commit | Out-Host
-    $head = (git -C $UpstreamRoot rev-parse HEAD).Trim()
+    if ($LASTEXITCODE -ne 0) { throw "OpenCode checkout failed with exit code $LASTEXITCODE" }
+    $head = git -C $UpstreamRoot rev-parse HEAD
+    if ($LASTEXITCODE -ne 0) { throw "Cannot resolve OpenCode HEAD (exit code $LASTEXITCODE)" }
 }
 if ($head -ne $manifest.opencode.commit) { throw "OpenCode commit mismatch: expected $($manifest.opencode.commit), got $head" }
 
@@ -310,23 +323,14 @@ if ((Test-Path $stampPath) -and ([System.IO.File]::ReadAllText($stampPath).Trim(
 }
 
 if (-not $skipPatching) {
-    # git apply resolves patch paths against the repository top-level, not the
-    # invocation directory. If the tree is not its own repository (empty or missing
-    # .git), paths silently resolve against an outer repository and git exits 0 while
-    # skipping every patch. Fail loudly instead of producing an unpatched bundle.
-    $gitTopLevel = ((git -C $UpstreamRoot rev-parse --show-toplevel 2>$null) | Select-Object -First 1) -replace '/', '\'
-    $treeRoot = ([IO.Path]::GetFullPath($UpstreamRoot)).TrimEnd('\')
-    if ($gitTopLevel -ne $treeRoot) {
-        throw "git resolves the upstream tree to repository '$gitTopLevel' instead of '$treeRoot'; patches would silently misapply. Run git init inside the tree or repair its .git marker."
-    }
     git -C $UpstreamRoot apply --check $normalizedPatches[0].Path 2>$null | Out-Null
     if ($LASTEXITCODE -ne 0) {
-        throw "Upstream checkout is in a mixed patch state: it neither carries a valid patchset stamp nor accepts the first patch. Wipe '$UpstreamRoot' and rebuild; never hand-edit the build clone."
+        throw "Upstream checkout is in a mixed patch state: it neither carries a valid patchset stamp nor accepts the first patch. Pass a pristine checkout with -UpstreamRoot."
     }
 
     foreach ($entry in $normalizedPatches) {
         git -C $UpstreamRoot apply $entry.Path | Out-Host
-        if ($LASTEXITCODE -ne 0) { throw "Failed to apply $($entry.Info.path) - the upstream checkout is inconsistent; wipe '$UpstreamRoot' and rebuild" }
+        if ($LASTEXITCODE -ne 0) { throw "Failed to apply $($entry.Info.path) (exit code $LASTEXITCODE). Pass a pristine checkout with -UpstreamRoot." }
     }
     # Proof of application: the chain creates pipe-shim.ts, so its absence after a
     # successful apply loop means git silently skipped every patch (wrong repo root).

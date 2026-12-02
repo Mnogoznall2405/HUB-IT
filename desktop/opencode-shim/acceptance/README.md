@@ -9,7 +9,9 @@ real HUB Desktop -> WebView2 -> Broker -> AppContainer shim -> real DeepSeek mod
 2. HUB Desktop built in Release and started with WebView2 remote debugging enabled.
    The debugging endpoint plus frontend/backend URLs are passed through a state file:
    `{"cdp":"http://127.0.0.1:<port>","frontend":"http://127.0.0.2:15176/","backend":"http://127.0.0.2:15176"}`
-3. A logged-in portal session inside that Desktop instance (the GUI requires auth).
+3. A logged-in QA portal session inside that Desktop instance (the GUI requires auth).
+   `modelb-acceptance.js` only accepts loopback URLs and refuses to navigate a
+   WebView on a different origin.
 4. Node.js on PATH; Playwright is resolved from `WEB-itinvent/frontend/node_modules`.
 
 ## Usage
@@ -21,6 +23,12 @@ node desktop/opencode-shim/acceptance/modelb-acceptance.js <state-file.json> [sc
 node desktop/opencode-shim/acceptance/modelb-combined-attach.js <state-file.json>
 node desktop/opencode-shim/acceptance/modelb-cancel-test.js <state-file.json>
 ```
+
+For an isolated search run, use `write-read,edit,glob,grep-probe` as the
+scenario filter. The first two scenarios create and update `qa-note.txt` in
+the current workspace. Glob and Grep require correlated successful tool
+events with the expected filename and, for Grep, the expected matching
+text. A missing result makes the driver exit nonzero.
 
 - `modelb-acceptance.js` drives 9 scenarios: write-read, edit, glob, grep-probe,
   question (with a real GUI answer), subagent-explore, combined-mcp, negative-shell,
