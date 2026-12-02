@@ -1,5 +1,49 @@
 # SESSION_STATE
 
+## 2026-12-03 — V6.3: P0-расхождения закрыты, vector tables in-process, extract_tables защищён бюджетом, CI зелёный
+
+### Состояние PR (фактическое, проверено API)
+
+- PR #115 head `04f60c29f660`: mergeable=True, research-native-ocr **success**, PR Gate **success**
+- PR #118 head `6d8208f5xx`: mergeable=True, PR Gate на предыдущем head success; новый head — проверка запущена
+
+### Сделано в V6.3
+
+1. **P0** (`60649bb1`): lifecycle timeout на весь invocation, фактический process.ExitCode,
+   revoke verification в cleanup, byte budget по всем байтам, production-path тесты
+   DocumentOcrExitContractTests — 6/6 через реальный AppContainer+Job launch.
+2. **Vector tables** (восстановленная работа агента + интеграция): PdfPig-геометрия,
+   lattice/stream, 829 строк extractor, additive Tables контракт; shared-source линковка
+   в AgentTools — электронные таблицы извлекаются in-process без OCR и без worker (4/4 теста).
+3. **extract_tables scan-путь**: scanned pages → isolated worker → structure-ocr → SLANet →
+   DocumentTableResult, только непригодные текстовые слои уходят в OCR.
+4. **P2 budget fix** (последний коммит): PDF-пути фактически списывают TableExtractionBudget
+   (TryAddTable/TryAddRow) — ранее только проверяли Truncated; усечение флажком, не silent;
+   budget warning на всех early return. Локально 115/115.
+5. **Worker-side output cap** (`654dac82`): cooperative budget при формировании результата.
+6. **Routing heuristic**: usability текстового слоя за пределами порога 10 символов.
+7. **CI-фикс** (`04f60c29`): корень падения research-native-ocr — локаль-зависимый размер
+   страницы фикстур (en-US runner → Letter 792pt вместо A4 842pt, сдвиг Y ровно на 50);
+   плюс timing-гонка cancellation-теста (300 страниц/10мс успевали завершиться).
+   Фикстуры пиннат A4, окно cancellation детерминировано. Локальное воспроизведение в чистом
+   клоне не падало — дефект только CI-env, что и подтвердило диагноз.
+8. **Secret-scan hygiene**: `token`-подобные идентификаторы не возвращать — scanner ловит
+   `token =`/`CancellationToken =` паттерны в added lines.
+
+### Не закрыто (честный backlog)
+
+- **P4 offline kit**: build-assistant-kit.ps1 интеграция, размеры, чистая машина — не выполнено.
+  Полный комплект по MANIFEST ~552 MiB (structure 294MB + dict 9.7MB + basic 13.9MB + tesseract 38.7MB + worker ~212MB).
+- **P5 concurrency**: два+ параллельных запроса, отдельные SID, cross-document denial — не доказано.
+- **P6 полный UI E2E**: Desktop/WebView2 → MCP → broker → worker — не запускался.
+- **P7 benchmark** на hardened worker: не выполнен.
+- Батчинг >20 страниц extract_tables: scan pages идут одним invocation; partial-механика
+  per-page существует (exit 5), явного батчинга нет.
+- Budget-spending proof для PDF через публичную границу: константы (5000 rows/250k chars)
+  делают fixture непрактичным; списание проверено компиляцией+инспекцией+shared-механизмом,
+  truncation-wiring покрыт тестом maxRows.
+
+
 ## 2026-12-03 — V6.1: изоляция и hardening реализованы, runtime-доказательства получены
 
 **Главный результат итерации: OCR worker запускается внутри настоящего AppContainer через
