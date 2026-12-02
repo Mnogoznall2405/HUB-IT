@@ -357,13 +357,51 @@ describe('resumable upload sessions', () => {
     jest.mocked(cancelMyFileUploadSession).mockResolvedValue(undefined);
   });
 
-  it('fails closed when the server echoes a different retention than requested', async () => {
+  it('fails closed and cancels the reservation when the server echoes a different retention', async () => {
     // Устаревший сервер молча игнорирует retention_days — это жёсткая ошибка,
     // файл нельзя загружать с неправильным сроком.
     jest.mocked(createMyFileUploadSession).mockResolvedValueOnce(uploadSession({ retention_days: 30 }));
     await expect(uploadNativeMyFile(pickedFile, 7, {})).rejects.toThrow('Возможно, сервер устарел');
     expect(uploadMyFileChunk).not.toHaveBeenCalled();
     expect(completeMyFileUploadSession).not.toHaveBeenCalled();
+    expect(cancelMyFileUploadSession).toHaveBeenCalledWith('sess-1', expect.stringContaining('не подтвердил выбранный срок'));
+    expect(readResumeMap()).toEqual({});
+  });
+
+  it('cancels the reservation without sending chunks when retention is missing from the echo', async () => {
+    jest.mocked(createMyFileUploadSession).mockResolvedValueOnce(uploadSession({ retention_days: null }));
+    await expect(uploadNativeMyFile(pickedFile, 7, {})).rejects.toThrow('Возможно, сервер устарел');
+    expect(uploadMyFileChunk).not.toHaveBeenCalled();
+    expect(completeMyFileUploadSession).not.toHaveBeenCalled();
+    expect(cancelMyFileUploadSession).toHaveBeenCalledWith('sess-1', expect.stringContaining('не подтвердил выбранный срок'));
+  });
+
+  it('cancels the reservation after a malformed chunk acknowledgement', async () => {
+    jest.mocked(uploadMyFileChunk).mockResolvedValueOnce(uploadSession({ uploaded_bytes: 0 }));
+
+    await expect(uploadNativeMyFile(pickedFile, 7, {})).rejects.toThrow('некорректный объём загрузки');
+
+    expect(uploadMyFileChunk).toHaveBeenCalledTimes(1);
+    expect(completeMyFileUploadSession).not.toHaveBeenCalled();
+    expect(cancelMyFileUploadSession).toHaveBeenCalledWith('sess-1', 'Сервер подтвердил некорректный объём загрузки');
+    expect(readResumeMap()).toEqual({});
+  });
+
+  it('does not mask a protocol error when best-effort cancellation fails', async () => {
+    jest.mocked(createMyFileUploadSession).mockResolvedValueOnce(uploadSession({ retention_days: 30 }));
+    jest.mocked(cancelMyFileUploadSession).mockRejectedValueOnce(new Error('cancel unavailable'));
+
+    await expect(uploadNativeMyFile(pickedFile, 7, {})).rejects.toThrow('Возможно, сервер устарел');
+    expect(cancelMyFileUploadSession).toHaveBeenCalledWith('sess-1', expect.stringContaining('не подтвердил выбранный срок'));
+  });
+
+  it('uses the echoed file id to cancel a malformed created session before any chunk', async () => {
+    jest.mocked(createMyFileUploadSession).mockResolvedValueOnce(uploadSession({ chunk_size_bytes: 0 }));
+
+    await expect(uploadNativeMyFile(pickedFile, 7, {})).rejects.toThrow('некорректную сессию загрузки');
+
+    expect(uploadMyFileChunk).not.toHaveBeenCalled();
+    expect(cancelMyFileUploadSession).toHaveBeenCalledWith('sess-1', 'Сервер вернул некорректную сессию загрузки');
   });
 
   it('uploads a file in chunks and completes the session', async () => {

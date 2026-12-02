@@ -1,4 +1,5 @@
 import { act, fireEvent, render, waitFor } from '@testing-library/react-native';
+import { useLocalSearchParams } from 'expo-router';
 import { useEffect } from 'react';
 import { Alert, AppState } from 'react-native';
 import * as myFilesApi from '../../api/myFilesApi';
@@ -14,6 +15,7 @@ jest.setTimeout(20_000);
 let mockPermissions = ['my_files.read', 'my_files.write', 'my_files.share'];
 let mockOfflineMode = false;
 let mockUserId = 17;
+const mockedUseLocalSearchParams = useLocalSearchParams as jest.Mock;
 
 jest.mock('../../auth/AuthContext', () => ({
   useAuth: () => ({
@@ -28,6 +30,7 @@ jest.mock('../../files/nativeAttachmentDownloads', () => ({ openNativeFile: jest
 jest.mock('../../myFiles/nativeMyFilesTransfers', () => ({
   downloadNativeMyFile: jest.fn(),
   downloadNativeMyFilePreview: jest.fn(),
+  hasPendingMyFileUploadReservation: jest.fn(async () => false),
   pickNativeMyFiles: jest.fn(),
   pickNativeMyFilesFolder: jest.fn(),
   readNativeMyFileTextPreview: jest.fn(),
@@ -100,6 +103,7 @@ async function pressAndFlush(target: Parameters<typeof fireEvent.press>[0]): Pro
 
 beforeEach(() => {
   jest.clearAllMocks();
+  mockedUseLocalSearchParams.mockReturnValue({});
   mockPermissions = ['my_files.read', 'my_files.write', 'my_files.share'];
   mockOfflineMode = false;
   mockUserId = 17;
@@ -453,6 +457,115 @@ it('stages files before upload and supports removing them from the list', async 
   await waitFor(() => expect(view.queryByText('a.txt')).toBeNull());
   expect(view.getByText('Загрузить файлы')).toBeTruthy();
   expect(view.getByTestId('native-my-files-upload').props.accessibilityState.disabled).toBe(true);
+});
+
+it('deduplicates repeated picks by exact name+size despite fresh cache URIs', async () => {
+  (transfers.pickNativeMyFiles as jest.Mock)
+    .mockResolvedValueOnce([
+      { uri: 'file://cache/first-uuid/a.txt', name: 'a.txt', mimeType: 'text/plain', size: 10 },
+      { uri: 'file://cache/duplicate-in-one-pick/a.txt', name: 'a.txt', mimeType: 'text/plain', size: 10 },
+      { uri: 'file://cache/larger/a.txt', name: 'a.txt', mimeType: 'text/plain', size: 11 },
+    ])
+    .mockResolvedValueOnce([{ uri: 'file://cache/second-uuid/a.txt', name: 'a.txt', mimeType: 'text/plain', size: 10 }]);
+  const view = await render(<NativeMyFilesScreen />);
+  await pressAndFlush(view.getByTestId('native-my-files-open-upload'));
+
+  await pressAndFlush(view.getByTestId('native-my-files-add-files'));
+  await waitFor(() => expect(view.getByTestId('native-my-files-pending-remove-1')).toBeTruthy());
+  expect(view.getByTestId('native-my-files-pending-remove-0')).toBeTruthy();
+  // Same name with another size is a distinct fingerprint and remains staged.
+  expect(view.getByTestId('native-my-files-pending-remove-1')).toBeTruthy();
+  expect(view.queryByTestId('native-my-files-pending-remove-2')).toBeNull();
+
+  await pressAndFlush(view.getByTestId('native-my-files-add-files'));
+  await waitFor(() => expect(transfers.pickNativeMyFiles).toHaveBeenCalledTimes(2));
+
+  expect(view.getByTestId('native-my-files-pending-remove-0')).toBeTruthy();
+  expect(view.getByTestId('native-my-files-pending-remove-1')).toBeTruthy();
+  expect(view.queryByTestId('native-my-files-pending-remove-2')).toBeNull();
+});
+
+it('keeps retriable upload failures staged and retries with the same picker URIs', async () => {
+  const picked = { uri: 'file://cache/upload-uuid/a.txt', name: 'a.txt', mimeType: 'text/plain', size: 10 };
+  (transfers.pickNativeMyFiles as jest.Mock).mockResolvedValue([picked]);
+  (transfers.uploadNativeMyFile as jest.Mock)
+    .mockRejectedValueOnce(Object.assign(new Error('Network Error'), { isAxiosError: true, code: 'ERR_NETWORK' }))
+    .mockResolvedValueOnce({ ...readyFile, id: 'f-retry', status: 'queued' });
+  const view = await render(<NativeMyFilesScreen />);
+  await pressAndFlush(view.getByTestId('native-my-files-open-upload'));
+  await pressAndFlush(view.getByText('7 дней'));
+  await pressAndFlush(view.getByTestId('native-my-files-add-files'));
+  await waitFor(() => expect(view.getByTestId('native-my-files-pending-list')).toBeTruthy());
+
+  await pressAndFlush(view.getByTestId('native-my-files-upload'));
+
+  await waitFor(() => expect(view.getByTestId('native-my-files-upload-retry-state')).toBeTruthy());
+  expect(view.getByText('a.txt')).toBeTruthy();
+  expect(view.getByText('Повторить')).toBeTruthy();
+
+  await pressAndFlush(view.getByTestId('native-my-files-upload'));
+
+  await waitFor(() => expect(transfers.uploadNativeMyFile).toHaveBeenCalledTimes(2));
+  expect(transfers.uploadNativeMyFile).toHaveBeenNthCalledWith(
+    2,
+    expect.objectContaining({ uri: picked.uri, name: picked.name, size: picked.size }),
+    7,
+    expect.objectContaining({ signal: expect.anything(), onProgress: expect.any(Function) }),
+  );
+  await waitFor(() => expect(view.getByText(/Файлов добавлено в очередь: 1/)).toBeTruthy());
+  expect(view.queryByTestId('native-my-files-pending-list')).toBeNull();
+});
+
+it('clears staged files after user cancellation instead of offering retry', async () => {
+  (transfers.pickNativeMyFiles as jest.Mock).mockResolvedValue([{ uri: 'file://cache/a.txt', name: 'a.txt', mimeType: 'text/plain', size: 10 }]);
+  (transfers.uploadNativeMyFile as jest.Mock).mockImplementationOnce(
+    (_file: unknown, _retention: number, options: { signal?: AbortSignal }) => new Promise((_resolve, reject) => {
+      options.signal?.addEventListener('abort', () => {
+        reject(Object.assign(new Error('Upload aborted'), { name: 'AbortError' }));
+      }, { once: true });
+    }),
+  );
+  const view = await render(<NativeMyFilesScreen />);
+  await pressAndFlush(view.getByTestId('native-my-files-open-upload'));
+  await pressAndFlush(view.getByText('7 дней'));
+  await pressAndFlush(view.getByTestId('native-my-files-add-files'));
+  await waitFor(() => expect(view.getByTestId('native-my-files-pending-list')).toBeTruthy());
+
+  await pressAndFlush(view.getByTestId('native-my-files-upload'));
+  await waitFor(() => expect(view.getByText('Отмена')).toBeTruthy());
+  await pressAndFlush(view.getByText('Отмена'));
+
+  await waitFor(() => expect(view.getByText(/Загрузка отменена/)).toBeTruthy());
+  expect(view.queryByTestId('native-my-files-pending-list')).toBeNull();
+  expect(view.queryByTestId('native-my-files-upload-retry-state')).toBeNull();
+  expect(view.queryByText('Повторить')).toBeNull();
+});
+
+it('clears staged files after a non-retriable protocol failure instead of offering retry', async () => {
+  (transfers.pickNativeMyFiles as jest.Mock).mockResolvedValue([{ uri: 'file://cache/a.txt', name: 'a.txt', mimeType: 'text/plain', size: 10 }]);
+  (transfers.uploadNativeMyFile as jest.Mock).mockRejectedValueOnce(
+    Object.assign(new Error('server broke the upload contract'), { isMyFileUploadProtocolError: true }),
+  );
+  const view = await render(<NativeMyFilesScreen />);
+  await pressAndFlush(view.getByTestId('native-my-files-open-upload'));
+  await pressAndFlush(view.getByText('7 дней'));
+  await pressAndFlush(view.getByTestId('native-my-files-add-files'));
+  await waitFor(() => expect(view.getByTestId('native-my-files-pending-list')).toBeTruthy());
+
+  await pressAndFlush(view.getByTestId('native-my-files-upload'));
+
+  await waitFor(() => expect(view.getByText(/server broke the upload contract/)).toBeTruthy());
+  expect(view.queryByTestId('native-my-files-pending-list')).toBeNull();
+  expect(view.queryByTestId('native-my-files-upload-retry-state')).toBeNull();
+  expect(view.queryByText('Повторить')).toBeNull();
+});
+
+it('activates the expiring filter when the screen is opened with the deep-link param', async () => {
+  mockedUseLocalSearchParams.mockReturnValue({ expiring: '1' });
+  const view = await render(<NativeMyFilesScreen />);
+
+  await waitFor(() => expect(view.getByTestId('native-my-files-expiring-filter').props.accessibilityState.selected).toBe(true));
+  await waitFor(() => expect(myFilesApi.listMyFiles).toHaveBeenLastCalledWith(expect.objectContaining({ expiring: true })));
 });
 
 it('does not load data without read permission or expose a web fallback', async () => {

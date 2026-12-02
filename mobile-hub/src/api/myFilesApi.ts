@@ -1,5 +1,6 @@
 import apiClient from './client';
 import { normalizeMyFilesRetention } from '../myFiles/nativeMyFilesModel';
+import { createMyFileUploadProtocolError } from '../myFiles/nativeMyFilesUploadErrors';
 
 export type MyFileRecord = {
   id: string;
@@ -491,11 +492,10 @@ export async function createMyFileUploadSession(input: {
     mime_type: asText(input.mimeType) || 'application/octet-stream',
     folder_id: asText(input.folderId) || null,
   }, { signal: input.signal });
-  const session = normalizeMyFileUploadSession(data);
-  if (!session.file_id || session.chunk_size_bytes <= 0) {
-    throw new Error('Сервер вернул некорректную сессию загрузки');
-  }
-  return session;
+  // Do not fail fast here: the resumable upload state machine must receive even
+  // a malformed session object so it can read file_id first and cancel the
+  // server-side reservation before reporting the protocol error.
+  return normalizeMyFileUploadSession(data);
 }
 
 export async function getMyFileUploadSession(
@@ -550,7 +550,7 @@ export async function completeMyFileUploadSession(
     { signal, timeout: 120_000 },
   );
   const record = normalizeMyFile(data);
-  if (!record) throw new Error('Сервер вернул некорректную карточку файла');
+  if (!record) throw createMyFileUploadProtocolError('Сервер вернул некорректную карточку файла');
   return record;
 }
 

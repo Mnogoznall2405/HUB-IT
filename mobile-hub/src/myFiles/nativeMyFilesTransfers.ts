@@ -24,6 +24,11 @@ import {
   normalizeMyFilesRetention,
 } from './nativeMyFilesModel';
 import { getNativeMyFilesOfflineFile } from './nativeMyFilesOfflineStore';
+import {
+  createMyFileUploadProtocolError,
+  isMyFileUploadProtocolError,
+  isRetriableUploadError,
+} from './nativeMyFilesUploadErrors';
 
 const CACHE_DIRECTORY_NAME = 'hubit-my-files';
 const NATIVE_PREVIEW_MAX_BYTES = 64 * 1024 * 1024;
@@ -286,16 +291,6 @@ function waitForUploadRetry(delayMs: number, signal?: AbortSignal): Promise<void
   });
 }
 
-function isRetriableUploadError(error: unknown): boolean {
-  if (!error || typeof error !== 'object') return false;
-  const candidate = error as { name?: string; code?: string; response?: { status?: number } };
-  if (candidate.name === 'AbortError' || candidate.code === 'ERR_CANCELED') return false;
-  const status = Number(candidate.response?.status || 0);
-  if (!status) return true;
-  if (status === 408 || status === 425 || status === 429) return true;
-  return status >= 500;
-}
-
 function describeUploadFailure(error: unknown, aborted = false): string {
   const candidate = error as {
     name?: string;
@@ -404,15 +399,18 @@ export async function uploadNativeMyFile(
       folderId: options.folderId || null,
       signal,
     });
+    // Capture the reservation id before validating any echoed field. A
+    // protocol failure below must still be able to cancel this reservation;
+    // otherwise it occupies server quota until the backend TTL expires.
+    fileId = String(session.file_id || '').trim();
     if (session.retention_days !== selectedRetention) {
-      throw new Error('Сервер не подтвердил выбранный срок хранения. Возможно, сервер устарел — обратитесь к администратору.');
+      throw createMyFileUploadProtocolError('Сервер не подтвердил выбранный срок хранения. Возможно, сервер устарел — обратитесь к администратору.');
     }
-    fileId = session.file_id;
-    await saveUploadResume(resumeKey, fileId);
+    if (fileId) await saveUploadResume(resumeKey, fileId);
     const chunkSizeBytes = Number(session.chunk_size_bytes || 0);
     let uploadedBytes = Math.max(0, Number(session.uploaded_bytes || 0));
     if (!fileId || !Number.isFinite(chunkSizeBytes) || chunkSizeBytes <= 0 || uploadedBytes > actualSize) {
-      throw new Error('Сервер вернул некорректную сессию загрузки');
+      throw createMyFileUploadProtocolError('Сервер вернул некорректную сессию загрузки');
     }
 
     emitUploadProgress(options.onProgress, uploadedBytes, actualSize);
@@ -437,7 +435,7 @@ export async function uploadNativeMyFile(
           });
           const nextUploadedBytes = Math.max(0, Number(result.uploaded_bytes || 0));
           if (nextUploadedBytes <= chunkOffset || nextUploadedBytes > actualSize) {
-            throw new Error('Сервер подтвердил некорректный объём загрузки');
+            throw createMyFileUploadProtocolError('Сервер подтвердил некорректный объём загрузки');
           }
           uploadedBytes = nextUploadedBytes;
           acknowledged = true;
@@ -445,6 +443,10 @@ export async function uploadNativeMyFile(
         } catch (error) {
           lastError = error;
           if (signal?.aborted) throw error;
+          // A malformed acknowledgement is a server-contract violation, not a
+          // transport failure: probing status and retrying the same chunk
+          // cannot repair it, and the outer cleanup must cancel the session.
+          if (isMyFileUploadProtocolError(error)) throw error;
           try {
             const status = await getMyFileUploadSession(fileId, signal);
             const recoveredBytes = Math.max(0, Number(status.uploaded_bytes || 0));

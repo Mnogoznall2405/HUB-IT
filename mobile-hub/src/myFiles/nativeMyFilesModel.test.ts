@@ -137,3 +137,11 @@ it('pluralizes the staged upload submit label for counts and terms', () => {
   expect(formatMyFilesUploadSubmitLabel(3, 0, pluralize)).toBe('Загрузить 3 файла навсегда');
   expect(formatMyFilesUploadSubmitLabel(4, null, pluralize)).toBe('Загрузить 4 файла');
 });
+
+it.each([
+  [11, 7, 'Загрузить 11 файлов на 7 дней'],
+  [21, 1, 'Загрузить 21 файл на 1 день'],
+  [21, 7, 'Загрузить 21 файл на 7 дней'],
+])('pluralizes the upload submit matrix for %i files', (count, retention, expected) => {
+  expect(formatMyFilesUploadSubmitLabel(count, retention, pluralize)).toBe(expected);
+});
