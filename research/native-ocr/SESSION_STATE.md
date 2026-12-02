@@ -1,5 +1,48 @@
 # SESSION_STATE
 
+## 2026-12-03 — V6.4: offline kit собран реально, concurrency доказан с исправленным production-дефектом, throttle внедрён
+
+### Ключевые результаты
+
+1. **Offline kit — реально собран и измерен** (не расчёт по manifest):
+   `build-assistant-kit.ps1` пublishes self-contained worker, стейджит модели/tessdata/wordlists/licenses
+   строго по authoritative MANIFEST.json с pre/post-copy SHA256. Shim устанавливает payload в `runtime\ocr`,
+   все 266 OCR-файлов в strict whole-tree manifest. Независимая перепроверка: 273/273 файлов точно по manifest,
+   sample-хеши сходятся, **runtime 645.7 MiB uncompressed** (OCR payload 466.3 MiB / 353 MiB zipped отдельно).
+   Запуск worker из кириллического пути с кириллическим PDF: exit 0, реальный OCR output.
+   Broker session передаёт OCR-пути document-MCP child; feature flag остаётся выключенным.
+   PDB удалены (libSkiaSharp.pdb один весил 89 MiB).
+
+2. **Concurrency — production-дефект найден и исправлен**: ACL grant/revoke read-modify-write был небезопасен
+   при конкурентных запусках (stress: 15-21 revoke failures + leftover ACEs на 48 циклов). Внедрён machine-wide
+   per-tree mutex — stress 6×8 зелёный, stagger убран из concurrent-доказательства (теперь truly simultaneous).
+   Доказательства: раздельные AppContainer SID, cross-document read denied внутри реальных invocations,
+   residue отсутствует после completion и cancellation, cancellation independence 93-109ms,
+   aggregate memory 1074 MB co-resident. **18/18 реальных runtime-тестов** (concurrency+negative+exit-contract).
+
+3. **Machine-wide throttle**: kernel semaphore `Local\HubIT.OC1.OcrWorkerSlots` (2 слота) — cross-process
+   ограничение concurrent workers; найденное unbounded-использование устранено по мандату. Queue wait
+   внутри lifecycle budget.
+
+4. **P0 V6.4**: batching scan-страниц по 20, деградация OCR-сбоя без потери электронных таблиц,
+   output cap в image-путях worker, CoordinateSpace/PageNumber/Confidence/MergedCells в DocumentTableResult,
+   batch-stop при исчерпании бюджета. 13/13 extract_tables, 124/124 полный suite.
+
+5. **Merge с base (opencode 2.4.2→2.4.3 + ripgrep)**: оба improvements сохранены, доказано реальной
+   сборкой kit после разрешения конфликта. Lock-file NU1004 исправлен возвратом к plain-restore shape.
+
+### Честно не закрыто
+
+- **Полный UI E2E** — acceptance harness существует (modelb-acceptance.js, 9 сценариев, backend работает
+  на 127.0.0.2:15176, node есть), но требуется запуск НОВОГО desktop build с CDP и интерактивный логин
+  в портал — блокер, требующий участия пользователя. Не подменено сервисными тестами.
+- **Benchmark V5.1** на hardened worker — запущен (corpus-main-v3, 100 документов, ground truth есть);
+  результаты pending.
+- Корректное обновление компонентов kit (in-place upgrade semantics) — не исследовано.
+- Чистая Windows без SDK/Python — не проверена (нет такой машины в контуре).
+- Lock-file hygiene: publish -r win-x64 загрязняет lock files локально; repo state = plain-restore shape.
+
+
 ## 2026-12-03 — V6.3: P0-расхождения закрыты, vector tables in-process, extract_tables защищён бюджетом, CI зелёный
 
 ### Состояние PR (фактическое, проверено API)
