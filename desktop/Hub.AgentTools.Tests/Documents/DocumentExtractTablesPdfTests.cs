@@ -16,6 +16,7 @@ public sealed class DocumentExtractTablesPdfTests
     {
         using var doc = new PdfSharpCore.Pdf.PdfDocument();
         var page = doc.AddPage();
+        page.Size = PdfSharpCore.PageSize.A4;
         using var g = PdfSharpCore.Drawing.XGraphics.FromPdfPage(page);
         var font = new PdfSharpCore.Drawing.XFont("Arial", 10);
         draw(g, font);
@@ -151,4 +152,19 @@ public sealed class DocumentExtractTablesPdfTests
             Assert.Contains(result.Warnings, w => w.StartsWith("ocr_", StringComparison.Ordinal));
         }
     }
+    [Fact]
+    public async Task RuledElectronicTableHonorsMaxRowsWithTruncatedFlag()
+    {
+        using var fixture = new TestWorkspace();
+        fixture.WriteFile("input/invoice.pdf", RuledTablePdf());
+        var service = ServiceWith(fixture.RootPath);
+
+        // the ruled fixture has 3 rows; capping at 2 must flag truncation, never silently drop
+        var result = await service.ExtractTablesAsync("input/invoice.pdf", maxRows: 2);
+
+        var table = Assert.Single(result.Tables);
+        Assert.Equal(2, table.Rows.Count);
+        Assert.True(table.Truncated, "rows beyond maxRows must surface through the truncated flag");
+    }
+
 }

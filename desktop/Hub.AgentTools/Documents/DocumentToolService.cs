@@ -443,8 +443,9 @@ public sealed partial class DocumentToolService
                         warnings.Add("vector_extraction: " + w);
                     foreach (var grid in vector.Tables)
                     {
-                        if (tables.Count >= 32) break;
+                        if (!budget.TryAddTable(tables.Count)) break;
                         var gridRows = new List<IReadOnlyList<string>>();
+                        var budgetCut = false;
                         for (var r = 0; r < grid.Rows && gridRows.Count < maxRows; r++)
                         {
                             var rowCells = new string[grid.Cols];
@@ -454,10 +455,17 @@ public sealed partial class DocumentToolService
                                 if (cell.Col >= 0 && cell.Col < grid.Cols)
                                     rowCells[cell.Col] = cell.Text;
                             }
+                            var rowChars = 0;
+                            for (var c = 0; c < grid.Cols; c++) rowChars += rowCells[c].Length;
+                            if (!budget.TryAddRow(grid.Cols, rowChars))
+                            {
+                                budgetCut = true;
+                                break;
+                            }
                             gridRows.Add(rowCells);
                         }
                         if (gridRows.Count == 0) continue;
-                        var truncatedGrid = grid.Rows > maxRows;
+                        var truncatedGrid = grid.Rows > maxRows || budgetCut;
                         tables.Add(new DocumentTableResult(
                             $"page {n} {grid.Extraction ?? "vector"}",
                             gridRows,
@@ -476,6 +484,7 @@ public sealed partial class DocumentToolService
         {
             if (tables.Count == 0)
                 warnings.Add("no_tables_found: every page has a usable text layer but no table structures were detected.");
+            AddTableBudgetWarning(warnings, budget);
             return;
         }
 
@@ -484,6 +493,7 @@ public sealed partial class DocumentToolService
             if (tables.Count > 0)
             {
                 warnings.Add($"ocr_disabled: {scanPages.Count} scanned page(s) could not be table-recognized because native OCR is disabled; electronic tables returned partially.");
+                AddTableBudgetWarning(warnings, budget);
                 return;
             }
             throw new DocumentToolException("PDF table extraction requires native OCR for scanned content, and OCR is disabled.");
@@ -494,6 +504,7 @@ public sealed partial class DocumentToolService
             if (tables.Count > 0)
             {
                 warnings.Add($"ocr_unavailable: scanned pages could not be recognized ({notLaunchable}); electronic tables returned partially.");
+                AddTableBudgetWarning(warnings, budget);
                 return;
             }
             throw new DocumentToolException($"PDF table extraction requires native OCR, which is not launchable ({notLaunchable}).");
@@ -508,14 +519,25 @@ public sealed partial class DocumentToolService
             foreach (var block in outcome.Blocks)
             {
                 if (block.Rows.Count == 0) continue;
-                if (budget.Truncated || tables.Count >= 32) break;
-                var rows = block.Rows.Take(maxRows).Select(r => (IReadOnlyList<string>)r).ToList();
+                if (!budget.TryAddTable(tables.Count)) break;
+                var rows = new List<IReadOnlyList<string>>();
+                var budgetCut = false;
+                foreach (var sourceRow in block.Rows.Take(maxRows))
+                {
+                    var rowChars = sourceRow.Sum(cell => cell?.Length ?? 0);
+                    if (!budget.TryAddRow(sourceRow.Count, rowChars))
+                    {
+                        budgetCut = true;
+                        break;
+                    }
+                    rows.Add((IReadOnlyList<string>)sourceRow);
+                }
                 if (rows.Count == 0) continue;
                 tables.Add(new DocumentTableResult(
                     $"page {pageNumber} ocr-structure",
                     rows,
                     rows.Count,
-                    block.Rows.Count > maxRows));
+                    block.Rows.Count > maxRows || budgetCut));
             }
         }
 
