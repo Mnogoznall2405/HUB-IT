@@ -76,6 +76,28 @@ public sealed class OpenCodeInstanceCoordinatorTests
     }
 
     [Fact]
+    public async Task DocumentResetRevokesOldRuntimeBeforeReplacementOpen()
+    {
+        var host = new FakeBrokerHost();
+        var posts = new List<string>();
+        using var coordinator = CreateCoordinator(host, posts);
+        await coordinator.DispatchAsync(Open(InstanceA));
+        await coordinator.DispatchAsync(Api(InstanceA, "req-active"));
+        var oldStream = Assert.Single(host.StartedStreams);
+
+        var reset = coordinator.ResetDocumentAsync();
+        var staleRequest = coordinator.DispatchAsync(Api(InstanceA, "req-stale"));
+        var replacement = coordinator.DispatchAsync(Open(InstanceB, requestId: "open-b"));
+        await Task.WhenAll(reset, staleRequest, replacement).WaitAsync(TimeSpan.FromSeconds(5));
+        await coordinator.DispatchAsync(Api(InstanceB, "req-new"));
+
+        Assert.Equal(1, host.RevokeCalls);
+        Assert.Equal(1, oldStream.CancelCount);
+        Assert.Equal(2, host.StartedStreams.Count);
+        Assert.True(HasPost(posts, "opencode.error", "req-stale", "code", "stale-instance"));
+    }
+
+    [Fact]
     public async Task WrongInstanceApiRequestIsRejectedBeforeBrokerStart()
     {
         var host = new FakeBrokerHost();

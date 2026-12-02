@@ -3,14 +3,24 @@ new file mode 100644
 index 0000000000..ada2accf2e
 --- /dev/null
 +++ b/packages/server/src/hub-documents.ts
-@@ -0,0 +1,75 @@
+@@ -0,0 +1,87 @@
 +import fs from "node:fs/promises"
 +import path from "node:path"
 +
 +const maxBytes = 8 * 1024 * 1024
++const expiryMs = 60_000
++const officePackages = new Set(["docx", "xlsx"])
++const pdfExtensions = new Set(["pdf"])
++const textExtensions = new Set(["txt", "md", "markdown", "csv", "tsv", "log", "json", "xml", "yaml", "yml"])
 +const uploads = new Map<string, { chunks: Uint8Array[]; size: number; touched: number }>()
 +let remainingUploadBytes = 64 * 1024 * 1024
 +const failure = (status: number) => new Response(null, { status })
++
++// A canceled upload may never make another request. Expire its buffers without waiting for new traffic.
++setInterval(() => {
++  const now = Date.now()
++  for (const [key, value] of uploads) if (now - value.touched >= expiryMs) uploads.delete(key)
++}, expiryMs).unref()
 +
 +async function workspaceFolder(name: "input" | "output") {
 +  const root = process.cwd()
@@ -27,14 +37,14 @@ index 0000000000..ada2accf2e
 +  try {
 +    if (input.method === "POST" && url.pathname === "/api/hub-documents/upload") {
 +      const id = url.searchParams.get("id") ?? ""
-+      const ext = url.searchParams.get("ext")
++      const ext = url.searchParams.get("ext") ?? ""
 +      const last = url.searchParams.get("last")
-+      if (!/^[a-f0-9]{32}$/.test(id) || (ext !== "docx" && ext !== "xlsx") || (last !== "0" && last !== "1"))
++      if (!/^[a-f0-9]{32}$/.test(id) || (!officePackages.has(ext) && !pdfExtensions.has(ext) && !textExtensions.has(ext)) || (last !== "0" && last !== "1"))
 +        return failure(400)
 +      if (!input.body?.length || input.body.length > 48 * 1024) return failure(400)
 +      const filename = `${id}.${ext}`
 +      const now = Date.now()
-+      for (const [key, value] of uploads) if (now - value.touched > 60_000) uploads.delete(key)
++      for (const [key, value] of uploads) if (now - value.touched >= expiryMs) uploads.delete(key)
 +      const upload = uploads.get(filename) ?? { chunks: [], size: 0, touched: now }
 +      if (!uploads.has(filename) && uploads.size >= 4) return failure(429)
 +      upload.size += input.body.length
@@ -50,7 +60,9 @@ index 0000000000..ada2accf2e
 +      }
 +      uploads.delete(filename)
 +      const bytes = Buffer.concat(upload.chunks)
-+      if (bytes.length < 4 || bytes.readUInt32LE(0) !== 0x04034b50) return failure(415)
++      if (officePackages.has(ext) && (bytes.length < 4 || bytes.readUInt32LE(0) !== 0x04034b50)) return failure(415)
++      if (pdfExtensions.has(ext) && (bytes.length < 5 || bytes.subarray(0, 5).toString("latin1") !== "%PDF-")) return failure(415)
++      // The worker validates encoding before exposing contents; no text is interpreted by the shim.
 +      if (bytes.length > remainingUploadBytes) return failure(413)
 +      remainingUploadBytes -= bytes.length
 +      try {

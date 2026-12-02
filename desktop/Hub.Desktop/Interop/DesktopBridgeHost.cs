@@ -127,6 +127,7 @@ public sealed class DesktopBridgeHost : IDisposable
     public void ResetDocumentReady()
     {
         _bridgeReady = false;
+        _ = _openCodeInstances?.ResetDocumentAsync();
     }
 
     public bool TryOpenInternalRoute(string? route)
@@ -958,6 +959,13 @@ internal sealed class OpenCodeInstanceCoordinator : IDisposable
     public Task DispatchAsync(DesktopInboundMessage message)
     {
         ArgumentNullException.ThrowIfNull(message);
+        return Enqueue(() => ExecuteSafelyAsync(message));
+    }
+
+    public Task ResetDocumentAsync() => Enqueue(RevokeDocumentRuntimeAsync);
+
+    private Task Enqueue(Func<Task> operation)
+    {
         lock (_sync)
         {
             if (_disposed)
@@ -968,7 +976,6 @@ internal sealed class OpenCodeInstanceCoordinator : IDisposable
             // ContinueWith chaining is deliberate rather than a semaphore: enqueue order is fixed
             // synchronously in WebMessageReceived order, so an overlapping async open cannot let a
             // later stale close run before the replacement lifecycle operation that preceded it.
-            Func<Task> operation = () => ExecuteSafelyAsync(message);
             var current = _tail.ContinueWith(
                 (_, state) => ((Func<Task>)state!)(),
                 operation,
@@ -977,6 +984,33 @@ internal sealed class OpenCodeInstanceCoordinator : IDisposable
                 TaskScheduler.Default).Unwrap();
             _tail = current;
             return current;
+        }
+    }
+
+    private async Task RevokeDocumentRuntimeAsync()
+    {
+        IReadOnlyList<ActiveOpenCodeRequest> captured;
+        lock (_sync)
+        {
+            if (_disposed || (_activeInstanceId is null && _host.Binding is null))
+            {
+                return;
+            }
+
+            captured = InvalidateActiveInstanceLocked();
+        }
+
+        CancelRequests(captured);
+        try
+        {
+            await _host.RevokeAsync(_disposeCancellation.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (_disposeCancellation.IsCancellationRequested)
+        {
+        }
+        catch (Exception exception)
+        {
+            DesktopLog.Warning($"OpenCode document runtime cleanup failed; error={exception.GetType().Name}");
         }
     }
 

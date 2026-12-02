@@ -11,6 +11,7 @@ public sealed record OpenCodeApprovedModel(string ProviderId, string Id, string?
 
 public sealed record OpenCodeApiPolicyOptions
 {
+    public bool EnableQuestionReplies { get; init; }
     public IReadOnlySet<string> ApprovedAgents { get; init; } = new HashSet<string>(StringComparer.Ordinal) { "build", "plan" };
     public IReadOnlySet<string> ApprovedModels { get; init; } = new HashSet<string>(StringComparer.Ordinal);
     public int MaxPromptTextBytes { get; init; } = 16 * 1024;
@@ -200,6 +201,18 @@ public static class OpenCodeApiPolicy
                 return false;
             }
         }
+        else if (TryMatchQuestionAction(pathOnly, out sessionId, out var reply))
+        {
+            if (!options.EnableQuestionReplies || queryParameters.Count != 0
+                || (reply ? upperMethod != "POST" || !IsQuestionReply(body)
+                          : upperMethod != "DELETE" || body is { Length: > 0 }))
+            {
+                rejection = new OpenCodeApiPolicyRejection("question-request-denied", "Invalid question reply or dismissal.");
+                return false;
+            }
+
+            kind = OpenCodeValidatedEndpointKind.SessionBound;
+        }
 
         if (!IsEndpointAllowed(upperMethod, pathOnly, queryParameters))
         {
@@ -270,9 +283,9 @@ public static class OpenCodeApiPolicy
         normalizedHeaders = [];
         requestTarget = null!;
         rejection = null;
-        if (method is not ("GET" or "POST") || method.Length > 8)
+        if (method is not ("GET" or "POST" or "DELETE"))
         {
-            rejection = new OpenCodeApiPolicyRejection("method-not-allowed", "Only GET and POST are available in the first relay slice.");
+            rejection = new OpenCodeApiPolicyRejection("method-not-allowed", "The relay does not support this method.");
             return false;
         }
 
@@ -770,14 +783,17 @@ public static class OpenCodeApiPolicy
         return attachment.ValueKind == JsonValueKind.Object
             && attachment.EnumerateObject().Count() == 3
             && TryGetSingle(attachment, "path", out var path) && path.ValueKind == JsonValueKind.String
-            && path.GetString() is { Length: 43 } value && value.StartsWith("input/", StringComparison.Ordinal)
-            && value.AsSpan(6, 32).ToArray().All(Uri.IsHexDigit)
-            && (value.EndsWith(".docx", StringComparison.Ordinal) || value.EndsWith(".xlsx", StringComparison.Ordinal))
+            && path.GetString() is { Length: >= 41 and <= 47 } value && value.StartsWith("input/", StringComparison.Ordinal)
+            && value[38] == '.' && value.AsSpan(6, 32).ToArray().All(Uri.IsHexDigit)
+            && IsInputDocumentExtension(value[39..])
             && TryGetSingle(attachment, "name", out var name) && name.ValueKind == JsonValueKind.String
             && name.GetString() is { Length: > 0 and <= 255 } filename && !filename.Any(char.IsControl)
             && TryGetSingle(attachment, "mime", out var mime) && mime.ValueKind == JsonValueKind.String
             && mime.GetString() is { Length: <= 150 } mediaType && !mediaType.Any(char.IsControl);
     }
+
+    private static bool IsInputDocumentExtension(string extension) =>
+        extension is "docx" or "xlsx" or "pdf" or "txt" or "md" or "markdown" or "csv" or "tsv" or "log" or "json" or "xml" or "yaml" or "yml";
 
     private static void WriteNormalizedPromptMetadata(Utf8JsonWriter writer, JsonElement metadata)
     {
@@ -987,7 +1003,7 @@ public static class OpenCodeApiPolicy
         {
             return method == "POST" && query.Count == 3
                 && query.TryGetValue("id", out var id) && id.Length == 32 && id.All(Uri.IsHexDigit)
-                && query.TryGetValue("ext", out var ext) && ext is "docx" or "xlsx"
+                && query.TryGetValue("ext", out var ext) && IsInputDocumentExtension(ext)
                 && query.TryGetValue("last", out var last) && last is "0" or "1";
         }
 
@@ -1054,7 +1070,8 @@ public static class OpenCodeApiPolicy
                 "model" => method == "POST" && query.Count == 0,
                 "prompt" => method == "POST" && query.Count == 0,
                 "message" => method == "GET" && IsMessageListQuery(query),
-                "interrupt" => method == "POST" && query.Count == 0,
+                "interrupt" => method == "POST" && (query.Count == 0
+                    || query.Count == 1 && query.TryGetValue("resume", out var resume) && resume == "true"),
                 "form" => method == "GET" && query.Count == 0,
                 "permission" => method == "GET" && query.Count == 0,
                 "view" => method == "POST" && query.Count == 0,
@@ -1065,7 +1082,57 @@ public static class OpenCodeApiPolicy
         return TryMatchOwnedSessionAction(path, "/api/experimental/session/", out _, out var experimentalAction)
             && experimentalAction == "wait"
             && method == "POST"
-            && query.Count == 0;
+            && query.Count == 0
+            || query.Count == 0 && TryMatchQuestionAction(path, out _, out var reply)
+                && method == (reply ? "POST" : "DELETE");
+    }
+
+    private static bool TryMatchQuestionAction(string path, out string? sessionId, out bool reply)
+    {
+        sessionId = null;
+        reply = false;
+        if (!path.StartsWith("/api/session/", StringComparison.Ordinal))
+            return false;
+        var parts = path.Split('/');
+        if (parts.Length is not (6 or 7) || !IsValidSessionId(parts[3]) || parts[4] != "form"
+            || parts[5].Length is <= 4 or > 64 || !parts[5].StartsWith("frm_", StringComparison.Ordinal)
+            || !parts[5].Skip(4).All(char.IsAsciiLetterOrDigit)
+            || parts.Length == 7 && parts[6] != "reply")
+        {
+            return false;
+        }
+
+        sessionId = parts[3];
+        reply = parts.Length == 7;
+        return true;
+    }
+
+    private static bool IsQuestionReply(byte[]? body)
+    {
+        if (body is null || body.Length is 0 or > 4096)
+            return false;
+
+        static bool IsAnswerString(JsonElement value) =>
+            value.ValueKind == JsonValueKind.String && value.GetString()!.Length <= 512;
+
+        try
+        {
+            using var json = JsonDocument.Parse(body);
+            var root = json.RootElement;
+            if (root.ValueKind != JsonValueKind.Object || root.EnumerateObject().Count() != 1
+                || !root.TryGetProperty("answer", out var answer) || answer.ValueKind != JsonValueKind.Object)
+                return false;
+
+            var keys = new HashSet<string>(StringComparer.Ordinal);
+            return answer.EnumerateObject().All(field =>
+                (field.Name is "q0" or "q1" or "q2" or "q3") && keys.Add(field.Name)
+                && (IsAnswerString(field.Value) || field.Value.ValueKind == JsonValueKind.Array
+                    && field.Value.GetArrayLength() <= 8 && field.Value.EnumerateArray().All(IsAnswerString)));
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
     }
 
     private static bool IsExplicitlyDenied(string method, string path)

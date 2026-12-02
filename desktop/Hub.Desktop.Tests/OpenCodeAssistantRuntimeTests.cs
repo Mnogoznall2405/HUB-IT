@@ -30,6 +30,7 @@ public sealed class OpenCodeAssistantRuntimeTests
         Assert.True(decision.IsAllowed);
         Assert.NotNull(decision.Permit);
         Assert.Equal(OpenCodeEgressNetworkScope.PrivateNetworkAllowed, decision.Permit.NetworkScope);
+        Assert.Equal(TimeSpan.FromMinutes(15), decision.Permit.TotalTimeout);
         Assert.Equal("Bearer hubag1.claims.signature", decision.Permit.InjectedHeaders["authorization"]);
     }
 
@@ -57,6 +58,7 @@ public sealed class OpenCodeAssistantRuntimeTests
 
         Assert.True(decision.IsAllowed);
         Assert.NotNull(decision.Permit);
+        Assert.Equal(TimeSpan.FromMinutes(5), decision.Permit.TotalTimeout);
         Assert.Equal("Bearer hubag1.claims.signature", decision.Permit.InjectedHeaders["authorization"]);
         Assert.DoesNotContain(decision.Permit.InjectedHeaders, header => string.Equals(header.Key, "mcp-session-id", StringComparison.OrdinalIgnoreCase));
     }
@@ -81,9 +83,9 @@ public sealed class OpenCodeAssistantRuntimeTests
         Assert.Empty(root.GetProperty("plugins").EnumerateArray());
         Assert.Equal("hub/auto", root.GetProperty("model").GetString());
         Assert.Equal("build", root.GetProperty("default_agent").GetString());
-        Assert.Equal(0, root.GetProperty("experimental").GetProperty("subagent_depth").GetInt32());
-        Assert.True(root.GetProperty("agents").GetProperty("general").GetProperty("disabled").GetBoolean());
-        Assert.True(root.GetProperty("agents").GetProperty("explore").GetProperty("disabled").GetBoolean());
+        Assert.Equal(1, root.GetProperty("experimental").GetProperty("subagent_depth").GetInt32());
+        Assert.Equal("subagent", root.GetProperty("agents").GetProperty("general").GetProperty("mode").GetString());
+        Assert.Equal("subagent", root.GetProperty("agents").GetProperty("explore").GetProperty("mode").GetString());
 
         var providers = root.GetProperty("providers");
         Assert.Single(providers.EnumerateObject());
@@ -97,9 +99,17 @@ public sealed class OpenCodeAssistantRuntimeTests
             .Where(rule => rule.GetProperty("effect").GetString() == "deny" && rule.GetProperty("resource").GetString() == "*")
             .Select(rule => rule.GetProperty("action").GetString())
             .ToHashSet(StringComparer.Ordinal);
-        foreach (var action in new[] { "shell", "edit", "webfetch", "websearch", "external_directory", "subagent", "question" })
+        foreach (var action in new[] { "shell", "webfetch", "websearch", "external_directory" })
         {
             Assert.Contains(action, deniedPermissions);
+        }
+
+        foreach (var action in new[] { "question", "subagent", "edit" })
+        {
+            Assert.Contains(root.GetProperty("permissions").EnumerateArray(), rule =>
+                rule.GetProperty("action").GetString() == action
+                && rule.GetProperty("resource").GetString() == "*"
+                && rule.GetProperty("effect").GetString() == "allow");
         }
 
         var policies = root.GetProperty("policies").EnumerateArray().ToArray();

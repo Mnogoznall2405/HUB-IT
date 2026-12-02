@@ -187,6 +187,7 @@ public sealed class OpenCodePipeBrokerTests
     [InlineData("GET", "/api/session/ses_0123456789abcdefABCDEF0123/message?limit=200&order=asc&type=user")]
     [InlineData("GET", "/api/session/ses_0123456789abcdefABCDEF0123/message?cursor=eyJpZCI6Im1zZyJ9&type=assistant")]
     [InlineData("POST", "/api/session/ses_0123456789abcdefABCDEF0123/interrupt")]
+    [InlineData("POST", "/api/session/ses_0123456789abcdefABCDEF0123/interrupt?resume=true")]
     [InlineData("POST", "/api/experimental/session/ses_0123456789abcdefABCDEF0123/wait")]
     public async Task BrokerAllowlistAdmitsOnlyReviewedBootstrapEndpoints(string method, string path)
     {
@@ -219,7 +220,6 @@ public sealed class OpenCodePipeBrokerTests
             ("/api/vcs" + locationQuery, "branch"),
             ("/api/command" + locationQuery, "location"),
             ("/api/integration" + locationQuery, "location"),
-            ("/api/mcp" + locationQuery, "location"),
             ("/api/mcp/resource" + locationQuery, "resources"),
             ("/api/reference" + locationQuery, "location"),
             ("/api/skill" + locationQuery, "location"),
@@ -241,6 +241,41 @@ public sealed class OpenCodePipeBrokerTests
         var nextFrame = await peer.ReadFrameAsync();
         using var document = JsonDocument.Parse(nextFrame.Payload);
         Assert.Equal("/api/info", document.RootElement.GetProperty("path").GetString());
+    }
+
+    [Fact]
+    public async Task McpCatalogReportsOnlyPinnedServerStatusesWithoutRawDetails()
+    {
+        using var duplex = new TestDuplex();
+        var peer = new FakeShimPeer(duplex);
+        await using var broker = await StartBrokerAsync(duplex, peer);
+        var path = "/api/mcp?location%5Bdirectory%5D=" + Uri.EscapeDataString(@"C:\workspace\project");
+
+        await using var stream = await broker.StartApiRequestAsync(new OpenCodeApiRequestMetadata("GET", path, []));
+        Assert.NotEqual(0u, stream.StreamId);
+        var request = await peer.ReadFrameAsync();
+        Assert.Equal(stream.StreamId, request.StreamId);
+
+        await peer.WriteFrameAsync(PipeFrameType.ResponseStart, stream.StreamId, ApiResponseStartPayload(200));
+        await peer.WriteFrameAsync(PipeFrameType.ResponseData, stream.StreamId, Encoding.UTF8.GetBytes("""
+            {"location":{"directory":"C:\\workspace\\project"},"data":[
+              {"name":"hub","status":{"status":"connected"},"title":"private-title","integrationID":"private-id"},
+              {"name":"docs","status":{"status":"failed","error":"private-error"}},
+              {"name":"unapproved","status":{"status":"connected"}}
+            ]}
+            """));
+        await peer.WriteFrameAsync(PipeFrameType.ResponseEnd, stream.StreamId, ReadOnlyMemory<byte>.Empty);
+
+        Assert.Equal(200, (await stream.ResponseStart.WaitAsync(TestTimeout)).Status);
+        var body = Encoding.UTF8.GetString(await ReadChunkAsync(stream));
+        using var document = JsonDocument.Parse(body);
+        var entries = document.RootElement.GetProperty("data").EnumerateArray().ToArray();
+        Assert.Equal(new[] { "hub", "docs" }, entries.Select(entry => entry.GetProperty("name").GetString()));
+        Assert.Equal("connected", entries[0].GetProperty("status").GetProperty("status").GetString());
+        Assert.Equal("failed", entries[1].GetProperty("status").GetProperty("status").GetString());
+        Assert.False(string.IsNullOrWhiteSpace(entries[1].GetProperty("status").GetProperty("error").GetString()));
+        Assert.DoesNotContain("private-", body, StringComparison.Ordinal);
+        await stream.Completion.WaitAsync(TestTimeout);
     }
 
     [Fact]
@@ -331,6 +366,8 @@ public sealed class OpenCodePipeBrokerTests
     [InlineData("GET", "/api/session//message")]
     [InlineData("GET", "/api/session/ses_test/message")]
     [InlineData("POST", "/api/session/ses_0123456789abcdefABCDEF12/prompt")]
+    [InlineData("POST", "/api/session/ses_0123456789abcdefABCDEF0123/interrupt?resume=false")]
+    [InlineData("POST", "/api/session/ses_0123456789abcdefABCDEF0123/interrupt?resume=true&extra=1")]
     [InlineData("GET", "/API/info")]
     [InlineData("DELETE", "/api/session/ses_0123456789abcdefABCDEF0123")]
     [InlineData("PATCH", "/api/session/ses_0123456789abcdefABCDEF0123")]
@@ -799,6 +836,107 @@ public sealed class OpenCodePipeBrokerTests
         await broker.ReadLoopCompletion.WaitAsync(TestTimeout);
         Assert.Equal(OpenCodePipeBrokerState.Faulted, broker.State);
         Assert.Contains("ingress frame", broker.Fault?.Message ?? broker.Fault?.ToString() ?? string.Empty, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task EgressRequestDeadlineCanEndAnActivelyStreamingResponse()
+    {
+        using var duplex = new TestDuplex();
+        var peer = new FakeShimPeer(duplex);
+        var policy = new StaticEgressPolicy(OpenCodeEgressDecision.Allow(Permit()));
+        var handler = new ControlledHttpMessageHandler(_ => new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new StreamContent(new PacedResponseStream()),
+        });
+        await using var broker = await StartBrokerAsync(duplex, peer, policy, handler);
+        const uint streamId = 78;
+        await peer.WriteFrameAsync(PipeFrameType.EgressRequestStart, streamId, EgressStartPayload("none", timeoutMilliseconds: 1000));
+        await peer.WriteFrameAsync(PipeFrameType.EgressRequestEnd, streamId, ReadOnlyMemory<byte>.Empty);
+
+        Assert.Equal(PipeFrameType.EgressResponseStart, (await peer.ReadFrameAsync()).Type);
+        var received = 0;
+        while (true)
+        {
+            var frame = await peer.ReadFrameAsync();
+            Assert.Equal(streamId, frame.StreamId);
+            if (frame.Type == PipeFrameType.EgressResponseData)
+            {
+                received += frame.Payload.Length;
+                continue;
+            }
+
+            Assert.Equal(PipeFrameType.EgressError, frame.Type);
+            using var error = JsonDocument.Parse(frame.Payload);
+            Assert.Equal("timeout", error.RootElement.GetProperty("code").GetString());
+            break;
+        }
+
+        Assert.InRange(received, 1, PacedResponseStream.BodyLength - 1);
+        Assert.Equal(OpenCodePipeBrokerState.Running, broker.State);
+    }
+
+    [Fact]
+    public async Task EgressMaximumLlmRequestedTimeoutIsAccepted()
+    {
+        using var duplex = new TestDuplex();
+        var peer = new FakeShimPeer(duplex);
+        var policy = new StaticEgressPolicy(OpenCodeEgressDecision.Allow(Permit()));
+        var handler = new ControlledHttpMessageHandler(_ => new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new StringContent("ok"),
+        });
+        await using var broker = await StartBrokerAsync(duplex, peer, policy, handler);
+        const uint streamId = 79;
+
+        await peer.WriteFrameAsync(PipeFrameType.EgressRequestStart, streamId, EgressStartPayload("none", timeoutMilliseconds: 15 * 60 * 1000));
+        await peer.WriteFrameAsync(PipeFrameType.EgressRequestEnd, streamId, ReadOnlyMemory<byte>.Empty);
+
+        var sawResponseStart = false;
+        var sawResponseEnd = false;
+        for (var index = 0; index < 4 && !sawResponseEnd; index++)
+        {
+            var frame = await peer.ReadFrameAsync();
+            Assert.Equal(streamId, frame.StreamId);
+            Assert.NotEqual(PipeFrameType.EgressError, frame.Type);
+            sawResponseStart |= frame.Type == PipeFrameType.EgressResponseStart;
+            sawResponseEnd |= frame.Type == PipeFrameType.EgressResponseEnd;
+        }
+
+        Assert.True(sawResponseStart);
+        Assert.True(sawResponseEnd);
+        Assert.Equal(1, handler.Calls);
+    }
+
+    [Fact]
+    public async Task EgressRequestedTimeoutAboveLlmBoundIsRejectedBeforeExecution()
+    {
+        using var duplex = new TestDuplex();
+        var peer = new FakeShimPeer(duplex);
+        var policy = new StaticEgressPolicy(OpenCodeEgressDecision.Allow(Permit()));
+        var handler = new ControlledHttpMessageHandler();
+        await using var broker = await StartBrokerAsync(duplex, peer, policy, handler);
+        const uint streamId = 81;
+
+        await peer.WriteFrameAsync(PipeFrameType.EgressRequestStart, streamId, EgressStartPayload("none", timeoutMilliseconds: 15 * 60 * 1000 + 1));
+        await peer.WriteFrameAsync(PipeFrameType.EgressRequestEnd, streamId, ReadOnlyMemory<byte>.Empty);
+
+        var error = await peer.ReadFrameAsync();
+        Assert.Equal(PipeFrameType.EgressError, error.Type);
+        Assert.Equal(streamId, error.StreamId);
+        using var document = JsonDocument.Parse(error.Payload);
+        Assert.Equal("invalid-timeout", document.RootElement.GetProperty("code").GetString());
+        Assert.Equal(0, handler.Calls);
+    }
+
+    private sealed class PacedResponseStream() : MemoryStream(new byte[BodyLength])
+    {
+        public const int BodyLength = 24;
+
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            await Task.Delay(100, cancellationToken);
+            return await base.ReadAsync(buffer[..1], cancellationToken);
+        }
     }
 
     [Fact]

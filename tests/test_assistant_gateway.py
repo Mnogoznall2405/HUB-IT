@@ -11,8 +11,10 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+import httpx
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from openai import OpenAI
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -236,6 +238,55 @@ def test_oversize_gateway_body_is_rejected(assistant_runtime) -> None:
     )
 
     assert response.status_code == 413
+
+
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize(("model", "uses_max"), [
+    ("deepseek-v4.1-flash", True),
+    ("deepseek/deepseek-v4.1-flash", True),
+    ("provider/other-model", False),
+])
+def test_deepseek_max_reasoning_reaches_provider(assistant_runtime, monkeypatch, stream, model, uses_max):
+    requests = []
+
+    def provider(request):
+        requests.append(json.loads(request.content))
+        completion = {
+            "id": "completion-test",
+            "created": 1,
+            "model": model,
+            "object": "chat.completion.chunk" if stream else "chat.completion",
+            "choices": [{
+                "index": 0,
+                "finish_reason": "stop",
+                "delta" if stream else "message": {"role": "assistant", "content": "ok"},
+            }],
+        }
+        if stream:
+            return httpx.Response(200, headers={"Content-Type": "text/event-stream"},
+                                  text=f"data: {json.dumps(completion)}\n\ndata: [DONE]\n\n")
+        return httpx.Response(200, json=completion)
+
+    monkeypatch.setenv("HUB_ASSISTANT_MODEL_AUTO", model)
+    monkeypatch.setenv("HUB_ASSISTANT_MAX_OUTPUT_TOKENS", "8000")
+    monkeypatch.setattr(assistant_gateway.openrouter_client, "_resolve_base_url", lambda: "https://provider.example/v1")
+    with OpenAI(base_url="https://provider.example/v1", api_key="test-key",
+                http_client=httpx.Client(transport=httpx.MockTransport(provider))) as upstream:
+        monkeypatch.setattr(assistant_gateway.openrouter_client, "_build_client", lambda **_: upstream)
+        response = assistant_runtime.client.post(
+            "/api/v1/assistant/llm/v1/chat/completions",
+            json=_chat_payload(stream=stream, max_tokens=9000),
+            headers=_grant_headers(assistant_runtime),
+        )
+
+    assert response.status_code == 200
+    assert len(requests) == 1
+    assert requests[0]["model"] == model
+    assert requests[0]["max_tokens"] == 8000
+    if uses_max:
+        assert requests[0]["reasoning_effort"] == "max"
+    else:
+        assert "reasoning_effort" not in requests[0]
 
 
 def test_streaming_completion_uses_server_model_and_rewrites_chunks_to_bare_alias(

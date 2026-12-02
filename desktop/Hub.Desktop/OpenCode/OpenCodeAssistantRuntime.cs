@@ -178,7 +178,7 @@ public static class OpenCodeAssistantRuntimeFactory
             default_agent = "build",
             experimental = new
             {
-                subagent_depth = 0,
+                subagent_depth = 1,
             },
             agents = new
             {
@@ -186,7 +186,7 @@ public static class OpenCodeAssistantRuntimeFactory
                 {
                     mode = "primary",
                     description = "HUB assistant with corporate and workspace document tools.",
-                    prompt = "Use docs tools to read user attachments under input/. For generated Word and Excel documents use output/<filename>, with ASCII letters, digits, hyphens or underscores in the filename stem. Validate the document, then return a Markdown download link such as [Download report](https://hub-opencode.local/api/hub-documents/download?name=report.xlsx). Never include an absolute file path.",
+                    prompt = "Use docs tools to read every user attachment under input/, including text files and PDF files with a text layer. For generated Word and Excel documents use output/<filename>, with ASCII letters, digits, hyphens or underscores in the filename stem. Validate the document, then return a Markdown download link such as [Download report](https://hub-opencode.local/api/hub-documents/download?name=report.xlsx). Never include an absolute file path.",
                 },
                 plan = new
                 {
@@ -195,11 +195,11 @@ public static class OpenCodeAssistantRuntimeFactory
                 },
                 general = new
                 {
-                    disabled = true,
+                    mode = "subagent",
                 },
                 explore = new
                 {
-                    disabled = true,
+                    mode = "subagent",
                 },
             },
             providers = new
@@ -220,12 +220,12 @@ public static class OpenCodeAssistantRuntimeFactory
             permissions = new object[]
             {
                 new { action = "shell", resource = "*", effect = "deny" },
-                new { action = "edit", resource = "*", effect = "deny" },
+                new { action = "edit", resource = "*", effect = "allow" },
                 new { action = "webfetch", resource = "*", effect = "deny" },
                 new { action = "websearch", resource = "*", effect = "deny" },
                 new { action = "external_directory", resource = "*", effect = "deny" },
-                new { action = "subagent", resource = "*", effect = "deny" },
-                new { action = "question", resource = "*", effect = "deny" },
+                new { action = "subagent", resource = "*", effect = "allow" },
+                new { action = "question", resource = "*", effect = "allow" },
             },
             policies = new object[]
             {

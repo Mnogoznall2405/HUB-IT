@@ -621,14 +621,14 @@ public sealed partial class OpenCodePipeBrokerProcessTests
             default_agent = "build",
             experimental = new
             {
-                subagent_depth = 0,
+                subagent_depth = 1,
             },
             agents = new
             {
                 build = new { mode = "primary" },
                 plan = new { mode = "primary" },
-                general = new { disabled = true },
-                explore = new { disabled = true },
+                general = new { mode = "subagent" },
+                explore = new { mode = "subagent" },
             },
             providers = new
             {
@@ -651,12 +651,12 @@ public sealed partial class OpenCodePipeBrokerProcessTests
             permissions = new object[]
             {
                 new { action = "shell", resource = "*", effect = "deny" },
-                new { action = "edit", resource = "*", effect = "deny" },
+                new { action = "edit", resource = "*", effect = "allow" },
                 new { action = "webfetch", resource = "*", effect = "deny" },
                 new { action = "websearch", resource = "*", effect = "deny" },
                 new { action = "external_directory", resource = "*", effect = "deny" },
-                new { action = "subagent", resource = "*", effect = "deny" },
-                new { action = "question", resource = "*", effect = "deny" },
+                new { action = "subagent", resource = "*", effect = "allow" },
+                new { action = "question", resource = "*", effect = "allow" },
             },
             policies = new object[]
             {
