@@ -102,4 +102,47 @@ public sealed class DocumentOcrParserRegressionTests : IDisposable
         Assert.True(result.WorkerReportedPartial);
         Assert.True(result.Pages[1].Partial);
     }
+
+    [Fact]
+    public async Task StructureOcrBlocksParseWithCoordinatesAndRows()
+    {
+        var path = Write("{\"page\":1,\"method\":\"structure-ocr\",\"partial\":false,\"warnings\":[],\"blocks\":[{\"Type\":\"table\",\"Order\":1,\"X\":10.5,\"Y\":20.25,\"Width\":300,\"Height\":120,\"text\":\"corrected cell text\",\"rawText\":\"c0rrected cell text\",\"Confidence\":0.87,\"rows\":[[\"Name\",\"Qty\"],[\"Widget\",\"3\"]]}]}");
+        var result = await DocumentOcrPipeline.ParseOutputAsync(path, new[] { 1 }, CancellationToken.None);
+        Assert.True(result.Pages.ContainsKey(1));
+        var outcome = result.Pages[1];
+        Assert.Equal("structure-ocr", outcome.Method);
+        Assert.NotNull(outcome.Blocks);
+        var block = Assert.Single(outcome.Blocks!);
+        Assert.Equal("table", block.Type);
+        Assert.Equal(10.5, block.X);
+        Assert.Equal(20.25, block.Y);
+        Assert.Equal("corrected cell text", block.Text);
+        Assert.Equal("c0rrected cell text", block.RawText);
+        Assert.Equal(2, block.Rows.Count);
+        Assert.Equal("Widget", block.Rows[1][0]);
+    }
+
+    [Fact]
+    public async Task StructureOcrPageTextAssembledFromBlocksInReadingOrder()
+    {
+        var path = Write("{\"page\":1,\"method\":\"structure-ocr\",\"partial\":false,\"warnings\":[],\"blocks\":[{\"Type\":\"text\",\"Order\":2,\"X\":0,\"Y\":100,\"Width\":10,\"Height\":10,\"text\":\"second\",\"rawText\":\"second\",\"Confidence\":0.9},{\"Type\":\"text\",\"Order\":1,\"X\":0,\"Y\":0,\"Width\":10,\"Height\":10,\"text\":\"first\",\"rawText\":\"first\",\"Confidence\":0.9}]}");
+        var result = await DocumentOcrPipeline.ParseOutputAsync(path, new[] { 1 }, CancellationToken.None);
+        Assert.Equal("first\nsecond", result.Pages[1].Text);
+    }
+
+    [Fact]
+    public async Task StructureOcrWithoutRowsIsNotMalformed()
+    {
+        var path = Write("{\"page\":1,\"method\":\"structure-ocr\",\"partial\":false,\"warnings\":[],\"blocks\":[{\"Type\":\"text\",\"Order\":1,\"X\":0,\"Y\":0,\"Width\":5,\"Height\":5,\"text\":\"plain\",\"rawText\":\"plain\",\"Confidence\":0.9}]}");
+        var result = await DocumentOcrPipeline.ParseOutputAsync(path, new[] { 1 }, CancellationToken.None);
+        Assert.Equal("plain", result.Pages[1].Text);
+    }
+
+    [Fact]
+    public async Task MalformedBlockCoordinatesAreRejected()
+    {
+        var path = Write("{\"page\":1,\"method\":\"structure-ocr\",\"partial\":false,\"warnings\":[],\"blocks\":[{\"Type\":\"text\",\"Order\":1,\"X\":1e99,\"Y\":0,\"Width\":5,\"Height\":5,\"text\":\"bad\",\"rawText\":\"bad\",\"Confidence\":0.9}]}");
+        await Assert.ThrowsAsync<DocumentToolException>(() => DocumentOcrPipeline.ParseOutputAsync(path, new[] { 1 }, CancellationToken.None));
+    }
+
 }

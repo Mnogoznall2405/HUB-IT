@@ -352,7 +352,8 @@ public sealed partial class DocumentToolService
                     AddTableBudgetWarning(warnings, budget);
                     break;
                 case ".pdf":
-                    throw new DocumentToolException("PDF table extraction is not enabled in the read-only MVP slice.");
+                    await ExtractPdfTablesAsync(path, payload, maxRows, tables, warnings, budget, cancellationToken);
+                    break;
                 default:
                     throw new DocumentToolException("Unsupported document type.");
             }
@@ -370,6 +371,77 @@ public sealed partial class DocumentToolService
             payload.SizeBytes,
             payload.Sha256,
             warnings);
+    }
+
+    // scan-only PDF table extraction through the isolated structure-OCR pipeline. Electronic vector
+    // table extraction (PdfPig) is delivered on the research-integration track; this path never
+    // re-OCRs pages whose text layer is already good — only pages below the useful-text threshold
+    // go through the worker, and only table blocks become tables here.
+    private async Task ExtractPdfTablesAsync(
+        string path,
+        LoadedDocument payload,
+        int maxRows,
+        List<DocumentTableResult> tables,
+        List<string> warnings,
+        TableExtractionBudget budget,
+        CancellationToken cancellationToken)
+    {
+        if (!_ocrOptions.Enabled)
+            throw new DocumentToolException("PDF table extraction requires native OCR for scanned content, and OCR is disabled.");
+
+        if (!_ocrOptions.IsLaunchable(out var notLaunchable))
+            throw new DocumentToolException($"PDF table extraction requires native OCR, which is not launchable ({notLaunchable}).");
+
+        // decide which pages need OCR: extract text layer first, only OCR pages below threshold —
+        // a well-formed electronic PDF must never be re-recognized
+        var scanPages = new List<int>();
+        int pageCount;
+        using (var stream = payload.OpenBytes())
+        {
+            using var document = OpenPdf(stream, out _);
+            pageCount = document.NumberOfPages;
+            for (var n = 1; n <= pageCount; n++)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                var text = ContentOrderTextExtractor.GetText(document.GetPage(n)) ?? string.Empty;
+                if (text.Trim().Length < DocumentOcrOptions.MinUsefulTextChars)
+                    scanPages.Add(n);
+            }
+        }
+
+        if (scanPages.Count == 0)
+        {
+            warnings.Add("no_scanned_pages: every page has a usable text layer; scanned-table OCR was not needed. Electronic vector-table extraction is not yet wired in this slice.");
+            return;
+        }
+
+        var fullPath = _workspace.ResolveExistingFile(path, new HashSet<string>(StringComparer.OrdinalIgnoreCase) { ".pdf" }).FullPath;
+        var invocation = await DocumentOcrPipeline.RecognizePagesAsync(fullPath, payload.Sha256, scanPages, "structure", _ocrOptions, cancellationToken);
+
+        foreach (var (pageNumber, outcome) in invocation.Pages.OrderBy(kv => kv.Key))
+        {
+            if (outcome.Blocks is null) continue;
+            foreach (var block in outcome.Blocks)
+            {
+                if (block.Rows.Count == 0) continue;
+                if (budget.Truncated || tables.Count >= 32) break;
+                var rows = block.Rows.Take(maxRows).Select(r => (IReadOnlyList<string>)r).ToList();
+                if (rows.Count == 0) continue;
+                tables.Add(new DocumentTableResult(
+                    $"page {pageNumber} ocr-structure",
+                    rows,
+                    rows.Count,
+                    block.Rows.Count > maxRows));
+            }
+        }
+
+        if (tables.Count == 0)
+            warnings.Add("ocr_no_tables: structure OCR ran on scanned pages but recognized no table structures.");
+        if (invocation.WorkerReportedPartial)
+            warnings.Add("ocr_partial: some scanned pages could not be fully recognized; table coverage may be incomplete.");
+        warnings.Add("ocr_applied: tables on scanned pages come from offline OCR with structure recognition; verify critical values against the source document.");
+        AddTableBudgetWarning(warnings, budget);
+        _ = pageCount;
     }
 
     public Task<CreateArtifactResult> CreateDocxAsync(

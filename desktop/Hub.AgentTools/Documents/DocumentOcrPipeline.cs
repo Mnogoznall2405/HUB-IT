@@ -14,7 +14,25 @@ public sealed record OcrPageOutcome(
     string Text,
     string Method,
     bool Partial,
-    IReadOnlyList<string> Warnings);
+    IReadOnlyList<string> Warnings,
+    IReadOnlyList<OcrBlockOutcome>? Blocks = null);
+
+/// <summary>
+/// One structured layout block from the structure-ocr path: reading-order position, bounding box
+/// in analysis-scale page coordinates, corrected and raw text, confidence and table rows when the
+/// block is a recognized table. Provenance is the worker's hybrid structure pipeline (V5.x).
+/// </summary>
+public sealed record OcrBlockOutcome(
+    string Type,
+    int Order,
+    double X,
+    double Y,
+    double Width,
+    double Height,
+    string Text,
+    string RawText,
+    double Confidence,
+    IReadOnlyList<IReadOnlyList<string>> Rows);
 
 /// <summary>
 /// Aggregate outcome of one isolated worker invocation. Pages absent from <see cref="Pages"/>
@@ -54,6 +72,7 @@ public static class DocumentOcrPipeline
         "scan-regions-ocr",
         "text-layer",
         "skipped-pixel-limit",
+        "structure-ocr",
         "error",
     };
 
@@ -133,6 +152,11 @@ public static class DocumentOcrPipeline
             {
                 args.Add("--tessdata-best");
                 args.Add(options.TessdataBestDir);
+            }
+            if (options.StructureModelsDir.Length > 0)
+            {
+                args.Add("--structure-models");
+                args.Add(options.StructureModelsDir);
             }
             args.Add("--manifest");
             args.Add(manifestCopy);
@@ -406,13 +430,110 @@ public static class DocumentOcrPipeline
 
             // error pages and empty results are never successful recognitions — they are not
             // merged downstream; the invocation is marked partial so nothing is silently lost
+            var blocks = ParseBlocks(root);
+            if (method == "structure-ocr" && blocks.Count > 0 && pageText.Trim().Length == 0)
+            {
+                // structure pages carry text inside ordered blocks rather than at page level:
+                // assemble reading-order text so the empty-page contract below evaluates real content
+                var assembled = new StringBuilder();
+                foreach (var block in blocks.OrderBy(b => b.Order))
+                {
+                    if (block.Text.Trim().Length == 0) continue;
+                    if (assembled.Length > 0) assembled.Append('\n');
+                    assembled.Append(block.Text);
+                    if (assembled.Length >= MaxPageTextChars) break;
+                }
+                pageText = assembled.Length > MaxPageTextChars ? assembled.ToString(0, MaxPageTextChars) : assembled.ToString();
+            }
+
             if (method == "error" || pageText.Trim().Length == 0)
             {
                 workerReportedPartial = true;
                 return;
             }
 
-            outcomes[page] = new OcrPageOutcome(page, pageText, method, partial, pageWarnings);
+            outcomes[page] = new OcrPageOutcome(page, pageText, method, partial, pageWarnings, blocks);
         }
     }
+    private const int MaxBlocksPerPage = 512;
+    private const int MaxBlockTextChars = 16_000;
+    private const int MaxTableRowsPerBlock = 256;
+    private const int MaxTableRowCells = 64;
+
+    private static List<OcrBlockOutcome> ParseBlocks(JsonElement root)
+    {
+        var blocks = new List<OcrBlockOutcome>();
+        if (!root.TryGetProperty("blocks", out var blocksEl))
+            return blocks;
+        if (blocksEl.ValueKind != JsonValueKind.Array)
+            throw new DocumentToolException("OCR worker output has malformed structure blocks.");
+        foreach (var blockEl in blocksEl.EnumerateArray())
+        {
+            if (blocks.Count >= MaxBlocksPerPage)
+                throw new DocumentToolException("OCR worker output exceeded the structure block budget.");
+            if (blockEl.ValueKind != JsonValueKind.Object)
+                throw new DocumentToolException("OCR worker output has malformed structure blocks.");
+
+            var type = blockEl.TryGetProperty("Type", out var typeEl) && typeEl.ValueKind == JsonValueKind.String
+                ? typeEl.GetString() ?? "" : "";
+            if (type.Length == 0)
+                type = blockEl.TryGetProperty("type", out var typeEl2) && typeEl2.ValueKind == JsonValueKind.String
+                    ? typeEl2.GetString() ?? "" : "";
+            var order = blockEl.TryGetProperty("Order", out var orderEl) && orderEl.ValueKind == JsonValueKind.Number
+                ? orderEl.GetInt32() : 0;
+
+            double Coord(string name)
+            {
+                if (!blockEl.TryGetProperty(name, out var el) || el.ValueKind != JsonValueKind.Number)
+                    return 0;
+                var v = el.GetDouble();
+                if (double.IsNaN(v) || double.IsInfinity(v) || Math.Abs(v) > 1e7)
+                    throw new DocumentToolException("OCR worker output has malformed block coordinates.");
+                return v;
+            }
+
+            string BlockText(string name)
+            {
+                if (!blockEl.TryGetProperty(name, out var el) || el.ValueKind != JsonValueKind.String)
+                    return "";
+                var s = el.GetString() ?? "";
+                return s.Length > MaxBlockTextChars ? s[..MaxBlockTextChars] : s;
+            }
+
+            var rows = new List<IReadOnlyList<string>>();
+            if (blockEl.TryGetProperty("rows", out var rowsEl) && rowsEl.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var rowEl in rowsEl.EnumerateArray())
+                {
+                    if (rows.Count >= MaxTableRowsPerBlock) break;
+                    if (rowEl.ValueKind != JsonValueKind.Array)
+                        throw new DocumentToolException("OCR worker output has malformed table rows.");
+                    var cells = new List<string>();
+                    foreach (var cellEl in rowEl.EnumerateArray())
+                    {
+                        if (cells.Count >= MaxTableRowCells) break;
+                        cells.Add(cellEl.ValueKind == JsonValueKind.String ? cellEl.GetString() ?? "" : "");
+                    }
+                    rows.Add(cells);
+                }
+            }
+            else if (blockEl.TryGetProperty("rows", out var rowsBad) && rowsBad.ValueKind != JsonValueKind.Null && rowsBad.ValueKind != JsonValueKind.Undefined)
+            {
+                throw new DocumentToolException("OCR worker output has malformed table rows.");
+            }
+
+            var confidence = blockEl.TryGetProperty("Confidence", out var confEl) && confEl.ValueKind == JsonValueKind.Number
+                ? confEl.GetDouble() : 0;
+            if (double.IsNaN(confidence) || double.IsInfinity(confidence))
+                throw new DocumentToolException("OCR worker output has malformed block confidence.");
+
+            blocks.Add(new OcrBlockOutcome(
+                type, order,
+                Coord("X"), Coord("Y"), Coord("Width"), Coord("Height"),
+                BlockText("text"), BlockText("rawText"),
+                confidence, rows));
+        }
+        return blocks;
+    }
+
 }
