@@ -23,7 +23,7 @@ public sealed record RowRecognition(IReadOnlyList<RowWord> Words, string Engine)
 /// </summary>
 public delegate RowRecognition RowStripRecognizer(byte[] stripPng);
 
-internal static class RowStripRecognition
+public static class RowStripRecognition
 {
     // fold map for agreement detection ONLY — never emitted. Cyrillic lookalikes fold to latin
     // so that CF252A and its cyrillic-homoglyph misreadings compare equal; validity picks spelling.

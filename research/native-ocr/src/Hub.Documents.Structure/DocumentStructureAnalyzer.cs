@@ -90,6 +90,15 @@ public sealed class DocumentStructureAnalyzer : IDisposable
             RecognizeSeals = false
         };
 
+        // pre-decode size enforcement (V5 P0): probe headers before allocating pixel memory —
+        // a hostile or corrupt image must not force a multi-GB decode before limits apply
+        var info = Image.Identify(imagePath);
+        if (info == null)
+            throw new InvalidDataException("unreadable or unsupported image format");
+        const long HardMaxPixels = 200_000_000; // ~200 MP — far beyond 600dpi A4, below memory attack range
+        if ((long)info.Width * info.Height > HardMaxPixels)
+            throw new InvalidDataException($"image {info.Width}x{info.Height} exceeds the {HardMaxPixels / 1_000_000} MP safety limit");
+
         using var image = Image.Load<Rgb24>(imagePath);
         var originalWidth = image.Width;
         var originalHeight = image.Height;
@@ -285,8 +294,12 @@ public sealed class DocumentStructureAnalyzer : IDisposable
                 {
                     rec = recognizer(stripPng);
                 }
-                catch
+                catch (Exception ex)
                 {
+                    // review defect: never swallow — surface the failure in cell provenance so
+                    // diagnostics can distinguish "engine agreed on empty" from "engine failed"
+                    foreach (var c in rowCells)
+                        c.Alternatives = c.Alternatives.Concat(new[] { $"[rowrec-error: {ex.GetType().Name}]" }).Take(6).ToList();
                     continue;
                 }
                 foreach (var c in rowCells)
