@@ -113,7 +113,11 @@ function observeTools() {
   const qaOrigin = new URL(state.frontend).origin;
   const page = context.pages().find(p => new URL(p.url()).origin === qaOrigin);
   if (!page) throw new Error('No WebView on the configured QA origin.');
-  if (new URL(page.url()).pathname === '/login') throw new Error('Sign in to the local QA WebView first.');
+  if (new URL(page.url()).pathname === '/login') {
+    const signedIn = await page.evaluate(async () =>
+      (await fetch('/api/v1/auth/me', { redirect: 'error' })).ok);
+    if (!signedIn) throw new Error('Sign in to the local QA WebView first.');
+  }
   await page.addInitScript(observeTools);
   await page.goto(state.frontend.replace(/\/$/, '') + '/ai-agent', { waitUntil: 'domcontentloaded' });
   await page.waitForTimeout(6000);
