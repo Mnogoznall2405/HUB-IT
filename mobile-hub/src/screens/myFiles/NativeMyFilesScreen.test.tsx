@@ -313,6 +313,10 @@ it('streams picked files with the selected retention and refreshes the list', as
   const view = await render(<NativeMyFilesScreen />);
   expect(view.queryByTestId('native-my-files-upload')).toBeNull();
   await pressAndFlush(view.getByTestId('native-my-files-open-upload'));
+  expect(view.getByTestId('native-my-files-upload').props.accessibilityState.disabled).toBe(true);
+  expect(view.getByTestId('native-my-files-upload-folder').props.accessibilityState.disabled).toBe(true);
+  await pressAndFlush(view.getByTestId('native-my-files-upload'));
+  expect(transfers.pickNativeMyFiles).not.toHaveBeenCalled();
   await pressAndFlush(view.getByText('7 дней'));
   await waitFor(() => expect(view.getByTestId('native-my-files-upload')).toBeTruthy());
   await pressAndFlush(view.getByTestId('native-my-files-upload'));
@@ -336,6 +340,7 @@ it('uploads picked files in parallel and keeps the list refresh', async () => {
     new Promise((resolve) => { pending.push({ name: file.name, resolve }); }));
   const view = await render(<NativeMyFilesScreen />);
   await pressAndFlush(view.getByTestId('native-my-files-open-upload'));
+  await pressAndFlush(view.getByText('1 день'));
   await pressAndFlush(view.getByTestId('native-my-files-upload'));
   await waitFor(() => expect(pending).toHaveLength(2));
   expect(transfers.uploadNativeMyFile).toHaveBeenCalledTimes(2);
@@ -358,6 +363,7 @@ it('packs a selected Android folder as ZIP and uploads the resulting archive', a
   (transfers.uploadNativeMyFile as jest.Mock).mockResolvedValue({ ...readyFile, id: 'f-folder', status: 'queued' });
   const view = await render(<NativeMyFilesScreen />);
   await pressAndFlush(view.getByTestId('native-my-files-open-upload'));
+  await pressAndFlush(view.getByText('1 день'));
   await waitFor(() => expect(view.getByTestId('native-my-files-upload-folder')).toBeTruthy());
   await pressAndFlush(view.getByTestId('native-my-files-upload-folder'));
   await waitFor(() => expect(transfers.uploadNativeMyFile).toHaveBeenCalledWith(
@@ -489,6 +495,7 @@ it.each(['unmount', 'offline'])('does not upload a late picker result after %s',
   (transfers.pickNativeMyFiles as jest.Mock).mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
   const view = await render(<NativeMyFilesScreen />);
   await fireEvent.press(view.getByTestId('native-my-files-open-upload'));
+  await fireEvent.press(view.getByText('7 дней'));
   await fireEvent.press(view.getByLabelText('Выбрать и загрузить файлы'));
   if (change === 'unmount') await view.unmount();
   else { mockOfflineMode = true; await view.rerender(<NativeMyFilesScreen />); }
@@ -614,6 +621,7 @@ it('uploads into the currently open folder', async () => {
   await waitFor(() => expect(myFilesApi.listMyFiles).toHaveBeenLastCalledWith(expect.objectContaining({ folderId: 'd-1' })));
 
   await pressAndFlush(view.getByTestId('native-my-files-open-upload'));
+  await pressAndFlush(view.getByText('1 день'));
   await pressAndFlush(view.getByTestId('native-my-files-upload'));
 
   await waitFor(() => expect(transfers.uploadNativeMyFile).toHaveBeenCalledWith(

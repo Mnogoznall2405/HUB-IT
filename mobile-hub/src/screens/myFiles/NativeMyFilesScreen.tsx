@@ -74,6 +74,7 @@ import {
   buildMyFilePublicFolderUrl,
   buildMyFilePublicUrl,
   formatMyFileSize,
+  formatMyFileDate,
   formatMyFilesRetentionLabel,
   isMyFileProcessing,
   MY_FILES_RETENTION_OPTIONS,
@@ -167,7 +168,7 @@ function NativeMyFilesContent() {
   const [fileQuery, setFileQuery] = useState('');
   const [offlineFileIds, setOfflineFileIds] = useState<Set<string>>(() => new Set());
   const [quota, setQuota] = useState<MyFilesQuota | null>(null);
-  const [retentionDays, setRetentionDays] = useState(1);
+  const [retentionDays, setRetentionDays] = useState<number | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [uploadState, setUploadState] = useState<UploadState>(null);
@@ -414,7 +415,8 @@ function NativeMyFilesContent() {
   const uploadFolderId = view === 'files' ? currentFolderId : null;
 
   const startUpload = useCallback(async (source: 'files' | 'folder' = 'files') => {
-    if (!canWrite || offlineMode || uploadState || packingFolder || uploadLockRef.current) return;
+    if (!canWrite || retentionDays === null || offlineMode || uploadState || packingFolder || uploadLockRef.current) return;
+    const selectedRetention = retentionDays;
     uploadLockRef.current = true;
     const generation = uploadGeneration.current;
     const current = () => mountedRef.current && generation === uploadGeneration.current;
@@ -470,7 +472,7 @@ function NativeMyFilesContent() {
       const uploadSerialized = async (file: (typeof files)[number], index: number) => {
         const key = `${sanitizeNativeFileName(file.name)} ${file.size}`;
         const previous = sameKeyChain.get(key) || Promise.resolve();
-        const run = previous.then(() => uploadNativeMyFile(file, retentionDays, {
+        const run = previous.then(() => uploadNativeMyFile(file, selectedRetention, {
           signal: controller.signal,
           folderId: uploadFolderId,
           onProgress: ({ loaded }) => {
@@ -526,7 +528,10 @@ function NativeMyFilesContent() {
       if (mountedRef.current) {
         setPackingFolder(false);
         setUploadState(null);
-        if (current()) await loadData({ silent: true });
+        if (current()) {
+          setRetentionDays(null);
+          await loadData({ silent: true });
+        }
       }
     }
   }, [canWrite, loadData, offlineMode, packingFolder, quota, retentionDays, uploadFolderId, uploadState]);
@@ -1382,7 +1387,7 @@ function NativeMyFilesContent() {
           </Pressable>
         ) : null}
         {canWrite && view !== 'trash' && view !== 'offline' ? (
-          <Pressable testID="native-my-files-open-upload" accessibilityRole="button" accessibilityLabel="Загрузить" onPress={() => setUploadOpen(true)} style={[styles.uploadButton, { backgroundColor: tokens.primary }]}>
+          <Pressable testID="native-my-files-open-upload" accessibilityRole="button" accessibilityLabel="Загрузить" onPress={() => { setRetentionDays(null); setUploadOpen(true); }} style={[styles.uploadButton, { backgroundColor: tokens.primary }]}>
             <MaterialCommunityIcons name="cloud-upload-outline" size={18} color="#fff" />
             <Text style={styles.uploadButtonText}>{uploadState || packingFolder ? 'Загрузка…' : 'Загрузить'}</Text>
           </Pressable>
@@ -1406,7 +1411,7 @@ function NativeMyFilesContent() {
         </Pressable>
       ) : null}
 
-      <AccountSubpage visible={uploadOpen} title="Загрузка файлов" tokens={tokens} onClose={() => { if (!uploadAbortRef.current) uploadGeneration.current += 1; setUploadOpen(false); }}>
+      <AccountSubpage visible={uploadOpen} title="Загрузка файлов" tokens={tokens} onClose={() => { if (!uploadAbortRef.current) uploadGeneration.current += 1; setRetentionDays(null); setUploadOpen(false); }}>
         {error ? <Text accessibilityRole="alert" style={{ color: tokens.error }}>{error}</Text> : null}
         {notice ? <Text accessibilityLiveRegion="polite" style={{ color: tokens.success }}>{notice}</Text> : null}
         <Text style={{ color: tokens.textSecondary, marginBottom: 12 }}>
@@ -1418,32 +1423,37 @@ function NativeMyFilesContent() {
           <Text style={[styles.sectionLabel, { color: tokens.textSecondary }]}>Срок хранения нового файла</Text>
           <NativeSegmentedControl
             options={MY_FILES_RETENTION_OPTIONS.map((days) => ({ value: String(days), label: formatMyFilesRetentionLabel(days, russianPlural) }))}
-            selected={String(retentionDays)}
-            onSelect={(value) => { if (!uploadState) setRetentionDays(Number(value)); }}
+            selected={retentionDays === null ? '' : String(retentionDays)}
+            onSelect={(value) => { if (!uploadState && !packingFolder && !uploadLockRef.current) setRetentionDays(Number(value)); }}
             tokens={tokens}
             testIDPrefix="native-my-files-retention"
           />
+          <Text testID="native-my-files-retention-expiry" style={{ color: retentionDays === 1 ? tokens.error : tokens.textSecondary, marginTop: 6 }}>
+            {retentionDays === null ? 'Выберите срок, чтобы продолжить.'
+              : retentionDays === 0 ? 'Файлы не удаляются автоматически и занимают место в квоте.'
+              : `Ориентировочная дата удаления: ${formatMyFileDate(new Date(Date.now() + retentionDays * 86400000).toISOString())}. Публичные ссылки перестанут работать.`}
+          </Text>
           <View style={styles.uploadActions}>
             <Pressable
               testID="native-my-files-upload"
               onPress={() => { void startUpload('files'); }}
-              disabled={offlineMode || Boolean(uploadState) || packingFolder}
+              disabled={retentionDays === null || offlineMode || Boolean(uploadState) || packingFolder}
               accessibilityRole="button"
               accessibilityLabel="Выбрать и загрузить файлы"
-              accessibilityState={{ disabled: offlineMode || Boolean(uploadState) || packingFolder, busy: Boolean(uploadState) }}
-              style={[styles.uploadButton, { backgroundColor: tokens.primary, opacity: offlineMode || uploadState || packingFolder ? 0.55 : 1 }]}
+              accessibilityState={{ disabled: retentionDays === null || offlineMode || Boolean(uploadState) || packingFolder, busy: Boolean(uploadState) }}
+              style={[styles.uploadButton, { backgroundColor: tokens.primary, opacity: retentionDays === null || offlineMode || uploadState || packingFolder ? 0.55 : 1 }]}
             >
               <MaterialCommunityIcons name="cloud-upload-outline" size={20} color="#fff" />
-              <Text style={styles.uploadButtonText}>Загрузить файлы</Text>
+              <Text style={styles.uploadButtonText}>{retentionDays === null ? 'Загрузить файлы' : retentionDays === 0 ? 'Загрузить навсегда' : `Загрузить на ${formatMyFilesRetentionLabel(retentionDays, russianPlural)}`}</Text>
             </Pressable>
             <Pressable
               testID="native-my-files-upload-folder"
               onPress={() => { void startUpload('folder'); }}
-              disabled={offlineMode || Boolean(uploadState) || packingFolder}
+              disabled={retentionDays === null || offlineMode || Boolean(uploadState) || packingFolder}
               accessibilityRole="button"
               accessibilityLabel="Выбрать папку, упаковать в ZIP и загрузить"
-              accessibilityState={{ disabled: offlineMode || Boolean(uploadState) || packingFolder, busy: packingFolder }}
-              style={[styles.folderUploadButton, { borderColor: tokens.primary, opacity: offlineMode || uploadState || packingFolder ? 0.55 : 1 }]}
+              accessibilityState={{ disabled: retentionDays === null || offlineMode || Boolean(uploadState) || packingFolder, busy: packingFolder }}
+              style={[styles.folderUploadButton, { borderColor: tokens.primary, opacity: retentionDays === null || offlineMode || uploadState || packingFolder ? 0.55 : 1 }]}
             >
               {packingFolder ? <ActivityIndicator size="small" color={tokens.primary} /> : <MaterialCommunityIcons name="folder-zip-outline" size={20} color={tokens.primary} />}
               <Text style={[styles.folderUploadButtonText, { color: tokens.primary }]}>{packingFolder ? 'Упаковка…' : 'Папка в ZIP'}</Text>

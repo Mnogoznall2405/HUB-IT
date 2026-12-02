@@ -223,6 +223,8 @@
                         <Button Style="{StaticResource HubGhostButtonStyle}"
                                 Tag="{Binding SelectRetentionCommand}"
                                 Click="RetentionMenuButton_Click"
+                                IsEnabled="{Binding CanSelectRetention}"
+                                ToolTip="{Binding RetentionExpiryText}"
                                 Visibility="{Binding AreFileActionsVisible, Converter={StaticResource BoolToVisibility}}"
                                 AutomationProperties.Name="Срок хранения загружаемых файлов">
                             <Button.ContextMenu>
@@ -232,7 +234,11 @@
                                 <TextBlock FontSize="12"
                                            Foreground="{DynamicResource HubTextSecondaryBrush}"
                                            Text="Хранить: " />
-                                <TextBlock FontSize="12" Text="{Binding RetentionLabel}" />
+                                <StackPanel>
+                                    <TextBlock FontSize="12" Text="{Binding RetentionLabel}" />
+                                    <TextBlock FontSize="10" Foreground="{DynamicResource HubTextSecondaryBrush}"
+                                               Text="{Binding RetentionExpiryText}" />
+                                </StackPanel>
                                 <local:VectorIcon Size="11" Margin="4,0,0,0"
                                            Foreground="{DynamicResource HubTextSecondaryBrush}"
                                              Data="{x:Static local:VectorIcons.ArrowDown}" />
@@ -242,7 +248,7 @@
                                 Style="{StaticResource HubSecondaryButtonStyle}"
                                 MinHeight="36"
                                 Command="{Binding UploadCommand}"
-                                Content="Загрузить"
+                                Content="{Binding UploadButtonText}"
                                 Visibility="{Binding AreFileActionsVisible, Converter={StaticResource BoolToVisibility}}"
                                 AutomationProperties.Name="Загрузить файлы" />
                         <Button Margin="8,0,0,0"

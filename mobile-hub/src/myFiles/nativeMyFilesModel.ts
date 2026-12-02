@@ -138,8 +138,10 @@ export function isMyFileProcessing(item: MyFileRecord): boolean {
 }
 
 export function normalizeMyFilesRetention(value: unknown): number {
-  const parsed = Number(value);
-  return MY_FILES_RETENTION_OPTIONS.includes(parsed as never) ? parsed : 1;
+  if (typeof value !== 'number' || !MY_FILES_RETENTION_OPTIONS.includes(value as never)) {
+    throw new Error('Выберите допустимый срок хранения файла');
+  }
+  return value;
 }
 
 export function formatMyFilesRetentionLabel(days: number, pluralize: (n: number, forms: [string, string, string]) => string): string {

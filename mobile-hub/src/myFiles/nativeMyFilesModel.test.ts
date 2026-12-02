@@ -47,7 +47,10 @@ it('formats sizes and maps status/type metadata', () => {
 
 it('keeps the server retention allowlist', () => {
   expect(normalizeMyFilesRetention(30)).toBe(30);
-  expect(normalizeMyFilesRetention(14)).toBe(1);
+  expect(normalizeMyFilesRetention(0)).toBe(0);
+  for (const invalid of [14, null, undefined, '', NaN, 1.5]) {
+    expect(() => normalizeMyFilesRetention(invalid)).toThrow('Выберите допустимый срок');
+  }
 });
 
 it('builds only a trusted public HUB path', () => {

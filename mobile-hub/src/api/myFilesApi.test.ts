@@ -140,6 +140,11 @@ it('shares, rotates, revokes and archives folders', async () => {
   expect(client.delete).toHaveBeenNthCalledWith(2, '/my-files/folders/d-1');
 });
 
+it('rejects invalid retention before creating an upload session', async () => {
+  await expect(createMyFileUploadSession({ fileName: 'a.pdf', fileSize: 1, retentionDays: NaN, mimeType: 'application/pdf' })).rejects.toThrow('Выберите допустимый срок');
+  expect(client.post).not.toHaveBeenCalled();
+});
+
 it('sends the folder id when reserving an upload session', async () => {
   client.post.mockResolvedValue({ data: { file_id: 'sess-9', chunk_size_bytes: 1024, uploaded_bytes: 0, file_size_bytes: 2048 } });
   await createMyFileUploadSession({ fileName: 'a.pdf', fileSize: 2048, retentionDays: 7, mimeType: 'application/pdf', folderId: 'd-7' });

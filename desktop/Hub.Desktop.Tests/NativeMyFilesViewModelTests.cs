@@ -270,12 +270,21 @@ public sealed class NativeMyFilesViewModelTests
         model.OpenUploadStream = _ => new MemoryStream(bytes, writable: false);
         model.DelayAsync = (_, _) => Task.CompletedTask;
 
+        Assert.Null(model.RetentionDays);
+        Assert.False(model.UploadCommand.CanExecute(null));
         await ((NativeAsyncCommand)model.UploadCommand).ExecuteAsync(null);
+        Assert.Empty(api.MyFilesUploadSessionRequests);
+
+        model.SelectRetentionCommand.Execute("7");
+        Assert.True(model.UploadCommand.CanExecute(null));
+        await ((NativeAsyncCommand)model.UploadCommand).ExecuteAsync(null);
+        Assert.Null(model.RetentionDays);
+        Assert.False(model.UploadCommand.CanExecute(null));
 
         var request = Assert.Single(api.MyFilesUploadSessionRequests);
         Assert.Equal("новый.bin", request.FileName);
         Assert.Equal(10, request.FileSize);
-        Assert.Equal(1, request.RetentionDays);
+        Assert.Equal(7, request.RetentionDays);
         Assert.Null(request.FolderId);
         Assert.Null(request.LibraryId);
         var sessionId = Assert.Single(api.MyFilesCompletedSessions);
@@ -290,6 +299,20 @@ public sealed class NativeMyFilesViewModelTests
         Assert.True(api.MyFilesListCalls.Count > listCallsBefore); // список обновлён
         Assert.False(model.IsUploading);
         Assert.False(model.HasBannerError);
+    }
+
+    [Fact]
+    public async Task CancelledFilePickerConsumesRetentionChoice()
+    {
+        var api = new FakeHubApiClient();
+        var model = new MyFilesViewModel(api);
+        model.FilePicker = () => [];
+        model.SelectRetentionCommand.Execute("1");
+        Assert.True(model.UploadCommand.CanExecute(null));
+        await ((NativeAsyncCommand)model.UploadCommand).ExecuteAsync(null);
+        Assert.Empty(api.MyFilesUploadSessionRequests);
+        Assert.Null(model.RetentionDays);
+        Assert.False(model.UploadCommand.CanExecute(null));
     }
 
     [Fact]
@@ -322,6 +345,7 @@ public sealed class NativeMyFilesViewModelTests
         var request = Assert.Single(api.MyFilesUploadSessionRequests);
         Assert.Equal("f9", request.FolderId);
         Assert.Equal("lib-1", request.LibraryId);
+        Assert.Equal(0, request.RetentionDays);
     }
 
     [Fact]
@@ -343,6 +367,7 @@ public sealed class NativeMyFilesViewModelTests
             return Task.CompletedTask;
         };
 
+        model.SelectRetentionCommand.Execute("1");
         await ((NativeAsyncCommand)model.UploadCommand).ExecuteAsync(null);
 
         Assert.Equal(1, delays); // одна повторная попытка после паузы

@@ -374,6 +374,7 @@ export async function uploadNativeMyFile(
     onProgress?: (progress: MyFileTransferProgress) => void;
   } = {},
 ): Promise<MyFileRecord> {
+  const selectedRetention = normalizeMyFilesRetention(retentionDays);
   assertNativeRuntime();
   const source = new File(picked.uri);
   const actualSize = Math.max(0, Number(source.size || picked.size || 0));
@@ -397,7 +398,7 @@ export async function uploadNativeMyFile(
     const session = resumable?.session ?? await createUploadSessionWithCapacityRetry({
       fileName: safeName,
       fileSize: actualSize,
-      retentionDays: normalizeMyFilesRetention(retentionDays),
+      retentionDays: selectedRetention,
       mimeType,
       folderId: options.folderId || null,
       signal,

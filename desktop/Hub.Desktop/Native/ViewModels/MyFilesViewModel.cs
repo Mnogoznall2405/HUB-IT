@@ -301,7 +301,7 @@ public sealed class MyFilesViewModel : ObservableObject
     private string _nameEditorConfirmText = "Сохранить";
     private string _nameEditorText = string.Empty;
     private MyFileEntryViewModel? _renameTarget;
-    private int _retentionDays = 1;
+    private int? _retentionDays;
     private bool _isSharePanelOpen;
     private bool _isShareBusy;
     private string _shareTargetText = string.Empty;
@@ -356,7 +356,7 @@ public sealed class MyFilesViewModel : ObservableObject
         UploadCommand = new NativeAsyncCommand(
             (_, ct) => UploadAsync(ct),
             ex => BannerErrorText = TasksViewModel.DescribeError(ex),
-            _ => CanWrite && !IsUploading);
+            _ => CanWrite && !IsTrashView && !IsUploading && (_currentLibraryId is not null || RetentionDays.HasValue));
         BeginNewFolderCommand = new NativeAsyncCommand(
             (_, ct) => BeginNewFolderAsync(ct),
             ex => BannerErrorText = TasksViewModel.DescribeError(ex),
@@ -381,11 +381,13 @@ public sealed class MyFilesViewModel : ObservableObject
         SelectRetentionCommand = new NativeRelayCommand(
             parameter =>
             {
+                if (!CanSelectRetention) return;
                 if (parameter is MyFileRetentionOption option)
                 {
                     RetentionDays = option.Days;
                 }
-                else if (parameter is string text && int.TryParse(text, out var days))
+                else if (parameter is string text && int.TryParse(text, out var days)
+                    && RetentionOptions.Any(option => option.Days == days))
                 {
                     RetentionDays = days;
                 }
@@ -757,20 +759,55 @@ public sealed class MyFilesViewModel : ObservableObject
     }
 
     /// <summary>Срок хранения загружаемых файлов (только личный диск; у библиотек — своя квота).</summary>
-    public int RetentionDays
+    public int? RetentionDays
     {
         get => _retentionDays;
         set
         {
+            if (value.HasValue && !RetentionOptions.Any(option => option.Days == value.Value))
+                throw new ArgumentOutOfRangeException(nameof(value));
             if (SetProperty(ref _retentionDays, value))
             {
-                OnPropertyChanged(nameof(RetentionLabel));
+                RaiseRetentionState();
+                ((NativeAsyncCommand)UploadCommand).RaiseCanExecuteChanged();
             }
         }
     }
 
-    public string RetentionLabel =>
-        RetentionDays == 0 ? "Навсегда" : $"{RetentionDays.ToString(CultureInfo.InvariantCulture)} дн.";
+    public bool CanSelectRetention => CanWrite && !IsTrashView && !IsUploading && _currentLibraryId is null;
+
+    private int? EffectiveRetentionDays => _currentLibraryId is not null ? 0 : RetentionDays;
+
+    public string RetentionLabel => EffectiveRetentionDays switch
+    {
+        null => "Выберите срок",
+        0 => "Навсегда",
+        1 => "1 день",
+        3 => "3 дня",
+        int days => $"{days} дней",
+    };
+
+    public string RetentionExpiryText => EffectiveRetentionDays switch
+    {
+        null => "Выбор обязателен",
+        0 => "Без автоматического удаления",
+        int days => $"Удаление: ≈ {DateTimeOffset.Now.AddDays(days):dd.MM.yyyy HH:mm}",
+    };
+
+    public string UploadButtonText => EffectiveRetentionDays switch
+    {
+        null => "Загрузить",
+        0 => "Загрузить навсегда",
+        _ => $"Загрузить на {RetentionLabel}",
+    };
+
+    private void RaiseRetentionState()
+    {
+        OnPropertyChanged(nameof(CanSelectRetention));
+        OnPropertyChanged(nameof(RetentionLabel));
+        OnPropertyChanged(nameof(RetentionExpiryText));
+        OnPropertyChanged(nameof(UploadButtonText));
+    }
 
     public IReadOnlyList<MyFileRetentionOption> RetentionOptions { get; } =
         [new(1), new(3), new(7), new(10), new(30), new(0)];
@@ -1143,7 +1180,7 @@ public sealed class MyFilesViewModel : ObservableObject
         SetQuota(null);
         CanManageLibraries = false;
         _libraryById.Clear();
-        RetentionDays = 1;
+        RetentionDays = null;
         HeaderText = "Мои файлы";
         OnPropertyChanged(nameof(CanWrite));
         OnPropertyChanged(nameof(CanGoUp));
@@ -1162,6 +1199,7 @@ public sealed class MyFilesViewModel : ObservableObject
         _selectedLocation = location;
         OnPropertyChanged(nameof(SelectedLocation));
         _currentLibraryId = location.LibraryId;
+        RetentionDays = null;
         _currentFolderId = null;
         SelectedItem = null;
         ExitTrashView();
@@ -1314,11 +1352,16 @@ public sealed class MyFilesViewModel : ObservableObject
 
     private async Task UploadAsync(CancellationToken cancellationToken)
     {
-        if (FilePicker is null)
+        var selectedDays = EffectiveRetentionDays;
+        if (!CanWrite || IsTrashView || IsUploading || selectedDays is null || FilePicker is null)
         {
             return;
         }
 
+        // Consume an explicit choice once, including a cancelled file picker.
+        // Capture the value before clearing UI state so every file in this batch
+        // uses the same choice. A shared library follows its own non-expiring policy.
+        RetentionDays = null;
         var paths = FilePicker() ?? [];
         if (paths.Count == 0)
         {
@@ -1335,7 +1378,7 @@ public sealed class MyFilesViewModel : ObservableObject
                 UploadStatusText = paths.Count == 1
                     ? $"Загрузка «{label}»…"
                     : $"Загрузка «{label}» ({index + 1}/{paths.Count})…";
-                await UploadOneAsync(path, cancellationToken);
+                await UploadOneAsync(path, selectedDays.Value, cancellationToken);
             }
 
             UploadStatusText = null;
@@ -1353,7 +1396,7 @@ public sealed class MyFilesViewModel : ObservableObject
         }
     }
 
-    private async Task UploadOneAsync(string path, CancellationToken cancellationToken)
+    private async Task UploadOneAsync(string path, int retentionDays, CancellationToken cancellationToken)
     {
         var fileName = Path.GetFileName(path.Trim());
         if (string.IsNullOrEmpty(fileName))
@@ -1386,7 +1429,7 @@ public sealed class MyFilesViewModel : ObservableObject
             {
                 FileName = fileName,
                 FileSize = size,
-                RetentionDays = RetentionDays,
+                RetentionDays = retentionDays,
                 MimeType = GuessMimeType(fileName),
                 FolderId = _currentFolderId,
                 LibraryId = _currentLibraryId,
@@ -2154,6 +2197,7 @@ public sealed class MyFilesViewModel : ObservableObject
 
     private void RaiseCommandStates()
     {
+        RaiseRetentionState();
         ((NativeAsyncCommand)UploadCommand).RaiseCanExecuteChanged();
         ((NativeAsyncCommand)BeginNewFolderCommand).RaiseCanExecuteChanged();
         ((NativeAsyncCommand)BeginRenameCommand).RaiseCanExecuteChanged();
