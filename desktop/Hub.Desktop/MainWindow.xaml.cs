@@ -1836,7 +1836,10 @@ public partial class MainWindow : Window, IDesktopHubWindow, IDesktopGlobalActio
             : OpenCodeRuntimeArtifactProvider.ForProductionLayout(AppContext.BaseDirectory);
         return new OpenCodeBrokerHost(
             artifactProvider,
-            new DefaultOpenCodeBrokerSessionFactory(),
+            new DefaultOpenCodeBrokerSessionFactory(new OpenCodeBrokerRuntimeOptions
+            {
+                PersistentDataRoot = OpenCodePersistentStorage.ResolveDataRoot(),
+            }),
             new StructuredOpenCodeUserBindingIssuer(),
             Environment.UserName);
     }

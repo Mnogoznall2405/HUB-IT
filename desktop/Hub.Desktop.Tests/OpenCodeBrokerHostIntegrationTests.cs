@@ -250,6 +250,109 @@ public sealed class OpenCodeBrokerHostIntegrationTests
     }
 
     [Fact]
+    public async Task ProductionHostCompositionRestoresStockSqliteSessionAcrossRestartWithoutCopying()
+    {
+        if (!string.Equals(Environment.GetEnvironmentVariable("HUB_RUN_OPENCODE_SHIM_TESTS"), "1", StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        var artifactProvider = CreateArtifactProvider();
+        artifactProvider.ResolveAndValidate();
+        var dataRoot = Path.Combine(Path.GetTempPath(), "hub-opencode-persist-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            using var llm = new MockOpenAiServer();
+            var runtime = OpenCodeAssistantRuntimeFactory.Create(
+                new Uri($"http://127.0.0.1:{llm.Port}"),
+                new OpenCodeAssistantGrantEvidence(
+                    "hubag1.claims.signature",
+                    "2099-01-01T00:00:00Z",
+                    "auto",
+                    ["auto"]));
+            var evidence = new OpenCodeUserBindingEvidence(9143, "opencode-persist-test", 7);
+            const string canaryTitle = "Persistent host canary";
+            string sessionId;
+            string workingDirectory;
+
+            await using (var first = CreatePersistentHost(artifactProvider, runtime, dataRoot))
+            {
+                Assert.True(first.TryValidateBindingEvidence(evidence, out var binding, out var evidenceError), "Binding rejected: " + evidenceError);
+                using var bindTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+                var bindResult = await first.BindAsync(binding!, bindTimeout.Token);
+                Assert.True(bindResult.IsSuccess, $"Bind failed: {bindResult.ErrorCode} {bindResult.ErrorMessage}");
+                workingDirectory = bindResult.WorkingDirectory!;
+                Assert.StartsWith(Path.GetFullPath(dataRoot), Path.GetFullPath(workingDirectory), StringComparison.OrdinalIgnoreCase);
+
+                var validationOptions = new OpenCodeApiPolicyOptions
+                {
+                    ApprovedAgents = new HashSet<string>(StringComparer.Ordinal) { "build", "plan" },
+                    ApprovedModels = new HashSet<string>(StringComparer.Ordinal) { "hub/auto" },
+                };
+                var createBody = System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(new { title = canaryTitle, model = new { providerID = "hub", id = "auto" } });
+                await using var created = StartValidatedRequest(first, validationOptions, workingDirectory, "POST", "/api/session", createBody);
+                var createdStatus = (await created.ResponseStart.WaitAsync(TimeSpan.FromSeconds(10))).Status;
+                var createdBodyText = await ReadResponseBody(created);
+                Assert.True(createdStatus is 200 or 201, "Session create failed: " + createdStatus + " " + createdBodyText);
+                using var createdJson = JsonDocument.Parse(createdBodyText);
+                sessionId = createdJson.RootElement.GetProperty("data").GetProperty("id").GetString()!;
+                Assert.False(string.IsNullOrEmpty(sessionId));
+
+                await first.CloseAsync();
+                Assert.True(Directory.Exists(workingDirectory), "The persistent workspace must survive CloseAsync: " + workingDirectory);
+                Assert.Equal(OpenCodeBrokerHostState.Unbound, first.State);
+            }
+
+            await using (var second = CreatePersistentHost(artifactProvider, runtime, dataRoot))
+            {
+                Assert.True(second.TryValidateBindingEvidence(evidence, out var binding, out var evidenceError), "Binding rejected: " + evidenceError);
+                using var bindTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+                var bindResult = await second.BindAsync(binding!, bindTimeout.Token);
+                Assert.True(bindResult.IsSuccess, $"Rebind failed: {bindResult.ErrorCode} {bindResult.ErrorMessage}");
+                Assert.Equal(
+                    Path.GetFullPath(workingDirectory),
+                    Path.GetFullPath(bindResult.WorkingDirectory!),
+                    StringComparer.OrdinalIgnoreCase);
+
+                var validationOptions = new OpenCodeApiPolicyOptions
+                {
+                    ApprovedAgents = new HashSet<string>(StringComparer.Ordinal) { "build", "plan" },
+                    ApprovedModels = new HashSet<string>(StringComparer.Ordinal) { "hub/auto" },
+                };
+                await using var list = StartValidatedRequest(second, validationOptions, workingDirectory, "GET", "/api/session");
+                Assert.Equal(200, (await list.ResponseStart.WaitAsync(TimeSpan.FromSeconds(10))).Status);
+                using var sessions = JsonDocument.Parse(await ReadResponseBody(list));
+                Assert.Contains(sessions.RootElement.GetProperty("data").EnumerateArray(), entry =>
+                    entry.GetProperty("id").GetString() == sessionId
+                    && entry.GetProperty("title").GetString() == canaryTitle);
+                await second.CloseAsync();
+            }
+        }
+        finally
+        {
+            try { Directory.Delete(dataRoot, true); } catch { }
+        }
+    }
+
+    private static OpenCodeBrokerHost CreatePersistentHost(
+        IOpenCodeRuntimeArtifactProvider artifactProvider,
+        OpenCodeAssistantRuntime runtime,
+        string dataRoot)
+    {
+        return new OpenCodeBrokerHost(
+            artifactProvider,
+            new DefaultOpenCodeBrokerSessionFactory(new OpenCodeBrokerRuntimeOptions
+            {
+                AssistantRuntime = runtime,
+                PersistentDataRoot = dataRoot,
+                HandshakeTimeout = TimeSpan.FromSeconds(20),
+                ShutdownTimeout = TimeSpan.FromSeconds(12),
+            }),
+            new StructuredOpenCodeUserBindingIssuer(),
+            Environment.UserName);
+    }
+
+    [Fact]
     public void SubstitutedShimIsRejectedAtArtifactResolutionBeforeAnySessionStarts()
     {
         if (!string.Equals(Environment.GetEnvironmentVariable("HUB_RUN_OPENCODE_SHIM_TESTS"), "1", StringComparison.Ordinal))

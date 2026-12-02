@@ -17,6 +17,11 @@ public enum OpenCodeBrokerSessionState
 public sealed record OpenCodeBrokerRuntimeOptions
 {
     public OpenCodeAssistantRuntime? AssistantRuntime { get; init; }
+    /// <summary>
+    /// Root of the permanent per-user data tree (for example %ProgramData%\HUB-IT\OpenCode). When null,
+    /// the session keeps the fully ephemeral in-profile workspace and in-memory database.
+    /// </summary>
+    public string? PersistentDataRoot { get; init; }
     public TimeSpan HandshakeTimeout { get; init; } = TimeSpan.FromSeconds(15);
     public TimeSpan ShutdownTimeout { get; init; } = TimeSpan.FromSeconds(8);
 }
@@ -60,6 +65,7 @@ public sealed class OpenCodeBrokerSession : IOpenCodeBrokerSession
     private readonly IsolatedProcess _process;
     private readonly OpenCodePipeBroker _broker;
     private readonly HttpMessageHandler _handler;
+    private readonly FileStream? _runtimeLock;
     private int _disposeStarted;
 
     private OpenCodeBrokerSession(
@@ -70,7 +76,8 @@ public sealed class OpenCodeBrokerSession : IOpenCodeBrokerSession
         IsolatedProcess process,
         OpenCodePipeBroker broker,
         HttpMessageHandler handler,
-        string workingDirectory)
+        string workingDirectory,
+        FileStream? runtimeLock)
     {
         _options = options;
         _handlerFactory = handlerFactory;
@@ -79,6 +86,7 @@ public sealed class OpenCodeBrokerSession : IOpenCodeBrokerSession
         _process = process;
         _broker = broker;
         _handler = handler;
+        _runtimeLock = runtimeLock;
         WorkingDirectory = workingDirectory;
         State = OpenCodeBrokerSessionState.Created;
     }
@@ -103,6 +111,7 @@ public sealed class OpenCodeBrokerSession : IOpenCodeBrokerSession
         IsolatedProcess? process = null;
         OpenCodePipeBroker? broker = null;
         HttpMessageHandler? handler = null;
+        FileStream? runtimeLock = null;
         try
         {
             container = AppContainerSession.Create();
@@ -122,12 +131,32 @@ public sealed class OpenCodeBrokerSession : IOpenCodeBrokerSession
             environment["XDG_STATE_HOME"] = Path.Combine(container.WorkspacePath, ".local", "state");
             var allowlist = BaseInitEnvironmentAllowlist.ToList();
             var workingDirectory = Path.Combine(container.WorkspacePath, "project");
-            Directory.CreateDirectory(workingDirectory);
+            string? persistentUserRoot = null;
+            if (effectiveOptions.PersistentDataRoot is not null)
+            {
+                // The permanent tree lives outside the disposable profile: the SQLite database and the
+                // OpenCode project workspace survive restarts and crash recovery through the stock WAL
+                // mechanics, and only this exact container SID receives a data grant.
+                persistentUserRoot = OpenCodePersistentStorage.PrepareUserRoot(effectiveOptions.PersistentDataRoot, binding);
+                OpenCodePersistentStorage.GrantContainerAccess(persistentUserRoot, container.PackageSid);
+                runtimeLock = OpenCodePersistentStorage.AcquireRuntimeLock(persistentUserRoot);
+                environment["XDG_DATA_HOME"] = Path.Combine(persistentUserRoot, "data");
+                workingDirectory = Path.Combine(persistentUserRoot, "project");
+            }
+            else
+            {
+                Directory.CreateDirectory(workingDirectory);
+            }
+
+            var arguments = persistentUserRoot is null
+                ? new[] { Path.Combine(runtime.RootPath, "pipe-shim.js") }
+                : new[] { Path.Combine(runtime.RootPath, "pipe-shim.js"), "--persistent-sqlite" };
             pipes = new IsolatedProcessPipeSet();
             process = IsolatedProcess.Start(new IsolatedProcessLaunchOptions
             {
                 Executable = executable,
-                Arguments = [Path.Combine(runtime.RootPath, "pipe-shim.js")],
+                Arguments = arguments,
+                PersistentWorkspaceRoot = persistentUserRoot,
                 WorkingDirectory = workingDirectory,
                 EnvironmentVariables = environment,
                 Limits = new AgentIsolationLimits
@@ -173,7 +202,8 @@ public sealed class OpenCodeBrokerSession : IOpenCodeBrokerSession
                 process,
                 broker,
                 handler,
-                OpenCodeApiPolicy.NormalizeDirectory(workingDirectory));
+                OpenCodeApiPolicy.NormalizeDirectory(workingDirectory),
+                runtimeLock);
         }
         catch
         {
@@ -181,6 +211,7 @@ public sealed class OpenCodeBrokerSession : IOpenCodeBrokerSession
             try { process?.Dispose(); } catch { }
             try { pipes?.Dispose(); } catch { }
             try { handler?.Dispose(); } catch { }
+            try { runtimeLock?.Dispose(); } catch { }
             try { container?.Dispose(); } catch { }
             throw;
         }
@@ -239,6 +270,7 @@ public sealed class OpenCodeBrokerSession : IOpenCodeBrokerSession
         try { _process.Dispose(); } catch (Exception exception) { failures.Add(exception); }
         try { _pipes.Dispose(); } catch (Exception exception) { failures.Add(exception); }
         try { _handler.Dispose(); } catch (Exception exception) { failures.Add(exception); }
+        try { _runtimeLock?.Dispose(); } catch (Exception exception) { failures.Add(exception); }
         try { _container.Dispose(); } catch (Exception exception) { failures.Add(exception); }
         State = OpenCodeBrokerSessionState.Disposed;
         if (failures.Count == 1)

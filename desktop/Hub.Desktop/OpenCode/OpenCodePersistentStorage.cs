@@ -1,0 +1,114 @@
+using System.IO;
+using System.Security.AccessControl;
+using System.Security.Principal;
+
+namespace Hub.Desktop.OpenCode;
+
+/// <summary>
+/// Manages the permanent per-user OpenCode data tree under the centrally provisioned HUB-IT root.
+/// The Desktop user owns their subtree through the installer-provisioned CREATOR OWNER inheritance,
+/// and each disposable AppContainer receives a Modify grant scoped to exactly that subtree.
+/// </summary>
+public static class OpenCodePersistentStorage
+{
+    public const string DataRootEnvironmentVariable = "HUB_OPENCODE_DATA_ROOT";
+    private const string DefaultRootFolderName = "OpenCode";
+    private const string AppContainerSidPrefix = "S-1-15-2-";
+
+    public static string ResolveDataRoot()
+    {
+        var overrideRoot = Environment.GetEnvironmentVariable(DataRootEnvironmentVariable);
+        if (!string.IsNullOrWhiteSpace(overrideRoot))
+        {
+            return Path.GetFullPath(overrideRoot);
+        }
+
+        var programData = Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData);
+        return Path.Combine(programData, "HUB-IT", DefaultRootFolderName);
+    }
+
+    /// <summary>
+    /// Creates (or reuses) the caller-owned per-user tree and returns it. The key is stable across
+    /// re-logins because session generations change while the HUB user id does not.
+    /// </summary>
+    public static string PrepareUserRoot(string dataRoot, OpenCodeUserBinding binding)
+    {
+        ArgumentNullException.ThrowIfNull(binding);
+        // Flat layout directly under the root: the installer ACL grants users FILE_ADD_SUBDIRECTORY on
+        // the root only, so each user creates and owns their own key directory. An intermediate shared
+        // "users" folder would instead be owned by whoever created it first and block everyone else.
+        var key = string.Create(
+            System.Globalization.CultureInfo.InvariantCulture,
+            $"u{binding.HubUserId}.w{SanitizeSegment(binding.WindowsUsername)}");
+        var userRoot = Path.Combine(dataRoot, key);
+        Directory.CreateDirectory(Path.Combine(userRoot, "project"));
+        Directory.CreateDirectory(Path.Combine(userRoot, "data"));
+        return userRoot;
+    }
+
+    /// <summary>
+    /// Grants exactly one active AppContainer package SID modify access to the user tree and removes
+    /// orphaned grants of earlier disposable profiles. Orphaned SIDs are harmless once their profile
+    /// is deleted, but unbounded accumulation would make the ACL unreadable over time.
+    /// </summary>
+    public static void GrantContainerAccess(string userRoot, string packageSidString)
+    {
+        var directory = new DirectoryInfo(userRoot);
+        var acl = directory.GetAccessControl();
+        var currentSid = new SecurityIdentifier(packageSidString);
+        var orphaned = new List<FileSystemAccessRule>();
+        foreach (FileSystemAccessRule rule in acl.GetAccessRules(true, false, typeof(SecurityIdentifier)))
+        {
+            if (rule.AccessControlType != AccessControlType.Allow)
+            {
+                continue;
+            }
+
+            var sidText = rule.IdentityReference.Value;
+            if (sidText.StartsWith(AppContainerSidPrefix, StringComparison.Ordinal)
+                && !string.Equals(sidText, packageSidString, StringComparison.Ordinal))
+            {
+                orphaned.Add(rule);
+            }
+        }
+
+        foreach (var rule in orphaned)
+        {
+            acl.RemoveAccessRuleSpecific(rule);
+        }
+
+        acl.AddAccessRule(new FileSystemAccessRule(
+            currentSid,
+            FileSystemRights.Modify,
+            InheritanceFlags.ObjectInherit | InheritanceFlags.ContainerInherit,
+            PropagationFlags.None,
+            AccessControlType.Allow));
+        directory.SetAccessControl(acl);
+    }
+
+    /// <summary>
+    /// Holds an exclusive-write lock file for the lifetime of one active runtime so that a second
+    /// Desktop instance cannot attach another broker to the same SQLite/workspace pair. The handle
+    /// is released by the OS even when Desktop crashes, so no stale-lock cleanup is required.
+    /// </summary>
+    public static FileStream AcquireRuntimeLock(string userRoot)
+    {
+        var lockPath = Path.Combine(userRoot, "runtime.lock");
+        try
+        {
+            return new FileStream(lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.Read, 1, FileOptions.DeleteOnClose);
+        }
+        catch (IOException exception)
+        {
+            throw new InvalidOperationException(
+                "Another active HUB Assistant runtime already owns this user's persistent workspace.", exception);
+        }
+    }
+
+    private static string SanitizeSegment(string value)
+    {
+        var chars = value.Trim().Select(static c => char.IsLetterOrDigit(c) || c is '-' or '_' ? c : '_').ToArray();
+        var sanitized = new string(chars);
+        return sanitized.Length <= 32 ? sanitized : sanitized[..32];
+    }
+}
