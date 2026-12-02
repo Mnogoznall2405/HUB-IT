@@ -39,6 +39,20 @@
 4. **Первопричина glob/grep**: оба инструмента вызывают `ripgrep.glob()/search` — нужен бинарь rg. `environment.rg` не установлен → «Search is not available». Путь восстановления штатный: `RipgrepBinary` upstream уже умеет pinned-download rg 15.1.0 с SHA-256 в `global.bin` и предпочитает существующий бинарь скачиванию. Требуется: предустановить pinned rg.exe в sealed-kit + pinned-spawn mediation для exact path + `environment.rg` в драйвере. Egress на github.com не нужен при предустановке.
 5. **Stock webfetch** использует effect HttpClient напрямую — пойдёт через brokered fetch, архитектурно совместим; разрешение — вопрос политики egress.
 
+### Подготовка фазы Skills/WebSearch/WebFetch (разведка upstream завершена)
+
+**Текущая блокировка — только конфигурационная политика, не код** (OpenCodeAssistantRuntime.cs):
+- policies: skill.use/websearch.use/plugin.use/integration.connect — deny *
+- permissions: webfetch/websearch — deny *
+
+**Skills — механика upstream**: конфиг-каталоги (<workspace>/.opencode и т.п.) автоматически дают источники <dir>/skill и <dir>/skills; SkillScan ищет SKILL.md до глубины 6, игнорируя dot-каталоги; watcher подхватывает изменения без рестарта. Чтение идёт через environment-драйвер — работает в Model B. Угрозовая модель: локальные skill-файлы — текстовые инструкции внутри workspace boundary, новых capability не добавляют; URL-источники заблокированы egress-политикой независимо. Включение skill.use — кандидат на allow с валидацией в живой цепочке.
+
+**WebFetch — архитектурно совместим**: stock webfetch использует effect HttpClient напрямую → пойдёт через brokered fetch; включение = разрешение permission + egress-правила exact-host в broker. Таймауты/размеры ограничены upstream (MAX_MARKDOWN_BYTES, 30-120с).
+
+**WebSearch — требует корпоративного решения**: провайдеры Exa/Firecrawl — внешний egress + API-ключи (secrets boundary). Без решения владельца не включать.
+
+**plugin.use / integration.connect / mcp.use '*'** — оставить deny: произвольный JS-код и произвольные MCP-серверы — реальные векторы, не дублирующиеся защитой.
+
 ### Открытые пункты (следующие шаги)
 
 - Восстановление pinned rg → glob/grep зелёные (патч спавнера + kit + драйвер)
