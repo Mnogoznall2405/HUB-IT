@@ -13,6 +13,25 @@
 
 `method` является источником истины о происхождении текста. Важные значения: `text-layer`, `ocr`, `ocr-partial`, `skipped-pixel-limit`, `ocr-no-text`, `error`. Поля `native*` заполнены только для pages, где читался electronic text layer; отсутствие значения означает «не применимо», а не ноль.
 
+### 1.1 Векторные таблицы electronic pages (V6.2, additive)
+
+Для страниц с пригодным electronic text layer (`text-layer` и `scan-regions-ocr`) выполняется векторное извлечение таблиц по геометрии PDF (линии/прямоугольники + позиции слов), без OCR и без загрузки моделей:
+
+- `tables` — additive-ключ страницы: массив всех найденных векторных таблиц в порядке чтения (верх страницы первым, при равенстве — слева направо). `null`, если таблиц нет или текстового слоя нет. `table` по-прежнему единственное поле и зеркалит первый элемент `tables` для обратной совместимости; на OCR-страницах `table` остаётся эвристической OCR-сеткой, а `tables` равен `null`.
+- векторная таблица содержит additive discriminator-ключи: `extraction` (`vector-lattice` — разлинованная сетка, `vector-stream` — нелинованная, по whitespace-гуттерам) и `coordinateSpace` (`pdf-points`). Для OCR-эвристических таблиц эти ключи отсутствуют вовсе (не `null`), а координаты остаются пикселями отрендеренного изображения по legacy-контракту. Потребитель обязан ветвиться по `coordinateSpace` до интерпретации координат.
+- координаты векторных таблиц — PDF points в user space (bottom-left origin, rotation undone), тот же space, что и `lines[]` OCR-вывода: bounding box таблицы в `xPdf/yPdf/wPdf/hPdf` и каждой ячейки в `x/y/width/height`.
+- `cells[]` отсортированы row-major (сверху вниз, слева направо) независимо от порядка текста в content stream. `row/col` — индексы элементарной grid-позиции; объединённые ячейки несут additive `rowSpan/colSpan` (отсутствие ключа = 1); их bbox — объединённый регион.
+- извлечение аддитивно и failure-isolated: ошибка extractor'а или превышение лимитов даёт warning в `warnings[]` и отсутствие таблиц, но никогда не стоит странице её текста. Document-wide лимит ячеек — 10 000 (`HardMaxTableCells`), превышение помечает страницу `partial=true`.
+
+Документированные ограничения векторного извлечения (V6.2):
+
+- таблицы, пересекающие границу страниц, не сшиваются — каждая страница извлекается независимо;
+- в stream-режиме объединённые ячейки не детектируются (нет ruling evidence), `rowSpan/colSpan` выставляет только lattice;
+- stream-режим требует >= 3 строк и консистентные whitespace-гуттеры: ключево-значные 2-колоночные формы без устойчивых гуттеров и prose с выключкой по ширине могут не детектироваться либо давать ложные срабатывания (additive-метаданные не влияют на `text`);
+- вертикальный текст ячеек (rotated headers) собирается по reading direction с точностью до перестановок отдельных мелких фрагментов; mixed horizontal+vertical ячейки выводят горизонтальную часть первой;
+- nested double-frame сетки (внешняя рамка + внутренняя сетка со смещением) могут давать фантомные пустые ячейки рядом с настоящими — текст ячеек при этом корректен;
+- повернутые страницы (`/Rotate`) поддерживаются: извлечение выполняется в user space после обратного поворота, но fragmented word extraction PdfPig для негоризонтального текста ограничивает качество сборки.
+
 ## 2. Быстрое/стандартное изображение (`fast`, `standard`)
 
 Одна строка на файл. Постоянные ключи: `image`, `orientationDegrees`, `skewDegrees`, `lines`, `table`, `rawText`, `text`. После P5 `lines[].confidence` выставляется так же, как у PDF OCR.
@@ -39,4 +58,4 @@
 
 ## 5. Версионирование
 
-P5 делает только additive changes: `confidence` в fast image/PDF OCR lines и `rawText/confidence` в structured PDF blocks. Любое будущее удаление ключей, изменение coordinate space, другое значение `method` или замена per-page/per-file cardinality требует явной версии контракта и миграционной заметки.
+P5 делает только additive changes: `confidence` в fast image/PDF OCR lines и `rawText/confidence` в structured PDF blocks. V6.2 тоже только additive: ключ `tables` на странице, discriminator-ключи `extraction`/`coordinateSpace` и bbox `xPdf/yPdf/wPdf/hPdf` у векторных таблиц, `rowSpan/colSpan` у ячеек — все они отсутствуют в выводе для страниц без векторных таблиц и для OCR-эвристических сеток. Любое будущее удаление ключей, изменение coordinate space, другое значение `method` или замена per-page/per-file cardinality требует явной версии контракта и миграционной заметки.

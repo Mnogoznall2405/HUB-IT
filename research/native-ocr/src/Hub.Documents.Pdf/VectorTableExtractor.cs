@@ -151,7 +151,30 @@ public static class VectorTableExtractor
 
     private static (double x, double y, double w, double h) ToUserBox(
         double dx, double dy, double dw, double dh, int rot, double userW, double userH)
-        => PdfDocumentProcessor.UndoPageRotation(dx, dy, dw, dh, rot, userW, userH);
+    {
+        // pure-math inverse rotation — same algorithm as the OCR path's UndoPageRotation,
+        // inlined so the extractor stays standalone (shared-source linked without the processor)
+        int r = ((rot % 360) + 360) % 360;
+        if (r == 0) return (dx, dy, dw, dh);
+        var corners = new (double cx, double cy)[]
+        {
+            (dx, dy), (dx + dw, dy), (dx, dy + dh), (dx + dw, dy + dh),
+        };
+        double minX = double.MaxValue, minY = double.MaxValue, maxX = double.MinValue, maxY = double.MinValue;
+        foreach (var (cx, cy) in corners)
+        {
+            var (ux, uy) = r switch
+            {
+                90 => (userW - cy, cx),
+                180 => (userW - cx, userH - cy),
+                270 => (cy, userH - cx),
+                _ => (cx, cy),
+            };
+            minX = Math.Min(minX, ux); maxX = Math.Max(maxX, ux);
+            minY = Math.Min(minY, uy); maxY = Math.Max(maxY, uy);
+        }
+        return (minX, minY, maxX - minX, maxY - minY);
+    }
 
     private static List<VectorWord> CollectWords(Page page, int rot, double userW, double userH,
         VectorTableOptions options, List<string> warnings)

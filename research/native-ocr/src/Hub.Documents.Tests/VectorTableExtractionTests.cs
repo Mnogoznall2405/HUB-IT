@@ -320,5 +320,71 @@ public class VectorTableExtractionTests
         // whatever the noise produces, the page itself must survive with its text intact
         Assert.Contains("electronic document text", result.Text);
     }
+
+    [Fact]
+    public void WorkerCli_TextLayerPdf_EmitsVectorTablesInJsonl()
+    {
+        // end-to-end contract proof through the real worker process: the serialized page
+        // carries the additive tables array with extraction discriminator and pdf-points
+        // coordinates — the shape consumers will parse
+        var dir = Path.Combine(Path.GetTempPath(), "vectab-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var models = Path.Combine(dir, "models");
+            Directory.CreateDirectory(models);
+            var input = Path.Combine(dir, "ruled.pdf");
+            var output = Path.Combine(dir, "out.jsonl");
+            File.WriteAllBytes(input, RuledTablePdf());
+
+            var worker = Path.Combine(AppContext.BaseDirectory, "Hub.Documents.Worker.exe");
+            Assert.True(File.Exists(worker), "worker executable not copied to test output");
+            var psi = new System.Diagnostics.ProcessStartInfo
+            {
+                FileName = worker,
+                UseShellExecute = false,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                CreateNoWindow = true,
+            };
+            psi.ArgumentList.Add("--pdf"); psi.ArgumentList.Add(input);
+            psi.ArgumentList.Add("--models"); psi.ArgumentList.Add(models);
+            psi.ArgumentList.Add("--out"); psi.ArgumentList.Add(output);
+            using var process = System.Diagnostics.Process.Start(psi)!;
+            var stdout = process.StandardOutput.ReadToEndAsync();
+            var stderr = process.StandardError.ReadToEndAsync();
+            Assert.True(process.WaitForExit(20_000), "worker did not finish within 20s");
+            Assert.True(process.ExitCode == 0, $"exit={process.ExitCode} stderr={stderr.GetAwaiter().GetResult()}");
+
+            var line = File.ReadLines(output).Single();
+            using var json = System.Text.Json.JsonDocument.Parse(line);
+            var page = json.RootElement;
+            Assert.Equal("text-layer", page.GetProperty("method").GetString());
+            // additive key present and populated
+            var tables = page.GetProperty("tables");
+            Assert.Equal(System.Text.Json.JsonValueKind.Array, tables.ValueKind);
+            var first = tables[0];
+            Assert.Equal("vector-lattice", first.GetProperty("extraction").GetString());
+            Assert.Equal("pdf-points", first.GetProperty("coordinateSpace").GetString());
+            Assert.Equal(4, first.GetProperty("rows").GetInt32());
+            Assert.Equal(3, first.GetProperty("cols").GetInt32());
+            Assert.Equal(60, first.GetProperty("xPdf").GetDouble(), 0);
+            Assert.Equal(622, first.GetProperty("yPdf").GetDouble(), 0);
+            var cells = first.GetProperty("cells");
+            Assert.Equal(12, cells.GetArrayLength());
+            var alpha = cells.EnumerateArray().First(c => c.GetProperty("text").GetString() == "alpha");
+            Assert.Equal(0, alpha.GetProperty("row").GetInt32());
+            Assert.Equal(0, alpha.GetProperty("col").GetInt32());
+            Assert.Equal(60, alpha.GetProperty("x").GetDouble(), 0);
+            // unmerged cells must not carry span keys
+            Assert.False(alpha.TryGetProperty("rowSpan", out _));
+            // the singular mirror field stays consistent
+            Assert.Equal("vector-lattice", page.GetProperty("table").GetProperty("extraction").GetString());
+        }
+        finally
+        {
+            try { Directory.Delete(dir, true); } catch { }
+        }
+    }
 }
 
