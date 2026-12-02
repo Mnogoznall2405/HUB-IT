@@ -62,6 +62,14 @@ public sealed class DocumentToolService
         ".xlsx",
     };
 
+    // pdf admission is scoped to the entry points backed by the bounded pipeline (PdfPig
+    // extraction with resource/content-stream validation plus the optional offline OCR
+    // fallback). read_document keeps the hardened document types only.
+    private static readonly IReadOnlySet<string> PdfSupportedExtensions = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+    {
+        ".pdf",
+    };
+
     private static readonly IReadOnlySet<string> DocxOutputExtensions = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
     {
         ".docx",
@@ -77,11 +85,18 @@ public sealed class DocumentToolService
         RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
     private readonly AgentWorkspace _workspace;
+    private readonly DocumentOcrOptions _ocrOptions;
     private readonly SemaphoreSlim _operationLock = new(1, 1);
 
     public DocumentToolService(AgentWorkspace workspace)
+        : this(workspace, new DocumentOcrOptions())
+    {
+    }
+
+    public DocumentToolService(AgentWorkspace workspace, DocumentOcrOptions ocrOptions)
     {
         _workspace = workspace;
+        _ocrOptions = ocrOptions;
     }
 
     public Task<DocumentReadResult> ReadDocumentAsync(string path, int maxChars = 20_000, CancellationToken cancellationToken = default)
@@ -161,7 +176,7 @@ public sealed class DocumentToolService
             throw new DocumentToolException($"pages range is limited to {MaxPageRangeInputLength} characters.");
         }
 
-        var payload = await LoadDocumentAsync(path, cancellationToken);
+        var payload = await LoadDocumentAsync(path, cancellationToken, pdfScope: true);
         if (!payload.Extension.Equals(".pdf", StringComparison.OrdinalIgnoreCase))
         {
             throw new DocumentToolException("read_pages currently supports PDF documents only.");
@@ -197,12 +212,72 @@ public sealed class DocumentToolService
                 results.Add(new DocumentPageResult(pageNumber, text, text.Length, truncated));
             }
 
+            // OCR fallback (feature-flagged, off by default): pages whose text layer is empty
+            // or unusable are re-read by the offline native worker in one batched subprocess.
+            // worker output is untrusted data — it passes through the same character budgets
+            // as the electronic path, and every OCR-sourced page is marked for uncertainty.
+            var ocrNeeded = results
+                .Where(r => r.Text.Trim().Length < DocumentOcrOptions.MinUsefulTextChars)
+                .Select(r => r.Number)
+                .ToArray();
+            if (ocrNeeded.Length > 0 && _ocrOptions.Enabled)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (!_ocrOptions.IsLaunchable(out var notLaunchable))
+                {
+                    warnings.Add($"ocr_unavailable: native OCR is enabled but not launchable ({notLaunchable}); scanned pages returned without text.");
+                }
+                else
+                {
+                    try
+                    {
+                        var fullPath = _workspace.ResolveExistingFile(path, new HashSet<string>(StringComparer.OrdinalIgnoreCase) { ".pdf" }).FullPath;
+                        var ocrOutcomes = await DocumentOcrPipeline.RecognizePagesAsync(fullPath, ocrNeeded, _ocrOptions, cancellationToken);
+                        var ocrApplied = 0;
+                        for (var i = 0; i < results.Count; i++)
+                        {
+                            var pageResult = results[i];
+                            if (!ocrOutcomes.TryGetValue(pageResult.Number, out var outcome) || outcome.Text.Trim().Length == 0)
+                                continue;
+                            var remaining = Math.Max(0, MaxExtractionCharacters - returnedTextChars);
+                            var pageLimit = Math.Min(maxCharsPerPage, remaining);
+                            var ocrText = outcome.Text;
+                            var truncated = ocrText.Length > pageLimit;
+                            if (truncated)
+                                ocrText = ocrText[..pageLimit];
+                            returnedTextChars += ocrText.Length - pageResult.Text.Length;
+                            aggregateTruncated |= truncated;
+                            results[i] = pageResult with { Text = ocrText, Chars = ocrText.Length, Truncated = pageResult.Truncated || truncated };
+                            ocrApplied++;
+                            foreach (var workerWarning in outcome.Warnings.Take(4))
+                                warnings.Add($"ocr_page_{outcome.Page}: {workerWarning}");
+                            if (outcome.Partial)
+                                warnings.Add($"ocr_page_{outcome.Page}_partial: recognition incomplete; treat values as uncertain.");
+                        }
+                        if (ocrApplied > 0)
+                            warnings.Add($"ocr_applied: {ocrApplied} page(s) recognized by offline OCR; text is machine-recognized, verify critical values against the document.");
+                        var ocrMissing = ocrNeeded.Count(n => !ocrOutcomes.ContainsKey(n));
+                        if (ocrMissing > 0)
+                            warnings.Add($"ocr_incomplete: {ocrMissing} page(s) could not be recognized; partial result returned.");
+                    }
+                    catch (OperationCanceledException) { throw; }
+                    catch (DocumentToolException ocrException)
+                    {
+                        warnings.Add($"ocr_failed: {ocrException.Message}");
+                    }
+                    catch (Exception ocrException)
+                    {
+                        warnings.Add($"ocr_failed: {ocrException.GetType().Name}");
+                    }
+                }
+            }
+
             if (aggregateTruncated)
             {
                 warnings.Add($"extraction_truncated: read_pages output limited to {maxCharsPerPage} characters per page and {MaxExtractionCharacters} characters in total.");
             }
 
-            if (totalTextChars == 0)
+            if (totalTextChars == 0 && !warnings.Any(w => w.StartsWith("ocr_applied", StringComparison.Ordinal)))
             {
                 warnings.Add("needs_ocr: no extractable text layer found in the requested pages.");
             }
@@ -741,9 +816,11 @@ public sealed class DocumentToolService
         return value;
     }
 
-    private async Task<LoadedDocument> LoadDocumentAsync(string path, CancellationToken cancellationToken)
+    private async Task<LoadedDocument> LoadDocumentAsync(string path, CancellationToken cancellationToken, bool pdfScope = false)
     {
-        var file = ResolveDocument(path);
+        var file = pdfScope
+            ? _workspace.ResolveExistingFile(path, PdfSupportedExtensions)
+            : ResolveDocument(path);
         await using var stream = _workspace.OpenRead(file);
         using var memory = new MemoryStream((int)Math.Min(file.LengthBytes, _workspace.MaxFileBytes));
         using var hashAlgorithm = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);

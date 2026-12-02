@@ -42,6 +42,7 @@ builder.Logging.AddConsole(options =>
 });
 
 builder.Services.AddSingleton(workspace);
+builder.Services.AddSingleton(DocumentOcrOptions.FromEnvironment());
 builder.Services.AddSingleton<DocumentToolService>();
 var callToolSerializationFilter = new McpCallToolSerializationFilter();
 builder.Services.AddSingleton(callToolSerializationFilter);

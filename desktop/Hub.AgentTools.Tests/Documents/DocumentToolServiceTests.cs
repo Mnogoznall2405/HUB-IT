@@ -99,14 +99,17 @@ public sealed class DocumentToolServiceTests
     }
 
     [Fact]
-    public async Task ReadDocument_And_read_pages_reject_pdf_before_parsing()
+    public async Task ReadDocument_still_rejects_pdf_while_read_pages_parses_it()
     {
         using var fixture = new TestWorkspace();
         fixture.WriteFile("input/scanless.pdf", CreatePdf("Inventory act 42"));
         var service = CreateService(fixture);
 
+        // read_document keeps the hardened slice unchanged: pdf admission is scoped to the
+        // bounded read_pages/extract pipeline only
         await Assert.ThrowsAsync<WorkspaceAccessException>(() => service.ReadDocumentAsync("input/scanless.pdf"));
-        await Assert.ThrowsAsync<WorkspaceAccessException>(() => service.ReadPagesAsync("input/scanless.pdf", "1"));
+        var pages = await service.ReadPagesAsync("input/scanless.pdf", "1");
+        Assert.Single(pages.Pages);
     }
 
     [Fact]
@@ -622,14 +625,19 @@ public sealed class DocumentToolServiceTests
     }
 
     [Fact]
-    public async Task ReadPages_Rejects_pdf_before_range_parsing()
+    public async Task ReadPages_Parses_pdf_and_still_bounds_range_input()
     {
         using var fixture = new TestWorkspace();
         fixture.WriteFile("input/doc.pdf", CreatePdf("one"));
         var service = CreateService(fixture);
 
-        await Assert.ThrowsAsync<WorkspaceAccessException>(() => service.ReadPagesAsync("input/doc.pdf", "2"));
-        await Assert.ThrowsAsync<WorkspaceAccessException>(() => service.ReadPagesAsync("input/doc.pdf", "1-1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1"));
+        // the bounded pdf pipeline now serves read_pages: a valid one-page document parses
+        var result = await service.ReadPagesAsync("input/doc.pdf", "1");
+        Assert.Single(result.Pages);
+
+        // range abuse stays bounded even though pdf is admitted — the input length limit
+        // exists independently of the document type
+        await Assert.ThrowsAsync<DocumentToolException>(() => service.ReadPagesAsync("input/doc.pdf", "1-1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1"));
     }
 
     [Fact]
