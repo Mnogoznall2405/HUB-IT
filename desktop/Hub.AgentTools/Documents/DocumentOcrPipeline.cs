@@ -108,8 +108,6 @@ public static class DocumentOcrPipeline
         // cannot suspend the operation past the configured budget
         using var timeoutCts = new CancellationTokenSource(options.TimeoutMs);
         using var lifecycle = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeoutCts.Token);
-        var lifecycleToken = lifecycle.Token;
-
         AppContainerSession? container = null;
         IsolatedProcessPipeSet? pipes = null;
         IsolatedProcess? process = null;
@@ -117,12 +115,12 @@ public static class DocumentOcrPipeline
         string? invocationDir = null;
         try
         {
-            lifecycleToken.ThrowIfCancellationRequested();
+            lifecycle.Token.ThrowIfCancellationRequested();
             container = AppContainerSession.Create();
             invocationDir = Path.Combine(container.WorkspacePath, "ocr-inv");
             Directory.CreateDirectory(invocationDir);
             var inputPath = Path.Combine(invocationDir, "input.pdf");
-            await File.WriteAllBytesAsync(inputPath, inputBytes, lifecycleToken).ConfigureAwait(false);
+            await File.WriteAllBytesAsync(inputPath, inputBytes, lifecycle.Token).ConfigureAwait(false);
             var outPath = Path.Combine(invocationDir, "result.jsonl");
 
             var workerDir = Path.GetDirectoryName(Path.GetFullPath(options.WorkerPath))
@@ -132,7 +130,7 @@ public static class DocumentOcrPipeline
 
             foreach (var grantDir in GrantDirectories(options))
             {
-                lifecycleToken.ThrowIfCancellationRequested();
+                lifecycle.Token.ThrowIfCancellationRequested();
                 grants.Add(AppContainerReadOnlyGrant.Grant(container, grantDir));
             }
 
@@ -195,12 +193,12 @@ public static class DocumentOcrPipeline
             // stdin is never used by the worker — close the input side immediately
             pipes.InputWriter.Dispose();
 
-            var stdoutDrain = DrainWithoutRetentionAsync(pipes.OutputReader, lifecycleToken);
+            var stdoutDrain = DrainWithoutRetentionAsync(pipes.OutputReader, lifecycle.Token);
 
             bool exited;
             try
             {
-                exited = await process.WaitForExitAsync(TimeSpan.FromMilliseconds(options.TimeoutMs + 5_000), lifecycleToken).ConfigureAwait(false);
+                exited = await process.WaitForExitAsync(TimeSpan.FromMilliseconds(options.TimeoutMs + 5_000), lifecycle.Token).ConfigureAwait(false);
             }
             catch (OperationCanceledException)
             {
@@ -252,7 +250,7 @@ public static class DocumentOcrPipeline
                     "OCR worker produced no result file.",
                     new InvalidOperationException("exitState: exited, exitCode: " + exitCode + ", stderrChars: " + stderrChars));
 
-            var parsed = await ParseOutputAsync(outPath, pageNumbers, lifecycleToken).ConfigureAwait(false);
+            var parsed = await ParseOutputAsync(outPath, pageNumbers, lifecycle.Token).ConfigureAwait(false);
 
             // contract consistency: a clean exit (0) means every requested page was processed —
             // silent omission on exit 0 is a contract violation, not a partial result
