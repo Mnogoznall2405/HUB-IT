@@ -1,0 +1,57 @@
+# Model B live acceptance harness
+
+Reproducible end-to-end acceptance for the OpenCode Model B integration:
+real HUB Desktop -> WebView2 -> Broker -> AppContainer shim -> real DeepSeek model.
+
+## Prerequisites
+
+1. Backend running on `http://127.0.0.2:15176` (standard local environment).
+2. HUB Desktop built in Release and started with WebView2 remote debugging enabled.
+   The debugging endpoint plus frontend/backend URLs are passed through a state file:
+   `{"cdp":"http://127.0.0.1:<port>","frontend":"http://127.0.0.2:15176/","backend":"http://127.0.0.2:15176"}`
+3. A logged-in portal session inside that Desktop instance (the GUI requires auth).
+4. Node.js on PATH; Playwright is resolved from `WEB-itinvent/frontend/node_modules`.
+
+## Usage
+
+Run from the repository root:
+
+```
+node desktop/opencode-shim/acceptance/modelb-acceptance.js <state-file.json> [scenario-filter]
+node desktop/opencode-shim/acceptance/modelb-combined-attach.js <state-file.json>
+node desktop/opencode-shim/acceptance/modelb-cancel-test.js <state-file.json>
+```
+
+- `modelb-acceptance.js` drives 9 scenarios: write-read, edit, glob, grep-probe,
+  question (with a real GUI answer), subagent-explore, combined-mcp, negative-shell,
+  negative-outside. The optional second argument is a comma-separated scenario filter.
+- `modelb-combined-attach.js` attaches `fixtures/fixture-inventory.xlsx` through the
+  real GUI upload pipeline, then requires document-MCP extraction plus stock write
+  in one task; verifies `output/inventory-count.txt` on disk.
+- `modelb-cancel-test.js` starts a long generation and cancels it through the UI.
+
+Evidence (tool events, token usage, replies) lands in the gitignored
+`artifacts/acceptance-evidence/`. File-state proof is checked with:
+
+```
+python desktop/opencode-shim/acceptance/verify-workspace-files.py qa-note.txt
+```
+
+Memory of the whole process tree (Desktop, WebView2, bun, AgentTools) is sampled with:
+
+```
+powershell -File desktop/opencode-shim/acceptance/memory-sampler.ps1 -DesktopPid <pid>
+```
+
+## Evidence model
+
+Three independent evidence types per scenario:
+1. SSE tool events captured transport-agnostically from the bridge traffic
+   (the product SSE transport is never modified).
+2. DOM state of the real GUI (tool chips, question forms, interruption markers).
+3. Actual file state inside the AppContainer workspace profiles.
+
+## Fixtures
+
+`fixtures/` holds small generated office/pdf/text documents used by the combined
+and document scenarios. They contain no real corporate data.

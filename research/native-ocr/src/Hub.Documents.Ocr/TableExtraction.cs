@@ -7,6 +7,25 @@ public sealed class TableGrid
     public int Rows { get; set; }
     public int Cols { get; set; }
     public List<TableCell> Cells { get; set; } = new();
+
+    // additive vector-extraction metadata (OUTPUT_CONTRACT §1): populated only for tables
+    // extracted from the electronic text layer; absent (never null-serialized) for the OCR
+    // heuristic grid, where coordinates are rendered-image pixels by the legacy contract.
+    // Extraction: "vector-lattice" | "vector-stream". CoordinateSpace: "pdf-points" —
+    // user space, bottom-left origin, rotation undone (same space as PdfPageLine).
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? Extraction { get; set; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? CoordinateSpace { get; set; }
+    // table bounding box in the coordinate space named by CoordinateSpace
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public double? XPdf { get; set; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public double? YPdf { get; set; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public double? WPdf { get; set; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public double? HPdf { get; set; }
 }
 
 public sealed class TableCell
@@ -18,6 +37,11 @@ public sealed class TableCell
     public float Y { get; set; }
     public float Width { get; set; }
     public float Height { get; set; }
+    // merged-cell spans (vector-lattice only); absent means 1
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public int? RowSpan { get; set; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public int? ColSpan { get; set; }
 }
 
 // structural table recovery: geometry-only row/column extraction (no ML)

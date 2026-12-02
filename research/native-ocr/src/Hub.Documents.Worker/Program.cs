@@ -478,6 +478,7 @@ internal static class Program
                 renderDpi = r.RenderDpi,
                 lines = r.Lines,
                 table = r.Table,
+                tables = r.Tables,
                 warnings = r.Warnings,
                 elapsedMs = r.ElapsedMs,
                 chars = r.Text.Length,
