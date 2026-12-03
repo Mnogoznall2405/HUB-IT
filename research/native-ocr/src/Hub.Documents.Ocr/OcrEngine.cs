@@ -26,6 +26,15 @@ public sealed class OcrPageTransform
 {
     public bool DetectionFailed { get; set; }
     public bool DetectionEscalated { get; set; }
+    // additive diagnostics for offline trigger analysis — no behavioral effect
+    public double IlluminationUnevenness { get; set; }
+    public double NoiseRatio { get; set; }
+    public int BaseRectCount { get; set; }
+    public int EscalationRectCount { get; set; }
+    public int BaseChars { get; set; }
+    public int EscalationChars { get; set; }
+    public double BaseCharsPerLine { get; set; }
+    public string? EscalationOutcome { get; set; }  // not-triggered / count-gated / rejected-chars / accepted / disabled
     public List<StageTiming.Entry>? TimingEntries { get; set; }  // fragmentation-escalation cascade rescued this page at 1920 — output is a recovery, quality may differ  // zero rects after retry on an ink-bearing page — explicit failure, not silent success
     public double OrientationDegrees { get; set; }  // RotateFlip winner: 0/90/180/270
     public double SkewDegrees { get; set; }          // deskew angle applied (0 if below threshold)
@@ -175,6 +184,14 @@ public sealed class LiteOcrEngine : IDisposable
         }
         transform.DetectionFailed = bestDetFail;
         transform.DetectionEscalated = bestDetEsc;
+        transform.IlluminationUnevenness = _diagIllum;
+        transform.NoiseRatio = _diagNoise;
+        transform.BaseRectCount = _diagBaseRects;
+        transform.EscalationRectCount = _diagHiRects;
+        transform.BaseChars = _diagBaseChars;
+        transform.EscalationChars = _diagHiChars;
+        transform.BaseCharsPerLine = _diagBaseCpl;
+        transform.EscalationOutcome = _diagEscOutcome;
         transform.TimingEntries = Timing?.Entries;
         pageTransform = transform;
         return bestLines;
@@ -307,6 +324,11 @@ public sealed class LiteOcrEngine : IDisposable
         }
     }
 
+    // diagnostic capture of the last RecognizeCore escalation decision — additive only
+    string _diagEscOutcome = "not-triggered";
+    int _diagBaseRects, _diagHiRects, _diagBaseChars, _diagHiChars;
+    double _diagBaseCpl, _diagIllum, _diagNoise;
+
     private List<OcrLineRecord> RecognizeCore(Bitmap bmp0, RotateFlipType rotation, out double validity, out double appliedSkew, out bool detectionFailed, out bool detectionEscalated)
     {
         detectionFailed = false;
@@ -345,6 +367,7 @@ public sealed class LiteOcrEngine : IDisposable
         // Binarization BEFORE skew estimation — the order validated by the oracle.
         Timing?.Mark("pre-detect-skew");
         var qf = ImagePreprocessing.MeasureFeatures(src, srcW, srcH);
+        _diagIllum = qf.IlluminationUnevenness; _diagNoise = qf.NoiseRatio;
         byte[] binSrc = null;
         if (qf.IlluminationUnevenness > 0.09 && qf.NoiseRatio > 0.08)
             binSrc = ImagePreprocessing.BinarizeSauvola(src, srcW, srcH);
@@ -593,15 +616,37 @@ public sealed class LiteOcrEngine : IDisposable
         int baseChars = lines.Sum(l => (l.Text ?? string.Empty).Length);
         double charsPerLine = lines.Count > 0 ? (double)baseChars / lines.Count : 0;
         bool fragmented = lines.Count > 0 && charsPerLine < 12;
-        if ((fragmented || detectionFailed) && _maxSide < 1920
+        // evidence-based escalation trigger (P3 matrix exp-s960fix diagnostics, 145 pages):
+        // clean low-density pages fragment legitimately — rejected escalations all had
+        // noise <= 0.027, illum <= 0.013 with hiChars ~= baseChars (pure wasted cost).
+        // Rescue-needing pages are degraded: 0096 noise 0.119, 0106 0.38, 0111 0.388,
+        // 0107 0.502, 0100 0.252 — wide non-overlapping margins. Degradation alone is
+        // insufficient: 0097/0098/0099 have noise 0.13-0.19 yet read fine at high yield.
+        // Failure evidence is required too: fragmentation, detection failure, or low
+        // absolute yield. 0100 (364 chars, cpl 18 looks normal yet most content missing)
+        // shows chars-per-line cannot see absent text — yield can.
+        bool degraded = _diagNoise > 0.05 || _diagIllum > 0.05;
+        bool lowYield = lines.Count > 0 && baseChars < 700;
+        bool trigger = detectionFailed || (degraded && (fragmented || lowYield));
+        _diagEscOutcome = "not-triggered";
+        _diagBaseRects = rects.Count;
+        _diagBaseChars = baseChars;
+        _diagBaseCpl = charsPerLine;
+        if (trigger && _maxSide < 1920
             && Environment.GetEnvironmentVariable("HUB_OCR_NOESCALATE") != "1")
         {
             var hiRects = DetectAndExtractRects(src, srcW, srcH, 1920);
             Timing?.Mark("detect-escalation");
-            if (hiRects.Count > (detectionFailed ? 0 : rects.Count))
+            _diagHiRects = hiRects.Count;
+            // count-gate removed (P3): base fragmentation can yield MORE small rects than
+            // correct high-res detection (0107: 261 fragments at 960 vs 113 lines at 1920) —
+            // the gate blocked exactly the rescues the trigger exists for. Zero-harm is
+            // preserved by the 1.5x decisive-recovery test below, not by rect counting.
+            if (hiRects.Count > 0)
             {
                 var hiLines = RecognizeRects(hiRects);
                 int hiChars = hiLines.Sum(l => (l.Text ?? string.Empty).Length);
+                _diagHiChars = hiChars;
                 // decisive-recovery threshold: true fragmentation rescue multiplies
                 // content 6-271x (0107: 16->4336 chars); marginal differences (~1.0x) are
                 // redistribution coin flips — they caused the only scan-variant regressions
@@ -611,7 +656,9 @@ public sealed class LiteOcrEngine : IDisposable
                 {
                     lines = hiLines;
                     detectionEscalated = true;
+                    _diagEscOutcome = "accepted";
                 }
+                else _diagEscOutcome = "rejected-chars";
             }
         }
 

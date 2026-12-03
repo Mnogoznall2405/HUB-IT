@@ -610,6 +610,7 @@ internal static class Program
             image = Path.GetFileName(imagePath),
             detectionFailed = transform.DetectionFailed,
             detectionEscalated = transform.DetectionEscalated,
+            diag = transform.TimingEntries == null ? null : new { illum = transform.IlluminationUnevenness, noise = transform.NoiseRatio, baseRects = transform.BaseRectCount, hiRects = transform.EscalationRectCount, baseChars = transform.BaseChars, hiChars = transform.EscalationChars, baseCpl = transform.BaseCharsPerLine, escOutcome = transform.EscalationOutcome },
             timing = transform.TimingEntries == null ? null : transform.TimingEntries.Select(e => new { stage = e.Stage, ms = e.Ms, cpuMs = e.CpuMs, allocKb = e.AllocKb, ioReadKb = e.IoReadKb, ioWriteKb = e.IoWriteKb, privateMb = e.PrivateMb, workingSetMb = e.WorkingSetMb, gc0 = e.Gc0, gc1 = e.Gc1, gc2 = e.Gc2 }).ToArray(),
             orientationDegrees = transform.OrientationDegrees,
             skewDegrees = transform.SkewDegrees,

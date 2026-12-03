@@ -112,3 +112,25 @@ Harness written (sweep_threads.py), deliberately not run — needs isolated mach
 - quality gate: full 145-corpus matrix, +improved/−regressed byte-level diff, macroCER
 - perf gate: same docs/hardware/methodology, no concurrent heavy jobs, p50 across repeats
 - memory gate: peak RSS, no monotonic growth, no new native retention
+
+
+## P3 interim findings (matrix exp-s960fix in progress, first 84/145 pages)
+
+1. **count-gate defect fixed**: escalation pre-filter hiRects.Count > rects.Count blocked
+   valid rescues — fragmentation at higher base resolution produces MANY small rects
+   (0107-at-960: 261 fragments) while correct 1920 detection produces FEWER proper lines
+   (113). Count drops, gate blocks rescue. Zero-harm now guaranteed solely by the 1.5x
+   decisive-recovery chars test. 161/161 tests green.
+2. **single-960 finds up to 2x more content than two-pass on clean pages** (0001: 1275 vs
+   676 chars) — base-768 detection genuinely misses content, and cpl 13.2 sits just above
+   the fragmentation trigger so escalation never fires. Partial-corpus quality: single960
+   0.0554 vs twopass 0.0724 on first 84 (unrepresentative subset — rescue pages pending).
+3. **over-triggering cost quantified**: 4/70 clean low-density pages trigger escalation
+   wastefully (all rejected-chars, hiChars ~= baseChars). Cost ~3s each, ~6% rate.
+   Candidate filters: degradation features (rejected pages have illum 0.012-0.032 mostly
+   below sauvola gate) or geometry prefilter (rejected: hiRects/baseRects ratio ~1.0).
+4. **electronic-PDF lazy dictionary**: WordRespacer still loads eagerly at startup even
+   for pure electronic PDFs. Post-binary-dictionary saving only ~25ms + verify — LOW priority.
+5. regressions exist too (0009: 0.086->0.195) — adaptive dual-detection genuinely wins on
+   some pages; candidate final architecture: single-960 grayscale + conditional binarized
+   detection only when degradation gate fires + escalation on evidence.
