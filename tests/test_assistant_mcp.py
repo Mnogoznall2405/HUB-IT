@@ -1198,6 +1198,29 @@ def test_cancel_notification_reaches_cooperative_tool_context(mcp_runtime, monke
     assert payload["data"]["diagnostic"]["error_code"] == "tool_cancelled"
 
 
+def test_independent_grants_may_reuse_same_jsonrpc_id_concurrently(mcp_runtime) -> None:
+    grants = [_grant(mcp_runtime), _grant(mcp_runtime)]
+    responses = []
+    message = _jsonrpc(
+        "tools/call",
+        {"name": "hub_office_tasks_search", "arguments": {"limit": 1}},
+        msg_id="same-client-local-id",
+    )
+
+    def worker(grant: str) -> None:
+        responses.append(_call(mcp_runtime, grant, message))
+
+    threads = [threading.Thread(target=worker, args=(grant,)) for grant in grants]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(10)
+
+    assert len(responses) == 2
+    assert all(response.status_code == 200 for response in responses)
+    assert all("result" in response.json() for response in responses)
+
+
 def test_batch_deadline_is_propagated_to_registry_wait_and_context(mcp_runtime, monkeypatch) -> None:
     monkeypatch.setattr(assistant_mcp, "MCP_BATCH_DEADLINE_SEC", 0.4)
     calls = []

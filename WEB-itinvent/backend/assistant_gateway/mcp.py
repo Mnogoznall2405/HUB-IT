@@ -710,8 +710,11 @@ def _handle_tools_list(user_payload: dict[str, Any]) -> dict[str, Any]:
 
 def _mcp_cancel_key(claims, request_id: Any) -> tuple[int, str, str]:
     normalized_id = json.dumps(request_id, ensure_ascii=False, sort_keys=True, separators=(",", ":"), default=str)
-    session_key = str(getattr(claims, "session_id", None) or getattr(claims, "jti", "") or "")
-    return (int(claims.user_id), session_key, normalized_id)
+    # Cancellation is scoped to the grant used by this MCP client. Distinct
+    # OpenCode/Desktop clients of the same employee normally hold distinct
+    # grant identifiers even when they share the underlying web session.
+    grant_key = str(getattr(claims, "jti", None) or getattr(claims, "session_id", "") or "")
+    return (int(claims.user_id), grant_key, normalized_id)
 
 
 def _prune_mcp_cancel_tracking(now: float | None = None) -> None:
