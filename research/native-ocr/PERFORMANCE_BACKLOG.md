@@ -14,10 +14,24 @@ as primary cause — collections do reclaim.
 
 500-page input (127MB) rejected correctly at the 100MB hard limit — by design.
 
-Decision in progress: forced per-page GC (env-gated probe measuring wall cost) vs
-ArrayPool-backed buffer reuse across pages (root-cause fix; ArrayPool.Return supports
-clearArray:true for confidential pixels). Direct-bitmap render already removed the PNG
-byte buffer + one bitmap copy from the per-page transient.
+DECIDED: per-page aggressive GC is production-default (commit 848f4c5c1) — measured
+peak 931->653MB (-30%) on the 100-page scan at neutral-to-better wall time (173->162s;
+wall numbers noisy under parallel load, memory verdict robust as per-process RSS).
+HUB_OCR_GCCOLLECT=0 rollback switch kept. ArrayPool-backed buffer reuse across pages
+remains the root-cause refinement (churn reduction, not just prompt collection);
+ArrayPool.Return(clearArray:true) covers confidential-pixel clearing. Largest transient
+sites enumerated: outBuf byte[w*h*4] x3 per preprocessing pass, grayscale float[w*h].
+
+Direct-bitmap render (commit 3c480e93e) eliminated the PNG encode/decode roundtrip:
+byte-identical OCR output (CER 0.0000 on 10-page validation), ~230ms/page wall saved,
+peak at 100p dropped 1138->931MB before the GC fix. Residual PNG path: structure-analysis
+verb in worker (lower priority — analyzer consumes PNG bytes by design).
+
+### P6 FINAL TEST state
+MWS frozen run of the candidate architecture (kit-v20 behavior) IN PROGRESS on all 144
+pages — results in results/mws-finaltest-candidate-v20, resumable (skips existing output).
+Run was killed once by PowerShell stdout-close at page 20 (lesson: use Start-Process
+detachment for long runs); resumed. Verdict harness: verdict_mws_frozen.py.
 
 
 # Confirmed resource map (fast profile, 2500×2900 pages, commit d740b45a1 instrumentation)
