@@ -198,3 +198,35 @@ def test_list_specs_empty_permission_result_returns_no_specs():
     permitted = filter_tools_for_user(["itinvent.equipment.search"], VIEWER)
     assert permitted == []
     assert ai_tool_registry.list_specs(tool_ids=permitted) == []
+
+
+def test_admin_without_custom_permissions_keeps_full_tool_access():
+    payload = {"role": "admin", "use_custom_permissions": False, "custom_permissions": []}
+
+    assert user_can_use_tool("itinvent.equipment.search", payload) is True
+    assert user_can_use_tool("itinvent.equipment.search_multi_db", payload) is True
+
+
+def test_admin_with_custom_permissions_is_restricted_by_effective_permissions():
+    payload = {
+        "role": "admin",
+        "use_custom_permissions": True,
+        "custom_permissions": ["chat.ai.use"],
+    }
+
+    assert user_can_use_tool("itinvent.equipment.search", payload) is False
+    assert user_can_use_tool("itinvent.equipment.search_multi_db", payload) is False
+    # Viewer baseline is still unioned into custom permissions by the documented contract.
+    assert user_can_use_tool("directory.people.search", payload) is True
+
+
+def test_admin_with_custom_permissions_can_use_explicitly_granted_tool():
+    payload = {
+        "role": "admin",
+        "use_custom_permissions": True,
+        "custom_permissions": ["chat.ai.use", "database.read"],
+    }
+
+    assert user_can_use_tool("itinvent.equipment.search", payload) is True
+    # Admin-only classification still applies independently of ordinary permissions.
+    assert user_can_use_tool("itinvent.equipment.search_multi_db", payload) is True

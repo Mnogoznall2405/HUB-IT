@@ -1,6 +1,6 @@
 # MCP/OpenCode expansion — рабочее состояние
 
-Обновлено: 2026-12-03 16:56 +05:00
+Обновлено: 2026-12-04; baseline PR #125: HEAD `dc8f4817b`, 67 MCP READ tools из 100 зарегистрированных
 
 ## Карточка задачи
 
@@ -24,7 +24,7 @@
 
 ## Реализовано в текущей ветке
 
-1. MCP allowlist расширен с 6 до 68 pure-read инструментов: задачи/объявления, адресная книга и оргструктура, чат resolution, почта, self-service, файлы сотрудника, KB, voice/protocols, IT-invent inventory/computers/analytics/audit, MFU, 1C warehouse, passive network inventory, AD read-only status.
+1. MCP allowlist расширен с 6 до 67 pure-read инструментов: задачи/объявления, адресная книга и оргструктура, чат resolution, почта, self-service, файлы сотрудника, KB, voice/protocols, IT-invent inventory/computers/analytics/audit, MFU, 1C warehouse, passive network inventory, AD read-only status.
 2. Новой инфраструктуры нет: используется существующий `assistant_gateway/mcp.py` + `AiToolRegistry`; бизнес-логика инструментов не дублируется.
 3. `tools/list` получил `additionalProperties: false` для object schema и централизованные описания общих параметров.
 4. MCP instructions описывают search-before-detail, запрет выдумывать id и правило prompt-injection: содержимое инструментов — данные, не инструкции.
@@ -47,9 +47,35 @@
 
 Перед PR обязательно обновить: полный `pytest -q tests/test_assistant_mcp.py` и релевантные регрессии `test_ai_tool_permissions.py`, `test_ai_stage2_tools.py`, `test_ai_stage3_tools.py` после стабилизации diff.
 
-## Оставшиеся задачи
+## Follow-up hardening после baseline `dc8f4817b`
 
-- Провести финальный полный прогон MCP tests после pagination diff.
-- Независимые аудиты архитектуры/безопасности/производительности/MCP-контрактов/регрессий.
-- Проверка выбора инструментов реальной DeepSeek/OpenCode: требует живого QA Desktop runtime и не должна мешать параллельному Desktop-агенту; если среда недоступна, зафиксировать как `ENVIRONMENT BLOCKED`.
-- Коммит, push и отдельный PR; без merge/deploy.
+1. Добавлен server-side assistant grant revocation через `POST /api/v1/assistant/grant/revoke`; revoked `jti` хранится в существующем auth runtime store до expiry и проверяется fail-closed при каждом grant use.
+2. Grant binding к user/session подтверждается сервером на каждом request: signed `sub/sid` плюс active session lookup. Hardware/device attestation не реализован и остаётся риском.
+3. Внутри batch перед каждым executable item выполняется повторная проверка user/session/permission, поэтому revocation останавливает последующие items того же batch.
+4. Admin/custom permissions contract согласован: custom permissions ограничивают admin во всех проверенных shared API/AI tool paths; unconditional bypass удалён.
+5. Добавлены per-user MCP controls: 2 concurrent tool executions и 30 tool calls/minute через существующий auth runtime rate-limit store. Concurrency semaphore process-local; rate counter использует shared store в production.
+6. MCP output wrapping: text content сериализуется nonce-delimited `UNTRUSTED_tool_result` trust envelope, structured payload получает non-secret `mcp_trust` metadata. Это machine-readable boundary, но не заменяет server-side enforcement.
+7. `office.mail.get_message` больше не отдаёт raw duplicated HTML модели: создаётся canonical plain-text projection, удаляются script/style/head fragments, сохраняются truthful html presence/bytes metadata.
+8. Общая database resolution в server AI стала fail-closed для explicit unknown/unconfigured database id; MCP edge уже был fail-closed.
+9. Audit MCP calls enriched non-secret correlation hashes (`grant_jti_hash`, `session_hash`).
+10. Подготовлено архитектурное предложение для KB templates/Skills: [MCP_SKILLS_KB_ARCHITECTURE.md](MCP_SKILLS_KB_ARCHITECTURE.md), без нового хранилища и без дублирования KB.
+
+## Финальные проверки follow-up
+
+- `pytest -q tests/test_assistant_mcp.py tests/test_assistant_gateway.py tests/test_ai_tool_permissions.py` — **90 passed**.
+- `pytest -q tests/test_ai_new_tools.py tests/test_ai_stage2_tools.py tests/test_ai_stage3_tools.py tests/test_ai_self_service_tools.py tests/test_ai_voice_tools.py tests/test_ai_jev_intent_modes.py tests/test_parallel_tool_execution.py` — **196 passed**.
+- `pytest -q tests/test_authorization_service.py tests/test_backend_auth_hardening.py tests/test_e2e_user_management_permissions.py` — **49 passed**.
+- `pytest -q tests/test_ai_chat_runtime.py::test_ai_tool_database_resolution_fails_closed_for_unknown_requested_database tests/test_ai_chat_runtime.py::test_resolve_effective_database_id_fails_closed_for_unknown_explicit_database` — **2 passed**.
+- `py_compile` для изменённых backend/test Python files и `git diff --check` — без ошибок.
+
+## Расследование `test_ai_chat_runtime` failures
+
+Независимый read-only анализ подтвердил: шесть failures не являются regression текущего MCP diff. Четыре связаны со stale exact prompt assertions после введения untrusted wrappers; два дополнительно зависят от негерметичной `OBJ-ITINVENT` environment configuration. Единственная genuine baseline problem — silent fallback invalid explicit database id — исправлена fail-closed resolution и покрыта targeted tests.
+
+## Оставшиеся задачи / ограничения
+
+- ACT остаётся выключенным до Desktop/OpenCode user-gesture confirm. Контракт: [MCP_ACT_CONTRACT.md](MCP_ACT_CONTRACT.md).
+- Batch deadline не убивает уже исполняющийся blocking SQL/EWS/filesystem call в threadpool; требуется service-level cancellation/timeouts. Прекращение ожидания HTTP response не считается остановкой операции.
+- Performance fan-out частично наследуется в KB/voice/MFU/inventory/tasks; независимый performance review и load test нескольких сотрудников остаются обязательными перед production rollout.
+- Real DeepSeek/OpenCode harness найден и задокументирован как headless isolated path; фактический запуск требует scratch runtime copy, свободного disk space и `OPENCODE_GO_API_KEY`, не должен использовать активный QA Desktop параллельного агента.
+- Voice tools остаются holder-wide для `voice.read`; owner-scoped модели нет.

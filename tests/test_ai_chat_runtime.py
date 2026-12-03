@@ -1643,6 +1643,44 @@ def test_ai_admin_multi_db_empty_allowed_means_all_databases(monkeypatch):
     assert context.resolve_tool_database_id("OBJ-ITINVENT") == "OBJ-ITINVENT"
 
 
+def test_ai_tool_database_resolution_fails_closed_for_unknown_requested_database(monkeypatch):
+    tools_context_module = importlib.import_module("backend.ai_chat.tools.context")
+    monkeypatch.setattr(
+        tools_context_module,
+        "get_all_db_configs",
+        lambda: [{"id": "ITINVENT", "name": "Main"}],
+    )
+    context = tools_context_module.AiToolExecutionContext(
+        bot_id="bot-test",
+        bot_title="AI Assistant",
+        conversation_id="conv-1",
+        run_id="run-1",
+        user_id=1,
+        user_payload={"id": 1, "role": "admin", "username": "admin"},
+        effective_database_id="ITINVENT",
+        enabled_tools=[],
+        tool_settings={},
+    )
+
+    assert context.resolve_tool_database_id("UNKNOWN-DB") is None
+    assert context.resolve_tool_database_id(None) == "ITINVENT"
+
+
+def test_resolve_effective_database_id_fails_closed_for_unknown_explicit_database(monkeypatch):
+    tools_context_module = importlib.import_module("backend.ai_chat.tools.context")
+    monkeypatch.setattr(
+        tools_context_module,
+        "get_all_db_configs",
+        lambda: [{"id": "ITINVENT", "name": "Main"}],
+    )
+    monkeypatch.setattr(tools_context_module.config.database, "database", "ITINVENT", raising=False)
+
+    assert tools_context_module.resolve_effective_database_id(
+        user_payload={"id": 1, "role": "admin"},
+        explicit_database_id="UNKNOWN-DB",
+    ) is None
+
+
 def test_ai_database_current_reports_admin_multi_db_targets(monkeypatch):
     tools_module = importlib.import_module("backend.ai_chat.tools.itinvent")
     tools_context_module = importlib.import_module("backend.ai_chat.tools.context")

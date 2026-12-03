@@ -29,6 +29,7 @@ import backend.api.deps as deps  # noqa: E402
 from backend.assistant_gateway.grants import issue_assistant_grant  # noqa: E402
 from backend.assistant_gateway.router import router as assistant_router  # noqa: E402
 import backend.assistant_gateway.router as assistant_gateway  # noqa: E402
+from backend.services.app_settings_service import app_settings_service  # noqa: E402
 from backend.services.auth_runtime_store_service import auth_runtime_store_service  # noqa: E402
 from backend.services.session_service import session_service  # noqa: E402
 from backend.services.trusted_device_service import trusted_device_service  # noqa: E402
@@ -127,6 +128,27 @@ def test_grant_issue_requires_sandbox_permission(assistant_runtime) -> None:
     assert response.status_code == 403
 
 
+def test_admin_custom_permissions_control_grant_issue(assistant_runtime, monkeypatch) -> None:
+    monkeypatch.setattr(app_settings_service, "is_admin_login_ip_allowed", lambda ip: True)
+    assistant_runtime.raw_user["role"] = "admin"
+    assistant_runtime.raw_user["use_custom_permissions"] = True
+    assistant_runtime.raw_user["custom_permissions"] = ["chat.ai.use"]
+    denied = assistant_runtime.client.post(
+        "/api/v1/assistant/grant",
+        json={"binding_id": "desktop-binding-1"},
+        headers=_user_headers(assistant_runtime),
+    )
+    assert denied.status_code == 403
+
+    assistant_runtime.raw_user["custom_permissions"] = ["chat.ai.use", "chat.ai.sandbox"]
+    allowed = assistant_runtime.client.post(
+        "/api/v1/assistant/grant",
+        json={"binding_id": "desktop-binding-1"},
+        headers=_user_headers(assistant_runtime),
+    )
+    assert allowed.status_code == 200
+
+
 def test_grant_issue_roundtrip_contains_session_binding_and_profile(assistant_runtime) -> None:
     response = assistant_runtime.client.post(
         "/api/v1/assistant/grant",
@@ -162,6 +184,31 @@ def test_grant_binding_returns_verified_subject_and_rejects_invalid_token(assist
         "binding_id": "desktop-binding-1",
     }
     assert assistant_runtime.client.get(path, headers={"Authorization": "Bearer invalid"}).status_code == 401
+
+
+def test_grant_revoke_invalidates_that_grant_without_revoking_session(assistant_runtime, monkeypatch) -> None:
+    revoked = []
+    monkeypatch.setattr(
+        auth_runtime_store_service,
+        "revoke_jti",
+        lambda jti, ttl_seconds: revoked.append((jti, ttl_seconds)),
+    )
+    monkeypatch.setattr(
+        auth_runtime_store_service,
+        "is_jti_revoked",
+        lambda jti: any(item[0] == jti for item in revoked),
+    )
+    headers = _grant_headers(assistant_runtime)
+    grant = headers["Authorization"].split(" ", 1)[1]
+    claims = assistant_gateway.verify_assistant_grant(grant)
+
+    response = assistant_runtime.client.post("/api/v1/assistant/grant/revoke", headers=headers)
+    assert response.status_code == 200
+    assert response.json()["revoked"] is True
+    assert revoked and revoked[0][0] == claims.jti
+
+    replay = assistant_runtime.client.get("/api/v1/assistant/grant/binding", headers=headers)
+    assert replay.status_code == 401
 
 
 def test_tampered_grant_signature_is_rejected(assistant_runtime) -> None:

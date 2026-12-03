@@ -11,18 +11,24 @@
 - MCP-visible descriptions больше не ссылаются на недоступные ACT/attachment/buttons для ключевых chat/files/AD tools.
 - `itinvent.audit.dismissed_with_equipment` исключён из MCP v1 до устранения N+1 fan-out.
 - Admin IP allowlist применяется на каждом MCP HTTP request после grant authentication.
+- Добавлен server-side grant revocation: `POST /api/v1/assistant/grant/revoke` заносит `jti` в существующий auth runtime store до expiry; `_load_user_for_grant` fail-closed проверяет revoked grant перед session/user/permission checks.
+- Grant остаётся криптографически привязанным к `sub`/`sid` через signed claims, а серверная проверка подтверждает активность именно этой пары user+session на каждом request. Это проверяемая сервером привязка к пользователю и разрешённой сессии; hardware/device attestation отдельно не реализован.
+- Внутри batch выполняется повторная server-side revalidation user/session/permission перед каждым executable item; revocation останавливает последующие items того же batch.
+- Admin/custom permissions контракт согласован: при `use_custom_permissions=True` admin не получает unconditional bypass ни в shared API dependencies, ни в AI tool permission checks. Matrix и grant boundary tests фиксируют оба случая.
+- Добавлены per-user MCP controls: не более 2 concurrent tool executions и 30 tool calls/minute на сотрудника через существующий `auth_runtime_store_service`/rate-limit guard. Это ограничивает способность одного пользователя занять общий executor pool.
+- MCP results теперь сериализуются как nonce-delimited untrusted trust envelope (`UNTRUSTED_tool_result`) в text representation и `mcp_trust` metadata в structured payload. Это делает boundary machine-readable для клиента/модели, но не заменяет server-side enforcement.
+- `office.mail.get_message` получил canonical text projection: raw `body_html` не дублируется модели, HTML script/style/head содержимое удаляется, при отсутствии text body создаётся plain-text projection и сохраняются truthful `body_html_present/body_html_bytes`.
+- Общая `ai_chat` database resolution стала fail-closed для explicit unknown/unconfigured `database_id`, а не silently fallback в current/default.
+- `assistant_mcp_call` audit enriched non-secret correlation hashes `grant_jti_hash/session_hash`.
 
 ## Оставшиеся high/medium риски
 
-1. **Prompt injection через содержимое писем/KB/transcripts остаётся архитектурным риском.** MCP instructions доходят до pinned OpenCode, но нет nonce-wrapping/normalization аналога server-side `UNTRUSTED_TOOL_RESULT`. ACT на сервере не выполняется, shell/webfetch в OpenCode запрещены, однако локальный document-editing agent может быть misled. До release стоит ввести machine-readable trust envelope/serializer и negative prompt-injection tests.
-2. **Grant остаётся bearer credential без server-side per-grant revocation/device attestation.** Session revocation и permission revocation работают на следующем HTTP request, binding_id предсказуем и проверяется client-side. Требуется server-side grant registry/revocation и server-verified binding.
-3. **Custom permissions для admin противоречивы:** часть слоёв делает unconditional admin bypass. Нужно выбрать контракт (admin unrestricted или custom-restricted), зафиксировать и покрыть matrix tests.
-4. **Нет per-user concurrency/rate limit.** Есть global executor admission control и batch caps, но один MCP client может создать много parallel HTTP requests и конкурировать с server AI chat.
-5. **Per-call revalidation фактически per HTTP batch snapshot.** Revocation во время длинного batch остановит следующий HTTP request, но не обязательно оставшиеся items текущего batch.
-6. **Performance fan-out частично остаётся** в существующих read tools: KB full-index scan, voice filesystem scan, MFU/equipment broad scans, open-tasks multi-status merge. Они уже существуют в server AI, но MCP делает их доступными OpenCode; нужны batching/index/cache и отдельные performance tests.
-7. **Mail detail output shaping может быть слишком агрессивным** для `body_html/body_text`; нужен специальный canonical text projection.
-8. **Общая ai_chat semantics invalid database_id отличается от MCP edge:** unknown explicit id может fallback'ить к current вне MCP. MCP edge fail-closed, но общий контракт стоит исправить отдельно.
-9. **Audit correlation ограничена:** нет jti hash/session hash/client ip/database id/result bytes/denial reason в `assistant_mcp_call`.
+1. **Prompt injection не может быть устранён одним envelope.** Trust envelope теперь machine-readable, а серверный enforcement не зависит от поведения модели: ACT/artifact/delivery/meta не выполняются, object access и database targeting проверяются сервером. Однако вредоносный текст всё ещё может повлиять на качество ответа или локальный document-editing agent. Нужны real OpenCode negative tests и отдельный Desktop-side enforcement перед ACT/OfficeAgent.
+2. **Grant revocation реализован, но hardware/device attestation нет.** Grant по-прежнему bearer credential внутри активной user session. Server-side revocation по `jti` есть; binding к user/session проверяется сервером; криптографической привязки к конкретному устройству/процессу нет.
+3. **Cancellation ограничена архитектурой sync tools.** Batch deadline предотвращает запуск следующих tools, но не может убить уже исполняющийся blocking SQL/EWS/filesystem call в threadpool. Прекращение ожидания HTTP-response не считается остановкой операции; требуются service-level cancellation/timeouts в соответствующих сервисах.
+4. **Performance fan-out частично остаётся** в существующих read tools: KB full-index scan, voice filesystem scan, MFU/equipment broad scans, open-tasks multi-status merge. Они уже существуют в server AI, но MCP делает их доступными OpenCode; нужны batching/index/cache и отдельные performance tests.
+5. **Audit можно расширить** client ip/database id/result bytes/denial reason; уже добавлены только non-secret grant/session hashes.
+6. **Rate/concurrency controls per-process semantics зависят от deployment.** Counter rate-limit использует shared auth runtime store/PostgreSQL, но in-memory concurrency semaphore не является cluster-wide. Для multi-process production нужен отдельный deployment review.
 
 ## Что проверено как удовлетворительное
 

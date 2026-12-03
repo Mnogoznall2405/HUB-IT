@@ -18,6 +18,7 @@ from backend.api.deps import (
     require_permission,
 )
 from backend.models.auth import User
+from backend.services.auth_runtime_store_service import auth_runtime_store_service
 from backend.services.authorization_service import PERM_CHAT_AI_SANDBOX
 from backend.services.session_auth_context_service import session_auth_context_service
 from backend.services.session_service import session_service
@@ -78,6 +79,8 @@ def _bearer_token(authorization: str | None) -> str:
 
 
 def _load_user_for_grant(claims: AssistantGrantClaims) -> User:
+    if auth_runtime_store_service.is_jti_revoked(claims.jti):
+        raise AssistantGrantError("grant is revoked")
     if not session_service.is_session_active_for_user(claims.session_id, claims.user_id):
         if not session_service.is_session_active(claims.session_id):
             session_auth_context_service.delete_session_context(claims.session_id)
@@ -193,6 +196,15 @@ async def create_assistant_grant(
         "expires_at": expires_at.isoformat().replace("+00:00", "Z"),
         "profile": build_assistant_profile(),
     }
+
+
+@router.post("/grant/revoke")
+async def revoke_assistant_grant(authorization: str | None = Header(default=None)):
+    claims = _authenticate_grant(authorization)
+    ttl_seconds = max(1, int(claims.expires_at - time.time()))
+    auth_runtime_store_service.revoke_jti(claims.jti, ttl_seconds)
+    logger.info("assistant_grant_revoked user_id=%s", int(claims.user_id))
+    return {"revoked": True}
 
 
 @router.get("/grant/binding")

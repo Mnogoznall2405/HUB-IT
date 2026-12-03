@@ -55,6 +55,20 @@
 - аудит не содержит тела писем/файлов;
 - отдельные негативные тесты prompt injection, replay, double-confirm и revoke-during-execution.
 
+
+## Первые кандидаты на включение после user-gesture confirm
+
+Не экспонируются в текущем MCP v1. Для каждого кандидата draft creation должен использовать уже существующий server-side tool/action-card executor, а не новую бизнес-логику:
+
+1. `office.tasks.create` — создание задачи;
+2. `office.tasks.status` / comment/update tools — изменение и комментирование задач;
+3. `office.mail.send_draft` / `office.mail.reply_draft` — подготовка писем и ответов;
+4. chat message draft tools — подготовка сообщений без прямой отправки;
+5. `me.files.attach`/save-like tools — только после document-specific path/ACL review;
+6. другие existing action tools — только после индивидуальной проверки idempotency, owner ACL, validation и audit.
+
+Минимальный Desktop/OpenCode contract, который нужно согласовать отдельно: клиент обязан показать frozen summary/preview, потребовать явный user gesture вне model-controlled arguments, передать server-recognized confirmation proof и не позволять модели программно нажать/синтезировать это подтверждение. До реализации такого proof любой wire-level `confirm` tool остаётся запрещённым.
+
 ## Почему сейчас не включаем
 
 OpenCode GUI пока не имеет подтверждённого серверного механизма user gesture для MCP ACT. Подключение draft tools без такого жеста либо бесполезно (draft нельзя подтвердить), либо опасно (если confirmation можно вызвать тем же model-controlled каналом). Поэтому в этой ветке ACT остаётся выключенным.

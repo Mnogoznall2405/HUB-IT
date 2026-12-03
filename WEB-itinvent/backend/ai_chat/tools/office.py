@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import html
 import re
 from datetime import datetime, timedelta, timezone
 from typing import Any, Literal, Optional
@@ -97,6 +98,35 @@ def _cap_limit(value: int | None, *, default: int = DEFAULT_LIMIT, maximum: int 
     except Exception:
         raw = default
     return max(1, min(maximum, raw))
+
+
+def _html_to_plain_text(value: object) -> str:
+    text = str(value or "")
+    if not text:
+        return ""
+    text = re.sub(r"(?is)<!--.*?-->", " ", text)
+    text = re.sub(r"(?is)<(script|style|meta|link|title)[^>]*>.*?</\1>", " ", text)
+    text = re.sub(r"(?i)<\s*(br|/p|/div|/tr|/li)\b[^>]*>", "\n", text)
+    text = re.sub(r"<[^>]+>", " ", text)
+    text = html.unescape(text)
+    return re.sub(r"[ \t\r\f\v]+", " ", text).strip()
+
+
+def _mail_message_for_ai(message: dict[str, Any]) -> dict[str, Any]:
+    """Project a mail detail for LLM use without duplicating raw HTML.
+
+    Raw HTML can contain hidden text/CSS instructions and often duplicates the
+    plain body. Keep a truthful size marker, but give the model one canonical
+    text representation plus the metadata it needs for citations/replies.
+    """
+    payload = dict(message or {})
+    body_html = str(payload.pop("body_html", "") or "")
+    if body_html:
+        payload["body_html_present"] = True
+        payload["body_html_bytes"] = len(body_html.encode("utf-8", errors="ignore"))
+        if not _normalize_text(payload.get("body_text")):
+            payload["body_text"] = _html_to_plain_text(body_html)
+    return payload
 
 
 def _mail_message_preview(item: dict[str, Any]) -> dict[str, Any]:
@@ -444,7 +474,7 @@ class MailGetMessageTool(AiTool):
             mailbox_id=args.mailbox_id,
             message_id=args.message_id,
         )
-        return AiToolResult(tool_id=self.tool_id, ok=True, database_id=None, data=message)
+        return AiToolResult(tool_id=self.tool_id, ok=True, database_id=None, data=_mail_message_for_ai(message))
 
 
 class ContactsResolveTool(AiTool):

@@ -34,9 +34,11 @@ editing them.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import re
+import threading
 import time
 import uuid
 from typing import Any
@@ -46,6 +48,7 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
 
 from backend.ai_chat.tool_permissions import filter_tools_for_user, user_can_use_tool
+from backend.ai_chat.untrusted_context import UNTRUSTED_TOOL_RESULT, UntrustedContextSerializer
 from backend.ai_chat.tools.base import AiToolValidationError
 from backend.ai_chat.tools.context import (
     TOOL_EFFECT_ACTION,
@@ -58,6 +61,7 @@ from backend.ai_chat.tools.context import (
 from backend.ai_chat.tools.registry import ai_tool_registry
 from backend.api.deps import ensure_admin_ip_allowed
 from backend.models.auth import User
+from backend.utils.rate_limit_guard import enforce_rate_limit
 from backend.utils.request_network import build_request_network_context
 
 # Importing the registry package registers the built-in tool set (side effect).
@@ -78,6 +82,10 @@ MCP_MAX_MESSAGE_BYTES = 256 * 1024
 MCP_MAX_BATCH_MESSAGES = 8
 MCP_MAX_BATCH_TOOL_CALLS = 4
 MCP_BATCH_DEADLINE_SEC = 120.0
+MCP_MAX_CONCURRENT_TOOL_CALLS_PER_USER = 2
+MCP_TOOL_RATE_LIMIT_PER_MINUTE = 30
+_MCP_USER_ACTIVE_LOCK = threading.Lock()
+_MCP_USER_ACTIVE_CALLS: dict[int, int] = {}
 # Symmetric with the inbound message budget. The aggregate is measured over the
 # serialized MCP CallToolResult objects in one HTTP request, before they can be
 # amplified by batching or duplicated into structuredContent.
@@ -325,13 +333,19 @@ def _audit_mcp_call(
     latency_ms = int(max(0.0, time.monotonic() - started_at) * 1000)
     # Structured audit line, consistent with the registry's own `ai_tool_call`
     # record (which fires inside execute) and router.py's `assistant_llm_call`.
+    correlation = {
+        "grant_jti": hashlib.sha256(str(claims.jti).encode("utf-8")).hexdigest()[:16],
+        "session": hashlib.sha256(str(claims.session_id).encode("utf-8")).hexdigest()[:16],
+    }
     logger.info(
-        "assistant_mcp_call user_id=%s method=%s tool_id=%s outcome=%s latency_ms=%s",
+        "assistant_mcp_call user_id=%s method=%s tool_id=%s outcome=%s latency_ms=%s grant_jti_hash=%s session_hash=%s",
         int(claims.user_id),
         method,
         tool_id or "-",
         outcome,
         latency_ms,
+        correlation["grant_jti"],
+        correlation["session"],
     )
 
 
@@ -503,20 +517,33 @@ def _reconcile_shaped_data_counts(original_data: Any, shaped_data: Any, notes: l
 
 def _build_call_result_payload(result, *, data: Any, sources: Any, output_meta: dict[str, Any] | None = None) -> tuple[dict[str, Any], dict[str, Any]]:
     payload = result.to_payload()
+    serializer = UntrustedContextSerializer()
+    trust_meta = {
+        "trust": "untrusted_corporate_data",
+        "data_only": True,
+        "nonce": serializer.nonce,
+        "source": "hub_assistant_mcp_tool_result",
+    }
     if isinstance(payload, dict):
         payload = dict(payload)
         payload["data"] = data
         payload["sources"] = sources
+        payload["mcp_trust"] = trust_meta
         if output_meta:
             payload["mcp_output"] = output_meta
     try:
         text = json.dumps(payload, ensure_ascii=False, default=str)
     except (TypeError, ValueError):
-        payload = {"ok": bool(result.ok), "error": "result is not JSON-serializable"}
+        payload = {"ok": bool(result.ok), "error": "result is not JSON-serializable", "mcp_trust": trust_meta}
         text = json.dumps(payload, ensure_ascii=False)
+    # OpenCode forwards MCP text content to the model. Wrap it with the same
+    # nonce-delimited trust label used by the server-side assistant so embedded
+    # mail/KB/transcript text cannot impersonate a trusted instruction boundary.
+    wire_text = serializer.wrap(UNTRUSTED_TOOL_RESULT, text, source="hub_mcp")
     call_result: dict[str, Any] = {
-        "content": [{"type": "text", "text": text}],
+        "content": [{"type": "text", "text": wire_text}],
         "isError": not bool(result.ok),
+        "_meta": {"hub/trust": dict(trust_meta)},
     }
     if isinstance(payload, dict):
         try:
@@ -549,8 +576,10 @@ class _ToolOutputLimitExceeded(Exception):
 def _tool_error_result(text: str) -> dict[str, Any]:
     """MCP CallToolResult with isError=true — a tool-level (not protocol) failure."""
     payload = {"ok": False, "error": text}
+    text = json.dumps(payload, ensure_ascii=False)
+    serializer = UntrustedContextSerializer()
     return {
-        "content": [{"type": "text", "text": json.dumps(payload, ensure_ascii=False)}],
+        "content": [{"type": "text", "text": serializer.wrap(UNTRUSTED_TOOL_RESULT, text, source="hub_mcp")}],
         "isError": True,
     }
 
@@ -665,6 +694,24 @@ def _handle_tools_list(user_payload: dict[str, Any]) -> dict[str, Any]:
     return {"tools": tools}
 
 
+
+
+def _try_acquire_user_tool_slot(user_id: int) -> bool:
+    with _MCP_USER_ACTIVE_LOCK:
+        active = int(_MCP_USER_ACTIVE_CALLS.get(int(user_id), 0))
+        if active >= MCP_MAX_CONCURRENT_TOOL_CALLS_PER_USER:
+            return False
+        _MCP_USER_ACTIVE_CALLS[int(user_id)] = active + 1
+        return True
+
+
+def _release_user_tool_slot(user_id: int) -> None:
+    with _MCP_USER_ACTIVE_LOCK:
+        active = int(_MCP_USER_ACTIVE_CALLS.get(int(user_id), 0))
+        if active <= 1:
+            _MCP_USER_ACTIVE_CALLS.pop(int(user_id), None)
+        else:
+            _MCP_USER_ACTIVE_CALLS[int(user_id)] = active - 1
 
 
 def _validate_mcp_arguments(tool_id: str, arguments: dict[str, Any]) -> str | None:
@@ -786,23 +833,37 @@ def _handle_tools_call(
     if argument_error:
         raise _JsonRpcFailure(_JSONRPC_INVALID_PARAMS, argument_error)
 
+    enforce_rate_limit(
+        namespace="assistant_mcp_tool",
+        key=str(int(claims.user_id)),
+        limit=MCP_TOOL_RATE_LIMIT_PER_MINUTE,
+        window_seconds=60,
+        allow_internal_bypass=False,
+        share_counter_across_zones=True,
+    )
+    if not _try_acquire_user_tool_slot(int(claims.user_id)):
+        logger.warning("assistant_mcp_user_concurrency_limit user_id=%s", int(claims.user_id))
+        return _tool_error_result("Слишком много одновременных MCP-запросов пользователя. Повторите после завершения текущих запросов.")
     try:
-        return _execute_tool_call(
-            claims=claims,
-            user=user,
-            user_payload=user_payload,
-            tool_id=tool_id,
-            arguments=arguments,
-        )
-    except AiToolValidationError as exc:
-        raise _JsonRpcFailure(_JSONRPC_INVALID_PARAMS, str(exc)) from exc
-    except _ToolOutputLimitExceeded as exc:
-        raise _JsonRpcFailure(_JSONRPC_TOOL_OUTPUT_LIMIT, "Tool output limit exceeded") from exc
-    except PermissionError as exc:
-        return _tool_error_result(str(exc) or "Нет доступа к данным.")
-    except Exception:
-        logger.exception("assistant_mcp_tool_failed tool_id=%s user_id=%s", tool_id, int(claims.user_id))
-        return _tool_error_result("Внутренняя ошибка выполнения инструмента. Операция могла не выполняться.")
+        try:
+            return _execute_tool_call(
+                claims=claims,
+                user=user,
+                user_payload=user_payload,
+                tool_id=tool_id,
+                arguments=arguments,
+            )
+        except AiToolValidationError as exc:
+            raise _JsonRpcFailure(_JSONRPC_INVALID_PARAMS, str(exc)) from exc
+        except _ToolOutputLimitExceeded as exc:
+            raise _JsonRpcFailure(_JSONRPC_TOOL_OUTPUT_LIMIT, "Tool output limit exceeded") from exc
+        except PermissionError as exc:
+            return _tool_error_result(str(exc) or "Нет доступа к данным.")
+        except Exception:
+            logger.exception("assistant_mcp_tool_failed tool_id=%s user_id=%s", tool_id, int(claims.user_id))
+            return _tool_error_result("Внутренняя ошибка выполнения инструмента. Операция могла не выполняться.")
+    finally:
+        _release_user_tool_slot(int(claims.user_id))
 
 
 def _dispatch_request(
@@ -871,6 +932,8 @@ def _process_message(
             params = message.get("params") if isinstance(message.get("params"), dict) else {}
             tool_id_for_audit = _resolve_mcp_tool_name(params.get("name"))
         return _jsonrpc_error(msg_id, exc.code, exc.message)
+    except HTTPException:
+        raise
     except Exception:
         outcome = "internal_error"
         logger.exception("assistant_mcp_dispatch_failed method=%s user_id=%s", method, int(claims.user_id))
@@ -990,12 +1053,19 @@ async def assistant_mcp_post(
         elif is_tool_call and batch_deadline_exceeded:
             response_object = _jsonrpc_error(message.get("id"), _JSONRPC_INTERNAL_ERROR, "Batch tool execution deadline exceeded")
         else:
+            call_claims, call_user, call_user_payload = claims, user, user_payload
+            if is_tool_call:
+                # Batch snapshots must not outlive revocation: re-check the
+                # grant, session, active user and sandbox permission before
+                # every executable tool item, not just once per HTTP request.
+                call_claims, call_user = await run_in_threadpool(_authenticate_grant_user, authorization)
+                call_user_payload = _user_payload(call_user)
             response_object = await run_in_threadpool(
                 _process_message,
                 message,
-                claims=claims,
-                user=user,
-                user_payload=user_payload,
+                claims=call_claims,
+                user=call_user,
+                user_payload=call_user_payload,
             )
 
         if is_tool_call and time.monotonic() - batch_started_at > MCP_BATCH_DEADLINE_SEC:

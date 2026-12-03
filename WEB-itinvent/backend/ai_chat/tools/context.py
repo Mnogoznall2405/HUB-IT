@@ -426,7 +426,13 @@ def resolve_effective_database_id(
     user_payload: dict[str, Any] | None,
     explicit_database_id: str | None = None,
 ) -> str | None:
+    raw_explicit = _normalize_text(explicit_database_id)
     explicit = normalize_database_id(explicit_database_id)
+    if raw_explicit and not explicit:
+        # An explicitly requested but unknown/unconfigured database must fail
+        # closed. Silently falling back would run inventory queries in the
+        # wrong database while the user believes another one was selected.
+        return None
     user = user_payload if isinstance(user_payload, dict) else {}
     role = _normalize_text(user.get("role")).lower()
     raw_assigned = _normalize_text(user.get("assigned_database")) or _normalize_text(
@@ -541,8 +547,11 @@ class AiToolExecutionContext:
         return targets
 
     def resolve_tool_database_id(self, requested_database_id: object = None) -> str | None:
+        raw_requested = _normalize_text(requested_database_id)
         requested = normalize_database_id(requested_database_id)
         current = normalize_database_id(self.effective_database_id)
+        if raw_requested and not requested:
+            return None
         if not requested:
             return current
         if not self.is_admin:
