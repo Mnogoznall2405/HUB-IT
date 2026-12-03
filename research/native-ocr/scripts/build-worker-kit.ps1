@@ -57,6 +57,10 @@ if ($RegenerateManifest) {
     foreach ($f in $manifest.files) {
         $cand = Join-Path $modelsOut $f.file
         if (-not (Test-Path $cand)) { $cand = Join-Path $wordlistsOut $f.file }
+        if (-not (Test-Path $cand)) {
+            $hit = Get-ChildItem -Path $AssetsDir -Recurse -Filter $f.file -File -ErrorAction SilentlyContinue | Select-Object -First 1
+            if ($hit) { Copy-Item $hit.FullName $modelsOut -Force; $cand = Join-Path $modelsOut $f.file }
+        }
         if (Test-Path $cand) {
             $f.sha256 = Get-Sha256 $cand
             $f.bytes = (Get-Item $cand).Length
@@ -71,6 +75,10 @@ else {
     foreach ($f in $manifest.files) {
         $cand = Join-Path $modelsOut $f.file
         if (-not (Test-Path $cand)) { $cand = Join-Path $wordlistsOut $f.file }
+        if (-not (Test-Path $cand)) {
+            $hit = Get-ChildItem -Path $AssetsDir -Recurse -Filter $f.file -File -ErrorAction SilentlyContinue | Select-Object -First 1
+            if ($hit) { Copy-Item $hit.FullName $modelsOut -Force; $cand = Join-Path $modelsOut $f.file }
+        }
         if (-not (Test-Path $cand)) { $bad += "missing: $($f.file)"; continue }
         $actual = Get-Sha256 $cand
         if ($actual -ne $f.sha256) { $bad += "sha mismatch: $($f.file)" }

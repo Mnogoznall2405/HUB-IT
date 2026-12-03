@@ -552,7 +552,28 @@ Repeat isolation (same page x100): 243MB peak vs 750MB diverse at same count.
 => ONNX shape-diversity arena/pool retention ~= 500MB of the 100p peak — DOMINANT source.
 Input pdfBytes contribution at 100p: 71MB of 750MB (~9.5%) — secondary but real.
 Managed heap accumulates nothing: repeat-100 grows only +32MB over repeat-1.
-Attack vectors (not yet implemented): arena cap/disable (OCR_ENABLE_ARENA=0 matrix),
-shape bucketing/uniform raster geometry, per-document arena reset.
-Long-doc truth tests (electronic 250/500, mixed150) in progress — scanned-only cannot
-exceed ~100p within the 100MB input cap BY DESIGN (cap is the envelope).
+DECISIVE numbers: repeat250 = 245MB — FLAT vs repeat100 243MB: ZERO true leak proven
+to 250 pages under constant shapes. Growth mechanism = per-shape arena block retention
+saturating with shape variety, not accumulation. mixed150 (75 scanned + 75 electronic)
+= 732MB ~= 100-scanned 750MB: electronic pages cost nothing (native text path, no OCR)
+and arena saturates. elec250/elec500 = 37/45MB — pure-electronic docs never stress memory.
+250/500 scanned-only pages CANNOT exist within 100MB input cap — envelope confirmed.
+Attack vectors (measurement in progress): OCR_ENABLE_ARENA=0 peak-vs-wall tradeoff;
+shape bucketing via uniform raster geometry is the architectural fix candidate.
+
+
+## P2 GC MATRIX DECIDED (100-page scanned, kit-gcmode, gcstats-instrumented)
+
+page(=current): 749MB peak / 134.7s wall / gc 100x 525ms / p95 2792ms
+never:          1003MB / 119.5s / 0 / p95 2610ms
+adaptive(64MB): 933MB / 119.3s / gc 4x 54ms / p95 2479ms
+arenaoff:       747MB / 132.3s — ARENA DISABLE DOES NOT REDUCE PEAK (negative result):
+  the ~500MB shape-diversity retention is NOT in the ONNX arena — it lives in
+  shape-dependent allocations outside arena control (MLAS weight-repack / per-shape
+  execution plans). Remaining attack: shape bucketing (uniform raster geometry).
+
+KEY INSIGHT: per-page GC wall cost (~15s = 12%) is NOT gc pause time (0.5s) but
+re-warming after decommit — pages re-fault, caches go cold. Tradeoff: +12% wall for
+-25% peak. On 4-8GB office PCs memory pressure dominates background-batch wall:
+per-page GC stays default. adaptive-at-64MB triggers too rarely to bound memory
+(933MB ~= never) — would need absolute-ceiling trigger; recorded, not adopted.
