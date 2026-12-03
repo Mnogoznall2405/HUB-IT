@@ -134,3 +134,31 @@ Harness written (sweep_threads.py), deliberately not run — needs isolated mach
 5. regressions exist too (0009: 0.086->0.195) — adaptive dual-detection genuinely wins on
    some pages; candidate final architecture: single-960 grayscale + conditional binarized
    detection only when degradation gate fires + escalation on evidence.
+
+
+## P3 DECISIVE results (commit 51d12779f + adapt-smoke, full 145-page matrices)
+
+1. **single-960 + evidence-escalation (NOADAPT): macroCER 0.1442 — BEATS two-pass 0.1476**
+   at detection median 507ms vs ~1020ms. Wins concentrated on scan/originals (0001: 2x
+   content recovered — base-768 genuinely misses text, cpl 13.2 above old trigger).
+   Rescue pages fully preserved: 0107 0.148, 0096 0.079, 0100 rescued 0.868->0.214
+   by the refined trigger (noise 0.252 + yield 364 < 700).
+2. **Refined trigger eliminates false escalations**: 0009/0038/0067 noise 0.023-0.027
+   no longer trigger (were pure waste). Margins wide: false max noise 0.027 vs true
+   min 0.119.
+3. **BUT dense-page regressions need adaptive-1280**: 0088/0092/0093/0116/0009/0022
+   all recovered to EXACT two-pass parity when adaptive re-enabled — the 1280 dense
+   re-detect is quality-critical for tables/dense degraded pages. Cost 1.4-2.1s/page.
+4. **Architecture tension now quantified**:
+   - sparse pages: single-960 (~350-500ms) beats two-pass both quality AND cost-wise
+     vs 768+adaptive — but two-pass sparse cost only ~150ms base. Quality vs cost trade.
+   - dense pages: single-960+adaptive costs MORE than two-pass (960+1280 vs 768+1280).
+   Net saving requires detecting each page at its needed resolution in ONE pass.
+5. **NEXT INVESTMENT (highest value)**: cheap density pre-estimation (projection
+   profiles / connected components on downsampled grayscale, ~10-30ms) to pick
+   detection resolution BEFORE the pass: sparse->960 single, dense->1280 single.
+   Eliminates the double-detection entirely. Estimated saving vs current two-pass:
+   500-850ms/page on most pages at equal-or-better quality.
+6. trigger refinement candidates if density-predictor insufficient: 0088-type pages
+   (yield 980, noise 0.109) sit at the lowYield boundary — yield threshold may need
+   page-area normalization (receipts) once widthPx flows into diagnostics.
