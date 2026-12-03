@@ -86,7 +86,7 @@ type PendingRequest = {
   reject: (error: unknown) => void
   signal: AbortSignal
   abortListener: () => void
-  timeout: ReturnType<typeof setTimeout>
+  timeout?: ReturnType<typeof setTimeout>
   streamController?: ReadableStreamDefaultController<Uint8Array>
   eventStream: boolean
   responseBytes: number
@@ -767,7 +767,6 @@ export function createHubBridgeFetch(input?: {
         reject,
         signal: normalized.signal,
         abortListener: () => undefined,
-        timeout: 0 as ReturnType<typeof setTimeout>,
         eventStream: false,
         responseBytes: 0,
         abortSent: false,

@@ -1,0 +1,238 @@
+diff --git a/packages/session-ui/src/message/current-message.tsx b/packages/session-ui/src/message/current-message.tsx
+index 49a8d75..eaa759f 100644
+--- a/packages/session-ui/src/message/current-message.tsx
++++ b/packages/session-ui/src/message/current-message.tsx
+@@ -68,6 +68,7 @@ export function SessionUserMessage(props: {
+ }
+ 
+ export function SessionAssistantContent(props: {
++  sessionID?: string
+   message: SessionMessageAssistant
+   content: SessionMessageAssistant["content"][number]
+   contentID: string
+@@ -121,6 +122,9 @@ export function SessionAssistantContent(props: {
+             input={currentToolInput(tool())}
+             metadata={currentToolMetadata(tool())}
+             output={currentToolOutput(tool())}
++            documentOrigin={props.sessionID && tool().state.status === "completed"
++              ? { sessionId: props.sessionID, messageId: props.message.id, toolId: tool().id }
++              : undefined}
+             images={currentToolImages(tool())}
+             status={tool().state.status}
+             error={currentToolError(tool())}
+diff --git a/packages/session-ui/src/timeline/session-timeline-row.tsx b/packages/session-ui/src/timeline/session-timeline-row.tsx
+index e906288..c19ea57 100644
+--- a/packages/session-ui/src/timeline/session-timeline-row.tsx
++++ b/packages/session-ui/src/timeline/session-timeline-row.tsx
+@@ -438,6 +438,13 @@ export function createSessionTimelineRowRenderer(input: {
+         <div class="contents" data-notices-only={parts().every((part) => part.type === "notice") ? "" : undefined}>
+           <SessionContextToolGroup
+             parts={parts()}
++            documentOrigin={(tool) => {
++              const group = row().group
++              if (group.type !== "context") return undefined
++              const anchor = patchPartKeys.get(tool)
++              const ref = group.refs.find((ref) => `${ref.messageID}:${ref.partID}` === anchor)
++              return ref ? { sessionId: input.sessionID(), messageId: ref.messageID, toolId: tool.id } : undefined
++            }}
+             patchGroupKey={(tools) => {
+               const parts = tools.map((tool) => patchPartKeys.get(tool)!)
+ 
+@@ -683,6 +690,7 @@ export function createSessionTimelineRowRenderer(input: {
+           <Show when={content()}>
+             {(content) => (
+               <SessionAssistantContent
++                sessionID={input.sessionID()}
+                 message={message()}
+                 content={content()}
+                 contentID={ref()!.partID}
+diff --git a/packages/session-ui/src/tools/tool-renderer.tsx b/packages/session-ui/src/tools/tool-renderer.tsx
+index 039fc06..523c3a6 100644
+--- a/packages/session-ui/src/tools/tool-renderer.tsx
++++ b/packages/session-ui/src/tools/tool-renderer.tsx
+@@ -93,7 +93,7 @@ import {
+ } from "./run-machine"
+ import { LinkedText } from "../components/linked-text"
+ import { ToolResultImages, type ToolImage } from "./tool-result-images"
+-import { ToolResultFiles, toolResultFiles } from "./tool-result-files"
++import { ToolResultFiles, toolResultFiles, type ToolResultFile } from "./tool-result-files"
+ 
+ export function ShellSubmessage(props: { text: string; animate?: boolean }) {
+   let widthRef: HTMLSpanElement | undefined
+@@ -386,6 +386,7 @@ export function CurrentContextToolGroup(props: {
+   fileOpen?: (path: string) => boolean | undefined
+   onFileOpenChange?: (path: string, open: boolean) => void
+   patchGroupKey?: (tools: SessionMessageAssistantTool[]) => string
++  documentOrigin?: (tool: SessionMessageAssistantTool) => ToolResultFile["origin"]
+ }) {
+   const i18n = useI18n()
+   const data = useData()
+@@ -809,7 +810,8 @@ export function CurrentContextToolGroup(props: {
+       </BasicTool>
+       <ToolResultImages images={tools().flatMap(currentToolImages)} onContentRendered={props.onSizeChange} />
+       <ToolResultFiles
+-        files={tools().flatMap((tool) => toolResultFiles(tool.name, currentToolOutput(tool)))}
++        files={tools().flatMap((tool) => toolResultFiles(tool.name, currentToolOutput(tool),
++          tool.state.status === "completed" ? props.documentOrigin?.(tool) : undefined))}
+         onContentRendered={props.onSizeChange}
+       />
+     </div>
+@@ -1608,6 +1610,7 @@ export function ToolDisplay(
+     error?: string
+     /** Images the call returned. A group of calls shows its calls' images itself. */
+     images?: readonly ToolImage[]
++    documentOrigin?: ToolResultFile["origin"]
+   },
+ ) {
+   const data = useData()
+@@ -1695,7 +1698,7 @@ export function ToolDisplay(
+         </Switch>
+         <ToolResultImages images={props.images ?? []} onContentRendered={props.onContentRendered} />
+         <Show when={props.images !== undefined}>
+-          <ToolResultFiles files={toolResultFiles(props.tool, props.output)} onContentRendered={props.onContentRendered} />
++          <ToolResultFiles files={toolResultFiles(props.tool, props.output, props.documentOrigin)} onContentRendered={props.onContentRendered} />
+         </Show>
+       </div>
+     </Show>
+diff --git a/packages/session-ui/src/tools/tool-result-files.css b/packages/session-ui/src/tools/tool-result-files.css
+index 798fff0..0210d97 100644
+--- a/packages/session-ui/src/tools/tool-result-files.css
++++ b/packages/session-ui/src/tools/tool-result-files.css
+@@ -20,3 +20,20 @@
+   outline: 2px solid var(--v2-border-border-strong);
+   outline-offset: 2px;
+ }
++
++[data-slot="tool-result-file-actions"] {
++  display: flex;
++  flex-wrap: wrap;
++  gap: 4px 8px;
++  margin-block-start: 4px;
++}
++
++[data-slot="tool-result-file-actions"] button {
++  min-height: 28px;
++  color: inherit;
++  text-decoration: underline;
++}
++
++[data-slot="tool-result-file-actions"] [role="status"]:not(:empty) {
++  flex-basis: 100%;
++}
+diff --git a/packages/session-ui/src/tools/tool-result-files.tsx b/packages/session-ui/src/tools/tool-result-files.tsx
+index a8e0e91..9d06772 100644
+--- a/packages/session-ui/src/tools/tool-result-files.tsx
++++ b/packages/session-ui/src/tools/tool-result-files.tsx
+@@ -1,4 +1,4 @@
+-import { Index, Show } from "solid-js"
++import { createSignal, Index, Show } from "solid-js"
+ import { useI18n } from "@opencode/ui/context/i18n"
+ import { AttachmentCard } from "../message/attachment-card"
+ import { typeLabel } from "../components/message-file"
+@@ -10,6 +10,13 @@ export type ToolResultFile = {
+   mime: string
+   name: string
+   sizeBytes?: number
++  origin?: { sessionId: string; messageId: string; toolId: string }
++}
++
++export type SavedDocumentHost = (file: NonNullable<ToolResultFile["origin"]>, action: "open" | "reveal") => Promise<boolean>
++
++function savedDocumentHost() {
++  return (globalThis as { __HUB_SAVED_DOCUMENT__?: SavedDocumentHost }).__HUB_SAVED_DOCUMENT__
+ }
+ 
+ const downloadName = /^[A-Za-z0-9][A-Za-z0-9_-]{0,94}\.(docx|xlsx)$/
+@@ -21,7 +28,11 @@ const mimeFor = (name: string) =>
+       : undefined
+ 
+ /** Document files a HUB document creation tool declares in its structured output. */
+-export function toolResultFiles(tool: string, output: string | undefined): ToolResultFile[] {
++export function toolResultFiles(
++  tool: string,
++  output: string | undefined,
++  origin?: ToolResultFile["origin"],
++): ToolResultFile[] {
+   if ((tool !== "docs_create_docx" && tool !== "docs_create_xlsx") || !output) return []
+ 
+   try {
+@@ -50,6 +61,7 @@ export function toolResultFiles(tool: string, output: string | undefined): ToolR
+         mime: candidate.mime,
+         name: candidate.name,
+         ...(candidate.sizeBytes === undefined ? {} : { sizeBytes: candidate.sizeBytes }),
++        origin,
+       },
+     ]
+   } catch {
+@@ -72,22 +84,58 @@ export function ToolResultFiles(props: { files: readonly ToolResultFile[]; onCon
+       <div data-component="tool-result-files" data-focus-scope>
+         <Index each={props.files}>
+           {(file) => (
+-            <a
+-              data-slot="tool-result-file-link"
+-              href={file().uri}
+-              aria-label={file().name}
+-              onClick={() => props.onContentRendered?.()}
+-            >
+-              <AttachmentCard title={file().name} hover={file().name}>
+-                <span data-slot="attachment-card-label">
+-                  {typeLabel(file().name, file().mime, i18n.t("ui.common.file"))}
+-                  <Show when={file().sizeBytes}>{(size) => ` · ${formatSize(size())}`}</Show>
+-                </span>
+-              </AttachmentCard>
+-            </a>
++            <div>
++              <a
++                data-slot="tool-result-file-link"
++                href={file().uri}
++                aria-label={file().name}
++                onClick={() => props.onContentRendered?.()}
++              >
++                <AttachmentCard title={file().name} hover={file().name}>
++                  <span data-slot="attachment-card-label">
++                    {typeLabel(file().name, file().mime, i18n.t("ui.common.file"))}
++                    <Show when={file().sizeBytes}>{(size) => ` · ${formatSize(size())}`}</Show>
++                  </span>
++                </AttachmentCard>
++              </a>
++              <Show when={savedDocumentHost() && file().origin} keyed>
++                {(origin) => <SavedDocumentActions origin={origin} />}
++              </Show>
++            </div>
+           )}
+         </Index>
+       </div>
+     </Show>
+   )
+ }
++
++function SavedDocumentActions(props: { origin: NonNullable<ToolResultFile["origin"]> }) {
++  const [busy, setBusy] = createSignal(false)
++  const [failed, setFailed] = createSignal(false)
++  const ru = globalThis.navigator?.language.startsWith("ru")
++  const invoke = async (action: "open" | "reveal") => {
++    if (busy()) return
++    setBusy(true)
++    setFailed(false)
++    try {
++      setFailed(!(await savedDocumentHost()?.(props.origin, action)))
++    } catch {
++      setFailed(true)
++    } finally {
++      setBusy(false)
++    }
++  }
++  return (
++    <div data-slot="tool-result-file-actions">
++      <button type="button" disabled={busy()} onClick={() => void invoke("open")}>
++        {ru ? "Открыть файл" : "Open file"}
++      </button>
++      <button type="button" disabled={busy()} onClick={() => void invoke("reveal")}>
++        {ru ? "Показать в папке" : "Show in folder"}
++      </button>
++      <div role="status">
++        {failed() ? (ru ? "Локальная копия недоступна. Скачайте файл с карточки." : "No local copy available. Download the file from its card.") : ""}
++      </div>
++    </div>
++  )
++}
