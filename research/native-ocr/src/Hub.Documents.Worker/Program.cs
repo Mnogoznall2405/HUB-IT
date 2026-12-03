@@ -113,12 +113,19 @@ internal static class Program
         _ => throw new ArgumentException($"unknown --recognizer '{name}' (expected v5|v6tiny|v6medium)"),
     };
 
+    private static string _wordlistsPath = "";
+
     private static LiteOcrEngine CreateVerifiedLiteEngine(WorkerIntegrity integrity, string modelsDir, int threads, int maxSide, string recognizer = "")
     {
         integrity.Ensure(ModelIntegrity.KindLiteOnnx);
         var (modelFile, keysFile) = ResolveRecognizer(recognizer);
         // worker-owned wordlist loading happens explicitly after dictionary verification;
         // the library's implicit ../../wordlists fallback must not bypass the manifest
+if (LiteOcrEngine.RespacerInstance == null && _wordlistsPath.Length > 0 && Directory.Exists(_wordlistsPath))
+        {
+            integrity.Ensure(ModelIntegrity.KindDictionary);
+            LiteOcrEngine.RespacerInstance = new WordRespacer(_wordlistsPath);
+        }
         return new LiteOcrEngine(modelsDir, threads, maxSide, loadImplicitWordlists: false, modelFile, keysFile);
     }
 
@@ -210,11 +217,11 @@ internal static class Program
             }
             var integrity = new WorkerIntegrity(manifest, models, wordlists, structureModels, tessdata, tessdataBest);
 
-            if (wordlists.Length > 0 && Directory.Exists(wordlists) && LiteOcrEngine.RespacerInstance == null)
-            {
-                integrity.Ensure(ModelIntegrity.KindDictionary);
-                LiteOcrEngine.RespacerInstance = new WordRespacer(wordlists);
-            }
+            // dictionary construction is lazy (P2): the path is stored, actual loading
+            // happens inside CreateVerifiedLiteEngine on first OCR use — pure
+            // electronic-text PDFs never pay the load+verify cost. Integrity
+            // verification still precedes first use, preserving the security chain.
+            _wordlistsPath = wordlists;
 
             Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(outPath))!);
 
@@ -610,7 +617,7 @@ internal static class Program
             image = Path.GetFileName(imagePath),
             detectionFailed = transform.DetectionFailed,
             detectionEscalated = transform.DetectionEscalated,
-            diag = transform.TimingEntries == null ? null : new { illum = transform.IlluminationUnevenness, noise = transform.NoiseRatio, baseRects = transform.BaseRectCount, hiRects = transform.EscalationRectCount, baseChars = transform.BaseChars, hiChars = transform.EscalationChars, baseCpl = transform.BaseCharsPerLine, escOutcome = transform.EscalationOutcome },
+            diag = transform.TimingEntries == null ? null : new { illum = transform.IlluminationUnevenness, noise = transform.NoiseRatio, baseRects = transform.BaseRectCount, hiRects = transform.EscalationRectCount, baseChars = transform.BaseChars, hiChars = transform.EscalationChars, baseCpl = transform.BaseCharsPerLine, escOutcome = transform.EscalationOutcome, bands = transform.DensityBands, bandH = transform.DensityBandHeight, ink = transform.DensityInkRatio, bandsK = transform.DensityBandsPerKpx },
             timing = transform.TimingEntries == null ? null : transform.TimingEntries.Select(e => new { stage = e.Stage, ms = e.Ms, cpuMs = e.CpuMs, allocKb = e.AllocKb, ioReadKb = e.IoReadKb, ioWriteKb = e.IoWriteKb, privateMb = e.PrivateMb, workingSetMb = e.WorkingSetMb, gc0 = e.Gc0, gc1 = e.Gc1, gc2 = e.Gc2 }).ToArray(),
             orientationDegrees = transform.OrientationDegrees,
             skewDegrees = transform.SkewDegrees,

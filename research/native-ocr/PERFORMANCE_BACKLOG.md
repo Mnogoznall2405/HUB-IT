@@ -34,18 +34,26 @@ Evidence-based backlog. Every entry: hypothesis → evidence → change → verd
 | 3 | cap 2560→3840/6400 recognition width | NEGATIVE (previous phase) — ~0.002 CER noise, +10-15% time | cap-sweep.json |
 
 ## Active experiment
-- exp-single960: single-pass detection @960 vs two-pass 480→1280 adaptive. If quality matches, eliminates base pass (150ms) + re-resize+re-inference overhead universally. RUNNING.
+- exp-refined-full: refined escalation trigger validation on all 145 pages (P0 gate) +
+  density-predictor feature collection (P1) in one machine run. RUNNING.
 
 ## Prioritized attack queue (evidence-ranked)
 
 ### A. Cold start ~1.65s/146MB per worker invocation — TOP COST CENTER
-Facts: worker spawned per-invocation (WorkersPerSession=2 in broker), per-image jobs pay full cost. Breakdown needed: .NET runtime spawn / SHA256 verification / ONNX session creation / wordlist load / integrity chain. Ideas: ORT-format precompiled models (skip graph optimization at load), lazy wordlist, session reuse within document (already), investigate worker reuse across invocations WITHOUT weakening isolation. NOT STARTED — needs instrumentation of Program.cs stages.
+Facts: worker spawned per-invocation (WorkersPerSession=2 in broker), per-image jobs pay full cost. Breakdown needed: .NET runtime spawn / SHA256 verification / ONNX session creation / wordlist load / integrity chain. RESOLVED IN LARGE PART (V2 phase): breakdown measured — ONNX init ~0.8s, wordlist parse
+0.55s, corrupt-input eagerly built engine. Binary wordlist (commit 97c01fb6a) cut cold
+start 1.55-1.61s/146MB -> 1.22s/99MB; early input validation rejects corrupt input in ms.
+R2R rejected with evidence (zero effect). Remaining: residual ONNX init cost, lazy
+dictionary for electronic PDFs (~25ms+verify — LOW priority post-binary), worker reuse.
 
 ### B. Two-pass detection structure — single960 VERDICT: promising, blocked on escalation trigger (P3 ACTIVE — robust quality signals in design)
-exp-single960 145/145: macroCER 0.1491 vs two-pass 0.1476 — quality parity EXCEPT escalation-rescued pages (0100: 0.21 vs 0.87, 0107: 0.15 vs 0.55). Mechanism: escalation trigger (chars-per-line < 12) was tuned on base-768 fragmentation; at single-960 detection geometry changes (0107: 261 lines no-trigger; 0100: 20 lines no-trigger) so rescue never fires. NEXT STEP DESIGN: single-pass 960 + coverage/quality-based escalation trigger (not fragmentation) — potentially ~700ms/page universal saving. NOT implemented: needs matrix iteration budget.
+exp-single960 145/145: macroCER 0.1491 vs two-pass 0.1476 — quality parity EXCEPT escalation-rescued pages (0100: 0.21 vs 0.87, 0107: 0.15 vs 0.55). Mechanism: escalation trigger (chars-per-line < 12) was tuned on base-768 fragmentation; at single-960 detection geometry changes (0107: 261 lines no-trigger; 0100: 20 lines no-trigger) so rescue never fires. IMPLEMENTED AND VALIDATED (commit 51d12779f, see P3 DECISIVE results below):
+single-960 + evidence-escalation macroCER 0.1442 BEATS two-pass 0.1476. Remaining:
+dense-page adaptive-1280 need — density predictor is the follow-up (P1).
 
-### C. Rotation buffer reuse — COMMITTED 8b85635d7, 160/160 green
-binSrc rotates into dead original srcPooled backing: peak 4→3 full-page buffers, eliminates 32MiB rent + LOH churn per rotated page. Zero-copy cost. Tests running.
+### C. Rotation buffer reuse — COMMITTED 8b85635d7, 161/161 green, DONE
+binSrc rotates into dead original srcPooled backing: peak 4→3 full-page buffers,
+eliminates 32MiB rent + LOH churn per rotated page. Zero-copy cost. Validated.
 
 ### D. Recognition inference 50ms CPU/line
 Facts: intra-op=1, rowpar=3, no oversubscription on target. Options: shape buckets already exist; INT8 quantization — REQUIRES full quality matrix validation; batch inference of lines (architectural, risky). Deferred — needs quality gate infrastructure per experiment.

@@ -326,4 +326,83 @@ public static class ImagePreprocessing
         for (int i = 0; i < 256; i++) m[i] = (byte)i;
         return m;
     }
+
+    // Cheap pre-detection density estimation (P1 density predictor). Runs on a strided
+    // grid (~1/36 pixels) BEFORE any ONNX detection — cost is a single pass over a small
+    // array. Outputs line-band structure from horizontal projection profiles plus an
+    // ink-ratio, enabling offline evaluation of resolution-routing strategies without
+    // paying detection cost for the measurement itself.
+    public struct DensityFeatures
+    {
+        public int BandCount;          // text-line-like bands in horizontal projection
+        public double MedianBandHeight; // median band thickness in grid rows (line pitch proxy)
+        public double InkRatio;         // fraction of dark pixels on the grid
+        public int GridW, GridH;        // grid dimensions for normalization
+        public double BandsPerKpx;      // bands normalized per 1000px of page height
+    }
+
+    public static DensityFeatures EstimateDensity(byte[] bgr, int w, int h)
+    {
+        var f = new DensityFeatures();
+        int step = 6;
+        int gw = (w + step - 1) / step;
+        int gh = (h + step - 1) / step;
+        f.GridW = gw; f.GridH = gh;
+        if (gw < 8 || gh < 8) return f;
+        var lum = new byte[gw * gh];
+        double sum = 0, sum2 = 0;
+        for (int gy = 0; gy < gh; gy++)
+        for (int gx = 0; gx < gw; gx++)
+        {
+            int si = ((gy * step) * w + gx * step) * 3;
+            byte l = (byte)((bgr[si] * 114 + bgr[si + 1] * 587 + bgr[si + 2] * 299) / 1000);
+            lum[gy * gw + gx] = l;
+            sum += l; sum2 += l * l;
+        }
+        int n = gw * gh;
+        double mean = sum / n;
+        double std = Math.Sqrt(Math.Max(1, sum2 / n - mean * mean));
+        // ink threshold: significantly darker than the local mean — robust to illumination
+        double thr = mean - Math.Max(20, std * 0.7);
+        // horizontal projection: ink pixels per row
+        var rows = new int[gh];
+        int ink = 0;
+        for (int gy = 0; gy < gh; gy++)
+        for (int gx = 0; gx < gw; gx++)
+            if (lum[gy * gw + gx] < thr) { rows[gy]++; ink++; }
+        f.InkRatio = (double)ink / n;
+        // a row belongs to a text band if it carries meaningful ink (>= 0.5% of row width)
+        int rowThr = Math.Max(1, gw / 200);
+        // band detection with small gap tolerance (1 empty grid row inside a line)
+        var heights = new List<int>();
+        int cur = 0, gap = 0;
+        for (int gy = 0; gy < gh; gy++)
+        {
+            if (rows[gy] >= rowThr) { cur++; gap = 0; }
+            else
+            {
+                gap++;
+                if (gap > 1)
+                {
+                    if (cur >= 1) heights.Add(cur);
+                    cur = 0; gap = 0;
+                }
+            }
+        }
+        if (cur >= 1) heights.Add(cur);
+        // merge micro-bands: a true text line at grid step 6 is usually 2-6 rows thick;
+        // isolated single-row bands are often noise unless dense tables — keep all and
+        // let offline analysis decide; record count and median height
+        f.BandCount = heights.Count;
+        if (heights.Count > 0)
+        {
+            heights.Sort();
+            f.MedianBandHeight = heights.Count % 2 == 1
+                ? heights[heights.Count / 2]
+                : (heights[heights.Count / 2 - 1] + heights[heights.Count / 2]) / 2.0;
+        }
+        f.BandsPerKpx = h > 0 ? f.BandCount * 1000.0 / h : 0;
+        return f;
+    }
 }
+

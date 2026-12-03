@@ -34,6 +34,10 @@ public sealed class OcrPageTransform
     public int BaseChars { get; set; }
     public int EscalationChars { get; set; }
     public double BaseCharsPerLine { get; set; }
+    public int DensityBands { get; set; }
+    public double DensityBandHeight { get; set; }
+    public double DensityInkRatio { get; set; }
+    public double DensityBandsPerKpx { get; set; }
     public string? EscalationOutcome { get; set; }  // not-triggered / count-gated / rejected-chars / accepted / disabled
     public List<StageTiming.Entry>? TimingEntries { get; set; }  // fragmentation-escalation cascade rescued this page at 1920 — output is a recovery, quality may differ  // zero rects after retry on an ink-bearing page — explicit failure, not silent success
     public double OrientationDegrees { get; set; }  // RotateFlip winner: 0/90/180/270
@@ -192,6 +196,10 @@ public sealed class LiteOcrEngine : IDisposable
         transform.EscalationChars = _diagHiChars;
         transform.BaseCharsPerLine = _diagBaseCpl;
         transform.EscalationOutcome = _diagEscOutcome;
+        transform.DensityBands = _diagBands;
+        transform.DensityBandHeight = _diagBandH;
+        transform.DensityInkRatio = _diagInk;
+        transform.DensityBandsPerKpx = _diagBandsK;
         transform.TimingEntries = Timing?.Entries;
         pageTransform = transform;
         return bestLines;
@@ -328,6 +336,8 @@ public sealed class LiteOcrEngine : IDisposable
     string _diagEscOutcome = "not-triggered";
     int _diagBaseRects, _diagHiRects, _diagBaseChars, _diagHiChars;
     double _diagBaseCpl, _diagIllum, _diagNoise;
+    int _diagBands;
+    double _diagBandH, _diagInk, _diagBandsK;
 
     private List<OcrLineRecord> RecognizeCore(Bitmap bmp0, RotateFlipType rotation, out double validity, out double appliedSkew, out bool detectionFailed, out bool detectionEscalated)
     {
@@ -368,6 +378,8 @@ public sealed class LiteOcrEngine : IDisposable
         Timing?.Mark("pre-detect-skew");
         var qf = ImagePreprocessing.MeasureFeatures(src, srcW, srcH);
         _diagIllum = qf.IlluminationUnevenness; _diagNoise = qf.NoiseRatio;
+        var df = ImagePreprocessing.EstimateDensity(src, srcW, srcH);
+        _diagBands = df.BandCount; _diagBandH = df.MedianBandHeight; _diagInk = df.InkRatio; _diagBandsK = df.BandsPerKpx;
         byte[] binSrc = null;
         if (qf.IlluminationUnevenness > 0.09 && qf.NoiseRatio > 0.08)
             binSrc = ImagePreprocessing.BinarizeSauvola(src, srcW, srcH);

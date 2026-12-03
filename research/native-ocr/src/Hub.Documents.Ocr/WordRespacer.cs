@@ -66,8 +66,24 @@ public sealed class WordRespacer
         var costs = new double[wordCount];
         for (int i = 0; i < wordCount; i++)
         {
-            long count = BitConverter.ToInt64(data, (int)entriesOff + i * 20 + 12);
+            int entryOff = (int)entriesOff + i * 20;
+            long count = BitConverter.ToInt64(data, entryOff + 12);
+            // defense-in-depth boundary validation (P2): the SHA256 chain verifies the
+            // artifact as-built, these checks reject structurally corrupt files regardless
+            // of origin — one pass at load, hot-path lookups stay unchecked.
+            if (count <= 0)
+                throw new InvalidDataException($"wordlist.bin: entry {i} non-positive count");
+            uint charByteOffset = BitConverter.ToUInt32(data, entryOff + 4);
+            uint charLen = BitConverter.ToUInt16(data, entryOff + 8);
+            if ((long)charByteOffset + (long)charLen * 2 > charsBytes)
+                throw new InvalidDataException($"wordlist.bin: entry {i} char range exceeds chars region");
             costs[i] = -Math.Log((double)count / total);
+        }
+        for (int b = 0; b < tableSize; b++)
+        {
+            int ei = BitConverter.ToInt32(data, (int)bucketsOff + b * 4);
+            if (ei < -1 || ei >= wordCount)
+                throw new InvalidDataException($"wordlist.bin: bucket {b} index out of range");
         }
         _binData = data;
         _binCosts = costs;
