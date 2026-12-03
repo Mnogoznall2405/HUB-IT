@@ -72,3 +72,14 @@
 ## Почему сейчас не включаем
 
 OpenCode GUI пока не имеет подтверждённого серверного механизма user gesture для MCP ACT. Подключение draft tools без такого жеста либо бесполезно (draft нельзя подтвердить), либо опасно (если confirmation можно вызвать тем же model-controlled каналом). Поэтому в этой ветке ACT остаётся выключенным.
+
+## Независимая проверка реализуемости (post-baseline)
+
+Серверный draft/confirm lifecycle уже реализован и должен переиспользоваться: frozen payload, owner/session checks, CAS `pending -> executing`, expiry/cancel/restart recovery, RBAC re-check и mail idempotency ledger. Но включать даже draft-only ACT через MCP сейчас нельзя по четырём блокерам:
+
+1. **Нет conversation surface.** `AppAiPendingAction` требует реальные `conversation_id/run_id`; синтетический MCP conversation создал бы невидимую пользователю orphan-карточку. Нужен surface service, создающий/переиспользующий реальный main-assistant conversation и portal-visible message.
+2. **Communication intent нельзя доверять MCP arguments.** Mail/chat draft policy строится из серверного trigger text пользователя. Поэтому mail send/reply и chat message drafts исключаются до появления доверенного intent канала вне model-controlled arguments.
+3. **Создание draft неидемпотентно.** CAS покрывает confirm/execution, но не создание `pending_action`; повтор после timeout может создать две одинаковые карточки. Нужен server-computed `dedupe_key` + unique constraint/миграция или эквивалентный механизм.
+4. **`status/location` inventory draft tools сейчас создают неисполняемые карточки** из-за обхода стандартного `create_pending_action`/executor path; их нельзя включать до отдельного исправления.
+
+Минимальная безопасная фаза 1, если будет отдельно одобрена: feature flag `MCP_ACT_DRAFT_ENABLED=false` по умолчанию; только non-communication drafts; portal-only confirm; никакого MCP `confirm`; минимизированный preview без полного body; structured audit create/confirm/cancel/expire; отдельный allowlist `MCP_ACT_DRAFT_TOOL_IDS`. Фаза 2 для Desktop/OpenCode начинается только после proof-of-user-gesture design.
