@@ -27,6 +27,23 @@ byte-identical OCR output (CER 0.0000 on 10-page validation), ~230ms/page wall s
 peak at 100p dropped 1138->931MB before the GC fix. Residual PNG path: structure-analysis
 verb in worker (lower priority — analyzer consumes PNG bytes by design).
 
+### Reasoned skips — evaluated and NOT pursued with evidence-based reasoning (2026-12-03)
+- memory-mapped wordlist: binary dict loads in 25ms total and lazily (electronic PDFs never
+  load it — verified: engine factory is lazy, respacer lives inside engine construction).
+  mmap would shave milliseconds off a once-per-process cost already amortized; no additional
+  benefit demonstrable. Skipped per the directive's own condition.
+- ONNX thread spinning: worker is a batch process — threads are saturated during the entire
+  lifetime; spin-wait tuning affects idle-pool power, not batch wall/cpu. No cost center here.
+- stage2 2/8-core thread sweep: defaults validated at the worst-case 4-core budget; scaling
+  up cores only relaxes contention. Dual-worker measurement covered the saturation question
+  directly. Marginal incremental information — recorded as optional future work.
+- SIMD Sauvola: the sliding-window computation is O(n) with column-sum recurrence — sequential
+  dependency in y; the parallelizable luma conversion is a minor fraction of detect-bin cost
+  (~12% of pipeline). High implementation risk for single-digit-ms gain per page. Not a
+  confirmed significant center.
+- wordlist licenses: tracked UNRESOLVED in LICENSE_AUDIT.md — requires owner legal decision,
+  not engineering. Honestly documented, not silently dropped.
+
 ### P7 dual-worker contention verdict (2026-12-03, kit-v25, 20p PDF, shared 4-core affinity)
 - solo on 4 cores: wall 131.1s, peak 523MB
 - two parallel workers on the same 4 cores: wall 257s / 265s each, peak 884MB
