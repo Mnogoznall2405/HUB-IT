@@ -1,0 +1,14 @@
+---
+name: HUB Template Filling
+description: Discover and fill DOCX, XLSX, and PPTX templates while preserving formatting, formulas, headers, footers, images, and unbound content.
+---
+
+# HUB Template Filling
+
+Always call `inspect_template` before `fill_template`. Use only confirmed slots for scalar values. Repeating rows are candidates inferred from `{{Field}}` conventions and are not confirmed merely because the model guessed their meaning; verify table path and row index from inspection.
+
+Never invent names, positions, dates, document numbers, amounts, approvals, or legal facts. If required values are missing, ask the user or leave an explicit placeholder according to the requested missing-value behavior.
+
+Use `fill_template` rather than rewriting the document. It preserves the source template and produces one new artifact below `output/`. Word scalar slots are content controls or bookmarks; PowerPoint scalar slots are unique shape names; repeating Word tables use typed row records. Excel coordinates can be addressed through typed workbook plans when template slots are unavailable.
+
+Validate and, when useful, read the generated artifact. Report unresolved placeholders, ambiguous slots, unsupported media/chart cases, and the output path. The original template must remain byte-identical.

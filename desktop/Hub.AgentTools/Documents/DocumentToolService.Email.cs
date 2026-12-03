@@ -1,0 +1,276 @@
+using System.Text;
+using System.Text.RegularExpressions;
+using Hub.AgentTools.Workspace;
+using MimeKit;
+
+namespace Hub.AgentTools.Documents;
+
+public sealed partial class DocumentToolService
+{
+    private const int MaxEmailBodyCharacters = 100_000;
+    private const int MaxEmailRecipients = 100;
+    private const int MaxEmailAttachments = 10;
+    private const long MaxEmailAttachmentBytesTotal = 16L * 1024 * 1024;
+    private static readonly Regex PlaceholderNamePattern = new("^[A-Za-zА-Яа-я0-9_. -]{1,80}$", RegexOptions.Compiled | RegexOptions.CultureInvariant);
+    private static readonly IReadOnlySet<string> EmlOutputExtensions = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { ".eml" };
+    private static readonly IReadOnlySet<string> AllowedEmailAttachmentExtensions = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+    {
+        ".docx", ".xlsx", ".pptx", ".pdf", ".txt", ".csv", ".tsv",
+    };
+
+    public Task<EmailReadResult> ReadEmailAsync(string path, CancellationToken cancellationToken = default)
+    {
+        return RunExclusiveAsync(() => ReadEmailCoreAsync(path, cancellationToken), cancellationToken);
+    }
+
+    private async Task<EmailReadResult> ReadEmailCoreAsync(string path, CancellationToken cancellationToken)
+    {
+        var payload = await LoadDocumentAsync(path, cancellationToken);
+        if (!payload.Extension.Equals(".eml", StringComparison.OrdinalIgnoreCase))
+        {
+            throw new DocumentToolException("read_eml expects an .eml input.");
+        }
+
+        try
+        {
+            using var stream = payload.OpenBytes();
+            var message = MimeMessage.Load(stream);
+            var warnings = new List<string>();
+            var truncated = false;
+            var text = LimitEmailText(message.TextBody ?? string.Empty, ref truncated);
+            var html = LimitEmailText(message.HtmlBody ?? string.Empty, ref truncated);
+            if (truncated)
+            {
+                warnings.Add($"email body truncated to {MaxEmailBodyCharacters} characters per representation.");
+            }
+
+            var attachments = message.Attachments.OfType<MimePart>().Take(MaxEmailAttachments).Select(part => new EmailAttachmentInfo(
+                SanitizeEmailHeaderText(part.FileName ?? "attachment", 200),
+                part.ContentType?.MimeType ?? "application/octet-stream",
+                GetAttachmentSize(part))).ToArray();
+            if (message.Attachments.Count() > MaxEmailAttachments)
+            {
+                warnings.Add($"attachment metadata truncated to {MaxEmailAttachments} entries; attachments are never extracted by read_eml.");
+            }
+
+            return new EmailReadResult(
+                payload.RelativePath,
+                SanitizeEmailHeaderText(message.Subject ?? string.Empty, 500),
+                message.From.Mailboxes.FirstOrDefault()?.Address ?? string.Empty,
+                message.To.Mailboxes.Select(mailbox => mailbox.Address).Take(MaxEmailRecipients).ToArray(),
+                message.Cc.Mailboxes.Select(mailbox => mailbox.Address).Take(MaxEmailRecipients).ToArray(),
+                message.Date.UtcDateTime == default ? null : message.Date.UtcDateTime.ToString("O"),
+                text,
+                html,
+                attachments,
+                truncated,
+                payload.SizeBytes,
+                payload.Sha256,
+                warnings);
+        }
+        catch (Exception exception) when (exception is not DocumentToolException and not WorkspaceAccessException and not OperationCanceledException)
+        {
+            throw new DocumentToolException("EML could not be parsed as a bounded MIME message.", exception);
+        }
+    }
+
+    public Task<CreateArtifactResult> CreateEmailAsync(
+        string path,
+        string subject,
+        string from,
+        IReadOnlyList<string> to,
+        string? textBody = null,
+        string? htmlBody = null,
+        IReadOnlyList<string>? cc = null,
+        IReadOnlyList<string>? attachmentPaths = null,
+        string? templatePath = null,
+        IReadOnlyList<EmailTemplateValueInput>? placeholders = null,
+        CancellationToken cancellationToken = default)
+    {
+        return RunExclusiveAsync(() => CreateEmailCoreAsync(path, subject, from, to, textBody, htmlBody, cc, attachmentPaths, templatePath, placeholders, cancellationToken), cancellationToken);
+    }
+
+    private async Task<CreateArtifactResult> CreateEmailCoreAsync(
+        string path,
+        string subject,
+        string from,
+        IReadOnlyList<string> to,
+        string? textBody,
+        string? htmlBody,
+        IReadOnlyList<string>? cc,
+        IReadOnlyList<string>? attachmentPaths,
+        string? templatePath,
+        IReadOnlyList<EmailTemplateValueInput>? placeholders,
+        CancellationToken cancellationToken)
+    {
+        ValidateGeneratedText(subject, 500, nameof(subject), allowEmpty: false);
+        if (to.Count is 0 or > MaxEmailRecipients || (cc?.Count ?? 0) > MaxEmailRecipients)
+        {
+            throw new DocumentToolException($"Recipient lists are limited to 1..{MaxEmailRecipients} addresses.");
+        }
+
+        if (!string.IsNullOrWhiteSpace(templatePath))
+        {
+            var template = await ReadEmailCoreAsync(templatePath, cancellationToken);
+            subject = string.IsNullOrWhiteSpace(subject) ? template.Subject : subject;
+            textBody ??= template.TextBody;
+            htmlBody ??= template.HtmlBody;
+        }
+
+        textBody ??= string.Empty;
+        ValidateGeneratedText(textBody, MaxEmailBodyCharacters, nameof(textBody), allowEmpty: true);
+        if (htmlBody is not null)
+        {
+            ValidateGeneratedText(htmlBody, MaxEmailBodyCharacters, nameof(htmlBody), allowEmpty: true);
+        }
+
+        var values = ValidatePlaceholders(placeholders);
+        subject = ApplyEmailPlaceholders(subject, values);
+        textBody = ApplyEmailPlaceholders(textBody, values);
+        htmlBody = htmlBody is null ? null : ApplyEmailPlaceholders(htmlBody, values);
+
+        var message = new MimeMessage();
+        message.From.Add(ParseMailbox(from, nameof(from)));
+        foreach (var address in to)
+        {
+            message.To.Add(ParseMailbox(address, nameof(to)));
+        }
+
+        foreach (var address in cc ?? [])
+        {
+            message.Cc.Add(ParseMailbox(address, nameof(cc)));
+        }
+
+        message.Subject = subject;
+        message.Date = DateTimeOffset.UtcNow;
+        var body = new BodyBuilder
+        {
+            TextBody = textBody,
+            HtmlBody = htmlBody,
+        };
+
+        var totalAttachmentBytes = 0L;
+        foreach (var attachmentPath in attachmentPaths ?? [])
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if ((attachmentPaths?.Count ?? 0) > MaxEmailAttachments)
+            {
+                throw new DocumentToolException($"EML attachments are limited to {MaxEmailAttachments} files.");
+            }
+
+            var attachment = await LoadDocumentAsync(attachmentPath, cancellationToken);
+            if (!AllowedEmailAttachmentExtensions.Contains(attachment.Extension))
+            {
+                throw new DocumentToolException($"Attachment type '{attachment.Extension}' is not allowed in locally generated EML files.");
+            }
+
+            totalAttachmentBytes += attachment.SizeBytes;
+            if (totalAttachmentBytes > MaxEmailAttachmentBytesTotal)
+            {
+                throw new DocumentToolException("EML attachments are limited to 16 MiB total.");
+            }
+
+            var validation = await ValidateArtifactCoreAsync(attachmentPath, deep: true, cancellationToken);
+            if (!validation.Valid)
+            {
+                throw new DocumentToolException($"Attachment '{attachmentPath}' is not a validated document artifact.");
+            }
+
+            body.Attachments.Add(Path.GetFileName(attachmentPath), attachment.Bytes, ContentTypeForEmailAttachment(attachment.Extension));
+        }
+
+        message.Body = body.ToMessageBody();
+        using var stream = new MemoryStream();
+        message.WriteTo(stream);
+        var output = await _workspace.WriteNewFileAsync(path, EmlOutputExtensions, stream.ToArray(), cancellationToken);
+        return await ValidateCreatedArtifactAsync(output.RelativePath, cancellationToken);
+    }
+
+    private static MailboxAddress ParseMailbox(string value, string field)
+    {
+        ValidateGeneratedText(value, 320, field, allowEmpty: false);
+        if (!MailboxAddress.TryParse(value, out var address))
+        {
+            throw new DocumentToolException($"{field} contains an invalid email address.");
+        }
+
+        return address;
+    }
+
+    private static IReadOnlyDictionary<string, string> ValidatePlaceholders(IReadOnlyList<EmailTemplateValueInput>? placeholders)
+    {
+        var result = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var placeholder in placeholders ?? [])
+        {
+            if (!PlaceholderNamePattern.IsMatch(placeholder.Name))
+            {
+                throw new DocumentToolException("Email placeholder names may contain letters, digits, space, underscore, dot and dash only.");
+            }
+
+            ValidateGeneratedText(placeholder.Value, 10_000, "email placeholder value", allowEmpty: true);
+            result[placeholder.Name] = placeholder.Value;
+        }
+
+        return result;
+    }
+
+    private static string ApplyEmailPlaceholders(string text, IReadOnlyDictionary<string, string> values)
+    {
+        foreach (var (name, value) in values)
+        {
+            text = text.Replace("{{" + name + "}}", value, StringComparison.Ordinal);
+        }
+
+        return text;
+    }
+
+    private static string SanitizeEmailHeaderText(string value, int maximum)
+    {
+        var filtered = new string(value.Where(character => !char.IsControl(character)).Take(maximum).ToArray());
+        return filtered.Trim();
+    }
+
+    private static string LimitEmailText(string value, ref bool truncated)
+    {
+        if (value.Length <= MaxEmailBodyCharacters)
+        {
+            return value;
+        }
+
+        truncated = true;
+        return value[..MaxEmailBodyCharacters];
+    }
+
+    private static long GetAttachmentSize(MimePart part)
+    {
+        try
+        {
+            var stream = part.Content?.Stream;
+            if (stream is null || !stream.CanSeek)
+            {
+                return 0;
+            }
+
+            return stream.Length;
+        }
+        catch (IOException)
+        {
+            return 0;
+        }
+    }
+
+    private static ContentType ContentTypeForEmailAttachment(string extension)
+    {
+        var mime = extension.ToLowerInvariant() switch
+        {
+            ".docx" => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            ".xlsx" => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            ".pptx" => "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+            ".pdf" => "application/pdf",
+            ".csv" => "text/csv",
+            ".tsv" => "text/tab-separated-values",
+            _ => "text/plain",
+        };
+        return ContentType.Parse(mime);
+    }
+}

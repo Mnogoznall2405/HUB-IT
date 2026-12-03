@@ -19,8 +19,8 @@
     {
       "path": "upstream-patches/v2.4.2/0001-add-protocol-v2-pipe-shim.patch",
       "appliesTo": "packages/server/src/pipe-shim.ts",
-      "sha256": "F03940BDD38EE0D53CD6C44A393F310E3F381D4A332825913C1B52F4C54BD31F",
-      "sizeBytes": 49683
+      "sha256": "5180678A05A9389C19BFD47BB0DE89EBE1C91D9710B883C3F1938C7AF2D07760",
+      "sizeBytes": 50038
     },
     {
       "path": "upstream-patches/v2.4.2/0002-restricted-mcp-spawner.patch",
@@ -31,8 +31,8 @@
     {
       "path": "upstream-patches/v2.4.2/0003-hub-document-transfer.patch",
       "appliesTo": "packages/server/src/pipe-shim.ts",
-      "sha256": "DE32FC740B86C3A1034279303A10163FC0019E5E732F8B7DDCE5117B81447109",
-      "sizeBytes": 5770
+      "sha256": "3540655EF46DE2F4DF46C76D4FB5428918D12921E210BB74F1A17B288F2FFB91",
+      "sizeBytes": 5802
     }
   ],
   "pty": {
@@ -52,7 +52,7 @@
   "kit": {
     "kitId": "kit-20261203-074229-556d3e23",
     "hubitSha": "556d3e237f04b3f07db1b13d10650a9272a9dade",
-    "generatedUtc": "2026-12-03T07:47:58.6126770Z",
+    "generatedUtc": "2026-12-03T07:47:58.612677Z",
     "protocols": {
       "frame": 1,
       "pipe": 2

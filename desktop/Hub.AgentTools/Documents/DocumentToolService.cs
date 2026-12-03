@@ -61,7 +61,7 @@ public sealed partial class DocumentToolService
 
     private static readonly IReadOnlySet<string> SupportedExtensions = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
     {
-        ".docx", ".xlsx", ".pdf", ".txt", ".md", ".markdown", ".csv", ".tsv", ".log", ".json", ".xml", ".yaml", ".yml",
+        ".docx", ".xlsx", ".pptx", ".pdf", ".eml", ".txt", ".md", ".markdown", ".csv", ".tsv", ".log", ".json", ".xml", ".yaml", ".yml",
     };
 
     private static readonly IReadOnlySet<string> DocxOutputExtensions = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
@@ -369,7 +369,7 @@ public sealed partial class DocumentToolService
         try
         {
             using var stream = payload.OpenBytes();
-            if (payload.Extension is not (".docx" or ".xlsx" or ".pdf"))
+            if (payload.Extension is not (".docx" or ".xlsx" or ".pptx" or ".pdf"))
             {
                 _ = DecodeText(stream, MaxExtractionCharacters, cancellationToken);
                 reopenedOk = deep;
@@ -393,6 +393,10 @@ public sealed partial class DocumentToolService
                         break;
                     case ".xlsx":
                         ValidateSpreadsheet(stream, errors, cancellationToken);
+                        reopenedOk = true;
+                        break;
+                    case ".pptx":
+                        ValidatePresentation(stream, errors, cancellationToken);
                         reopenedOk = true;
                         break;
                 }
@@ -451,22 +455,30 @@ public sealed partial class DocumentToolService
         }
 
         var name = path[prefix.Length..];
-        if (name.Length is <= 5 or > 100 || !char.IsAsciiLetterOrDigit(name[0]))
+        if (name.Length is <= 4 or > 100 || !char.IsAsciiLetterOrDigit(name[0]))
         {
             return null;
         }
 
-        var mime = name.EndsWith(".docx", StringComparison.Ordinal)
-            ? "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
-            : name.EndsWith(".xlsx", StringComparison.Ordinal)
-                ? "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-                : null;
+        var extension = Path.GetExtension(name);
+        var mime = extension switch
+        {
+            ".docx" => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            ".xlsx" => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            ".pptx" => "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+            ".pdf" => "application/pdf",
+            ".txt" => "text/plain; charset=utf-8",
+            ".csv" => "text/csv; charset=utf-8",
+            ".tsv" => "text/tab-separated-values; charset=utf-8",
+            ".eml" => "message/rfc822",
+            _ => null,
+        };
         if (mime is null)
         {
             return null;
         }
 
-        var stem = name[..^5];
+        var stem = name[..^extension.Length];
         if (stem.Length == 0 || stem.Any(ch => !char.IsAsciiLetterOrDigit(ch) && ch is not ('-' or '_')))
         {
             return null;
@@ -1179,14 +1191,8 @@ public sealed partial class DocumentToolService
         var rowsTotal = 0;
         var truncated = false;
 
-        foreach (var block in body.ChildElements)
+        void AppendBlock(DocumentFormat.OpenXml.OpenXmlElement block)
         {
-            cancellationToken.ThrowIfCancellationRequested();
-            if (builder.Truncated || truncated)
-            {
-                break;
-            }
-
             if (block is DocumentFormat.OpenXml.Wordprocessing.Paragraph paragraph)
             {
                 var text = string.Concat(paragraph.Descendants<WordprocessingText>().Select(node => node.Text));
@@ -1194,14 +1200,17 @@ public sealed partial class DocumentToolService
                 {
                     builder.AppendLine(text.TrimEnd());
                 }
+
+                return;
             }
-            else if (block is WordprocessingTable table)
+
+            if (block is WordprocessingTable table)
             {
                 if (tablesCount >= MaxExtractedTables)
                 {
                     truncated = true;
                     warnings.Add($"extraction_truncated: DOCX table scan limited to {MaxExtractedTables} tables.");
-                    break;
+                    return;
                 }
 
                 tablesCount++;
@@ -1226,7 +1235,31 @@ public sealed partial class DocumentToolService
                     rowsTotal++;
                     builder.AppendLine(string.Join('\t', cells));
                 }
+
+                return;
             }
+
+            foreach (var child in block.ChildElements)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (builder.Truncated || truncated)
+                {
+                    break;
+                }
+
+                AppendBlock(child);
+            }
+        }
+
+        foreach (var block in body.ChildElements)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (builder.Truncated || truncated)
+            {
+                break;
+            }
+
+            AppendBlock(block);
         }
 
         if (rowsTotal >= MaxTableRowsTotal)
@@ -2137,6 +2170,19 @@ public sealed partial class DocumentToolService
         if (!workbookPart.WorksheetParts.Any())
         {
             throw new DocumentToolException("XLSX workbook has no worksheets.");
+        }
+
+        AddOpenXmlValidationErrors(document, errors, cancellationToken);
+    }
+
+    private static void ValidatePresentation(Stream stream, List<ArtifactValidationError> errors, CancellationToken cancellationToken)
+    {
+        ValidateOpenXmlBudget(stream);
+        using var document = PresentationDocument.Open(stream, isEditable: false, openSettings: CreateOpenXmlOpenSettings());
+        var presentationPart = document.PresentationPart ?? throw new DocumentToolException("PPTX presentation has no presentation part.");
+        if (!presentationPart.SlideParts.Any())
+        {
+            throw new DocumentToolException("PPTX presentation has no slides.");
         }
 
         AddOpenXmlValidationErrors(document, errors, cancellationToken);

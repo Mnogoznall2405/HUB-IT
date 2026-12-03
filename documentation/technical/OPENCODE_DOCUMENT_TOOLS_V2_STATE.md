@@ -1,0 +1,72 @@
+# OpenCode Document Tools V2 — состояние разработки
+
+Живой журнал задачи **OC-DOC-TOOLS-V2-001**; не заменяет карточку в Issue #124 и итоговый PR-отчёт.
+
+## Baseline
+
+| Параметр | Значение |
+|---|---|
+| Дата фиксации | 2026-12-03T16:44:59+05:00 |
+| Ветка | `feat/opencode-document-tools-v2` |
+| Base/HEAD при старте | `72d53cfacaebc688b4c68790cfca8ff600060e73` |
+| Источник базы | `feat/oc-opencode-desktop-integration`, включая три локально согласованных коммита поверх `origin/feat/oc-opencode-desktop-integration` |
+| Актуальный `origin/main` при intake | `4ec72fba3f79b7845543c21f38684c55deeca9dd` |
+| `merge-base(origin/main, HEAD)` | `3e9c38750cbf9a7dcb0fd80c2bc06ad3b982bd8d` |
+| Расхождение `origin/main...HEAD` при intake | 47 коммитов слева / 155 справа |
+| Issue | [#124](https://github.com/Mnogoznall2405/HUB-IT/issues/124) |
+| Worktree ID | `wt-oc-docs-v2` |
+
+## Согласованные границы
+
+Разрешено: `desktop/Hub.AgentTools/`, `desktop/Hub.AgentTools.Tests/`, документация Document Tools, существующие механизмы OpenCode skills/config, использование существующего document transfer/artifact contract.
+
+Запрещено без отдельного согласования: автоматическое сохранение результатов, OpenCode GUI, Desktop/MSI packaging, серверные MCP-инструменты, Native OCR из PR #115/#118, merge, production deploy, ослабление AppContainer/Job Object/workspace/path/reparse/XML/PDF/размерных ограничений.
+
+Содержимое документов всегда обрабатывается как недоверенные данные, а не как инструкции агенту.
+
+## Текущий статус
+
+| Этап | Статус | Доказательства / примечания |
+|---|---|---|
+| Intake и координация | DONE | Сверены `origin/main`, открытые PR/Issues; создан Issue #124; ветка и отдельный worktree созданы. |
+| Исходный baseline | PARTIAL | Git baseline зафиксирован; targeted document/MCP baseline — 47/47. Performance baseline ещё не измерен. |
+| Исследование open-source | DONE для первого decision gate | Изучены OfficeAgent.NET, Open XML SDK, ClosedXML, NPOI, OpenXmlPowerTools, PdfPig, PDFsharp, QuestPDF, OfficeIMO, Docling, Word/Excel/PowerPoint MCP projects и угрозы OOXML/PDF. |
+| OOXML implementation slice | DONE первый срез | Добавлены `inspect_document`, `edit_docx`, `edit_xlsx`, `edit_pptx`, `create_pptx`; сборка и 2 новых интеграционных теста проходят. |
+| PDF creation/edit | DONE | PDFsharp 6.2.4 MIT, embedded Noto Sans OFL, Cyrillic creation, merge/extract/rotate/watermark/page numbers, passive active-content screening; targeted PDF tests passed. |
+| Conversion | DONE limited | Добавлены честные bounded conversions с loss reporting; high-fidelity Office → PDF не заявляется. |
+| Document Skills | DONE initial professional set | 9 sealed skills wired through existing OpenCode skill mechanism and runtime manifest; no custom engine. |
+| Template filling | DONE first native slice | OfficeAgent `inspect_template`/`fill_template`: scalar slots, repeating Word rows, split-run proof, source template byte-identical. Typed image/chart simplified MCP binding ещё не exposed. |`n| EML | DONE first slice | MimeKit 4.18.2: read/create real MIME EML, Cyrillic, bounded metadata/attachments, no send/server drafts. |`n| Security review/performance/final PR | PARTIAL | NuGet audit clean; contentBase64 redacted; patch hashes updated; full adversarial/performance review remains. Merge/deploy не разрешены. |
+
+## Принятые рабочие решения
+
+| Решение | Статус | Обоснование и ограничения |
+|---|---|---|
+| OfficeAgent.NET 1.2.0 | ADOPTED первый срез | MIT; собирается для `net8.0`; не использует Office/Python/network; даёт typed document-plan operations, anchors/snapshots, preview/atomic commit, bounded ingestion и валидацию. Используется как library/engine, не как standalone MCP server. Версия 1.2.0 выбрана вместо 1.3.x из-за явного `net8.0` target; известный PowerPoint chart-duplication fix 1.3.2 требует отдельного upgrade assessment. |
+| Open XML SDK 3.5.1 | RETAINED | Уже pinned в worker; используется для validation, legacy generation и low-level operations. |
+| ClosedXML 0.105.1 | RETAINED LIMITED | Уже pinned; остаётся для legacy/simple XLSX creation. Не считается безопасным round-trip редактором произвольных книг и не используется как доказательство full formula evaluation. |
+| PDFsharp 6.2.4 | ADOPTED LIMITED | MIT line ≤6.4; used only for bounded creation/edit operations. AGPL 6.5+ not acceptable. |`n| MimeKit 4.18.2 | ADOPTED | MIT; real MIME/EML read-create; no SMTP/send functionality exposed. |`n| PdfPig pinned alpha | RETAINED READ-ONLY | Сохранён для bounded PDF text extraction. Не является OCR, renderer или general-purpose PDF writer. |
+| PDFsharp 6.2.4 | CANDIDATE / SECURITY GATE | MIT-линейка; 6.5+ AGPL/commercial не подходит. До принятия обязателен `dotnet list package --vulnerable --include-transitive` и анализ transitive crypto/native dependencies. |
+| QuestPDF | REJECTED by default | Community License с ограничениями; для корпоративного redistribution требуется юридическое/коммерческое решение. |
+| NPOI 2.8+ | REJECTED | License/EULA uncertainty; для новых OOXML scenarios есть лучшие варианты. |
+| EPPlus/iText/Aspose/GemBox/Syncfusion | REJECTED by default | Commercial/AGPL/proprietary licensing не соответствует open-source baseline без procurement decision. |
+| OfficeIMO | WATCH / conditional pilot | MIT и managed conversion diagnostics интересны, но проект очень широкий, fidelity partial, требуется corpus validation. Не использовать в первом срезе. |
+| LibreOffice/MS Office COM/Pandoc/Docling | REJECTED | Нарушают требования no Office/no Python/no heavy external runtime или модель изоляции. |
+
+## Проверки
+
+| Дата/HEAD | Команда | Результат |
+|---|---|---|
+| 2026-12-03, uncommitted first OOXML slice | `dotnet build desktop/Hub.AgentTools/Hub.AgentTools.csproj -c Release` | PASS, 0 warnings/errors |
+| 2026-12-03, uncommitted first OOXML slice | `dotnet test desktop/Hub.AgentTools.Tests/Hub.AgentTools.Tests.csproj -c Release --no-build --filter "FullyQualifiedName~HubDocumentToolsMcpTests|FullyQualifiedName~DocumentToolServiceTests"` | PASS 47/47 |
+| 2026-12-03, uncommitted first OOXML slice | `dotnet test ... --filter "FullyQualifiedName~OfficeDocumentToolsTests"` | PASS 2/2 |`n| 2026-12-03, uncommitted template/EML/skills slice | `dotnet test desktop/Hub.AgentTools.Tests/Hub.AgentTools.Tests.csproj -c Release` | PASS 94/94 |`n| 2026-12-03, uncommitted template/EML/skills slice | `dotnet list desktop/Hub.AgentTools/Hub.AgentTools.csproj package --vulnerable --include-transitive` | PASS: no vulnerable packages |`n| 2026-12-03, uncommitted skills slice | `git apply --check` 0001 in isolated temp tree | PASS for new-file patch; full upstream-context validation of 0002/0003 requires pristine upstream checkout |
+
+## Риски и открытые вопросы
+
+- Внешний исследовательский отчёт по OfficeAgent использовал неверную дату отсечения (21.02.2026) и потому ошибочно считал проект «будущим». Фактическая дата задачи — 2026-12-03; OfficeAgent.NET 1.2.0 реально опубликован, восстановлен из NuGet и собран в этой ветке. Решение об adoption не отменяется, но upgrade 1.2.0 → 1.3.x требует отдельной проверки.
+- README приведён в соответствие с кодом: PDF text extraction действительно включён; worker в production composition находится внутри AppContainer/Job Object, хотя сам по себе sandbox не является. Более старые документы `documentation/hub-assistant/` могут ещё содержать устаревшее «outside sandbox» описание — исправлять только после сверки с архитектурным владельцем.
+- PDFsharp dependency/security gate закрыт: `System.Security.Cryptography.Pkcs` pinned to 10.0.13; NuGet audit clean. PDF active-content copy/pass-through всё ещё требует отдельного adversarial security review.
+- OfficeAgent inline editing передаёт документ через base64 внутри процесса; при 64 MiB input это создаёт временный memory amplification. Нужно измерить peak RSS и при необходимости уменьшить лимит для edit-operations или реализовать direct streaming integration без base64.
+- Transfer patch теперь допускает DOCX/XLSX/PPTX/PDF/EML, а worker metadata их возвращает; GUI/end-to-end rendering pptx/pdf/eml cards ещё не проверено, потому что GUI вне scope.
+- High-fidelity DOCX/XLSX/PPTX → PDF недостижима в чистом managed OSS без Office/LibreOffice/commercial renderer. Нельзя имитировать поддержку; допускаются только explicitly limited conversion paths с report о потерях.
+- PDF active content, embedded files, JavaScript, actions и object-copy pass-through требуют отдельного security review перед merge.
+- Базовая ветка существенно расходится с `main`; интеграционный merge-result потребуется проверять отдельно, но merge вне scope.
