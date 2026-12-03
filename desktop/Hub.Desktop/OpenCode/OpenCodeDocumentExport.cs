@@ -264,9 +264,6 @@ internal sealed class OpenCodeDocumentExport(
                 if (entry.Length < 0 || total > 32 * 1024 * 1024 || !names.Add(entry.FullName)
                     || !IsGeneratedPart(entry.FullName, word))
                     return false;
-                if (entry.FullName is not ("[Content_Types].xml" or "word/document.xml" or "xl/workbook.xml" or "xl/worksheets/sheet1.xml")
-                    && !entry.FullName.EndsWith(".rels", StringComparison.Ordinal))
-                    continue;
                 using var stream = entry.Open();
                 using var xml = XmlReader.Create(stream, new XmlReaderSettings
                 {
@@ -290,7 +287,8 @@ internal sealed class OpenCodeDocumentExport(
                             || contentType.Contains("oleObject", StringComparison.OrdinalIgnoreCase)))
                         return false;
                     else if (xml.LocalName is "fldSimple" or "fldChar" or "instrText" or "altChunk"
-                        or "f" or "definedName" or "externalReference" or "extLst")
+                        or "f" or "formula" or "formula1" or "formula2" or "definedName" or "externalReference"
+                        or "conditionalFormatting" or "cfRule" or "dataValidation" or "extLst")
                         return false;
                 }
             }

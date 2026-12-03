@@ -127,6 +127,65 @@ public sealed class OpenCodeDocumentExportTests
     }
 
     [Fact]
+    public async Task CopyVerifiedAcceptsPinnedShapeXlsxWithCalculationMetadata()
+    {
+        var bytes = CreateXlsx();
+        var fixture = Directory.CreateTempSubdirectory("hub-export-xlsx-");
+        try
+        {
+            var path = Path.Combine(fixture.FullName, "copy.xlsx");
+            await using var destination = new FileStream(path, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None);
+            var result = ResultFor(bytes, "report.xlsx");
+            Assert.True(await OpenCodeDocumentExport.CopyVerifiedAsync(Response(bytes), result, destination, default));
+            Assert.Equal(bytes.Length, destination.Length);
+        }
+        finally
+        {
+            fixture.Delete(recursive: true);
+        }
+    }
+
+    [Theory]
+    [InlineData("<x:conditionalFormatting><x:cfRule type=\"expression\"><x:formula>WEBSERVICE(\"https://invalid.example/\")</x:formula></x:cfRule></x:conditionalFormatting>")]
+    [InlineData("<x:dataValidation><x:formula1>WEBSERVICE(\"https://invalid.example/\")</x:formula1></x:dataValidation>")]
+    public async Task CopyVerifiedRejectsFormulaConstructsInXlsx(string attackXml)
+    {
+        var bytes = CreateXlsx(attackXml: attackXml);
+        var fixture = Directory.CreateTempSubdirectory("hub-export-formula-");
+        try
+        {
+            var path = Path.Combine(fixture.FullName, "copy.xlsx");
+            await using var destination = new FileStream(path, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None);
+            var result = ResultFor(bytes, "report.xlsx");
+            Assert.False(await OpenCodeDocumentExport.CopyVerifiedAsync(Response(bytes), result, destination, default));
+        }
+        finally
+        {
+            fixture.Delete(recursive: true);
+        }
+    }
+
+    [Theory]
+    [InlineData("<styleSheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><extLst/></styleSheet>")]
+    [InlineData("<?xml version=\"1.0\"?><!DOCTYPE styleSheet [<!ENTITY attack \"x\">]><styleSheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"/>")]
+    public async Task CopyVerifiedRejectsUnsafeXmlInPassiveXlsxParts(string stylesXml)
+    {
+        var bytes = CreateXlsx(stylesXml: stylesXml);
+        var fixture = Directory.CreateTempSubdirectory("hub-export-passive-");
+        try
+        {
+            var path = Path.Combine(fixture.FullName, "copy.xlsx");
+            await using var destination = new FileStream(path, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None);
+            var result = ResultFor(bytes, "report.xlsx");
+            Assert.False(await OpenCodeDocumentExport.CopyVerifiedAsync(Response(bytes), result, destination, default));
+        }
+        finally
+        {
+            fixture.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
     public async Task CopyVerifiedRejectsHashMismatchAndWrongContentType()
     {
         var bytes = CreateDocx(externalRelationship: false);
@@ -174,6 +233,30 @@ public sealed class OpenCodeDocumentExportTests
                 "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument\" Target=\"word/document.xml\"" + targetMode + "/></Relationships>");
             Write(archive, "word/document.xml",
                 "<w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"><w:body><w:p><w:r><w:t>test</w:t></w:r></w:p></w:body></w:document>");
+        }
+        return output.ToArray();
+    }
+
+    private static byte[] CreateXlsx(string attackXml = "", string? stylesXml = null)
+    {
+        using var output = new MemoryStream();
+        using (var archive = new ZipArchive(output, ZipArchiveMode.Create, leaveOpen: true))
+        {
+            Write(archive, "[Content_Types].xml",
+                "<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"xml\" ContentType=\"application/xml\"/></Types>");
+            Write(archive, "_rels/.rels",
+                "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument\" Target=\"xl/workbook.xml\"/></Relationships>");
+            Write(archive, "xl/workbook.xml",
+                "<x:workbook xmlns:x=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"><x:sheets><x:sheet name=\"Sheet1\" sheetId=\"1\" r:id=\"rId1\"/></x:sheets><x:definedNames /><x:calcPr calcId=\"125725\" /></x:workbook>");
+            Write(archive, "xl/_rels/workbook.xml.rels",
+                "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet\" Target=\"worksheets/sheet1.xml\"/><Relationship Id=\"rId2\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles\" Target=\"styles.xml\"/><Relationship Id=\"rId3\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/sharedStrings\" Target=\"sharedStrings.xml\"/><Relationship Id=\"rId4\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/theme\" Target=\"theme/theme1.xml\"/></Relationships>");
+            Write(archive, "xl/worksheets/sheet1.xml",
+                "<x:worksheet xmlns:x=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><x:sheetData/>" + attackXml + "</x:worksheet>");
+            Write(archive, "xl/styles.xml", stylesXml ?? "<x:styleSheet xmlns:x=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"/>");
+            Write(archive, "xl/sharedStrings.xml",
+                "<x:sst xmlns:x=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"/>");
+            Write(archive, "xl/theme/theme1.xml",
+                "<x:theme xmlns:x=\"http://schemas.openxmlformats.org/drawingml/2006/main\"/>");
         }
         return output.ToArray();
     }
