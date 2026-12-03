@@ -27,6 +27,27 @@ byte-identical OCR output (CER 0.0000 on 10-page validation), ~230ms/page wall s
 peak at 100p dropped 1138->931MB before the GC fix. Residual PNG path: structure-analysis
 verb in worker (lower priority — analyzer consumes PNG bytes by design).
 
+### Escalation calibration — DEFINITIVE verdict, concern refuted (2026-12-03)
+Two new evidence streams closed the question:
+1. **Synthetic-degradation DEV corpus** (60 pages: 15 tuning sources x noise/blur/illum/jpeg,
+   degradation types from generic photo knowledge, no MWS fitting): fire rate rises to 40-53%
+   under degradation but acceptance is 50-86% — escalation genuinely helps degraded PRINT.
+   Only 8/60 pure-cost. Cost per page 664-834ms when fired. Blur is the hardest degradation
+   (macroCER 0.308 vs 0.1595 clean baseline) — and it is exactly where escalation earns most.
+2. **Escalation cost anatomy by content type on frozen MWS** (analysis of existing frozen
+   data, no tuning): futile escalations split business 4/86 (4.7%) vs personal 33/58 (57%).
+   The "miscalibration" was an artifact of out-of-scope HANDWRITING — print OCR cannot read
+   handwriting at any resolution by design. On in-scope business print the trigger is
+   well-calibrated: fires rarely, mostly helps.
+3. Cost anatomy: escalation cost is ~100% the 1920 re-DETECTION (mean 1443ms) vs total
+   recognition 354ms. Cheaper target resolution is impossible: rescue page 0100 specifically
+   needs 1920 (CER 0.214 at 1920 vs 0.701 at unconditional 1280) — measured on existing
+   strategy matrices.
+CONCLUSION: no trigger change justified — tightening would sacrifice real rescues on degraded
+print (the legitimate use case) to save cost on out-of-scope handwriting. Whether to detect
+handwriting early and skip OCR is a PRODUCT-SCOPE decision for the owner, not a performance
+defect. The last confirmed significant cost center is hereby closed with evidence.
+
 ### P8 independent audit — verification outcomes (2026-12-03)
 Independent read-only audit (subagent) found 8 candidate cost centers. Verification results:
 
