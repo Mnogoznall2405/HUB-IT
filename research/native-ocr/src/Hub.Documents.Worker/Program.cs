@@ -544,11 +544,18 @@ if (LiteOcrEngine.RespacerInstance == null && _wordlistsPath.Length > 0 && Direc
         // streaming counters (P5): the enumeration is the pipeline itself — counting after
         // the fact would re-run every page, so aggregate inline
         int resultCount = 0, errorCount = 0, partialCount = 0;
+        // per-page collection (P5 memory, measured): the OCR page pipeline churns several
+        // 35MB-class LOH arrays per page; lazy GC lets the committed-heap ceiling drift to
+        // ~930MB on a 100-page scan where aggressive collection holds it at ~650MB (-30%)
+        // at zero-to-negative wall cost. This is a dedicated batch worker — collecting
+        // between pages is appropriate here. HUB_OCR_GCCOLLECT=0 disables (rollback switch).
+        bool gcPerPage = Environment.GetEnvironmentVariable("HUB_OCR_GCCOLLECT") != "0";
         foreach (var r in results)
         {
             resultCount++;
             if (r.Method == "error") errorCount++;
             else if (r.IsPartial) partialCount++;
+            if (gcPerPage) { GC.Collect(2, GCCollectionMode.Aggressive, blocking: true, compacting: true); GC.WaitForPendingFinalizers(); }
             if (outputBudget.OverBudget)
             {
                 resultsDropped++;

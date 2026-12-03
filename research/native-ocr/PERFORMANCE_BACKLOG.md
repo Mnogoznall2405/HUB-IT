@@ -2,7 +2,25 @@
 
 Evidence-based backlog. Every entry: hypothesis → evidence → change → verdict. Negative results preserved.
 
-## Confirmed resource map (fast profile, 2500×2900 pages, commit d740b45a1 instrumentation)
+## Memory scaling — measured (P5, 2026-12-03)
+
+Streaming conversion (results no longer accumulate) is in, but peak RSS still grows with
+document length: 1p=273MB, 10p=495, 20p=565, 100p=1138 (v20 image-PDFs, ~7MB/page
+steady-state growth). Timeline diagnostic verdict: **SAWTOOTH — GC-transient, not a
+leak**: 13 collections dropping >100MB each within one 100-page run; memory is reclaimed
+but the committed-heap ceiling drifts up (LOH churn: several 35MB-class arrays per page —
+outBuf byte[w*h*4] x3, grayscale float[w*h], plus bitmap copies). PdfPig caching excluded
+as primary cause — collections do reclaim.
+
+500-page input (127MB) rejected correctly at the 100MB hard limit — by design.
+
+Decision in progress: forced per-page GC (env-gated probe measuring wall cost) vs
+ArrayPool-backed buffer reuse across pages (root-cause fix; ArrayPool.Return supports
+clearArray:true for confidential pixels). Direct-bitmap render already removed the PNG
+byte buffer + one bitmap copy from the per-page transient.
+
+
+# Confirmed resource map (fast profile, 2500×2900 pages, commit d740b45a1 instrumentation)
 
 ### Wall-time decomposition per ordinary page (~3.3-4.5s)
 | stage | cost | share | notes |
