@@ -133,7 +133,7 @@ public static class OpenCodeApiPolicy
             }
         }
         else if (TryMatchOwnedSessionAction(pathOnly, "/api/session/", out sessionId, out var action)
-            && action is "" or "model" or "prompt" or "message" or "interrupt" or "form" or "permission" or "view")
+            && action is "" or "model" or "prompt" or "message" or "interrupt" or "form" or "permission" or "view" or "inbox")
         {
             kind = OpenCodeValidatedEndpointKind.SessionBound;
             if (action == "")
@@ -185,7 +185,8 @@ public static class OpenCodeApiPolicy
                 }
             }
             else if ((action == "message" && upperMethod != "GET") || (action == "interrupt" && upperMethod != "POST")
-                || (action == "form" && upperMethod != "GET") || (action == "permission" && upperMethod != "GET"))
+                || (action == "form" && upperMethod != "GET") || (action == "permission" && upperMethod != "GET")
+                || (action == "inbox" && upperMethod != "GET"))
             {
                 rejection = new OpenCodeApiPolicyRejection("method-not-allowed", "The session endpoint method is not allowed.");
                 return false;
@@ -1072,7 +1073,7 @@ public static class OpenCodeApiPolicy
                 "message" => method == "GET" && IsMessageListQuery(query),
                 "interrupt" => method == "POST" && (query.Count == 0
                     || query.Count == 1 && query.TryGetValue("resume", out var resume) && resume == "true"),
-                "form" => method == "GET" && query.Count == 0,
+                "form" or "inbox" => method == "GET" && query.Count == 0,
                 "permission" => method == "GET" && query.Count == 0,
                 "view" => method == "POST" && query.Count == 0,
                 _ => false,

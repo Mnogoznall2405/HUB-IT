@@ -308,7 +308,7 @@ public sealed class OpenCodeRelayValidationTests
     }
 
     [Fact]
-    public async Task SessionDetailAndMessageReadsAreOwnershipChecked()
+    public async Task SessionDetailMessageAndInboxReadsAreOwnershipChecked()
     {
         var session = new FakeSession();
         var host = new OpenCodeBrokerHost(
@@ -319,7 +319,7 @@ public sealed class OpenCodeRelayValidationTests
         var binding = new OpenCodeUserBinding(7, "hub-user", 3, "windows-user");
         Assert.True((await host.BindAsync(binding)).IsSuccess);
 
-        foreach (var target in new[] { SessionPath, SessionPath + "/message?type=user" })
+        foreach (var target in new[] { SessionPath, SessionPath + "/message?type=user", SessionPath + "/inbox" })
         {
             Assert.True(TryValidateGet(target, out var validated, out _));
             Assert.Equal(OpenCodeValidatedEndpointKind.SessionBound, validated!.Kind);
@@ -328,7 +328,7 @@ public sealed class OpenCodeRelayValidationTests
         }
 
         host.RegisterCreatedSession("bridge-a", SessionId);
-        foreach (var target in new[] { SessionPath, SessionPath + "/message?type=user" })
+        foreach (var target in new[] { SessionPath, SessionPath + "/message?type=user", SessionPath + "/inbox" })
         {
             Assert.True(TryValidateGet(target, out var validated, out _));
             Assert.True(host.TryStartApiRequest("bridge-a", validated!, default, out var stream, out _, out _));
@@ -338,6 +338,19 @@ public sealed class OpenCodeRelayValidationTests
         }
 
         await host.DisposeAsync();
+    }
+
+    [Theory]
+    [InlineData("POST", "/inbox")]
+    [InlineData("GET", "/inbox?limit=1")]
+    [InlineData("GET", "/inbox/msg_0123456789abcdefghijklmnopqrst")]
+    [InlineData("PATCH", "/inbox/msg_0123456789abcdefghijklmnopqrst")]
+    [InlineData("DELETE", "/inbox/msg_0123456789abcdefghijklmnopqrst")]
+    public void InboxAllowsOnlyTheExactReadRoute(string method, string suffix)
+    {
+        Assert.False(OpenCodeApiPolicy.TryValidate(
+            method, SessionPath + suffix, [], null, WorkingDirectory,
+            new OpenCodeApiPolicyOptions(), out _, out _));
     }
 
     [Fact]
