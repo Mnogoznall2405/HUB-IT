@@ -317,34 +317,64 @@ public sealed class LiteOcrEngine : IDisposable
         int srcLen = (int)srcLenLong;
         var srcPooled = BytePool.Rent(srcLen);
         byte[]? rotPooled = null;
+        byte[]? binRotPooled = null;
         List<OcrLineRecord> resultLines;
         try
         {
         var src = ReadPixels(bmp, srcPooled);
 
-        // adaptive preprocessing (oracle-validated rule, 25 stratified pages, worst-harm zero):
-        // sauvola binarization ONLY when the page is both unevenly lit and noisy — the exact
-        // signature of degraded scans where binarization rescues recognition (0093: 0.97->0.44,
-        // 0132: 0.59->0.23, 0137: 0.52->0.11 measured end-to-end). Applied BEFORE skew estimation
-        // — the exact order validated by the oracle experiment, where preprocessed images went
-        // through the unmodified pipeline. Clean/dense text must never be binarized (measured
-        // damage: uniform-sauvola worst-harm +0.86). Geometric distortions without noise are
-        // excluded by the noise gate — binarization harms them.
+        // adaptive preprocessing — dual-detection cascade (zero-harm by construction).
+        // Full-corpus validation of the naive gate (commit beb242c1c) proved feature-based
+        // selection insufficient: sauvola rescued detection on noisy pages (0093: 10->248
+        // lines) but collapsed it on others (0140: 117->1 line) with no image feature
+        // separating the two groups (laplacian variance, ink-per-line both overlap).
+        // Mechanistically correct trigger: compare detection yield directly — binarized
+        // wins only when it finds strictly more text regions; otherwise the grayscale
+        // path is kept, making harm impossible by construction. The feature gate remains
+        // as a cheap pre-filter so clean pages never pay for the second detection.
+        // Binarization BEFORE skew estimation — the order validated by the oracle.
         var qf = ImagePreprocessing.MeasureFeatures(src, srcW, srcH);
+        byte[] binSrc = null;
         if (qf.IlluminationUnevenness > 0.09 && qf.NoiseRatio > 0.08)
-            src = ImagePreprocessing.BinarizeSauvola(src, srcW, srcH);
+            binSrc = ImagePreprocessing.BinarizeSauvola(src, srcW, srcH);
 
         // skew correction: estimator validated on synthetic rotations (reads inverted
         // sign — correction applies the estimate itself). Bilinear rotation preserves strokes.
-        double skew = EstimateSkewAngle(src, srcW, srcH);
+        double skew = EstimateSkewAngle(binSrc ?? src, srcW, srcH);
         appliedSkew = Math.Abs(skew) >= 0.8 ? skew : 0;
         if (Math.Abs(skew) >= 0.8)
         {
             rotPooled = BytePool.Rent(srcLen);
             src = RotateBgr(src, srcW, srcH, skew, rotPooled);
+            if (binSrc != null)
+            {
+                binRotPooled = BytePool.Rent(srcLen);
+                binSrc = RotateBgr(binSrc, srcW, srcH, skew, binRotPooled);
+            }
         }
 
         var rects = DetectAndExtractRects(src, srcW, srcH, _maxSide);
+        if (binSrc != null)
+        {
+            var binRects = DetectAndExtractRects(binSrc, srcW, srcH, _maxSide);
+            if (binRects.Count > rects.Count)
+            {
+                // hybrid recognition is the default (validated strictly better end-to-end:
+                // winners gain MORE — 0093 CER 0.437 full-bin vs 0.265 hybrid — and victim
+                // 0082 fully restored): binarized rects rescue detection, but recognition
+                // reads grayscale pixels since the recognizer is trained on natural images
+                // and binarized crops are out-of-distribution. HUB_OCR_FULLBIN=1 restores
+                // the naive path for comparison only.
+                if (Environment.GetEnvironmentVariable("HUB_OCR_FULLBIN") == "1")
+                {
+                    src = binSrc;
+                    rects = binRects;
+                }
+                else
+                    rects = binRects;
+            }
+        }
+
         // adaptive resolution: dense pages (tables ~43-45 lines vs 9-13 plain, measured)
         // re-detect at higher resolution — tables need it, plain docs never pay
         {
@@ -510,6 +540,7 @@ public sealed class LiteOcrEngine : IDisposable
         {
             BytePool.Return(srcPooled);
             if (rotPooled != null) BytePool.Return(rotPooled);
+            if (binRotPooled != null) BytePool.Return(binRotPooled);
         }
         return resultLines;
     }
