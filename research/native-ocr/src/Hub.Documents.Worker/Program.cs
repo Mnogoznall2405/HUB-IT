@@ -534,13 +534,21 @@ if (LiteOcrEngine.RespacerInstance == null && _wordlistsPath.Length > 0 && Direc
         using var processor = new PdfDocumentProcessor(
             () => CreateVerifiedLiteEngine(integrity, modelsDir, threads: 2, maxSide: 768, recognizer),
             new PdfPipelineOptions { Dpi = dpi, MaxPages = maxPages, SelectedPages = pageSelection });
-        var results = processor.Process(pdfBytes, cancellationToken);
+        // streaming consumption (P5): results are written as produced — at most one page
+        // result alive at a time instead of the full document accumulation
+        var results = processor.ProcessStreaming(pdfBytes, cancellationToken);
 
         using var output = new StreamWriter(outPath, false, new UTF8Encoding(false));
         var outputBudget = new CooperativeOutputBudget(DefaultOutputBudgetBytes);
         var resultsDropped = 0;
+        // streaming counters (P5): the enumeration is the pipeline itself — counting after
+        // the fact would re-run every page, so aggregate inline
+        int resultCount = 0, errorCount = 0, partialCount = 0;
         foreach (var r in results)
         {
+            resultCount++;
+            if (r.Method == "error") errorCount++;
+            else if (r.IsPartial) partialCount++;
             if (outputBudget.OverBudget)
             {
                 resultsDropped++;
@@ -577,9 +585,9 @@ if (LiteOcrEngine.RespacerInstance == null && _wordlistsPath.Length > 0 && Direc
 
         // explicit partial-result semantics: any error/skipped/partial page means the
         // output is NOT the complete document — callers must not treat it as complete
-        int failed = results.Count(r => r.Method == "error");
-        int partial = results.Count(r => r.IsPartial && r.Method != "error");
-        Console.WriteLine($"done: pages={results.Count} failed={failed} partial={partial}");
+        int failed = errorCount;
+        int partial = partialCount;
+        Console.WriteLine($"done: pages={resultCount} failed={failed} partial={partial}");
         return failed > 0 || partial > 0 || resultsDropped > 0 ? 5 : 0;
     }
 

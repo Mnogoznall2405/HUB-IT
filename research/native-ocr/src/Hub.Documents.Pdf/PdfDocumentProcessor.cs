@@ -159,11 +159,19 @@ public sealed class PdfDocumentProcessor : IDisposable
     // cleanup under partial enumeration — MaxPages is hard-capped so materialization is bounded.
     // Per-page errors are isolated: one bad page yields an error record, not a batch failure.
     public IReadOnlyList<PdfPageResult> Process(byte[] pdfBytes, CancellationToken cancellationToken = default)
+        => ProcessStreaming(pdfBytes, cancellationToken).ToList();
+
+    // streaming pipeline (P5): page results are produced lazily one at a time instead of
+    // accumulating in a List for the document lifetime — consumers write output
+    // incrementally and at most one result is alive per iteration. Semantics preserved
+    // exactly: ordering, per-page error isolation, cancellation, tmpdir cleanup (the
+    // try/finally runs when the enumerator completes or is disposed — foreach guarantees
+    // disposal, including early break on output budget).
+    public IEnumerable<PdfPageResult> ProcessStreaming(byte[] pdfBytes, CancellationToken cancellationToken = default)
     {
         if (pdfBytes.Length > _options.MaxPdfBytes)
             throw new InvalidDataException($"PDF exceeds {_options.MaxPdfBytes / 1024 / 1024} MB limit");
 
-        var results = new List<PdfPageResult>();
         var tmpDir = Path.Combine(Path.GetTempPath(), "hubdocpdf-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(tmpDir);
         _vectorCellsEmitted = 0;
@@ -191,34 +199,40 @@ public sealed class PdfDocumentProcessor : IDisposable
             foreach (var page in pagesToProcess)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                try
-                {
-                    results.Add(ProcessPage(page, pdfBytes, tmpDir));
-                }
-                catch (OperationCanceledException) { throw; }
-                catch (Exception ex) when (ex is not ModelIntegrityException)
-                {
-                    // per-page isolation: record the failure explicitly, continue with other pages.
-                    // integrity failures are process-security failures and propagate instead.
-                    // partial output is always marked — silent gaps are forbidden
-                    results.Add(new PdfPageResult
-                    {
-                        Page = page.Number,
-                        Method = "error",
-                        IsPartial = true,
-                        Warnings = new[] { $"page processing failed: {ex.GetType().Name}: {ex.Message}" },
-                        PageWidthPt = page.Width,
-                        PageHeightPt = page.Height,
-                        PageRotation = page.Rotation.Value,
-                    });
-                }
+                // yield cannot appear inside try-with-catch in C# — the isolation wrapper
+                // carries the try/catch; the outer try/finally may legally yield
+                yield return ProcessPageIsolated(page, pdfBytes, tmpDir);
             }
         }
         finally
         {
             try { if (Directory.Exists(tmpDir)) Directory.Delete(tmpDir, recursive: true); } catch { }
         }
-        return results;
+    }
+
+    private PdfPageResult ProcessPageIsolated(UglyToad.PdfPig.Content.Page page, byte[] pdfBytes, string tmpDir)
+    {
+        try
+        {
+            return ProcessPage(page, pdfBytes, tmpDir);
+        }
+        catch (OperationCanceledException) { throw; }
+        catch (Exception ex) when (ex is not ModelIntegrityException)
+        {
+            // per-page isolation: record the failure explicitly, continue with other pages.
+            // integrity failures are process-security failures and propagate instead.
+            // partial output is always marked — silent gaps are forbidden
+            return new PdfPageResult
+            {
+                Page = page.Number,
+                Method = "error",
+                IsPartial = true,
+                Warnings = new[] { $"page processing failed: {ex.GetType().Name}: {ex.Message}" },
+                PageWidthPt = page.Width,
+                PageHeightPt = page.Height,
+                PageRotation = page.Rotation.Value,
+            };
+        }
     }
 
     private PdfPageResult ProcessPage(UglyToad.PdfPig.Content.Page page, byte[] pdfBytes, string tmpDir)
