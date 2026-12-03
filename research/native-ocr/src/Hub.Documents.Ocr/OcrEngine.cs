@@ -360,8 +360,12 @@ public sealed class LiteOcrEngine : IDisposable
             src = RotateBgr(src, srcW, srcH, skew, rotPooled);
             if (binSrc != null)
             {
-                binRotPooled = BytePool.Rent(srcLen);
-                binSrc = RotateBgr(binSrc, srcW, srcH, skew, binRotPooled);
+                // rotate binarized into the now-dead original src backing: the grayscale
+                // rotation above consumed it, so srcPooled pixels are no longer needed —
+                // eliminates a third full-page rent (32 MiB) and the maxArraysPerBucket=1
+                // churn where that third buffer became GC garbage on every rotated page
+                binRotPooled = srcPooled;
+                binSrc = RotateBgr(binSrc, srcW, srcH, skew, srcPooled);
             }
         }
 
@@ -619,7 +623,7 @@ public sealed class LiteOcrEngine : IDisposable
         {
             BytePool.Return(srcPooled);
             if (rotPooled != null) BytePool.Return(rotPooled);
-            if (binRotPooled != null) BytePool.Return(binRotPooled);
+            if (binRotPooled != null && !ReferenceEquals(binRotPooled, srcPooled)) BytePool.Return(binRotPooled);
         }
         return resultLines;
     }
