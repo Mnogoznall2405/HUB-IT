@@ -1221,6 +1221,39 @@ def test_independent_grants_may_reuse_same_jsonrpc_id_concurrently(mcp_runtime) 
     assert all("result" in response.json() for response in responses)
 
 
+def test_jsonrpc_id_may_be_reused_after_completion_and_late_cancel_is_ignored(mcp_runtime) -> None:
+    grant = _grant(mcp_runtime)
+    message = _jsonrpc(
+        "tools/call",
+        {"name": "hub_office_tasks_search", "arguments": {"limit": 1}},
+        msg_id="reused-after-completion",
+    )
+    first = _call(mcp_runtime, grant, message)
+    cancel = mcp_runtime.client.post(
+        MCP_PATH,
+        json={"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": "reused-after-completion"}},
+        headers=_mcp_headers(grant),
+    )
+    second = _call(mcp_runtime, grant, message)
+
+    assert first.status_code == 200 and "result" in first.json()
+    assert cancel.status_code == 202
+    assert second.status_code == 200 and "result" in second.json()
+
+
+def test_cancellation_tombstone_prevents_late_registration(mcp_runtime) -> None:
+    grant = _grant(mcp_runtime)
+    claims, _user = assistant_mcp._authenticate_grant_user(f"Bearer {grant}")
+    key = assistant_mcp._mcp_cancel_key(claims, "late-cancel")
+    try:
+        assistant_mcp._handle_mcp_cancelled_notification(claims, {"requestId": "late-cancel"})
+        _key, event = assistant_mcp._register_mcp_cancel_scope(claims, "late-cancel")
+        assert event.is_set()
+    finally:
+        assistant_mcp._MCP_CANCEL_TOMBSTONES.pop(key, None)
+        assistant_mcp._MCP_CANCEL_ACTIVE.pop(key, None)
+
+
 def test_batch_deadline_is_propagated_to_registry_wait_and_context(mcp_runtime, monkeypatch) -> None:
     monkeypatch.setattr(assistant_mcp, "MCP_BATCH_DEADLINE_SEC", 0.4)
     calls = []
