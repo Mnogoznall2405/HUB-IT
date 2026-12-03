@@ -865,7 +865,8 @@ def _unregister_mcp_cancel_scope(key: tuple[int, str, str]) -> None:
 async def _handle_mcp_cancelled_notification(claims, params: Any, request: Request | None = None) -> None:
     if not isinstance(params, dict) or "requestId" not in params:
         return
-    enforce_rate_limit(
+    await run_in_threadpool(
+        enforce_rate_limit,
         namespace="assistant_mcp_cancel",
         key=f"{int(claims.user_id)}:{str(getattr(claims, 'jti', None) or getattr(claims, 'session_id', '') or '')}",
         limit=MCP_CANCEL_NOTIFICATIONS_PER_MINUTE,
