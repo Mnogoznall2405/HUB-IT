@@ -763,6 +763,88 @@ async def test_execute_bounded_async_queued_timeout_preserves_never_started_cont
     assert ai_tool_executor_stats()["in_flight"] == 0
 
 
+async def test_execute_bounded_async_completion_callback_tracks_abandoned_future(monkeypatch):
+    """Timeout of the waiter must not be treated as completion of the worker."""
+    monkeypatch.setenv("AI_TOOL_EXECUTOR_WORKERS", "1")
+    gate = threading.Event()
+    tool = _saturating_tool("a1.test.completion", gate, timeout_sec=30.0)
+    registry = _make_registry(tool)
+    context = _tool_context(["a1.test.completion"])
+    completions: list[str] = []
+
+    result, _ = await registry.execute_bounded_async(
+        tool_id="a1.test.completion",
+        raw_args={},
+        context=context,
+        max_wait_sec=0.05,
+        completion_callback=lambda: completions.append("done"),
+    )
+
+    assert result.data["diagnostic"]["error_code"] == "tool_timeout"
+    assert completions == []  # the abandoned worker is still running
+    gate.set()
+    assert _wait_for(lambda: completions == ["done"])
+    assert _wait_for(lambda: ai_tool_executor_stats()["in_flight"] == 0)
+
+
+async def test_execute_bounded_async_caller_cancellation_cancels_queued_future(monkeypatch):
+    """Explicit cancellation prevents queued work from starting, without claiming a running task stopped."""
+    monkeypatch.setenv("AI_TOOL_EXECUTOR_WORKERS", "1")
+    monkeypatch.setenv("AI_TOOL_EXECUTOR_MAX_PENDING", "8")
+    gate = threading.Event()
+    blocker = _saturating_tool("a1.test.blocker", gate)
+    queued = _saturating_tool("a1.test.queued-cancel", gate)
+    registry = _make_registry(blocker, queued)
+    context = _tool_context(["a1.test.blocker", "a1.test.queued-cancel"])
+
+    blocker_task = asyncio.create_task(
+        registry.execute_bounded_async(tool_id="a1.test.blocker", raw_args={}, context=context)
+    )
+    while not blocker.started.is_set():
+        await asyncio.sleep(0.01)
+    queued_task = asyncio.create_task(
+        registry.execute_bounded_async(tool_id="a1.test.queued-cancel", raw_args={}, context=context)
+    )
+    await asyncio.sleep(0.03)
+    queued_task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await queued_task
+
+    gate.set()
+    blocker_result, _ = await blocker_task
+    assert blocker_result.ok is True
+    assert not queued.started.is_set()
+    assert _wait_for(lambda: ai_tool_executor_stats()["in_flight"] == 0)
+
+
+async def test_execute_bounded_async_completion_callback_fires_for_immediate_rejection(monkeypatch):
+    monkeypatch.setenv("AI_TOOL_EXECUTOR_WORKERS", "1")
+    monkeypatch.setenv("AI_TOOL_EXECUTOR_MAX_PENDING", "0")
+    gate = threading.Event()
+    blocker = _saturating_tool("a1.test.blocker", gate)
+    quick = _QuickTool()
+    registry = _make_registry(blocker, quick)
+    context = _tool_context(["a1.test.blocker", "a1.test.quick"])
+    blocker_task = asyncio.create_task(
+        registry.execute_bounded_async(tool_id="a1.test.blocker", raw_args={}, context=context)
+    )
+    while not blocker.started.is_set():
+        await asyncio.sleep(0.01)
+    completions: list[str] = []
+
+    result, _ = await registry.execute_bounded_async(
+        tool_id="a1.test.quick",
+        raw_args={},
+        context=context,
+        completion_callback=lambda: completions.append("done"),
+    )
+
+    assert result.data["diagnostic"]["error_code"] == "tool_capacity_exceeded"
+    assert completions == ["done"]
+    gate.set()
+    await blocker_task
+
+
 def test_rejected_calls_do_not_accumulate_under_repeated_saturation(monkeypatch):
     """P0-1: repeated submits at full capacity must not grow queue/memory —
     every excess call is rejected immediately."""

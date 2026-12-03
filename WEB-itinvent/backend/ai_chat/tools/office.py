@@ -547,32 +547,29 @@ class TasksSearchTool(AiTool):
         offset = int(args.offset or 0)
         status_filters = _task_status_filters(args.status)
         merged_statuses = len(status_filters) > 1
-        fetch_limit = min(limit + offset, 250) if merged_statuses else limit
+        # «Open» spans several statuses. Keep the historical nearest-due-first
+        # ordering, but execute it as one SQL status IN (...) query instead of
+        # three paginated queries plus a Python merge/re-pagination pass.
         payloads = [
             hub_service.list_tasks(
                 user_id=int(context.user_id),
                 scope=args.scope,
                 role_scope=args.role_scope,
-                status_filter=status,
+                status_filter="" if merged_statuses else status_filters[0],
+                status_filters=status_filters if merged_statuses else None,
                 q=args.q,
                 assignee_user_id=assignee_user_id,
                 has_attachments=bool(args.has_attachments),
                 due_state=args.due_state,
-                sort_by=args.sort_by,
-                sort_dir=args.sort_dir,
-                limit=fetch_limit,
-                offset=0 if merged_statuses else offset,
+                sort_by="due_at" if merged_statuses else args.sort_by,
+                sort_dir="asc" if merged_statuses else args.sort_dir,
+                limit=limit,
+                offset=offset,
                 allow_all_scope=allow_all,
             )
-            for status in status_filters
         ]
         payload = payloads[0]
-        raw_items = [item for part in payloads for item in list(part.get("items") or [])]
-        if merged_statuses:
-            # «Open» spans several statuses: merge, nearest due date first, undated last,
-            # then apply the logical page over the merged ordering.
-            raw_items.sort(key=lambda item: (not item.get("due_at"), str(item.get("due_at") or "")))
-            raw_items = raw_items[offset : offset + limit]
+        raw_items = list(payload.get("items") or [])
         items = [_task_preview(item) for item in raw_items]
         total = sum(int(part.get("total") or len(part.get("items") or [])) for part in payloads)
         next_offset = offset + len(items) if total > offset + len(items) else None

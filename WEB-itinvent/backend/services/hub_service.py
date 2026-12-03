@@ -8782,6 +8782,7 @@ class HubService(TaskEmailOutboxMixin, TaskParticipantMixin):
         scope: str = "my",
         role_scope: str = "both",
         status_filter: str = "",
+        status_filters: Optional[list[str]] = None,
         q: str = "",
         assignee_user_id: Optional[int] = None,
         controller_user_id: Optional[int] = None,
@@ -8812,6 +8813,17 @@ class HubService(TaskEmailOutboxMixin, TaskParticipantMixin):
         normalized_sort_by = _normalize_text(sort_by, "status").lower()
         normalized_sort_dir = "desc" if _normalize_text(sort_dir).lower() == "desc" else "asc"
         normalized_status = _normalize_text(status_filter).lower()
+        normalized_statuses = list(
+            dict.fromkeys(
+                normalized
+                for value in (status_filters or [])
+                if (normalized := _normalize_text(value).lower())
+            )
+        )
+        if normalized_status and normalized_status not in normalized_statuses:
+            normalized_statuses.append(normalized_status)
+        if len(normalized_statuses) == 1:
+            normalized_status = normalized_statuses[0]
         normalized_focus_mode = _normalize_text(focus_mode).lower()
         normalized_parent_task_id = _normalize_text(parent_task_id)
         cacheable_default = (
@@ -8820,6 +8832,7 @@ class HubService(TaskEmailOutboxMixin, TaskParticipantMixin):
             and not normalized_parent_task_id
             and not bool(top_level_only)
             and not normalized_status
+            and len(normalized_statuses) <= 1
             and not normalized_query
             and assignee_user_id is None
             and controller_user_id is None
@@ -8875,7 +8888,11 @@ class HubService(TaskEmailOutboxMixin, TaskParticipantMixin):
         if normalized_department_id:
             where_clauses.append("department_id = ?")
             params.append(normalized_department_id)
-        if normalized_status:
+        if len(normalized_statuses) > 1:
+            placeholders = ", ".join("?" for _ in normalized_statuses)
+            where_clauses.append(f"status IN ({placeholders})")
+            params.extend(normalized_statuses)
+        elif normalized_status:
             where_clauses.append("status = ?")
             params.append(normalized_status)
         if normalized_parent_task_id:
@@ -9023,6 +9040,7 @@ class HubService(TaskEmailOutboxMixin, TaskParticipantMixin):
             "filters": {
                 "role_scope": normalized_role_scope,
                 "status": normalized_status,
+                "statuses": normalized_statuses if len(normalized_statuses) > 1 else None,
                 "q": normalized_query,
                 "assignee_user_id": self._as_int(assignee_user_id) if assignee_user_id is not None else None,
                 "controller_user_id": self._as_int(controller_user_id) if controller_user_id is not None else None,

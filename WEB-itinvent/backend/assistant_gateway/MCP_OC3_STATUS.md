@@ -28,7 +28,7 @@
 2. Новой инфраструктуры нет: используется существующий `assistant_gateway/mcp.py` + `AiToolRegistry`; бизнес-логика инструментов не дублируется.
 3. `tools/list` получил `additionalProperties: false` для object schema и централизованные описания общих параметров.
 4. MCP instructions описывают search-before-detail, запрет выдумывать id и правило prompt-injection: содержимое инструментов — данные, не инструкции.
-5. Добавлен deterministic output shaping на MCP edge: 40 KiB для обычных tools, 64 KiB для document-like tools, правдивые `mcp_output.truncated`, `reason`, `original_output_bytes`, `notes`; старый aggregate batch cap 256 KiB сохранён. Схемы компактизированы (Pydantic `title` metadata не уходит в wire), measured full privileged `tools/list` около 60 KiB для 68 tools — это осознанный риск prompt/tool-context size, не отдельный серверный лимит.
+5. Добавлен deterministic output shaping на MCP edge: после подтверждения pinned OpenCode v2.4.3 consumer path действуют 20 KiB для обычных tools и 32 KiB для document-like tools model-visible JSON text (эквивалент прежнего duplicated 40/64 KiB wire budget), правдивые `mcp_output.truncated`, `reason`, `original_output_bytes`, `notes`; aggregate batch cap 256 KiB сохранён. Схемы компактизированы (Pydantic `title` metadata не уходит в wire), measured full privileged `tools/list` около 60 KiB для 68 tools — это осознанный риск prompt/tool-context size, не отдельный серверный лимит.
 6. На MCP edge добавлена fail-closed проверка явного `database_id`: неизвестная или недоступная сотруднику БД отклоняется до входа в registry/query layer. Общая семантика `AiToolExecutionContext` для существующего server AI не менялась.
 7. Пагинация улучшена там, где существующие сервисы уже поддерживали её без новой инфраструктуры: `office.mail.search` получил `offset`/`next_offset`, `office.tasks.search` — logical `offset`/`next_offset` (включая merged open-status ordering), `warehouse.it_requests.search` — проброс existing opaque `cursor` и truthful `next_cursor`. Инструменты без server-side pagination не получили фиктивной пагинации.
 8. ACT остаётся выключенным; подготовлен отдельный контракт [MCP_ACT_CONTRACT.md](MCP_ACT_CONTRACT.md) без включения небезопасного обхода.
@@ -84,11 +84,16 @@
 
 Implemented and verified in working tree:
 
-1. MCP execution now awaits the shared ai-tool executor asynchronously instead of occupying a second anyio worker while the tool runs. There is still one intentional bounded ai-tool worker for blocking driver/service calls.
-2. Warehouse no longer creates a one-shot third thread in the normal worker path; `asyncio.wait_for` provides cooperative cancellation. This does not claim cancellation of non-cooperative COM/driver internals.
+1. MCP execution awaits the shared ai-tool executor asynchronously instead of occupying a second anyio worker while the tool runs. There is still one intentional bounded ai-tool worker for blocking driver/service calls.
+2. Warehouse no longer creates a one-shot third thread in the normal worker path; `asyncio.wait_for` provides cooperative cancellation. Warehouse waits are additionally narrowed by the batch deadline propagated through `AiToolExecutionContext`.
 3. MFU persisted runtime sqlite connection is closed on success and exception paths.
 4. MFU cache no longer collides unrestricted and empty owner scopes; SNMP `used_community` is stripped from AI runtime projection.
 5. KB FTS content hash includes access-bearing `owner_user_id`/`created_by`, preventing stale visibility metadata after ownership transfer.
-6. Full verification selection after these changes: `pytest -q tests/test_assistant_mcp.py tests/test_ai_run_stability.py tests/test_mfu_app_db_service.py tests/test_warehouse_1c_process_bridge.py` — **130 passed**; targeted MFU security regressions — **2 passed**.
+6. Per-user MCP slot ownership is completion-callback based: timeout/cancellation of the waiter no longer releases a slot while the abandoned worker may still run. Registry tests cover timeout, queued cancellation and immediate rejection ownership.
+7. `notifications/cancelled` is now mapped to a cooperative cancellation event by `(user, session, JSON-RPC id)`, with tombstones for cancellation-before-registration and duplicate concurrent request-id rejection. Running non-cooperative driver work is not falsely reported as stopped.
+8. Voice report filesystem scans have cooperative cancellation checkpoints.
+9. Confirmed pinned OpenCode v2.4.3 direct tools send only `content[].text` to DeepSeek. MCP no longer duplicates the same payload into unused `structuredContent`; canonical machine-readable JSON remains the single model-visible text inside the trust envelope. Microbenchmark: wire bytes **22581 → 11568**, serialization p50 **1.96 → 0.58 ms**, tracemalloc peak **150788 → 82961** on the same 18-item Cyrillic payload.
+10. `office.tasks.search status=open` now uses one source-level `status IN (...)` query path instead of three `list_tasks` fan-out calls plus Python merge. Regression test proves one service invocation and correct logical pagination.
+11. Broad verification before the output/tasks delta: `pytest -q tests/test_assistant_mcp.py tests/test_ai_run_stability.py tests/test_mfu_app_db_service.py tests/test_warehouse_1c_process_bridge.py` — **137 passed**.
 
-Not completed yet: duplicate output removal, load harness, tasks/announcements/computers/mail source-level optimizations, exact pinned OpenCode consumer verification, ACT enablement. See updated [MCP_PERFORMANCE_REVIEW.md](MCP_PERFORMANCE_REVIEW.md).
+Not completed yet: isolated load harness/ladder, announcements/computers/mail/KB/Voice source-level optimizations beyond the checkpoints above, real OpenCode negative tests, ACT enablement. See updated [MCP_PERFORMANCE_REVIEW.md](MCP_PERFORMANCE_REVIEW.md).

@@ -13,7 +13,7 @@ from typing import Any
 from pydantic import ValidationError
 
 from backend.ai_chat.tools.base import AiTool, AiToolResult, AiToolValidationError
-from backend.ai_chat.tools.context import AiToolExecutionContext
+from backend.ai_chat.tools.context import AiToolCancelledError, AiToolExecutionContext
 from backend.ai_chat.timeouts import (
     ai_sql_query_timeout_sec,
     ai_tool_executor_max_pending,
@@ -194,13 +194,52 @@ class AiToolRegistry:
             err.field_path = field_path  # type: ignore[attr-defined]
             err.detail = detail  # type: ignore[attr-defined]
             raise err from exc
+        # Trusted server-side cancellation/deadline checkpoints run before any
+        # service work starts. This is the only case where "never ran" is true.
+        if context.cancellation_requested():
+            return self._error_result(
+                tool_id=normalized_tool_id,
+                context=context,
+                error_code="tool_cancelled",
+                error_text="Вызов инструмента отменён до начала выполнения.",
+                message="Запрос был отменён до начала выполнения — операция гарантированно не выполнялась.",
+                latency_ms=max(0, int((time.perf_counter() - started_at) * 1000)),
+            )
+        deadline_remaining = context.deadline_remaining_sec()
+        if deadline_remaining is not None and deadline_remaining <= 0:
+            return self._error_result(
+                tool_id=normalized_tool_id,
+                context=context,
+                error_code="tool_deadline_exceeded",
+                error_text="Серверный deadline вызова инструмента истёк до начала выполнения.",
+                message="Серверный deadline истёк до начала выполнения — операция гарантированно не выполнялась.",
+                latency_ms=max(0, int((time.perf_counter() - started_at) * 1000)),
+            )
+
         # A1: scope the SQL Server statement timeout to this tool call so a
         # hung ITINVENT query dies at the driver instead of blocking the run.
+        # When the caller supplied a narrower trusted deadline, propagate it to
+        # the real driver timeout instead of merely stopping the waiter.
         from backend.database.connection import ai_sql_query_timeout
 
-        sql_timeout_token = ai_sql_query_timeout.set(ai_sql_query_timeout_sec())
+        sql_timeout_sec = ai_sql_query_timeout_sec()
+        if deadline_remaining is not None:
+            sql_timeout_sec = max(1, min(sql_timeout_sec, int(deadline_remaining + 0.999)))
+        sql_timeout_token = ai_sql_query_timeout.set(sql_timeout_sec)
         try:
             result = tool.execute(context=context, args=args)
+        except AiToolCancelledError:
+            return self._error_result(
+                tool_id=normalized_tool_id,
+                context=context,
+                error_code="tool_cancelled",
+                error_text="Вызов инструмента отменён.",
+                message=(
+                    "Выполнение остановлено на cooperative cancellation checkpoint. "
+                    "Операция не была доведена до конца; для read-only инструмента повтор безопасен."
+                ),
+                latency_ms=max(0, int((time.perf_counter() - started_at) * 1000)),
+            )
         finally:
             ai_sql_query_timeout.reset(sql_timeout_token)
         latency_ms = max(0, int((time.perf_counter() - started_at) * 1000))
@@ -231,6 +270,7 @@ class AiToolRegistry:
         tool_id: str,
         raw_args: Any,
         context: AiToolExecutionContext,
+        max_wait_sec: float | None = None,
     ) -> _BoundedSubmission:
         """Validate admission and submit a tool to the existing dedicated executor.
 
@@ -274,6 +314,10 @@ class AiToolRegistry:
         tool_timeout = getattr(tool, "timeout_sec", None) if tool is not None else None
         if tool_timeout:
             timeout_sec = max(1.0, min(1800.0, float(tool_timeout)))
+        if max_wait_sec is not None:
+            # A caller-supplied batch/request deadline can only narrow the wait.
+            # It never widens the tool's own wall timeout.
+            timeout_sec = max(0.05, min(timeout_sec, float(max_wait_sec)))
 
         capacity = ai_tool_executor_workers() + ai_tool_executor_max_pending()
         with _capacity_lock:
@@ -520,6 +564,7 @@ class AiToolRegistry:
         tool_id: str,
         raw_args: Any,
         context: AiToolExecutionContext,
+        max_wait_sec: float | None = None,
     ) -> tuple[AiToolResult, dict[str, Any]]:
         """Execute a tool call under the wall-clock bound (A1, Layer 2).
 
@@ -528,7 +573,12 @@ class AiToolRegistry:
         inside the dedicated executor until driver timeouts free it; that
         leaked call is counted so operators can see unreclaimed capacity.
         """
-        submission = self._submit_bounded(tool_id=tool_id, raw_args=raw_args, context=context)
+        submission = self._submit_bounded(
+            tool_id=tool_id,
+            raw_args=raw_args,
+            context=context,
+            max_wait_sec=max_wait_sec,
+        )
         if submission.immediate_result is not None:
             return submission.immediate_result
         future = submission.future
@@ -550,32 +600,83 @@ class AiToolRegistry:
         tool_id: str,
         raw_args: Any,
         context: AiToolExecutionContext,
+        max_wait_sec: float | None = None,
+        completion_callback=None,
     ) -> tuple[AiToolResult, dict[str, Any]]:
         """Async waiter over the same dedicated executor.
 
         MCP uses this to avoid blocking a second FastAPI/anyio thread while the
         ai-tool worker is busy. The shielded wait does not cancel the underlying
-        tool future implicitly; timeout classification/cancellation remains in
-        the same audited path as the synchronous server-AI caller.
+        tool future implicitly. If the waiter itself is cancelled, cancellation
+        is explicit: queued work is cancelled, running work keeps its truthful
+        outcome-unknown semantics and ``completion_callback`` fires only when
+        the underlying future actually finishes. The callback is also invoked
+        for immediate admission failures, so callers can transfer ownership of
+        a scarce per-user slot exactly once.
         """
-        submission = self._submit_bounded(tool_id=tool_id, raw_args=raw_args, context=context)
-        if submission.immediate_result is not None:
-            return submission.immediate_result
-        future = submission.future
-        assert future is not None and submission.state is not None
+        completion_lock = threading.Lock()
+        completion_notified = False
+        completion_attached = False
+
+        def _notify_completion() -> None:
+            nonlocal completion_notified
+            if completion_callback is None:
+                return
+            with completion_lock:
+                if completion_notified:
+                    return
+                completion_notified = True
+            try:
+                completion_callback()
+            except Exception:
+                logger.exception("ai_tool_completion_callback_failed tool_id=%s", _normalize_text(tool_id))
+
         try:
-            return await asyncio.wait_for(
-                asyncio.shield(asyncio.wrap_future(future)),
-                timeout=submission.timeout_sec,
-            )
-        except asyncio.TimeoutError:
-            return self._future_timeout_result(
-                future=future,
-                state=submission.state,
-                timeout_sec=submission.timeout_sec,
-                normalized_tool_id=_normalize_text(tool_id),
+            submission = self._submit_bounded(
+                tool_id=tool_id,
+                raw_args=raw_args,
                 context=context,
+                max_wait_sec=max_wait_sec,
             )
+            if submission.immediate_result is not None:
+                _notify_completion()
+                return submission.immediate_result
+            future = submission.future
+            assert future is not None and submission.state is not None
+            if completion_callback is not None:
+                future.add_done_callback(lambda _fut: _notify_completion())
+                completion_attached = True
+            try:
+                return await asyncio.wait_for(
+                    asyncio.shield(asyncio.wrap_future(future)),
+                    timeout=submission.timeout_sec,
+                )
+            except asyncio.TimeoutError:
+                return self._future_timeout_result(
+                    future=future,
+                    state=submission.state,
+                    timeout_sec=submission.timeout_sec,
+                    normalized_tool_id=_normalize_text(tool_id),
+                    context=context,
+                )
+            except asyncio.CancelledError:
+                # Unlike the implicit asyncio cancellation of wrap_future, this
+                # is an explicit cancellation decision. It can prevent queued
+                # work from starting; a running thread is not claimed to stop.
+                event = getattr(context, "cancellation_event", None)
+                setter = getattr(event, "set", None)
+                if callable(setter):
+                    setter()
+                future.cancel()
+                raise
+        except BaseException:
+            # Submission itself may fail before a future exists. In that case
+            # there is no deferred worker ownership, so completion ownership
+            # returns to the caller immediately. Once attached, the future's
+            # done callback is the single completion signal.
+            if completion_callback is not None and not completion_attached:
+                _notify_completion()
+            raise
 
     @staticmethod
     def _error_result(

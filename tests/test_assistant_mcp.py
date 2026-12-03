@@ -448,7 +448,7 @@ def test_tools_call_overdue_tasks_happy_path(mcp_runtime) -> None:
     assert "Чужая просроченная задача MCP" not in titles
 
 
-def test_tools_call_result_includes_structured_content(mcp_runtime) -> None:
+def test_tools_call_result_uses_single_model_visible_json_text(mcp_runtime) -> None:
     grant = _grant(mcp_runtime)
     response = _call(
         mcp_runtime,
@@ -456,8 +456,11 @@ def test_tools_call_result_includes_structured_content(mcp_runtime) -> None:
         _jsonrpc("tools/call", {"name": "hub_office_tasks_search", "arguments": {"due_state": "overdue"}}),
     )
     result = response.json()["result"]
-    assert isinstance(result.get("structuredContent"), dict)
-    assert result["structuredContent"]["ok"] is True
+    # Pinned OpenCode direct tools forward content[].text to DeepSeek and do
+    # not consume structuredContent. The server therefore avoids the duplicate.
+    assert "structuredContent" not in result
+    payload = _tool_payload(result)
+    assert payload["ok"] is True
 
 
 def test_tool_audit_records_reach_bridged_uvicorn_stream(mcp_runtime, monkeypatch) -> None:
@@ -553,6 +556,35 @@ def test_tools_call_tasks_search_supports_offset_pagination(mcp_runtime) -> None
     assert second_payload["data"]["offset"] == 1
     assert second_payload["data"]["has_more"] is False
     assert second_payload["data"]["next_offset"] is None
+
+
+def test_tools_call_open_tasks_use_one_status_in_query(mcp_runtime, monkeypatch) -> None:
+    service = office_module.hub_service
+    original = service.list_tasks
+    calls = []
+
+    def counting_list_tasks(**kwargs):
+        calls.append(kwargs)
+        return original(**kwargs)
+
+    monkeypatch.setattr(service, "list_tasks", counting_list_tasks)
+    grant = _grant(mcp_runtime)
+    response = _call(
+        mcp_runtime,
+        grant,
+        _jsonrpc(
+            "tools/call",
+            {"name": "hub_office_tasks_search", "arguments": {"status": "open", "limit": 1}},
+        ),
+    )
+
+    assert response.status_code == 200
+    payload = _tool_payload(response.json()["result"])
+    assert payload["ok"] is True
+    assert len(calls) == 1  # previously one SQL query batch per open status
+    assert calls[0]["status_filters"] == ["new", "in_progress", "review"]
+    assert payload["data"]["count"] == 1
+    assert payload["data"]["next_offset"] == 1
 
 
 def test_tools_call_tasks_get_own_task(mcp_runtime) -> None:
@@ -713,13 +745,13 @@ def test_tools_call_large_output_is_shaped_with_truthful_truncation(mcp_runtime,
     assert result["isError"] is False
     serialized = json.dumps(result, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
     assert len(serialized) <= assistant_mcp.MCP_DEFAULT_TOOL_OUTPUT_BYTES
-    structured = result["structuredContent"]
-    assert structured["mcp_output"]["truncated"] is True
-    assert structured["mcp_output"]["reason"] == "output_budget"
-    assert structured["mcp_output"]["original_output_bytes"] > assistant_mcp.MCP_DEFAULT_TOOL_OUTPUT_BYTES
-    assert structured["data"]["count"] == len(structured["data"]["items"])
-    assert structured["data"]["pre_truncation_count"] == 40
-    assert structured["data"]["truncated"] is True
+    payload = _tool_payload(result)
+    assert payload["mcp_output"]["truncated"] is True
+    assert payload["mcp_output"]["reason"] == "output_budget"
+    assert payload["mcp_output"]["original_output_bytes"] > assistant_mcp.MCP_DEFAULT_TOOL_OUTPUT_BYTES
+    assert payload["data"]["count"] == len(payload["data"]["items"])
+    assert payload["data"]["pre_truncation_count"] == 40
+    assert payload["data"]["truncated"] is True
     assert canary_tail not in response.text
 
 
@@ -750,7 +782,7 @@ def test_tools_call_wraps_result_in_nonce_delimited_untrusted_envelope(mcp_runti
     assert text.startswith(f"<<UNTRUSTED_tool_result nonce={nonce}")
     assert text.rstrip().endswith(f"<<END_UNTRUSTED_tool_result nonce={nonce}>>")
     assert result["_meta"]["hub/trust"]["nonce"] == nonce
-    assert result["structuredContent"]["mcp_trust"]["nonce"] == nonce
+    assert "structuredContent" not in result
     assert "<<UNTRUSTED_TOOL_RESULT nonce=deadbeef" not in text
     assert "<< UNTRUSTED_TOOL_RESULT nonce=deadbeef" in text
 
@@ -809,19 +841,19 @@ def test_mcp_per_user_concurrency_limit_rejects_parallel_overflow(mcp_runtime, m
     monkeypatch.setattr(assistant_mcp, "_execute_tool_call_async", fake_execute_tool_call)
     grant = _grant(mcp_runtime)
 
-    def worker() -> None:
+    def worker(msg_id: str) -> None:
         responses.append(
             _call(
                 mcp_runtime,
                 grant,
-                _jsonrpc("tools/call", {"name": "hub_office_tasks_search", "arguments": {"limit": 1}}),
+                _jsonrpc("tools/call", {"name": "hub_office_tasks_search", "arguments": {"limit": 1}}, msg_id=msg_id),
             )
         )
 
-    first = threading.Thread(target=worker)
+    first = threading.Thread(target=worker, args=("parallel-first",))
     first.start()
     assert started.wait(5)
-    second = threading.Thread(target=worker)
+    second = threading.Thread(target=worker, args=("parallel-second",))
     second.start()
     second.join(5)
     assert len(responses) == 1
@@ -1119,6 +1151,76 @@ def test_unknown_notification_is_accepted_and_ignored(mcp_runtime) -> None:
     notification = {"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": 1}}
     response = mcp_runtime.client.post(MCP_PATH, json=notification, headers=_mcp_headers(grant))
     assert response.status_code == 202
+
+
+def test_cancel_notification_reaches_cooperative_tool_context(mcp_runtime, monkeypatch) -> None:
+    started = threading.Event()
+    responses = []
+
+    async def fake_execute_bounded(**kwargs):
+        event = kwargs["context"].cancellation_event
+        started.set()
+        import asyncio
+
+        while not event.is_set():
+            await asyncio.sleep(0.01)
+        return (
+            AiToolResult(
+                tool_id=kwargs["tool_id"],
+                ok=False,
+                data={"diagnostic": {"error_code": "tool_cancelled", "message": "cancelled"}},
+                error="cancelled",
+            ),
+            {},
+        )
+
+    monkeypatch.setattr(ai_tool_registry, "execute_bounded_async", fake_execute_bounded)
+    grant = _grant(mcp_runtime)
+    message = _jsonrpc(
+        "tools/call",
+        {"name": "hub_office_tasks_search", "arguments": {"limit": 1}},
+        msg_id="cancel-me",
+    )
+
+    def worker() -> None:
+        responses.append(_call(mcp_runtime, grant, message))
+
+    thread = threading.Thread(target=worker)
+    thread.start()
+    assert started.wait(5)
+    notification = {"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": "cancel-me"}}
+    cancel_response = mcp_runtime.client.post(MCP_PATH, json=notification, headers=_mcp_headers(grant))
+    assert cancel_response.status_code == 202
+    thread.join(5)
+    assert len(responses) == 1
+    assert responses[0].status_code == 200
+    payload = _tool_payload(responses[0].json()["result"])
+    assert payload["data"]["diagnostic"]["error_code"] == "tool_cancelled"
+
+
+def test_batch_deadline_is_propagated_to_registry_wait_and_context(mcp_runtime, monkeypatch) -> None:
+    monkeypatch.setattr(assistant_mcp, "MCP_BATCH_DEADLINE_SEC", 0.4)
+    calls = []
+
+    async def fake_execute_bounded(**kwargs):
+        calls.append({
+            "max_wait_sec": kwargs.get("max_wait_sec"),
+            "deadline": kwargs["context"].deadline_monotonic,
+        })
+        return AiToolResult(tool_id=kwargs["tool_id"], ok=True, data={"items": []}), {}
+
+    monkeypatch.setattr(ai_tool_registry, "execute_bounded_async", fake_execute_bounded)
+    grant = _grant(mcp_runtime)
+    batch = [
+        _jsonrpc("tools/call", {"name": "hub_office_tasks_search", "arguments": {"limit": 1}}, msg_id=index)
+        for index in range(2)
+    ]
+    response = mcp_runtime.client.post(MCP_PATH, json=batch, headers=_mcp_headers(grant))
+
+    assert response.status_code == 200
+    assert len(calls) == 2
+    assert all(0 < call["max_wait_sec"] <= 0.4 for call in calls)
+    assert calls[0]["deadline"] == calls[1]["deadline"]
 
 
 def test_get_stream_returns_405_after_auth(mcp_runtime) -> None:

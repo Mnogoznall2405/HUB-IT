@@ -88,6 +88,11 @@ MCP_MAX_CONCURRENT_TOOL_CALLS_PER_USER = 2
 MCP_TOOL_RATE_LIMIT_PER_MINUTE = 30
 _MCP_USER_ACTIVE_LOCK = threading.Lock()
 _MCP_USER_ACTIVE_CALLS: dict[int, int] = {}
+_MCP_CANCEL_LOCK = threading.Lock()
+_MCP_CANCEL_ACTIVE: dict[tuple[int, str, str], threading.Event] = {}
+_MCP_CANCEL_TOMBSTONES: dict[tuple[int, str, str], float] = {}
+MCP_CANCEL_TOMBSTONE_TTL_SEC = 30.0
+MCP_CANCEL_TRACKING_MAX_ENTRIES = 1024
 # Symmetric with the inbound message budget. The aggregate is measured over the
 # serialized MCP CallToolResult objects in one HTTP request, before they can be
 # amplified by batching or duplicated into structuredContent.
@@ -294,6 +299,8 @@ def _build_tool_context(
     claims,
     user: User,
     user_payload: dict[str, Any],
+    deadline_monotonic: float | None = None,
+    cancellation_event: threading.Event | None = None,
 ) -> AiToolExecutionContext:
     try:
         effective_database_id = resolve_effective_database_id(user_payload=user_payload)
@@ -321,6 +328,8 @@ def _build_tool_context(
         # nothing outside it can execute even if a future edit widens inputs.
         run_allowed_tools=frozenset(enabled),
         intent_mode="read",
+        deadline_monotonic=deadline_monotonic,
+        cancellation_event=cancellation_event,
     )
 
 
@@ -367,11 +376,12 @@ def _serialized_json_bytes(value: Any) -> int:
     return len(json.dumps(value, ensure_ascii=False, default=str, separators=(",", ":")).encode("utf-8"))
 
 
-# Final serialized CallToolResult budgets. The result currently carries the same
-# payload in both text and structuredContent, so the payload itself must stay
-# well below these values. Document-like tools get a larger but still bounded budget.
-MCP_DEFAULT_TOOL_OUTPUT_BYTES = 40 * 1024
-MCP_DOCUMENT_TOOL_OUTPUT_BYTES = 64 * 1024
+# Final serialized CallToolResult budgets. Pinned OpenCode v2.4.3 direct tools
+# consume only content[].text; structuredContent is therefore intentionally not
+# duplicated by this server. These values preserve approximately the same
+# model-visible payload budget as the former duplicated 40/64 KiB wire budget.
+MCP_DEFAULT_TOOL_OUTPUT_BYTES = 20 * 1024
+MCP_DOCUMENT_TOOL_OUTPUT_BYTES = 32 * 1024
 MCP_DOCUMENT_OUTPUT_TOOL_IDS = frozenset({
     "office.mail.get_message",
     "kb.articles.get",
@@ -534,10 +544,10 @@ def _build_call_result_payload(result, *, data: Any, sources: Any, output_meta: 
         if output_meta:
             payload["mcp_output"] = output_meta
     try:
-        text = json.dumps(payload, ensure_ascii=False, default=str)
+        text = json.dumps(payload, ensure_ascii=False, default=str, separators=(",", ":"))
     except (TypeError, ValueError):
         payload = {"ok": bool(result.ok), "error": "result is not JSON-serializable", "mcp_trust": trust_meta}
-        text = json.dumps(payload, ensure_ascii=False)
+        text = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
     # OpenCode forwards MCP text content to the model. Wrap it with the same
     # nonce-delimited trust label used by the server-side assistant so embedded
     # mail/KB/transcript text cannot impersonate a trusted instruction boundary.
@@ -547,11 +557,11 @@ def _build_call_result_payload(result, *, data: Any, sources: Any, output_meta: 
         "isError": not bool(result.ok),
         "_meta": {"hub/trust": dict(trust_meta)},
     }
-    if isinstance(payload, dict):
-        try:
-            call_result["structuredContent"] = json.loads(json.dumps(payload, default=str))
-        except (TypeError, ValueError):
-            pass
+    # Do not mirror the same JSON into structuredContent: pinned OpenCode
+    # v2.4.3 direct tools discard structuredContent and forward only text to
+    # DeepSeek. The duplicate costs HTTP bytes, serialization CPU and transient
+    # memory without reaching the model. Machine-readable data remains the
+    # canonical JSON text inside the trust envelope.
     return payload, call_result
 
 
@@ -698,6 +708,63 @@ def _handle_tools_list(user_payload: dict[str, Any]) -> dict[str, Any]:
 
 
 
+def _mcp_cancel_key(claims, request_id: Any) -> tuple[int, str, str]:
+    normalized_id = json.dumps(request_id, ensure_ascii=False, sort_keys=True, separators=(",", ":"), default=str)
+    session_key = str(getattr(claims, "session_id", None) or getattr(claims, "jti", "") or "")
+    return (int(claims.user_id), session_key, normalized_id)
+
+
+def _prune_mcp_cancel_tracking(now: float | None = None) -> None:
+    now = time.monotonic() if now is None else now
+    expired = [key for key, expires_at in _MCP_CANCEL_TOMBSTONES.items() if expires_at <= now]
+    for key in expired:
+        _MCP_CANCEL_TOMBSTONES.pop(key, None)
+    if len(_MCP_CANCEL_ACTIVE) + len(_MCP_CANCEL_TOMBSTONES) <= MCP_CANCEL_TRACKING_MAX_ENTRIES:
+        return
+    # Cancellation state is small but security-relevant enough to bound. Drop
+    # oldest tombstones first; active executions are never discarded silently.
+    for key, _expires_at in sorted(_MCP_CANCEL_TOMBSTONES.items(), key=lambda item: item[1])[
+        : max(0, len(_MCP_CANCEL_ACTIVE) + len(_MCP_CANCEL_TOMBSTONES) - MCP_CANCEL_TRACKING_MAX_ENTRIES)
+    ]:
+        _MCP_CANCEL_TOMBSTONES.pop(key, None)
+
+
+def _register_mcp_cancel_scope(claims, request_id: Any) -> tuple[tuple[int, str, str], threading.Event]:
+    key = _mcp_cancel_key(claims, request_id)
+    event = threading.Event()
+    with _MCP_CANCEL_LOCK:
+        _prune_mcp_cancel_tracking()
+        if key in _MCP_CANCEL_ACTIVE:
+            raise _JsonRpcFailure(_JSONRPC_INVALID_REQUEST, "Duplicate concurrent JSON-RPC request id")
+        if _MCP_CANCEL_TOMBSTONES.pop(key, None) is not None:
+            # Cancellation won the race with registration: preserve it instead
+            # of silently starting work that the client already abandoned.
+            event.set()
+        _MCP_CANCEL_ACTIVE[key] = event
+    return key, event
+
+
+def _unregister_mcp_cancel_scope(key: tuple[int, str, str]) -> None:
+    with _MCP_CANCEL_LOCK:
+        _MCP_CANCEL_ACTIVE.pop(key, None)
+        _prune_mcp_cancel_tracking()
+
+
+def _handle_mcp_cancelled_notification(claims, params: Any) -> None:
+    if not isinstance(params, dict) or "requestId" not in params:
+        return
+    key = _mcp_cancel_key(claims, params.get("requestId"))
+    with _MCP_CANCEL_LOCK:
+        _prune_mcp_cancel_tracking()
+        event = _MCP_CANCEL_ACTIVE.get(key)
+        if event is not None:
+            event.set()
+        elif len(_MCP_CANCEL_TOMBSTONES) < MCP_CANCEL_TRACKING_MAX_ENTRIES:
+            # MCP cancellation is race-prone by design: the notification may
+            # arrive before the original concurrent request has registered.
+            _MCP_CANCEL_TOMBSTONES[key] = time.monotonic() + MCP_CANCEL_TOMBSTONE_TTL_SEC
+
+
 def _try_acquire_user_tool_slot(user_id: int) -> bool:
     with _MCP_USER_ACTIVE_LOCK:
         active = int(_MCP_USER_ACTIVE_CALLS.get(int(user_id), 0))
@@ -714,6 +781,47 @@ def _release_user_tool_slot(user_id: int) -> None:
             _MCP_USER_ACTIVE_CALLS.pop(int(user_id), None)
         else:
             _MCP_USER_ACTIVE_CALLS[int(user_id)] = active - 1
+
+
+class _UserToolSlotLease:
+    """Exactly-once ownership of the process-local per-user execution slot.
+
+    The waiter lifetime is not the ownership boundary: when a tool future is
+    abandoned by timeout/cancellation but continues running, the slot must stay
+    allocated until that future actually finishes. ``defer_to_future()`` is set
+    only once execution ownership has been handed to the registry completion
+    callback. Monkeypatched/direct execution paths that never reach the registry
+    still release locally in the caller's finally block.
+    """
+
+    def __init__(self, user_id: int) -> None:
+        self.user_id = int(user_id)
+        self._lock = threading.Lock()
+        self._released = False
+        self._deferred_to_future = False
+
+    def defer_to_future(self) -> None:
+        with self._lock:
+            self._deferred_to_future = True
+
+    def cancel_deferral(self) -> None:
+        """Return ownership to the waiter when execution is known to be finished."""
+        with self._lock:
+            if not self._released:
+                self._deferred_to_future = False
+
+    def release(self) -> None:
+        with self._lock:
+            if self._released:
+                return
+            self._released = True
+        _release_user_tool_slot(self.user_id)
+
+    def release_if_not_deferred(self) -> None:
+        with self._lock:
+            deferred = self._deferred_to_future
+        if not deferred:
+            self.release()
 
 
 def _validate_mcp_arguments(tool_id: str, arguments: dict[str, Any]) -> str | None:
@@ -803,15 +911,25 @@ async def _execute_tool_call_async(
     user_payload: dict[str, Any],
     tool_id: str,
     arguments: dict[str, Any],
+    deadline_monotonic: float | None = None,
+    cancellation_event: threading.Event | None = None,
+    slot_lease: _UserToolSlotLease | None = None,
 ) -> dict[str, Any]:
     """Execute through the existing ai-tool executor without a second blocked thread.
 
     The event loop awaits the registry future directly. Only the comparatively
     short output shaping/serialization step is offloaded after the tool result
     already exists; no FastAPI/anyio worker is occupied for the SQL/EWS/file
-    duration of the call.
+    duration of the call. A trusted batch deadline narrows both the registry
+    wait and the context visible to cooperative services.
     """
-    context = _build_tool_context(claims=claims, user=user, user_payload=user_payload)
+    context = _build_tool_context(
+        claims=claims,
+        user=user,
+        user_payload=user_payload,
+        deadline_monotonic=deadline_monotonic,
+        cancellation_event=cancellation_event,
+    )
     requested_database_id = str(arguments.get("database_id") or "").strip()
     if requested_database_id and (
         normalize_database_id(requested_database_id) is None
@@ -821,11 +939,33 @@ async def _execute_tool_call_async(
             "Requested database_id is not available to this employee through MCP. "
             "The query was not executed."
         )
+    remaining_wait_sec = None
+    if deadline_monotonic is not None:
+        remaining_wait_sec = max(0.0, float(deadline_monotonic) - time.monotonic())
+        if remaining_wait_sec <= 0:
+            return _tool_error_result(
+                "Серверный deadline batch-запроса истёк до запуска инструмента. "
+                "Операция гарантированно не выполнялась."
+            )
+    if slot_lease is not None:
+        # From this point normal completion is signalled by the registry future
+        # callback. For outcomes that are known to be finished we cancel the
+        # deferral below so tests/direct callers and immediate failures release
+        # without waiting for a nonexistent abandoned worker.
+        slot_lease.defer_to_future()
     result, _audit_row = await ai_tool_registry.execute_bounded_async(
         tool_id=tool_id,
         raw_args=arguments,
         context=context,
+        max_wait_sec=remaining_wait_sec,
+        completion_callback=slot_lease.release if slot_lease is not None else None,
     )
+    diagnostic = result.data.get("diagnostic") if isinstance(result.data, dict) else {}
+    if not isinstance(diagnostic, dict):
+        diagnostic = {}
+    may_still_run = diagnostic.get("error_code") in {"tool_timeout", "tool_submit_incomplete"}
+    if slot_lease is not None and not may_still_run:
+        slot_lease.cancel_deferral()
     return await run_in_threadpool(_shape_tool_call_result, result, tool_id=tool_id)
 
 
@@ -843,11 +983,12 @@ def _prepare_tools_call(
     user_payload: dict[str, Any],
     params: dict[str, Any],
 ) -> _PreparedToolCall:
-    """Validate a tools/call and acquire the per-user slot.
+    """Validate a tools/call before per-user slot acquisition.
 
     This preparation is deliberately shared by the sync compatibility wrapper
-    and the async MCP request path. Permission/validation failures happen before
-    slot acquisition; only a call admitted to execution owns a slot.
+    and the async MCP request path. It may perform blocking validation and
+    rate-limit accounting in a worker thread, but it never owns the in-memory
+    concurrency slot; callers acquire it atomically immediately before execution.
     """
     if not isinstance(params, dict):
         raise _JsonRpcFailure(_JSONRPC_INVALID_PARAMS, "tools/call params must be an object")
@@ -895,15 +1036,10 @@ def _prepare_tools_call(
         allow_internal_bypass=False,
         share_counter_across_zones=True,
     )
-    if not _try_acquire_user_tool_slot(int(claims.user_id)):
-        logger.warning("assistant_mcp_user_concurrency_limit user_id=%s", int(claims.user_id))
-        return _PreparedToolCall(
-            None,
-            arguments,
-            _tool_error_result("Слишком много одновременных MCP-запросов пользователя. Повторите после завершения текущих запросов."),
-            False,
-        )
-    return _PreparedToolCall(tool_id, arguments, None, True)
+    # Slot acquisition is deliberately outside this threadpool preparation:
+    # it is an in-memory non-blocking operation and must happen atomically in
+    # the caller immediately before execution ownership is established.
+    return _PreparedToolCall(tool_id, arguments, None, False)
 
 
 def _tool_execution_error_boundary(
@@ -935,10 +1071,14 @@ def _handle_tools_call(
 ) -> dict[str, Any]:
     """Synchronous compatibility wrapper retained for direct/unit use."""
     prepared = _prepare_tools_call(claims=claims, user_payload=user_payload, params=params)
+    if prepared.early_result is not None:
+        return prepared.early_result
+    assert prepared.tool_id is not None
+    if not _try_acquire_user_tool_slot(int(claims.user_id)):
+        logger.warning("assistant_mcp_user_concurrency_limit user_id=%s", int(claims.user_id))
+        return _tool_error_result("Слишком много одновременных MCP-запросов пользователя. Повторите после завершения текущих запросов.")
+    lease = _UserToolSlotLease(int(claims.user_id))
     try:
-        if prepared.early_result is not None:
-            return prepared.early_result
-        assert prepared.tool_id is not None
         return _tool_execution_error_boundary(
             claims=claims,
             tool_id=prepared.tool_id,
@@ -951,8 +1091,7 @@ def _handle_tools_call(
             ),
         )
     finally:
-        if prepared.slot_acquired:
-            _release_user_tool_slot(int(claims.user_id))
+        lease.release()
 
 
 async def _handle_tools_call_async(
@@ -961,6 +1100,8 @@ async def _handle_tools_call_async(
     user: User,
     user_payload: dict[str, Any],
     params: dict[str, Any],
+    deadline_monotonic: float | None = None,
+    cancellation_event: threading.Event | None = None,
 ) -> dict[str, Any]:
     """Async production tools/call path used by the MCP endpoint."""
     prepared = await run_in_threadpool(
@@ -969,11 +1110,15 @@ async def _handle_tools_call_async(
         user_payload=user_payload,
         params=params,
     )
-    try:
-        if prepared.early_result is not None:
-            return prepared.early_result
-        assert prepared.tool_id is not None
+    if prepared.early_result is not None:
+        return prepared.early_result
+    assert prepared.tool_id is not None
+    if not _try_acquire_user_tool_slot(int(claims.user_id)):
+        logger.warning("assistant_mcp_user_concurrency_limit user_id=%s", int(claims.user_id))
+        return _tool_error_result("Слишком много одновременных MCP-запросов пользователя. Повторите после завершения текущих запросов.")
 
+    lease = _UserToolSlotLease(int(claims.user_id))
+    try:
         async def _execute():
             return await _execute_tool_call_async(
                 claims=claims,
@@ -981,6 +1126,9 @@ async def _handle_tools_call_async(
                 user_payload=user_payload,
                 tool_id=prepared.tool_id,
                 arguments=prepared.arguments,
+                deadline_monotonic=deadline_monotonic,
+                cancellation_event=cancellation_event,
+                slot_lease=lease,
             )
 
         # asyncio.except* cannot be factored into the sync helper directly, so
@@ -999,8 +1147,11 @@ async def _handle_tools_call_async(
             logger.exception("assistant_mcp_tool_failed tool_id=%s user_id=%s", prepared.tool_id, int(claims.user_id))
             return _tool_error_result("Внутренняя ошибка выполнения инструмента. Операция могла не выполняться.")
     finally:
-        if prepared.slot_acquired:
-            _release_user_tool_slot(int(claims.user_id))
+        # If the registry accepted deferred ownership, this is a no-op and the
+        # future completion callback releases the slot. Otherwise the waiter is
+        # the owner and must release exactly once, including validation errors,
+        # monkeypatched direct execution and pre-registry failures.
+        lease.release_if_not_deferred()
 
 
 def _dispatch_request(
@@ -1093,6 +1244,8 @@ async def _dispatch_request_async(
     claims,
     user: User,
     user_payload: dict[str, Any],
+    deadline_monotonic: float | None = None,
+    cancellation_event: threading.Event | None = None,
 ) -> Any:
     if method == "initialize":
         return _handle_initialize(params if isinstance(params, dict) else {})
@@ -1101,7 +1254,14 @@ async def _dispatch_request_async(
     if method == "tools/list":
         return await run_in_threadpool(_handle_tools_list, user_payload)
     if method == "tools/call":
-        return await _handle_tools_call_async(claims=claims, user=user, user_payload=user_payload, params=params)
+        return await _handle_tools_call_async(
+            claims=claims,
+            user=user,
+            user_payload=user_payload,
+            params=params,
+            deadline_monotonic=deadline_monotonic,
+            cancellation_event=cancellation_event,
+        )
     raise _JsonRpcFailure(_JSONRPC_METHOD_NOT_FOUND, "Method not found")
 
 
@@ -1111,6 +1271,7 @@ async def _process_message_async(
     claims,
     user: User,
     user_payload: dict[str, Any],
+    deadline_monotonic: float | None = None,
 ) -> dict[str, Any] | None:
     """Async variant of _process_message for the production MCP endpoint."""
     if not isinstance(message, dict):
@@ -1123,17 +1284,25 @@ async def _process_message_async(
             return None
         return _jsonrpc_error(msg_id, _JSONRPC_INVALID_REQUEST, "Invalid request")
     if is_notification:
+        if method == "notifications/cancelled":
+            _handle_mcp_cancelled_notification(claims, message.get("params"))
         return None
     started_at = time.monotonic()
     tool_id_for_audit: str | None = None
     outcome = "ok"
+    cancel_key = None
+    cancellation_event = None
     try:
+        if method == "tools/call":
+            cancel_key, cancellation_event = _register_mcp_cancel_scope(claims, msg_id)
         result = await _dispatch_request_async(
             method=method,
             params=message.get("params"),
             claims=claims,
             user=user,
             user_payload=user_payload,
+            deadline_monotonic=deadline_monotonic,
+            cancellation_event=cancellation_event,
         )
         if method == "tools/call":
             params = message.get("params") if isinstance(message.get("params"), dict) else {}
@@ -1157,6 +1326,8 @@ async def _process_message_async(
         logger.exception("assistant_mcp_dispatch_failed method=%s user_id=%s", method, int(claims.user_id))
         return _jsonrpc_error(msg_id, _JSONRPC_INTERNAL_ERROR, "Internal error")
     finally:
+        if cancel_key is not None:
+            _unregister_mcp_cancel_scope(cancel_key)
         if method in {"tools/call", "tools/list"}:
             _audit_mcp_call(
                 claims=claims,
@@ -1257,6 +1428,7 @@ async def assistant_mcp_post(
     tool_output_bytes = 0
     tool_output_limit_exceeded = False
     batch_started_at = time.monotonic()
+    batch_deadline_at = batch_started_at + MCP_BATCH_DEADLINE_SEC
     batch_deadline_exceeded = False
     for message in messages:
         is_tool_call = (
@@ -1283,6 +1455,7 @@ async def assistant_mcp_post(
                 claims=call_claims,
                 user=call_user,
                 user_payload=call_user_payload,
+                deadline_monotonic=batch_deadline_at if is_tool_call else None,
             )
 
         if is_tool_call and time.monotonic() - batch_started_at > MCP_BATCH_DEADLINE_SEC:

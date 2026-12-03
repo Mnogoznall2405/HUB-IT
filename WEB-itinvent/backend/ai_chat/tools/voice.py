@@ -44,7 +44,7 @@ def _voicevideo_root() -> Optional[Path]:
     return None
 
 
-def _iter_report_files(root: Path):
+def _iter_report_files(root: Path, context: AiToolExecutionContext | None = None):
     """A1/P2: bounded scan — at most AI_VOICE_SCAN_MAX_ENTRIES filesystem
     entries inspected and AI_VOICE_REPORT_MAX_FILES kept in memory (bounded
     heap by mtime, newest first).
@@ -85,6 +85,8 @@ def _iter_report_files(root: Path):
     # No sorted(): materializing the whole dir is exactly the unbounded walk
     # being bounded. Traversal stops once the entry budget is spent.
     for entry in output.iterdir():
+        if context is not None and inspected % 32 == 0:
+            context.raise_if_cancelled()
         if inspected >= max_entries:
             break
         inspected += 1
@@ -176,7 +178,8 @@ class VoiceMeetingsSearchTool(AiTool):
         if root is None:
             return AiToolResult(tool_id=self.tool_id, ok=True, data={"items": [], "total": 0})
         hits: List[dict[str, Any]] = []
-        for path in _iter_report_files(root):
+        for path in _iter_report_files(root, context):
+            context.raise_if_cancelled()
             data = _load_report(path)
             if not data:
                 continue
@@ -214,7 +217,8 @@ class VoiceMeetingGetTool(AiTool):
             return AiToolResult(tool_id=self.tool_id, ok=False, error="Meeting not found")
         safe = "".join(ch for ch in base if ch.isalnum() or ch in ("-", "_", ".", " "))
         target = None
-        for path in _iter_report_files(root):
+        for path in _iter_report_files(root, context):
+            context.raise_if_cancelled()
             candidate = path.parent.name if path.parent.name != "output" else path.stem[: -len("_report")]
             if candidate == base or candidate == safe:
                 target = path
