@@ -75,6 +75,12 @@
                         "appliesTo":  "packages/app/src/runtime/persistence/drafts.ts, packages/app/src/runtime/persistence/storage.ts",
                         "sha256":  "0BDB990A2899FF87E2BA2E47A64CAF513B028D2617254865038AD47E281DFCC5",
                         "sizeBytes":  1352
+                    },
+                    {
+                        "path":  "upstream-patches/v2.4.2/0012-hub-document-download-cards.patch",
+                        "appliesTo":  "packages/session-ui/src/tools/tool-renderer.tsx, packages/session-ui/src/tools/tool-result-files.tsx, packages/session-ui/src/tools/tool-result-files.css",
+                        "sha256":  "B6BFB99CF67819688B1BA85616AEA1549822B9EA1F84E4B9F9E331C50DBDE71E",
+                        "sizeBytes":  5901
                     }
                 ],
     "packageOverlay":  "upstream-package/v2.4.2",
