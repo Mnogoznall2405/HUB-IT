@@ -627,3 +627,21 @@ gaps always empty, insertion unreachable. Removal is behavior-identical BY CONST
 (not just measurement). The intended median-outlier heuristic recorded as a separate
 quality experiment candidate — implementing it would CHANGE behavior (out of removal scope).
 168/168 tests green after removal.
+
+
+## P1 RE-FRAME — memsplit per-page ownership (ladder25, HUB_OCR_MEMSPLIT)
+
+Post-cleanup memory measured at per-page write time (after aggressive GC):
+private FLAT 112->157MB over 100 pages (slope +0.46MB/page, mostly pool warmup
+saturating by p11), managed stable ~109MB, LOH stable ~107MB, native-derived
+flat ~50MB (+0.05MB/page — no native accumulation!).
+CONCLUSION: nothing accumulates across pages — memory IS bounded post-page.
+The 500-750MB peaks in prior series are INTRA-PAGE TRANSIENT spikes whose magnitude
+depends on the largest pages in the document (diverse docs contain high-res scans;
+uniform docs do not — explaining the entire diversity-ladder curve without any leak).
+Reframed problem: transient peak working set per page, not growth. Predictability
+achieved; peak magnitude is the remaining lever. Next: per-stage intra-page memory
+profile on the largest-shape pages (MemProbe stage telemetry).
+Caveat: measurement is post-GC trough; per-page GC masks sustained managed retention
+that lazy collection would expose — GC-strategy interaction matters (never-mode was
+1003MB). Managed slope within first 11 pages is pool warmup, saturated.

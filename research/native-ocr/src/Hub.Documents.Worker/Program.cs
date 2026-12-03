@@ -597,6 +597,12 @@ if (LiteOcrEngine.RespacerInstance == null && _wordlistsPath.Length > 0 && Direc
             {
                 pdf = Path.GetFileName(pdfPath),
                 page = r.Page,
+                memPrivMb = Environment.GetEnvironmentVariable("HUB_OCR_MEMSPLIT") == "1"
+                    ? System.Diagnostics.Process.GetCurrentProcess().PrivateMemorySize64 / 1048576 : 0,
+                memManagedMb = Environment.GetEnvironmentVariable("HUB_OCR_MEMSPLIT") == "1"
+                    ? GC.GetTotalMemory(false) / 1048576 : 0,
+                memLohMb = Environment.GetEnvironmentVariable("HUB_OCR_MEMSPLIT") == "1"
+                    ? GC.GetGCMemoryInfo().GenerationInfo[3].SizeAfterBytes / 1048576 : 0,
                 method = r.Method,
                 partial = r.IsPartial,
                 nativeChars = r.NativeChars,
