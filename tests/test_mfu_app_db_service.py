@@ -384,3 +384,61 @@ def test_mfu_snmp_cycle_uses_inventory_model_hint(temp_dir, monkeypatch):
         assert "Canon" in seen["search_model"]
 
     asyncio.run(scenario())
+
+def test_mfu_read_persisted_runtime_states_closes_connection_on_success_and_error(monkeypatch, temp_dir):
+    monitor = mfu_module.MfuRuntimeMonitor(database_url=_sqlite_url(temp_dir))
+    closed = []
+
+    class FakeRows:
+        def fetchall(self):
+            return []
+
+    class FakeConn:
+        def __init__(self, fail=False):
+            self.fail = fail
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def execute(self, *args):
+            if self.fail:
+                raise RuntimeError("forced read failure")
+            return FakeRows()
+
+        def close(self):
+            closed.append(self.fail)
+
+    for fail in (False, True):
+        conn = FakeConn(fail=fail)
+        monkeypatch.setattr(monitor, "_connect_runtime_db", lambda conn=conn: conn)
+        assert monitor.read_persisted_runtime_states() == {}
+    assert closed == [False, True]
+
+def test_mfu_devices_cache_key_distinguishes_empty_and_unrestricted_scope():
+    from backend.api.v1.mfu import _mfu_devices_cache_key
+
+    unrestricted = _mfu_devices_cache_key("DB", 365, 5, 100, None)
+    empty = _mfu_devices_cache_key("DB", 365, 5, 100, frozenset())
+    scoped = _mfu_devices_cache_key("DB", 365, 5, 100, frozenset({2, 1}))
+
+    assert len({unrestricted, empty, scoped}) == 3
+    assert "scope:empty" in empty[-1]
+    assert scoped[-1] == "scope:set:1,2"
+
+
+def test_ai_mfu_runtime_projection_removes_snmp_community():
+    from backend.ai_chat.tools.mfu import _sanitize_mfu_runtime
+
+    sanitized = _sanitize_mfu_runtime({
+        "ping": {"status": "online"},
+        "snmp": {"status": "online", "used_community": "secret-community"},
+        "used_community": "secret-community",
+    })
+
+    assert sanitized["ping"]["status"] == "online"
+    assert sanitized["snmp"]["status"] == "online"
+    assert "used_community" not in sanitized["snmp"]
+    assert "used_community" not in sanitized

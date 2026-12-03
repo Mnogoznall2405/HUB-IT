@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import concurrent.futures
 import logging
+import threading
 from typing import Any, Literal, Optional
 
 from pydantic import BaseModel, Field, field_validator
@@ -42,6 +43,17 @@ def run_coroutine(coro) -> Any:
     from backend.ai_chat.timeouts import ai_warehouse_call_timeout_sec
 
     timeout = ai_warehouse_call_timeout_sec()
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        # The normal production path: AiToolRegistry already runs this sync tool
+        # inside its dedicated worker thread. Driving the coroutine there avoids a
+        # third one-shot thread per 1C call. Unlike the old outer-thread timeout,
+        # wait_for propagates real cooperative cancellation into the coroutine.
+        async def _bounded():
+            return await asyncio.wait_for(coro, timeout=timeout)
+
+        return asyncio.run(_bounded())
     executor = concurrent.futures.ThreadPoolExecutor(max_workers=1)
     try:
         return executor.submit(asyncio.run, coro).result(timeout=timeout)

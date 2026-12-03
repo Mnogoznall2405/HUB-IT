@@ -708,6 +708,61 @@ def test_queued_timeout_is_reported_as_never_started_not_unknown(monkeypatch):
     assert _wait_for(lambda: ai_tool_executor_stats()["in_flight"] == 0)
 
 
+async def test_execute_bounded_async_keeps_event_loop_responsive():
+    """Async waiter must await the existing ai-tool future without blocking the loop."""
+    slow = _HangingTool(delay=0.15)
+    slow.timeout_sec = 2.0
+    registry = _make_registry(slow)
+    context = _tool_context(["a1.test.hang"])
+
+    heartbeats = 0
+
+    async def heartbeat() -> None:
+        nonlocal heartbeats
+        while not task.done():
+            heartbeats += 1
+            await asyncio.sleep(0.02)
+
+    task = asyncio.create_task(
+        registry.execute_bounded_async(tool_id="a1.test.hang", raw_args={}, context=context)
+    )
+    beat = asyncio.create_task(heartbeat())
+    result, _audit = await task
+    await beat
+    assert result.ok is True and result.data == {"done": True}
+    assert heartbeats >= 2  # a blocked loop would not run the heartbeat at all
+
+
+async def test_execute_bounded_async_queued_timeout_preserves_never_started_contract(monkeypatch):
+    """The async waiter must share the same queued-cancellation accounting."""
+    monkeypatch.setenv("AI_TOOL_EXECUTOR_WORKERS", "1")
+    monkeypatch.setenv("AI_TOOL_EXECUTOR_MAX_PENDING", "8")
+    gate = threading.Event()
+    blocker = _saturating_tool("a1.test.blocker", gate)
+    queued = _saturating_tool("a1.test.queued", gate, timeout_sec=0.05)
+    registry = _make_registry(blocker, queued)
+    context = _tool_context(["a1.test.blocker", "a1.test.queued"])
+
+    blocker_task = asyncio.create_task(
+        registry.execute_bounded_async(tool_id="a1.test.blocker", raw_args={}, context=context)
+    )
+    while not blocker.started.is_set():
+        await asyncio.sleep(0.01)
+
+    result, _audit = await registry.execute_bounded_async(
+        tool_id="a1.test.queued", raw_args={}, context=context
+    )
+    assert result.ok is False
+    assert result.data["diagnostic"]["error_code"] == "tool_queue_timeout"
+    assert not queued.started.is_set()
+    assert ai_tool_executor_stats()["queue_timeout_total"] == 1
+
+    gate.set()
+    blocker_result, _ = await blocker_task
+    assert blocker_result.ok is True
+    assert ai_tool_executor_stats()["in_flight"] == 0
+
+
 def test_rejected_calls_do_not_accumulate_under_repeated_saturation(monkeypatch):
     """P0-1: repeated submits at full capacity must not grow queue/memory —
     every excess call is rejected immediately."""

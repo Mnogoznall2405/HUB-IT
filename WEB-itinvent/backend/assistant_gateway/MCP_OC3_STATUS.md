@@ -79,3 +79,16 @@
 - Performance fan-out частично наследуется в KB/voice/MFU/inventory/tasks; независимый performance review и load test нескольких сотрудников остаются обязательными перед production rollout.
 - Real DeepSeek/OpenCode harness найден и задокументирован как headless isolated path; фактический запуск требует scratch runtime copy, свободного disk space и `OPENCODE_GO_API_KEY`, не должен использовать активный QA Desktop параллельного агента.
 - Voice tools остаются holder-wide для `voice.read`; owner-scoped модели нет.
+
+## Practical performance hardening pass — in progress
+
+Implemented and verified in working tree:
+
+1. MCP execution now awaits the shared ai-tool executor asynchronously instead of occupying a second anyio worker while the tool runs. There is still one intentional bounded ai-tool worker for blocking driver/service calls.
+2. Warehouse no longer creates a one-shot third thread in the normal worker path; `asyncio.wait_for` provides cooperative cancellation. This does not claim cancellation of non-cooperative COM/driver internals.
+3. MFU persisted runtime sqlite connection is closed on success and exception paths.
+4. MFU cache no longer collides unrestricted and empty owner scopes; SNMP `used_community` is stripped from AI runtime projection.
+5. KB FTS content hash includes access-bearing `owner_user_id`/`created_by`, preventing stale visibility metadata after ownership transfer.
+6. Full verification selection after these changes: `pytest -q tests/test_assistant_mcp.py tests/test_ai_run_stability.py tests/test_mfu_app_db_service.py tests/test_warehouse_1c_process_bridge.py` — **130 passed**; targeted MFU security regressions — **2 passed**.
+
+Not completed yet: duplicate output removal, load harness, tasks/announcements/computers/mail source-level optimizations, exact pinned OpenCode consumer verification, ACT enablement. See updated [MCP_PERFORMANCE_REVIEW.md](MCP_PERFORMANCE_REVIEW.md).

@@ -190,6 +190,10 @@ class AiKbRetrievalService:
                         "article_type": article.get("article_type"),
                         "department_id": article.get("department_id"),
                         "visibility_scope": article.get("visibility_scope"),
+                        # Ownership is access-bearing metadata: it must invalidate the
+                        # indexed visibility projection even when the text did not change.
+                        "owner_user_id": article.get("owner_user_id"),
+                        "created_by": article.get("created_by"),
                         "primary_attachment_id": _normalize_text((primary_attachment or {}).get("id")),
                         "content": article.get("content"),
                         "attachments": [

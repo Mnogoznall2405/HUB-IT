@@ -37,3 +37,18 @@
 8. После исправлений измерять p50/p95, SQL count/time, worker occupancy и response size до/после в одинаковой среде.
 
 Эти проблемы в основном pre-existing/amplified, а не введены MCP v1, но MCP делает их доступными внешнему automation client и поэтому повышает их приоритет.
+
+## Implementation status after practical remediation pass
+
+- **P0 cancellation/executor — PARTIAL FIXED.** Async registry execution path is now shared by server AI and MCP; queued/capacity accounting and timeout classification are covered by `test_ai_run_stability.py`. MCP no longer holds a second anyio worker while waiting for the ai-tool future. Already running SQL/EWS/file/COM operations still finish at driver/service timeout; thread killing is intentionally not implemented.
+- **P0 double threadpool — FIXED for MCP wait path.** The endpoint awaits the shared registry future asynchronously; blocking tool execution remains inside the existing bounded ai-tool executor by design.
+- **P0 duplicate MCP output — OPEN/BLOCKED.** Do not remove either representation until the exact pinned OpenCode consumer path is verified. Current upstream evidence indicates `structuredContent` may be what reaches the model, but this must be confirmed against the pinned runtime before changing the wire contract.
+- **P0 batch cancellation — PARTIAL.** Per-item revalidation/deadline prevents starting subsequent items; true cancellation of an already running driver operation remains service-dependent.
+- **Warehouse third thread — FIXED.** Normal worker path drives the coroutine in the existing ai-tool worker and `asyncio.wait_for` cooperatively cancels it. Regression: `test_warehouse_coroutine_has_bounded_wait` passes.
+- **MFU connection close — FIXED.** Persisted runtime read closes sqlite connection in `finally`, including exception paths; regression test added.
+- **MFU cache key collision — FIXED.** unrestricted, empty and concrete owner scopes now have distinct cache keys; regression test added.
+- **MFU SNMP community exposure — FIXED for AI projection.** `used_community` is removed before runtime is returned by the AI tool; regression test added.
+- **KB owner metadata stale FTS — FIXED.** `owner_user_id` and `created_by` are part of indexed content hash, so ownership changes force reindexing.
+- **KB/Voice/tasks/announcements/computers/mail — OPEN.** These remain the next hotspot groups and still require source-level filtering/pagination plus before/after measurements.
+
+Final verification for this pass: combined MCP/stability/MFU/warehouse selection **130 passed**; targeted MFU security regressions **2 passed**.

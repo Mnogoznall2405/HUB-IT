@@ -34,6 +34,7 @@ editing them.
 """
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import logging
@@ -41,6 +42,7 @@ import re
 import threading
 import time
 import uuid
+from dataclasses import dataclass
 from typing import Any
 
 from fastapi import APIRouter, Header, HTTPException, Request, Response, status
@@ -727,39 +729,17 @@ def _validate_mcp_arguments(tool_id: str, arguments: dict[str, Any]) -> str | No
     return None
 
 
-def _execute_tool_call(
-    *,
-    claims,
-    user: User,
-    user_payload: dict[str, Any],
-    tool_id: str,
-    arguments: dict[str, Any],
-) -> dict[str, Any]:
-    """Synchronous execution body for tools/call (runs in the threadpool)."""
-    context = _build_tool_context(claims=claims, user=user, user_payload=user_payload)
-    requested_database_id = str(arguments.get("database_id") or "").strip()
-    if requested_database_id and (
-        normalize_database_id(requested_database_id) is None
-        or context.resolve_tool_database_id(requested_database_id) is None
-    ):
-        return _tool_error_result(
-            "Requested database_id is not available to this employee through MCP. "
-            "The query was not executed."
-        )
-    result, _audit_row = ai_tool_registry.execute_bounded(
-        tool_id=tool_id,
-        raw_args=arguments,
-        context=context,
-    )
+def _shape_tool_call_result(result, *, tool_id: str) -> dict[str, Any]:
+    """Apply MCP output budgets/shaping after registry execution."""
     original_payload = result.to_payload()
     original_data = original_payload.get("data") if isinstance(original_payload, dict) else None
     original_sources = original_payload.get("sources") if isinstance(original_payload, dict) else []
     budget = _mcp_tool_output_budget(tool_id)
 
-    payload, call_result = _build_call_result_payload(result, data=original_data, sources=original_sources)
+    _payload, call_result = _build_call_result_payload(result, data=original_data, sources=original_sources)
     original_size = _serialized_json_bytes(call_result)
     if original_size <= budget:
-        if _serialized_json_bytes(call_result) > MCP_MAX_TOOL_OUTPUT_BYTES:
+        if original_size > MCP_MAX_TOOL_OUTPUT_BYTES:
             raise _ToolOutputLimitExceeded
         return call_result
 
@@ -777,7 +757,7 @@ def _execute_tool_call(
             "notes": notes[:12],
         }
         shaped_data = _reconcile_shaped_data_counts(original_data, shaped_data, notes)
-        payload, call_result = _build_call_result_payload(
+        _payload, call_result = _build_call_result_payload(
             result,
             data=shaped_data,
             sources=shaped_sources,
@@ -789,14 +769,86 @@ def _execute_tool_call(
     raise _ToolOutputLimitExceeded
 
 
-def _handle_tools_call(
+def _execute_tool_call(
     *,
     claims,
     user: User,
     user_payload: dict[str, Any],
-    params: dict[str, Any],
+    tool_id: str,
+    arguments: dict[str, Any],
 ) -> dict[str, Any]:
-    """Synchronous tools/call dispatch. Raises _JsonRpcFailure for protocol errors."""
+    """Synchronous execution body retained for compatibility and direct tests."""
+    context = _build_tool_context(claims=claims, user=user, user_payload=user_payload)
+    requested_database_id = str(arguments.get("database_id") or "").strip()
+    if requested_database_id and (
+        normalize_database_id(requested_database_id) is None
+        or context.resolve_tool_database_id(requested_database_id) is None
+    ):
+        return _tool_error_result(
+            "Requested database_id is not available to this employee through MCP. "
+            "The query was not executed."
+        )
+    result, _audit_row = ai_tool_registry.execute_bounded(
+        tool_id=tool_id,
+        raw_args=arguments,
+        context=context,
+    )
+    return _shape_tool_call_result(result, tool_id=tool_id)
+
+
+async def _execute_tool_call_async(
+    *,
+    claims,
+    user: User,
+    user_payload: dict[str, Any],
+    tool_id: str,
+    arguments: dict[str, Any],
+) -> dict[str, Any]:
+    """Execute through the existing ai-tool executor without a second blocked thread.
+
+    The event loop awaits the registry future directly. Only the comparatively
+    short output shaping/serialization step is offloaded after the tool result
+    already exists; no FastAPI/anyio worker is occupied for the SQL/EWS/file
+    duration of the call.
+    """
+    context = _build_tool_context(claims=claims, user=user, user_payload=user_payload)
+    requested_database_id = str(arguments.get("database_id") or "").strip()
+    if requested_database_id and (
+        normalize_database_id(requested_database_id) is None
+        or context.resolve_tool_database_id(requested_database_id) is None
+    ):
+        return _tool_error_result(
+            "Requested database_id is not available to this employee through MCP. "
+            "The query was not executed."
+        )
+    result, _audit_row = await ai_tool_registry.execute_bounded_async(
+        tool_id=tool_id,
+        raw_args=arguments,
+        context=context,
+    )
+    return await run_in_threadpool(_shape_tool_call_result, result, tool_id=tool_id)
+
+
+@dataclass(slots=True)
+class _PreparedToolCall:
+    tool_id: str | None
+    arguments: dict[str, Any]
+    early_result: dict[str, Any] | None
+    slot_acquired: bool
+
+
+def _prepare_tools_call(
+    *,
+    claims,
+    user_payload: dict[str, Any],
+    params: dict[str, Any],
+) -> _PreparedToolCall:
+    """Validate a tools/call and acquire the per-user slot.
+
+    This preparation is deliberately shared by the sync compatibility wrapper
+    and the async MCP request path. Permission/validation failures happen before
+    slot acquisition; only a call admitted to execution owns a slot.
+    """
     if not isinstance(params, dict):
         raise _JsonRpcFailure(_JSONRPC_INVALID_PARAMS, "tools/call params must be an object")
     name = params.get("name")
@@ -814,20 +866,22 @@ def _handle_tools_call(
 
     effect = tool_effect(tool_id)
     if tool_id not in MCP_EXPOSED_TOOL_IDS:
-        # Server-side enforcement regardless of what the client asks (T-07).
         if effect == TOOL_EFFECT_ACTION:
-            return _tool_error_result(_ACT_UNAVAILABLE_TEXT)
+            return _PreparedToolCall(None, arguments, _tool_error_result(_ACT_UNAVAILABLE_TEXT), False)
         raise _JsonRpcFailure(_JSONRPC_INVALID_PARAMS, f"Unknown tool: {name.strip()}")
     if effect != TOOL_EFFECT_READ:
-        # An allowlist entry that ever stops being a pure read must stop
-        # executing here, even if someone forgets to shrink the allowlist.
         logger.error("assistant_mcp_allowlist_non_read tool_id=%s effect=%s", tool_id, effect)
         raise _JsonRpcFailure(_JSONRPC_INVALID_PARAMS, f"Unknown tool: {name.strip()}")
 
     if not user_can_use_tool(tool_id, user_payload):
-        return _tool_error_result(
-            "Нет доступа к этому инструменту: у сотрудника отсутствует необходимое право. "
-            "Данные не запрашивались."
+        return _PreparedToolCall(
+            None,
+            arguments,
+            _tool_error_result(
+                "Нет доступа к этому инструменту: у сотрудника отсутствует необходимое право. "
+                "Данные не запрашивались."
+            ),
+            False,
         )
     argument_error = _validate_mcp_arguments(tool_id, arguments)
     if argument_error:
@@ -843,27 +897,110 @@ def _handle_tools_call(
     )
     if not _try_acquire_user_tool_slot(int(claims.user_id)):
         logger.warning("assistant_mcp_user_concurrency_limit user_id=%s", int(claims.user_id))
-        return _tool_error_result("Слишком много одновременных MCP-запросов пользователя. Повторите после завершения текущих запросов.")
+        return _PreparedToolCall(
+            None,
+            arguments,
+            _tool_error_result("Слишком много одновременных MCP-запросов пользователя. Повторите после завершения текущих запросов."),
+            False,
+        )
+    return _PreparedToolCall(tool_id, arguments, None, True)
+
+
+def _tool_execution_error_boundary(
+    *,
+    claims,
+    tool_id: str,
+    execute_call,
+) -> dict[str, Any]:
+    """Shared exception mapping around registry execution."""
     try:
-        try:
-            return _execute_tool_call(
+        return execute_call()
+    except AiToolValidationError as exc:
+        raise _JsonRpcFailure(_JSONRPC_INVALID_PARAMS, str(exc)) from exc
+    except _ToolOutputLimitExceeded as exc:
+        raise _JsonRpcFailure(_JSONRPC_TOOL_OUTPUT_LIMIT, "Tool output limit exceeded") from exc
+    except PermissionError as exc:
+        return _tool_error_result(str(exc) or "Нет доступа к данным.")
+    except Exception:
+        logger.exception("assistant_mcp_tool_failed tool_id=%s user_id=%s", tool_id, int(claims.user_id))
+        return _tool_error_result("Внутренняя ошибка выполнения инструмента. Операция могла не выполняться.")
+
+
+def _handle_tools_call(
+    *,
+    claims,
+    user: User,
+    user_payload: dict[str, Any],
+    params: dict[str, Any],
+) -> dict[str, Any]:
+    """Synchronous compatibility wrapper retained for direct/unit use."""
+    prepared = _prepare_tools_call(claims=claims, user_payload=user_payload, params=params)
+    try:
+        if prepared.early_result is not None:
+            return prepared.early_result
+        assert prepared.tool_id is not None
+        return _tool_execution_error_boundary(
+            claims=claims,
+            tool_id=prepared.tool_id,
+            execute_call=lambda: _execute_tool_call(
                 claims=claims,
                 user=user,
                 user_payload=user_payload,
-                tool_id=tool_id,
-                arguments=arguments,
+                tool_id=prepared.tool_id,
+                arguments=prepared.arguments,
+            ),
+        )
+    finally:
+        if prepared.slot_acquired:
+            _release_user_tool_slot(int(claims.user_id))
+
+
+async def _handle_tools_call_async(
+    *,
+    claims,
+    user: User,
+    user_payload: dict[str, Any],
+    params: dict[str, Any],
+) -> dict[str, Any]:
+    """Async production tools/call path used by the MCP endpoint."""
+    prepared = await run_in_threadpool(
+        _prepare_tools_call,
+        claims=claims,
+        user_payload=user_payload,
+        params=params,
+    )
+    try:
+        if prepared.early_result is not None:
+            return prepared.early_result
+        assert prepared.tool_id is not None
+
+        async def _execute():
+            return await _execute_tool_call_async(
+                claims=claims,
+                user=user,
+                user_payload=user_payload,
+                tool_id=prepared.tool_id,
+                arguments=prepared.arguments,
             )
+
+        # asyncio.except* cannot be factored into the sync helper directly, so
+        # mirror the same boundary mapping here.
+        try:
+            return await _execute()
         except AiToolValidationError as exc:
             raise _JsonRpcFailure(_JSONRPC_INVALID_PARAMS, str(exc)) from exc
         except _ToolOutputLimitExceeded as exc:
             raise _JsonRpcFailure(_JSONRPC_TOOL_OUTPUT_LIMIT, "Tool output limit exceeded") from exc
         except PermissionError as exc:
             return _tool_error_result(str(exc) or "Нет доступа к данным.")
+        except asyncio.CancelledError:
+            raise
         except Exception:
-            logger.exception("assistant_mcp_tool_failed tool_id=%s user_id=%s", tool_id, int(claims.user_id))
+            logger.exception("assistant_mcp_tool_failed tool_id=%s user_id=%s", prepared.tool_id, int(claims.user_id))
             return _tool_error_result("Внутренняя ошибка выполнения инструмента. Операция могла не выполняться.")
     finally:
-        _release_user_tool_slot(int(claims.user_id))
+        if prepared.slot_acquired:
+            _release_user_tool_slot(int(claims.user_id))
 
 
 def _dispatch_request(
@@ -933,6 +1070,87 @@ def _process_message(
             tool_id_for_audit = _resolve_mcp_tool_name(params.get("name"))
         return _jsonrpc_error(msg_id, exc.code, exc.message)
     except HTTPException:
+        raise
+    except Exception:
+        outcome = "internal_error"
+        logger.exception("assistant_mcp_dispatch_failed method=%s user_id=%s", method, int(claims.user_id))
+        return _jsonrpc_error(msg_id, _JSONRPC_INTERNAL_ERROR, "Internal error")
+    finally:
+        if method in {"tools/call", "tools/list"}:
+            _audit_mcp_call(
+                claims=claims,
+                method=method,
+                tool_id=tool_id_for_audit,
+                outcome=outcome,
+                started_at=started_at,
+            )
+
+
+async def _dispatch_request_async(
+    *,
+    method: str,
+    params: Any,
+    claims,
+    user: User,
+    user_payload: dict[str, Any],
+) -> Any:
+    if method == "initialize":
+        return _handle_initialize(params if isinstance(params, dict) else {})
+    if method == "ping":
+        return {}
+    if method == "tools/list":
+        return await run_in_threadpool(_handle_tools_list, user_payload)
+    if method == "tools/call":
+        return await _handle_tools_call_async(claims=claims, user=user, user_payload=user_payload, params=params)
+    raise _JsonRpcFailure(_JSONRPC_METHOD_NOT_FOUND, "Method not found")
+
+
+async def _process_message_async(
+    message: Any,
+    *,
+    claims,
+    user: User,
+    user_payload: dict[str, Any],
+) -> dict[str, Any] | None:
+    """Async variant of _process_message for the production MCP endpoint."""
+    if not isinstance(message, dict):
+        return _jsonrpc_error(None, _JSONRPC_INVALID_REQUEST, "Invalid request")
+    msg_id = message.get("id")
+    method = message.get("method")
+    is_notification = "id" not in message
+    if not isinstance(method, str) or not method:
+        if is_notification:
+            return None
+        return _jsonrpc_error(msg_id, _JSONRPC_INVALID_REQUEST, "Invalid request")
+    if is_notification:
+        return None
+    started_at = time.monotonic()
+    tool_id_for_audit: str | None = None
+    outcome = "ok"
+    try:
+        result = await _dispatch_request_async(
+            method=method,
+            params=message.get("params"),
+            claims=claims,
+            user=user,
+            user_payload=user_payload,
+        )
+        if method == "tools/call":
+            params = message.get("params") if isinstance(message.get("params"), dict) else {}
+            tool_id_for_audit = _resolve_mcp_tool_name(params.get("name"))
+            if isinstance(result, dict) and result.get("isError"):
+                outcome = "tool_error"
+        return _jsonrpc_response(msg_id, result)
+    except _JsonRpcFailure as exc:
+        outcome = "protocol_error"
+        if method == "tools/call":
+            params = message.get("params") if isinstance(message.get("params"), dict) else {}
+            tool_id_for_audit = _resolve_mcp_tool_name(params.get("name"))
+        return _jsonrpc_error(msg_id, exc.code, exc.message)
+    except HTTPException:
+        raise
+    except asyncio.CancelledError:
+        outcome = "cancelled"
         raise
     except Exception:
         outcome = "internal_error"
@@ -1060,8 +1278,7 @@ async def assistant_mcp_post(
                 # every executable tool item, not just once per HTTP request.
                 call_claims, call_user = await run_in_threadpool(_authenticate_grant_user, authorization)
                 call_user_payload = _user_payload(call_user)
-            response_object = await run_in_threadpool(
-                _process_message,
+            response_object = await _process_message_async(
                 message,
                 claims=call_claims,
                 user=call_user,

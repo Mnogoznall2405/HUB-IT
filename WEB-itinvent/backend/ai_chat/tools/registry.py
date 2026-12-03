@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+import asyncio
 import contextvars
 import functools
 import logging
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeoutError
+from concurrent.futures import Future, ThreadPoolExecutor, TimeoutError as FutureTimeoutError
+from dataclasses import dataclass
 from typing import Any
 
 from pydantic import ValidationError
@@ -105,6 +107,16 @@ def _reset_tool_executor_state_for_tests() -> None:
 
 def _normalize_text(value: object) -> str:
     return str(value or "").strip()
+
+
+@dataclass(slots=True)
+class _BoundedSubmission:
+    """Internal executor submission state shared by sync and async waiters."""
+
+    future: Future | None
+    timeout_sec: float
+    state: dict[str, Any] | None
+    immediate_result: tuple[AiToolResult, dict[str, Any]] | None
 
 
 class AiToolRegistry:
@@ -213,31 +225,21 @@ class AiToolRegistry:
         )
         return result, audit_row
 
-    def execute_bounded(
+    def _submit_bounded(
         self,
         *,
         tool_id: str,
         raw_args: Any,
         context: AiToolExecutionContext,
-    ) -> tuple[AiToolResult, dict[str, Any]]:
-        """Execute a tool call under the wall-clock bound (A1, Layer 2).
+    ) -> _BoundedSubmission:
+        """Validate admission and submit a tool to the existing dedicated executor.
 
-        Returns a controlled error result on timeout — the run continues with
-        a tool error the model can report. The abandoned call keeps running
-        inside the dedicated executor until driver timeouts free it; that
-        leaked call is counted so operators can see unreclaimed capacity.
-
-        Admission control (P0-1): a call is accepted only while
-        ``in_flight < workers + max_pending``. A rejected call NEVER starts —
-        it gets a distinct ``tool_capacity_exceeded`` error, never the
-        "outcome unknown" one. Capacity is released by the future's done
-        callback, i.e. when the task actually finishes.
+        This is the single submission path for the synchronous server-AI caller
+        and the asynchronous MCP caller. It intentionally does not create a
+        second executor or change the capacity/cancellation accounting.
         """
-        global _in_flight, _leaked_now, _leaked_total, _rejected_total, _queue_timeout_total, _submitted_total
+        global _in_flight, _leaked_now, _leaked_total, _rejected_total, _submitted_total
         normalized_tool_id = _normalize_text(tool_id)
-        # A5 run-mode ceiling: a JEV CHAT/READ decision narrows which tools may
-        # execute for this run. Enforced at the single execution choke point so
-        # it covers model calls, auto-pagination and post-expansion retries.
         run_allowed = getattr(context, "run_allowed_tools", None)
         if run_allowed is not None and normalized_tool_id not in run_allowed:
             try:
@@ -251,16 +253,21 @@ class AiToolRegistry:
                 normalized_tool_id or "-",
                 getattr(context, "intent_mode", None) or "-",
             )
-            return self._error_result(
-                tool_id=normalized_tool_id,
-                context=context,
-                error_code="tool_mode_denied",
-                error_text="Инструмент недоступен в режиме текущего запуска.",
-                message=(
-                    "Текущий режим запуска не разрешает этот инструмент. "
-                    "Ответь без его вызова или попроси пользователя переформулировать поручение."
+            return _BoundedSubmission(
+                future=None,
+                timeout_sec=0.0,
+                state=None,
+                immediate_result=self._error_result(
+                    tool_id=normalized_tool_id,
+                    context=context,
+                    error_code="tool_mode_denied",
+                    error_text="Инструмент недоступен в режиме текущего запуска.",
+                    message=(
+                        "Текущий режим запуска не разрешает этот инструмент. "
+                        "Ответь без его вызова или попроси пользователя переформулировать поручение."
+                    ),
+                    latency_ms=0,
                 ),
-                latency_ms=0,
             )
         tool = self.get(normalized_tool_id)
         timeout_sec = ai_tool_wall_timeout_sec()
@@ -286,17 +293,22 @@ class AiToolRegistry:
                 capacity,
                 rejected_total,
             )
-            return self._error_result(
-                tool_id=normalized_tool_id,
-                context=context,
-                error_code="tool_capacity_exceeded",
-                error_text="ИИ-ассистент перегружен: вызов инструмента отклонён — попробуйте позже.",
-                message=(
-                    "Сервис ИИ перегружен: все слоты выполнения инструментов заняты. "
-                    "Вызов НЕ был поставлен в очередь и гарантированно не выполнялся — "
-                    "повтор безопасен, но лучше подождать."
+            return _BoundedSubmission(
+                future=None,
+                timeout_sec=timeout_sec,
+                state=None,
+                immediate_result=self._error_result(
+                    tool_id=normalized_tool_id,
+                    context=context,
+                    error_code="tool_capacity_exceeded",
+                    error_text="ИИ-ассистент перегружен: вызов инструмента отклонён — попробуйте позже.",
+                    message=(
+                        "Сервис ИИ перегружен: все слоты выполнения инструментов заняты. "
+                        "Вызов НЕ был поставлен в очередь и гарантированно не выполнялся — "
+                        "повтор безопасен, но лучше подождать."
+                    ),
+                    latency_ms=0,
                 ),
-                latency_ms=0,
             )
 
         # copy_context: preserve contextvars (SQL timeout scope is set inside
@@ -322,18 +334,9 @@ class AiToolRegistry:
                 if _state["leaked"]:
                     _leaked_now -= 1
 
-        # P1 (cycle 3/4): submit()/callback registration may raise. Three
-        # distinct failure shapes, handled differently:
-        #  - submit() raised: nothing was queued — release the reservation,
-        #    "never ran" is safe to claim;
-        #  - callback raised AND future.cancel() succeeded: the task was still
-        #    queued — same "never ran" handling;
-        #  - callback raised AND cancel() failed: the task is RUNNING (or
-        #    done). It must keep its reserved capacity until actual completion
-        #    and the caller must NOT hear "never ran". A daemon monitor thread
-        #    then performs the capacity release the missing callback would
-        #    have done; if the monitor itself cannot start, the capacity is
-        #    held as leaked and the outcome is reported as unknown.
+        # submit()/callback registration may raise. Three distinct failure
+        # shapes are handled differently: never queued, cancelled while queued,
+        # or already running without the accounting callback.
         future = None
         submit_failed = False
         callback_failed = False
@@ -355,16 +358,21 @@ class AiToolRegistry:
                 getattr(context, "run_id", None) or "-",
                 normalized_tool_id or "-",
             )
-            return self._error_result(
-                tool_id=normalized_tool_id,
-                context=context,
-                error_code="tool_submit_failed",
-                error_text="Не удалось поставить вызов инструмента в обработку — операция не выполнялась.",
-                message=(
-                    "Внутренняя ошибка планировщика инструментов: вызов не был "
-                    "запущен и гарантированно не выполнялся. Повтор безопасен."
+            return _BoundedSubmission(
+                future=None,
+                timeout_sec=timeout_sec,
+                state=None,
+                immediate_result=self._error_result(
+                    tool_id=normalized_tool_id,
+                    context=context,
+                    error_code="tool_submit_failed",
+                    error_text="Не удалось поставить вызов инструмента в обработку — операция не выполнялась.",
+                    message=(
+                        "Внутренняя ошибка планировщика инструментов: вызов не был "
+                        "запущен и гарантированно не выполнялся. Повтор безопасен."
+                    ),
+                    latency_ms=0,
                 ),
-                latency_ms=0,
             )
         if callback_failed:
             # The task is already running/finished without our callback.
@@ -396,97 +404,177 @@ class AiToolRegistry:
                     getattr(context, "run_id", None) or "-",
                     normalized_tool_id or "-",
                 )
-                return self._error_result(
-                    tool_id=normalized_tool_id,
-                    context=context,
-                    error_code="tool_submit_incomplete",
-                    error_text="Не удалось зарегистрировать завершение вызова инструмента — результат неизвестен.",
-                    message=(
-                        "Внутренняя ошибка планировщика: операция МОГЛА быть "
-                        "выполнена — результат неизвестен, повтор допустим "
-                        "только после проверки."
+                return _BoundedSubmission(
+                    future=None,
+                    timeout_sec=timeout_sec,
+                    state=None,
+                    immediate_result=self._error_result(
+                        tool_id=normalized_tool_id,
+                        context=context,
+                        error_code="tool_submit_incomplete",
+                        error_text="Не удалось зарегистрировать завершение вызова инструмента — результат неизвестен.",
+                        message=(
+                            "Внутренняя ошибка планировщика: операция МОГЛА быть "
+                            "выполнена — результат неизвестен, повтор допустим "
+                            "только после проверки."
+                        ),
+                        latency_ms=0,
                     ),
-                    latency_ms=0,
                 )
             logger.warning(
                 "ai_tool_callback_failed run_id=%s tool_id=%s — done-monitor attached",
                 getattr(context, "run_id", None) or "-",
                 normalized_tool_id or "-",
             )
-        try:
-            return future.result(timeout=timeout_sec)
-        except FutureTimeoutError:
-            # P0-1 ordering: future.cancel() runs done callbacks SYNCHRONOUSLY
-            # in this thread, and _on_done takes _capacity_lock — cancel()
-            # must never be called while holding it (self-deadlock).
-            # Step 1 (under lock): mark the call leaked unless it already
-            # finished; the done callback pairs with state["leaked"] under
-            # the same lock, so this cannot race.
-            with _capacity_lock:
-                if future.done():
-                    outcome = "finished"
-                else:
-                    state["leaked"] = True
-                    _leaked_now += 1
-                    _leaked_total += 1
-                    leaked_now = _leaked_now
-                    outcome = "pending"
-            if outcome == "finished":
-                return future.result()
-            # Step 2 (lock-free): cancel() — if the task was still queued it
-            # never ran (queue timeout, not a leak); if it is running the
-            # leak marking stands. A task that finished in between returns
-            # its real result — the callback already netted the accounting.
-            if future.cancel():
-                with _capacity_lock:
-                    state["leaked"] = False  # callback already undid the gauge
-                    _leaked_total -= 1
-                    _queue_timeout_total += 1
-                outcome = "queue_timeout"
-            elif future.done():
-                return future.result()
+        return _BoundedSubmission(
+            future=future,
+            timeout_sec=timeout_sec,
+            state=state,
+            immediate_result=None,
+        )
+
+    def _future_timeout_result(
+        self,
+        *,
+        future: Future,
+        state: dict[str, Any],
+        timeout_sec: float,
+        normalized_tool_id: str,
+        context: AiToolExecutionContext,
+    ) -> tuple[AiToolResult, dict[str, Any]]:
+        """Classify a waiter timeout without pretending a running thread stopped."""
+        global _leaked_now, _leaked_total, _queue_timeout_total
+        # future.cancel() runs done callbacks synchronously in this thread, and
+        # _on_done takes _capacity_lock — cancel() must never be called while
+        # holding it. First mark the timeout under the lock, then cancel outside.
+        with _capacity_lock:
+            if future.done():
+                outcome = "finished"
+                leaked_now = _leaked_now
             else:
-                outcome = "leaked"
-            latency_ms = int(timeout_sec * 1000)
-            if outcome == "queue_timeout":
-                logger.warning(
-                    "ai_tool_queue_timeout run_id=%s conversation_id=%s tool_id=%s timeout_sec=%s",
-                    getattr(context, "run_id", None) or "-",
-                    getattr(context, "conversation_id", None) or "-",
-                    normalized_tool_id or "-",
-                    timeout_sec,
-                )
-                return self._error_result(
-                    tool_id=normalized_tool_id,
-                    context=context,
-                    error_code="tool_queue_timeout",
-                    error_text=f"Вызов инструмента не начал выполняться за {int(timeout_sec)} с (очередь).",
-                    message=(
-                        f"Инструмент не успел запуститься за {int(timeout_sec)} с — "
-                        "все рабочие потоки были заняты. Операция гарантированно "
-                        "не выполнялась, повтор безопасен."
-                    ),
-                    latency_ms=latency_ms,
-                )
-            logger.error(
-                "ai_tool_timeout run_id=%s conversation_id=%s tool_id=%s timeout_sec=%s leaked_now=%s",
+                state["leaked"] = True
+                _leaked_now += 1
+                _leaked_total += 1
+                leaked_now = _leaked_now
+                outcome = "pending"
+        if outcome == "finished":
+            return future.result()
+        # If the task was still queued it never ran (queue timeout, not a leak);
+        # if it is running the leak marking stands. A task that finished in
+        # between returns its real result — the callback already netted accounting.
+        if future.cancel():
+            with _capacity_lock:
+                state["leaked"] = False  # callback already undid the gauge
+                _leaked_total -= 1
+                _queue_timeout_total += 1
+            outcome = "queue_timeout"
+        elif future.done():
+            return future.result()
+        else:
+            outcome = "leaked"
+        latency_ms = int(timeout_sec * 1000)
+        if outcome == "queue_timeout":
+            logger.warning(
+                "ai_tool_queue_timeout run_id=%s conversation_id=%s tool_id=%s timeout_sec=%s",
                 getattr(context, "run_id", None) or "-",
                 getattr(context, "conversation_id", None) or "-",
                 normalized_tool_id or "-",
                 timeout_sec,
-                leaked_now,
             )
             return self._error_result(
                 tool_id=normalized_tool_id,
                 context=context,
-                error_code="tool_timeout",
-                error_text=f"Инструмент не ответил за {int(timeout_sec)} с (таймаут).",
+                error_code="tool_queue_timeout",
+                error_text=f"Вызов инструмента не начал выполняться за {int(timeout_sec)} с (очередь).",
                 message=(
-                    f"Инструмент не ответил за {int(timeout_sec)} с. "
-                    "Операция могла завершиться на стороне внешней системы — "
-                    "результат неизвестен, повторный запрос допустим только после проверки."
+                    f"Инструмент не успел запуститься за {int(timeout_sec)} с — "
+                    "все рабочие потоки были заняты. Операция гарантированно "
+                    "не выполнялась, повтор безопасен."
                 ),
                 latency_ms=latency_ms,
+            )
+        logger.error(
+            "ai_tool_timeout run_id=%s conversation_id=%s tool_id=%s timeout_sec=%s leaked_now=%s",
+            getattr(context, "run_id", None) or "-",
+            getattr(context, "conversation_id", None) or "-",
+            normalized_tool_id or "-",
+            timeout_sec,
+            leaked_now,
+        )
+        return self._error_result(
+            tool_id=normalized_tool_id,
+            context=context,
+            error_code="tool_timeout",
+            error_text=f"Инструмент не ответил за {int(timeout_sec)} с (таймаут).",
+            message=(
+                f"Инструмент не ответил за {int(timeout_sec)} с. "
+                "Операция могла завершиться на стороне внешней системы — "
+                "результат неизвестен, повторный запрос допустим только после проверки."
+            ),
+            latency_ms=latency_ms,
+        )
+
+    def execute_bounded(
+        self,
+        *,
+        tool_id: str,
+        raw_args: Any,
+        context: AiToolExecutionContext,
+    ) -> tuple[AiToolResult, dict[str, Any]]:
+        """Execute a tool call under the wall-clock bound (A1, Layer 2).
+
+        Returns a controlled error result on timeout — the run continues with
+        a tool error the model can report. The abandoned call keeps running
+        inside the dedicated executor until driver timeouts free it; that
+        leaked call is counted so operators can see unreclaimed capacity.
+        """
+        submission = self._submit_bounded(tool_id=tool_id, raw_args=raw_args, context=context)
+        if submission.immediate_result is not None:
+            return submission.immediate_result
+        future = submission.future
+        assert future is not None and submission.state is not None
+        try:
+            return future.result(timeout=submission.timeout_sec)
+        except FutureTimeoutError:
+            return self._future_timeout_result(
+                future=future,
+                state=submission.state,
+                timeout_sec=submission.timeout_sec,
+                normalized_tool_id=_normalize_text(tool_id),
+                context=context,
+            )
+
+    async def execute_bounded_async(
+        self,
+        *,
+        tool_id: str,
+        raw_args: Any,
+        context: AiToolExecutionContext,
+    ) -> tuple[AiToolResult, dict[str, Any]]:
+        """Async waiter over the same dedicated executor.
+
+        MCP uses this to avoid blocking a second FastAPI/anyio thread while the
+        ai-tool worker is busy. The shielded wait does not cancel the underlying
+        tool future implicitly; timeout classification/cancellation remains in
+        the same audited path as the synchronous server-AI caller.
+        """
+        submission = self._submit_bounded(tool_id=tool_id, raw_args=raw_args, context=context)
+        if submission.immediate_result is not None:
+            return submission.immediate_result
+        future = submission.future
+        assert future is not None and submission.state is not None
+        try:
+            return await asyncio.wait_for(
+                asyncio.shield(asyncio.wrap_future(future)),
+                timeout=submission.timeout_sec,
+            )
+        except asyncio.TimeoutError:
+            return self._future_timeout_result(
+                future=future,
+                state=submission.state,
+                timeout_sec=submission.timeout_sec,
+                normalized_tool_id=_normalize_text(tool_id),
+                context=context,
             )
 
     @staticmethod
