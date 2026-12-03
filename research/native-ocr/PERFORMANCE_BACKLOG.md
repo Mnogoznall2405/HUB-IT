@@ -46,6 +46,37 @@ exists to catch. Rotation-pipeline validation must be reproduced on the DEV corp
 (synthetic rotations — no MWS tuning) before any fix; MWS re-run serves as confirmation
 only. Unrotated degraded-scan failures are a separate cluster needing its own analysis.
 
+### P6 FINAL TEST — definitive interpretation (2026-12-03, v24 true candidate)
+The first frozen run measured broken defaults (fast/480+adaptive) — not the candidate.
+After baking validated defaults (commit 8fecb9f26) the frozen comparison re-ran:
+- v20-defaults vs v24-candidate macroCER nearly identical (0.2957 vs 0.2958) BUT detection
+  cost halved (median 1021->541ms) — the quality delta is NOT resolution-bound because
+  the catastrophic tail is not print content at all.
+- **Ground truth inspection: the catastrophic tail is HANDWRITTEN notebook pages** —
+  out of scope for a print-trained OCR pipeline by design. Rotation probe misfires on
+  them are a symptom, not a cause.
+- **Stratified verdict (dataset_name field): business n=74 macroCER 0.1525 median 0.072;
+  personal n=50 macroCER 0.5078 median 0.419.** Catastrophic pages: 6 business vs 22
+  personal. The business subset is the valid evaluation of the product pipeline —
+  real-world business scans generalize at median 0.072. The residual hard tail in
+  business (p90 0.45) is degraded photos + the dense-clean cluster already documented.
+- Corpus defect recorded in manifest: ~14% partial references + handwriting mixing mean
+  raw MWS macroCER is meaningless without stratification. analyze_stratified.py is the
+  canonical verdict harness.
+
+### Rotation pipeline
+ — validated on DEV corpus with v24 defaults (2026-12-03)
+Synthetic rotation probe (6 diverse pages x 90/180/270, no MWS contact). First probe on
+kit-v20 measured only the broken-default artifact (fast/480) — invalid, redone on v24:
+- 90/270 rotations: reliable detection AND quality matching unrotated baselines
+  (0040: 0.019-0.020, 0100: 0.211-0.214, 0067: 0.168-0.177 across all rotations)
+- **180 rotation is the residual defect**: upside-down text still forms horizontal lines
+  of inverted glyphs — recognition produces accidental valid-looking strings, so the
+  initial-pass validity score does not fall below the 0.28 probe gate on some pages
+  (0001 r180: orient=0 undetected CER 0.81; same on 0088). Pages where the score does
+  collapse recover perfectly. Real-world impact being measured by the MWS v24 frozen run
+  before any fix investment.
+
 ### Batch recognition — NEGATIVE RESULT with evidence, do not retry (2026-12-03)
 Hypothesis: batching same-shape line recognition amortizes per-call ONNX overhead.
 Measured on v6tiny-class recognizer (python onnxruntime, intra-op 2): per-line cost is
