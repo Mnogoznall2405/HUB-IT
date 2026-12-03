@@ -27,6 +27,19 @@ byte-identical OCR output (CER 0.0000 on 10-page validation), ~230ms/page wall s
 peak at 100p dropped 1138->931MB before the GC fix. Residual PNG path: structure-analysis
 verb in worker (lower priority — analyzer consumes PNG bytes by design).
 
+### P5 final memory scaling (2026-12-03, kit-v25 — streaming + direct-bitmap + per-page GC + pooling)
+Post-fix series (image-PDF inputs, peak working set):
+- 1p: 234MB / 2.3s (pre-fix baseline 273MB)
+- 20p: 408MB / 25.0s (input 12.4MB)
+- 100p: 748MB / 116.6s (input 71.2MB; rc=5 is BY DESIGN partial-result semantics —
+  all 100 pages written, some flagged partial on the synthetic repetitive corpus)
+- 500p: input 126.7MB correctly rejected rc=3 (100MB HardMaxPdfBytes limit)
+Scaling: 3.2x memory for 100x pages — sublinear, streaming works. Peak at 100p reduced
+from 1138MB pre-fix to ~650-750MB depending on harness (GC-test measured 653MB on the
+same input) — total memory improvement ~35-40% combined with zero-to-negative wall cost.
+Residual growth is bounded pooled-buffer retention + per-page working set, not a leak
+(sawtooth diagnosis, documented earlier).
+
 ### P3 ONNX thread sweep — verdict (2026-12-03, kit-v24, 4-core affinity, mean of 3 representative pages)
 Measured matrix (wall / cpu):
 - threads=1: rowpar1 39.0s/7.7s, rowpar2 27.2s/7.2s, rowpar3 18.8s/6.3s, rowpar4 21.4s/6.5s
