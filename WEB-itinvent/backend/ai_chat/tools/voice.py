@@ -192,7 +192,11 @@ class VoiceMeetingsSearchTool(AiTool):
             )
             if len(hits) >= limit:
                 break
-        return AiToolResult(tool_id=self.tool_id, ok=True, data={"items": hits, "total": len(hits)})
+        scan_truncated = len(hits) >= limit
+        data = {"items": hits, "total": len(hits)}
+        if scan_truncated:
+            data = {"items": hits, "total": None, "count": len(hits), "truncated": True}
+        return AiToolResult(tool_id=self.tool_id, ok=True, data=data)
 
 
 class VoiceMeetingGetTool(AiTool):

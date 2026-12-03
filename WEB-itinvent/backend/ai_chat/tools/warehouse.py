@@ -123,6 +123,7 @@ class ItRequestsSearchArgs(BaseModel):
     view: Literal["active", "history", "all"] = "active"
     overdue_only: bool = False
     limit: int = Field(default=15, ge=1, le=MAX_ROWS)
+    cursor: Optional[str] = Field(default=None, max_length=1000, description="Opaque next_cursor returned by the previous page")
 
     @field_validator("query", mode="before")
     @classmethod
@@ -217,6 +218,7 @@ class ItRequestsSearchTool(AiTool):
                     search=args.query or "",
                     overdue=True if args.overdue_only else None,
                     limit=args.limit,
+                    cursor=args.cursor,
                 )
             )
         except Exception as exc:
@@ -231,6 +233,8 @@ class ItRequestsSearchTool(AiTool):
                 "total": (payload or {}).get("total", len(items)),
                 "count": len(items),
                 "has_more": bool((payload or {}).get("next_cursor")),
+                "next_cursor": (payload or {}).get("next_cursor") or None,
+                "truncated": bool((payload or {}).get("next_cursor")),
                 "items": items,
             },
         )

@@ -186,6 +186,7 @@ class MailSearchArgs(BaseModel):
     subject_filter: str = Field(default="", max_length=255)
     body_filter: str = Field(default="", max_length=255)
     limit: int = Field(default=20, ge=1, le=50)
+    offset: int = Field(default=0, ge=0, le=1000)
 
     @field_validator("*", mode="before")
     @classmethod
@@ -228,6 +229,7 @@ class TasksSearchArgs(BaseModel):
     sort_by: Literal["status", "updated_at", "due_at"] = "status"
     sort_dir: Literal["asc", "desc"] = "asc"
     limit: int = Field(default=20, ge=1, le=50)
+    offset: int = Field(default=0, ge=0, le=200)
 
     @field_validator("q", "status", "assignee_query", mode="before")
     @classmethod
@@ -396,6 +398,7 @@ class MailSearchTool(AiTool):
             folder=args.folder,
             folder_scope=args.folder_scope,
             limit=_cap_limit(args.limit),
+            offset=int(args.offset or 0),
             q=args.q,
             unread_only=bool(args.unread_only),
             has_attachments=bool(args.has_attachments),
@@ -418,7 +421,10 @@ class MailSearchTool(AiTool):
                 "returned_count": len(items),
                 "total": total,
                 "limit": int(payload.get("limit") or args.limit),
-                "truncated": total > len(items),
+                "offset": int(payload.get("offset") if payload.get("offset") is not None else args.offset),
+                "has_more": bool(payload.get("has_more")) or payload.get("next_offset") is not None,
+                "next_offset": payload.get("next_offset"),
+                "truncated": bool(payload.get("has_more")) or payload.get("next_offset") is not None or total > int(args.offset or 0) + len(items),
                 "filters": payload.get("filters") or {},
             },
         )
@@ -451,12 +457,13 @@ class ContactsResolveTool(AiTool):
     def execute(self, *, context: AiToolExecutionContext, args: ContactsResolveArgs) -> AiToolResult:
         _require_permission(context, PERM_MAIL_ACCESS)
         rows = mail_service.search_contacts(int(context.user_id), args.q, mailbox_id=args.mailbox_id)
+        total_rows = len(rows)
         rows = rows[: _cap_limit(args.limit, default=10, maximum=25)]
         return AiToolResult(
             tool_id=self.tool_id,
             ok=True,
             database_id=None,
-            data={"items": rows, "count": len(rows), "returned_count": len(rows), "limit": args.limit, "truncated": False},
+            data={"items": rows, "count": len(rows), "returned_count": len(rows), "total": total_rows, "limit": args.limit, "truncated": total_rows > len(rows)},
             sources=[{"system": source} for source in sorted({row.get("source") or "exchange_contacts" for row in rows})],
         )
 
@@ -507,6 +514,10 @@ class TasksSearchTool(AiTool):
         # keep the useful degraded result but surface it as partial explicitly.
         scope_downgraded = args.scope == "all" and not allow_all
         limit = _cap_limit(args.limit)
+        offset = int(args.offset or 0)
+        status_filters = _task_status_filters(args.status)
+        merged_statuses = len(status_filters) > 1
+        fetch_limit = min(limit + offset, 250) if merged_statuses else limit
         payloads = [
             hub_service.list_tasks(
                 user_id=int(context.user_id),
@@ -519,27 +530,32 @@ class TasksSearchTool(AiTool):
                 due_state=args.due_state,
                 sort_by=args.sort_by,
                 sort_dir=args.sort_dir,
-                limit=limit,
-                offset=0,
+                limit=fetch_limit,
+                offset=0 if merged_statuses else offset,
                 allow_all_scope=allow_all,
             )
-            for status in _task_status_filters(args.status)
+            for status in status_filters
         ]
         payload = payloads[0]
         raw_items = [item for part in payloads for item in list(part.get("items") or [])]
-        if len(payloads) > 1:
-            # «Open» spans several statuses: merge, nearest due date first, undated last.
+        if merged_statuses:
+            # «Open» spans several statuses: merge, nearest due date first, undated last,
+            # then apply the logical page over the merged ordering.
             raw_items.sort(key=lambda item: (not item.get("due_at"), str(item.get("due_at") or "")))
-            raw_items = raw_items[:limit]
+            raw_items = raw_items[offset : offset + limit]
         items = [_task_preview(item) for item in raw_items]
         total = sum(int(part.get("total") or len(part.get("items") or [])) for part in payloads)
+        next_offset = offset + len(items) if total > offset + len(items) else None
         data: dict[str, Any] = {
             "items": items,
             "count": len(items),
             "returned_count": len(items),
             "total": total,
-            "limit": int(payload.get("limit") or args.limit),
-            "truncated": total > len(items),
+            "limit": limit,
+            "offset": offset,
+            "has_more": next_offset is not None,
+            "next_offset": next_offset,
+            "truncated": next_offset is not None,
             "filters": payload.get("filters") or {},
         }
         if scope_downgraded:
