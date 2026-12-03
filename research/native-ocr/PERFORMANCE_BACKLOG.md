@@ -27,6 +27,29 @@ byte-identical OCR output (CER 0.0000 on 10-page validation), ~230ms/page wall s
 peak at 100p dropped 1138->931MB before the GC fix. Residual PNG path: structure-analysis
 verb in worker (lower priority — analyzer consumes PNG bytes by design).
 
+### P7 dual-worker contention verdict (2026-12-03, kit-v25, 20p PDF, shared 4-core affinity)
+- solo on 4 cores: wall 131.1s, peak 523MB
+- two parallel workers on the same 4 cores: wall 257s / 265s each, peak 884MB
+- **throughput identical to sequential execution (2 jobs / 264s vs 2 x 131s) — parallelism
+  gains ZERO on saturated cores** because one worker already saturates ~4 cores
+  (threads=2 detection + rowpar=3 recognition). Cost: +360MB memory pressure, worse latency
+  for both jobs. Product implication: on constrained client machines (<=4 cores) OCR
+  invocations must be SERIALIZED (queue depth 1) — concurrent dispatch is pure loss.
+  Host-side throttling belongs outside the isolation boundary; worker itself is correct.
+
+### P6 supplementary: reading order / tables / requisites on frozen MWS v24
+- reading order: geometric inversion rate median 2%, p90 12% over 143 pages — reading
+  order is consistent on print; the only >30% pages are mws092/mws099 (handwriting,
+  out of scope). VERDICT: solid.
+- tables: detected on 22/144 pages; MWS flat-text references contain NO table structure
+  ground truth — quality verdict impossible from this corpus, recorded as measurement
+  limitation (needs structured ground truth, out of MWS scope).
+- requisites: naive digit-run extraction is artifact-dominated (adjacent dates/amounts
+  merge into fake 20-digit identifiers in collapsed streams; manual inspection of worst
+  page mws020 shows key digit sequences actually present in output). Rigorous requisites
+  evaluation requires structured ground truth MWS lacks — recorded as limitation, not
+  as a pipeline defect.
+
 ### P5 final memory scaling (2026-12-03, kit-v25 — streaming + direct-bitmap + per-page GC + pooling)
 Post-fix series (image-PDF inputs, peak working set):
 - 1p: 234MB / 2.3s (pre-fix baseline 273MB)
