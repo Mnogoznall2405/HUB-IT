@@ -278,7 +278,8 @@ internal static class Program
             // standard uses full resolution + respacer when wordlists are provisioned
             var fastMode = profile == "fast";
             var maxSideOverride = int.TryParse(Environment.GetEnvironmentVariable("HUB_OCR_MAXSIDE"), out var mso) ? mso : 0;
-            using var engine = CreateVerifiedLiteEngine(integrity, models, threads: 2, maxSide: maxSideOverride > 0 ? maxSideOverride : (fastMode ? 480 : 768), recognizer);
+            var threadsOverride = int.TryParse(Environment.GetEnvironmentVariable("HUB_OCR_THREADS"), out var tnov) && tnov >= 1 ? tnov : 2;
+            using var engine = CreateVerifiedLiteEngine(integrity, models, threads: threadsOverride, maxSide: maxSideOverride > 0 ? maxSideOverride : (fastMode ? 480 : 768), recognizer);
             return RunImage(imagePath, engine, outPath);
         }
         catch (ModelIntegrityException ex)
@@ -566,6 +567,7 @@ internal static class Program
             image = Path.GetFileName(imagePath),
             detectionFailed = transform.DetectionFailed,
             detectionEscalated = transform.DetectionEscalated,
+            timing = transform.TimingEntries == null ? null : transform.TimingEntries.Select(e => new { stage = e.Stage, ms = e.Ms, allocKb = e.AllocKb }).ToArray(),
             orientationDegrees = transform.OrientationDegrees,
             skewDegrees = transform.SkewDegrees,
             lines = lines.Select(l => new { l.Text, l.RawText, l.Confidence, l.X, l.Y, l.Width, l.Height }).ToArray(),

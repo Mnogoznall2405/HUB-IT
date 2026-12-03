@@ -25,7 +25,8 @@ public sealed class OcrLineRecord
 public sealed class OcrPageTransform
 {
     public bool DetectionFailed { get; set; }
-    public bool DetectionEscalated { get; set; }  // fragmentation-escalation cascade rescued this page at 1920 — output is a recovery, quality may differ  // zero rects after retry on an ink-bearing page — explicit failure, not silent success
+    public bool DetectionEscalated { get; set; }
+    public List<StageTiming.Entry>? TimingEntries { get; set; }  // fragmentation-escalation cascade rescued this page at 1920 — output is a recovery, quality may differ  // zero rects after retry on an ink-bearing page — explicit failure, not silent success
     public double OrientationDegrees { get; set; }  // RotateFlip winner: 0/90/180/270
     public double SkewDegrees { get; set; }          // deskew angle applied (0 if below threshold)
     public int WidthPx { get; set; }                 // processed image width (post-orientation)
@@ -71,6 +72,8 @@ public sealed class LiteOcrEngine : IDisposable
     private readonly InferenceSession _rec;
     private readonly string[] _keys;
     private readonly int _maxSide;
+    internal StageTiming? Timing;
+    private long _loopPrep, _loopInfer, _loopDecode;
     private readonly string _detInput;
     private readonly string _recInput;
 
@@ -81,6 +84,7 @@ public sealed class LiteOcrEngine : IDisposable
         string recModelFile = "cyrillic_PP-OCRv5_mobile_rec.onnx", string recKeysFile = "cyrillic_keys.txt")
     {
         _maxSide = maxSide;
+        if (Environment.GetEnvironmentVariable("HUB_OCR_TIMING") == "1") Timing = new StageTiming();
         var opts = new SessionOptions();
         opts.IntraOpNumThreads = threads;
         opts.GraphOptimizationLevel = GraphOptimizationLevel.ORT_ENABLE_ALL;
@@ -171,6 +175,7 @@ public sealed class LiteOcrEngine : IDisposable
         }
         transform.DetectionFailed = bestDetFail;
         transform.DetectionEscalated = bestDetEsc;
+        transform.TimingEntries = Timing?.Entries;
         pageTransform = transform;
         return bestLines;
     }
@@ -326,6 +331,7 @@ public sealed class LiteOcrEngine : IDisposable
         try
         {
         var src = ReadPixels(bmp, srcPooled);
+        Timing?.Mark("readpixels");
 
         // adaptive preprocessing — dual-detection cascade (zero-harm by construction).
         // Full-corpus validation of the naive gate (commit beb242c1c) proved feature-based
@@ -337,10 +343,12 @@ public sealed class LiteOcrEngine : IDisposable
         // path is kept, making harm impossible by construction. The feature gate remains
         // as a cheap pre-filter so clean pages never pay for the second detection.
         // Binarization BEFORE skew estimation — the order validated by the oracle.
+        Timing?.Mark("pre-detect-skew");
         var qf = ImagePreprocessing.MeasureFeatures(src, srcW, srcH);
         byte[] binSrc = null;
         if (qf.IlluminationUnevenness > 0.09 && qf.NoiseRatio > 0.08)
             binSrc = ImagePreprocessing.BinarizeSauvola(src, srcW, srcH);
+        Timing?.Mark("features-sauvola");
 
         // skew correction: estimator validated on synthetic rotations (reads inverted
         // sign — correction applies the estimate itself). Bilinear rotation preserves strokes.
@@ -357,7 +365,9 @@ public sealed class LiteOcrEngine : IDisposable
             }
         }
 
+        Timing?.Mark("skew-rotate");
         var rects = DetectAndExtractRects(src, srcW, srcH, _maxSide);
+        Timing?.Mark("detect-base");
         if (binSrc != null)
         {
             var binRects = DetectAndExtractRects(binSrc, srcW, srcH, _maxSide);
@@ -377,6 +387,7 @@ public sealed class LiteOcrEngine : IDisposable
                 else
                     rects = binRects;
             }
+            Timing?.Mark("detect-bin");
         }
 
         // adaptive resolution: dense pages (tables ~43-45 lines vs 9-13 plain, measured)
@@ -387,6 +398,7 @@ public sealed class LiteOcrEngine : IDisposable
             int lineCount = ReadingOrder(probe).Count;
             if (lineCount >= 25 && _maxSide < 1280 && Environment.GetEnvironmentVariable("HUB_OCR_NOADAPT") != "1")
                 rects = DetectAndExtractRects(src, srcW, srcH, 1280);
+            Timing?.Mark("detect-adaptive");
         }
 
         // empty-detection fallback (real-world defect, ru-ocr-benchmark-hard print_defects):
@@ -395,6 +407,7 @@ public sealed class LiteOcrEngine : IDisposable
         // Re-detect once at higher resolution; a genuinely blank page fails cheaply.
         if (rects.Count == 0 && _maxSide < 960 && InkCoverage(src, srcW, srcH) > 0.005)
             rects = DetectAndExtractRects(src, srcW, srcH, 960);
+        Timing?.Mark("detect-fallback");
         // no silent success: if detection still yields nothing on an ink-bearing page,
         // the empty output must carry an explicit failure signal downstream
         if (rects.Count == 0 && InkCoverage(src, srcW, srcH) > 0.005)
@@ -427,6 +440,7 @@ public sealed class LiteOcrEngine : IDisposable
             if (cx < 0) { cw += cx; cx = 0; }
             if (cy < 0) { ch += cy; cy = 0; }
             cw = Math.Min(cw, srcW - cx); ch = Math.Min(ch, srcH - cy);
+            long tPrep0 = Timing != null ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
             var crop = CropBgr(src, srcW, srcH, cx, cy, cw, ch, buf.EnsureCrop(cw * ch * 3));
             int targetH = 48;
             int targetW = Math.Clamp((int)Math.Ceiling(cw * (targetH / (double)ch)), 16, MaxRecWidth);
@@ -455,7 +469,11 @@ public sealed class LiteOcrEngine : IDisposable
             }
 
             var recTensor = new DenseTensor<float>(new Memory<float>(recData, 0, recLen), new[] { 1, 3, targetH, bucketW });
+            long tInfer0 = Timing != null ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
+            if (Timing != null) buf.PrepTicks += tInfer0 - tPrep0;
             using var recResults = GuardedInference(() => _rec.Run(new[] { NamedOnnxValue.CreateFromTensor(_recInput, recTensor) }));
+            long tDec0 = 0;
+            if (Timing != null) { tDec0 = System.Diagnostics.Stopwatch.GetTimestamp(); buf.InferTicks += tDec0 - tInfer0; }
             MemProbe($"rec-done w{bucketW}");
             var outTensor = recResults[0].AsTensor<float>();
             var od = outTensor.Dimensions.ToArray();
@@ -537,9 +555,14 @@ public sealed class LiteOcrEngine : IDisposable
                     Confidence = scoreCnt > 0 ? Math.Min(1.0, scoreSum / scoreCnt / 15.0 + 0.5) : null
                 };
             }
+            if (Timing != null) buf.DecodeTicks += System.Diagnostics.Stopwatch.GetTimestamp() - tDec0;
             return buf;
         },
-        _ => { });
+        buf =>
+        {
+            if (Timing == null) return;
+            lock (Timing) { _loopPrep += buf.PrepTicks; _loopInfer += buf.InferTicks; _loopDecode += buf.DecodeTicks; }
+        });
         lines.AddRange(linesArr.Where(x => x != null)!);
         return lines;
         }
@@ -556,6 +579,13 @@ public sealed class LiteOcrEngine : IDisposable
         // base output on triggered pages is corrupt by definition. Cost (2-3x time, peak
         // RSS up to ~800MB at 1920) is paid only on triggered pages — 5/145 in the corpus,
         // never on clean documents.
+        if (Timing != null)
+        {
+            double freq = System.Diagnostics.Stopwatch.Frequency;
+            Timing.MarkAggregates(_loopPrep * 1000 / (long)freq, _loopInfer * 1000 / (long)freq, _loopDecode * 1000 / (long)freq);
+            _loopPrep = _loopInfer = _loopDecode = 0;
+        }
+        Timing?.Mark("recognition-total");
         int baseChars = lines.Sum(l => (l.Text ?? string.Empty).Length);
         double charsPerLine = lines.Count > 0 ? (double)baseChars / lines.Count : 0;
         bool fragmented = lines.Count > 0 && charsPerLine < 12;
@@ -563,6 +593,7 @@ public sealed class LiteOcrEngine : IDisposable
             && Environment.GetEnvironmentVariable("HUB_OCR_NOESCALATE") != "1")
         {
             var hiRects = DetectAndExtractRects(src, srcW, srcH, 1920);
+            Timing?.Mark("detect-escalation");
             if (hiRects.Count > (detectionFailed ? 0 : rects.Count))
             {
                 var hiLines = RecognizeRects(hiRects);
@@ -603,6 +634,9 @@ public sealed class LiteOcrEngine : IDisposable
     // threads x max-row-size instead of unbounded LOH churn
     private sealed class RowBuffers
     {
+        public long PrepTicks;
+        public long InferTicks;
+        public long DecodeTicks;
         private byte[] _crop = Array.Empty<byte>();
         private byte[] _resized = Array.Empty<byte>();
         private float[] _recData = Array.Empty<float>();
@@ -899,11 +933,19 @@ public sealed class LiteOcrEngine : IDisposable
             int need = bmp.Width * bmp.Height * 3;
             var pixels = dstBuf != null && dstBuf.Length >= need ? dstBuf : new byte[need];
             int stride = data.Stride;
-            var row = new byte[Math.Abs(stride)];
-            for (int y = 0; y < bmp.Height; y++)
+            int rowBytes = bmp.Width * 3;
+            if (stride == rowBytes)
             {
-                System.Runtime.InteropServices.Marshal.Copy(data.Scan0 + y * stride, row, 0, Math.Abs(stride));
-                Array.Copy(row, 0, pixels, y * bmp.Width * 3, bmp.Width * 3);
+                // contiguous layout: one bulk copy for the whole image
+                System.Runtime.InteropServices.Marshal.Copy(data.Scan0, pixels, 0, need);
+            }
+            else
+            {
+                // direct per-row copy into destination — no intermediate row buffer
+                // (previously each row was copied twice plus a fresh row array per call:
+                // measured 257-533 ms/page on 2000x2900 scans)
+                for (int y = 0; y < bmp.Height; y++)
+                    System.Runtime.InteropServices.Marshal.Copy(data.Scan0 + y * stride, pixels, y * rowBytes, rowBytes);
             }
             return pixels;
         }
