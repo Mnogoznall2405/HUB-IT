@@ -978,10 +978,12 @@ class EquipmentExportTool(AiTool):
         if hints:
             merged = {_equipment_row_key(row): row for row in raw_items}
             if not any(_equipment_row_matches_hints(row, hints) for row in merged.values()):
+                expanded_terms: list[str] = []
                 for term in [hints.get("type_query"), hints.get("place_query")]:
                     search_term = _normalize_text(term)
-                    if not search_term or search_term == args.query:
+                    if not search_term or search_term == args.query or search_term in expanded_terms:
                         continue
+                    expanded_terms.append(search_term)
                     extra, _ = _fetch_universal_rows(search_term, database_id, max_rows=EXPORT_MAX_ROWS)
                     for row in extra:
                         merged.setdefault(_equipment_row_key(row), row)
