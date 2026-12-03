@@ -6,6 +6,7 @@ import { resolveNativeAuthRedirect } from '../../src/auth/nativeAuthGuard';
 import { BrandedLoader } from '../../src/components/ui/BrandedLoader';
 import { HubBottomNav } from '../../src/components/layout/HubBottomNav';
 import { HubConnectionProvider } from '../../src/components/layout/HubConnectionHeader';
+import { HubVpnOfflineBanner } from '../../src/components/layout/HubVpnOfflineBanner';
 import { isBottomNavHiddenPath } from '../../src/navigation/bottomNavVisibility';
 import { resolveShellTabPath } from '../../src/navigation/nativeAccountRoutes';
 import { usePreferences } from '../../src/preferences/PreferencesContext';
@@ -54,6 +55,7 @@ function ShellTabs() {
             <Tabs.Screen name="monitoring" options={{ title: 'Мониторинг', href: null }} />
         </Tabs>
       </View>
+      <HubVpnOfflineBanner />
     </View>
   );
 }
