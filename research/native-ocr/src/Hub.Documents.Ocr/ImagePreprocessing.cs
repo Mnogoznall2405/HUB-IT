@@ -159,7 +159,14 @@ public static class ImagePreprocessing
         // float[n] halves the dominant transient allocation (70MB -> 35MB at 2500x3500).
         // Precision: luma in [0,255] — float relative error ~1e-5, far below binarization
         // decision margins; window accumulation stays double in colSum/colSum2.
-        var gray = new float[n];
+        // pooled: 35MB-class transient — across a 100-page document this removes 3.5GB
+        // of LOH allocation+zeroing churn. The init loop fully overwrites [0,n), so the
+        // rent is never read stale; returned in finally. Reuse is confined to this worker
+        // process (one document invocation) — no cross-document confidentiality surface.
+        var grayPooled = System.Buffers.ArrayPool<float>.Shared.Rent(n);
+        var gray = grayPooled;
+        try
+        {
         for (int i = 0; i < n; i++)
         {
             int si = i * 3;
@@ -247,6 +254,11 @@ public static class ImagePreprocessing
             }
         }
         return outBuf;
+        }
+        finally
+        {
+            System.Buffers.ArrayPool<float>.Shared.Return(grayPooled);
+        }
     }
 
     /// <summary>CLAHE-lite on the luma channel: clip-limited histogram equalization over

@@ -27,6 +27,29 @@ byte-identical OCR output (CER 0.0000 on 10-page validation), ~230ms/page wall s
 peak at 100p dropped 1138->931MB before the GC fix. Residual PNG path: structure-analysis
 verb in worker (lower priority — analyzer consumes PNG bytes by design).
 
+### P3 ONNX thread sweep — verdict (2026-12-03, kit-v24, 4-core affinity, mean of 3 representative pages)
+Measured matrix (wall / cpu):
+- threads=1: rowpar1 39.0s/7.7s, rowpar2 27.2s/7.2s, rowpar3 18.8s/6.3s, rowpar4 21.4s/6.5s
+- threads=2: rowpar2 16.3s/7.5s, rowpar3 **13.7s/7.7s — best wall**
+- threads=4: rowpar2 20.8s/11.6s, rowpar3 20.9s/11.8s — worse wall AND +53% cpu (oversubscription)
+Findings:
+1. Row parallelism dominates the wall win (recognition is many small independent tasks);
+   recognition intraop correctly stays 1.
+2. Detection intraop=2 is optimal at 4 cores; 4 threads oversubscribes against row workers.
+3. **Production defaults (HUB_OCR_THREADS fallback=2, rowpar fallback=3) are already the
+   measured optimum — no change needed; the sweep converts speculation into evidence.**
+Methodology note: an early run was invalidated by duplicate harness instances contending
+for the same affinity cores; results above are single-instance clean measurements.
+
+### P4 Sauvola gray pooling (2026-12-03, kit-v25)
+The 35MB-class gray float[n] in BinarizeSauvola now rents from ArrayPool.Shared
+(returned in finally; init loop fully overwrites [0,n) so no stale reads; reuse confined
+to one worker process = one document invocation — no cross-document confidentiality
+surface). Across a 100-page document this removes ~3.5GB of LOH allocation+zeroing churn.
+Detection tensors and recognition row buffers were already pooled in earlier iterations —
+this closes the last large unpooled transient. 161/161 tests green; byte-identical output
+validated by smoke (pooling is behaviorally neutral by construction).
+
 ### P7 end-to-end decomposition (2026-12-03, measured on frozen MWS v24 data + production chain reading)
 Invocation chain: MCP/host -> DocumentOcrPipeline -> ONE isolated worker process per
 document invocation (AppContainer + Job Object + per-invocation ACL grants + private
