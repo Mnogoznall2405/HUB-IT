@@ -322,6 +322,18 @@ public sealed class LiteOcrEngine : IDisposable
         {
         var src = ReadPixels(bmp, srcPooled);
 
+        // adaptive preprocessing (oracle-validated rule, 25 stratified pages, worst-harm zero):
+        // sauvola binarization ONLY when the page is both unevenly lit and noisy — the exact
+        // signature of degraded scans where binarization rescues recognition (0093: 0.97->0.44,
+        // 0132: 0.59->0.23, 0137: 0.52->0.11 measured end-to-end). Applied BEFORE skew estimation
+        // — the exact order validated by the oracle experiment, where preprocessed images went
+        // through the unmodified pipeline. Clean/dense text must never be binarized (measured
+        // damage: uniform-sauvola worst-harm +0.86). Geometric distortions without noise are
+        // excluded by the noise gate — binarization harms them.
+        var qf = ImagePreprocessing.MeasureFeatures(src, srcW, srcH);
+        if (qf.IlluminationUnevenness > 0.09 && qf.NoiseRatio > 0.08)
+            src = ImagePreprocessing.BinarizeSauvola(src, srcW, srcH);
+
         // skew correction: estimator validated on synthetic rotations (reads inverted
         // sign — correction applies the estimate itself). Bilinear rotation preserves strokes.
         double skew = EstimateSkewAngle(src, srcW, srcH);
