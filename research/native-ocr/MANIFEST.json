@@ -77,8 +77,8 @@
     {
       "kind": "structure",
       "file": "PP-OCRv5_mobile_det.onnx",
-      "bytes": 4748769,
-      "sha256": "d7fe3ea74652890722c0f4d02458b7261d9f5ae6c92904d05707c9eb155c7924"
+      "bytes": 4826518,
+      "sha256": "a431985659dc921974177a95adcfbb90fd9e51989a5e04d70d0b75f597b6e61d"
     },
     {
       "kind": "structure",
