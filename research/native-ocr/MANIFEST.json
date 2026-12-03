@@ -163,6 +163,24 @@
       "file": "rus.traineddata",
       "bytes": 15301764,
       "sha256": "b617eb6830ffabaaa795dd87ea7fd251adfe9cf0efe05eb9a2e8128b7728d6b6"
+    },
+    {
+      "kind": "model",
+      "file": "PP-OCRv6_tiny_rec_cyrillic.onnx",
+      "bytes": 2499854,
+      "sha256": "d804d23767efd82e188f591d77589d213d102a759785436c89ae6afb88721d05"
+    },
+    {
+      "kind": "model",
+      "file": "PP-OCRv6_medium_rec_cyrillic.onnx",
+      "bytes": 62764959,
+      "sha256": "997e543cc73c2f99935fce99a79a74a5165602c816e15cf2b3e923e5a3420ac0"
+    },
+    {
+      "kind": "dictionary",
+      "file": "wordlist.bin",
+      "bytes": 21226134,
+      "sha256": "e93212436cde522f98b616789720f350a3c55a56defb9922c787e5bbe4fd69da"
     }
   ],
   "licenses": {
@@ -174,6 +192,8 @@
     "PdfPig": "Apache-2.0",
     "PDFtoImage": "MIT",
     "PdfSharpCore": "MIT (fork of PDFsharp 1.x); NOTE PDFsharp 6.2.4 is last MIT original, 6.5+ is AGPL",
-    "System.Drawing.Common": "MIT"
+    "System.Drawing.Common": "MIT",
+    "PP-OCRv6_tiny_rec_cyrillic": "Apache-2.0 (metrika-labs/PP-OCRv6_tiny_rec_cyrillic_onnx, HF)",
+    "PP-OCRv6_medium_rec_cyrillic": "Apache-2.0 (metrika-labs/PP-OCRv6_medium_rec_cyrillic_onnx, HF)"
   }
 }

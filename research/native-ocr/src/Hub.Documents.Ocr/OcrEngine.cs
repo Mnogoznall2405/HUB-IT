@@ -94,7 +94,7 @@ public sealed class LiteOcrEngine : IDisposable
     private static readonly float[] DetStd = { 0.229f, 0.224f, 0.225f };
 
     public LiteOcrEngine(string modelsDir, int threads, int maxSide, bool loadImplicitWordlists = true,
-        string recModelFile = "cyrillic_PP-OCRv5_mobile_rec.onnx", string recKeysFile = "cyrillic_keys.txt")
+        string recModelFile = "PP-OCRv6_tiny_rec_cyrillic.onnx", string recKeysFile = "cyrillic_keys.txt")
     {
         _maxSide = maxSide;
         if (Environment.GetEnvironmentVariable("HUB_OCR_TIMING") == "1") Timing = new StageTiming();

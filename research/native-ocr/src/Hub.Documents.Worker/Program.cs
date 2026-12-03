@@ -107,8 +107,10 @@ internal static class Program
     // preprocessing (BGR, height 48, aspect-preserving width) is engine-level and shared.
     private static (string modelFile, string keysFile) ResolveRecognizer(string name) => name switch
     {
-        "" or "v5" => ("cyrillic_PP-OCRv5_mobile_rec.onnx", "cyrillic_keys.txt"),
-        "v6tiny" => ("PP-OCRv6_tiny_rec_cyrillic.onnx", "cyrillic_keys.txt"),
+        "v5" => ("cyrillic_PP-OCRv5_mobile_rec.onnx", "cyrillic_keys.txt"),
+        // v6tiny is the validated default (acceptance-v2 macroCER 0.1372, all matrices
+        // ran it); empty/absent selection resolves here. v5 stays as explicit rollback.
+        "" or "v6tiny" => ("PP-OCRv6_tiny_rec_cyrillic.onnx", "cyrillic_keys.txt"),
         "v6medium" => ("PP-OCRv6_medium_rec_cyrillic.onnx", "cyrillic_keys.txt"),
         _ => throw new ArgumentException($"unknown --recognizer '{name}' (expected v5|v6tiny|v6medium)"),
     };
