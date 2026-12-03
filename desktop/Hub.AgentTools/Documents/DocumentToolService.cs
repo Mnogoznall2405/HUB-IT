@@ -58,6 +58,7 @@ public sealed partial class DocumentToolService
     private const int MaxOpenXmlDepth = 64;
     private const int MaxOpenXmlTextCharacters = 20_000_000;
     private const int MaxOpenXmlTokenCharacters = 1_000_000;
+    private const long MaxExportArtifactBytes = 8L * 1024 * 1024;
 
     private static readonly IReadOnlySet<string> SupportedExtensions = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
     {
@@ -369,14 +370,21 @@ public sealed partial class DocumentToolService
         try
         {
             using var stream = payload.OpenBytes();
-            if (payload.Extension is not (".docx" or ".xlsx" or ".pptx" or ".pdf"))
+            if (payload.Extension is not (".docx" or ".xlsx" or ".pptx" or ".pdf" or ".eml"))
             {
                 _ = DecodeText(stream, MaxExtractionCharacters, cancellationToken);
                 reopenedOk = deep;
             }
             else if (!deep)
             {
-                ValidateSignature(stream, payload.Extension);
+                if (payload.Extension == ".eml")
+                {
+                    ValidateEmail(stream, cancellationToken);
+                }
+                else
+                {
+                    ValidateSignature(stream, payload.Extension);
+                }
                 reopenedOk = false;
             }
             else
@@ -397,6 +405,10 @@ public sealed partial class DocumentToolService
                         break;
                     case ".pptx":
                         ValidatePresentation(stream, errors, cancellationToken);
+                        reopenedOk = true;
+                        break;
+                    case ".eml":
+                        ValidateEmail(stream, cancellationToken);
                         reopenedOk = true;
                         break;
                 }
@@ -434,16 +446,26 @@ public sealed partial class DocumentToolService
     private async Task<CreateArtifactResult> ValidateCreatedArtifactAsync(string path, CancellationToken cancellationToken)
     {
         var validation = await ValidateArtifactCoreAsync(path, deep: true, cancellationToken);
+        var errors = validation.Errors.ToList();
+        if (validation.SizeBytes > MaxExportArtifactBytes)
+        {
+            errors.Add(new ArtifactValidationError(
+                "artifact_too_large",
+                validation.Path,
+                $"Generated artifacts are limited to {MaxExportArtifactBytes} bytes because the brokered Desktop transfer is bounded to 8 MiB."));
+        }
+
+        var valid = validation.Valid && errors.Count == 0;
         return new CreateArtifactResult(
             validation.Path,
             validation.Format,
-            validation.Valid,
+            valid,
             validation.ReopenedOk,
             validation.SizeBytes,
             validation.Sha256,
-            validation.Errors,
+            errors,
             validation.Warnings,
-            validation.Valid ? CreateDownloadMetadata(validation.Path, validation.SizeBytes) : null);
+            valid ? CreateDownloadMetadata(validation.Path, validation.SizeBytes) : null);
     }
 
     private static CreateArtifactDownload? CreateDownloadMetadata(string path, long sizeBytes)
@@ -1570,7 +1592,7 @@ public sealed partial class DocumentToolService
         const int eocdFixedBytes = 22;
         if (length < eocdFixedBytes)
         {
-            return;
+            throw new DocumentToolException("Open XML package has no ZIP end-of-central-directory record.");
         }
 
         var searchBytes = (int)Math.Min(length, eocdFixedBytes + maxCommentBytes);
@@ -1589,7 +1611,7 @@ public sealed partial class DocumentToolService
 
         if (eocdTailOffset < 0)
         {
-            return;
+            throw new DocumentToolException("Open XML package has no ZIP end-of-central-directory record.");
         }
 
         static ushort ReadUInt16(byte[] bytes, int offset) => (ushort)(bytes[offset] | (bytes[offset + 1] << 8));
@@ -1606,7 +1628,7 @@ public sealed partial class DocumentToolService
         var eocdOffset = length - searchBytes + eocdTailOffset;
         if (eocdOffset + eocdFixedBytes + commentLength != length)
         {
-            return;
+            throw new DocumentToolException("Open XML package has unsupported trailing ZIP data.");
         }
 
         if (diskNumber != 0 || centralDisk != 0 || entriesOnDisk != entriesTotal)
@@ -1624,7 +1646,7 @@ public sealed partial class DocumentToolService
             throw new DocumentToolException($"Open XML package exceeds the {MaxOpenXmlEntries} entry limit.");
         }
 
-        if ((long)centralOffset32 + centralBytes32 > eocdOffset)
+        if ((long)centralOffset32 + centralBytes32 != eocdOffset)
         {
             throw new DocumentToolException("Open XML package has invalid ZIP central directory bounds.");
         }
@@ -2151,7 +2173,12 @@ public sealed partial class DocumentToolService
 
     private static void ValidatePdf(Stream stream, List<string> warnings, CancellationToken cancellationToken)
     {
-        _ = ExtractPdfText(stream, warnings, cancellationToken);
+        using var copy = new MemoryStream();
+        stream.CopyTo(copy);
+        var bytes = copy.ToArray();
+        AssertPassivePdf(bytes);
+        using var textStream = new MemoryStream(bytes, writable: false);
+        _ = ExtractPdfText(textStream, warnings, cancellationToken);
     }
 
     private static void ValidateWordprocessing(Stream stream, List<ArtifactValidationError> errors, CancellationToken cancellationToken)

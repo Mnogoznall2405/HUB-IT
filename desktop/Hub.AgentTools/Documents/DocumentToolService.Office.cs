@@ -1,5 +1,4 @@
 using System.Text.Json;
-using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using Hub.AgentTools.Workspace;
 using Microsoft.Extensions.DependencyInjection;
@@ -397,14 +396,69 @@ public sealed partial class DocumentToolService
 
     private static JsonElement SanitizeOfficeAgentReport(JsonElement root)
     {
-        var node = JsonNode.Parse(root.GetRawText());
-        if (node is JsonObject obj)
+        using var stream = new MemoryStream();
+        using (var writer = new Utf8JsonWriter(stream))
         {
-            obj.Remove("contentBase64");
+            WriteSanitizedOfficeJson(root, writer, depth: 0);
         }
 
-        using var document = JsonDocument.Parse(node?.ToJsonString() ?? "{}");
+        using var document = JsonDocument.Parse(stream.ToArray());
         return document.RootElement.Clone();
+    }
+
+    private static void WriteSanitizedOfficeJson(JsonElement element, Utf8JsonWriter writer, int depth)
+    {
+        if (depth > 32)
+        {
+            writer.WriteStringValue("[truncated]");
+            return;
+        }
+
+        switch (element.ValueKind)
+        {
+            case JsonValueKind.Object:
+                writer.WriteStartObject();
+                var properties = 0;
+                foreach (var property in element.EnumerateObject())
+                {
+                    if (++properties > 500)
+                    {
+                        writer.WriteString("truncated", "object property limit reached");
+                        break;
+                    }
+
+                    if (property.Name.EndsWith("Base64", StringComparison.OrdinalIgnoreCase))
+                    {
+                        continue;
+                    }
+
+                    writer.WritePropertyName(property.Name);
+                    WriteSanitizedOfficeJson(property.Value, writer, depth + 1);
+                }
+                writer.WriteEndObject();
+                return;
+            case JsonValueKind.Array:
+                writer.WriteStartArray();
+                var items = 0;
+                foreach (var item in element.EnumerateArray())
+                {
+                    if (++items > 1000)
+                    {
+                        writer.WriteStringValue("[truncated]");
+                        break;
+                    }
+                    WriteSanitizedOfficeJson(item, writer, depth + 1);
+                }
+                writer.WriteEndArray();
+                return;
+            case JsonValueKind.String:
+                var value = element.GetString() ?? string.Empty;
+                writer.WriteStringValue(value.Length <= 4096 ? value : value[..4096] + "…");
+                return;
+            default:
+                element.WriteTo(writer);
+                return;
+        }
     }
 
     private static IReadOnlySet<string> OfficeOutputExtensionsFor(string outputPath)

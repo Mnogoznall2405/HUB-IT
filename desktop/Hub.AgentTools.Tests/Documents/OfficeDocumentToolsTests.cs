@@ -1,3 +1,5 @@
+using System.Reflection;
+using System.Text.Json;
 using Hub.AgentTools.Documents;
 using Hub.AgentTools.Workspace;
 using Xunit;
@@ -89,5 +91,22 @@ public sealed class OfficeDocumentToolsTests
         var read = await service.ReadDocumentAsync("output/edited.docx");
         Assert.Contains("Новый текст", read.Text);
         Assert.Contains("Старый текст", (await service.ReadDocumentAsync("input/source.docx")).Text);
+    }
+
+    [Fact]
+    public void OfficeAgentReportSanitizer_RemovesNestedBase64AndBoundsLongStrings()
+    {
+        var longValue = new string('x', 5000);
+        using var json = JsonDocument.Parse("{\"committed\":true,\"contentBase64\":\"root\",\"nested\":[{\"contentBase64\":\"nested\",\"imageBase64\":\"image\",\"safe\":\"value\"}],\"long\":\"" + longValue + "\"}");
+        var method = typeof(DocumentToolService).GetMethod("SanitizeOfficeAgentReport", BindingFlags.NonPublic | BindingFlags.Static)
+            ?? throw new InvalidOperationException("Sanitizer method not found.");
+
+        var sanitized = (JsonElement?)method.Invoke(null, [json.RootElement]) ?? throw new InvalidOperationException("Sanitizer returned null.");
+
+        var raw = sanitized.GetRawText();
+        Assert.DoesNotContain("Base64", raw, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("\"safe\":\"value\"", raw);
+        Assert.DoesNotContain(longValue, raw);
+        Assert.Contains("\\u2026", raw);
     }
 }

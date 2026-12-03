@@ -391,12 +391,12 @@ index 00000000..5bc6d8c7
 +      && (candidate as Record<string, unknown>).resource === resource
 +      && (candidate as Record<string, unknown>).effect === effect)
 +  const permissions = rules("permissions")
-+  for (const action of ["shell", "webfetch", "websearch", "external_directory"]) {
++  for (const action of ["shell", "edit", "webfetch", "websearch", "external_directory"]) {
 +    if (!hasExactRule(permissions, action, "*", "deny")) {
 +      throw new ProtocolViolation(`Init config is missing the deny-all permission for ${action}`)
 +    }
 +  }
-+  for (const action of ["question", "subagent", "edit"]) {
++  for (const action of ["question", "subagent"]) {
 +    if (!hasExactRule(permissions, action, "*", "allow")) {
 +      throw new ProtocolViolation(`Init config is missing the allow permission for ${action}`)
 +    }

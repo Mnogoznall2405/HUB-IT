@@ -33,7 +33,7 @@ public sealed partial class DocumentToolService
         "JavaScript", "JS", "OpenAction", "AA", "Launch",
         "EmbeddedFiles", "EmbeddedFile", "EF", "FileAttachment", "AF", "Collection",
         "GoToR", "GoToE", "SubmitForm", "ImportData", "RichMedia", "Sound", "Movie",
-        "Rendition", "XFA", "Named", "AcroForm", "Encrypt",
+        "Rendition", "XFA", "Named", "AcroForm", "Encrypt", "A", "URI", "GoTo", "Hide", "ResetForm", "SetOCGState", "Trans", "GoTo3DView",
     };
 
     public Task<CreateArtifactResult> CreatePdfAsync(
@@ -143,6 +143,7 @@ public sealed partial class DocumentToolService
             _ => throw new DocumentToolException("PDF operation must be merge, extract, rotate, watermark, pageNumbers, or edit."),
         };
 
+        AssertPassivePdf(bytes);
         var output = await _workspace.WriteNewFileAsync(outputPath, PdfOutputExtensions, bytes, cancellationToken);
         return await ValidateCreatedArtifactAsync(output.RelativePath, cancellationToken);
     }
@@ -253,7 +254,7 @@ public sealed partial class DocumentToolService
         }
     }
 
-    private void AssertPassivePdf(byte[] bytes)
+    private static void AssertPassivePdf(byte[] bytes)
     {
         using var stream = new MemoryStream(bytes, writable: false);
         using var document = OpenPdf(stream, out _);

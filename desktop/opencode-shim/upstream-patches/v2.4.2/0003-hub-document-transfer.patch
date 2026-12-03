@@ -9,7 +9,7 @@ index 0000000000..ada2accf2e
 +
 +const maxBytes = 8 * 1024 * 1024
 +const expiryMs = 60_000
-+const officePackages = new Set(["docx", "xlsx"])
++const officePackages = new Set(["docx", "xlsx", "pptx"])
 +const pdfExtensions = new Set(["pdf"])
 +const textExtensions = new Set(["txt", "md", "markdown", "csv", "tsv", "log", "json", "xml", "yaml", "yml", "eml"])
 +const uploads = new Map<string, { chunks: Uint8Array[]; size: number; touched: number }>()

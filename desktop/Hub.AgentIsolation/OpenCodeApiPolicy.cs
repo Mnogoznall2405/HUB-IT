@@ -276,11 +276,23 @@ public static class OpenCodeApiPolicy
         value is { Length: > 4 and <= 80 } && value.StartsWith(prefix, StringComparison.Ordinal)
         && value.AsSpan(4).IndexOfAnyExcept("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789") < 0;
 
-    internal static bool IsDocumentDownloadName(string name) =>
-        name.Length is > 5 and <= 100
-        && char.IsAsciiLetterOrDigit(name[0])
-        && (name.EndsWith(".docx", StringComparison.Ordinal) || name.EndsWith(".xlsx", StringComparison.Ordinal))
-        && name[..^5].All(ch => char.IsAsciiLetterOrDigit(ch) || ch is '-' or '_');
+    internal static bool IsDocumentDownloadName(string name)
+    {
+        if (name.Length is <= 4 or > 100 || !char.IsAsciiLetterOrDigit(name[0]))
+        {
+            return false;
+        }
+
+        var extensionIndex = name.LastIndexOf('.');
+        if (extensionIndex <= 0 || extensionIndex == name.Length - 1)
+        {
+            return false;
+        }
+
+        var extension = name[extensionIndex..];
+        return extension is ".docx" or ".xlsx" or ".pptx" or ".pdf" or ".txt" or ".csv" or ".tsv" or ".eml"
+            && name[..extensionIndex].All(ch => char.IsAsciiLetterOrDigit(ch) || ch is '-' or '_');
+    }
 
     public static bool IsValidMessageId(string value)
     {
@@ -815,7 +827,7 @@ public static class OpenCodeApiPolicy
     }
 
     private static bool IsInputDocumentExtension(string extension) =>
-        extension is "docx" or "xlsx" or "pdf" or "txt" or "md" or "markdown" or "csv" or "tsv" or "log" or "json" or "xml" or "yaml" or "yml";
+        extension is "docx" or "xlsx" or "pptx" or "pdf" or "eml" or "txt" or "md" or "markdown" or "csv" or "tsv" or "log" or "json" or "xml" or "yaml" or "yml";
 
     private static void WriteNormalizedPromptMetadata(Utf8JsonWriter writer, JsonElement metadata)
     {

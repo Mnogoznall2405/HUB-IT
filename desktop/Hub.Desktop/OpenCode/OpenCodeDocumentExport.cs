@@ -92,7 +92,9 @@ internal sealed class OpenCodeDocumentExport(
             using var receipts = new OpenCodeExportDirectory(Receipts, createMissing: true);
             for (var index = 0; index <= 99; index++)
             {
-                var name = index == 0 ? result.Name : $"{result.Name[..^5]} ({index}){result.Name[^5..]}";
+                var extension = Path.GetExtension(result.Name);
+                var stem = result.Name[..^extension.Length];
+                var name = index == 0 ? result.Name : $"{stem} ({index}){extension}";
                 if (File.Exists(Path.Combine(directory, name)) || Directory.Exists(Path.Combine(directory, name)))
                     continue;
 
@@ -157,7 +159,7 @@ internal sealed class OpenCodeDocumentExport(
             var fields = reader.ReadToEnd().Split('\n');
             if (fields.Length != 3 || !long.TryParse(fields[0], out var size) || size is <= 0 or > OpenCodeDocumentResults.MaxFileBytes
                 || fields[1].Length != 64 || !fields[1].All(Uri.IsHexDigit)
-                || !Regex.IsMatch(fields[2], @"\A[A-Za-z0-9][A-Za-z0-9_-]{0,94}(?: \([1-9][0-9]?\))?\.(?:docx|xlsx)\z"))
+                || !Regex.IsMatch(fields[2], @"\A[A-Za-z0-9][A-Za-z0-9_-]{0,94}(?: \([1-9][0-9]?\))?\.(?:docx|xlsx|pptx|pdf|txt|csv|tsv|eml)\z"))
                 return 404;
 
             using var destination = new OpenCodeExportDirectory(Path.Combine(documents(), "HUB Assistant"));
@@ -222,90 +224,9 @@ internal sealed class OpenCodeDocumentExport(
         if (size != result.Size || Convert.ToHexString(digest.GetHashAndReset()) != result.Sha256)
             return false;
         destination.Position = 0;
-        if (!IsGeneratedOfficePackage(destination, result.Name.EndsWith(".docx", StringComparison.Ordinal)))
+        if (!OpenCodePassiveArtifactValidation.IsPassiveArtifact(destination, Path.GetExtension(result.Name)))
             return false;
         destination.Flush(flushToDisk: true);
         return true;
     }
-
-    private static bool IsGeneratedOfficePackage(Stream file, bool word)
-    {
-        // The MCP tool already deep-validates the document. These are the bounded package
-        // parts the pinned generators can produce, not a general-purpose Office parser.
-        try
-        {
-            // The pinned generators write an ordinary ZIP without comments or ZIP64.
-            // Bound the central directory before ZipArchive materializes its entries.
-            Span<byte> end = stackalloc byte[22];
-            if (file.Length < end.Length)
-                return false;
-            file.Position = file.Length - end.Length;
-            file.ReadExactly(end);
-            var entries = BinaryPrimitives.ReadUInt16LittleEndian(end[10..]);
-            var centralSize = BinaryPrimitives.ReadUInt32LittleEndian(end[12..]);
-            var centralOffset = BinaryPrimitives.ReadUInt32LittleEndian(end[16..]);
-            if (BinaryPrimitives.ReadUInt32LittleEndian(end) != 0x06054b50
-                || BinaryPrimitives.ReadUInt32LittleEndian(end[4..]) != 0
-                || BinaryPrimitives.ReadUInt16LittleEndian(end[8..]) != entries
-                || entries is < 3 or > 20 || centralSize > 4096
-                || (long)centralOffset + centralSize != file.Length - end.Length
-                || BinaryPrimitives.ReadUInt16LittleEndian(end[20..]) != 0)
-                return false;
-
-            using var archive = new ZipArchive(file, ZipArchiveMode.Read, leaveOpen: true);
-            if (archive.Entries.Count != entries)
-                return false;
-
-            var names = new HashSet<string>(StringComparer.Ordinal);
-            long total = 0;
-            foreach (var entry in archive.Entries)
-            {
-                total += entry.Length;
-                if (entry.Length < 0 || total > 32 * 1024 * 1024 || !names.Add(entry.FullName)
-                    || !IsGeneratedPart(entry.FullName, word))
-                    return false;
-                using var stream = entry.Open();
-                using var xml = XmlReader.Create(stream, new XmlReaderSettings
-                {
-                    DtdProcessing = DtdProcessing.Prohibit,
-                    MaxCharactersInDocument = 32 * 1024 * 1024,
-                });
-                while (xml.Read())
-                {
-                    if (xml.NodeType != XmlNodeType.Element)
-                        continue;
-                    if (xml.LocalName == "Relationship")
-                    {
-                        var target = xml.GetAttribute("Target");
-                        if (xml.GetAttribute("TargetMode") is not (null or "Internal")
-                            || string.IsNullOrEmpty(target) || target.Contains(':') || target.Contains('\\')
-                            || target.StartsWith("//", StringComparison.Ordinal))
-                            return false;
-                    }
-                    else if (xml.GetAttribute("ContentType") is { } contentType
-                        && (contentType.Contains("macro", StringComparison.OrdinalIgnoreCase)
-                            || contentType.Contains("oleObject", StringComparison.OrdinalIgnoreCase)))
-                        return false;
-                    else if (xml.LocalName is "fldSimple" or "fldChar" or "instrText" or "altChunk"
-                        or "f" or "formula" or "formula1" or "formula2" or "definedName" or "externalReference"
-                        or "conditionalFormatting" or "cfRule" or "dataValidation" or "extLst")
-                        return false;
-                }
-            }
-            return names.Contains("[Content_Types].xml") && names.Contains("_rels/.rels")
-                && (word ? names.Contains("word/document.xml")
-                    : names.Contains("xl/workbook.xml") && names.Contains("xl/worksheets/sheet1.xml"));
-        }
-        catch (Exception exception) when (exception is InvalidDataException or XmlException)
-        {
-            return false;
-        }
-    }
-
-    private static bool IsGeneratedPart(string name, bool word) =>
-        name is "[Content_Types].xml" or "_rels/.rels" or "docProps/app.xml"
-        || Regex.IsMatch(name, @"\Apackage/services/metadata/core-properties/[0-9a-f]{32}\.psmdcp\z")
-        || (word ? name == "word/document.xml"
-            : name is "xl/workbook.xml" or "xl/sharedStrings.xml" or "xl/styles.xml" or "xl/worksheets/sheet1.xml"
-                or "xl/theme/theme1.xml" or "xl/_rels/workbook.xml.rels");
 }

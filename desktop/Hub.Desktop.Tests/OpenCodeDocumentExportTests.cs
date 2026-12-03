@@ -209,6 +209,53 @@ public sealed class OpenCodeDocumentExportTests
         }
     }
 
+    [Fact]
+    public async Task CopyVerifiedAcceptsPassivePdfAndRejectsUriAction()
+    {
+        var passive = CreatePdf();
+        var active = CreatePdf("/A << /S /URI /URI (https://example.test) >>");
+        var fixture = Directory.CreateTempSubdirectory("hub-export-pdf-");
+        try
+        {
+            var passivePath = Path.Combine(fixture.FullName, "passive.pdf");
+            await using (var destination = new FileStream(passivePath, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None))
+            {
+                Assert.True(await OpenCodeDocumentExport.CopyVerifiedAsync(Response(passive), ResultFor(passive, "passive.pdf"), destination, default));
+            }
+
+            var activePath = Path.Combine(fixture.FullName, "active.pdf");
+            await using (var destination = new FileStream(activePath, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None))
+            {
+                Assert.False(await OpenCodeDocumentExport.CopyVerifiedAsync(Response(active), ResultFor(active, "active.pdf"), destination, default));
+            }
+        }
+        finally
+        {
+            fixture.Delete(recursive: true);
+        }
+    }
+
+    [Theory]
+    [InlineData("<html><body><p>Passive formatting</p></body></html>", true)]
+    [InlineData("<html><body><img src=\"https://example.test/pixel.png\"></body></html>", false)]
+    [InlineData("<html><body><p onclick=\"alert(1)\">text</p></body></html>", false)]
+    [InlineData("<html><body><a href=\"javascript:alert(1)\">link</a></body></html>", false)]
+    public async Task CopyVerifiedAppliesPassiveHtmlRulesToEml(string html, bool expected)
+    {
+        var bytes = CreateEml(html);
+        var fixture = Directory.CreateTempSubdirectory("hub-export-eml-");
+        try
+        {
+            var path = Path.Combine(fixture.FullName, "copy.eml");
+            await using var destination = new FileStream(path, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None);
+            Assert.Equal(expected, await OpenCodeDocumentExport.CopyVerifiedAsync(Response(bytes), ResultFor(bytes, "letter.eml"), destination, default));
+        }
+        finally
+        {
+            fixture.Delete(recursive: true);
+        }
+    }
+
     private static OpenCodeDocumentResult ResultFor(byte[] bytes, string name) =>
         new("msg_test", "tool_test", name, bytes.Length, Convert.ToHexString(SHA256.HashData(bytes)));
 
@@ -227,7 +274,7 @@ public sealed class OpenCodeDocumentExportTests
         using (var archive = new ZipArchive(output, ZipArchiveMode.Create, leaveOpen: true))
         {
             Write(archive, "[Content_Types].xml",
-                "<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"xml\" ContentType=\"application/xml\"/></Types>");
+                "<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"xml\" ContentType=\"application/xml\"/><Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/></Types>");
             var targetMode = externalRelationship ? " TargetMode=\"External\"" : "";
             Write(archive, "_rels/.rels",
                 "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument\" Target=\"word/document.xml\"" + targetMode + "/></Relationships>");
@@ -243,7 +290,7 @@ public sealed class OpenCodeDocumentExportTests
         using (var archive = new ZipArchive(output, ZipArchiveMode.Create, leaveOpen: true))
         {
             Write(archive, "[Content_Types].xml",
-                "<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"xml\" ContentType=\"application/xml\"/></Types>");
+                "<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"xml\" ContentType=\"application/xml\"/><Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/></Types>");
             Write(archive, "_rels/.rels",
                 "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument\" Target=\"xl/workbook.xml\"/></Relationships>");
             Write(archive, "xl/workbook.xml",
@@ -260,6 +307,45 @@ public sealed class OpenCodeDocumentExportTests
         }
         return output.ToArray();
     }
+
+    private static byte[] CreatePdf(string catalogExtra = "")
+    {
+        var objects = new[]
+        {
+            "<< /Type /Catalog /Pages 2 0 R" + (catalogExtra.Length == 0 ? "" : " " + catalogExtra) + " >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>",
+        };
+
+        var builder = new StringBuilder("%PDF-1.4\n");
+        var offsets = new List<int> { 0 };
+        for (var index = 0; index < objects.Length; index++)
+        {
+            offsets.Add(Encoding.ASCII.GetByteCount(builder.ToString()));
+            builder.Append(index + 1).Append(" 0 obj\n").Append(objects[index]).Append("\nendobj\n");
+        }
+
+        var xrefOffset = Encoding.ASCII.GetByteCount(builder.ToString());
+        builder.Append("xref\n0 ").Append(objects.Length + 1).Append('\n');
+        builder.Append("0000000000 65535 f \n");
+        foreach (var offset in offsets.Skip(1))
+        {
+            builder.Append(offset.ToString("D10")).Append(" 00000 n \n");
+        }
+
+        builder.Append("trailer\n<< /Size ").Append(objects.Length + 1).Append(" /Root 1 0 R >>\nstartxref\n")
+            .Append(xrefOffset).Append("\n%%EOF\n");
+        return Encoding.ASCII.GetBytes(builder.ToString());
+    }
+
+    private static byte[] CreateEml(string html) => Encoding.UTF8.GetBytes(
+        "From: sender@example.test\r\n"
+        + "To: recipient@example.test\r\n"
+        + "Subject: Test\r\n"
+        + "Content-Type: text/html; charset=utf-8\r\n"
+        + "Content-Transfer-Encoding: 8bit\r\n"
+        + "\r\n"
+        + html + "\r\n");
 
     private static void Write(ZipArchive archive, string name, string content)
     {

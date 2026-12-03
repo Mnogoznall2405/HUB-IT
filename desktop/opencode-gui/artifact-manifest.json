@@ -55,8 +55,8 @@
                     {
                         "path":  "upstream-patches/v2.4.2/0008-broker-document-uploads.patch",
                         "appliesTo":  "packages/app/src/composer/attachments/destination.ts",
-                        "sha256":  "9FA51632075C0C70FE7B7BB77BD1CD2987CB8078948E011D575C567B0F8D8EAB",
-                        "sizeBytes":  2936
+                        "sha256":  "5AB1E97D3B269F896B4EDE38B68230BDDE5C46C9429AEDD79952281D8BC7669B",
+                        "sizeBytes":  2962
                     },
                     {
                         "path":  "upstream-patches/v2.4.2/0009-chat-first-experience.patch",
@@ -79,14 +79,14 @@
                     {
                         "path":  "upstream-patches/v2.4.2/0012-hub-document-download-cards.patch",
                         "appliesTo":  "packages/session-ui/src/tools/tool-renderer.tsx, packages/session-ui/src/tools/tool-result-files.tsx, packages/session-ui/src/tools/tool-result-files.css",
-                        "sha256":  "B6BFB99CF67819688B1BA85616AEA1549822B9EA1F84E4B9F9E331C50DBDE71E",
-                        "sizeBytes":  5901
+                        "sha256":  "13EA6DC8C05DFDBE9D7BC78AFDF13D4BC9B97E4AA46D1B2154229A43DFBB5B6E",
+                        "sizeBytes":  6753
                     },
                     {
                         "path":  "upstream-patches/v2.4.2/0013-hub-saved-document-actions.patch",
                         "appliesTo":  "packages/session-ui/src/message/current-message.tsx, packages/session-ui/src/timeline/session-timeline-row.tsx, packages/session-ui/src/tools/tool-renderer.tsx, packages/session-ui/src/tools/tool-result-files.tsx, packages/session-ui/src/tools/tool-result-files.css",
-                        "sha256":  "B58718D05782C2E4E89EE48B041A2DF3C9EEFE238A675BA4F8AD997DB1065593",
-                        "sizeBytes":  10664
+                        "sha256":  "C8FF05FB1CD4E5D0C18A9BEEA8ADFC8C3A284EA89D370D834E8A30A278EE88D7",
+                        "sizeBytes":  9712
                     }
                 ],
     "packageOverlay":  "upstream-package/v2.4.2",

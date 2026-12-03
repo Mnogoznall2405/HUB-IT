@@ -19,7 +19,7 @@
     {
       "path": "upstream-patches/v2.4.2/0001-add-protocol-v2-pipe-shim.patch",
       "appliesTo": "packages/server/src/pipe-shim.ts",
-      "sha256": "5180678A05A9389C19BFD47BB0DE89EBE1C91D9710B883C3F1938C7AF2D07760",
+      "sha256": "B56DB4DD71D942CF1595BD8735985A8EAC213341BE550F0138FCB805327A5519",
       "sizeBytes": 50038
     },
     {
@@ -31,8 +31,8 @@
     {
       "path": "upstream-patches/v2.4.2/0003-hub-document-transfer.patch",
       "appliesTo": "packages/server/src/pipe-shim.ts",
-      "sha256": "3540655EF46DE2F4DF46C76D4FB5428918D12921E210BB74F1A17B288F2FFB91",
-      "sizeBytes": 5802
+      "sha256": "184326AA37247259803D3AA7F8549609E6EEDB13653CCA3CB0B5ADEF33805137",
+      "sizeBytes": 5810
     }
   ],
   "pty": {
@@ -71,8 +71,8 @@
     },
     {
       "path": "pipe-shim.js",
-      "sha256": "AC1BA0BE31320E5E5D9D22B5CD41B271C9172639C8E7BC676018AE8B529878E6",
-      "sizeBytes": 19523574
+      "sha256": "0FA6F44146989FE92F712802D197AEFBC3067E183C04B8E2CC86EBF44D576F4A",
+      "sizeBytes": 19523872
     },
     {
       "path": "photon_rs_bg-bq08arze.wasm",
@@ -86,8 +86,8 @@
     },
     {
       "path": "agent-tools/Hub.AgentTools.exe",
-      "sha256": "FFE895817C0D31E58C02D80EA0F63F7691132832A8FADA7139C564B2A5ED5076",
-      "sizeBytes": 41043055
+      "sha256": "CF01950D2A37CFD9D8EFB2061277C844B442D7491A455583EE140DC0548B620E",
+      "sizeBytes": 46230494
     },
     {
       "path": "agent-tools/rg.exe",
@@ -98,6 +98,46 @@
       "path": "skills/hub-document-review.md",
       "sha256": "B7E3122B8C0F5B35C18C72E216BB1FA3E8EC728A246D6F13E759B94D392A8A19",
       "sizeBytes": 801
+    },
+    {
+      "path": "skills/hub-business-correspondence.md",
+      "sha256": "79B073A9E9F1E907B5C4A2F4043414DE750CD4739F5E0D626EF4A525C3D282AB",
+      "sizeBytes": 1005
+    },
+    {
+      "path": "skills/hub-corporate-formatting.md",
+      "sha256": "6171A70E7671B9935F3734FCA064EB759B3E81789276A49B16806C4E9984FA0B",
+      "sizeBytes": 1112
+    },
+    {
+      "path": "skills/hub-corporate-word.md",
+      "sha256": "C10AA06BC93B8568D37042D98460291A5CFE68E024BA14EBA66A1B0F54B8DD3C",
+      "sizeBytes": 1082
+    },
+    {
+      "path": "skills/hub-excel-workbooks.md",
+      "sha256": "FAAF0713D98C654FA1A509C9F3E06C62EE73CA840A5A7885D9E42715C2988932",
+      "sizeBytes": 1222
+    },
+    {
+      "path": "skills/hub-office-documents.md",
+      "sha256": "7838AB590D93D87C239BC305156742D70F40748C8234206DF1C11B712023201B",
+      "sizeBytes": 1171
+    },
+    {
+      "path": "skills/hub-pdf-processing.md",
+      "sha256": "8327B46239E20CE589CA37DD045E7DBD550244F3003DF04D2B8EA5CC774276A4",
+      "sizeBytes": 940
+    },
+    {
+      "path": "skills/hub-powerpoint-decks.md",
+      "sha256": "BE2D06F3D3C4E1AD0009DF970378B819B2916E0477DE0C71D18E50E910DB72B1",
+      "sizeBytes": 1079
+    },
+    {
+      "path": "skills/hub-template-filling.md",
+      "sha256": "ACEF223B5DAF04B4A3DED2987277AE8B02511BFFEEAA0B395B158CFCF8C3C96C",
+      "sizeBytes": 1307
     }
   ]
 }

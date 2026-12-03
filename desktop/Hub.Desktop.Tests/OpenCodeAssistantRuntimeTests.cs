@@ -99,12 +99,12 @@ public sealed class OpenCodeAssistantRuntimeTests
             .Where(rule => rule.GetProperty("effect").GetString() == "deny" && rule.GetProperty("resource").GetString() == "*")
             .Select(rule => rule.GetProperty("action").GetString())
             .ToHashSet(StringComparer.Ordinal);
-        foreach (var action in new[] { "shell", "webfetch", "websearch", "external_directory" })
+        foreach (var action in new[] { "shell", "edit", "webfetch", "websearch", "external_directory" })
         {
             Assert.Contains(action, deniedPermissions);
         }
 
-        foreach (var action in new[] { "question", "subagent", "edit" })
+        foreach (var action in new[] { "question", "subagent" })
         {
             Assert.Contains(root.GetProperty("permissions").EnumerateArray(), rule =>
                 rule.GetProperty("action").GetString() == action

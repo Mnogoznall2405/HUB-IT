@@ -710,7 +710,7 @@ public sealed partial class OpenCodePipeBrokerProcessTests
             permissions = new object[]
             {
                 new { action = "shell", resource = "*", effect = "deny" },
-                new { action = "edit", resource = "*", effect = "allow" },
+                new { action = "edit", resource = "*", effect = "deny" },
                 new { action = "webfetch", resource = "*", effect = "deny" },
                 new { action = "websearch", resource = "*", effect = "deny" },
                 new { action = "external_directory", resource = "*", effect = "deny" },

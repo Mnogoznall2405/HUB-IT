@@ -128,6 +128,10 @@ public sealed partial class DocumentToolService
         subject = ApplyEmailPlaceholders(subject, values);
         textBody = ApplyEmailPlaceholders(textBody, values);
         htmlBody = htmlBody is null ? null : ApplyEmailPlaceholders(htmlBody, values);
+        if (htmlBody is not null)
+        {
+            ValidatePassiveEmailHtml(htmlBody);
+        }
 
         var message = new MimeMessage();
         message.From.Add(ParseMailbox(from, nameof(from)));
@@ -184,6 +188,238 @@ public sealed partial class DocumentToolService
         message.WriteTo(stream);
         var output = await _workspace.WriteNewFileAsync(path, EmlOutputExtensions, stream.ToArray(), cancellationToken);
         return await ValidateCreatedArtifactAsync(output.RelativePath, cancellationToken);
+    }
+
+    private static void ValidatePassiveEmailHtml(string html)
+    {
+        if (Regex.IsMatch(html, @"</?\s*(script|iframe|object|embed|form|meta|link|base|svg|img|style|video|audio)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)
+            || Regex.IsMatch(html, @"\son[a-z0-9_-]+\s*=", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)
+            || Regex.IsMatch(html, @"(?:javascript|vbscript|data)\s*:", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)
+            || Regex.IsMatch(html, @"url\s*\(|expression\s*\(|&#", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant))
+        {
+            throw new DocumentToolException("EML HTML must use passive formatting only; scripts, event handlers, forms, embedded or remote resources are rejected.");
+        }
+    }
+
+    private static void ValidateEmail(Stream stream, CancellationToken cancellationToken)
+    {
+        MimeMessage message;
+        try
+        {
+            message = MimeMessage.Load(stream, cancellationToken);
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            throw new DocumentToolException("EML could not be parsed as a bounded MIME message.", exception);
+        }
+
+        using (message)
+        {
+            if (message.Headers.Count > 200 || message.Body is null)
+            {
+                throw new DocumentToolException("EML exceeds the passive MIME structure limits.");
+            }
+
+            var state = new EmailValidationState();
+            ValidateEmailEntity(message.Body, state, depth: 0, cancellationToken);
+            if (state.Entities is 0 or > 128 || state.DecodedBytes > 32L * 1024 * 1024)
+            {
+                throw new DocumentToolException("EML exceeds the passive MIME size or entity limits.");
+            }
+        }
+    }
+
+    private sealed class EmailValidationState
+    {
+        internal int Entities;
+        internal long DecodedBytes;
+    }
+
+    private static void ValidateEmailEntity(MimeEntity entity, EmailValidationState state, int depth, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (++state.Entities > 128 || depth > 8)
+        {
+            throw new DocumentToolException("EML exceeds the passive MIME nesting or entity limits.");
+        }
+
+        switch (entity)
+        {
+            case Multipart multipart:
+                foreach (var child in multipart)
+                {
+                    ValidateEmailEntity(child, state, depth + 1, cancellationToken);
+                }
+                return;
+            case MessagePart:
+                throw new DocumentToolException("Nested message/rfc822 entities are not passive EML content.");
+            case TextPart textPart when !IsEmailAttachment(textPart):
+                if (textPart.ContentType.MimeType is not ("text/plain" or "text/html"))
+                {
+                    throw new DocumentToolException("EML text parts are limited to text/plain and passive text/html.");
+                }
+
+                var text = textPart.Text ?? string.Empty;
+                state.DecodedBytes += Encoding.UTF8.GetByteCount(text);
+                if (state.DecodedBytes > 32L * 1024 * 1024 || text.Length > MaxEmailBodyCharacters)
+                {
+                    throw new DocumentToolException("EML text exceeds the passive decoded-size limit.");
+                }
+
+                if (textPart.ContentType.MimeType == "text/html")
+                {
+                    ValidatePassiveEmailHtml(text);
+                }
+                return;
+            case MimePart part when IsEmailAttachment(part):
+                ValidateEmailAttachment(part, state, cancellationToken);
+                return;
+            default:
+                throw new DocumentToolException("EML contains a non-passive or inline MIME entity.");
+        }
+    }
+
+    private static bool IsEmailAttachment(MimePart part) =>
+        part.IsAttachment || string.Equals(part.ContentDisposition?.Disposition, ContentDisposition.Attachment, StringComparison.OrdinalIgnoreCase);
+
+    private static void ValidateEmailAttachment(MimePart part, EmailValidationState state, CancellationToken cancellationToken)
+    {
+        var extension = Path.GetExtension(part.FileName ?? string.Empty).ToLowerInvariant();
+        if (!AllowedEmailAttachmentExtensions.Contains(extension))
+        {
+            throw new DocumentToolException("EML contains an attachment type outside the passive document allowlist.");
+        }
+
+        if (part.Content is null)
+        {
+            throw new DocumentToolException("EML attachment has no decodable content.");
+        }
+
+        using var memory = new MemoryStream();
+        part.Content.DecodeTo(memory);
+        state.DecodedBytes += memory.Length;
+        if (memory.Length is 0 or > 8L * 1024 * 1024 || state.DecodedBytes > 32L * 1024 * 1024)
+        {
+            throw new DocumentToolException("EML attachment exceeds the passive decoded-size limit.");
+        }
+
+        memory.Position = 0;
+        switch (extension)
+        {
+            case ".pdf":
+                ValidatePdf(memory, [], cancellationToken);
+                break;
+            case ".docx":
+                ValidateEmailOfficeAttachment(memory, extension, cancellationToken);
+                break;
+            case ".xlsx":
+                ValidateEmailOfficeAttachment(memory, extension, cancellationToken);
+                break;
+            case ".pptx":
+                ValidateEmailOfficeAttachment(memory, extension, cancellationToken);
+                break;
+            default:
+                ValidatePassiveTextAttachment(memory, extension);
+                break;
+        }
+    }
+
+    private static void ValidateEmailOfficeAttachment(MemoryStream memory, string extension, CancellationToken cancellationToken)
+    {
+        var errors = new List<ArtifactValidationError>();
+        switch (extension)
+        {
+            case ".docx":
+                ValidateWordprocessing(memory, errors, cancellationToken);
+                break;
+            case ".xlsx":
+                ValidateSpreadsheet(memory, errors, cancellationToken);
+                break;
+            case ".pptx":
+                ValidatePresentation(memory, errors, cancellationToken);
+                break;
+        }
+
+        if (errors.Count != 0)
+        {
+            throw new DocumentToolException("EML Office attachment failed structural validation.");
+        }
+    }
+
+    private static void ValidatePassiveTextAttachment(MemoryStream memory, string extension)
+    {
+        string text;
+        try
+        {
+            text = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true).GetString(memory.ToArray());
+        }
+        catch (DecoderFallbackException exception)
+        {
+            throw new DocumentToolException("EML text attachment is not valid UTF-8.", exception);
+        }
+
+        if (text.Length > MaxEmailBodyCharacters || text.Any(ch => char.IsControl(ch) && ch is not ('\r' or '\n' or '\t')))
+        {
+            throw new DocumentToolException("EML text attachment contains unsupported control characters or exceeds the size limit.");
+        }
+
+        if (extension is ".csv" or ".tsv" && HasCsvFormulaInjection(text, extension == ".csv" ? ',' : '\t'))
+        {
+            throw new DocumentToolException("EML tabular text attachment starts a cell with a spreadsheet formula trigger.");
+        }
+    }
+
+    private static bool HasCsvFormulaInjection(string text, char delimiter)
+    {
+        var atCellStart = true;
+        var inQuotes = false;
+        var firstContent = '\0';
+        for (var index = 0; index < text.Length; index++)
+        {
+            var ch = text[index];
+            if (ch == '\r' || ch == '\n')
+            {
+                atCellStart = true;
+                inQuotes = false;
+                firstContent = '\0';
+                continue;
+            }
+
+            if (ch == delimiter && !inQuotes)
+            {
+                atCellStart = true;
+                firstContent = '\0';
+                continue;
+            }
+
+            if (ch == '"')
+            {
+                if (inQuotes && index + 1 < text.Length && text[index + 1] == '"')
+                {
+                    index++;
+                    continue;
+                }
+                inQuotes = !inQuotes;
+                continue;
+            }
+
+            if (!atCellStart || firstContent != '\0')
+            {
+                continue;
+            }
+            if (char.IsWhiteSpace(ch))
+            {
+                continue;
+            }
+            firstContent = ch;
+            if (firstContent is '=' or '+' or '-' or '@')
+            {
+                return true;
+            }
+            atCellStart = false;
+        }
+
+        return false;
     }
 
     private static MailboxAddress ParseMailbox(string value, string field)

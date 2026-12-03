@@ -35,7 +35,9 @@
 | PDF creation/edit | DONE | PDFsharp 6.2.4 MIT, embedded Noto Sans OFL, Cyrillic creation, merge/extract/rotate/watermark/page numbers, passive active-content screening; targeted PDF tests passed. |
 | Conversion | DONE limited | Добавлены честные bounded conversions с loss reporting; high-fidelity Office → PDF не заявляется. |
 | Document Skills | DONE initial professional set | 9 sealed skills wired through existing OpenCode skill mechanism and runtime manifest; no custom engine. |
-| Template filling | DONE first native slice | OfficeAgent `inspect_template`/`fill_template`: scalar slots, repeating Word rows, split-run proof, source template byte-identical. Typed image/chart simplified MCP binding ещё не exposed. |`n| EML | DONE first slice | MimeKit 4.18.2: read/create real MIME EML, Cyrillic, bounded metadata/attachments, no send/server drafts. |`n| Security review/performance/final PR | PARTIAL | NuGet audit clean; contentBase64 redacted; patch hashes updated; full adversarial/performance review remains. Merge/deploy не разрешены. |
+| Template filling | DONE first native slice | OfficeAgent `inspect_template`/`fill_template`: scalar slots, repeating Word rows, split-run proof, source template byte-identical. Typed image/chart simplified MCP binding ещё не exposed. |
+| EML | DONE first slice | MimeKit 4.18.2: read/create real MIME EML, Cyrillic, bounded metadata/attachments, no send/server drafts. |
+| Security review/performance/final PR | PARTIAL | NuGet audit clean; contentBase64 redacted; hostile-content validation added for OOXML/PDF/EML/text exports; full adversarial/performance review remains. Merge/deploy не разрешены. |
 
 ## Принятые рабочие решения
 
@@ -44,7 +46,9 @@
 | OfficeAgent.NET 1.2.0 | ADOPTED первый срез | MIT; собирается для `net8.0`; не использует Office/Python/network; даёт typed document-plan operations, anchors/snapshots, preview/atomic commit, bounded ingestion и валидацию. Используется как library/engine, не как standalone MCP server. Версия 1.2.0 выбрана вместо 1.3.x из-за явного `net8.0` target; известный PowerPoint chart-duplication fix 1.3.2 требует отдельного upgrade assessment. |
 | Open XML SDK 3.5.1 | RETAINED | Уже pinned в worker; используется для validation, legacy generation и low-level operations. |
 | ClosedXML 0.105.1 | RETAINED LIMITED | Уже pinned; остаётся для legacy/simple XLSX creation. Не считается безопасным round-trip редактором произвольных книг и не используется как доказательство full formula evaluation. |
-| PDFsharp 6.2.4 | ADOPTED LIMITED | MIT line ≤6.4; used only for bounded creation/edit operations. AGPL 6.5+ not acceptable. |`n| MimeKit 4.18.2 | ADOPTED | MIT; real MIME/EML read-create; no SMTP/send functionality exposed. |`n| PdfPig pinned alpha | RETAINED READ-ONLY | Сохранён для bounded PDF text extraction. Не является OCR, renderer или general-purpose PDF writer. |
+| PDFsharp 6.2.4 | ADOPTED LIMITED | MIT line ≤6.4; used only for bounded creation/edit operations. AGPL 6.5+ not acceptable. |
+| MimeKit 4.18.2 | ADOPTED | MIT; real MIME/EML read-create; no SMTP/send functionality exposed. |
+| PdfPig pinned alpha | RETAINED READ-ONLY | Сохранён для bounded PDF text extraction. Не является OCR, renderer или general-purpose PDF writer. |
 | PDFsharp 6.2.4 | CANDIDATE / SECURITY GATE | MIT-линейка; 6.5+ AGPL/commercial не подходит. До принятия обязателен `dotnet list package --vulnerable --include-transitive` и анализ transitive crypto/native dependencies. |
 | QuestPDF | REJECTED by default | Community License с ограничениями; для корпоративного redistribution требуется юридическое/коммерческое решение. |
 | NPOI 2.8+ | REJECTED | License/EULA uncertainty; для новых OOXML scenarios есть лучшие варианты. |
@@ -58,7 +62,21 @@
 |---|---|---|
 | 2026-12-03, uncommitted first OOXML slice | `dotnet build desktop/Hub.AgentTools/Hub.AgentTools.csproj -c Release` | PASS, 0 warnings/errors |
 | 2026-12-03, uncommitted first OOXML slice | `dotnet test desktop/Hub.AgentTools.Tests/Hub.AgentTools.Tests.csproj -c Release --no-build --filter "FullyQualifiedName~HubDocumentToolsMcpTests|FullyQualifiedName~DocumentToolServiceTests"` | PASS 47/47 |
-| 2026-12-03, uncommitted first OOXML slice | `dotnet test ... --filter "FullyQualifiedName~OfficeDocumentToolsTests"` | PASS 2/2 |`n| 2026-12-03, uncommitted template/EML/skills slice | `dotnet test desktop/Hub.AgentTools.Tests/Hub.AgentTools.Tests.csproj -c Release` | PASS 94/94 |`n| 2026-12-03, uncommitted template/EML/skills slice | `dotnet list desktop/Hub.AgentTools/Hub.AgentTools.csproj package --vulnerable --include-transitive` | PASS: no vulnerable packages |`n| 2026-12-03, uncommitted skills slice | `git apply --check` 0001 in isolated temp tree | PASS for new-file patch; full upstream-context validation of 0002/0003 requires pristine upstream checkout |
+| 2026-12-03, uncommitted first OOXML slice | `dotnet test ... --filter "FullyQualifiedName~OfficeDocumentToolsTests"` | PASS 2/2 |
+| 2026-12-03, uncommitted template/EML/skills slice | `dotnet test desktop/Hub.AgentTools.Tests/Hub.AgentTools.Tests.csproj -c Release` | PASS 94/94 |
+| 2026-12-03, uncommitted template/EML/skills slice | `dotnet list desktop/Hub.AgentTools/Hub.AgentTools.csproj package --vulnerable --include-transitive` | PASS: no vulnerable packages |
+| 2026-12-03, uncommitted skills slice | `git apply --check` 0001 in isolated temp tree | PASS for new-file patch; full upstream-context validation of 0002/0003 requires pristine upstream checkout |
+
+## Стабилизация 2026-12-03 / PR #126
+
+- Desktop artifact contract унифицирован для `create/edit` DOCX/XLSX/PPTX/PDF, `create_eml`, `fill_template` и `convert_document`: host parser принимает flat `CreateArtifactResult` и nested committed `OfficeEditResult`, сверяет canonical output path, MIME, размер и SHA-256.
+- Исправлен найденный контрактный дефект: для edit/fill/convert входной `path` является источником, а `outputPath` — артефактом; наличие обоих полей больше не отклоняется. Регрессионный тест добавлен.
+- GUI patch chain 0001–0013 применяется к pristine OpenCode commit `4e517ca4987fd57daffef1b47dd16c31c165b114`; карточки поддерживают все 8 export extensions и не выполняют raw browser download. Open/reveal идут только через host validated saved-copy action.
+- `hub-entry.tsx` больше не перехватывает второй download path; canonical broker URL остаётся только метаданными контракта.
+- Pipe shim собран из pinned upstream/patches: `artifacts/opencode/runtime/pipe-shim.js`; manifest hashes обновлены сборкой.
+- GUI собран в isolated preview `artifacts/opencode-gui-preview`; `packages/session-ui` typecheck PASS без ошибок в 412 files.
+- Проверки стабилизации: `Hub.AgentTools.Tests` 102/102 PASS; `Hub.Desktop.Tests` 2460/2460 PASS; `OpenCodeDocumentResultsTests` 7/7 PASS; `git diff --check` PASS.
+- Ещё не закрыто: корпус 30+ корпоративных шаблонов, полный adversarial regression suite, проверка skills реальной моделью, формальные performance measurements и сквозная пятиформатная приёмка.
 
 ## Риски и открытые вопросы
 

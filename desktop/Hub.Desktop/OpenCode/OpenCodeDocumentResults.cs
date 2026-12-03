@@ -89,13 +89,8 @@ internal static class OpenCodeDocumentResults
     internal static OpenCodeDocumentResult? ParseCompletedTool(string messageId, JsonElement part)
     {
         var id = Text(part, "id");
-        var extension = Text(part, "name") switch
-        {
-            "docs_create_docx" => ".docx",
-            "docs_create_xlsx" => ".xlsx",
-            _ => null,
-        };
-        if (extension is null || Text(part, "type") != "tool" || !OpenCodeDocumentAction.IsToolId(id)
+        var toolName = Text(part, "name");
+        if (!IsArtifactProducingTool(toolName) || Text(part, "type") != "tool" || !OpenCodeDocumentAction.IsToolId(id)
             || !Property(part, "executed", JsonValueKind.False, out _)
             || !Property(part, "state", JsonValueKind.Object, out var state)
             || Text(state, "status") != "completed"
@@ -107,7 +102,13 @@ internal static class OpenCodeDocumentResults
 
         try
         {
-            return ParseOutput(messageId, id!, extension, Text(input, "path"), output);
+            var usesOutputPath = toolName is
+                "docs_edit_docx" or "docs_edit_xlsx" or "docs_edit_pptx"
+                or "docs_edit_pdf" or "docs_fill_template" or "docs_convert_document";
+            var outputPath = Text(input, usesOutputPath ? "outputPath" : "path");
+            if (!usesOutputPath && Text(input, "outputPath") is not null)
+                return null;
+            return ParseOutput(messageId, id!, outputPath, output);
         }
         catch (JsonException)
         {
@@ -115,27 +116,60 @@ internal static class OpenCodeDocumentResults
         }
     }
 
-    private static OpenCodeDocumentResult? ParseOutput(string messageId, string id, string extension, string? inputPath, string output)
+    private static bool IsArtifactProducingTool(string? name) => name is
+        "docs_create_docx" or "docs_edit_docx"
+        or "docs_create_xlsx" or "docs_edit_xlsx"
+        or "docs_create_pptx" or "docs_edit_pptx"
+        or "docs_create_pdf" or "docs_edit_pdf"
+        or "docs_create_eml" or "docs_fill_template"
+        or "docs_convert_document";
+
+    private static OpenCodeDocumentResult? ParseOutput(string messageId, string id, string? inputPath, string output)
     {
         using var json = JsonDocument.Parse(output, new JsonDocumentOptions { MaxDepth = 8 });
-        var value = json.RootElement;
-        if (!Property(value, "valid", JsonValueKind.True, out _)
+        var root = json.RootElement;
+        var value = root;
+        if (Property(root, "artifact", JsonValueKind.Object, out var artifact))
+        {
+            if (!Property(root, "committed", JsonValueKind.True, out _))
+                return null;
+            value = artifact;
+        }
+
+        if (!Property(root, "valid", JsonValueKind.True, out _)
+            || !Property(value, "valid", JsonValueKind.True, out _)
             || !Property(value, "reopenedOk", JsonValueKind.True, out _)
             || !Property(value, "download", JsonValueKind.Object, out var download)
             || Text(download, "name") is not { } name || !OpenCodeApiPolicy.IsDocumentDownloadName(name)
-            || !name.EndsWith(extension, StringComparison.Ordinal)
+            || !TryGetMimeForDocumentName(name, out var extension, out var mime)
             || Text(value, "format") != extension[1..]
             || Text(value, "path") != "output/" + name
             || inputPath != "output/" + name
             || Text(download, "type") != "file"
-            || Text(download, "mime") != (extension == ".docx"
-                ? "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
-                : "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+            || Text(download, "mime") != mime
             || Text(download, "uri") != "https://hub-opencode.local/api/hub-documents/download?name=" + name
             || !TryReadSize(value, out var size) || !TryReadSize(download, out var downloadSize) || size != downloadSize
             || Text(value, "sha256") is not { Length: 64 } digest || !digest.All(Uri.IsHexDigit))
             return null;
         return new(messageId, id, name, size, digest.ToUpperInvariant());
+    }
+
+    internal static bool TryGetMimeForDocumentName(string name, out string extension, out string mime)
+    {
+        extension = Path.GetExtension(name);
+        mime = extension switch
+        {
+            ".docx" => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            ".xlsx" => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            ".pptx" => "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+            ".pdf" => "application/pdf",
+            ".txt" => "text/plain; charset=utf-8",
+            ".csv" => "text/csv; charset=utf-8",
+            ".tsv" => "text/tab-separated-values; charset=utf-8",
+            ".eml" => "message/rfc822",
+            _ => string.Empty,
+        };
+        return mime.Length != 0;
     }
 
     private static bool TryReadSize(JsonElement value, out long size)
