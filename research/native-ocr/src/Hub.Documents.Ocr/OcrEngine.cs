@@ -435,7 +435,12 @@ public sealed class LiteOcrEngine : IDisposable
             var probe = new List<(float x, float y, float w, float h, float score)>(rects);
             probe.Sort((a, b) => a.y.CompareTo(b.y));
             int lineCount = ReadingOrder(probe).Count;
-            if (lineCount >= 25 && _maxSide < 1280 && Environment.GetEnvironmentVariable("HUB_OCR_NOADAPT") != "1")
+            // adaptive-1280 is OPT-IN, not default: the full-matrix strategy comparison measured
+                // net harm as a universal default (macroCER 0.1494 vs single-960 0.1397 at
+                // 2.6x detection cost — it helps dense tables but damages as many other
+                // pages and interferes with escalation). single-960 + evidence escalation
+                // is the validated default; HUB_OCR_ADAPT=1 re-enables for investigation.
+                if (lineCount >= 25 && _maxSide < 1280 && Environment.GetEnvironmentVariable("HUB_OCR_ADAPT") == "1")
                 rects = DetectAndExtractRects(src, srcW, srcH, 1280);
             Timing?.Mark("detect-adaptive");
         }

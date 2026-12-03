@@ -303,7 +303,7 @@ if (LiteOcrEngine.RespacerInstance == null && _wordlistsPath.Length > 0 && Direc
             var fastMode = profile == "fast";
             var maxSideOverride = int.TryParse(Environment.GetEnvironmentVariable("HUB_OCR_MAXSIDE"), out var mso) ? mso : 0;
             var threadsOverride = int.TryParse(Environment.GetEnvironmentVariable("HUB_OCR_THREADS"), out var tnov) && tnov >= 1 ? tnov : 2;
-            using var engine = CreateVerifiedLiteEngine(integrity, models, threads: threadsOverride, maxSide: maxSideOverride > 0 ? maxSideOverride : (fastMode ? 480 : 768), recognizer);
+            using var engine = CreateVerifiedLiteEngine(integrity, models, threads: threadsOverride, maxSide: maxSideOverride > 0 ? maxSideOverride : 960, recognizer);
             return RunImage(imagePath, engine, outPath);
         }
         catch (ModelIntegrityException ex)
@@ -532,7 +532,7 @@ if (LiteOcrEngine.RespacerInstance == null && _wordlistsPath.Length > 0 && Direc
         // saves ~1-2 s cold start and 200+ MB RSS for the common corporate case.
         // Verification is lazy for the same reason, but is mandatory before the first load.
         using var processor = new PdfDocumentProcessor(
-            () => CreateVerifiedLiteEngine(integrity, modelsDir, threads: 2, maxSide: 768, recognizer),
+            () => CreateVerifiedLiteEngine(integrity, modelsDir, threads: 2, maxSide: 960, recognizer),
             new PdfPipelineOptions { Dpi = dpi, MaxPages = maxPages, SelectedPages = pageSelection });
         // streaming consumption (P5): results are written as produced — at most one page
         // result alive at a time instead of the full document accumulation
