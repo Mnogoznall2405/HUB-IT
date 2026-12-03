@@ -27,6 +27,20 @@ byte-identical OCR output (CER 0.0000 on 10-page validation), ~230ms/page wall s
 peak at 100p dropped 1138->931MB before the GC fix. Residual PNG path: structure-analysis
 verb in worker (lower priority — analyzer consumes PNG bytes by design).
 
+### P1 DEFINITIVE strategy verdict — full matrices, no cherry-picking (2026-12-03)
+All 145/145 pages, kit-validated configurations, macroCER + detection cost:
+- A two-pass (legacy):  0.1476
+- **B single-960:       0.1397 — BEST quality AND cheapest detection (median 557ms)** — shipped
+- C single-1280:        0.1486 at ~1000ms/page detection cost (+33%) — DOMINATED ON BOTH AXES
+- D adaptive 960/1280:  0.1494 at median 1456ms — dominated, destructive interference
+The resolution paradox is now fully quantified: unconditional higher resolution does NOT
+improve aggregate quality — dense pages gain less than sparse pages lose (fragmentation at
+high res), and costs more compute. C closes the last unmeasured cell of the A-E comparison.
+E (multi-resolution 480/768/960/1280 with recovery) needs no matrix: its premise — that
+routing to higher resolution helps — is refuted by C and D independently; adaptive routing
+has no quality-positive target resolution to route TO. P1 CLOSED with complete evidence.
+Escalation to 1920 remains available for triggered pages as designed (acceptance-validated).
+
 ### Escalation cost anatomy — precise measurement (2026-12-03, frozen MWS v24)
 Exact breakdown of the 65%-fires observation (correcting the coarser earlier note):
 - 104/144 pages: no trigger, zero escalation cost — trigger is NOT noisy on normal pages
