@@ -240,6 +240,10 @@ public sealed class OpenCodeDocumentExportTests
     [InlineData("<html><body><img src=\"https://example.test/pixel.png\"></body></html>", false)]
     [InlineData("<html><body><p onclick=\"alert(1)\">text</p></body></html>", false)]
     [InlineData("<html><body><a href=\"javascript:alert(1)\">link</a></body></html>", false)]
+    [InlineData("<html><body><a href=\"java\tscript:alert(1)\">link</a></body></html>", false)]
+    [InlineData("<html><body background=\"https://example.test/pixel.png\"><p>text</p></body></html>", false)]
+    [InlineData("<html><body><v:image src=\"https://example.test/pixel.png\"></v:image><p>text</p></body></html>", false)]
+    [InlineData("<html><body><input type=\"image\" src=\"https://example.test/pixel.png\"><p>text</p></body></html>", false)]
     public async Task CopyVerifiedAppliesPassiveHtmlRulesToEml(string html, bool expected)
     {
         var bytes = CreateEml(html);

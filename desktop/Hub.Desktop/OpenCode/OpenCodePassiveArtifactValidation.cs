@@ -540,9 +540,11 @@ internal static class OpenCodePassiveArtifactValidation
 
     private static bool IsPassiveEmailHtml(string html)
     {
-        return !(Regex.IsMatch(html, @"</?\s*(script|iframe|object|embed|form|meta|link|base|svg|img|style|video|audio)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)
+        var compact = Regex.Replace(html, @"[\u0000-\u0020]+", string.Empty, RegexOptions.CultureInvariant);
+        return !(Regex.IsMatch(html, @"</?\s*(script|iframe|object|embed|form|meta|link|base|svg|img|image|imagedata|style|video|audio)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)
             || Regex.IsMatch(html, @"\son[a-z0-9_-]+\s*=", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)
-            || Regex.IsMatch(html, @"(?:javascript|vbscript|data)\s*:", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)
+            || Regex.IsMatch(html, @"\s(?:src|srcset|background|poster|formaction)\s*=", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)
+            || Regex.IsMatch(compact, @"(?:javascript|vbscript|data)\s*:", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)
             || Regex.IsMatch(html, @"url\s*\(|expression\s*\(|&#", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant));
     }
 

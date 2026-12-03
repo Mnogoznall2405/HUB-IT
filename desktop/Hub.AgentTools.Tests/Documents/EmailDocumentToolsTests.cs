@@ -91,6 +91,10 @@ public sealed class EmailDocumentToolsTests
     [InlineData("<script>alert(1)</script><p>Текст</p>")]
     [InlineData("<p><img src=\"https://example.test/pixel.png\" alt=\"\"></p>")]
     [InlineData("<p><a href=\"javascript:alert(1)\">Ссылка</a></p>")]
+    [InlineData("<p><a href=\"java\tscript:alert(1)\">Ссылка</a></p>")]
+    [InlineData("<body background=\"https://example.test/pixel.png\"><p>Текст</p></body>")]
+    [InlineData("<v:image src=\"https://example.test/pixel.png\"></v:image><p>Текст</p>")]
+    [InlineData("<input type=\"image\" src=\"https://example.test/pixel.png\"><p>Текст</p>")]
     [InlineData("<style>body{background:red}</style><p>Текст</p>")]
     public async Task CreateEmail_RejectsActiveOrExternalHtml(string html)
     {
