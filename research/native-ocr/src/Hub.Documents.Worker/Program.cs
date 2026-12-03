@@ -552,12 +552,38 @@ if (LiteOcrEngine.RespacerInstance == null && _wordlistsPath.Length > 0 && Direc
         // at zero-to-negative wall cost. This is a dedicated batch worker — collecting
         // between pages is appropriate here. HUB_OCR_GCCOLLECT=0 disables (rollback switch).
         bool gcPerPage = Environment.GetEnvironmentVariable("HUB_OCR_GCCOLLECT") != "0";
+        // P2 strategy comparison: GCMODE=page(default)|never|n<N>|adaptive
+        string gcMode = (Environment.GetEnvironmentVariable("HUB_OCR_GCMODE") ?? "page").Trim().ToLowerInvariant();
+        if (gcMode == "never") gcPerPage = false;
+        int gcEveryN = gcMode.StartsWith("n") && int.TryParse(gcMode.Substring(1), out int parsedN) ? Math.Max(1, parsedN) : 0;
+        bool gcAdaptive = gcMode == "adaptive";
+        long gcLastHeap = 0, gcTotalMs = 0; int gcCollections = 0;
+        bool ShouldCollect(int pagesDone)
+        {
+            if (!gcPerPage) return false;
+            if (gcEveryN > 0) return pagesDone % gcEveryN == 0;
+            if (gcAdaptive)
+            {
+                long heap = GC.GetTotalMemory(false);
+                if (heap - gcLastHeap >= 64L * 1024 * 1024) { gcLastHeap = heap; return true; }
+                return false;
+            }
+            return true; // page
+        }
         foreach (var r in results)
         {
             resultCount++;
             if (r.Method == "error") errorCount++;
             else if (r.IsPartial) partialCount++;
-            if (gcPerPage) { GC.Collect(2, GCCollectionMode.Aggressive, blocking: true, compacting: true); GC.WaitForPendingFinalizers(); }
+            if (ShouldCollect(resultCount))
+            {
+                var gcSw = System.Diagnostics.Stopwatch.StartNew();
+                GC.Collect(2, GCCollectionMode.Aggressive, blocking: true, compacting: true);
+                GC.WaitForPendingFinalizers();
+                gcSw.Stop();
+                gcTotalMs += gcSw.ElapsedMilliseconds;
+                gcCollections++;
+            }
             if (outputBudget.OverBudget)
             {
                 resultsDropped++;
@@ -596,6 +622,7 @@ if (LiteOcrEngine.RespacerInstance == null && _wordlistsPath.Length > 0 && Direc
         // output is NOT the complete document — callers must not treat it as complete
         int failed = errorCount;
         int partial = partialCount;
+        Console.WriteLine($"gcstats: collections={gcCollections} gcTotalMs={gcTotalMs} mode={gcMode}");
         Console.WriteLine($"done: pages={resultCount} failed={failed} partial={partial}");
         return failed > 0 || partial > 0 || resultsDropped > 0 ? 5 : 0;
     }

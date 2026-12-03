@@ -524,3 +524,35 @@ ahash nearest-neighbor distances 28-39/256 bits initially suspect; visual verifi
 closest pairs (mws116/0043, mws043/0045): completely different documents — distances are
 structural coincidences of text-heavy white pages at 16x16 hash resolution. Zero overlap
 with tuning corpus confirmed.
+
+
+## NEW GOAL SESSION — P0 findings (in progress)
+
+### P0 manifest/reality integrity gap — FIXED in repo (7f32db6dc)
+MANIFEST.json sha for PP-OCRv5_mobile_det.onnx described upstream pre-conversion
+bytes (d7fe3ea7...) that exist in NO validated kit; every physical copy is a4319856...
+(4.8MB, all benches ran on it). Repo manifest now aligned. OPEN owner question: does
+runtime verification enforce hash equality on model load, and for which files? The
+det mismatch never blocked a single research run — verification is either advisory or
+partial-coverage. Must be answered before production hardening sign-off.
+
+### P0 reproducible build
+scripts/build-worker-kit.ps1 added: publish + layout + byte-for-byte sha verification
+of all 27 entries before packaging; maintainer regeneration mode. Verification FAILED
+on first run precisely because of the layout divergence — the harness caught what it
+was built to catch. Multi-source staging (structure models / tessdata / wordlists live
+in separate artifact dirs) documented in script usage.
+
+
+## P1 DECIDED — источник остаточного роста памяти (memdeep series, kit-v27)
+
+Scaling (diverse scanned pages): 1p=211, 10p=486, 20p=430, 50p=637, 100p=750MB peakPriv.
+NON-monotonic (10p>20p) — peak depends on page content mix, not count alone.
+Repeat isolation (same page x100): 243MB peak vs 750MB diverse at same count.
+=> ONNX shape-diversity arena/pool retention ~= 500MB of the 100p peak — DOMINANT source.
+Input pdfBytes contribution at 100p: 71MB of 750MB (~9.5%) — secondary but real.
+Managed heap accumulates nothing: repeat-100 grows only +32MB over repeat-1.
+Attack vectors (not yet implemented): arena cap/disable (OCR_ENABLE_ARENA=0 matrix),
+shape bucketing/uniform raster geometry, per-document arena reset.
+Long-doc truth tests (electronic 250/500, mixed150) in progress — scanned-only cannot
+exceed ~100p within the 100MB input cap BY DESIGN (cap is the envelope).
