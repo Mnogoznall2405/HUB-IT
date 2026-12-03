@@ -209,6 +209,27 @@ No benefit, added complexity — reverted. byte[] input remains.
 
 ## Prioritized attack queue (evidence-ranked)
 
+**RESOLUTION INDEX (2026-12-03) — final statuses; per-item sections below are historical detail:**
+- A. Cold start — RESOLVED to 1.22s/99MB (binary wordlist + lazy engine + early validation);
+  residual ONNX init is irreducible session creation cost; worker reuse BLOCKED by isolation
+  invariant (see P7 decomposition). CLOSED.
+- B. Two-pass detection — RESOLVED: acceptance-v2 (single-960 + composite acceptance)
+  validated 145/145 at macroCER 0.1372, best of program, BAKED into binary defaults
+  (commit 8fecb9f26). CLOSED. Residual open problem: dense-clean wrong-but-plausible cluster
+  (no quality signal) — documented in P0 verdict, not a queue item.
+- C. Rotation buffers — DONE (committed, tested).
+- D. Recognition inference — batch REJECTED with evidence (compute-bound, flat per-line cost);
+  INT8 REJECTED with evidence (+0.57 CER, 2x slower). CLOSED as attacked.
+- E. GDI+ LockBits — RESOLVED: direct-bitmap render eliminates PNG roundtrip entirely
+  (commit 3c480e93e, byte-identical output, ~230ms/page saved). CLOSED.
+- F. Sauvola 70MB double[] — RESOLVED in two steps: float conversion (halved), then ArrayPool
+  (kit-v25, closes last large unpooled transient). CLOSED.
+- G. PDF accumulation — RESOLVED: streaming pipeline + per-page GC + final scaling
+  1p=234MB/100p=748MB sublinear. CLOSED.
+- H. Thread sweep — RESOLVED: defaults threads=2/rowpar=3 confirmed optimal by measurement.
+  CLOSED.
+
+
 ### A. Cold start ~1.65s/146MB per worker invocation — TOP COST CENTER
 Facts: worker spawned per-invocation (WorkersPerSession=2 in broker), per-image jobs pay full cost. Breakdown needed: .NET runtime spawn / SHA256 verification / ONNX session creation / wordlist load / integrity chain. RESOLVED IN LARGE PART (V2 phase): breakdown measured — ONNX init ~0.8s, wordlist parse
 0.55s, corrupt-input eagerly built engine. Binary wordlist (commit 97c01fb6a) cut cold
