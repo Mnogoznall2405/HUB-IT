@@ -100,51 +100,65 @@ public sealed class WordRespacer
         var parts = System.Text.RegularExpressions.Regex.Split(text, @"(\s+)");
         var sb = new StringBuilder(text.Length);
         int i = 0;
-        bool IsCyr(string s) => s.Length > 0 && s.All(ch => (ch >= 'А' && ch <= 'я') || ch == 'Ё' || ch == 'ё');
+        bool IsCyr(string s) => s.Length > 0 && s.All(ch => (ch >= '\u0410' && ch <= '\u044F') || ch == '\u0401' || ch == '\u0451');
         bool Known(string s) => _cost.ContainsKey(s.ToLowerInvariant());
+        // split a token into leading punctuation, cyrillic core, trailing punctuation.
+        // contract text attaches commas/parentheses to words constantly; without this
+        // the merge silently skips exactly the clause-final words that matter.
+        static (string lead, string core, string trail) Parse(string tok)
+        {
+            int a = 0, b = tok.Length;
+            while (a < b && !char.IsLetter(tok[a])) a++;
+            while (b > a && !char.IsLetter(tok[b - 1])) b--;
+            return (tok.Substring(0, a), tok.Substring(a, b - a), tok.Substring(b));
+        }
         while (i < parts.Length)
         {
-            var tok = parts[i];
-            if (!IsCyr(tok))
+            var (lead0, core0, trail0) = Parse(parts[i]);
+            if (!IsCyr(core0) || trail0.Length > 0)
             {
-                sb.Append(tok);
+                sb.Append(parts[i]);
                 i++;
                 continue;
             }
-            // collect the chain of single-space-separated cyrillic fragments ahead
-            var chain = new List<string> { tok };
+            // chain of single-space-separated fragments; continuation fragments must be
+            // bare cyrillic, except the final one which may carry trailing punctuation
+            // (it is re-emitted after the merged word when the merge consumes it).
+            var cores = new List<string> { core0 };
             int j = i;
-            while (j + 2 < parts.Length && parts[j + 1] == " " && IsCyr(parts[j + 2]) && chain.Count < 4)
+            string endTrail = "";
+            while (j + 2 < parts.Length && parts[j + 1] == " " && cores.Count < 4)
             {
-                chain.Add(parts[j + 2]);
+                var (leadN, coreN, trailN) = Parse(parts[j + 2]);
+                if (leadN.Length > 0 || !IsCyr(coreN)) break;
+                cores.Add(coreN);
                 j += 2;
+                if (trailN.Length > 0) { endTrail = trailN; break; }
             }
-            if (chain.Count == 1)
+            if (cores.Count == 1)
             {
-                sb.Append(tok);
+                sb.Append(parts[i]);
                 i++;
                 continue;
             }
-            var mergedAll = string.Concat(chain);
-            bool anyFragmentUnknown = chain.Any(c => !Known(c));
-            if (chain.Count <= 4 && anyFragmentUnknown && Known(mergedAll))
+            // longest-prefix merge: the chain may absorb legitimate following words, so
+            // the full chain rarely merges — but a shorter prefix can. A merge fires only
+            // when the merged form is a dictionary word and at least one fragment is not.
+            bool merged = false;
+            for (int k = Math.Min(cores.Count, 4); k >= 2 && !merged; k--)
             {
-                sb.Append(mergedAll);
-                i = j + 1;
-                continue;
+                var candidate = string.Concat(cores.Take(k));
+                if (!cores.Take(k).Any(c => !Known(c)) || !Known(candidate)) continue;
+                sb.Append(lead0).Append(candidate);
+                if (k == cores.Count) sb.Append(endTrail);
+                i += (k - 1) * 2 + 1;
+                merged = true;
             }
-            if (chain.Count >= 2)
+            if (!merged)
             {
-                var m2 = chain[0] + chain[1];
-                if ((!Known(chain[0]) || !Known(chain[1])) && Known(m2))
-                {
-                    sb.Append(m2);
-                    i += 3;
-                    continue;
-                }
+                sb.Append(parts[i]);
+                i++;
             }
-            sb.Append(tok);
-            i++;
         }
         return sb.ToString();
     }
