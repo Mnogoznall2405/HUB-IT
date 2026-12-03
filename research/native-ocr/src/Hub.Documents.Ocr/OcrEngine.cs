@@ -379,11 +379,24 @@ public sealed class LiteOcrEngine : IDisposable
                     float v = logits[t * C + c];
                     if (v > bestV) { bestV = v; best = c; }
                 }
-                if (best != 0 && best != prev && best - 1 < _keys.Length)
+                if (best != 0 && best != prev)
                 {
-                    sb.Append(_keys[best - 1]);
-                    emitSteps.Add(t);
-                    scoreSum += bestV; scoreCnt++;
+                    // space token: cyrillic PP-OCRv5/v6 recognition exports emit space at
+                    // index keys.Length+1 (empirically validated on both model families).
+                    // Before this fix the decoder silently dropped it and the pipeline
+                    // compensated with timestep/geometry heuristics — the dominant
+                    // word-gluing defect on real documents.
+                    if (best == _keys.Length + 1)
+                    {
+                        sb.Append(' ');
+                        emitSteps.Add(t);
+                    }
+                    else if (best - 1 < _keys.Length)
+                    {
+                        sb.Append(_keys[best - 1]);
+                        emitSteps.Add(t);
+                        scoreSum += bestV; scoreCnt++;
+                    }
                 }
                 prev = best;
             }
@@ -403,7 +416,11 @@ public sealed class LiteOcrEngine : IDisposable
                     spaced.Append(text[0]);
                     for (int i = 1; i < text.Length; i++)
                     {
-                        if (emitSteps[i] - emitSteps[i - 1] >= spaceThresh) spaced.Append(' ');
+                        // skip heuristic insertion where the model already emitted a space —
+                        // otherwise every model space gets duplicated by the gap heuristic
+                        if (emitSteps[i] - emitSteps[i - 1] >= spaceThresh
+                            && text[i] != ' ' && text[i - 1] != ' ')
+                            spaced.Append(' ');
                         spaced.Append(text[i]);
                     }
                     text = spaced.ToString();
@@ -432,10 +449,15 @@ public sealed class LiteOcrEngine : IDisposable
                     {
                         int pos = Math.Clamp((int)Math.Round(gx / (double)targetW * text.Length), 1, text.Length - 1);
                         pos += inserted;
-                        if (pos <= withSpaces.Length) { withSpaces.Insert(pos, ' '); inserted++; }
+                        // never duplicate a space the model or timestep heuristic already emitted
+                        bool alreadySpaced = pos < withSpaces.Length && withSpaces[pos] == ' '
+                            || pos > 0 && pos <= withSpaces.Length && withSpaces[pos - 1] == ' ';
+                        if (pos <= withSpaces.Length && !alreadySpaced) { withSpaces.Insert(pos, ' '); inserted++; }
                     }
                     text = withSpaces.ToString();
                 }
+                // collapse any residual double spaces introduced by layered spacing passes
+                while (text.Contains("  ")) text = text.Replace("  ", " ");
             }
             if (text.Length > 0)
             {
