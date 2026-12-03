@@ -311,8 +311,8 @@ public sealed class OpenCodeBrokerHost : IOpenCodeAssistantBrokerHost
                     owned = _sessionOwners.TryGetValue(request.SessionId!, out var owner) && owner == ownerKey;
                 }
 
-                if (!owned && (session is not OpenCodeBrokerSession { HasBoundPersistentStorage: true }
-                    || !RestoreOwnerAsync(session, request.SessionId!, ownerKey, cancellationToken).GetAwaiter().GetResult()))
+                if (!owned && (session is not OpenCodeBrokerSession { HasBoundPersistentStorage: true } persistentSession
+                    || !RestoreOwnerAsync(persistentSession, request.SessionId!, ownerKey, cancellationToken).GetAwaiter().GetResult()))
                 {
                     errorCode = "session-not-owned";
                     errorMessage = "The session is unknown to this user bridge or belongs to another bridge.";
@@ -433,7 +433,7 @@ public sealed class OpenCodeBrokerHost : IOpenCodeAssistantBrokerHost
     }
 
     private async Task<bool> RestoreOwnerAsync(
-        IOpenCodeBrokerSession session, string sessionId, string ownerKey, CancellationToken cancellationToken)
+        OpenCodeBrokerSession session, string sessionId, string ownerKey, CancellationToken cancellationToken)
     {
         if (!OpenCodeApiPolicy.IsValidSessionId(sessionId))
         {
@@ -462,11 +462,27 @@ public sealed class OpenCodeBrokerHost : IOpenCodeAssistantBrokerHost
         await lookup.Completion.WaitAsync(token).ConfigureAwait(false);
         body.Position = 0;
         using var result = JsonDocument.Parse(body);
-        if (!result.RootElement.GetProperty("data").GetProperty("id").ValueEquals(sessionId))
+        var data = result.RootElement.GetProperty("data");
+        if (!data.GetProperty("id").ValueEquals(sessionId))
         {
             return false;
         }
 
+        string? parentSessionId = null;
+        if (data.TryGetProperty("parentID", out var parentElement))
+        {
+            if (parentElement.ValueKind != JsonValueKind.String
+                || !OpenCodeApiPolicy.IsValidSessionId(parentElement.GetString())
+                || parentElement.ValueEquals(sessionId))
+            {
+                return false;
+            }
+
+            parentSessionId = parentElement.GetString();
+        }
+
+        // Only a verified detail response from this user's store can restore SSE membership.
+        session.RegisterRestoredSession(sessionId, parentSessionId);
         lock (_ownershipLock)
         {
             _sessionOwners[sessionId] = ownerKey;

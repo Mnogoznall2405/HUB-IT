@@ -1062,6 +1062,17 @@ internal sealed class OpenCodeSessionFamilyTracker
         }
     }
 
+    internal void RegisterRestoredSession(string sessionId, string? parentSessionId)
+    {
+        lock (_sync)
+        {
+            if (!_familySessions.Contains(sessionId))
+            {
+                AddFamilySessionNoLock(sessionId, parentSessionId);
+            }
+        }
+    }
+
     internal bool TryAdmitRootSessionCreated(string sessionId)
     {
         if (!OpenCodeApiPolicy.IsValidSessionId(sessionId))

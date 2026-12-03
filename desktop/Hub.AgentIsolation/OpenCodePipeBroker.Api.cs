@@ -6,6 +6,9 @@ namespace Hub.AgentIsolation;
 
 public sealed partial class OpenCodePipeBroker
 {
+    internal void RegisterRestoredSession(string sessionId, string? parentSessionId) =>
+        _sessionFamily.RegisterRestoredSession(sessionId, parentSessionId);
+
     public async ValueTask<OpenCodeApiStream> StartApiRequestAsync(
         OpenCodeApiRequestMetadata request,
         CancellationToken cancellationToken = default)

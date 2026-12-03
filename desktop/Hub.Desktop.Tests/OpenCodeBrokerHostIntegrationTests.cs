@@ -360,6 +360,37 @@ public sealed class OpenCodeBrokerHostIntegrationTests
                 Assert.Equal(200, (await restored.ResponseStart.WaitAsync(TimeSpan.FromSeconds(10))).Status);
                 using var restoredSession = JsonDocument.Parse(await ReadResponseBody(restored));
                 Assert.Equal(canaryTitle, restoredSession.RootElement.GetProperty("data").GetProperty("title").GetString());
+                using var eventTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+                await using var events = StartValidatedRequest(second, validationOptions, workingDirectory, "GET", "/api/event");
+                Assert.Equal(200, (await events.ResponseStart.WaitAsync(eventTimeout.Token)).Status);
+                var eventText = new StringBuilder();
+                while (!eventText.ToString().Contains("server.connected", StringComparison.Ordinal))
+                {
+                    eventText.Append(Encoding.UTF8.GetString(await events.Body.ReadAsync(eventTimeout.Token)));
+                }
+
+                var continuation = JsonSerializer.SerializeToUtf8Bytes(new { text = "Continue the restored test session." });
+                await using var prompt = StartValidatedRequest(second, validationOptions, workingDirectory, "POST", $"/api/session/{sessionId}/prompt", continuation);
+                Assert.Equal(200, (await prompt.ResponseStart.WaitAsync(eventTimeout.Token)).Status);
+                _ = await ReadResponseBody(prompt);
+                await llm.FirstChatRequest.Task.WaitAsync(eventTimeout.Token);
+                await using var wait = StartValidatedRequest(second, validationOptions, workingDirectory, "POST", $"/api/experimental/session/{sessionId}/wait");
+                Assert.Equal(204, (await wait.ResponseStart.WaitAsync(eventTimeout.Token)).Status);
+                _ = await ReadResponseBody(wait);
+                await using var messages = StartValidatedRequest(second, validationOptions, workingDirectory, "GET", $"/api/session/{sessionId}/message");
+                Assert.Equal(200, (await messages.ResponseStart.WaitAsync(eventTimeout.Token)).Status);
+                Assert.Contains("mock-ok", Encoding.UTF8.GetString(await ReadResponseBody(messages)), StringComparison.Ordinal);
+                try
+                {
+                    while (!eventText.ToString().Contains("session.text.delta", StringComparison.Ordinal))
+                    {
+                        eventText.Append(Encoding.UTF8.GetString(await events.Body.ReadAsync(eventTimeout.Token)));
+                    }
+                }
+                catch (OperationCanceledException) when (eventTimeout.IsCancellationRequested)
+                {
+                    Assert.Fail("The restored prompt persisted its reply but the broker did not stream session.text.delta.");
+                }
                 await second.CloseAsync();
             }
         }

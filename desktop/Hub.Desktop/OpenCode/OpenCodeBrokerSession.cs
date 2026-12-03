@@ -245,6 +245,9 @@ public sealed class OpenCodeBrokerSession : IOpenCodeBrokerSession
         }
     }
 
+    internal void RegisterRestoredSession(string sessionId, string? parentSessionId) =>
+        _broker.RegisterRestoredSession(sessionId, parentSessionId);
+
     public ValueTask<OpenCodeApiStream> StartApiRequestAsync(OpenCodeApiRequestMetadata request, CancellationToken cancellationToken = default)
     {
         if (State != OpenCodeBrokerSessionState.Running || _broker.State != OpenCodePipeBrokerState.Running)
