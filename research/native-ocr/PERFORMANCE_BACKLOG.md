@@ -27,35 +27,31 @@ byte-identical OCR output (CER 0.0000 on 10-page validation), ~230ms/page wall s
 peak at 100p dropped 1138->931MB before the GC fix. Residual PNG path: structure-analysis
 verb in worker (lower priority — analyzer consumes PNG bytes by design).
 
-### P6 FINAL TEST state
-MWS frozen run of the candidate architecture (kit-v20 behavior) IN PROGRESS on all 144
-pages — results in results/mws-finaltest-candidate-v20, resumable (skips existing output).
-Run was killed once by PowerShell stdout-close at page 20 (lesson: use Start-Process
-detachment for long runs); resumed. Verdict harness: verdict_mws_frozen.py.
+### P6 FINAL TEST — COMPLETE, generalization gap found (2026-12-03)
 
+All 144 MWS pages processed with candidate architecture (single960 + evidence escalation
++ composite acceptance). Metric split by reference validity (benchmark ships partial
+transcripts for ~14% of pages — strict CER meaningless there):
+- **124 full-reference-valid pages: macroCER 0.2957, median 0.142** — vs 0.1372 on the
+  tuning corpus. 20 partial-reference pages excluded from scoring.
+- Escalation: 106 not-triggered, 32 rejected-score, 6 accepted.
 
-# Confirmed resource map (fast profile, 2500×2900 pages, commit d740b45a1 instrumentation)
+**Failure-mode classification (aggregate analysis, no tuning):** 30/124 pages catastrophic
+(CER>0.5). Orientation correlation is decisive: ALL 78 good pages are orientation=0;
+catastrophic cluster is 17 rotated + 13 unrotated-degraded with near-empty output
+(1-16% of reference chars). Root structural finding: **the tuning corpus has ZERO rotated
+pages (145/145 orient=0) — the rotation-probe pipeline was never validated at scale**,
+and MWS real-world scans are full of them. This is exactly the coverage hole a FINAL TEST
+exists to catch. Rotation-pipeline validation must be reproduced on the DEV corpus
+(synthetic rotations — no MWS tuning) before any fix; MWS re-run serves as confirmation
+only. Unrotated degraded-scan failures are a separate cluster needing its own analysis.
 
-### Wall-time decomposition per ordinary page (~3.3-4.5s)
-| stage | cost | share | notes |
-|---|---|---|---|
-| cold start (spawn+verify+model load) | ~1.65s, 146MB | 40-70% single-image jobs | NOT yet broken down internally |
-| detect-adaptive @1280 | 850-1070ms | 25-30% | quality-critical (see verdicts) |
-| recognition inference | ~50ms CPU/line | dominant CPU | rowpar=3, intra-op=1 already |
-| detect-base @768 | ~150-200ms | 5% | discarded when adaptive fires |
-| readpixels (GDI+ LockBits) | 250-530ms, ~33MB alloc | 10% | internal LockBits conversion dominates |
-| features+sauvola (trigger pages) | ~228ms + 83MB alloc | conditional | 70MB is double[n] grayscale |
-| escalation @1920 | 2-3s + up to 492MB peak | 3% of pages | accepted cost for rescues |
-
-### Memory findings (static analysis + measurements)
-- ONNX sessions baseline ~200MB per worker process (2 sessions: det+rec)
-- Skew+sauvola rotated pages: up to 4×32MiB full-page buffers coexist (128MiB)
-- BytePool/FloatPool `maxArraysPerBucket=1` but rotation path needs 3 simultaneous → third buffer GC garbage every rotated page (LOH churn)
-- Pool Return clears entire backing arrays (32MiB memset per return) — security-adjacent, kept
-- Pooled 26.25MB request → 32MiB backing bucket (power-of-two rounding)
-- Whole PDF bytes held in memory (up to 100MiB cap), all page results accumulated in List until document end
-- WordRespacer dictionaries ~35-60MB managed, per-process static
-- RowBuffers (~2MB × 3 workers) die to GC after each page, not pooled across pages
+### Path-based PDF input — NEGATIVE RESULT, reverted (2026-12-03)
+Hypothesis: file-path/stream input avoids marshalling the full document into native memory
+per page render. Findings: PDFtoImage's string overload is base64-content, NOT a path
+(measured failure); the stream overload works but internally buffers anyway — output
+byte-identical (CER 0.0000) yet peak memory 711 vs 653MB (slightly worse) and wall neutral.
+No benefit, added complexity — reverted. byte[] input remains.
 
 ## Experiment ledger
 
