@@ -15,25 +15,28 @@ public sealed class WordRespacer
         _unknownBase = unknownBase;
         _boundaryPenalty = boundaryPenalty;
         long total = 0;
-        var raw = new List<(string w, long c)>();
+        // single-pass accumulation: max count per word (cost is monotone in count, so max
+        // count == lowest cost) with total summed per LINE including duplicates — identical
+        // output to the original raw-list two-pass, without ~1.5M intermediate strings
+        // (slice/trim copies) or the 7.7MB tuple list. Measured cold-start cost of this
+        // constructor: 0.55s of the 1.65s floor. Span parsing + presized dict target it.
+        var counts = new Dictionary<string, long>(500_000, StringComparer.Ordinal);
         foreach (var file in Directory.GetFiles(wordlistDir, "*.txt"))
         {
             foreach (var line in File.ReadLines(file))
             {
-                var sp = line.IndexOf(' ');
+                var span = line.AsSpan();
+                var sp = span.IndexOf(' ');
                 if (sp <= 0) continue;
-                var w = line[..sp].Trim().ToLowerInvariant();
-                if (w.Length == 0 || !long.TryParse(line[(sp + 1)..].Trim(), out var c)) continue;
-                raw.Add((w, c));
+                var wordSpan = span[..sp].Trim();
+                if (wordSpan.IsEmpty || !long.TryParse(span[(sp + 1)..].Trim(), out var c)) continue;
                 total += c;
+                string w = new string(wordSpan).ToLowerInvariant();
+                if (!counts.TryGetValue(w, out var existing) || c > existing) counts[w] = c;
             }
         }
-        foreach (var (w, c) in raw)
-        {
-            var cost = -Math.Log((double)c / total);
-            // keep the best (lowest) cost across ru/en duplicates
-            if (!_cost.TryGetValue(w, out var existing) || cost < existing) _cost[w] = cost;
-        }
+        foreach (var kvp in counts)
+            _cost[kvp.Key] = -Math.Log((double)kvp.Value / total);
     }
 
     private double WordCost(string w)
