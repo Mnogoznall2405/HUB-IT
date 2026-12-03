@@ -27,6 +27,31 @@ byte-identical OCR output (CER 0.0000 on 10-page validation), ~230ms/page wall s
 peak at 100p dropped 1138->931MB before the GC fix. Residual PNG path: structure-analysis
 verb in worker (lower priority — analyzer consumes PNG bytes by design).
 
+### P7 end-to-end decomposition (2026-12-03, measured on frozen MWS v24 data + production chain reading)
+Invocation chain: MCP/host -> DocumentOcrPipeline -> ONE isolated worker process per
+document invocation (AppContainer + Job Object + per-invocation ACL grants + private
+manifest copy). Security invariant: isolation-per-invocation — worker reuse across
+invocations conflicts with the per-invocation workspace/grant model and is NOT a free
+optimization; any reuse design must re-derive the isolation guarantees.
+
+Cost decomposition per single-page document (mean, real-world photo class):
+- cold start (process spawn + ONNX session init + model load + binary dict): ~1.2s / 99MB
+  — 30-40% of a 1-page invocation, amortizes across pages of multi-page documents
+- per-page pipeline mean ~3006ms wall on MWS-class photos:
+  rec-infer sum 848ms (compressed to ~355ms wall by row parallelism),
+  detect-escalation 614ms mean-conditional, detect-base 428ms, detect-bin 362ms,
+  readpixels 219ms (JPEG decode; PDF path uses direct-bitmap instead)
+- detection machinery (base+bin+escalation) is ~55-60% of page wall — detection compute
+  is the dominant end-to-end cost center, not recognition
+- escalation fires on 65% of real-world photos (vs 9% on tuning-corpus scans) at ~400ms/page
+  unconditional — the trigger evidence tuned on clean scans fires far more often on
+  degraded photos; most firings end rejected-score (cost without benefit). Real-world
+  trigger calibration is an open quality-cost tradeoff, recorded honestly here.
+
+Priorities confirmed by measurement: (1) detection compute reduction, (2) escalation
+trigger calibration for degraded inputs, (3) cold-start amortization only via multi-page
+batching per invocation (NOT reuse — isolation invariant).
+
 ### P6 FINAL TEST — COMPLETE, generalization gap found (2026-12-03)
 
 All 144 MWS pages processed with candidate architecture (single960 + evidence escalation
