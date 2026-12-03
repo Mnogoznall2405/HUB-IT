@@ -365,11 +365,14 @@ public sealed class LiteOcrEngine : IDisposable
             cw = Math.Min(cw, srcW - cx); ch = Math.Min(ch, srcH - cy);
             var crop = CropBgr(src, srcW, srcH, cx, cy, cw, ch, buf.EnsureCrop(cw * ch * 3));
             int targetH = 48;
-            int targetW = Math.Clamp((int)Math.Ceiling(cw * (targetH / (double)ch)), 16, 1280);
+            int targetW = Math.Clamp((int)Math.Ceiling(cw * (targetH / (double)ch)), 16, 2560);
+            // Width cap 2560 not 1280: dense full-width lines have aspect 30-45, and clamping
+            // to 1280 squashed them 1.3-1.7x horizontally, measurably corrupting recognition
+            // (PP-OCRv6-tiny degrades already at mild squash; v5 survives moderate but not hard).
             // Bucket widths to multiples of 64 (white-padded): unbounded width diversity
             // makes the onnxruntime native arena retain memory for every distinct shape
             // (~+20 MB/page, 2.6 GB over 100 pages). With ~20 shapes arena blocks get reused.
-            int bucketW = Math.Min(((targetW + 63) / 64) * 64, 1280);
+            int bucketW = Math.Min(((targetW + 63) / 64) * 64, 2560);
             var resizedCrop = ResizeBilinear(crop, cw, ch, targetW, targetH, buf.EnsureResized(targetW * targetH * 3));
 
             int recLen = 3 * targetH * bucketW;
