@@ -164,6 +164,23 @@ internal static class Program
                 return 2;
             }
 
+            // cheap corrupt-input rejection at the very head of the image pipeline — before
+            // integrity hashing, wordlist loading and ONNX session creation. Measured: junk
+            // input previously cost the entire ~1.6s cold start because the first decode
+            // attempt happened deep inside the engine after all initialization paid for
+            if (imagePath.Length > 0 && pdfPath.Length == 0)
+            {
+                try
+                {
+                    ValidateImageInputEarly(imagePath);
+                }
+                catch (InvalidDataException ex)
+                {
+                    Console.Error.WriteLine($"INPUT: {ex.Message}");
+                    return 3;
+                }
+            }
+
             // input size is validated BEFORE reading bytes and BEFORE loading any models
             // (defect V3.0-3: ReadAllBytes and model load both cost memory proportional to
             // input size / fixed cost — a hostile oversized input must be rejected first)
@@ -559,6 +576,32 @@ internal static class Program
         return failed > 0 || partial > 0 || resultsDropped > 0 ? 5 : 0;
     }
 
+    // cheap input validation BEFORE verified-engine construction: corrupt input previously
+    // cost the entire ~1.6s cold start (integrity verification + ONNX sessions + wordlists)
+    // because the engine was built before the input file was ever examined. Validates only
+    // existence and magic bytes of common decodable formats — deep validation still happens
+    // in the engine; this rejects obvious junk in milliseconds, not decode correctness.
+    static void ValidateImageInputEarly(string imagePath)
+    {
+        if (!File.Exists(imagePath))
+            throw new InvalidDataException("input file not found: " + Path.GetFileName(imagePath));
+        Span<byte> head = stackalloc byte[16];
+        int read;
+        using (var fs = new FileStream(imagePath, FileMode.Open, FileAccess.Read, FileShare.Read, 16, FileOptions.SequentialScan))
+            read = fs.Read(head);
+        if (read < 4)
+            throw new InvalidDataException("input too small to be an image");
+        bool jpeg = head[0] == 0xFF && head[1] == 0xD8;
+        bool png = head[0] == 0x89 && head[1] == 0x50 && head[2] == 0x4E && head[3] == 0x47;
+        bool bmp = head[0] == 0x42 && head[1] == 0x4D;
+        bool tiff = (head[0] == 0x49 && head[1] == 0x49 && head[2] == 0x2A) || (head[0] == 0x4D && head[1] == 0x4D && head[2] == 0x00);
+        bool gif = head[0] == 0x47 && head[1] == 0x49 && head[2] == 0x46;
+        bool webp = read >= 12 && head[0] == 0x52 && head[1] == 0x49 && head[2] == 0x46 && head[3] == 0x46
+                    && head[8] == 0x57 && head[9] == 0x45 && head[10] == 0x42 && head[11] == 0x50;
+        if (!jpeg && !png && !bmp && !tiff && !gif && !webp)
+            throw new InvalidDataException("input is not a supported image (unrecognized magic bytes)");
+    }
+
     private static int RunImage(string imagePath, LiteOcrEngine engine, string outPath)
     {
         var lines = engine.Recognize(imagePath, out var transform);
@@ -567,7 +610,7 @@ internal static class Program
             image = Path.GetFileName(imagePath),
             detectionFailed = transform.DetectionFailed,
             detectionEscalated = transform.DetectionEscalated,
-            timing = transform.TimingEntries == null ? null : transform.TimingEntries.Select(e => new { stage = e.Stage, ms = e.Ms, allocKb = e.AllocKb }).ToArray(),
+            timing = transform.TimingEntries == null ? null : transform.TimingEntries.Select(e => new { stage = e.Stage, ms = e.Ms, cpuMs = e.CpuMs, allocKb = e.AllocKb, ioReadKb = e.IoReadKb, ioWriteKb = e.IoWriteKb, privateMb = e.PrivateMb, workingSetMb = e.WorkingSetMb, gc0 = e.Gc0, gc1 = e.Gc1, gc2 = e.Gc2 }).ToArray(),
             orientationDegrees = transform.OrientationDegrees,
             skewDegrees = transform.SkewDegrees,
             lines = lines.Select(l => new { l.Text, l.RawText, l.Confidence, l.X, l.Y, l.Width, l.Height }).ToArray(),

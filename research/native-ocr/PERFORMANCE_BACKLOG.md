@@ -41,7 +41,7 @@ Evidence-based backlog. Every entry: hypothesis → evidence → change → verd
 ### A. Cold start ~1.65s/146MB per worker invocation — TOP COST CENTER
 Facts: worker spawned per-invocation (WorkersPerSession=2 in broker), per-image jobs pay full cost. Breakdown needed: .NET runtime spawn / SHA256 verification / ONNX session creation / wordlist load / integrity chain. Ideas: ORT-format precompiled models (skip graph optimization at load), lazy wordlist, session reuse within document (already), investigate worker reuse across invocations WITHOUT weakening isolation. NOT STARTED — needs instrumentation of Program.cs stages.
 
-### B. Two-pass detection structure — single960 VERDICT: promising, blocked on escalation trigger
+### B. Two-pass detection structure — single960 VERDICT: promising, blocked on escalation trigger (P3 ACTIVE — robust quality signals in design)
 exp-single960 145/145: macroCER 0.1491 vs two-pass 0.1476 — quality parity EXCEPT escalation-rescued pages (0100: 0.21 vs 0.87, 0107: 0.15 vs 0.55). Mechanism: escalation trigger (chars-per-line < 12) was tuned on base-768 fragmentation; at single-960 detection geometry changes (0107: 261 lines no-trigger; 0100: 20 lines no-trigger) so rescue never fires. NEXT STEP DESIGN: single-pass 960 + coverage/quality-based escalation trigger (not fragmentation) — potentially ~700ms/page universal saving. NOT implemented: needs matrix iteration budget.
 
 ### C. Rotation buffer reuse — COMMITTED 8b85635d7, 160/160 green
@@ -66,6 +66,35 @@ Harness written (sweep_threads.py), deliberately not run — needs isolated mach
 - Pool Return array clearing removal — security-adjacent (data remanence), measured cost small (~10-20ms/page), not worth risk surface
 - Tesseract best / structure model lazy-load — verified already lazy (electronic PDF skips OCR entirely)
 - Rust/C++ rewrite — forbidden without proven advantage; no evidence C# is bottleneck vs ONNX inference/GDI+
+
+## V2 phase measurements (corrected methodology — process-wide cpu/alloc/io/gc)
+
+### Confirmed corrected resource map (worker-v14, HUB_OCR_TIMING=1)
+- readpixels: cpu~=wall (312/329ms) — genuinely CPU-bound pixel conversion + 7MB ioRead (image file)
+- detect-adaptive @1280: cpu 1734ms vs wall 974ms — intra-op parallelism 1.78x, REAL cpu cost is huge
+- recognition-total: cpu 1781-3156ms vs wall 817-1193ms — rowpar 2.2-2.6x saturation
+- TOTAL CPU per ordinary page: ~4.2 CPU-seconds — critical for 2-8 core target machines
+- features-sauvola trigger pages: 83MB alloc confirmed + full gen2 GC inside stage
+- single-pass960 negative constraint documented (escalation trigger coupling)
+
+### Cold start ledger — measured diffs end-to-end (tiny-image, fast profile)
+| build | wall | peak | notes |
+|---|---|---|---|
+| v14 baseline | 1.55-1.61s | 146MB | corrected-methodology baseline |
+| worker-r2r (PublishReadyToRun) | 1.61s | — | **JIT hypothesis REJECTED: zero effect** — honest negative, do not retry |
+| v15 binary wordlist + early validation | **1.22s** | **99MB** | −0.36s, −47MB per invocation, validated |
+| corrupt input | 1.63s→0.10s | — | magic-byte rejection at pipeline head, rc3 INPUT: before any init |
+
+### Wordlist deep-dive (P1 complete)
+- phase attribution inside constructor: read+parse 88ms, lower+alloc 187ms, dict-insert 96ms, cost-pass 92ms
+- single-pass optimization (cf9eab209): **honest negative** — cost stayed 0.57s; allocations were not the bottleneck
+- binary frozen hash table (HUBWLD01, FNV-1a-32, counts stored, cost recomputed with same Math.Log — bit-exact):
+  load 25ms vs 470ms text (18.8x), behavior byte-identical on 239 probes incl 200 randomized glued mutations,
+  format roundtrip validated 309/309 with zero false positives, avg 0.42 probes
+- span-based lookups eliminate Substring churn in DP loop (~700 strings per 30-char glued token before)
+- manifest carries wordlist.bin (kind dictionary) — integrity chain covers it; missing file fails closed (verified accidentally)
+- memory: no 472k string objects — peak cold-start RSS 146→99MB includes this effect
+- FOLLOWUP: production kit can drop ru.txt/en.txt entirely once bin is proven — saves 9.6MB kit + their hashing
 
 ## Commits this phase
 - d740b45a1: stage timing instrumentation + readpixels copy elimination (neutral perf, honest negative)

@@ -4,22 +4,82 @@ namespace Hub.Documents.Ocr;
 
 // Dictionary-based word resegmentation. NEVER alters characters — only inserts spaces.
 // Safe for numbers/dates/amounts: digit-containing tokens are never split.
+//
+// Two backing stores with identical semantics:
+// - binary fast path (wordlist.bin, generated at kit build time, SHA256-verified through
+//   the manifest like every other dictionary file): frozen open-addressed hash table,
+//   zero-allocation span lookups, load = read bytes + cost fill loop. Measured legacy
+//   text load: ~460ms parse inside the constructor (read 88ms + lower/alloc 187ms +
+//   insert 96ms + cost-pass 92ms) plus two simultaneous full dictionaries at peak.
+// - legacy text path (ru.txt/en.txt): kept as fallback when no bin is provisioned.
+// The bin stores raw counts, not costs: cost = -Math.Log(count/total) is recomputed at
+// load with the same runtime Math.Log — bit-exact with the legacy computation.
 public sealed class WordRespacer
 {
     private readonly Dictionary<string, double> _cost = new(StringComparer.Ordinal);
     private readonly double _unknownBase;
     private readonly double _boundaryPenalty;
 
+    // binary backing store (null in legacy mode)
+    private byte[]? _binData;
+    private double[]? _binCosts;
+    private int _binTableMask;
+    private int _bucketsOff;
+    private int _entriesOff;
+    private int _charsOff;
+
     public WordRespacer(string wordlistDir, double unknownBase = 10.0, double boundaryPenalty = 1.0)
     {
         _unknownBase = unknownBase;
         _boundaryPenalty = boundaryPenalty;
+        var binPath = Path.Combine(wordlistDir, "wordlist.bin");
+        if (File.Exists(binPath))
+        {
+            // fail-closed on malformed bin: the file is integrity-verified before loading,
+            // so a format error means corruption the manifest chain should have caught —
+            // silently degrading to an empty/partial dictionary is worse than a loud failure
+            LoadBinary(binPath);
+            return;
+        }
+        LoadTextLegacy(wordlistDir);
+    }
+
+    private void LoadBinary(string path)
+    {
+        var data = File.ReadAllBytes(path);
+        if (data.Length < 32 || !data.AsSpan(0, 8).SequenceEqual("HUBWLD01"u8))
+            throw new InvalidDataException("wordlist.bin: bad magic or truncated header");
+        uint version = BitConverter.ToUInt32(data, 8);
+        if (version != 1)
+            throw new InvalidDataException($"wordlist.bin: unsupported version {version}");
+        int wordCount = BitConverter.ToInt32(data, 12);
+        int tableSize = BitConverter.ToInt32(data, 16);
+        int charsBytes = BitConverter.ToInt32(data, 20);
+        long total = BitConverter.ToInt64(data, 24);
+        if (tableSize <= 0 || (tableSize & (tableSize - 1)) != 0)
+            throw new InvalidDataException("wordlist.bin: table size not a power of two");
+        long bucketsOff = 32;
+        long entriesOff = bucketsOff + (long)tableSize * 4;
+        long charsOff = entriesOff + (long)wordCount * 20;
+        if (charsOff + charsBytes != data.Length || wordCount <= 0 || total <= 0)
+            throw new InvalidDataException("wordlist.bin: inconsistent region sizes");
+        var costs = new double[wordCount];
+        for (int i = 0; i < wordCount; i++)
+        {
+            long count = BitConverter.ToInt64(data, (int)entriesOff + i * 20 + 12);
+            costs[i] = -Math.Log((double)count / total);
+        }
+        _binData = data;
+        _binCosts = costs;
+        _binTableMask = tableSize - 1;
+        _bucketsOff = (int)bucketsOff;
+        _entriesOff = (int)entriesOff;
+        _charsOff = (int)charsOff;
+    }
+
+    private void LoadTextLegacy(string wordlistDir)
+    {
         long total = 0;
-        // single-pass accumulation: max count per word (cost is monotone in count, so max
-        // count == lowest cost) with total summed per LINE including duplicates — identical
-        // output to the original raw-list two-pass, without ~1.5M intermediate strings
-        // (slice/trim copies) or the 7.7MB tuple list. Measured cold-start cost of this
-        // constructor: 0.55s of the 1.65s floor. Span parsing + presized dict target it.
         var counts = new Dictionary<string, long>(500_000, StringComparer.Ordinal);
         foreach (var file in Directory.GetFiles(wordlistDir, "*.txt"))
         {
@@ -39,10 +99,88 @@ public sealed class WordRespacer
             _cost[kvp.Key] = -Math.Log((double)kvp.Value / total);
     }
 
-    private double WordCost(string w)
+    // FNV-1a-32 over the UTF-16LE byte layout of the span — identical to the generator's
+    // hash over utf-16-le encoded words. Computed directly from chars, no encoding alloc.
+    private static uint Fnv1a(ReadOnlySpan<char> w)
+    {
+        uint h = 2166136261;
+        foreach (char ch in w)
+        {
+            h = (h ^ (byte)ch) * 16777619;
+            h = (h ^ (byte)(ch >> 8)) * 16777619;
+        }
+        return h;
+    }
+
+    // Lookup of an already-lowercase span. Zero-allocation on the binary backend;
+    // the legacy fallback materializes the key string exactly like the pre-bin code did.
+    private bool TryLookupLower(ReadOnlySpan<char> w, out double cost)
+    {
+        if (_binData != null)
+        {
+            var data = _binData;
+            uint h = Fnv1a(w);
+            int idx = (int)(h & (uint)_binTableMask);
+            int len = w.Length;
+            while (true)
+            {
+                int e = BitConverter.ToInt32(data, _bucketsOff + idx * 4);
+                if (e < 0)
+                {
+                    cost = 0;
+                    return false;
+                }
+                int eoff = _entriesOff + e * 20;
+                if (BitConverter.ToUInt32(data, eoff) == h && BitConverter.ToUInt16(data, eoff + 8) == len)
+                {
+                    int coff = _charsOff + BitConverter.ToInt32(data, eoff + 4);
+                    bool match = true;
+                    for (int k = 0; k < len; k++)
+                    {
+                        if ((char)(data[coff + k * 2] | (data[coff + k * 2 + 1] << 8)) != w[k])
+                        {
+                            match = false;
+                            break;
+                        }
+                    }
+                    if (match)
+                    {
+                        cost = _binCosts![e];
+                        return true;
+                    }
+                }
+                idx = (idx + 1) & _binTableMask;
+            }
+        }
+        if (_cost.TryGetValue(new string(w), out var legacy))
+        {
+            cost = legacy;
+            return true;
+        }
+        cost = 0;
+        return false;
+    }
+
+    private bool KnownLower(ReadOnlySpan<char> w) => TryLookupLower(w, out _);
+
+    // Case-insensitive known-word check: lowercases into a small stack buffer (or pool
+    // for pathological lengths) instead of allocating a string per probe.
+    private bool KnownAnyCase(ReadOnlySpan<char> w)
+    {
+        if (w.Length == 0) return false;
+        if (w.Length <= 64)
+        {
+            Span<char> buf = stackalloc char[w.Length];
+            for (int i = 0; i < w.Length; i++) buf[i] = char.ToLowerInvariant(w[i]);
+            return TryLookupLower(buf, out _);
+        }
+        return TryLookupLower(w.ToString().ToLowerInvariant().AsSpan(), out _);
+    }
+
+    private double WordCostSpan(ReadOnlySpan<char> w)
     {
         if (w.Length <= 1) return _unknownBase + 4; // single chars are suspicious
-        if (_cost.TryGetValue(w, out var c)) return Math.Min(c, 11.0);
+        if (TryLookupLower(w, out var c)) return Math.Min(c, 11.0);
         return _unknownBase + w.Length * 1.8;
     }
 
@@ -53,7 +191,7 @@ public sealed class WordRespacer
         if (token.Any(char.IsDigit)) return token; // never touch numbers/serials/dates
         if (!token.Any(ch => char.IsLetter(ch))) return token;
         var lower = token.ToLowerInvariant();
-        if (_cost.ContainsKey(lower)) return token; // already a known word
+        if (KnownLower(lower.AsSpan())) return token; // already a known word
 
         int n = lower.Length;
         if (n > 200) return token; // pathological, skip — DP is linear, 60 was too low: long glued runs are exactly what needs respacing
@@ -67,13 +205,15 @@ public sealed class WordRespacer
             for (int len = 1; len <= maxLen; len++)
             {
                 int j = i - len;
-                var piece = lower.Substring(j, len);
-                double cost = dp[j] + WordCost(piece) + (j > 0 ? _boundaryPenalty : 0);
+                // span lookup instead of lower.Substring(j, len): the DP inner loop
+                // previously allocated a fresh string per candidate — for a 30-char
+                // glued token that is ~700 throwaway strings per token
+                double cost = dp[j] + WordCostSpan(lower.AsSpan(j, len)) + (j > 0 ? _boundaryPenalty : 0);
                 if (cost < dp[i]) { dp[i] = cost; back[i] = j; }
             }
         }
         // compare against keeping as one unknown word
-        double wholeCost = WordCost(lower);
+        double wholeCost = WordCostSpan(lower.AsSpan());
         if (wholeCost <= dp[n] + 1.0) return token; // not enough evidence to split
 
         var cuts = new List<int>();
@@ -89,7 +229,7 @@ public sealed class WordRespacer
         return sb.ToString();
     }
 
-    public bool IsKnownWord(string w) => _cost.ContainsKey(w);
+    public bool IsKnownWord(string w) => KnownLower(w.AsSpan());
 
     // Inverse correction for spurious space insertions inside words on stretched
     // justified text (measured: wide-aspect recognition splits "выполнены" into
@@ -103,8 +243,8 @@ public sealed class WordRespacer
         var parts = System.Text.RegularExpressions.Regex.Split(text, @"(\s+)");
         var sb = new StringBuilder(text.Length);
         int i = 0;
-        bool IsCyr(string s) => s.Length > 0 && s.All(ch => (ch >= '\u0410' && ch <= '\u044F') || ch == '\u0401' || ch == '\u0451');
-        bool Known(string s) => _cost.ContainsKey(s.ToLowerInvariant());
+        bool IsCyr(string s) => s.Length > 0 && s.All(ch => (ch >= 'А' && ch <= 'я') || ch == 'Ё' || ch == 'ё');
+        bool Known(string s) => KnownAnyCase(s.AsSpan());
         // split a token into leading punctuation, cyrillic core, trailing punctuation.
         // contract text attaches commas/parentheses to words constantly; without this
         // the merge silently skips exactly the clause-final words that matter.
@@ -184,7 +324,9 @@ public sealed class WordRespacer
         // len >= 3 required — len-2 was a measured regression on tables: unit tokens
         // (5шт etc) diverge from ground truth typography, autocorrection risk not worth it
         if (len < 3) return false;
-        return _cost.ContainsKey(text.Substring(start, len).ToLowerInvariant());
+        // span extraction + stack-lowered lookup instead of Substring+ToLowerInvariant
+        // string pair — this probe fires per letter<->digit boundary in dense text
+        return KnownAnyCase(text.AsSpan(start, len));
     }
 
     // Respace a full recognized line token-wise; digits/punctuation preserved.
@@ -227,6 +369,3 @@ public sealed class WordRespacer
         return sb.ToString();
     }
 }
-
-
-

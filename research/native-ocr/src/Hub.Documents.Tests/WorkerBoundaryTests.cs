@@ -94,7 +94,10 @@ public class WorkerBoundaryTests : IDisposable
         Directory.CreateDirectory(models);
         var input = Path.Combine(_dir, "image.png");
         var output = Path.Combine(_dir, "out.jsonl");
-        File.WriteAllBytes(input, new byte[] { 1, 2, 3 });
+        // valid 1x1 PNG: early input magic-validation must pass so this test exercises
+        // the manifest failure path, not the corrupt-input rejection added in P2
+        File.WriteAllBytes(input, Convert.FromBase64String(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="));
 
         var (exit, _, stderr) = RunWorker(
             "--image", input,
@@ -104,5 +107,30 @@ public class WorkerBoundaryTests : IDisposable
         Assert.Equal(3, exit);
         Assert.Contains("INTEGRITY:", stderr);
         Assert.Contains("requires --manifest", stderr);
+    }
+
+    [Fact]
+    public void CorruptImageInput_RejectedBeforeModelAndDictionaryInit()
+    {
+        // junk input must be rejected at the pipeline head — before integrity hashing,
+        // wordlist loading and ONNX session creation. Regression contract for the measured
+        // defect where corrupt input cost the entire ~1.6s cold start
+        var models = Path.Combine(_dir, "models");
+        Directory.CreateDirectory(models);
+        var input = Path.Combine(_dir, "image.png");
+        var output = Path.Combine(_dir, "out.jsonl");
+        File.WriteAllBytes(input, new byte[] { 1, 2, 3, 4, 5, 6, 7, 8 });
+
+        // no manifest is passed: if validation ran AFTER integrity verification the output
+        // would be the manifest failure — INPUT: surfacing instead is deterministic proof
+        // that corrupt input is rejected before integrity/dictionary/model initialization
+        var (exit, _, stderr) = RunWorker(
+            "--image", input,
+            "--models", models,
+            "--out", output);
+
+        Assert.Equal(3, exit);
+        Assert.Contains("INPUT:", stderr);
+        Assert.DoesNotContain("INTEGRITY:", stderr);
     }
 }
