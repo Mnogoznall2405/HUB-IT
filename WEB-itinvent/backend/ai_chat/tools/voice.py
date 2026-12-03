@@ -7,6 +7,8 @@ from __future__ import annotations
 
 import json
 import os
+import threading
+from collections import OrderedDict
 from pathlib import Path
 from typing import Any, List, Optional
 
@@ -106,16 +108,58 @@ def _iter_report_files(root: Path, context: AiToolExecutionContext | None = None
         yield report
 
 
+_VOICE_REPORT_CACHE_LOCK = threading.Lock()
+_VOICE_REPORT_CACHE: OrderedDict[tuple[str, int, int], tuple[dict, int]] = OrderedDict()
+_VOICE_REPORT_CACHE_MAX_ENTRIES = 64
+_VOICE_REPORT_CACHE_MAX_BYTES = 32 * 1024 * 1024
+_VOICE_REPORT_CACHE_BYTES = 0
+
+
+def _cache_voice_report(key: tuple[str, int, int], data: dict, size: int) -> None:
+    global _VOICE_REPORT_CACHE_BYTES
+    if size > _VOICE_REPORT_CACHE_MAX_BYTES:
+        return
+    with _VOICE_REPORT_CACHE_LOCK:
+        existing = _VOICE_REPORT_CACHE.pop(key, None)
+        if existing is not None:
+            _VOICE_REPORT_CACHE_BYTES -= existing[1]
+        _VOICE_REPORT_CACHE[key] = (data, size)
+        _VOICE_REPORT_CACHE_BYTES += size
+        while (
+            len(_VOICE_REPORT_CACHE) > _VOICE_REPORT_CACHE_MAX_ENTRIES
+            or _VOICE_REPORT_CACHE_BYTES > _VOICE_REPORT_CACHE_MAX_BYTES
+        ):
+            _key, (_data, evicted_size) = _VOICE_REPORT_CACHE.popitem(last=False)
+            _VOICE_REPORT_CACHE_BYTES -= evicted_size
+
+
 def _load_report(path: Path) -> Optional[dict]:
     from backend.ai_chat.timeouts import ai_voice_report_max_bytes
 
     try:
-        if path.stat().st_size > ai_voice_report_max_bytes():
+        stat = path.stat()
+        if stat.st_size > ai_voice_report_max_bytes():
             return None
+        key = (str(path), int(stat.st_mtime_ns), int(stat.st_size))
+    except OSError:
+        return None
+
+    with _VOICE_REPORT_CACHE_LOCK:
+        cached = _VOICE_REPORT_CACHE.get(key)
+        if cached is not None:
+            _VOICE_REPORT_CACHE.move_to_end(key)
+            return cached[0]
+
+    try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
-    return data if isinstance(data, dict) else None
+    if not isinstance(data, dict):
+        return None
+    # Cached reports are treated as immutable by the voice tools; returned
+    # payloads are projections of their scalar fields, not mutated copies.
+    _cache_voice_report(key, data, int(stat.st_size))
+    return data
 
 
 def _searchable_text(data: dict) -> str:

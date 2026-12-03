@@ -51,6 +51,7 @@
 - **MFU SNMP community exposure — FIXED for AI projection.** `used_community` is removed before runtime is returned by the AI tool; regression test added.
 - **KB owner metadata stale FTS — FIXED.** `owner_user_id` and `created_by` are part of indexed content hash, so ownership changes force reindexing.
 - **Tasks open-status fan-out — FIXED.** `status=open` now executes as one source-level `status IN ('new','in_progress','review')` query path instead of three `list_tasks` invocations plus Python merge/re-pagination. Regression test proves one service invocation and correct logical offset pagination.
-- **KB/Voice indexing/announcements/computers/mail — OPEN.** These remain the next hotspot groups and still require source-level filtering/pagination/caching plus before/after measurements.
+- **Voice report parsing — PARTIAL FIXED.** Parsed `*_report.json` documents are now cached by `(path, mtime_ns, size)` in a bounded process-local LRU (64 entries / 32 MiB). This does not remove directory enumeration, but repeated searches no longer reparse unchanged reports. Synthetic same-process benchmark, 24 reports × repeated scan: p50 **12.17 → 5.06 ms (-58.4%)**, p95 **15.16 → 6.75 ms**. Regression covers mtime/size invalidation. Directory scanning/indexing remains open.
+- **KB indexing/announcements/computers/mail — OPEN.** These remain the next hotspot groups and still require source-level filtering/pagination/caching plus before/after measurements.
 
 Verification completed before the tasks/output pass: combined MCP/stability/MFU/warehouse selection **137 passed**. After the output/tasks changes the targeted output contract and open-status regressions pass; final broad verification is recorded in `MCP_OC3_STATUS.md` after the commit gate.

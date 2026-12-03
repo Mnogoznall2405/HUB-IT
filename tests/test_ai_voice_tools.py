@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import importlib
 import json
+import os
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -114,3 +115,16 @@ def test_voice_get_returns_protocol_card(tmp_path, monkeypatch):
         context=_ctx(), args=voice_module.VoiceMeetingGetArgs(base_filename="nope")
     )
     assert missing.ok is False
+
+def test_voice_report_cache_invalidates_on_mtime_and_size_change(tmp_path):
+    report = tmp_path / "meeting_report.json"
+    report.write_text(json.dumps({"summary": "before"}), encoding="utf-8")
+    with voice_module._VOICE_REPORT_CACHE_LOCK:
+        voice_module._VOICE_REPORT_CACHE.clear()
+        voice_module._VOICE_REPORT_CACHE_BYTES = 0
+
+    assert voice_module._load_report(report)["summary"] == "before"
+    report.write_text(json.dumps({"summary": "after-change"}), encoding="utf-8")
+    os.utime(report, ns=(2_000_000_000, 2_000_000_000))
+
+    assert voice_module._load_report(report)["summary"] == "after-change"
