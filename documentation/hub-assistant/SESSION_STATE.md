@@ -1075,3 +1075,11 @@ Minimal host-mediated document export implemented and validated. Full desktop su
 ### Контрольная точка 2026-12-03: независимое ревью и OOXML hardening
 
 Независимое финальное ревью нашло high в первой версии minimal export: формульные XLSX constructs (`cfRule/formula`, `dataValidation/formula1`) и passive XML parts не сканировались полностью. Исправлено: все whitelisted OOXML XML parts читаются только с `DtdProcessing.Prohibit`; активные/формульные конструкции отклоняются; benign pinned `<calcPr>` и пустой `<definedNames>` сохранены для совместимости с реальным ClosedXML output. Добавлены positive и crafted negative tests. Filtered export+pinned integration: 12/12 green. Полный desktop suite после исправления: AgentTools 74/74, Desktop.Tests 2448/2448 green. Повторное независимое ревью подтвердило: high закрыт, blocker перед commit не виден.
+
+### Принятый baseline автосохранения документов: 796b2ecfa
+
+Пользователь принял этап minimal host-mediated document export. Зафиксированные результаты: `Hub.Desktop.Tests` **2448/2448 passed**, `Hub.AgentTools.Tests` **74/74 passed**, full desktop Release suite с `HUB_RUN_OPENCODE_SHIM_TESTS=1` зелёный. Независимое ревью подтвердило закрытие high по OOXML validation. Это baseline для дальнейшей интеграции; масштабная переделка валидатора до совместного контракта с OfficeAgent.NET запрещена.
+
+### Integration contract draft для OfficeAgent.NET
+
+Обнаружена параллельная ветка `feat/opencode-document-tools-v2` в worktree C:/Project/HUB-IT-oc-docs-v2, HEAD `422af7f51 feat(opencode): expand local document tools`; она уже включает OfficeAgent.NET, PPTX/PDF/EML, typed edit/template/conversion tools. Согласованный draft контракта публикации записан в `documentation/hub-assistant/ARTIFACT_PUBLICATION_CONTRACT.md`: один существующий transfer, host-side ownership/format/active-content validation, explicit tool allowlist, versioning и fail-closed rollout. Текущий validator baseline не ослаблен и не расширен.
