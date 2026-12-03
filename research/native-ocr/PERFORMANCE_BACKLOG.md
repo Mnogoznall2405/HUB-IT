@@ -46,6 +46,16 @@ exists to catch. Rotation-pipeline validation must be reproduced on the DEV corp
 (synthetic rotations — no MWS tuning) before any fix; MWS re-run serves as confirmation
 only. Unrotated degraded-scan failures are a separate cluster needing its own analysis.
 
+### Batch recognition — NEGATIVE RESULT with evidence, do not retry (2026-12-03)
+Hypothesis: batching same-shape line recognition amortizes per-call ONNX overhead.
+Measured on v6tiny-class recognizer (python onnxruntime, intra-op 2): per-line cost is
+FLAT or worse with batching — W192 batch1 13.5ms vs batch8 13.9ms/line; W320 batch1 24.6ms
+degrading to batch16 30.4ms/line. The recognizer is compute-bound per pixel, not
+overhead-bound: conv work scales linearly with total input pixels and batch1 already
+saturates. C# batching refactor unjustified. Recognition CPU reduction must come from
+smaller effective input (width-capping already exists), fewer lines re-recognized, or a
+smaller model — not call batching.
+
 ### Path-based PDF input — NEGATIVE RESULT, reverted (2026-12-03)
 Hypothesis: file-path/stream input avoids marshalling the full document into native memory
 per page render. Findings: PDFtoImage's string overload is base64-content, NOT a path
