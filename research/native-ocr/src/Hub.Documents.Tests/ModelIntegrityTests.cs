@@ -9,7 +9,7 @@ public class ModelIntegrityTests : IDisposable
 {
     private static readonly string[] LiteRequired =
     {
-        "PP-OCRv5_mobile_det.onnx", "cyrillic_PP-OCRv5_mobile_rec.onnx", "cyrillic_keys.txt"
+        "PP-OCRv5_mobile_det.onnx", ModelIntegrity.DefaultRecognizerFile, "cyrillic_keys.txt"
     };
     private static readonly string[] StructureRequired =
     {
@@ -245,4 +245,111 @@ public class ModelIntegrityTests : IDisposable
         var ok = VerifyLite(manifest, out var error);
         Assert.True(ok, error);
     }
+    [Fact]
+    public void TamperedWordlistBin_VerificationFails()
+    {
+        var entries = WriteBackend(ModelIntegrity.KindDictionary, "wordlists", new[] { "ru.txt", "en.txt", "wordlist.bin" });
+        var manifest = WriteManifest(entries);
+        WriteFile("wordlists", "wordlist.bin", Bytes("tampered-binary"));
+        var ok = ModelIntegrity.Verify(manifest, "", Path.Combine(_dir, "wordlists"), out var error,
+            requiredKinds: new[] { ModelIntegrity.KindDictionary });
+        Assert.False(ok);
+        Assert.Contains("hash mismatch", error);
+    }
+
+    [Fact]
+    public void UnknownBinaryDictionary_VerificationFails()
+    {
+        var entries = WriteBackend(ModelIntegrity.KindDictionary, "wordlists", new[] { "ru.txt", "en.txt", "wordlist.bin" });
+        var manifest = WriteManifest(entries);
+        // an attacker-controlled binary dictionary dropped next to verified ones must be caught:
+        // .bin is load-bearing, so any unmanifested one is a violation
+        WriteFile("wordlists", "evil.bin", Bytes("evil"));
+        var ok = ModelIntegrity.Verify(manifest, "", Path.Combine(_dir, "wordlists"), out var error,
+            requiredKinds: new[] { ModelIntegrity.KindDictionary });
+        Assert.False(ok);
+        Assert.Contains("unverified file", error);
+    }
+
+    [Fact]
+    public void SwappedFastBestTessdata_VerificationFails()
+    {
+        var fast = WriteBackend(ModelIntegrity.KindTessdataFast, "tessdata-fast", new[] { "rus.traineddata", "eng.traineddata" });
+        var best = WriteBackend(ModelIntegrity.KindTessdataBest, "tessdata-best", new[] { "rus.traineddata", "eng.traineddata" });
+        var manifest = WriteManifest(fast.Concat(best));
+        // swap fast/best rus models — same filenames, wrong bytes per directory
+        var fastRus = Path.Combine(_dir, "tessdata-fast", "rus.traineddata");
+        var bestRus = Path.Combine(_dir, "tessdata-best", "rus.traineddata");
+        var fastBytes = File.ReadAllBytes(fastRus);
+        File.WriteAllBytes(fastRus, File.ReadAllBytes(bestRus));
+        File.WriteAllBytes(bestRus, fastBytes);
+        var ok = ModelIntegrity.Verify(manifest, "", "", out var error,
+            tessdataDir: Path.Combine(_dir, "tessdata-fast"),
+            tessdataBestDir: Path.Combine(_dir, "tessdata-best"),
+            requiredKinds: new[] { ModelIntegrity.KindTessdataFast, ModelIntegrity.KindTessdataBest });
+        Assert.False(ok);
+        Assert.Contains("hash mismatch", error);
+    }
+
+    [Fact]
+    public void TruncatedModel_VerificationFails()
+    {
+        var entries = WriteLite();
+        var manifest = WriteManifest(entries);
+        // size mismatch via truncation — even a partial prefix of valid bytes must fail
+        var target = Path.Combine(_dir, "models", LiteRequired[0]);
+        var content = File.ReadAllBytes(target);
+        File.WriteAllBytes(target, content.Take(content.Length - 2).ToArray());
+        var ok = VerifyLite(manifest, out var error);
+        Assert.False(ok);
+        Assert.Contains("hash mismatch", error);
+    }
+
+    [Fact]
+    public void SubstitutedManifest_MissingRequiredEntries_Fails()
+    {
+        WriteLite();
+        // attacker substitutes a manifest that simply omits required files
+        var weak = WriteManifest(new[]
+        {
+            (ModelIntegrity.KindLiteOnnx, LiteRequired[0], Sha256Of(Bytes(ModelIntegrity.KindLiteOnnx + ":" + LiteRequired[0])))
+        });
+        var ok = VerifyLite(weak, out var error);
+        Assert.False(ok);
+        Assert.Contains("required file missing", error);
+    }
+
+    [Fact]
+    public void RecognizerOverride_RequiresTheSelectedRecognizerFile()
+    {
+        // v5 explicitly selected: manifest listing only the v6 default must fail,
+        // and vice versa — the verified set must match what actually loads
+        var entries = WriteLite(); // v6tiny set
+        var manifest = WriteManifest(entries);
+        var okV5 = ModelIntegrity.Verify(manifest, Path.Combine(_dir, "models"), "", out var errV5,
+            requiredKinds: new[] { ModelIntegrity.KindLiteOnnx },
+            liteRecognizerFile: "cyrillic_PP-OCRv5_mobile_rec.onnx");
+        Assert.False(okV5);
+        Assert.Contains("cyrillic_PP-OCRv5_mobile_rec.onnx", errV5);
+
+        var okV6 = ModelIntegrity.Verify(manifest, Path.Combine(_dir, "models"), "", out var errV6,
+            requiredKinds: new[] { ModelIntegrity.KindLiteOnnx },
+            liteRecognizerFile: ModelIntegrity.DefaultRecognizerFile);
+        Assert.True(okV6, errV6);
+    }
+
+    [Fact]
+    public void StructureDetector_SubstitutedByOtherOnnx_Fails()
+    {
+        var entries = WriteBackend(ModelIntegrity.KindStructure, "structure", StructureRequired);
+        var manifest = WriteManifest(entries);
+        // structure detector replaced by a foreign onnx byte stream (e.g. the wrong detector)
+        WriteFile("structure", "PP-DocLayoutV3.onnx", Bytes("foreign-detector-bytes"));
+        var ok = ModelIntegrity.Verify(manifest, "", "", out var error,
+            structureDir: Path.Combine(_dir, "structure"),
+            requiredKinds: new[] { ModelIntegrity.KindStructure });
+        Assert.False(ok);
+        Assert.Contains("hash mismatch", error);
+    }
+
 }

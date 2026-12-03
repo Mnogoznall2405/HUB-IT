@@ -86,7 +86,7 @@ internal static class Program
             _tessdataBest = tessdataBest;
         }
 
-        public void Ensure(string kind)
+        public void Ensure(string kind, string? liteRecognizerFile = null)
         {
             if (_verified.Contains(kind)) return;
             if (_manifest.Length == 0)
@@ -94,7 +94,8 @@ internal static class Program
             if (!ModelIntegrity.Verify(
                     _manifest, _models, _wordlists, out var error,
                     _structureModels, _tessdata, _tessdataBest,
-                    requiredKinds: new[] { kind }))
+                    requiredKinds: new[] { kind },
+                    liteRecognizerFile: liteRecognizerFile))
                 throw new ModelIntegrityException(error);
             _verified.Add(kind);
         }
@@ -119,8 +120,10 @@ internal static class Program
 
     private static LiteOcrEngine CreateVerifiedLiteEngine(WorkerIntegrity integrity, string modelsDir, int threads, int maxSide, string recognizer = "")
     {
-        integrity.Ensure(ModelIntegrity.KindLiteOnnx);
+        // resolve before verifying: the manifest must cover the recognizer that will
+        // actually load — verifying a different recognizer variant leaves the real one unchecked
         var (modelFile, keysFile) = ResolveRecognizer(recognizer);
+        integrity.Ensure(ModelIntegrity.KindLiteOnnx, modelFile);
         // worker-owned wordlist loading happens explicitly after dictionary verification;
         // the library's implicit ../../wordlists fallback must not bypass the manifest
 if (LiteOcrEngine.RespacerInstance == null && _wordlistsPath.Length > 0 && Directory.Exists(_wordlistsPath))

@@ -58,8 +58,35 @@ if ($RegenerateManifest) {
         $cand = Join-Path $modelsOut $f.file
         if (-not (Test-Path $cand)) { $cand = Join-Path $wordlistsOut $f.file }
         if (-not (Test-Path $cand)) {
-            $hit = Get-ChildItem -Path $AssetsDir -Recurse -Filter $f.file -File -ErrorAction SilentlyContinue | Select-Object -First 1
-            if ($hit) { Copy-Item $hit.FullName $modelsOut -Force; $cand = Join-Path $modelsOut $f.file }
+            # kind-aware resolution: identical basenames live in different source dirs
+            # (rus.traineddata in tessdata-fast AND tessdata-best with different bytes).
+            # Resolve inside the kind-matching tree first; never across kind boundaries.
+            $kindDirHint = switch ($f.kind) {
+                'tessdata'    { 'tessdata-fast' }
+                'tessdatabest'{ 'tessdata-best' }
+                'dictionary'  { 'wordlists' }
+                'structure'   { 'structure' }
+                default       { '' }
+            }
+            $searchRoots = @()
+            if ($kindDirHint -ne '') {
+                $hinted = Get-ChildItem -Path $AssetsDir -Recurse -Directory -Filter $kindDirHint -ErrorAction SilentlyContinue | Select-Object -First 1
+                if ($hinted) { $searchRoots += $hinted.FullName }
+            }
+            $searchRoots += $AssetsDir
+            $hit = $null
+            foreach ($srch in $searchRoots) {
+                $hit = Get-ChildItem -Path $srch -Recurse -Filter $f.file -File -ErrorAction SilentlyContinue | Select-Object -First 1
+                if ($hit) { break }
+            }
+            if ($hit) {
+                $destDir = switch ($f.kind) {
+                    'dictionary' { $wordlistsOut }
+                    default      { $modelsOut }
+                }
+                Copy-Item $hit.FullName $destDir -Force
+                $cand = Join-Path $destDir $f.file
+            }
         }
         if (Test-Path $cand) {
             $f.sha256 = Get-Sha256 $cand
@@ -76,8 +103,35 @@ else {
         $cand = Join-Path $modelsOut $f.file
         if (-not (Test-Path $cand)) { $cand = Join-Path $wordlistsOut $f.file }
         if (-not (Test-Path $cand)) {
-            $hit = Get-ChildItem -Path $AssetsDir -Recurse -Filter $f.file -File -ErrorAction SilentlyContinue | Select-Object -First 1
-            if ($hit) { Copy-Item $hit.FullName $modelsOut -Force; $cand = Join-Path $modelsOut $f.file }
+            # kind-aware resolution: identical basenames live in different source dirs
+            # (rus.traineddata in tessdata-fast AND tessdata-best with different bytes).
+            # Resolve inside the kind-matching tree first; never across kind boundaries.
+            $kindDirHint = switch ($f.kind) {
+                'tessdata'    { 'tessdata-fast' }
+                'tessdatabest'{ 'tessdata-best' }
+                'dictionary'  { 'wordlists' }
+                'structure'   { 'structure' }
+                default       { '' }
+            }
+            $searchRoots = @()
+            if ($kindDirHint -ne '') {
+                $hinted = Get-ChildItem -Path $AssetsDir -Recurse -Directory -Filter $kindDirHint -ErrorAction SilentlyContinue | Select-Object -First 1
+                if ($hinted) { $searchRoots += $hinted.FullName }
+            }
+            $searchRoots += $AssetsDir
+            $hit = $null
+            foreach ($srch in $searchRoots) {
+                $hit = Get-ChildItem -Path $srch -Recurse -Filter $f.file -File -ErrorAction SilentlyContinue | Select-Object -First 1
+                if ($hit) { break }
+            }
+            if ($hit) {
+                $destDir = switch ($f.kind) {
+                    'dictionary' { $wordlistsOut }
+                    default      { $modelsOut }
+                }
+                Copy-Item $hit.FullName $destDir -Force
+                $cand = Join-Path $destDir $f.file
+            }
         }
         if (-not (Test-Path $cand)) { $bad += "missing: $($f.file)"; continue }
         $actual = Get-Sha256 $cand
