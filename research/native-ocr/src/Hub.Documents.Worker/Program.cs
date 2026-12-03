@@ -277,7 +277,8 @@ internal static class Program
             // fast caps recognition input harder and skips the dictionary respacer pass;
             // standard uses full resolution + respacer when wordlists are provisioned
             var fastMode = profile == "fast";
-            using var engine = CreateVerifiedLiteEngine(integrity, models, threads: 2, maxSide: fastMode ? 480 : 768, recognizer);
+            var maxSideOverride = int.TryParse(Environment.GetEnvironmentVariable("HUB_OCR_MAXSIDE"), out var mso) ? mso : 0;
+            using var engine = CreateVerifiedLiteEngine(integrity, models, threads: 2, maxSide: maxSideOverride > 0 ? maxSideOverride : (fastMode ? 480 : 768), recognizer);
             return RunImage(imagePath, engine, outPath);
         }
         catch (ModelIntegrityException ex)
@@ -530,6 +531,8 @@ internal static class Program
                 nativeChars = r.NativeChars,
                 nativeValidity = r.NativeValidity,
                 imageCoverage = r.ImageCoverage,
+                detectionFailed = r.DetectionFailed,
+                detectionEscalated = r.DetectionEscalated,
                 orientationDegrees = r.OrientationDegrees,
                 skewDegrees = r.SkewDegrees,
                 pageWidthPt = r.PageWidthPt,
@@ -562,6 +565,7 @@ internal static class Program
         {
             image = Path.GetFileName(imagePath),
             detectionFailed = transform.DetectionFailed,
+            detectionEscalated = transform.DetectionEscalated,
             orientationDegrees = transform.OrientationDegrees,
             skewDegrees = transform.SkewDegrees,
             lines = lines.Select(l => new { l.Text, l.RawText, l.Confidence, l.X, l.Y, l.Width, l.Height }).ToArray(),

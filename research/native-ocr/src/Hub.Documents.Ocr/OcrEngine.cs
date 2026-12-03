@@ -24,7 +24,8 @@ public sealed class OcrLineRecord
 // to inverse-map output coordinates back to the original image space
 public sealed class OcrPageTransform
 {
-    public bool DetectionFailed { get; set; }  // zero rects after retry on an ink-bearing page — explicit failure, not silent success
+    public bool DetectionFailed { get; set; }
+    public bool DetectionEscalated { get; set; }  // fragmentation-escalation cascade rescued this page at 1920 — output is a recovery, quality may differ  // zero rects after retry on an ink-bearing page — explicit failure, not silent success
     public double OrientationDegrees { get; set; }  // RotateFlip winner: 0/90/180/270
     public double SkewDegrees { get; set; }          // deskew angle applied (0 if below threshold)
     public int WidthPx { get; set; }                 // processed image width (post-orientation)
@@ -64,7 +65,7 @@ public sealed class LiteOcrEngine : IDisposable
     // single source of truth for the recognition width cap: targetW and bucketW must
     // never diverge — the pixel copy loop indexes recData by y*bucketW+x with x<targetW,
     // so targetW > bucketW writes out of bounds (the cap-6400 IndexOutOfRange root cause).
-    private const int MaxRecWidth = 2560;
+    private static readonly int MaxRecWidth = int.TryParse(Environment.GetEnvironmentVariable("HUB_OCR_RECWIDTH"), out var rw) && rw >= 640 ? rw : 2560;
 
     private readonly InferenceSession _det;
     private readonly InferenceSession _rec;
@@ -123,8 +124,9 @@ public sealed class LiteOcrEngine : IDisposable
     {
         var bmp = bitmap;
         var transform = new OcrPageTransform();
-        var bestLines = RecognizeCore(bmp, RotateFlipType.RotateNoneFlipNone, out double bestScore, out double skew0, out bool detFail0);
+        var bestLines = RecognizeCore(bmp, RotateFlipType.RotateNoneFlipNone, out double bestScore, out double skew0, out bool detFail0, out bool detEsc0);
         bool bestDetFail = detFail0;
+        bool bestDetEsc = detEsc0;
         transform.SkewDegrees = skew0;
         transform.WidthPx = bmp.Width;
         transform.HeightPx = bmp.Height;
@@ -142,12 +144,12 @@ public sealed class LiteOcrEngine : IDisposable
             // is rare (only low-validity pages), so the latency cost is bounded and rare.
             // GDI+ clone creation must stay sequential regardless — concurrent creation
             // throws "Object is currently in use elsewhere".
-            var probeResults = new List<(List<OcrLineRecord> lines, double score, int rot, double skew, bool detFail)>();
+            var probeResults = new List<(List<OcrLineRecord> lines, double score, int rot, double skew, bool detFail, bool detEsc)>();
             for (int pi = 0; pi < rotations.Length; pi++)
             {
                 using var clone = new Bitmap(bmp);
-                var lines = RecognizeCore(clone, rotations[pi], out double score, out double probeSkew, out bool probeDetFail);
-                probeResults.Add((lines, score, pi, probeSkew, probeDetFail));
+                var lines = RecognizeCore(clone, rotations[pi], out double score, out double probeSkew, out bool probeDetFail, out bool probeDetEsc);
+                probeResults.Add((lines, score, pi, probeSkew, probeDetFail, probeDetEsc));
             }
             // accept rotation only if clearly better — noise-level score differences
             // must not flip straight pages. Deterministic winner: max score probe, since
@@ -168,6 +170,7 @@ public sealed class LiteOcrEngine : IDisposable
             }
         }
         transform.DetectionFailed = bestDetFail;
+        transform.DetectionEscalated = bestDetEsc;
         pageTransform = transform;
         return bestLines;
     }
@@ -299,9 +302,10 @@ public sealed class LiteOcrEngine : IDisposable
         }
     }
 
-    private List<OcrLineRecord> RecognizeCore(Bitmap bmp0, RotateFlipType rotation, out double validity, out double appliedSkew, out bool detectionFailed)
+    private List<OcrLineRecord> RecognizeCore(Bitmap bmp0, RotateFlipType rotation, out double validity, out double appliedSkew, out bool detectionFailed, out bool detectionEscalated)
     {
         detectionFailed = false;
+        detectionEscalated = false;
         // no defensive copy: callers pass either the read-only original (rotation=None —
         // nothing mutates it) or a single-use probe clone (rotation mutates it in place,
         // which is fine because each clone is used exactly once). The previous inner copy
@@ -396,11 +400,15 @@ public sealed class LiteOcrEngine : IDisposable
         if (rects.Count == 0 && InkCoverage(src, srcW, srcH) > 0.005)
             detectionFailed = true;
 
+        // recognition extracted into a local function: the fragmentation-escalation
+        // cascade re-runs it when base-resolution output is corrupt (see below)
+        List<OcrLineRecord> RecognizeRects(List<(float x, float y, float w, float h, float score)> inputRects)
+        {
         var lines = new List<OcrLineRecord>();
 
         // reading order: cluster by vertical center then x
-        rects.Sort((a, b) => a.y.CompareTo(b.y));
-        var ordered = ReadingOrder(rects);
+        inputRects.Sort((a, b) => a.y.CompareTo(b.y));
+        var ordered = ReadingOrder(inputRects);
 
         // --- recognition per crop (parallel: crops are independent, session.Run is thread-safe) ---
         // thread-local grow-only buffers: per-row allocations otherwise churn the LOH
@@ -533,6 +541,46 @@ public sealed class LiteOcrEngine : IDisposable
         },
         _ => { });
         lines.AddRange(linesArr.Where(x => x != null)!);
+        return lines;
+        }
+
+        var lines = RecognizeRects(rects);
+
+        // fragmentation-escalation cascade (P1 detection, validated on resolution sweep):
+        // detection-limited pages produce fragmented garbage at base resolution — few
+        // characters per line (0107: 8, 0111: 5.2, 0100: 5.2 vs corpus p10 = 13.4) — while
+        // detection at 1920 rescues them end-to-end (0107 CER 1.0->0.24, 0096 0.99->0.14,
+        // 0111 0.94->0.26, 0100 0.89->0.21). Trigger: mean chars-per-line < 12, or total
+        // detection failure on an ink-bearing page. Selection is zero-harm by construction:
+        // the escalated output wins only with strictly more recognized characters, and the
+        // base output on triggered pages is corrupt by definition. Cost (2-3x time, peak
+        // RSS up to ~800MB at 1920) is paid only on triggered pages — 5/145 in the corpus,
+        // never on clean documents.
+        int baseChars = lines.Sum(l => (l.Text ?? string.Empty).Length);
+        double charsPerLine = lines.Count > 0 ? (double)baseChars / lines.Count : 0;
+        bool fragmented = lines.Count > 0 && charsPerLine < 12;
+        if ((fragmented || detectionFailed) && _maxSide < 1920
+            && Environment.GetEnvironmentVariable("HUB_OCR_NOESCALATE") != "1")
+        {
+            var hiRects = DetectAndExtractRects(src, srcW, srcH, 1920);
+            if (hiRects.Count > (detectionFailed ? 0 : rects.Count))
+            {
+                var hiLines = RecognizeRects(hiRects);
+                int hiChars = hiLines.Sum(l => (l.Text ?? string.Empty).Length);
+                // decisive-recovery threshold: true fragmentation rescue multiplies
+                // content 6-271x (0107: 16->4336 chars); marginal differences (~1.0x) are
+                // redistribution coin flips — they caused the only scan-variant regressions
+                // in corpus validation while yielding noise-level gains. 1.5x adopts
+                // escalation only when it recovers substantial missing text.
+                if (hiChars > baseChars * 1.5)
+                {
+                    lines = hiLines;
+                    detectionEscalated = true;
+                }
+            }
+        }
+
+        detectionFailed = lines.Count == 0 && InkCoverage(src, srcW, srcH) > 0.005;
         validity = ValidityScore(lines);
         resultLines = lines;
         }

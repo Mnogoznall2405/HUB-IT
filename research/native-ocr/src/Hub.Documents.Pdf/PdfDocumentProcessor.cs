@@ -108,6 +108,8 @@ public sealed class PdfPageResult
     public double NativeValidity { get; set; }
     public double ImageCoverage { get; set; }
     public double OrientationDegrees { get; set; }
+        public bool DetectionFailed { get; set; }
+        public bool DetectionEscalated { get; set; }
     public double SkewDegrees { get; set; }
     public double PageWidthPt { get; set; }
     public double PageHeightPt { get; set; }
@@ -345,6 +347,8 @@ public sealed class PdfDocumentProcessor : IDisposable
             result.RenderDpi = _options.Dpi;
             result.OrientationDegrees = transform.OrientationDegrees;
             result.SkewDegrees = Math.Round(transform.SkewDegrees, 2);
+            result.DetectionFailed = transform.DetectionFailed;
+            result.DetectionEscalated = transform.DetectionEscalated;
 
             double scale = 72.0 / _options.Dpi;
             double imgH = transform.HeightPx;
