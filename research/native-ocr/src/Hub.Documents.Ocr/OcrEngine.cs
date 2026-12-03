@@ -637,9 +637,12 @@ public sealed class LiteOcrEngine : IDisposable
         // Failure evidence is required too: fragmentation, detection failure, or low
         // absolute yield. 0100 (364 chars, cpl 18 looks normal yet most content missing)
         // shows chars-per-line cannot see absent text — yield can.
-        bool degraded = _diagNoise > 0.05 || _diagIllum > 0.05;
+        // trigger v2: failure evidence alone — the degradation requirement was an artifact
+        // of the broken chars-only acceptance (0009/0067 were mislabeled 'false triggers';
+        // direct-1920 probing proved they genuinely benefit: 0.195->0.060, 0.174->0.095).
+        // Over-triggering is bounded-cost zero-harm by the acceptance test below.
         bool lowYield = lines.Count > 0 && baseChars < 700;
-        bool trigger = detectionFailed || (degraded && (fragmented || lowYield));
+        bool trigger = detectionFailed || fragmented || lowYield;
         _diagEscOutcome = "not-triggered";
         _diagBaseRects = rects.Count;
         _diagBaseChars = baseChars;
@@ -664,13 +667,22 @@ public sealed class LiteOcrEngine : IDisposable
                 // redistribution coin flips — they caused the only scan-variant regressions
                 // in corpus validation while yielding noise-level gains. 1.5x adopts
                 // escalation only when it recovers substantial missing text.
-                if (hiChars > baseChars * 1.5)
+                // acceptance v2: chars multiplication alone cannot see quality-improving
+                // redistribution (0009: 686 vs 751 chars yet CER 0.195 vs 0.060). Composite
+                // chars x validity captures both content volume and correctness; the 1.5x
+                // fragmentation rule is kept for the decisive-rescue case it was tuned on.
+                // Validity computed with the same dictionary machinery as the final output.
+                double baseValidity = ValidityScore(lines);
+                double hiValidity = ValidityScore(hiLines);
+                double baseScore = baseChars * baseValidity;
+                double hiScore = hiChars * hiValidity;
+                if (hiChars > baseChars * 1.5 || hiScore > baseScore * 1.05)
                 {
                     lines = hiLines;
                     detectionEscalated = true;
                     _diagEscOutcome = "accepted";
                 }
-                else _diagEscOutcome = "rejected-chars";
+                else _diagEscOutcome = "rejected-score";
             }
         }
 

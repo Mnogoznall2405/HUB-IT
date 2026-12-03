@@ -170,3 +170,64 @@ Harness written (sweep_threads.py), deliberately not run — needs isolated mach
 6. trigger refinement candidates if density-predictor insufficient: 0088-type pages
    (yield 980, noise 0.109) sit at the lowYield boundary — yield threshold may need
    page-area normalization (receipts) once widthPx flows into diagnostics.
+
+
+## P1 density predictor — NEGATIVE RESULT after 3 iterations (proto_density3.py evidence)
+
+Iteration 1 (projection bands, in-engine instrumentation): bands merge into single blobs
+on degraded pages (bandH up to 585 = full page height) — noise passes ink threshold,
+no discrimination. Iteration 2 (run-length char height): direction correct but resolution-
+dependent measurement. Iteration 3 (normalized charh as ‰ of page height, full separation
+test on 12 needsHi vs 19 okLo): **distributions overlap inseparably** — needsHi 2.83-8.49‰,
+okLo 2.83-11.33‰; best threshold T=3‰ catches 8/12 dense at cost of 5/19 false-routes.
+
+Deeper falsification of the premise itself: 0098/0002/0003/0010/0011 have the SMALLEST
+characters (2.83‰) yet single-960 handles them fine — small characters do not inherently
+require 1280. Conversely 0009/0067/0125 regressed despite large characters and low noise.
+The 1280-need is a degradation x density x font-interaction that cheap pre-detection
+features do not separate at acceptable false-routing cost.
+
+Economic ceiling was bounded anyway: predictor could only save the discarded base pass
+(~350ms) on dense pages. Verdict: SHELVED with evidence. The pragmatic architecture is
+strategy D (single-960 + adaptive-1280-when-dense + refined escalation) — under full-matrix
+measurement in exp-strategy-d. Attention shifts to recognition CPU (~1.8-3.2s CPU/page —
+3-5x the detection cost) as the largest remaining cost center.
+
+
+## V3 phase verdicts (matrices exp-strategy-d, int8 probes — all 145/145 or probe-validated)
+
+### Strategy comparison (P1 directive, full 145-page matrices)
+| strategy | macroCER | detection median | verdict |
+|---|---|---|---|
+| A two-pass 768+adapt1280 | 0.1476 | ~1020ms (contended) | baseline |
+| B single-960 + refined esc | **0.1397** | 557ms | **best quality AND cost** |
+| D adaptive-960/1280 + esc | 0.1494 | 1456ms | REJECTED |
+
+D rejected with evidence: adaptive re-detect is a quality coin-flip (better 33, worse 34)
+at 3x detection cost, AND destructively interacts with escalation — the dense re-detect
+consumes the fragmentation evidence the escalation trigger needs (0107/0096 rescues
+REGRESSED in D). Timing caveat: both matrices ran under light machine contention —
+detection-cost figures inflated similarly for both, quality unaffected.
+
+### Escalation acceptance defect — root-caused and fixed (acceptance v2)
+Directive warning confirmed exactly: char-count multiplication is not a quality measure.
+0009 at 1920 produces CER 0.060 vs base 0.195 at nearly EQUAL char counts (751 vs 686) —
+the 1.5x chars rule rejected the far better output. Confidence saturated (0.560 vs 0.562).
+Composite chars x validity separates 6/8 probe pairs, failures confined to near-ties.
+Trigger v2: evidence alone (the degradation gate was an artifact of broken acceptance —
+'false triggers' 0009/0067 genuinely benefit from escalation). Frozen before validation,
+matrix exp-acceptance-v2 RUNNING.
+
+### INT8 dynamic quantization — REJECTED on both axes (probe evidence)
+v6-tiny rec: weights in Constant nodes (170 ops), invisible to quantize_dynamic until
+op_types includes Conv. Result: quality collapse (0093 +0.57 CER, 0107 +0.41, 0040 +0.12)
+AND speed regression (recInfer 1574->3263ms — ORT CPU int8 kernels slower than fp32 on
+this hardware, no VNNI benefit observed). Detector compressed 3.5x in size but the
+pipeline effect is negative everywhere. Static quantization deprioritized: the speed
+evidence suggests no CPU benefit even if quality were preserved. NEGATIVE RESULT.
+
+### MWS FINAL TEST contamination check — CLEAN
+ahash nearest-neighbor distances 28-39/256 bits initially suspect; visual verification of
+closest pairs (mws116/0043, mws043/0045): completely different documents — distances are
+structural coincidences of text-heavy white pages at 16x16 hash resolution. Zero overlap
+with tuning corpus confirmed.

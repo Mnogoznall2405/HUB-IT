@@ -156,11 +156,14 @@ public static class ImagePreprocessing
     public static byte[] BinarizeSauvola(byte[] bgr, int w, int h, int win = 25, double k = 0.2, double r = 128.0)
     {
         int n = w * h;
-        var gray = new double[n];
+        // float[n] halves the dominant transient allocation (70MB -> 35MB at 2500x3500).
+        // Precision: luma in [0,255] — float relative error ~1e-5, far below binarization
+        // decision margins; window accumulation stays double in colSum/colSum2.
+        var gray = new float[n];
         for (int i = 0; i < n; i++)
         {
             int si = i * 3;
-            gray[i] = (bgr[si] * 114 + bgr[si + 1] * 587 + bgr[si + 2] * 299) / 1000.0;
+            gray[i] = (bgr[si] * 114 + bgr[si + 1] * 587 + bgr[si + 2] * 299) / 1000.0f;
         }
         int hw = win / 2;
         var colSum = new double[w];
