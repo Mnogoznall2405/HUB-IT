@@ -100,12 +100,26 @@ internal static class Program
         }
     }
 
-    private static LiteOcrEngine CreateVerifiedLiteEngine(WorkerIntegrity integrity, string modelsDir, int threads, int maxSide)
+    // Explicit recognizer selection (P2): each entry is a first-class model file under its
+    // own name — never a substituted file. PP-OCRv5/v6 cyrillic exports share the exact same
+    // 850-entry charset ordering plus CTC layout (0=blank, 851=space), verified empirically on
+    // the ru-ocr-hard corpus — hence the shared keys file. The decoder contract is identical;
+    // preprocessing (BGR, height 48, aspect-preserving width) is engine-level and shared.
+    private static (string modelFile, string keysFile) ResolveRecognizer(string name) => name switch
+    {
+        "" or "v5" => ("cyrillic_PP-OCRv5_mobile_rec.onnx", "cyrillic_keys.txt"),
+        "v6tiny" => ("PP-OCRv6_tiny_rec_cyrillic.onnx", "cyrillic_keys.txt"),
+        "v6medium" => ("PP-OCRv6_medium_rec_cyrillic.onnx", "cyrillic_keys.txt"),
+        _ => throw new ArgumentException($"unknown --recognizer '{name}' (expected v5|v6tiny|v6medium)"),
+    };
+
+    private static LiteOcrEngine CreateVerifiedLiteEngine(WorkerIntegrity integrity, string modelsDir, int threads, int maxSide, string recognizer = "")
     {
         integrity.Ensure(ModelIntegrity.KindLiteOnnx);
+        var (modelFile, keysFile) = ResolveRecognizer(recognizer);
         // worker-owned wordlist loading happens explicitly after dictionary verification;
         // the library's implicit ../../wordlists fallback must not bypass the manifest
-        return new LiteOcrEngine(modelsDir, threads, maxSide, loadImplicitWordlists: false);
+        return new LiteOcrEngine(modelsDir, threads, maxSide, loadImplicitWordlists: false, modelFile, keysFile);
     }
 
     public static int Main(string[] args)
@@ -190,6 +204,7 @@ internal static class Program
             var profile = GetArg(args, "--profile");
             if (profile.Length == 0) profile = "standard";
             var maxCellRuns = GetInt(args, "--maxcellruns", 200);
+            var recognizer = GetArg(args, "--recognizer");
             var timeoutSec = GetInt(args, "--timeout", 0);
             using var cts = timeoutSec > 0
                 ? new CancellationTokenSource(TimeSpan.FromSeconds(timeoutSec))
@@ -216,7 +231,7 @@ internal static class Program
                     return RunPdfStructured(pdfPath, structureModels, models, tessdata, tessdataBest, outPath,
                         accurate: profile == "accurate", maxCellRuns, dpi, maxPages, pageSelection, integrity, cts.Token);
                 }
-                return RunPdf(pdfPath, models, outPath, dpi, maxPages, pageSelection, integrity, cts.Token);
+                return RunPdf(pdfPath, models, outPath, dpi, maxPages, pageSelection, integrity, cts.Token, recognizer);
             }
 
             // image path profile dispatch. fast/standard: LiteONNX full-page OCR (the V3 pipeline).
@@ -232,7 +247,7 @@ internal static class Program
                 effectiveProfile = "standard";
                 try
                 {
-                    using var probe = CreateVerifiedLiteEngine(integrity, models, threads: 2, maxSide: 480);
+                    using var probe = CreateVerifiedLiteEngine(integrity, models, threads: 2, maxSide: 480, recognizer);
                     var probeLines = probe.Recognize(imagePath, out _);
                     var probeTable = TableExtractor.ExtractTable(probeLines);
                     if (probeTable is { Rows: >= 3, Cols: >= 3 })
@@ -262,7 +277,7 @@ internal static class Program
             // fast caps recognition input harder and skips the dictionary respacer pass;
             // standard uses full resolution + respacer when wordlists are provisioned
             var fastMode = profile == "fast";
-            using var engine = CreateVerifiedLiteEngine(integrity, models, threads: 2, maxSide: fastMode ? 480 : 768);
+            using var engine = CreateVerifiedLiteEngine(integrity, models, threads: 2, maxSide: fastMode ? 480 : 768, recognizer);
             return RunImage(imagePath, engine, outPath);
         }
         catch (ModelIntegrityException ex)
@@ -484,14 +499,14 @@ internal static class Program
         }
     }
 
-    private static int RunPdf(string pdfPath, string modelsDir, string outPath, int dpi, int maxPages, HashSet<int>? pageSelection, WorkerIntegrity integrity, CancellationToken cancellationToken)
+    private static int RunPdf(string pdfPath, string modelsDir, string outPath, int dpi, int maxPages, HashSet<int>? pageSelection, WorkerIntegrity integrity, CancellationToken cancellationToken, string recognizer = "")
     {
         var pdfBytes = File.ReadAllBytes(pdfPath);
         // lazy engine factory: pure electronic-text PDFs never load OCR models —
         // saves ~1-2 s cold start and 200+ MB RSS for the common corporate case.
         // Verification is lazy for the same reason, but is mandatory before the first load.
         using var processor = new PdfDocumentProcessor(
-            () => CreateVerifiedLiteEngine(integrity, modelsDir, threads: 2, maxSide: 768),
+            () => CreateVerifiedLiteEngine(integrity, modelsDir, threads: 2, maxSide: 768, recognizer),
             new PdfPipelineOptions { Dpi = dpi, MaxPages = maxPages, SelectedPages = pageSelection });
         var results = processor.Process(pdfBytes, cancellationToken);
 

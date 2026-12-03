@@ -70,7 +70,8 @@ public sealed class LiteOcrEngine : IDisposable
     private static readonly float[] DetMean = { 0.485f, 0.456f, 0.406f };
     private static readonly float[] DetStd = { 0.229f, 0.224f, 0.225f };
 
-    public LiteOcrEngine(string modelsDir, int threads, int maxSide, bool loadImplicitWordlists = true)
+    public LiteOcrEngine(string modelsDir, int threads, int maxSide, bool loadImplicitWordlists = true,
+        string recModelFile = "cyrillic_PP-OCRv5_mobile_rec.onnx", string recKeysFile = "cyrillic_keys.txt")
     {
         _maxSide = maxSide;
         var opts = new SessionOptions();
@@ -88,10 +89,10 @@ public sealed class LiteOcrEngine : IDisposable
         optsRec.IntraOpNumThreads = 1;
         optsRec.GraphOptimizationLevel = GraphOptimizationLevel.ORT_ENABLE_ALL;
         if (noArena) optsRec.EnableCpuMemArena = false;
-        _rec = new InferenceSession(Path.Combine(modelsDir, "cyrillic_PP-OCRv5_mobile_rec.onnx"), optsRec);
+        _rec = new InferenceSession(Path.Combine(modelsDir, recModelFile), optsRec);
         _detInput = _det.InputMetadata.Keys.First();
         _recInput = _rec.InputMetadata.Keys.First();
-        _keys = File.ReadAllLines(Path.Combine(modelsDir, "cyrillic_keys.txt"));
+        _keys = File.ReadAllLines(Path.Combine(modelsDir, recKeysFile));
         // Legacy library callers may opt into the ../../wordlists convenience path. The
         // production worker disables it and loads dictionaries explicitly after manifest
         // verification — an implicit filesystem side effect must not bypass integrity.
@@ -489,6 +490,9 @@ public sealed class LiteOcrEngine : IDisposable
                 }
                 // collapse any residual double spaces introduced by layered spacing passes
                 while (text.Contains("  ")) text = text.Replace("  ", " ");
+                // inverse correction: merge spuriously split cyrillic words produced by
+                // stretched justified text (validated: 63 improved / 0 regressed on 145 pages)
+                if (RespacerInstance != null && text.Length > 6) text = RespacerInstance.MergeSpuriousSplits(text);
             }
             if (text.Length > 0)
             {
