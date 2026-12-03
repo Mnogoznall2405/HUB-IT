@@ -12,7 +12,7 @@
 
 ## Общие ограничения вывода MCP
 
-Сейчас `mcp.py` сериализует весь `AiToolResult` в `content[0].text` и дублирует его в `structuredContent`. Ограничение `MCP_MAX_MESSAGE_BYTES` относится только к входящему JSON-RPC сообщению; отдельного серверного лимита байт/символов на ответ инструмента нет. До включения крупных чтений нужен один общий предохранитель:
+В исходной версии `mcp.py` сериализовал весь `AiToolResult` в `content[0].text` и дублировал его в `structuredContent`. После аудита pinned OpenCode v2.4.3 duplicate `structuredContent` удалён: canonical machine-readable JSON остаётся одним model-visible text внутри trust envelope, а deterministic per-tool shaping и aggregate batch cap ограничивают ответ. Ограничение `MCP_MAX_MESSAGE_BYTES` относится только к входящему JSON-RPC сообщению. До включения крупных чтений нужен один общий предохранитель:
 
 - `max_output_chars` для text/structured payload (предлагаемо 24–32k chars для list/search, 48–64k для одиночного документа);
 - единые поля `truncated`, `returned_count`, `total`, `next_offset`/`next_cursor`;
