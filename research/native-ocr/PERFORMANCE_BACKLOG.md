@@ -27,6 +27,24 @@ byte-identical OCR output (CER 0.0000 on 10-page validation), ~230ms/page wall s
 peak at 100p dropped 1138->931MB before the GC fix. Residual PNG path: structure-analysis
 verb in worker (lower priority — analyzer consumes PNG bytes by design).
 
+### Escalation cost anatomy — precise measurement (2026-12-03, frozen MWS v24)
+Exact breakdown of the 65%-fires observation (correcting the coarser earlier note):
+- 104/144 pages: no trigger, zero escalation cost — trigger is NOT noisy on normal pages
+- 37/144: trigger fires, 1920 re-detection runs (mean 1462ms per fired page!), outcome
+  REJECTED by acceptance — pure cost without benefit
+- 3/144: trigger fires, accepted
+So 28% of real-world photo pages pay ~1.5s each for escalation that helps only 7.5% of the
+time. On the tuning corpus the same trigger is well-calibrated (15/145 fire, 10 accepted).
+The misfire population is degraded photos — fragmentation/yield evidence tuned on clean
+scans fires where high-res re-detection cannot rescue.
+**Methodological conclusion: legitimate recalibration is currently IMPOSSIBLE** — tuning
+on MWS is forbidden (frozen FINAL TEST), and the tuning corpus contains no degraded-photo
+population (3 rejected pages is not a distribution). The correct next step is a synthetic
+degradation DEV corpus: noise/blur/downscale augmentation of the 145 reference scans with
+known ground truth, then trigger-evidence analysis and threshold validation on it. Concrete,
+scoped, recorded for the next iteration — not started here to avoid timeboxing into a
+half-validated change.
+
 ### Reasoned skips — evaluated and NOT pursued with evidence-based reasoning (2026-12-03)
 - memory-mapped wordlist: binary dict loads in 25ms total and lazily (electronic PDFs never
   load it — verified: engine factory is lazy, respacer lives inside engine construction).
