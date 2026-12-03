@@ -210,6 +210,37 @@ public sealed class PdfDocumentProcessor : IDisposable
         }
     }
 
+    // SKBitmap (PDFtoImage renders BGRA8888) -> GDI+ Format32bppArgb: identical byte
+    // order, so rows copy verbatim. Handles stride mismatch; no per-pixel conversion.
+    private static System.Drawing.Bitmap CopyToGdiBitmap(SkiaSharp.SKBitmap src)
+    {
+        if (src.ColorType != SkiaSharp.SKColorType.Bgra8888)
+            throw new InvalidOperationException($"unexpected SKBitmap color type {src.ColorType} — the copy path assumes BGRA8888 to match Format32bppArgb byte order");
+        int w = src.Width, h = src.Height;
+        var dst = new System.Drawing.Bitmap(w, h, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+        var rect = new System.Drawing.Rectangle(0, 0, w, h);
+        var data = dst.LockBits(rect, System.Drawing.Imaging.ImageLockMode.WriteOnly, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+        try
+        {
+            IntPtr srcPtr = src.GetPixels();
+            int srcStride = src.RowBytes;
+            int dstStride = data.Stride;
+            int rowBytes = w * 4;
+            unsafe
+            {
+                for (int y = 0; y < h; y++)
+                {
+                    Buffer.MemoryCopy((byte*)srcPtr + y * srcStride, (byte*)data.Scan0 + y * dstStride, rowBytes, rowBytes);
+                }
+            }
+        }
+        finally
+        {
+            dst.UnlockBits(data);
+        }
+        return dst;
+    }
+
     private PdfPageResult ProcessPageIsolated(UglyToad.PdfPig.Content.Page page, byte[] pdfBytes, string tmpDir)
     {
         try
@@ -348,12 +379,14 @@ public sealed class PdfDocumentProcessor : IDisposable
             // in-memory rendering: no temp PNG on disk — the render is piped through a
             // MemoryStream straight into the bitmap decoder. confidential document pixels
             // never touch the filesystem; temp-dir machinery stays as a safety net only.
-            using var renderBuffer = new MemoryStream();
-            Conversion.SavePng(renderBuffer, pdfBytes, page.Number - 1, options: new RenderOptions { Dpi = _options.Dpi });
-            renderBuffer.Position = 0;
+            // direct-bitmap rendering (P4): PDFium pixels copy straight into the GDI+
+            // bitmap — no PNG encode/decode roundtrip. The PNG path spent codec CPU on
+            // ~35MB of pixels per page plus two codec copies purely as a serialization
+            // format between two in-memory bitmaps of identical byte order (BGRA).
             List<Hub.Documents.Ocr.OcrLineRecord> ocrLines;
             OcrPageTransform transform;
-            using (var pageBitmap = new System.Drawing.Bitmap(renderBuffer))
+            using (var skBitmap = Conversion.ToImage(pdfBytes, page.Number - 1, options: new RenderOptions { Dpi = _options.Dpi }))
+            using (var pageBitmap = CopyToGdiBitmap(skBitmap))
             {
                 ocrLines = GetEngine().RecognizeBitmap(pageBitmap, out transform);
             }

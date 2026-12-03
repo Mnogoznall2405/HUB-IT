@@ -3,6 +3,7 @@
     <TargetFramework>net8.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
     <Description>PDF document processing pipeline: per-page text-layer/OCR decision matrix, rendering, coordinate mapping. Offline, no network.</Description>
   </PropertyGroup>
