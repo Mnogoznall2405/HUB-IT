@@ -561,6 +561,7 @@ internal static class Program
         var payload = JsonSerializer.Serialize(new
         {
             image = Path.GetFileName(imagePath),
+            detectionFailed = transform.DetectionFailed,
             orientationDegrees = transform.OrientationDegrees,
             skewDegrees = transform.SkewDegrees,
             lines = lines.Select(l => new { l.Text, l.RawText, l.Confidence, l.X, l.Y, l.Width, l.Height }).ToArray(),

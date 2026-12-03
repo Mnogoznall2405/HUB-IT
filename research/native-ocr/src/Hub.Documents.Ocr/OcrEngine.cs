@@ -24,6 +24,7 @@ public sealed class OcrLineRecord
 // to inverse-map output coordinates back to the original image space
 public sealed class OcrPageTransform
 {
+    public bool DetectionFailed { get; set; }  // zero rects after retry on an ink-bearing page — explicit failure, not silent success
     public double OrientationDegrees { get; set; }  // RotateFlip winner: 0/90/180/270
     public double SkewDegrees { get; set; }          // deskew angle applied (0 if below threshold)
     public int WidthPx { get; set; }                 // processed image width (post-orientation)
@@ -60,6 +61,11 @@ public sealed class OcrPageTransform
 public sealed class LiteOcrEngine : IDisposable
 {
     public static WordRespacer? RespacerInstance;
+    // single source of truth for the recognition width cap: targetW and bucketW must
+    // never diverge — the pixel copy loop indexes recData by y*bucketW+x with x<targetW,
+    // so targetW > bucketW writes out of bounds (the cap-6400 IndexOutOfRange root cause).
+    private const int MaxRecWidth = 2560;
+
     private readonly InferenceSession _det;
     private readonly InferenceSession _rec;
     private readonly string[] _keys;
@@ -117,7 +123,8 @@ public sealed class LiteOcrEngine : IDisposable
     {
         var bmp = bitmap;
         var transform = new OcrPageTransform();
-        var bestLines = RecognizeCore(bmp, RotateFlipType.RotateNoneFlipNone, out double bestScore, out double skew0);
+        var bestLines = RecognizeCore(bmp, RotateFlipType.RotateNoneFlipNone, out double bestScore, out double skew0, out bool detFail0);
+        bool bestDetFail = detFail0;
         transform.SkewDegrees = skew0;
         transform.WidthPx = bmp.Width;
         transform.HeightPx = bmp.Height;
@@ -135,12 +142,12 @@ public sealed class LiteOcrEngine : IDisposable
             // is rare (only low-validity pages), so the latency cost is bounded and rare.
             // GDI+ clone creation must stay sequential regardless — concurrent creation
             // throws "Object is currently in use elsewhere".
-            var probeResults = new List<(List<OcrLineRecord> lines, double score, int rot, double skew)>();
+            var probeResults = new List<(List<OcrLineRecord> lines, double score, int rot, double skew, bool detFail)>();
             for (int pi = 0; pi < rotations.Length; pi++)
             {
                 using var clone = new Bitmap(bmp);
-                var lines = RecognizeCore(clone, rotations[pi], out double score, out double probeSkew);
-                probeResults.Add((lines, score, pi, probeSkew));
+                var lines = RecognizeCore(clone, rotations[pi], out double score, out double probeSkew, out bool probeDetFail);
+                probeResults.Add((lines, score, pi, probeSkew, probeDetFail));
             }
             // accept rotation only if clearly better — noise-level score differences
             // must not flip straight pages. Deterministic winner: max score probe, since
@@ -151,7 +158,7 @@ public sealed class LiteOcrEngine : IDisposable
             var bestProbe = probeResults.OrderByDescending(p => p.score).ThenBy(p => p.rot).FirstOrDefault();
             if (bestProbe.lines != null && bestProbe.score > bestScore + 0.15)
             {
-                bestScore = bestProbe.score; bestLines = bestProbe.lines;
+                bestScore = bestProbe.score; bestLines = bestProbe.lines; bestDetFail = bestProbe.detFail;
                 transform.OrientationDegrees = bestProbe.rot switch { 0 => 90, 1 => 180, _ => 270 };
                 transform.SkewDegrees = bestProbe.skew;
                 // rotated clones swap dimensions for 90/270 — computed, not read:
@@ -160,6 +167,7 @@ public sealed class LiteOcrEngine : IDisposable
                 transform.HeightPx = bestProbe.rot == 1 ? bmp.Height : bmp.Width;
             }
         }
+        transform.DetectionFailed = bestDetFail;
         pageTransform = transform;
         return bestLines;
     }
@@ -291,8 +299,9 @@ public sealed class LiteOcrEngine : IDisposable
         }
     }
 
-    private List<OcrLineRecord> RecognizeCore(Bitmap bmp0, RotateFlipType rotation, out double validity, out double appliedSkew)
+    private List<OcrLineRecord> RecognizeCore(Bitmap bmp0, RotateFlipType rotation, out double validity, out double appliedSkew, out bool detectionFailed)
     {
+        detectionFailed = false;
         // no defensive copy: callers pass either the read-only original (rotation=None —
         // nothing mutates it) or a single-use probe clone (rotation mutates it in place,
         // which is fine because each clone is used exactly once). The previous inner copy
@@ -340,6 +349,10 @@ public sealed class LiteOcrEngine : IDisposable
         // Re-detect once at higher resolution; a genuinely blank page fails cheaply.
         if (rects.Count == 0 && _maxSide < 960 && InkCoverage(src, srcW, srcH) > 0.005)
             rects = DetectAndExtractRects(src, srcW, srcH, 960);
+        // no silent success: if detection still yields nothing on an ink-bearing page,
+        // the empty output must carry an explicit failure signal downstream
+        if (rects.Count == 0 && InkCoverage(src, srcW, srcH) > 0.005)
+            detectionFailed = true;
 
         var lines = new List<OcrLineRecord>();
 
@@ -366,14 +379,14 @@ public sealed class LiteOcrEngine : IDisposable
             cw = Math.Min(cw, srcW - cx); ch = Math.Min(ch, srcH - cy);
             var crop = CropBgr(src, srcW, srcH, cx, cy, cw, ch, buf.EnsureCrop(cw * ch * 3));
             int targetH = 48;
-            int targetW = Math.Clamp((int)Math.Ceiling(cw * (targetH / (double)ch)), 16, 2560);
+            int targetW = Math.Clamp((int)Math.Ceiling(cw * (targetH / (double)ch)), 16, MaxRecWidth);
             // Width cap 2560 not 1280: dense full-width lines have aspect 30-45, and clamping
             // to 1280 squashed them 1.3-1.7x horizontally, measurably corrupting recognition
             // (PP-OCRv6-tiny degrades already at mild squash; v5 survives moderate but not hard).
             // Bucket widths to multiples of 64 (white-padded): unbounded width diversity
             // makes the onnxruntime native arena retain memory for every distinct shape
             // (~+20 MB/page, 2.6 GB over 100 pages). With ~20 shapes arena blocks get reused.
-            int bucketW = Math.Min(((targetW + 63) / 64) * 64, 2560);
+            int bucketW = Math.Min(((targetW + 63) / 64) * 64, MaxRecWidth);
             var resizedCrop = ResizeBilinear(crop, cw, ch, targetW, targetH, buf.EnsureResized(targetW * targetH * 3));
 
             int recLen = 3 * targetH * bucketW;
@@ -399,40 +412,10 @@ public sealed class LiteOcrEngine : IDisposable
             // zero-copy decode — ToArray() duplicates up to 0.5 MB per row into LOH churn
             var logits = ((DenseTensor<float>)outTensor).Buffer.Span;
             int T = od[1], C = od[2];
-            var sb = new StringBuilder();
-            int prev = -1;
-            double scoreSum = 0; int scoreCnt = 0;
-            var emitSteps = new List<int>();
-            for (int t = 0; t < T; t++)
-            {
-                int best = 0; float bestV = float.MinValue;
-                for (int c = 0; c < C; c++)
-                {
-                    float v = logits[t * C + c];
-                    if (v > bestV) { bestV = v; best = c; }
-                }
-                if (best != 0 && best != prev)
-                {
-                    // space token: cyrillic PP-OCRv5/v6 recognition exports emit space at
-                    // index keys.Length+1 (empirically validated on both model families).
-                    // Before this fix the decoder silently dropped it and the pipeline
-                    // compensated with timestep/geometry heuristics — the dominant
-                    // word-gluing defect on real documents.
-                    if (best == _keys.Length + 1)
-                    {
-                        sb.Append(' ');
-                        emitSteps.Add(t);
-                    }
-                    else if (best - 1 < _keys.Length)
-                    {
-                        sb.Append(_keys[best - 1]);
-                        emitSteps.Add(t);
-                        scoreSum += bestV; scoreCnt++;
-                    }
-                }
-                prev = best;
-            }
-            var text = sb.ToString();
+            var dec = CtcDecoder.Decode(logits, T, C, _keys);
+            var text = dec.Text;
+            var emitSteps = dec.EmitSteps;
+            double scoreSum = dec.MeanCharScore * dec.CharCount; int scoreCnt = dec.CharCount;
             // timestep spacing: gaps between consecutive CTC emission steps scale with
             // character pitch; a word space appears as a gap well above the median pitch.
             if (emitSteps.Count > 4)
