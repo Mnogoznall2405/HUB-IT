@@ -645,3 +645,22 @@ profile on the largest-shape pages (MemProbe stage telemetry).
 Caveat: measurement is post-GC trough; per-page GC masks sustained managed retention
 that lazy collection would expose — GC-strategy interaction matters (never-mode was
 1003MB). Managed slope within first 11 pages is pool warmup, saturated.
+
+
+## P4 CEILING GC MATRIX — negative result, per-page default re-validated (ladder50)
+
+page: 528MB/167.5s/100x gc; never: 749MB/169.4s; ceiling300: 640MB/173.8s/11x;
+ceiling500: 633MB/175.1s/0x. Ceiling semantics cannot bound memory: the check runs
+between pages while peaks are INTRA-page transients — transient passes the ceiling
+regardless. Post-page private rarely exceeds 300-500MB so ceilings barely trigger,
+yet uncollected inter-page garbage inflates subsequent transient peaks (+105-112MB
+vs per-page). Per-page GC value is precisely trimming garbage before the next
+transient — current default is correct for 4-8GB targets. HONEST CAVEAT: wall times
+this matrix are noise-contaminated (parallel corpus generation) — wall deltas within
+~5% are not significant; peak comparisons are unaffected.
+GCMODE=ceiling<N> remains available as an experiment knob, not a candidate default.
+
+## P8 longscan status
+scan250/scan500 diverse corpora generated within cap (31MB/26MB; pool 145 unique
+images — pymupdf dedupes repeats, diversity capped at 145; quality 60/45 jpeg).
+Measurement running detached — results land in longscan-results.jsonl.

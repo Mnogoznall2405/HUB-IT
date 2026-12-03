@@ -560,10 +560,17 @@ if (LiteOcrEngine.RespacerInstance == null && _wordlistsPath.Length > 0 && Direc
         if (gcMode == "never") gcPerPage = false;
         int gcEveryN = gcMode.StartsWith("n") && int.TryParse(gcMode.Substring(1), out int parsedN) ? Math.Max(1, parsedN) : 0;
         bool gcAdaptive = gcMode == "adaptive";
+        // absolute ceiling: GCMODE=ceiling400 collects only when private bytes exceed 400MB —
+        // memory-budget semantics (P4): hold the budget, skip redundant collections below it
+        long gcCeilingBytes = 0;
+        if (gcMode.StartsWith("ceiling") && long.TryParse(gcMode.Substring(7), out var ceilMb) && ceilMb > 0)
+            gcCeilingBytes = ceilMb * 1024L * 1024;
         long gcLastHeap = 0, gcTotalMs = 0; int gcCollections = 0;
         bool ShouldCollect(int pagesDone)
         {
             if (!gcPerPage) return false;
+            if (gcCeilingBytes > 0)
+                return System.Diagnostics.Process.GetCurrentProcess().PrivateMemorySize64 > gcCeilingBytes;
             if (gcEveryN > 0) return pagesDone % gcEveryN == 0;
             if (gcAdaptive)
             {
