@@ -577,3 +577,53 @@ re-warming after decommit — pages re-fault, caches go cold. Tradeoff: +12% wal
 -25% peak. On 4-8GB office PCs memory pressure dominates background-batch wall:
 per-page GC stays default. adaptive-at-64MB triggers too rarely to bound memory
 (933MB ~= never) — would need absolute-ceiling trigger; recorded, not adopted.
+
+
+## P1 LOCALIZATION — controlled-shape probe (MemoryShapeProbe, ORT 1.24.4 direct)
+
+Probe warms sessions with controlled sequences of unique input shapes, measuring
+private bytes after each. VERIFIED facts:
+- detector: +2-7MB per UNIQUE canvas shape, ~linear in shape count (arena already off)
+- recognizer: ~0MB per shape (24 width-shapes = 5MB total) — width bucketing works
+- re-running seen shapes: flat (per-shape cache semantics confirmed)
+- EnableMemoryPattern=OFF: det shape-warming collapses ~150MB -> 16MB per 24 shapes
+- CORRECTION of prior negative result: arena was OFF in all historical measurements
+  (default), so arenaoff matrix row tested nothing — invalid by construction.
+  The shape-retention owner is memory-pattern caching, NOT the arena.
+End-to-end confirmation matrix (arena x pattern on doc100) in progress.
+
+
+## P1 REFINED — diversity ladder verdicts (pattern OFF, 100 pages, K distinct images)
+
+K1=225MB, K5=223MB, K10=493MB, K25=502MB, K50=528MB, K100=625MB.
+Jump at K5->K10 (+270MB for +5 distinct images, input byte[] only +4MB — ruled out).
+Saturation K25-K50. Decisive eliminations:
+- detector shape count is NOT the driver: doc100 has only 2-3 unique det canvases
+  (87% 960x672) yet grows to 600-750MB. Probe-level det shape cost is real but
+  production detector shapes are too uniform to explain growth.
+- input pdf byte[] too small to explain (max 71MB of the 250-400MB diverse delta).
+- recognition width shapes: probe shows ~0MB/width at random widths — BUT per-width
+  cost scales with width SIZE (width-2560 activations are 40x width-64); real diverse
+  docs populate the full 40-bucket width ladder at 64-step.
+- residual mechanism consistent with native heap fragmentation AND/OR per-width-shape
+  pattern/plan retention — the bucket matrix (geom width buckets x pattern on/off)
+  discriminates: if geom+patternON is flat, per-shape retention dominates;
+  if patternOFF stays high regardless of bucketing, fragmentation dominates.
+
+
+## P2 BUCKET MATRIX — negative result (ladder50 saturated diversity)
+
+patternON+step64: 642MB/125.6s; patternON+geom-widths: 638MB/143.2s;
+patternOFF+geom: 526MB/197.8s. Geometric width bucketing does NOT reduce retention —
+recognizer width-shape count eliminated as the driver (joins detector-shape-count and
+input-byte[] on the ruled-out list). Escalation ruled out (0 escalations in all ladder runs).
+REMAINING suspect per memsplit instrumentation: native heap fragmentation from
+size-diverse activation churn vs managed LOH retention of diverse-size bitmap arrays
+(full-res scans vary per image: 2480x3508x3=26MB class). Ownership split in progress.
+
+## P7 FindSpaceGaps — dead branch REMOVED
+threshold stayed int.MaxValue forever (the median*2.2 assignment never existed) —
+gaps always empty, insertion unreachable. Removal is behavior-identical BY CONSTRUCTION
+(not just measurement). The intended median-outlier heuristic recorded as a separate
+quality experiment candidate — implementing it would CHANGE behavior (out of removal scope).
+168/168 tests green after removal.

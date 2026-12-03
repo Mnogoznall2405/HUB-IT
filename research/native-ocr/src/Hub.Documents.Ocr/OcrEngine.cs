@@ -107,12 +107,19 @@ public sealed class LiteOcrEngine : IDisposable
         // OCR_ENABLE_ARENA=1 opts into speed at 2x memory cost
         bool noArena = Environment.GetEnvironmentVariable("OCR_ENABLE_ARENA") != "1";
         if (noArena) opts.EnableCpuMemArena = false;
+        // memory-pattern caching retains per-shape activation blocks forever (measured:
+        // ~2-7MB per unique detector canvas shape, ~150MB per 24 shapes — the dominant
+        // shape-diverse memory growth). Default OFF; HUB_OCR_MEMPATTERN=1 re-enables
+        // for speed comparison. Recognizer shapes are already width-bucketed (cheap).
+        bool memPattern = Environment.GetEnvironmentVariable("HUB_OCR_MEMPATTERN") == "1";
+        if (!memPattern) opts.EnableMemoryPattern = false;
         _det = new InferenceSession(Path.Combine(modelsDir, "PP-OCRv5_mobile_det.onnx"), opts);
         // recognition runs in parallel across crops; intra-op threads would oversubscribe
         var optsRec = new SessionOptions();
         optsRec.IntraOpNumThreads = 1;
         optsRec.GraphOptimizationLevel = GraphOptimizationLevel.ORT_ENABLE_ALL;
         if (noArena) optsRec.EnableCpuMemArena = false;
+        if (!memPattern) optsRec.EnableMemoryPattern = false;
         _rec = new InferenceSession(Path.Combine(modelsDir, recModelFile), optsRec);
         _detInput = _det.InputMetadata.Keys.First();
         _recInput = _rec.InputMetadata.Keys.First();
@@ -494,7 +501,7 @@ public sealed class LiteOcrEngine : IDisposable
             // Bucket widths to multiples of 64 (white-padded): unbounded width diversity
             // makes the onnxruntime native arena retain memory for every distinct shape
             // (~+20 MB/page, 2.6 GB over 100 pages). With ~20 shapes arena blocks get reused.
-            int bucketW = Math.Min(((targetW + 63) / 64) * 64, MaxRecWidth);
+            int bucketW = RecBucketWidth(targetW);
             var resizedCrop = ResizeBilinear(crop, cw, ch, targetW, targetH, buf.EnsureResized(targetW * targetH * 3));
 
             int recLen = 3 * targetH * bucketW;
@@ -565,24 +572,6 @@ public sealed class LiteOcrEngine : IDisposable
             if (RespacerInstance != null && text.Length > 6) text = RespacerInstance.RespaceLine(text);
             if (text.Length > 2)
             {
-                // space recovery: cyrillic dict has no space char; detect wide blank
-                // column gaps in the crop and insert spaces proportionally
-                var gaps = FindSpaceGaps(resizedCrop, targetW, targetH);
-                if (gaps.Count > 0)
-                {
-                    var withSpaces = new StringBuilder(text);
-                    int inserted = 0;
-                    foreach (var gx in gaps)
-                    {
-                        int pos = Math.Clamp((int)Math.Round(gx / (double)targetW * text.Length), 1, text.Length - 1);
-                        pos += inserted;
-                        // never duplicate a space the model or timestep heuristic already emitted
-                        bool alreadySpaced = pos < withSpaces.Length && withSpaces[pos] == ' '
-                            || pos > 0 && pos <= withSpaces.Length && withSpaces[pos - 1] == ' ';
-                        if (pos <= withSpaces.Length && !alreadySpaced) { withSpaces.Insert(pos, ' '); inserted++; }
-                    }
-                    text = withSpaces.ToString();
-                }
                 // collapse any residual double spaces introduced by layered spacing passes
                 while (text.Contains("  ")) text = text.Replace("  ", " ");
                 // inverse correction: merge spuriously split cyrillic words produced by
@@ -725,6 +714,24 @@ public sealed class LiteOcrEngine : IDisposable
         public float[] EnsureRecData(int n) { if (_recData.Length < n) _recData = new float[n]; return _recData; }
     }
 
+    // recognizer width bucketing (P2): per-shape memory-pattern retention scales with
+    // width (width-2560 activations are 40x width-64). 64-step allows ~40 distinct shapes;
+    // geometric ladder caps diversity at 9 regardless of document. Padding is white/no-op
+    // for CTC — only the padding amount changes, never glyph geometry.
+    private static readonly int[] GeomBuckets = { 128, 256, 384, 512, 768, 1024, 1536, 2048, 2560 };
+    private static int RecBucketWidth(int targetW)
+    {
+        string mode = (Environment.GetEnvironmentVariable("HUB_OCR_RECBUCKET") ?? "64").Trim().ToLowerInvariant();
+        if (mode == "geom")
+        {
+            foreach (var b in GeomBuckets)
+                if (targetW <= b) return b;
+            return MaxRecWidth;
+        }
+        int step = int.TryParse(mode, out var s) && s >= 32 ? s : 64;
+        return Math.Min(((targetW + step - 1) / step) * step, MaxRecWidth);
+    }
+
     private static readonly System.Collections.Generic.Dictionary<char,char> Homoglyphs = new()
     {
         ['А']='A',['В']='B',['Е']='E',['К']='K',['М']='M',['Н']='H',['О']='O',['Р']='P',['С']='C',['Т']='T',['Х']='X',['а']='a',['е']='e',['о']='o',['р']='p',['с']='c',['х']='x',['у']='y',['Ф']='F'
@@ -774,48 +781,6 @@ public sealed class LiteOcrEngine : IDisposable
 
     private static readonly System.Collections.Generic.HashSet<char> HomoglyphUpperSet = new()
         { 'А','В','Е','К','М','Н','О','Р','С','Т','Х', 'Ф'};
-    private static List<int> FindSpaceGaps(byte[] img, int w, int h)
-    {
-        // columns with no dark pixels; a run wider than ~0.22*h is a word gap
-        var ink = new bool[w];
-        for (int x = 0; x < w; x++)
-        {
-            for (int y = 0; y < h; y++)
-            {
-                int i = (y * w + x) * 3;
-                if (img[i] + img[i + 1] + img[i + 2] < 640) { ink[x] = true; break; }
-            }
-        }
-        // measure blank runs strictly inside the inked region
-        int firstInk = 0, lastInk = w - 1;
-        while (firstInk < w && !ink[firstInk]) firstInk++;
-        while (lastInk > firstInk && !ink[lastInk]) lastInk--;
-        var runs = new List<int>();
-        var centers = new List<(int start, int len)>();
-        int runStart = -1;
-        for (int x = firstInk; x <= lastInk + 1; x++)
-        {
-            bool has = x <= lastInk && ink[x];
-            if (!has && runStart < 0) runStart = x;
-            if (has && runStart >= 0)
-            {
-                int len = x - runStart;
-                runs.Add(len);
-                centers.Add((runStart, len));
-                runStart = -1;
-            }
-        }
-        var gaps = new List<int>();
-        if (runs.Count < 3) return gaps;
-        // adaptive threshold: word gaps are outliers above the dominant small-run
-        // population (inter-letter). median*2.2 clamped; invariant to font size.
-        var sorted = runs.OrderBy(v => v).ToList();
-        int median = sorted[sorted.Count / 2];
-        int threshold = int.MaxValue;
-        foreach (var c in centers)
-            if (c.len >= threshold) gaps.Add(c.start + c.len / 2);
-        return gaps;
-    }
     private static List<(float x, float y, float w, float h, float score)> MergeLineBoxes(List<(float x, float y, float w, float h, float score)> rects)
     {
         var byLine = rects.OrderBy(r => r.y).ToList();
