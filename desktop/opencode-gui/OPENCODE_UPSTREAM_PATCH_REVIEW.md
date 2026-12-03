@@ -18,6 +18,7 @@
 | 0008 trace-new-session-lifecycle | **REMOVE-OTHER** | диагностика, но скомпилирована в каждый build |
 | 0009 trace-tab-promotion | **REMOVE-OTHER** | диагностика, но скомпилирована в каждый build |
 | 0010 resolve-embedded-model-without-config | **REMOVE-BY-MEDIATION** | минимальная projection `/api/config` достаточна |
+| 0011 user-scoped-client-persistence | **KEEP** | scoped draft IndexedDB и согласованные removals через `platform.storage` для canonical per-user client state |
 
 Итог: оставить **0001, 0002, 0003, 0005**; удалить **0004, 0006, 0007, 0008, 0009, 0010**
 после реализации mediation и end-to-end регрессии.
@@ -47,10 +48,10 @@ skill/shell/form — `data:[]`; mcp/resource — `{resources:[],templates:[]}`.
 
 ## Критические caveats для KEEP-патчей
 
-1. **0001**: `removePersisted()` (storage.ts:513-519) остался desktop-only — writes идут в
-   platform.storage, removals в localStorageView. Несогласованность.
-2. **hub-entry.tsx overlay bug**: `storage: () => hubMemoryStorage` игнорирует namespace —
-   разные логические namespace'ы коллидируют в одном backing object. Нужен per-namespace cache.
+1. **0001/0011**: историческая несогласованность `removePersisted()` закрыта patch 0011 —
+   removals используют тот же `platform.storage`, что и writes.
+2. **hub-storage overlay**: исторический namespace collision закрыт per-namespace memory/scoped factories;
+   canonical WebView2 дополнительно изолирует stock `localStorage` по `hubUserKey` до evaluation module chunks.
 3. **0007 removal**: dispose-логика — если create завершается до disposal, машина не шлёт
    attempt.abort; патч расширяет окно orphan-empty-session.
 4. **0008/0009**: удаление патчей НЕ убирает весь трейсинг — `hub-bridge.ts` независимо зовёт
@@ -65,7 +66,7 @@ skill/shell/form — `data:[]`; mcp/resource — `{resources:[],templates:[]}`.
 4. Удалить 0007, проверить submit/promotion/rollback в существующем workspace.
 5. Удалить 0004/0006 после того как все mediated-каталоги возвращают 200.
 6. Удалить 0008/0009 из production, gate'ить весь tracing.
-7. Исправить namespace bug в hub-storage и inconsistency removePersisted.
+7. ~~Исправить namespace bug в hub-storage и inconsistency removePersisted~~ — выполнено вместе с user-scoped canonical persistence.
 
 ## Upgrade-risk ranking
 

@@ -1,6 +1,6 @@
 # OpenCode GUI prototype (OC2)
 
-Это встраиваемый прототип оригинального SolidJS GUI OpenCode в HUB-IT. Архитектура — вариант C: React-страница HUB открывает статически собранный GUI в изолированном `<iframe sandbox="allow-scripts">` без `allow-same-origin`.
+Это встраиваемый прототип оригинального SolidJS GUI OpenCode в HUB-IT. Архитектура — вариант C: React-страница HUB открывает статически собранный GUI в изолированном sandboxed iframe. В WebView2 используется canonical isolated origin `https://hub-opencode.local/opencode-gui/`; browser fallback остаётся opaque-origin embedding без `allow-same-origin`.
 
 ## Сборка
 
@@ -45,17 +45,21 @@ Lockdown — UX hardening, а не security boundary: enforcing capabilities п�
 
 ## Хранение и sandbox
 
-Iframe намеренно создаёт opaque origin. Поэтому browser `localStorage` и IndexedDB недоступны или могут бросать `SecurityError`.
+Есть два разных embedding mode:
 
-Прототип использует только memory storage:
+- **WebView2/canonical:** React открывает `https://hub-opencode.local/opencode-gui/` со stable `hubUserKey=u<hubUserId>` в query. `public/hub-storage-preload.js` — classic render-blocking script, который strict-validates scope и подменяет `localStorage` до evaluation любых module-split upstream chunks. При валидном scope direct stock keys физически живут как `u<id>.<key>`, а `platform.storage` — как `u<id>.<storageName/default>:<key>`; IndexedDB draft store создаётся как `opencode-drafts-u<id>`. malformed/missing/unsafe scope — memory-only без draft database и без fallback в unscoped canonical profile. Если isolated storage нельзя установить, embed fails closed.
+- **browser fallback:** прежний opaque-origin iframe без `allow-same-origin`; browser `localStorage`/IndexedDB недоступны или бросают `SecurityError`, поэтому client state остаётся memory-only и не сохраняется между reload.
 
-- `hub-storage.ts` создаёт in-memory `Storage` и best-effort подменяет недоступный `localStorage` до выполнения upstream modules;
-- `hub-entry.tsx` передаёт тот же storage как `platform.storage` и не создаёт browser IndexedDB draft store;
+Связанные patches/overlay:
+
+- `hub-storage.ts` создаёт memory/scoped `Storage` factories и использует state, опубликованный preload script;
+- `hub-entry.tsx` передаёт namespaced `platform.storage` только на canonical origin и создаёт scoped IndexedDB draft store только при валидном `hubUserKey`;
 - patch `0001-use-platform-storage-on-web.patch` разрешает web platform использовать optional `platform.storage`; поведение upstream без custom `platform.storage` не меняется;
+- patch `0011-user-scoped-client-persistence.patch` позволяет `createBrowserDraftStore` принять database name и убирает `removePersisted` через тот же `platform.storage`, что writes;
 - patch `0002-tolerate-opaque-origin-storage.patch` делает upstream чтения `localStorage` и запись locale cookie exception-safe: в opaque-origin Chromium даже `typeof localStorage` бросает `SecurityError`, а `document.cookie` недоступен для записи;
 - patch `0003-tolerate-opaque-origin-web-locks.patch` отключает Web Locks coordinator для opaque origin: API существует, но Chromium отклоняет каждый `navigator.locks.request` в таком sandbox.
 
-Ничто не сохраняется между перезагрузками iframe. Это осознанное ограничение этапа: initial memory storage, без backend persistence.
+Legacy unscoped canonical keys/databases не мигрируются: до per-user scope их владельца нельзя надёжно определить.
 
 ## Service worker и загрузка assets
 
@@ -75,21 +79,21 @@ React host находится в `WEB-itinvent/frontend/src/pages/AiAgent.jsx`:
 - route `/ai-agent`, lazy loader, fullscreen `hubBare` layout;
 - permission gate `chat.ai.sandbox` (на текущей role matrix это admin-only experimental permission);
 - menu item «AI-агент OpenCode» с той же permission;
-- iframe строго `sandbox="allow-scripts"`, без `allow-same-origin`, без popups/downloads/forms;
-- обычный режим — `hubTransport=bridge` с per-load `hubBridgeToken`; видимая плашка показывает состояние bridge, а не mock;
-- полностью mock backend разрешён только при явном `hubTransport=mock` и должен быть видимо помечен как test/mock mode.
+- WebView2 iframe использует canonical origin и `sandbox="allow-scripts allow-downloads allow-same-origin"`; browser fallback остаётся `sandbox="allow-scripts allow-downloads"` без `allow-same-origin`;
+- iframe query содержит per-load `hubBridgeToken`; canonical WebView2 URL дополнительно содержит stable `hubUserKey=u<hubUserId>` без volatile session generation;
+- in-frame mock backend и `hubTransport` удалены; видимая плашка показывает состояние реального bridge.
 
 ## Frame bridge protocol v1
 
 Протокол состоит из двух разных границ. React host является единственной доверенной точкой перевода между ними; native envelope не содержит отдельного frame-token credential, а native authority не раскрывается в iframe.
 
-### Opaque iframe ↔ React host
+### Sandboxed iframe ↔ React host
 
-React host создаёт токен ровно из 16 байт через `crypto.getRandomValues` (32 lowercase hex chars) на каждый iframe instance и передаёт его только в query этого instance: `hubTransport=bridge&hubBridgeToken=<token>`. Любое сообщение opaque iframe проверяется по точному `event.source === iframe.contentWindow`, версии `1`, точному token и закрытой схеме; поля сверх схемы отбрасываются вместе с сообщением. Token ротируется при reload iframe и смене пользователя. Перед созданием replacement binding старый controller один раз отправляет native `opencode.revoke`.
+React host создаёт токен ровно из 16 байт через `crypto.getRandomValues` (32 lowercase hex chars) на каждый iframe instance и передаёт его только в query этого instance как `hubBridgeToken=<token>`. Любое сообщение iframe проверяется по точному `event.source === iframe.contentWindow`, версии `1`, точному token и закрытой схеме; поля сверх схемы отбрасываются вместе с сообщением. Token ротируется при reload iframe и смене пользователя. Перед созданием replacement binding старый controller один раз отправляет native `opencode.revoke`.
 
 Сообщения iframe → React:
 
-- `opencode.hello`: `{version,type,token,transport}`, где `transport` — `bridge` или явный `mock`;
+- `opencode.hello`: `{version,type,token,transport}`, где единственный допустимый `transport` — `bridge`;
 - `opencode.request`: `{version,type,token,requestId,method,url,path,headers,bodyBase64}`;
 - `opencode.abort`: `{version,type,token,requestId}`.
 
@@ -123,7 +127,7 @@ Bridge собирает chunks в настоящий `Response` с `ReadableStre
 
 - Это UI embedding и narrow transport milestone, а не production agent: document context, real OpenCode runtime authorization model и backend proxy зависят от отдельной host/Pipe Broker интеграции.
 - Employee lockdown в GUI — UX hardening поверх policy enforcements host/pipe broker; он не заменяет server-side mediation провайдеров и моделей. Runtime QA lockdown-сценариев (direct URLs, shell-mode ввод, model chip, command palette, server dialogs) ещё не выполнялся в живом WebView2.
-- После reload iframe все sessions и transcript исчезают.
+- Lifetime server-side sessions/transcript принадлежит isolated runtime/host broker; reload iframe всегда пересоздаёт frame bridge token, но не является сам по себе механизмом wipe runtime data.
 - Статический bundle всё ещё содержит часть unused upstream assets/chunks. Они не должны загружаться без соответствующих actions, но увеличивают generated output. Bundle optimization — отдельная задача.
-- Настройки и routing внутри GUI работают только на memory state.
+- Browser fallback хранит настройки/routing только в memory; canonical WebView2 сохраняет клиентские settings/routing/drafts per HUB user без миграции legacy unscoped state.
 - C# WebView2 host adapter к Pipe Broker реализуется отдельно; до его готовности bridge mode обязан оставаться явно unavailable и не переходить на mock.

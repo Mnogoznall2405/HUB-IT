@@ -69,6 +69,12 @@
                         "appliesTo":  "packages/session-ui/src/components/markdown-worker.ts",
                         "sha256":  "4CC428DB1280D131C5FCE3346B67BF1D3B57D867A25A80526498CDF308A3504C",
                         "sizeBytes":  1155
+                    },
+                    {
+                        "path":  "upstream-patches/v2.4.2/0011-user-scoped-client-persistence.patch",
+                        "appliesTo":  "packages/app/src/runtime/persistence/drafts.ts, packages/app/src/runtime/persistence/storage.ts",
+                        "sha256":  "0BDB990A2899FF87E2BA2E47A64CAF513B028D2617254865038AD47E281DFCC5",
+                        "sizeBytes":  1352
                     }
                 ],
     "packageOverlay":  "upstream-package/v2.4.2",
