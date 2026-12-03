@@ -41,10 +41,10 @@ Evidence-based backlog. Every entry: hypothesis → evidence → change → verd
 ### A. Cold start ~1.65s/146MB per worker invocation — TOP COST CENTER
 Facts: worker spawned per-invocation (WorkersPerSession=2 in broker), per-image jobs pay full cost. Breakdown needed: .NET runtime spawn / SHA256 verification / ONNX session creation / wordlist load / integrity chain. Ideas: ORT-format precompiled models (skip graph optimization at load), lazy wordlist, session reuse within document (already), investigate worker reuse across invocations WITHOUT weakening isolation. NOT STARTED — needs instrumentation of Program.cs stages.
 
-### B. Two-pass detection structure — exp-single960 RUNNING
-If single-960 ≈ adaptive quality: collapse to one pass. Additional finding from noadapt verdict: adaptive wins concentrate in print_defects/distortions, losses in clean scan/originals — candidate rule: re-detect only on degradation signals. Needs gate-correlation analysis.
+### B. Two-pass detection structure — single960 VERDICT: promising, blocked on escalation trigger
+exp-single960 145/145: macroCER 0.1491 vs two-pass 0.1476 — quality parity EXCEPT escalation-rescued pages (0100: 0.21 vs 0.87, 0107: 0.15 vs 0.55). Mechanism: escalation trigger (chars-per-line < 12) was tuned on base-768 fragmentation; at single-960 detection geometry changes (0107: 261 lines no-trigger; 0100: 20 lines no-trigger) so rescue never fires. NEXT STEP DESIGN: single-pass 960 + coverage/quality-based escalation trigger (not fragmentation) — potentially ~700ms/page universal saving. NOT implemented: needs matrix iteration budget.
 
-### C. Rotation buffer reuse — IMPLEMENTED, awaiting validation
+### C. Rotation buffer reuse — COMMITTED 8b85635d7, 160/160 green
 binSrc rotates into dead original srcPooled backing: peak 4→3 full-page buffers, eliminates 32MiB rent + LOH churn per rotated page. Zero-copy cost. Tests running.
 
 ### D. Recognition inference 50ms CPU/line
@@ -66,6 +66,18 @@ Harness written (sweep_threads.py), deliberately not run — needs isolated mach
 - Pool Return array clearing removal — security-adjacent (data remanence), measured cost small (~10-20ms/page), not worth risk surface
 - Tesseract best / structure model lazy-load — verified already lazy (electronic PDF skips OCR entirely)
 - Rust/C++ rewrite — forbidden without proven advantage; no evidence C# is bottleneck vs ONNX inference/GDI+
+
+## Commits this phase
+- d740b45a1: stage timing instrumentation + readpixels copy elimination (neutral perf, honest negative)
+- 8b85635d7: rotation buffer reuse (peak 128->96MiB rotated pages)
+- cf9eab209: wordlist single-pass load (correctness green; perf delta pending publish)
+
+## Cold-start breakdown (measured, tiny-image differential)
+- floor total: 1.65s / 146MB per worker invocation
+- ONNX engine init ~0.8s, ~45MB (differential: electronic-pdf 0.83s vs image 1.65s)
+- wordlist load: 0.55s measured via no-wordlists differential — cf9eab209 attacks it
+- corrupt-input costs SAME as full OCR (1.63s): image path constructs engine eagerly BEFORE input validation — cheap fix candidate: validate input first
+- model files total only 76MB — SHA256 hashing NOT the bottleneck (~100ms est)
 
 ## Methodology gates
 - quality gate: full 145-corpus matrix, +improved/−regressed byte-level diff, macroCER
