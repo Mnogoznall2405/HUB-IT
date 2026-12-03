@@ -215,8 +215,23 @@ Directive warning confirmed exactly: char-count multiplication is not a quality 
 the 1.5x chars rule rejected the far better output. Confidence saturated (0.560 vs 0.562).
 Composite chars x validity separates 6/8 probe pairs, failures confined to near-ties.
 Trigger v2: evidence alone (the degradation gate was an artifact of broken acceptance —
-'false triggers' 0009/0067 genuinely benefit from escalation). Frozen before validation,
-matrix exp-acceptance-v2 RUNNING.
+'false triggers' 0009/0067 genuinely benefit from escalation).
+
+### ACCEPTANCE-V2 VALIDATED — BEST RESULT OF THE PROGRAM (145/145 matrix, 2026-12-03)
+- macroCER **0.1372** vs refined-v1 0.1397 vs twopass 0.1476. **Zero regressions** vs v1
+  (better on 4, worse on 0). All 5 rescue pages preserved exactly (0100 0.214, 0107 0.148,
+  0096 0.079, 0111 0.255, 0106 0.253). Trigger rate 9% (13/145: 10 accepted, 3
+  rejected-score); detection cost median 564ms — no meaningful cost increase.
+- Cluster partial rescue: 0093 0.423->0.286, 0125 0.506->0.348 — composite acceptance
+  correctly preferred 1920 output there.
+- **Honest limit: dense-clean cluster unsaved.** 0088/0092/0116/0009/0022/0067 unchanged
+  because these pages NEVER TRIGGER escalation: at 960 dense scans produce normal-looking
+  output — chars present, lines unfragmented, yield normal. The defect is wrong-text-
+  not-missing-text, invisible to evidence signals. Forced-1920 probes prove better output
+  exists (0009 0.061 vs 0.195) but no cheap pre-detection signal separates them (density
+  negative results above). Fixing this requires paying 1280/1920 detection cost on pages
+  that look fine — the exact universal cost strategy comparison rejected. Open problem,
+  requires a quality-estimation signal we do not yet have.
 
 ### INT8 dynamic quantization — REJECTED on both axes (probe evidence)
 v6-tiny rec: weights in Constant nodes (170 ops), invisible to quantize_dynamic until
