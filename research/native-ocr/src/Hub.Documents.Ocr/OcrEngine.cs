@@ -163,6 +163,27 @@ public sealed class LiteOcrEngine : IDisposable
         return bestLines;
     }
 
+    // ink coverage: fraction of dark pixels, sampled every 4th px in both dims.
+    // Distinguishes genuinely blank pages (<0.5% typical) from detection failures
+    // on content-bearing pages (noisy print_defects measured ~3.9%).
+    private static double InkCoverage(byte[] src, int w, int h)
+    {
+        long dark = 0, total = 0;
+        for (int y = 0; y < h; y += 4)
+        {
+            int row = y * w;
+            for (int x = 0; x < w; x += 4)
+            {
+                int si = (row + x) * 3;
+                // BGR byte order; integer luminance approximation
+                int lum = (src[si] * 29 + src[si + 1] * 150 + src[si + 2] * 77) >> 8;
+                if (lum < 100) dark++;
+                total++;
+            }
+        }
+        return total == 0 ? 0 : (double)dark / total;
+    }
+
     private static double ValidityScore(List<OcrLineRecord> lines)
     {
         if (RespacerInstance == null) return 1.0;
@@ -311,6 +332,13 @@ public sealed class LiteOcrEngine : IDisposable
             if (lineCount >= 25 && _maxSide < 1280 && Environment.GetEnvironmentVariable("HUB_OCR_NOADAPT") != "1")
                 rects = DetectAndExtractRects(src, srcW, srcH, 1280);
         }
+
+        // empty-detection fallback (real-world defect, ru-ocr-benchmark-hard print_defects):
+        // zero rects on an ink-bearing page is a detection failure, not a blank page —
+        // fast profile at maxSide 480 silently lost entire pages while 768 detected fine.
+        // Re-detect once at higher resolution; a genuinely blank page fails cheaply.
+        if (rects.Count == 0 && _maxSide < 960 && InkCoverage(src, srcW, srcH) > 0.005)
+            rects = DetectAndExtractRects(src, srcW, srcH, 960);
 
         var lines = new List<OcrLineRecord>();
 
