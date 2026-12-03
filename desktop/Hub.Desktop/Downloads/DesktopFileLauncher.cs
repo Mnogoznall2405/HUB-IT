@@ -96,7 +96,9 @@ public sealed class DesktopFileLauncher
         }
     }
 
-    public DesktopFileActionResult TryOpen(string? path)
+    public DesktopFileActionResult TryOpen(string? path) => TryOpen(path, preserveZone: false);
+
+    internal DesktopFileActionResult TryOpen(string? path, bool preserveZone)
     {
         if (!TryGetSafeExistingPath(path, requireSupportedExtension: true, requirePrintableExtension: false, out var normalizedPath))
         {
@@ -107,7 +109,7 @@ public sealed class DesktopFileLauncher
         // internet MOTW makes Excel/Word reject legacy .xls/.doc files as
         // "corrupted" (Office File Validation + Protected View). Photos keep
         // their MOTW so the Windows security prompt stays in place.
-        if (IsDocumentFileName(normalizedPath))
+        if (!preserveZone && IsDocumentFileName(normalizedPath))
         {
             RemoveMarkOfTheWeb(normalizedPath);
         }

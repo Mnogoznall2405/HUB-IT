@@ -1,5 +1,6 @@
 using System.IO.Pipelines;
 using System.Text;
+using System.Text.Json;
 using ClosedXML.Excel;
 using Hub.AgentTools.Documents;
 using Hub.AgentTools.Workspace;
@@ -88,6 +89,17 @@ public sealed class HubDocumentToolsMcpTests
             var createText = Assert.IsType<TextContentBlock>(createResult.Content[0]).Text;
             Assert.Contains("output/mcp-report.xlsx", createText);
             Assert.True(File.Exists(Path.Combine(fixture.RootPath, "output", "mcp-report.xlsx")));
+
+            // The OpenCode GUI derives its download card from this durable text representation.
+            using var serialized = JsonDocument.Parse(createText);
+            Assert.Equal("file", serialized.RootElement.GetProperty("download").GetProperty("type").GetString());
+
+            var download = createResult.StructuredContent!.Value.GetProperty("download");
+            Assert.Equal("file", download.GetProperty("type").GetString());
+            Assert.Equal("mcp-report.xlsx", download.GetProperty("name").GetString());
+            Assert.Equal("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", download.GetProperty("mime").GetString());
+            Assert.Equal("https://hub-opencode.local/api/hub-documents/download?name=mcp-report.xlsx", download.GetProperty("uri").GetString());
+            Assert.True(download.GetProperty("sizeBytes").GetInt64() > 0);
         }
         finally
         {

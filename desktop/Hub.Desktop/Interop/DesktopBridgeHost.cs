@@ -19,6 +19,16 @@ namespace Hub.Desktop.Interop;
 public sealed class DesktopBridgeHost : IDisposable
 {
     private static readonly TimeSpan OpenCodeDisposeWait = TimeSpan.FromSeconds(2);
+
+    internal static bool IsOpenCodeInstanceMessage(DesktopInboundMessageType type) =>
+        type is DesktopInboundMessageType.OpenCodeOpen
+            or DesktopInboundMessageType.OpenCodeBind
+            or DesktopInboundMessageType.OpenCodeClose
+            or DesktopInboundMessageType.OpenCodeRevoke
+            or DesktopInboundMessageType.OpenCodeApiRequest
+            or DesktopInboundMessageType.OpenCodeCancel
+            or DesktopInboundMessageType.OpenCodeGrant;
+
     private readonly CoreWebView2 _core;
     private readonly IDesktopNotificationService _notifications;
     private readonly NavigationPolicy _navigationPolicy;
@@ -503,12 +513,7 @@ public sealed class DesktopBridgeHost : IDisposable
             return;
         }
 
-        if (message.Type is DesktopInboundMessageType.OpenCodeOpen
-            or DesktopInboundMessageType.OpenCodeBind
-            or DesktopInboundMessageType.OpenCodeClose
-            or DesktopInboundMessageType.OpenCodeRevoke
-            or DesktopInboundMessageType.OpenCodeApiRequest
-            or DesktopInboundMessageType.OpenCodeCancel)
+        if (IsOpenCodeInstanceMessage(message.Type))
         {
             if (!_bridgeReady)
             {

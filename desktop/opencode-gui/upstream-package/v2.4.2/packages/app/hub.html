@@ -13,6 +13,8 @@
          html[data-hub-assistant="employee"] so it inertly ships in every build. -->
     <link rel="stylesheet" href="%BASE_URL%hub-assistant.css" />
     <meta name="theme-color" content="#fafafa" />
+    <!-- Classic, render-blocking by design: canonical storage isolation must exist before module chunks evaluate. -->
+    <script src="%BASE_URL%hub-storage-preload.js"></script>
   </head>
   <body
     class="antialiased overscroll-none font-(family-name:--font-family-text) text-[13px] font-[440] overflow-hidden bg-v2-background-bg-deep"

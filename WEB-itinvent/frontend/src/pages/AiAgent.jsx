@@ -10,6 +10,7 @@ import {
 } from '../lib/opencodeFrameBridge';
 
 const OPENCODE_GUI_URL = '/opencode-gui/';
+const OPENCODE_GUI_CANONICAL_URL = 'https://hub-opencode.local/opencode-gui/';
 
 const userIdentityKey = (user) => {
   const id = user?.id;
@@ -215,8 +216,16 @@ function AiAgentFrameSession({ userBinding }) {
     if (!frameSession.token) return null;
     const params = new URLSearchParams();
     params.set('hubBridgeToken', frameSession.token);
-    return `${OPENCODE_GUI_URL}?${params.toString()}`;
-  }, [frameSession.token]);
+    // In the WebView2 host the GUI runs on its canonical isolated origin so stock client
+    // persistence works without exposing portal storage; the portal path is the browser fallback.
+    const base = hostAvailable ? OPENCODE_GUI_CANONICAL_URL : OPENCODE_GUI_URL;
+    if (hostAvailable && Number.isSafeInteger(userBinding?.hubUserId) && userBinding.hubUserId > 0) {
+      // Client persistence is scoped only by the stable HUB user id. Session generation intentionally
+      // stays out of this key so drafts/tabs survive a normal re-login of the same user.
+      params.set('hubUserKey', `u${userBinding.hubUserId}`);
+    }
+    return `${base}?${params.toString()}`;
+  }, [frameSession.token, hostAvailable, userBinding]);
 
   const effectiveBridgeStatus = hostAvailable ? bridgeStatus : 'unavailable';
   const presentation = bridgeErrorPresentation(effectiveBridgeStatus, Boolean(frameSession.token), bridgeStatusDetail, hostAvailable);
@@ -229,7 +238,7 @@ function AiAgentFrameSession({ userBinding }) {
           ref={iframeRef}
           title="HUB Assistant"
           src={frameSrc}
-          sandbox="allow-scripts allow-downloads"
+          sandbox={hostAvailable ? 'allow-scripts allow-downloads allow-same-origin' : 'allow-scripts allow-downloads'}
           referrerPolicy="no-referrer"
           onLoad={handleFrameLoad}
           style={{ display: 'block', width: '100%', height: '100%', border: 0 }}

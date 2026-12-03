@@ -1348,6 +1348,7 @@ public partial class MainWindow : Window, IDesktopHubWindow, IDesktopGlobalActio
         core.Settings.IsBuiltInErrorPageEnabled = false;
         core.Settings.IsStatusBarEnabled = false;
         core.Settings.IsWebMessageEnabled = true;
+        OpenCodeGuiVirtualHost.Attach(core);
 
 #if DEBUG
         core.Settings.AreDevToolsEnabled = true;
@@ -1839,6 +1840,7 @@ public partial class MainWindow : Window, IDesktopHubWindow, IDesktopGlobalActio
             new DefaultOpenCodeBrokerSessionFactory(new OpenCodeBrokerRuntimeOptions
             {
                 PersistentDataRoot = OpenCodePersistentStorage.ResolveDataRoot(developmentEnabled),
+                AllowDocumentExport = new RegistryDesktopPolicyProvider().AllowsAssistantDocumentExport,
             }),
             new StructuredOpenCodeUserBindingIssuer(),
             Environment.UserName);

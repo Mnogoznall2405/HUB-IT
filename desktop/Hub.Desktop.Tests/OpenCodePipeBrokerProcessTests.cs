@@ -10,6 +10,7 @@ using Xunit;
 
 namespace Hub.Desktop.Tests;
 
+[Collection("OpenCodeRealShim")]
 public sealed partial class OpenCodePipeBrokerProcessTests
 {
     [Theory]

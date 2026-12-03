@@ -1,7 +1,11 @@
 using System.Security.Cryptography;
 using System.Text.Json;
+using Xunit;
 
 namespace Hub.Desktop.Tests;
+
+[CollectionDefinition("OpenCodeRealShim")]
+public sealed class OpenCodeRealShimCollectionDefinition;
 
 internal sealed record OpenCodeShimArtifactSet(
     string RuntimeRoot,

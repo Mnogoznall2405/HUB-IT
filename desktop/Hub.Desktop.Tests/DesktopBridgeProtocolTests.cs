@@ -917,4 +917,12 @@ public sealed class DesktopBridgeProtocolTests
         const string invalid = "{\"type\":\"opencode.grant\",\"version\":1,\"requestId\":\"grant_0123456789abcdef0123456789abcdef\",\"instanceId\":\"0123456789abcdef0123456789abcdef\",\"grant\":\"Bearer secret\",\"expiresAt\":\"2099-01-01T00:00:00Z\"}";
         Assert.False(DesktopBridgeProtocol.TryParseInbound(invalid, out _));
     }
+
+    [Fact]
+    public void OpenCodeGrantIsRoutedToTheInstanceCoordinator()
+    {
+        Assert.True(DesktopBridgeHost.IsOpenCodeInstanceMessage(DesktopInboundMessageType.OpenCodeGrant));
+        Assert.True(DesktopBridgeHost.IsOpenCodeInstanceMessage(DesktopInboundMessageType.OpenCodeApiRequest));
+        Assert.False(DesktopBridgeHost.IsOpenCodeInstanceMessage(DesktopInboundMessageType.Ready));
+    }
 }
