@@ -27,6 +27,40 @@ byte-identical OCR output (CER 0.0000 on 10-page validation), ~230ms/page wall s
 peak at 100p dropped 1138->931MB before the GC fix. Residual PNG path: structure-analysis
 verb in worker (lower priority — analyzer consumes PNG bytes by design).
 
+### P8 independent audit — verification outcomes (2026-12-03)
+Independent read-only audit (subagent) found 8 candidate cost centers. Verification results:
+
+**NEGATIVE RESULT — parallel ONNX session init: ~26ms delta, noise-level.** Measured properly
+(baseline p50 1276ms vs parallel 1208ms vs serial-on-same-binary 1234ms, 6 reps each):
+ORT internally serializes session creation. Reverted — complexity without benefit. The 1.2s
+cold start is dominated by process spawn + .NET runtime/JIT + integrity chain + serial
+session creation, none of which parallelizes; R2R previously rejected with evidence.
+Cold start is IRREDUCIBLE below ~1.2s within the current isolation model.
+
+**Verified but marginal (measurement cost approaches the win) — documented, not implemented:**
+- PDF-path pixel copies (GDI+ intermediate + 32->24bpp conversion): bounded by memory
+  bandwidth analysis at ~10-50ms/page against 1170ms/page total (2-4%); audit confidence
+  in the ms magnitude was itself medium. Byte-order-sensitive refactor risk exceeds the
+  confirmed benefit. Revisit only if detection/recognition costs drop enough to change ratios.
+- Detection input normalization LUT + parallel resize: ~20-30ms/pass estimated (2% of
+  detection wall), bit-exact but small.
+- Sauvola outBuf pooling: gated to rare trigger pages; transient already enumerated.
+- Skew estimation grid: ~20-70ms/page estimate, unconfirmed; alternatives unmeasured.
+- PDFium document reopen per page: unknown magnitude, harness exists (ToImages single-session
+  comparison) — cheap future experiment, low confidence of significance.
+
+**BUG found (quality, not perf) — OWNER DECISION REQUIRED:** FindSpaceGaps in OcrEngine.cs
+computes `median` but `threshold` stays int.MaxValue — the space-restoration heuristic NEVER
+fires. Either dead feature (remove) or lost assignment `median * 2.2` (enable + full quality
+validation). Enabling changes quality behavior — outside performance-only mandate.
+
+**Diminishing-returns verdict:** after this program's optimizations, remaining CONFIRMED
+significant centers are: (1) irreducible model inference compute (INT8/batching rejected
+with evidence, threading at measured optimum), (2) escalation miscalibration on degraded
+photos — fix requires the synthetic-degradation DEV corpus infrastructure (scoped, not
+started to avoid a half-validated change), (3) cold start floor within the isolation
+invariant. Everything else is single-digit-percent unconfirmed hypotheses.
+
 ### P1 DEFINITIVE strategy verdict — full matrices, no cherry-picking (2026-12-03)
 All 145/145 pages, kit-validated configurations, macroCER + detection cost:
 - A two-pass (legacy):  0.1476
