@@ -1246,12 +1246,54 @@ def test_cancellation_tombstone_prevents_late_registration(mcp_runtime) -> None:
     claims, _user = assistant_mcp._authenticate_grant_user(f"Bearer {grant}")
     key = assistant_mcp._mcp_cancel_key(claims, "late-cancel")
     try:
-        assistant_mcp._handle_mcp_cancelled_notification(claims, {"requestId": "late-cancel"})
+        import asyncio
+
+        asyncio.run(assistant_mcp._handle_mcp_cancelled_notification(claims, {"requestId": "late-cancel"}))
         _key, event = assistant_mcp._register_mcp_cancel_scope(claims, "late-cancel")
         assert event.is_set()
     finally:
         assistant_mcp._MCP_CANCEL_TOMBSTONES.pop(key, None)
         assistant_mcp._MCP_CANCEL_ACTIVE.pop(key, None)
+        assistant_mcp._MCP_CANCEL_COMPLETED.pop(key, None)
+
+
+def test_shared_cancellation_store_reaches_new_execution_event(mcp_runtime) -> None:
+    grant = _grant(mcp_runtime)
+    claims, _user = assistant_mcp._authenticate_grant_user(f"Bearer {grant}")
+    key = assistant_mcp._mcp_cancel_key(claims, "shared-cancel")
+    shared_key = assistant_mcp._mcp_cancel_shared_key(key)
+    import asyncio
+
+    asyncio.run(assistant_mcp._write_shared_cancellation(shared_key))
+    try:
+        _key, event = assistant_mcp._register_mcp_cancel_scope(claims, "shared-cancel")
+        assert event.is_set()
+    finally:
+        assistant_mcp._MCP_CANCEL_ACTIVE.pop(key, None)
+        assistant_mcp._MCP_CANCEL_TOMBSTONES.pop(key, None)
+        assistant_mcp._MCP_CANCEL_COMPLETED.pop(key, None)
+        asyncio.run(assistant_mcp._delete_shared_cancellation(shared_key))
+
+
+async def test_disconnect_watcher_sets_cooperative_cancellation_event() -> None:
+    import asyncio
+
+    class _DisconnectedRequest:
+        async def is_disconnected(self) -> bool:
+            return True
+
+    event = threading.Event()
+    await asyncio.wait_for(assistant_mcp._watch_request_disconnect(_DisconnectedRequest(), event), timeout=1)
+    assert event.is_set()
+
+
+async def test_grant_revocation_watcher_sets_cooperative_cancellation_event(monkeypatch) -> None:
+    import asyncio
+
+    monkeypatch.setattr(assistant_mcp.auth_runtime_store_service, "is_jti_revoked", lambda _jti: True)
+    event = threading.Event()
+    await asyncio.wait_for(assistant_mcp._watch_grant_revocation("jti-1", event), timeout=1)
+    assert event.is_set()
 
 
 def test_batch_deadline_is_propagated_to_registry_wait_and_context(mcp_runtime, monkeypatch) -> None:

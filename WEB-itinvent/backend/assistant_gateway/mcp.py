@@ -63,6 +63,7 @@ from backend.ai_chat.tools.context import (
 from backend.ai_chat.tools.registry import ai_tool_registry
 from backend.api.deps import ensure_admin_ip_allowed
 from backend.models.auth import User
+from backend.services.auth_runtime_store_service import auth_runtime_store_service
 from backend.utils.rate_limit_guard import enforce_rate_limit
 from backend.utils.request_network import build_request_network_context
 
@@ -91,7 +92,11 @@ _MCP_USER_ACTIVE_CALLS: dict[int, int] = {}
 _MCP_CANCEL_LOCK = threading.Lock()
 _MCP_CANCEL_ACTIVE: dict[tuple[int, str, str], threading.Event] = {}
 _MCP_CANCEL_TOMBSTONES: dict[tuple[int, str, str], float] = {}
+_MCP_CANCEL_COMPLETED: dict[tuple[int, str, str], float] = {}
 MCP_CANCEL_TOMBSTONE_TTL_SEC = 30.0
+MCP_CANCEL_SHARED_NAMESPACE = "assistant-mcp-cancel"
+MCP_CANCEL_SHARED_POLL_SEC = 0.5
+MCP_CANCEL_NOTIFICATIONS_PER_MINUTE = 120
 MCP_CANCEL_TRACKING_MAX_ENTRIES = 1024
 # Symmetric with the inbound message budget. The aggregate is measured over the
 # serialized MCP CallToolResult objects in one HTTP request, before they can be
@@ -717,24 +722,113 @@ def _mcp_cancel_key(claims, request_id: Any) -> tuple[int, str, str]:
     return (int(claims.user_id), grant_key, normalized_id)
 
 
+def _mcp_cancel_shared_key(key: tuple[int, str, str]) -> str:
+    raw = "\0".join(str(part) for part in key)
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def _read_shared_cancellation(shared_key: str) -> bool:
+    try:
+        return bool(auth_runtime_store_service.get_text(MCP_CANCEL_SHARED_NAMESPACE, shared_key))
+    except Exception:
+        logger.warning("assistant_mcp_cancel_read_failed", exc_info=True)
+        return False
+
+
+async def _write_shared_cancellation(shared_key: str) -> None:
+    try:
+        await run_in_threadpool(
+            auth_runtime_store_service.set_text,
+            MCP_CANCEL_SHARED_NAMESPACE,
+            shared_key,
+            "1",
+            int(MCP_CANCEL_TOMBSTONE_TTL_SEC),
+        )
+    except Exception:
+        logger.warning("assistant_mcp_cancel_write_failed", exc_info=True)
+
+
+async def _delete_shared_cancellation(shared_key: str) -> None:
+    try:
+        await run_in_threadpool(auth_runtime_store_service.delete, MCP_CANCEL_SHARED_NAMESPACE, shared_key)
+    except Exception:
+        logger.warning("assistant_mcp_cancel_delete_failed", exc_info=True)
+
+
+def _schedule_shared_cancellation_task(coro) -> None:
+    """Best-effort shared cancellation propagation without blocking the event loop."""
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        # Unit tests may exercise the synchronous helpers directly.
+        asyncio.run(coro)
+        return
+    task = loop.create_task(coro)
+    # Keep a strong reference until completion; Python only weakly references tasks.
+    _MCP_SHARED_CANCEL_TASKS.add(task)
+    task.add_done_callback(_MCP_SHARED_CANCEL_TASKS.discard)
+
+
+class _SharedCancellationEvent(threading.Event):
+    """Local cancellation event with cheap polling of the shared auth runtime store.
+
+    MCP cancellation notifications can be routed to a different server worker
+    than the worker executing the tool. Polling is deliberately throttled; it
+    is a cooperative hint, never a claim that a non-cooperative driver call has
+    already stopped.
+    """
+
+    def __init__(self, shared_key: str) -> None:
+        super().__init__()
+        self._shared_key = shared_key
+        self._next_shared_check = 0.0
+
+    def is_set_local(self) -> bool:
+        return super().is_set()
+
+    def is_set(self) -> bool:
+        if super().is_set():
+            return True
+        now = time.monotonic()
+        if now >= self._next_shared_check:
+            self._next_shared_check = now + MCP_CANCEL_SHARED_POLL_SEC
+            if _read_shared_cancellation(self._shared_key):
+                self.set()
+        return super().is_set()
+
+
+_MCP_SHARED_CANCEL_TASKS: set[asyncio.Task] = set()
+
+
 def _prune_mcp_cancel_tracking(now: float | None = None) -> None:
     now = time.monotonic() if now is None else now
     expired = [key for key, expires_at in _MCP_CANCEL_TOMBSTONES.items() if expires_at <= now]
     for key in expired:
         _MCP_CANCEL_TOMBSTONES.pop(key, None)
-    if len(_MCP_CANCEL_ACTIVE) + len(_MCP_CANCEL_TOMBSTONES) <= MCP_CANCEL_TRACKING_MAX_ENTRIES:
+    expired_completed = [key for key, expires_at in _MCP_CANCEL_COMPLETED.items() if expires_at <= now]
+    for key in expired_completed:
+        _MCP_CANCEL_COMPLETED.pop(key, None)
+    if len(_MCP_CANCEL_ACTIVE) + len(_MCP_CANCEL_TOMBSTONES) + len(_MCP_CANCEL_COMPLETED) <= MCP_CANCEL_TRACKING_MAX_ENTRIES:
         return
     # Cancellation state is small but security-relevant enough to bound. Drop
-    # oldest tombstones first; active executions are never discarded silently.
-    for key, _expires_at in sorted(_MCP_CANCEL_TOMBSTONES.items(), key=lambda item: item[1])[
-        : max(0, len(_MCP_CANCEL_ACTIVE) + len(_MCP_CANCEL_TOMBSTONES) - MCP_CANCEL_TRACKING_MAX_ENTRIES)
-    ]:
+    # oldest completed markers first, then tombstones; active executions are
+    # never discarded silently.
+    overflow = len(_MCP_CANCEL_ACTIVE) + len(_MCP_CANCEL_TOMBSTONES) + len(_MCP_CANCEL_COMPLETED) - MCP_CANCEL_TRACKING_MAX_ENTRIES
+    for key, _expires_at in sorted(_MCP_CANCEL_COMPLETED.items(), key=lambda item: item[1]):
+        if overflow <= 0:
+            return
+        _MCP_CANCEL_COMPLETED.pop(key, None)
+        overflow -= 1
+    for key, _expires_at in sorted(_MCP_CANCEL_TOMBSTONES.items(), key=lambda item: item[1]):
+        if overflow <= 0:
+            return
         _MCP_CANCEL_TOMBSTONES.pop(key, None)
+        overflow -= 1
 
 
 def _register_mcp_cancel_scope(claims, request_id: Any) -> tuple[tuple[int, str, str], threading.Event]:
     key = _mcp_cancel_key(claims, request_id)
-    event = threading.Event()
+    event = _SharedCancellationEvent(_mcp_cancel_shared_key(key))
     with _MCP_CANCEL_LOCK:
         _prune_mcp_cancel_tracking()
         if key in _MCP_CANCEL_ACTIVE:
@@ -748,24 +842,54 @@ def _register_mcp_cancel_scope(claims, request_id: Any) -> tuple[tuple[int, str,
 
 
 def _unregister_mcp_cancel_scope(key: tuple[int, str, str]) -> None:
+    should_delete_shared = False
     with _MCP_CANCEL_LOCK:
-        _MCP_CANCEL_ACTIVE.pop(key, None)
+        event = _MCP_CANCEL_ACTIVE.pop(key, None)
+        # A request id becomes reusable immediately after completion in the
+        # same client. Completed markers also let this process ignore a cancel
+        # notification that lost the race with completion.
+        had_tombstone = _MCP_CANCEL_TOMBSTONES.pop(key, None) is not None
+        local_event_is_set = False
+        if event is not None:
+            is_set_local = getattr(event, "is_set_local", event.is_set)
+            local_event_is_set = bool(is_set_local())
+        should_delete_shared = had_tombstone or local_event_is_set
+        _MCP_CANCEL_COMPLETED[key] = time.monotonic() + MCP_CANCEL_TOMBSTONE_TTL_SEC
         _prune_mcp_cancel_tracking()
+    if should_delete_shared:
+        # Do not pay a shared-store write for every ordinary execution. Cancelled
+        # keys are rare and expire quickly even if a cross-process race leaves one.
+        _schedule_shared_cancellation_task(_delete_shared_cancellation(_mcp_cancel_shared_key(key)))
 
 
-def _handle_mcp_cancelled_notification(claims, params: Any) -> None:
+async def _handle_mcp_cancelled_notification(claims, params: Any, request: Request | None = None) -> None:
     if not isinstance(params, dict) or "requestId" not in params:
         return
+    enforce_rate_limit(
+        namespace="assistant_mcp_cancel",
+        key=f"{int(claims.user_id)}:{str(getattr(claims, 'jti', None) or getattr(claims, 'session_id', '') or '')}",
+        limit=MCP_CANCEL_NOTIFICATIONS_PER_MINUTE,
+        window_seconds=60,
+        request=request,
+        include_retry_after=True,
+        allow_internal_bypass=False,
+        share_counter_across_zones=True,
+    )
     key = _mcp_cancel_key(claims, params.get("requestId"))
     with _MCP_CANCEL_LOCK:
         _prune_mcp_cancel_tracking()
         event = _MCP_CANCEL_ACTIVE.get(key)
         if event is not None:
             event.set()
+        elif key in _MCP_CANCEL_COMPLETED:
+            # A cancellation that loses the race with completion must not
+            # poison later reuse of the same client-local request id.
+            return
         elif len(_MCP_CANCEL_TOMBSTONES) < MCP_CANCEL_TRACKING_MAX_ENTRIES:
             # MCP cancellation is race-prone by design: the notification may
             # arrive before the original concurrent request has registered.
             _MCP_CANCEL_TOMBSTONES[key] = time.monotonic() + MCP_CANCEL_TOMBSTONE_TTL_SEC
+    await _write_shared_cancellation(_mcp_cancel_shared_key(key))
 
 
 def _try_acquire_user_tool_slot(user_id: int) -> bool:
@@ -1268,6 +1392,47 @@ async def _dispatch_request_async(
     raise _JsonRpcFailure(_JSONRPC_METHOD_NOT_FOUND, "Method not found")
 
 
+async def _watch_request_disconnect(request: Request, cancellation_event: threading.Event) -> None:
+    """Propagate client disconnect as a cooperative cancellation hint.
+
+    This never claims that a blocking driver operation has stopped; it only
+    lets cooperative tools checkpoint out of work whose response can no longer
+    be delivered.
+    """
+    is_set_local = getattr(cancellation_event, "is_set_local", cancellation_event.is_set)
+    while not is_set_local():
+        try:
+            if await request.is_disconnected():
+                cancellation_event.set()
+                return
+        except Exception:
+            return
+        await asyncio.sleep(0.25)
+
+
+async def _watch_grant_revocation(jti: str | None, cancellation_event: threading.Event) -> None:
+    """Best-effort in-flight revocation hint using the shared auth runtime store.
+
+    New batch items are already re-authenticated synchronously. This watcher only
+    gives long-running cooperative tools a chance to stop after the grant is
+    revoked; non-cooperative driver calls still finish truthfully.
+    """
+    normalized = str(jti or "").strip()
+    if not normalized:
+        return
+    is_set_local = getattr(cancellation_event, "is_set_local", cancellation_event.is_set)
+    while not is_set_local():
+        try:
+            if await run_in_threadpool(auth_runtime_store_service.is_jti_revoked, normalized):
+                cancellation_event.set()
+                return
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            return
+        await asyncio.sleep(2.0)
+
+
 async def _process_message_async(
     message: Any,
     *,
@@ -1275,6 +1440,7 @@ async def _process_message_async(
     user: User,
     user_payload: dict[str, Any],
     deadline_monotonic: float | None = None,
+    request: Request | None = None,
 ) -> dict[str, Any] | None:
     """Async variant of _process_message for the production MCP endpoint."""
     if not isinstance(message, dict):
@@ -1288,16 +1454,22 @@ async def _process_message_async(
         return _jsonrpc_error(msg_id, _JSONRPC_INVALID_REQUEST, "Invalid request")
     if is_notification:
         if method == "notifications/cancelled":
-            _handle_mcp_cancelled_notification(claims, message.get("params"))
+            await _handle_mcp_cancelled_notification(claims, message.get("params"), request=request)
         return None
     started_at = time.monotonic()
     tool_id_for_audit: str | None = None
     outcome = "ok"
     cancel_key = None
     cancellation_event = None
+    disconnect_task = None
+    revocation_task = None
     try:
         if method == "tools/call":
             cancel_key, cancellation_event = _register_mcp_cancel_scope(claims, msg_id)
+            if request is not None and cancellation_event is not None:
+                disconnect_task = asyncio.create_task(_watch_request_disconnect(request, cancellation_event))
+            if cancellation_event is not None:
+                revocation_task = asyncio.create_task(_watch_grant_revocation(getattr(claims, "jti", None), cancellation_event))
         result = await _dispatch_request_async(
             method=method,
             params=message.get("params"),
@@ -1329,6 +1501,10 @@ async def _process_message_async(
         logger.exception("assistant_mcp_dispatch_failed method=%s user_id=%s", method, int(claims.user_id))
         return _jsonrpc_error(msg_id, _JSONRPC_INTERNAL_ERROR, "Internal error")
     finally:
+        if disconnect_task is not None:
+            disconnect_task.cancel()
+        if revocation_task is not None:
+            revocation_task.cancel()
         if cancel_key is not None:
             _unregister_mcp_cancel_scope(cancel_key)
         if method in {"tools/call", "tools/list"}:
@@ -1459,6 +1635,7 @@ async def assistant_mcp_post(
                 user=call_user,
                 user_payload=call_user_payload,
                 deadline_monotonic=batch_deadline_at if is_tool_call else None,
+                request=request,
             )
 
         if is_tool_call and time.monotonic() - batch_started_at > MCP_BATCH_DEADLINE_SEC:
