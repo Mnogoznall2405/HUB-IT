@@ -76,6 +76,7 @@
 - Pipe shim собран из pinned upstream/patches: `artifacts/opencode/runtime/pipe-shim.js`; manifest hashes обновлены сборкой.
 - GUI собран в isolated preview `artifacts/opencode-gui-preview`; `packages/session-ui` typecheck PASS без ошибок в 412 files.
 - Проверки стабилизации: `Hub.AgentTools.Tests` 102/102 PASS; `Hub.Desktop.Tests` 2460/2460 PASS; `OpenCodeDocumentResultsTests` 7/7 PASS; `git diff --check` PASS.
+- Продолжение adversarial hardening в `b3d052535`: worker и host отклоняют obfuscated `javascript:` со control whitespace, remote-loading `src`/`srcset`/`background`/`poster`/`formaction`, VML/image variants в EML HTML. Проверки: `Hub.AgentTools.Tests` 106/106 PASS; `OpenCodeDocumentExportTests` 20/20 PASS.
 - Ещё не закрыто: корпус 30+ корпоративных шаблонов, полный adversarial regression suite, проверка skills реальной моделью, формальные performance measurements и сквозная пятиформатная приёмка.
 
 ## Риски и открытые вопросы
