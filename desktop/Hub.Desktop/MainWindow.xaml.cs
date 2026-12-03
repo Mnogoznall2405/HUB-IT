@@ -1840,6 +1840,7 @@ public partial class MainWindow : Window, IDesktopHubWindow, IDesktopGlobalActio
             new DefaultOpenCodeBrokerSessionFactory(new OpenCodeBrokerRuntimeOptions
             {
                 PersistentDataRoot = OpenCodePersistentStorage.ResolveDataRoot(developmentEnabled),
+                AllowDocumentExport = new RegistryDesktopPolicyProvider().AllowsAssistantDocumentExport,
             }),
             new StructuredOpenCodeUserBindingIssuer(),
             Environment.UserName);

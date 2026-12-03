@@ -1,5 +1,17 @@
 ## Model B — проверка персистентности и регресса MCP (PR #116)
 
+### Актуальная точка: ревизия автосохранения документов
+
+- Упрощённый срез начат после одобрения аудита. Полный прототип снят с рабочего дерева без потери: `git stash` `79109cc7c3f276ea18bf33bd84dae1eb0166a063` плюс локальный снимок из ревизии. База по-прежнему `72d53cfac`. Не применять stash поверх нового среза.
+- В работе: слушаем только принадлежащий Broker `session.execution.succeeded`; его `evt_` ID соответствует durable `msg_` idle, который ограничивает окно до предыдущего idle в штатном `GET /api/session/{id}/message`. Читаем только успешный ход (не просто tool success), точные локальные `docs_create_*`, выдаём через старый `/api/hub-documents/download`. C# минимальный каркас собрался, целевой детерминированный SSE-тест прошёл. GUI, новые тесты, live и commit ещё не завершены; не считать этот checkpoint готовым.
+
+- **CHANGES REQUIRED; не коммитить и не пушить прототип.** Исходный HEAD `72d53cfacaebc688b4c68790cfca8ff600060e73`; удалённая голова PR `6b2c9a80e9c7a1f1d16dd400ee9166b410b57bfd`. Снимок незакоммиченного кода и детальная ревизия сохранены локально в `.codex_tmp/publication-revision-20261203-150701/` (`tracked-with-gui.patch`, `untracked/`, `architecture-review.md`). Оба прежних агента завершились. GUI-агент добавил `0013` и экран настроек во время ревизии; отдельный preview build и 9 тестов не являются сквозной приёмкой. Итоговый прототип: 21 новый файл / 5961 строка, 1466 добавленных и 37 удалённых строк в 15 ранее отслеживаемых файлах под `desktop/`, семь новых маршрутов. Исходные изменения не удалялись.
+- Document transfer не регрессировал в проверенном объёме: **220/220** на исходном HEAD, **245/245** на C#-срезе прототипа. В обоих прогонах включены два opt-in теста с pinned runtime в AppContainer, побайтовым upload/download и восстановлением SQLite; это не приёмка новой GUI-сборки или автосохранения. Отдельный MCP protocol test на HEAD — **1/1**. Предыдущая живая трасса `0012` подтверждает 2 карточки после restart и повторное скачивание DOCX (`200`, 1189 байт).
+- Разбор прежних `156 passed / 17 failed`: все 16 native failures независимо воспроизведены в копии прототипа без исправления корня диска. `DirectoryInfo.Name` возвращал `C:\`, проверка дочернего сегмента отвергала `:` до любой публикации. Исправление уже в прототипе. Последнее SSE-падение не повторилось на штатных прогонах; тот же `Assert.False` воспроизводится на копии исходного HEAD при продолжении теста после штатного таймаута 1 с. Уязвимость теста к задержке доказана, причина задержки в историческом прогоне не измерена. Таймаут в продукте и тест в worktree не менялись.
+- Блокеры прототипа: stock `write` выдаёт промежуточные файлы; вычисленный хеш не сверяется с завершённым результатом; повторные проверки пути не закрепляют целевую директорию; state/action выбирают последний файл по имени, а не конкретный tool result; отсутствие второго каталога HUB не доказывает персональный Windows-профиль. Не использовать sweep `output/`, считать общий или неподтверждённый Windows-профиль manual-download-only.
+- Целевой минимальный срез: исходные `docs_create_docx/xlsx`, штатная история и `session.tool.success`, проверка completed tool part по принадлежащему пользователю сообщению, существующий Broker `/api/hub-documents/download` с проверкой ожидаемого размера и SHA-256 у host, Known Folder + безопасная атомарная запись без overwrite, максимум одна типизированная операция `open/reveal` по идентичности результата. Нет нового history/registry, настроек GUI, retry и save-as. Если требования читаемых имён с конфликтами и строгой дедупликации после удаления нельзя выполнить детерминированным именем, отдельно обосновать минимальную trusted квитанцию (ключ результата → относительное имя); это не вторая история. Не выдавать эвристику Windows username/SID за изоляцию; использовать существующий управляемый Desktop policy с отказом по умолчанию.
+- Третий, упрощённый срез ещё не реализован и не проверен. Настоящий WebView2 прогон P6, итоговый размер diff, повторное независимое ревью и push — только после него. `0009` A/B и Desktop/MSI packaging остаются отдельными незакрытыми проверками. Не включать `.codex_tmp` или `.testobj` в коммит.
+
 ### Актуальная точка продолжения: отправка и восстановление текста подтверждены
 
 - Один чистый запуск локального QA на `7b81b317` с локальными правками canonical origin; комплект помечен `kit-20261202-045044-447091f3`, поэтому это не проверка нового запечатанного MSI. Не было повторного reload. Автоматический клик попал до первого ответа `/api/agent` и до `provider.updated`/`model.updated`: первые каталоги провайдеров и моделей ответили `200` с пустыми массивами, повторные — `200` с `hub` и `auto`, `fast`, `reasoning`, `vision`. `/api/agent` вернул семь агентов, `/api/config` — `[]`. Тела каталогов в WebView и iframe совпадают, каталог и запрос адресуют одну рабочую директорию. Устойчивый `held` не подтверждён; прежняя формулировка о доказанной причине неверна.
@@ -1028,3 +1040,38 @@ Storage state: `.codex_tmp/pr116-live-dafcaec5/live/storage/u3.wАдминист
 - A `bun.exe` process pid 63096 from AppContainer runtime path was alive; several node processes exist, some unrelated QA servers. Do not kill broadly. If checking whether agent is stuck, identify exact child process tree first.
 - Grant routing fix is already committed as `e3c981b7d`; other canonical/per-user changes are not committed.
 - Next exact actions after context restore: (1) wait/read agent 9e7cf766 report; (2) inspect `git diff` especially `oc-theme-preload.js`, `hub-storage.ts`, `0011` patch; (3) run/confirm frontend tests and isolated GUI build evidence; (4) commit canonical-origin baseline separately from per-user isolation if diffs can be logically separated; (5) only then implement packaging recommendations as a separate task.
+
+### Контрольная точка 2026-12-03: document publication architecture, НЕ ГОТОВО/НЕ КОММИТИТЬ
+
+Реализован первый незавершённый vertical slice автосохранения созданных файлов. НЕ коммитить: есть failing tests и незавершённые background agents.
+
+Готово/в worktree:
+- Broker slice от agent 64c1a43f: strict host-local endpoints `/api/hub-assistant/documents/*`, SSE observer extraction для `docs_create_docx/xlsx` и stock `write`, bounded local responses. Отдельный broker-focused прогон до integration был 157/157 green.
+- Новые контракты `desktop/Hub.AgentIsolation/OpenCodeDocumentOperations.cs` untracked.
+- Native service agent 3e06ea0b ещё формально running, но уже создал `desktop/Hub.Desktop/OpenCode/Documents/*` и `desktop/Hub.Desktop.Tests/AssistantDocumentPublicationServiceTests.cs`: Known Folder SHGetKnownFolderPath, strict path/source validation, atomic no-overwrite writes, registry/settings JSON, actions open/reveal/save-as/retry, shared-account predicate hooks.
+- Я вручную wired service: `OpenCodeBrokerRuntimeOptions.DocumentServiceFactory`; `OpenCodeBrokerSession` создаёт service после known workspace, передаёт observer+service в pipe broker и dispose'ит; `MainWindow` создаёт `AssistantDocumentPublicationService` с `WpfAssistantDocumentFilePicker`; `OpenCodePersistentStorage.HasMultipleHubUsersForWindowsAccount` добавлен.
+- `desktop/Hub.Desktop/OpenCode/Documents/WpfAssistantDocumentFilePicker.cs` создан вручную; сборка `dotnet build desktop/Hub.Desktop/Hub.Desktop.csproj -c Release --no-restore` после исправления ambiguous Application: SUCCESS, 0 warnings/0 errors.
+
+Текущие failing tests (полный filtered run 173 tests): 156 passed, 17 failed. Нужно читать полный output перед исправлением. Видимые примеры:
+- несколько AssistantDocumentPublicationServiceTests падают на constructor/path validation: `AssistantDocumentPathSecurity.ValidatePathSegments` считает temp test path segment invalid (вероятно trailing dot/space или Windows temp path policy bug в самой реализации);
+- `SharedWindowsAccountDisablesDefaultAutoSaveUntilAnExplicitChoiceExists` fails;
+- `HardlinkedSourceIsRejectedWhenTheLinkCountIsVisible` fails constructor before reaching hardlink assertion;
+- pre-existing/flaky-looking `SseSessionCreatedForAnonymousCreateWaitsForCreateResponseCorrelation` now fails Assert.False actual True — проверить, не сломал ли timing новый observer/agent diff.
+Точная команда: `dotnet test desktop/Hub.Desktop.Tests/Hub.Desktop.Tests.csproj -c Release --no-restore --nologo --filter "FullyQualifiedName~AssistantDocumentPublicationServiceTests|FullyQualifiedName~OpenCodeApiResponseProjectionTests|FullyQualifiedName~OpenCodeRelayValidationTests|FullyQualifiedName~OpenCodePipeBrokerTests"`.
+
+Background agents still running and must be collected before further overlapping edits:
+- 3e06ea0b native publication service
+- f980ecb1 GUI document cards/settings
+Do not overwrite their files blindly. GUI agent has produced no visible `0013` patch yet.
+
+Security architecture decision: broker endpoints are host-local and never forwarded to shim; AppContainer has no Documents ACL. Publication is explicit completion-event driven, not output watcher. Shared Windows account cannot provide OS confidentiality: auto-save must fail closed/disable by default when multiple HUB users share same Windows account; per-user registry is not OS isolation.
+
+Do NOT commit. Untracked `desktop/.testobj/agenttools-sc/` remains pre-existing garbage. Generated wpftmp csproj was removed.
+
+### Контрольная точка 2026-12-03: minimal document export verification
+
+Minimal host-mediated document export implemented and validated. Full desktop suite with real shim/AppContainer enabled: Hub.AgentTools.Tests 74/74 and Hub.Desktop.Tests 2443/2443 green after serializing real-shim tests in `OpenCodeRealShim` collection. GUI canonical rebuild succeeded; `tsc -b` green after narrow typing fixes in existing HUB patches. Live isolated PerfBench acceptance with real model: DOCX/XLSX created, automatically exported to real `Documents\HUB Assistant`, action buttons visible, open/reveal clicks produced no UI failure, restart preserved session tab/history. Repeat-name live prompt did not recreate files because upstream document tools themselves fail closed on existing output paths; cancellation timing was inconclusive live, but deterministic AppContainer cancellation coverage passed. Do not commit `.codex_tmp` or `desktop/.testobj`.
+
+### Контрольная точка 2026-12-03: независимое ревью и OOXML hardening
+
+Независимое финальное ревью нашло high в первой версии minimal export: формульные XLSX constructs (`cfRule/formula`, `dataValidation/formula1`) и passive XML parts не сканировались полностью. Исправлено: все whitelisted OOXML XML parts читаются только с `DtdProcessing.Prohibit`; активные/формульные конструкции отклоняются; benign pinned `<calcPr>` и пустой `<definedNames>` сохранены для совместимости с реальным ClosedXML output. Добавлены positive и crafted negative tests. Filtered export+pinned integration: 12/12 green. Полный desktop suite после исправления: AgentTools 74/74, Desktop.Tests 2448/2448 green. Повторное независимое ревью подтвердило: high закрыт, blocker перед commit не виден.
