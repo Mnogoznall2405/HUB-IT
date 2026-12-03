@@ -225,7 +225,7 @@ class AiToolRegistry:
         sql_timeout_sec = ai_sql_query_timeout_sec()
         if deadline_remaining is not None:
             sql_timeout_sec = max(1, min(sql_timeout_sec, int(deadline_remaining + 0.999)))
-        sql_timeout_token = ai_sql_query_timeout.set(sql_timeout_sec)
+        sql_timeout_context = ai_sql_query_timeout.set(sql_timeout_sec)
         try:
             result = tool.execute(context=context, args=args)
         except AiToolCancelledError:
@@ -241,7 +241,7 @@ class AiToolRegistry:
                 latency_ms=max(0, int((time.perf_counter() - started_at) * 1000)),
             )
         finally:
-            ai_sql_query_timeout.reset(sql_timeout_token)
+            ai_sql_query_timeout.reset(sql_timeout_context)
         latency_ms = max(0, int((time.perf_counter() - started_at) * 1000))
         audit_row = {
             "tool_id": normalized_tool_id,
