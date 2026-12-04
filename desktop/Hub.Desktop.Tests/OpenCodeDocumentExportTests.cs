@@ -165,6 +165,26 @@ public sealed class OpenCodeDocumentExportTests
         }
     }
 
+    [Fact]
+    public async Task CopyVerifiedRejectsDangerousFormulaAboveLongFormulaThreshold()
+    {
+        var attackXml = "<x:conditionalFormatting><x:cfRule type=\"expression\"><x:formula>WEBSERVICE(\"https://invalid.example/\")"
+            + new string(' ', 4_100) + "</x:formula></x:cfRule></x:conditionalFormatting>";
+        var bytes = CreateXlsx(attackXml: attackXml);
+        var fixture = Directory.CreateTempSubdirectory("hub-export-long-formula-");
+        try
+        {
+            var path = Path.Combine(fixture.FullName, "copy.xlsx");
+            await using var destination = new FileStream(path, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None);
+            var result = ResultFor(bytes, "report.xlsx");
+            Assert.False(await OpenCodeDocumentExport.CopyVerifiedAsync(Response(bytes), result, destination, default));
+        }
+        finally
+        {
+            fixture.Delete(recursive: true);
+        }
+    }
+
     [Theory]
     [InlineData("<styleSheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><extLst/></styleSheet>")]
     [InlineData("<?xml version=\"1.0\"?><!DOCTYPE styleSheet [<!ENTITY attack \"x\">]><styleSheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"/>")]
@@ -235,6 +255,23 @@ public sealed class OpenCodeDocumentExportTests
         }
     }
 
+    [Fact]
+    public async Task CopyVerifiedRejectsPdfWithLegacy3dContent()
+    {
+        var active = CreatePdf("/3D true");
+        var fixture = Directory.CreateTempSubdirectory("hub-export-pdf3d-");
+        try
+        {
+            var path = Path.Combine(fixture.FullName, "active.pdf");
+            await using var destination = new FileStream(path, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None);
+            Assert.False(await OpenCodeDocumentExport.CopyVerifiedAsync(Response(active), ResultFor(active, "active.pdf"), destination, default));
+        }
+        finally
+        {
+            fixture.Delete(recursive: true);
+        }
+    }
+
     [Theory]
     [InlineData("<html><body><p>Passive formatting</p></body></html>", true)]
     [InlineData("<html><body><img src=\"https://example.test/pixel.png\"></body></html>", false)]
@@ -244,6 +281,8 @@ public sealed class OpenCodeDocumentExportTests
     [InlineData("<html><body background=\"https://example.test/pixel.png\"><p>text</p></body></html>", false)]
     [InlineData("<html><body><v:image src=\"https://example.test/pixel.png\"></v:image><p>text</p></body></html>", false)]
     [InlineData("<html><body><input type=\"image\" src=\"https://example.test/pixel.png\"><p>text</p></body></html>", false)]
+    [InlineData("<html><body><a href=\"javascript&colon;alert(1)\">link</a></body></html>", false)]
+    [InlineData("<html><body><p style=\"background-image:url(https://example.test/pixel.png)\">text</p></body></html>", false)]
     public async Task CopyVerifiedAppliesPassiveHtmlRulesToEml(string html, bool expected)
     {
         var bytes = CreateEml(html);

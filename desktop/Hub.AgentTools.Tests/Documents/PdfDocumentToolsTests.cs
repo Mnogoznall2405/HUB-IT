@@ -93,11 +93,24 @@ public sealed class PdfDocumentToolsTests
         Assert.False(File.Exists(Path.Combine(fixture.RootPath, "output", "copy.pdf")));
     }
 
-    private static byte[] CreateMinimalPdfWithJavaScript()
+    [Fact]
+    public async Task ValidateArtifact_RejectsPdfWithLegacy3dContent()
+    {
+        using var fixture = new TestWorkspace();
+        using var workspace = new AgentWorkspace(fixture.RootPath);
+        var service = new DocumentToolService(workspace);
+        fixture.WriteFile("input/3d.pdf", CreateMinimalPdfWithJavaScript("/3D true"));
+
+        var validation = await service.ValidateArtifactAsync("input/3d.pdf");
+
+        Assert.False(validation.Valid);
+    }
+
+    private static byte[] CreateMinimalPdfWithJavaScript(string catalogExtra = "/OpenAction << /S /JavaScript /JS (app.alert('x')) >>")
     {
         var objects = new[]
         {
-            "<< /Type /Catalog /Pages 2 0 R /OpenAction << /S /JavaScript /JS (app.alert('x')) >> >>",
+            "<< /Type /Catalog /Pages 2 0 R " + catalogExtra + " >>",
             "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
             "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>",
         };

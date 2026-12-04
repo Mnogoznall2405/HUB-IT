@@ -95,6 +95,8 @@ public sealed class EmailDocumentToolsTests
     [InlineData("<body background=\"https://example.test/pixel.png\"><p>Текст</p></body>")]
     [InlineData("<v:image src=\"https://example.test/pixel.png\"></v:image><p>Текст</p>")]
     [InlineData("<input type=\"image\" src=\"https://example.test/pixel.png\"><p>Текст</p>")]
+    [InlineData("<p><a href=\"javascript&colon;alert(1)\">Ссылка</a></p>")]
+    [InlineData("<p style=\"background-image:url(https://example.test/pixel.png)\">Текст</p>")]
     [InlineData("<style>body{background:red}</style><p>Текст</p>")]
     public async Task CreateEmail_RejectsActiveOrExternalHtml(string html)
     {

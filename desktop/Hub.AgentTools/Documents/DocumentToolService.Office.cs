@@ -269,7 +269,7 @@ public sealed partial class DocumentToolService
             var bytes = runtime.Memory.Read(item.Document.ItemId);
             var allowed = OfficeOutputExtensionsFor(outputPath);
             var output = await _workspace.WriteNewFileAsync(outputPath, allowed, bytes, cancellationToken);
-            var validation = await ValidateArtifactCoreAsync(output.RelativePath, deep: true, cancellationToken);
+            var validation = await ValidateCreatedArtifactAsync(output.RelativePath, cancellationToken);
             return new OfficeEditResult(
                 validation.Valid,
                 item.Committed,
@@ -377,7 +377,7 @@ public sealed partial class DocumentToolService
         var bytes = Convert.FromBase64String(contentBase64);
         var allowed = OfficeOutputExtensionsFor(outputPath);
         var output = await _workspace.WriteNewFileAsync(outputPath, allowed, bytes, cancellationToken);
-        var validation = await ValidateArtifactCoreAsync(output.RelativePath, deep: true, cancellationToken);
+        var validation = await ValidateCreatedArtifactAsync(output.RelativePath, cancellationToken);
         return new OfficeEditResult(
             valid && validation.Valid,
             committed,

@@ -41,6 +41,7 @@ internal static class OpenCodePassiveArtifactValidation
         "GoToR", "GoToE", "SubmitForm", "ImportData", "RichMedia", "Sound", "Movie",
         "Rendition", "XFA", "Named", "AcroForm", "Encrypt", "A", "URI", "GoTo", "Hide",
         "ResetForm", "SetOCGState", "Trans", "GoTo3DView",
+        "3D", "3DD", "3DI", "3DV", "3DA", "3DC", "Screen", "Video",
     };
 
     private static readonly Regex FormulaFunctionPattern = new(
@@ -376,8 +377,10 @@ internal static class OpenCodePassiveArtifactValidation
 
     private static bool IsPassiveFormula(string? formula)
     {
-        if (string.IsNullOrWhiteSpace(formula) || formula.Length > 4096)
+        if (string.IsNullOrWhiteSpace(formula))
             return true;
+        if (formula.Length > 4096)
+            return false;
         var upper = formula.ToUpperInvariant();
         if (upper.Contains('[') || upper.Contains(']') || upper.Contains("\\\\") || upper.Contains("HTTP")
             || upper.Contains("FILE:") || upper.Contains("WEBSERVICE") || upper.Contains("HYPERLINK")
@@ -543,9 +546,9 @@ internal static class OpenCodePassiveArtifactValidation
         var compact = Regex.Replace(html, @"[\u0000-\u0020]+", string.Empty, RegexOptions.CultureInvariant);
         return !(Regex.IsMatch(html, @"</?\s*(script|iframe|object|embed|form|meta|link|base|svg|img|image|imagedata|style|video|audio)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)
             || Regex.IsMatch(html, @"\son[a-z0-9_-]+\s*=", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)
-            || Regex.IsMatch(html, @"\s(?:src|srcset|background|poster|formaction)\s*=", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)
+            || Regex.IsMatch(html, @"\s(?:src|srcset|background|poster|formaction|style)\s*=", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)
             || Regex.IsMatch(compact, @"(?:javascript|vbscript|data)\s*:", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)
-            || Regex.IsMatch(html, @"url\s*\(|expression\s*\(|&#", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant));
+            || Regex.IsMatch(html, @"url\s*\(|expression\s*\(|&#|&[A-Za-z][A-Za-z0-9]+;", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant));
     }
 
     private static bool IsPassiveText(Stream file, string extension)

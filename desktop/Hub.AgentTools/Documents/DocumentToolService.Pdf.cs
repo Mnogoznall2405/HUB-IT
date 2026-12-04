@@ -34,6 +34,7 @@ public sealed partial class DocumentToolService
         "EmbeddedFiles", "EmbeddedFile", "EF", "FileAttachment", "AF", "Collection",
         "GoToR", "GoToE", "SubmitForm", "ImportData", "RichMedia", "Sound", "Movie",
         "Rendition", "XFA", "Named", "AcroForm", "Encrypt", "A", "URI", "GoTo", "Hide", "ResetForm", "SetOCGState", "Trans", "GoTo3DView",
+        "3D", "3DD", "3DI", "3DV", "3DA", "3DC", "Screen", "Video",
     };
 
     public Task<CreateArtifactResult> CreatePdfAsync(
