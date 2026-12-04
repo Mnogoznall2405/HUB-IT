@@ -86,6 +86,70 @@ internal static class OpenCodeDocumentResults
         return [];
     }
 
+    internal static async Task<OpenCodeDocumentResult?> ReadSuccessfulResultAsync(
+        OpenCodePipeBroker broker, string sessionId, string messageId, string toolId, CancellationToken cancellationToken)
+    {
+        if (!OpenCodeApiPolicy.IsMessageId(messageId) || !OpenCodeDocumentAction.IsToolId(toolId))
+            return null;
+
+        bool? terminalSucceeded = null;
+        string? cursor = null;
+        for (var i = 0; i < MaxPages && broker.IsFamilySession(sessionId); i++)
+        {
+            var query = $"limit={PageSize}&" + (cursor is null ? "order=desc" : $"cursor={Uri.EscapeDataString(cursor)}");
+            await using var stream = await broker.StartApiRequestAsync(
+                new("GET", $"/api/session/{sessionId}/message?{query}", []), cancellationToken).ConfigureAwait(false);
+            if ((await stream.ResponseStart.WaitAsync(cancellationToken).ConfigureAwait(false)).Status != 200)
+                return null;
+
+            using var buffer = new MemoryStream();
+            await foreach (var chunk in stream.Body.ReadAllAsync(cancellationToken).ConfigureAwait(false))
+            {
+                if (buffer.Length + chunk.Length > 1024 * 1024)
+                    return null;
+                buffer.Write(chunk);
+            }
+            await stream.Completion.WaitAsync(cancellationToken).ConfigureAwait(false);
+            using var page = JsonDocument.Parse(buffer.GetBuffer().AsMemory(0, (int)buffer.Length), new JsonDocumentOptions { MaxDepth = 64 });
+            if (!Property(page.RootElement, "data", JsonValueKind.Array, out var messages)
+                || messages.GetArrayLength() > PageSize)
+                return null;
+
+            foreach (var message in messages.EnumerateArray())
+            {
+                var type = Text(message, "type");
+                var id = Text(message, "id");
+                if (type == "idle")
+                {
+                    terminalSucceeded = Text(message, "outcome") == "succeeded";
+                    continue;
+                }
+
+                if (id != messageId)
+                    continue;
+                if (terminalSucceeded != true || type != "assistant" || !OpenCodeApiPolicy.IsMessageId(id)
+                    || message.TryGetProperty("error", out _)
+                    || !Property(message, "content", JsonValueKind.Array, out var parts))
+                    return null;
+                foreach (var part in parts.EnumerateArray())
+                {
+                    if (ParseCompletedTool(id!, part) is { } result && result.ToolId == toolId)
+                        return result;
+                }
+                return null;
+            }
+
+            if (messages.GetArrayLength() < PageSize)
+                return null;
+            if (!Property(page.RootElement, "cursor", JsonValueKind.Object, out var cursors)
+                || Text(cursors, "next") is not { Length: > 0 and <= 1024 } next || next == cursor)
+                return null;
+            cursor = next;
+        }
+
+        return null;
+    }
+
     internal static OpenCodeDocumentResult? ParseCompletedTool(string messageId, JsonElement part)
     {
         var id = Text(part, "id");

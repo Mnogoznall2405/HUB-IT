@@ -581,12 +581,27 @@ public sealed class OpenCodeBrokerHostIntegrationTests
                         Assert.Equal(204, (await action.ResponseStart.WaitAsync(token)).Status);
                         await ReadResponseBody(action);
                     }
+
+                    File.Delete(saved);
+                    await using var manualSave = StartValidatedRequest(host, validation, working, "POST", $"/api/session/{sessionId}/hub-document",
+                        JsonSerializer.SerializeToUtf8Bytes(new { messageId = target.Value.MessageId, toolId = target.Value.ToolId, action = "save" }));
+                    Assert.Equal(204, (await manualSave.ResponseStart.WaitAsync(token)).Status);
+                    await ReadResponseBody(manualSave);
+                    Assert.True(File.Exists(saved));
+                    Assert.Equal(await File.ReadAllBytesAsync(Path.Combine(working, "output", "export-report.docx"), token), await File.ReadAllBytesAsync(saved, token));
+
+                    File.Delete(saved);
+                    await using var recoveredOpen = StartValidatedRequest(host, validation, working, "POST", $"/api/session/{sessionId}/hub-document",
+                        JsonSerializer.SerializeToUtf8Bytes(new { messageId = target.Value.MessageId, toolId = target.Value.ToolId, action = "open" }));
+                    Assert.Equal(204, (await recoveredOpen.ResponseStart.WaitAsync(token)).Status);
+                    await ReadResponseBody(recoveredOpen);
+                    Assert.True(File.Exists(saved));
                 }
 
                 ProcessStartInfo[] capturedLaunches;
                 lock (launches)
                     capturedLaunches = launches.ToArray();
-                Assert.Equal(2, capturedLaunches.Length);
+                Assert.Equal(3, capturedLaunches.Length);
                 Assert.Equal(saved, capturedLaunches[0].FileName);
                 Assert.EndsWith("explorer.exe", capturedLaunches[1].FileName, StringComparison.OrdinalIgnoreCase);
                 Assert.Equal("/select,", capturedLaunches[1].ArgumentList[0]);

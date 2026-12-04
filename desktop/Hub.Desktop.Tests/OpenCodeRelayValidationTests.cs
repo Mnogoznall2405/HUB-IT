@@ -40,6 +40,25 @@ public sealed class OpenCodeRelayValidationTests
         }
     }
 
+    [Theory]
+    [InlineData("open", true)]
+    [InlineData("reveal", true)]
+    [InlineData("save", true)]
+    [InlineData("download", false)]
+    [InlineData("delete", false)]
+    public void DocumentActionsAdmitOnlyTrustedLocalVerbs(string verb, bool allowed)
+    {
+        var body = JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            messageId = "msg_0123456789abcdefghijklmnop",
+            toolId = "toolu_0123456789abcdefghijklmnop",
+            action = verb,
+        });
+        Assert.Equal(allowed, OpenCodeApiPolicy.TryValidate(
+            "POST", SessionPath + "/hub-document", [], body,
+            WorkingDirectory, new OpenCodeApiPolicyOptions(), out _, out _));
+    }
+
     [Fact]
     public void DocumentDownloadIsNotCallableThroughFrameApiPolicy()
     {

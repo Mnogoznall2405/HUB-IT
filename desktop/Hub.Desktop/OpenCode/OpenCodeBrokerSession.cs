@@ -23,6 +23,7 @@ public sealed record OpenCodeBrokerRuntimeOptions
     /// </summary>
     public string? PersistentDataRoot { get; init; }
     internal Func<long, bool>? AllowDocumentExport { get; init; }
+    internal Func<long, bool>? AllowAutomaticDocumentExport { get; init; }
     internal Func<string> ResolveDocuments { get; init; } = OpenCodeExportDirectory.ResolveDocuments;
     internal Func<Hub.Desktop.Downloads.DesktopFileLauncher> CreateDocumentLauncher { get; init; } = static () => new();
     internal string DocumentReceiptRoot { get; init; } = Configuration.DesktopPaths.Root;
@@ -193,10 +194,13 @@ public sealed class OpenCodeBrokerSession : IOpenCodeBrokerSession
                 AppContainerMode = AppContainerIsolationMode.Standard,
             });
             var allowExport = effectiveOptions.AllowDocumentExport;
+            var allowAutomaticExport = effectiveOptions.AllowAutomaticDocumentExport;
             var export = persistentUserRoot is not null && effectiveOptions.AssistantRuntime is not null
                 && allowExport?.Invoke(binding.HubUserId) == true
                 ? new OpenCodeDocumentExport(binding.HubUserId, effectiveOptions.DocumentReceiptRoot,
-                    effectiveOptions.ResolveDocuments, () => allowExport(binding.HubUserId), effectiveOptions.CreateDocumentLauncher())
+                    effectiveOptions.ResolveDocuments, () => allowExport(binding.HubUserId),
+                    () => allowAutomaticExport?.Invoke(binding.HubUserId) != false,
+                    effectiveOptions.CreateDocumentLauncher())
                 : null;
             handler = handlerFactory();
             broker = new OpenCodePipeBroker(
@@ -287,7 +291,7 @@ public sealed class OpenCodeBrokerSession : IOpenCodeBrokerSession
         {
             var cancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _exportLifetime!.Token);
             var token = cancellation.Token;
-            var status = Task.Run(() => _documentExport.RunAction(sessionId, action, token), token);
+            var status = Task.Run(() => _documentExport.RunAction(_broker, sessionId, action, token), token);
             _ = status.ContinueWith(_ => cancellation.Dispose(), CancellationToken.None,
                 TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
             return ValueTask.FromResult(OpenCodePipeBroker.CreateDocumentActionResponse(status, () =>

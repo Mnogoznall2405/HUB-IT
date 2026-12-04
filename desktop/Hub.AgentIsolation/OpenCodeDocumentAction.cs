@@ -2,7 +2,7 @@ using System.Text.Json;
 
 namespace Hub.AgentIsolation;
 
-internal readonly record struct OpenCodeDocumentAction(string MessageId, string ToolId, bool Reveal)
+internal readonly record struct OpenCodeDocumentAction(string MessageId, string ToolId, string Action)
 {
     internal static bool IsToolId(string? id) => id is { Length: > 0 and <= 128 }
         && id.All(ch => char.IsAsciiLetterOrDigit(ch) || ch is '-' or '_' or '.' or ':');
@@ -33,9 +33,9 @@ internal readonly record struct OpenCodeDocumentAction(string MessageId, string 
                 }
             }
 
-            if (!OpenCodeApiPolicy.IsMessageId(messageId) || !IsToolId(toolId) || verb is not ("open" or "reveal"))
+            if (!OpenCodeApiPolicy.IsMessageId(messageId) || !IsToolId(toolId) || verb is not ("open" or "reveal" or "save"))
                 return false;
-            action = new OpenCodeDocumentAction(messageId!, toolId!, verb == "reveal");
+            action = new OpenCodeDocumentAction(messageId!, toolId!, verb!);
             return true;
         }
         catch (JsonException)

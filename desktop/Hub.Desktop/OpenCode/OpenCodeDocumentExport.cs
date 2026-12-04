@@ -15,7 +15,7 @@ using Hub.Desktop.Downloads;
 namespace Hub.Desktop.OpenCode;
 
 internal sealed class OpenCodeDocumentExport(
-    long userId, string desktopDataRoot, Func<string> documents, Func<bool> allowed, DesktopFileLauncher launcher)
+    long userId, string desktopDataRoot, Func<string> documents, Func<bool> allowed, Func<bool> automaticAllowed, DesktopFileLauncher launcher)
 {
     private const int MaxReceipts = 8192;
     private readonly Channel<(string SessionId, string IdleId)> _turns = Channel.CreateBounded<(string, string)>(16);
@@ -37,7 +37,7 @@ internal sealed class OpenCodeDocumentExport(
     {
         await foreach (var (sessionId, idleId) in _turns.Reader.ReadAllAsync(lifetime).ConfigureAwait(false))
         {
-            if (!allowed() || !broker.IsFamilySession(sessionId))
+            if (!allowed() || !automaticAllowed() || !broker.IsFamilySession(sessionId))
                 continue;
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(lifetime);
             deadline.CancelAfter(TimeSpan.FromSeconds(30));
@@ -50,7 +50,7 @@ internal sealed class OpenCodeDocumentExport(
                     deadline.Token.ThrowIfCancellationRequested();
                     try
                     {
-                        if (allowed() && broker.IsFamilySession(sessionId))
+                        if (allowed() && automaticAllowed() && broker.IsFamilySession(sessionId))
                             await PublishAsync(broker, sessionId, result, deadline.Token).ConfigureAwait(false);
                     }
                     catch (Exception exception) when (exception is IOException or Win32Exception or COMException or UnauthorizedAccessException)
@@ -100,14 +100,14 @@ internal sealed class OpenCodeDocumentExport(
                 // Reserve durably before the document commit: a crash may leave a receipt without
                 // a file, but may never produce a second copy on replay. Open checks the file.
                 cancellationToken.ThrowIfCancellationRequested();
-                if (!allowed() || !broker.IsFamilySession(sessionId))
+                if (!allowed() || !automaticAllowed() || !broker.IsFamilySession(sessionId))
                     return;
                 if (!Reserve(receipts, key, $"{result.Size}\n{result.Sha256}\n{name}"))
                     return;
                 lock (_commitLock)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
-                    if (!_revoked && allowed() && broker.IsFamilySession(sessionId))
+                    if (!_revoked && allowed() && automaticAllowed() && broker.IsFamilySession(sessionId))
                         published = destination.TryRenameNew(temporary, name);
                 }
                 // Another process claimed the destination after the existence check. Keep the
@@ -142,7 +142,14 @@ internal sealed class OpenCodeDocumentExport(
         }
     }
 
-    internal int RunAction(string sessionId, OpenCodeDocumentAction action, CancellationToken cancellationToken)
+    private enum ExportedCopyState
+    {
+        Valid,
+        Missing,
+        Invalid,
+    }
+
+    internal async Task<int> RunAction(OpenCodePipeBroker broker, string sessionId, OpenCodeDocumentAction action, CancellationToken cancellationToken)
     {
         if (!allowed())
             return 404;
@@ -150,29 +157,30 @@ internal sealed class OpenCodeDocumentExport(
             return 409;
         try
         {
-            using var receipts = new OpenCodeExportDirectory(Receipts);
-            using var receipt = receipts.OpenRead(ReceiptName(sessionId, action.MessageId, action.ToolId));
-            if (receipt.Length is <= 0 or > 256)
-                return 404;
-            using var reader = new StreamReader(receipt, Encoding.ASCII, detectEncodingFromByteOrderMarks: false);
-            var fields = reader.ReadToEnd().Split('\n');
-            if (fields.Length != 3 || !long.TryParse(fields[0], out var size) || size is <= 0 or > OpenCodeDocumentResults.MaxFileBytes
-                || fields[1].Length != 64 || !fields[1].All(Uri.IsHexDigit)
-                || !Regex.IsMatch(fields[2], @"\A[A-Za-z0-9][A-Za-z0-9_-]{0,94}(?: \([1-9][0-9]?\))?\.(?:docx|xlsx|pptx|pdf|txt|csv|tsv|eml)\z"))
-                return 404;
+            cancellationToken.ThrowIfCancellationRequested();
+            if (action.Action == "save")
+                return await RunSaveActionAsync(broker, sessionId, action, cancellationToken).ConfigureAwait(false);
 
-            using var destination = new OpenCodeExportDirectory(Path.Combine(documents(), "HUB Assistant"));
-            using var file = destination.OpenRead(fields[2]);
-            if (file.Length != size || Convert.ToHexString(SHA256.HashData(file)) != fields[1])
+            var state = TryVerifyExportedCopy(sessionId, action.MessageId, action.ToolId,
+                out var path, out _, out _, out _);
+            if (state == ExportedCopyState.Invalid)
+                return 409;
+            if (state == ExportedCopyState.Missing)
+            {
+                var saved = await RunSaveActionAsync(broker, sessionId, action, cancellationToken).ConfigureAwait(false);
+                if (saved != 204)
+                    return saved;
+                state = TryVerifyExportedCopy(sessionId, action.MessageId, action.ToolId,
+                    out path, out _, out _, out _);
+            }
+            if (state != ExportedCopyState.Valid || path is null)
                 return 404;
-            var path = Path.Combine(destination.FullPath, fields[2]);
-            file.Dispose();
             lock (_commitLock)
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 if (_revoked || !allowed())
                     return 404;
-                var status = action.Reveal ? launcher.TryRevealInFolder(path) : launcher.TryOpen(path, preserveZone: true);
+                var status = action.Action == "reveal" ? launcher.TryRevealInFolder(path) : launcher.TryOpen(path, preserveZone: true);
                 return status == DesktopFileActionResult.Succeeded ? 204 : 409;
             }
         }
@@ -191,6 +199,129 @@ internal sealed class OpenCodeDocumentExport(
         finally
         {
             Volatile.Write(ref _actionInProgress, 0);
+        }
+    }
+
+    private async Task<int> RunSaveActionAsync(OpenCodePipeBroker broker, string sessionId, OpenCodeDocumentAction action, CancellationToken cancellationToken)
+    {
+        if (!broker.IsFamilySession(sessionId))
+            return 404;
+
+        var state = TryVerifyExportedCopy(sessionId, action.MessageId, action.ToolId,
+            out _, out _, out _, out var receiptFileName);
+        if (state == ExportedCopyState.Valid)
+            return 204;
+        if (state == ExportedCopyState.Invalid)
+            return 409;
+
+        var result = await OpenCodeDocumentResults.ReadSuccessfulResultAsync(
+            broker, sessionId, action.MessageId, action.ToolId, cancellationToken).ConfigureAwait(false);
+        if (result is null)
+            return 404;
+        return await PublishManualAsync(broker, sessionId, result, receiptFileName, cancellationToken).ConfigureAwait(false) ? 204 : 409;
+    }
+
+    private ExportedCopyState TryVerifyExportedCopy(string sessionId, string messageId, string toolId,
+        out string? path, out long size, out string? sha256, out string? fileName)
+    {
+        path = null;
+        size = 0;
+        sha256 = null;
+        fileName = null;
+        try
+        {
+            using var receipts = new OpenCodeExportDirectory(Receipts);
+            using var receipt = receipts.OpenRead(ReceiptName(sessionId, messageId, toolId));
+            if (receipt.Length is <= 0 or > 256)
+                return ExportedCopyState.Invalid;
+            using var reader = new StreamReader(receipt, Encoding.ASCII, detectEncodingFromByteOrderMarks: false);
+            var fields = reader.ReadToEnd().Split('\n');
+            if (fields.Length != 3 || !long.TryParse(fields[0], out size) || size is <= 0 or > OpenCodeDocumentResults.MaxFileBytes
+                || fields[1].Length != 64 || !fields[1].All(Uri.IsHexDigit)
+                || !Regex.IsMatch(fields[2], @"\A[A-Za-z0-9][A-Za-z0-9_-]{0,94}(?: \([1-9][0-9]?\))?\.(?:docx|xlsx|pptx|pdf|txt|csv|tsv|eml)\z"))
+                return ExportedCopyState.Invalid;
+
+            sha256 = fields[1];
+            fileName = fields[2];
+            using var destination = new OpenCodeExportDirectory(Path.Combine(documents(), "HUB Assistant"));
+            FileStream file;
+            try
+            {
+                file = destination.OpenRead(fileName);
+            }
+            catch (Win32Exception exception) when (exception.NativeErrorCode is 2 or 3)
+            {
+                return ExportedCopyState.Missing;
+            }
+
+            using (file)
+            {
+                if (file.Length != size || Convert.ToHexString(SHA256.HashData(file)) != sha256)
+                    return ExportedCopyState.Invalid;
+            }
+
+            path = Path.Combine(destination.FullPath, fileName);
+            return ExportedCopyState.Valid;
+        }
+        catch (Win32Exception exception) when (exception.NativeErrorCode is 2 or 3)
+        {
+            return ExportedCopyState.Missing;
+        }
+    }
+
+    private async Task<bool> PublishManualAsync(OpenCodePipeBroker broker, string sessionId,
+        OpenCodeDocumentResult result, string? receiptFileName, CancellationToken cancellationToken)
+    {
+        var key = ReceiptName(sessionId, result.MessageId, result.ToolId);
+        var directory = Path.Combine(documents(), "HUB Assistant");
+        using var destination = new OpenCodeExportDirectory(directory, createMissing: true);
+        using var temporary = destination.CreateTemporary(TempName());
+        var published = false;
+        try
+        {
+            await using var source = await broker.StartDocumentDownloadAsync(result.Name, cancellationToken).ConfigureAwait(false);
+            if (!await CopyVerifiedAsync(source, result, temporary, cancellationToken).ConfigureAwait(false))
+                return false;
+
+            Directory.CreateDirectory(desktopDataRoot);
+            using var receipts = new OpenCodeExportDirectory(Receipts, createMissing: true);
+            if (receiptFileName is not null)
+            {
+                lock (_commitLock)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    if (!_revoked && allowed() && broker.IsFamilySession(sessionId))
+                        published = destination.TryRenameNew(temporary, receiptFileName);
+                }
+                return published;
+            }
+
+            for (var index = 0; index <= 99; index++)
+            {
+                var extension = Path.GetExtension(result.Name);
+                var stem = result.Name[..^extension.Length];
+                var name = index == 0 ? result.Name : $"{stem} ({index}){extension}";
+                if (File.Exists(Path.Combine(directory, name)) || Directory.Exists(Path.Combine(directory, name)))
+                    continue;
+
+                cancellationToken.ThrowIfCancellationRequested();
+                if (!allowed() || !broker.IsFamilySession(sessionId) || !Reserve(receipts, key, $"{result.Size}\n{result.Sha256}\n{name}"))
+                    return false;
+                lock (_commitLock)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    if (!_revoked && allowed() && broker.IsFamilySession(sessionId))
+                        published = destination.TryRenameNew(temporary, name);
+                }
+                return published;
+            }
+
+            return false;
+        }
+        finally
+        {
+            if (!published)
+                OpenCodeExportDirectory.DeleteOnClose(temporary);
         }
     }
 
