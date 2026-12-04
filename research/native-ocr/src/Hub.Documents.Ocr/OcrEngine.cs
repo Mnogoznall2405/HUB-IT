@@ -570,8 +570,21 @@ public sealed class LiteOcrEngine : IDisposable
                 // (0.7-1.0) is text-dominated where wrong orientation garbles to
                 // near-zero — legacy trigger suffices and upright corpus pages keep
                 // legacy cost (corpus uncertain ratios measured 0.89-0.97)
-                bool triggerHit = bestScore < probeTrigger;
-                if (triggerHit && detPolicy)
+                // fragment-garbage trigger (measured, tabel p47): cpl<5 with 8+ lines is
+                // structurally an orientation failure — horizontal text keeps multi-char
+                // line structure however poor the recognition; only vertical-read text
+                // shatters into one-letter strips. the score trigger is blind to it:
+                // sub-4-letter tokens never reach the validity dictionary floor, so
+                // fragment garbage vacuously scores 1.0 and probing never fires (p47:
+                // score0=1.0, orient stuck 0, 580 garbage chars; rotated 270 input reads
+                // 3490 coherent chars). fragment evidence must bypass the axis-veto
+                // branches below — wide-box axis statistics are themselves unreliable
+                // when detection shatters into fragments.
+                int initCharsTrig = LineChars(bestLines);
+                double initCplTrig = bestLines.Count > 0 ? (double)initCharsTrig / bestLines.Count : 0;
+                bool fragmentGarbage = bestLines.Count >= 8 && initCplTrig > 0 && initCplTrig < 5;
+                bool triggerHit = bestScore < probeTrigger || fragmentGarbage;
+                if (triggerHit && detPolicy && !fragmentGarbage)
                 {
                     EnsureAxisMeasured();
                     double axisRatio = detWr90 / Math.Max(1.0, detWr0);
@@ -1362,6 +1375,22 @@ public sealed class LiteOcrEngine : IDisposable
             // overlap is high — saving 60-70% of the cascade cost on wasted triggers
             // without any prediction risk: geometry measured before committing recognition.
             double ovFrac = HiRectCoverage(rects, hiRects);
+            int ex0 = 0, ex1 = 0, ex2 = 0;
+            foreach (var hr in hiRects)
+            {
+                float bestDx = float.MaxValue;
+                foreach (var br in rects)
+                {
+                    float dx = Math.Max(Math.Abs(hr.x - br.x), Math.Abs(hr.y - br.y));
+                    dx = Math.Max(dx, Math.Abs(hr.w - br.w));
+                    dx = Math.Max(dx, Math.Abs(hr.h - br.h));
+                    if (dx < bestDx) bestDx = dx;
+                }
+                if (bestDx <= 0.5f) ex0++;
+                else if (bestDx <= 1.5f) ex1++;
+                else if (bestDx <= 2.5f) ex2++;
+            }
+            string exDiag = hiRects.Count + "/" + ex0 + "/" + ex1 + "/" + ex2;
             if (hiRects.Count > 0)
             {
                 var hiLines = RecognizeRects(hiRects);
@@ -1385,9 +1414,9 @@ public sealed class LiteOcrEngine : IDisposable
                 {
                     lines = hiLines;
                     detectionEscalated = true;
-                    _diagEscOutcome = "accepted-v" + rawTrigVal.ToString("F2", System.Globalization.CultureInfo.InvariantCulture) + "-ov" + ovFrac.ToString("F2", System.Globalization.CultureInfo.InvariantCulture);
+                    _diagEscOutcome = "accepted-v" + rawTrigVal.ToString("F2", System.Globalization.CultureInfo.InvariantCulture) + "-ov" + ovFrac.ToString("F2", System.Globalization.CultureInfo.InvariantCulture) + "-ex" + exDiag;
                 }
-                else _diagEscOutcome = "rejected-v" + rawTrigVal.ToString("F2", System.Globalization.CultureInfo.InvariantCulture) + "-ov" + ovFrac.ToString("F2", System.Globalization.CultureInfo.InvariantCulture);
+                else _diagEscOutcome = "rejected-v" + rawTrigVal.ToString("F2", System.Globalization.CultureInfo.InvariantCulture) + "-ov" + ovFrac.ToString("F2", System.Globalization.CultureInfo.InvariantCulture) + "-ex" + exDiag;
             }
         }
 

@@ -2161,3 +2161,64 @@ fraction 0.67/0.70, cpl 7.3/6.2 — medians nearly identical, ranges fully overl
 The classes are the same kind of page; escalation success is effectively stochastic
 w.r.t. these features. The 56%-waste problem is real but resistant to pre-cascade
 prediction; the structural reuse direction above is the remaining lever.
+
+
+## 2026-12-04 (13) — recognition-reuse REFUTED by exact-match measurement
+
+### Measurement (kit-v16, sz10 escalation pages, -ex diag: total/exact0.5px/near1.5px/near2.5px)
+- p10 rejected: 341 rects — 2 exact, 19 within 1.5px, 99 within 2.5px (29%)
+- p12 accepted: 303 — 0 exact, 74 within 2.5px (24%)
+- p16 accepted: 446 — 4 exact, 92 within 2.5px (21%)
+- p17 accepted: 419 — 0 exact, 49 within 2.5px (12%)
+- p23 rejected: 395 — 2 exact, 94 within 2.5px (24%)
+
+### Verdict
+Recognition reuse across the escalation cascade is dead as designed: detection at
+1920 vs 960 produces systematically shifted bounding boxes — exact reproduction is
+~1%, near-exact (2.5px) only 12-29%. Because crops are resized to 48px height, even
+small box shifts alter the recognition input, so byte-identity cannot be guaranteed
+for near matches. The re-recognition is genuinely different work, not redundancy —
+the cascade cost is structurally inherent. Combined with the overlap negative
+(0.80-0.92 interleaved) and feature-separation negatives, the escalation-waste
+problem is closed as irreducible at constant quality with pre-cascade signals.
+The sparse-gate (v>=0.9) remains the validated partial mitigation.
+
+
+## 2026-12-04 (14) — orientation root cause of fragment-garbage; probe-trigger blindness fixed
+
+### Discovery chain (each step measured)
+1. tabel52 adaptive validation: 49/52 identical, 3 rescued (p11/p13/p19), 0 regressions,
+   cost 1.147x confined to rescued pages — but p47 remained fragment-garbage orient-0
+   in BOTH arms. p52 (orient-0, 3252 coherent chars) confirmed genuinely-upright form —
+   the document is truly mixed-orientation.
+2. p47 dpi300 test: STILL garbage (587 chars, orient 0) — adaptive-DPI structurally
+   cannot rescue this class. Visual inspection: rotated dense narrow-column tabel
+   grid WITH handwritten blue-ink annotations; neighbors p45/46/48 all orient 270.
+3. External-rotation proof: p47 input rotated 270 -> 3490 coherent chars orient 0
+   (vs 580 garbage unrotated). Orientation collapse is the root cause, resolution
+   irrelevant.
+4. ROOT CAUSE pinpointed from diagnostics: initial unrotated recognition of fragment
+   garbage scores respacerScore0 = 1.0 VACUOUSLY (sub-4-letter tokens never reach the
+   validity dictionary floor — the same structural blindness that refuted adaptive
+   trigger v2). probe trigger fires only at score < 0.8 -> probing never runs ->
+   orientation never corrected. The validity blindness was biting in a second place.
+5. dpi300 rescue re-explained: it was an ACCIDENTAL orientation fix — detection
+   geometry happens to succeed at dpi300 on unrotated input. Decisive control:
+   CORRECTLY-rotated input at dpi300 regresses to garbage (673 fragment chars) while
+   rotated input at dpi200 reads 2848 coherent chars. Resolution never helped;
+   orientation was everything. Adaptive-DPI machinery is now a fallback that rotation
+   rescue subsumes (rotation fires first inside the engine).
+
+### Fix (surgical, engine-level)
+Fragment-garbage trigger: initial-pass cpl < 5 with 8+ lines forces rotation probing
+regardless of score, bypassing the axis-veto branches (wide-box axis statistics are
+themselves unreliable when detection shatters). Winner selection unchanged: probe must
+beat base metric x1.5 (product mode) — zero-harm by construction, coordinates correct
+by construction (internal rotation machinery).
+
+### Validation
+- p47: 580->3490 chars, orient 0->270, 11.4s, byte-equal to the externally-rotated
+  reference output. p11-class rescued by rotation at dpi200 (2848 chars, 8.3s) BEFORE
+  reaching processor adaptive-DPI — cheaper than the dpi300 path (11.4-11.9s).
+- Controls: p52 healthy orient-0 form unchanged; corpus regression in flight.
+- Tests 196/196.
