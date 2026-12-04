@@ -55,8 +55,8 @@
                     {
                         "path":  "upstream-patches/v2.4.2/0008-broker-document-uploads.patch",
                         "appliesTo":  "packages/app/src/composer/attachments/destination.ts",
-                        "sha256":  "9FA51632075C0C70FE7B7BB77BD1CD2987CB8078948E011D575C567B0F8D8EAB",
-                        "sizeBytes":  2936
+                        "sha256":  "42767ED89ADEBCBB7B62006B21F879CBE27F3A9840CF8C715BD8C43A3E255608",
+                        "sizeBytes":  3340
                     },
                     {
                         "path":  "upstream-patches/v2.4.2/0009-chat-first-experience.patch",
@@ -85,8 +85,8 @@
                     {
                         "path":  "upstream-patches/v2.4.2/0013-hub-saved-document-actions.patch",
                         "appliesTo":  "packages/session-ui/src/message/current-message.tsx, packages/session-ui/src/timeline/session-timeline-row.tsx, packages/session-ui/src/tools/tool-renderer.tsx, packages/session-ui/src/tools/tool-result-files.tsx, packages/session-ui/src/tools/tool-result-files.css",
-                        "sha256":  "B58718D05782C2E4E89EE48B041A2DF3C9EEFE238A675BA4F8AD997DB1065593",
-                        "sizeBytes":  10664
+                        "sha256":  "E4FA3E94001A583A776A8F2D3E8A439D06D0AF0B3A672F08DB29E2DAABF4532A",
+                        "sizeBytes":  10497
                     }
                 ],
     "packageOverlay":  "upstream-package/v2.4.2",

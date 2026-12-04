@@ -547,3 +547,62 @@ def test_llm_route_is_hidden_from_openapi() -> None:
     assert "/api/v1/assistant/grant" in paths
     assert "/api/v1/assistant/profile" in paths
     assert "/api/v1/assistant/llm/v1/chat/completions" not in paths
+
+_TEST_PNG_DATA_URL = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+
+
+def test_vision_profile_is_disabled_by_default(assistant_runtime) -> None:
+    response = assistant_runtime.client.get("/api/v1/assistant/profile", headers=_user_headers(assistant_runtime))
+
+    assert response.status_code == 200
+    assert [item["attachment"] for item in response.json()["models"]] == [False, False, False, False]
+
+
+def test_vision_profile_follows_policy_and_confirmed_model_capability(assistant_runtime, monkeypatch) -> None:
+    monkeypatch.setenv("HUB_ASSISTANT_VISION_EXTERNAL_ENABLED", "true")
+    monkeypatch.setenv("HUB_ASSISTANT_MODEL_AUTO", "deepseek-v4.1-flash")
+    monkeypatch.setenv("HUB_ASSISTANT_MODEL_FAST", "provider/text-only")
+    monkeypatch.setenv("HUB_ASSISTANT_MODEL_REASONING", "provider/text-only")
+    monkeypatch.setenv("HUB_ASSISTANT_MODEL_VISION", "deepseek/deepseek-v4.1-flash-1017")
+
+    response = assistant_runtime.client.get("/api/v1/assistant/profile", headers=_user_headers(assistant_runtime))
+
+    assert response.status_code == 200
+    assert [item["attachment"] for item in response.json()["models"]] == [True, False, False, True]
+    assert response.json()["limits"]["max_request_bytes"] == 6 * 1024 * 1024
+
+
+def test_image_request_requires_policy_and_reaches_provider_only_when_enabled(assistant_runtime, monkeypatch) -> None:
+    calls = []
+
+    def stream_chat_completion(**kwargs):
+        calls.append(kwargs)
+        yield {"id": "chunk-1", "model": "deepseek-v4.1-flash", "choices": [{"delta": {"content": "ok"}, "finish_reason": "stop"}]}
+
+    monkeypatch.setenv("HUB_ASSISTANT_MODEL_AUTO", "deepseek-v4.1-flash")
+    monkeypatch.setattr(assistant_gateway.openrouter_client, "stream_chat_completion", stream_chat_completion)
+    payload = _chat_payload(
+        model="auto",
+        messages=[{"role": "user", "content": [
+            {"type": "text", "text": "describe"},
+            {"type": "image_url", "image_url": {"url": _TEST_PNG_DATA_URL}},
+        ]}],
+    )
+
+    disabled = assistant_runtime.client.post(
+        "/api/v1/assistant/llm/v1/chat/completions",
+        json=payload,
+        headers=_grant_headers(assistant_runtime),
+    )
+    assert disabled.status_code == 422
+    assert calls == []
+
+    monkeypatch.setenv("HUB_ASSISTANT_VISION_EXTERNAL_ENABLED", "true")
+    enabled = assistant_runtime.client.post(
+        "/api/v1/assistant/llm/v1/chat/completions",
+        json=payload,
+        headers=_grant_headers(assistant_runtime),
+    )
+
+    assert enabled.status_code == 200
+    assert calls[0]["messages"][0]["content"][1]["image_url"]["url"] == _TEST_PNG_DATA_URL

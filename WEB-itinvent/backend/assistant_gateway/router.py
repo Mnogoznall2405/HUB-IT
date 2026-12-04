@@ -24,7 +24,12 @@ from backend.services.session_service import session_service
 from backend.services.user_service import user_service
 from shared.llm import iter_openai_sse, normalize_gateway_request, openrouter_client, record_llm_call
 from shared.llm.errors import OpenRouterClientError
-from shared.llm.openai_gateway import MAX_GATEWAY_INPUT_BYTES, MAX_GATEWAY_OUTPUT_TOKENS, OpenAiGatewayValidationError
+from shared.llm.openai_gateway import (
+    MAX_GATEWAY_INPUT_BYTES,
+    MAX_GATEWAY_MULTIMODAL_INPUT_BYTES,
+    MAX_GATEWAY_OUTPUT_TOKENS,
+    OpenAiGatewayValidationError,
+)
 
 from .grants import (
     AssistantGrantClaims,
@@ -37,6 +42,8 @@ from .profile import (
     ASSISTANT_ALIAS_PURPOSES,
     ASSISTANT_MODEL_ALIASES,
     assistant_max_output_tokens,
+    assistant_model_supports_vision,
+    assistant_vision_policy,
     build_assistant_profile,
     resolve_assistant_models,
 )
@@ -107,6 +114,21 @@ def _authenticate_grant(authorization: str | None) -> AssistantGrantClaims:
             bool(authorization),
         )
         raise _unauthorized() from exc
+
+
+def _payload_has_image_parts(payload: dict[str, Any]) -> bool:
+    messages = payload.get("messages")
+    if not isinstance(messages, list):
+        return False
+    for message in messages:
+        if not isinstance(message, dict):
+            continue
+        content = message.get("content")
+        if not isinstance(content, list):
+            continue
+        if any(isinstance(part, dict) and part.get("type") == "image_url" for part in content):
+            return True
+    return False
 
 
 def _payload_dict(value: Any) -> dict[str, Any]:
@@ -220,12 +242,12 @@ async def assistant_chat_completions(
     content_length = request.headers.get("content-length")
     if content_length:
         try:
-            if int(content_length) > MAX_GATEWAY_INPUT_BYTES:
+            if int(content_length) > MAX_GATEWAY_MULTIMODAL_INPUT_BYTES:
                 raise ValueError
         except ValueError as exc:
             raise HTTPException(status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, detail="Gateway request is too large") from exc
     body = await request.body()
-    if len(body) > MAX_GATEWAY_INPUT_BYTES:
+    if len(body) > MAX_GATEWAY_MULTIMODAL_INPUT_BYTES or (len(body) > MAX_GATEWAY_INPUT_BYTES and b'"image_url"' not in body):
         raise HTTPException(status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, detail="Gateway request is too large")
     try:
         payload = json.loads(body)
@@ -234,23 +256,37 @@ async def assistant_chat_completions(
     except (ValueError, json.JSONDecodeError) as exc:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Invalid gateway request") from exc
 
+    vision_policy = assistant_vision_policy()
+    has_image_parts = _payload_has_image_parts(payload)
+    transport_budget = vision_policy.max_request_bytes if has_image_parts else MAX_GATEWAY_INPUT_BYTES
+    if len(body) > transport_budget:
+        raise HTTPException(status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, detail="Gateway request is too large")
+
     alias = str(payload.get("model") or "").strip()
     if alias not in ASSISTANT_MODEL_ALIASES:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Unknown assistant model alias")
     resolved_model = resolve_assistant_models().get(alias, "")
     if not resolved_model:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Assistant model alias is unavailable")
+    if has_image_parts and (
+        not vision_policy.enabled
+        or not assistant_model_supports_vision(resolved_model)
+    ):
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Assistant image input is unavailable")
     for token_field in ("max_tokens", "max_completion_tokens"):
         token_value = payload.get(token_field)
         if isinstance(token_value, (int, float)) and not isinstance(token_value, bool) and token_value > MAX_GATEWAY_OUTPUT_TOKENS:
             payload[token_field] = MAX_GATEWAY_OUTPUT_TOKENS
 
     try:
-        normalized = normalize_gateway_request(
-            payload,
-            forced_model=resolved_model,
-            maximum_output_tokens=assistant_max_output_tokens(),
-            allow_non_streaming=True,
+        normalized = await run_in_threadpool(
+            lambda: normalize_gateway_request(
+                payload,
+                forced_model=resolved_model,
+                maximum_output_tokens=assistant_max_output_tokens(),
+                allow_non_streaming=True,
+                vision_policy=vision_policy,
+            )
         )
     except (ValueError, json.JSONDecodeError, OpenAiGatewayValidationError) as exc:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Invalid gateway request") from exc

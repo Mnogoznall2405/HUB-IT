@@ -11,21 +11,26 @@ index efd9408295..9ebba99298 100644
  import type { ComposerControls } from "../adapter"
  
  // Where a prompt is headed: the model that reads it and the server that runs its tools.
-@@ -20,11 +22,36 @@ export function useAttachmentDestination(controls: Accessor<ComposerControls>) {
+@@ -20,11 +22,40 @@ export function useAttachmentDestination(controls: Accessor<ComposerControls>) {
    const server = useServer()
    const sdk = useServerSDK()
    const location = useWorkspaceLocation()
 +  const platform = usePlatform()
  
    return (): AttachmentDestination => ({
-     input: controls().model.selection.current()?.capabilities.input ?? { image: false, pdf: false },
+-    input: controls().model.selection.current()?.capabilities.input ?? { image: false, pdf: false },
++    // In the HUB employee embedding even model-native images use the bounded chunk
++    // transfer below. Inline data URLs would exceed the WebView2/frame bridge budget.
++    input: employeeLockdown()
++      ? { image: false, pdf: false }
++      : (controls().model.selection.current()?.capabilities.input ?? { image: false, pdf: false }),
 -    local: server.isLocal,
 +    local: !employeeLockdown() && server.isLocal,
      upload: async (file, report, signal) => {
 +      if (employeeLockdown()) {
 +        const ext = /\.([a-z]+)$/i.exec(file.name)?.[1]?.toLowerCase()
-+        if (!ext || !["docx", "xlsx", "pdf", "txt", "md", "markdown", "csv", "tsv", "log", "json", "xml", "yaml", "yml"].includes(ext))
-+          throw new Error("Supported documents: DOCX, XLSX, PDF, TXT, Markdown, CSV, TSV, LOG, JSON, XML, YAML.")
++        if (!ext || !["png", "jpg", "jpeg", "webp", "gif", "docx", "xlsx", "pdf", "txt", "md", "markdown", "csv", "tsv", "log", "json", "xml", "yaml", "yml"].includes(ext))
++          throw new Error("Supported attachments: PNG, JPEG, WebP, GIF, DOCX, XLSX, PDF, TXT, Markdown, CSV, TSV, LOG, JSON, XML, YAML.")
 +        if (file.size === 0 || file.size > 8 * 1024 * 1024) throw new Error("Document size must be between 1 byte and 8 MB.")
 +        const bridge = platform.fetch
 +        if (!bridge) throw new Error("HUB Desktop is unavailable.")

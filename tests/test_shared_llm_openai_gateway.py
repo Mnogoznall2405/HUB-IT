@@ -1,9 +1,14 @@
 from __future__ import annotations
 
+import base64
+import io
+
 import pytest
+from PIL import Image
 from pydantic import BaseModel
 
 from shared.llm.openai_gateway import (
+    GatewayVisionPolicy,
     OpenAiGatewayValidationError,
     iter_openai_sse,
     normalize_gateway_request,
@@ -67,12 +72,12 @@ def test_gateway_drops_empty_tool_calls_for_strict_providers():
     ],
 )
 def test_gateway_rejects_non_streaming_extra_fields_and_remote_content(payload):
-    with pytest.raises(OpenAiGatewayValidationError, match="Invalid OpenAI-compatible request"):
+    with pytest.raises(OpenAiGatewayValidationError):
         normalize_gateway_request(payload, forced_model="openai/gpt-approved")
 
 
 def test_gateway_rejects_oversized_input():
-    with pytest.raises(OpenAiGatewayValidationError, match="32k-token input budget"):
+    with pytest.raises(OpenAiGatewayValidationError, match="input budget"):
         normalize_gateway_request(
             {"messages": [{"role": "user", "content": "x" * 159_900}], "stream": True},
             forced_model="openai/gpt-approved",
@@ -142,3 +147,97 @@ def test_gateway_passes_stock_opencode_reasoning_replay_fields_only_on_assistant
     assert normalized['messages'][0][field] == value
     with pytest.raises(OpenAiGatewayValidationError):
         normalize_gateway_request({'messages': [{'role': 'user', 'content': '12', field: value}]}, forced_model='model')
+
+
+def _image_data_url(fmt="PNG", size=(32, 24), exif=None):
+    image = Image.new("RGB", size, (180, 20, 30))
+    output = io.BytesIO()
+    kwargs = {"format": fmt}
+    if exif is not None:
+        kwargs["exif"] = exif
+    image.save(output, **kwargs)
+    mime = {"PNG": "image/png", "JPEG": "image/jpeg", "WEBP": "image/webp", "GIF": "image/gif"}[fmt]
+    return f"data:{mime};base64," + base64.b64encode(output.getvalue()).decode("ascii")
+
+
+def _vision_payload(url):
+    return {
+        "messages": [{"role": "user", "content": [
+            {"type": "text", "text": "Что на изображении?"},
+            {"type": "image_url", "image_url": {"url": url}},
+        ]}],
+        "stream": True,
+    }
+
+
+def test_gateway_accepts_valid_inline_image_only_when_policy_enabled():
+    payload = _vision_payload(_image_data_url())
+    with pytest.raises(OpenAiGatewayValidationError, match="disabled"):
+        normalize_gateway_request(payload, forced_model="deepseek-v4.1-flash")
+
+    normalized = normalize_gateway_request(
+        payload,
+        forced_model="deepseek-v4.1-flash",
+        vision_policy=GatewayVisionPolicy(enabled=True),
+    )
+
+    part = normalized["messages"][0]["content"][1]
+    assert part["type"] == "image_url"
+    assert part["image_url"]["url"].startswith("data:image/png;base64,")
+
+
+def test_gateway_rejects_remote_image_url_when_policy_enabled():
+    payload = _vision_payload("https://example.test/a.png")
+    with pytest.raises(OpenAiGatewayValidationError, match="Invalid image attachment"):
+        normalize_gateway_request(
+            payload,
+            forced_model="deepseek-v4.1-flash",
+            vision_policy=GatewayVisionPolicy(enabled=True),
+        )
+
+
+@pytest.mark.parametrize("mutate", ["mime", "corrupt", "role"])
+def test_gateway_rejects_invalid_image_parts(mutate):
+    url = _image_data_url()
+    if mutate == "mime":
+        url = url.replace("data:image/png;", "data:image/jpeg;", 1)
+    elif mutate == "corrupt":
+        url = url[:-12] + "AAAA" + url[-8:]
+    payload = _vision_payload(url)
+    if mutate == "role":
+        payload["messages"][0]["role"] = "assistant"
+    with pytest.raises(OpenAiGatewayValidationError):
+        normalize_gateway_request(
+            payload,
+            forced_model="deepseek-v4.1-flash",
+            vision_policy=GatewayVisionPolicy(enabled=True),
+        )
+
+
+def test_gateway_strips_exif_before_forwarding():
+    exif = Image.Exif()
+    exif[0x0110] = "synthetic-camera-model"
+    payload = _vision_payload(_image_data_url(fmt="JPEG", exif=exif))
+
+    normalized = normalize_gateway_request(
+        payload,
+        forced_model="deepseek-v4.1-flash",
+        vision_policy=GatewayVisionPolicy(enabled=True),
+    )
+
+    raw = base64.b64decode(normalized["messages"][0]["content"][1]["image_url"]["url"].split(",", 1)[1])
+    with Image.open(io.BytesIO(raw)) as image:
+        assert "synthetic-camera-model" not in str(image.info)
+        assert not image.getexif()
+
+
+def test_gateway_enforces_image_count_and_dimension_policy():
+    policy = GatewayVisionPolicy(enabled=True, max_images=1)
+    payload = _vision_payload(_image_data_url())
+    payload["messages"][0]["content"].append({"type": "image_url", "image_url": {"url": _image_data_url()}})
+    with pytest.raises(OpenAiGatewayValidationError, match="Too many"):
+        normalize_gateway_request(payload, forced_model="deepseek-v4.1-flash", vision_policy=policy)
+
+    oversized = _vision_payload(_image_data_url(size=(1601, 10)))
+    with pytest.raises(OpenAiGatewayValidationError, match="Invalid image attachment"):
+        normalize_gateway_request(oversized, forced_model="deepseek-v4.1-flash", vision_policy=GatewayVisionPolicy(enabled=True))

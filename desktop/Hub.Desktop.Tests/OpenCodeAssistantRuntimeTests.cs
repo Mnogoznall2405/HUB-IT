@@ -94,6 +94,9 @@ public sealed class OpenCodeAssistantRuntimeTests
         Assert.Equal("broker-injected", hub.GetProperty("settings").GetProperty("apiKey").GetString());
         Assert.True(hub.GetProperty("models").TryGetProperty("auto", out _));
         Assert.True(hub.GetProperty("models").TryGetProperty("fast", out _));
+        Assert.Equal("text", hub.GetProperty("models").GetProperty("auto").GetProperty("capabilities").GetProperty("input")[0].GetString());
+        Assert.Equal(1600, root.GetProperty("media").GetProperty("image").GetProperty("max_width").GetInt32());
+        Assert.Equal(1_700_000, root.GetProperty("media").GetProperty("image").GetProperty("max_base64_bytes").GetInt32());
 
         var deniedPermissions = root.GetProperty("permissions").EnumerateArray()
             .Where(rule => rule.GetProperty("effect").GetString() == "deny" && rule.GetProperty("resource").GetString() == "*")
@@ -129,5 +132,49 @@ public sealed class OpenCodeAssistantRuntimeTests
             rule.GetProperty("action").GetString() == "provider.use"
             && rule.GetProperty("resource").GetString() == "hub"
             && rule.GetProperty("effect").GetString() == "allow");
+    }
+}
+
+
+public sealed class OpenCodeAssistantVisionRuntimeTests
+{
+    [Fact]
+    public async Task VisionCapabilityComesOnlyFromServerProfileAndRaisesOnlyGatewayBudget()
+    {
+        var runtime = OpenCodeAssistantRuntimeFactory.Create(
+            new Uri("https://hub.corp.example"),
+            new OpenCodeAssistantGrantEvidence(
+                "hubag1.claims.signature",
+                "2099-01-01T00:00:00Z",
+                "auto",
+                ["auto", "fast"])
+            {
+                ModelAttachments = new Dictionary<string, bool>
+                {
+                    ["auto"] = true,
+                    ["fast"] = false,
+                },
+            });
+
+        using var document = JsonDocument.Parse(runtime.ConfigJson);
+        var models = document.RootElement.GetProperty("providers").GetProperty("hub").GetProperty("models");
+        Assert.Equal(
+            ["text", "image"],
+            models.GetProperty("auto").GetProperty("capabilities").GetProperty("input").EnumerateArray().Select(item => item.GetString()!).ToArray());
+        Assert.Equal(
+            ["text"],
+            models.GetProperty("fast").GetProperty("capabilities").GetProperty("input").EnumerateArray().Select(item => item.GetString()!).ToArray());
+
+        var decision = await runtime.EgressPolicy.EvaluateAsync(new OpenCodeEgressRequestMetadata(
+            "POST",
+            new Uri("https://hub.corp.example/api/v1/assistant/llm/v1/chat/completions"),
+            [new KeyValuePair<string, string>("content-type", "application/json")]));
+        Assert.Equal(6 * 1024 * 1024, decision.Permit!.MaxRequestBodyBytes);
+
+        var mcpDecision = await runtime.EgressPolicy.EvaluateAsync(new OpenCodeEgressRequestMetadata(
+            "POST",
+            new Uri("https://hub.corp.example/api/v1/assistant/mcp"),
+            [new KeyValuePair<string, string>("content-type", "application/json")]));
+        Assert.Equal(256 * 1024, mcpDecision.Permit!.MaxRequestBodyBytes);
     }
 }

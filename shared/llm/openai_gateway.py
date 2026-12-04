@@ -1,17 +1,32 @@
 """Strict OpenAI-compatible request/SSE helpers for internal HUB consumers."""
 from __future__ import annotations
 
+import base64
+import binascii
+import io
 import json
 import logging
 import re
 from collections.abc import Iterable, Iterator
+from dataclasses import dataclass
 from typing import Any, Literal
+
+from PIL import Image, UnidentifiedImageError
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 
-MAX_GATEWAY_INPUT_BYTES = 160_000
+MAX_GATEWAY_TEXT_INPUT_BYTES = 160_000
+# Backwards-compatible name: the text-only request budget.
+MAX_GATEWAY_INPUT_BYTES = MAX_GATEWAY_TEXT_INPUT_BYTES
+MAX_GATEWAY_MULTIMODAL_INPUT_BYTES = 6 * 1024 * 1024
 MAX_GATEWAY_OUTPUT_TOKENS = 16_000
+MAX_GATEWAY_IMAGE_COUNT = 6
+MAX_GATEWAY_IMAGE_BYTES = 1_250_000
+MAX_GATEWAY_TOTAL_IMAGE_BYTES = 4 * 1024 * 1024
+MAX_GATEWAY_IMAGE_PIXELS = 2_560_000
+MAX_GATEWAY_IMAGE_DIMENSION = 1_600
+MAX_GATEWAY_IMAGE_DATA_URL_CHARS = 1_800_000
 _SAFE_NAME_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,128}$")
 
 
@@ -24,6 +39,34 @@ class GatewayTextPart(BaseModel):
 
     type: Literal["text"]
     text: str = Field(max_length=128_000)
+
+
+class GatewayImageUrl(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    url: str = Field(min_length=1, max_length=MAX_GATEWAY_IMAGE_DATA_URL_CHARS)
+    detail: Literal["low", "high", "original", "auto"] | None = None
+
+
+class GatewayImagePart(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    type: Literal["image_url"]
+    image_url: GatewayImageUrl
+
+
+GatewayContentPart = GatewayTextPart | GatewayImagePart
+
+
+@dataclass(frozen=True)
+class GatewayVisionPolicy:
+    enabled: bool = False
+    max_images: int = MAX_GATEWAY_IMAGE_COUNT
+    max_image_bytes: int = MAX_GATEWAY_IMAGE_BYTES
+    max_total_image_bytes: int = MAX_GATEWAY_TOTAL_IMAGE_BYTES
+    max_image_pixels: int = MAX_GATEWAY_IMAGE_PIXELS
+    max_image_dimension: int = MAX_GATEWAY_IMAGE_DIMENSION
+    max_request_bytes: int = MAX_GATEWAY_MULTIMODAL_INPUT_BYTES
 
 
 class GatewayToolCallFunction(BaseModel):
@@ -51,7 +94,7 @@ class GatewayChatMessage(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     role: Literal["system", "user", "assistant", "tool"]
-    content: str | list[GatewayTextPart] | None = None
+    content: str | list[GatewayContentPart] | None = None
     # Stock OpenCode/ai-sdk replays provider-native reasoning state on prior
     # assistant messages.  These five keys are the complete reasoning replay
     # surface of the pinned v2.4.2 OpenAI Chat protocol; arbitrary unknown
@@ -78,6 +121,10 @@ class GatewayChatMessage(BaseModel):
             raise ValueError("Reasoning content belongs to assistant messages")
         if self.role == "tool" and not self.tool_call_id:
             raise ValueError("Tool messages require tool_call_id")
+        if self.role != "user" and isinstance(self.content, list) and any(
+            isinstance(part, GatewayImagePart) for part in self.content
+        ):
+            raise ValueError("Image content belongs to user messages")
         if self.name and not _SAFE_NAME_RE.fullmatch(self.name):
             raise ValueError("Invalid message name")
         return self
@@ -150,12 +197,137 @@ class OpenAiChatCompletionRequest(BaseModel):
     stop: str | list[str] | None = None
 
 
+def _invalid_image() -> OpenAiGatewayValidationError:
+    return OpenAiGatewayValidationError("Invalid image attachment")
+
+
+def _decode_image_data_url(url: str) -> tuple[str, bytes, str]:
+    if not url.startswith("data:"):
+        raise _invalid_image()
+    metadata, separator, payload = url[5:].partition(",")
+    if not separator or not payload:
+        raise _invalid_image()
+    parts = [part.strip().lower() for part in metadata.split(";") if part.strip()]
+    if len(parts) != 2 or parts[1] != "base64":
+        raise _invalid_image()
+    mime = parts[0]
+    if mime not in {"image/png", "image/jpeg", "image/webp", "image/gif"}:
+        raise _invalid_image()
+    try:
+        raw = base64.b64decode(payload, validate=True)
+    except (binascii.Error, ValueError) as exc:
+        raise _invalid_image() from exc
+    if not raw or base64.b64encode(raw).decode("ascii") != payload:
+        raise _invalid_image()
+    return mime, raw, payload
+
+
+def _image_format_mime(format_name: str | None) -> str:
+    return {
+        "PNG": "image/png",
+        "JPEG": "image/jpeg",
+        "WEBP": "image/webp",
+        "GIF": "image/gif",
+    }.get(str(format_name or ""), "")
+
+
+def _metadata_requires_strip(image: Image.Image) -> bool:
+    keys = {str(key).lower() for key in image.info.keys()}
+    sensitive = {
+        "exif", "xmp", "xml", "icc_profile", "photoshop", "comment", "text",
+        "description", "title", "author", "copyright", "gps", "gpsinfo", "maker_note",
+    }
+    if keys.intersection(sensitive):
+        return True
+    benign = {
+        "transparency", "gamma", "interlace", "aspect", "duration", "loop", "dpi",
+        "bitdepth", "jfif", "jfif_version", "jfif_unit", "jfif_density",
+        "progressive", "progression", "version", "mode", "dpi_roundtrip",
+    }
+    return any(key not in benign for key in keys)
+
+
+def _strip_image_metadata(image: Image.Image, image_format: str) -> bytes:
+    output = io.BytesIO()
+    save_image = image
+    if image_format == "JPEG" and image.mode not in {"RGB", "L"}:
+        save_image = image.convert("RGB")
+    try:
+        if image_format == "JPEG":
+            save_image.save(output, format="JPEG", quality=85, optimize=True)
+        elif image_format == "PNG":
+            save_image.save(output, format="PNG", optimize=True)
+        elif image_format == "WEBP":
+            save_image.save(output, format="WEBP", lossless=True)
+        elif image_format == "GIF":
+            save_image.save(output, format="GIF")
+        else:
+            raise _invalid_image()
+    except (OSError, ValueError) as exc:
+        raise _invalid_image() from exc
+    finally:
+        if save_image is not image:
+            save_image.close()
+    return output.getvalue()
+
+
+def _validated_image_data_url(url: str, policy: GatewayVisionPolicy) -> tuple[str, int]:
+    mime, raw, payload = _decode_image_data_url(url)
+    if len(raw) > policy.max_image_bytes:
+        raise _invalid_image()
+    try:
+        with Image.open(io.BytesIO(raw)) as probe:
+            image_format = str(probe.format or "")
+            if _image_format_mime(image_format) != mime:
+                raise _invalid_image()
+            width, height = probe.size
+            if (
+                width <= 0
+                or height <= 0
+                or width > policy.max_image_dimension
+                or height > policy.max_image_dimension
+                or width * height > policy.max_image_pixels
+                or int(getattr(probe, "n_frames", 1) or 1) != 1
+            ):
+                raise _invalid_image()
+            probe.verify()
+        with Image.open(io.BytesIO(raw)) as image:
+            image.load()
+            if not _metadata_requires_strip(image):
+                return url, len(raw)
+            stripped = _strip_image_metadata(image, image_format)
+    except OpenAiGatewayValidationError:
+        raise
+    except (UnidentifiedImageError, OSError, ValueError, SyntaxError, EOFError) as exc:
+        raise _invalid_image() from exc
+
+    if not stripped or len(stripped) > policy.max_image_bytes:
+        raise _invalid_image()
+    encoded = base64.b64encode(stripped).decode("ascii")
+    if len(encoded) + len(mime) + 20 > MAX_GATEWAY_IMAGE_DATA_URL_CHARS:
+        raise _invalid_image()
+    return f"data:{mime};base64,{encoded}", len(stripped)
+
+
+def _normalize_image_parts(parts: list[GatewayImagePart], policy: GatewayVisionPolicy) -> None:
+    if len(parts) > policy.max_images:
+        raise OpenAiGatewayValidationError("Too many image attachments")
+    total_bytes = 0
+    for part in parts:
+        normalized_url, size = _validated_image_data_url(part.image_url.url, policy)
+        total_bytes += size
+        if total_bytes > policy.max_total_image_bytes:
+            raise OpenAiGatewayValidationError("Image attachments exceed the total input budget")
+        part.image_url.url = normalized_url
+
+
 def normalize_gateway_request(
     payload: dict[str, Any],
     *,
     forced_model: str,
     maximum_output_tokens: int = MAX_GATEWAY_OUTPUT_TOKENS,
     allow_non_streaming: bool = False,
+    vision_policy: GatewayVisionPolicy | None = None,
 ) -> dict[str, Any]:
     """Validate a sandbox request and map it to ``OpenRouterClient`` arguments."""
     try:
@@ -164,6 +336,7 @@ def normalize_gateway_request(
         # Report schema locations only: never include input values or prompts.
         known = {'seed', 'user', 'metadata', 'reasoning_effort', 'verbosity', 'parallel_tool_calls', 'response_format', 'store'}.union(*(model.model_fields for model in (
             OpenAiChatCompletionRequest, GatewayChatMessage, GatewayTextPart,
+            GatewayImagePart, GatewayImageUrl,
             GatewayToolCall, GatewayToolCallFunction, GatewayToolDefinition,
             GatewayFunctionDefinition, GatewayNamedToolChoice,
         )))
@@ -177,9 +350,23 @@ def normalize_gateway_request(
     if not request.stream and not allow_non_streaming:
         raise OpenAiGatewayValidationError("Invalid OpenAI-compatible request")
 
+    image_parts = [
+        part
+        for message in request.messages
+        if isinstance(message.content, list)
+        for part in message.content
+        if isinstance(part, GatewayImagePart)
+    ]
+    policy = vision_policy or GatewayVisionPolicy()
+    if image_parts:
+        if not policy.enabled:
+            raise OpenAiGatewayValidationError("Image input is disabled by assistant policy")
+        _normalize_image_parts(image_parts, policy)
+
     encoded = json.dumps(request.model_dump(mode="json"), ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-    if len(encoded) > MAX_GATEWAY_INPUT_BYTES:
-        raise OpenAiGatewayValidationError("Gateway request exceeds the 32k-token input budget")
+    request_budget = policy.max_request_bytes if image_parts else MAX_GATEWAY_TEXT_INPUT_BYTES
+    if len(encoded) > request_budget:
+        raise OpenAiGatewayValidationError("Gateway request exceeds the input budget")
     resolved_model = str(forced_model or "").strip()
     if not resolved_model:
         raise OpenAiGatewayValidationError("Gateway model is not configured")
