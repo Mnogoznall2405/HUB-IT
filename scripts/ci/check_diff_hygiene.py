@@ -35,7 +35,10 @@ def main() -> int:
             content = line[1:]
             if CONFLICT_MARKER.match(content):
                 problems.append(f"{current_file}:{added_lineno}: conflict marker")
-            if WHITESPACE_TAIL.search(content):
+            # unified-format .patch files carry semantically load-bearing whitespace:
+            # context lines must match upstream sources byte-for-byte or the patch
+            # stops applying — trailing whitespace there is content, not a defect.
+            if WHITESPACE_TAIL.search(content) and not current_file.endswith(".patch"):
                 problems.append(f"{current_file}:{added_lineno}: trailing whitespace")
             if "\t" in content and WHITESPACE_TAIL.search(content.rstrip("\t") + "\t"):
                 pass  # covered by trailing whitespace rule above
