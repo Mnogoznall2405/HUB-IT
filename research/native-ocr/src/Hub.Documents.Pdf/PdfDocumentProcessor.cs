@@ -117,6 +117,7 @@ public sealed class PdfPageResult
     public bool SauvolaGate { get; set; }
     public bool BinWon { get; set; }
     public string EscOutcome { get; set; } = "";
+    public double InkCov { get; set; }
     public double RespacerScoreBest { get; set; }
     public System.Collections.Generic.List<Hub.Documents.Ocr.StageTiming.Entry>? TimingEntries { get; set; }
         public bool DetectionFailed { get; set; }
@@ -531,6 +532,7 @@ public sealed class PdfDocumentProcessor : IDisposable
         result.SauvolaGate = transform.SauvolaGate;
         result.BinWon = transform.BinWon;
         result.EscOutcome = transform.EscalationOutcome;
+        result.InkCov = transform.InkCoverage;
             result.RespacerScoreBest = transform.RespacerScoreBest;
             result.TimingEntries = transform.TimingEntries;
             result.SkewDegrees = Math.Round(transform.SkewDegrees, 2);

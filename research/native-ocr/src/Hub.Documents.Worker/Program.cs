@@ -638,6 +638,7 @@ if (LiteOcrEngine.RespacerInstance == null && _wordlistsPath.Length > 0 && Direc
                 sauvolaGate = r.SauvolaGate,
                 binWon = r.BinWon,
                 escOutcome = r.EscOutcome,
+                inkCov = r.InkCov,
                 detWr0 = r.DetWr0,
                 detWr90 = r.DetWr90,
                 skewDegrees = r.SkewDegrees,

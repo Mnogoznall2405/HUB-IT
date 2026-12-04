@@ -30,6 +30,7 @@ public sealed class OcrPageTransform
     public double IlluminationUnevenness { get; set; }
     public bool SauvolaGate { get; set; }
     public bool BinWon { get; set; }
+    public double InkCoverage { get; set; }
     public double NoiseRatio { get; set; }
     public int BaseRectCount { get; set; }
     public int EscalationRectCount { get; set; }
@@ -262,6 +263,10 @@ public sealed class LiteOcrEngine : IDisposable
     {
         _sauvolaGateFired = false; _binWonEver = false;
         var transform = new OcrPageTransform();
+        // page-level ink coverage: rotation-invariant, computed once on the input plane —
+        // measurement feed for the sparse-page escalation-waste hypothesis (lowYield
+        // triggers a 1920 rescue cascade even when the page is genuinely near-blank)
+        transform.InkCoverage = InkCoverage(bgr, width, height);
         // geometric pre-pass (HUB_OCR_GEOPROBE=1): confident vertical-axis pages
         // start recognition at 270 — uniformly rotated scans reach correct-orientation
         // recognition immediately instead of wasting the first pass on garbage.
@@ -1293,13 +1298,26 @@ public sealed class LiteOcrEngine : IDisposable
         bool lowYield = lines.Count > 0 && baseChars < 700;
         bool trigger = detectionFailed || fragmented || lowYield;
         _diagEscOutcome = "not-triggered";
+        double rawTrigVal = -1;
+        if (trigger) rawTrigVal = ValidityScore(lines);
         _diagBaseRects = rects.Count;
         _diagBaseChars = baseChars;
         _diagBaseCpl = charsPerLine;
-        if (trigger && !decisionOnly && _maxSide < 1920
+        int escRes = int.TryParse(Environment.GetEnvironmentVariable("HUB_OCR_ESCRES"), out var er) && er >= 960 ? er : 1920;
+        double escGate = double.TryParse(Environment.GetEnvironmentVariable("HUB_OCR_ESCGATE"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var eg) ? eg : -1;
+        if (escGate >= 0 && trigger)
+        {
+            double baseVal = ValidityScore(lines);
+            if (baseVal >= escGate)
+            {
+                trigger = false;
+                _diagEscOutcome = "gated-validity";
+            }
+        }
+        if (trigger && !decisionOnly && _maxSide < escRes
             && Environment.GetEnvironmentVariable("HUB_OCR_NOESCALATE") != "1")
         {
-            var hiRects = DetectAndExtractRects(src, srcW, srcH, 1920);
+            var hiRects = DetectAndExtractRects(src, srcW, srcH, escRes);
             Timing?.Mark("detect-escalation");
             _diagHiRects = hiRects.Count;
             // count-gate removed (P3): base fragmentation can yield MORE small rects than
@@ -1329,9 +1347,9 @@ public sealed class LiteOcrEngine : IDisposable
                 {
                     lines = hiLines;
                     detectionEscalated = true;
-                    _diagEscOutcome = "accepted";
+                    _diagEscOutcome = "accepted-v" + rawTrigVal.ToString("F2", System.Globalization.CultureInfo.InvariantCulture);
                 }
-                else _diagEscOutcome = "rejected-score";
+                else _diagEscOutcome = "rejected-v" + rawTrigVal.ToString("F2", System.Globalization.CultureInfo.InvariantCulture);
             }
         }
 
