@@ -1,0 +1,68 @@
+diff --git a/packages/server/src/pipe-shim.ts b/packages/server/src/pipe-shim.ts
+--- a/packages/server/src/pipe-shim.ts
++++ b/packages/server/src/pipe-shim.ts
+@@ -30,6 +30,7 @@
+ const MaxActiveRequests = 16
+ const MaxActiveEgress = 8
+ const MaxEgressRequestBodyBytes = 1024 * 1024
++const MaxLlmEgressRequestBodyBytes = 6 * 1024 * 1024
+ const MaxEgressResponseBytes = 16 * 1024 * 1024
+ const MaxEgressResponseBufferedBytes = 1024 * 1024
+ const MaxApiResponseBytes = 8 * 1024 * 1024
+@@ -672,6 +673,12 @@
+   }
+ }
+ 
++function egressRequestBodyLimit(url: URL) {
++  return configuredLlmCompletionsUrl !== undefined && url.toString() === configuredLlmCompletionsUrl
++    ? MaxLlmEgressRequestBodyBytes
++    : MaxEgressRequestBodyBytes
++}
++
+ function egressTimeout(init: RequestInit | undefined, url: URL) {
+   const maximum = configuredLlmCompletionsUrl !== undefined && url.toString() === configuredLlmCompletionsUrl
+     ? LlmEgressTimeoutMs
+@@ -683,7 +690,7 @@
+   return maximum
+ }
+ 
+-async function streamRequestBody(pending: PendingEgress, request: Request) {
++async function streamRequestBody(pending: PendingEgress, request: Request, bodyLimit: number) {
+   if (!request.body) return
+   const reader = request.body.getReader()
+   let total = 0
+@@ -694,7 +701,7 @@
+       const next = await readResponseChunk(reader, pending.stop.signal)
+       if (next.done) break
+       total += next.value.byteLength
+-      if (total > MaxEgressRequestBodyBytes) {
++      if (total > bodyLimit) {
+         throw new EgressFailure("request-too-large", "The egress request body exceeds the shim byte limit.")
+       }
+       for (let offset = 0; offset < next.value.byteLength; offset += MaxChunkBytes) {
+@@ -727,7 +734,7 @@
+     if (pending.stop.signal.aborted) throw stopReason(pending)
+     pending.requestStartQueued = true
+     await write(Type.EgressRequestStart, pending.streamId, payload)
+-    await streamRequestBody(pending, request)
++    await streamRequestBody(pending, request, egressRequestBodyLimit(url))
+     if (pending.stop.signal.aborted) throw stopReason(pending)
+     if (!pending.requestEndQueued) {
+       pending.requestEndQueued = true
+@@ -740,12 +747,12 @@
+ 
+ async function brokeredFetch(input: Request | string | URL, init?: RequestInit): Promise<Response> {
+   if (shuttingDown || protocolFailed) throw new EgressFailure("shutting-down", "The pipe shim is shutting down.")
+-  const hintedSize = bodySizeHint(init?.body)
+-  if (hintedSize !== undefined && hintedSize > MaxEgressRequestBodyBytes) {
+-    throw new EgressFailure("request-too-large", "The egress request body exceeds the shim byte limit.")
+-  }
+   const request = new Request(input, init)
+   const url = new URL(request.url)
++  const hintedSize = bodySizeHint(init?.body)
++  if (hintedSize !== undefined && hintedSize > egressRequestBodyLimit(url)) {
++    throw new EgressFailure("request-too-large", "The egress request body exceeds the shim byte limit.")
++  }
+   if (url.protocol !== "https:" && url.protocol !== "http:") throw new EgressFailure("invalid-url", "The egress protocol is not allowed.")
+   if (activeEgress.size >= MaxActiveEgress) throw new EgressFailure("active-limit", "Too many egress requests are active.")
+   const headers = egressHeaderPairs(input, init, request)

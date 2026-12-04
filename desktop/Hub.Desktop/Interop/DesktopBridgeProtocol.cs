@@ -1603,33 +1603,22 @@ public static class DesktopBridgeProtocol
         byte[]? body = null;
         if (hasBody)
         {
-            if (bodyElement.ValueKind != JsonValueKind.String
-                || !Convert.TryFromBase64String(bodyElement.GetString() ?? string.Empty, new byte[MaximumOpenCodeApiBodyBytes], out var written))
+            if (bodyElement.ValueKind != JsonValueKind.String)
             {
-                var encoded = bodyElement.ValueKind == JsonValueKind.String ? bodyElement.GetString() ?? string.Empty : string.Empty;
-                try
-                {
-                    body = Convert.FromBase64String(encoded);
-                }
-                catch (FormatException)
-                {
-                    return false;
-                }
-            }
-            else
-            {
-                var encoded = bodyElement.GetString() ?? string.Empty;
-                try
-                {
-                    body = Convert.FromBase64String(encoded);
-                }
-                catch (FormatException)
-                {
-                    return false;
-                }
+                return false;
             }
 
-            if (body is null || body.Length > MaximumOpenCodeApiBodyBytes)
+            var encoded = bodyElement.GetString() ?? string.Empty;
+            try
+            {
+                body = Convert.FromBase64String(encoded);
+            }
+            catch (FormatException)
+            {
+                return false;
+            }
+
+            if (body.Length > MaximumOpenCodeApiBodyBytes)
             {
                 return false;
             }

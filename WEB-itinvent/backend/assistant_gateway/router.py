@@ -233,6 +233,19 @@ async def get_assistant_profile(current_user: User = Depends(_assistant_permissi
     return build_assistant_profile()
 
 
+async def _read_bounded_request_body(request: Request, hard_limit: int) -> bytes:
+    chunks: list[bytes] = []
+    total = 0
+    async for chunk in request.stream():
+        if not chunk:
+            continue
+        total += len(chunk)
+        if total > hard_limit:
+            raise HTTPException(status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, detail="Gateway request is too large")
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
 @router.post("/llm/v1/chat/completions", include_in_schema=False)
 async def assistant_chat_completions(
     request: Request,
@@ -240,13 +253,14 @@ async def assistant_chat_completions(
 ):
     grant = await run_in_threadpool(_authenticate_grant, authorization)
     content_length = request.headers.get("content-length")
-    if content_length:
+    if content_length is not None:
         try:
-            if int(content_length) > MAX_GATEWAY_MULTIMODAL_INPUT_BYTES:
-                raise ValueError
+            declared_length = int(content_length)
         except ValueError as exc:
-            raise HTTPException(status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, detail="Gateway request is too large") from exc
-    body = await request.body()
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid request content length") from exc
+        if declared_length < 0 or declared_length > MAX_GATEWAY_MULTIMODAL_INPUT_BYTES:
+            raise HTTPException(status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, detail="Gateway request is too large")
+    body = await _read_bounded_request_body(request, MAX_GATEWAY_MULTIMODAL_INPUT_BYTES)
     if len(body) > MAX_GATEWAY_MULTIMODAL_INPUT_BYTES or (len(body) > MAX_GATEWAY_INPUT_BYTES and b'"image_url"' not in body):
         raise HTTPException(status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, detail="Gateway request is too large")
     try:

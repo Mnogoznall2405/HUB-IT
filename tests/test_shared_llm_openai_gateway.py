@@ -241,3 +241,62 @@ def test_gateway_enforces_image_count_and_dimension_policy():
     oversized = _vision_payload(_image_data_url(size=(1601, 10)))
     with pytest.raises(OpenAiGatewayValidationError, match="Invalid image attachment"):
         normalize_gateway_request(oversized, forced_model="deepseek-v4.1-flash", vision_policy=GatewayVisionPolicy(enabled=True))
+
+
+def test_gateway_removes_trailing_bytes_by_canonical_reencode():
+    url = _image_data_url()
+    payload = base64.b64decode(url.split(",", 1)[1])
+    poisoned = payload + b"PK\x03\x04hidden-payload"
+    url = "data:image/png;base64," + base64.b64encode(poisoned).decode("ascii")
+
+    normalized = normalize_gateway_request(
+        _vision_payload(url),
+        forced_model="deepseek-v4.1-flash",
+        vision_policy=GatewayVisionPolicy(enabled=True),
+    )
+
+    forwarded = base64.b64decode(normalized["messages"][0]["content"][1]["image_url"]["url"].split(",", 1)[1])
+    assert b"hidden-payload" not in forwarded
+    assert forwarded != poisoned
+    with Image.open(io.BytesIO(forwarded)) as image:
+        image.verify()
+
+
+def test_gateway_applies_exif_orientation_before_stripping_metadata():
+    image = Image.new("RGB", (2, 1))
+    image.putpixel((0, 0), (255, 0, 0))
+    image.putpixel((1, 0), (0, 255, 0))
+    exif = Image.Exif()
+    exif[0x0112] = 6
+    output = io.BytesIO()
+    image.save(output, format="PNG", exif=exif)
+    url = "data:image/png;base64," + base64.b64encode(output.getvalue()).decode("ascii")
+
+    normalized = normalize_gateway_request(
+        _vision_payload(url),
+        forced_model="deepseek-v4.1-flash",
+        vision_policy=GatewayVisionPolicy(enabled=True),
+    )
+
+    forwarded = base64.b64decode(normalized["messages"][0]["content"][1]["image_url"]["url"].split(",", 1)[1])
+    with Image.open(io.BytesIO(forwarded)) as result:
+        assert result.size == (1, 2)
+        assert not result.getexif()
+        result_rgb = result.convert("RGB")
+        top = result_rgb.getpixel((0, 0))
+        bottom = result_rgb.getpixel((0, 1))
+        assert top[0] > top[1]
+        assert bottom[1] > bottom[0]
+
+
+def test_gateway_converts_single_frame_gif_to_clean_png():
+    payload = _vision_payload(_image_data_url(fmt="GIF"))
+
+    normalized = normalize_gateway_request(
+        payload,
+        forced_model="deepseek-v4.1-flash",
+        vision_policy=GatewayVisionPolicy(enabled=True),
+    )
+
+    url = normalized["messages"][0]["content"][1]["image_url"]["url"]
+    assert url.startswith("data:image/png;base64,")

@@ -605,4 +605,6 @@ def test_image_request_requires_policy_and_reaches_provider_only_when_enabled(as
     )
 
     assert enabled.status_code == 200
-    assert calls[0]["messages"][0]["content"][1]["image_url"]["url"] == _TEST_PNG_DATA_URL
+    forwarded = calls[0]["messages"][0]["content"][1]["image_url"]["url"]
+    assert forwarded.startswith("data:image/png;base64,")
+    assert forwarded != _TEST_PNG_DATA_URL

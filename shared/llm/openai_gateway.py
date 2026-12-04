@@ -11,7 +11,7 @@ from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from typing import Any, Literal
 
-from PIL import Image, UnidentifiedImageError
+from PIL import Image, ImageOps, UnidentifiedImageError
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
@@ -231,45 +231,40 @@ def _image_format_mime(format_name: str | None) -> str:
     }.get(str(format_name or ""), "")
 
 
-def _metadata_requires_strip(image: Image.Image) -> bool:
-    keys = {str(key).lower() for key in image.info.keys()}
-    sensitive = {
-        "exif", "xmp", "xml", "icc_profile", "photoshop", "comment", "text",
-        "description", "title", "author", "copyright", "gps", "gpsinfo", "maker_note",
-    }
-    if keys.intersection(sensitive):
-        return True
-    benign = {
-        "transparency", "gamma", "interlace", "aspect", "duration", "loop", "dpi",
-        "bitdepth", "jfif", "jfif_version", "jfif_unit", "jfif_density",
-        "progressive", "progression", "version", "mode", "dpi_roundtrip",
-    }
-    return any(key not in benign for key in keys)
-
-
-def _strip_image_metadata(image: Image.Image, image_format: str) -> bytes:
+def _canonicalize_image(image: Image.Image, image_format: str) -> tuple[bytes, str]:
+    # Canonicalization is mandatory: external providers receive pixels re-encoded
+    # from the validated image, never the original container bytes. This removes
+    # metadata, unknown chunks, trailing bytes and polyglot payloads by construction.
+    transposed = ImageOps.exif_transpose(image)
+    target_format = "PNG" if image_format == "GIF" else image_format
+    target_mime = _image_format_mime(target_format)
     output = io.BytesIO()
-    save_image = image
-    if image_format == "JPEG" and image.mode not in {"RGB", "L"}:
-        save_image = image.convert("RGB")
+    save_image = transposed
     try:
-        if image_format == "JPEG":
-            save_image.save(output, format="JPEG", quality=85, optimize=True)
-        elif image_format == "PNG":
+        if target_format == "JPEG":
+            if save_image.mode not in {"RGB", "L"}:
+                save_image = save_image.convert("RGB")
+            try:
+                save_image.save(output, format="JPEG", quality="keep", optimize=True)
+            except (TypeError, ValueError, OSError):
+                output = io.BytesIO()
+                save_image.save(output, format="JPEG", quality=95, optimize=True)
+        elif target_format == "PNG":
+            if image_format == "GIF":
+                save_image = save_image.convert("RGBA" if "transparency" in image.info or save_image.mode == "P" else "RGB")
             save_image.save(output, format="PNG", optimize=True)
-        elif image_format == "WEBP":
+        elif target_format == "WEBP":
             save_image.save(output, format="WEBP", lossless=True)
-        elif image_format == "GIF":
-            save_image.save(output, format="GIF")
         else:
             raise _invalid_image()
     except (OSError, ValueError) as exc:
         raise _invalid_image() from exc
     finally:
-        if save_image is not image:
+        if save_image is not transposed:
             save_image.close()
-    return output.getvalue()
-
+        if transposed is not image:
+            transposed.close()
+    return output.getvalue(), target_mime
 
 def _validated_image_data_url(url: str, policy: GatewayVisionPolicy) -> tuple[str, int]:
     mime, raw, payload = _decode_image_data_url(url)
@@ -293,20 +288,30 @@ def _validated_image_data_url(url: str, policy: GatewayVisionPolicy) -> tuple[st
             probe.verify()
         with Image.open(io.BytesIO(raw)) as image:
             image.load()
-            if not _metadata_requires_strip(image):
-                return url, len(raw)
-            stripped = _strip_image_metadata(image, image_format)
+            canonical, canonical_mime = _canonicalize_image(image, image_format)
     except OpenAiGatewayValidationError:
         raise
     except (UnidentifiedImageError, OSError, ValueError, SyntaxError, EOFError) as exc:
         raise _invalid_image() from exc
 
-    if not stripped or len(stripped) > policy.max_image_bytes:
+    if not canonical or len(canonical) > policy.max_image_bytes:
         raise _invalid_image()
-    encoded = base64.b64encode(stripped).decode("ascii")
+    try:
+        with Image.open(io.BytesIO(canonical)) as check:
+            if _image_format_mime(str(check.format or "")) != canonical_mime:
+                raise _invalid_image()
+            width, height = check.size
+            if width <= 0 or height <= 0 or width > policy.max_image_dimension or height > policy.max_image_dimension or width * height > policy.max_image_pixels or int(getattr(check, "n_frames", 1) or 1) != 1:
+                raise _invalid_image()
+            check.verify()
+    except OpenAiGatewayValidationError:
+        raise
+    except (UnidentifiedImageError, OSError, ValueError, SyntaxError, EOFError) as exc:
+        raise _invalid_image() from exc
+    encoded = base64.b64encode(canonical).decode("ascii")
     if len(encoded) + len(mime) + 20 > MAX_GATEWAY_IMAGE_DATA_URL_CHARS:
         raise _invalid_image()
-    return f"data:{mime};base64,{encoded}", len(stripped)
+    return f"data:{canonical_mime};base64,{encoded}", len(canonical)
 
 
 def _normalize_image_parts(parts: list[GatewayImagePart], policy: GatewayVisionPolicy) -> None:

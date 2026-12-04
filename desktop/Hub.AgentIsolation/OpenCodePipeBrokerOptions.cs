@@ -72,8 +72,8 @@ public sealed record OpenCodePipeBrokerOptions
     public int MaxDrainingEgressStreams { get; init; } = 16;
     public int MaxEgressMetadataBytes { get; init; } = 16 * 1024;
     public int MaxEgressUrlBytes { get; init; } = 2048;
-    public int MaxEgressRequestBodyBytes { get; init; } = 1024 * 1024;
-    public int MaxTotalEgressBufferedBodyBytes { get; init; } = 4 * 1024 * 1024;
+    public int MaxEgressRequestBodyBytes { get; init; } = 6 * 1024 * 1024;
+    public int MaxTotalEgressBufferedBodyBytes { get; init; } = 16 * 1024 * 1024;
     public int MaxEgressRequestDataFrameBytes { get; init; } = 64 * 1024;
     public long MaxEgressDrainBytes { get; init; } = 2 * 1024 * 1024;
     public TimeSpan MaxEgressRequestedTimeout { get; init; } = TimeSpan.FromMinutes(15);
