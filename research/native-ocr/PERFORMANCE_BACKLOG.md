@@ -1587,3 +1587,16 @@ Implementation design for the next session:
   on real content (detmeasure evidence) — needs decision-equivalence validation, not pixel.
 - escalation-in-probes: probes pay full escalation even when the pass will be discarded.
   skipping or deferring escalation changes probe score comparability — needs careful design.
+### 2026-12-04 — P5 fragment: per-page latency distribution over 145 diverse scan pages
+
+From the extended regression passes (bench worker, single worker process, dpi200 fast):
+- probe-heavy legacy baseline: p50=3025ms p95=13737ms p99=16179ms mean=5563ms, 10.8 pages/min
+- detprobe bundle (default-on):     p50=2455ms p95=4843ms  p99=6458ms  mean=2707ms, 22.2 pages/min
+
+Tail compression 2.8x at p95 — full recognition probing concentrated in the slow tail;
+axis-confirmed acceptance eliminates exactly those passes. Reading: the bundle delivers
+heavy-probing output quality (byte-identical on 145/145) at half the cost. Honest caveat:
+vs the OLD production default (trigger 0.28, less probing) the latency delta is smaller —
+upright high-score pages pay one detection-only axis measurement extra when triggered at
+all; the gain is correctness on rotated/masquerading content plus tail compression.
+Full-chain P5 (desktop handoff, memory, cancellation) still open and coordination-bound.
