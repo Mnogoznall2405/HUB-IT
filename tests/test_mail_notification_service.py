@@ -635,32 +635,42 @@ def test_rejected_mailbox_is_suspended_until_cooldown_or_credentials_change(monk
 def test_notification_feed_does_not_touch_skipped_mailboxes_and_reports_auth_failures(monkeypatch):
     mail_module = importlib.import_module("backend.services.mail_service")
     listed: list[str] = []
-    unread_args: list[set] = []
+    unread_calls: list[str] = []
 
-    def _list_messages(*, mailbox_id, **_kwargs):
-        listed.append(mailbox_id)
-        if mailbox_id == "bad":
-            raise mail_module.MailServiceError("Invalid credentials", code="MAIL_AUTH_INVALID")
-        return {"items": [{"id": "m1", "received_at": "2026-10-13T10:00:00Z"}]}
+    class _FakeMailService(mail_module.MailService):
+        def __init__(self):
+            pass
 
-    fake = SimpleNamespace(
-        _cache_get=lambda **_k: None,
-        _cache_set=lambda **_k: pytest.fail("incomplete payload must not be cached"),
-        _list_user_mailboxes_rows=lambda **_k: [{"id": "ok"}, {"id": "bad"}, {"id": "skipped"}],
-        list_messages=_list_messages,
-        _serialize_mailbox_entry=lambda **_k: {"label": "L", "mailbox_email": "e@x"},
-        classify_mail_error_code=mail_module.MailService.classify_mail_error_code,
-        _aggregate_unread_count=lambda *, user_id, skip_mailbox_ids: unread_args.append(
-            set(skip_mailbox_ids)
-        )
-        or 4,
-        get_unread_count=lambda **_k: pytest.fail("aggregate must honour skipped mailboxes"),
-    )
+        def _cache_get(self, **_kwargs):
+            return None
+
+        def _cache_set(self, **_kwargs):
+            pytest.fail("incomplete payload must not be cached")
+
+        def _cached_unread_count(self, **_kwargs):
+            return None
+
+        def _list_user_mailboxes_rows(self, **_kwargs):
+            return [{"id": "ok"}, {"id": "bad"}, {"id": "skipped"}]
+
+        def list_messages(self, *, mailbox_id, **_kwargs):
+            listed.append(mailbox_id)
+            if mailbox_id == "bad":
+                raise mail_module.MailServiceError("Invalid credentials", code="MAIL_AUTH_INVALID")
+            return {"items": [{"id": "m1", "received_at": "2026-10-13T10:00:00Z"}]}
+
+        def _get_mailbox_unread_count(self, *, user_id: int, mailbox_id: str) -> int:
+            unread_calls.append(mailbox_id)
+            return 4
+
+        def _serialize_mailbox_entry(self, **_kwargs):
+            return {"label": "L", "mailbox_email": "e@x"}
+
     monkeypatch.setattr(mail_module.user_service, "get_by_id", lambda _uid: {})
     failed: list[str] = []
 
     payload = mail_module.MailService.list_notification_feed(
-        fake,
+        _FakeMailService(),
         user_id=5,
         limit=5,
         unread_only=False,
@@ -668,8 +678,13 @@ def test_notification_feed_does_not_touch_skipped_mailboxes_and_reports_auth_fai
         auth_failed_mailbox_ids=failed,
     )
 
-    assert listed == ["ok", "bad"]
+    assert set(listed) == {"ok", "bad"}
+    assert "skipped" not in listed
     assert failed == ["bad"]
-    assert unread_args == [{"skipped", "bad"}]
+    # The explicit skip and the mailbox whose listing failed are both excluded
+    # before unread counting; only the readable mailbox is queried.
+    assert unread_calls == ["ok"]
     assert payload["total_unread"] == 4
     assert [item["mailbox_id"] for item in payload["items"]] == ["ok"]
+    assert payload["partial"] is True
+    assert set(payload["incomplete_mailboxes"]) == {"skipped", "bad"}

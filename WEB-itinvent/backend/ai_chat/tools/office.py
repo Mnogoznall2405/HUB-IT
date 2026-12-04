@@ -639,7 +639,8 @@ class TasksGetTool(AiTool):
 
 class WorkdaySummaryTool(AiTool):
     tool_id = OFFICE_TOOL_WORKDAY_SUMMARY
-    # A1: iterates mailboxes sequentially — allow the widest EWS bound.
+    # Mail mailbox fan-out has its own bounded service deadline; the outer
+    # bound remains for the non-mail task reads chained by this summary.
     timeout_sec = 300.0
     description = "Build a short workday summary from unread mail, urgent/overdue tasks and recent office notifications."
     input_model = WorkdaySummaryArgs
@@ -649,7 +650,11 @@ class WorkdaySummaryTool(AiTool):
         mail_summary: dict[str, Any] = {"enabled": _has_permission(context, PERM_MAIL_ACCESS)}
         if mail_summary["enabled"]:
             try:
-                feed = mail_service.list_notification_feed(user_id=int(context.user_id), limit=_cap_limit(args.mail_limit, default=10, maximum=25))
+                feed = mail_service.list_notification_feed(
+                    user_id=int(context.user_id),
+                    limit=_cap_limit(args.mail_limit, default=10, maximum=25),
+                    deadline_monotonic=context.deadline_monotonic,
+                )
                 mail_summary.update(feed)
             except Exception as exc:
                 mail_summary.update({"error": _normalize_text(exc), "items": [], "total_unread": 0})
