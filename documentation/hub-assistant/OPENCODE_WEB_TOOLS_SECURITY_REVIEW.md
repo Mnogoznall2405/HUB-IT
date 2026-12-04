@@ -1,69 +1,67 @@
 # OpenCode Web Tools — security and architecture review
 
-Ветка: `feat/opencode-web-tools`. База сравнения: `870d845a9`. Документ фиксирует финальную независимую проверку и остаточные риски. Он не является разрешением на merge/deploy.
+Ветка: `feat/opencode-web-tools`. Последний проверенный implementation checkpoint перед этим документом: `f82e0d93f`. Документ фиксирует доказательства и остаточные риски. Он не является разрешением на merge/deploy.
 
 ## Verdict
 
-Ранее проведённые security и architecture reviews относятся к первому срезу web tools. Для текущего PR независимое повторное ревью, PostgreSQL multi-worker проверка и live GUI/model acceptance остаются обязательными; данный документ не подтверждает integration readiness.
+Security boundaries подтверждены regression и limited live acceptance, но integration readiness пока не подтверждена: остаются реальные merge/semantic conflicts с PR #125/#126, незавершённая полная live matrix и незавершённые повторные independent reviews. Нельзя трактовать green isolated PR Gate как готовность трёх PR к совместной интеграции.
 
 ## Подтверждённые свойства
 
 1. Sandbox не получает unrestricted network capabilities; public webfetch идёт только через host egress broker.
-2. OpenCode остаётся владельцем stock pending permission. Broker не принимает решение за OpenCode, а только связывает уже доставленный stock `once` с одним exact-target egress.
-3. Iframe/model не может выполнить permission reply через обычный relay. Top-level WebView2 channel отделён от frame channel; `always` и неизвестные поля отклоняются.
+2. OpenCode остаётся владельцем stock pending permission. Broker не принимает решение за OpenCode, а связывает уже доставленный stock `once` с одним exact-target egress.
+3. Iframe/model не может выполнить permission reply через обычный relay. Top-level WebView2 channel отделён от frame channel; `always` и неизвестные поля отклоняются. Browser check подтверждает trusted click/keyboard и отказ synthetic click.
 4. `reject` не создаёт consumable use. `once` становится consumable только после stock HTTP 204, живёт не более 30 секунд, является one-time и atomic against replay.
 5. Broker повторно читает pending request и сравнивает session/request/action/target с отображёнными данными. Изменение query/URL требует нового approval.
-6. Exa работает только в authenticated mode с обязательным server-side `HUB_ASSISTANT_EXA_API_KEY`. Ключ передаётся fixed upstream только как `x-api-key`, не попадает в URL/sandbox/config/repository/frontend/Desktop/model context. Отсутствие ключа — fail-closed `503`; webfetch от ключа не зависит.
+6. Exa работает только в authenticated mode с обязательным server-side `HUB_ASSISTANT_EXA_API_KEY`. Ключ передаётся upstream только как `x-api-key`, не попадает в URL/sandbox/config/repository/frontend/Desktop/model context. Отсутствие ключа — fail-closed `503`; webfetch от ключа не зависит. В rebuilt authenticated-only shim удалена provider/keyless registration ветка: stock shim регистрирует Exa только при injected `HUB_EXA_MCP_ENDPOINT` и требует HUB approval header.
 7. Public webfetch ограничен HTTPS GET/443 без body; redirects не следуются host transport, каждый redirect повторно проходит ask/policy. DNS resolution и connect pinned к validated global addresses.
 8. Sandbox-controlled web headers удаляются; host подставляет фиксированные `accept`, `content-type`, `user-agent`. Corporate grants/cookies не передаются public websites.
 9. Нет второй permission engine в policy/decision sense, второго sandbox network plane или второго document-transfer path.
+10. Durable quota/audit ledger не хранит raw query, URL body, response body, secrets или model content. `audit_enabled=false` отключает readable metadata logging, но не отключает authoritative operation ledger.
+11. PostgreSQL concurrency использует lock-before-idempotency ordering и stable sorted quota keys. Terminal completion теперь проходит bounded transient-lock retry. Hourly admin statistics имеют `authorized_at`-leading index.
 
-## Исправленный дефект ревью
+## Проверки, выполненные в owning environment
 
-Architecture review обнаружил, что `/webfetch/policy` probe и host-side quota расходовались во время pure egress evaluation, до проверки approval. Это позволяло hostile shim жечь quota без действующего разрешения, хотя и не выпускало сетевой запрос.
-
-Исправление: `EvaluateAsync` теперь является pure destination validation, а side-effecting `AuthorizeExecutionAsync` вызывается только после успешного exact-target one-time approval и перед network execution. Regression test подтверждает, что missing/wrong/replayed/revoked approval не вызывает authorization callback, а валидный одноразовый approval вызывает его ровно один раз.
+- Backend web regression: **34 passed, 2 skipped**; migration index regression: **1 passed**.
+- Loopback PostgreSQL fresh `_test` database: concurrent idempotent admission, budget/global quota behavior и exactly-once terminal transition — **passed**. Ранее на изолированном PostgreSQL подтверждены restart persistence и fail-closed database outage.
+- Frontend targeted tests: **46 passed** для `AiAgent`/bridge lifecycle и **10 passed** для settings/admin workspace.
+- Browser lifecycle check на 1200px/320px: trusted activation, synthetic-click rejection, stale-card advance, overflow behavior и authoritative empty snapshot — **PASS**.
+- Desktop Release with authenticated-only shim kit: **2503/2503 passed** with `HUB_RUN_OPENCODE_SHIM_TESTS=1`.
+- Limited live acceptance: real pinned shim/AppContainer broker path, real DeepSeek, exact approved public query, HUB Gateway, authenticated Exa — **passed**. Ledger: one `websearch/succeeded/ok`, HTTP 200, 13968 response bytes, estimated cost `$0.007000` (estimate, not provider billing). LLM usage: 6623 + 11071 tokens.
 
 ## Остаточные риски
 
-### Открыто: PostgreSQL multi-worker proof
+### High/integration: PR #125/#126 compatibility
 
-Оба инструмента используют общий ledger. Лимиты, бюджет и регистрация операции проверяются в одной транзакции с блокировкой ключей квоты. SQLite regression не доказывает конкурентную семантику PostgreSQL и не заменяет её проверку.
+PR #125 conflicts in `assistant_gateway/router.py` and tests: it adds grant rate limiting and a different binding/test contract. Resolution must preserve both rate limiting and server-attested `sg/bid` semantics. PR #126 conflicts in runtime validation tests, artifact manifests and build scripts; its deny-all edit/web assumptions must be resolved with #127 conditional web policy, followed by a full combined artifact rebuild. `assistant_web_operations` migration `20261204_0188` currently descends from `0185` because `0186/0187` belong to the parallel chain; final integration must renumber or add an integrator migration after the actual merged base.
+
+### Medium: incomplete live matrix
+
+Не подтверждены живые сценарии нормативных документов, сравнения оборудования, нескольких независимых исследований, Word/Excel из веб-источников, live cancel, исчерпания квоты в GUI и одновременной работы нескольких сотрудников. Controlled fixtures покрывают часть provider failures, но не заменяют live matrix.
 
 ### Medium: потеря terminal outcome при недоступном backend
 
-Обязательная запись существует до внешнего запроса. При сбое между внешним запросом и фиксацией результата запись и расход квоты сохраняются, но outcome может остаться неизвестным. Такой случай нельзя отображать как успешный или автоматически разрешать повторное выполнение.
-
-### Исправлено: client-selected session generation
-
-Gateway derives a positive 48-bit session generation from the authenticated server session ID, not from the client. Native open and grant renewal verify the signed grant via `/grant/binding`: subject, generation and binding ID must match. Missing and inconsistent claims fail closed. Live WebView2 account switch and final combined PR #125/#126 validation remain open.
+Обязательная запись существует до внешнего запроса. При сбое между внешним запросом и фиксацией результата запись и расход квоты сохраняются, но outcome может остаться `authorized`. Такой случай нельзя отображать как успешный или автоматически разрешать повторное выполнение. Retention/archival policy не выбрана и не реализована.
 
 ### Medium/inherent: heuristic DLP и prompt injection
 
 DLP блокирует только очевидные secret-like/internal patterns. Пользователь видит exact query/URL и подтверждает его, но semantic corporate data loss не может быть полностью исключён. Web content является untrusted model input и может содержать prompt injection.
 
-### Low: lifecycle UX edges
+### Low: lifecycle и performance limits
 
 - Out-of-contract target fail-closed не получает trusted card; пользователю может потребоваться interrupt.
-- Empty permission-list snapshot пока не очищает stale card авторитетно; stale card снимается через 404 при попытке ответа.
 - При пропущенном terminal event unconsumed capability живёт до конца 30-секундного окна.
 - Потребление approval до quota denial может потребовать повторного пользовательского подтверждения после rate-limit rejection.
-
-## Проверки, выполненные в owning environment
-
-- Focused backend pytest: 46/46.
-- Focused frontend Vitest: 58/58.
-- `Hub.AgentTools.Tests`: 74/74.
-- Desktop Release suite с `HUB_RUN_OPENCODE_SHIM_TESTS=1`: см. итоговое число в `OPENCODE_WEB_TOOLS_STATE.md`.
-- Real AppContainer controlled-model tests: stock `websearch`, stock `webfetch`, `once`, `reject`, cancellation during ask, redirect requires fresh approval.
-- WebView2 runtime check: iframe-origin messages идут в `CoreWebView2Frame.WebMessageReceived`, а не в top-level bridge channel.
+- Global quota row intentionally serializes exact quota decisions. Это приемлемо для текущих configured rates, но является known contention ceiling.
+- Websearch создаёт fresh operation UUID intentionally: каждая одобренная пользователем попытка является отдельной potentially billable operation; lost response не должен silently reuse approval.
 
 ## Не подтверждено
 
-- Реальная стоимость/budget exhaustion и живой provider-side HTTP 429. Authenticated end-to-end через HUB proxy подтверждён реальным ключом; HTTP 401 при недействительном ключе и HTTP 429 passthrough проверены controlled regression tests.
-- Live GUI acceptance с реальной DeepSeek для поиска, чтения источников, Word/Excel отчётов, отмены и ошибок провайдера.
-- Конкурентность PostgreSQL, восстановление terminal outcome при DB/backend outage и итоговое независимое ревью.
+- Реальная стоимость/budget exhaustion и живой provider-side HTTP 429. HTTP 401 при недействительном ключе и HTTP 429 passthrough проверены controlled regression tests.
+- Нажатие approval вручную в production-like Desktop GUI. Программный trusted-path contract и browser trusted-click boundary проверены отдельно.
+- Live account-switch/revocation matrix in real WebView2 after the final lifecycle patch.
+- Итоговое повторное independent security/architecture/integration review на последнем HEAD. Если review не завершено или недоступно, это не approve.
 
 ## Вывод
 
-Контрольные тесты подтверждают часть границ безопасности. Не выполнять merge/production deploy: остаются live acceptance, PostgreSQL proof и проверка объединённого результата PR #125/#126/#127.
+Не выполнять merge/production deploy. Следующий допустимый шаг — завершить independent reviews, разрешить интеграционную очередь PR #125/#126/#127 с пересборкой combined artifacts и Alembic chain, затем повторить полные gates и расширенную live acceptance на exact merged HEAD.
