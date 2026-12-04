@@ -2,6 +2,23 @@
 
 Evidence-based backlog. Every entry: hypothesis → evidence → change → verdict. Negative results preserved.
 
+## 2026-12-04 (13) — deterministic detection at zero measured cost (threads=1)
+
+motive: onnxruntime parallel fp reductions reorder accumulation run-to-run —
+the last viable nondeterminism suspect after render proved byte-deterministic
+and managed pools proved zero-on-return. measurement on detection-heavy
+rotated dense tables (12-page extract): default detection threads 71789 ms
+vs threads=1 72068 ms — ratio 1.00, outcomes identical. row-level recognition
+parallelism already saturates cores; detection intra-op parallelism is free
+to drop. IMPLEMENTED: detection session now defaults IntraOpNumThreads=1
+regardless of configured threads (HUB_OCR_DETTHREADS overrides for measurement).
+NOTE: single-page and concurrent-pair full-52 runs never reproduced the one
+observed long-document collapse (now 3 clean full-52 replications agree
+byte-identically) — failure rate is at most rare; deterministic detection is
+cheap insurance rather than a proven fix. long-run replication loop remains
+the verification path.
+
+
 ## 2026-12-04 (12) — detprobe VALIDATION COMPLETE: tabel52 passed, P0 policy candidate established
 
 full 52-page tabel validation of the detection-axis policy (HUB_OCR_DETPROBE=1):

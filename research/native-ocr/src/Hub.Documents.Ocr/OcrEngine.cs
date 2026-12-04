@@ -101,7 +101,14 @@ public sealed class LiteOcrEngine : IDisposable
         _maxSide = maxSide;
         if (Environment.GetEnvironmentVariable("HUB_OCR_TIMING") == "1") Timing = new StageTiming();
         var opts = new SessionOptions();
-        opts.IntraOpNumThreads = threads;
+        // detection defaults to single-threaded intra-op execution: onnxruntime
+        // parallel reductions reorder floating-point accumulation nondeterministically,
+        // so multi-threaded inference can produce run-to-run output variation on
+        // identical input. measured cost of threads=1 on detection-heavy rotated
+        // tables: ratio 1.00 (72068 vs 71789 ms over 12 dense pages) — row-level
+        // recognition parallelism already saturates cores, detection threading is
+        // free determinism. HUB_OCR_DETTHREADS overrides for measurement only.
+        opts.IntraOpNumThreads = int.TryParse(Environment.GetEnvironmentVariable("HUB_OCR_DETTHREADS"), out var dtn) && dtn >= 1 ? dtn : 1;
         opts.GraphOptimizationLevel = GraphOptimizationLevel.ORT_ENABLE_ALL;
         // arena retains every warmed shape natively forever (measured ~400-450MB floor);
         // OCR_DISABLE_ARENA=1 trades inference speed for memory return — measure both
