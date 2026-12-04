@@ -378,7 +378,7 @@ public sealed class LiteOcrEngine : IDisposable
 
             // split merged-column boxes: a large continuous zero-ink vertical band inside
             // a wide box means the detector glued separate columns/cells across a gutter
-            rects = SplitAtGutters(rects, src, srcW, srcH);
+            rects = SplitAtGutters(rects, src, srcW, srcH, ch);
             return rects;
         }
         finally
@@ -502,8 +502,19 @@ public sealed class LiteOcrEngine : IDisposable
                 // rotation above consumed it, so srcPooled pixels are no longer needed —
                 // eliminates a third full-page rent (32 MiB) and the maxArraysPerBucket=1
                 // churn where that third buffer became GC garbage on every rotated page
-                binRotPooled = srcPooled;
-                binSrc = RotateBgr(binSrc, srcW, srcH, skew, srcPooled, binCh);
+                if (binCh == 1)
+                {
+                    // single-channel rotation uses a fresh rent: reusing srcPooled (3n)
+                    // leaves original-src bytes beyond the first n — anything reading the
+                    // backing by length rather than by channels would see stale pixels.
+                    binRotPooled = BytePool.Rent(srcW * srcH);
+                    binSrc = RotateBgr(binSrc, srcW, srcH, skew, binRotPooled, binCh);
+                }
+                else
+                {
+                    binRotPooled = srcPooled;
+                    binSrc = RotateBgr(binSrc, srcW, srcH, skew, srcPooled, binCh);
+                }
             }
         }
 
@@ -1170,7 +1181,7 @@ public sealed class LiteOcrEngine : IDisposable
     // Split boxes that span large internal vertical whitespace gutters (merged columns).
     // Inter-word gaps are small relative to line height; column gutters are large.
     private static List<(float x, float y, float w, float h, float score)> SplitAtGutters(
-        List<(float x, float y, float w, float h, float score)> rects, byte[] src, int srcW, int srcH)
+        List<(float x, float y, float w, float h, float score)> rects, byte[] src, int srcW, int srcH, int ch = 3)
     {
         var result = new List<(float x, float y, float w, float h, float score)>();
         foreach (var r in rects)
@@ -1188,8 +1199,8 @@ public sealed class LiteOcrEngine : IDisposable
                 for (int yy = y0; yy < y1; yy += ystride)
                 for (int xx = x0; xx < x1; xx++)
                 {
-                    int si = (yy * srcW + xx) * 3;
-                    int gray = (src[si] + src[si + 1] + src[si + 2]) / 3;
+                    int si = (yy * srcW + xx) * ch;
+                    int gray = ch == 1 ? src[si] : (src[si] + src[si + 1] + src[si + 2]) / 3;
                     if (gray < 150) colInk[xx - x0] = true;
                 }
                 float minGap = Math.Max(r.h * 1.2f, 22f);

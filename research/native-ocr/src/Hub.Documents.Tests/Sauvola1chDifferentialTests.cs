@@ -65,6 +65,39 @@ public class Sauvola1chDifferentialTests
     public void PhotoLike_1chEqualsTriplicated(int w, int h, int win, int seed)
         => Assert1chMatches3ch(PhotoLikeBgr(w, h, seed), w, h, win);
 
+
+    [Theory]
+    [InlineData(64, 48, 1.5, 1)]
+    [InlineData(33, 47, -2.5, 2)]
+    [InlineData(50, 50, 3.0, 3)]
+    public void RotateBgr_1chEqualsTriplicated3ch(int w, int h, double angle, int seed)
+    {
+        var rng = new Random(seed);
+        var gray = new byte[w * h];
+        rng.NextBytes(gray);
+        var triple = new byte[w * h * 3];
+        for (int i = 0; i < w * h; i++) { triple[i * 3] = gray[i]; triple[i * 3 + 1] = gray[i]; triple[i * 3 + 2] = gray[i]; }
+
+        var rot1 = InvokeRotateBgr(gray, w, h, angle, 1);
+        var rot3 = InvokeRotateBgr(triple, w, h, angle, 3);
+        Assert.Equal(w * h, rot1.Length);
+        Assert.Equal(w * h * 3, rot3.Length);
+        for (int i = 0; i < w * h; i++)
+        {
+            Assert.Equal(rot3[i * 3], rot1[i]);
+            Assert.Equal(rot3[i * 3], rot3[i * 3 + 1]);
+            Assert.Equal(rot3[i * 3], rot3[i * 3 + 2]);
+        }
+    }
+
+    private static byte[] InvokeRotateBgr(byte[] src, int w, int h, double angle, int ch)
+    {
+        var m = typeof(Hub.Documents.Ocr.LiteOcrEngine).GetMethod(
+            "RotateBgr", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static);
+        Assert.NotNull(m);
+        return (byte[])m.Invoke(null, new object?[] { src, w, h, angle, null, ch })!;
+    }
+
     [Fact]
     public void OutputIsBinary()
     {

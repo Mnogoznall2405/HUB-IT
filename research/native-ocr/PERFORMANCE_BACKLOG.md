@@ -710,6 +710,20 @@ REDIRECTED attack order (evidence-based):
    pipeline for recognition crops (src 3n -> n = 2/3 cut of the persistent bitmap).
 4. rotation co-living: RotateBgr full-copy of src AND binSrc simultaneously.
 
+## P2 1ch-sauvola rotation-aliasing defect — found and fixed
+
+Differential rotation test (1ch vs triplicated-3ch arithmetic, random noise, edge
+sizes, angles): bit-identical (3/3) — arithmetic was never the problem. Page-level
+revalidation however showed 4/145 pages with real output differences, perfectly
+correlated with skew rotation (4/14 rotated differ, 0/131 unrotated). Bisect
+experiment: rotating the 1-channel binarized image into the reused srcPooled
+backing (3n bytes, still holding original-src pixel data beyond the first n)
+produced the differences; rotating into a fresh BytePool.Rent(srcW*srcH) made all
+4 diverging pages byte-identical to baseline. Fix cost: one n-byte rent per rotated
+sauvola-gated page. Negative-result note: do NOT reintroduce rotation-destination
+buffer reuse for the 1ch path without a traced mechanistic explanation of which
+consumer reads stale bytes. Tests 196/196. Final 145-page validation pending.
+
 ## ring-buffer Sauvola — VALIDATED
 15/15 pages text-identical pre/post on peakpages, 168/168 tests green.
 Peak unchanged (as predicted post-hoc: gray plane was freed before recognition
@@ -865,3 +879,66 @@ binSrc saves 2n = 17MB on sauvola-gated pages. Consumers audited: skew estimatio
 rotation, detection comparison only; recognition reads grayscale src in hybrid mode.
 Implementation surface: 1ch sauvola output + channels param in EstimateSkewAngle /
 RotateBgr / DetectAndExtractRects resize-tensor fusion. Queued behind DPI-CER matrix.
+
+
+## V7 P3 DPI CER verdict (decisive, acceptance-corpus through real PDF path)
+Method: 145 corpus pages embedded in PDF at physical size of a 200dpi scan,
+OCR through the production PDF path at dpi150/200/300, CER vs reference markup,
+same worker/env as acceptance-v2 (NOADAPT MAXSIDE=960 fast profile).
+Results (complete dpi150+200):
+- dpi150 macroCER 0.1722 (med 0.077) — dpi200 macroCER 0.1386 (med 0.054)
+- EVERY variant worse at 150: scan .093/.050, originals .085/.039, low_quality .118/.072
+- 42 pages worse by >0.02 CER at 150 vs 12 better (net regression, worst -0.73)
+VERDICT: dpi150 REJECTED with evidence — the -40MB peak saving costs real quality.
+dpi200 remains the correct default; the earlier chars-proxy ladder was misleading
+(chars nearly flat while CER degrades — raw yield is not correctness).
+Caveat recorded: physical-size assumption 200dpi-native; relative ordering robust.
+Adaptive-DPI remains open: per-page policy must beat dpi200-uniform on CER, not chars.
+
+
+## V7 P5 resource governor — design record (infrastructure audit)
+Existing (Hub.AgentIsolation, #118/isolation territory — do not modify directly):
+- WindowsJobObject: CreateJobObjectW + ExtendedLimitInformation — JobMemoryLimit/
+  ProcessMemoryLimit already supported; ValidateLimits present
+Missing capabilities (P5 names them):
+- JOBOBJECT_CPU_RATE_CONTROL_INFORMATION (CpuRate weight or hard cap % of cycles)
+- background priority: PROCESS_MODE_BACKGROUND_BEGIN on worker start / priority class
+- host-side memory pressure inquiry: GlobalMemoryStatusEx (avail phys + commit headroom)
+- bounded queue/backpressure with explicit resource-limit state
+Design decision (avoids parallel-work interference): governor is a NEW additive
+component in the isolation layer — extension points only, no edits to existing files:
+- CpuRateControl: hard cap 25-50% for Economy profile; weight-based for Balanced
+- profiles: Economy (1 worker, cpu cap, bg priority), Balanced (1-2 workers),
+  Performance (parallel workers, no cap) — selection by avail RAM + commit headroom
+  measured via GlobalMemoryStatusEx at admission time, re-evaluated per job
+- admission control: refuse/queue when commit headroom < worker worst-case budget
+  (~750MB measured diverse-100) + safety margin; explicit resource-limit result state
+Worker-side already in place: dynamic pre-render memory gate (V7) + static pixel budget.
+Next concrete step: prototype GlobalMemoryStatusEx + CPU-rate P/Invoke in bench harness,
+measure OCR throughput under cap on this machine, then propose the additive patch.
+
+Full matrix complete (dpi300 added): macroCER 150=0.1722, 200=0.1386, 300=0.1420.
+dpi300: scan slightly better (.042 vs .050) but distortions worse (.445 vs .419),
+median marginally better — net macro WORSE for +64MB peak. dpi200 confirmed as the
+quality-memory optimum; NO default change. Adaptive DPI: page-level deltas show no
+systematic direction — no exploitable signal; not justified by evidence.
+Method caveat: corpus embedded at assumed-200dpi physical size; MAXSIDE=960 detection
+cap partially saturates render-DPI differences — production-representative config.
+
+
+## V7 P1 direct-render design note (next increment after 1ch)
+PDFtoImage 5.3.0 renders through FPDF_RenderPageBitmap into its own bitmap then
+copies into SKBitmap — the remaining single copy. Zero-copy path: P/Invoke
+FPDFBitmap_CreateEx(width, height, FPDFBitmap_BGRA, externalBuffer, stride)
++ FPDF_RenderPageBitmap + FPDFBitmap_Destroy (does not free external memory).
+PDFium stride is rows*4 aligned, top-down positive stride; negative stride accepted
+per pdfium docs but unneeded since OCR indexing is explicit. Render scale must
+preserve CropBox/rotation semantics — PDFtoImage applies FPDFPage rotation flags;
+the direct path must replicate (FPDFPage_GetRotation + transform matrix via
+FPDF_RenderPageBitmapWithMatrix or manual viewport adjustment).
+Risk items ordered by the goal: alpha (PDFium writes opaque BGRA with reserved
+alpha — validate), negative stride (not needed), cleanup (Destroy in finally),
+cancellation (render is atomic per page — check cancellation token before/after),
+native ownership (external buffer owned by caller — pooled, cleared on return).
+Estimated additional saving: one full-page 4n copy elimination at rasterization —
+the last big copy in the chain. Validate byte-identical via peakpages/doc50 identity.
