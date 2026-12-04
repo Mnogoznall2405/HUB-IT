@@ -1090,10 +1090,15 @@ public sealed class LiteOcrEngine : IDisposable
             double scoreSum = dec.MeanCharScore * dec.CharCount; int scoreCnt = dec.CharCount;
             // timestep spacing: gaps between consecutive CTC emission steps scale with
             // character pitch; a word space appears as a gap well above the median pitch.
-            // HUB_OCR_NOGAPSPACE=1 disables the insertion heuristic — measurement evidence
-            // (2026-12-04 gapdiag): true space gaps (2-4) overlap slow intra-word transitions
-            // (5+) so insertions land inside words ("Н ДС", "то м") while missing real spaces
-            if (emitSteps.Count > 4 && Environment.GetEnvironmentVariable("HUB_OCR_NOGAPSPACE") != "1")
+            // DISABLED BY DEFAULT (2026-12-04, measured evidence): the core premise is false —
+            // gapdiag measurement showed true space gaps (2-4 steps) overlap slow intra-word
+            // transitions at wide cyrillic letters (5+: Н→Д, о→м), so insertions landed inside
+            // words ("Н ДС", "в то м числе") while true spaces went missing. Validated on the
+            // full 145-page corpus: orientation decisions unchanged 145/145, cost ratio 0.970,
+            // nonfunction short fragments -28%, artifacts eliminated; synthetic exact-truth WER
+            // 0.189 vs 0.235 with the heuristic on. HUB_OCR_GAPSPACE=1 re-enables the legacy
+            // insertion heuristic as a kill-switch.
+            if (emitSteps.Count > 4 && Environment.GetEnvironmentVariable("HUB_OCR_GAPSPACE") == "1")
             {
                 var diffs = new List<int>();
                 for (int i = 1; i < emitSteps.Count; i++) diffs.Add(emitSteps[i] - emitSteps[i - 1]);
