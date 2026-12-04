@@ -455,30 +455,49 @@ public sealed class PdfDocumentProcessor : IDisposable
             // format between two in-memory bitmaps of identical byte order (BGRA).
             List<Hub.Documents.Ocr.OcrLineRecord> ocrLines;
             OcrPageTransform transform;
-            using (var renderStream = openPdf())
-            using (var skBitmap = Conversion.ToImage(renderStream, page.Number - 1, leaveOpen: true, options: new RenderOptions { Dpi = _options.Dpi }))
+            if (Environment.GetEnvironmentVariable("HUB_OCR_DIRECTRENDER") == "1" && PdfiumDirect.IsAvailable)
             {
-                // low-copy path (P1): pixels compact straight out of the native skia
-                // bitmap into the managed BGR plane — the GDI bitmap and its copy are
-                // eliminated from the chain entirely (measured chain simplification:
-                // one copy instead of two, no 4-channel native intermediate).
-                // adoption path (P1): the input plane is rented from the engine pool,
-                // extraction compacts into it, and ownership transfers to the engine —
-                // eliminating the ingestion BlockCopy and making the plane zero-alloc
-                // steady-state (the pool reuses it across pages).
-                var bgr = Hub.Documents.Ocr.LiteOcrEngine.RentInputPlane(skBitmap.Width * skBitmap.Height * 3);
-                try
+                // experimental direct render (P1): pdfium renders BGR straight into a
+                // pinned pool plane in one document session — no SKBitmap allocation,
+                // no compaction copy, no ingestion copy. Render math bit-identical to
+                // the PDFtoImage chain by probe; corpus byte-identity validated before
+                // any default-change consideration.
+                using (var renderStream = openPdf())
                 {
-                    ExtractBgrPixelsInto(skBitmap, bgr);
+                    var rendered = PdfiumDirect.RenderPageBgrRented(
+                        renderStream, page.Number - 1, _options.Dpi,
+                        need => Hub.Documents.Ocr.LiteOcrEngine.RentInputPlane(need),
+                        plane => Hub.Documents.Ocr.LiteOcrEngine.ReturnInputPlane(plane));
+                    ocrLines = GetEngine().RecognizePixels(rendered.Plane, rendered.Width, rendered.Height, out transform, adoptInput: true);
                 }
-                catch
-                {
-                    Hub.Documents.Ocr.LiteOcrEngine.ReturnInputPlane(bgr);
-                    throw;
-                }
-                ocrLines = GetEngine().RecognizePixels(bgr, skBitmap.Width, skBitmap.Height, out transform, adoptInput: true);
             }
+            else
+            {
+                            using (var renderStream = openPdf())
+                using (var skBitmap = Conversion.ToImage(renderStream, page.Number - 1, leaveOpen: true, options: new RenderOptions { Dpi = _options.Dpi }))
+                {
+                    // low-copy path (P1): pixels compact straight out of the native skia
+                    // bitmap into the managed BGR plane — the GDI bitmap and its copy are
+                    // eliminated from the chain entirely (measured chain simplification:
+                    // one copy instead of two, no 4-channel native intermediate).
+                    // adoption path (P1): the input plane is rented from the engine pool,
+                    // extraction compacts into it, and ownership transfers to the engine —
+                    // eliminating the ingestion BlockCopy and making the plane zero-alloc
+                    // steady-state (the pool reuses it across pages).
+                    var bgr = Hub.Documents.Ocr.LiteOcrEngine.RentInputPlane(skBitmap.Width * skBitmap.Height * 3);
+                    try
+                    {
+                        ExtractBgrPixelsInto(skBitmap, bgr);
+                    }
+                    catch
+                    {
+                        Hub.Documents.Ocr.LiteOcrEngine.ReturnInputPlane(bgr);
+                        throw;
+                    }
+                    ocrLines = GetEngine().RecognizePixels(bgr, skBitmap.Width, skBitmap.Height, out transform, adoptInput: true);
+                }
 
+            }
             result.RenderDpi = _options.Dpi;
             result.OrientationDegrees = transform.OrientationDegrees;
             result.SkewDegrees = Math.Round(transform.SkewDegrees, 2);

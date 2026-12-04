@@ -101,6 +101,93 @@ internal static class PdfiumDirect
 
     private const int FPDFBitmapFormatBgr = 2;
 
+    // single-call render with internal allocation: one document open per page.
+    // The rent factory receives the exact byte count (w*h*3) and returns the
+    // destination plane — caller wires it to the engine pool for zero-copy adoption.
+    public static (byte[] Plane, int Width, int Height) RenderPageBgrRented(
+        Stream pdfStream, int pageIndex, double dpi, Func<int, byte[]> rent, Action<byte[]> returnBack)
+    {
+        EnsureInit();
+        long streamLen = pdfStream.Length;
+        if (streamLen > uint.MaxValue)
+            throw new InvalidDataException("pdf too large for direct render file-access");
+
+        GetBlockDelegate getBlock = (param, position, buffer, size) =>
+        {
+            var stream = (Stream)GCHandle.FromIntPtr(param).Target!;
+            long remaining = stream.Length - position;
+            int toRead = (int)Math.Min(size, Math.Max(0, remaining));
+            if (toRead <= 0)
+                return 0;
+            stream.Position = position;
+            unsafe { var span = new Span<byte>((void*)buffer, toRead); return stream.Read(span); }
+        };
+        var access = new FPDF_FILEACCESS_LAYOUT
+        {
+            FileLen = (uint)streamLen,
+            Pad = 0,
+            GetBlock = Marshal.GetFunctionPointerForDelegate(getBlock),
+        };
+        var streamHandle = GCHandle.Alloc(pdfStream);
+        access.Param = GCHandle.ToIntPtr(streamHandle);
+
+        IntPtr doc = IntPtr.Zero, page = IntPtr.Zero, bitmap = IntPtr.Zero;
+        GCHandle pin = default;
+        byte[]? plane = null;
+        try
+        {
+            doc = FPDF_LoadCustomDocument(ref access, IntPtr.Zero);
+            if (doc == IntPtr.Zero)
+                throw new InvalidDataException("pdfium direct: FPDF_LoadCustomDocument failed");
+            if (FPDF_GetPageSizeByIndex(doc, pageIndex, out double pwPt, out double phPt) == 0)
+                throw new InvalidDataException("pdfium direct: page size query failed");
+
+            // PDFtoImage sizing semantics EXACTLY: width *= dpiX / 72f evaluates the
+            // division first — float math is not associative and the order decides
+            // off-by-one truncation on some page sizes (bit-identity depends on it)
+            int w = (int)((float)pwPt * ((float)dpi / 72f));
+            int h = (int)((float)phPt * ((float)dpi / 72f));
+            if (w <= 0 || h <= 0)
+                throw new InvalidDataException($"pdfium direct: degenerate render size {w}x{h}");
+            long need = (long)w * h * 3;
+            if (need > int.MaxValue)
+                throw new InvalidDataException($"pdfium direct: render {w}x{h} exceeds plane limits");
+
+            plane = rent((int)need);
+            if (plane.Length < need)
+                throw new InvalidDataException("pdfium direct: rent factory returned undersized plane");
+
+            page = FPDF_LoadPage(doc, pageIndex);
+            if (page == IntPtr.Zero)
+                throw new InvalidDataException("pdfium direct: FPDF_LoadPage failed");
+
+            pin = GCHandle.Alloc(plane, GCHandleType.Pinned);
+            bitmap = FPDFBitmap_CreateEx(w, h, FPDFBitmapFormatBgr, pin.AddrOfPinnedObject(), w * 3);
+            if (bitmap == IntPtr.Zero)
+                throw new InvalidDataException("pdfium direct: FPDFBitmap_CreateEx failed");
+            if (FPDFBitmap_FillRect(bitmap, 0, 0, w, h, 0xFFFFFFFF) == 0)
+                throw new InvalidOperationException("pdfium direct: fillrect failed");
+
+            // ceiling-sized render region inside truncated bitmap — PDFtoImage semantics
+            int renderW = (int)Math.Ceiling((float)pwPt * ((float)dpi / 72f));
+            int renderH = (int)Math.Ceiling((float)phPt * ((float)dpi / 72f));
+            FPDF_RenderPageBitmap(bitmap, page, 0, 0, renderW, renderH, 0, 0);
+            var result = (plane, w, h);
+            plane = null; // ownership transfers to caller on success
+            return result;
+        }
+        finally
+        {
+            if (bitmap != IntPtr.Zero) FPDFBitmap_Destroy(bitmap);
+            if (pin.IsAllocated) pin.Free();
+            if (page != IntPtr.Zero) FPDF_ClosePage(page);
+            if (doc != IntPtr.Zero) FPDF_CloseDocument(doc);
+            if (streamHandle.IsAllocated) streamHandle.Free();
+            if (plane != null) returnBack(plane); // render failed after rent — no leak
+            GC.KeepAlive(getBlock);
+        }
+    }
+
     private static unsafe (int Width, int Height) RenderPageInto(
         Stream pdfStream, int pageIndex, double dpi, byte[] destBgra, int destLenBytes, int format, int bytesPerPixel)
     {
@@ -144,8 +231,8 @@ internal static class PdfiumDirect
                 throw new InvalidDataException("pdfium direct: page size query failed");
 
             // PDFtoImage sizing semantics: float math then truncation
-            int w = (int)(float)((float)pwPt * (float)dpi / 72f);
-            int h = (int)(float)((float)phPt * (float)dpi / 72f);
+            int w = (int)((float)pwPt * ((float)dpi / 72f));
+            int h = (int)((float)phPt * ((float)dpi / 72f));
             if (w <= 0 || h <= 0)
                 throw new InvalidDataException($"pdfium direct: degenerate render size {w}x{h}");
             long need = (long)w * h * bytesPerPixel;
@@ -170,8 +257,8 @@ internal static class PdfiumDirect
             // CEILING-sized region while the bitmap dimensions are truncated —
             // PDFium clips the overflow. Sub-pixel scale fidelity depends on this
             // distinction (bit-identity probe caught +/-1 AA differences otherwise).
-            int renderW = (int)Math.Ceiling((float)((float)pwPt * (float)dpi / 72f));
-            int renderH = (int)Math.Ceiling((float)((float)phPt * (float)dpi / 72f));
+            int renderW = (int)Math.Ceiling((float)pwPt * ((float)dpi / 72f));
+            int renderH = (int)Math.Ceiling((float)phPt * ((float)dpi / 72f));
             FPDF_RenderPageBitmap(bitmap, page, 0, 0, renderW, renderH, 0, 0);
             return (w, h);
         }

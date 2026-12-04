@@ -753,6 +753,62 @@ bit-identical after compaction (PDFium rasterization is deterministic).
 Estimated implementation+validation: medium; do it on a free machine with the
 differential harness (run_dpi_cer infrastructure reusable).
 
+## P1 input-plane adoption — VALIDATED (commit c4769aa6d)
+
+Chain before: skbitmap(4n) -> compaction-copy(3n) -> engine-ingestion-copy(3n) =
+up to 10n co-living at extraction. Key analysis: in the default path nothing
+writes into srcPooled after ingestion (1ch rotation already fresh-rented; made
+the 3ch FULLBIN rotation fresh-rent too — universal read-only-input invariant).
+The ingestion copy was pure overhead. RecognizePixels(adoptInput) uses the
+caller's plane directly; plane returns to pool only after ALL orientation probes
+finish reading it (use-after-return risk identified and excluded by design +
+probe coverage). Extraction rents from the engine pool — steady-state plane
+allocation zero, copy count per page drops from 2 to 1.
+
+Evidence: 145/145 corpus pages byte-identical; synthetic orientation-probe
+coverage (physically rotated 90/180/270 content — probes actually fire, text
+recovered) byte-identical both kits; alternating64 peak 610MB vs 690MB baseline
+(-80MB, -12%), 64/64 pages; 196/196 tests.
+
+## P1 direct PDFium render — implemented behind HUB_OCR_DIRECTRENDER=1, validation in flight
+
+Facts established: PDFtoImage already renders into caller memory (no hidden
+native copy) — the win is eliminating the SKBitmap allocation + compaction copy.
+Render semantics replicated and probe-verified bit-identical: flags=0 (defaults),
+rotate=0, opaque white, BGRA/BGR formats, size=truncate((float)(pt*dpi/72f))
+BUT render region = CEILING of the same float — the trunc/ceiling split is
+load-bearing (probe caught +/-1 AA scattering without it). FPDF_BITMAPFORMAT
+BGR(2) probe: bit-identical on corpus page — pdfium renders correct 3-channel
+pixels directly, stride w*3 unaligned accepted. New chain: one document session
+per page renders straight into a pinned pool plane (3n) — no SKBitmap, no
+compaction copy, no ingestion copy: extraction co-living 3n vs original 10n.
+Interop risk controls: strict create/destroy pairing in finally, rent-return on
+failure paths, pin freed before plane ownership transfer. Validation + memory
+measurement in flight. Note: recognition model requires 3-channel input —
+full-grayscale rendering pipeline REJECTED (would alter recognizer preprocessing
+against trained-model requirements; color affects recognition of stamps/
+signatures/colored text).
+
+## P3 remaining strategies + design decisions (recorded during P1 validation window)
+
+1. Embedded-scan extraction (separate strategy, not yet implemented): pages that
+   are a single full-page embedded scan could decode the embedded image directly
+   instead of rasterizing — no render bitmap at all, original scanner resolution.
+   Must handle: arbitrary resolution (resource budget check before decode),
+   JPEG/JBIG2/CCITT color spaces, intrinsic rotation, mixed-content pages (fall
+   back to rasterization). Value: eliminates the render transient entirely on
+   scan-only documents — the dominant real-world OCR input.
+2. Grayscale render pipeline — REJECTED with evidence: the recognition model
+   input is 3-channel {1,3,H,W} fed BGR-normalized values (OcrEngine.cs tensor
+   construction); colored content (stamps, signatures, blue/red ink) carries
+   recognition-relevant signal. Goal constraint honored: recognizer preprocessing
+   requirements verified before any change.
+3. Pixel-buffer abstraction (width/height/stride/format/ownership): adoption
+   plane + RentInputPlane/ReturnInputPlane implement the ownership contract
+   informally on byte[] (stride fixed w*3 contiguous). Formal struct deferred —
+   zero memory benefit against refactor risk on a byte-validated path; revisit
+   if a future path needs non-contiguous stride or native backing.
+
 ## P6 alternating64 longrun + peak profiling (kit-1ch, 64 pages alternating 17.4Mpx/1Mpx)
 
 Stability: all 64/64 pages processed, rc 0, peak RSS 690MB, per-quarter peaks
