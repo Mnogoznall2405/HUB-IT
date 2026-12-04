@@ -519,8 +519,20 @@ public sealed class LiteOcrEngine : IDisposable
                         if (detWr0 < 5 && detWr90 < 5) { /* sparse: legacy */ }
                         else if (axisRatio > 2.0)
                         {
-                            // vertical-confirmed: probe the vertical pair only — skip 180
+                            // vertical-confirmed inside the geoH band is contradictory evidence
+                            // by construction: geometry says horizontal, the axis metric says
+                            // vertical. measured root cause of the 0100 routing hole (2026-12-04):
+                            // the axis metric is NOT 180-invariant — the detector is trained on
+                            // upright text, so upside-down horizontal input collapses rect widths
+                            // and masquerades as a massive vertical axis (detWr90/detWr0 = 206x
+                            // on 0100-u180 while geoRatio stays 1.73 horizontal). geoRatio IS
+                            // 180-invariant (1.774 upright vs 1.734 upside-down). probe 180
+                            // alongside the pair: correct orientation wins decisively when probed
+                            // (0.614 vs <= 0.286 measured) and genuine verticals keep winning
+                            // their pair. cost: one extra probe only for band pages with
+                            // contradictory evidence — near-zero on upright corpora.
                             RunProbe(RotateFlipType.Rotate90FlipNone);
+                            RunProbe(RotateFlipType.Rotate180FlipNone);
                             RunProbe(RotateFlipType.Rotate270FlipNone);
                             AcceptBest();
                             goto geoHdone;

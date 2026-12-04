@@ -1865,3 +1865,23 @@ Cumulative posture vs pre-probing baseline: orientation default-on bundle was 0.
 u180 insurance 0.514x, decision-probes now ~0.50x of the original baseline with the
 full upside-down + rotation insurance active. Probe-pass escalation waste (measured
 37-42% of probing cost) eliminated.
+### 2026-12-04 — 0100 routing hole FIXED: contradiction insurance in geoH band
+
+The residual upside-down routing hole is closed. Root cause (measured, earlier this
+session): the detection-axis metric is not 180-invariant — detector trained on upright
+text collapses rect widths on upside-down input, so horizontal upside-down 0100
+masqueraded as vertical-confirmed (detWr90/detWr0 = 206x) and was routed into the
+vertical pair, where 270 won among the probed candidates while true 180 (score 0.614
+when probed directly) was never tried. geoRatio IS 180-invariant (1.774 upright vs
+1.734 upside-down) — the geoH band membership already contradicts the axis verdict.
+
+Fix: in the geoH band's vertical-confirmed branch, probe 180 alongside the vertical
+pair. The branch is contradictory evidence by construction (geometry horizontal vs
+axis vertical), so the extra probe fires only on corrupted-evidence pages — near-zero
+cost on upright corpora; genuine verticals are geoV-routed before reaching this band
+and keep winning their pair by score anyway.
+
+Validation: full u180 recovery set now **8/8** (was 7/8) — 0100-u180 orient=180
+sBest=0.607 (direct-probe potential 0.614 confirmed); upright 0100 byte-identical;
+vertical synth rot90/270 still recover correctly. Corpus-scale cost/identity gate:
+ext-rfix 145-page regression vs ext-dp reference — PASSED: 145/145 byte-identical, 0 orientation diffs, cost ratio 1.009 (neutral — the contradiction branch never fires on the upright corpus, exactly as designed).
