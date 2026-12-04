@@ -27,10 +27,10 @@ internal static class OpenCodeWebfetchAuditClient
         }
 
         var endpoint = new Uri(runtime.TrustedBaseUri.AbsoluteUri.TrimEnd('/') + "/api/v1/assistant/webfetch/audit");
-        return (auditEvent, cancellationToken) => SendAsync(endpoint, runtime.HeaderSource, auditEvent, cancellationToken);
+        return (auditEvent, cancellationToken) => SendOutcomeWithRetryAsync(endpoint, runtime.HeaderSource, auditEvent, cancellationToken);
     }
 
-    internal static Func<CancellationToken, Task<bool>>? CreateAuthorizationCheck(OpenCodeAssistantRuntime? runtime)
+    internal static Func<OpenCodeEgressRequestMetadata, string?, CancellationToken, Task<OpenCodeWebfetchAuthorizationResult>>? CreateAuthorizationCheck(OpenCodeAssistantRuntime? runtime)
     {
         if (runtime?.WebProfile is not { Enabled: true, WebfetchEnabled: true })
         {
@@ -38,58 +38,122 @@ internal static class OpenCodeWebfetchAuditClient
         }
 
         var endpoint = new Uri(runtime.TrustedBaseUri.AbsoluteUri.TrimEnd('/') + "/api/v1/assistant/webfetch/policy");
-        return async cancellationToken =>
+        return async (metadata, permissionRequestId, cancellationToken) =>
         {
             try
             {
-                using var request = new HttpRequestMessage(HttpMethod.Post, endpoint);
-                var authorization = runtime.HeaderSource.GetHeaders()
-                    .FirstOrDefault(header => string.Equals(header.Key, "authorization", StringComparison.OrdinalIgnoreCase))
-                    .Value;
-                if (string.IsNullOrWhiteSpace(authorization))
+                var authorization = GetAuthorizationHeader(runtime.HeaderSource);
+                if (string.IsNullOrWhiteSpace(authorization)
+                    || string.IsNullOrWhiteSpace(permissionRequestId)
+                    || metadata.Url.Scheme != Uri.UriSchemeHttps)
                 {
-                    return false;
+                    return new OpenCodeWebfetchAuthorizationResult(false, DenyCode: "web-permission-unavailable");
                 }
 
+                var canonicalUrl = metadata.Url.AbsoluteUri;
+                var payload = new
+                {
+                    idempotency_key = permissionRequestId,
+                    host = metadata.Url.IdnHost,
+                    url_sha256 = Sha256Hex(canonicalUrl),
+                    target_chars = canonicalUrl.Length,
+                };
+                using var request = new HttpRequestMessage(HttpMethod.Post, endpoint)
+                {
+                    Content = new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json"),
+                };
                 request.Headers.Authorization = AuthenticationHeaderValue.Parse(authorization);
                 using var response = await Client.SendAsync(request, cancellationToken).ConfigureAwait(false);
-                return response.IsSuccessStatusCode;
+                if ((int)response.StatusCode == 429)
+                {
+                    return new OpenCodeWebfetchAuthorizationResult(false, DenyCode: "web-rate-limit");
+                }
+                if (!response.IsSuccessStatusCode)
+                {
+                    return new OpenCodeWebfetchAuthorizationResult(false, DenyCode: "web-permission-unavailable");
+                }
+
+                using var document = JsonDocument.Parse(await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false));
+                var operationId = document.RootElement.TryGetProperty("operation_id", out var property)
+                    ? property.GetString()
+                    : null;
+                return string.IsNullOrWhiteSpace(operationId)
+                    ? new OpenCodeWebfetchAuthorizationResult(false, DenyCode: "web-operation-invalid")
+                    : new OpenCodeWebfetchAuthorizationResult(true, operationId);
             }
-            catch (Exception exception) when (exception is HttpRequestException or OperationCanceledException or FormatException)
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
-                return false;
+                throw;
+            }
+            catch (Exception exception) when (exception is HttpRequestException or FormatException or JsonException)
+            {
+                return new OpenCodeWebfetchAuthorizationResult(false, DenyCode: "web-permission-unavailable");
             }
         };
     }
 
-    private static async Task SendAsync(
+    private static async Task SendOutcomeWithRetryAsync(
         Uri endpoint,
         OpenCodeAssistantGrantHeaderSource headerSource,
         OpenCodeEgressAuditEvent auditEvent,
         CancellationToken cancellationToken)
     {
-        var authorization = headerSource.GetHeaders()
-            .FirstOrDefault(header => string.Equals(header.Key, "authorization", StringComparison.OrdinalIgnoreCase))
-            .Value;
-        if (string.IsNullOrWhiteSpace(authorization) || !authorization.StartsWith("Bearer ", StringComparison.Ordinal))
+        for (var attempt = 0; attempt < 2; attempt++)
         {
-            return;
+            if (await TrySendOutcomeAsync(endpoint, headerSource, auditEvent, cancellationToken).ConfigureAwait(false))
+            {
+                return;
+            }
+            if (attempt == 0)
+            {
+                await Task.Delay(TimeSpan.FromMilliseconds(250), cancellationToken).ConfigureAwait(false);
+            }
+        }
+    }
+
+    private static async Task<bool> TrySendOutcomeAsync(
+        Uri endpoint,
+        OpenCodeAssistantGrantHeaderSource headerSource,
+        OpenCodeEgressAuditEvent auditEvent,
+        CancellationToken cancellationToken)
+    {
+        var authorization = GetAuthorizationHeader(headerSource);
+        if (string.IsNullOrWhiteSpace(authorization) || string.IsNullOrWhiteSpace(auditEvent.OperationId))
+        {
+            return false;
         }
 
         var payload = new
         {
+            operation_id = auditEvent.OperationId,
             host = auditEvent.Url.IdnHost,
-            url_sha256 = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(auditEvent.Url.AbsoluteUri))).ToLowerInvariant(),
+            url_sha256 = Sha256Hex(auditEvent.Url.AbsoluteUri),
             outcome = auditEvent.Outcome,
             status = auditEvent.StatusCode,
             response_bytes = auditEvent.ResponseBytes,
             error_code = auditEvent.ErrorCode,
         };
-        using var request = new HttpRequestMessage(HttpMethod.Post, endpoint)
+        try
         {
-            Content = new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json"),
-        };
-        request.Headers.Authorization = AuthenticationHeaderValue.Parse(authorization);
-        using var response = await Client.SendAsync(request, cancellationToken).ConfigureAwait(false);
+            using var request = new HttpRequestMessage(HttpMethod.Post, endpoint)
+            {
+                Content = new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json"),
+            };
+            request.Headers.Authorization = AuthenticationHeaderValue.Parse(authorization);
+            using var response = await Client.SendAsync(request, cancellationToken).ConfigureAwait(false);
+            return response.IsSuccessStatusCode;
+        }
+        catch (Exception exception) when (exception is HttpRequestException or FormatException)
+        {
+            return false;
+        }
     }
+
+    private static string? GetAuthorizationHeader(OpenCodeAssistantGrantHeaderSource headerSource) =>
+        headerSource.GetHeaders()
+            .FirstOrDefault(header => string.Equals(header.Key, "authorization", StringComparison.OrdinalIgnoreCase))
+            .Value;
+
+    private static string Sha256Hex(string value) =>
+        Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(value))).ToLowerInvariant();
 }

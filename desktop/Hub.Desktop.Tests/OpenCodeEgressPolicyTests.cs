@@ -206,22 +206,21 @@ public sealed class OpenCodeEgressPolicyTests
     }
 
     [Fact]
-    public async Task PublicWebGetRateLimitIsPerUserAndDoesNotConsumeNonWebEgress()
+    public async Task PublicWebGetUsesServerAuthorizationAndDoesNotCallItForNonWebEgress()
     {
         var userId = 900_000L + Random.Shared.Next(1, 50_000);
+        var authorizationCalls = new List<string?>();
         var policy = new OpenCodeWebfetchRateLimitPolicy(
             new ExactUriEgressPolicy([], allowPublicWebGet: true),
             userId,
-            perUserHourlyLimit: 2);
-
-        for (var index = 0; index < 3; index++)
-        {
-            var evaluated = await policy.EvaluateAsync(new OpenCodeEgressRequestMetadata(
-                "GET",
-                new Uri($"https://example.com/{index}"),
-                [new KeyValuePair<string, string>("accept", "text/html")]));
-            Assert.True(evaluated.IsAllowed);
-        }
+            perUserHourlyLimit: 2,
+            (_, permissionRequestId, _) =>
+            {
+                authorizationCalls.Add(permissionRequestId);
+                return Task.FromResult(authorizationCalls.Count <= 2
+                    ? new OpenCodeWebfetchAuthorizationResult(true, new string((char)('a' + authorizationCalls.Count - 1), 32))
+                    : new OpenCodeWebfetchAuthorizationResult(false, DenyCode: "web-rate-limit"));
+            });
 
         for (var index = 0; index < 2; index++)
         {
@@ -229,8 +228,14 @@ public sealed class OpenCodeEgressPolicyTests
                 "GET",
                 new Uri($"https://example.com/{index}"),
                 [new KeyValuePair<string, string>("accept", "text/html")]);
-            var allowed = await policy.AuthorizeExecutionAsync(request, await policy.EvaluateAsync(request), CancellationToken.None);
+            var permissionId = $"per_{index:D2}" + new string('x', 24);
+            var allowed = await policy.AuthorizeExecutionAsync(
+                request,
+                await policy.EvaluateAsync(request),
+                CancellationToken.None,
+                permissionId);
             Assert.True(allowed.IsAllowed);
+            Assert.Equal(new string((char)('a' + index), 32), allowed.WebOperationId);
         }
 
         var overLimitRequest = new OpenCodeEgressRequestMetadata(
@@ -240,16 +245,18 @@ public sealed class OpenCodeEgressPolicyTests
         var denied = await policy.AuthorizeExecutionAsync(
             overLimitRequest,
             await policy.EvaluateAsync(overLimitRequest),
-            CancellationToken.None);
+            CancellationToken.None,
+            "per_03" + new string('x', 24));
         Assert.False(denied.IsAllowed);
         Assert.Equal("web-rate-limit", denied.DenyCode);
+        Assert.Equal(3, authorizationCalls.Count);
 
         var nonWeb = await policy.EvaluateAsync(new OpenCodeEgressRequestMetadata(
             "POST",
             new Uri("https://example.com/not-public-get"),
             []));
         Assert.False(nonWeb.IsAllowed);
-        Assert.NotEqual("web-rate-limit", nonWeb.DenyCode);
+        Assert.Equal(3, authorizationCalls.Count);
     }
 
     [Fact]
@@ -260,7 +267,7 @@ public sealed class OpenCodeEgressPolicyTests
             new ExactUriEgressPolicy([], allowPublicWebGet: true),
             userId,
             perUserHourlyLimit: 1,
-            _ => Task.FromResult(false));
+            (_, _, _) => Task.FromResult(new OpenCodeWebfetchAuthorizationResult(false, DenyCode: "web-permission-unavailable")));
 
         for (var index = 0; index < 2; index++)
         {

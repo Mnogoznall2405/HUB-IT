@@ -89,7 +89,6 @@ class AssistantWebSettings(BaseModel):
     global_monthly_limit: int = Field(default=5000, ge=1, le=100000)
     estimated_search_cost_usd: float = Field(default=0.007, ge=0.0, le=1.0)
     monthly_budget_usd: float = Field(default=50.0, ge=0.0, le=100000.0)
-    strict_audit_enabled: bool = True
     blocked_host_suffixes: list[str] = Field(default_factory=list, max_length=100)
 
 

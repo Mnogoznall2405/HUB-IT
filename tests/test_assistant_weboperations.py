@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 import runpy
 import sys
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -101,6 +102,24 @@ def test_monthly_budget_uses_estimate_not_provider_billing(database_url):
     with pytest.raises(WebQuotaExceeded) as excinfo:
         authorize_operation(**_kwargs(database_url, idempotency_key="over-budget", monthly_budget_usd=0.007))
     assert excinfo.value.scope == "monthly_budget"
+
+    with pytest.raises(WebQuotaExceeded) as zero_budget:
+        authorize_operation(**_kwargs(database_url, idempotency_key="zero-budget", monthly_budget_usd=0.0))
+    assert zero_budget.value.scope == "monthly_budget"
+
+
+def test_terminal_or_expired_authorization_replay_is_rejected(database_url):
+    first = authorize_operation(**_kwargs(database_url))
+    assert complete_operation(first.operation_id, outcome="ok", database_url=database_url) is True
+    with pytest.raises(WebOperationConflict):
+        authorize_operation(**_kwargs(database_url))
+
+    second = authorize_operation(**_kwargs(database_url, idempotency_key="expiring"))
+    with app_session(database_url) as session:
+        row = session.get(AppAssistantWebOperation, second.operation_id)
+        row.authorize_expires_at = datetime.now(timezone.utc) - timedelta(seconds=1)
+    with pytest.raises(WebOperationConflict):
+        authorize_operation(**_kwargs(database_url, idempotency_key="expiring"))
 
 
 def test_migration_upgrade_and_downgrade_on_sqlite():

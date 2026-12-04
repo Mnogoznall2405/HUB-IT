@@ -59,6 +59,38 @@ def _tool_call(query: str, **overrides):
     }
 
 
+def _webfetch_policy_payload(**overrides):
+    value = {
+        "idempotency_key": "per_" + "a" * 26,
+        "host": "learn.microsoft.com",
+        "url_sha256": "b" * 64,
+        "target_chars": 42,
+    }
+    value.update(overrides)
+    return value
+
+
+def _webfetch_policy(runtime, **overrides):
+    return runtime.client.post(
+        "/api/v1/assistant/webfetch/policy",
+        json=_webfetch_policy_payload(**overrides),
+        headers=_headers(runtime),
+    )
+
+
+def _webfetch_audit(runtime, operation_id: str, **overrides):
+    payload = {
+        "operation_id": operation_id,
+        "host": "learn.microsoft.com",
+        "url_sha256": "b" * 64,
+        "outcome": "ok",
+        "status": 200,
+        "response_bytes": 512,
+    }
+    payload.update(overrides)
+    return runtime.client.post("/api/v1/assistant/webfetch/audit", json=payload, headers=_headers(runtime))
+
+
 @pytest.fixture
 def runtime(monkeypatch, tmp_path):
     database_url = f"sqlite+pysqlite:///{(tmp_path / 'assistant-web.db').as_posix()}"
@@ -87,8 +119,6 @@ def runtime(monkeypatch, tmp_path):
     monkeypatch.setattr(assistant_websearch, "assistant_web_settings", lambda: _settings())
     monkeypatch.setattr(assistant_webconfig, "assistant_web_settings", lambda: _settings())
     monkeypatch.setattr(assistant_webaudit, "assistant_web_settings", lambda: _settings())
-    assistant_websearch._rate_windows.clear()
-    assistant_webaudit._rate_windows.clear()
 
     app = FastAPI()
     app.include_router(assistant_router, prefix="/api/v1/assistant")
@@ -202,20 +232,11 @@ def test_invalid_key_provider_rejection_does_not_leak_secret_or_upstream_body(ru
 def test_webfetch_policy_and_audit_do_not_require_exa_key(runtime, monkeypatch):
     monkeypatch.delenv("HUB_ASSISTANT_EXA_API_KEY", raising=False)
 
-    policy = runtime.client.post("/api/v1/assistant/webfetch/policy", headers=_headers(runtime))
-    audit = runtime.client.post(
-        "/api/v1/assistant/webfetch/audit",
-        json={
-            "host": "learn.microsoft.com",
-            "url_sha256": "b" * 64,
-            "outcome": "ok",
-            "status": 200,
-            "response_bytes": 512,
-        },
-        headers=_headers(runtime),
-    )
+    policy = _webfetch_policy(runtime)
+    assert policy.status_code == 200
+    operation_id = policy.json()["operation_id"]
 
-    assert policy.status_code == 204
+    audit = _webfetch_audit(runtime, operation_id)
     assert audit.status_code == 204
 
 
@@ -352,25 +373,50 @@ def test_upstream_response_size_is_capped(runtime, monkeypatch):
 
     assert response.status_code == 502
 
-def test_webfetch_policy_accepts_authorized_user(runtime):
-    response = runtime.client.post("/api/v1/assistant/webfetch/policy", headers=_headers(runtime))
+def test_webfetch_policy_accepts_authorized_user_and_replays_idempotently(runtime):
+    response = _webfetch_policy(runtime)
 
-    assert response.status_code == 204
+    assert response.status_code == 200
+    operation_id = response.json()["operation_id"]
+    assert response.json()["replayed"] is False
+
+    replay = _webfetch_policy(runtime)
+    assert replay.status_code == 200
+    assert replay.json()["operation_id"] == operation_id
+    assert replay.json()["replayed"] is True
+
+
+def test_webfetch_policy_quota_is_enforced_before_network(runtime):
+    assert _webfetch_policy(runtime).status_code == 200
+    assert _webfetch_policy(runtime, idempotency_key="per_" + "c" * 26).status_code == 200
+
+    denied = _webfetch_policy(runtime, idempotency_key="per_" + "d" * 26)
+    assert denied.status_code == 429
+    assert "user_hourly" in denied.json()["detail"]
+
+
+def test_webfetch_audit_requires_known_operation_and_is_idempotent(runtime):
+    assert _webfetch_audit(runtime, "f" * 32).status_code == 404
+
+    policy = _webfetch_policy(runtime)
+    operation_id = policy.json()["operation_id"]
+    assert _webfetch_audit(runtime, operation_id).status_code == 204
+    assert _webfetch_audit(runtime, operation_id).status_code == 204
+
+
+def test_webfetch_audit_rejects_conflicting_operation_evidence(runtime):
+    policy = _webfetch_policy(runtime)
+    operation_id = policy.json()["operation_id"]
+
+    mismatch = _webfetch_audit(runtime, operation_id, url_sha256="c" * 64)
+    assert mismatch.status_code == 409
 
 
 def test_webfetch_audit_accepts_bounded_public_metadata(runtime):
-    response = runtime.client.post(
-        "/api/v1/assistant/webfetch/audit",
-        json={
-            "host": "learn.microsoft.com",
-            "url_sha256": "a" * 64,
-            "outcome": "ok",
-            "status": 200,
-            "response_bytes": 1024,
-        },
-        headers=_headers(runtime),
-    )
+    policy = _webfetch_policy(runtime, url_sha256="a" * 64)
+    assert policy.status_code == 200
 
+    response = _webfetch_audit(runtime, policy.json()["operation_id"], url_sha256="a" * 64, response_bytes=1024)
     assert response.status_code == 204
 
 
@@ -378,6 +424,7 @@ def test_webfetch_audit_rejects_internal_host(runtime):
     response = runtime.client.post(
         "/api/v1/assistant/webfetch/audit",
         json={
+            "operation_id": "e" * 32,
             "host": "printer.corp",
             "url_sha256": "a" * 64,
             "outcome": "ok",

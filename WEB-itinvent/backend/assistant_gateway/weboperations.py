@@ -50,6 +50,12 @@ def _month_start(now: datetime) -> datetime:
     return now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
 
 
+def _as_utc(value: datetime) -> datetime:
+    if value.tzinfo is None:
+        return value.replace(tzinfo=timezone.utc)
+    return value.astimezone(timezone.utc)
+
+
 def _create_key_if_missing(session, user_id: int, scope: str, now: datetime) -> None:
     existing = session.scalar(
         select(AppAssistantWebQuotaKey.user_id).where(
@@ -127,6 +133,8 @@ def _authorize_once(
             if existing is not None:
                 if existing.target_sha256 != target_sha256 or (existing.host or None) != (host or None):
                     raise WebOperationConflict("assistant web operation idempotency conflict")
+                if existing.status != STATUS_AUTHORIZED or _as_utc(existing.authorize_expires_at) <= now:
+                    raise WebOperationConflict("assistant web operation authorization is no longer valid")
                 return AuthorizedWebOperation(existing.id, replayed=True)
 
             # Serialize both dimensions in a fixed order. The rows are lock-only keys; the
@@ -194,6 +202,10 @@ def complete_operation(
     response_status: int | None = None,
     response_bytes: int | None = None,
     error_code: str | None = None,
+    expected_user_id: int | None = None,
+    expected_tool: str | None = None,
+    expected_target_sha256: str | None = None,
+    expected_host: str | None = None,
     database_url: str | None = None,
 ) -> bool:
     """Record the terminal outcome once; duplicate deliveries are harmless no-ops."""
@@ -205,14 +217,23 @@ def complete_operation(
         "cancelled": "cancelled",
         "response_too_large": "response_too_large",
     }.get(outcome, "failed")
+    conditions = [
+        AppAssistantWebOperation.id == operation_id,
+        AppAssistantWebOperation.status == STATUS_AUTHORIZED,
+    ]
+    if expected_user_id is not None:
+        conditions.append(AppAssistantWebOperation.user_id == int(expected_user_id))
+    if expected_tool is not None:
+        conditions.append(AppAssistantWebOperation.tool == expected_tool)
+    if expected_target_sha256 is not None:
+        conditions.append(AppAssistantWebOperation.target_sha256 == expected_target_sha256)
+    if expected_host is not None:
+        conditions.append(AppAssistantWebOperation.host == expected_host)
     try:
         with app_session(database_url) as session:
             result = session.execute(
                 update(AppAssistantWebOperation)
-                .where(
-                    AppAssistantWebOperation.id == operation_id,
-                    AppAssistantWebOperation.status == STATUS_AUTHORIZED,
-                )
+                .where(*conditions)
                 .values(
                     status=terminal,
                     outcome=outcome,
@@ -226,7 +247,32 @@ def complete_operation(
             return bool(result.rowcount)
     except SQLAlchemyError as exc:
         logger.warning("assistant web outcome write failed operation_id=%s: %s", operation_id, type(exc).__name__)
-        return False
+        raise WebOperationsUnavailable("assistant web operation store unavailable") from exc
+
+
+def get_operation_evidence(
+    operation_id: str,
+    *,
+    user_id: int,
+    tool: str,
+    database_url: str | None = None,
+) -> tuple[str, str, str | None] | None:
+    """Return ``(status, target_sha256, host)`` for one owner-scoped operation."""
+    try:
+        with app_session(database_url) as session:
+            row = session.execute(
+                select(AppAssistantWebOperation.status, AppAssistantWebOperation.target_sha256, AppAssistantWebOperation.host)
+                .where(
+                    AppAssistantWebOperation.id == operation_id,
+                    AppAssistantWebOperation.user_id == int(user_id),
+                    AppAssistantWebOperation.tool == tool,
+                )
+            ).first()
+    except SQLAlchemyError as exc:
+        raise WebOperationsUnavailable("assistant web operation store unavailable") from exc
+    if row is None:
+        return None
+    return str(row[0]), str(row[1]), row[2]
 
 
 def usage_statistics(*, database_url: str | None = None) -> dict:
@@ -242,6 +288,10 @@ def usage_statistics(*, database_url: str | None = None) -> dict:
                 func.count().label("operations"),
                 func.sum(AppAssistantWebOperation.estimated_cost_usd).label("estimated_cost_usd"),
                 func.sum(case((AppAssistantWebOperation.outcome.in_(["provider_rejected", "provider_error"]), 1), else_=0)).label("provider_errors"),
+                func.sum(case((AppAssistantWebOperation.status == "succeeded", 1), else_=0)).label("succeeded"),
+                func.sum(case((AppAssistantWebOperation.status == "failed", 1), else_=0)).label("failed"),
+                func.sum(case((AppAssistantWebOperation.status == "cancelled", 1), else_=0)).label("cancelled"),
+                func.sum(case((AppAssistantWebOperation.status == "response_too_large", 1), else_=0)).label("response_too_large"),
             )
             .where(AppAssistantWebOperation.authorized_at >= month_start)
             .group_by(AppAssistantWebOperation.user_id, AppAssistantWebOperation.tool)
@@ -251,27 +301,44 @@ def usage_statistics(*, database_url: str | None = None) -> dict:
     total_cost = 0.0
     provider_errors = 0
     operations = 0
-    for user_id, tool, count, cost, errors in rows:
+    succeeded = 0
+    failed = 0
+    cancelled = 0
+    response_too_large = 0
+    for user_id, tool, count, cost, errors, ok_count, failed_count, cancelled_count, too_large_count in rows:
         count = int(count or 0)
         cost_value = float(cost or 0)
-        # SQLAlchemy's portable cast above is intentionally not trusted for statistics:
-        # outcome aggregation is completed below in Python only if database portability makes
-        # the cast representation unreliable.
         error_value = int(errors or 0)
+        ok_value = int(ok_count or 0)
+        failed_value = int(failed_count or 0)
+        cancelled_value = int(cancelled_count or 0)
+        too_large_value = int(too_large_count or 0)
         operations += count
         total_cost += cost_value
         provider_errors += error_value
+        succeeded += ok_value
+        failed += failed_value
+        cancelled += cancelled_value
+        response_too_large += too_large_value
         users.append({
             "user_id": int(user_id),
             "tool": tool,
             "operations": count,
             "estimated_cost_usd": cost_value,
             "provider_errors": error_value,
+            "succeeded": ok_value,
+            "failed": failed_value,
+            "cancelled": cancelled_value,
+            "response_too_large": too_large_value,
         })
     return {
         "monthly_operations": operations,
         "hourly_operations": hourly,
         "estimated_cost_usd": total_cost,
         "provider_errors": provider_errors,
+        "succeeded_operations": succeeded,
+        "failed_operations": failed,
+        "cancelled_operations": cancelled,
+        "response_too_large_operations": response_too_large,
         "users": sorted(users, key=lambda item: (item["user_id"], item["tool"])),
     }

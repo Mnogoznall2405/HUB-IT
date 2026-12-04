@@ -32,6 +32,9 @@ public sealed record OpenCodeEgressDecision
     public string? DenyCode { get; init; }
     public OpenCodeEgressPermit? Permit { get; init; }
 
+    /// <summary>Host-only durable operation correlation. It is never forwarded as a network header.</summary>
+    public string? WebOperationId { get; init; }
+
     public static OpenCodeEgressDecision Deny(string code)
     {
         return new OpenCodeEgressDecision { IsAllowed = false, DenyCode = code };
@@ -60,8 +63,14 @@ public interface IOpenCodeEgressExecutionAuthorization
     ValueTask<OpenCodeEgressDecision> AuthorizeExecutionAsync(
         OpenCodeEgressRequestMetadata request,
         OpenCodeEgressDecision decision,
-        CancellationToken cancellationToken = default);
+        CancellationToken cancellationToken = default,
+        string? webPermissionRequestId = null);
 }
+
+public sealed record OpenCodeWebfetchAuthorizationResult(
+    bool IsAuthorized,
+    string? OperationId = null,
+    string? DenyCode = null);
 
 public sealed record OpenCodeEgressRule
 {

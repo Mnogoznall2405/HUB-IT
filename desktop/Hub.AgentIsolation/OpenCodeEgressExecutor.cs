@@ -7,7 +7,8 @@ namespace Hub.AgentIsolation;
 internal sealed record OpenCodeEgressExecutionRequest(
     OpenCodeEgressRequestMetadata Metadata,
     OpenCodeEgressPermit Permit,
-    byte[]? Body);
+    byte[]? Body,
+    string? AuditOperationId = null);
 
 public sealed record OpenCodeEgressAuditEvent(
     string Method,
@@ -15,7 +16,8 @@ public sealed record OpenCodeEgressAuditEvent(
     int? StatusCode,
     long ResponseBytes,
     string Outcome,
-    string? ErrorCode);
+    string? ErrorCode,
+    string? OperationId = null);
 
 public delegate Task OpenCodeEgressAuditCallback(OpenCodeEgressAuditEvent auditEvent, CancellationToken cancellationToken);
 
@@ -191,7 +193,8 @@ internal sealed class OpenCodeEgressExecutor
                     statusCode,
                     responseBytes,
                     outcome,
-                    errorCode),
+                    errorCode,
+                    execution.AuditOperationId),
                 cancellationToken).ConfigureAwait(false);
         }
         catch

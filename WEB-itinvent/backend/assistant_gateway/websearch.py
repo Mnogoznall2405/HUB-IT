@@ -7,10 +7,7 @@ import ipaddress
 import json
 import logging
 import re
-import threading
-import time
 import uuid
-from collections import defaultdict, deque
 
 import httpx
 from fastapi import APIRouter, Header, HTTPException, Request, Response, status
@@ -35,8 +32,6 @@ _SENSITIVE_RE = re.compile(
 )
 _INTERNAL_RE = re.compile(r"(?i)\b(localhost|169\.254\.169\.254|[\w.-]+\.(?:local|lan|internal|intranet|corp|home))\b")
 _IPV4_RE = re.compile(r"(?<!\d)(?:\d{1,3}\.){3}\d{1,3}(?!\d)")
-_rate_lock = threading.Lock()
-_rate_windows: dict[int, deque[float]] = defaultdict(deque)
 
 
 def _parse_tool_call(body: bytes | bytearray) -> tuple[str, int, int | str]:
@@ -80,18 +75,6 @@ def _contains_non_global_ipv4(query: str) -> bool:
         except ValueError:
             return True
     return False
-
-
-def _check_rate_limit(user_id: int, limit: int) -> None:
-    now = time.monotonic()
-    cutoff = now - 3600
-    with _rate_lock:
-        entries = _rate_windows[user_id]
-        while entries and entries[0] < cutoff:
-            entries.popleft()
-        if len(entries) >= limit:
-            raise HTTPException(status_code=429, detail="Web search user rate limit exceeded")
-        entries.append(now)
 
 
 def _create_client(timeout: httpx.Timeout) -> httpx.AsyncClient:
@@ -147,8 +130,8 @@ async def assistant_websearch_exa_mcp(request: Request, authorization: str | Non
             global_hourly_limit=int(settings.get("global_hourly_limit") or 200),
             per_user_monthly_limit=int(settings.get("per_user_monthly_limit") or 300),
             global_monthly_limit=int(settings.get("global_monthly_limit") or 5000),
-            monthly_budget_usd=float(settings.get("monthly_budget_usd") or 50.0),
-            estimated_cost_usd=float(settings.get("estimated_search_cost_usd") or 0.007),
+            monthly_budget_usd=float(settings.get("monthly_budget_usd", 50.0)),
+            estimated_cost_usd=float(settings.get("estimated_search_cost_usd", 0.007)),
         )
     except WebQuotaExceeded as exc:
         raise HTTPException(

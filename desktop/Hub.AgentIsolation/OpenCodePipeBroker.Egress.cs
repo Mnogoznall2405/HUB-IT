@@ -429,6 +429,7 @@ public sealed partial class OpenCodePipeBroker
                 && permit.NetworkScope == OpenCodeEgressNetworkScope.PublicInternetOnly && _options.EnableWebfetch;
             var ids = metadata.Headers.Where(pair => pair.Key.Equals(OpenCodeWebPermission.EgressHeader, StringComparison.OrdinalIgnoreCase)).ToArray();
             var authorizationRequest = WithoutWebPermissionHeader(metadata);
+            string? webPermissionRequestId = null;
             if (search || fetch)
             {
                 var target = search ? OpenCodeWebPermission.ReadSearchQuery(streamState.FinalBody) : metadata.Url.AbsoluteUri;
@@ -440,6 +441,8 @@ public sealed partial class OpenCodePipeBroker
                     return;
                 }
 
+                webPermissionRequestId = ids[0].Value;
+
                 // Do not let an otherwise approved URL carry user or model data in request headers.
                 metadata = metadata with { Headers = [] };
             }
@@ -449,12 +452,14 @@ public sealed partial class OpenCodePipeBroker
                 return;
             }
 
+            string? webOperationId = null;
             if (_egressPolicy is IOpenCodeEgressExecutionAuthorization executionAuthorization)
             {
                 var authorizedDecision = await executionAuthorization.AuthorizeExecutionAsync(
                     authorizationRequest,
                     streamState.PolicyDecision,
-                    streamState.Cancellation.Token).ConfigureAwait(false);
+                    streamState.Cancellation.Token,
+                    webPermissionRequestId).ConfigureAwait(false);
                 if (authorizedDecision is null || !authorizedDecision.IsAllowed)
                 {
                     await WriteEgressErrorAsync(
@@ -477,6 +482,7 @@ public sealed partial class OpenCodePipeBroker
                 }
 
                 permit = authorizedDecision.Permit!;
+                webOperationId = authorizedDecision.WebOperationId;
             }
 
             if (search || fetch)
@@ -489,7 +495,7 @@ public sealed partial class OpenCodePipeBroker
                 permit = permit with { InjectedHeaders = headers };
             }
 
-            var execution = new OpenCodeEgressExecutionRequest(metadata, permit, streamState.FinalBody);
+            var execution = new OpenCodeEgressExecutionRequest(metadata, permit, streamState.FinalBody, webOperationId);
             await _egressExecutor.ExecuteAsync(
                 streamState.StreamId,
                 execution,

@@ -147,7 +147,6 @@ class AppSettingsService:
             "global_monthly_limit": integer("global_monthly_limit", 5000, 1, 100000),
             "estimated_search_cost_usd": number("estimated_search_cost_usd", 0.007, 0.0, 1.0),
             "monthly_budget_usd": number("monthly_budget_usd", 50.0, 0.0, 100000.0),
-            "strict_audit_enabled": boolean("strict_audit_enabled", True),
             "blocked_host_suffixes": suffixes[:50],
         }
 

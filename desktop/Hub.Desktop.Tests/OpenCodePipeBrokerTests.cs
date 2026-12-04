@@ -598,17 +598,27 @@ public sealed class OpenCodePipeBrokerTests
         var peer = new FakeShimPeer(duplex);
         var handler = new ControlledHttpMessageHandler(_ => new HttpResponseMessage(HttpStatusCode.NoContent));
         var authorizationCalls = 0;
+        var auditObserved = new TaskCompletionSource<OpenCodeEgressAuditEvent>(TaskCreationOptions.RunContinuationsAsynchronously);
         var policy = new OpenCodeWebfetchRateLimitPolicy(
             new ExactUriEgressPolicy([], allowPublicWebGet: true),
             987_654_321,
             30,
-            _ =>
+            (_, permissionRequestId, _) =>
             {
                 authorizationCalls++;
-                return Task.FromResult(true);
+                Assert.Equal(first, permissionRequestId);
+                return Task.FromResult(new OpenCodeWebfetchAuthorizationResult(true, new string('a', 32)));
             });
         await using var broker = await StartBrokerAsync(duplex, peer, policy,
-            handler, options: new() { EnableWebfetch = true });
+            handler, options: new()
+            {
+                EnableWebfetch = true,
+                EgressAuditCallback = (auditEvent, _) =>
+                {
+                    auditObserved.TrySetResult(auditEvent);
+                    return Task.CompletedTask;
+                },
+            });
         broker.RegisterRestoredSession(session, null);
         broker.RegisterRestoredSession(otherSession, null);
 
@@ -635,6 +645,10 @@ public sealed class OpenCodePipeBrokerTests
         Assert.Equal(1, handler.Calls);
         Assert.Equal(1, authorizationCalls);
         Assert.Empty(handler.HeaderValues(OpenCodeWebPermission.EgressHeader));
+        var auditEvent = await auditObserved.Task.WaitAsync(TestTimeout);
+        Assert.Equal(new string('a', 32), auditEvent.OperationId);
+        Assert.Equal("ok", auditEvent.Outcome);
+        Assert.Equal(url, auditEvent.Url.AbsoluteUri);
 
         async Task CheckPendingAsync(OpenCodeWebPermission shown, int expected, OpenCodeWebPermission? native)
         {
