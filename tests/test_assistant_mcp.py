@@ -1413,6 +1413,28 @@ def test_batch_tool_call_cap_is_rejected_before_tool_execution(mcp_runtime, monk
     assert calls == []
 
 
+def test_batch_rejects_duplicate_jsonrpc_request_ids(mcp_runtime) -> None:
+    grant = _grant(mcp_runtime)
+    batch = [
+        _jsonrpc("ping", msg_id="same-id"),
+        _jsonrpc("ping", msg_id="same-id"),
+    ]
+    response = mcp_runtime.client.post(MCP_PATH, json=batch, headers=_mcp_headers(grant))
+    assert response.status_code == 400
+    assert response.json()["error"]["message"] == "Duplicate JSON-RPC request id in batch"
+
+
+def test_batch_rejects_structured_jsonrpc_request_id(mcp_runtime) -> None:
+    grant = _grant(mcp_runtime)
+    response = mcp_runtime.client.post(
+        MCP_PATH,
+        json=[_jsonrpc("ping", msg_id={"client": 1})],
+        headers=_mcp_headers(grant),
+    )
+    assert response.status_code == 400
+    assert "request id must be a string, number or null" in response.json()["error"]["message"]
+
+
 def test_batch_of_notifications_only_returns_202(mcp_runtime) -> None:
     grant = _grant(mcp_runtime)
     batch = [

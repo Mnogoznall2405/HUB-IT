@@ -868,7 +868,7 @@ async def _handle_mcp_cancelled_notification(claims, params: Any, request: Reque
     await run_in_threadpool(
         enforce_rate_limit,
         namespace="assistant_mcp_cancel",
-        key=f"{int(claims.user_id)}:{str(getattr(claims, 'jti', None) or getattr(claims, 'session_id', '') or '')}",
+        key=str(int(claims.user_id)),
         limit=MCP_CANCEL_NOTIFICATIONS_PER_MINUTE,
         window_seconds=60,
         request=request,
@@ -1091,7 +1091,7 @@ async def _execute_tool_call_async(
     diagnostic = result.data.get("diagnostic") if isinstance(result.data, dict) else {}
     if not isinstance(diagnostic, dict):
         diagnostic = {}
-    may_still_run = diagnostic.get("error_code") in {"tool_timeout", "tool_submit_incomplete"}
+    may_still_run = diagnostic.get("error_code") == "tool_timeout"
     if slot_lease is not None and not may_still_run:
         slot_lease.cancel_deferral()
     return await run_in_threadpool(_shape_tool_call_result, result, tool_id=tool_id)
@@ -1407,7 +1407,7 @@ async def _watch_request_disconnect(request: Request, cancellation_event: thread
                 cancellation_event.set()
                 return
         except Exception:
-            return
+            logger.warning("assistant_mcp_disconnect_watch_failed", exc_info=True)
         await asyncio.sleep(0.25)
 
 
@@ -1430,7 +1430,7 @@ async def _watch_grant_revocation(jti: str | None, cancellation_event: threading
         except asyncio.CancelledError:
             raise
         except Exception:
-            return
+            logger.warning("assistant_mcp_revocation_watch_failed", exc_info=True)
         await asyncio.sleep(2.0)
 
 
@@ -1455,7 +1455,13 @@ async def _process_message_async(
         return _jsonrpc_error(msg_id, _JSONRPC_INVALID_REQUEST, "Invalid request")
     if is_notification:
         if method == "notifications/cancelled":
-            await _handle_mcp_cancelled_notification(claims, message.get("params"), request=request)
+            try:
+                await _handle_mcp_cancelled_notification(claims, message.get("params"), request=request)
+            except HTTPException as exc:
+                # Cancellation notifications are fire-and-forget. Over-limit
+                # notifications must not discard unrelated batch responses.
+                if exc.status_code != status.HTTP_429_TOO_MANY_REQUESTS:
+                    raise
         return None
     started_at = time.monotonic()
     tool_id_for_audit: str | None = None
@@ -1603,6 +1609,24 @@ async def assistant_mcp_post(
             ),
             status_code=status.HTTP_400_BAD_REQUEST,
         )
+
+    request_id_keys: set[str] = set()
+    for message in messages:
+        if not isinstance(message, dict) or "id" not in message:
+            continue
+        msg_id = message.get("id")
+        if msg_id is not None and not isinstance(msg_id, (str, int, float)):
+            return JSONResponse(
+                _jsonrpc_error(None, _JSONRPC_INVALID_REQUEST, "JSON-RPC request id must be a string, number or null"),
+                status_code=status.HTTP_400_BAD_REQUEST,
+            )
+        id_key = json.dumps(msg_id, ensure_ascii=False, sort_keys=True, separators=(",", ":"), default=str)
+        if id_key in request_id_keys:
+            return JSONResponse(
+                _jsonrpc_error(None, _JSONRPC_INVALID_REQUEST, "Duplicate JSON-RPC request id in batch"),
+                status_code=status.HTTP_400_BAD_REQUEST,
+            )
+        request_id_keys.add(id_key)
 
     responses = []
     tool_output_bytes = 0
