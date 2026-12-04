@@ -855,3 +855,13 @@ Facts established:
 Verdict: file-backed streaming does not weaken the effective trust chain —
 document identity is established host-side before worker launch; the byte[]
 snapshot inside the worker was never a verification mechanism.
+
+
+## V7 P2 single-channel sauvola REVISION (2026-12-04, post-lowcopy)
+Earlier verdict dead-before-peak-low-value is REVISED: after the low-copy chain
+removed the double-copy baseline, detection-stage simultaneity (src 3n + binSrc 3n
+= 6n = 52MB at 8.7Mpx) is no longer clearly below recognition peak. Single-channel
+binSrc saves 2n = 17MB on sauvola-gated pages. Consumers audited: skew estimation,
+rotation, detection comparison only; recognition reads grayscale src in hybrid mode.
+Implementation surface: 1ch sauvola output + channels param in EstimateSkewAngle /
+RotateBgr / DetectAndExtractRects resize-tensor fusion. Queued behind DPI-CER matrix.
