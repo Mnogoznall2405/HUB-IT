@@ -724,6 +724,33 @@ sauvola-gated page. Negative-result note: do NOT reintroduce rotation-destinatio
 buffer reuse for the 1ch path without a traced mechanistic explanation of which
 consumer reads stale bytes. Tests 196/196. Final 145-page validation pending.
 
+## P5 resource governor — host-side audit + design (implementation in #118 territory)
+
+Facts from desktop/Hub.AgentIsolation audit (read-only, integration branch):
+- WindowsJobObject exists with ExtendedLimitInformation: ActiveProcessLimit,
+  ProcessMemoryLimitBytes, JobMemoryLimitBytes, user-time limits — already enforced.
+- QueryResourceUsage() already exposes PeakProcessMemoryUsed/PeakJobMemoryUsed —
+  the accounting half of the governor EXISTS.
+- Gaps: (1) no JOB_OBJECT_CPU_RATE_CONTROL_INFORMATION (WEIGHT or HARD_CAP) —
+  a runaway OCR worker can saturate all cores; (2) no IOCP limit-violation
+  notifications (CreateIoCompletionPort + JOB_OBJECT_MSG_*), so the host learns
+  about memory-limit kills only via exit code; (3) no resource-limit surfaced
+  state in the OCR result contract — the worker exit path cannot distinguish
+  OOM-kill from crash; (4) no host-side backpressure: concurrent document jobs
+  launch workers without regard to machine-wide memory headroom.
+
+Design (minimal diff, layering preserved):
+1. AgentIsolationLimits += CpuRateWeight (1-9, default null = unchanged) —
+   one P/Invoke struct, hardening-only, no behavior change when unset.
+2. OCR launch path: hard-cap CPU at e.g. 60% via HARD_CAP only if measurements
+   show worker starvation of the shell; prefer WEIGHT first (inert when idle).
+3. Host reads PeakJobMemoryUsed after worker exit (already available) and logs
+   it per document — gives the missing production peak distribution data.
+4. Backpressure: before launching a worker, check available physical memory
+   (GlobalMemoryStatusEx) against the pre-rasterization cost model; queue the
+   document instead of failing it. Surfaced state: 'resource-limited' in result.
+Implementation owner: #118 host pipeline — hand off this design at sync (P8).
+
 ## ring-buffer Sauvola — VALIDATED
 15/15 pages text-identical pre/post on peakpages, 168/168 tests green.
 Peak unchanged (as predicted post-hoc: gray plane was freed before recognition
