@@ -1722,3 +1722,19 @@ could be considered, with unmeasured accuracy risk. Priority lowered — the che
 direction is reducing probe-pass count (already shipped) rather than sharing work
 across the remaining passes. Do not implement rect-transform reuse without a dedicated
 decision-equivalence study.
+### 2026-12-04 — nondeterminism replication COMPLETE: 0 events in 208 page-OCRs — CLOSED
+
+detloop2 final: 4 full 52-page tabel passes with the deterministic-detection build
+(threads=1), byte-comparison against golden each round. Rounds 1-4 all completed with
+zero divergence events — 208/208 page-OCRs byte-stable, including the dense vertical
+rotated tables where the original pg12 anomaly was observed. Combined with the zero
+cost measurement (ratio 1.00) the threads=1 detection mitigation is validated as both
+free and effective. The nondeterminism workstream is closed unless new events appear
+in production telemetry.
+
+CER/WER harness now exists (corpus-synth, 15 pages, exact ground truth): pipeline
+baseline on clean synthetic input — upright CER 0.053-0.094, WER 0.19-0.34; rot90/270
+recovery correct with comparable CER. Row-confidence investigated as upside-down
+discriminator: NEGATIVE — confidence is compressed into [0.5, 1.0] by rescaling
+(OcrEngine.cs ~line 1140), all observed values cluster 0.51-0.57 regardless of
+orientation correctness; not usable as a signal.
