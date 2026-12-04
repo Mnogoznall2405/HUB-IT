@@ -2666,3 +2666,15 @@ validated irreducible at constant quality after refuting: INT8, batching, escres
 (1440/1280), escalation prediction (6 feature classes), hybrid row-level redesign,
 recognition reuse, overlap hypothesis, embedded extraction, consensus probing.
 The cost floor is understood: rescue machinery correctly priced for what it saves.
+
+
+## 2026-12-04 (30) — housekeeping note: structfeat diagnostics resolution
+
+The experimental escalation diagnostics (sov/xcl/wcv inside escOutcome strings)
+entered the tree incidentally in 7f2fb98fb (they were uncommitted experiment
+instrumentation riding along with the probe-dedupe commit). Assessment: harmless —
+additive diagnostic content inside a diagnostic string field; regression harnesses
+compare text+orientation byte-identity (user-facing semantics), unaffected by
+escOutcome internals; host typed parsing reads known fields only. Decision: keep —
+reverting would cost revalidation cycles for zero user benefit. Noted here for
+integrator transparency.
