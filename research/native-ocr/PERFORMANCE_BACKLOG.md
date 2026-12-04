@@ -2,6 +2,29 @@
 
 Evidence-based backlog. Every entry: hypothesis → evidence → change → verdict. Negative results preserved.
 
+## 2026-12-04 — P1 direct render VALIDATED 145/145 + session-reuse increment
+
+Direct PDFium BGR render (experimental, HUB_OCR_DIRECTRENDER=1) byte-identical
+on the full 145-page corpus after the float-order fix: PDFtoImage evaluates
+width *= dpi/72f division-FIRST; replicating as (w*dpi)/72 caused off-by-one
+pixel truncation on some sizes — 42/145 pages diverged pre-fix, all 145/145
+identical post-fix. Lesson recorded: bit-identity replication demands exact
+float operation order, not just the same formula. Memory medians alternating64:
+direct per-page-open 587MB vs adopt 610MB vs pre-P1 690MB (-103MB/-15%).
+Peak-per-decile shape oscillates (541/308/542) — equilibrium, no retention.
+Session-reuse increment (single native document handle across all pages,
+eliminating per-page xref re-parse): alternating64 peak dropped to 457MB with
+DECLINING profile (q1 457 -> q4 433). CAUTION — unresolved: session output
+differs from per-page-open on alternating64 (8 chars across 64 pages, periodic
+on repeated-content large pages 5/7/9/11/13/15+16n). Hypotheses: pdfium
+object/font caching across pages affecting rasterization, or stream-position
+state in the shared read callback. Session held from default until pixel-level
+bisect explains the divergence; per-page-open direct render is the validated
+configuration. Graceful fallback fixed: session-open failure degrades to the
+PDFtoImage chain (malformed/password PDF parity), definite-assignment
+restructure verified by build+tests 196/196.
+
+
 ## Memory scaling — measured (P5, 2026-12-03)
 
 Streaming conversion (results no longer accumulate) is in, but peak RSS still grows with

@@ -272,4 +272,112 @@ internal static class PdfiumDirect
             GC.KeepAlive(getBlock);
         }
     }
+
+    // single native document handle across all pages of one document: eliminates
+    // per-page xref/object re-parsing (P0 investigation item). Owns its stream for
+    // the session lifetime; pages render sequentially through the same session.
+    internal sealed class Session : IDisposable
+    {
+        private readonly Stream _stream;
+        private readonly IntPtr _doc;
+        private readonly GCHandle _streamHandle;
+        private readonly GetBlockDelegate _getBlock; // keeps the delegate alive
+
+        private Session(Stream stream, IntPtr doc, GCHandle streamHandle, GetBlockDelegate getBlock)
+        {
+            _stream = stream;
+            _doc = doc;
+            _streamHandle = streamHandle;
+            _getBlock = getBlock;
+        }
+
+        public static Session Open(Stream pdfStream)
+        {
+            EnsureInit();
+            long streamLen = pdfStream.Length;
+            if (streamLen > uint.MaxValue)
+                throw new InvalidDataException("pdf too large for direct render file-access");
+            GetBlockDelegate getBlock = (param, position, buffer, size) =>
+            {
+                var stream = (Stream)GCHandle.FromIntPtr(param).Target!;
+                long remaining = stream.Length - position;
+                int toRead = (int)Math.Min(size, Math.Max(0, remaining));
+                if (toRead <= 0)
+                    return 0;
+                stream.Position = position;
+                unsafe { var span = new Span<byte>((void*)buffer, toRead); return stream.Read(span); }
+            };
+            var access = new FPDF_FILEACCESS_LAYOUT
+            {
+                FileLen = (uint)streamLen,
+                Pad = 0,
+                GetBlock = Marshal.GetFunctionPointerForDelegate(getBlock),
+            };
+            var streamHandle = GCHandle.Alloc(pdfStream);
+            access.Param = GCHandle.ToIntPtr(streamHandle);
+            IntPtr doc = FPDF_LoadCustomDocument(ref access, IntPtr.Zero);
+            if (doc == IntPtr.Zero)
+            {
+                if (streamHandle.IsAllocated) streamHandle.Free();
+                GC.KeepAlive(getBlock);
+                throw new InvalidDataException("pdfium direct: FPDF_LoadCustomDocument failed");
+            }
+            return new Session(pdfStream, doc, streamHandle, getBlock);
+        }
+
+        public (byte[] Plane, int Width, int Height) RenderPage(
+            int pageIndex, double dpi, Func<int, byte[]> rent, Action<byte[]> returnBack)
+        {
+            IntPtr page = IntPtr.Zero, bitmap = IntPtr.Zero;
+            GCHandle pin = default;
+            byte[]? plane = null;
+            try
+            {
+                if (FPDF_GetPageSizeByIndex(_doc, pageIndex, out double pwPt, out double phPt) == 0)
+                    throw new InvalidDataException("pdfium direct: page size query failed");
+                int w = (int)((float)pwPt * ((float)dpi / 72f));
+                int h = (int)((float)phPt * ((float)dpi / 72f));
+                if (w <= 0 || h <= 0)
+                    throw new InvalidDataException($"pdfium direct: degenerate render size {w}x{h}");
+                long need = (long)w * h * 3;
+                if (need > int.MaxValue)
+                    throw new InvalidDataException($"pdfium direct: render {w}x{h} exceeds plane limits");
+                plane = rent((int)need);
+                if (plane.Length < need)
+                    throw new InvalidDataException("pdfium direct: rent factory returned undersized plane");
+
+                page = FPDF_LoadPage(_doc, pageIndex);
+                if (page == IntPtr.Zero)
+                    throw new InvalidDataException("pdfium direct: FPDF_LoadPage failed");
+                pin = GCHandle.Alloc(plane, GCHandleType.Pinned);
+                bitmap = FPDFBitmap_CreateEx(w, h, FPDFBitmapFormatBgr, pin.AddrOfPinnedObject(), w * 3);
+                if (bitmap == IntPtr.Zero)
+                    throw new InvalidDataException("pdfium direct: FPDFBitmap_CreateEx failed");
+                if (FPDFBitmap_FillRect(bitmap, 0, 0, w, h, 0xFFFFFFFF) == 0)
+                    throw new InvalidOperationException("pdfium direct: fillrect failed");
+                int renderW = (int)Math.Ceiling((float)pwPt * ((float)dpi / 72f));
+                int renderH = (int)Math.Ceiling((float)phPt * ((float)dpi / 72f));
+                FPDF_RenderPageBitmap(bitmap, page, 0, 0, renderW, renderH, 0, 0);
+                var result = (plane, w, h);
+                plane = null;
+                return result;
+            }
+            finally
+            {
+                if (bitmap != IntPtr.Zero) FPDFBitmap_Destroy(bitmap);
+                if (pin.IsAllocated) pin.Free();
+                if (page != IntPtr.Zero) FPDF_ClosePage(page);
+                if (plane != null) returnBack(plane);
+            }
+        }
+
+        public void Dispose()
+        {
+            if (_doc != IntPtr.Zero) FPDF_CloseDocument(_doc);
+            if (_streamHandle.IsAllocated) _streamHandle.Free();
+            _stream.Dispose();
+            GC.KeepAlive(_getBlock);
+        }
+    }
+
 }

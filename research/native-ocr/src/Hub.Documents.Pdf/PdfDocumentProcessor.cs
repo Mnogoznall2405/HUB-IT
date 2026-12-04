@@ -462,14 +462,25 @@ public sealed class PdfDocumentProcessor : IDisposable
                 // no compaction copy, no ingestion copy. Render math bit-identical to
                 // the PDFtoImage chain by probe; corpus byte-identity validated before
                 // any default-change consideration.
-                using (var renderStream = openPdf())
+                // single native handle per document: the session opens once on first
+                // page and renders all pages through the same PDFium document —
+                // no per-page xref/object re-parsing (P0 reuse investigation item)
+                if (_directSession == null && !_directSessionFailed)
                 {
-                    var rendered = PdfiumDirect.RenderPageBgrRented(
-                        renderStream, page.Number - 1, _options.Dpi,
-                        need => Hub.Documents.Ocr.LiteOcrEngine.RentInputPlane(need),
-                        plane => Hub.Documents.Ocr.LiteOcrEngine.ReturnInputPlane(plane));
-                    ocrLines = GetEngine().RecognizePixels(rendered.Plane, rendered.Width, rendered.Height, out transform, adoptInput: true);
+                    try { _directSession = PdfiumDirect.Session.Open(openPdf()); }
+                    catch { _directSessionFailed = true; _directSession = null; }
                 }
+            }
+            // session open failure (or direct render disabled) degrades gracefully
+            // to the PDFtoImage chain — malformed/password documents keep the exact
+            // pre-direct behavior; the if/else complement keeps definite assignment
+            if (_directSession != null)
+            {
+                var rendered = _directSession.RenderPage(
+                    page.Number - 1, _options.Dpi,
+                    need => Hub.Documents.Ocr.LiteOcrEngine.RentInputPlane(need),
+                    plane => Hub.Documents.Ocr.LiteOcrEngine.ReturnInputPlane(plane));
+                ocrLines = GetEngine().RecognizePixels(rendered.Plane, rendered.Width, rendered.Height, out transform, adoptInput: true);
             }
             else
             {
@@ -632,8 +643,12 @@ public sealed class PdfDocumentProcessor : IDisposable
         return (minX, minY, maxX - minX, maxY - minY);
     }
 
+    private PdfiumDirect.Session? _directSession;
+    private bool _directSessionFailed;
+
     public void Dispose()
     {
+        _directSession?.Dispose();
         // caller-supplied engines are caller-owned; factory-created engines are ours
         _lazyEngine?.Dispose();
     }
