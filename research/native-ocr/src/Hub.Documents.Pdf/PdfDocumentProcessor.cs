@@ -108,6 +108,8 @@ public sealed class PdfPageResult
     public double NativeValidity { get; set; }
     public double ImageCoverage { get; set; }
     public double OrientationDegrees { get; set; }
+    public double RespacerScore0 { get; set; }
+    public double RespacerScoreBest { get; set; }
         public bool DetectionFailed { get; set; }
         public bool DetectionEscalated { get; set; }
     public double SkewDegrees { get; set; }
@@ -511,6 +513,8 @@ public sealed class PdfDocumentProcessor : IDisposable
             }
             result.RenderDpi = _options.Dpi;
             result.OrientationDegrees = transform.OrientationDegrees;
+            result.RespacerScore0 = transform.RespacerScore0;
+            result.RespacerScoreBest = transform.RespacerScoreBest;
             result.SkewDegrees = Math.Round(transform.SkewDegrees, 2);
             result.DetectionFailed = transform.DetectionFailed;
             result.DetectionEscalated = transform.DetectionEscalated;

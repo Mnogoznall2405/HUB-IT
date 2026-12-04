@@ -41,6 +41,8 @@ public sealed class OcrPageTransform
     public string? EscalationOutcome { get; set; }  // not-triggered / count-gated / rejected-chars / accepted / disabled
     public List<StageTiming.Entry>? TimingEntries { get; set; }  // fragmentation-escalation cascade rescued this page at 1920 — output is a recovery, quality may differ  // zero rects after retry on an ink-bearing page — explicit failure, not silent success
     public double OrientationDegrees { get; set; }  // RotateFlip winner: 0/90/180/270
+    public double RespacerScore0 { get; set; }       // first-pass (rotation-none) respacer score
+    public double RespacerScoreBest { get; set; }    // winning pass score
     public double SkewDegrees { get; set; }          // deskew angle applied (0 if below threshold)
     public int WidthPx { get; set; }                 // processed image width (post-orientation)
     public int HeightPx { get; set; }
@@ -183,12 +185,17 @@ public sealed class LiteOcrEngine : IDisposable
     {
         var transform = new OcrPageTransform();
         var bestLines = RecognizeCorePixels(bgr, width, height, RotateFlipType.RotateNoneFlipNone, out double bestScore, out double skew0, out bool detFail0, out bool detEsc0);
+        transform.RespacerScore0 = bestScore;
         bool bestDetFail = detFail0;
         bool bestDetEsc = detEsc0;
         transform.SkewDegrees = skew0;
         transform.WidthPx = width;
         transform.HeightPx = height;
-        if (RespacerInstance != null && bestScore < 0.28 && Environment.GetEnvironmentVariable("HUB_OCR_NOPROBE") != "1")
+        double probeTrigger = 0.28;
+        if (double.TryParse(Environment.GetEnvironmentVariable("HUB_OCR_PROBETRIGGER"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double trig))
+            probeTrigger = trig;
+        bool probeProduct = Environment.GetEnvironmentVariable("HUB_OCR_PROBEPRODUCT") == "1";
+        if (RespacerInstance != null && bestScore < probeTrigger && Environment.GetEnvironmentVariable("HUB_OCR_NOPROBE") != "1")
         {
             var rotations = new[] { RotateFlipType.Rotate90FlipNone, RotateFlipType.Rotate180FlipNone, RotateFlipType.Rotate270FlipNone };
             var probeResults = new List<(List<OcrLineRecord> lines, double score, int rot, double skew, bool detFail, bool detEsc)>();
@@ -197,8 +204,16 @@ public sealed class LiteOcrEngine : IDisposable
                 var lines = RecognizeCorePixels(bgr, width, height, rotations[pi], out double score, out double probeSkew, out bool probeDetFail, out bool probeDetEsc);
                 probeResults.Add((lines, score, pi, probeSkew, probeDetFail, probeDetEsc));
             }
-            var bestProbe = probeResults.OrderByDescending(pr => pr.score).ThenBy(pr => pr.rot).FirstOrDefault();
-            if (bestProbe.lines != null && bestProbe.score > bestScore + 0.15)
+            static int LineChars(List<OcrLineRecord> ls) { int c = 0; foreach (var l in ls) c += l.Text?.Length ?? 0; return c; }
+            double baseMetric = probeProduct ? bestScore * Math.Max(1, LineChars(bestLines)) : bestScore;
+            var bestProbe = probeProduct
+                ? probeResults.OrderByDescending(pr => pr.score * Math.Max(1, LineChars(pr.lines))).ThenBy(pr => pr.rot).FirstOrDefault()
+                : probeResults.OrderByDescending(pr => pr.score).ThenBy(pr => pr.rot).FirstOrDefault();
+            double probeMetric = probeProduct && bestProbe.lines != null ? bestProbe.score * Math.Max(1, LineChars(bestProbe.lines)) : bestProbe.score;
+            bool wins = probeProduct
+                ? bestProbe.lines != null && probeMetric > baseMetric * 1.5
+                : bestProbe.lines != null && bestProbe.score > bestScore + 0.15;
+            if (wins)
             {
                 bestScore = bestProbe.score; bestLines = bestProbe.lines; bestDetFail = bestProbe.detFail;
                 transform.OrientationDegrees = bestProbe.rot switch { 0 => 90, 1 => 180, _ => 270 };
@@ -207,6 +222,7 @@ public sealed class LiteOcrEngine : IDisposable
                 transform.HeightPx = bestProbe.rot == 1 ? height : width;
             }
         }
+        transform.RespacerScoreBest = bestScore;
         transform.DetectionFailed = bestDetFail;
         transform.DetectionEscalated = bestDetEsc;
         transform.IlluminationUnevenness = _diagIllum;
@@ -231,6 +247,7 @@ public sealed class LiteOcrEngine : IDisposable
         var bmp = bitmap;
         var transform = new OcrPageTransform();
         var bestLines = RecognizeCore(bmp, RotateFlipType.RotateNoneFlipNone, out double bestScore, out double skew0, out bool detFail0, out bool detEsc0);
+        transform.RespacerScore0 = bestScore;
         bool bestDetFail = detFail0;
         bool bestDetEsc = detEsc0;
         transform.SkewDegrees = skew0;
@@ -275,6 +292,7 @@ public sealed class LiteOcrEngine : IDisposable
                 transform.HeightPx = bestProbe.rot == 1 ? bmp.Height : bmp.Width;
             }
         }
+        transform.RespacerScoreBest = bestScore;
         transform.DetectionFailed = bestDetFail;
         transform.DetectionEscalated = bestDetEsc;
         transform.IlluminationUnevenness = _diagIllum;

@@ -2,6 +2,33 @@
 
 Evidence-based backlog. Every entry: hypothesis → evidence → change → verdict. Negative results preserved.
 
+## 2026-12-04 — orientation-probing defect on production rotated tables (measured)
+
+Real-world evidence (user document: 52pp scanned timesheets, uniformly rotated
+landscape-in-portrait, dense single-letter grid cells): legacy orientation
+logic failed on 44/52 pages. Measured mechanism — two independent failures:
+(1) trigger: wrong-orientation tables score 0.33-0.71 because grid letters
+В/К/П read as valid short Russian abbreviations — far above the 0.28 probe
+trigger, so rotation probing never fired; (2) margin: correct-orientation
+table text scores only 0.58-0.68 (fragmented short cells), so even fired
+probes could not clear the +0.15 raw-score margin — pg5 wrong 0.714 vs
+correct 0.593, RAW SCORE ANTI-CORRELATES on dense tables. Counterfactual
+measurement (force-rotated pages): correct orientation yields 3-7x more
+characters per page (370->1556, 292->2043, 475->2683, 1010->2976) at similar
+or lower respacer score. NEGATIVE RESULT recorded: respacer score alone is
+not an orientation signal for dense-table documents — do not tune thresholds
+of the raw-score policy. Implemented behind flags: HUB_OCR_PROBETRIGGER
+(default 0.28 unchanged) raises the lazy-probe trigger; HUB_OCR_PROBEPRODUCT=1
+selects rotation by score*chars product with a 1.5x ratio requirement.
+Validation on the tabel subset: all 6 pages correctly oriented at 270deg,
+total chars 4373->11187 (2.6x) at 4-5x per-probed-page cost (2.1-2.6s ->
+9.2-11.1s). Probe cost analysis: pages scoring >= trigger never probe; the
+policy trades recognition time for correctness exactly on low/mid-score
+pages. Regression measurement on straight-orientation corpus in flight —
+gates any default-change consideration. Score diagnostics (respacerScore0/
+respacerScoreBest) now emitted in worker output permanently.
+
+
 ## 2026-12-04 — P1 direct render VALIDATED 145/145 + session-reuse increment
 
 Direct PDFium BGR render (experimental, HUB_OCR_DIRECTRENDER=1) byte-identical

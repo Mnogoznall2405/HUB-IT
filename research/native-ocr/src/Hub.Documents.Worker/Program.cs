@@ -1,4 +1,4 @@
-﻿using System.Text;
+using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
 using Hub.Documents.Ocr;
@@ -625,6 +625,8 @@ if (LiteOcrEngine.RespacerInstance == null && _wordlistsPath.Length > 0 && Direc
                 detectionFailed = r.DetectionFailed,
                 detectionEscalated = r.DetectionEscalated,
                 orientationDegrees = r.OrientationDegrees,
+                respacerScore0 = r.RespacerScore0,
+                respacerScoreBest = r.RespacerScoreBest,
                 skewDegrees = r.SkewDegrees,
                 pageWidthPt = r.PageWidthPt,
                 pageHeightPt = r.PageHeightPt,
