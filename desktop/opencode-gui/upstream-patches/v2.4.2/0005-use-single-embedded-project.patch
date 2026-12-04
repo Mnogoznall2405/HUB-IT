@@ -13,5 +13,5 @@
 +    // browse arbitrary project directories. Treat exactly one server project as the implicit workspace.
 +    return unique().length === 1 ? unique() : []
    })
-
+ 
    const forDirectory = (directory: string): Project | undefined => {

@@ -18,12 +18,12 @@ index 00ef54b..22b96e7 100644
 -import { CrossSpawnSpawner } from "@opencode/util/cross-spawn-spawner"
 +import { CrossSpawnSpawner, makeCrossSpawnSpawner } from "@opencode/util/cross-spawn-spawner"
  import { ServerFetch } from "./fetch"
-
+ 
  const protocolWrite = process.stdout.write.bind(process.stdout)
 @@ -293,6 +298,183 @@ function firstNonEmpty(...values: Array<string | undefined>) {
    return values.find((value) => value !== undefined && value.length > 0)
  }
-
+ 
 +// ---------------------------------------------------------------------------
 +// Restricted local-MCP spawner
 +//
@@ -268,8 +268,9 @@ index d9e20ca..06c4705 100644
 @@ -156,7 +156,7 @@ type Spawned = readonly [
    settle: () => void,
  ]
-
+ 
 -const makeCrossSpawnSpawner = Effect.gen(function* () {
 +export const makeCrossSpawnSpawner = Effect.gen(function* () {
    const fs = yield* FileSystem.FileSystem
    const path = yield* Path.Path
+ 

@@ -100,7 +100,7 @@ index 22b96e7a35..66e6b6c9b1 100644
  import { CrossSpawnSpawner, makeCrossSpawnSpawner } from "@opencode/util/cross-spawn-spawner"
  import { ServerFetch } from "./fetch"
 +import { hubDocumentRequest } from "./hub-documents"
-
+ 
  const protocolWrite = process.stdout.write.bind(process.stdout)
  const stderrWrite = process.stderr.write.bind(process.stderr)
 @@ -1157,7 +1158,7 @@ function responseHeaderPairs(headers: Headers) {
