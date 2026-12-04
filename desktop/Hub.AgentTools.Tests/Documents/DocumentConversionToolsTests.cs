@@ -60,6 +60,28 @@ public sealed class DocumentConversionToolsTests
     }
 
     [Fact]
+    public async Task ConvertPptxToText_ExtractsVisibleSlideText()
+    {
+        using var fixture = new TestWorkspace();
+        using var workspace = new AgentWorkspace(fixture.RootPath);
+        var service = new DocumentToolService(workspace);
+        const string plan = """[{"op":"insertSlide","slide":{"layout":"titleAndContent","title":"Квартальный отчёт","body":["Первый показатель","Второй показатель"]}}]""";
+        var created = await service.CreateOfficeDocumentAsync("output/source.pptx", plan, ".pptx");
+        Assert.True(created.Committed, created.Report.ToString());
+        fixture.WriteFile("input/source.pptx", await File.ReadAllBytesAsync(Path.Combine(fixture.RootPath, "output", "source.pptx")));
+
+        var result = await service.ConvertDocumentAsync("input/source.pptx", "output/source.txt", "pptx-to-txt");
+        var pdf = await service.ConvertDocumentAsync("input/source.pptx", "output/source.pdf", "pptx-to-pdf");
+
+        Assert.True(result.Valid, string.Join(";", result.Errors.Select(e => e.Description)));
+        Assert.True(pdf.Valid, string.Join(";", pdf.Errors.Select(e => e.Description)));
+        var text = await File.ReadAllTextAsync(Path.Combine(fixture.RootPath, "output", "source.txt"));
+        Assert.Contains("Квартальный отчёт", text);
+        Assert.Contains("Первый показатель", text);
+        Assert.Contains("Квартальный отчёт", (await service.ReadDocumentAsync("output/source.pdf")).Text);
+    }
+
+    [Fact]
     public async Task ConvertPdfAndDocxToText_CreateTextArtifactsWithoutTouchingSources()
     {
         using var fixture = new TestWorkspace();

@@ -14,6 +14,8 @@ using UglyToad.PdfPig.Core;
 using UglyToad.PdfPig.Tokens;
 using UglyToad.PdfPig.DocumentLayoutAnalysis.TextExtractor;
 using Spreadsheet = DocumentFormat.OpenXml.Spreadsheet;
+using Drawing = DocumentFormat.OpenXml.Drawing;
+using Presentation = DocumentFormat.OpenXml.Presentation;
 using WordprocessingTable = DocumentFormat.OpenXml.Wordprocessing.Table;
 using WordprocessingText = DocumentFormat.OpenXml.Wordprocessing.Text;
 
@@ -34,6 +36,7 @@ public sealed partial class DocumentToolService
     private const int MaxTitleCharacters = 200;
     private const int MaxExtractionCharacters = 500_000;
     private const int MaxPdfPagesPerScan = 200;
+    private const int MaxPptxSlidesPerScan = 200;
     private const int MaxPdfPageTreeDepth = 64;
     private const int MaxPdfPageTreeNodes = 2_048;
     private const int MaxPdfContentReferencesPerPage = 64;
@@ -115,6 +118,9 @@ public sealed partial class DocumentToolService
                     break;
                 case ".xlsx":
                     (text, pagesOrSheets, tablesCount, extractionTruncated) = ExtractXlsxText(stream, warnings, cancellationToken);
+                    break;
+                case ".pptx":
+                    (text, pagesOrSheets, tablesCount, extractionTruncated) = ExtractPptxText(stream, warnings, cancellationToken);
                     break;
                 default:
                     (text, extractionTruncated) = DecodeText(stream, maxChars, cancellationToken);
@@ -1363,6 +1369,82 @@ public sealed partial class DocumentToolService
 
         AddFormulaWarning(warnings, formulaCells);
         return (builder.ToString(), sheets, tablesCount, truncated || builder.Truncated);
+    }
+
+    private static (string Text, int Slides, int TablesCount, bool Truncated) ExtractPptxText(Stream stream, List<string> warnings, CancellationToken cancellationToken)
+    {
+        ValidateOpenXmlBudget(stream);
+        using var document = PresentationDocument.Open(stream, isEditable: false, openSettings: CreateOpenXmlOpenSettings());
+        var presentationPart = document.PresentationPart ?? throw new DocumentToolException("PPTX presentation has no presentation part.");
+        var slideIds = presentationPart.Presentation?.SlideIdList?.Elements<Presentation.SlideId>().ToArray() ?? [];
+        var builder = new BoundedTextBuilder();
+        var slides = 0;
+        var tablesCount = 0;
+        var truncated = false;
+        var notesOmitted = false;
+
+        foreach (var slideId in slideIds)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (slides >= MaxPptxSlidesPerScan || builder.Truncated)
+            {
+                truncated = true;
+                break;
+            }
+
+            var relationshipId = slideId.RelationshipId?.Value;
+            if (string.IsNullOrEmpty(relationshipId) || presentationPart.GetPartById(relationshipId) is not SlidePart slidePart)
+            {
+                truncated = true;
+                warnings.Add("extraction_truncated: a PPTX slide relationship could not be resolved.");
+                continue;
+            }
+
+            slides++;
+            builder.AppendLine("# Slide " + slides);
+            var slide = slidePart.Slide ?? throw new DocumentToolException("PPTX slide part has no slide XML.");
+            foreach (var paragraph in slide.Descendants<Drawing.Paragraph>())
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (builder.Truncated)
+                {
+                    truncated = true;
+                    break;
+                }
+
+                var text = string.Concat(paragraph.Descendants<Drawing.Text>().Select(node => node.Text));
+                if (!string.IsNullOrWhiteSpace(text))
+                {
+                    builder.AppendLine(text.TrimEnd());
+                }
+            }
+
+            tablesCount += slide.Descendants<Drawing.Table>().Count();
+            notesOmitted |= slidePart.NotesSlidePart?.NotesSlide?.Descendants<Drawing.Text>().Any(node => !string.IsNullOrWhiteSpace(node.Text)) == true;
+        }
+
+        if (slideIds.Length > MaxPptxSlidesPerScan)
+        {
+            warnings.Add($"extraction_truncated: PPTX scan limited to {MaxPptxSlidesPerScan} slides.");
+        }
+
+        if (tablesCount > MaxExtractedTables)
+        {
+            warnings.Add($"extraction_truncated: PPTX table count exceeds {MaxExtractedTables}; visible table text is still extracted in slide order.");
+            truncated = true;
+        }
+
+        if (notesOmitted)
+        {
+            warnings.Add("pptx_notes_omitted: speaker notes are not included in PPTX text extraction.");
+        }
+
+        if (builder.Truncated)
+        {
+            warnings.Add($"extraction_truncated: text output limited to {MaxExtractionCharacters} characters.");
+        }
+
+        return (builder.ToString(), slides, Math.Min(tablesCount, MaxExtractedTables), truncated || builder.Truncated);
     }
 
     private static void ExtractXlsxTables(
