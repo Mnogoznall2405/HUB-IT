@@ -2,6 +2,22 @@
 
 Evidence-based backlog. Every entry: hypothesis → evidence → change → verdict. Negative results preserved.
 
+## 2026-12-04 (12) — detprobe VALIDATION COMPLETE: tabel52 passed, P0 policy candidate established
+
+full 52-page tabel validation of the detection-axis policy (HUB_OCR_DETPROBE=1):
+- orient+text identical 50/52 vs probeproduct reference
+- same 2 validated corrections as geo-only: p4 178->1283, p27 72->1203 chars
+- ZERO regressions; mixed-orientation p52 correctly stays upright (0/3261)
+- cost ratio 0.77x vs reference (measured under concurrent load — solo likely better)
+COMBINED EVIDENCE for the policy: corpus 8/8 byte-identical at 1.27x (vs 2.24x
+naive probing) + tabel 50/52 with 2 fixes at 0.77x. the policy catches rotated
+masqueraders legacy never caught, at near-legacy cost for upright pages.
+remaining known gaps: sparse-page flip-flop (p13 class) unchanged; upside-down
+horizontal detection is geometrically blind (same as legacy); cell-level table
+harness not yet built (identical text implies identical cells for this round).
+production default-on still requires extended regression per goal; flags stay off.
+
+
 ## 2026-12-04 (11) — geo52 validation REPLICATED + render determinism evidence
 
 independent replication: hashhunt run-a (concurrent, memory-pressured)
