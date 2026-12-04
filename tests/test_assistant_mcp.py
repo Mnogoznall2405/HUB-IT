@@ -545,6 +545,10 @@ def test_tool_audit_records_reach_bridged_uvicorn_stream(mcp_runtime, monkeypatc
         output = stream.getvalue()
         assert "assistant_mcp_call" in output
         assert "method=tools/call" in output
+        assert "result_bytes=" in output
+        assert "error_code=" in output
+        assert "client_ip=" in output
+        assert "network_zone=" in output
         assert "ai_tool_call" in output
     finally:
         for name, (handlers, level, propagate, disabled, filters) in saved.items():

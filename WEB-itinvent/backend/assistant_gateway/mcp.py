@@ -355,21 +355,39 @@ def _audit_mcp_call(
     tool_id: str | None,
     outcome: str,
     started_at: float,
+    request: Request | None = None,
+    result_bytes: int | None = None,
+    error_code: int | str | None = None,
 ) -> None:
     latency_ms = int(max(0.0, time.monotonic() - started_at) * 1000)
     # Structured audit line, consistent with the registry's own `ai_tool_call`
     # record (which fires inside execute) and router.py's `assistant_llm_call`.
+    # Network identity uses the same trusted-proxy normalization as admin IP
+    # checks; no request arguments, grant material or tool payloads are logged.
     correlation = {
         "grant_jti": hashlib.sha256(str(claims.jti).encode("utf-8")).hexdigest()[:16],
         "session": hashlib.sha256(str(claims.session_id).encode("utf-8")).hexdigest()[:16],
     }
+    client_ip = "-"
+    network_zone = "-"
+    if request is not None:
+        try:
+            network_context = build_request_network_context(request)
+            client_ip = network_context.client_ip or "-"
+            network_zone = network_context.network_zone or "-"
+        except Exception:
+            pass
     logger.info(
-        "assistant_mcp_call user_id=%s method=%s tool_id=%s outcome=%s latency_ms=%s grant_jti_hash=%s session_hash=%s",
+        "assistant_mcp_call user_id=%s method=%s tool_id=%s outcome=%s latency_ms=%s result_bytes=%s error_code=%s client_ip=%s network_zone=%s grant_jti_hash=%s session_hash=%s",
         int(claims.user_id),
         method,
         tool_id or "-",
         outcome,
         latency_ms,
+        int(result_bytes or 0),
+        error_code or "-",
+        client_ip,
+        network_zone,
         correlation["grant_jti"],
         correlation["session"],
     )
@@ -1762,9 +1780,13 @@ def _process_message(
             tool_id_for_audit = _resolve_mcp_tool_name(params.get("name"))
             if isinstance(result, dict) and result.get("isError"):
                 outcome = "tool_error"
+                diagnostic = result.get("diagnostic") if isinstance(result.get("diagnostic"), dict) else {}
+                error_code = diagnostic.get("error_code") or "tool_error"
+        result_bytes = _serialized_json_bytes(result) if method == "tools/call" else None
         return _jsonrpc_response(msg_id, result)
     except _JsonRpcFailure as exc:
         outcome = "protocol_error"
+        error_code = exc.code
         if method == "tools/call":
             params = message.get("params") if isinstance(message.get("params"), dict) else {}
             tool_id_for_audit = _resolve_mcp_tool_name(params.get("name"))
@@ -1783,6 +1805,9 @@ def _process_message(
                 tool_id=tool_id_for_audit,
                 outcome=outcome,
                 started_at=started_at,
+                request=request,
+                result_bytes=result_bytes,
+                error_code=error_code,
             )
 
 
@@ -1897,6 +1922,8 @@ async def _process_message_async(
     outcome = "ok"
     cancel_key = None
     cancellation_event = None
+    result_bytes = None
+    error_code = None
     disconnect_task = None
     revocation_task = None
     try:
