@@ -1672,3 +1672,18 @@ correct-direction dense tables dominate that band).
 Also: worker image-mode output now serializes respacerScore0/Best (harness gap).
 detloop2 passive replication: round 1 completed 0 events / 52 pages — first
 statistical support for the deterministic-detection mitigation.
+### 2026-12-04 — geoV sibling-probe threshold calibration: NEGATIVE — probe irreducible
+
+Hypothesis: correct-direction vertical scores cluster high enough to skip the sibling
+probe above a threshold (31/44 tabel pages pay it in the [0.5, 0.85) band).
+
+Measurement (detloop2-golden, 44 vertical pages): correct-direction initial-at-270
+scores span the FULL range 0.000-1.000 — sparse rotated content legitimately scores
+near zero in the correct orientation (consistent with the prior geoV comment evidence).
+No threshold separates correct-direction from upside-down; the sibling comparison is
+the only direction evidence within the vertical axis. Sibling probe cost is irreducible
+by scoring thresholds. Closed — do not re-investigate without a new signal source.
+
+Residual theoretical lever for vertical-page cost (unexplored): detection reuse across
+the 90/270 pair — same-axis rect sets are 180-degree rotations of each other. Needs
+rotation-equivariance validation of the detection preprocessor first.
