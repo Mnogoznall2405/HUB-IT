@@ -2,6 +2,20 @@
 
 Evidence-based backlog. Every entry: hypothesis → evidence → change → verdict. Negative results preserved.
 
+## 2026-12-04 (14) — P2 PIXEL-LEVEL PROOF: pdfium session reuse is byte-exact
+
+the pixprobe harness (reflection-driven, no OCR) rendered all 64 alternating64
+pages in four modes: fresh-document-per-page reference vs single-session reuse
+forward (twice) and reverse order. results: session determinism stable,
+forward-vs-reverse zero order dependence, and 0/64 pages diverge from the
+fresh-doc reference — byte-identical planes end to end. the alternating64
+8-chars-over-64-pages divergence therefore was never a rendering artifact:
+it was ocr-side nondeterminism (the class addressed by deterministic
+single-thread detection). remaining gate before enabling session reuse in
+production: one end-to-end ocr-level replication (session vs single-shot
+byte-identical text on alternating64) with the deterministic build.
+
+
 ## 2026-12-04 (13) — deterministic detection at zero measured cost (threads=1)
 
 motive: onnxruntime parallel fp reductions reorder accumulation run-to-run —
