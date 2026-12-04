@@ -684,3 +684,57 @@ same decision comparisons — only storage footprint changed. Validation in prog
 ## P7 longscan final
 scan250 peak 622MB / scan500 peak 615MB — flat scaling confirmed: memory bounded
 by content, not length. rc=5 partials on both — partial-page causes need review.
+
+
+## V6 session results — peak composition revised (decisive)
+
+midgc experiment (peakpages, 15 largest scans) — NEGATIVE RESULT:
+mid-page GC before recognition does NOT reduce peak (270 vs 271MB). binSrc early
+release correct but immaterial here. MEASURED REASON: priv is already 256MB at
+readpixels — recognition adds only +15MB over baseline. The intra-page peak on
+this corpus = BASELINE + small transients, not garbage co-living.
+
+Peak composition at readpixels (256MB priv, ~101MB managed):
+- PDF input byte[] — File.ReadAllBytes in Program.cs (2 sites) — 33MB for this
+  corpus, up to 100MB at the input cap; lives for the WHOLE pipeline because
+  PdfPig reads lazily. Scales with input size = the dominant managed lever.
+- ONNX warm state ~100-150MB native (with MemoryPattern OFF already default).
+- extracted page bitmap byte[3n] ~26MB per large scan.
+- managed pools + session wrappers.
+
+REDIRECTED attack order (evidence-based):
+1. PDF byte[] lifecycle: stream/file-backed parsing or release-after-open —
+   benefit proportional to document size (up to ~100MB at cap).
+2. MemoryPattern ON/OFF isolated P6 comparison on instrumented pipeline (in progress).
+3. single-channel binarized plane (byte[n] vs byte[3n]) + single-channel grayscale
+   pipeline for recognition crops (src 3n -> n = 2/3 cut of the persistent bitmap).
+4. rotation co-living: RotateBgr full-copy of src AND binSrc simultaneously.
+
+## ring-buffer Sauvola — VALIDATED
+15/15 pages text-identical pre/post on peakpages, 168/168 tests green.
+Peak unchanged (as predicted post-hoc: gray plane was freed before recognition
+peak, sauvola conditional on illumination/noise gate). Benefit is real but
+bounded: removes up to 35MB transient at the sauvola stage for uneven scans —
+matters on huge pages where sauvola-stage was the binding peak, not on this corpus.
+Committed 0a16098ef.
+
+
+## P6 MemoryPattern isolated comparison — RESOLVED on instrumented pipeline
+peakpages (15 large scans, instrumented stage-mem):
+- patternOFF (current default): peak 270MB / wall 31.8s
+- patternON (HUB_OCR_MEMPATTERN=1): peak 267MB / wall 29.3s
+Verdict: cost of MemoryPattern is proportional to UNIQUE SHAPE DIVERSITY, not
+page count — uniform corpora pay nothing (probe: 2-7MB/unique detector shape,
+150MB per 24 shapes; diverse-100 pipeline matrix: ON 747 vs OFF 596MB at +39%
+wall for OFF). OFF default validated as correct for memory-bounded operation on
+diverse real-world input. Refinement candidate: shape-count-adaptive enablement
+(ON while unique shapes < threshold) — documented, not implemented.
+
+## NEXT SESSION — highest-value validated item: PDF byte[] lifecycle
+Facts: Program.cs File.ReadAllBytes x2 sites (17455, 28367); bytes live for the
+whole pipeline (PdfPig lazy access). Cost = input size, up to 100MB at cap —
+the single largest managed object at peak for large documents.
+Plan: (1) check PdfPig Open(Stream) support in pinned version; (2) per-page
+PDFium rendering — if bytes re-opened per page, switch to file-backed PDFium
+open; (3) validate 168/168 + peakpages text-identical + measure peak on
+scan-scale corpus where win should reach tens of MB.
