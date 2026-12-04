@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import sys
@@ -22,6 +23,7 @@ os.environ.setdefault("ENVIRONMENT", "development")
 import backend.api.deps as deps  # noqa: E402
 import backend.assistant_gateway.webaudit as assistant_webaudit  # noqa: E402
 from backend.appdb.db import initialize_app_schema  # noqa: E402
+from backend.assistant_gateway.weboperations import usage_statistics  # noqa: E402
 from backend.config import config  # noqa: E402
 import backend.assistant_gateway.webconfig as assistant_webconfig  # noqa: E402
 import backend.assistant_gateway.websearch as assistant_websearch  # noqa: E402
@@ -106,7 +108,7 @@ def runtime(monkeypatch, tmp_path):
         "auth_source": "local",
     }
     session_id = "assistant-auth-session"
-    access_token = create_access_token({"sub": raw_user["username"], "user_id": raw_user["id"], "session_id": session_id})
+    access_jwt = create_access_token({"sub": raw_user["username"], "user_id": raw_user["id"], "session_id": session_id})
     monkeypatch.setattr(auth_runtime_store_service, "is_jti_revoked", lambda jti: False)
     monkeypatch.setattr(user_service, "get_by_id", lambda user_id: dict(raw_user) if int(user_id) == raw_user["id"] else None)
     monkeypatch.setattr(user_service, "get_by_username", lambda username: dict(raw_user))
@@ -128,10 +130,10 @@ def runtime(monkeypatch, tmp_path):
     grant_response = client.post(
         "/api/v1/assistant/grant",
         json={},
-        headers={"Authorization": f"Bearer {access_token}"},
+        headers={"Authorization": f"Bearer {access_jwt}"},
     )
     assert grant_response.status_code == 200
-    return SimpleNamespace(client=client, grant=grant_response.json()["grant"])
+    return SimpleNamespace(app=app, client=client, grant=grant_response.json()["grant"])
 
 
 def _headers(runtime):
@@ -178,6 +180,35 @@ def test_valid_exa_mcp_call_is_proxied_with_server_side_key(runtime, monkeypatch
     assert b"latest .NET documentation" in seen[0].content
 
 
+@pytest.mark.parametrize("media_type", ["application/json", "text/event-stream"])
+def test_mcp_tool_failure_remains_http_200_but_is_sanitized_and_audited(runtime, monkeypatch, media_type):
+    marker = "provider-only diagnostic"
+    body = json.dumps({
+        "jsonrpc": "2.0", "id": 1,
+        "result": {"isError": True, "content": [{"type": "text", "text": marker}]},
+    })
+    if media_type == "text/event-stream":
+        body = f': ready\r\ndata: {body}\r\n\r\n'
+    transport = httpx.MockTransport(lambda request: httpx.Response(
+        200, content=body, headers={"content-type": media_type}
+    ))
+    monkeypatch.setattr(assistant_websearch, "_create_client", lambda timeout: httpx.AsyncClient(transport=transport))
+
+    response = runtime.client.post(
+        "/api/v1/assistant/websearch/exa/mcp",
+        json=_tool_call("latest .NET documentation"),
+        headers=_headers(runtime),
+    )
+
+    assert response.status_code == 200
+    assert marker not in response.text
+    assert response.json()["result"]["isError"] is True
+    stats = usage_statistics()
+    assert stats["provider_errors"] == 1
+    assert stats["failed_operations"] == 1
+    assert stats["succeeded_operations"] == 0
+
+
 def test_search_is_fail_closed_when_admin_disabled(runtime, monkeypatch):
     monkeypatch.setattr(assistant_websearch, "assistant_web_settings", lambda: _settings(enabled=False))
     disabled = runtime.client.post(
@@ -204,12 +235,12 @@ def test_exa_mcp_call_is_fail_closed_without_server_key(runtime, monkeypatch):
 
 
 def test_invalid_key_provider_rejection_does_not_leak_secret_or_upstream_body(runtime, monkeypatch):
-    secret = "invalid-live-key-shape-00000000"
+    secret = "not-a-real-provider-key"
     monkeypatch.setenv("HUB_ASSISTANT_EXA_API_KEY", secret)
 
     def upstream(request):
         assert request.headers["x-api-key"] == secret
-        return httpx.Response(401, content=b'{"error":"bad key invalid-live-key-shape-00000000"}')
+        return httpx.Response(401, json={"error": f"bad key {secret}"})
 
     transport = httpx.MockTransport(upstream)
     monkeypatch.setattr(
@@ -260,6 +291,83 @@ def test_provider_rate_limit_is_propagated_without_leaking_upstream_body(runtime
     assert response.status_code == 429
     assert response.headers["retry-after"] == "17"
     assert response.content == b""
+
+
+def test_provider_timeout_is_audited_before_returning_error(runtime, monkeypatch):
+    def upstream(request):
+        raise httpx.ReadTimeout("private upstream detail", request=request)
+
+    transport = httpx.MockTransport(upstream)
+    monkeypatch.setattr(assistant_websearch, "_create_client", lambda timeout: httpx.AsyncClient(transport=transport))
+
+    response = runtime.client.post(
+        "/api/v1/assistant/websearch/exa/mcp", json=_tool_call("documentation"), headers=_headers(runtime)
+    )
+    assert response.status_code == 502
+    assert response.json()["detail"] == "Web search provider timed out"
+    assert usage_statistics()["provider_errors"] == 1
+
+
+@pytest.mark.asyncio
+async def test_disconnected_client_cancels_provider_and_records_terminal_result(runtime, monkeypatch):
+    started = asyncio.Event()
+    upstream_cancelled = asyncio.Event()
+
+    async def upstream(request):
+        started.set()
+        try:
+            await asyncio.Future()
+        finally:
+            upstream_cancelled.set()
+
+    upstream_transport = httpx.MockTransport(upstream)
+    monkeypatch.setattr(
+        assistant_websearch, "_create_client", lambda timeout: httpx.AsyncClient(transport=upstream_transport)
+    )
+
+    async def app(scope, receive, send):
+        # Preserve the final body frame expected by Starlette. Signal disconnect
+        # only on the next receive, once the outbound call is in flight.
+        body_complete = False
+
+        async def downstream():
+            nonlocal body_complete
+            if body_complete:
+                await started.wait()
+                return {"type": "http.disconnect"}
+            message = await receive()
+            body_complete = not message.get("more_body", False)
+            return message
+
+        await runtime.app(scope, downstream, send)
+
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://fixture") as client:
+        response = await asyncio.wait_for(client.post(
+            "/api/v1/assistant/websearch/exa/mcp", json=_tool_call("documentation"), headers=_headers(runtime)
+        ), timeout=5)
+    assert response.status_code == 499
+    assert upstream_cancelled.is_set()
+    assert usage_statistics()["cancelled_operations"] == 1
+
+
+def test_outage_blocks_new_operations_before_provider_contact(runtime, monkeypatch, tmp_path):
+    unreachable = tmp_path / "missing-directory" / "unavailable.db"
+    monkeypatch.setattr(config.app_db, "database_url", f"sqlite+pysqlite:///{unreachable.as_posix()}")
+    monkeypatch.setattr(assistant_websearch, "_create_client", lambda timeout: pytest.fail("provider must not be contacted"))
+    response = runtime.client.post(
+        "/api/v1/assistant/websearch/exa/mcp", json=_tool_call("documentation"), headers=_headers(runtime)
+    )
+    assert response.status_code == 503
+    assert _webfetch_policy(runtime).status_code == 503
+
+
+def test_webfetch_still_records_terminal_outcome_with_readable_audit_disabled(runtime, monkeypatch, caplog):
+    monkeypatch.setattr(assistant_webaudit, "assistant_web_settings", lambda: _settings(audit_enabled=False))
+    operation_id = _webfetch_policy(runtime).json()["operation_id"]
+    with caplog.at_level("INFO", logger=assistant_webaudit.__name__):
+        assert _webfetch_audit(runtime, operation_id, outcome="cancelled").status_code == 204
+    assert usage_statistics()["cancelled_operations"] == 1
+    assert not any(record.name == assistant_webaudit.__name__ for record in caplog.records)
 
 
 @pytest.mark.skipif(

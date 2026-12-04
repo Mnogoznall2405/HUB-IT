@@ -40,7 +40,7 @@ diff --git a/packages/core/src/plugin/websearch/mcp.ts b/packages/core/src/plugi
 +++ b/packages/core/src/plugin/websearch/mcp.ts
 @@ -1,9 +1,13 @@
  export * as WebSearchMcp from "./mcp.js"
- 
+
  import { isRecord } from "@opencode/util/record"
 -import { Duration, Effect, Option, Schema } from "effect"
 +import { Context, Duration, Effect, Option, Schema } from "effect"
@@ -50,9 +50,9 @@ diff --git a/packages/core/src/plugin/websearch/mcp.ts b/packages/core/src/plugi
 +export class HubApproval extends Context.Reference<HubApproval, string | undefined>("@hub/WebSearchApproval", {
 +  defaultValue: () => undefined,
 +}) {}
- 
+
  export const MAX_RESPONSE_BYTES = 256 * 1024
- 
+
 diff --git a/packages/core/src/plugin/websearch/exa.ts b/packages/core/src/plugin/websearch/exa.ts
 --- a/packages/core/src/plugin/websearch/exa.ts
 +++ b/packages/core/src/plugin/websearch/exa.ts
@@ -77,12 +77,12 @@ diff --git a/packages/core/src/tool/plugin/webfetch.ts b/packages/core/src/tool/
 @@ -63,11 +63,11 @@
    return response.status === 403 && response.headers["cf-mitigated"] === "challenge"
  }
- 
+
 -const request = (url: string, format: Format, userAgent = openCodeUserAgent) =>
 -  HttpClientRequest.get(url).pipe(HttpClientRequest.setHeaders(headers(format, userAgent)))
 +const request = (url: string, format: Format, userAgent: string, approval: string) =>
 +  HttpClientRequest.get(url).pipe(HttpClientRequest.setHeaders({ ...headers(format, userAgent), "x-hub-web-permission": approval }))
- 
+
  const assertHttpUrl = (url: URL) => {
 -  if (url.protocol !== "http:" && url.protocol !== "https:") throw new Error("URL must use http:// or https://")
 +  if (url.protocol !== "https:" || url.port) throw new Error("URL must use HTTPS on port 443")
@@ -136,7 +136,7 @@ diff --git a/packages/core/src/tool/plugin/webfetch.ts b/packages/core/src/tool/
 +                },
                  catch: (error) => error,
                })
- 
+
 -              yield* permission.assert({
 -                action: name,
 -                resources: [url],
@@ -155,7 +155,7 @@ diff --git a/packages/core/src/tool/plugin/webfetch.ts b/packages/core/src/tool/
 +                })
 +                return approval
                })
- 
+
 +              const approval = yield* check(url)
                const { body, contentType } = yield* Effect.gen(function* () {
 -                const check = (next: string) =>

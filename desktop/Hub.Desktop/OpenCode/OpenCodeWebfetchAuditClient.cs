@@ -21,7 +21,7 @@ internal static class OpenCodeWebfetchAuditClient
 
     internal static OpenCodeEgressAuditCallback? Create(OpenCodeAssistantRuntime? runtime)
     {
-        if (runtime?.WebProfile is not { Enabled: true, WebfetchEnabled: true, AuditEnabled: true })
+        if (runtime?.WebProfile is not { Enabled: true, WebfetchEnabled: true })
         {
             return null;
         }
@@ -74,12 +74,7 @@ internal static class OpenCodeWebfetchAuditClient
                 }
 
                 using var document = JsonDocument.Parse(await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false));
-                var operationId = document.RootElement.TryGetProperty("operation_id", out var property)
-                    ? property.GetString()
-                    : null;
-                return string.IsNullOrWhiteSpace(operationId)
-                    ? new OpenCodeWebfetchAuthorizationResult(false, DenyCode: "web-operation-invalid")
-                    : new OpenCodeWebfetchAuthorizationResult(true, operationId);
+                return ReadAuthorization(document.RootElement);
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
@@ -90,6 +85,19 @@ internal static class OpenCodeWebfetchAuditClient
                 return new OpenCodeWebfetchAuthorizationResult(false, DenyCode: "web-permission-unavailable");
             }
         };
+    }
+
+    internal static OpenCodeWebfetchAuthorizationResult ReadAuthorization(JsonElement body)
+    {
+        if (body.ValueKind != JsonValueKind.Object
+            || !body.TryGetProperty("replayed", out var replayed) || replayed.ValueKind != JsonValueKind.False
+            || !body.TryGetProperty("operation_id", out var operation) || operation.ValueKind != JsonValueKind.String
+            || string.IsNullOrWhiteSpace(operation.GetString()))
+        {
+            return new OpenCodeWebfetchAuthorizationResult(false, DenyCode: "web-operation-invalid");
+        }
+
+        return new OpenCodeWebfetchAuthorizationResult(true, operation.GetString());
     }
 
     private static async Task SendOutcomeWithRetryAsync(
@@ -144,6 +152,10 @@ internal static class OpenCodeWebfetchAuditClient
             return response.IsSuccessStatusCode;
         }
         catch (Exception exception) when (exception is HttpRequestException or FormatException)
+        {
+            return false;
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
             return false;
         }

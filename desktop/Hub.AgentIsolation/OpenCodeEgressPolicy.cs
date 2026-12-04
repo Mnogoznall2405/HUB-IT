@@ -323,6 +323,7 @@ public sealed class ExactUriEgressPolicy : IOpenCodeEgressPolicy
         }
 
         return decoded.Contains("eyJ", StringComparison.Ordinal) && decoded.Count(character => character == '.') >= 2
+            || decoded.Contains("hubag1.", StringComparison.OrdinalIgnoreCase)
             || decoded.Contains("sk-", StringComparison.Ordinal)
             || decoded.Contains("ghp_", StringComparison.Ordinal)
             || decoded.Contains("xox", StringComparison.Ordinal)

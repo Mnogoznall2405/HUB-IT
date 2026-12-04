@@ -147,7 +147,9 @@ internal sealed class OpenCodeEgressExecutor
 
             await WriteFrame(streamId, PipeFrameType.EgressResponseEnd, linked.Token, ReadOnlyMemory<byte>.Empty).ConfigureAwait(false);
             terminalWritten = true;
-            await ReportAuditAsync(execution, statusCode, responseBytes, "ok", null, cancellationToken).ConfigureAwait(false);
+            var failedStatus = statusCode is >= 400;
+            await ReportAuditAsync(execution, statusCode, responseBytes, failedStatus ? "error" : "ok",
+                failedStatus ? "upstream-http" : null, CancellationToken.None).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {

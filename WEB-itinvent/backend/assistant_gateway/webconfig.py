@@ -4,6 +4,10 @@ from __future__ import annotations
 import os
 from typing import Mapping
 
+from fastapi import HTTPException
+from sqlalchemy.exc import SQLAlchemyError
+
+from backend.appdb.db import AppDatabaseConfigurationError
 from backend.services.app_settings_service import app_settings_service
 
 EXA_API_KEY_ENV = "HUB_ASSISTANT_EXA_API_KEY"
@@ -13,6 +17,13 @@ def assistant_web_settings() -> dict:
     settings = app_settings_service.get_settings()
     value = settings.get("assistant_web")
     return dict(value) if isinstance(value, dict) else {}
+
+
+def load_assistant_web_settings() -> dict:
+    try:
+        return assistant_web_settings()
+    except (SQLAlchemyError, AppDatabaseConfigurationError) as exc:
+        raise HTTPException(status_code=503, detail="Assistant web settings unavailable") from exc
 
 
 def exa_api_key(environ: Mapping[str, str] | None = None) -> str:

@@ -5,8 +5,9 @@ import logging
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+from decimal import ROUND_CEILING, Decimal
 
-from sqlalchemy import case, func, select, update
+from sqlalchemy import case, func, select, text, update
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
 from backend.appdb.db import app_session, apply_postgres_local_timeouts, is_transient_lock_error, run_with_transient_lock_retry
@@ -17,6 +18,7 @@ logger = logging.getLogger(__name__)
 GLOBAL_QUOTA_USER_ID = 0
 STATUS_AUTHORIZED = "authorized"
 TERMINAL_STATUSES = {"succeeded", "failed", "cancelled", "response_too_large"}
+_COST_PRECISION = Decimal("0.000001")
 
 
 class WebOperationsUnavailable(RuntimeError):
@@ -56,37 +58,25 @@ def _as_utc(value: datetime) -> datetime:
     return value.astimezone(timezone.utc)
 
 
-def _create_key_if_missing(session, user_id: int, scope: str, now: datetime) -> None:
-    existing = session.scalar(
-        select(AppAssistantWebQuotaKey.user_id).where(
-            AppAssistantWebQuotaKey.user_id == user_id,
-            AppAssistantWebQuotaKey.quota_scope == scope,
-        )
-    )
-    if existing is not None:
-        return
-    try:
-        with session.begin_nested():
-            session.add(AppAssistantWebQuotaKey(user_id=user_id, quota_scope=scope, updated_at=now))
-            session.flush()
-    except IntegrityError:
-        # Another worker won the first insert. The subsequent FOR UPDATE read serializes on
-        # that committed row (or retries through the transient-lock wrapper if it is not visible yet).
-        pass
-
-
 def _lock_keys(session, keys: list[tuple[int, str]]) -> None:
     for user_id, scope in sorted(keys):
-        _create_key_if_missing(session, user_id, scope, _utcnow())
-    for user_id, scope in sorted(keys):
-        session.execute(
+        lock = (
             select(AppAssistantWebQuotaKey)
             .where(
                 AppAssistantWebQuotaKey.user_id == user_id,
                 AppAssistantWebQuotaKey.quota_scope == scope,
             )
             .with_for_update()
-        ).scalar_one()
+        )
+        if session.scalar(lock) is not None:
+            continue
+        try:
+            with session.begin_nested():
+                session.add(AppAssistantWebQuotaKey(user_id=user_id, quota_scope=scope, updated_at=_utcnow()))
+                session.flush()
+        except IntegrityError:
+            # A concurrent first admission created the lock key.
+            session.execute(lock).scalar_one()
 
 
 def _count_operations(session, *, user_id: int | None, tool: str, since: datetime) -> int:
@@ -96,16 +86,23 @@ def _count_operations(session, *, user_id: int | None, tool: str, since: datetim
     return int(session.scalar(select(func.count()).select_from(AppAssistantWebOperation).where(*conditions)) or 0)
 
 
-def _sum_estimated_cost(session, *, tool: str, since: datetime) -> float:
-    return float(
+def _sum_estimated_cost(session, *, tool: str, since: datetime) -> Decimal:
+    return (
         session.scalar(
             select(func.coalesce(func.sum(AppAssistantWebOperation.estimated_cost_usd), 0)).where(
                 AppAssistantWebOperation.tool == tool,
                 AppAssistantWebOperation.authorized_at >= since,
             )
         )
-        or 0
+        or Decimal(0)
     )
+
+
+def _prepare_durable_write(session) -> None:
+    apply_postgres_local_timeouts(session, lock_timeout_ms=2000, statement_timeout_ms=5000)
+    if session.get_bind().dialect.name == "postgresql":
+        # This transaction is authoritative even on workers that relax commits for telemetry.
+        session.execute(text("SET LOCAL synchronous_commit = on"))
 
 
 def _authorize_once(
@@ -129,12 +126,15 @@ def _authorize_once(
     if not (1 <= len(idempotency_key) <= 80) or len(target_sha256) != 64:
         raise ValueError("invalid assistant web operation evidence")
 
-    now = _utcnow()
-    hour_start = now - timedelta(hours=1)
-    month_start = _month_start(now)
     try:
         with app_session(database_url) as session:
-            apply_postgres_local_timeouts(session, lock_timeout_ms=2000, statement_timeout_ms=5000)
+            _prepare_durable_write(session)
+            # Lock before the idempotency lookup: concurrent retries of the last available
+            # slot must observe the same operation, not a quota denial or a duplicate insert.
+            _lock_keys(session, [(user_id, tool), (GLOBAL_QUOTA_USER_ID, tool)])
+            now = _utcnow()
+            hour_start = now - timedelta(hours=1)
+            month_start = _month_start(now)
             existing = session.scalar(
                 select(AppAssistantWebOperation).where(
                     AppAssistantWebOperation.user_id == user_id,
@@ -149,10 +149,6 @@ def _authorize_once(
                     raise WebOperationConflict("assistant web operation authorization is no longer valid")
                 return AuthorizedWebOperation(existing.id, replayed=True)
 
-            # Serialize both dimensions in a fixed order. The rows are lock-only keys; the
-            # operation rows themselves are the rolling-window accounting events.
-            _lock_keys(session, [(user_id, tool), (GLOBAL_QUOTA_USER_ID, tool)])
-
             if _count_operations(session, user_id=user_id, tool=tool, since=hour_start) >= per_user_hourly_limit:
                 raise WebQuotaExceeded("user_hourly")
             if _count_operations(session, user_id=None, tool=tool, since=hour_start) >= global_hourly_limit:
@@ -162,9 +158,12 @@ def _authorize_once(
             global_month_count = _count_operations(session, user_id=None, tool=tool, since=month_start)
             if global_month_count >= global_monthly_limit:
                 raise WebQuotaExceeded("global_monthly", retry_after_seconds=86400)
-            if tool == "websearch" and monthly_budget_usd >= 0:
-                projected = _sum_estimated_cost(session, tool=tool, since=month_start) + float(estimated_cost_usd)
-                if projected > float(monthly_budget_usd):
+            estimated_cost = Decimal(0)
+            if tool == "websearch":
+                estimated_cost = Decimal(str(estimated_cost_usd)).quantize(_COST_PRECISION, rounding=ROUND_CEILING)
+                budget = Decimal(str(monthly_budget_usd))
+                projected = _sum_estimated_cost(session, tool=tool, since=month_start) + estimated_cost
+                if budget <= 0 or projected > budget:
                     raise WebQuotaExceeded("monthly_budget", retry_after_seconds=86400)
 
             operation_id = uuid.uuid4().hex
@@ -178,7 +177,7 @@ def _authorize_once(
                     host=host,
                     target_chars=target_chars,
                     status=STATUS_AUTHORIZED,
-                    estimated_cost_usd=float(estimated_cost_usd) if tool == "websearch" else 0.0,
+                    estimated_cost_usd=estimated_cost,
                     authorized_at=now,
                     authorize_expires_at=now + timedelta(seconds=180),
                     created_at=now,
@@ -243,6 +242,7 @@ def complete_operation(
         conditions.append(AppAssistantWebOperation.host == expected_host)
     try:
         with app_session(database_url) as session:
+            _prepare_durable_write(session)
             result = session.execute(
                 update(AppAssistantWebOperation)
                 .where(*conditions)

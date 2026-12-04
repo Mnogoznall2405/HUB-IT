@@ -3,13 +3,16 @@ from __future__ import annotations
 import os
 import runpy
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from threading import Barrier
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
+from sqlalchemy.engine import make_url
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
 
@@ -21,7 +24,7 @@ if str(WEB_ROOT) not in sys.path:
 os.environ.setdefault("APP_ENV", "development")
 os.environ.setdefault("ENVIRONMENT", "development")
 
-from backend.appdb.db import app_session, initialize_app_schema  # noqa: E402
+from backend.appdb.db import app_session, get_app_engine, initialize_app_schema  # noqa: E402
 from backend.appdb.models import AppAssistantWebOperation  # noqa: E402
 from backend.api.deps import get_current_admin_user  # noqa: E402
 from backend.api.v1.settings import router as settings_router  # noqa: E402
@@ -112,6 +115,76 @@ def test_monthly_budget_uses_estimate_not_provider_billing(database_url):
     with pytest.raises(WebQuotaExceeded) as zero_budget:
         authorize_operation(**_kwargs(database_url, idempotency_key="zero-budget", monthly_budget_usd=0.0))
     assert zero_budget.value.scope == "monthly_budget"
+
+
+def test_exact_decimal_budget_allows_two_price_points_at_boundary(database_url):
+    authorize_operation(**_kwargs(database_url, monthly_budget_usd=0.3, estimated_cost_usd=0.1))
+    authorize_operation(**_kwargs(
+        database_url, idempotency_key="second", monthly_budget_usd=0.3, estimated_cost_usd=0.2
+    ))
+    with pytest.raises(WebQuotaExceeded) as excinfo:
+        authorize_operation(**_kwargs(
+            database_url, idempotency_key="third", per_user_hourly_limit=3, monthly_budget_usd=0.3
+        ))
+    assert excinfo.value.scope == "monthly_budget"
+
+
+def test_postgresql_concurrent_admissions_and_terminal_transition():
+    url = os.getenv("ASSISTANT_WEB_TEST_DATABASE_URL")
+    if not url:
+        pytest.skip("Requires a fresh, migrated loopback PostgreSQL test database")
+    target = make_url(url)
+    assert target.get_backend_name() == "postgresql"
+    assert target.host in {"127.0.0.1", "::1"} and target.database.endswith("_test")
+    assert usage_statistics(database_url=url)["monthly_operations"] == 0, "Use an empty ledger"
+
+    def race(fn, count):
+        gate = Barrier(count, timeout=10)
+
+        def run(index):
+            gate.wait()
+            return fn(index)
+
+        with ThreadPoolExecutor(max_workers=count) as pool:
+            return list(pool.map(run, range(count)))
+
+    # Concurrent retry after a lost HTTP response must return the same record even
+    # if the first caller used the last available slot.
+    replay_results = race(lambda _: authorize_operation(**_kwargs(
+        url, tool="webfetch", per_user_hourly_limit=1, global_hourly_limit=1
+    )), 4)
+    assert len({result.operation_id for result in replay_results}) == 1
+    assert sum(not result.replayed for result in replay_results) == 1
+
+    def admit(index):
+        try:
+            return authorize_operation(**_kwargs(
+                url, user_id=50 + index % 2, idempotency_key=f"search-{index}", per_user_hourly_limit=1,
+                global_hourly_limit=3, monthly_budget_usd=0.014,
+            )).operation_id
+        except WebQuotaExceeded as exc:
+            assert exc.scope == "user_hourly"
+            return None
+
+    search_ids = [result for result in race(admit, 8) if result]
+    assert len(search_ids) == 2
+    with pytest.raises(WebQuotaExceeded) as budget:
+        authorize_operation(**_kwargs(url, user_id=52, global_hourly_limit=3, monthly_budget_usd=0.014))
+    assert budget.value.scope == "monthly_budget"
+    authorize_operation(**_kwargs(url, user_id=52, global_hourly_limit=3))
+    with pytest.raises(WebQuotaExceeded) as global_limit:
+        authorize_operation(**_kwargs(url, user_id=53, global_hourly_limit=3))
+    assert global_limit.value.scope == "global_hourly"
+
+    operation = replay_results[0].operation_id
+    results = race(lambda _: complete_operation(operation, outcome="cancelled", database_url=url), 3)
+    assert results.count(True) == 1
+    get_app_engine(url).dispose()
+    stats = usage_statistics(database_url=url)
+    assert stats["monthly_operations"] == 4
+    assert stats["cancelled_operations"] == 1
+    assert stats["estimated_cost_usd"] == pytest.approx(0.021)
+    assert {item["user_id"] for item in stats["users"]} == {42, 50, 51, 52}
 
 
 def test_terminal_or_expired_authorization_replay_is_rejected(database_url):

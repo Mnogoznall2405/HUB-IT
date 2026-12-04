@@ -91,8 +91,8 @@
                     {
                         "path":  "upstream-patches/v2.4.2/0014-host-web-permission-actions.patch",
                         "appliesTo":  "packages/app/src/session/requests/session-permission-dock.tsx, packages/app/src/session/requests/auto-approve.ts",
-                        "sha256":  "9E712016C4BD1ABD3B81EEC79D27AA54BA7DA00505F5D38C637D1563CC7FAF60",
-                        "sizeBytes":  2608
+                        "sha256":  "90AD53AB8D3D5EE290CCD8BB4067D6F8E83C96BD7B3371B5BB6A075F02732E89",
+                        "sizeBytes":  2604
                     }
                 ],
     "packageOverlay":  "upstream-package/v2.4.2",

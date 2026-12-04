@@ -24,11 +24,11 @@ public sealed partial class OpenCodePipeBroker
             return CreateDocumentActionResponse(Task.FromResult(403), static () => { });
 
         using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _sessionCancellation.Token);
-        var token = lifetime.Token;
-        await _webReplyLock.WaitAsync(token).ConfigureAwait(false);
+        var ct = lifetime.Token;
+        await _webReplyLock.WaitAsync(ct).ConfigureAwait(false);
         try
         {
-            var pending = await ReadPendingWebPermissionAsync(validated.Request.Path[..^"/reply".Length], token).ConfigureAwait(false);
+            var pending = await ReadPendingWebPermissionAsync(validated.Request.Path[..^"/reply".Length], ct).ConfigureAwait(false);
             if (pending != displayed)
                 return CreateDocumentActionResponse(Task.FromResult(404), static () => { });
 
@@ -39,7 +39,7 @@ public sealed partial class OpenCodePipeBroker
                 lock (_sync)
                 {
                     ThrowIfNotRunningNoLock();
-                    token.ThrowIfCancellationRequested();
+                    ct.ThrowIfCancellationRequested();
                     var now = Environment.TickCount64;
                     foreach (var expired in _webUses.Where(item => item.Value.Expires <= now).Select(item => item.Key).ToArray())
                         _webUses.Remove(expired);
@@ -52,9 +52,9 @@ public sealed partial class OpenCodePipeBroker
             var delivered = false;
             try
             {
-                await using var reply = await StartValidatedApiRequestAsync(validated.Request, token).ConfigureAwait(false);
-                var status = (await reply.ResponseStart.WaitAsync(token).ConfigureAwait(false)).Status;
-                await reply.Completion.WaitAsync(token).ConfigureAwait(false);
+                await using var reply = await StartValidatedApiRequestAsync(validated.Request, ct).ConfigureAwait(false);
+                var status = (await reply.ResponseStart.WaitAsync(ct).ConfigureAwait(false)).Status;
+                await reply.Completion.WaitAsync(ct).ConfigureAwait(false);
                 delivered = status == 204;
                 return CreateDocumentActionResponse(Task.FromResult(status), static () => { });
             }

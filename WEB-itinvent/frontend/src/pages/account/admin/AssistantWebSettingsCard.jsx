@@ -107,9 +107,12 @@ export function AssistantWebSettingsCard({ appSettings, loading, saving, onSave,
           />
           <FormControlLabel
             control={<Switch checked={draft.audit_enabled} onChange={(event) => update('audit_enabled', event.target.checked)} disabled={loading || saving} />}
-            label="Аудит"
+            label="Дополнительное журналирование"
           />
         </Stack>
+        <Typography variant="caption" color="text.secondary">
+          Квоты и результаты операций записываются независимо от настройки журналирования.
+        </Typography>
         <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1}>
           <TextField
             label="Таймаут, сек"

@@ -8,15 +8,17 @@ import json
 import logging
 import re
 import uuid
+from contextlib import suppress
 
 import httpx
 from fastapi import APIRouter, Header, HTTPException, Request, Response, status
 from fastapi.concurrency import run_in_threadpool
+from fastapi.responses import JSONResponse
 
 from backend.services.authorization_service import PERM_CHAT_AI_WEBSEARCH
 
 from .router import authenticate_grant_with_user
-from .webconfig import assistant_web_settings, exa_api_key
+from .webconfig import exa_api_key, load_assistant_web_settings as assistant_web_settings
 from .weboperations import WebOperationsUnavailable, WebOperationConflict, WebQuotaExceeded, authorize_operation, complete_operation
 
 logger = logging.getLogger(__name__)
@@ -28,6 +30,7 @@ _MAX_QUERY_CHARS = 1000
 _SENSITIVE_RE = re.compile(
     r"(?i)(api[-_]?key|access[-_]?token|client[-_]?secret|password|passwd|authorization|cookie|session[-_]?id)"
     r"|eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+"
+    r"|\bhubag1\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+"
     r"|sk-[A-Za-z0-9_-]{8,}|ghp_[A-Za-z0-9_]{8,}|xox[baprs]-[A-Za-z0-9-]{8,}|AIza[0-9A-Za-z_-]{10,}"
 )
 _INTERNAL_RE = re.compile(r"(?i)\b(localhost|169\.254\.169\.254|[\w.-]+\.(?:local|lan|internal|intranet|corp|home))\b")
@@ -57,7 +60,8 @@ def _parse_tool_call(body: bytes | bytearray) -> tuple[str, int, int | str]:
         raise HTTPException(status_code=422, detail="Invalid web search arguments")
     query = arguments.get("query")
     if (not isinstance(query, str) or not query or query != query.strip()
-            or len(query) > _MAX_QUERY_CHARS or any(ord(character) < 32 for character in query)):
+            or len(query) > _MAX_QUERY_CHARS
+            or any(ord(character) < 32 or 0xD800 <= ord(character) <= 0xDFFF for character in query)):
         raise HTTPException(status_code=422, detail="Invalid web search query")
     num_results = arguments.get("numResults", 8)
     if isinstance(num_results, bool) or not isinstance(num_results, int) or not 1 <= num_results <= 8:
@@ -94,10 +98,94 @@ def _audit(user_id: int, query: str, outcome: str, status_code: int | None = Non
     )
 
 
+def _exa_result(content: bytes | bytearray, media_type: str, request_id: int | str) -> dict | None:
+    if media_type == "text/event-stream":
+        data = content.replace(b"\r\n", b"\n").split(b"\n\n")
+        messages = (
+            b"\n".join(line[5:].lstrip(b" ") for line in event.split(b"\n") if line.startswith(b"data:"))
+            for event in data
+        )
+    elif media_type == "application/json":
+        messages = (content,)
+    else:
+        return None
+
+    for message in messages:
+        if not message:
+            continue
+        try:
+            payload = json.loads(message)
+        except (UnicodeDecodeError, ValueError, RecursionError):
+            return None
+        if (isinstance(payload, dict) and payload.get("jsonrpc") == "2.0"
+                and type(payload.get("id")) is type(request_id) and payload["id"] == request_id
+                and "method" not in payload):
+            return payload
+    return None
+
+
+async def _proxy_search(
+    body: bytes, key: str, request_id: int | str, *, timeout_seconds: int, max_response_bytes: int,
+) -> tuple[Response, str, str | None]:
+    timeout = httpx.Timeout(timeout_seconds, connect=min(10.0, float(timeout_seconds)))
+    headers = {
+        "content-type": "application/json",
+        "accept": "application/json, text/event-stream",
+        "user-agent": "HUB-IT-Assistant/1.0",
+        "x-api-key": key,
+    }
+    try:
+        async with asyncio.timeout(timeout_seconds), _create_client(timeout) as client:
+            async with client.stream("POST", _EXA_MCP_ENDPOINT, content=body, headers=headers) as upstream:
+                if upstream.status_code != 200:
+                    reply_headers = {}
+                    retry_after = upstream.headers.get("retry-after", "")
+                    if retry_after.isascii() and retry_after.isdigit() and len(retry_after) <= 4 and int(retry_after) <= 3600:
+                        reply_headers["retry-after"] = retry_after
+                    code = upstream.status_code if upstream.status_code >= 400 else 502
+                    return Response(status_code=code, headers=reply_headers), "provider_rejected", "provider_rejected"
+                content = bytearray()
+                async for chunk in upstream.aiter_bytes():
+                    if len(content) + len(chunk) > max_response_bytes:
+                        return Response(status_code=502), "response_too_large", "response_too_large"
+                    content.extend(chunk)
+                media_type = upstream.headers.get("content-type", "application/json").split(";", 1)[0].strip().lower()
+    except (TimeoutError, httpx.TimeoutException):
+        return JSONResponse({"detail": "Web search provider timed out"}, status_code=502), "provider_error", "timeout"
+    except httpx.HTTPError:
+        return JSONResponse({"detail": "Web search provider unavailable"}, status_code=502), "provider_error", "network"
+
+    envelope = _exa_result(content, media_type, request_id)
+    result = envelope.get("result") if envelope else None
+    if envelope and ("error" in envelope or isinstance(result, dict) and result.get("isError") is True):
+        failure = {
+            "jsonrpc": "2.0", "id": request_id, "result": {
+                "isError": True, "content": [{"type": "text", "text": "Web search provider could not complete the request."}],
+            },
+        }
+        return JSONResponse(failure), "provider_error", "mcp_error"
+    if not isinstance(result, dict) or not isinstance(result.get("content"), list):
+        return JSONResponse({"detail": "Invalid web search provider response"}, status_code=502), "provider_error", "invalid_response"
+    # Only the matched tool response is forwarded, never provider notifications or diagnostics.
+    message = json.dumps({"jsonrpc": "2.0", "id": request_id, "result": result}, ensure_ascii=True, separators=(",", ":"))
+    if key in message or key in content.decode("utf-8", errors="replace"):
+        return JSONResponse({"detail": "Invalid web search provider response"}, status_code=502), "provider_error", "invalid_response"
+    if media_type == "text/event-stream":
+        message = f"event: message\ndata: {message}\n\n"
+    if len(message) > max_response_bytes:
+        return Response(status_code=502), "response_too_large", "response_too_large"
+    return Response(content=message, media_type=media_type), "ok", None
+
+
+async def _wait_for_disconnect(request: Request) -> None:
+    while (await request.receive())["type"] != "http.disconnect":
+        pass
+
+
 @router.post("/websearch/exa/mcp", include_in_schema=False)
 async def assistant_websearch_exa_mcp(request: Request, authorization: str | None = Header(default=None)):
     grant, user = await run_in_threadpool(authenticate_grant_with_user, authorization)
-    settings = assistant_web_settings()
+    settings = await run_in_threadpool(assistant_web_settings)
     if PERM_CHAT_AI_WEBSEARCH not in set(user.permissions or []):
         raise HTTPException(status_code=403, detail="Assistant web search is not allowed for this user")
     if not bool(settings.get("enabled")) or str(settings.get("provider") or "") != "exa":
@@ -144,64 +232,39 @@ async def assistant_websearch_exa_mcp(request: Request, authorization: str | Non
     except WebOperationsUnavailable as exc:
         raise HTTPException(status_code=503, detail="Web search quota store unavailable") from exc
 
-    async def record_outcome(outcome_value: str, status_value: int | None = None, error_code: str | None = None) -> None:
-        await run_in_threadpool(
-            complete_operation,
-            operation.operation_id,
-            outcome=outcome_value,
-            response_status=status_value,
-            error_code=error_code,
-        )
+    async def record_outcome(outcome: str, code: int, reason: str | None, size: int = 0) -> bool:
+        try:
+            await run_in_threadpool(
+                complete_operation, operation.operation_id, outcome=outcome, response_status=code,
+                response_bytes=size, error_code=reason,
+            )
+        except WebOperationsUnavailable:
+            return False
+        _audit(int(grant.user_id), query, outcome, code, enabled=bool(settings.get("audit_enabled", True)))
+        return True
 
-    timeout_seconds = int(settings.get("timeout_seconds") or 25)
-    max_response_bytes = int(settings.get("max_response_bytes") or 256 * 1024)
-    audit_enabled = bool(settings.get("audit_enabled", True))
-
-    timeout = httpx.Timeout(timeout_seconds, connect=min(10.0, float(timeout_seconds)))
-    status_code = 502
-    outcome = "provider_error"
-    upstream_headers = {
-        "content-type": "application/json",
-        "accept": "application/json, text/event-stream",
-        "user-agent": "HUB-IT-Assistant/1.0",
-    }
-    if key:
-        upstream_headers["x-api-key"] = key
+    disconnect = asyncio.create_task(_wait_for_disconnect(request))
+    exchange = asyncio.create_task(_proxy_search(
+        upstream_body, key, request_id,
+        timeout_seconds=int(settings.get("timeout_seconds") or 25),
+        max_response_bytes=int(settings.get("max_response_bytes") or 256 * 1024),
+    ))
     try:
-        async with asyncio.timeout(timeout_seconds), _create_client(timeout) as client:
-            async with client.stream(
-                "POST",
-                _EXA_MCP_ENDPOINT,
-                content=upstream_body,
-                headers=upstream_headers,
-            ) as upstream:
-                status_code = upstream.status_code
-                if status_code != 200:
-                    outcome = "provider_rejected"
-                    await record_outcome(outcome, status_code, "provider_rejected")
-                    _audit(int(grant.user_id), query, outcome, status_code, enabled=audit_enabled)
-                    headers = {}
-                    retry_after = upstream.headers.get("retry-after")
-                    if retry_after and retry_after.isdigit() and 0 <= int(retry_after) <= 3600:
-                        headers["retry-after"] = retry_after
-                    return Response(status_code=status_code, content=b"", headers=headers)
-                content = bytearray()
-                async for chunk in upstream.aiter_bytes():
-                    if len(content) + len(chunk) > max_response_bytes:
-                        outcome = "response_too_large"
-                        await record_outcome(outcome, 502, "response_too_large")
-                        _audit(int(grant.user_id), query, outcome, 502, enabled=audit_enabled)
-                        return Response(status_code=502, content=b"")
-                    content.extend(chunk)
-                outcome = "ok"
-                await record_outcome(outcome, status_code)
-                _audit(int(grant.user_id), query, outcome, status_code, enabled=audit_enabled)
-                return Response(
-                    content=bytes(content),
-                    status_code=status_code,
-                    media_type=upstream.headers.get("content-type", "application/json").split(";", 1)[0],
-                )
-    except (httpx.HTTPError, TimeoutError):
-        await record_outcome(outcome, status_code, "provider_error")
-        _audit(int(grant.user_id), query, outcome, status_code, enabled=audit_enabled)
-        raise HTTPException(status_code=502, detail="Web search provider unavailable") from None
+        done, _ = await asyncio.wait((exchange, disconnect), return_when=asyncio.FIRST_COMPLETED)
+        if exchange not in done:
+            exchange.cancel()
+            with suppress(asyncio.CancelledError):
+                await exchange
+            await record_outcome("cancelled", 499, None)
+            return Response(status_code=499)
+        response, outcome, reason = exchange.result()
+        if not await record_outcome(outcome, response.status_code, reason, len(response.body)):
+            raise HTTPException(status_code=503, detail="Web search outcome store unavailable")
+        return response
+    except asyncio.CancelledError:
+        exchange.cancel()
+        await asyncio.shield(record_outcome("cancelled", 499, None))
+        raise
+    finally:
+        disconnect.cancel()
+        await asyncio.gather(disconnect, exchange, return_exceptions=True)

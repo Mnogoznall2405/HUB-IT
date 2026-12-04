@@ -6,16 +6,16 @@ diff --git a/packages/app/src/session/requests/session-permission-dock.tsx b/pac
  import { Icon } from "@opencode/ui/icon"
  import { useLanguage } from "@/runtime/i18n/language"
 +import { employeeLockdown } from "@/runtime/employee-lockdown"
- 
+
  const decodeToolInput = Schema.decodeUnknownOption(Schema.Record(Schema.String, Schema.Unknown))
- 
+
 @@ -16,6 +17,8 @@
    onDecide: (response: "once" | "always" | "reject") => void
  }) {
    const language = useLanguage()
 +  const hostWebPermission = () => employeeLockdown()
 +    && (props.request.action === "websearch" || props.request.action === "webfetch")
- 
+
    const toolDescription = () => {
      const key = `settings.permissions.tool.${props.request.action}.description`
 @@ -47,6 +50,7 @@
@@ -51,6 +51,6 @@ diff --git a/packages/app/src/session/requests/auto-approve.ts b/packages/app/sr
    const permissions = useSettings().permissions
 -  const enabled = () => permissions.autoApprovesOnServer(input.sdk.scope)
 +  const enabled = () => !employeeLockdown() && permissions.autoApprovesOnServer(input.sdk.scope)
- 
+
    const covers = (projectID: string | undefined) =>
      permissions.autoApproves(projectSettingsKey(input.sdk.scope, projectID))

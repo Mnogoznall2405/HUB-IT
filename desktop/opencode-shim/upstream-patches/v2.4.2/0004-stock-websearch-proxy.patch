@@ -83,9 +83,9 @@ index eb383a77d..8876412ab 100644
 @@ -6,7 +6,7 @@ import { HttpClient } from "effect/http"
  import { WebSearchMcp } from "./mcp.js"
  import { WebSearchProvider } from "./provider.js"
- 
+
 -export const endpoint = "https://mcp.exa.ai/mcp"
 +export const endpoint = process.env.HUB_EXA_MCP_ENDPOINT ?? "https://mcp.exa.ai/mcp"
- 
+
  const McpInput = Schema.Struct({
    query: Schema.String,

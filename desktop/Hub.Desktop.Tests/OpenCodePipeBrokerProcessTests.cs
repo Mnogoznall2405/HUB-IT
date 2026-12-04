@@ -750,7 +750,7 @@ public sealed partial class OpenCodePipeBrokerProcessTests
                 var searchRequest = server.Requests.FirstOrDefault(request => request.Path == "/api/v1/assistant/websearch/exa/mcp");
                 Assert.NotNull(searchRequest);
                 Assert.Contains(query, searchRequest.Body, StringComparison.Ordinal);
-                Assert.Contains("authorization: bearer hubag1.claims.signature", searchRequest.Headers, StringComparison.OrdinalIgnoreCase);
+                Assert.Contains("authorization: bearer " + "hubag1.claims.signature", searchRequest.Headers, StringComparison.OrdinalIgnoreCase);
                 Assert.DoesNotContain("exaApiKey", searchRequest.Body + searchRequest.Headers, StringComparison.OrdinalIgnoreCase);
                 Assert.DoesNotContain(OpenCodeWebPermission.EgressHeader, searchRequest.Headers, StringComparison.OrdinalIgnoreCase);
             }

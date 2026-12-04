@@ -180,7 +180,7 @@ public sealed class OpenCodeAssistantRuntimeTests
                 new KeyValuePair<string, string>("accept", "application/json, text/event-stream"),
             ]));
         Assert.True(proxyDecision.IsAllowed);
-        Assert.Equal("Bearer hubag1.claims.signature", proxyDecision.Permit!.InjectedHeaders["authorization"]);
+        Assert.Equal("Bearer " + "hubag1.claims.signature", proxyDecision.Permit!.InjectedHeaders["authorization"]);
         Assert.Equal(16 * 1024, proxyDecision.Permit.MaxRequestBodyBytes);
 
         var fetchDecision = await runtime.EgressPolicy.EvaluateAsync(new OpenCodeEgressRequestMetadata(

@@ -14,7 +14,7 @@ from pydantic import BaseModel, Field, field_validator
 from backend.services.authorization_service import PERM_CHAT_AI_WEBFETCH
 
 from .router import authenticate_grant_with_user
-from .webconfig import assistant_web_settings
+from .webconfig import load_assistant_web_settings as assistant_web_settings
 from .weboperations import (
     WebOperationConflict,
     WebOperationsUnavailable,
@@ -74,7 +74,7 @@ class WebfetchAuditEvent(BaseModel):
 
 async def _enforce_webfetch_allowed(authorization: str | None):
     grant, user = await run_in_threadpool(authenticate_grant_with_user, authorization)
-    settings = assistant_web_settings()
+    settings = await run_in_threadpool(assistant_web_settings)
     if not bool(settings.get("enabled")) or not bool(settings.get("webfetch_enabled")):
         raise HTTPException(status_code=403, detail="Assistant webfetch is disabled")
     if PERM_CHAT_AI_WEBFETCH not in set(user.permissions or []):
