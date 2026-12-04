@@ -760,6 +760,11 @@ public sealed class LiteOcrEngine : IDisposable
         return total == 0 ? 0 : (double)dark / total;
     }
 
+    // exposed for the processor adaptive-DPI re-render comparison — the same dictionary
+    // machinery the escalation cascade's zero-harm selection uses (validated pattern:
+    // hiChars > baseChars * 1.5 || hiScore > baseScore * 1.05 with score = chars x validity)
+    public static double LinesValidityScore(List<OcrLineRecord> lines) => ValidityScore(lines);
+
     private static double ValidityScore(List<OcrLineRecord> lines)
     {
         if (RespacerInstance == null) return 1.0;

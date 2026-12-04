@@ -493,6 +493,48 @@ public sealed class PdfDocumentProcessor : IDisposable
                     need => Hub.Documents.Ocr.LiteOcrEngine.RentInputPlane(need),
                     plane => Hub.Documents.Ocr.LiteOcrEngine.ReturnInputPlane(plane));
                 ocrLines = GetEngine().RecognizePixels(rendered.Plane, rendered.Width, rendered.Height, out transform, adoptInput: true);
+                // adaptive small-text re-render (P3, measured): rows shorter than ~30px median
+                // are upscaled into the fixed 48px recognition input — information-limited by
+                // the render. dpi300 is the measured sweet spot on small-text table scans
+                // (p11 chars 651->2930 garbage->coherent; dpi400 REGRESSES via orientation-
+                // evidence collapse — do not raise the target without re-validation).
+                // Cost: one re-render + re-recognition, paid only on small-text pages.
+                // Winner selection mirrors the escalation cascade's zero-harm comparison.
+                // Kill switch: HUB_OCR_ADAPTDPI=0.
+                if (_options.Dpi < 300 && Environment.GetEnvironmentVariable("HUB_OCR_ADAPTDPI") == "1")
+                {
+                    // trigger v2 (validated shape): output-validity, not row height.
+                    // Median row height was refuted as a trigger — most normal business
+                    // documents have rows in the 10-26px band and recognize fine at dpi200.
+                    // The rescue-needing signature is low-validity output itself: garbage
+                    // fragment tokens (single letters) score 0.0 because no token reaches
+                    // the 4-letter dictionary floor. Re-render is a second opinion at
+                    // higher resolution, paid only on already-failing pages.
+                    // trigger v3: chars-per-line fragmentation — the failure signature that
+                    // actually separates the rescue class (p11: 250 lines/651 chars = 2.6 cpl;
+                    // normal pages 13+). ValidityScore is structurally blind to fragment
+                    // garbage (sub-4-letter tokens never count) — validity triggers are dead
+                    // for this class; row-height is refuted by normal-corpus prevalence.
+                    int trigChars = ocrLines.Sum(l => (l.Text ?? string.Empty).Length);
+                    double cpl = ocrLines.Count > 0 ? (double)trigChars / ocrLines.Count : 0;
+                    if (ocrLines.Count >= 8 && cpl > 0 && cpl < 8)
+                    {
+                        int baseChars = ocrLines.Sum(l => (l.Text ?? string.Empty).Length);
+                        double baseScore = baseChars * Hub.Documents.Ocr.LiteOcrEngine.LinesValidityScore(ocrLines);
+                        var rendered2 = _directSession.RenderPage(
+                            page.Number - 1, 300,
+                            need => Hub.Documents.Ocr.LiteOcrEngine.RentInputPlane(need),
+                            plane => Hub.Documents.Ocr.LiteOcrEngine.ReturnInputPlane(plane));
+                        var lines2 = GetEngine().RecognizePixels(rendered2.Plane, rendered2.Width, rendered2.Height, out var transform2, adoptInput: true);
+                        int hiChars = lines2.Sum(l => (l.Text ?? string.Empty).Length);
+                        double hiScore = hiChars * Hub.Documents.Ocr.LiteOcrEngine.LinesValidityScore(lines2);
+                        if (hiChars > baseChars * 1.5 || hiScore > baseScore * 1.05)
+                        {
+                            ocrLines = lines2;
+                            transform = transform2;
+                        }
+                    }
+                }
             }
             else
             {
