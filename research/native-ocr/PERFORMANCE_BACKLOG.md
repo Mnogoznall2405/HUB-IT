@@ -2391,3 +2391,24 @@ Buffer-pool/copy-elimination items from the P3 list are non-issues by measuremen
 The remaining real P3 candidate is embedded-scan extraction (skip PDFium rendering
 entirely for JPEG-embedded scans — render cost measured at ~0.2-1.4s/page cold,
 1:1 pixel equivalence at dpi200 already proven earlier).
+
+
+## 2026-12-04 (21) — cancellation durability measured and hardened (P5 metric complete)
+
+### Cancellation architecture verified (read-only + measurement)
+The worker has no host control channel: cancellation in production is host-kill.
+Cooperative row-granular CancellationToken serves the internal --timeout only.
+This is sound by design because output is incremental per-page — kill loses only
+the in-flight page. MEASURED on kit-v22: kill latency 0.04s, all completed pages
+intact, zero corrupt lines.
+
+### Per-record flush adopted (one-line change, validated)
+StreamWriter previously buffered output without per-page flush — kill could corrupt
+the output tail (partial JSON line) and drop buffered completed pages. WriteAccounted
+now flushes per record: cancellation durability contract is exact — completed pages
+fully durable, in-flight page lost cleanly. Cost negligible (one flush per
+multi-second page). Tests 196/196. Kill test: 2/2 complete pages intact, 0 corruption.
+
+### P5 cancellation row now fully evidenced
+- cancel latency: 0.04s (kill) / <1s typical (cooperative timeout, row-granular)
+- data loss ceiling: 1 in-flight page; zero output corruption

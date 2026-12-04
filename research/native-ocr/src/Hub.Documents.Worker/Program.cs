@@ -62,6 +62,10 @@ internal static class Program
             // complete lines only: the line is written whole, then accounted — never truncate mid-JSON
             output.WriteLine(line);
             budget.Account(line);
+            // cancellation durability: flush per record so host-kill cancellation loses at most
+            // the in-flight page. per-record flush cost is negligible against multi-second pages
+            // while an unflushed buffer could silently drop several completed pages on kill.
+            output.Flush();
         }
 
     private const long HardMaxInputBytes = 100L * 1024 * 1024;
