@@ -67,10 +67,11 @@ public sealed class CorporateTemplateCorpusTests
             Assert.Contains("DepartmentName", discovery, StringComparison.Ordinal);
             Assert.Contains("repeatingRows", discovery, StringComparison.OrdinalIgnoreCase);
 
+            var scalarValues = ScalarValues(spec);
             var result = await service.FillTemplateAsync(
                 input,
                 output,
-                scalarValues: ScalarValues(spec),
+                scalarValues: scalarValues,
                 repeatingTables: [new TemplateRepeatingTableInput("table#0", 1,
                 [
                     new TemplateRepeatingRowInput([
@@ -96,7 +97,8 @@ public sealed class CorporateTemplateCorpusTests
             Assert.Equal(templateBytes, await File.ReadAllBytesAsync(Path.Combine(fixture.RootPath, input)));
 
             var text = (await service.ReadDocumentAsync(output)).Text;
-            Assert.Contains("Ёлкин Петр Аркадьевич", text, StringComparison.Ordinal);
+            Assert.Contains(scalarValues.Single(value => value.Name == "EmployeeName").Value, text, StringComparison.Ordinal);
+            Assert.Contains(scalarValues.Single(value => value.Name == "ManagerName").Value, text, StringComparison.Ordinal);
             Assert.Contains("Департамент корпоративной инфраструктуры и технической поддержки", text, StringComparison.Ordinal);
             Assert.Contains("Ноутбук «Сатурн-14»", text, StringComparison.Ordinal);
             Assert.Contains("Кабельный комплект КЩ-Ёлка-12", text, StringComparison.Ordinal);
@@ -111,17 +113,38 @@ public sealed class CorporateTemplateCorpusTests
         }
     }
 
-    private static IReadOnlyList<TemplateScalarValueInput> ScalarValues((string Id, string Kind, string Title, string Purpose) spec) =>
-    [
-        new("EmployeeName", "Ёлкин Петр Аркадьевич"),
-        new("EmployeePosition", "ведущему инженеру по эксплуатации"),
-        new("DepartmentName", "Департамент корпоративной инфраструктуры и технической поддержки"),
-        new("DocumentNumber", spec.Id.ToUpperInvariant() + "-42/2026"),
-        new("DocumentDate", "03.12.2026"),
-        new("CityName", "г. Екатеринбург"),
-        new("ManagerName", "Скворцова Анна Владимировна"),
-        new("SubjectMatter", spec.Purpose),
-    ];
+    private static IReadOnlyList<TemplateScalarValueInput> ScalarValues((string Id, string Kind, string Title, string Purpose) spec)
+    {
+        string[] employeeCases =
+        [
+            "Ёлкин Петр Аркадьевич",
+            "Ёлкина Петра Аркадьевича",
+            "Ёлкину Петру Аркадьевичу",
+            "Ёлкиным Петром Аркадьевичем",
+            "о Ёлкине Петре Аркадьевиче",
+        ];
+        string[] managerCases =
+        [
+            "Скворцова Анна Владимировна",
+            "Скворцовой Анны Владимировны",
+            "Скворцовой Анне Владимировне",
+            "Скворцову Анну Владимировну",
+            "Скворцовой Анной Владимировной",
+            "о Скворцовой Анне Владимировне",
+        ];
+        var index = Array.FindIndex(DocxCorpus, item => item.Id == spec.Id);
+        return
+        [
+            new TemplateScalarValueInput("EmployeeName", employeeCases[index % employeeCases.Length]),
+            new TemplateScalarValueInput("EmployeePosition", "ведущему инженеру по эксплуатации"),
+            new TemplateScalarValueInput("DepartmentName", "Департамент корпоративной инфраструктуры и технической поддержки"),
+            new TemplateScalarValueInput("DocumentNumber", spec.Id.ToUpperInvariant() + "-42/2026"),
+            new TemplateScalarValueInput("DocumentDate", "03.12.2026"),
+            new TemplateScalarValueInput("CityName", "г. Екатеринбург"),
+            new TemplateScalarValueInput("ManagerName", managerCases[index % managerCases.Length]),
+            new TemplateScalarValueInput("SubjectMatter", spec.Purpose),
+        ];
+    }
 
     private static void AssertInvariantPartsByteIdentical(string templatePath, string outputPath)
     {
