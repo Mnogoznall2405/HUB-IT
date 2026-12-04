@@ -157,38 +157,50 @@ def classify_mcp_response(response: httpx.Response) -> tuple[str, str]:
     except Exception:
         return "protocol_error", "invalid_json"
     messages = body if isinstance(body, list) else [body]
-    outcome = "ok"
     details: list[str] = []
+    total_messages = 0
+    failed_messages = 0
+    protocol_failures = 0
     for message in messages:
+        total_messages += 1
+        message_failed = False
         if not isinstance(message, dict):
-            outcome = "protocol_error"
+            message_failed = True
+            protocol_failures += 1
             details.append("invalid_message")
-            continue
-        error = message.get("error")
-        if isinstance(error, dict):
-            outcome = "protocol_error"
-            details.append(f"jsonrpc_{error.get('code')}")
-            continue
-        result = message.get("result")
-        if isinstance(result, dict) and result.get("isError"):
-            payload = unwrap_tool_payload(result)
-            diagnostic = payload.get("diagnostic") if isinstance(payload.get("diagnostic"), dict) else {}
-            if not diagnostic and isinstance(payload.get("data"), dict):
-                nested = payload["data"].get("diagnostic")
-                diagnostic = nested if isinstance(nested, dict) else {}
-            code = str(diagnostic.get("error_code") or "tool_error")
-            details.append(code)
-            if outcome == "ok":
-                outcome = "tool_error"
+        else:
+            error = message.get("error")
+            if isinstance(error, dict):
+                message_failed = True
+                protocol_failures += 1
+                details.append(f"jsonrpc_{error.get('code')}")
+            else:
+                result = message.get("result")
+                if isinstance(result, dict) and result.get("isError"):
+                    message_failed = True
+                    payload = unwrap_tool_payload(result)
+                    diagnostic = payload.get("diagnostic") if isinstance(payload.get("diagnostic"), dict) else {}
+                    if not diagnostic and isinstance(payload.get("data"), dict):
+                        nested = payload["data"].get("diagnostic")
+                        diagnostic = nested if isinstance(nested, dict) else {}
+                    code = str(diagnostic.get("error_code") or "tool_error")
+                    details.append(code)
+        failed_messages += int(message_failed)
+    if failed_messages == 0:
+        outcome = "ok"
+    elif failed_messages < total_messages:
+        outcome = "partial_error"
+    else:
+        outcome = "protocol_error" if protocol_failures else "tool_error"
     return outcome, ",".join(details) if details else outcome
 
 
 def jain_fairness(values: list[float]) -> float | None:
-    positive = [float(item) for item in values if float(item) > 0]
-    if not positive:
+    numeric = [float(item) for item in values]
+    if not numeric or not any(item > 0 for item in numeric):
         return None
-    numerator = sum(positive) ** 2
-    denominator = len(positive) * sum(item * item for item in positive)
+    numerator = sum(numeric) ** 2
+    denominator = len(numeric) * sum(item * item for item in numeric)
     return numerator / denominator if denominator else None
 
 
@@ -272,6 +284,7 @@ def isolated_backend_env(args: argparse.Namespace, state_dir: Path, jwt_secret: 
         "HUB_ASSISTANT_MODEL_REASONING": "synthetic-loadtest-act",
         "HUB_ASSISTANT_MODEL_VISION": "synthetic-loadtest-ocr",
         "AI_TOOL_WALL_TIMEOUT_SEC": str(max(5.0, float(args.tool_timeout_sec))),
+        "ANYIO_THREAD_TOKENS": "200",
     }
     for database_id in ("ITINVENT", "MSK-ITINVENT", "OBJ-ITINVENT", "SPB-ITINVENT"):
         env[f"DB_{database_id}_HOST"] = "127.0.0.1"
@@ -697,8 +710,6 @@ class BackendProcess:
             "--tool-timeout-sec",
             str(self.args.tool_timeout_sec),
         ]
-        if self.args.database_url:
-            command.extend(["--database-url", self.args.database_url])
         if self.args.allow_test_db_ddl:
             command.append("--allow-test-db-ddl")
         self.stdout_file = open(self.state_dir / "backend.stdout.log", "w", encoding="utf-8", errors="replace")
@@ -982,7 +993,7 @@ async def lane_loop(
     user: dict[str, Any],
     *,
     lane_index: int,
-    end_at: float,
+    stop_at: dict[str, float],
     args: argparse.Namespace,
 ) -> None:
     import random
@@ -991,7 +1002,7 @@ async def lane_loop(
     weights = {"mcp": float(args.mcp_weight), "http": float(args.http_weight), "ai": float(args.ai_weight)}
     if args.profile == "mcp-only":
         weights = {"mcp": 1.0, "http": 0.0, "ai": 0.0}
-    while time.monotonic() < end_at:
+    while time.monotonic() < float(stop_at.get("value", float("inf"))):
         action = choose_weighted(rng, weights)
         if action == "http":
             await perform_http_api(client, stats, user, rng)
@@ -1011,16 +1022,33 @@ async def user_load_worker(
     stats: LoadStats,
     user: dict[str, Any],
     *,
-    end_at: float,
+    stop_at: dict[str, float],
+    start_event: asyncio.Event,
+    ready_event: asyncio.Event,
     args: argparse.Namespace,
 ) -> None:
     try:
         await prepare_mcp_user(client, stats, user)
     except asyncio.CancelledError:
+        ready_event.set()
         raise
+    except Exception as exc:
+        ready_event.set()
+        stats.record(
+            stage="worker_prepare",
+            latency_ms=0.0,
+            status_code=None,
+            outcome="harness_error",
+            detail=type(exc).__name__,
+            username=user["username"],
+            tool_calls=0,
+        )
+        return
+    ready_event.set()
+    await start_event.wait()
     lanes = [
         asyncio.create_task(
-            lane_loop(client, stats, user, lane_index=lane_index, end_at=end_at, args=args),
+            lane_loop(client, stats, user, lane_index=lane_index, stop_at=stop_at, args=args),
             name=f"load-{user['username']}-{lane_index}",
         )
         for lane_index in range(max(1, int(args.parallel_calls_per_user)))
@@ -1050,15 +1078,38 @@ async def run_level(
     print(f"level users={level}: warmup {args.warmup_sec}s + measurement {args.duration_sec}s")
     stats.set_level(level)
     stats.set_phase("warmup")
-    end_at = time.monotonic() + float(args.warmup_sec) + float(args.duration_sec)
+    # Prepare every virtual user before opening the start barrier.  Handshake
+    # and tools/list traffic therefore stays in warmup, while all lanes begin
+    # the measured closed-loop workload at the same wall-clock boundary.
+    stop_at = {"value": float("inf")}
+    start_event = asyncio.Event()
+    ready_events: list[asyncio.Event] = []
     workers = []
     for index, user in enumerate(users):
-        workers.append(asyncio.create_task(user_load_worker(client, stats, user, end_at=end_at, args=args)))
+        ready_event = asyncio.Event()
+        ready_events.append(ready_event)
+        workers.append(
+            asyncio.create_task(
+                user_load_worker(
+                    client,
+                    stats,
+                    user,
+                    stop_at=stop_at,
+                    start_event=start_event,
+                    ready_event=ready_event,
+                    args=args,
+                )
+            )
+        )
         if args.stagger_ms > 0:
             await asyncio.sleep(float(args.stagger_ms) / 1000.0)
+    if ready_events:
+        await asyncio.gather(*(event.wait() for event in ready_events))
+    start_event.set()
     await asyncio.sleep(float(args.warmup_sec))
     stats.set_phase("measurement")
     measurement_end = time.monotonic() + float(args.duration_sec)
+    stop_at["value"] = measurement_end
     while time.monotonic() < measurement_end:
         await asyncio.sleep(min(0.5, max(0.05, measurement_end - time.monotonic())))
     stats.set_phase("cooldown")
@@ -1088,8 +1139,11 @@ async def cancellation_worker(client: httpx.AsyncClient, stats: LoadStats, user:
     request_tasks: list[tuple[str, asyncio.Task, float]] = []
     for item_index in range(parallel):
         request_id = f"cancel-{user['username']}-{index}-{item_index}-{uuid.uuid4().hex[:8]}"
-        message = mcp_tool_call_message(request_id, __import__("random").Random(index + item_index), batch_index=0)
-        message["id"] = request_id
+        message = jsonrpc(
+            "tools/call",
+            {"name": "hub_office_tasks_search", "arguments": {"due_state": "overdue", "limit": 10, "scope": "my"}},
+            msg_id=request_id,
+        )
         request_started = time.perf_counter()
         task = asyncio.create_task(
             client.post(MCP_PATH, json=message, headers=mcp_headers(user["grant"])),
@@ -1474,7 +1528,9 @@ def build_report(
             "errors": len(errors),
             "error_rate": round(len(errors) / request_count, 6) if request_count else 0.0,
             "throughput_requests_per_sec_per_level": round(request_count / (duration * max(1, len(parse_ladder(args.ladder)))), 3),
+            "goodput_requests_per_sec_per_level": round(len([sample for sample in measurement if sample.outcome == "ok"]) / (duration * max(1, len(parse_ladder(args.ladder)))), 3),
             "latency_all_requests": summarize_latencies(all_latencies),
+            "latency_successful_requests": summarize_latencies([sample.latency_ms for sample in measurement if sample.outcome == "ok"]),
             "error_details": dict(sorted(error_details.items())),
         },
         "stages": build_stage_report(measurement),
@@ -1744,10 +1800,14 @@ async def orchestrate(args: argparse.Namespace, state_dir: Path) -> dict[str, An
                             "errors": len(errors),
                             "error_rate": round(len(errors) / len(rows), 6) if rows else 0.0,
                             "throughput_rps": round(len(rows) / float(args.duration_sec), 3),
+                            "goodput_rps": round(len([row for row in rows if row.outcome == "ok"]) / float(args.duration_sec), 3),
                             "wall_sec": round(elapsed, 2),
                             "p50_ms": round(percentile([row.latency_ms for row in rows], 50), 2) if rows else None,
                             "p95_ms": round(percentile([row.latency_ms for row in rows], 95), 2) if rows else None,
                             "p99_ms": round(percentile([row.latency_ms for row in rows], 99), 2) if rows else None,
+                            "success_p50_ms": round(percentile([row.latency_ms for row in rows if row.outcome == "ok"], 50), 2) if any(row.outcome == "ok" for row in rows) else None,
+                            "success_p95_ms": round(percentile([row.latency_ms for row in rows if row.outcome == "ok"], 95), 2) if any(row.outcome == "ok" for row in rows) else None,
+                            "success_p99_ms": round(percentile([row.latency_ms for row in rows if row.outcome == "ok"], 99), 2) if any(row.outcome == "ok" for row in rows) else None,
                             "fairness_jain": fairness.get("jain_index_successful_requests"),
                         }
                     )
@@ -1805,7 +1865,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--cancellation-parallel-per-user", type=int, default=2)
     parser.add_argument("--cancellation-mode", choices=["notify", "disconnect", "both"], default="both")
     parser.add_argument("--cancel-after-ms", type=float, default=150.0)
-    parser.add_argument("--metrics-sample-sec", type=float, default=0.1)
+    parser.add_argument("--metrics-sample-sec", type=float, default=0.25)
     parser.add_argument("--backend-ready-timeout-sec", type=float, default=90.0)
     parser.add_argument("--state-dir", default="")
     parser.add_argument("--report-json", default="")
