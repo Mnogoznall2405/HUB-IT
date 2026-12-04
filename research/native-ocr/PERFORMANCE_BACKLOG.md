@@ -1543,3 +1543,17 @@ ratio 0.487 measures probe avoidance, not production-default delta. Versus the o
 production default (trigger 0.28, no geo) the bundle increases probe volume on mid-score
 pages but fixes real orientation errors; net production latency effect unmeasured —
 flag for the P5 end-to-end benchmark.
+### 2026-12-04 — P2 CLOSED: direct-render/session-reuse end-to-end validated byte-identical
+
+p2e2e validation: HUB_OCR_DIRECTRENDER=1 (PDFium direct pixels + document session reuse)
+vs the default PNG-roundtrip path, same deterministic binary, 39 diverse corpus pages
+including all four veto regression cases: 39/39 outputs byte-identical. Combined with
+the pixprobe pixel-level proof (0/64 differing renders on alternating64, forward/reverse
+order independence), the render path is now validated end-to-end: the historical
+alternating64 divergence was downstream OCR nondeterminism, since mitigated by
+deterministic detection. Wall-time ratio 1.028 — direct render is NOT a latency win
+(render+PNG is a small fraction of pipeline cost); its value is allocation/memory
+pressure (130MB session-scale evidence in prior bench harnesses). Memory comparison
+across paths unmeasured in this design (baseline pass lacked MEMSPLIT) — flag for P5.
+HUB_OCR_DIRECTRENDER remains opt-in pending an integration-owner decision; correctness
+evidence no longer blocks it.
