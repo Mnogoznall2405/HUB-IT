@@ -78,6 +78,11 @@
 - Проверки стабилизации: `Hub.AgentTools.Tests` 102/102 PASS; `Hub.Desktop.Tests` 2460/2460 PASS; `OpenCodeDocumentResultsTests` 7/7 PASS; `git diff --check` PASS.
 - Продолжение adversarial hardening в `b3d052535`: worker и host отклоняют obfuscated `javascript:` со control whitespace, remote-loading `src`/`srcset`/`background`/`poster`/`formaction`, VML/image variants в EML HTML. Проверки: `Hub.AgentTools.Tests` 106/106 PASS; `OpenCodeDocumentExportTests` 20/20 PASS.
 - Независимые review подтвердили и были частично закрыты дополнительные дефекты: длинные XLSX formulas больше не обходят passive validation; legacy PDF 3D/multimedia keys отклоняются; EML named-entity и inline-style URL обходы отклоняются; typed Office create/edit/fill используют единый 8 MiB export artifact contract. Targeted checks: AgentTools document/template/PDF/EML subset 31/31 PASS; `OpenCodeDocumentExportTests` 24/24 PASS.
+- `f1d6d2fd4`: renderer-facing broker policy больше не предоставляет raw `hub-documents/download`; Desktop export использует explicit privileged broker operation, iframe sandbox лишён `allow-downloads`, а `read_eml` выполняет bounded passive MIME validation до разбора. Policy/relay/export checks: 56/56 PASS.
+- `44a2eb160`: добавлено bounded извлечение видимого текста PPTX в порядке слайдов; advertised `pptx-to-txt` и lossy `pptx-to-pdf` реально работают, speaker notes/truncation явно отражаются warnings. Conversion tests: 5/5 PASS.
+- `ff576bbb7`: ветка синхронизирована с актуальным `origin/main`; конфликт WebView2 CDP разрешён в пользу compile-gated PerfBench-only implementation, always-on development CDP hook не перенесён. Targeted Desktop checks после merge: 56/56 PASS.
+- `c0aafab1d`: bounded PdfPig filter implementation вынесен в shared-source и используется как worker, так и host passive export validation; host дополнительно ограничивает PDF до 500 pages и 4096 indirect objects. `OpenCodeDocumentExportTests`: 25/25 PASS.
+- `25d204d93`: EML template filling принимает Ё/ё в typed placeholder names и отклоняет output с unresolved `{{placeholder}}` до записи файла. `EmailDocumentToolsTests`: 17/17 PASS.
 - Ещё не закрыто: корпус 30+ корпоративных шаблонов, полный adversarial regression suite, проверка skills реальной моделью, формальные performance measurements и сквозная пятиформатная приёмка.
 
 ## Риски и открытые вопросы
