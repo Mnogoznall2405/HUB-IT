@@ -1797,3 +1797,33 @@ Follow-up quality items (measured, unfixed): underscore runs dropped (28x on syn
 form-signature lines), space deletions at true boundaries persist (decode-level space
 bias is the principled fix — CTC space-class posterior, unimplemented), digit-group
 spacing in amounts. Synthetic WER 0.189 remaining is the next quality frontier.
+### 2026-12-04 — NEGATIVE: decode-level space-bias rejected on real-scan validation
+
+Synthetic exact-truth calibration showed an optimum at bias 0.3 logits (WER 0.167 vs
+0.189 baseline) with a flat 0.2-0.3 region and catastrophic collapse at >=0.7 (space
+class is consistently within 1 logit of the winner — margins are tight). Full-corpus
+validation REJECTED the adoption: ext-sb03 vs ext-nogap — orientation decisions
+invariant (0/145) and cost neutral (0.996), BUT nonfunction short fragments INCREASED
+4688 -> 5213 (+11%) and noisy pages show wrongly-joined mega-tokens
+(ЗАКЛОЧИТЕЛБНБЕПОЛОКЕНИя etc). Real-scan emission margins are tighter than synthetic;
+the calibration does not transfer. Space-deletion repair needs a different mechanism.
+The SpaceBias plumbing stays (default 0 = exact legacy decode) as a measurement instrument.
+
+### 2026-12-04 — 0100 compound-failure root cause RESOLVED; observability added
+
+New serialization: geoRatio/detWr0/detWr90 per page in worker output (additive).
+
+Decisive measurement on the 0100 upside-down misroute: the detection axis metric is
+NOT 180-rotation-invariant — upside-down input collapses correct-axis rect widths
+without collapsing rect COUNT (rows 110 vs 108 upright). u180-0100 measured
+detWr0=0.303 vs detWr90=62.5 (axisRatio ~206, massively vertical-confirmed) while its
+upright twin never even probes. The detection network is trained on upright text and
+degrades in shape-space under 180 rotation — same non-equivariance class as the
+count evidence (141 vs 147 rects) documented earlier. Consequence: axis routing
+cannot be trusted exactly when the input is upside-down — circular, since only
+recognition reveals upside-down-ness. Closing the hole requires probing 180 on
+vertical-axis-suggested pages, which costs probes on every genuine vertical page
+(already the most expensive class). The economically coherent resolution is cheap
+row-sampled decision probes (staged probing): once probe cost drops 3-4x, widening
+180 coverage becomes affordable. THIS is now the primary motivation for the
+staged-probing implementation — it is a correctness enabler, not just a cost item.

@@ -109,6 +109,9 @@ public sealed class PdfPageResult
     public double ImageCoverage { get; set; }
     public double OrientationDegrees { get; set; }
     public double RespacerScore0 { get; set; }
+    public double? GeoRatio { get; set; }
+    public double? DetWr0 { get; set; }
+    public double? DetWr90 { get; set; }
     public double RespacerScoreBest { get; set; }
     public System.Collections.Generic.List<Hub.Documents.Ocr.StageTiming.Entry>? TimingEntries { get; set; }
         public bool DetectionFailed { get; set; }
@@ -515,6 +518,9 @@ public sealed class PdfDocumentProcessor : IDisposable
             result.RenderDpi = _options.Dpi;
             result.OrientationDegrees = transform.OrientationDegrees;
             result.RespacerScore0 = transform.RespacerScore0;
+        result.GeoRatio = transform.GeoRatio;
+        result.DetWr0 = transform.DetWr0;
+        result.DetWr90 = transform.DetWr90;
             result.RespacerScoreBest = transform.RespacerScoreBest;
             result.TimingEntries = transform.TimingEntries;
             result.SkewDegrees = Math.Round(transform.SkewDegrees, 2);

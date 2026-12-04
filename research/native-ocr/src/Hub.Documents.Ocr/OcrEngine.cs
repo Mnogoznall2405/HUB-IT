@@ -43,6 +43,11 @@ public sealed class OcrPageTransform
     public double OrientationDegrees { get; set; }  // RotateFlip winner: 0/90/180/270
     public double RespacerScore0 { get; set; }       // first-pass (rotation-none) respacer score
     public double RespacerScoreBest { get; set; }    // winning pass score
+    // orientation-policy observability (additive, no behavior): geometric ink-projection
+    // ratio and detection weighted-rect axis measurements — null when never measured
+    public double? GeoRatio { get; set; }
+    public double? DetWr0 { get; set; }
+    public double? DetWr90 { get; set; }
     public double SkewDegrees { get; set; }          // deskew angle applied (0 if below threshold)
     public int WidthPx { get; set; }                 // processed image width (post-orientation)
     public int HeightPx { get; set; }
@@ -94,6 +99,12 @@ public sealed class LiteOcrEngine : IDisposable
 
     private static readonly float[] DetMean = { 0.485f, 0.456f, 0.406f };
     private static readonly float[] DetStd = { 0.229f, 0.224f, 0.225f };
+    // decode-level space-class bias: greedy argmax emits a space only when the space
+    // class wins outright; measurement (2026-12-04) shows net space loss at true
+    // boundaries. bias magnitude calibration is empirical via the exact-truth harness —
+    // 0 default preserves legacy decode. HUB_OCR_SPACEBIAS overrides (float, logits).
+    private static readonly float SpaceBias =
+        float.TryParse(Environment.GetEnvironmentVariable("HUB_OCR_SPACEBIAS"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float sb) ? sb : 0f;
 
     public LiteOcrEngine(string modelsDir, int threads, int maxSide, bool loadImplicitWordlists = true,
         string recModelFile = "PP-OCRv6_tiny_rec_cyrillic.onnx", string recKeysFile = "cyrillic_keys.txt")
@@ -259,6 +270,7 @@ public sealed class LiteOcrEngine : IDisposable
         // is the kill-switch restoring the legacy unrotated initial pass.
         bool geoProbe = Environment.GetEnvironmentVariable("HUB_OCR_GEOPROBE") != "0";
         double geoRatio = geoProbe ? GeometricAxisRatio(bgr, width, height) : double.NaN;
+        if (!double.IsNaN(geoRatio)) transform.GeoRatio = geoRatio;
         bool geoV = geoProbe && geoRatio < 0.7;
         bool geoH = geoProbe && geoRatio > 1.5;
         // axis veto (HUB_OCR_DETPROBE=1): landscape-upright tables masquerade as
@@ -440,6 +452,8 @@ public sealed class LiteOcrEngine : IDisposable
                 detWr0 = DetAxisMetric(RotateFlipType.RotateNoneFlipNone, out _);
                 detWr90 = DetAxisMetric(RotateFlipType.Rotate90FlipNone, out _);
             }
+            transform.DetWr0 = detWr0;
+            transform.DetWr90 = detWr90;
         }
         if (RespacerInstance != null && Environment.GetEnvironmentVariable("HUB_OCR_NOPROBE") != "1")
         {
@@ -1083,7 +1097,7 @@ public sealed class LiteOcrEngine : IDisposable
             // zero-copy decode — ToArray() duplicates up to 0.5 MB per row into LOH churn
             var logits = ((DenseTensor<float>)outTensor).Buffer.Span;
             int T = od[1], C = od[2];
-            var dec = CtcDecoder.Decode(logits, T, C, _keys);
+            var dec = CtcDecoder.Decode(logits, T, C, _keys, SpaceBias);
             var text = dec.Text;
             var decText = text;
             var emitSteps = dec.EmitSteps;

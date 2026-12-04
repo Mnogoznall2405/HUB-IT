@@ -28,7 +28,7 @@ public static class CtcDecoder
     /// <param name="T">number of timesteps — must satisfy logits.Length >= T*C</param>
     /// <param name="C">number of classes per timestep</param>
     /// <param name="keys">charset without blank; keys.Length+1 is the space class</param>
-    public static Result Decode(ReadOnlySpan<float> logits, int T, int C, IReadOnlyList<string> keys)
+    public static Result Decode(ReadOnlySpan<float> logits, int T, int C, IReadOnlyList<string> keys, float spaceBias = 0f)
     {
         if (keys.Count == 0) throw new ArgumentException("charset must not be empty", nameof(keys));
         if (C < keys.Count + 2) throw new ArgumentException(
@@ -40,6 +40,7 @@ public static class CtcDecoder
         var emitSteps = new List<int>(Math.Min(T, 256));
         int prev = -1;
         double scoreSum = 0; int scoreCnt = 0;
+        int spaceClass = keys.Count + 1;
         for (int t = 0; t < T; t++)
         {
             int best = 0; float bestV = float.MinValue;
@@ -47,6 +48,7 @@ public static class CtcDecoder
             for (int c = 0; c < C; c++)
             {
                 float v = logits[row + c];
+                if (c == spaceClass) v += spaceBias;
                 if (v > bestV) { bestV = v; best = c; }
             }
             if (best != 0 && best != prev)
