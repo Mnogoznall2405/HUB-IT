@@ -459,6 +459,7 @@ public sealed class OpenCodeBrokerHostIntegrationTests
             new OpenCodeAssistantGrantEvidence("hubag1.claims.signature", "2099-01-01T00:00:00Z", "auto", ["auto"]));
         var launches = new List<ProcessStartInfo>();
         var receiptDataRoot = fixture.CreateSubdirectory("desktop").FullName;
+        var automaticExportEnabled = 1;
         var options = new OpenCodeBrokerRuntimeOptions
         {
             AssistantRuntime = runtime,
@@ -466,6 +467,7 @@ public sealed class OpenCodeBrokerHostIntegrationTests
             DocumentReceiptRoot = receiptDataRoot,
             ResolveDocuments = () => documents.FullName,
             AllowDocumentExport = id => id == 9145,
+            AllowAutomaticDocumentExport = id => id == 9145 && Interlocked.CompareExchange(ref automaticExportEnabled, 0, 0) == 1,
             CreateDocumentLauncher = () => new DesktopFileLauncher(File.Exists, startInfo =>
             {
                 lock (launches)
@@ -619,6 +621,24 @@ public sealed class OpenCodeBrokerHostIntegrationTests
                 Assert.Equal("/select,", capturedLaunches[1].ArgumentList[0]);
                 Assert.Equal(saved, capturedLaunches[1].ArgumentList[1]);
 
+                Interlocked.Exchange(ref automaticExportEnabled, 0);
+                eventText.Clear();
+                await PromptAsync("test export manual only");
+                await WaitForEventAsync("session.execution.succeeded");
+                await Task.Delay(500, token);
+                var manualSaved = Path.Combine(output.FullName, "manual-report.docx");
+                Assert.False(File.Exists(manualSaved));
+                string manualHistory;
+                await using (var history = StartValidatedRequest(host, validation, working, "GET", $"/api/session/{sessionId}/message?limit=16&order=desc"))
+                    manualHistory = Encoding.UTF8.GetString(await ReadResponseBody(history));
+                var manualTarget = FindDocumentResult(manualHistory, "manual-report.docx");
+                Assert.NotNull(manualTarget);
+                await using var manualOnlySave = StartValidatedRequest(host, validation, working, "POST", $"/api/session/{sessionId}/hub-document",
+                    JsonSerializer.SerializeToUtf8Bytes(new { messageId = manualTarget.Value.MessageId, toolId = manualTarget.Value.ToolId, action = "save" }));
+                Assert.Equal(204, (await manualOnlySave.ResponseStart.WaitAsync(token)).Status);
+                await ReadResponseBody(manualOnlySave);
+                Assert.Equal(await File.ReadAllBytesAsync(Path.Combine(working, "output", "manual-report.docx"), token), await File.ReadAllBytesAsync(manualSaved, token));
+
                 eventText.Clear();
                 await PromptAsync("test export interrupted");
                 await WaitForEventAsync("session.tool.success");
@@ -628,7 +648,7 @@ public sealed class OpenCodeBrokerHostIntegrationTests
                 await WaitForEventAsync("session.execution.interrupted");
                 Assert.True(File.Exists(Path.Combine(working, "output", "cancelled-report.docx")));
                 Assert.False(File.Exists(Path.Combine(output.FullName, "cancelled-report.docx")));
-                Assert.Equal(3, output.GetFiles().Length);
+                Assert.Equal(4, output.GetFiles().Length);
             }
 
             await using (var host = Host())
@@ -642,7 +662,7 @@ public sealed class OpenCodeBrokerHostIntegrationTests
                 var text = Encoding.UTF8.GetString(await ReadResponseBody(messages));
                 Assert.Contains("export-report.docx", text, StringComparison.Ordinal);
                 Assert.Contains("\"outcome\":\"interrupted\"", text, StringComparison.Ordinal);
-                Assert.Equal(3, output.GetFiles().Length);
+                Assert.Equal(4, output.GetFiles().Length);
             }
         }
         finally
@@ -992,6 +1012,7 @@ public sealed class OpenCodeBrokerHostIntegrationTests
             var lastExportPrompt = -1;
             var lastTool = -1;
             var interrupted = false;
+            var manualOnly = false;
             for (var i = 0; i < messages.GetArrayLength(); i++)
             {
                 var message = messages[i];
@@ -1001,6 +1022,7 @@ public sealed class OpenCodeBrokerHostIntegrationTests
                 {
                     lastExportPrompt = i;
                     interrupted = message.GetRawText().Contains("test export interrupted", StringComparison.Ordinal);
+                    manualOnly = message.GetRawText().Contains("test export manual only", StringComparison.Ordinal);
                 }
             }
             if (interrupted && lastTool > lastExportPrompt)
@@ -1019,7 +1041,7 @@ public sealed class OpenCodeBrokerHostIntegrationTests
                 var calls = new List<object>
                 {
                     new { index = 0, id = "call_export_word", type = "function", function = new { name = "docs_create_docx",
-                        arguments = JsonSerializer.Serialize(new { path = interrupted ? "output/cancelled-report.docx" : "output/export-report.docx",
+                        arguments = JsonSerializer.Serialize(new { path = interrupted ? "output/cancelled-report.docx" : manualOnly ? "output/manual-report.docx" : "output/export-report.docx",
                             title = "Report", paragraphs = new[] { "Synthetic fixture" } }) } },
                 };
                 if (!interrupted)
@@ -1027,7 +1049,7 @@ public sealed class OpenCodeBrokerHostIntegrationTests
                     {
                         name = "docs_create_xlsx", arguments = JsonSerializer.Serialize(new
                         {
-                            path = "output/export-table.xlsx", sheetName = "Sheet1",
+                            path = manualOnly ? "output/manual-table.xlsx" : "output/export-table.xlsx", sheetName = "Sheet1",
                             rows = new[] { new[] { "Name", "Count" }, new[] { "Test", "1" } },
                         }),
                     } });
