@@ -4,7 +4,7 @@
 
 ## Verdict
 
-Независимые security и architecture reviews не нашли **BLOCKER** или подтверждённого **HIGH** authorization bypass. Реализация может быть опубликована как feature-branch checkpoint после успешных test/build gates. Merge/deploy остаются заблокированными до живой Exa и live GUI/model acceptance.
+Ранее проведённые security и architecture reviews относятся к первому срезу web tools. Для текущего PR независимое повторное ревью, PostgreSQL multi-worker проверка и live GUI/model acceptance остаются обязательными; данный документ не подтверждает integration readiness.
 
 ## Подтверждённые свойства
 
@@ -26,17 +26,17 @@ Architecture review обнаружил, что `/webfetch/policy` probe и host-
 
 ## Остаточные риски
 
-### Medium: quota не является глобально authoritative
+### Открыто: PostgreSQL multi-worker proof
 
-Websearch quota хранится в памяти backend process; webfetch quota — в памяти Desktop process. Restart, несколько workers или несколько машин размывают лимит. Если quota является жёстким cost control, нужен центральный durable/shared accounting.
+Оба инструмента используют общий ledger. Лимиты, бюджет и регистрация операции проверяются в одной транзакции с блокировкой ключей квоты. SQLite regression не доказывает конкурентную семантику PostgreSQL и не заменяет её проверку.
 
-### Medium: audit не compliance-grade
+### Medium: потеря terminal outcome при недоступном backend
 
-Webfetch audit best-effort и post-hoc. Ошибка backend, network, validation или 429 audit ingestion может оставить выполненный fetch без audit record. Audit cap 240/hour может быть ниже configured webfetch limit 500/hour. Для compliance требуется durable intent/outbox или preflight write.
+Обязательная запись существует до внешнего запроса. При сбое между внешним запросом и фиксацией результата запись и расход квоты сохраняются, но outcome может остаться неизвестным. Такой случай нельзя отображать как успешный или автоматически разрешать повторное выполнение.
 
-### Medium: session-generation binding не authoritative
+### Исправлено: client-selected session generation
 
-Текущий client часто не имеет реального `sessionGeneration` и использует `g0`. Server-side grant `sid` продолжает проверяться backend, поэтому это не подтверждённый standalone bypass, но documented invariant сильнее фактической защиты. Нужен server-attested session generation/version.
+Gateway derives a positive 48-bit session generation from the authenticated server session ID, not from the client. Native open and grant renewal verify the signed grant via `/grant/binding`: subject, generation and binding ID must match. Missing and inconsistent claims fail closed. Live WebView2 account switch and final combined PR #125/#126 validation remain open.
 
 ### Medium/inherent: heuristic DLP и prompt injection
 
@@ -62,8 +62,8 @@ DLP блокирует только очевидные secret-like/internal patt
 
 - Реальная стоимость/budget exhaustion и живой provider-side HTTP 429. Authenticated end-to-end через HUB proxy подтверждён реальным ключом; HTTP 401 при недействительном ключе и HTTP 429 passthrough проверены controlled regression tests.
 - Live GUI acceptance с реальной DeepSeek для поиска, чтения источников, Word/Excel отчётов, отмены и ошибок провайдера.
-- Compliance-grade audit и централизованная authoritative quota.
+- Конкурентность PostgreSQL, восстановление terminal outcome при DB/backend outage и итоговое независимое ревью.
 
 ## Вывод
 
-Security boundary реализована корректно для controlled pilot feature branch. Не выполнять merge/production deploy до закрытия live acceptance и явного решения по quota/audit/session-generation ограничениям.
+Контрольные тесты подтверждают часть границ безопасности. Не выполнять merge/production deploy: остаются live acceptance, PostgreSQL proof и проверка объединённого результата PR #125/#126/#127.

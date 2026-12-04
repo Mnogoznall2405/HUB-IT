@@ -127,7 +127,7 @@ def runtime(monkeypatch, tmp_path):
     client = TestClient(app)
     grant_response = client.post(
         "/api/v1/assistant/grant",
-        json={"binding_id": "desktop-binding-1"},
+        json={},
         headers={"Authorization": f"Bearer {access_token}"},
     )
     assert grant_response.status_code == 200

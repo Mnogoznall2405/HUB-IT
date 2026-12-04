@@ -22,7 +22,12 @@ const assistantGrant = Object.freeze({
   }),
 });
 
+const bindingState = vi.hoisted(() => ({
+  sessionGeneration: 4,
+}));
+
 const assistantApi = vi.hoisted(() => ({
+  get: vi.fn(),
   post: vi.fn(),
 }));
 
@@ -49,6 +54,12 @@ function renderPage(entry = '/ai-agent') {
       <AiAgent />
     </MemoryRouter>,
   );
+}
+
+async function renderSettledPage(entry = '/ai-agent') {
+  const view = renderPage(entry);
+  await flushAssistantGrant();
+  return view;
 }
 
 function frameUrl(frame) {
@@ -79,13 +90,23 @@ describe('HUB Assistant host', () => {
   beforeEach(() => {
     authState.user = { id: 7, username: 'admin' };
     authState.loading = false;
+    bindingState.sessionGeneration = 4;
+    assistantApi.get.mockReset();
+    assistantApi.get.mockImplementation(() => Promise.resolve({
+      data: {
+        hubUserId: Number(authState.user?.id),
+        hubUsername: authState.user?.username,
+        sessionGeneration: bindingState.sessionGeneration,
+        bindingId: `u${Number(authState.user?.id)}:g${bindingState.sessionGeneration}`,
+      },
+    }));
     assistantApi.post.mockReset();
     assistantApi.post.mockResolvedValue({ data: assistantGrant });
     delete window.chrome;
   });
 
-  it('embeds the GUI in a sandboxed iframe with a fresh 128-bit bridge token', () => {
-    renderPage();
+  it('embeds the GUI in a sandboxed iframe with a fresh 128-bit bridge token', async () => {
+    await renderSettledPage();
 
     const frame = screen.getByTitle('HUB Assistant');
     const url = frameUrl(frame);
@@ -98,9 +119,9 @@ describe('HUB Assistant host', () => {
     expect(frame).toHaveAttribute('referrerpolicy', 'no-referrer');
   });
 
-  it('uses the canonical isolated GUI origin inside the WebView2 host', () => {
+  it('uses the canonical isolated GUI origin inside the WebView2 host', async () => {
     installWebViewHost();
-    renderPage();
+    await renderSettledPage();
 
     const frame = screen.getByTitle('HUB Assistant');
     const url = frameUrl(frame);
@@ -112,8 +133,8 @@ describe('HUB Assistant host', () => {
     expect(url.searchParams.has('sessionGeneration')).toBe(false);
   });
 
-  it('reports bridge unavailability in a plain browser without any mock fallback or mock copy', () => {
-    renderPage();
+  it('reports bridge unavailability in a plain browser without any mock fallback or mock copy', async () => {
+    await renderSettledPage();
 
     expect(screen.getByText(/Откройте раздел «HUB Assistant» в приложении HUB Desktop/i)).toBeInTheDocument();
     expect(screen.getByText('Только в HUB Desktop')).toBeInTheDocument();
@@ -121,8 +142,8 @@ describe('HUB Assistant host', () => {
     expect(screen.queryByText(/mock/i)).not.toBeInTheDocument();
   });
 
-  it('ignores the removed hubTransport=mock query parameter completely', () => {
-    renderPage('/ai-agent?hubTransport=mock');
+  it('ignores the removed hubTransport=mock query parameter completely', async () => {
+    await renderSettledPage('/ai-agent?hubTransport=mock');
 
     const frame = screen.getByTitle('HUB Assistant');
     const url = frameUrl(frame);
@@ -132,10 +153,11 @@ describe('HUB Assistant host', () => {
     expect(screen.queryByText(/mock backend/i)).not.toBeInTheDocument();
   });
 
-  it('passes exact numeric user binding evidence to the native WebView2 host', async () => {
-    authState.user = { id: 7, username: 'admin', sessionGeneration: 4 };
+  it('passes only server-issued generation evidence to the native WebView2 host', async () => {
+    authState.user = { id: 7, username: 'admin', sessionGeneration: 0 };
+    bindingState.sessionGeneration = 281474976710655;
     const host = installWebViewHost();
-    renderPage();
+    await renderSettledPage();
 
     const frame = screen.getByTitle('HUB Assistant');
     const token = frameUrl(frame).searchParams.get('hubBridgeToken');
@@ -152,7 +174,11 @@ describe('HUB Assistant host', () => {
     });
     await flushAssistantGrant();
 
-    expect(assistantApi.post).toHaveBeenCalledWith('/assistant/grant', { binding_id: 'u7:g4' });
+    expect(assistantApi.post).toHaveBeenCalledWith(
+      '/assistant/grant',
+      { binding_id: 'u7:g281474976710655' },
+      { signal: expect.any(AbortSignal) },
+    );
     expect(host.postMessage).toHaveBeenCalledWith({
       version: 1,
       type: 'opencode.open',
@@ -161,7 +187,7 @@ describe('HUB Assistant host', () => {
       user: {
         hubUserId: 7,
         hubUsername: 'admin',
-        sessionGeneration: 4,
+        sessionGeneration: 281474976710655,
       },
       assistantGrant,
     });
@@ -169,8 +195,8 @@ describe('HUB Assistant host', () => {
     expect(frame.contentWindow).toBeTruthy();
   });
 
-  it('does not render persistent checkpoint chrome around the embedded GUI', () => {
-    renderPage();
+  it('does not render persistent checkpoint chrome around the embedded GUI', async () => {
+    await renderSettledPage();
 
     expect(screen.queryByRole('button', { name: /Обновить/i })).not.toBeInTheDocument();
     expect(screen.queryByRole('heading', { name: 'HUB Assistant' })).not.toBeInTheDocument();
@@ -178,7 +204,7 @@ describe('HUB Assistant host', () => {
 
   it('takes web targets only from the current native instance and never replies to synthetic clicks', async () => {
     const host = installWebViewHost();
-    const view = renderPage();
+    const view = await renderSettledPage();
     const frame = screen.getByTitle('HUB Assistant');
     const instanceId = frameUrl(frame).searchParams.get('hubBridgeToken');
     const native = (data) => act(() => host.listeners.forEach((handler) => handler({ data })));
@@ -214,10 +240,11 @@ describe('HUB Assistant host', () => {
     view.rerender(<MemoryRouter initialEntries={['/ai-agent']}><AiAgent /></MemoryRouter>);
     native(second);
     expect(screen.queryByText(second.target)).not.toBeInTheDocument();
+    await flushAssistantGrant();
   });
 
-  it('rotates the frame token after a same-document iframe reload', () => {
-    renderPage();
+  it('rotates the frame token after a same-document iframe reload', async () => {
+    await renderSettledPage();
 
     const firstFrame = screen.getByTitle('HUB Assistant');
     const firstToken = frameUrl(firstFrame).searchParams.get('hubBridgeToken');
@@ -232,7 +259,7 @@ describe('HUB Assistant host', () => {
 
   it('revokes the old native instance exactly once on reload before the replacement instance opens', async () => {
     const host = installWebViewHost();
-    renderPage();
+    await renderSettledPage();
 
     const firstFrame = screen.getByTitle('HUB Assistant');
     const firstToken = frameUrl(firstFrame).searchParams.get('hubBridgeToken');
@@ -280,10 +307,11 @@ describe('HUB Assistant host', () => {
     expect(opens[0].requestId).not.toBe(opens[1].requestId);
   });
 
-  it('revokes the old native instance exactly once when the user session generation changes', async () => {
-    authState.user = { id: 7, username: 'admin', sessionGeneration: 1 };
+  it('revokes the old native instance exactly once when the server session generation changes', async () => {
+    authState.user = { id: 7, username: 'admin' };
+    bindingState.sessionGeneration = 1;
     const host = installWebViewHost();
-    const view = renderPage();
+    await renderSettledPage();
 
     const firstFrame = screen.getByTitle('HUB Assistant');
     const firstUrl = frameUrl(firstFrame);
@@ -297,12 +325,11 @@ describe('HUB Assistant host', () => {
     });
     await flushAssistantGrant();
 
-    authState.user = { id: 7, username: 'admin', sessionGeneration: 2 };
-    view.rerender(
-      <MemoryRouter initialEntries={['/ai-agent']}>
-        <AiAgent />
-      </MemoryRouter>,
-    );
+    bindingState.sessionGeneration = 2;
+    act(() => {
+      window.dispatchEvent(new Event('auth-changed'));
+    });
+    await flushAssistantGrant();
 
     const revokes = host.postMessage.mock.calls
       .map(([message]) => message)
@@ -320,6 +347,49 @@ describe('HUB Assistant host', () => {
     expect(secondUrl.searchParams.has('sessionGeneration')).toBe(false);
   });
 
+  it('preserves the current frame on focus for the same session, but replaces it for a new session', async () => {
+    installWebViewHost();
+    await renderSettledPage();
+    const frame = screen.getByTitle('HUB Assistant');
+
+    act(() => window.dispatchEvent(new Event('focus')));
+    await flushAssistantGrant();
+    expect(screen.getByTitle('HUB Assistant')).toBe(frame);
+
+    bindingState.sessionGeneration = 5;
+    act(() => window.dispatchEvent(new Event('focus')));
+    await flushAssistantGrant();
+    expect(screen.getByTitle('HUB Assistant')).not.toBe(frame);
+  });
+
+  it('does not open the old frame with a grant if the session changes between attestation and issuance', async () => {
+    const host = installWebViewHost();
+    await renderSettledPage();
+    const frame = screen.getByTitle('HUB Assistant');
+    const instanceId = frameUrl(frame).searchParams.get('hubBridgeToken');
+    bindingState.sessionGeneration = 5;
+    assistantApi.post.mockRejectedValueOnce({ response: { status: 409 } });
+
+    act(() => {
+      window.dispatchEvent(new MessageEvent('message', {
+        source: frame.contentWindow,
+        data: { version: 1, type: 'opencode.hello', token: instanceId, transport: 'bridge' },
+      }));
+    });
+    await flushAssistantGrant();
+
+    expect(host.postMessage).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'opencode.open' }));
+    expect(frameUrl(screen.getByTitle('HUB Assistant')).searchParams.get('hubBridgeToken')).not.toBe(instanceId);
+  });
+
+  it('does not mount when the server omits an authoritative generation', async () => {
+    bindingState.sessionGeneration = null;
+    await renderSettledPage();
+
+    expect(screen.queryByTitle('HUB Assistant')).not.toBeInTheDocument();
+    expect(screen.getByText('HUB Assistant недоступен')).toBeInTheDocument();
+  });
+
   it('does not embed the runtime when the authenticated user identity is unavailable', () => {
     authState.user = null;
     renderPage();
@@ -329,9 +399,9 @@ describe('HUB Assistant host', () => {
     expect(screen.getByText(/Войдите в HUB/i)).toBeInTheDocument();
   });
 
-  it('does not embed the runtime when the user has no numeric native binding id', () => {
+  it('does not embed the runtime when the user has no numeric native binding id', async () => {
     authState.user = { id: 'not-a-number', username: 'admin' };
-    renderPage();
+    await renderSettledPage();
 
     expect(screen.queryByTitle('HUB Assistant')).not.toBeInTheDocument();
     expect(screen.getByText('HUB Assistant недоступен')).toBeInTheDocument();

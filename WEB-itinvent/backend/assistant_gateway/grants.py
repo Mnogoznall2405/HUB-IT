@@ -18,6 +18,7 @@ from backend.config import config
 
 GRANT_PREFIX = "hubag1"
 _GRANT_DOMAIN = b"hub-assistant-grant-v1"
+_SESSION_GENERATION_DOMAIN = b"hub-assistant-session-generation-v1"
 _DEFAULT_TTL_SECONDS = 3600
 _MIN_TTL_SECONDS = 60
 _MAX_TTL_SECONDS = 14400
@@ -31,7 +32,8 @@ class AssistantGrantError(ValueError):
 class AssistantGrantClaims:
     user_id: int
     session_id: str
-    binding_id: str | None
+    session_generation: int
+    binding_id: str
     jti: str
     issued_at: int
     expires_at: int
@@ -57,6 +59,24 @@ def validate_binding_id(value: object) -> str | None:
     if len(normalized) > 128 or any(unicodedata.category(character).startswith("C") for character in normalized):
         raise ValueError("binding_id is invalid")
     return normalized
+
+
+def assistant_session_generation(session_id: object) -> int:
+    """Return the server-owned opaque numeric version of an auth session.
+
+    The value is not client supplied and does not need to be sequential. It is
+    stable for one server session, differs for independent sessions with
+    cryptographic probability, and stays below the JavaScript safe-integer range.
+    """
+    normalized = str(session_id or "").strip()
+    if not normalized:
+        raise AssistantGrantError("grant session is invalid")
+    digest = hashlib.sha256(_SESSION_GENERATION_DOMAIN + b"\x00" + normalized.encode("utf-8")).digest()
+    return int.from_bytes(digest[:6], "big") or 1
+
+
+def assistant_binding_id(user_id: int, session_generation: int) -> str:
+    return f"u{user_id}:g{session_generation}"
 
 
 def _b64url_encode(raw: bytes) -> str:
@@ -87,7 +107,6 @@ def issue_assistant_grant(
     *,
     user_id: int,
     session_id: str,
-    binding_id: object = None,
     now: datetime | None = None,
     environ: Mapping[str, str] | None = None,
 ) -> tuple[str, datetime]:
@@ -95,7 +114,7 @@ def issue_assistant_grant(
     normalized_session = str(session_id or "").strip()
     if subject <= 0 or not normalized_session:
         raise AssistantGrantError("grant scope is invalid")
-    normalized_binding = validate_binding_id(binding_id)
+    session_generation = assistant_session_generation(normalized_session)
     timestamp = now or datetime.now(timezone.utc)
     if timestamp.tzinfo is None:
         timestamp = timestamp.replace(tzinfo=timezone.utc)
@@ -105,12 +124,12 @@ def issue_assistant_grant(
         "v": 1,
         "sub": subject,
         "sid": normalized_session,
+        "sg": session_generation,
+        "bid": assistant_binding_id(subject, session_generation),
         "jti": secrets.token_hex(16),
         "iat": issued_at,
         "exp": expires_at,
     }
-    if normalized_binding:
-        claims["bid"] = normalized_binding
     payload = _b64url_encode(json.dumps(claims, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
     signing_input = f"{GRANT_PREFIX}.{payload}"
     token = f"{signing_input}.{_signature(signing_input)}"
@@ -129,7 +148,7 @@ def _valid_opaque(value: object, *, maximum: int) -> bool:
 def verify_assistant_grant(token: object, *, now: datetime | None = None) -> AssistantGrantClaims:
     candidate = str(token or "").strip()
     parts = candidate.split(".")
-    if len(parts) != 3 or parts[0] != GRANT_PREFIX:
+    if not candidate.isascii() or len(parts) != 3 or parts[0] != GRANT_PREFIX:
         raise AssistantGrantError("invalid grant format")
     signing_input = f"{parts[0]}.{parts[1]}"
     expected_signature = _signature(signing_input)
@@ -150,6 +169,13 @@ def verify_assistant_grant(token: object, *, now: datetime | None = None) -> Ass
     session_id = claims.get("sid")
     if not _valid_opaque(session_id, maximum=256):
         raise AssistantGrantError("invalid grant session")
+    session_generation = claims.get("sg")
+    if (
+        isinstance(session_generation, bool)
+        or not isinstance(session_generation, int)
+        or session_generation != assistant_session_generation(session_id)
+    ):
+        raise AssistantGrantError("invalid grant session generation")
     jti = claims.get("jti")
     if not _valid_opaque(jti, maximum=128):
         raise AssistantGrantError("invalid grant id")
@@ -165,7 +191,7 @@ def verify_assistant_grant(token: object, *, now: datetime | None = None) -> Ass
     ):
         raise AssistantGrantError("invalid grant timestamps")
     binding_id = claims.get("bid")
-    if binding_id is not None and not _valid_opaque(binding_id, maximum=128):
+    if binding_id != assistant_binding_id(subject, session_generation):
         raise AssistantGrantError("invalid grant binding")
 
     timestamp = now or datetime.now(timezone.utc)
@@ -176,7 +202,8 @@ def verify_assistant_grant(token: object, *, now: datetime | None = None) -> Ass
     return AssistantGrantClaims(
         user_id=subject,
         session_id=str(session_id),
-        binding_id=str(binding_id) if binding_id is not None else None,
+        session_generation=session_generation,
+        binding_id=binding_id,
         jti=str(jti),
         issued_at=iat,
         expires_at=exp,

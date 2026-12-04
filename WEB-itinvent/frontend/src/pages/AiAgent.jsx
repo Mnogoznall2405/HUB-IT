@@ -140,7 +140,7 @@ const bridgeErrorPresentation = (bridgeStatus, tokenAvailable, statusDetail, hos
   return null;
 };
 
-function AiAgentFrameSession({ userBinding }) {
+function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated }) {
   const iframeRef = useRef(null);
   const frameLoadCountsRef = useRef(new Map());
   const hostAvailable = useMemo(() => isWebView2OpenCodeHostAvailable(), []);
@@ -153,14 +153,6 @@ function AiAgentFrameSession({ userBinding }) {
     setBridgeStatusDetail(typeof detail === 'string' ? detail : null);
   }, []);
 
-  const requestAssistantGrant = useCallback(async () => {
-    const generation = userBinding?.sessionGeneration ?? 0;
-    const bindingId = `u${userBinding.hubUserId}:g${generation}`;
-    const response = await apiClient.post('/assistant/grant', { binding_id: bindingId });
-    const data = response.data;
-    return { grant: data.grant, expiresAt: data.expiresAt ?? data.expires_at, profile: data.profile };
-  }, [userBinding]);
-
   const reloadFrame = useCallback(() => {
     frameLoadCountsRef.current.clear();
     setBridgeStatus(hostAvailable ? 'connecting' : 'unavailable');
@@ -172,13 +164,22 @@ function AiAgentFrameSession({ userBinding }) {
   useEffect(() => {
     if (!frameSession.token) return undefined;
 
+    const grantRequest = new AbortController();
     const controller = createOpencodeFrameBridgeController({
       token: frameSession.token,
       userBinding,
       getFrameWindow: () => iframeRef.current?.contentWindow ?? null,
       postToHost: postOpenCodeHostMessage,
       onBridgeStatusChange: handleBridgeStatusChange,
-      getAssistantGrant: requestAssistantGrant,
+      getAssistantGrant: async () => {
+        try {
+          const { data } = await apiClient.post('/assistant/grant', { binding_id: bindingId }, { signal: grantRequest.signal });
+          return { grant: data.grant, expiresAt: data.expiresAt ?? data.expires_at, profile: data.profile };
+        } catch (error) {
+          if (!grantRequest.signal.aborted && [401, 403, 409].includes(error?.response?.status)) onBindingInvalidated();
+          throw error;
+        }
+      },
     });
 
     const frameListener = (event) => controller.handleFrameMessage(event);
@@ -222,6 +223,7 @@ function AiAgentFrameSession({ userBinding }) {
     }
 
     return () => {
+      grantRequest.abort();
       window.removeEventListener('message', frameListener);
       removeHostListener?.();
       // Dispose synchronously so a same-user reload/account switch cannot bind the replacement
@@ -229,7 +231,7 @@ function AiAgentFrameSession({ userBinding }) {
       // this revoke idempotent, including React StrictMode cleanup/setup pairs.
       controller.dispose();
     };
-  }, [frameSession.token, userBinding, requestAssistantGrant, handleBridgeStatusChange]);
+  }, [frameSession.token, userBinding, bindingId, onBindingInvalidated, handleBridgeStatusChange]);
 
   const handleFrameLoad = useCallback(() => {
     const counts = frameLoadCountsRef.current;
@@ -338,26 +340,94 @@ function AiAgentFrameSession({ userBinding }) {
   );
 }
 
-export default function AiAgent() {
-  const { user, loading } = useAuth();
-  const userKey = userIdentityKey(user);
-  const userId = user?.id;
-  const username = user?.username;
-  const sessionGeneration = user?.sessionGeneration ?? user?.session_generation;
-  const userBinding = useMemo(
-    () => createOpencodeUserBinding({ id: userId, username, sessionGeneration }),
-    [userId, username, sessionGeneration],
-  );
+function AiAgentBoundSession({ userId, onBindingInvalidated }) {
+  const [evidence, setEvidence] = useState(undefined);
+  useEffect(() => {
+    const controller = new AbortController();
+    let inFlight = false;
+    const checkBinding = async () => {
+      if (inFlight) return;
+      inFlight = true;
+      try {
+        const { data } = await apiClient.get('/assistant/session-binding', { signal: controller.signal });
+        if (controller.signal.aborted) return;
+        const binding = createOpencodeUserBinding({
+          id: data?.hubUserId,
+          username: data?.hubUsername,
+          sessionGeneration: data?.sessionGeneration,
+        });
+        if (binding?.hubUserId !== userId || !(binding.sessionGeneration > 0)
+          || data.bindingId !== `u${userId}:g${binding.sessionGeneration}`) {
+          setEvidence(null);
+          return;
+        }
+        setEvidence((previous) => (
+          previous?.bindingId === data.bindingId && previous.binding.hubUsername === binding.hubUsername
+            ? previous
+            : { binding, bindingId: data.bindingId }
+        ));
+      } catch {
+        if (!controller.signal.aborted) setEvidence(null);
+      } finally {
+        inFlight = false;
+      }
+    };
+    void checkBinding();
+    window.addEventListener('focus', checkBinding);
+    window.addEventListener('online', checkBinding);
+    return () => {
+      controller.abort();
+      window.removeEventListener('focus', checkBinding);
+      window.removeEventListener('online', checkBinding);
+    };
+  }, [userId]);
 
-  if (loading) {
+  if (evidence === undefined) return <AiAgentCheckingSession />;
+
+  if (!evidence) {
     return (
       <AiAgentMessage
-        presentation={null}
-        title="Проверяем сессию"
-        detail="HUB Assistant откроется после проверки вашей учётной записи."
+        presentation={{
+          chip: 'Нет доступа',
+          description: 'Не удалось подтвердить серверную версию сессии.',
+        }}
+        title="HUB Assistant недоступен"
+        detail="Войдите повторно. Если проблема сохранится, обратитесь в поддержку."
       />
     );
   }
+  return (
+    <AiAgentFrameSession
+      key={evidence.bindingId}
+      userBinding={evidence.binding}
+      bindingId={evidence.bindingId}
+      onBindingInvalidated={onBindingInvalidated}
+    />
+  );
+}
+
+function AiAgentCheckingSession() {
+  return (
+    <AiAgentMessage
+      presentation={null}
+      title="Проверяем сессию"
+      detail="HUB Assistant откроется после проверки вашей учётной записи."
+    />
+  );
+}
+
+export default function AiAgent() {
+  const { user, loading } = useAuth();
+  const userKey = userIdentityKey(user);
+  const userId = Number(user?.id);
+  const [authEpoch, setAuthEpoch] = useState(0);
+  const invalidateBinding = useCallback(() => setAuthEpoch((value) => value + 1), []);
+  useEffect(() => {
+    window.addEventListener('auth-changed', invalidateBinding);
+    return () => window.removeEventListener('auth-changed', invalidateBinding);
+  }, [invalidateBinding]);
+
+  if (loading) return <AiAgentCheckingSession />;
 
   if (!userKey) {
     return (
@@ -372,7 +442,7 @@ export default function AiAgent() {
     );
   }
 
-  if (!userBinding) {
+  if (!Number.isSafeInteger(userId) || userId <= 0) {
     return (
       <AiAgentMessage
         presentation={{
@@ -386,9 +456,10 @@ export default function AiAgent() {
   }
 
   return (
-    <AiAgentFrameSession
-      key={`${userKey}:${sessionGeneration ?? 0}`}
-      userBinding={userBinding}
+    <AiAgentBoundSession
+      key={`${userId}:${authEpoch}`}
+      userId={userId}
+      onBindingInvalidated={invalidateBinding}
     />
   );
 }

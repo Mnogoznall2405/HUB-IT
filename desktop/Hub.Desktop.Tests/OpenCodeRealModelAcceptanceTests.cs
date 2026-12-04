@@ -42,12 +42,20 @@ public sealed class OpenCodeRealModelAcceptanceTests
 
         using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(30) };
         http.DefaultRequestHeaders.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", token);
-        var grantResponse = await http.PostAsync(
+        using var bindingResponse = await http.GetAsync(backend + "/api/v1/assistant/session-binding");
+        Assert.Equal(HttpStatusCode.OK, bindingResponse.StatusCode);
+        using var bindingDocument = JsonDocument.Parse(await bindingResponse.Content.ReadAsByteArrayAsync());
+        var bindingPayload = bindingDocument.RootElement;
+        var bindingEvidence = new OpenCodeUserBindingEvidence(
+            bindingPayload.GetProperty("hubUserId").GetInt64(),
+            bindingPayload.GetProperty("hubUsername").GetString()!,
+            bindingPayload.GetProperty("sessionGeneration").GetInt64());
+        using var grantResponse = await http.PostAsync(
             backend + "/api/v1/assistant/grant",
-            new StringContent("{\"binding_id\":\"u7:g4\"}", Encoding.UTF8, "application/json"));
-        var grantBody = await grantResponse.Content.ReadAsStringAsync();
-        Assert.True(grantResponse.StatusCode == HttpStatusCode.OK, "Grant issue failed: " + grantResponse.StatusCode + " " + grantBody);
-        using var grantDocument = JsonDocument.Parse(grantBody);
+            new StringContent(JsonSerializer.Serialize(new { binding_id = bindingPayload.GetProperty("bindingId").GetString() }),
+                Encoding.UTF8, "application/json"));
+        Assert.Equal(HttpStatusCode.OK, grantResponse.StatusCode);
+        using var grantDocument = JsonDocument.Parse(await grantResponse.Content.ReadAsByteArrayAsync());
         var grant = grantDocument.RootElement.GetProperty("grant").GetString()!;
         var expiresAt = grantDocument.RootElement.GetProperty("expires_at").GetString()!;
 
@@ -74,9 +82,10 @@ public sealed class OpenCodeRealModelAcceptanceTests
         try
         {
             Assert.True(
-                host.TryValidateBindingEvidence(new OpenCodeUserBindingEvidence(9142, "opencode-acceptance", 7), out var binding, out var evidenceError),
+                host.TryValidateBindingEvidence(bindingEvidence, out var binding, out var evidenceError),
                 "Binding evidence was rejected: " + evidenceError);
             using var bindTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+            Assert.True(await OpenCodeGrantBindingVerifier.VerifyAsync(new Uri(backend), binding!, grant, bindTimeout.Token));
             var bindResult = await host.BindAsync(binding!, bindTimeout.Token);
             Assert.True(bindResult.IsSuccess, $"Bind failed: {bindResult.ErrorCode} {bindResult.ErrorMessage}");
             var workingDirectory = bindResult.WorkingDirectory!;
