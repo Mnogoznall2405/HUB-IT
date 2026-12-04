@@ -1499,16 +1499,17 @@ def test_cancel_scope_survives_waiter_until_bound_future_completes(mcp_runtime) 
         assistant_mcp._MCP_CANCEL_COMPLETED.pop(key, None)
 
 
-def test_cancellation_tombstone_prevents_late_registration(mcp_runtime) -> None:
+def test_unknown_cancellation_does_not_poison_later_request_id_reuse(mcp_runtime) -> None:
     grant = _grant(mcp_runtime)
     claims, _user = assistant_mcp._authenticate_grant_user(f"Bearer {grant}")
     key = assistant_mcp._mcp_cancel_key(claims, "late-cancel")
     try:
-        import asyncio
-
         asyncio.run(assistant_mcp._handle_mcp_cancelled_notification(claims, {"requestId": "late-cancel"}))
         _key, event = assistant_mcp._register_mcp_cancel_scope(claims, "late-cancel")
-        assert event.is_set()
+        try:
+            assert not event.is_set(), "generationless unknown cancellation poisoned a later invocation"
+        finally:
+            assistant_mcp._unregister_mcp_cancel_scope(key)
     finally:
         assistant_mcp._MCP_CANCEL_TOMBSTONES.pop(key, None)
         assistant_mcp._MCP_CANCEL_ACTIVE.pop(key, None)

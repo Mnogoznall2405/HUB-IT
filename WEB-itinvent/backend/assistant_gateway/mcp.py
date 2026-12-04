@@ -929,10 +929,6 @@ def _register_mcp_cancel_scope(claims, request_id: Any, owner_loop=None) -> tupl
             _prune_mcp_cancel_tracking()
             if key in _MCP_CANCEL_ACTIVE:
                 raise _JsonRpcFailure(_JSONRPC_INVALID_REQUEST, "Duplicate concurrent JSON-RPC request id")
-            if _MCP_CANCEL_TOMBSTONES.pop(key, None) is not None:
-                # Cancellation won the race with registration in this process:
-                # preserve it instead of silently starting abandoned work.
-                event.set()
             _MCP_CANCEL_ACTIVE[key] = _McpCancelScope(event, owner_loop=owner_loop)
     except Exception:
         try:
@@ -1154,10 +1150,12 @@ async def _handle_mcp_cancelled_notification(claims, params: Any, request: Reque
             # A cancellation that loses the race with completion must not
             # poison later reuse of the same client-local request id.
             return
-        elif len(_MCP_CANCEL_TOMBSTONES) < MCP_CANCEL_TRACKING_MAX_ENTRIES:
-            # MCP cancellation is race-prone by design: the notification may
-            # arrive before the original concurrent request has registered.
-            _MCP_CANCEL_TOMBSTONES[key] = time.monotonic() + MCP_CANCEL_TOMBSTONE_TTL_SEC
+        else:
+            # Without an invocation generation the protocol cannot distinguish
+            # an early cancel for a not-yet-registered request from a stale or
+            # unrelated cancel for the same client-local id. Ignoring unknown
+            # notifications is the only correctness-preserving baseline.
+            return
     active_invocation = await _read_active_invocation(key)
     local_invocation = str(getattr(getattr(scope, "event", None), "_shared_key", "") or "") if scope is not None else ""
     invocation_id = active_invocation or local_invocation or None
