@@ -2452,3 +2452,38 @@ correctly fall through to OCR — layer too thin to trust; conservative by desig
 ### P5 document-class coverage now complete
 - scans: 5.2-8.4s/page (size-invariant), dense-table worst 20.8s p99
 - electronic text-layer: 0.005-0.038s/page — negligible cost, instant from user view
+
+
+## 2026-12-04 (24) — P1 Resource Governor host-side audit: most of it EXISTS (PR #118)
+
+Read-only audit of desktop/Hub.AgentTools/Documents/DocumentOcrPipeline.cs +
+Hub.AgentIsolation/WindowsJobObject.cs at the integration head:
+
+### Already implemented host-side
+- worker concurrency cap 2/session via Local\\ kernel mutexes — matches the measured
+  serialization requirement on <=4-core machines (dual-worker zero-gain evidence)
+- Job memory limits: process + job memory (2GB job ceiling), LimitFlags wired
+- timeout/cancellation covering full lifecycle with job-tree termination
+- TOCTOU CLOSED by design: hash-verified private input copy inside container
+  workspace, original path never exposed to the worker
+- fail-closed isolation (no plain-subprocess fallback), zero capabilities, stdin
+  closed, bounded stderr, untrusted-output hardening (strict parse, dedupe/unknown
+  rejection, streaming size budgets)
+- MaxPagesPerInvocation=20 chunking + MaxOutputFileBytes=8MB host-side output budget
+
+### Gaps (precise, evidence-prioritized)
+1. **No scheduling priority control** — workers run at NORMAL priority, competing
+   equally with foreground apps on saturated office machines. PriorityClass field
+   already exists in the job-limit struct but no flag sets it. RECOMMENDATION:
+   JOB_OBJECT_LIMIT_PRIORITY_CLASS + BelowNormal — protects responsiveness WITHOUT
+   capping throughput on idle machines. Strictly superior to the goal-listed CPU
+   rate control for this workload: rate control hard-caps even when the machine is
+   idle, sacrificing latency for no responsiveness benefit. Evidence base: worker
+   saturates ~4 cores at default rowpar/threads — on 4-core employee machines OCR
+   at normal priority WILL contend with interactive use.
+2. CPU rate control (hard cap) — deprioritized per above; implement only if
+   priority proves insufficient in the responsiveness measurement.
+3. Kit payload in the integration branch is stale relative to research head —
+   worker contract fields added since (baseRects/hiRects, extended escOutcome,
+   inkCov) are additive-safe, but the host projection should be re-verified at
+   re-merge time.
