@@ -883,6 +883,40 @@ def test_notification_feed_per_mailbox_deadline_returns_truthful_partial(monkeyp
     assert "notification_feed" not in probe.cache_writes
 
 
+def test_notification_feed_wall_deadline_does_not_start_queued_mailboxes(monkeypatch):
+    import time
+
+    mail_module = importlib.import_module("backend.services.mail_service")
+    rows = [{"id": f"queued-{index}"} for index in range(4)]
+    probe = _FanoutProbeMailService(
+        rows=rows,
+        list_delay=0.001,
+        unread_delay=0.001,
+        slow_listing={"queued-0": 0.25, "queued-1": 0.25, "queued-2": 0.25},
+    )
+    service = _probe_mail_service(mail_module, probe, wall_timeout=0.12, mailbox_timeout=0.08)
+    monkeypatch.setattr(mail_module.user_service, "get_by_id", lambda _uid: {})
+
+    started = time.perf_counter()
+    payload = mail_module.MailService.list_notification_feed(
+        service,
+        user_id=7,
+        limit=10,
+        unread_only=True,
+    )
+    duration = time.perf_counter() - started
+
+    assert duration < 0.24
+    assert payload["items"] == []
+    assert payload["partial"] is True
+    assert payload["deadline_exceeded"] is True
+    assert payload["incomplete_mailboxes"] == [f"queued-{index}" for index in range(4)]
+    # The first three occupy the bounded worker slots; the fourth must not be
+    # started after the wall deadline just because a worker later unblocks.
+    assert set(probe.listed) == {"queued-0", "queued-1", "queued-2"}
+    assert probe.unread_calls == []
+
+
 def test_notification_feed_unread_deadline_is_partial_and_not_cached(monkeypatch):
     import time
 
