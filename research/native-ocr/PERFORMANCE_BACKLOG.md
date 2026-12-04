@@ -1941,3 +1941,44 @@ pages (0052/0107/0111, directrender off both kits, min-of-2): ratios 1.057 / 1.0
 complexity is unjustified — REVERTED (never committed). Do not revisit row
 scheduling; the residual 18% parallel inefficiency is contention/arena/memory-
 bandwidth, not ordering.
+
+
+## 2026-12-04 — escalation validity-gate, scaling P5, sz95 robustness, locale pitfall
+
+### Escalation trigger precision — measured waste (KEY FINDING)
+escOutcome distribution across sz-corpus pages: rejected-score 20 / not-triggered 18 /
+accepted 16 — 56% of triggered escalations are wasted work (~10s each). Narrow-column
+tables false-trigger as "fragmented". Base-output ValidityScore separates the classes:
+accepted rescues have base validity 0.47-0.48, rejected cascades 0.67-0.70 (one
+borderline overlap: sz30p12 accepted at 0.67). HUB_OCR_ESCGATE=<threshold> implemented:
+skips the 1920 rescue cascade when base validity >= threshold. Byte-neutrality proven
+on gated-rejected pages (rejected cascades are output-neutral by construction).
+Corpus regression gate at 0.6: REFUTED by corpus validation — negative result. At ESCGATE=0.6: 143/145 byte-identical but 2 quality-affecting diffs (0107: 4264->2742 chars, 0130: 900->657) — the gate blocked real accepted rescues. Corpus data shows accepted rescues span base validity 0.35-0.57 AND extend into the >=0.6 band; sz-rejected waste sits at 0.67-0.70. The bands overlap in 0.6-0.7: no threshold on validity alone separates waste from rescues. The sz-sample separation was a small-sample artifact. Gate remains behind the flag (default off) for future multi-feature research — promising refinement: validity x noise/structure conjunction (0107 is noise 0.47, sz-rejected pages are narrow-column tables — different profiles). Cost ratio 1.019 contaminated by concurrent measurement load, not interpretable. The 56%-waste trigger-precision problem itself is REAL and measured — only this particular solution is refuted.
+
+### Escalation resolution reduction — NEGATIVE (validated)
+1920 is load-bearing: at 1440/1280 the accepted rescues on sz10p16/p17 collapse to
+rejected-score. HUB_OCR_ESCRES knob retained for experiments, direction dead.
+
+### P5 scaling benchmark (userdocs sz-series, single worker process)
+sz01 3pp: 20s wall / 9.1 ppm / peak 528MB — sz10 25pp: 183s / 8.2 ppm / 554MB —
+sz30 75pp: 532s / 8.5 ppm / 569MB — sz50 74pp: 528s / 8.4 ppm / 590MB.
+Memory growth sublinear/bounded (528→590MB over 25x pages). Startup overhead ~0.7s
+(false alarm: sz01 pages are vertical-rotated, the most expensive orientation class).
+Memory telemetry gap: memPrivMb/memLohMb fields serialize as 0 in the processor path —
+instrumentation plumbing incomplete, needs wiring before further memory analysis.
+
+### sz95 (93MB, 96+ pages) robustness gap — REQUALIFIED
+Initial scalebench: 0 pages in 10s, then a 600s-timeout run with truncated JSON.
+Re-probed: pages 1-3 and 93-96 each process fine in isolation (rc 0, ~5-6s/page, no
+head/tail degradation). Likely explanation for the timeout run: 96+ pages x ~6s =
+~10min > harness 600s timeout; truncated JSON = kill mid-write. The initial 0-page/10s
+failure remains unexplained (high memory pressure 28/34GB at the time). Full-document
+run with 1500s timeout in flight for the definitive answer. User-facing implication
+either way: large documents have no progress checkpointing — a kill loses everything.
+
+### Locale pitfall — CLASS OF BUG documented
+double.TryParse with default culture silently fails for "0.6"-style values on ru-RU
+machines (comma decimal separator) — env knobs no-op without any error. ESCGATE hit
+this; PROBETRIGGER/GEOFLOOR were already invariant. Rule for this codebase: ALL env
+knob parsing must use InvariantCulture. Any past experiment that relied on a
+non-invariant double knob on this machine may have measured nothing.
