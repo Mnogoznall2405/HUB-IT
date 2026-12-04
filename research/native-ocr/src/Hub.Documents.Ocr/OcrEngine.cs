@@ -307,7 +307,7 @@ public sealed class LiteOcrEngine : IDisposable
     // higher resolution (measured: invoice-table +0.20 at ms1280, but memo/order regress
     // when applied indiscriminately). Pooling is self-contained, returned in finally.
     private List<(float x, float y, float w, float h, float score)> DetectAndExtractRects(
-        byte[] src, int srcW, int srcH, int maxSide)
+        byte[] src, int srcW, int srcH, int maxSide, int ch = 3)
     {
         byte[]? resizedPooled = null;
         float[]? detPooled = null;
@@ -318,8 +318,8 @@ public sealed class LiteOcrEngine : IDisposable
             if (scale > 1.0) scale = 1.0;
             var rsW = Math.Max(32, (int)(Math.Round(srcW * scale / 32.0) * 32));
             var rsH = Math.Max(32, (int)(Math.Round(srcH * scale / 32.0) * 32));
-            resizedPooled = BytePool.Rent(rsW * rsH * 3);
-            var resized = ResizeBilinear(src, srcW, srcH, rsW, rsH, resizedPooled);
+            resizedPooled = BytePool.Rent(rsW * rsH * ch);
+            var resized = ResizeBilinear(src, srcW, srcH, rsW, rsH, resizedPooled, ch);
 
             detPooled = FloatPool.Rent(3 * rsH * rsW);
             var detData = detPooled;
@@ -327,11 +327,12 @@ public sealed class LiteOcrEngine : IDisposable
             for (int y = 0; y < rsH; y++)
             for (int x = 0; x < rsW; x++)
             {
-                int si = (y * rsW + x) * 3;
+                int si = (y * rsW + x) * ch;
                 // model trained on BGR order per inference.yml
-                detData[0 * plane + y * rsW + x] = ((resized[si + 2] / 255f) - DetMean[0]) / DetStd[0];      // R? note: normalized per-channel imagenet expects RGB; yml says BGR decode but NormalizeImage order hwc then ToCHW. Use BGR channel order as decoded.
-                detData[1 * plane + y * rsW + x] = ((resized[si + 1] / 255f) - DetMean[1]) / DetStd[1];
-                detData[2 * plane + y * rsW + x] = ((resized[si + 0] / 255f) - DetMean[2]) / DetStd[2];
+                byte pb = resized[si], pg = resized[si + (ch == 1 ? 0 : 1)], pr = resized[si + (ch == 1 ? 0 : 2)];
+                detData[0 * plane + y * rsW + x] = ((pr / 255f) - DetMean[0]) / DetStd[0];      // R? note: normalized per-channel imagenet expects RGB; yml says BGR decode but NormalizeImage order hwc then ToCHW. Use BGR channel order as decoded.
+                detData[1 * plane + y * rsW + x] = ((pg / 255f) - DetMean[1]) / DetStd[1];
+                detData[2 * plane + y * rsW + x] = ((pb / 255f) - DetMean[2]) / DetStd[2];
             }
 
             // resized is dead once normalized into detData — return immediately instead
@@ -471,14 +472,25 @@ public sealed class LiteOcrEngine : IDisposable
         _diagIllum = qf.IlluminationUnevenness; _diagNoise = qf.NoiseRatio;
         var df = ImagePreprocessing.EstimateDensity(src, srcW, srcH);
         _diagBands = df.BandCount; _diagBandH = df.MedianBandHeight; _diagInk = df.InkRatio; _diagBandsK = df.BandsPerKpx;
+        // P2: hybrid mode (default) uses the binarized image only for detection — single
+        // channel suffices and saves 2n simultaneous bytes (triplication carried zero
+        // information). FULLBIN comparison mode still needs 3ch since recognition crops
+        // read it directly.
+        var fullbin = Environment.GetEnvironmentVariable("HUB_OCR_FULLBIN") == "1";
         byte[] binSrc = null;
+        int binCh = 3;
         if (qf.IlluminationUnevenness > 0.09 && qf.NoiseRatio > 0.08)
-            binSrc = ImagePreprocessing.BinarizeSauvola(src, srcW, srcH);
+        {
+            binCh = fullbin ? 3 : 1;
+            binSrc = fullbin
+                ? ImagePreprocessing.BinarizeSauvola(src, srcW, srcH)
+                : ImagePreprocessing.BinarizeSauvola1ch(src, srcW, srcH);
+        }
         Timing?.Mark("features-sauvola");
 
         // skew correction: estimator validated on synthetic rotations (reads inverted
         // sign — correction applies the estimate itself). Bilinear rotation preserves strokes.
-        double skew = EstimateSkewAngle(binSrc ?? src, srcW, srcH);
+        double skew = EstimateSkewAngle(binSrc ?? src, srcW, srcH, binSrc != null ? binCh : 3);
         appliedSkew = Math.Abs(skew) >= 0.8 ? skew : 0;
         if (Math.Abs(skew) >= 0.8)
         {
@@ -491,7 +503,7 @@ public sealed class LiteOcrEngine : IDisposable
                 // eliminates a third full-page rent (32 MiB) and the maxArraysPerBucket=1
                 // churn where that third buffer became GC garbage on every rotated page
                 binRotPooled = srcPooled;
-                binSrc = RotateBgr(binSrc, srcW, srcH, skew, srcPooled);
+                binSrc = RotateBgr(binSrc, srcW, srcH, skew, srcPooled, binCh);
             }
         }
 
@@ -500,7 +512,7 @@ public sealed class LiteOcrEngine : IDisposable
         Timing?.Mark("detect-base");
         if (binSrc != null)
         {
-            var binRects = DetectAndExtractRects(binSrc, srcW, srcH, _maxSide);
+            var binRects = DetectAndExtractRects(binSrc, srcW, srcH, _maxSide, binCh);
             if (binRects.Count > rects.Count)
             {
                 // hybrid recognition is the default (validated strictly better end-to-end:
@@ -1093,7 +1105,7 @@ public sealed class LiteOcrEngine : IDisposable
 
     // Estimate small-angle skew: maximize variance of horizontal ink projection
     // over candidate angles, computed on a strided grayscale view. Cheap (~30ms).
-    private static double EstimateSkewAngle(byte[] src, int w, int h)
+    private static double EstimateSkewAngle(byte[] src, int w, int h, int ch = 3)
     {
         int stride = Math.Max(1, w / 480);
         int gw = w / stride, gh = h / stride;
@@ -1102,8 +1114,8 @@ public sealed class LiteOcrEngine : IDisposable
         for (int y = 0; y < gh; y++)
         for (int x = 0; x < gw; x++)
         {
-            int si = ((y * stride) * w + x * stride) * 3;
-            gray[y * gw + x] = (byte)((src[si] + src[si + 1] + src[si + 2]) / 3);
+            int si = ((y * stride) * w + x * stride) * ch;
+            gray[y * gw + x] = ch == 1 ? src[si] : (byte)((src[si] + src[si + 1] + src[si + 2]) / 3);
         }
         double bestVar = double.MinValue, bestAngle = 0;
         for (double a = -5.0; a <= 5.001; a += 0.5)
@@ -1127,7 +1139,7 @@ public sealed class LiteOcrEngine : IDisposable
     }
 
     // Rotate BGR pixel array by angle degrees around center; same dims, white fill, bilinear.
-    private static byte[] RotateBgr(byte[] src, int w, int h, double angleDeg, byte[]? dstBuf = null)
+    private static byte[] RotateBgr(byte[] src, int w, int h, double angleDeg, byte[]? dstBuf = null, int ch = 3)
     {
         double rad = angleDeg * Math.PI / 180.0;
         double cos = Math.Cos(rad), sin = Math.Sin(rad);
@@ -1143,10 +1155,10 @@ public sealed class LiteOcrEngine : IDisposable
                 int x0i = (int)Math.Floor(sx0), y0i = (int)Math.Floor(sy0);
                 if (x0i < 0 || y0i < 0 || x0i + 1 >= w || y0i + 1 >= h) continue;
                 double fx = sx0 - x0i, fy = sy0 - y0i;
-                int di = (y * w + x) * 3;
-                for (int c = 0; c < 3; c++)
+                int di = (y * w + x) * ch;
+                for (int c = 0; c < ch; c++)
                 {
-                    int i00 = (y0i * w + x0i) * 3 + c, i10 = i00 + 3, i01 = i00 + w * 3, i11 = i01 + 3;
+                    int i00 = (y0i * w + x0i) * ch + c, i10 = i00 + ch, i01 = i00 + w * ch, i11 = i01 + ch;
                     double v = src[i00] * (1 - fx) * (1 - fy) + src[i10] * fx * (1 - fy) + src[i01] * (1 - fx) * fy + src[i11] * fx * fy;
                     dst[di + c] = (byte)Math.Clamp((int)Math.Round(v), 0, 255);
                 }
@@ -1214,9 +1226,9 @@ public sealed class LiteOcrEngine : IDisposable
         return crop;
     }
 
-    private static byte[] ResizeBilinear(byte[] src, int sw, int sh, int dw, int dh, byte[]? dstBuf = null)
+    private static byte[] ResizeBilinear(byte[] src, int sw, int sh, int dw, int dh, byte[]? dstBuf = null, int ch = 3)
     {
-        var dst = dstBuf != null && dstBuf.Length >= dw * dh * 3 ? dstBuf : new byte[dw * dh * 3];
+        var dst = dstBuf != null && dstBuf.Length >= dw * dh * ch ? dstBuf : new byte[dw * dh * ch];
         double xr = (double)sw / dw, yr = (double)sh / dh;
         for (int y = 0; y < dh; y++)
         {
@@ -1228,11 +1240,11 @@ public sealed class LiteOcrEngine : IDisposable
                 double fx = (x + 0.5) * xr - 0.5;
                 int x0 = (int)Math.Floor(fx); double wx = fx - x0;
                 int x1 = Math.Clamp(x0 + 1, 0, sw - 1); x0 = Math.Clamp(x0, 0, sw - 1);
-                int di = (y * dw + x) * 3;
-                for (int c = 0; c < 3; c++)
+                int di = (y * dw + x) * ch;
+                for (int c = 0; c < ch; c++)
                 {
-                    double v00 = src[(y0 * sw + x0) * 3 + c], v01 = src[(y0 * sw + x1) * 3 + c];
-                    double v10 = src[(y1 * sw + x0) * 3 + c], v11 = src[(y1 * sw + x1) * 3 + c];
+                    double v00 = src[(y0 * sw + x0) * ch + c], v01 = src[(y0 * sw + x1) * ch + c];
+                    double v10 = src[(y1 * sw + x0) * ch + c], v11 = src[(y1 * sw + x1) * ch + c];
                     double v = v00 * (1 - wx) * (1 - wy) + v01 * wx * (1 - wy) + v10 * (1 - wx) * wy + v11 * wx * wy;
                     dst[di + c] = (byte)Math.Clamp((int)Math.Round(v), 0, 255);
                 }

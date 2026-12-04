@@ -194,6 +194,15 @@ public static class ImagePreprocessing
     /// 12px ring statistics differ marginally from replicate-padded references, which
     /// is irrelevant at document scales.</summary>
     public static byte[] BinarizeSauvola(byte[] bgr, int w, int h, int win = 25, double k = 0.2, double r = 128.0)
+        => BinarizeSauvolaCore(bgr, w, h, 3, win, k, r);
+
+    // single-channel variant (P2): detection consumes only grayscale-equivalent
+    // binarized input — triplicating every byte costs 2n of simultaneous memory
+    // (17MB at 8.7Mpx) for zero information. Bit-identical values, 1/3 the bytes.
+    public static byte[] BinarizeSauvola1ch(byte[] bgr, int w, int h, int win = 25, double k = 0.2, double r = 128.0)
+        => BinarizeSauvolaCore(bgr, w, h, 1, win, k, r);
+
+    private static byte[] BinarizeSauvolaCore(byte[] bgr, int w, int h, int outCh, int win, double k, double r)
     {
         int n = w * h;
         // float[n] halves the dominant transient allocation (70MB -> 35MB at 2500x3500).
@@ -230,7 +239,7 @@ public static class ImagePreprocessing
         }
         var colSum = new double[w];
         var colSum2 = new double[w];
-        var outBuf = new byte[bgr.Length];
+        var outBuf = new byte[n * outCh];
 
         // prime column accumulators with rows 0..hw (clamped)
         void AddRow(int ry, double sign)
@@ -266,10 +275,13 @@ public static class ImagePreprocessing
                 double std = Math.Sqrt(Math.Max(0, var));
                 double thr = mean * (1 + k * (std / r - 1));
                 byte v = gray[(y % ringRows) * w + x] > thr ? (byte)255 : (byte)0;
-                int di = (y * w + x) * 3;
+                int di = (y * w + x) * outCh;
                 outBuf[di] = v;
-                outBuf[di + 1] = v;
-                outBuf[di + 2] = v;
+                if (outCh == 3)
+                {
+                    outBuf[di + 1] = v;
+                    outBuf[di + 2] = v;
+                }
                 // slide right
                 int xOut = x - hw;
                 int xIn = x + hw + 1;
