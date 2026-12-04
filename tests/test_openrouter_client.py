@@ -240,6 +240,35 @@ def test_stream_chat_completion_forwards_only_supported_openai_fields(monkeypatc
     ]
 
 
+def test_stream_chat_completion_close_closes_upstream_stream(monkeypatch):
+    from backend.ai_chat.openrouter_client import OpenRouterClient
+
+    class ClosableStream:
+        def __init__(self):
+            self.closed = False
+
+        def __iter__(self):
+            yield SimpleNamespace(id="chunk-1")
+            yield SimpleNamespace(id="chunk-2")
+
+        def close(self):
+            self.closed = True
+
+    stream = ClosableStream()
+    fake_client = _FakeClient([stream])
+    client = OpenRouterClient()
+    _patch_build_client(monkeypatch, client, fake_client)
+
+    chunks = client.stream_chat_completion(
+        messages=[{"role": "user", "content": "Create a file"}],
+        model="openai/gpt-test",
+    )
+    assert next(chunks).id == "chunk-1"
+    chunks.close()
+
+    assert stream.closed
+
+
 def test_stream_chat_completion_rejects_empty_message_list(monkeypatch):
     from backend.ai_chat.openrouter_client import OpenRouterClient, OpenRouterClientError
 

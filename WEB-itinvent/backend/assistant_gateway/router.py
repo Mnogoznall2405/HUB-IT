@@ -349,11 +349,16 @@ async def assistant_chat_completions(
     stream_usage: dict[str, int] = {}
 
     def _tracked_chunks(chunks):
-        for chunk in chunks:
-            usage = _token_usage(_payload_dict(chunk).get("usage"))
-            if usage:
-                stream_usage.update(usage)
-            yield chunk
+        try:
+            for chunk in chunks:
+                usage = _token_usage(_payload_dict(chunk).get("usage"))
+                if usage:
+                    stream_usage.update(usage)
+                yield chunk
+        finally:
+            close = getattr(chunks, "close", None)
+            if callable(close):
+                close()
 
     def _open_stream():
         chunks = openrouter_client.stream_chat_completion(

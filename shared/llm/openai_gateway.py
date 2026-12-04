@@ -449,11 +449,16 @@ def _chunk_payload(chunk: Any) -> dict[str, Any]:
 
 def iter_openai_sse(chunks: Iterable[Any], *, model_override: str | None = None) -> Iterator[bytes]:
     """Serialize provider chunks without buffering model output in HUB memory."""
-    for chunk in chunks:
-        chunk_payload = _chunk_payload(chunk)
-        if model_override:
-            chunk_payload.pop("provider", None)
-            chunk_payload["model"] = str(model_override)
-        payload = json.dumps(chunk_payload, ensure_ascii=False, separators=(",", ":"))
-        yield f"data: {payload}\n\n".encode("utf-8")
-    yield b"data: [DONE]\n\n"
+    try:
+        for chunk in chunks:
+            chunk_payload = _chunk_payload(chunk)
+            if model_override:
+                chunk_payload.pop("provider", None)
+                chunk_payload["model"] = str(model_override)
+            payload = json.dumps(chunk_payload, ensure_ascii=False, separators=(",", ":"))
+            yield f"data: {payload}\n\n".encode("utf-8")
+        yield b"data: [DONE]\n\n"
+    finally:
+        close = getattr(chunks, "close", None)
+        if callable(close):
+            close()

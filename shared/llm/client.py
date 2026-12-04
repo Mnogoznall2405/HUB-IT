@@ -673,6 +673,13 @@ class OpenRouterClient:
             except Exception as exc:
                 logger.warning("RouterAI streaming response interrupted: model=%s error=%s", resolved_model, exc)
                 raise _wrap_openrouter_error(exc) from exc
+            finally:
+                close = getattr(stream, "close", None)
+                if callable(close):
+                    try:
+                        close()
+                    except Exception as exc:
+                        logger.warning("RouterAI streaming response close failed: model=%s error=%s", resolved_model, exc)
 
         return _iterate()
 

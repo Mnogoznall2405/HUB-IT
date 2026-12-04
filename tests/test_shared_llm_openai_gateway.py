@@ -99,6 +99,26 @@ def test_gateway_serializes_openai_sse_without_buffering():
     assert events[2] == b"data: [DONE]\n\n"
 
 
+def test_gateway_sse_close_closes_upstream_iterable():
+    class ClosableChunks:
+        def __init__(self):
+            self.closed = False
+
+        def __iter__(self):
+            yield {"id": "one", "choices": []}
+            yield {"id": "two", "choices": []}
+
+        def close(self):
+            self.closed = True
+
+    chunks = ClosableChunks()
+    events = iter_openai_sse(chunks)
+    next(events)
+    events.close()
+
+    assert chunks.closed
+
+
 def test_gateway_accepts_sdk_usage_options_without_forwarding_extra_fields():
     payload = {'messages': [{'role': 'user', 'content': 'check'}],
                'stream': True, 'stream_options': {'include_usage': True}}
