@@ -1600,3 +1600,24 @@ vs the OLD production default (trigger 0.28, less probing) the latency delta is 
 upright high-score pages pay one detection-only axis measurement extra when triggered at
 all; the gain is correctness on rotated/masquerading content plus tail compression.
 Full-chain P5 (desktop handoff, memory, cancellation) still open and coordination-bound.
+### 2026-12-04 — P3 embedded-extraction end-to-end gate: NUANCED — quality frame required
+
+pixgate: embedded scans are 1px narrower than the dpi200 render (1170x827 vs 1171x828,
+1754x1240 vs 1755x1240) — dpi200 rendering UPSAMPLES slightly; byte-exactness at dpi200
+is impossible by construction, and the native-resolution input is arguably higher
+fidelity (no resampling). Correct comparison frame is OCR quality, not pixels.
+
+p3extract_test (7 diverse pages, embedded JPEG decoded by the production GDI+ image path
+vs ext-veto render-path reference): orientation decisions identical 7/7; text length
+deltas small and bidirectional (-106/+54/-12/+20/-4/-8/+61 chars, i.e. 0.3-5%) — but
+0/7 byte-identical. Small input perturbations propagate through recognition even after
+maxside-960 normalization. No ground truth exists for the corpus, so 'quality preserved'
+cannot be certified by byte equality; adoption requires either a CER harness against
+transcribed ground truth or a statistical human-audit sample. IMPLEMENTATION DEFERRED —
+the win (eliminating render+PNG for scan-only pages, 100% prevalence) remains high
+value but must not ship on this evidence alone.
+
+Interim cheaper variant worth measuring first: render at the embedded native resolution
+instead of dpi200 (no extraction needed, no decode-path change — pure render-scale
+change). Same resampling avoidance, keeps PDFium as the only decoder. Coordinate-system
+caveat: xPdf/yPdf mappings assume renderDpi — needs scale plumbing.
