@@ -2599,3 +2599,70 @@ one PDF read + model files at startup (read-only), output JSONL incremental writ
 only (per-page, now flushed). No temp files in the direct-render path. I/O is not
 a cost center for scan processing; the measurement apparatus is not worth
 rebuilding for a bounded-zero quantity.
+
+
+## ================================================================
+## CONSOLIDATED FINAL REPORT — P0-P6 optimization campaign (2026-12-04)
+## ================================================================
+
+### P0 — orientation: CLOSED, fully validated
+- rotation probing (score-trigger + geometric probes + axis-veto) adopted;
+  fragment-trigger (cpl<5) forces probing — rescues rotated dense tables with
+  handwriting (tabel p47: 580 garbage -> 3490 coherent chars)
+- full 52-page tabel: 51x270 + 1 verified upright, latency IMPROVED 0.926x
+- ground-truth corpus: CER 0.1342 / WER 0.2805 macro, stable through campaign
+- refuted cost levers: document consensus, multi-resolution probes, staged
+  early-exit, low-res probing — probes almost never fire on healthy pages
+- probe initial-rotation dedupe adopted (145/145 byte-identical)
+
+### P1 — resource governance: host-side exists; priority gap solved with evidence
+- already in PR #118: 2 workers/session cap, job memory 2GB, cancellation with
+  job-tree kill, TOCTOU closed, fail-closed isolation, 20-page chunking
+- QUANTIFIED: OCR at normal priority degrades foreground (stalls to 34.55ms);
+  at BelowNormal all percentiles at 0.5ms floor — protection complete
+- recommendation finalized: job-object BelowNormal priority — strictly superior
+  to CPU rate control (no throughput cap when machine idle); trivial to implement
+- worker-side: cancellation 0.04s kill latency, <=1 page loss, zero corruption
+
+### P2 — PDFium session reuse: CLOSED, correctness proven at every level
+- final gate PASS: session vs reference byte-identical 64/64 pages, deterministic
+  build, production defaults; pixel-level byte-exactness proven earlier
+- root cause of original divergence: fp-reduction nondeterminism, fixed by
+  deterministic detection threads=1 at cost ratio 1.00
+- production-default direct-render path validated retroactively
+
+### P3 — images/DPI: closed with verdicts
+- adaptive-DPI adopted, then correctly reinterpreted as accidental orientation
+  fix — real fix at orientation layer (fragment-trigger)
+- electronic text-layer bypass validated end-to-end: 5-38ms/page (~200x scans)
+- buffer pooling/copy elimination: non-issues by measurement
+- embedded-scan extraction DEPRIORITIZED: net ceiling 4-7% scan-only, quality
+  neutral, real correctness risk — not worth the margin
+
+### P4 — integration: lane-complete, owner items precisely documented
+- PR #115 mergeable=True, head current, body carries full campaign addendum
+- PR #118 blocker dissected: single trivial conflict (same WebView2 CDP feature
+  both sides); coordination items: priority implementation, kit refresh at
+  re-merge, line-cap/cell-budget partial surfacing, interactive e2e
+
+### P5 — end-to-end benchmark: worker-level complete
+| doc | pages | wall | ppm | peak RSS | t-first | p50/p95/p99 |
+|-----|-------|------|-----|----------|---------|-------------|
+| sz01 | 3 | 17s | 10.6 | 435MB | 8.8s | 5.2/8.3/8.3 |
+| sz10 | 25 | 209s | 7.2 | 530MB | 8.2s | 8.4/12.8/14.1 |
+| sz30 | 75 | 542s | 8.3 | 568MB | 8.2s | 7.5/11.0/20.8 |
+| sz50 | 125 | 896s | 8.4 | 668MB | 8.8s | 6.6/10.6/20.6 |
+| sz95 | 238 | 1725s | 8.3 | 645MB | 8.3s | 6.6/10.9/20.8 |
+- throughput size-invariant; memory flat at scale; latency distribution invariant
+- quality: CER 0.1342/WER 0.2805; orientation effectively complete on tabel52
+- cancellation 0.04s; cpu ~1.7 cores avg / 4.2 cpu-s per page; io bounded-zero
+- HUB Assistant -> OpenCode chain: harness exists, interactive + stale kit —
+  owner lane after re-merge
+
+### P6 — continuous optimization: cost structure fully mapped
+final anatomy of scan-page cost: escalation-detection 32% + recognition inference
+26% + base detection 17% + render 15% + recognition overhead 10% — all components
+validated irreducible at constant quality after refuting: INT8, batching, escres
+(1440/1280), escalation prediction (6 feature classes), hybrid row-level redesign,
+recognition reuse, overlap hypothesis, embedded extraction, consensus probing.
+The cost floor is understood: rescue machinery correctly priced for what it saves.
