@@ -1999,3 +1999,71 @@ memory conditions. Research-harness implication: scale measurements above ~100 p
 of output silently cap out — all future scaling work needs the budget raised or
 the partial-contract handled. No env override exists for the budget — candidate fix:
 HUB_OCR_OUTBUDGET knob + integration-contract review.
+
+
+## 2026-12-04 — P3 adaptive-DPI candidate: small-text upscaling measured (evidence base)
+
+Recognition input is fixed targetH=48px (aspect-preserved width). Row-height
+distribution at dpi200 (sz-corpus, hPdf x dpi/72): most rows 64-95px (downscaled to
+48 — fine), but a small-text population exists: p11 rows 27px, p19 22px, p13 13.6px —
+UPSCALED 1.8-3.5x to 48px. Bilinear upscale adds no information; the recognition
+input is information-limited by the source render. These same pages show poor output
+(p11 chars 651 rejected, p13 chars 67, p19 chars 501). Design candidate: measure
+median row height after first detection; below a threshold (~30-35px) re-render the
+page at dpi300-400 and re-detect — cost paid only on small-text pages. CONFOUND to
+control in validation: small measured row height can be a symptom of fragmentation
+(detection splitting lines) rather than genuinely small text — the experiment must
+compare re-render output vs base on exact-truth synthetic small-text pages AND
+verify on real small-text scans. Implementation crosses the processor/engine
+boundary (render happens in processor, detection evidence in engine) — needs a
+re-render callback or a two-pass host loop.
+
+### Recognition cost structure note
+rec inference cost is fixed by the 48px model input shape — render DPI does NOT
+affect recognition speed materially (only crop resize preprocessing). DPI reduction
+below 200 would save render+preprocess+detect time (~1s of 6s page, max ~7% at
+dpi150) — marginal, not worth quality risk. DPI direction of value is UP for
+small-text pages only (quality, not speed).
+
+### GC.Collect false alarm
+HUB_OCR_MIDGC gc-collect experiment is already default-off — no per-page GC cost
+in production path. Memory shaping experiments remain opt-in.
+
+
+## 2026-12-04 — P5 large-document scaling SOLVED end-to-end (238-page definitive run)
+
+### sz95 unlimited-budget run (HUB_OCR_OUTBUDGET=0 + MEMSPLIT=1, kit-v8)
+238/238 pages complete in 1704s wall — 8.4 pages/min, zero missing/corrupt/empty pages,
+zero errors. Sum of per-page elapsed 1688s vs wall 1704s — per-page pipeline overhead
+outside the engine is 16s total (~70ms/page, negligible). Memory telemetry per page:
+private bytes 165MB at page 1 rising to 263MB by page ~170 and 290MB at page 238 —
+bounded, flattening curve (cache warmup shape, not a leak); managed memory flat at
+126MB throughout. No per-page degradation: first-20 mean 7.3s vs last-20 mean 6.5s
+(slightly faster warm). CPU: 1771s total over ~1050s wall mid-run — average 1.7 cores
+of 16 (detection/preprocessing single-threaded; only recognition rows parallelize at
+MaxDegree=3). rc=5 explained: 22 pages flagged partial=true — per-page table-cell
+recognition budget (maxCellRuns) exhausted on dense-table pages, a quality limitation
+on the hardest class, NOT dropped pages. Whether partial=true is surfaced to the end
+user is an integration-contract question for the owner.
+
+### P5 worker-level scaling table (fast profile, dpi200, noisy-table document class)
+| pages | wall | pages/min | memory | per-page p50/p95/p99 |
+|-------|------|-----------|--------|----------------------|
+| 3     | 20s  | 9.1       | 528MB peak (external) | — |
+| 25    | 183s | 8.2       | 554MB peak | — |
+| 75    | 532s | 8.5       | 569MB peak | — |
+| 74    | 528s | 8.4       | 590MB peak | — |
+| 238   | 1704s| 8.4       | 290MB private in-page, flat | corpus p50 6.0s p95 11.1s p99 11.6s |
+
+Throughput is document-size-invariant (~8.4ppm); memory is bounded and non-accumulating;
+the ONLY systematic large-document failure was the 7MB output budget (now understood,
+knob shipped, production default unchanged). Time-to-first-page ~5-7s (startup ~0.7s
+plus first-page cost). Not measured here: cancellation latency, disk I/O, host
+responsiveness — host-side items need the integration harness (owner coordination).
+Note: scalebench external peaks (528-590MB) include full-process peak at intra-page
+allocation bursts; in-page private telemetry reads lower — different measurement points,
+both bounded.
+
+### Harness-vs-production fidelity verified
+HUB_OCR_MAXSIDE=960 in the research harness matches the worker built-in default exactly
+(maxSideOverride > 0 ? override : 960) — measurements are production-representative.
