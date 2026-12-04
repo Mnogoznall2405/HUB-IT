@@ -2,6 +2,24 @@
 
 Evidence-based backlog. Every entry: hypothesis → evidence → change → verdict. Negative results preserved.
 
+## 2026-12-04 — probe-policy regression results (quality clean, cost measured)
+
+Straight-orientation corpus regression (8 pages, dpi200): text byte-identical
+8/8, orientation decisions unchanged — the product metric never misfires on
+straight documents. Cost ratio 2.50x total: pages scoring >= 0.8 (3/8) never
+probe and cost nothing extra; mid-score pages 0.57-0.79 (5/8) pay 2.5-3.7x
+per page. Trigger choice analysis: lowering the trigger below 0.8 re-misses
+the tabel defect band (wrong-orientation scores 0.33-0.71 overlap the normal
+mid-score band 0.57-0.79 — no threshold separates them, confirming the
+negative result that score-only triggers cannot isolate table corruption).
+Follow-up candidates recorded: (a) cheaper probes — run rotation probes at
+reduced maxside and full recognition only for the winner; (b) document-level
+orientation coherence — skip probing once a document establishes a confident
+orientation consensus, with per-page verification; (c) probe-count reduction
+(90deg-first staged probing). Policy remains flag-gated experimental;
+production default unchanged (trigger 0.28, raw-score margin).
+
+
 ## 2026-12-04 — orientation-probing defect on production rotated tables (measured)
 
 Real-world evidence (user document: 52pp scanned timesheets, uniformly rotated
