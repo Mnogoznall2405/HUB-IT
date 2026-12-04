@@ -92,6 +92,190 @@ public sealed class OpenCodeEgressPolicyTests
         Assert.Equal("second-credential", second.Permit!.InjectedHeaders["authorization"]);
     }
 
+    [Fact]
+    public async Task PublicWebGetRemainsDeniedUnlessExplicitlyEnabled()
+    {
+        var policy = new ExactUriEgressPolicy([]);
+        var decision = await policy.EvaluateAsync(new OpenCodeEgressRequestMetadata(
+            "GET",
+            new Uri("https://learn.microsoft.com/dotnet/"),
+            [new KeyValuePair<string, string>("accept", "text/html")]));
+
+        Assert.False(decision.IsAllowed);
+        Assert.Equal("uri-not-allowed", decision.DenyCode);
+    }
+
+    [Fact]
+    public async Task EnabledPublicWebGetAllowsOrdinaryHttpsPageWithBoundedPermit()
+    {
+        var policy = new ExactUriEgressPolicy([], allowPublicWebGet: true);
+        var decision = await policy.EvaluateAsync(new OpenCodeEgressRequestMetadata(
+            "GET",
+            new Uri("https://learn.microsoft.com/dotnet/?view=net-8.0"),
+            [
+                new KeyValuePair<string, string>("accept", "text/html"),
+                new KeyValuePair<string, string>("accept-language", "en-US,en;q=0.9"),
+                new KeyValuePair<string, string>("user-agent", "OpenCode-User/1.0"),
+            ]));
+
+        Assert.True(decision.IsAllowed);
+        Assert.NotNull(decision.Permit);
+        Assert.Equal(0, decision.Permit.MaxRequestBodyBytes);
+        Assert.Equal(1024 * 1024, decision.Permit.MaxResponseBodyBytes);
+        Assert.Equal(TimeSpan.FromSeconds(30), decision.Permit.TotalTimeout);
+        Assert.Equal(OpenCodeEgressNetworkScope.PublicInternetOnly, decision.Permit.NetworkScope);
+        Assert.Empty(decision.Permit.InjectedHeaders);
+    }
+
+    [Theory]
+    [InlineData("POST", "https://example.com/docs", "web-method-not-allowed")]
+    [InlineData("GET", "http://example.com/docs", "web-origin-not-allowed")]
+    [InlineData("GET", "https://example.com:444/docs", "web-origin-not-allowed")]
+    [InlineData("GET", "https://8.8.8.8/docs", "web-host-ip-literal")]
+    [InlineData("GET", "https://localhost/docs", "web-host-internal")]
+    [InlineData("GET", "https://printer.corp/docs", "web-host-internal")]
+    [InlineData("GET", "https://nas.internal/docs", "web-host-internal")]
+    public async Task EnabledPublicWebGetRejectsUnsafeOrigins(string method, string url, string expectedCode)
+    {
+        var policy = new ExactUriEgressPolicy([], allowPublicWebGet: true);
+        var decision = await policy.EvaluateAsync(new OpenCodeEgressRequestMetadata(
+            method,
+            new Uri(url),
+            [new KeyValuePair<string, string>("accept", "text/html")]));
+
+        Assert.False(decision.IsAllowed);
+        Assert.Equal(expectedCode, decision.DenyCode);
+    }
+
+    [Theory]
+    [InlineData("authorization")]
+    [InlineData("cookie")]
+    [InlineData("x-api-key")]
+    [InlineData("referer")]
+    public async Task EnabledPublicWebGetRejectsCredentialsAndNonAllowlistedHeaders(string header)
+    {
+        var policy = new ExactUriEgressPolicy([], allowPublicWebGet: true);
+        var decision = await policy.EvaluateAsync(new OpenCodeEgressRequestMetadata(
+            "GET",
+            new Uri("https://example.com/docs"),
+            [new KeyValuePair<string, string>(header, "value")]));
+
+        Assert.False(decision.IsAllowed);
+        Assert.Equal("header-not-allowed", decision.DenyCode);
+    }
+
+    [Theory]
+    [InlineData("https://example.com/search?api_key=secret")]
+    [InlineData("https://example.com/search?token=secret")]
+    [InlineData("https://example.com/search?password=secret")]
+    [InlineData("https://example.com/search?q=sk-testsecret")]
+    [InlineData("https://example.com/search?q=eyJabc.def.ghi")]
+    public async Task EnabledPublicWebGetRejectsSecretLikeQueryMaterial(string url)
+    {
+        var policy = new ExactUriEgressPolicy([], allowPublicWebGet: true);
+        var decision = await policy.EvaluateAsync(new OpenCodeEgressRequestMetadata(
+            "GET",
+            new Uri(url),
+            [new KeyValuePair<string, string>("accept", "text/html")]));
+
+        Assert.False(decision.IsAllowed);
+        Assert.Equal("web-sensitive-query", decision.DenyCode);
+    }
+
+    [Fact]
+    public async Task EnabledPublicWebGetUsesAdditionalCorporateSuffixes()
+    {
+        var policy = new ExactUriEgressPolicy(
+            [],
+            allowPublicWebGet: true,
+            blockedWebHostSuffixes: [".example-corp.test"]);
+        var decision = await policy.EvaluateAsync(new OpenCodeEgressRequestMetadata(
+            "GET",
+            new Uri("https://portal.example-corp.test/docs"),
+            [new KeyValuePair<string, string>("accept", "text/html")]));
+
+        Assert.False(decision.IsAllowed);
+        Assert.Equal("web-host-internal", decision.DenyCode);
+
+        var builtinDecision = await policy.EvaluateAsync(new OpenCodeEgressRequestMetadata(
+            "GET",
+            new Uri("https://printer.corp/docs"),
+            [new KeyValuePair<string, string>("accept", "text/html")]));
+        Assert.False(builtinDecision.IsAllowed);
+        Assert.Equal("web-host-internal", builtinDecision.DenyCode);
+    }
+
+    [Fact]
+    public async Task PublicWebGetRateLimitIsPerUserAndDoesNotConsumeNonWebEgress()
+    {
+        var userId = 900_000L + Random.Shared.Next(1, 50_000);
+        var policy = new OpenCodeWebfetchRateLimitPolicy(
+            new ExactUriEgressPolicy([], allowPublicWebGet: true),
+            userId,
+            perUserHourlyLimit: 2);
+
+        for (var index = 0; index < 3; index++)
+        {
+            var evaluated = await policy.EvaluateAsync(new OpenCodeEgressRequestMetadata(
+                "GET",
+                new Uri($"https://example.com/{index}"),
+                [new KeyValuePair<string, string>("accept", "text/html")]));
+            Assert.True(evaluated.IsAllowed);
+        }
+
+        for (var index = 0; index < 2; index++)
+        {
+            var request = new OpenCodeEgressRequestMetadata(
+                "GET",
+                new Uri($"https://example.com/{index}"),
+                [new KeyValuePair<string, string>("accept", "text/html")]);
+            var allowed = await policy.AuthorizeExecutionAsync(request, await policy.EvaluateAsync(request), CancellationToken.None);
+            Assert.True(allowed.IsAllowed);
+        }
+
+        var overLimitRequest = new OpenCodeEgressRequestMetadata(
+            "GET",
+            new Uri("https://example.com/over-limit"),
+            [new KeyValuePair<string, string>("accept", "text/html")]);
+        var denied = await policy.AuthorizeExecutionAsync(
+            overLimitRequest,
+            await policy.EvaluateAsync(overLimitRequest),
+            CancellationToken.None);
+        Assert.False(denied.IsAllowed);
+        Assert.Equal("web-rate-limit", denied.DenyCode);
+
+        var nonWeb = await policy.EvaluateAsync(new OpenCodeEgressRequestMetadata(
+            "POST",
+            new Uri("https://example.com/not-public-get"),
+            []));
+        Assert.False(nonWeb.IsAllowed);
+        Assert.NotEqual("web-rate-limit", nonWeb.DenyCode);
+    }
+
+    [Fact]
+    public async Task PublicWebGetIsDeniedBeforeQuotaWhenServerAuthorizationIsUnavailable()
+    {
+        var userId = 950_000L + Random.Shared.Next(1, 20_000);
+        var policy = new OpenCodeWebfetchRateLimitPolicy(
+            new ExactUriEgressPolicy([], allowPublicWebGet: true),
+            userId,
+            perUserHourlyLimit: 1,
+            _ => Task.FromResult(false));
+
+        for (var index = 0; index < 2; index++)
+        {
+            var request = new OpenCodeEgressRequestMetadata(
+                "GET",
+                new Uri("https://example.com/document"),
+                [new KeyValuePair<string, string>("accept", "text/html")]);
+            var evaluated = await policy.EvaluateAsync(request);
+            Assert.True(evaluated.IsAllowed);
+            var decision = await policy.AuthorizeExecutionAsync(request, evaluated, CancellationToken.None);
+            Assert.False(decision.IsAllowed);
+            Assert.Equal("web-permission-unavailable", decision.DenyCode);
+        }
+    }
+
     private static OpenCodeEgressRule Rule()
     {
         return new OpenCodeEgressRule

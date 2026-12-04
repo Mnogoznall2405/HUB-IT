@@ -3,6 +3,7 @@ import { fireEvent, render, screen } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 
 import { AdminLoginAllowlistSettingsCard } from './Settings';
+import { AssistantWebSettingsCard } from './account/admin/AssistantWebSettingsCard';
 
 
 describe('AdminLoginAllowlistSettingsCard', () => {
@@ -51,5 +52,52 @@ describe('AdminLoginAllowlistSettingsCard', () => {
 
     expect(onSave).not.toHaveBeenCalled();
     expect(screen.getByText(/IP-адрес/i)).toBeInTheDocument();
+  });
+});
+
+describe('AssistantWebSettingsCard', () => {
+  it('saves normalized assistant web settings without exposing provider secrets', () => {
+    const onSave = vi.fn();
+
+    render(
+      <AssistantWebSettingsCard
+        appSettings={{
+          assistant_web: {
+            enabled: false,
+            webfetch_enabled: false,
+            audit_enabled: true,
+            provider: 'exa',
+            timeout_seconds: 25,
+            max_response_bytes: 256 * 1024,
+            per_user_hourly_limit: 30,
+            blocked_host_suffixes: [],
+          },
+        }}
+        loading={false}
+        saving={false}
+        onSave={onSave}
+      />,
+    );
+
+    fireEvent.click(screen.getByLabelText('Веб-поиск'));
+    fireEvent.click(screen.getByLabelText('Чтение страниц'));
+    fireEvent.change(screen.getByLabelText(/Дополнительно блокируемые доменные суффиксы/i), {
+      target: { value: 'example.corp\nexample.corp\n.internal.example\n' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /Сохранить веб-инструменты/i }));
+
+    expect(onSave).toHaveBeenCalledWith({
+      assistant_web: expect.objectContaining({
+        enabled: true,
+        webfetch_enabled: true,
+        audit_enabled: true,
+        provider: 'exa',
+        timeout_seconds: 25,
+        max_response_bytes: 256 * 1024,
+        per_user_hourly_limit: 30,
+        blocked_host_suffixes: ['example.corp', 'internal.example'],
+      }),
+    });
+    expect(screen.queryByDisplayValue(/api[_-]?key/i)).not.toBeInTheDocument();
   });
 });

@@ -1,0 +1,176 @@
+diff --git a/packages/core/src/tool/plugin/websearch.ts b/packages/core/src/tool/plugin/websearch.ts
+--- a/packages/core/src/tool/plugin/websearch.ts
++++ b/packages/core/src/tool/plugin/websearch.ts
+@@ -53,10 +53,12 @@
+           output: Output,
+           execute: (input, context) =>
+             Effect.gen(function* () {
++              const approvalID = Permission.ID.create()
+               yield* permission.assert({
++                id: approvalID,
+                 action: name,
+                 resources: [input.query],
+-                save: ["*"],
++                save: [],
+                 metadata: input,
+                 ...Permission.invocation(context),
+               })
+@@ -68,7 +70,9 @@
+                     onProvider: (provider) => context.progress({ provider: provider.id }),
+                   },
+                 )
+-              const result = yield* search().pipe(
++              const approvedSearch = (providerID?: WebSearch.ID) =>
++                search(providerID).pipe(Effect.provideService(WebSearchMcp.HubApproval, approvalID))
++              const result = yield* approvedSearch().pipe(
+                 Effect.catchTag("WebSearch.ProviderRequired", () => {
+                   return providerSelectionLock
+                     .withPermit(
+@@ -147,7 +151,7 @@
+                         duration: "1 minute",
+                         orElse: () => Effect.fail(new Error("Web search cancelled")),
+                       }),
+-                      Effect.flatMap(search),
++                      Effect.flatMap(approvedSearch),
+                     )
+                 }),
+               )
+diff --git a/packages/core/src/plugin/websearch/mcp.ts b/packages/core/src/plugin/websearch/mcp.ts
+--- a/packages/core/src/plugin/websearch/mcp.ts
++++ b/packages/core/src/plugin/websearch/mcp.ts
+@@ -1,9 +1,13 @@
+ export * as WebSearchMcp from "./mcp.js"
+ 
+ import { isRecord } from "@opencode/util/record"
+-import { Duration, Effect, Option, Schema } from "effect"
++import { Context, Duration, Effect, Option, Schema } from "effect"
+ import { HttpClient, HttpClientRequest } from "effect/http"
+ import { collectBoundedResponseBody } from "../../tool/http-body.js"
++
++export class HubApproval extends Context.Reference<HubApproval, string | undefined>("@hub/WebSearchApproval", {
++  defaultValue: () => undefined,
++}) {}
+ 
+ export const MAX_RESPONSE_BYTES = 256 * 1024
+ 
+diff --git a/packages/core/src/plugin/websearch/exa.ts b/packages/core/src/plugin/websearch/exa.ts
+--- a/packages/core/src/plugin/websearch/exa.ts
++++ b/packages/core/src/plugin/websearch/exa.ts
+@@ -35,12 +35,14 @@
+         Effect.gen(function* () {
+           const url = new URL(endpoint)
+           if (credential?.type === "key") url.searchParams.set("exaApiKey", credential.key)
++          const approval = yield* WebSearchMcp.HubApproval
+           const result = yield* WebSearchMcp.call(
+             http,
+             url.toString(),
+             "web_search_exa",
+             { input: McpInput, output: McpOutput },
+             { query: input.query, numResults: 8 },
++            approval && process.env.HUB_EXA_MCP_ENDPOINT ? { "x-hub-web-permission": approval } : {},
+           )
+           const content = result?.content.find((item) => item.text)
+           return content ? parseResults(content.text) : []
+diff --git a/packages/core/src/tool/plugin/webfetch.ts b/packages/core/src/tool/plugin/webfetch.ts
+--- a/packages/core/src/tool/plugin/webfetch.ts
++++ b/packages/core/src/tool/plugin/webfetch.ts
+@@ -63,11 +63,11 @@
+   return response.status === 403 && response.headers["cf-mitigated"] === "challenge"
+ }
+ 
+-const request = (url: string, format: Format, userAgent = openCodeUserAgent) =>
+-  HttpClientRequest.get(url).pipe(HttpClientRequest.setHeaders(headers(format, userAgent)))
++const request = (url: string, format: Format, userAgent: string, approval: string) =>
++  HttpClientRequest.get(url).pipe(HttpClientRequest.setHeaders({ ...headers(format, userAgent), "x-hub-web-permission": approval }))
+ 
+ const assertHttpUrl = (url: URL) => {
+-  if (url.protocol !== "http:" && url.protocol !== "https:") throw new Error("URL must use http:// or https://")
++  if (url.protocol !== "https:" || url.port) throw new Error("URL must use HTTPS on port 443")
+   // Rules match the URL, so `https://user@evil.com` would slip past a rule for `https://evil.com/*`.
+   if (url.username || url.password) throw new Error("URL must not include credentials")
+ }
+@@ -78,13 +78,14 @@
+ // Follows redirects here instead of in fetch so each new URL is checked against the permission rules first.
+ const execute = (
+   http: HttpClient.HttpClient,
+-  check: (url: string) => Effect.Effect<void, Error>,
++  check: (url: string) => Effect.Effect<string, Error>,
+   url: string,
+   format: Format,
++  approval: string,
+   userAgent = openCodeUserAgent,
+   redirects = 0,
+ ): Effect.Effect<HttpClientResponse.HttpClientResponse, Error> =>
+-  http.execute(request(url, format, userAgent)).pipe(
++  http.execute(request(url, format, userAgent, approval)).pipe(
+     Effect.provideService(FetchHttpClient.RequestInit, { redirect: "manual" }),
+     Effect.flatMap((response) => {
+       const location = response.headers.location
+@@ -100,8 +101,8 @@
+           },
+           catch: (error) => (error instanceof Error ? error : new Error(String(error))),
+         })
+-        yield* check(next)
+-        return yield* execute(http, check, next, format, userAgent, redirects + 1)
++        const nextApproval = yield* check(next)
++        return yield* execute(http, check, next, format, nextApproval, userAgent, redirects + 1)
+       })
+     }),
+   )
+@@ -139,32 +140,36 @@
+           output: Output,
+           execute: (input, context) =>
+             Effect.gen(function* () {
+-              // Rules match the URL as written. The fragment is never sent, and would keep a rule for the exact
+-              // URL from matching.
+-              const url = input.url.split("#")[0]
+-              yield* Effect.try({
+-                try: () => assertHttpUrl(new URL(url)),
++              // Display exactly the canonical URL sent to the host broker.
++              const url = yield* Effect.try({
++                try: () => {
++                  const parsed = new URL(input.url)
++                  assertHttpUrl(parsed)
++                  parsed.hash = ""
++                  return parsed.href
++                },
+                 catch: (error) => error,
+               })
+ 
+-              yield* permission.assert({
+-                action: name,
+-                resources: [url],
+-                save: Permission.site(url),
+-                metadata: input,
+-                ...Permission.invocation(context),
++              const check = Effect.fnUntraced(function* (next: string) {
++                const approval = Permission.ID.create()
++                yield* permission.assert({
++                  id: approval,
++                  action: name,
++                  resources: [next],
++                  save: [],
++                  metadata: { ...input, url: next },
++                  ...Permission.invocation(context),
++                })
++                return approval
+               })
+ 
++              const approval = yield* check(url)
+               const { body, contentType } = yield* Effect.gen(function* () {
+-                const check = (next: string) =>
+-                  permission.assertNotDenied({
+-                    action: name,
+-                    resources: [next],
+-                    metadata: { ...input, url: next },
+-                    ...Permission.invocation(context),
+-                  })
+-                const response = yield* execute(http, check, url, input.format).pipe(
+-                  Effect.catchIf(isCloudflareChallenge, () => execute(http, check, url, input.format, "opencode")),
++                const response = yield* execute(http, check, url, input.format, approval).pipe(
++                  Effect.catchIf(isCloudflareChallenge, () =>
++                    check(url).pipe(Effect.flatMap((retry) => execute(http, check, url, input.format, retry, "opencode"))),
++                  ),
+                 )
+                 const contentType = response.headers["content-type"] || ""
+                 const mime = mimeFrom(contentType)

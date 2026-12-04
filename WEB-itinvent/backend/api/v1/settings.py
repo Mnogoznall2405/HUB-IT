@@ -76,10 +76,22 @@ class AppSettingsControllerUser(BaseModel):
     role: str
 
 
+class AssistantWebSettings(BaseModel):
+    enabled: bool = False
+    webfetch_enabled: bool = False
+    audit_enabled: bool = True
+    provider: Literal["exa"] = "exa"
+    timeout_seconds: int = Field(default=25, ge=5, le=60)
+    max_response_bytes: int = Field(default=256 * 1024, ge=64 * 1024, le=1024 * 1024)
+    per_user_hourly_limit: int = Field(default=30, ge=1, le=500)
+    blocked_host_suffixes: list[str] = Field(default_factory=list, max_length=100)
+
+
 class AppSettingsResponse(BaseModel):
     transfer_act_reminder_controller_username: Optional[str] = None
     admin_login_allowed_ips: list[str] = Field(default_factory=list)
     support_chat_username: Optional[str] = None
+    assistant_web: AssistantWebSettings = Field(default_factory=AssistantWebSettings)
     available_controllers: list[AppSettingsControllerUser] = Field(default_factory=list)
     resolved_controller: Optional[AppSettingsControllerUser] = None
     resolved_controller_source: Literal["configured", "fallback", "none"] = "none"
@@ -91,6 +103,7 @@ class AppSettingsPatchRequest(BaseModel):
     transfer_act_reminder_controller_username: Optional[str] = None
     admin_login_allowed_ips: Optional[list[str]] = None
     support_chat_username: Optional[str] = None
+    assistant_web: Optional[AssistantWebSettings] = None
 
 
 class NotificationPushConfigResponse(BaseModel):

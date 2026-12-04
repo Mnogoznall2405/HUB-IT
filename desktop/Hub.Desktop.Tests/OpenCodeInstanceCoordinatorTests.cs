@@ -1,3 +1,4 @@
+using System.Text.Json;
 using System.Threading.Channels;
 using Hub.AgentIsolation;
 using Hub.Desktop.Interop;
@@ -183,6 +184,55 @@ public sealed class OpenCodeInstanceCoordinatorTests
         Assert.Equal(0, host.CloseCalls);
     }
 
+    [Fact]
+    public async Task NativePermissionCardRecoversFromTheStockSessionListWithoutAnAskedEvent()
+    {
+        const string sessionId = "ses_0123456789abcdefghijklmnop";
+        const string permissionId = "per_0123456789abcdefghijklmnop";
+        const string target = "https://docs.example.test/reference";
+        var host = new FakeBrokerHost();
+        var received = Channel.CreateUnbounded<JsonElement>();
+        using var coordinator = new OpenCodeInstanceCoordinator(host, new OpenCodeApiPolicyOptions(), json =>
+        {
+            using var message = JsonDocument.Parse(json);
+            Assert.True(received.Writer.TryWrite(message.RootElement.Clone()));
+        });
+
+        await coordinator.DispatchAsync(Open(InstanceA));
+        var read = Api(InstanceA, "permission-list");
+        await coordinator.DispatchAsync(read with
+        {
+            OpenCodeApi = read.OpenCodeApi! with { Path = $"/api/session/{sessionId}/permission" },
+        });
+
+        var stream = Assert.Single(host.StartedStreams);
+        stream.Complete(JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            data = new[] { Request(permissionId, sessionId, "webfetch"), Request("per_1123456789abcdefghijklmnop", sessionId, "shell"),
+                Request("per_2123456789abcdefghijklmnop", "ses_1123456789abcdefghijklmnop", "webfetch") },
+        }));
+
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var cards = new List<JsonElement>();
+        while (true)
+        {
+            var message = await received.Reader.ReadAsync(timeout.Token);
+            var type = message.GetProperty("type").GetString();
+            if (type == "opencode.webPermission")
+                cards.Add(message);
+            if (type == "opencode.responseEnd" && message.GetProperty("requestId").GetString() == "permission-list")
+                break;
+        }
+        var card = Assert.Single(cards);
+        Assert.Equal(InstanceA, card.GetProperty("instanceId").GetString());
+        Assert.Equal(sessionId, card.GetProperty("sessionId").GetString());
+        Assert.Equal(permissionId, card.GetProperty("permissionRequestId").GetString());
+        Assert.Equal(target, card.GetProperty("target").GetString());
+
+        static object Request(string id, string sessionID, string action) =>
+            new { id, sessionID, action, resources = new[] { target }, source = new { type = "tool" } };
+    }
+
     private static OpenCodeInstanceCoordinator CreateCoordinator(FakeBrokerHost host, List<string> posts) =>
         new(host, new OpenCodeApiPolicyOptions(), posts.Add);
 
@@ -336,27 +386,35 @@ public sealed class OpenCodeInstanceCoordinatorTests
     {
         private readonly TaskCompletionSource<OpenCodeApiResponseMetadata> _responseStart = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private readonly TaskCompletionSource _completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly Channel<byte[]> _body = Channel.CreateUnbounded<byte[]>();
 
         public ControlledStream(string instanceId)
         {
             InstanceId = instanceId;
-            var body = Channel.CreateUnbounded<byte[]>();
             Stream = new OpenCodeApiStream(
                 1,
                 _responseStart.Task,
-                body.Reader,
+                _body.Reader,
                 _completion.Task,
                 () =>
                 {
                     CancelCount++;
                     _responseStart.TrySetCanceled();
                     _completion.TrySetCanceled();
-                    body.Writer.TryComplete();
+                    _body.Writer.TryComplete();
                 });
         }
 
         public string InstanceId { get; }
         public OpenCodeApiStream Stream { get; }
         public int CancelCount { get; private set; }
+
+        public void Complete(byte[] data)
+        {
+            _responseStart.SetResult(new(200, "OK", []));
+            Assert.True(_body.Writer.TryWrite(data));
+            _body.Writer.Complete();
+            _completion.SetResult();
+        }
     }
 }

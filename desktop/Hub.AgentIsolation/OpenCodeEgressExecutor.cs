@@ -9,6 +9,16 @@ internal sealed record OpenCodeEgressExecutionRequest(
     OpenCodeEgressPermit Permit,
     byte[]? Body);
 
+public sealed record OpenCodeEgressAuditEvent(
+    string Method,
+    Uri Url,
+    int? StatusCode,
+    long ResponseBytes,
+    string Outcome,
+    string? ErrorCode);
+
+public delegate Task OpenCodeEgressAuditCallback(OpenCodeEgressAuditEvent auditEvent, CancellationToken cancellationToken);
+
 /// <summary>
 /// Executes one policy-permitted egress request and writes its terminal frames through the bounded pipe pump.
 /// Network credentials come only from the host permit; sandbox-supplied credential and hop-by-hop headers are not forwarded.
@@ -55,8 +65,13 @@ internal sealed class OpenCodeEgressExecutor
     private readonly HttpMessageHandler _handler;
     private readonly PipeFrameWritePump _writePump;
     private readonly bool _disposeHandler;
+    private readonly OpenCodeEgressAuditCallback? _auditCallback;
 
-    public OpenCodeEgressExecutor(HttpMessageHandler handler, PipeFrameWritePump writePump, bool disposeHandler = false)
+    public OpenCodeEgressExecutor(
+        HttpMessageHandler handler,
+        PipeFrameWritePump writePump,
+        bool disposeHandler = false,
+        OpenCodeEgressAuditCallback? auditCallback = null)
     {
         ArgumentNullException.ThrowIfNull(handler);
         if (handler is not IOpenCodeControlledEgressTransport)
@@ -67,6 +82,7 @@ internal sealed class OpenCodeEgressExecutor
         _handler = handler;
         _writePump = writePump ?? throw new ArgumentNullException(nameof(writePump));
         _disposeHandler = disposeHandler;
+        _auditCallback = auditCallback;
     }
 
     public async Task ExecuteAsync(
@@ -77,6 +93,8 @@ internal sealed class OpenCodeEgressExecutor
     {
         ArgumentNullException.ThrowIfNull(execution);
         var terminalWritten = false;
+        int? statusCode = null;
+        var responseBytes = 0L;
         try
         {
             if (execution.Body is not null && execution.Body.LongLength > execution.Permit.MaxRequestBodyBytes)
@@ -93,6 +111,7 @@ internal sealed class OpenCodeEgressExecutor
                 Timeout = Timeout.InfiniteTimeSpan,
             };
             using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, linked.Token).ConfigureAwait(false);
+            statusCode = (int)response.StatusCode;
             await WriteFrame(streamId, PipeFrameType.EgressResponseStart, linked.Token, JsonPayload(new
             {
                 status = (int)response.StatusCode,
@@ -114,6 +133,7 @@ internal sealed class OpenCodeEgressExecutor
                     }
 
                     total += read;
+                    responseBytes = total;
                     if (total > execution.Permit.MaxResponseBodyBytes)
                     {
                         throw new OpenCodeEgressExecutionException("response-too-large", "The egress response body exceeds the policy limit.");
@@ -125,9 +145,11 @@ internal sealed class OpenCodeEgressExecutor
 
             await WriteFrame(streamId, PipeFrameType.EgressResponseEnd, linked.Token, ReadOnlyMemory<byte>.Empty).ConfigureAwait(false);
             terminalWritten = true;
+            await ReportAuditAsync(execution, statusCode, responseBytes, "ok", null, cancellationToken).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
+            await ReportAuditAsync(execution, statusCode, responseBytes, "cancelled", null, CancellationToken.None).ConfigureAwait(false);
             if (onCancellation is not null)
             {
                 await onCancellation().ConfigureAwait(false);
@@ -140,8 +162,40 @@ internal sealed class OpenCodeEgressExecutor
                 var (code, message) = exception is OpenCodeEgressExecutionException controlled
                     ? (controlled.Code, controlled.Message)
                     : TransportError(exception);
+                var outcome = code == "response-too-large" ? "response_too_large" : "error";
+                await ReportAuditAsync(execution, statusCode, responseBytes, outcome, code, cancellationToken).ConfigureAwait(false);
                 await TryWriteError(streamId, code, message, cancellationToken).ConfigureAwait(false);
             }
+        }
+    }
+
+    private async Task ReportAuditAsync(
+        OpenCodeEgressExecutionRequest execution,
+        int? statusCode,
+        long responseBytes,
+        string outcome,
+        string? errorCode,
+        CancellationToken cancellationToken)
+    {
+        if (_auditCallback is null || execution.Permit.NetworkScope != OpenCodeEgressNetworkScope.PublicInternetOnly)
+        {
+            return;
+        }
+
+        try
+        {
+            await _auditCallback(
+                new OpenCodeEgressAuditEvent(
+                    execution.Metadata.Method,
+                    execution.Metadata.Url,
+                    statusCode,
+                    responseBytes,
+                    outcome,
+                    errorCode),
+                cancellationToken).ConfigureAwait(false);
+        }
+        catch
+        {
         }
     }
 

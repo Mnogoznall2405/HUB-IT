@@ -6,6 +6,8 @@ using System.Security.Principal;
 using System.Text;
 using System.Text.Json;
 using Hub.AgentIsolation;
+using Hub.Desktop.Interop;
+using Hub.Desktop.OpenCode;
 using Xunit;
 
 namespace Hub.Desktop.Tests;
@@ -13,6 +15,41 @@ namespace Hub.Desktop.Tests;
 [Collection("OpenCodeRealShim")]
 public sealed partial class OpenCodePipeBrokerProcessTests
 {
+    [Fact]
+    public async Task RealShimAcceptsCentrallyEnabledStockWebToolsConfiguration()
+    {
+        if (!string.Equals(Environment.GetEnvironmentVariable("HUB_RUN_OPENCODE_SHIM_TESTS"), "1", StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        var runtime = OpenCodeAssistantRuntimeFactory.Create(
+            new Uri("https://hub.corp.example"),
+            new OpenCodeAssistantGrantEvidence(
+                "hubag1.claims.signature",
+                "2099-01-01T00:00:00Z",
+                "auto",
+                ["auto"]),
+            new OpenCodeAssistantWebProfile(
+                Enabled: true,
+                WebsearchEnabled: true,
+                WebfetchEnabled: true,
+                AuditEnabled: true,
+                Provider: "exa",
+                SearchConfigured: true,
+                TimeoutSeconds: 25,
+                MaxResponseBytes: 256 * 1024,
+                PerUserHourlyLimit: 30,
+                BlockedHostSuffixes: []));
+        using var harness = StartIsolatedShimHarness(OpenCodeShimTestArtifacts.Resolve());
+        using var handler = new OpenCodeEgressHttpMessageHandler();
+        await using var broker = harness.CreateBroker(runtime.EgressPolicy, handler, runtime.ConfigJson, "HUB_EXA_MCP_ENDPOINT");
+
+        await broker.StartAsync().WaitAsync(TimeSpan.FromSeconds(15));
+        await broker.ShutdownAsync().WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.True(await harness.Process.WaitForExitAsync(TimeSpan.FromSeconds(5)), harness.Pipes.GetErrorOutput());
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -482,6 +519,303 @@ public sealed partial class OpenCodePipeBrokerProcessTests
     }
 
     [Fact]
+    public Task RealOpenCodeExecutesStockWebsearchThroughHubProxyInsideStandardAppContainer() =>
+        ExerciseStockWebToolAsync("websearch", "once");
+
+    [Theory]
+    [InlineData("once")]
+    [InlineData("reject")]
+    [InlineData("cancel")]
+    [InlineData("redirect")]
+    public Task RealOpenCodeExecutesStockWebfetchInsideStandardAppContainer(string decision) =>
+        ExerciseStockWebToolAsync("webfetch", decision);
+
+    private static async Task ExerciseStockWebToolAsync(string tool, string decision)
+    {
+        if (!string.Equals(Environment.GetEnvironmentVariable("HUB_RUN_OPENCODE_SHIM_TESTS"), "1", StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        const string query = "latest .NET documentation";
+        const string sourceUrl = "https://learn.microsoft.com/dotnet/";
+        const string redirectUrl = "https://learn.microsoft.com/dotnet/welcome";
+        var redirect = decision == "redirect";
+        var allow = decision is "once" or "redirect";
+        var fetch = tool == "webfetch";
+        var toolArguments = fetch ? JsonSerializer.Serialize(new { url = sourceUrl, format = "text" })
+            : JsonSerializer.Serialize(new { query });
+        static string SseEvent(object value) => "data: " + JsonSerializer.Serialize(value) + "\n\n";
+        var toolCallSse = SseEvent(new
+        {
+            id = "chatcmpl-tool",
+            choices = new[]
+            {
+                new
+                {
+                    index = 0,
+                    delta = new
+                    {
+                        tool_calls = new[]
+                        {
+                            new
+                            {
+                                index = 0,
+                                id = "call_websearch",
+                                function = new { name = tool, arguments = toolArguments },
+                            },
+                        },
+                    },
+                    finish_reason = (string?)null,
+                },
+            },
+            usage = (object?)null,
+        }) + SseEvent(new
+        {
+            id = "chatcmpl-tool",
+            choices = new[]
+            {
+                new
+                {
+                    index = 0,
+                    delta = new { },
+                    finish_reason = "tool_calls",
+                },
+            },
+            usage = new { prompt_tokens = 1, completion_tokens = 2, total_tokens = 3 },
+        }) + "data: [DONE]\n\n";
+        var finalSse = SseEvent(new
+        {
+            id = "chatcmpl-final",
+            choices = new[]
+            {
+                new
+                {
+                    index = 0,
+                    delta = new { content = "mock-websearch-complete" },
+                    finish_reason = (string?)null,
+                },
+            },
+            usage = (object?)null,
+        }) + SseEvent(new
+        {
+            id = "chatcmpl-final",
+            choices = new[]
+            {
+                new
+                {
+                    index = 0,
+                    delta = new { },
+                    finish_reason = "stop",
+                },
+            },
+            usage = new { prompt_tokens = 1, completion_tokens = 2, total_tokens = 3 },
+        }) + "data: [DONE]\n\n";
+        var mcpResponse = JsonSerializer.Serialize(new
+        {
+            jsonrpc = "2.0",
+            id = 1,
+            result = new
+            {
+                content = new[]
+                {
+                    new
+                    {
+                        type = "text",
+                        text = "URL: " + sourceUrl + "\nTitle: .NET documentation\nPublished: 2025-01-01\nText:\nOfficial .NET documentation",
+                    },
+                },
+            },
+        });
+
+        using var server = new MockOpenAiServer();
+        var toolCallIssued = 0;
+        server.Responder = request =>
+        {
+            if (request.Path.EndsWith("/v1/chat/completions", StringComparison.Ordinal))
+            {
+                var isResearchTurn = request.Body.Contains("\\\"research\\\"", StringComparison.Ordinal)
+                    || request.Body.Contains("\"research\"", StringComparison.Ordinal);
+                var responseBody = isResearchTurn && Interlocked.CompareExchange(ref toolCallIssued, 1, 0) == 0
+                    ? toolCallSse
+                    : finalSse;
+                return new MockOpenAiServer.MockHttpResponse("text/event-stream", responseBody);
+            }
+
+            if (request.Path.Equals("/api/v1/assistant/websearch/exa/mcp", StringComparison.Ordinal))
+            {
+                return new MockOpenAiServer.MockHttpResponse("application/json", mcpResponse);
+            }
+
+            return new MockOpenAiServer.MockHttpResponse("application/json", "{}");
+        };
+
+        var runtime = OpenCodeAssistantRuntimeFactory.Create(
+            new Uri($"http://127.0.0.1:{server.Port}"),
+            new OpenCodeAssistantGrantEvidence(
+                "hubag1.claims.signature",
+                "2099-01-01T00:00:00Z",
+                "auto",
+                ["auto"]),
+            new OpenCodeAssistantWebProfile(
+                Enabled: true,
+                WebsearchEnabled: !fetch,
+                WebfetchEnabled: fetch,
+                AuditEnabled: false,
+                Provider: "exa",
+                SearchConfigured: true,
+                TimeoutSeconds: 25,
+                MaxResponseBytes: 256 * 1024,
+                PerUserHourlyLimit: 30,
+                BlockedHostSuffixes: []));
+        using var harness = StartIsolatedShimHarness(
+            OpenCodeShimTestArtifacts.Resolve(),
+            configureEnvironment: environment => environment["HUB_EXA_MCP_ENDPOINT"] = runtime.WebSearchEndpoint);
+
+        try
+        {
+            using var handler = new WebfetchTestHandler(sourceUrl, redirect ? redirectUrl : null);
+            await using var broker = harness.CreateWebBroker(runtime, handler);
+            await broker.StartAsync().WaitAsync(TimeSpan.FromSeconds(15));
+
+            var createBody = Encoding.UTF8.GetBytes("{}");
+            await using var createStream = await broker.StartApiRequestAsync(new OpenCodeApiRequestMetadata(
+                "POST",
+                "/api/session",
+                [new KeyValuePair<string, string>("content-type", "application/json")],
+                createBody)).AsTask().WaitAsync(TimeSpan.FromSeconds(10));
+            using var createdDocument = JsonDocument.Parse(await ReadResponseBody(createStream));
+            var sessionId = createdDocument.RootElement.GetProperty("data").GetProperty("id").GetString();
+            Assert.False(string.IsNullOrWhiteSpace(sessionId));
+
+            var promptBody = Encoding.UTF8.GetBytes("{\"text\":\"research\"}");
+            await using var promptStream = await broker.StartApiRequestAsync(new OpenCodeApiRequestMetadata(
+                "POST",
+                $"/api/session/{sessionId}/prompt",
+                [new KeyValuePair<string, string>("content-type", "application/json")],
+                promptBody)).AsTask().WaitAsync(TimeSpan.FromSeconds(10));
+            _ = await ReadResponseBody(promptStream);
+
+            var permission = await WaitForPermissionAsync();
+            Assert.Equal(fetch ? sourceUrl : query, permission.Target);
+            Assert.Empty(handler.Fetches);
+            Assert.DoesNotContain(server.Requests, request => request.Path == "/api/v1/assistant/websearch/exa/mcp");
+            var replyRequest = new OpenCodeApiRequestMetadata(
+                "POST",
+                $"/api/session/{sessionId}/permission/{permission.RequestId}/reply",
+                [new KeyValuePair<string, string>("content-type", "application/json")],
+                JsonSerializer.SerializeToUtf8Bytes(new { decision = decision == "reject" ? "reject" : "once" }));
+            await Assert.ThrowsAsync<ArgumentException>(() => broker.StartApiRequestAsync(replyRequest).AsTask());
+            await AssertReplyStatus(403, replyRequest with { Body = """{"decision":"always"}"""u8.ToArray() }, permission);
+            await AssertReplyStatus(403, replyRequest with { Body = """{"decision":"""u8.ToArray() }, permission);
+            await AssertReplyStatus(403, replyRequest, permission with { Action = "shell" });
+            await AssertReplyStatus(404, replyRequest, permission with { Target = fetch ? sourceUrl + "changed" : query + " changed" });
+            var foreignSession = "ses_" + new string('9', 26);
+            await AssertReplyStatus(403, replyRequest with { Path = replyRequest.Path.Replace(sessionId!, foreignSession) },
+                permission with { SessionId = foreignSession });
+            var unknownRequest = "per_" + new string('9', 26);
+            await AssertReplyStatus(404, replyRequest with { Path = replyRequest.Path.Replace(permission.RequestId, unknownRequest) },
+                permission with { RequestId = unknownRequest });
+
+            if (decision == "cancel")
+            {
+                await using var interrupt = await broker.StartApiRequestAsync(new(
+                    "POST", $"/api/session/{sessionId}/interrupt", [])).AsTask().WaitAsync(TimeSpan.FromSeconds(10));
+                Assert.Equal(200, (await interrupt.ResponseStart.WaitAsync(TimeSpan.FromSeconds(10))).Status);
+                using var stopResult = JsonDocument.Parse(await ReadResponseBody(interrupt));
+                Assert.True(stopResult.RootElement.GetProperty("interrupted").GetBoolean());
+            }
+            else
+            {
+                await AssertReplyStatus(204, replyRequest, permission);
+                await AssertReplyStatus(404, replyRequest, permission);
+            }
+            if (redirect)
+            {
+                var redirected = await WaitForPermissionAsync();
+                Assert.Equal(redirectUrl, redirected.Target);
+                Assert.NotEqual(permission.RequestId, redirected.RequestId);
+                Assert.Equal(sourceUrl, Assert.Single(handler.Fetches));
+                await AssertReplyStatus(204, replyRequest with
+                {
+                    Path = replyRequest.Path.Replace(permission.RequestId, redirected.RequestId, StringComparison.Ordinal),
+                }, redirected);
+            }
+            if (!fetch)
+            {
+                var searchDeadline = DateTime.UtcNow.AddSeconds(15);
+                while (!server.Requests.Any(request => request.Path == "/api/v1/assistant/websearch/exa/mcp") && DateTime.UtcNow < searchDeadline)
+                    await Task.Delay(100);
+
+                var searchRequest = server.Requests.FirstOrDefault(request => request.Path == "/api/v1/assistant/websearch/exa/mcp");
+                Assert.NotNull(searchRequest);
+                Assert.Contains(query, searchRequest.Body, StringComparison.Ordinal);
+                Assert.Contains("authorization: bearer hubag1.claims.signature", searchRequest.Headers, StringComparison.OrdinalIgnoreCase);
+                Assert.DoesNotContain("exaApiKey", searchRequest.Body + searchRequest.Headers, StringComparison.OrdinalIgnoreCase);
+                Assert.DoesNotContain(OpenCodeWebPermission.EgressHeader, searchRequest.Headers, StringComparison.OrdinalIgnoreCase);
+            }
+
+            await using var waitStream = await broker.StartApiRequestAsync(new OpenCodeApiRequestMetadata(
+                "POST", $"/api/experimental/session/{sessionId}/wait", [])).AsTask().WaitAsync(TimeSpan.FromSeconds(10));
+            _ = await ReadResponseBody(waitStream);
+            Assert.Equal(204, (await waitStream.ResponseStart.WaitAsync(TimeSpan.FromSeconds(10))).Status);
+
+            if (allow)
+            {
+                Assert.True(server.Requests.Count(request => request.Path.EndsWith("/v1/chat/completions", StringComparison.Ordinal)) >= 2, "The model did not receive the web tool result.");
+                Assert.Contains(server.ChatRequests, body => body.Contains("Official .NET documentation", StringComparison.Ordinal));
+                if (fetch) Assert.Equal(redirect ? new[] { sourceUrl, redirectUrl } : [sourceUrl], handler.Fetches.ToArray());
+            }
+            else
+            {
+                Assert.Empty(handler.Fetches);
+                await AssertReplyStatus(404, replyRequest, permission);
+            }
+            await using var messagesStream = await broker.StartApiRequestAsync(new OpenCodeApiRequestMetadata(
+                "GET", $"/api/session/{sessionId}/message", [])).AsTask().WaitAsync(TimeSpan.FromSeconds(10));
+            var messagesBody = Encoding.UTF8.GetString(await ReadResponseBody(messagesStream));
+            if (allow)
+                Assert.Contains("mock-websearch-complete", messagesBody, StringComparison.Ordinal);
+
+            await broker.ShutdownAsync().WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.True(await harness.Process.WaitForExitAsync(TimeSpan.FromSeconds(5)), harness.Pipes.GetErrorOutput());
+
+            async Task<OpenCodeWebPermission> WaitForPermissionAsync()
+            {
+                var deadline = DateTime.UtcNow.AddSeconds(15);
+                while (DateTime.UtcNow < deadline)
+                {
+                    await using var list = await broker.StartApiRequestAsync(new(
+                        "GET", $"/api/session/{sessionId}/permission", [])).AsTask().WaitAsync(TimeSpan.FromSeconds(10));
+                    var body = await ReadResponseBody(list);
+                    Assert.Equal(200, (await list.ResponseStart.WaitAsync(TimeSpan.FromSeconds(10))).Status);
+                    using var doc = JsonDocument.Parse(body);
+                    var entry = doc.RootElement.GetProperty("data").EnumerateArray()
+                        .Select(OpenCodeWebPermission.Read).FirstOrDefault(item => item?.Action == tool);
+                    if (entry is not null) return entry;
+                    await Task.Delay(100);
+                }
+                throw new TimeoutException($"No pending {tool} request in the stock session.");
+            }
+
+            async Task AssertReplyStatus(int status, OpenCodeApiRequestMetadata request, OpenCodeWebPermission displayed)
+            {
+                await using var stream = await broker.ReplyToWebPermissionAsync(request, displayed, CancellationToken.None)
+                    .AsTask().WaitAsync(TimeSpan.FromSeconds(10));
+                Assert.Equal(status, (await stream.ResponseStart.WaitAsync(TimeSpan.FromSeconds(10))).Status);
+            }
+        }
+        catch (Exception exception)
+        {
+            throw new InvalidOperationException($"The stock {tool} broker integration test failed ({decision}).", exception);
+        }
+        finally
+        {
+            try { if (!harness.Process.HasExited) harness.Process.Terminate(); } catch { }
+        }
+    }
+
+    [Fact]
     public async Task ShimRejectsSkillSourcesFromInitInsideAppContainer()
     {
         if (Environment.GetEnvironmentVariable("HUB_RUN_OPENCODE_SHIM_TESTS") != "1")
@@ -625,6 +959,35 @@ public sealed partial class OpenCodePipeBrokerProcessTests
         return hasProvider && hasModel;
     }
 
+    private sealed class WebfetchTestHandler(string sourceUrl, string? redirectUrl) : HttpMessageHandler, IOpenCodeControlledEgressTransport
+    {
+        private readonly HttpMessageInvoker _local = new(new OpenCodeEgressHttpMessageHandler());
+        internal System.Collections.Concurrent.ConcurrentQueue<string> Fetches { get; } = new();
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            if (request.RequestUri?.IsLoopback == true)
+                return _local.SendAsync(request, cancellationToken);
+            Assert.True(request.RequestUri?.AbsoluteUri is { } target && (target == sourceUrl || target == redirectUrl));
+            Assert.Equal(HttpMethod.Get, request.Method);
+            Assert.Null(request.Headers.Authorization);
+            Assert.False(request.Headers.Contains(OpenCodeWebPermission.EgressHeader));
+            Fetches.Enqueue(request.RequestUri!.AbsoluteUri);
+            if (redirectUrl is not null && request.RequestUri.AbsoluteUri == sourceUrl)
+                return Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.Redirect) { Headers = { Location = new Uri(redirectUrl) } });
+            return Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.OK)
+            {
+                Content = new StringContent("Official .NET documentation", Encoding.UTF8, "text/plain"),
+            });
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing) _local.Dispose();
+            base.Dispose(disposing);
+        }
+    }
+
     private static async Task<byte[]> ReadResponseBody(OpenCodeApiStream stream)
     {
         var body = new MemoryStream();
@@ -675,6 +1038,7 @@ public sealed partial class OpenCodePipeBrokerProcessTests
             automations = false,
             snapshots = false,
             plugins = Array.Empty<string>(),
+            websearch = false,
             mcp,
             model = "hub/chat",
             default_agent = "build",
@@ -726,6 +1090,8 @@ public sealed partial class OpenCodePipeBrokerProcessTests
                 new { action = "integration.connect", resource = "*", effect = "deny" },
                 new { action = "integration.use", resource = "*", effect = "deny" },
                 new { action = "integration.use", resource = "hub", effect = "allow" },
+                new { action = "integration.use", resource = "exa", effect = "deny" },
+                new { action = "websearch.use", resource = "exa", effect = "deny" },
                 new { action = "provider.use", resource = "opencode", effect = "deny" },
                 new { action = "provider.use", resource = "hub", effect = "allow" },
                 new { action = "mcp.use", resource = "docs", effect = "allow" },
@@ -789,7 +1155,16 @@ public sealed partial class OpenCodePipeBrokerProcessTests
             IOpenCodeEgressPolicy egressPolicy,
             HttpMessageHandler handler,
             string? initConfigJson,
-            params string[] additionalInitEnvironment)
+            params string[] additionalInitEnvironment) =>
+            CreateBroker(egressPolicy, handler, initConfigJson, additionalInitEnvironment, null, false);
+
+        internal OpenCodePipeBroker CreateWebBroker(OpenCodeAssistantRuntime runtime, HttpMessageHandler handler) =>
+            CreateBroker(runtime.EgressPolicy, handler, runtime.ConfigJson, ["HUB_EXA_MCP_ENDPOINT"],
+                runtime.WebSearchEndpoint is { } endpoint ? new Uri(endpoint) : null, runtime.WebProfile.WebfetchEnabled);
+
+        private OpenCodePipeBroker CreateBroker(
+            IOpenCodeEgressPolicy egressPolicy, HttpMessageHandler handler, string? initConfigJson,
+            string[] additionalInitEnvironment, Uri? webSearchEndpoint, bool enableWebfetch)
         {
             var allowlist = additionalInitEnvironment.Length == 0
                 ? BaseInitEnvironmentAllowlist
@@ -803,7 +1178,9 @@ public sealed partial class OpenCodePipeBrokerProcessTests
                 new OpenCodePipeBrokerOptions
                 {
                     InitEnvironmentAllowlist = allowlist,
-                    InitConfigJson = initConfigJson,
+                      InitConfigJson = initConfigJson,
+                      WebSearchEndpoint = webSearchEndpoint,
+                      EnableWebfetch = enableWebfetch,
                     IsolatedWorkingDirectory = WorkingDirectory,
                     ApiPolicy = new OpenCodeApiPolicyOptions
                     {
@@ -870,7 +1247,12 @@ public sealed partial class OpenCodePipeBrokerProcessTests
 
         public int Port { get; }
         public List<string> ChatRequests { get; } = [];
+        public List<MockHttpRequest> Requests { get; } = [];
+        public Func<MockHttpRequest, MockHttpResponse>? Responder { get; set; }
         public int CompletedResponseChunkWrites => Volatile.Read(ref _completedResponseChunkWrites);
+
+        public sealed record MockHttpRequest(string Method, string Path, string Headers, string Body);
+        public sealed record MockHttpResponse(string ContentType, string Body);
         public TaskCompletionSource FirstChatRequest { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource HangingRequestStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource HangingRequestDisconnected { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -953,9 +1335,24 @@ public sealed partial class OpenCodePipeBrokerProcessTests
                     }
 
                     var bodyText = Encoding.UTF8.GetString(body);
+                    var requestLine = headers.Split("\r\n", StringSplitOptions.RemoveEmptyEntries).FirstOrDefault() ?? string.Empty;
+                    var requestParts = requestLine.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+                    var mockRequest = new MockHttpRequest(
+                        requestParts.Length > 0 ? requestParts[0] : string.Empty,
+                        requestParts.Length > 1 ? requestParts[1] : string.Empty,
+                        headers,
+                        bodyText);
                     lock (_clientSync)
                     {
                         ChatRequests.Add(bodyText);
+                        Requests.Add(mockRequest);
+                    }
+
+                    if (Responder is { } responder)
+                    {
+                        var mockResponse = responder(mockRequest);
+                        await WriteResponse(stream, mockResponse.Body, mockResponse.ContentType).ConfigureAwait(false);
+                        return;
                     }
 
                     FirstChatRequest.TrySetResult();
@@ -991,9 +1388,14 @@ public sealed partial class OpenCodePipeBrokerProcessTests
             }
         }
 
-        private static async Task WriteResponse(NetworkStream stream, string body)
+        private static Task WriteResponse(NetworkStream stream, string body)
         {
-            var response = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n" + body;
+            return WriteResponse(stream, body, "text/event-stream");
+        }
+
+        private static async Task WriteResponse(NetworkStream stream, string body, string contentType)
+        {
+            var response = "HTTP/1.1 200 OK\r\nContent-Type: " + contentType + "\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n" + body;
             var bytes = Encoding.UTF8.GetBytes(response);
             await stream.WriteAsync(bytes).ConfigureAwait(false);
             await stream.FlushAsync().ConfigureAwait(false);

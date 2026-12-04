@@ -49,6 +49,9 @@ public sealed record OpenCodePipeBrokerOptions
     public string IsolatedWorkingDirectory { get; init; } = Environment.CurrentDirectory;
     public OpenCodeApiPolicyOptions ApiPolicy { get; init; } = new();
     internal Action<string, string>? ExecutionSucceeded { get; init; }
+    internal Uri? WebSearchEndpoint { get; init; }
+    internal bool EnableWebfetch { get; init; }
+    public OpenCodeEgressAuditCallback? EgressAuditCallback { get; init; }
     public TimeSpan HandshakeTimeout { get; init; } = TimeSpan.FromSeconds(5);
     public TimeSpan ControlWriteTimeout { get; init; } = TimeSpan.FromSeconds(5);
     public int MaxQueuedWriteFrames { get; init; } = 256;

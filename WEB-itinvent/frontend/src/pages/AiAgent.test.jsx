@@ -176,6 +176,46 @@ describe('HUB Assistant host', () => {
     expect(screen.queryByRole('heading', { name: 'HUB Assistant' })).not.toBeInTheDocument();
   });
 
+  it('takes web targets only from the current native instance and never replies to synthetic clicks', async () => {
+    const host = installWebViewHost();
+    const view = renderPage();
+    const frame = screen.getByTitle('HUB Assistant');
+    const instanceId = frameUrl(frame).searchParams.get('hubBridgeToken');
+    const native = (data) => act(() => host.listeners.forEach((handler) => handler({ data })));
+    const fromFrame = (data) => act(() => window.dispatchEvent(new MessageEvent('message', { source: frame.contentWindow, data })));
+    fromFrame({ version: 1, type: 'opencode.hello', token: instanceId, transport: 'bridge' });
+    await flushAssistantGrant();
+    const [open] = host.postMessage.mock.calls.map(([message]) => message).filter((message) => message.type === 'opencode.open');
+    native({ version: 1, type: 'opencode.openResult', requestId: open.requestId, status: 'bound', workingDirectory: null });
+
+    const first = {
+      version: 1, type: 'opencode.webPermission', instanceId,
+      sessionId: 'ses_0123456789abcdefghijklmnop', permissionRequestId: 'per_0123456789abcdefghijklmnop',
+      action: 'websearch', target: 'official .NET documentation',
+    };
+    const second = {
+      ...first, permissionRequestId: 'per_1123456789abcdefghijklmnop',
+      action: 'webfetch', target: 'https://docs.example.test/reference',
+    };
+    fromFrame(first);
+    fromFrame({ ...first, token: instanceId, type: 'opencode.permissionReply', decision: 'once' });
+    native({ ...first, instanceId: '0'.repeat(32) });
+    expect(screen.queryByRole('region', { name: 'Подтверждение веб-запроса' })).not.toBeInTheDocument();
+    native(first);
+    native(second);
+    expect(screen.getByText(first.target)).toBeInTheDocument();
+    expect(screen.queryByText(second.target)).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Разрешить один раз' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Отклонить' }));
+    expect(host.postMessage).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'opencode.permissionReply' }));
+    native({ ...first, action: null, target: null });
+    expect(screen.getByText(second.target)).toBeInTheDocument();
+    authState.user = { id: 8, username: 'another-employee' };
+    view.rerender(<MemoryRouter initialEntries={['/ai-agent']}><AiAgent /></MemoryRouter>);
+    native(second);
+    expect(screen.queryByText(second.target)).not.toBeInTheDocument();
+  });
+
   it('rotates the frame token after a same-document iframe reload', () => {
     renderPage();
 

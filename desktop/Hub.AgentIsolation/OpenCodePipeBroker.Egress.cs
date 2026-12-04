@@ -292,8 +292,8 @@ public sealed partial class OpenCodePipeBroker
         Exception? policyFailure = null;
         try
         {
-            decision = await _egressPolicy.EvaluateAsync(
-                streamState.Metadata ?? throw new InvalidOperationException("The egress policy state has no metadata."),
+            var metadata = streamState.Metadata ?? throw new InvalidOperationException("The egress policy state has no metadata.");
+            decision = await _egressPolicy.EvaluateAsync(WithoutWebPermissionHeader(metadata),
                 streamState.Cancellation.Token).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (streamState.Cancellation.IsCancellationRequested)
@@ -423,7 +423,73 @@ public sealed partial class OpenCodePipeBroker
                 return;
             }
 
-            var execution = new OpenCodeEgressExecutionRequest(metadata, streamState.Permit, streamState.FinalBody);
+            var permit = streamState.Permit;
+            var search = _options.WebSearchEndpoint is { } endpoint && metadata.Url.AbsoluteUri == endpoint.AbsoluteUri;
+            var fetch = metadata.Method.Equals("GET", StringComparison.OrdinalIgnoreCase)
+                && permit.NetworkScope == OpenCodeEgressNetworkScope.PublicInternetOnly && _options.EnableWebfetch;
+            var ids = metadata.Headers.Where(pair => pair.Key.Equals(OpenCodeWebPermission.EgressHeader, StringComparison.OrdinalIgnoreCase)).ToArray();
+            var authorizationRequest = WithoutWebPermissionHeader(metadata);
+            if (search || fetch)
+            {
+                var target = search ? OpenCodeWebPermission.ReadSearchQuery(streamState.FinalBody) : metadata.Url.AbsoluteUri;
+                if (ids.Length != 1 || fetch && streamState.FinalBody is not null
+                    || !await TryConsumeWebUseAsync(ids[0].Value, search ? "websearch" : "webfetch",
+                        target, streamState.Cancellation.Token).ConfigureAwait(false))
+                {
+                    await WriteEgressErrorAsync(streamState, "web-approval-required", "A fresh approval for this web request is required.").ConfigureAwait(false);
+                    return;
+                }
+
+                // Do not let an otherwise approved URL carry user or model data in request headers.
+                metadata = metadata with { Headers = [] };
+            }
+            else if (ids.Length != 0)
+            {
+                await WriteEgressErrorAsync(streamState, "web-approval-required", "The web approval does not authorize this destination.").ConfigureAwait(false);
+                return;
+            }
+
+            if (_egressPolicy is IOpenCodeEgressExecutionAuthorization executionAuthorization)
+            {
+                var authorizedDecision = await executionAuthorization.AuthorizeExecutionAsync(
+                    authorizationRequest,
+                    streamState.PolicyDecision,
+                    streamState.Cancellation.Token).ConfigureAwait(false);
+                if (authorizedDecision is null || !authorizedDecision.IsAllowed)
+                {
+                    await WriteEgressErrorAsync(
+                        streamState,
+                        authorizedDecision?.DenyCode ?? "denied",
+                        "The egress request was denied by policy.").ConfigureAwait(false);
+                    return;
+                }
+
+                if (!IsValidPermit(authorizedDecision.Permit))
+                {
+                    await WriteEgressErrorAsync(streamState, "policy-invalid", "The egress policy returned an invalid permit.").ConfigureAwait(false);
+                    return;
+                }
+
+                if (streamState.FinalBody is not null && streamState.FinalBody.LongLength > authorizedDecision.Permit!.MaxRequestBodyBytes)
+                {
+                    await WriteEgressErrorAsync(streamState, "request-too-large", "The egress request body exceeds the policy limit.").ConfigureAwait(false);
+                    return;
+                }
+
+                permit = authorizedDecision.Permit!;
+            }
+
+            if (search || fetch)
+            {
+                var headers = permit.InjectedHeaders.ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.OrdinalIgnoreCase);
+                headers["user-agent"] = "HUB-IT-Assistant/1.0";
+                headers["accept"] = search ? "application/json, text/event-stream" : "text/html, text/markdown, text/plain";
+                if (search)
+                    headers["content-type"] = "application/json";
+                permit = permit with { InjectedHeaders = headers };
+            }
+
+            var execution = new OpenCodeEgressExecutionRequest(metadata, permit, streamState.FinalBody);
             await _egressExecutor.ExecuteAsync(
                 streamState.StreamId,
                 execution,
@@ -459,6 +525,9 @@ public sealed partial class OpenCodePipeBroker
             streamState.DisposeCancellation();
         }
     }
+
+    private static OpenCodeEgressRequestMetadata WithoutWebPermissionHeader(OpenCodeEgressRequestMetadata metadata) =>
+        metadata with { Headers = metadata.Headers.Where(pair => !pair.Key.Equals(OpenCodeWebPermission.EgressHeader, StringComparison.OrdinalIgnoreCase)).ToArray() };
 
     private void ArmEgressLifetime(EgressStreamState streamState)
     {

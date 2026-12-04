@@ -100,9 +100,11 @@ export const normalizeAssistantGrant = (value) => {
   if (!isValidBoundedText(value.expiresAt, 64) || Number.isNaN(Date.parse(value.expiresAt))) return null;
 
   const profile = value.profile;
+  const requiredProfileKeys = ['version', 'provider_id', 'default_model', 'models', 'limits'];
   if (
     !isRecord(profile)
-    || !hasExactKeys(profile, ['version', 'provider_id', 'default_model', 'models', 'limits'])
+    || !requiredProfileKeys.every((key) => hasOwn(profile, key))
+    || !Object.keys(profile).every((key) => requiredProfileKeys.includes(key) || key === 'web')
     || profile.version !== 1
     || profile.provider_id !== 'hub'
     || !isValidBoundedText(profile.default_model, ASSISTANT_MODEL_ID_CHARS)
@@ -131,7 +133,13 @@ export const normalizeAssistantGrant = (value) => {
   return {
     grant: value.grant,
     expiresAt: value.expiresAt,
-    profile,
+    profile: {
+      version: profile.version,
+      provider_id: profile.provider_id,
+      default_model: profile.default_model,
+      models: profile.models,
+      limits: profile.limits,
+    },
   };
 };
 

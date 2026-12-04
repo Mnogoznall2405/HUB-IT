@@ -9,6 +9,7 @@ from shared.llm.models import resolve_model
 from shared.llm.openai_gateway import MAX_GATEWAY_INPUT_BYTES, MAX_GATEWAY_OUTPUT_TOKENS
 
 from .grants import grant_ttl_seconds
+from .webconfig import assistant_web_profile
 
 
 ASSISTANT_MODEL_ALIASES: tuple[str, ...] = ("auto", "fast", "reasoning", "vision")
@@ -88,4 +89,5 @@ def build_assistant_profile(environ: Mapping[str, str] | None = None) -> dict[st
             "max_request_bytes": MAX_GATEWAY_INPUT_BYTES,
             "grant_ttl_seconds": grant_ttl_seconds(environ),
         },
+        "web": assistant_web_profile(environ),
     }

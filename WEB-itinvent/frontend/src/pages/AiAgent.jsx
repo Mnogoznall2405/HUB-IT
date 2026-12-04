@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Box, Typography } from '@mui/material';
+import { Box, Button, Paper, Stack, Typography } from '@mui/material';
 import { useAuth } from '../contexts/AuthContext';
 import { apiClient } from '../api/http';
 import {
@@ -38,7 +38,7 @@ const postOpenCodeHostMessage = (message) => {
   }
 };
 
-function AiAgentShell({ presentation, children }) {
+function AiAgentShell({ presentation, children, permission }) {
   return (
     <Box
       component="main"
@@ -79,6 +79,7 @@ function AiAgentShell({ presentation, children }) {
       <Box sx={{ flex: 1, minHeight: 0, bgcolor: '#fafafa' }}>
         {children}
       </Box>
+      {permission}
     </Box>
   );
 }
@@ -146,6 +147,7 @@ function AiAgentFrameSession({ userBinding }) {
   const [frameSession, setFrameSession] = useState(() => createFrameSession(1));
   const [bridgeStatus, setBridgeStatus] = useState(hostAvailable ? 'connecting' : 'unavailable');
   const [bridgeStatusDetail, setBridgeStatusDetail] = useState(null);
+  const [permissionState, setPermissionState] = useState({ pending: [], reply: null, notice: '' });
   const handleBridgeStatusChange = useCallback((value, detail) => {
     setBridgeStatus(value);
     setBridgeStatusDetail(typeof detail === 'string' ? detail : null);
@@ -163,6 +165,7 @@ function AiAgentFrameSession({ userBinding }) {
     frameLoadCountsRef.current.clear();
     setBridgeStatus(hostAvailable ? 'connecting' : 'unavailable');
     setBridgeStatusDetail(null);
+    setPermissionState({ pending: [], reply: null, notice: '' });
     setFrameSession((current) => createFrameSession(current.instance + 1));
   }, [hostAvailable]);
 
@@ -184,7 +187,36 @@ function AiAgentFrameSession({ userBinding }) {
     const webview = window.chrome?.webview;
     let removeHostListener;
     if (typeof webview?.addEventListener === 'function') {
-      const hostListener = (event) => controller.handleHostMessage(event?.data);
+      const hostListener = (event) => {
+        const data = event?.data;
+        if (data?.version === 1 && data.type === 'opencode.webPermission' && data.instanceId === frameSession.token
+          && /^ses_[A-Za-z0-9]{26}$/.test(data.sessionId)) {
+          const validId = /^per_[A-Za-z0-9]{26}$/.test(data.permissionRequestId);
+          const isPending = validId && ['websearch', 'webfetch'].includes(data.action)
+            && typeof data.target === 'string' && data.target.length > 0 && data.target.length <= 2048;
+          setPermissionState((current) => {
+            if (isPending) {
+              if (current.pending.some((item) => item.permissionRequestId === data.permissionRequestId) || current.pending.length >= 32) return current;
+              return { ...current, pending: [...current.pending, data] };
+            }
+            const pending = current.pending.filter((item) => item.sessionId !== data.sessionId
+              || (validId && item.permissionRequestId !== data.permissionRequestId));
+            return pending.length === current.pending.length ? current : { ...current, pending };
+          });
+        } else if (data?.version === 1 && (data.type === 'opencode.responseStart' || data.type === 'opencode.error')) {
+          setPermissionState((current) => {
+            if (!current.reply || current.reply.requestId !== data.requestId) return current;
+            if (data.status !== 204 && data.status !== 404)
+              return { ...current, reply: { ...current.reply, failed: true } };
+            return {
+              pending: current.pending.filter((item) => item.permissionRequestId !== current.reply.permissionRequestId),
+              reply: null,
+              notice: data.status === 404 ? 'Веб-запрос больше не ожидает решения.' : '',
+            };
+          });
+        }
+        controller.handleHostMessage(data);
+      };
       webview.addEventListener('message', hostListener);
       removeHostListener = () => webview.removeEventListener('message', hostListener);
     }
@@ -229,9 +261,50 @@ function AiAgentFrameSession({ userBinding }) {
 
   const effectiveBridgeStatus = hostAvailable ? bridgeStatus : 'unavailable';
   const presentation = bridgeErrorPresentation(effectiveBridgeStatus, Boolean(frameSession.token), bridgeStatusDetail, hostAvailable);
+  const pending = permissionState.pending[0];
+  const response = permissionState.reply?.permissionRequestId === pending?.permissionRequestId ? permissionState.reply : null;
+  const decide = (event, decision) => {
+    // The button is in the trusted top-level HUB document, not in the OpenCode frame.
+    if (!event.nativeEvent.isTrusted || !pending || pending.instanceId !== frameSession.token
+      || (response && !response.failed)) return;
+    const requestId = `permission_${generateOpencodeFrameToken()}`;
+    const { instanceId, sessionId, permissionRequestId, action, target } = pending;
+    const sent = postOpenCodeHostMessage({
+      version: 1, type: 'opencode.permissionReply', requestId, instanceId,
+      sessionId, permissionRequestId, action, target, decision,
+    });
+    setPermissionState((current) => ({
+      ...current, reply: { requestId, permissionRequestId, failed: !sent }, notice: '',
+    }));
+  };
+
+  const permission = pending && effectiveBridgeStatus === 'ready' ? (
+    <Paper key={pending.permissionRequestId} component="section" aria-label="Подтверждение веб-запроса" elevation={0}
+      sx={{ flexShrink: 0, minWidth: 0, borderTop: 1, borderColor: 'divider', px: 2, py: 1.5 }}>
+      <Typography variant="subtitle2" aria-live="polite">
+        {pending.action === 'websearch' ? 'Поисковый запрос для Exa' : 'Адрес веб-страницы'}
+      </Typography>
+      <Box component="pre" dir="ltr" tabIndex={0} sx={{
+        m: 0, mt: 0.5, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', maxHeight: '20vh', overflow: 'auto',
+      }}>{pending.target}</Box>
+      <Stack direction="row" spacing={1} useFlexGap flexWrap="wrap" justifyContent="flex-end" sx={{ mt: 1 }}>
+        <Button disabled={Boolean(response && !response.failed)} onClick={(event) => decide(event, 'reject')}>Отклонить</Button>
+        <Button variant="contained" disabled={Boolean(response && !response.failed)} onClick={(event) => decide(event, 'once')}>
+          Разрешить один раз
+        </Button>
+      </Stack>
+      <Typography component="div" variant="caption" role="status">
+        {response?.failed ? 'Не удалось отправить решение. Повторите попытку или прервите задание.' : permissionState.notice}
+      </Typography>
+    </Paper>
+  ) : permissionState.notice && effectiveBridgeStatus === 'ready' ? (
+    <Typography role="status" sx={{ px: 2, py: 0.75, bgcolor: 'background.paper', color: 'text.primary' }} variant="caption">
+      {permissionState.notice}
+    </Typography>
+  ) : null;
 
   return (
-    <AiAgentShell presentation={presentation}>
+    <AiAgentShell presentation={presentation} permission={permission}>
       {frameSrc ? (
         <iframe
           key={frameSession.instance}

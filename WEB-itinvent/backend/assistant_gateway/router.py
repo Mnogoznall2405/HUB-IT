@@ -18,7 +18,11 @@ from backend.api.deps import (
     require_permission,
 )
 from backend.models.auth import User
-from backend.services.authorization_service import PERM_CHAT_AI_SANDBOX
+from backend.services.authorization_service import (
+    PERM_CHAT_AI_SANDBOX,
+    PERM_CHAT_AI_WEBFETCH,
+    PERM_CHAT_AI_WEBSEARCH,
+)
 from backend.services.session_auth_context_service import session_auth_context_service
 from backend.services.session_service import session_service
 from backend.services.user_service import user_service
@@ -95,11 +99,11 @@ def _load_user_for_grant(claims: AssistantGrantClaims) -> User:
     return user
 
 
-def _authenticate_grant(authorization: str | None) -> AssistantGrantClaims:
+def authenticate_grant_with_user(authorization: str | None) -> tuple[AssistantGrantClaims, User]:
     try:
         claims = verify_assistant_grant(_bearer_token(authorization))
-        _load_user_for_grant(claims)
-        return claims
+        user = _load_user_for_grant(claims)
+        return claims, user
     except AssistantGrantError as exc:
         logger.warning(
             "assistant_grant_rejected reason=%s header_present=%s",
@@ -107,6 +111,10 @@ def _authenticate_grant(authorization: str | None) -> AssistantGrantClaims:
             bool(authorization),
         )
         raise _unauthorized() from exc
+
+
+def _authenticate_grant(authorization: str | None) -> AssistantGrantClaims:
+    return authenticate_grant_with_user(authorization)[0]
 
 
 def _payload_dict(value: Any) -> dict[str, Any]:
@@ -204,6 +212,20 @@ async def get_assistant_grant_binding(
         {"user_id": claims.user_id, "binding_id": claims.binding_id},
         headers={"Cache-Control": "no-store"},
     )
+
+
+@router.get("/grant/profile")
+async def get_assistant_grant_profile(
+    authorization: str | None = Header(default=None),
+):
+    _claims, user = authenticate_grant_with_user(authorization)
+    payload = build_assistant_profile()
+    web = dict(payload.get("web") or {})
+    permissions = set(user.permissions or [])
+    web["websearch_enabled"] = bool(web.get("websearch_enabled")) and PERM_CHAT_AI_WEBSEARCH in permissions
+    web["webfetch_enabled"] = bool(web.get("webfetch_enabled")) and PERM_CHAT_AI_WEBFETCH in permissions
+    payload["web"] = web
+    return JSONResponse(payload, headers={"Cache-Control": "no-store"})
 
 
 @router.get("/profile")

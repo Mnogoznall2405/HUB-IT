@@ -27,7 +27,8 @@ public sealed class DesktopBridgeHost : IDisposable
             or DesktopInboundMessageType.OpenCodeRevoke
             or DesktopInboundMessageType.OpenCodeApiRequest
             or DesktopInboundMessageType.OpenCodeCancel
-            or DesktopInboundMessageType.OpenCodeGrant;
+            or DesktopInboundMessageType.OpenCodeGrant
+            or DesktopInboundMessageType.OpenCodePermissionReply;
 
     private readonly CoreWebView2 _core;
     private readonly IDesktopNotificationService _notifications;
@@ -91,6 +92,7 @@ public sealed class DesktopBridgeHost : IDisposable
                 trustedBaseUri);
         _sharedFiles = new DesktopSharedFileRegistry(trustedBaseUri);
         _microphone = new DesktopMicrophoneBridge(navigationPolicy);
+        // This WebView2 event is top-level only. Do not attach the bridge to Frame.WebMessageReceived.
         _core.WebMessageReceived += Core_WebMessageReceived;
         _core.AddWebResourceRequestedFilter(
             _sharedFiles.ShareUrlFilter,
@@ -1097,6 +1099,13 @@ internal sealed class OpenCodeInstanceCoordinator : IDisposable
         {
             await ExecuteApiRequestAsync(api).ConfigureAwait(false);
         }
+        else if (message.Type == DesktopInboundMessageType.OpenCodePermissionReply && message.OpenCodePermissionReply is { } reply)
+        {
+            await ExecuteApiRequestAsync(new(reply.RequestId, reply.InstanceId, "POST",
+                    $"/api/session/{reply.SessionId}/permission/{reply.PermissionRequestId}/reply",
+                    [new("content-type", "application/json")], JsonSerializer.SerializeToUtf8Bytes(new { decision = reply.Decision })),
+                new(reply.SessionId, reply.PermissionRequestId, reply.Action, reply.Target)).ConfigureAwait(false);
+        }
     }
 
     private async Task ExecuteOpenAsync(OpenCodeBindCommand command, DesktopInboundMessageType messageType)
@@ -1120,20 +1129,22 @@ internal sealed class OpenCodeInstanceCoordinator : IDisposable
                 return;
             }
 
-            try
-            {
-                assistantRuntime = OpenCodeAssistantRuntimeFactory.Create(_trustedBaseUri, command.AssistantGrant);
-            }
-            catch (ArgumentException)
-            {
-                PostOpenCodeError(command.RequestId, "invalid-assistant-profile", "The assistant grant profile is invalid.");
-                return;
-            }
-
             if (!await OpenCodeGrantBindingVerifier.VerifyAsync(
                 _trustedBaseUri, binding, command.AssistantGrant.Grant, _disposeCancellation.Token).ConfigureAwait(false))
             {
                 PostOpenCodeError(command.RequestId, "invalid-assistant-binding", "The HUB server did not confirm this assistant identity.");
+                return;
+            }
+
+            var webProfile = await OpenCodeAssistantProfileClient.GetWebProfileAsync(
+                _trustedBaseUri, command.AssistantGrant.Grant, _disposeCancellation.Token).ConfigureAwait(false);
+            try
+            {
+                assistantRuntime = OpenCodeAssistantRuntimeFactory.Create(_trustedBaseUri, command.AssistantGrant, webProfile);
+            }
+            catch (ArgumentException)
+            {
+                PostOpenCodeError(command.RequestId, "invalid-assistant-profile", "The assistant grant profile is invalid.");
                 return;
             }
         }
@@ -1326,7 +1337,7 @@ internal sealed class OpenCodeInstanceCoordinator : IDisposable
             "accepted"));
     }
 
-    private async Task ExecuteApiRequestAsync(OpenCodeApiRequestCommand api)
+    private async Task ExecuteApiRequestAsync(OpenCodeApiRequestCommand api, OpenCodeWebPermission? displayed = null)
     {
         long version = 0;
         string? workingDirectory = null;
@@ -1382,19 +1393,27 @@ internal sealed class OpenCodeInstanceCoordinator : IDisposable
         var validation = assistantRuntime is null
             ? _validation
             : _validation with { ApprovedModels = assistantRuntime.ApprovedModels };
-        if (!OpenCodeApiPolicy.TryValidate(
+        OpenCodeValidatedApiRequest? validated;
+        OpenCodeApiPolicyRejection? rejection;
+        var valid = displayed is not null
+            ? OpenCodeApiPolicy.TryValidateTrustedWebReply(
+                new(api.Method, api.Path, api.Headers, api.Body), workingDirectory!, out validated, out rejection)
+            : OpenCodeApiPolicy.TryValidate(
             api.Method,
             api.Path,
             api.Headers,
             api.Body,
             workingDirectory!,
             validation,
-            out var validated,
-            out var rejection))
+            out validated,
+            out rejection);
+        if (!valid)
         {
             PostOpenCodeError(api.RequestId, rejection!.Code, rejection.Message);
             return;
         }
+        if (displayed is not null)
+            validated = validated! with { DisplayedWebPermission = displayed };
 
         OpenCodeApiStream? stream;
         string? errorCode;
@@ -1489,6 +1508,11 @@ internal sealed class OpenCodeInstanceCoordinator : IDisposable
             }
             else
             {
+                const int maxPermissionSnapshotBytes = 128 * 1024;
+                var isEventStream = validated.Request is { Method: "GET", Path: "/api/event" };
+                string? permissionSession = null;
+                using var permissions = responseStart.Status == 200 && validated.Request.Method == "GET"
+                    && OpenCodeApiPolicy.IsPermissionListPath(validated.Request.Path, out permissionSession) ? new MemoryStream() : null;
                 PostMessageForRequest(key, DesktopBridgeProtocol.CreateOpenCodeResponseStartMessage(
                     key.RequestId,
                     responseStart.Status,
@@ -1502,7 +1526,22 @@ internal sealed class OpenCodeInstanceCoordinator : IDisposable
                         return;
                     }
 
+                    if (isEventStream)
+                        PostWebPermissionEvent(key, chunk);
+                    if (permissions is not null && permissions.Length <= maxPermissionSnapshotBytes)
+                    {
+                        if (permissions.Length + chunk.Length <= maxPermissionSnapshotBytes)
+                            permissions.Write(chunk);
+                        else
+                            permissions.SetLength(maxPermissionSnapshotBytes + 1);
+                    }
                     PostOpenCodeDataChunks(key, chunk);
+                }
+
+                if (permissions is not null && permissions.Length is > 0 and <= maxPermissionSnapshotBytes)
+                {
+                    await stream.Completion.ConfigureAwait(false);
+                    PostWebPermissionSnapshot(key, permissionSession!, permissions.ToArray());
                 }
             }
 
@@ -1547,6 +1586,70 @@ internal sealed class OpenCodeInstanceCoordinator : IDisposable
             }
         }
     }
+
+    private void PostWebPermissionEvent(OpenCodeRequestKey key, byte[] block)
+    {
+        if (block.Length is < 8 or > 16 * 1024 || !block.AsSpan().StartsWith("data:"u8))
+            return;
+
+        // The SSE projector emits one allowlisted, owned-session block at a time.
+        try
+        {
+            using var json = JsonDocument.Parse(block.AsMemory(5), new JsonDocumentOptions { MaxDepth = 16 });
+            var root = json.RootElement;
+            if (root.ValueKind != JsonValueKind.Object || !root.TryGetProperty("data", out var data))
+                return;
+            var sessionId = OpenCodeWebPermission.Text(data, "sessionID");
+            if (!OpenCodeApiPolicy.IsValidSessionId(sessionId))
+                return;
+
+            var eventType = OpenCodeWebPermission.Text(root, "type");
+            var pending = eventType == "permission.asked" ? OpenCodeWebPermission.Read(data) : null;
+            var resolved = eventType == "permission.replied" ? OpenCodeWebPermission.Text(data, "requestID") : null;
+            var terminal = eventType is "session.execution.interrupted" or "session.execution.failed"
+                or "session.execution.succeeded" or "session.deleted";
+            if (pending is null && !OpenCodeApiPolicy.IsPermissionRequestId(resolved) && !terminal)
+                return;
+
+            PostWebPermission(key, sessionId!, pending?.RequestId ?? resolved, pending);
+        }
+        catch (JsonException)
+        {
+            // An invalid event cannot be presented for approval.
+        }
+    }
+
+    private void PostWebPermissionSnapshot(OpenCodeRequestKey key, string sessionId, byte[] snapshot)
+    {
+        try
+        {
+            using var json = JsonDocument.Parse(snapshot, new JsonDocumentOptions { MaxDepth = 16 });
+            if (json.RootElement.ValueKind != JsonValueKind.Object
+                || !json.RootElement.TryGetProperty("data", out var data) || data.ValueKind != JsonValueKind.Array)
+                return;
+            foreach (var item in data.EnumerateArray().Take(32))
+            {
+                if (OpenCodeWebPermission.Read(item) is { } pending && pending.SessionId == sessionId)
+                    PostWebPermission(key, sessionId, pending.RequestId, pending);
+            }
+        }
+        catch (JsonException)
+        {
+            // The stock client receives the original response.
+        }
+    }
+
+    private void PostWebPermission(OpenCodeRequestKey key, string sessionId, string? permissionRequestId, OpenCodeWebPermission? pending) =>
+        PostMessageForRequest(key, JsonSerializer.Serialize(new
+        {
+            version = 1,
+            type = "opencode.webPermission",
+            instanceId = key.InstanceId,
+            sessionId,
+            permissionRequestId,
+            action = pending?.Action,
+            target = pending?.Target,
+        }));
 
     private async Task PumpCreateSessionResponseAsync(
         OpenCodeRequestKey key,
