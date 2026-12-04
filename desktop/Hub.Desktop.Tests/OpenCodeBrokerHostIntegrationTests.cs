@@ -458,11 +458,12 @@ public sealed class OpenCodeBrokerHostIntegrationTests
         var runtime = OpenCodeAssistantRuntimeFactory.Create(new Uri($"http://127.0.0.1:{llm.Port}"),
             new OpenCodeAssistantGrantEvidence("hubag1.claims.signature", "2099-01-01T00:00:00Z", "auto", ["auto"]));
         var launches = new List<ProcessStartInfo>();
+        var receiptDataRoot = fixture.CreateSubdirectory("desktop").FullName;
         var options = new OpenCodeBrokerRuntimeOptions
         {
             AssistantRuntime = runtime,
             PersistentDataRoot = fixture.CreateSubdirectory("storage").FullName,
-            DocumentReceiptRoot = fixture.CreateSubdirectory("desktop").FullName,
+            DocumentReceiptRoot = receiptDataRoot,
             ResolveDocuments = () => documents.FullName,
             AllowDocumentExport = id => id == 9145,
             CreateDocumentLauncher = () => new DesktopFileLauncher(File.Exists, startInfo =>
@@ -595,6 +596,17 @@ public sealed class OpenCodeBrokerHostIntegrationTests
                         JsonSerializer.SerializeToUtf8Bytes(new { messageId = target.Value.MessageId, toolId = target.Value.ToolId, action = "open" }));
                     Assert.Equal(204, (await recoveredOpen.ResponseStart.WaitAsync(token)).Status);
                     await ReadResponseBody(recoveredOpen);
+                    Assert.True(File.Exists(saved));
+
+                    var receiptRoot = Path.Combine(receiptDataRoot, "opencode-receipts-u9145");
+                    var receipt = Assert.Single(Directory.GetFiles(receiptRoot), path =>
+                        File.ReadAllText(path).Contains("export-report (1).docx", StringComparison.Ordinal));
+                    File.Delete(receipt);
+                    File.Delete(saved);
+                    await using var unpublishedSave = StartValidatedRequest(host, validation, working, "POST", $"/api/session/{sessionId}/hub-document",
+                        JsonSerializer.SerializeToUtf8Bytes(new { messageId = target.Value.MessageId, toolId = target.Value.ToolId, action = "save" }));
+                    Assert.Equal(204, (await unpublishedSave.ResponseStart.WaitAsync(token)).Status);
+                    await ReadResponseBody(unpublishedSave);
                     Assert.True(File.Exists(saved));
                 }
 
