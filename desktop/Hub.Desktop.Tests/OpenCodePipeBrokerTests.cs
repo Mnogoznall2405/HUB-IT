@@ -1162,7 +1162,7 @@ public sealed class OpenCodePipeBrokerTests
             {
                 id = "msg_abc123",
                 text = "inspect image",
-                files = new[] { new { uri, mime = "image/png", name = id + ".png" } },
+                files = new[] { new { uri, name = id + ".png" } },
             });
             var promptPath = "/api/session/ses_0123456789abcdefABCDEF0123/prompt";
 
@@ -1184,6 +1184,12 @@ public sealed class OpenCodePipeBrokerTests
             var promptFrame = await peer.ReadFrameAsync();
             Assert.Equal(PipeFrameType.Request, promptFrame.Type);
             Assert.Equal(prompt.StreamId, promptFrame.StreamId);
+            using var promptFrameJson = JsonDocument.Parse(promptFrame.Payload);
+            var normalizedBody = Convert.FromBase64String(promptFrameJson.RootElement.GetProperty("bodyBase64").GetString()!);
+            using var normalizedJson = JsonDocument.Parse(normalizedBody);
+            var normalizedFile = normalizedJson.RootElement.GetProperty("files")[0];
+            Assert.Equal("image/png", normalizedFile.GetProperty("mime").GetString());
+            Assert.Equal(uri, normalizedFile.GetProperty("uri").GetString());
         }
         finally
         {

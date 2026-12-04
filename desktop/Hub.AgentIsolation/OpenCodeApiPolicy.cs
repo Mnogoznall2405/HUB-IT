@@ -719,7 +719,7 @@ public static class OpenCodeApiPolicy
                 writer.WritePropertyName("files");
                 if (hasFiles)
                 {
-                    filesElement.WriteTo(writer);
+                    WriteNormalizedPromptFiles(writer, filesElement);
                 }
                 else
                 {
@@ -860,20 +860,25 @@ public static class OpenCodeApiPolicy
 
         foreach (var file in files.EnumerateArray())
         {
+            var propertyCount = file.EnumerateObject().Count();
             if (file.ValueKind != JsonValueKind.Object
-                || file.EnumerateObject().Count() != 3
+                || propertyCount is not (2 or 3)
                 || !TryGetSingle(file, "uri", out var uriElement)
-                || !TryGetSingle(file, "mime", out var mimeElement)
                 || !TryGetSingle(file, "name", out var nameElement)
                 || uriElement.ValueKind != JsonValueKind.String
-                || mimeElement.ValueKind != JsonValueKind.String
                 || nameElement.ValueKind != JsonValueKind.String)
             {
                 return false;
             }
 
+            var hasMime = TryGetSingle(file, "mime", out var mimeElement);
+            if (hasMime && mimeElement.ValueKind != JsonValueKind.String)
+            {
+                return false;
+            }
+
             var uriText = uriElement.GetString() ?? string.Empty;
-            var mime = mimeElement.GetString() ?? string.Empty;
+            var mime = hasMime ? mimeElement.GetString() ?? string.Empty : string.Empty;
             var name = nameElement.GetString() ?? string.Empty;
             if (uriText.Length is 0 or > 4096
                 || name.Length is 0 or > 255
@@ -908,13 +913,46 @@ public static class OpenCodeApiPolicy
                 || !fileName.AsSpan(0, 32).ToArray().All(Uri.IsHexDigit)
                 || fileName.Any(char.IsUpper)
                 || expectedMime.Length == 0
-                || !string.Equals(mime, expectedMime, StringComparison.Ordinal))
+                || (hasMime && !string.Equals(mime, expectedMime, StringComparison.Ordinal)))
             {
                 return false;
             }
         }
 
         return true;
+    }
+
+    private static void WriteNormalizedPromptFiles(Utf8JsonWriter writer, JsonElement files)
+    {
+        writer.WriteStartArray();
+        foreach (var file in files.EnumerateArray())
+        {
+            var uriText = file.GetProperty("uri").GetString() ?? string.Empty;
+            var name = file.GetProperty("name").GetString() ?? string.Empty;
+            var mime = TryGetSingle(file, "mime", out var mimeElement) && mimeElement.ValueKind == JsonValueKind.String
+                ? mimeElement.GetString() ?? string.Empty
+                : string.Empty;
+            if (mime.Length == 0)
+            {
+                var localPath = new Uri(uriText, UriKind.Absolute).LocalPath;
+                mime = Path.GetExtension(localPath).TrimStart('.').ToLowerInvariant() switch
+                {
+                    "png" => "image/png",
+                    "jpg" or "jpeg" => "image/jpeg",
+                    "webp" => "image/webp",
+                    "gif" => "image/gif",
+                    _ => string.Empty,
+                };
+            }
+
+            writer.WriteStartObject();
+            writer.WriteString("uri", uriText);
+            writer.WriteString("mime", mime);
+            writer.WriteString("name", name);
+            writer.WriteEndObject();
+        }
+
+        writer.WriteEndArray();
     }
 
     private static void WriteNormalizedPromptMetadata(Utf8JsonWriter writer, JsonElement metadata)
