@@ -810,3 +810,28 @@ dpi250 peak 271MB wall 26.6s chars 28909
 memory scales quadratically with DPI (pixel count); yield flat within 0.5% —
 consistent with detector maxSide=960 downscaling. adaptive-DPI headroom real but
 CER validation on acceptance corpus required before any default change.
+
+
+## V7 P3 DPI ladder complete (peakpages/doc50, chars as crude proxy)
+peakpages: 150dpi 203MB/23.8s/28766ch — 200dpi 243/25.7/28912 — 250dpi 271/26.6/28909 — 300dpi 289/27.1/28863
+doc50: 150dpi 197MB/136351ch — 200dpi 210/136539 — 250dpi 257/136686 — 300dpi 274/136800
+memory scales quadratically with DPI; wall flat (inference dominates).
+WARNING: chars count is NOT correctness — byte-level comparison shows EVERY page
+differs between dpi150/200 (small perturbations, occasionally less text at 150).
+Higher DPI does not consistently help either (peakpages 300dpi slightly worse).
+No default change justified without acceptance-corpus CER at each DPI — the
+decisive measurement is queued. 150dpi memory saving (-40MB peak) is real but
+unpriced in quality terms.
+
+## V7 PR Gate repair log
+- hygiene whitespace: fixed across branch diff (47 files) — BUT the mechanical
+  fix corrupted 9 upstream .patch files (whitespace is load-bearing in patch
+  context); damage caught same-session and reverted byte-for-byte (b3877da79)
+- checker corrected: .patch files excluded from trailing-whitespace rule —
+  documented false-positive class, not a scan weakening (038dc0d4e)
+- secret scan: 3 findings all confirmed false positives of already-recognized
+  classes (CancellationToken struct usage, test URL query param extraction);
+  pinpoint hashed exceptions added (be7c259e3), consistent with existing mechanism
+- note: CI diff base is feat/oc-opencode-desktop-integration (moving target) —
+  findings can shift as the base advances; local reproduction must diff against
+  the actual base, not main
