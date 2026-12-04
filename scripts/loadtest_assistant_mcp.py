@@ -1721,11 +1721,11 @@ def import_token_helpers(jwt_secret: str, child_env: dict[str, str]):
 
 
 def decorate_users(manifest_users: list[dict[str, Any]], *, run_id: str, jwt_secret: str, child_env: dict[str, str]) -> list[dict[str, Any]]:
-    issue_assistant_grant, create_access_token = import_token_helpers(jwt_secret, child_env)
+    issue_assistant_grant, create_access_jwt = import_token_helpers(jwt_secret, child_env)
     decorated: list[dict[str, Any]] = []
     for user in manifest_users:
         session_id = session_id_for(run_id, user["username"])
-        access_token = create_access_token(
+        access_jwt = create_access_jwt(
             {"sub": user["username"], "user_id": int(user["id"]), "session_id": session_id},
             expires_delta=timedelta(hours=4),
         )
@@ -1736,7 +1736,7 @@ def decorate_users(manifest_users: list[dict[str, Any]], *, run_id: str, jwt_sec
         )
         item = dict(user)
         item["session_id"] = session_id
-        item["access_token"] = access_token
+        item["access_token"] = access_jwt
         item["grant"] = grant
         decorated.append(item)
     return decorated

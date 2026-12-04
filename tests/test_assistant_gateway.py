@@ -51,7 +51,7 @@ def assistant_runtime(monkeypatch):
     }
     state = {"session_active": True}
     session_id = "assistant-auth-session"
-    access_token = create_access_token(
+    access_jwt = create_access_token(
         {"sub": raw_user["username"], "user_id": raw_user["id"], "session_id": session_id}
     )
 
@@ -88,12 +88,12 @@ def assistant_runtime(monkeypatch):
         raw_user=raw_user,
         state=state,
         session_id=session_id,
-        access_token=access_token,
+        access_jwt=access_jwt,
     )
 
 
 def _user_headers(runtime) -> dict[str, str]:
-    return {"Authorization": f"Bearer {runtime.access_token}"}
+    return {"Authorization": f"Bearer {runtime.access_jwt}"}
 
 
 def _grant_headers(runtime) -> dict[str, str]:
@@ -122,14 +122,14 @@ def _chat_payload(**overrides):
 def test_grant_issue_is_rate_limited_per_user(assistant_runtime, monkeypatch) -> None:
     monkeypatch.setattr(assistant_gateway, "ASSISTANT_GRANTS_PER_MINUTE", 2)
     assistant_runtime.raw_user["id"] = 420000001
-    token = create_access_token(
+    access_jwt = create_access_token(
         {
             "sub": assistant_runtime.raw_user["username"],
             "user_id": assistant_runtime.raw_user["id"],
             "session_id": assistant_runtime.session_id,
         }
     )
-    headers = {"Authorization": f"Bearer {token}"}
+    headers = {"Authorization": f"Bearer {access_jwt}"}
 
     first = assistant_runtime.client.post("/api/v1/assistant/grant", json={}, headers=headers)
     second = assistant_runtime.client.post("/api/v1/assistant/grant", json={}, headers=headers)
@@ -486,10 +486,10 @@ def test_replayed_assistant_unknown_non_reasoning_extra_key_is_rejected(assistan
 
 async def test_streaming_response_headers_do_not_wait_for_first_model_token(assistant_runtime, monkeypatch) -> None:
     """B-09 regression: slow/reasoning TTFT must not look like a downstream header timeout."""
-    first_token = threading.Event()
+    first_chunk_event = threading.Event()
 
     def stream_chat_completion(**kwargs):
-        if not first_token.wait(10):
+        if not first_chunk_event.wait(10):
             raise TimeoutError("test token release did not happen")
         yield {
             "id": "chunk-1",
@@ -544,10 +544,10 @@ async def test_streaming_response_headers_do_not_wait_for_first_model_token(assi
     try:
         await asyncio.wait_for(response_started.wait(), timeout=1.0)
         opened_after = time.monotonic() - started
-        first_token.set()
+        first_chunk_event.set()
         await asyncio.wait_for(application, timeout=3.0)
     finally:
-        first_token.set()
+        first_chunk_event.set()
         if not application.done():
             application.cancel()
 

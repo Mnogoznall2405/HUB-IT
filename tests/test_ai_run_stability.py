@@ -131,8 +131,8 @@ def test_absolute_sql_deadline_shrinks_each_later_checkout(monkeypatch):
     pool = _StubPool(conn)
     mgr = _manager_with_pool(pool)
     monkeypatch.setattr(time, "monotonic", lambda: 1000.0)
-    timeout_token = ai_sql_query_timeout.set(30)
-    deadline_token = ai_sql_query_deadline.set(1010.0)
+    timeout_context = ai_sql_query_timeout.set(30)
+    deadline_context = ai_sql_query_deadline.set(1010.0)
     try:
         with mgr.get_connection() as c:
             assert c.timeout == 10
@@ -144,8 +144,8 @@ def test_absolute_sql_deadline_shrinks_each_later_checkout(monkeypatch):
             with mgr.get_connection():
                 pass
     finally:
-        ai_sql_query_deadline.reset(deadline_token)
-        ai_sql_query_timeout.reset(timeout_token)
+        ai_sql_query_deadline.reset(deadline_context)
+        ai_sql_query_timeout.reset(timeout_context)
 
 
 def test_timeout_restore_failure_discards_connection():

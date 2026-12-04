@@ -129,7 +129,7 @@ def mcp_runtime(monkeypatch, temp_dir):
 
     state = {"session_active": True}
     session_id = "mcp-auth-session"
-    access_token = create_access_token(
+    access_jwt = create_access_token(
         {"sub": grant_user["username"], "user_id": grant_user["id"], "session_id": session_id}
     )
 
@@ -218,7 +218,7 @@ def mcp_runtime(monkeypatch, temp_dir):
         raw_users=raw_users,
         state=state,
         session_id=session_id,
-        access_token=access_token,
+        access_jwt=access_jwt,
         overdue_task_id=str(overdue_task["id"]),
         future_task_id=str(future_task["id"]),
         foreign_task_id=str(foreign_task["id"]),
@@ -233,7 +233,7 @@ def _grant(runtime) -> str:
     response = runtime.client.post(
         "/api/v1/assistant/grant",
         json={"binding_id": "mcp-test-binding"},
-        headers={"Authorization": f"Bearer {runtime.access_token}"},
+        headers={"Authorization": f"Bearer {runtime.access_jwt}"},
     )
     assert response.status_code == 200
     return response.json()["grant"]
@@ -312,7 +312,7 @@ def test_tools_list_is_rate_limited_per_user(mcp_runtime, monkeypatch) -> None:
     monkeypatch.setattr(assistant_mcp, "MCP_TOOLS_LIST_RATE_LIMIT_PER_MINUTE", 1)
     mcp_runtime.raw_user["id"] = 430000001
     mcp_runtime.raw_users[430000001] = mcp_runtime.raw_user
-    mcp_runtime.access_token = create_access_token(
+    mcp_runtime.access_jwt = create_access_token(
         {
             "sub": mcp_runtime.raw_user["username"],
             "user_id": mcp_runtime.raw_user["id"],

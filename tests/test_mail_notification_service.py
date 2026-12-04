@@ -830,7 +830,7 @@ def test_notification_feed_fans_out_mailboxes_bounded_and_copies_auth_context(mo
     probe = _FanoutProbeMailService(rows=rows, list_delay=0.04, unread_delay=0.02)
     service = _probe_mail_service(mail_module, probe)
     monkeypatch.setattr(mail_module.user_service, "get_by_id", lambda _uid: {})
-    token = push_request_session_id("sess-fanout")
+    session_marker = push_request_session_id("sess-fanout")
     try:
         payload = mail_module.MailService.list_notification_feed(
             service,
