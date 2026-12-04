@@ -46,6 +46,17 @@ internal static class Program
 
         private const long DefaultOutputBudgetBytes = 7L * 1024 * 1024;
 
+        // HUB_OCR_OUTBUDGET (MB): research/ops override of the cooperative output budget.
+        // 0 disables the budget entirely (unlimited) — large-document benchmarking only;
+        // the production default stays 7MB host protection. Integer parse is culture-safe.
+        private static long OutputBudgetBytes()
+        {
+            if (long.TryParse(Environment.GetEnvironmentVariable("HUB_OCR_OUTBUDGET"),
+                    System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var mb))
+                return mb <= 0 ? long.MaxValue : mb * 1024 * 1024;
+            return DefaultOutputBudgetBytes;
+        }
+
         private static void WriteAccounted(StreamWriter output, CooperativeOutputBudget budget, string line)
         {
             // complete lines only: the line is written whole, then accounted — never truncate mid-JSON
@@ -419,7 +430,7 @@ if (LiteOcrEngine.RespacerInstance == null && _wordlistsPath.Length > 0 && Direc
 
             {
                 using var output = new StreamWriter(outPath, false, new UTF8Encoding(false));
-                var outputBudget = new CooperativeOutputBudget(DefaultOutputBudgetBytes);
+                var outputBudget = new CooperativeOutputBudget(OutputBudgetBytes());
                 using var pigValidateStream = OpenPdfReadStream(pdfPath);
                 using var doc = UglyToad.PdfPig.PdfDocument.Open(pigValidateStream);
                 var pageCount = 0;
@@ -556,7 +567,7 @@ if (LiteOcrEngine.RespacerInstance == null && _wordlistsPath.Length > 0 && Direc
         var results = processor.ProcessStreaming(() => OpenPdfReadStream(pdfPath), pdfLength2, cancellationToken);
 
         using var output = new StreamWriter(outPath, false, new UTF8Encoding(false));
-        var outputBudget = new CooperativeOutputBudget(DefaultOutputBudgetBytes);
+        var outputBudget = new CooperativeOutputBudget(OutputBudgetBytes());
         var resultsDropped = 0;
         // streaming counters (P5): the enumeration is the pipeline itself — counting after
         // the fact would re-run every page, so aggregate inline
@@ -717,7 +728,7 @@ if (LiteOcrEngine.RespacerInstance == null && _wordlistsPath.Length > 0 && Direc
         }, JsonOptions);
         // cooperative output cap in the image path as well: an oversized payload is refused
         // before it reaches disk — the caller must see a hard failure, not partial truth
-        var budget = new CooperativeOutputBudget(DefaultOutputBudgetBytes);
+        var budget = new CooperativeOutputBudget(OutputBudgetBytes());
         budget.Account(payload);
         if (budget.OverBudget)
         {
@@ -845,7 +856,7 @@ if (LiteOcrEngine.RespacerInstance == null && _wordlistsPath.Length > 0 && Direc
                 text = string.Join("\n", page.Blocks.OrderBy(b => b.Order).Select(b => b.CorrectedText)),
                 cellRecognition = accurate ? new { runsUsed = cellRunsUsed, budget = maxCellRuns, budgetExhausted, rowRunsUsed, rowEscalations, engineErrors } : null
             }, JsonOptions);
-            var structuredBudget = new CooperativeOutputBudget(DefaultOutputBudgetBytes);
+            var structuredBudget = new CooperativeOutputBudget(OutputBudgetBytes());
             structuredBudget.Account(structuredPayload);
             if (structuredBudget.OverBudget)
             {
