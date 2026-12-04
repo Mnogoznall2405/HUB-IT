@@ -1413,6 +1413,63 @@ def test_batch_tool_call_cap_is_rejected_before_tool_execution(mcp_runtime, monk
     assert calls == []
 
 
+def test_timeout_slot_stays_owned_until_abandoned_future_completes(mcp_runtime, monkeypatch) -> None:
+    """Timeout of the waiter must not create room for a third concurrent user call."""
+    completion_callbacks = []
+
+    async def fake_execute_bounded(**kwargs):
+        completion_callbacks.append(kwargs.get("completion_callback"))
+        return (
+            AiToolResult(
+                tool_id=kwargs["tool_id"],
+                ok=False,
+                data={"diagnostic": {"error_code": "tool_timeout", "may_still_run": True}},
+                error="timeout",
+            ),
+            {},
+        )
+
+    monkeypatch.setattr(ai_tool_registry, "execute_bounded_async", fake_execute_bounded)
+    grant = _grant(mcp_runtime)
+    response = _call(
+        mcp_runtime,
+        grant,
+        _jsonrpc("tools/call", {"name": "hub_office_tasks_search", "arguments": {"limit": 1}}),
+    )
+
+    assert response.status_code == 200
+    assert assistant_mcp._MCP_USER_ACTIVE_CALLS.get(int(mcp_runtime.raw_user["id"])) == 1
+    assert completion_callbacks and completion_callbacks[0] is not None
+    completion_callbacks[0]()
+    assert assistant_mcp._MCP_USER_ACTIVE_CALLS.get(int(mcp_runtime.raw_user["id"])) is None
+
+
+def test_submit_incomplete_does_not_create_permanent_user_slot_leak(mcp_runtime, monkeypatch) -> None:
+    """An unobservable submit failure is rare; it must not lock the employee out forever."""
+
+    async def fake_execute_bounded(**kwargs):
+        return (
+            AiToolResult(
+                tool_id=kwargs["tool_id"],
+                ok=False,
+                data={"diagnostic": {"error_code": "tool_submit_incomplete", "may_still_run": True}},
+                error="submit incomplete",
+            ),
+            {},
+        )
+
+    monkeypatch.setattr(ai_tool_registry, "execute_bounded_async", fake_execute_bounded)
+    grant = _grant(mcp_runtime)
+    response = _call(
+        mcp_runtime,
+        grant,
+        _jsonrpc("tools/call", {"name": "hub_office_tasks_search", "arguments": {"limit": 1}}),
+    )
+
+    assert response.status_code == 200
+    assert assistant_mcp._MCP_USER_ACTIVE_CALLS.get(int(mcp_runtime.raw_user["id"])) is None
+
+
 def test_batch_rejects_duplicate_jsonrpc_request_ids(mcp_runtime) -> None:
     grant = _grant(mcp_runtime)
     batch = [
