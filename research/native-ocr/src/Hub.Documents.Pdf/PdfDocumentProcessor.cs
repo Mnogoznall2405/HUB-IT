@@ -1,4 +1,4 @@
-﻿using System.Diagnostics;
+using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using Hub.Documents.Ocr;
 using PDFtoImage;
@@ -227,10 +227,18 @@ public sealed class PdfDocumentProcessor : IDisposable
     // stride-aware: skia RowBytes may exceed width*4.
     private static byte[] ExtractBgrPixels(SkiaSharp.SKBitmap src)
     {
+        var dst = new byte[src.Width * src.Height * 3];
+        ExtractBgrPixelsInto(src, dst);
+        return dst;
+    }
+
+    private static void ExtractBgrPixelsInto(SkiaSharp.SKBitmap src, byte[] dst)
+    {
         if (src.ColorType != SkiaSharp.SKColorType.Bgra8888)
             throw new InvalidOperationException($"unexpected SKBitmap color type {src.ColorType} — the extraction path assumes BGRA8888");
         int w = src.Width, h = src.Height;
-        var dst = new byte[w * h * 3];
+        if (dst.Length < w * h * 3)
+            throw new ArgumentException("destination plane smaller than width*height*3", nameof(dst));
         IntPtr srcPtr = src.GetPixels();
         int srcStride = src.RowBytes;
         unsafe
@@ -250,7 +258,6 @@ public sealed class PdfDocumentProcessor : IDisposable
                 }
             }
         }
-        return dst;
     }
 
     static System.Drawing.Bitmap CopyToGdiBitmap(SkiaSharp.SKBitmap src)
@@ -455,8 +462,21 @@ public sealed class PdfDocumentProcessor : IDisposable
                 // bitmap into the managed BGR plane — the GDI bitmap and its copy are
                 // eliminated from the chain entirely (measured chain simplification:
                 // one copy instead of two, no 4-channel native intermediate).
-                var bgr = ExtractBgrPixels(skBitmap);
-                ocrLines = GetEngine().RecognizePixels(bgr, skBitmap.Width, skBitmap.Height, out transform);
+                // adoption path (P1): the input plane is rented from the engine pool,
+                // extraction compacts into it, and ownership transfers to the engine —
+                // eliminating the ingestion BlockCopy and making the plane zero-alloc
+                // steady-state (the pool reuses it across pages).
+                var bgr = Hub.Documents.Ocr.LiteOcrEngine.RentInputPlane(skBitmap.Width * skBitmap.Height * 3);
+                try
+                {
+                    ExtractBgrPixelsInto(skBitmap, bgr);
+                }
+                catch
+                {
+                    Hub.Documents.Ocr.LiteOcrEngine.ReturnInputPlane(bgr);
+                    throw;
+                }
+                ocrLines = GetEngine().RecognizePixels(bgr, skBitmap.Width, skBitmap.Height, out transform, adoptInput: true);
             }
 
             result.RenderDpi = _options.Dpi;

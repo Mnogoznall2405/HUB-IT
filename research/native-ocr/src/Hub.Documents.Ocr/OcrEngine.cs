@@ -1,4 +1,4 @@
-﻿using System.Drawing;
+using System.Drawing;
 using System.Drawing.Imaging;
 using System.Text;
 using Microsoft.ML.OnnxRuntime;
@@ -149,6 +149,36 @@ public sealed class LiteOcrEngine : IDisposable
     // ReadPixels output). The pipeline never materializes a GDI bitmap: probing rotates
     // byte[] permutations in pooled memory instead of cloning bitmaps — eliminates the
     // 4-channel native bitmap and every probe clone from the peak entirely.
+    // input-plane adoption state: when non-null, the next RotateNone pass uses the
+    // caller's array directly (zero-copy) and the outer entry returns it to the pool
+    // after all orientation probes are done reading it.
+    private byte[]? AdoptedInputPlane;
+    private bool AdoptInputActive => AdoptedInputPlane != null;
+
+    // rent a pool plane suitable for adoption: caller compacts pixels into it and
+    // passes it to RecognizePixels with adoptInput — steady-state allocation of the
+    // page plane drops to zero and the ingestion BlockCopy is eliminated.
+    public static byte[] RentInputPlane(int byteCount) => BytePool.Rent(byteCount);
+
+    // return a rented plane when extraction fails before adoption could take ownership
+    public static void ReturnInputPlane(byte[] plane) => BytePool.Return(plane);
+
+    public List<OcrLineRecord> RecognizePixels(byte[] bgr, int width, int height, out OcrPageTransform pageTransform, bool adoptInput)
+    {
+        if (!adoptInput)
+            return RecognizePixels(bgr, width, height, out pageTransform);
+        AdoptedInputPlane = bgr;
+        try
+        {
+            return RecognizePixels(bgr, width, height, out pageTransform);
+        }
+        finally
+        {
+            BytePool.Return(bgr);
+            AdoptedInputPlane = null;
+        }
+    }
+
     public List<OcrLineRecord> RecognizePixels(byte[] bgr, int width, int height, out OcrPageTransform pageTransform)
     {
         var transform = new OcrPageTransform();
@@ -433,6 +463,17 @@ public sealed class LiteOcrEngine : IDisposable
         long srcLenLong = (long)outW * outH * 3;
         if (srcLenLong > int.MaxValue || srcLenLong > 2_000_000_000)
             throw new InvalidDataException($"image {outW}x{outH} exceeds buffer limits");
+        if (rotation == RotateFlipType.RotateNoneFlipNone && AdoptInputActive)
+        {
+            // adoption path: the caller transferred ownership of bgr0 — use it directly
+            // as the source plane with zero copies. Safe because the input is read-only
+            // after ingestion (universal invariant, incl. FULLBIN fresh-rent rotation)
+            // and the array is returned to the pool by the outer entry only after all
+            // orientation probes finish reading it.
+            if (bgr0.Length < (int)srcLenLong)
+                throw new InvalidDataException("adopted input plane smaller than width*height*3");
+            return RecognizeCoreExtracted(bgr0, outW, outH, bgr0, out validity, out appliedSkew, out detectionFailed, out detectionEscalated);
+        }
         var srcPooled = BytePool.Rent((int)srcLenLong);
         if (rotation == RotateFlipType.Rotate90FlipNone) ImagePreprocessing.RotateBgr90(bgr0, w0, h0, srcPooled);
         else if (rotation == RotateFlipType.Rotate180FlipNone) ImagePreprocessing.RotateBgr180(bgr0, w0, h0, srcPooled);
@@ -512,8 +553,10 @@ public sealed class LiteOcrEngine : IDisposable
                 }
                 else
                 {
-                    binRotPooled = srcPooled;
-                    binSrc = RotateBgr(binSrc, srcW, srcH, skew, srcPooled, binCh);
+                    // fresh rent here too (FULLBIN diagnostic path): the read-only-input
+                    // invariant lets RecognizePixels adopt the caller's plane without copy
+                    binRotPooled = BytePool.Rent(srcW * srcH * binCh);
+                    binSrc = RotateBgr(binSrc, srcW, srcH, skew, binRotPooled, binCh);
                 }
             }
         }
@@ -803,7 +846,7 @@ public sealed class LiteOcrEngine : IDisposable
         }
         finally
         {
-            BytePool.Return(srcPooled);
+            if (!ReferenceEquals(srcPooled, AdoptedInputPlane)) BytePool.Return(srcPooled);
             if (rotPooled != null) BytePool.Return(rotPooled);
             if (binRotPooled != null && !ReferenceEquals(binRotPooled, srcPooled)) BytePool.Return(binRotPooled);
         }
