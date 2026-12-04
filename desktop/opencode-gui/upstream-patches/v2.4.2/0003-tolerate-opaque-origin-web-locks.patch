@@ -3,9 +3,9 @@ index a0960d5..1111111 100644
 --- a/packages/app/src/shell/notifications/coordinator.ts
 +++ b/packages/app/src/shell/notifications/coordinator.ts
 @@ -9,6 +9,17 @@ const DELIVERY_LOCK = "opencode:notification-delivery"
- 
+
  const MAX_CLAIMED = 500
- 
+
 +function webLocks() {
 +  try {
 +    // Web Locks exist but deny every request in an opaque-origin sandbox. Such frames keep
@@ -20,7 +20,5 @@ index a0960d5..1111111 100644
  export function createNotificationCoordinator() {
 -  const locks = typeof navigator === "undefined" ? undefined : navigator.locks
 +  const locks = webLocks()
- 
+
    const claimed = new Set<string>()
-
-

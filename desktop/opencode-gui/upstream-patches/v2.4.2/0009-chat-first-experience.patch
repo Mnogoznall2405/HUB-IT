@@ -17,16 +17,16 @@ index f3f2ad51e3..6d8e1c0a76 100644
  import { useProjectNavigation } from "@/shell/project-navigation"
 @@ -19,6 +23,7 @@ import { createHomeSessionsController } from "./sessions/controller"
  import { HomeSessions } from "./sessions/region"
- 
+
  export function Home() {
 +  if (employeeLockdown()) return <EmployeeChat />
    const settings = useSettings()
- 
+
    const projectNavigation = useProjectNavigation()
 @@ -32,6 +37,57 @@ export function Home() {
    )
  }
- 
+
 +function EmployeeChat() {
 +  const global = useGlobal()
 +  const tabs = useTabs()
@@ -90,23 +90,23 @@ index bf76a8106a..4fc0371867 100644
  import { useSettingsSurface } from "./surface"
  import type { SettingsRootTab } from "./surface"
 +import { employeeLockdown } from "@/runtime/employee-lockdown"
- 
+
  export const settingsOpenCommand = { id: "settings.open", keybind: "mod+comma" }
- 
+
  export function useSettingsDialog(defaultValue?: SettingsRootTab) {
    const settings = useSettingsSurface()
- 
+
 -  return () => settings.open(defaultValue)
 +  return () => {
 +    if (!employeeLockdown()) settings.open(defaultValue)
 +  }
  }
- 
+
  export function useSettingsCommand() {
 @@ -16,7 +19,7 @@ export function useSettingsCommand() {
    const language = useLanguage()
    const show = useSettingsDialog()
- 
+
 -  command.register("settings", () => [
 +  command.register("settings", () => employeeLockdown() ? [] : [
      {
@@ -121,9 +121,9 @@ index ef03970b4f..3a282fee9a 100644
  import { requireServerKey } from "./session"
  import { PluginAttachment } from "@/runtime/plugin/root"
 +import { employeeLockdown } from "@/runtime/employee-lockdown"
- 
+
  export const File = lazy(() => import("@opencode/session-ui/file").then((module) => ({ default: module.File })))
- 
+
 @@ -62,8 +63,8 @@ export function AppRoutes() {
    return (
      <Route component={AppLayout}>
@@ -141,7 +141,7 @@ index 1bbdbda162..51580ea63c 100644
 +++ b/packages/app/src/shell/titlebar/titlebar.tsx
 @@ -9,6 +9,7 @@ import { Keybind } from "@opencode/ui/keybind"
  import { Tooltip } from "@opencode/ui/tooltip"
- 
+
  import { useLayout } from "@/shell/state/layout"
 +import { employeeLockdown } from "@/runtime/employee-lockdown"
  import { usePlatform } from "@/runtime/platform/platform"
@@ -150,7 +150,7 @@ index 1bbdbda162..51580ea63c 100644
 @@ -369,8 +370,12 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement } }) {
                      projects?.last() ??
                      projects?.list()[0]
- 
+
 -                  if (conn && project) {
 -                    void tabs.newDraft({ server: ServerConnection.key(conn), directory: project.worktree, draftID }, "")
 +                  const server = conn && ServerConnection.key(conn)
@@ -159,18 +159,18 @@ index 1bbdbda162..51580ea63c 100644
 +                    : project?.worktree
 +                  if (server && directory) {
 +                    void tabs.newDraft({ server, directory, draftID }, "")
- 
+
                      return true
                    }
 @@ -382,7 +387,9 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement } }) {
- 
+
              const openNewTab = () => openDraft(uuid())
- 
+
 -            const toggleHome = () => tabs.toggleHome({ home: layout.route().type === "home", current: currentTab() })
 +            const toggleHome = () => {
 +              if (!employeeLockdown()) tabs.toggleHome({ home: layout.route().type === "home", current: currentTab() })
 +            }
- 
+
              const verticalTabStrip = (
                highlightActive?: () => boolean,
 @@ -833,9 +840,9 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement } }) {
@@ -184,7 +184,7 @@ index 1bbdbda162..51580ea63c 100644
 +                            {!employeeLockdown() && automationsButton()}
                            </div>
                          </Show>
- 
+
 @@ -930,43 +937,47 @@ export function Titlebar(props: { verticalTabs?: { mount?: HTMLElement } }) {
                                      {language.t("command.session.new")}
                                    </button>

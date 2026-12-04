@@ -2135,7 +2135,3 @@ public sealed partial class DocumentToolService
         return extension.TrimStart('.').ToLowerInvariant();
     }
 }
-
-
-
-

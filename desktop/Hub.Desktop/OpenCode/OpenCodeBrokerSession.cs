@@ -323,4 +323,3 @@ public sealed class DefaultOpenCodeBrokerSessionFactory : IOpenCodeAssistantBrok
         return OpenCodeBrokerSession.Create(binding, artifacts, _options with { AssistantRuntime = assistantRuntime });
     }
 }
-

@@ -476,4 +476,3 @@ public static class ImagePreprocessing
         return f;
     }
 }
-

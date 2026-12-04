@@ -7,13 +7,13 @@ index 04bd2ff..ba88f5d 100644
  import { toaster } from "@opencode/ui/toast"
  import { createConfigReloadState, transitionConfigReload, type ConfigReloadEvent } from "@/composer/reload-machine"
 +import { employeeLockdown } from "@/runtime/employee-lockdown"
- 
+
  const withCategory = (category: string) => {
    return (option: Omit<CommandOption, "category">): CommandOption => ({
 @@ -106,7 +107,13 @@ export const useComposerCommands = (input: { model?: ModelSelection } = {}) => {
      ))
    }
- 
+
 -  command.register("composer", () => [
 +  // Employee lockdown registers no composer commands at all: model/agent/variant/speed selection, provider
 +  // connect, usage and config reload are corporate-mediator concerns, not employee ones. Their keybinds and
@@ -129,7 +129,7 @@ index b694530..00dc602 100644
 -  ])
 +    // Employee lockdown drops every prompt.mode.* command, shell mode included; file.attach and prompt.stop stay.
 +  ].filter((item) => !employeeLockdown() || !item.id.startsWith("prompt.mode.")))
- 
+
    // SAFETY: the `model` getter defined on the controller above completes `ComposerModel`.
    return controller as ComposerModel
 diff --git a/packages/app/src/composer/suggestions/machine.ts b/packages/app/src/composer/suggestions/machine.ts
@@ -140,9 +140,9 @@ index 9d2028b..bc5603d 100644
  import type { ComposerHistoryEntry, ComposerPersistedState, ComposerSuggestion } from "../types"
  import { isAttachment } from "../prompt-parts"
 +import { employeeLockdown } from "@/runtime/employee-lockdown"
- 
+
  export type ComposerMode = "normal" | "shell"
- 
+
 @@ -207,7 +208,8 @@ function inputChanged(
    persist: boolean,
    persisted: ComposerPersistedState,
@@ -152,16 +152,16 @@ index 9d2028b..bc5603d 100644
 +  if (!employeeLockdown() && selectComposerMode(persisted) === "normal" && value === "!") {
      return changed({ ...state, popover: CLOSED, focus: "editor" }, [SHELL, { type: "draft.setText", value: "" }])
    }
- 
+
 @@ -511,6 +513,9 @@ function keyDown(
  }
- 
+
  function enterShell(state: ComposerInteractionState, mode: ComposerMode): ComposerEditorTransition {
 +  // Employee lockdown refuses every shell entry, whatever the dispatching surface was.
 +  if (employeeLockdown()) return unchanged(state)
 +
    if (mode === "shell" && state.popover.type === "closed") return unchanged(state)
- 
+
    // A history preview is cancelled, not kept: its entry belongs to the prompt history.
 diff --git a/packages/app/src/providers/connect/dialog.tsx b/packages/app/src/providers/connect/dialog.tsx
 index 402fbf6..f412f22 100644
@@ -178,7 +178,7 @@ index 402fbf6..f412f22 100644
 @@ -76,6 +77,14 @@ export const DialogConnectProvider: Component<{
    const dialog = useDialog()
    const params = useParams()
- 
+
 +  // Employee lockdown never connects providers or accounts. Any residual opener finds the dialog closing
 +  // itself; the corporate mediator owns the sole provider and its credentials server-side.
 +  onMount(() => {
@@ -199,11 +199,11 @@ index ee538aa..a6b00c8 100644
  import { Persist, persisted } from "@/runtime/persistence/storage"
  import { createPresence } from "@/runtime/presence"
 +import { employeeLockdown } from "@/runtime/employee-lockdown"
- 
+
  const dismissalDuration = 30 * 24 * 60 * 60 * 1000
- 
+
 @@ -26,8 +27,13 @@ export function createProviderTip(directory: Accessor<string | undefined>) {
- 
+
    return {
      directory,
 +    // Employee lockdown never offers provider connection, not even when the mediated catalog is empty.
@@ -240,7 +240,7 @@ index 75c8c1f..2cc246b 100644
 @@ -632,6 +634,14 @@ export function DialogSelectModel(props: { provider?: string; model?: ModelState
    const dialog = useDialog()
    const language = useLanguage()
- 
+
 +  // Employee lockdown never selects models: the corporate mediator pins one provider and one model.
 +  // Any residual opener finds the dialog closing itself.
 +  onMount(() => {
@@ -281,7 +281,7 @@ index 1d662f3..ce4bd01 100644
 @@ -33,6 +34,15 @@ export function DialogServer(props: {
    const dialog = useDialog()
    const Scanner = props.scanner ?? PairingScanner
- 
+
 +  // Employee lockdown never adds, edits or re-authenticates a server connection. Every surface that could
 +  // still open this dialog (a sign-in retry, a project action) finds it closing itself rather than offering
 +  // a server picker; the corporate bridge hardwires exactly one host-injected server.
@@ -308,7 +308,7 @@ index 9a0968a..2f301cc 100644
  import "./screen.css"
 @@ -10,6 +11,23 @@ import "./screen.css"
  const PairingScanner = lazy(() => import("./scanner").then((module) => ({ default: module.PairingScanner })))
- 
+
  export function ConnectServerScreen(props: { url?: string } = {}) {
 +  const language = useLanguage()
 +
@@ -329,7 +329,7 @@ index 9a0968a..2f301cc 100644
 +
    // Read once: the screen leaves when the server it signs in to answers, so its address does not change while it shows.
    const form = createServerConnectController({ surface: "screen", target: { kind: "connect", url: props.url } })
- 
+
 diff --git a/packages/app/src/settings/route.ts b/packages/app/src/settings/route.ts
 index 2d64da6..b1f14fd 100644
 --- a/packages/app/src/settings/route.ts
@@ -337,13 +337,13 @@ index 2d64da6..b1f14fd 100644
 @@ -1,4 +1,5 @@
  import { canHoldProjectRoute, type SettingsServerAvailability } from "./servers/machine"
 +import { employeeLockdown } from "@/runtime/employee-lockdown"
- 
+
  export type SettingsRootTab =
    | "general"
 @@ -45,6 +46,17 @@ export type SettingsHostView = ({ type: "root"; tab: SettingsRootTab; server?: s
- 
+
  export type SettingsTransientView = Pick<SettingsView, "target" | "searchActivation">
- 
+
 +/** Server-scoped, project and developer pages an employee embedding never shows, indexed for the parse gate. */
 +const employeeHiddenRootTabs: ReadonlySet<SettingsRootTab> = new Set([
 +  "projects",
@@ -361,7 +361,7 @@ index 2d64da6..b1f14fd 100644
 @@ -85,6 +97,17 @@ export function parseSettingsView(
    const subtab = params.get("subtab")
    const nested = subtab && isSubtab(subtab) && tab === "extensions" ? subtab : undefined
- 
+
 +  // Employee lockdown: hidden pages resolve to Preferences no matter how they were reached. This parser is the
 +  // single chokepoint of every settings navigation, typed URLs included, because each surface transition
 +  // re-enters through the location search string. The stock aliases below name hidden pages too — a bare
@@ -375,7 +375,7 @@ index 2d64da6..b1f14fd 100644
 +
    if (project && server && isProjectTab(tab))
      return { type: "project", server, project, tab, subtab: nested, ...transient }
- 
+
 diff --git a/packages/app/src/settings/search-index.ts b/packages/app/src/settings/search-index.ts
 index 62ae72d..14f0e07 100644
 --- a/packages/app/src/settings/search-index.ts
@@ -391,7 +391,7 @@ index 62ae72d..14f0e07 100644
 @@ -17,6 +18,16 @@ export type SettingsSearchServer = {
  /** A plugin setting that applies to this platform. */
  export type SettingsSearchPlugin = { plugin: string; value: SettingsPage }
- 
+
 +/** Preference rows the employee embedding hides on otherwise visible pages; their search entries go with them. */
 +const employeeHiddenTargets: ReadonlySet<string> = new Set([
 +  "settings-workspace-destination",
@@ -408,7 +408,7 @@ index 62ae72d..14f0e07 100644
 @@ -91,7 +102,14 @@ export function settingsSearchIndex(input: {
        view,
      })
- 
+
 +  const employee = employeeLockdown()
 +
    clientSettings.forEach((entry) => {
@@ -418,12 +418,12 @@ index 62ae72d..14f0e07 100644
 +    if (employee && entry.target && employeeHiddenTargets.has(entry.target)) return
 +
      if (entry.available === "desktop" && !input.desktop) return
- 
+
      if (entry.available === "linux" && !input.linux) return
 @@ -132,7 +150,8 @@ export function settingsSearchIndex(input: {
      const view = (tab: SettingsServerTab | "servers", target?: string, subtab?: SettingsView["subtab"]) =>
        ({ type: "root", tab, server: multiple ? server.key : undefined, target, subtab }) satisfies SettingsHostView
- 
+
 -    items.push({
 +    // Employee lockdown indexes no server entity, no server-scoped page and no project: none of them is reachable.
 +    if (!employee) items.push({
@@ -432,7 +432,7 @@ index 62ae72d..14f0e07 100644
        title: server.name,
 @@ -145,7 +164,8 @@ export function settingsSearchIndex(input: {
      })
- 
+
      if (!server.connected || server.key !== input.selected) return
 -    serverSettings.forEach((entry) => add(entry, view(entry.tab, entry.target, entry.subtab), server.name, server.key))
 +    if (!employee)
@@ -459,7 +459,7 @@ index 455bbd5..f5602ea 100644
  import { PluginSettingsPages } from "@/runtime/plugin/settings-page-view"
 +import { employeeLockdown } from "@/runtime/employee-lockdown"
  import "@/settings/settings.css"
- 
+
  const rootClientTabs = [
 @@ -209,25 +210,32 @@ function RootSettings() {
        { items: rootClientTabs.map((item) => ({ ...item, label: language.t(item.label) })) },
@@ -535,7 +535,7 @@ index 5c131e2..c2a8c1b 100644
  import sources from "./sources"
 @@ -36,19 +22,16 @@ const eager = (setup: Awaited<ReturnType<NonNullable<Entry["windowEntry"]>>>["de
    Promise.resolve({ default: setup })
- 
+
  /** Built-in plugins with their window entries, by id. The only place host builds name built-ins. */
 +// HUB employee lockdown: debug, terminal, review, pairing, updater, ssh and wsl are unconditional
 +// non-employable capabilities (shell/PTY, diagnostics, pairing, self-update, remote hosts), so the

@@ -9,14 +9,14 @@ index efd9408295..9ebba99298 100644
 +import { employeeLockdown } from "@/runtime/employee-lockdown"
 +import { usePlatform } from "@/runtime/platform/platform"
  import type { ComposerControls } from "../adapter"
- 
+
  // Where a prompt is headed: the model that reads it and the server that runs its tools.
 @@ -20,11 +22,36 @@ export function useAttachmentDestination(controls: Accessor<ComposerControls>) {
    const server = useServer()
    const sdk = useServerSDK()
    const location = useWorkspaceLocation()
 +  const platform = usePlatform()
- 
+
    return (): AttachmentDestination => ({
      input: controls().model.selection.current()?.capabilities.input ?? { image: false, pdf: false },
 -    local: server.isLocal,
@@ -48,4 +48,3 @@ index efd9408295..9ebba99298 100644
 +
        const info = await sdk.api.server.info({ signal })
        const api = createApiForServer({ server: sdk.http, fetch: progressFetch(report) })
- 

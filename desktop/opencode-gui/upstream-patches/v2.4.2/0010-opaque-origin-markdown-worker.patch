@@ -9,7 +9,7 @@ diff --git a/packages/session-ui/src/components/markdown-worker.ts b/packages/se
 @@ -231,9 +232,13 @@ function rejection(reason: WorkerRejectReason) {
    return new Error(reason.message)
  }
- 
+
 -const client = createMarkdownWorkerClient(
 -  () => new Worker(new URL("./markdown.worker.ts", import.meta.url), { type: "module" }),
 -)
@@ -20,6 +20,5 @@ diff --git a/packages/session-ui/src/components/markdown-worker.ts b/packages/se
 +  const bootstrap = `import ${JSON.stringify(entry)}`
 +  return new Worker(`data:text/javascript,${encodeURIComponent(bootstrap)}`, { type: "module" })
 +})
- 
+
  export const parseMarkdown = client.parseMarkdown
- 

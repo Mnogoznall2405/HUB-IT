@@ -184,9 +184,3 @@ internal static class Program
         public double? Confidence { get; set; }
     }
 }
-
-
-
-
-
-

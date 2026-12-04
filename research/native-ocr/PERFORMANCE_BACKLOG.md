@@ -791,3 +791,22 @@ DONE: P0 file-backed, P1 low-copy, P2 ring tests, P5 worker-side memgate, P6 cor
 OPEN: P2 single-channel sauvola output (audit: dead before peak — low value),
 P3 DPI ladder 150/200/250/300, P4 bounded pools, P5 host governor (integration
 worktree — sync task), P8 sync #115/#118 + PR Gate, pooled-buffer confidentiality wipe
+
+
+## V7 P4 pool audit — already bounded by construction (no churn needed)
+- BytePool/FloatPool: ArrayPool.Create(32MB/16MB, maxArraysPerBucket=1) — at most one
+  retained array per size bucket, wiped on return (confidentiality confirmed)
+- RowBuffers: per-thread grow-only, row parallelism clamped 1-8 (default 3) — bounded
+  at threads x max-row-size; worker is single-document per process so retention ends
+  with the process
+- sauvola ring: ArrayPool.Shared now returned with clearArray:true (fixed this session)
+verdict: pool layer already satisfies bounded-retention requirements; further tuning
+requires measured evidence of harm first.
+
+## V7 P3 DPI ladder preliminary (peakpages, chars as yield proxy — CER pending)
+dpi150 peak 203MB wall 23.8s chars 28766
+dpi200 peak 243MB wall 25.7s chars 28912
+dpi250 peak 271MB wall 26.6s chars 28909
+memory scales quadratically with DPI (pixel count); yield flat within 0.5% —
+consistent with detector maxSide=960 downscaling. adaptive-DPI headroom real but
+CER validation on acceptance corpus required before any default change.

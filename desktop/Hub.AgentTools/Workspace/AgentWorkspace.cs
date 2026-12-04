@@ -354,5 +354,3 @@ public sealed class AgentWorkspace : IDisposable
 
     private static bool Exists(string path) => File.Exists(path) || Directory.Exists(path);
 }
-
-

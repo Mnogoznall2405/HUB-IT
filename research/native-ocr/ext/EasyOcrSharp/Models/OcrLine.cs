@@ -43,4 +43,3 @@ public sealed record OcrLine
     /// </summary>
     public IReadOnlyList<OcrChar> Characters { get; init; } = Array.Empty<OcrChar>();
 }
-

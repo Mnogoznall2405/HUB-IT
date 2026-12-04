@@ -30,7 +30,7 @@
   (производное Google Web 1T corpus). Явная лицензия на файле Норвига отсутствует; исходный
   корпус Google распространялся для research use. Статус: **provenance не подтверждён,
   лицензионный риск для коммерческого redistribution НЕ снят**.
-- 
+-
 u.txt — частотный список формата слово count (~8.2MB), источник не установлен.
   Кандидаты: OpenCorpora frequency dumps, ruscorpora, wordfreq package. Статус: неизвестно.
 

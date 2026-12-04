@@ -66,4 +66,3 @@ static string? GetOption(string[] args, string name)
 
     return null;
 }
-

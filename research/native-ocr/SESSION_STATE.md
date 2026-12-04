@@ -721,4 +721,3 @@ dictionary-aware direction), serial F/E confusion, spurious insertions.
 4. P4 lattice extraction implementation — PdfPig feasibility proven (agstat 11×34 grid, foo 7×7)
 5. PDF-structure worker path (render exposure in PdfDocumentProcessor)
 6. P7 broker/AppContainer — cross-repo with HUB-IT-main
-
