@@ -256,6 +256,23 @@ public sealed class LiteOcrEngine : IDisposable
         double geoRatio = geoProbe ? GeometricAxisRatio(bgr, width, height) : double.NaN;
         bool geoV = geoProbe && geoRatio < 0.7;
         bool geoH = geoProbe && geoRatio > 1.5;
+        // axis veto (HUB_OCR_DETPROBE=1): landscape-upright tables masquerade as
+        // vertical geometrically — the pre-rotated initial pass then recognizes
+        // garbage and vertical-pair probing cannot recover horizontal text
+        // (extended-regression evidence: 0055/0092/0093/0129 regressions — pages
+        // correct at 0 deg in baseline with s0 0.44-0.82 collapsed to orient 90/270
+        // with 16-661 chars while their measured axis was massively horizontal:
+        // 0055 wr0=102 vs wr90=5). detection-axis evidence is content-based, not
+        // aspect-based: when it contradicts the geometric classification with a
+        // horizontal-dominant signal, veto the pre-rotation and start unrotated.
+        // genuinely rotated scans keep dominant vertical axes and pass through.
+        if (geoV && Environment.GetEnvironmentVariable("HUB_OCR_DETPROBE") == "1")
+        {
+            double wr0v = DetAxisMetric(RotateFlipType.RotateNoneFlipNone, out _);
+            double wr90v = DetAxisMetric(RotateFlipType.Rotate90FlipNone, out _);
+            if (wr90v / Math.Max(1.0, wr0v) < 0.5)
+                geoV = false;
+        }
         var initialRotation = geoV ? RotateFlipType.Rotate270FlipNone : RotateFlipType.RotateNoneFlipNone;
         int initialDegrees = geoV ? 270 : 0;
         var bestLines = RecognizeCorePixels(bgr, width, height, initialRotation, out double bestScore, out double skew0, out bool detFail0, out bool detEsc0);

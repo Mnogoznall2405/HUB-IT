@@ -1463,3 +1463,42 @@ cancellation (render is atomic per page — check cancellation token before/afte
 native ownership (external buffer owned by caller — pooled, cleared on return).
 Estimated additional saving: one full-page 4n copy elimination at rasterization —
 the last big copy in the chain. Validate byte-identical via peakpages/doc50 identity.
+### 2026-12-04 — downsampled detprobe axis measurement (ms480): NEGATIVE — reverted
+
+Hypothesis: axis wr-signal robust at half detection maxside, quartering measurement cost.
+
+Measurement (axms_test, detdiag wr per degree):
+- pg12 rotated270: ms480 0:21.7/90:85.6/270:110.1 — separation holds (vertical axis correct)
+- corpus-0118 upright: ms480 0:57.0/90:0.0 — holds
+- corpus-0125 upright SPARSE: ms480 0:7.7/90:9.3/180:5.6/270:10.0 — COLLAPSED, inverted; ms960 0:56.1/90:8.2 — correct
+
+Sparse small text falls below detection rect threshold at half resolution; wr signal degrades
+exactly on the mid-score sparse pages where probing matters. Same failure family as loresp
+probing (negative, prior). Conclusion: axis measurement must run at full detection resolution.
+Change reverted before commit.
+### 2026-12-04 — extended regression 145 pages + axis-veto fix: detprobe correctness closed
+
+Extended regression (regr_ext_chain, synchronized fresh baseline vs detprobe, all 145
+corpus pages): 141/145 byte-identical, 0 orientation diffs among matched — but 4 true
+regressions: 0055/0092/0093/0129 collapsed to orient 90/270 garbage (1409->30, 2013->89,
+2909->661, 1695->16 chars).
+
+Root cause (probe0055 evidence): these are LANDSCAPE-upright table pages. The geometric
+pre-filter classifies by aspect/line geometry, not content readability — wide tables hit
+the vertical band, the initial pass pre-rotates to 270, recognition scores ~0 on upright
+text, and vertical-pair-only probing can never recover horizontal. Baseline was correct
+at 0 deg with s0 0.44-0.82. Meanwhile their measured detection axis was massively
+horizontal: 0055 wr0=102.3 vs wr90=5.2 — the detprobe signal itself was correct; the
+geoV path simply never consulted it.
+
+Fix — axis veto in RecognizePixels: when geoV fires with HUB_OCR_DETPROBE=1, measure
+wr0/wr90 first; horizontal-dominant axis (ratio<0.5) vetoes the pre-rotation. Genuinely
+rotated scans keep dominant vertical axes and pass through unchanged.
+
+Verification (verify_veto.py, kit-det4): all 4 regressed pages byte-identical to baseline
+at correct orient 0 (1409/2013/2909/1695 chars); pg12 control stays correct 270/2851.
+Final full ext-veto regression over all 145 pages running as the closing gate.
+
+Cost note: ext-det pass measured 0.49x baseline total page-ms — but baseline config here
+is probe-heavy (trigger 0.8 legacy full probing on mid-score pages), so the ratio reflects
+probe avoidance, not production default. Do not quote as production speedup.
