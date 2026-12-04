@@ -695,6 +695,8 @@ if (LiteOcrEngine.RespacerInstance == null && _wordlistsPath.Length > 0 && Direc
             diag = transform.TimingEntries == null ? null : new { illum = transform.IlluminationUnevenness, noise = transform.NoiseRatio, baseRects = transform.BaseRectCount, hiRects = transform.EscalationRectCount, baseChars = transform.BaseChars, hiChars = transform.EscalationChars, baseCpl = transform.BaseCharsPerLine, escOutcome = transform.EscalationOutcome, bands = transform.DensityBands, bandH = transform.DensityBandHeight, ink = transform.DensityInkRatio, bandsK = transform.DensityBandsPerKpx },
             timing = transform.TimingEntries == null ? null : transform.TimingEntries.Select(e => new { stage = e.Stage, ms = e.Ms, cpuMs = e.CpuMs, allocKb = e.AllocKb, ioReadKb = e.IoReadKb, ioWriteKb = e.IoWriteKb, privateMb = e.PrivateMb, workingSetMb = e.WorkingSetMb, gc0 = e.Gc0, gc1 = e.Gc1, gc2 = e.Gc2 }).ToArray(),
             orientationDegrees = transform.OrientationDegrees,
+            respacerScore0 = transform.RespacerScore0,
+            respacerScoreBest = transform.RespacerScoreBest,
             skewDegrees = transform.SkewDegrees,
             lines = lines.Select(l => new { l.Text, l.RawText, l.Confidence, l.X, l.Y, l.Width, l.Height }).ToArray(),
             table = TableExtractor.ExtractTable(lines),

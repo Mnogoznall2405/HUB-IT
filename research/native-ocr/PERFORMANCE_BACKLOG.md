@@ -1621,3 +1621,54 @@ Interim cheaper variant worth measuring first: render at the embedded native res
 instead of dpi200 (no extraction needed, no decode-path change — pure render-scale
 change). Same resampling avoidance, keeps PDFium as the only decoder. Coordinate-system
 caveat: xPdf/yPdf mappings assume renderDpi — needs scale plumbing.
+### 2026-12-04 — correctness hole MEASURED: upside-down horizontal pages escape probing (pre-existing, legacy-identical)
+
+Calibrated measurement (pdf-wrapped rotated scans, full modern path):
+- upright 0118 control: s0=0.7127 correct (2067 chars)
+- same page rotated 180: s0=0.4091 — upside-down text does NOT garble below the 0.28
+  probe trigger as the design comments assumed; 41% of 4+-letter alpha tokens still hit
+  the dictionary. final output accepted at orient=0 garbage (628 chars)
+- legacy mode (kill-switch): identical failure — pre-existing limitation, NOT a
+  default-on regression
+
+Why probing cannot catch it: horizontal axis is geometrically correct for upside-down
+text — detection-axis evidence confirms horizontal, and the horizontal-confirmed
+acceptance path (mid scores skip probing) trusts the assumption that upside-down garbles
+below the trigger. Measured false. Score-band separation impossible: corpus upright
+mid-band 0.28-0.6 holds 15/145 pages overlapping the upside-down measurement.
+
+Cost note: 101/145 corpus pages sit below the 0.8 trigger; horizontal-confirmed
+acceptance is exactly the detprobe saving mechanism — unconditional 180-probing the
+mid-band would return much of that cost. Candidate discriminators needing validation:
+chars-per-rect yield inversion (correct ~36/rect vs upside-down ~11/rect on 0118 —
+but sparse-text pages confound); narrow-band probing [0.28,0.5); upside-down score
+distribution across more samples is unmeasured (single point 0.4091).
+
+Also found: worker image-mode output lacks respacerScore0/Best fields (pdf path has
+them) — measurement-harness gap, fixed in the same pass.
+### 2026-12-04 — upside-down insurance IMPLEMENTED and validated: horizontal 180 hole closed
+
+Fix: horizontal-confirmed pages scoring [0.28, 0.5) now run one 180 probe in both the
+geoH and uncertain bands (vertical upside-down was already covered by the mandatory
+geoV sibling probe). Band choice: measured upside-down scores 0.26-0.41 (4 samples),
+margin to 0.5; above 0.5 acceptance unchanged.
+
+Validation (kit-u180):
+- all 4 upside-down test pages corrected: 0118 0.4091->orient180/sBest 0.7175/2012chars
+  (was garbage 628 at orient 0), 0005 sBest 0.7908/2267, 0092 sBest 0.7222/1921,
+  0129 sBest 0.5714/1728
+- upright no-regression: 0055/0092/0118 byte-identical to ext-veto
+- insurance-band regression check: the only 4 corpus pages in [0.28,0.5) at orient 0
+  (0059/0093/0120/0129) stay byte-identical — the 180 probe correctly loses on upright
+  content. measured cost +2.3-4.3s per affected page, but population is 4/145 ->
+  +3.2% total corpus time for closing an entire document class
+- tests 196/196
+
+Difference from the previously-rejected mid-band 180 experiment: that covered ALL mid
+pages at 2x corpus cost; this is axis-gated and band-narrowed by measurement.
+Residual hole: upside-down pages scoring above 0.5 (unmeasured, judged unlikely —
+correct-direction dense tables dominate that band).
+
+Also: worker image-mode output now serializes respacerScore0/Best (harness gap).
+detloop2 passive replication: round 1 completed 0 events / 52 pages — first
+statistical support for the deterministic-detection mitigation.

@@ -479,8 +479,24 @@ public sealed class LiteOcrEngine : IDisposable
                 // taxed every upright mid-score corpus page 2x+ (regr evidence) for
                 // the upside-down-horizontal case legacy never handled either —
                 // reverted as negative-cost-benefit
-                if (bestScore < 0.28)
+                // upside-down insurance band [0.28, 0.5): measured evidence (2026-12-04)
+                // — upside-down horizontal text scores 0.26-0.41, overlapping the mid
+                // band; the earlier rejection of mid-band 180 probing covered ALL mid
+                // pages at 2x corpus cost, while the narrow slice holds ~4-5% of corpus
+                // pages. axis-gated: only horizontal-confirmed pages probe, vertical
+                // evidence still routes to the pair logic below
+                if (bestScore < 0.5)
                 {
+                    if (detPolicy && bestScore >= 0.28)
+                    {
+                        EnsureAxisMeasured();
+                        if (!(detWr0 < 5 && detWr90 < 5) && detWr90 / Math.Max(1.0, detWr0) < 0.5)
+                        {
+                            RunProbe(RotateFlipType.Rotate180FlipNone);
+                            AcceptBest();
+                        }
+                        goto geoHdone;
+                    }
                     if (detPolicy)
                     {
                         EnsureAxisMeasured();
@@ -528,10 +544,11 @@ public sealed class LiteOcrEngine : IDisposable
                     if (!sparse && axisRatio < 0.5)
                     {
                         // horizontal-confirmed: masquerade hypothesis refuted by axis evidence —
-                        // mid scores reflect genuinely readable horizontal text. upside-down real
-                        // text garbles below the readable band, so acceptance at/above the legacy
-                        // trigger preserves exact legacy correctness while skipping all probing.
-                        if (bestScore >= 0.28)
+                        // mid scores reflect genuinely readable horizontal text. measured correction
+                        // (2026-12-04): upside-down text does NOT garble below 0.28 — scores 0.26-0.41
+                        // across the calibration sample — so the no-probe acceptance ceiling is 0.5;
+                        // the [0.28, 0.5) slice pays one 180 probe as upside-down insurance
+                        if (bestScore >= 0.5)
                         {
                             triggerHit = false;
                         }
