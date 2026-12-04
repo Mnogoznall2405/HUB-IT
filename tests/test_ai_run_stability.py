@@ -841,6 +841,48 @@ async def test_execute_bounded_async_caller_cancellation_cancels_queued_future(m
     assert _wait_for(lambda: ai_tool_executor_stats()["in_flight"] == 0)
 
 
+async def test_execute_bounded_async_bound_future_cancellation_returns_never_started(monkeypatch):
+    """A cancellation controller bound to the real future can free queued work promptly."""
+    monkeypatch.setenv("AI_TOOL_EXECUTOR_WORKERS", "1")
+    monkeypatch.setenv("AI_TOOL_EXECUTOR_MAX_PENDING", "8")
+    gate = threading.Event()
+    blocker = _saturating_tool("a1.test.blocker", gate)
+    queued = _saturating_tool("a1.test.bound-cancel", gate)
+    registry = _make_registry(blocker, queued)
+    context = _tool_context(["a1.test.blocker", "a1.test.bound-cancel"])
+
+    blocker_task = asyncio.create_task(
+        registry.execute_bounded_async(tool_id="a1.test.blocker", raw_args={}, context=context)
+    )
+    while not blocker.started.is_set():
+        await asyncio.sleep(0.01)
+    bound_futures = []
+    queued_task = asyncio.create_task(
+        registry.execute_bounded_async(
+            tool_id="a1.test.bound-cancel",
+            raw_args={},
+            context=context,
+            cancellation_handle_callback=bound_futures.append,
+        )
+    )
+    deadline = time.monotonic() + 2.0
+    while not bound_futures and time.monotonic() < deadline:
+        await asyncio.sleep(0.01)
+    assert bound_futures
+    assert bound_futures[0].cancel()
+
+    result, _audit = await asyncio.wait_for(queued_task, timeout=2.0)
+    assert result.ok is False
+    assert result.data["diagnostic"]["error_code"] == "tool_cancelled"
+    assert "не выполнялась" in result.data["diagnostic"]["message"]
+    assert not queued.started.is_set()
+
+    gate.set()
+    blocker_result, _ = await blocker_task
+    assert blocker_result.ok is True
+    assert _wait_for(lambda: ai_tool_executor_stats()["in_flight"] == 0)
+
+
 async def test_execute_bounded_async_completion_callback_fires_for_immediate_rejection(monkeypatch):
     monkeypatch.setenv("AI_TOOL_EXECUTOR_WORKERS", "1")
     monkeypatch.setenv("AI_TOOL_EXECUTOR_MAX_PENDING", "0")

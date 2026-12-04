@@ -6,7 +6,7 @@ import functools
 import logging
 import threading
 import time
-from concurrent.futures import Future, ThreadPoolExecutor, TimeoutError as FutureTimeoutError
+from concurrent.futures import CancelledError as FutureCancelledError, Future, ThreadPoolExecutor, TimeoutError as FutureTimeoutError
 from dataclasses import dataclass
 from typing import Any
 
@@ -604,6 +604,7 @@ class AiToolRegistry:
         context: AiToolExecutionContext,
         max_wait_sec: float | None = None,
         completion_callback=None,
+        cancellation_handle_callback=None,
     ) -> tuple[AiToolResult, dict[str, Any]]:
         """Async waiter over the same dedicated executor.
 
@@ -648,10 +649,30 @@ class AiToolRegistry:
             if completion_callback is not None:
                 future.add_done_callback(lambda _fut: _notify_completion())
                 completion_attached = True
+            if cancellation_handle_callback is not None:
+                try:
+                    cancellation_handle_callback(future)
+                except Exception:
+                    logger.exception("ai_tool_cancellation_handle_bind_failed tool_id=%s", _normalize_text(tool_id))
             try:
                 return await asyncio.wait_for(
                     asyncio.shield(asyncio.wrap_future(future)),
                     timeout=submission.timeout_sec,
+                )
+            except FutureCancelledError:
+                # Future.cancel() is only successful before the worker starts.
+                # This is therefore a truthful never-ran cancellation result,
+                # not an optimistic claim that a running driver operation stopped.
+                return self._error_result(
+                    tool_id=_normalize_text(tool_id),
+                    context=context,
+                    error_code="tool_cancelled",
+                    error_text="Вызов инструмента отменён до начала выполнения.",
+                    message=(
+                        "Запрос был отменён, пока ожидал свободный worker. "
+                        "Операция гарантированно не выполнялась, повтор безопасен."
+                    ),
+                    latency_ms=0,
                 )
             except asyncio.TimeoutError:
                 return self._future_timeout_result(
@@ -662,6 +683,24 @@ class AiToolRegistry:
                     context=context,
                 )
             except asyncio.CancelledError:
+                # wrap_future surfaces a cancelled concurrent future as asyncio
+                # CancelledError too. Distinguish that controlled pre-start
+                # cancellation from explicit cancellation of the waiter task:
+                # task.cancelling() is incremented only for the latter.
+                current_task = asyncio.current_task()
+                explicit_waiter_cancel = bool(current_task is not None and current_task.cancelling())
+                if future.cancelled() and not explicit_waiter_cancel:
+                    return self._error_result(
+                        tool_id=_normalize_text(tool_id),
+                        context=context,
+                        error_code="tool_cancelled",
+                        error_text="Вызов инструмента отменён до начала выполнения.",
+                        message=(
+                            "Запрос был отменён, пока ожидал свободный worker. "
+                            "Операция гарантированно не выполнялась, повтор безопасен."
+                        ),
+                        latency_ms=0,
+                    )
                 # Unlike the implicit asyncio cancellation of wrap_future, this
                 # is an explicit cancellation decision. It can prevent queued
                 # work from starting; a running thread is not claimed to stop.

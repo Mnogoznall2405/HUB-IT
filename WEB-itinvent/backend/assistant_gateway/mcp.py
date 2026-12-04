@@ -91,7 +91,7 @@ MCP_TOOLS_LIST_RATE_LIMIT_PER_MINUTE = 30
 _MCP_USER_ACTIVE_LOCK = threading.Lock()
 _MCP_USER_ACTIVE_CALLS: dict[int, int] = {}
 _MCP_CANCEL_LOCK = threading.Lock()
-_MCP_CANCEL_ACTIVE: dict[tuple[int, str, str], threading.Event] = {}
+_MCP_CANCEL_ACTIVE: dict[tuple[int, str, str], _McpCancelScope] = {}
 _MCP_CANCEL_TOMBSTONES: dict[tuple[int, str, str], float] = {}
 _MCP_CANCEL_COMPLETED: dict[tuple[int, str, str], float] = {}
 MCP_CANCEL_TOMBSTONE_TTL_SEC = MCP_BATCH_DEADLINE_SEC + 30.0
@@ -797,6 +797,22 @@ class _SharedCancellationEvent(threading.Event):
         return super().is_set()
 
 
+class _McpCancelScope:
+    """Execution-scoped cancellation state for one JSON-RPC invocation."""
+
+    __slots__ = ("event", "future", "watcher_tasks", "completion_observer_attached", "owner_loop")
+
+    def __init__(self, event: threading.Event) -> None:
+        self.event = event
+        self.future = None
+        self.watcher_tasks: list[asyncio.Task] = []
+        self.completion_observer_attached = False
+        try:
+            self.owner_loop = asyncio.get_running_loop()
+        except RuntimeError:
+            self.owner_loop = None
+
+
 _MCP_SHARED_CANCEL_TASKS: set[asyncio.Task] = set()
 
 
@@ -837,29 +853,106 @@ def _register_mcp_cancel_scope(claims, request_id: Any) -> tuple[tuple[int, str,
             # Cancellation won the race with registration: preserve it instead
             # of silently starting work that the client already abandoned.
             event.set()
-        _MCP_CANCEL_ACTIVE[key] = event
+        _MCP_CANCEL_ACTIVE[key] = _McpCancelScope(event)
     return key, event
 
 
-def _unregister_mcp_cancel_scope(key: tuple[int, str, str]) -> None:
+def _cancel_watcher_task_threadsafe(task: asyncio.Task) -> None:
+    """Cancel an asyncio observer from either its loop or an executor callback thread."""
+    if task.done():
+        return
+    try:
+        task.get_loop().call_soon_threadsafe(task.cancel)
+    except RuntimeError:
+        # The owning loop may already be closed during test teardown/process shutdown.
+        pass
+
+
+def _unregister_mcp_cancel_scope(key: tuple[int, str, str], *, defer_if_running: bool = False) -> bool:
+    """Detach a cancellation scope when execution is known to be finished.
+
+    Returns False when a bound executor future is still running and the caller
+    must therefore leave the scope owned by the future completion callback.
+    """
     should_delete_shared = False
+    watcher_tasks: list[asyncio.Task] = []
     with _MCP_CANCEL_LOCK:
-        event = _MCP_CANCEL_ACTIVE.pop(key, None)
-        # A request id becomes reusable immediately after completion in the
-        # same client. Completed markers also let this process ignore a cancel
+        scope = _MCP_CANCEL_ACTIVE.get(key)
+        if scope is None:
+            return True
+        future = scope.future
+        if defer_if_running and future is not None and not future.done():
+            return False
+        scope = _MCP_CANCEL_ACTIVE.pop(key, None)
+        if scope is None:
+            return True
+        # A request id becomes reusable only after completion of this execution
+        # incarnation. Completed markers also let this process ignore a cancel
         # notification that lost the race with completion.
         had_tombstone = _MCP_CANCEL_TOMBSTONES.pop(key, None) is not None
-        local_event_is_set = False
-        if event is not None:
-            is_set_local = getattr(event, "is_set_local", event.is_set)
-            local_event_is_set = bool(is_set_local())
+        event = scope.event
+        is_set_local = getattr(event, "is_set_local", event.is_set)
+        local_event_is_set = bool(is_set_local())
         should_delete_shared = had_tombstone or local_event_is_set
+        watcher_tasks = list(scope.watcher_tasks)
+        owner_loop = scope.owner_loop
         _MCP_CANCEL_COMPLETED[key] = time.monotonic() + MCP_CANCEL_TOMBSTONE_TTL_SEC
         _prune_mcp_cancel_tracking()
+    for task in watcher_tasks:
+        _cancel_watcher_task_threadsafe(task)
     if should_delete_shared:
-        # Do not pay a shared-store write for every ordinary execution. Cancelled
-        # keys are rare and expire quickly even if a cross-process race leaves one.
-        _schedule_shared_cancellation_task(_delete_shared_cancellation(_mcp_cancel_shared_key(key)))
+        # Future completion callbacks run on executor threads. Hand shared-store
+        # cleanup back to the endpoint loop instead of blocking executor capacity
+        # or calling asyncio APIs that are not thread-safe.
+        def _enqueue_shared_delete() -> None:
+            _schedule_shared_cancellation_task(_delete_shared_cancellation(_mcp_cancel_shared_key(key)))
+
+        if owner_loop is not None and not owner_loop.is_closed():
+            try:
+                owner_loop.call_soon_threadsafe(_enqueue_shared_delete)
+            except RuntimeError:
+                pass
+        else:
+            _schedule_shared_cancellation_task(_delete_shared_cancellation(_mcp_cancel_shared_key(key)))
+    return True
+
+
+def _bind_mcp_cancel_future(key: tuple[int, str, str], future) -> None:
+    """Bind the real executor future so cancellation can free queued work promptly."""
+    should_cancel = False
+    with _MCP_CANCEL_LOCK:
+        scope = _MCP_CANCEL_ACTIVE.get(key)
+        if scope is None:
+            return
+        scope.future = future
+        event = scope.event
+        is_set_local = getattr(event, "is_set_local", event.is_set)
+        should_cancel = bool(is_set_local())
+        if not scope.completion_observer_attached:
+            scope.completion_observer_attached = True
+            attach_observer = True
+        else:
+            attach_observer = False
+    if attach_observer:
+        try:
+            future.add_done_callback(lambda _fut, _key=key: _unregister_mcp_cancel_scope(_key))
+        except Exception:
+            with _MCP_CANCEL_LOCK:
+                scope = _MCP_CANCEL_ACTIVE.get(key)
+                if scope is not None:
+                    scope.completion_observer_attached = False
+            raise
+    if should_cancel:
+        future.cancel()
+
+
+def _attach_mcp_cancel_watcher(key: tuple[int, str, str], task: asyncio.Task) -> None:
+    with _MCP_CANCEL_LOCK:
+        scope = _MCP_CANCEL_ACTIVE.get(key)
+        if scope is not None:
+            scope.watcher_tasks.append(task)
+            return
+    _cancel_watcher_task_threadsafe(task)
 
 
 async def _handle_mcp_cancelled_notification(claims, params: Any, request: Request | None = None) -> None:
@@ -879,9 +972,11 @@ async def _handle_mcp_cancelled_notification(claims, params: Any, request: Reque
     key = _mcp_cancel_key(claims, params.get("requestId"))
     with _MCP_CANCEL_LOCK:
         _prune_mcp_cancel_tracking()
-        event = _MCP_CANCEL_ACTIVE.get(key)
-        if event is not None:
-            event.set()
+        scope = _MCP_CANCEL_ACTIVE.get(key)
+        future = None
+        if scope is not None:
+            scope.event.set()
+            future = scope.future
         elif key in _MCP_CANCEL_COMPLETED:
             # A cancellation that loses the race with completion must not
             # poison later reuse of the same client-local request id.
@@ -890,7 +985,12 @@ async def _handle_mcp_cancelled_notification(claims, params: Any, request: Reque
             # MCP cancellation is race-prone by design: the notification may
             # arrive before the original concurrent request has registered.
             _MCP_CANCEL_TOMBSTONES[key] = time.monotonic() + MCP_CANCEL_TOMBSTONE_TTL_SEC
+    # Write the shared marker before local completion callbacks can schedule
+    # its cleanup; otherwise a fast queued cancellation may delete the marker
+    # before the asynchronous cross-process write has even been stored.
     await _write_shared_cancellation(_mcp_cancel_shared_key(key))
+    if future is not None:
+        future.cancel()
 
 
 def _try_acquire_user_tool_slot(user_id: int) -> bool:
@@ -1041,6 +1141,7 @@ async def _execute_tool_call_async(
     arguments: dict[str, Any],
     deadline_monotonic: float | None = None,
     cancellation_event: threading.Event | None = None,
+    cancellation_key: tuple[int, str, str] | None = None,
     slot_lease: _UserToolSlotLease | None = None,
 ) -> dict[str, Any]:
     """Execute through the existing ai-tool executor without a second blocked thread.
@@ -1081,12 +1182,16 @@ async def _execute_tool_call_async(
         # deferral below so tests/direct callers and immediate failures release
         # without waiting for a nonexistent abandoned worker.
         slot_lease.defer_to_future()
+    cancellation_handle_callback = None
+    if cancellation_key is not None:
+        cancellation_handle_callback = lambda future: _bind_mcp_cancel_future(cancellation_key, future)
     result, _audit_row = await ai_tool_registry.execute_bounded_async(
         tool_id=tool_id,
         raw_args=arguments,
         context=context,
         max_wait_sec=remaining_wait_sec,
         completion_callback=slot_lease.release if slot_lease is not None else None,
+        cancellation_handle_callback=cancellation_handle_callback,
     )
     diagnostic = result.data.get("diagnostic") if isinstance(result.data, dict) else {}
     if not isinstance(diagnostic, dict):
@@ -1230,6 +1335,7 @@ async def _handle_tools_call_async(
     params: dict[str, Any],
     deadline_monotonic: float | None = None,
     cancellation_event: threading.Event | None = None,
+    cancellation_key: tuple[int, str, str] | None = None,
 ) -> dict[str, Any]:
     """Async production tools/call path used by the MCP endpoint."""
     prepared = await run_in_threadpool(
@@ -1256,6 +1362,7 @@ async def _handle_tools_call_async(
                 arguments=prepared.arguments,
                 deadline_monotonic=deadline_monotonic,
                 cancellation_event=cancellation_event,
+                cancellation_key=cancellation_key,
                 slot_lease=lease,
             )
 
@@ -1386,6 +1493,7 @@ async def _dispatch_request_async(
     user_payload: dict[str, Any],
     deadline_monotonic: float | None = None,
     cancellation_event: threading.Event | None = None,
+    cancellation_key: tuple[int, str, str] | None = None,
 ) -> Any:
     if method == "initialize":
         return _handle_initialize(params if isinstance(params, dict) else {})
@@ -1402,6 +1510,7 @@ async def _dispatch_request_async(
             params=params,
             deadline_monotonic=deadline_monotonic,
             cancellation_event=cancellation_event,
+            cancellation_key=cancellation_key,
         )
     raise _JsonRpcFailure(_JSONRPC_METHOD_NOT_FOUND, "Method not found")
 
@@ -1488,8 +1597,10 @@ async def _process_message_async(
             cancel_key, cancellation_event = _register_mcp_cancel_scope(claims, msg_id)
             if request is not None and cancellation_event is not None:
                 disconnect_task = asyncio.create_task(_watch_request_disconnect(request, cancellation_event))
+                _attach_mcp_cancel_watcher(cancel_key, disconnect_task)
             if cancellation_event is not None:
                 revocation_task = asyncio.create_task(_watch_grant_revocation(getattr(claims, "jti", None), cancellation_event))
+                _attach_mcp_cancel_watcher(cancel_key, revocation_task)
         result = await _dispatch_request_async(
             method=method,
             params=message.get("params"),
@@ -1498,6 +1609,7 @@ async def _process_message_async(
             user_payload=user_payload,
             deadline_monotonic=deadline_monotonic,
             cancellation_event=cancellation_event,
+            cancellation_key=cancel_key,
         )
         if method == "tools/call":
             params = message.get("params") if isinstance(message.get("params"), dict) else {}
@@ -1521,12 +1633,18 @@ async def _process_message_async(
         logger.exception("assistant_mcp_dispatch_failed method=%s user_id=%s", method, int(claims.user_id))
         return _jsonrpc_error(msg_id, _JSONRPC_INTERNAL_ERROR, "Internal error")
     finally:
-        if disconnect_task is not None:
-            disconnect_task.cancel()
-        if revocation_task is not None:
-            revocation_task.cancel()
         if cancel_key is not None:
-            _unregister_mcp_cancel_scope(cancel_key)
+            # If the waiter timed out but the underlying executor future is still
+            # running, the future completion callback owns final detach. Watchers
+            # remain alive for the same execution lifetime instead of being cut
+            # off with the HTTP wait. Normal/immediate completion detaches here
+            # and cancels those observer tasks exactly once.
+            _unregister_mcp_cancel_scope(cancel_key, defer_if_running=True)
+        else:
+            if disconnect_task is not None:
+                disconnect_task.cancel()
+            if revocation_task is not None:
+                revocation_task.cancel()
         if method in {"tools/call", "tools/list"}:
             _audit_mcp_call(
                 claims=claims,

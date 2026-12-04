@@ -23,6 +23,7 @@ import logging
 import os
 import sys
 import threading
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -1263,6 +1264,145 @@ def test_jsonrpc_id_may_be_reused_after_completion_and_late_cancel_is_ignored(mc
     assert first.status_code == 200 and "result" in first.json()
     assert cancel.status_code == 202
     assert second.status_code == 200 and "result" in second.json()
+
+
+def test_mcp_cancel_notification_cancels_queued_call_end_to_end(mcp_runtime, monkeypatch) -> None:
+    """Boundary regression for the race E2E tests otherwise miss.
+
+    A real MCP HTTP call is queued behind one occupied executor worker. The
+    cancellation notification must cancel the actual concurrent future before
+    the worker starts, instead of merely setting a cooperative event for a
+    worker that will begin later.
+    """
+    from backend.ai_chat.tools.registry import _reset_tool_executor_state_for_tests
+
+    monkeypatch.setenv("AI_TOOL_EXECUTOR_WORKERS", "1")
+    monkeypatch.setenv("AI_TOOL_EXECUTOR_MAX_PENDING", "8")
+    _reset_tool_executor_state_for_tests()
+
+    tool = ai_tool_registry.get("office.tasks.search")
+    assert tool is not None
+    original_execute = tool.execute
+    first_entered = threading.Event()
+    release_first = threading.Event()
+
+    def blocking_execute(*, context, args):
+        if not first_entered.is_set():
+            first_entered.set()
+            release_first.wait(8)
+        return original_execute(context=context, args=args)
+
+    monkeypatch.setattr(tool, "execute", blocking_execute)
+    grant = _grant(mcp_runtime)
+    search_args = {"name": "hub_office_tasks_search", "arguments": {"due_state": "overdue", "limit": 3}}
+    first_result_holder = {}
+    queued_result_holder = {}
+
+    def _post_and_store(holder: dict, message: dict) -> None:
+        holder["response"] = _call(mcp_runtime, grant, message)
+
+    first_thread = threading.Thread(
+        target=_post_and_store,
+        args=(first_result_holder, _jsonrpc("tools/call", search_args, msg_id="blocking-first")),
+        daemon=True,
+    )
+    queued_thread = threading.Thread(
+        target=_post_and_store,
+        args=(queued_result_holder, _jsonrpc("tools/call", search_args, msg_id="queued-cancel")),
+        daemon=True,
+    )
+    try:
+        first_thread.start()
+        assert first_entered.wait(3), "first MCP tool call did not occupy the single executor worker"
+        queued_thread.start()
+
+        normalized_id = json.dumps("queued-cancel", ensure_ascii=False)
+        deadline = time.monotonic() + 3.0
+        bound = False
+        while time.monotonic() < deadline and not bound:
+            with assistant_mcp._MCP_CANCEL_LOCK:
+                bound = any(
+                    key[2] == normalized_id and scope.future is not None
+                    for key, scope in assistant_mcp._MCP_CANCEL_ACTIVE.items()
+                )
+            if not bound:
+                time.sleep(0.01)
+        assert bound, "queued MCP call did not bind its real executor future"
+
+        cancel_response = _call(
+            mcp_runtime,
+            grant,
+            {"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": "queued-cancel"}},
+        )
+        assert cancel_response.status_code in (200, 202)
+
+        queued_thread.join(3)
+        assert not queued_thread.is_alive(), "cancelled queued call still waited for the blocked worker"
+        queued_response = queued_result_holder["response"]
+        assert queued_response.status_code == 200
+        payload = _tool_payload(queued_response.json()["result"])
+        assert payload["ok"] is False
+        assert payload["data"]["diagnostic"]["error_code"] == "tool_cancelled"
+        assert "не выполнялась" in payload["data"]["diagnostic"]["message"]
+
+        assert first_thread.is_alive(), "the running non-cooperative first call must not be claimed as stopped"
+    finally:
+        release_first.set()
+        first_thread.join(5)
+        if queued_thread.ident is not None:
+            queued_thread.join(2)
+        _reset_tool_executor_state_for_tests()
+    assert not first_thread.is_alive()
+
+
+async def test_cancel_notification_cancels_bound_executor_future(mcp_runtime) -> None:
+    from concurrent.futures import Future
+
+    grant = _grant(mcp_runtime)
+    claims, _user = assistant_mcp._authenticate_grant_user(f"Bearer {grant}")
+    key, event = assistant_mcp._register_mcp_cancel_scope(claims, "bound-future-cancel")
+    future = Future()
+    try:
+        assistant_mcp._bind_mcp_cancel_future(key, future)
+        await assistant_mcp._handle_mcp_cancelled_notification(claims, {"requestId": "bound-future-cancel"})
+        assert event.is_set()
+        assert future.cancelled()
+    finally:
+        assistant_mcp._MCP_CANCEL_TOMBSTONES.pop(key, None)
+        assistant_mcp._MCP_CANCEL_ACTIVE.pop(key, None)
+        assistant_mcp._MCP_CANCEL_COMPLETED.pop(key, None)
+        await assistant_mcp._delete_shared_cancellation(assistant_mcp._mcp_cancel_shared_key(key))
+
+
+def test_cancel_scope_survives_waiter_until_bound_future_completes(mcp_runtime) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+
+    grant = _grant(mcp_runtime)
+    claims, _user = assistant_mcp._authenticate_grant_user(f"Bearer {grant}")
+    key, _event = assistant_mcp._register_mcp_cancel_scope(claims, "execution-lifetime")
+    gate = threading.Event()
+    executor = ThreadPoolExecutor(max_workers=1)
+    future = executor.submit(gate.wait)
+    try:
+        assistant_mcp._bind_mcp_cancel_future(key, future)
+        # This is the waiter-timeout case: execution is not finished, so the
+        # cancellation incarnation must remain addressable and must not become
+        # reusable merely because the HTTP wait ended.
+        assert assistant_mcp._unregister_mcp_cancel_scope(key, defer_if_running=True) is False
+        assert key in assistant_mcp._MCP_CANCEL_ACTIVE
+        gate.set()
+        assert future.result(timeout=2) is True
+        deadline = time.monotonic() + 2.0
+        while key in assistant_mcp._MCP_CANCEL_ACTIVE and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert key not in assistant_mcp._MCP_CANCEL_ACTIVE
+        assert key in assistant_mcp._MCP_CANCEL_COMPLETED
+    finally:
+        gate.set()
+        executor.shutdown(wait=True, cancel_futures=True)
+        assistant_mcp._MCP_CANCEL_TOMBSTONES.pop(key, None)
+        assistant_mcp._MCP_CANCEL_ACTIVE.pop(key, None)
+        assistant_mcp._MCP_CANCEL_COMPLETED.pop(key, None)
 
 
 def test_cancellation_tombstone_prevents_late_registration(mcp_runtime) -> None:
