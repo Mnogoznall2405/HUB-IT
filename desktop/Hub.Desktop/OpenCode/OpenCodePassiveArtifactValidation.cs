@@ -4,6 +4,7 @@ using System.IO.Compression;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Xml;
+using Hub.Shared.DocumentValidation;
 using MimeKit;
 using UglyToad.PdfPig;
 using UglyToad.PdfPig.Core;
@@ -28,6 +29,8 @@ internal static class OpenCodePassiveArtifactValidation
     private const int MaxMimeDepth = 8;
     private const long MaxDecodedMimeBytes = 32L * 1024 * 1024;
     private const int MaxTextCharacters = 8 * 1024 * 1024;
+    private const int MaxPdfPages = 500;
+    private const int MaxPdfIndirectObjects = 4096;
 
     private static readonly HashSet<string> OfficeExtensions = new(StringComparer.Ordinal)
     {
@@ -403,9 +406,11 @@ internal static class OpenCodePassiveArtifactValidation
     {
         try
         {
+            var filterProvider = new BoundedPdfFilterProvider();
             using var document = PdfDocument.Open(file, new ParsingOptions
             {
                 UseLenientParsing = false,
+                FilterProvider = filterProvider,
             });
             if (document.IsEncrypted)
                 return false;
@@ -413,14 +418,15 @@ internal static class OpenCodePassiveArtifactValidation
             var seen = new HashSet<IndirectReference>();
             if (!ScanPdfToken(document, document.Structure.Catalog.CatalogDictionary, seen, 0))
                 return false;
+            var pages = 0;
             foreach (var page in document.GetPages())
             {
-                if (!ScanPdfToken(document, page.Dictionary, seen, 0))
+                if (++pages > MaxPdfPages || !ScanPdfToken(document, page.Dictionary, seen, 0))
                     return false;
             }
             return true;
         }
-        catch (Exception exception) when (exception is IOException or InvalidOperationException or ArgumentException or IndexOutOfRangeException)
+        catch (Exception exception) when (exception is IOException or InvalidDataException or InvalidOperationException or ArgumentException or IndexOutOfRangeException or NotSupportedException)
         {
             return false;
         }
@@ -438,6 +444,8 @@ internal static class OpenCodePassiveArtifactValidation
             case IndirectReferenceToken reference:
                 if (!seen.Add(reference.Data))
                     return true;
+                if (seen.Count > MaxPdfIndirectObjects)
+                    return false;
                 var resolved = document.Structure.GetObject(reference.Data);
                 return ScanPdfToken(document, resolved?.Data, seen, depth + 1);
             case NameToken name when ForbiddenPdfNames.Contains(name.Data):

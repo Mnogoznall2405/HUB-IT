@@ -12,6 +12,10 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <Compile Include="..\Shared\BoundedPdfFilterProvider.cs" Link="Documents\BoundedPdfFilterProvider.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
     <EmbeddedResource Include="Fonts\NotoSans-Regular.ttf" LogicalName="Hub.AgentTools.Fonts.NotoSans-Regular.ttf" />
     <EmbeddedResource Include="Fonts\NotoSans-Bold.ttf" LogicalName="Hub.AgentTools.Fonts.NotoSans-Bold.ttf" />
   </ItemGroup>

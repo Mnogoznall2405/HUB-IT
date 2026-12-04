@@ -256,6 +256,23 @@ public sealed class OpenCodeDocumentExportTests
     }
 
     [Fact]
+    public async Task CopyVerifiedRejectsPdfAboveBoundedPageScanLimit()
+    {
+        var bytes = CreatePdfWithPages(501);
+        var fixture = Directory.CreateTempSubdirectory("hub-export-pdf-limit-");
+        try
+        {
+            var path = Path.Combine(fixture.FullName, "large.pdf");
+            await using var destination = new FileStream(path, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None);
+            Assert.False(await OpenCodeDocumentExport.CopyVerifiedAsync(Response(bytes), ResultFor(bytes, "large.pdf"), destination, default));
+        }
+        finally
+        {
+            fixture.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
     public async Task CopyVerifiedRejectsPdfWithLegacy3dContent()
     {
         var active = CreatePdf("/3D true");
@@ -349,6 +366,36 @@ public sealed class OpenCodeDocumentExportTests
                 "<x:theme xmlns:x=\"http://schemas.openxmlformats.org/drawingml/2006/main\"/>");
         }
         return output.ToArray();
+    }
+
+    private static byte[] CreatePdfWithPages(int pageCount)
+    {
+        var objects = new List<string>
+        {
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [" + string.Join(' ', Enumerable.Range(3, pageCount).Select(id => id + " 0 R")) + "] /Count " + pageCount + " >>",
+        };
+        objects.AddRange(Enumerable.Range(3, pageCount).Select(id => "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>"));
+
+        var builder = new StringBuilder("%PDF-1.4\n");
+        var offsets = new List<int> { 0 };
+        for (var index = 0; index < objects.Count; index++)
+        {
+            offsets.Add(builder.Length);
+            builder.Append(index + 1).Append(" 0 obj\n").Append(objects[index]).Append("\nendobj\n");
+        }
+
+        var xrefOffset = builder.Length;
+        builder.Append("xref\n0 ").Append(objects.Count + 1).Append('\n');
+        builder.Append("0000000000 65535 f \n");
+        foreach (var offset in offsets.Skip(1))
+        {
+            builder.Append(offset.ToString("D10")).Append(" 00000 n \n");
+        }
+
+        builder.Append("trailer\n<< /Size ").Append(objects.Count + 1).Append(" /Root 1 0 R >>\nstartxref\n")
+            .Append(xrefOffset).Append("\n%%EOF\n");
+        return Encoding.ASCII.GetBytes(builder.ToString());
     }
 
     private static byte[] CreatePdf(string catalogExtra = "")
