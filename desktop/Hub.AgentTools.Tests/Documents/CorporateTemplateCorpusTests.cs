@@ -247,7 +247,7 @@ public sealed class CorporateTemplateCorpusTests
             body.Append(ContentControl("DocumentDate", "Дата документа", "{{DocumentDate}}"));
             body.Append(ContentControl("CityName", "Город", "{{CityName}}"));
             body.Append(new Paragraph(new Run(new Text($"Вид документа: {kind}. Настоящий документ подготовлен в рамках {purpose}."))));
-            body.Append(new Paragraph(new Run(new Text("Адресат: ")), ContentControlInline("EmployeeName", "{{EmployeeName}}"), new Run(new Text(", ")), ContentControlInline("EmployeePosition", "{{EmployeePosition}}")));
+            body.Append(new Paragraph(new Run(new Text("Адресат: ") { Space = SpaceProcessingModeValues.Preserve }), ContentControlInline("EmployeeName", "{{EmployeeName}}"), new Run(new Text(", ") { Space = SpaceProcessingModeValues.Preserve }), ContentControlInline("EmployeePosition", "{{EmployeePosition}}")));
             body.Append(ContentControl("DepartmentName", "Подразделение", "{{DepartmentName}}"));
             body.Append(ContentControl("SubjectMatter", "Предмет", "{{SubjectMatter}}"));
             body.Append(new Paragraph(new Run(new Text("Согласованные позиции и материальные значения указаны в таблице. Неизменяемая часть документа содержит юридически значимые формулировки, реквизиты и фирменный блок."))));
@@ -274,7 +274,7 @@ public sealed class CorporateTemplateCorpusTests
             body.Append(NumberedParagraph("Сохранить утверждённую структуру документа и приложения."));
             body.Append(NumberedParagraph("Использовать актуальные персональные данные только в рамках служебной необходимости."));
             body.Append(NumberedParagraph("Контроль исполнения возложить на руководителя подразделения."));
-            body.Append(new Paragraph(new Run(new Text("Подпись ответственного лица: ")), ContentControlInline("ManagerName", "{{ManagerName}}")));
+            body.Append(new Paragraph(new Run(new Text("Подпись ответственного лица: ") { Space = SpaceProcessingModeValues.Preserve }), ContentControlInline("ManagerName", "{{ManagerName}}")));
 
             var section = new SectionProperties(
                 new HeaderReference { Type = HeaderFooterValues.Default, Id = main.GetIdOfPart(headerPart) },

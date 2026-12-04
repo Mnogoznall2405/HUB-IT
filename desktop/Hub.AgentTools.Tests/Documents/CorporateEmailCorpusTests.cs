@@ -28,11 +28,11 @@ public sealed class CorporateEmailCorpusTests
             var templateOutput = $"output/{spec.Id}-template.eml";
             var input = $"input/{spec.Id}.eml";
             var output = $"output/{spec.Id}-filled.eml";
-            var textBody = "Уважаемый {{RecipientName}},\n"
+            var textBody = "Уважаемая {{RecipientName}},\n"
                 + spec.Opening + ".\n"
                 + "Необходимо " + spec.Action + " до {{DueDate}}.\n"
                 + "Подразделение: {{DepartmentName}}.";
-            var htmlBody = "<p>Уважаемый <b>{{RecipientName}}</b>,</p>"
+            var htmlBody = "<p>Уважаемая <b>{{RecipientName}}</b>,</p>"
                 + "<p>" + spec.Opening + ".</p>"
                 + "<table><tr><td>Срок</td><td><b>{{DueDate}}</b></td></tr><tr><td>Подразделение</td><td>{{DepartmentName}}</td></tr></table>";
 

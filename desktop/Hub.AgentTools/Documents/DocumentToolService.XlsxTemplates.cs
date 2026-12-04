@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using ClosedXML.Excel;
@@ -9,6 +10,7 @@ namespace Hub.AgentTools.Documents;
 public sealed partial class DocumentToolService
 {
     private static readonly Regex XlsxPlaceholderPattern = new("\\{\\{(?<name>[A-Za-zА-Яа-яЁё0-9_.-]{1,80})\\}\\}", RegexOptions.Compiled | RegexOptions.CultureInvariant);
+    private static readonly Regex XlsxA1ReferencePattern = new("(?<![A-Za-z0-9_])(?<startCol>\\$?[A-Z]{1,3})(?<startRow>\\$?[0-9]{1,7})(?::(?<endCol>\\$?[A-Z]{1,3})(?<endRow>\\$?[0-9]{1,7}))?", RegexOptions.Compiled | RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
 
     private Task<TemplateInspectResult> InspectXlsxTemplateCoreAsync(LoadedDocument payload, CancellationToken cancellationToken)
     {
@@ -152,9 +154,11 @@ public sealed partial class DocumentToolService
             templateRow.InsertRowsBelow(records.Count - 1);
         }
 
-        var templateCells = templateRow.CellsUsed().ToArray();
+        var templateCells = templateRow.CellsUsed()
+            .Select(cell => (ColumnNumber: cell.Address.ColumnNumber, Style: cell.Style, Text: cell.GetString()))
+            .ToArray();
         var placeholderNames = templateCells
-            .SelectMany(cell => XlsxPlaceholderPattern.Matches(cell.GetString()).Select(match => match.Groups["name"].Value))
+            .SelectMany(cell => XlsxPlaceholderPattern.Matches(cell.Text).Select(match => match.Groups["name"].Value))
             .Distinct(StringComparer.Ordinal)
             .ToArray();
         foreach (var record in records)
@@ -179,9 +183,9 @@ public sealed partial class DocumentToolService
             {
                 foreach (var templateCell in templateCells)
                 {
-                    var target = row.Cell(templateCell.Address.ColumnNumber);
+                    var target = row.Cell(templateCell.ColumnNumber);
                     target.Style = templateCell.Style;
-                    target.Value = templateCell.Value;
+                    target.Value = templateCell.Text;
                 }
             }
 
@@ -201,6 +205,102 @@ public sealed partial class DocumentToolService
                 throw new DocumentToolException("XLSX template output still contains unresolved {{placeholder}} fields.");
             }
         }
+
+        ExpandTemplateRowRanges(sheet, rowNumber, records.Count - 1);
+    }
+
+    private static void ExpandTemplateRowRanges(IXLWorksheet sheet, int templateRowNumber, int insertedRowCount)
+    {
+        if (insertedRowCount <= 0)
+        {
+            return;
+        }
+
+        var firstSummaryRowNumber = templateRowNumber + insertedRowCount + 1;
+        foreach (var cell in sheet.CellsUsed().Where(cell => cell.HasFormula && cell.Address.RowNumber >= firstSummaryRowNumber))
+        {
+            cell.FormulaA1 = RewriteOutsideFormulaLiterals(cell.FormulaA1, segment => ExpandTemplateRowReferences(segment, templateRowNumber, insertedRowCount));
+        }
+    }
+
+    private static string ExpandTemplateRowReferences(string formulaSegment, int templateRowNumber, int insertedRowCount)
+    {
+        return XlsxA1ReferencePattern.Replace(formulaSegment, match =>
+        {
+            if (!match.Groups["endRow"].Success || (match.Index > 0 && formulaSegment[match.Index - 1] == '!'))
+            {
+                return match.Value;
+            }
+
+            var endRowText = match.Groups["endRow"].Value;
+            if (!int.TryParse(endRowText.TrimStart('$'), NumberStyles.None, CultureInfo.InvariantCulture, out var endRowNumber) || endRowNumber != templateRowNumber)
+            {
+                return match.Value;
+            }
+
+            var endRowPrefix = endRowText.StartsWith('$') ? "$" : string.Empty;
+            return match.Groups["startCol"].Value
+                + match.Groups["startRow"].Value
+                + ":"
+                + match.Groups["endCol"].Value
+                + endRowPrefix
+                + (templateRowNumber + insertedRowCount).ToString(CultureInfo.InvariantCulture);
+        });
+    }
+
+    private static string RewriteOutsideFormulaLiterals(string formula, Func<string, string> rewrite)
+    {
+        var result = new StringBuilder(formula.Length);
+        var outsideLiteral = new StringBuilder();
+        var inLiteral = false;
+
+        void FlushOutsideLiteral()
+        {
+            if (outsideLiteral.Length > 0)
+            {
+                result.Append(rewrite(outsideLiteral.ToString()));
+                outsideLiteral.Clear();
+            }
+        }
+
+        for (var index = 0; index < formula.Length; index++)
+        {
+            var character = formula[index];
+            if (character == '"')
+            {
+                if (inLiteral && index + 1 < formula.Length && formula[index + 1] == '"')
+                {
+                    result.Append("\"\"");
+                    index++;
+                    continue;
+                }
+
+                if (!inLiteral)
+                {
+                    FlushOutsideLiteral();
+                    inLiteral = true;
+                }
+                else
+                {
+                    inLiteral = false;
+                }
+
+                result.Append(character);
+                continue;
+            }
+
+            if (inLiteral)
+            {
+                result.Append(character);
+            }
+            else
+            {
+                outsideLiteral.Append(character);
+            }
+        }
+
+        FlushOutsideLiteral();
+        return result.ToString();
     }
 
     private static void SetCellValue(IXLCell cell, string value)

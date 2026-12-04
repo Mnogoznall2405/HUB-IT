@@ -69,8 +69,10 @@ public sealed class CorporateSpreadsheetCorpusTests
             var sheet = workbook.Worksheets.Single();
             Assert.Contains(sheet.CellsUsed().Select(cell => cell.GetString()), value => value.Contains("декабрь 2026 года", StringComparison.Ordinal));
             Assert.Contains(sheet.CellsUsed().Select(cell => cell.GetString()), value => value.Contains("Ноутбук «Сатурн-14»", StringComparison.Ordinal));
+            Assert.Contains(sheet.CellsUsed().Select(cell => cell.GetString()), value => value.Contains("Монитор «Орбита-27»", StringComparison.Ordinal));
+            Assert.Equal(1, sheet.CellsUsed().Count(cell => cell.GetString().Contains("Ноутбук «Сатурн-14»", StringComparison.Ordinal)));
             Assert.DoesNotContain(sheet.CellsUsed().Select(cell => cell.GetString()), value => value.Contains("{{", StringComparison.Ordinal));
-            Assert.Contains(sheet.CellsUsed().Where(cell => cell.HasFormula), cell => cell.FormulaA1.Contains("SUM", StringComparison.OrdinalIgnoreCase));
+            Assert.Contains(sheet.CellsUsed().Where(cell => cell.HasFormula), cell => cell.FormulaA1.Contains("SUM(C7:C8)", StringComparison.OrdinalIgnoreCase));
             Assert.True(workbook.DefinedNames.Contains("ReportPeriod"));
             Assert.True(sheet.Cell(1, 1).Style.Font.Bold);
             Assert.Equal(XLColor.FromHtml("D9EAF7"), sheet.Cell(1, 1).Style.Fill.BackgroundColor);
@@ -161,7 +163,7 @@ public sealed class CorporateSpreadsheetCorpusTests
         sheet.Cell(7, 3).Value = "{{Amount}}";
         sheet.Cell(8, 3).FormulaA1 = "SUM(C7:C7)";
         sheet.Cell(8, 3).Style.Font.Bold = true;
-        sheet.Cell(8, 3).Style.NumberFormat.Format = "# ##0,00";
+        sheet.Cell(8, 3).Style.NumberFormat.Format = "#,##0.00";
         sheet.Columns(1, 3).AdjustToContents();
 
         using var memory = new MemoryStream();
