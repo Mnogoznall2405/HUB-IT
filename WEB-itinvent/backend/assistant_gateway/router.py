@@ -18,7 +18,11 @@ from backend.api.deps import (
     require_permission,
 )
 from backend.models.auth import User
-from backend.services.authorization_service import PERM_CHAT_AI_SANDBOX
+from backend.services.authorization_service import (
+    PERM_CHAT_AI_SANDBOX,
+    PERM_CHAT_AI_WEBFETCH,
+    PERM_CHAT_AI_WEBSEARCH,
+)
 from backend.services.session_auth_context_service import session_auth_context_service
 from backend.services.session_service import session_service
 from backend.services.user_service import user_service
@@ -29,6 +33,8 @@ from shared.llm.openai_gateway import MAX_GATEWAY_INPUT_BYTES, MAX_GATEWAY_OUTPU
 from .grants import (
     AssistantGrantClaims,
     AssistantGrantError,
+    assistant_binding_id,
+    assistant_session_generation,
     issue_assistant_grant,
     validate_binding_id,
     verify_assistant_grant,
@@ -95,11 +101,11 @@ def _load_user_for_grant(claims: AssistantGrantClaims) -> User:
     return user
 
 
-def _authenticate_grant(authorization: str | None) -> AssistantGrantClaims:
+def authenticate_grant_with_user(authorization: str | None) -> tuple[AssistantGrantClaims, User]:
     try:
         claims = verify_assistant_grant(_bearer_token(authorization))
-        _load_user_for_grant(claims)
-        return claims
+        user = _load_user_for_grant(claims)
+        return claims, user
     except AssistantGrantError as exc:
         logger.warning(
             "assistant_grant_rejected reason=%s header_present=%s",
@@ -107,6 +113,10 @@ def _authenticate_grant(authorization: str | None) -> AssistantGrantClaims:
             bool(authorization),
         )
         raise _unauthorized() from exc
+
+
+def _authenticate_grant(authorization: str | None) -> AssistantGrantClaims:
+    return authenticate_grant_with_user(authorization)[0]
 
 
 def _payload_dict(value: Any) -> dict[str, Any]:
@@ -177,22 +187,53 @@ def _completion_payload(completion: Any) -> dict[str, Any]:
     return dict(payload)
 
 
+@router.get("/session-binding")
+async def get_assistant_session_binding(
+    current_user: User = Depends(_assistant_permission),
+    session_id: str | None = Depends(get_current_session_id),
+):
+    if not session_id:
+        raise _unauthorized()
+    generation = assistant_session_generation(session_id)
+    return JSONResponse(
+        {
+            "hubUserId": int(current_user.id),
+            "hubUsername": str(current_user.username or current_user.id),
+            "sessionGeneration": generation,
+            "bindingId": assistant_binding_id(current_user.id, generation),
+        },
+        headers={"Cache-Control": "no-store"},
+    )
+
+
 @router.post("/grant")
 async def create_assistant_grant(
     payload: AssistantGrantRequest,
     current_user: User = Depends(_assistant_permission),
-    session_id: str = Depends(get_current_session_id),
+    session_id: str | None = Depends(get_current_session_id),
 ):
+    if not session_id:
+        raise _unauthorized()
+    session_generation = assistant_session_generation(session_id)
+    expected_binding = assistant_binding_id(current_user.id, session_generation)
+    if payload.binding_id is not None and payload.binding_id != expected_binding:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT, detail="Assistant binding does not match the authenticated session"
+        )
     grant, expires_at = issue_assistant_grant(
         user_id=int(current_user.id),
         session_id=session_id,
-        binding_id=payload.binding_id,
     )
-    return {
-        "grant": grant,
-        "expires_at": expires_at.isoformat().replace("+00:00", "Z"),
-        "profile": build_assistant_profile(),
-    }
+    return JSONResponse(
+        {
+            "grant": grant,
+            "expires_at": expires_at.isoformat().replace("+00:00", "Z"),
+            "binding_id": expected_binding,
+            "session_generation": session_generation,
+            "profile": build_assistant_profile(),
+        },
+        headers={"Cache-Control": "no-store"},
+    )
 
 
 @router.get("/grant/binding")
@@ -201,9 +242,23 @@ async def get_assistant_grant_binding(
 ):
     claims = _authenticate_grant(authorization)
     return JSONResponse(
-        {"user_id": claims.user_id, "binding_id": claims.binding_id},
+        {"user_id": claims.user_id, "binding_id": claims.binding_id, "session_generation": claims.session_generation},
         headers={"Cache-Control": "no-store"},
     )
+
+
+@router.get("/grant/profile")
+async def get_assistant_grant_profile(
+    authorization: str | None = Header(default=None),
+):
+    _claims, user = authenticate_grant_with_user(authorization)
+    payload = build_assistant_profile()
+    web = dict(payload.get("web") or {})
+    permissions = set(user.permissions or [])
+    web["websearch_enabled"] = bool(web.get("websearch_enabled")) and PERM_CHAT_AI_WEBSEARCH in permissions
+    web["webfetch_enabled"] = bool(web.get("webfetch_enabled")) and PERM_CHAT_AI_WEBFETCH in permissions
+    payload["web"] = web
+    return JSONResponse(payload, headers={"Cache-Control": "no-store"})
 
 
 @router.get("/profile")

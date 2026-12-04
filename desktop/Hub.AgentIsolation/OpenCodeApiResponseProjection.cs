@@ -41,7 +41,8 @@ internal static class OpenCodeApiResponseProjection
         OpenCodeApiRequestMetadata request,
         OpenCodePipeBrokerOptions options,
         OpenCodeSessionFamilyTracker sessionFamily,
-        OpenCodeCreateSessionTracking? createSessionTracking)
+        OpenCodeCreateSessionTracking? createSessionTracking,
+        Action<string>? sessionEnded = null)
     {
         ArgumentNullException.ThrowIfNull(stream);
         ArgumentNullException.ThrowIfNull(request);
@@ -67,7 +68,7 @@ internal static class OpenCodeApiResponseProjection
 
             if (pathOnly == "/api/event")
             {
-                return CreateEventProjectionStream(stream, options, sessionFamily);
+                return CreateEventProjectionStream(stream, options, sessionFamily, sessionEnded);
             }
         }
 
@@ -224,7 +225,8 @@ internal static class OpenCodeApiResponseProjection
     private static OpenCodeApiStream CreateEventProjectionStream(
         OpenCodeApiStream inner,
         OpenCodePipeBrokerOptions options,
-        OpenCodeSessionFamilyTracker sessionFamily)
+        OpenCodeSessionFamilyTracker sessionFamily,
+        Action<string>? sessionEnded)
     {
         var output = Channel.CreateBounded<byte[]>(new BoundedChannelOptions(options.MaxApiResponseBufferedFrames)
         {
@@ -235,7 +237,7 @@ internal static class OpenCodeApiResponseProjection
         var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var cancellation = new CancellationTokenSource();
         var responseStart = AwaitEventResponseStartAsync(inner);
-        _ = Task.Run(() => PumpEventProjectionAsync(inner, output, completion, cancellation, sessionFamily, options));
+        _ = Task.Run(() => PumpEventProjectionAsync(inner, output, completion, cancellation, sessionFamily, options, sessionEnded));
         return new OpenCodeApiStream(
             inner.StreamId,
             responseStart,
@@ -267,7 +269,8 @@ internal static class OpenCodeApiResponseProjection
         TaskCompletionSource completion,
         CancellationTokenSource cancellation,
         OpenCodeSessionFamilyTracker sessionFamily,
-        OpenCodePipeBrokerOptions options)
+        OpenCodePipeBrokerOptions options,
+        Action<string>? sessionEnded)
     {
         try
         {
@@ -296,7 +299,7 @@ internal static class OpenCodeApiResponseProjection
             else
             {
                 var projector = new OpenCodeSseEventProjector(
-                    sessionFamily, MaxSseEventBlockBytes, options.IsolatedWorkingDirectory, options.ExecutionSucceeded);
+                    sessionFamily, MaxSseEventBlockBytes, options.IsolatedWorkingDirectory, options.ExecutionSucceeded, sessionEnded);
                 await foreach (var chunk in inner.Body.ReadAllAsync(cancellation.Token).ConfigureAwait(false))
                 {
                     var blocks = await projector.AppendAsync(chunk, cancellation.Token).ConfigureAwait(false);
@@ -1365,6 +1368,7 @@ internal sealed class OpenCodeSseEventProjector
     private readonly long _maxBlockBytes;
     private readonly string? _isolatedDirectory;
     private readonly Action<string, string>? _executionSucceeded;
+    private readonly Action<string>? _sessionEnded;
     private readonly MemoryStream _partialLine = new();
     private readonly MemoryStream _currentBlock = new();
 
@@ -1372,7 +1376,8 @@ internal sealed class OpenCodeSseEventProjector
         OpenCodeSessionFamilyTracker sessionFamily,
         long maxBlockBytes,
         string? isolatedDirectory = null,
-        Action<string, string>? executionSucceeded = null)
+        Action<string, string>? executionSucceeded = null,
+        Action<string>? sessionEnded = null)
     {
         _sessionFamily = sessionFamily ?? throw new ArgumentNullException(nameof(sessionFamily));
         if (maxBlockBytes <= 0)
@@ -1383,6 +1388,7 @@ internal sealed class OpenCodeSseEventProjector
         _maxBlockBytes = maxBlockBytes;
         _isolatedDirectory = isolatedDirectory is null ? null : OpenCodeApiPolicy.NormalizeDirectory(isolatedDirectory);
         _executionSucceeded = executionSucceeded;
+        _sessionEnded = sessionEnded;
     }
 
     internal async ValueTask<IReadOnlyList<byte[]>> AppendAsync(ReadOnlyMemory<byte> chunk, CancellationToken cancellationToken)
@@ -1573,6 +1579,9 @@ internal sealed class OpenCodeSseEventProjector
             {
                 return false;
             }
+
+            if (type is "session.deleted" or "session.execution.interrupted" or "session.execution.failed" or "session.execution.succeeded")
+                _sessionEnded?.Invoke(sessionId!);
 
             if (type == "experimental.job.updated")
             {

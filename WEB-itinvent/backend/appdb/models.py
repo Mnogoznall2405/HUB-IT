@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from datetime import date, datetime, timezone
+from decimal import Decimal
 
 from sqlalchemy import (
     BigInteger,
@@ -2568,4 +2569,56 @@ class AppEquipmentPhotoUploadLedger(AppBase):
     state: Mapped[str] = mapped_column(String(16), nullable=False, default="inserting")
     file_no: Mapped[int | None] = mapped_column(Integer, nullable=True)
     started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
+
+
+class AppAssistantWebQuotaKey(AppBase):
+    """Lock row serializing authoritative assistant web quota decisions."""
+
+    __tablename__ = "assistant_web_quota_keys"
+    __table_args__ = _table_args(schema=APP_SCHEMA)
+
+    user_id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=False)
+    quota_scope: Mapped[str] = mapped_column(String(24), primary_key=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
+
+
+class AppAssistantWebOperation(AppBase):
+    """Durable preflight authorization, quota consumption and outcome for assistant web tools.
+
+    The row intentionally stores only metadata: never a raw search query, URL, response body,
+    credential or model content. ``target_sha256`` is evidence for correlation and conflict
+    detection; ``host`` is stored only for webfetch because it is already visible in the
+    permission prompt and is needed for network audit investigations.
+    """
+
+    __tablename__ = "assistant_web_operations"
+    __table_args__ = _table_args(
+        UniqueConstraint("user_id", "tool", "idempotency_key", name="uq_app_assistant_web_operation_key"),
+        Index("ix_app_assistant_web_operations_quota", "user_id", "tool", "authorized_at"),
+        Index("ix_app_assistant_web_operations_global_quota", "tool", "authorized_at"),
+        Index("ix_app_assistant_web_operations_authorized", "authorized_at"),
+        Index("ix_app_assistant_web_operations_created", "created_at"),
+        Index("ix_app_assistant_web_operations_user_created", "user_id", "created_at"),
+        CheckConstraint("tool IN ('websearch', 'webfetch')", name="ck_app_assistant_web_operation_tool"),
+        schema=APP_SCHEMA,
+    )
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    user_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    tool: Mapped[str] = mapped_column(String(16), nullable=False)
+    idempotency_key: Mapped[str] = mapped_column(String(80), nullable=False)
+    target_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    host: Mapped[str | None] = mapped_column(String(253), nullable=True)
+    target_chars: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    status: Mapped[str] = mapped_column(String(24), nullable=False, default="authorized")
+    outcome: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    error_code: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    response_status: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    response_bytes: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    estimated_cost_usd: Mapped[Decimal] = mapped_column(Numeric(12, 6), nullable=False, default=0)
+    authorized_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
+    authorize_expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)

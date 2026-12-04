@@ -32,6 +32,8 @@ from backend.api.v1 import auth, equipment, database, json_operations, settings,
 from backend.api.v1.auth import handle_safari_password_beacon_form
 from backend.assistant_gateway.router import router as assistant_gateway_router
 from backend.assistant_gateway.mcp import router as assistant_mcp_router
+from backend.assistant_gateway.webaudit import router as assistant_webaudit_router
+from backend.assistant_gateway.websearch import router as assistant_websearch_router
 from backend.runtime_role import chat_routes_enabled, get_runtime_role, heavy_api_routes_enabled
 from backend.services.ad_sync_service import background_ad_sync_loop
 from backend.services.ad_app_user_sync_service import background_ad_app_user_sync_loop
@@ -614,6 +616,8 @@ async def global_exception_handler(request: Request, exc: Exception):
 app.include_router(auth.router, prefix="/api/v1/auth", tags=["Authentication"])
 app.include_router(assistant_gateway_router, prefix="/api/v1/assistant", tags=["Assistant"])
 app.include_router(assistant_mcp_router, prefix="/api/v1/assistant", tags=["Assistant MCP"])
+app.include_router(assistant_websearch_router, prefix="/api/v1/assistant", tags=["Assistant Web Search"])
+app.include_router(assistant_webaudit_router, prefix="/api/v1/assistant", tags=["Assistant Web Audit"])
 app.include_router(equipment.router, prefix="/api/v1/equipment", tags=["Equipment"])
 app.include_router(database.router, prefix="/api/v1/database", tags=["Database Management"])
 app.include_router(itinvent_references.router, prefix="/api/v1/itinvent-references", tags=["ITINVENT References"])

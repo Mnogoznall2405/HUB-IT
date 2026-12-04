@@ -21,6 +21,10 @@ export const settingsAPI = {
     const response = await apiClient.patch('/settings/app', payload);
     return response.data;
   },
+  getAssistantWebUsage: async () => {
+    const response = await apiClient.get('/settings/app/assistant-web/usage');
+    return response.data;
+  },
   getEnvSettings: async () => {
     const response = await apiClient.get('/settings/env');
     return response.data;

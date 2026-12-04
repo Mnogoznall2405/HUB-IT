@@ -215,7 +215,7 @@ def mcp_runtime(monkeypatch, temp_dir):
 def _grant(runtime) -> str:
     response = runtime.client.post(
         "/api/v1/assistant/grant",
-        json={"binding_id": "mcp-test-binding"},
+        json={},
         headers={"Authorization": f"Bearer {runtime.access_token}"},
     )
     assert response.status_code == 200

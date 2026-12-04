@@ -25,7 +25,6 @@ internal static class OpenCodeGrantBindingVerifier
             return false;
         }
 
-        var bindingId = FormattableString.Invariant($"u{binding.HubUserId}:g{binding.SessionGeneration ?? 0}");
         try
         {
             using var request = new HttpRequestMessage(HttpMethod.Get, endpoint);
@@ -37,15 +36,33 @@ internal static class OpenCodeGrantBindingVerifier
             }
 
             using var identity = JsonDocument.Parse(await response.Content.ReadAsByteArrayAsync(cancellationToken).ConfigureAwait(false));
-            return identity.RootElement.ValueKind == JsonValueKind.Object
-                && identity.RootElement.TryGetProperty("user_id", out var userId)
-                && userId.ValueKind == JsonValueKind.Number && userId.TryGetInt64(out var subject) && subject == binding.HubUserId
-                && identity.RootElement.TryGetProperty("binding_id", out var issuedBinding)
-                && issuedBinding.ValueKind == JsonValueKind.String && issuedBinding.ValueEquals(bindingId);
+            return PayloadMatchesBinding(identity.RootElement, binding);
         }
         catch (Exception exception) when (exception is HttpRequestException or OperationCanceledException or JsonException or FormatException)
         {
             return false;
         }
+    }
+
+    internal static bool PayloadMatchesBinding(JsonElement root, OpenCodeUserBinding binding)
+    {
+        if (root.ValueKind != JsonValueKind.Object
+            || !root.TryGetProperty("user_id", out var userId)
+            || userId.ValueKind != JsonValueKind.Number
+            || !userId.TryGetInt64(out var subject)
+            || subject != binding.HubUserId
+            || !root.TryGetProperty("session_generation", out var generation)
+            || generation.ValueKind != JsonValueKind.Number
+            || !generation.TryGetInt64(out var serverGeneration)
+            || serverGeneration <= 0
+            || binding.SessionGeneration != serverGeneration)
+        {
+            return false;
+        }
+
+        var expectedBinding = FormattableString.Invariant($"u{binding.HubUserId}:g{serverGeneration}");
+        return root.TryGetProperty("binding_id", out var issuedBinding)
+            && issuedBinding.ValueKind == JsonValueKind.String
+            && issuedBinding.ValueEquals(expectedBinding);
     }
 }

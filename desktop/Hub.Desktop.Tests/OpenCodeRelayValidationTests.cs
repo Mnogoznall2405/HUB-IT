@@ -22,7 +22,7 @@ public sealed class OpenCodeRelayValidationTests
     [InlineData("DELETE", "/form/frm_0123456789abcdefghijklmnop", "{}", false)]
     [InlineData("DELETE", "", null, false)]
     [InlineData("POST", "/form", "{}", false)]
-    [InlineData("POST", "/permission/perm_abc/reply", """{"reply":"always"}""", false)]
+    [InlineData("POST", "/permission/per_0123456789abcdefghijklmnop/reply", """{"decision":"always"}""", false)]
     [InlineData("POST", "/form/frm_0123456789abcdefghijklmnop/reply", """{"answer":{"secret":"value"}}""", false)]
     [InlineData("POST", "/form/frm_0123456789abcdefghijklmnop/reply", """{"answer":{"q0":"one","q0":"two"}}""", false)]
     public void QuestionRoutesOnlyAdmitBoundedSessionActions(string method, string suffix, string? json, bool allowed)
@@ -38,6 +38,27 @@ public sealed class OpenCodeRelayValidationTests
             Assert.Equal(SessionId, validated!.SessionId);
             Assert.Equal(OpenCodeValidatedEndpointKind.SessionBound, validated.Kind);
         }
+    }
+
+    [Theory]
+    [InlineData("""{"decision":"once"}""", true)]
+    [InlineData("""{"decision":"reject"}""", true)]
+    [InlineData("""{"decision":"always"}""", false)]
+    [InlineData("""{"decision":"once","message":"extra"}""", false)]
+    [InlineData("""{"decision":"reject","decision":"once"}""", false)]
+    [InlineData("""{"decision":""", false)]
+    public void PermissionMutationUsesOnlyTrustedNarrowPath(string json, bool trustedAllowed)
+    {
+        var path = SessionPath + "/permission/per_0123456789abcdefghijklmnop";
+        var bytes = Encoding.UTF8.GetBytes(json);
+        Assert.True(OpenCodeApiPolicy.TryValidate("GET", path, [], null, WorkingDirectory, new(), out var read, out _));
+        Assert.Equal(SessionId, read!.SessionId);
+        Assert.False(OpenCodeApiPolicy.TryValidate("GET", path + "?extra=1", [], null, WorkingDirectory, new(), out _, out _));
+        Assert.False(OpenCodeApiPolicy.TryValidate("POST", path + "/reply", [], bytes, WorkingDirectory, new(), out _, out _));
+        Assert.Equal(trustedAllowed,
+            OpenCodeApiPolicy.TryValidateTrustedWebReply(new("POST", path + "/reply", [], bytes), WorkingDirectory, out _, out _));
+        Assert.False(OpenCodeApiPolicy.TryValidateTrustedWebReply(new("POST", path + "/reply", [],
+            Encoding.UTF8.GetBytes(json.PadRight(65))), WorkingDirectory, out _, out _));
     }
 
     [Fact]

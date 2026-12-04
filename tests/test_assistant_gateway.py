@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import os
 import sys
@@ -26,6 +27,7 @@ os.environ.setdefault("APP_ENV", "development")
 os.environ.setdefault("ENVIRONMENT", "development")
 
 import backend.api.deps as deps  # noqa: E402
+from backend.assistant_gateway import grants  # noqa: E402
 from backend.assistant_gateway.grants import issue_assistant_grant  # noqa: E402
 from backend.assistant_gateway.router import router as assistant_router  # noqa: E402
 import backend.assistant_gateway.router as assistant_gateway  # noqa: E402
@@ -50,6 +52,7 @@ def assistant_runtime(monkeypatch):
     }
     state = {"session_active": True}
     session_id = "assistant-auth-session"
+    active_sessions = {session_id}
     access_token = create_access_token(
         {"sub": raw_user["username"], "user_id": raw_user["id"], "session_id": session_id}
     )
@@ -68,9 +71,10 @@ def assistant_runtime(monkeypatch):
     monkeypatch.setattr(
         session_service,
         "is_session_active_for_user",
-        lambda sid, user_id: bool(state["session_active"]) and sid == session_id and int(user_id) == raw_user["id"],
+        lambda sid, user_id: state["session_active"] and sid in active_sessions and int(user_id) == raw_user["id"],
     )
-    monkeypatch.setattr(session_service, "is_session_active", lambda sid: bool(state["session_active"]))
+    monkeypatch.setattr(session_service, "is_session_active", lambda sid: state["session_active"] and sid in active_sessions)
+    monkeypatch.setattr(assistant_gateway.session_auth_context_service, "delete_session_context", lambda sid: None)
     monkeypatch.setattr(session_service, "touch_session_nowait", lambda sid: None)
     monkeypatch.setattr(
         trusted_device_service,
@@ -86,6 +90,7 @@ def assistant_runtime(monkeypatch):
         client=TestClient(app),
         raw_user=raw_user,
         state=state,
+        active_sessions=active_sessions,
         session_id=session_id,
         access_token=access_token,
     )
@@ -98,7 +103,7 @@ def _user_headers(runtime) -> dict[str, str]:
 def _grant_headers(runtime) -> dict[str, str]:
     response = runtime.client.post(
         "/api/v1/assistant/grant",
-        json={"binding_id": "desktop-binding-1"},
+        json={},
         headers=_user_headers(runtime),
     )
     assert response.status_code == 200
@@ -130,11 +135,12 @@ def test_grant_issue_requires_sandbox_permission(assistant_runtime) -> None:
 def test_grant_issue_roundtrip_contains_session_binding_and_profile(assistant_runtime) -> None:
     response = assistant_runtime.client.post(
         "/api/v1/assistant/grant",
-        json={"binding_id": "desktop-binding-1"},
+        json={},
         headers=_user_headers(assistant_runtime),
     )
 
     assert response.status_code == 200
+    assert response.headers["cache-control"] == "no-store"
     payload = response.json()
     assert payload["grant"].startswith("hubag1.")
     assert payload["expires_at"].endswith("Z")
@@ -142,13 +148,65 @@ def test_grant_issue_roundtrip_contains_session_binding_and_profile(assistant_ru
     verified = assistant_gateway.verify_assistant_grant(payload["grant"])
     assert verified.user_id == assistant_runtime.raw_user["id"]
     assert verified.session_id == assistant_runtime.session_id
-    assert verified.binding_id == "desktop-binding-1"
+    assert verified.session_generation == payload["session_generation"]
+    assert verified.session_generation > 0
+    assert verified.binding_id == f"u{verified.user_id}:g{verified.session_generation}"
+    assert payload["binding_id"] == verified.binding_id
+
+
+def test_session_binding_is_server_attested_and_client_binding_cannot_be_forged(assistant_runtime) -> None:
+    path = "/api/v1/assistant/session-binding"
+    assert assistant_runtime.client.get(path).status_code == 401
+    response = assistant_runtime.client.get(path, headers=_user_headers(assistant_runtime))
+
+    assert response.status_code == 200
+    assert response.headers["cache-control"] == "no-store"
+    payload = response.json()
+    assert payload["hubUserId"] == assistant_runtime.raw_user["id"]
+    assert 0 < payload["sessionGeneration"] < 2**48
+    assert payload["bindingId"] == f"u{payload['hubUserId']}:g{payload['sessionGeneration']}"
+    for generation in (0, payload["sessionGeneration"] + 1):
+        response = assistant_runtime.client.post(
+            "/api/v1/assistant/grant",
+            json={"binding_id": f"u{payload['hubUserId']}:g{generation}"},
+            headers=_user_headers(assistant_runtime),
+        )
+        assert response.status_code == 409
+
+    assistant_runtime.raw_user["custom_permissions"] = []
+    assert assistant_runtime.client.get(path, headers=_user_headers(assistant_runtime)).status_code == 403
+
+
+def test_same_user_new_session_cannot_reissue_a_grant_for_previous_binding(assistant_runtime) -> None:
+    runtime = assistant_runtime
+    binding_path = "/api/v1/assistant/session-binding"
+    verified = runtime.client.get(binding_path, headers=_user_headers(runtime)).json()
+    previous = _grant_headers(runtime)
+    new_session_id = "next-assistant-auth-session"
+    runtime.active_sessions.add(new_session_id)
+    new_session_jwt = create_access_token(
+        {"sub": runtime.raw_user["username"], "user_id": runtime.raw_user["id"], "session_id": new_session_id}
+    )
+    headers = {"Authorization": f"Bearer {new_session_jwt}"}
+    next_binding = runtime.client.get(binding_path, headers=headers).json()
+    assert next_binding["hubUserId"] == verified["hubUserId"]
+    assert next_binding["sessionGeneration"] != verified["sessionGeneration"]
+    assert runtime.client.post(
+        "/api/v1/assistant/grant", json={"binding_id": verified["bindingId"]}, headers=headers
+    ).status_code == 409
+    issued = runtime.client.post(
+        "/api/v1/assistant/grant", json={"binding_id": next_binding["bindingId"]}, headers=headers
+    )
+    assert issued.status_code == 200
+    assert issued.json()["session_generation"] == next_binding["sessionGeneration"]
+    runtime.active_sessions.remove(runtime.session_id)
+    assert runtime.client.get("/api/v1/assistant/grant/binding", headers=previous).status_code == 401
 
 
 def test_grant_binding_returns_verified_subject_and_rejects_invalid_token(assistant_runtime) -> None:
     response = assistant_runtime.client.post(
         "/api/v1/assistant/grant",
-        json={"binding_id": "desktop-binding-1"},
+        json={},
         headers=_user_headers(assistant_runtime),
     )
     assert response.status_code == 200
@@ -159,7 +217,8 @@ def test_grant_binding_returns_verified_subject_and_rejects_invalid_token(assist
     assert verified.headers["cache-control"] == "no-store"
     assert verified.json() == {
         "user_id": assistant_runtime.raw_user["id"],
-        "binding_id": "desktop-binding-1",
+        "binding_id": response.json()["binding_id"],
+        "session_generation": response.json()["session_generation"],
     }
     assert assistant_runtime.client.get(path, headers={"Authorization": "Bearer invalid"}).status_code == 401
 
@@ -175,6 +234,26 @@ def test_tampered_grant_signature_is_rejected(assistant_runtime) -> None:
         headers={"Authorization": "Bearer " + ".".join(parts)},
     )
 
+    assert response.status_code == 401
+
+
+@pytest.mark.parametrize("change", ["unsigned_generation", "inconsistent_binding", "missing_generation"])
+def test_grant_binding_requires_attested_and_consistent_claims(assistant_runtime, change) -> None:
+    prefix, payload, signature = _grant_headers(assistant_runtime)["Authorization"].split(" ", 1)[1].split(".")
+    claims = json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
+    if change == "unsigned_generation":
+        claims["sg"] += 1
+    elif change == "inconsistent_binding":
+        claims["bid"] = f"u{claims['sub']}:g0"
+    else:
+        del claims["sg"]
+    payload = base64.urlsafe_b64encode(json.dumps(claims).encode()).decode().rstrip("=")
+    signing_input = f"{prefix}.{payload}"
+    if change != "unsigned_generation":
+        signature = grants._signature(signing_input)
+    response = assistant_runtime.client.get(
+        "/api/v1/assistant/grant/binding", headers={"Authorization": f"Bearer {signing_input}.{signature}"}
+    )
     assert response.status_code == 401
 
 

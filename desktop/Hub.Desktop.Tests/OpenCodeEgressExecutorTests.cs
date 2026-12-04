@@ -37,6 +37,34 @@ public sealed class OpenCodeEgressExecutorTests
         Assert.Equal("hello-response", Encoding.UTF8.GetString(frames[1].Payload.Span));
     }
 
+    [Fact]
+    public async Task PublicFetchRecordsHttpFailureWithoutTreatingItAsTransportFailure()
+    {
+        const string operationId = "fixture-operation";
+        var handler = new ControlledHttpMessageHandler(_ => new HttpResponseMessage(HttpStatusCode.NotFound));
+        using var stream = new MemoryStream();
+        var pump = new PipeFrameWritePump(new PipeFrameWriter(stream), 16, 1024 * 1024, 512 * 1024);
+        var outcomes = new List<OpenCodeEgressAuditEvent>();
+        var executor = new OpenCodeEgressExecutor(handler, pump, auditCallback: (outcome, _) =>
+        {
+            outcomes.Add(outcome);
+            return Task.CompletedTask;
+        });
+        var execution = new OpenCodeEgressExecutionRequest(
+            new OpenCodeEgressRequestMetadata("GET", new Uri("https://docs.example.test/missing"), []),
+            Permit() with { NetworkScope = OpenCodeEgressNetworkScope.PublicInternetOnly },
+            null, operationId);
+
+        await executor.ExecuteAsync(11, execution, CancellationToken.None);
+        await pump.DisposeAsync();
+
+        var audit = Assert.Single(outcomes);
+        Assert.Equal(operationId, audit.OperationId);
+        Assert.Equal(404, audit.StatusCode);
+        Assert.Equal("error", audit.Outcome);
+        Assert.Equal(PipeFrameType.EgressResponseEnd, (await ReadFrames(stream))[^1].Type);
+    }
+
 
     [Fact]
     public async Task SandboxHeadersRequirePositivePermitAllowlist()

@@ -495,6 +495,8 @@ $skillDirectory = Join-Path $runtimeRoot "skills"
 New-Item -ItemType Directory -Force $skillDirectory | Out-Null
 $documentReviewSkill = Join-Path $skillDirectory "hub-document-review.md"
 Copy-TextNormalizedLf (Join-Path $shimRoot "hub-document-review.md") $documentReviewSkill
+$webResearchSkill = Join-Path $skillDirectory "hub-web-research.md"
+Copy-TextNormalizedLf (Join-Path $shimRoot "hub-web-research.md") $webResearchSkill
 # pipe-shim.js is content-derived from the pinned upstream+patchset and therefore
 # stable for a fixed patchset/build tool, but its bytes still enter the same exact
 # runtime manifest as every other executable payload.
@@ -502,6 +504,7 @@ Update-RuntimeManifestEntries @(
     [pscustomobject]@{ RelativePath = "agent-tools/Hub.AgentTools.exe"; FilePath = $agentToolsExe; Required = $false },
     [pscustomobject]@{ RelativePath = "agent-tools/rg.exe"; FilePath = $ripgrepExe; Required = $false },
     [pscustomobject]@{ RelativePath = "skills/hub-document-review.md"; FilePath = $documentReviewSkill; Required = $false },
+    [pscustomobject]@{ RelativePath = "skills/hub-web-research.md"; FilePath = $webResearchSkill; Required = $false },
     [pscustomobject]@{ RelativePath = "pipe-shim.js"; FilePath = (Join-Path $runtimeRoot "pipe-shim.js"); Required = $true }
 )
 

@@ -701,6 +701,9 @@ describe('assistant grant mediation', () => {
 
   it('accepts only the bounded closed assistant grant/profile envelope', () => {
     expect(normalizeAssistantGrant(validGrant())).not.toBeNull();
+    const withWeb = normalizeAssistantGrant({ ...validGrant(), profile: { ...validGrant().profile, web: { enabled: false } } });
+    expect(withWeb).not.toBeNull();
+    expect(withWeb.profile).not.toHaveProperty('web');
 
     const modelEntry = (id) => ({ id, name: `HUB ${id}`, tool_call: true, attachment: false, context_window: null, max_output_tokens: 8000 });
     const inconsistent = (profileOverrides) => ({ ...validGrant(), profile: { ...validGrant().profile, ...profileOverrides } });

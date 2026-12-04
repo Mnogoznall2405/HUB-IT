@@ -130,4 +130,96 @@ public sealed class OpenCodeAssistantRuntimeTests
             && rule.GetProperty("resource").GetString() == "hub"
             && rule.GetProperty("effect").GetString() == "allow");
     }
+
+    [Fact]
+    public async Task EnabledWebProfileAddsExaProxyRuleAndBoundedPublicFetchWithoutWeakeningLockdown()
+    {
+        var runtime = OpenCodeAssistantRuntimeFactory.Create(
+            new Uri("https://hub.corp.example"),
+            new OpenCodeAssistantGrantEvidence(
+                "hubag1.claims.signature",
+                "2099-01-01T00:00:00Z",
+                "auto",
+                ["auto"]),
+            new OpenCodeAssistantWebProfile(
+                Enabled: true,
+                WebsearchEnabled: true,
+                WebfetchEnabled: true,
+                AuditEnabled: true,
+                Provider: "exa",
+                SearchConfigured: true,
+                TimeoutSeconds: 25,
+                MaxResponseBytes: 256 * 1024,
+                PerUserHourlyLimit: 30,
+                BlockedHostSuffixes: ["example-corp.test"]));
+
+        using var document = JsonDocument.Parse(runtime.ConfigJson);
+        var root = document.RootElement;
+        Assert.Equal("exa", root.GetProperty("websearch").GetProperty("provider").GetString());
+        Assert.Contains(root.GetProperty("permissions").EnumerateArray(), rule =>
+            rule.GetProperty("action").GetString() == "websearch"
+            && rule.GetProperty("effect").GetString() == "ask");
+        Assert.Contains(root.GetProperty("permissions").EnumerateArray(), rule =>
+            rule.GetProperty("action").GetString() == "webfetch"
+            && rule.GetProperty("effect").GetString() == "ask");
+        var policies = root.GetProperty("policies").EnumerateArray().ToArray();
+        Assert.Contains(policies, rule =>
+            rule.GetProperty("action").GetString() == "websearch.use"
+            && rule.GetProperty("resource").GetString() == "exa"
+            && rule.GetProperty("effect").GetString() == "allow");
+        Assert.Contains(policies, rule =>
+            rule.GetProperty("action").GetString() == "websearch.use"
+            && rule.GetProperty("resource").GetString() == "*"
+            && rule.GetProperty("effect").GetString() == "deny");
+
+        var proxyDecision = await runtime.EgressPolicy.EvaluateAsync(new OpenCodeEgressRequestMetadata(
+            "POST",
+            new Uri("https://hub.corp.example/api/v1/assistant/websearch/exa/mcp"),
+            [
+                new KeyValuePair<string, string>("content-type", "application/json"),
+                new KeyValuePair<string, string>("accept", "application/json, text/event-stream"),
+            ]));
+        Assert.True(proxyDecision.IsAllowed);
+        Assert.Equal("Bearer " + "hubag1.claims.signature", proxyDecision.Permit!.InjectedHeaders["authorization"]);
+        Assert.Equal(16 * 1024, proxyDecision.Permit.MaxRequestBodyBytes);
+
+        var fetchDecision = await runtime.EgressPolicy.EvaluateAsync(new OpenCodeEgressRequestMetadata(
+            "GET",
+            new Uri("https://learn.microsoft.com/dotnet/"),
+            [new KeyValuePair<string, string>("accept", "text/html")]));
+        Assert.True(fetchDecision.IsAllowed);
+        Assert.Equal(OpenCodeEgressNetworkScope.PublicInternetOnly, fetchDecision.Permit!.NetworkScope);
+        Assert.Equal(256 * 1024, fetchDecision.Permit.MaxResponseBodyBytes);
+        Assert.Equal(TimeSpan.FromSeconds(25), fetchDecision.Permit.TotalTimeout);
+
+        var internalDecision = await runtime.EgressPolicy.EvaluateAsync(new OpenCodeEgressRequestMetadata(
+            "GET",
+            new Uri("https://portal.example-corp.test/"),
+            [new KeyValuePair<string, string>("accept", "text/html")]));
+        Assert.False(internalDecision.IsAllowed);
+        Assert.Equal("web-host-internal", internalDecision.DenyCode);
+        Assert.Equal("https://hub.corp.example/api/v1/assistant/websearch/exa/mcp", runtime.WebSearchEndpoint);
+    }
+
+    [Fact]
+    public async Task PartiallyConfiguredWebProfileFailsClosed()
+    {
+        var runtime = OpenCodeAssistantRuntimeFactory.Create(
+            new Uri("https://hub.corp.example"),
+            new OpenCodeAssistantGrantEvidence(
+                "hubag1.claims.signature",
+                "2099-01-01T00:00:00Z",
+                "auto",
+                ["auto"]),
+            new OpenCodeAssistantWebProfile(true, true, true, true, "exa", false, 25, 256 * 1024, 30, []));
+
+        using var document = JsonDocument.Parse(runtime.ConfigJson);
+        Assert.False(document.RootElement.GetProperty("websearch").GetBoolean());
+        Assert.Null(runtime.WebSearchEndpoint);
+        var denied = await runtime.EgressPolicy.EvaluateAsync(new OpenCodeEgressRequestMetadata(
+            "POST",
+            new Uri("https://hub.corp.example/api/v1/assistant/websearch/exa/mcp"),
+            [new KeyValuePair<string, string>("content-type", "application/json")]));
+        Assert.False(denied.IsAllowed);
+    }
 }
