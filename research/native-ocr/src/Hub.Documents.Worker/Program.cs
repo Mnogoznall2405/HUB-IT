@@ -483,6 +483,11 @@ if (LiteOcrEngine.RespacerInstance == null && _wordlistsPath.Length > 0 && Direc
                             }
                             pngBytes = ms.ToArray();
                         }
+                        if (Environment.GetEnvironmentVariable("HUB_OCR_INPUTHASH") == "1")
+                        {
+                            var ihash = System.Security.Cryptography.SHA256.HashData(pngBytes);
+                            Console.Error.WriteLine($"[inputhash] page={page.Number} pnglen={pngBytes.Length} sha={Convert.ToHexString(ihash).Substring(0, 16)}");
+                        }
                         var analyzed = analyzer.AnalyzeAsync(pngBytes, cancellationToken).GetAwaiter().GetResult();
                         WriteAccounted(output, outputBudget, JsonSerializer.Serialize(new
                         {

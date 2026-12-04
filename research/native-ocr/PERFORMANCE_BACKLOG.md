@@ -2,6 +2,42 @@
 
 Evidence-based backlog. Every entry: hypothesis → evidence → change → verdict. Negative results preserved.
 
+## 2026-12-04 (9) — geo probing COMPLETE 52/52 validation PASSED
+
+first complete non-truncated full-table validation of the committed geo policy
+(HUB_OCR_GEOPROBE=1, default-off, binary 0ceb876dc):
+- orient+text identical: 50/52 pages vs probeproduct reference
+- 2 corrections, ZERO regressions: p4 178 -> 1283 chars, p27 72 -> 1203 chars
+  (both physically-rotated sparse pages that baseline misread as horizontal)
+- cost ratio 0.78x (361885 ms vs 461103 ms total) — geoV pages skip the
+  horizontal probe pair entirely, paying at most one sibling comparison
+- total chars +2.4% (96877 vs 94641) — strictly more content extracted
+CAVEAT: measured on a good run; nondeterminism (entry 8) means individual
+pages can still collapse in any given run until the root cause is fixed.
+the corpus cost question remains the open gate for default-on (uncertain-band
+upright pages still pay full probing — the 2.24x measurement stands).
+
+
+## 2026-12-04 (8) — nondeterminism RECONFIRMED under long-document load
+
+the correction in entry (6) was itself partially wrong. decisive evidence:
+the full-52 harness rerun (same binary kit-geo, same env, same document as
+the failing run) produced pg12 orient=270 len=2851 best=0.668 — PERFECT —
+where the earlier identical run produced orient=0 len=269 best=0.000
+(wholesale recognition collapse in every probed orientation). controlled
+bisection so far: single-page 8/8 correct; 3-page correct; 12-page extract
+correct; full-52 flip-flops run to run. managed pools are zeroed on return
+(verified BytePool/FloatPool Return clears), so stale managed memory reads
+deterministic zeros and cannot explain this. remaining suspect classes:
+native render input variance (PDFium/pdf-to-image under memory pressure),
+ONNX native inference concurrency, fp non-associativity in parallel
+reductions near thresholds. INSTRUMENT DEPLOYED: HUB_OCR_INPUTHASH=1 logs
+per-page sha256 of rendered png bytes in the worker (kit-hash build) —
+pass-vs-fail hash comparison will split render-side vs engine-internal in
+one experiment. harness: realworld-bench/hashhunt.py runs concurrent
+full-52 pairs (concurrency amplifies memory pressure, the catalyst).
+
+
 ## 2026-12-04 (7) — multipage probing degradation: accumulation hypothesis
 
 BISECTION COMPLETE so far (all with verified correct env):
