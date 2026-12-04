@@ -532,3 +532,39 @@ def test_sync_index_reindexes_changed_article(kb_sync_env, monkeypatch):
     chunks = _chunks_for(kb_sync_env, "chg-1")
     assert chunks and any("Второе" in row.content for row in chunks)
     assert service.retrieve(query="второе")
+
+
+
+def test_ascii_retrieval_uses_sql_candidate_prefilter_but_cyrillic_keeps_python_scan(kb_sync_env, monkeypatch):
+    """The SQL stage is a performance prefilter, not a semantic replacement.
+    ASCII sqlite tokens can be filtered in SQL exactly; Cyrillic tokens cannot
+    because sqlite lower() is ASCII-only, so they must retain the Python scan.
+    """
+    module = kb_sync_env.module
+    from sqlalchemy import event
+
+    rows = [
+        _kb_article("ascii-hit", title="Uniqueascii guide"),
+        _kb_article("cyrillic-hit", title="Уникальныйпятисотыйтайтл"),
+    ]
+    _stub_kb(monkeypatch, module, _paged(rows))
+    service = module.AiKbRetrievalService()
+    service.sync_index()
+
+    statements = []
+
+    def _capture(conn, cursor, statement, parameters, context, executemany):
+        statements.append(str(statement).lower())
+
+    event.listen(kb_sync_env.engine, "before_cursor_execute", _capture)
+    try:
+        assert service.retrieve(query="uniqueascii")[0]["article_id"] == "ascii-hit"
+        ascii_statements = list(statements)
+        statements.clear()
+        assert service.retrieve(query="уникальныйпятисотыйтайтл")[0]["article_id"] == "cyrillic-hit"
+        cyrillic_statements = list(statements)
+    finally:
+        event.remove(kb_sync_env.engine, "before_cursor_execute", _capture)
+
+    assert any(" lower(" in sql and " like " in sql for sql in ascii_statements)
+    assert not any(" lower(" in sql and " like " in sql for sql in cyrillic_statements)
