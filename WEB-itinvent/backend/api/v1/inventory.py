@@ -1804,6 +1804,7 @@ def _trim_computer_list_record(
     record: Dict[str, Any],
     *,
     include_profile_rows: bool = False,
+    include_ops_health: bool = False,
 ) -> Dict[str, Any]:
     outlook_raw = record.get("outlook") if isinstance(record.get("outlook"), dict) else {}
     profile_sizes = record.get("user_profile_sizes") if isinstance(record.get("user_profile_sizes"), dict) else {}
@@ -1905,6 +1906,14 @@ def _trim_computer_list_record(
             "total_size_bytes": profile_sizes.get("total_size_bytes") or record.get("user_profile_sizes_total_bytes"),
             "partial": profile_sizes.get("partial") or record.get("user_profile_sizes_partial"),
         }
+    if include_ops_health:
+        ops_health = record.get("ops_health") if isinstance(record.get("ops_health"), dict) else {}
+        trimmed["ops_health"] = {
+            "pending_reboot": ops_health.get("pending_reboot"),
+            "pending_reboot_reasons": list(ops_health.get("pending_reboot_reasons") or [])[:5],
+            "system_drive_free_gb": ops_health.get("system_drive_free_gb"),
+            "low_disk": ops_health.get("low_disk"),
+        }
     return trimmed
 
 
@@ -1945,6 +1954,7 @@ def _heavy_enrich_computer_records(
     changes_index: Dict[str, Dict[str, Any]],
     attach_network: Any,
     include_profile_rows: bool = False,
+    include_ops_health: bool = False,
 ) -> None:
     for record in records:
         _enrich_outlook_fields(record)
@@ -1957,6 +1967,7 @@ def _heavy_enrich_computer_records(
         records[index] = _trim_computer_list_record(
             record,
             include_profile_rows=include_profile_rows,
+            include_ops_health=include_ops_health,
         )
 
 
@@ -3069,6 +3080,7 @@ def _build_computers_search_payload(
     offset: int = 0,
     include_summary: bool = False,
     content_version: Optional[tuple] = None,
+    include_ops_health: bool = False,
 ) -> Dict[str, Any]:
     fields = _parse_computer_search_fields(search_fields)
     needle = _normalize_text(q).lower()
@@ -3215,6 +3227,7 @@ def _build_computers_search_payload(
                 changes_index=changes_index,
                 attach_network=_attach_network_fields_enrich,
                 include_profile_rows=bool(needle and "profiles" in fields),
+                include_ops_health=include_ops_health,
             )
             if needle:
                 tokens = _search_tokens(needle)
