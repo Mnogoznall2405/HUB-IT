@@ -4553,57 +4553,56 @@ def test_itinvent_universal_search_handles_type_plus_location_phrase(monkeypatch
     it_module = importlib.import_module("backend.ai_chat.tools.itinvent")
     context_module = importlib.import_module("backend.ai_chat.tools.context")
 
-    calls: list[str] = []
+    universal_calls: list[str] = []
+    expansion_calls: list[tuple[tuple[str, ...], int, str]] = []
 
     def fake_search_equipment_universal(search_term, page=1, limit=50, db_id=None):
-        calls.append(str(search_term))
-        if search_term == "монитор":
-            return {
-                "equipment": [
-                    {
-                        "inv_no": "1001",
-                        "serial_no": "SN-1001",
-                        "type_name": "Монитор",
-                        "model_name": "Dell P2422H",
-                        "branch_name": "Грибоедова, 64",
-                        "location_name": "Кабинет 201",
-                    },
-                    {
-                        "inv_no": "1002",
-                        "serial_no": "SN-1002",
-                        "type_name": "Монитор",
-                        "model_name": "LG 24MK430H-B",
-                        "branch_name": "Ленина 1",
-                        "location_name": "Кабинет 101",
-                    },
-                ],
-                "total": 2,
-            }
-        if search_term == "грибоедова 64":
-            return {
-                "equipment": [
-                    {
-                        "inv_no": "1001",
-                        "serial_no": "SN-1001",
-                        "type_name": "Монитор",
-                        "model_name": "Dell P2422H",
-                        "branch_name": "Грибоедова, 64",
-                        "location_name": "Кабинет 201",
-                    },
-                    {
-                        "inv_no": "1003",
-                        "serial_no": "SN-1003",
-                        "type_name": "Принтер",
-                        "model_name": "HP LaserJet",
-                        "branch_name": "Грибоедова, 64",
-                        "location_name": "Кабинет 201",
-                    },
-                ],
-                "total": 2,
-            }
+        universal_calls.append(str(search_term))
         return {"equipment": [], "total": 0}
 
+    def fake_search_equipment_universal_terms(search_terms, *, limit_per_term, db_id=None):
+        expansion_calls.append((tuple(search_terms), int(limit_per_term), str(db_id or "")))
+        monitor_rows = [
+            {
+                "inv_no": "1001",
+                "serial_no": "SN-1001",
+                "type_name": "Монитор",
+                "model_name": "Dell P2422H",
+                "branch_name": "Грибоедова, 64",
+                "location_name": "Кабинет 201",
+            },
+            {
+                "inv_no": "1002",
+                "serial_no": "SN-1002",
+                "type_name": "Монитор",
+                "model_name": "LG 24MK430H-B",
+                "branch_name": "Ленина 1",
+                "location_name": "Кабинет 101",
+            },
+        ]
+        place_rows = [
+            {
+                "inv_no": "1001",
+                "serial_no": "SN-1001",
+                "type_name": "Монитор",
+                "model_name": "Dell P2422H",
+                "branch_name": "Грибоедова, 64",
+                "location_name": "Кабинет 201",
+            },
+            {
+                "inv_no": "1003",
+                "serial_no": "SN-1003",
+                "type_name": "Принтер",
+                "model_name": "HP LaserJet",
+                "branch_name": "Грибоедова, 64",
+                "location_name": "Кабинет 201",
+            },
+        ]
+        return monitor_rows + place_rows
+
     monkeypatch.setattr(it_module.queries, "search_equipment_universal", fake_search_equipment_universal)
+    monkeypatch.setattr(it_module.queries, "search_equipment_universal_terms", fake_search_equipment_universal_terms)
+    monkeypatch.setattr(context_module, "get_all_db_configs", lambda: [{"id": "ITINVENT", "name": "Main"}])
 
     context = context_module.AiToolExecutionContext(
         bot_id="bot-1",
@@ -4621,12 +4620,73 @@ def test_itinvent_universal_search_handles_type_plus_location_phrase(monkeypatch
 
     payload = tool.execute(context=context, args=args).to_payload()
 
-    assert calls == ["найди мне все мониторы на грибоедова 64", "монитор", "грибоедова 64"]
+    assert universal_calls == ["найди мне все мониторы на грибоедова 64"]
+    assert expansion_calls == [(("монитор", "грибоедова 64"), 250, "ITINVENT")]
     assert payload["ok"] is True
     assert payload["data"]["query_hints"] == {"type": "монитор", "place": "грибоедова 64"}
+    assert payload["data"]["expanded_search_terms"] == ["монитор", "грибоедова 64"]
     assert payload["data"]["returned_count"] == 1
     assert payload["data"]["items"][0]["inv_no"] == "1001"
     assert payload["data"]["items"][0]["serial_no"] == "SN-1001"
+
+
+def test_itinvent_compound_universal_search_stays_within_cold_sql_budget(monkeypatch):
+    """Cold-cache compound expansion: original COUNT + one rows-only batch SELECT.
+
+    The per-term expansion totals are not part of the tool response, so spending
+    two more COUNT round trips on them is a performance regression even when the
+    visible rows remain correct.
+    """
+    it_module = importlib.import_module("backend.ai_chat.tools.itinvent")
+    context_module = importlib.import_module("backend.ai_chat.tools.context")
+
+    class CountingDb:
+        def __init__(self):
+            self.calls = []
+
+        def execute_query(self, query, params=None):
+            self.calls.append((query, tuple(params or ())))
+            if "COUNT(*)" in query:
+                return [{"total": 0}]
+            if "expansion_index" in query and "UNION ALL" in query:
+                return [
+                    {
+                        "expansion_index": 0,
+                        "inv_no": "1001",
+                        "serial_no": "SN-1001",
+                        "type_name": "Монитор",
+                        "model_name": "Dell P2422H",
+                        "branch_name": "Грибоедова, 64",
+                        "location_name": "Кабинет 201",
+                    }
+                ]
+            return []
+
+    fake_db = CountingDb()
+    monkeypatch.setattr(it_module.queries, "get_db", lambda db_id=None: fake_db)
+    monkeypatch.setattr(context_module, "get_all_db_configs", lambda: [{"id": "ITINVENT", "name": "Main"}])
+
+    context = context_module.AiToolExecutionContext(
+        bot_id="bot-1",
+        bot_title="Bot",
+        conversation_id="conv-1",
+        run_id="run-1",
+        user_id=1,
+        user_payload={"role": "viewer"},
+        effective_database_id="ITINVENT",
+        enabled_tools=["itinvent.equipment.search_universal"],
+        tool_settings={},
+    )
+    tool = it_module.EquipmentSearchUniversalTool()
+    args = tool.validate_args({"query": "найди мне все мониторы на грибоедова 64"})
+    payload = tool.execute(context=context, args=args).to_payload()
+
+    assert payload["ok"] is True
+    assert payload["data"]["returned_count"] == 1
+    assert len(fake_db.calls) == 2
+    assert "COUNT(*)" in fake_db.calls[0][0]
+    assert "COUNT(*)" not in fake_db.calls[1][0]
+    assert "UNION ALL" in fake_db.calls[1][0]
 
 
 def test_ai_chat_tools_route_consumables_queries_through_consumables_search(tmp_path, monkeypatch):
