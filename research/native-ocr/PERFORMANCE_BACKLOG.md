@@ -1771,3 +1771,29 @@ the validation risk.
 CER harness note: baseline clean-input CER 0.053-0.094 is high for rendered text —
 worth investigating error composition (possible maxside-960 downscale artifact or
 systematic character-class errors) as a quality item independent of orientation work.
+### 2026-12-04 — POSITIVE: CTC gap-insertion heuristic disabled by default — quality win validated at corpus scale
+
+Root-cause chain: CER harness showed clean-input WER dominated by intra-word spurious
+spaces ("Настоя щий"). gapdiag instrumentation measured per-row emission-step gaps:
+the heuristic's core premise is FALSE — true space gaps (2-4 steps) overlap slow
+intra-word transitions at wide cyrillic letters (5+: Н→Д, о→м) with no separating
+threshold; insertions landed inside words while true spaces went missing.
+
+Validation evidence (ext-nogap vs ext-u180, full 145-page corpus):
+- orientation decisions unchanged 145/145 despite +0.043 mean validity shift
+- cost ratio 0.970 — cheaper (fewer probe triggers as validity rises)
+- corpus artifacts eliminated: Н ДС 5→0, в то м числе 5→0 in final text
+- nonfunction short fragments corpus-wide: 6505 → 4688 (-28%)
+- synthetic exact-truth: WER 0.189 vs 0.235 heuristic-on (-4.6pt, -20% relative)
+- real-corpus token inspection: fragments rejoin correctly everywhere sampled
+  (денежных, Стоматологическая, ИНН/КПП, Дзержинск)
+- default-off binary byte-reproduces validated outputs (3/3 verify)
+
+Kill-switch: HUB_OCR_GAPSPACE=1 re-enables the legacy insertion heuristic.
+Tests 196/196. This is the first quality-frame improvement driven by the CER harness
+itself — the harness paid for its construction in the first week.
+
+Follow-up quality items (measured, unfixed): underscore runs dropped (28x on synth —
+form-signature lines), space deletions at true boundaries persist (decode-level space
+bias is the principled fix — CTC space-class posterior, unimplemented), digit-group
+spacing in amounts. Synthetic WER 0.189 remaining is the next quality frontier.
