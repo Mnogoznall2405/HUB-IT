@@ -1912,3 +1912,20 @@ Escalation prevalence from the same pass: 7/145 pages accept the 1920 escalation
 consuming 9% of corpus time — correlated with the slowest pages. Triggered-but-
 rejected frequency is invisible in output; escOutcome serialization added for the
 next measurement pass.
+### 2026-12-04 — P2 CLOSED + directrender adopted default-on (kill switch HUB_OCR_DIRECTRENDER=0)
+
+P2 investigation complete — the alternating64 8ch/64pp divergence is fully explained
+and session reuse correctness proven end-to-end: (1) pixprobe rendering byte-exact
+in all modes; (2) the divergence was OCR-side nondeterminism, closed by threads=1
+detection (208/208 replication); (3) FINAL GATE passed: end-to-end OCR replication
+session-vs-reference on alternating64 with the deterministic build — 64/64 pages
+byte-identical text, 0 orientation diffs. Corpus-scale adoption gate: ext-dren full
+145-page regression vs ext-casc — 145/145 byte-identical, 0 orientation diffs, cost
+ratio 0.988 on SINGLE-PAGE PDFs (lower bound — session reuse cannot help one-page
+documents; alternating64 multi-page measured 2.3% plus the documented ~130MB
+co-living memory elimination). Graceful fallback to the PDFtoImage chain preserved
+when pdfium native binary unavailable. Default-flip verified 3/3 byte-identical.
+
+Probing is no longer the cost frontier: post-decision-probes, probe-band pages are
+8/145 and consume only 8% of corpus time. New frontier: noisy non-probing pages
+(0107 noise=0.47, 0106, 0111) paying sauvola cascade + escalation + dense recognition.

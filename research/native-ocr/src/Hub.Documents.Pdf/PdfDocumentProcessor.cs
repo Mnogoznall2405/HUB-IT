@@ -466,7 +466,7 @@ public sealed class PdfDocumentProcessor : IDisposable
             // format between two in-memory bitmaps of identical byte order (BGRA).
             List<Hub.Documents.Ocr.OcrLineRecord> ocrLines;
             OcrPageTransform transform;
-            if (Environment.GetEnvironmentVariable("HUB_OCR_DIRECTRENDER") == "1" && PdfiumDirect.IsAvailable)
+            if (Environment.GetEnvironmentVariable("HUB_OCR_DIRECTRENDER") != "0" && PdfiumDirect.IsAvailable)
             {
                 // experimental direct render (P1): pdfium renders BGR straight into a
                 // pinned pool plane in one document session — no SKBitmap allocation,
