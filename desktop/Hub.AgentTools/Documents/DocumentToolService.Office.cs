@@ -45,8 +45,12 @@ public sealed partial class DocumentToolService
         var response = await SharedOfficeAgentTools.Value.Tools.InspectDocumentContent(
             Convert.ToBase64String(payload.Bytes),
             fidelity,
+            paragraphOffset: 0,
+            paragraphLimit: 200,
+            sheetId: 0,
+            range: string.Empty,
             maximumCells: maximumCells,
-            cancellationToken: cancellationToken);
+            cancellationToken);
         using var json = JsonDocument.Parse(response);
         return new OfficeInspectResult(
             payload.RelativePath,
