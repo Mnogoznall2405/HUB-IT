@@ -1,4 +1,4 @@
-using System.Diagnostics;
+﻿using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using Hub.Documents.Ocr;
 using PDFtoImage;
@@ -168,8 +168,16 @@ public sealed class PdfDocumentProcessor : IDisposable
     // try/finally runs when the enumerator completes or is disposed — foreach guarantees
     // disposal, including early break on output budget).
     public IEnumerable<PdfPageResult> ProcessStreaming(byte[] pdfBytes, CancellationToken cancellationToken = default)
+        => ProcessStreaming(() => new MemoryStream(pdfBytes, writable: false), pdfBytes.Length, cancellationToken);
+
+    // file-backed core (P0): the document is consumed lazily through independent
+    // seekable streams — one for the PdfPig parse lifetime, one per page raster.
+    // measured on a 68MB/100-page scan document: peak 78MB vs 203MB for the
+    // byte[] pattern. openPdf must return a new positioned-at-zero seekable
+    // stream per invocation; the processor owns disposal of every stream it opens.
+    public IEnumerable<PdfPageResult> ProcessStreaming(Func<Stream> openPdf, long pdfLength, CancellationToken cancellationToken = default)
     {
-        if (pdfBytes.Length > _options.MaxPdfBytes)
+        if (pdfLength > _options.MaxPdfBytes)
             throw new InvalidDataException($"PDF exceeds {_options.MaxPdfBytes / 1024 / 1024} MB limit");
 
         var tmpDir = Path.Combine(Path.GetTempPath(), "hubdocpdf-" + Guid.NewGuid().ToString("N"));
@@ -177,7 +185,8 @@ public sealed class PdfDocumentProcessor : IDisposable
         _vectorCellsEmitted = 0;
         try
         {
-            using var doc = PdfDocument.Open(pdfBytes);
+            using var pigStream = openPdf();
+            using var doc = PdfDocument.Open(pigStream);
             IEnumerable<UglyToad.PdfPig.Content.Page> pagesToProcess;
             if (_options.SelectedPages != null)
             {
@@ -201,7 +210,7 @@ public sealed class PdfDocumentProcessor : IDisposable
                 cancellationToken.ThrowIfCancellationRequested();
                 // yield cannot appear inside try-with-catch in C# — the isolation wrapper
                 // carries the try/catch; the outer try/finally may legally yield
-                yield return ProcessPageIsolated(page, pdfBytes, tmpDir);
+                yield return ProcessPageIsolated(page, openPdf, tmpDir);
             }
         }
         finally
@@ -241,11 +250,11 @@ public sealed class PdfDocumentProcessor : IDisposable
         return dst;
     }
 
-    private PdfPageResult ProcessPageIsolated(UglyToad.PdfPig.Content.Page page, byte[] pdfBytes, string tmpDir)
+    private PdfPageResult ProcessPageIsolated(UglyToad.PdfPig.Content.Page page, Func<Stream> openPdf, string tmpDir)
     {
         try
         {
-            return ProcessPage(page, pdfBytes, tmpDir);
+            return ProcessPage(page, openPdf, tmpDir);
         }
         catch (OperationCanceledException) { throw; }
         catch (Exception ex) when (ex is not ModelIntegrityException)
@@ -266,7 +275,7 @@ public sealed class PdfDocumentProcessor : IDisposable
         }
     }
 
-    private PdfPageResult ProcessPage(UglyToad.PdfPig.Content.Page page, byte[] pdfBytes, string tmpDir)
+    private PdfPageResult ProcessPage(UglyToad.PdfPig.Content.Page page, Func<Stream> openPdf, string tmpDir)
     {
         var sw = Stopwatch.StartNew();
         var warnings = new List<string>();
@@ -376,6 +385,28 @@ public sealed class PdfDocumentProcessor : IDisposable
                 return result;
             }
 
+            // dynamic headroom gate (P5): the static clamp above bounds dimensions, but
+            // the machine's instantaneous memory state decides whether the render chain
+            // (PDFium native BGRA + GDI copy + managed BGR ~= 11 bytes/pixel peak) can be
+            // afforded right now. TotalAvailableMemoryBytes is the runtime's view of
+            // memory the process may still claim; the floor keeps the host responsive.
+            // explicit resource-limit degradation instead of an OOM taking down the job.
+            {
+                double px = pxW * pxH;
+                long estimatedBytes = (long)(px * 11.0) + 16L * 1024 * 1024; // chain + inference headroom
+                long floorBytes = 256L * 1024 * 1024; // keep-resident floor for host stability
+                long available = GC.GetGCMemoryInfo().TotalAvailableMemoryBytes;
+                if (available > 0 && estimatedBytes + floorBytes > available)
+                {
+                    warnings.Add($"page render deferred: resource-limit (need ~{estimatedBytes / 1048576}MB, available {available / 1048576}MB)");
+                    result.Method = "skipped-resource-limit";
+                    result.IsPartial = true;
+                    result.Warnings = warnings.ToArray();
+                    result.ElapsedMs = sw.Elapsed.TotalMilliseconds;
+                    return result;
+                }
+            }
+
             // in-memory rendering: no temp PNG on disk — the render is piped through a
             // MemoryStream straight into the bitmap decoder. confidential document pixels
             // never touch the filesystem; temp-dir machinery stays as a safety net only.
@@ -385,7 +416,8 @@ public sealed class PdfDocumentProcessor : IDisposable
             // format between two in-memory bitmaps of identical byte order (BGRA).
             List<Hub.Documents.Ocr.OcrLineRecord> ocrLines;
             OcrPageTransform transform;
-            using (var skBitmap = Conversion.ToImage(pdfBytes, page.Number - 1, options: new RenderOptions { Dpi = _options.Dpi }))
+            using (var renderStream = openPdf())
+            using (var skBitmap = Conversion.ToImage(renderStream, page.Number - 1, leaveOpen: true, options: new RenderOptions { Dpi = _options.Dpi }))
             using (var pageBitmap = CopyToGdiBitmap(skBitmap))
             {
                 ocrLines = GetEngine().RecognizeBitmap(pageBitmap, out transform);

@@ -1,4 +1,4 @@
-using System.Text;
+﻿using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
 using Hub.Documents.Ocr;
@@ -21,6 +21,9 @@ namespace Hub.Documents.Worker;
 //             4 processing failure, 5 partial results (some pages error/skipped).
 internal static class Program
 {
+    private static FileStream OpenPdfReadStream(string path)
+        => new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+
         // cooperative output cap: the host parser hard-caps result bytes, but a cooperative worker
         // stops emitting before the host ever sees overflow — lines are always completed whole
         // (JSONL validity is preserved), the flag is checked per page and remaining pages are
@@ -339,8 +342,8 @@ if (LiteOcrEngine.RespacerInstance == null && _wordlistsPath.Length > 0 && Direc
         string outPath, bool accurate, int maxCellRuns, int dpi, int maxPages,
         HashSet<int>? pageSelection, WorkerIntegrity integrity, CancellationToken cancellationToken)
     {
-        var pdfBytes = File.ReadAllBytes(pdfPath);
-        if (pdfBytes.Length > PdfPipelineOptions.HardMaxPdfBytes)
+        var pdfLength = new FileInfo(pdfPath).Length;
+        if (pdfLength > PdfPipelineOptions.HardMaxPdfBytes)
             throw new InvalidDataException("PDF exceeds size limit");
         // unified limits (P0.4): same hard clamps as the electronic pipeline — no bypass path
         dpi = Math.Clamp(dpi, PdfPipelineOptions.HardMinDpi, PdfPipelineOptions.HardMaxDpi);
@@ -417,7 +420,8 @@ if (LiteOcrEngine.RespacerInstance == null && _wordlistsPath.Length > 0 && Direc
             {
                 using var output = new StreamWriter(outPath, false, new UTF8Encoding(false));
                 var outputBudget = new CooperativeOutputBudget(DefaultOutputBudgetBytes);
-                using var doc = UglyToad.PdfPig.PdfDocument.Open(pdfBytes);
+                using var pigValidateStream = OpenPdfReadStream(pdfPath);
+                using var doc = UglyToad.PdfPig.PdfDocument.Open(pigValidateStream);
                 var pageCount = 0;
                 var failed = 0;
                 var partial = 0;
@@ -473,7 +477,10 @@ if (LiteOcrEngine.RespacerInstance == null && _wordlistsPath.Length > 0 && Direc
                         byte[] pngBytes;
                         using (var ms = new MemoryStream())
                         {
-                            PDFtoImage.Conversion.SavePng(ms, pdfBytes, page.Number - 1, options: new PDFtoImage.RenderOptions { Dpi = dpi });
+                            using (var pngStream = OpenPdfReadStream(pdfPath))
+                            {
+                                PDFtoImage.Conversion.SavePng(ms, pngStream, page.Number - 1, leaveOpen: true, options: new PDFtoImage.RenderOptions { Dpi = dpi });
+                            }
                             pngBytes = ms.ToArray();
                         }
                         var analyzed = analyzer.AnalyzeAsync(pngBytes, cancellationToken).GetAwaiter().GetResult();
@@ -532,7 +539,7 @@ if (LiteOcrEngine.RespacerInstance == null && _wordlistsPath.Length > 0 && Direc
 
     private static int RunPdf(string pdfPath, string modelsDir, string outPath, int dpi, int maxPages, HashSet<int>? pageSelection, WorkerIntegrity integrity, CancellationToken cancellationToken, string recognizer = "")
     {
-        var pdfBytes = File.ReadAllBytes(pdfPath);
+        var pdfLength2 = new FileInfo(pdfPath).Length;
         // lazy engine factory: pure electronic-text PDFs never load OCR models —
         // saves ~1-2 s cold start and 200+ MB RSS for the common corporate case.
         // Verification is lazy for the same reason, but is mandatory before the first load.
@@ -541,7 +548,7 @@ if (LiteOcrEngine.RespacerInstance == null && _wordlistsPath.Length > 0 && Direc
             new PdfPipelineOptions { Dpi = dpi, MaxPages = maxPages, SelectedPages = pageSelection });
         // streaming consumption (P5): results are written as produced — at most one page
         // result alive at a time instead of the full document accumulation
-        var results = processor.ProcessStreaming(pdfBytes, cancellationToken);
+        var results = processor.ProcessStreaming(() => OpenPdfReadStream(pdfPath), pdfLength2, cancellationToken);
 
         using var output = new StreamWriter(outPath, false, new UTF8Encoding(false));
         var outputBudget = new CooperativeOutputBudget(DefaultOutputBudgetBytes);

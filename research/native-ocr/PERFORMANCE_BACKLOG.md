@@ -749,3 +749,27 @@ Direct PDFium render into the caller-managed byte[] would eliminate two copies �
 co-living at readpixels baseline. Next-session item alongside PDF byte[] lifecycle;
 both attack the 256MB baseline that DOMINATES the intra-page peak (recognition
 adds only +15MB over it — proven by midgc negative result).
+
+
+## V7 P6 longscan correctness — RESOLVED: by-design truncation, not failure
+scan250: 238/250 rows, missing contiguous tail 239-250. scan500: 238/500 rows,
+same cutoff at page 238 in both. Zero gaps within processed range, zero dupes,
+zero lost pages mid-stream. Root cause: CooperativeOutputBudget 7MB
+(DefaultOutputBudgetBytes) — both outputs hit ~7.4MB and the worker cooperatively
+stops; rc=5 signals partial exactly as designed. Both corpora generate identical
+output volume per page (same source pool), hence the identical cutoff.
+Second truncation class: 2 dense pages hit the 500-line/page cap (119-122 lines
+dropped, flagged in warnings) — also by design.
+OWNER QUESTION documented: 7MB output covers ~240 dense scanned pages; longer
+documents silently lose their tail in production unless the host budget is
+raised — product decision, not implementer choice.
+memory: maxrow-priv 229MB flat vs page count — consistent with prior findings.
+
+## V7 P0 file-backed PDF — library facts + probe measurement
+PDFtoImage 5.3.0 loads via FPDF_LoadCustomDocument (stream-backed native, no
+managed copy). PdfPig 0.1.11 exposes Open(Stream/FilePath) with StreamInputBytes.
+Fresh-process probe on 68MB/100-page scan doc (peak priv):
+- byte[] pattern (current prod): 203MB, final retained gc 73MB
+- FileStream: 78MB, final gc 5MB — MINUS 125MB peak (-62%)
+- memory-mapped: 98MB — worse than plain FileStream (view overhead), rejected
+End-to-end validation ladder in progress.
