@@ -127,6 +127,11 @@ public sealed partial class DocumentToolService
         }
 
         var values = ValidatePlaceholders(placeholders);
+        if (htmlBody is not null)
+        {
+            ValidateEmailPlaceholderValuesForHtml(htmlBody, values);
+        }
+
         subject = ApplyEmailPlaceholders(subject, values);
         textBody = ApplyEmailPlaceholders(textBody, values);
         htmlBody = htmlBody is null ? null : ApplyEmailPlaceholders(htmlBody, values);
@@ -470,6 +475,22 @@ public sealed partial class DocumentToolService
         }
 
         return result;
+    }
+
+    private static void ValidateEmailPlaceholderValuesForHtml(string htmlBody, IReadOnlyDictionary<string, string> values)
+    {
+        foreach (var (name, value) in values)
+        {
+            if (!htmlBody.Contains("{{" + name + "}}", StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            if (value.IndexOfAny(['<', '>', '&', '\"', '\'']) >= 0)
+            {
+                throw new DocumentToolException("Email placeholder values used in the HTML representation cannot contain HTML-active characters because the passive EML subset cannot encode entities safely.");
+            }
+        }
     }
 
     private static string ApplyEmailPlaceholders(string text, IReadOnlyDictionary<string, string> values)

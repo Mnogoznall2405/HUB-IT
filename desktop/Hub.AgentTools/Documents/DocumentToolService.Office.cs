@@ -281,6 +281,7 @@ public sealed partial class DocumentToolService
             }
 
             var bytes = runtime.Memory.Read(item.Document.ItemId);
+            EnsureOfficeOutputWithinTransferEnvelope(bytes);
             var allowed = OfficeOutputExtensionsFor(outputPath);
             var output = await _workspace.WriteNewFileAsync(outputPath, allowed, bytes, cancellationToken);
             var validation = await ValidateCreatedArtifactAsync(output.RelativePath, cancellationToken);
@@ -389,6 +390,7 @@ public sealed partial class DocumentToolService
         }
 
         var bytes = Convert.FromBase64String(contentBase64);
+        EnsureOfficeOutputWithinTransferEnvelope(bytes);
         var allowed = OfficeOutputExtensionsFor(outputPath);
         var output = await _workspace.WriteNewFileAsync(outputPath, allowed, bytes, cancellationToken);
         var validation = await ValidateCreatedArtifactAsync(output.RelativePath, cancellationToken);
@@ -494,6 +496,11 @@ public sealed partial class DocumentToolService
             throw new DocumentToolException("Expected a DOCX, XLSX, or PPTX document.");
         }
 
+        if (payload.SizeBytes > MaxExportArtifactBytes)
+        {
+            throw new DocumentToolException($"Typed Office operations are limited to {MaxExportArtifactBytes} compressed bytes, matching the bounded artifact transfer envelope.");
+        }
+
         ValidateSignature(new MemoryStream(payload.Bytes, writable: false), payload.Extension);
         return payload;
     }
@@ -569,6 +576,14 @@ public sealed partial class DocumentToolService
                     throw new DocumentToolException("Spreadsheet formulas cannot use external references, external workbooks, DDE/RTD, network functions, or workbook-location probes.");
                 }
                 return;
+        }
+    }
+
+    private static void EnsureOfficeOutputWithinTransferEnvelope(byte[] bytes)
+    {
+        if (bytes.LongLength > MaxExportArtifactBytes)
+        {
+            throw new DocumentToolException($"Typed Office output is limited to {MaxExportArtifactBytes} compressed bytes, matching the bounded artifact transfer envelope.");
         }
     }
 

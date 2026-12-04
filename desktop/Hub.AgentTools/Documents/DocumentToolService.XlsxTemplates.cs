@@ -29,9 +29,11 @@ public sealed partial class DocumentToolService
         var repeating = new List<object>();
         for (var sheetIndex = 0; sheetIndex < workbook.Worksheets.Count; sheetIndex++)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             var sheet = workbook.Worksheets.ElementAt(sheetIndex);
             foreach (var row in sheet.RowsUsed())
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 var fields = row.CellsUsed()
                     .SelectMany(cell => XlsxPlaceholderPattern.Matches(cell.GetString()).Select(match => match.Groups["name"].Value))
                     .Distinct(StringComparer.Ordinal)
@@ -101,9 +103,23 @@ public sealed partial class DocumentToolService
         }
 
         var diagnostics = new List<string>();
-        foreach (var table in repeating)
+        var orderedTables = repeating
+            .Select(table => (Table: table, Location: ParseXlsxRepeatingTableLocation(workbook, table)))
+            .OrderBy(item => item.Location.SheetIndex)
+            .ThenBy(item => item.Location.RowNumber)
+            .ToArray();
+        if (orderedTables.Select(item => item.Location).Distinct().Count() != orderedTables.Length)
         {
-            ApplyXlsxRepeatingRows(workbook, table, missingBehavior, rejectUnknownValues, diagnostics);
+            throw new DocumentToolException("XLSX repeating table paths must be unique.");
+        }
+
+        var insertedRowsBySheet = new Dictionary<int, int>();
+        foreach (var (table, location) in orderedTables)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var effectiveRowNumber = location.RowNumber + insertedRowsBySheet.GetValueOrDefault(location.SheetIndex);
+            ApplyXlsxRepeatingRows(workbook, table, location.SheetIndex, effectiveRowNumber, missingBehavior, rejectUnknownValues, diagnostics, cancellationToken);
+            insertedRowsBySheet[location.SheetIndex] = effectiveRowNumber - location.RowNumber + Math.Max(0, table.Records.Count - 1);
         }
 
         if (repeating.SelectMany(table => table.Records).SelectMany(record => record.Fields).Any(field => XlsxPlaceholderPattern.IsMatch(field.Value)))
@@ -129,7 +145,7 @@ public sealed partial class DocumentToolService
             report);
     }
 
-    private static void ApplyXlsxRepeatingRows(XLWorkbook workbook, TemplateRepeatingTableInput table, MissingTemplateValueBehavior missingBehavior, bool rejectUnknownValues, List<string> diagnostics)
+    private static (int SheetIndex, int RowNumber) ParseXlsxRepeatingTableLocation(XLWorkbook workbook, TemplateRepeatingTableInput table)
     {
         var parts = table.TablePath.Split('/');
         if (parts.Length != 2 ||
@@ -140,8 +156,28 @@ public sealed partial class DocumentToolService
             throw new DocumentToolException("XLSX repeating table path does not match the inspected template location.");
         }
 
+        return (sheetIndex, rowNumber);
+    }
+
+    private static void ApplyXlsxRepeatingRows(
+        XLWorkbook workbook,
+        TemplateRepeatingTableInput table,
+        int sheetIndex,
+        int rowNumber,
+        MissingTemplateValueBehavior missingBehavior,
+        bool rejectUnknownValues,
+        List<string> diagnostics,
+        CancellationToken cancellationToken)
+    {
         var sheet = workbook.Worksheets.ElementAt(sheetIndex);
         var templateRow = sheet.Row(rowNumber);
+        var templateCells = templateRow.CellsUsed()
+            .Select(cell => (
+                ColumnNumber: cell.Address.ColumnNumber,
+                Style: cell.Style,
+                Text: cell.GetString(),
+                FormulaA1: cell.HasFormula ? cell.FormulaA1 : null))
+            .ToArray();
         var records = table.Records;
         if (records.Count == 0)
         {
@@ -154,9 +190,6 @@ public sealed partial class DocumentToolService
             templateRow.InsertRowsBelow(records.Count - 1);
         }
 
-        var templateCells = templateRow.CellsUsed()
-            .Select(cell => (ColumnNumber: cell.Address.ColumnNumber, Style: cell.Style, Text: cell.GetString()))
-            .ToArray();
         var placeholderNames = templateCells
             .SelectMany(cell => XlsxPlaceholderPattern.Matches(cell.Text).Select(match => match.Groups["name"].Value))
             .Distinct(StringComparer.Ordinal)
@@ -178,6 +211,7 @@ public sealed partial class DocumentToolService
 
         for (var recordIndex = 0; recordIndex < records.Count; recordIndex++)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             var row = sheet.Row(rowNumber + recordIndex);
             if (recordIndex > 0)
             {
@@ -185,15 +219,31 @@ public sealed partial class DocumentToolService
                 {
                     var target = row.Cell(templateCell.ColumnNumber);
                     target.Style = templateCell.Style;
-                    target.Value = templateCell.Text;
+                    if (templateCell.FormulaA1 is not null)
+                    {
+                        target.FormulaA1 = TranslateTemplateRowFormula(templateCell.FormulaA1, rowNumber, recordIndex);
+                    }
+                    else
+                    {
+                        target.Value = templateCell.Text;
+                    }
                 }
             }
 
             var values = records[recordIndex].Fields.ToDictionary(field => field.Name, field => field.Value, StringComparer.Ordinal);
             foreach (var cell in row.CellsUsed())
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 var text = cell.GetString();
-                var replaced = XlsxPlaceholderPattern.Replace(text, match => values.TryGetValue(match.Groups["name"].Value, out var value) ? value : match.Value);
+                var replaced = XlsxPlaceholderPattern.Replace(text, match =>
+                {
+                    if (values.TryGetValue(match.Groups["name"].Value, out var value))
+                    {
+                        return value;
+                    }
+
+                    return missingBehavior == MissingTemplateValueBehavior.Empty ? string.Empty : match.Value;
+                });
                 if (!string.Equals(replaced, text, StringComparison.Ordinal))
                 {
                     SetCellValue(cell, replaced);
@@ -207,6 +257,40 @@ public sealed partial class DocumentToolService
         }
 
         ExpandTemplateRowRanges(sheet, rowNumber, records.Count - 1);
+    }
+
+    private static string TranslateTemplateRowFormula(string formula, int templateRowNumber, int rowOffset)
+    {
+        if (rowOffset == 0)
+        {
+            return formula;
+        }
+
+        return RewriteOutsideFormulaLiterals(formula, segment => XlsxA1ReferencePattern.Replace(segment, match =>
+        {
+            if (match.Index > 0 && segment[match.Index - 1] == '!')
+            {
+                return match.Value;
+            }
+
+            string RewriteRow(string rowText)
+            {
+                if (!int.TryParse(rowText.TrimStart('$'), NumberStyles.None, CultureInfo.InvariantCulture, out var row) || row != templateRowNumber)
+                {
+                    return rowText;
+                }
+
+                return (rowText.StartsWith('$') ? "$" : string.Empty) + (templateRowNumber + rowOffset).ToString(CultureInfo.InvariantCulture);
+            }
+
+            var rewritten = match.Groups["startCol"].Value + RewriteRow(match.Groups["startRow"].Value);
+            if (match.Groups["endCol"].Success)
+            {
+                rewritten += ":" + match.Groups["endCol"].Value + RewriteRow(match.Groups["endRow"].Value);
+            }
+
+            return rewritten;
+        }));
     }
 
     private static void ExpandTemplateRowRanges(IXLWorksheet sheet, int templateRowNumber, int insertedRowCount)
@@ -305,13 +389,6 @@ public sealed partial class DocumentToolService
 
     private static void SetCellValue(IXLCell cell, string value)
     {
-        if (decimal.TryParse(value, NumberStyles.Number, CultureInfo.InvariantCulture, out var invariantNumber) ||
-            decimal.TryParse(value, NumberStyles.Number, new CultureInfo("ru-RU"), out invariantNumber))
-        {
-            cell.Value = invariantNumber;
-            return;
-        }
-
         cell.Value = value;
     }
 

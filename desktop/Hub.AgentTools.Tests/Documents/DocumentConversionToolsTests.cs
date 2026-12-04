@@ -100,4 +100,74 @@ public sealed class DocumentConversionToolsTests
         Assert.Contains("Важный текст", await File.ReadAllTextAsync(Path.Combine(fixture.RootPath, "output", "source.txt")));
         Assert.Contains("Текст PDF", await File.ReadAllTextAsync(Path.Combine(fixture.RootPath, "output", "pdf.txt")));
     }
+
+    [Fact]
+    public async Task ConvertCsvToXlsx_ReportsTruncatedInputInsteadOfSilentlyDroppingRows()
+    {
+        using var fixture = new TestWorkspace();
+        using var workspace = new AgentWorkspace(fixture.RootPath);
+        var service = new DocumentToolService(workspace);
+        var csv = new StringBuilder("name,value\n");
+        for (var index = 0; index < 5_001; index++)
+        {
+            csv.Append("row").Append(index).Append(',').Append(index).Append('\n');
+        }
+
+        fixture.WriteFile("input/large.csv", Encoding.UTF8.GetBytes(csv.ToString()));
+
+        var result = await service.ConvertDocumentAsync("input/large.csv", "output/large.xlsx", "csv-to-xlsx");
+
+        Assert.True(result.Valid, string.Join(";", result.Errors.Select(error => error.Description)));
+        Assert.Contains(result.Warnings, warning => warning.Contains("truncated", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
+    public async Task ConvertTextToDocx_ReportsTruncatedInputInsteadOfSilentlyDroppingText()
+    {
+        using var fixture = new TestWorkspace();
+        using var workspace = new AgentWorkspace(fixture.RootPath);
+        var service = new DocumentToolService(workspace);
+        var random = new Random(42);
+        var text = new string(Enumerable.Range(0, 100_001).Select(_ => (char)('а' + random.Next(32))).ToArray());
+        fixture.WriteFile("input/large.txt", Encoding.UTF8.GetBytes(text));
+
+        var result = await service.ConvertDocumentAsync("input/large.txt", "output/large.docx", "txt-to-docx");
+
+        Assert.True(result.Valid, string.Join(";", result.Errors.Select(error => error.Description)));
+        Assert.Contains(result.Warnings, warning => warning.Contains("truncated", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
+    public async Task ConvertDocumentToText_ReportsTruncatedExtraction()
+    {
+        using var fixture = new TestWorkspace();
+        using var workspace = new AgentWorkspace(fixture.RootPath);
+        var service = new DocumentToolService(workspace);
+        fixture.WriteFile("input/source.docx", CreateLargeDocx());
+
+        var result = await service.ConvertDocumentAsync("input/source.docx", "output/source.txt", "docx-to-txt");
+
+        Assert.True(result.Valid, string.Join(";", result.Errors.Select(error => error.Description)));
+        Assert.Contains(result.Warnings, warning => warning.Contains("truncated", StringComparison.OrdinalIgnoreCase));
+    }
+
+    private static byte[] CreateLargeDocx()
+    {
+        using var memory = new MemoryStream();
+        using (var document = DocumentFormat.OpenXml.Packaging.WordprocessingDocument.Create(memory, DocumentFormat.OpenXml.WordprocessingDocumentType.Document))
+        {
+            var mainPart = document.AddMainDocumentPart();
+            mainPart.Document = new DocumentFormat.OpenXml.Wordprocessing.Document(new DocumentFormat.OpenXml.Wordprocessing.Body());
+            for (var index = 0; index < 101; index++)
+            {
+                mainPart.Document.Body!.Append(new DocumentFormat.OpenXml.Wordprocessing.Paragraph(
+                    new DocumentFormat.OpenXml.Wordprocessing.Run(
+                        new DocumentFormat.OpenXml.Wordprocessing.Text(new string('д', 1_000)) { Space = DocumentFormat.OpenXml.SpaceProcessingModeValues.Preserve })));
+            }
+
+            mainPart.Document.Save();
+        }
+
+        return memory.ToArray();
+    }
 }

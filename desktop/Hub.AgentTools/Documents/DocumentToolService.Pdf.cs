@@ -162,7 +162,7 @@ public sealed partial class DocumentToolService
         foreach (var inputPath in edit.InputPaths)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var input = await LoadPdfForPassiveCopyAsync(inputPath, cancellationToken);
+            using var input = await LoadPdfForPassiveCopyAsync(inputPath, cancellationToken);
             totalPages += input.PageCount;
             if (totalPages > MaxPdfMergePages)
             {
@@ -171,10 +171,9 @@ public sealed partial class DocumentToolService
 
             foreach (var page in input.Pages)
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 output.AddPage(page);
             }
-
-            input.Dispose();
         }
 
         return SavePdf(output);

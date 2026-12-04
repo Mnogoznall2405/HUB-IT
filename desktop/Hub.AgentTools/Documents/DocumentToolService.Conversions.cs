@@ -53,9 +53,10 @@ public sealed partial class DocumentToolService
         }
 
         string text;
+        bool inputTruncated;
         using (var stream = payload.OpenBytes())
         {
-            (text, _) = DecodeText(stream, MaxGeneratedTextCharacters, cancellationToken);
+            (text, inputTruncated) = DecodeText(stream, MaxGeneratedTextCharacters, cancellationToken);
         }
 
         var parsed = markdown ? ParseMarkdown(text) : new ParsedTextDocument(TitleFromPath(outputPath), SplitParagraphs(text), []);
@@ -63,6 +64,11 @@ public sealed partial class DocumentToolService
         var bytes = BuildDocx(parsed.Title, parsed.Paragraphs, rows);
         var output = await _workspace.WriteNewFileAsync(outputPath, DocxOutputExtensions, bytes, cancellationToken);
         var result = await ValidateCreatedArtifactAsync(output.RelativePath, cancellationToken);
+        if (inputTruncated)
+        {
+            result = WithAdditionalWarning(result, $"conversion_input_truncated: input text was limited to {MaxGeneratedTextCharacters} characters.");
+        }
+
         return markdown ? WithAdditionalWarning(result, "markdown conversion is structural but limited: headings and lists are flattened to editable text, inline formatting and embedded HTML are not preserved.") : result;
     }
 
@@ -75,13 +81,19 @@ public sealed partial class DocumentToolService
         }
 
         string text;
+        bool inputTruncated;
         using (var stream = payload.OpenBytes())
         {
-            (text, _) = DecodeText(stream, MaxGeneratedTextCharacters, cancellationToken);
+            (text, inputTruncated) = DecodeText(stream, MaxGeneratedTextCharacters, cancellationToken);
         }
 
         var parsed = ParseMarkdown(text);
         var result = await CreatePdfCoreAsync(outputPath, parsed.Title, parsed.Paragraphs, parsed.Tables.Select(rows => new DocumentTableInput(rows)).ToArray(), watermarkText: null, addPageNumbers: true, cancellationToken);
+        if (inputTruncated)
+        {
+            result = WithAdditionalWarning(result, $"conversion_input_truncated: input markdown was limited to {MaxGeneratedTextCharacters} characters.");
+        }
+
         return WithAdditionalWarning(result, "markdown-to-pdf is a bounded text/table layout conversion, not a full Markdown or HTML renderer; inline formatting is flattened.");
     }
 
@@ -115,6 +127,11 @@ public sealed partial class DocumentToolService
         var bytes = BuildXlsx(ValidateSheetName(string.IsNullOrWhiteSpace(sheet) ? "Sheet1" : sheet), rows, ValidateNumericColumns(numericColumns), hasHeader: true);
         var output = await _workspace.WriteNewFileAsync(outputPath, XlsxOutputExtensions, bytes, cancellationToken);
         var result = await ValidateCreatedArtifactAsync(output.RelativePath, cancellationToken);
+        if (table.Truncated)
+        {
+            result = WithAdditionalWarning(result, $"conversion_input_truncated: delimited input was limited to {MaxGeneratedRows} rows or the bounded table extraction budget.");
+        }
+
         return numericColumns is null || numericColumns.Count == 0
             ? WithAdditionalWarning(result, "delimited values were preserved as text; pass numericColumns explicitly for strict invariant numeric conversion.")
             : result;
@@ -133,6 +150,11 @@ public sealed partial class DocumentToolService
         var output = await _workspace.WriteNewFileAsync(outputPath, CsvOutputExtensions, StrictUtf8.GetBytes(text), cancellationToken);
         var result = await ValidateCreatedArtifactAsync(output.RelativePath, cancellationToken);
         var warnings = tables.Warnings.Concat(["xlsx conversion exports visible/cached cell values from one worksheet; formulas, styles, charts, multiple sheets and formatting are not preserved."]).ToArray();
+        if (table.Truncated)
+        {
+            warnings = warnings.Concat([$"conversion_input_truncated: XLSX extraction was limited to {MaxGeneratedRows} rows or the bounded table extraction budget."]).ToArray();
+        }
+
         return result with { Warnings = result.Warnings.Concat(warnings).Distinct().ToArray() };
     }
 
@@ -146,6 +168,16 @@ public sealed partial class DocumentToolService
 
         var output = await _workspace.WriteNewFileAsync(outputPath, TextOutputExtensions, StrictUtf8.GetBytes(read.Text), cancellationToken);
         var result = await ValidateCreatedArtifactAsync(output.RelativePath, cancellationToken);
+        if (read.Truncated)
+        {
+            result = WithAdditionalWarning(result, "conversion_input_truncated: source extraction reached the bounded character or structural scan limit.");
+        }
+
+        foreach (var warning in read.Warnings)
+        {
+            result = WithAdditionalWarning(result, warning);
+        }
+
         return WithAdditionalWarning(result, "text conversion preserves extracted textual content only; layout, images, styles and document structure are not represented.");
     }
 
@@ -164,6 +196,16 @@ public sealed partial class DocumentToolService
         }
 
         var result = await CreatePdfCoreAsync(outputPath, TitleFromPath(outputPath), paragraphs, tables: null, watermarkText: null, addPageNumbers: true, cancellationToken);
+        if (read.Truncated)
+        {
+            result = WithAdditionalWarning(result, "conversion_input_truncated: source extraction reached the bounded character or structural scan limit.");
+        }
+
+        foreach (var warning in read.Warnings)
+        {
+            result = WithAdditionalWarning(result, warning);
+        }
+
         return WithAdditionalWarning(result, "office-to-pdf is an explicitly lossy text-flow conversion, not a high-fidelity Office renderer; layout, images, charts, formulas, styles and complex formatting are not preserved.");
     }
 

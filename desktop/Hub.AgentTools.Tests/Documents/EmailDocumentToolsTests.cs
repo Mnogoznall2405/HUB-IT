@@ -67,6 +67,33 @@ public sealed class EmailDocumentToolsTests
     }
 
     [Fact]
+    public async Task CreateEmail_FromTemplateRejectsHtmlActivePlaceholderValuesInsteadOfCorruptingHtml()
+    {
+        using var fixture = new TestWorkspace();
+        using var workspace = new AgentWorkspace(fixture.RootPath);
+        var service = new DocumentToolService(workspace);
+        Assert.True((await service.CreateEmailAsync(
+            "output/template.eml",
+            "Письмо",
+            "sender@example.test",
+            ["recipient@example.test"],
+            textBody: "Уважаемый {{RecipientName}}.",
+            htmlBody: "<p>Уважаемый {{RecipientName}}.</p>")).Valid);
+        fixture.WriteFile("input/template.eml", await File.ReadAllBytesAsync(Path.Combine(fixture.RootPath, "output", "template.eml")));
+
+        var exception = await Assert.ThrowsAsync<DocumentToolException>(() => service.CreateEmailAsync(
+            "output/filled.eml",
+            "Письмо",
+            "sender@example.test",
+            ["recipient@example.test"],
+            templatePath: "input/template.eml",
+            placeholders: [new EmailTemplateValueInput("RecipientName", "Пётр <b>Разметка</b> & Co")]));
+
+        Assert.Contains("HTML representation", exception.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.False(File.Exists(Path.Combine(fixture.RootPath, "output", "filled.eml")));
+    }
+
+    [Fact]
     public async Task CreateEmail_FromTemplate_RejectsUnresolvedPlaceholdersWithoutWritingOutput()
     {
         using var fixture = new TestWorkspace();
