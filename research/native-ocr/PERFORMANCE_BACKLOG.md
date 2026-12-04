@@ -738,3 +738,14 @@ Plan: (1) check PdfPig Open(Stream) support in pinned version; (2) per-page
 PDFium rendering — if bytes re-opened per page, switch to file-backed PDFium
 open; (3) validate 168/168 + peakpages text-identical + measure peak on
 scan-scale corpus where win should reach tens of MB.
+
+
+## P1 lifetime map — rasterization copy chain (audit finding)
+Per scanned page the pixel data exists in up to THREE full copies:
+1. SKBitmap from PDFtoImage Conversion.ToImage (native BGRA 4n)
+2. CopyToGdiBitmap — second full copy into GDI+ Bitmap
+3. byte[] bgr inside RecognizeBitmap via ReadPixels (managed 3n)
+Direct PDFium render into the caller-managed byte[] would eliminate two copies —
+co-living at readpixels baseline. Next-session item alongside PDF byte[] lifecycle;
+both attack the 256MB baseline that DOMINATES the intra-page peak (recognition
+adds only +15MB over it — proven by midgc negative result).
