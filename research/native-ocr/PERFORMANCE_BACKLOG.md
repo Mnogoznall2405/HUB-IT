@@ -2436,3 +2436,19 @@ artifact plus composition. No per-page state accumulation penalty through 125 pa
   section cover pages by document structure (tabel p1 precedent), legitimate
 - partial pages cluster in two dense bands (28-33, 80-85) — cell-budget saturation
   on the densest tables, host-protection contract working as designed
+
+
+## 2026-12-04 (23) — electronic text-layer path validated end-to-end (P3/P5 evidence)
+
+Generated cyrillic text-rich PDF (5 pages, 3680+ native alnum chars/page, real TTF
+embedding). kit-v22 production defaults: method text-layer on all pages, OCR fully
+bypassed — 0.61s wall for 5 pages INCLUDING process startup, per-page elapsed 38ms
+first / 5ms subsequent. Compare scan path ~6-8s/page: electronic corporate documents
+are ~200x cheaper. nativeValidity 1.0, complete extraction (4280 chars/page). The
+P3 skip-OCR item is not merely implemented but validated end-to-end. Note: sparse
+electronic pages (nativeChars below MinUsableChars, e.g. fixture-text.pdf with 29)
+correctly fall through to OCR — layer too thin to trust; conservative by design.
+
+### P5 document-class coverage now complete
+- scans: 5.2-8.4s/page (size-invariant), dense-table worst 20.8s p99
+- electronic text-layer: 0.005-0.038s/page — negligible cost, instant from user view
