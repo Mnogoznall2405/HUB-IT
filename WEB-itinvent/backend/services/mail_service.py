@@ -4653,13 +4653,17 @@ class MailService:
             "items": items,
             "total_unread": int(total_unread),
             "limit": safe_limit,
-            # Additive truthfulness metadata; the pre-existing keys and item
-            # fields are unchanged. Partial payloads are never shared through
-            # the notification-feed cache.
-            "partial": bool(incomplete_mailbox_ids or deadline_exceeded),
-            "incomplete_mailboxes": sorted(incomplete_mailbox_ids),
-            "deadline_exceeded": deadline_exceeded,
         }
+        if incomplete_mailbox_ids or deadline_exceeded:
+            # Truthfulness metadata is additive only for incomplete responses;
+            # a complete feed keeps the exact pre-existing payload shape.
+            payload.update(
+                {
+                    "partial": True,
+                    "incomplete_mailboxes": sorted(incomplete_mailbox_ids),
+                    "deadline_exceeded": deadline_exceeded,
+                }
+            )
         if not use_cache or incomplete_mailbox_ids:
             return payload
         return self._cache_set(
