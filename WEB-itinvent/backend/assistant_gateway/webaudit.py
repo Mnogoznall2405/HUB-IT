@@ -125,7 +125,13 @@ async def assistant_webfetch_audit(
     event: WebfetchAuditEvent,
     authorization: str | None = Header(default=None),
 ):
-    grant, settings = await _enforce_webfetch_allowed(authorization)
+    # Terminal delivery closes an operation that was authorized earlier. It must not
+    # depend on the feature flag or permission still being enabled after revocation.
+    grant, _user = await run_in_threadpool(authenticate_grant_with_user, authorization)
+    try:
+        settings = await run_in_threadpool(assistant_web_settings)
+    except HTTPException:
+        settings = {}
     try:
         completed = await run_in_threadpool(
             complete_operation,

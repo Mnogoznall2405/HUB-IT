@@ -133,12 +133,11 @@ class AppSettingsService:
                 ):
                     suffixes.append(suffix)
 
-        provider = str(source.get("provider") or "exa").strip().lower()
         return {
             "enabled": boolean("enabled"),
             "webfetch_enabled": boolean("webfetch_enabled"),
             "audit_enabled": boolean("audit_enabled", True),
-            "provider": provider if provider == "exa" else "exa",
+            "provider": "exa",
             "timeout_seconds": integer("timeout_seconds", 25, 5, 60),
             "max_response_bytes": integer("max_response_bytes", 256 * 1024, 64 * 1024, 1024 * 1024),
             "per_user_hourly_limit": integer("per_user_hourly_limit", 30, 1, 500),

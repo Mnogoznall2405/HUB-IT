@@ -13,7 +13,7 @@ Security boundaries подтверждены regression и limited live acceptan
 3. Iframe/model не может выполнить permission reply через обычный relay. Top-level WebView2 channel отделён от frame channel; `always` и неизвестные поля отклоняются. Browser check подтверждает trusted click/keyboard и отказ synthetic click.
 4. `reject` не создаёт consumable use. `once` становится consumable только после stock HTTP 204, живёт не более 30 секунд, является one-time и atomic against replay.
 5. Broker повторно читает pending request и сравнивает session/request/action/target с отображёнными данными. Изменение query/URL требует нового approval.
-6. Exa работает только в authenticated mode с обязательным server-side `HUB_ASSISTANT_EXA_API_KEY`. Ключ передаётся upstream только как `x-api-key`, не попадает в URL/sandbox/config/repository/frontend/Desktop/model context. Отсутствие ключа — fail-closed `503`; webfetch от ключа не зависит. В rebuilt authenticated-only shim удалена provider/keyless registration ветка: stock shim регистрирует Exa только при injected `HUB_EXA_MCP_ENDPOINT` и требует HUB approval header.
+6. Exa работает только в authenticated mode с обязательным server-side `HUB_ASSISTANT_EXA_API_KEY`. Ключ передаётся upstream только как `x-api-key`, не попадает в URL/sandbox/config/repository/frontend/Desktop/model context. Отсутствие ключа — fail-closed `503`; webfetch от ключа не зависит. В rebuilt authenticated-only shim удалена provider/keyless registration ветка: stock shim регистрирует Exa только при injected `HUB_EXA_MCP_ENDPOINT` и требует HUB approval header. Successful MCP result строго проецируется в bounded text `content`; provider metadata/unknown fields не пересылаются, malformed response и exact/normalized secret reflection отклоняются.
 7. Public webfetch ограничен HTTPS GET/443 без body; redirects не следуются host transport, каждый redirect повторно проходит ask/policy. DNS resolution и connect pinned к validated global addresses.
 8. Sandbox-controlled web headers удаляются; host подставляет фиксированные `accept`, `content-type`, `user-agent`. Corporate grants/cookies не передаются public websites.
 9. Нет второй permission engine в policy/decision sense, второго sandbox network plane или второго document-transfer path.
@@ -22,7 +22,7 @@ Security boundaries подтверждены regression и limited live acceptan
 
 ## Проверки, выполненные в owning environment
 
-- Backend web regression: **34 passed, 2 skipped**; migration index regression: **1 passed**.
+- Backend assistant regression: **106 passed, 2 skipped**; migration index regression: **1 passed**.
 - Loopback PostgreSQL fresh `_test` database: concurrent idempotent admission, budget/global quota behavior и exactly-once terminal transition — **passed**. Ранее на изолированном PostgreSQL подтверждены restart persistence и fail-closed database outage.
 - Frontend targeted tests: **46 passed** для `AiAgent`/bridge lifecycle и **10 passed** для settings/admin workspace.
 - Browser lifecycle check на 1200px/320px: trusted activation, synthetic-click rejection, stale-card advance, overflow behavior и authoritative empty snapshot — **PASS**.
@@ -39,9 +39,13 @@ PR #125 conflicts in `assistant_gateway/router.py` and tests: it adds grant rate
 
 Не подтверждены живые сценарии нормативных документов, сравнения оборудования, нескольких независимых исследований, Word/Excel из веб-источников, live cancel, исчерпания квоты в GUI и одновременной работы нескольких сотрудников. Controlled fixtures покрывают часть provider failures, но не заменяют live matrix.
 
-### Medium: потеря terminal outcome при недоступном backend
+### Medium: broker-local trusted-click proof
 
-Обязательная запись существует до внешнего запроса. При сбое между внешним запросом и фиксацией результата запись и расход квоты сохраняются, но outcome может остаться `authorized`. Такой случай нельзя отображать как успешный или автоматически разрешать повторное выполнение. Retention/archival policy не выбрана и не реализована.
+Backend авторитетно проверяет assistant grant, RBAC, quota и audit, но не может независимо доказать, что обладатель grant действительно нажал trusted approval в Desktop. Grant по контракту проходит через top-level frontend для handoff в Desktop, поэтому владелец grant, скомпрометированный renderer/XSS или deliberate out-of-band API caller может вызвать websearch напрямую без нового пользовательского click. Такой вызов остаётся ограничен per-user RBAC, server quota/budget и durable audit, но exact-once click enforcement гарантируется только внутри некомпрометированного Desktop broker path. Это осознанная trust boundary текущей архитектуры; если требование строже, нужен отдельный broker credential/attestation design, который не раскрывается renderer.
+
+### Medium: потеря terminal outcome при продолжительной недоступности backend
+
+Обязательная запись существует до внешнего запроса. Отзыв permission/feature после authorization больше не мешает terminal ingestion, а host повторяет callback с bounded retry. При продолжительном сбое между внешним запросом и фиксацией результата запись и расход квоты сохраняются, но outcome может остаться `authorized`. Такой случай нельзя отображать как успешный или автоматически разрешать повторное выполнение. Retention/archival policy не выбрана и не реализована.
 
 ### Medium/inherent: heuristic DLP и prompt injection
 

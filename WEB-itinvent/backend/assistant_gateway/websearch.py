@@ -98,6 +98,33 @@ def _audit(user_id: int, query: str, outcome: str, status_code: int | None = Non
     )
 
 
+def _contains_secret_material(value: str, secret: str) -> bool:
+    if secret in value:
+        return True
+    normalized_secret = re.sub(r"[^A-Za-z0-9]", "", secret).lower()
+    if len(normalized_secret) < 8:
+        return False
+    normalized_value = re.sub(r"[^A-Za-z0-9]", "", value).lower()
+    return normalized_secret in normalized_value
+
+
+def _project_exa_result(result: object) -> dict | None:
+    """Return only the text content contract consumed by stock OpenCode."""
+    if not isinstance(result, dict) or not isinstance(result.get("content"), list) or len(result["content"]) > 32:
+        return None
+    content = []
+    total_chars = 0
+    for item in result["content"]:
+        if not isinstance(item, dict) or item.get("type") != "text" or not isinstance(item.get("text"), str):
+            return None
+        text = item["text"]
+        if len(text) > 64 * 1024 or total_chars + len(text) > 192 * 1024:
+            return None
+        total_chars += len(text)
+        content.append({"type": "text", "text": text})
+    return {"content": content}
+
+
 def _exa_result(content: bytes | bytearray, media_type: str, request_id: int | str) -> dict | None:
     if media_type == "text/event-stream":
         data = content.replace(b"\r\n", b"\n").split(b"\n\n")
@@ -164,11 +191,12 @@ async def _proxy_search(
             },
         }
         return JSONResponse(failure), "provider_error", "mcp_error"
-    if not isinstance(result, dict) or not isinstance(result.get("content"), list):
+    projected_result = _project_exa_result(result)
+    if projected_result is None:
         return JSONResponse({"detail": "Invalid web search provider response"}, status_code=502), "provider_error", "invalid_response"
-    # Only the matched tool response is forwarded, never provider notifications or diagnostics.
-    message = json.dumps({"jsonrpc": "2.0", "id": request_id, "result": result}, ensure_ascii=True, separators=(",", ":"))
-    if key in message or key in content.decode("utf-8", errors="replace"):
+    # Only the matched tool response's text content is forwarded, never provider metadata or diagnostics.
+    message = json.dumps({"jsonrpc": "2.0", "id": request_id, "result": projected_result}, ensure_ascii=True, separators=(",", ":"))
+    if _contains_secret_material(message, key) or _contains_secret_material(content.decode("utf-8", errors="replace"), key):
         return JSONResponse({"detail": "Invalid web search provider response"}, status_code=502), "provider_error", "invalid_response"
     if media_type == "text/event-stream":
         message = f"event: message\ndata: {message}\n\n"

@@ -180,6 +180,59 @@ def test_valid_exa_mcp_call_is_proxied_with_server_side_key(runtime, monkeypatch
     assert b"latest .NET documentation" in seen[0].content
 
 
+def test_successful_exa_result_is_strictly_projected_to_text_content(runtime, monkeypatch):
+    upstream_result = {
+        "content": [
+            {
+                "type": "text",
+                "text": "Safe public result",
+                "annotations": {"provider": "metadata"},
+                "credential_echo": "provider-controlled-metadata",
+            }
+        ],
+        "providerDiagnostics": {"account": "private"},
+        "cost": {"total": 1.23},
+        "secret": "provider-controlled-value",
+    }
+    transport = httpx.MockTransport(lambda request: httpx.Response(
+        200, json={"jsonrpc": "2.0", "id": 1, "result": upstream_result}
+    ))
+    monkeypatch.setattr(assistant_websearch, "_create_client", lambda timeout: httpx.AsyncClient(transport=transport))
+
+    response = runtime.client.post(
+        "/api/v1/assistant/websearch/exa/mcp",
+        json=_tool_call("latest .NET documentation"),
+        headers=_headers(runtime),
+    )
+
+    assert response.status_code == 200
+    assert response.json()["result"] == {"content": [{"type": "text", "text": "Safe public result"}]}
+    assert "providerDiagnostics" not in response.text
+    assert "credential_echo" not in response.text
+
+
+@pytest.mark.parametrize("content", [
+    [{"type": "image", "data": "provider-controlled"}],
+    [{"type": "text", "text": "test exa key"}],
+    [{"type": "text", "text": "x" * (64 * 1024 + 1)}],
+    [{"type": "text", "text": "ok"}] * 33,
+])
+def test_invalid_exa_success_content_fails_closed(runtime, monkeypatch, content):
+    transport = httpx.MockTransport(lambda request: httpx.Response(
+        200, json={"jsonrpc": "2.0", "id": 1, "result": {"content": content}}
+    ))
+    monkeypatch.setattr(assistant_websearch, "_create_client", lambda timeout: httpx.AsyncClient(transport=transport))
+
+    response = runtime.client.post(
+        "/api/v1/assistant/websearch/exa/mcp",
+        json=_tool_call("latest .NET documentation"),
+        headers=_headers(runtime),
+    )
+
+    assert response.status_code == 502
+    assert response.json()["detail"] == "Invalid web search provider response"
+
+
 @pytest.mark.parametrize("media_type", ["application/json", "text/event-stream"])
 def test_mcp_tool_failure_remains_http_200_but_is_sanitized_and_audited(runtime, monkeypatch, media_type):
     marker = "provider-only diagnostic"
@@ -518,6 +571,29 @@ def test_webfetch_audit_rejects_conflicting_operation_evidence(runtime):
 
     mismatch = _webfetch_audit(runtime, operation_id, url_sha256="c" * 64)
     assert mismatch.status_code == 409
+
+
+def test_webfetch_terminal_outcome_survives_feature_disable_and_permission_revocation(runtime, monkeypatch):
+    policy = _webfetch_policy(runtime)
+    operation_id = policy.json()["operation_id"]
+    monkeypatch.setattr(assistant_webaudit, "assistant_web_settings", lambda: _settings(enabled=False, webfetch_enabled=False))
+    monkeypatch.setattr(
+        user_service,
+        "get_by_id",
+        lambda user_id: {
+            "id": 42,
+            "username": "assistant-user",
+            "is_active": True,
+            "role": "viewer",
+            "use_custom_permissions": True,
+            "custom_permissions": ["chat.ai.sandbox"],
+            "auth_source": "local",
+        },
+    )
+
+    assert _webfetch_policy(runtime, idempotency_key="per_" + "d" * 26).status_code == 403
+    assert _webfetch_audit(runtime, operation_id, outcome="cancelled").status_code == 204
+    assert usage_statistics()["cancelled_operations"] == 1
 
 
 def test_webfetch_audit_accepts_bounded_public_metadata(runtime):
