@@ -1524,3 +1524,22 @@ not guaranteed identical to rotated-output detection (the detmeasure wr evidence
 counts DO differ by rotation: pg12 ms960 0:141 vs 270:303 rects — though that may reflect
 genuine content-axis anisotropy rather than noise). Needs experimental validation before
 any reuse.
+### 2026-12-04 — EXTENDED REGRESSION PASSED: detprobe bundle 145/145 byte-identical, default-on
+
+Final gate (regr_ext_veto, kit-det4 with axis-veto): all 145 corpus pages byte-identical
+to the synchronized probe-heavy legacy baseline — zero regressions, zero orientation
+errors, cost ratio 0.487x of baseline page-ms. Combined with prior validations:
+corpus subset 8/8 twice, full tabel 52/52 (50 identical + 2 fixed pages, mixed-orientation
+p52 correct), pg12 rotation control correct at every step.
+
+The validated policy bundle is now DEFAULT-ON:
+- HUB_OCR_GEOPROBE geometric pre-pass (off with =0)
+- HUB_OCR_DETPROBE detection-axis policy + axis veto (off with =0)
+- probe trigger default 0.28 -> 0.8 (HUB_OCR_PROBETRIGGER overrides)
+- product acceptance metric (off with HUB_OCR_PROBEPRODUCT=0)
+
+Cost honesty: the regression baseline is probe-heavy legacy at the same trigger —
+ratio 0.487 measures probe avoidance, not production-default delta. Versus the old
+production default (trigger 0.28, no geo) the bundle increases probe volume on mid-score
+pages but fixes real orientation errors; net production latency effect unmeasured —
+flag for the P5 end-to-end benchmark.

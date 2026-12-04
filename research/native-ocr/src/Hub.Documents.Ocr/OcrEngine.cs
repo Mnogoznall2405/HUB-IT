@@ -252,7 +252,12 @@ public sealed class LiteOcrEngine : IDisposable
         // start recognition at 270 — uniformly rotated scans reach correct-orientation
         // recognition immediately instead of wasting the first pass on garbage.
         // score gating below bounds any geometric error to probe time, not output.
-        bool geoProbe = Environment.GetEnvironmentVariable("HUB_OCR_GEOPROBE") == "1";
+        // default-on since the extended regression (145/145 byte-identical vs the
+        // probe-heavy legacy baseline, axis-veto fixing the geoV landscape-table
+        // misclassification): the validated policy bundle is geometric pre-pass +
+        // detection-axis probing + trigger 0.8 + product metric. HUB_OCR_GEOPROBE=0
+        // is the kill-switch restoring the legacy unrotated initial pass.
+        bool geoProbe = Environment.GetEnvironmentVariable("HUB_OCR_GEOPROBE") != "0";
         double geoRatio = geoProbe ? GeometricAxisRatio(bgr, width, height) : double.NaN;
         bool geoV = geoProbe && geoRatio < 0.7;
         bool geoH = geoProbe && geoRatio > 1.5;
@@ -266,7 +271,7 @@ public sealed class LiteOcrEngine : IDisposable
         // aspect-based: when it contradicts the geometric classification with a
         // horizontal-dominant signal, veto the pre-rotation and start unrotated.
         // genuinely rotated scans keep dominant vertical axes and pass through.
-        if (geoV && Environment.GetEnvironmentVariable("HUB_OCR_DETPROBE") == "1")
+        if (geoV && Environment.GetEnvironmentVariable("HUB_OCR_DETPROBE") != "0")
         {
             double wr0v = DetAxisMetric(RotateFlipType.RotateNoneFlipNone, out _);
             double wr90v = DetAxisMetric(RotateFlipType.Rotate90FlipNone, out _);
@@ -284,10 +289,14 @@ public sealed class LiteOcrEngine : IDisposable
         transform.WidthPx = geoV ? height : width;
         transform.HeightPx = geoV ? width : height;
         int bestDegrees = initialDegrees;
-        double probeTrigger = 0.28;
+        // trigger default 0.8: validated bundle economics — detprobe axis confirmation
+        // clears horizontal mid-score pages without any recognition probe, so the
+        // raised trigger costs little on upright content but catches masquerading
+        // grid-dense rotated pages legacy missed. HUB_OCR_PROBETRIGGER overrides.
+        double probeTrigger = 0.8;
         if (double.TryParse(Environment.GetEnvironmentVariable("HUB_OCR_PROBETRIGGER"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double trig))
             probeTrigger = trig;
-        bool probeProduct = Environment.GetEnvironmentVariable("HUB_OCR_PROBEPRODUCT") == "1";
+        bool probeProduct = Environment.GetEnvironmentVariable("HUB_OCR_PROBEPRODUCT") != "0";
         double geoFloor = 0.4;
         if (double.TryParse(Environment.GetEnvironmentVariable("HUB_OCR_GEOFLOOR"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double gf))
             geoFloor = gf;
@@ -405,7 +414,7 @@ public sealed class LiteOcrEngine : IDisposable
         }
         bool detDiag = Environment.GetEnvironmentVariable("HUB_OCR_DETDIAG") == "1";
         if (detDiag) DetProbeMeasure();
-        bool detPolicy = Environment.GetEnvironmentVariable("HUB_OCR_DETPROBE") == "1";
+        bool detPolicy = Environment.GetEnvironmentVariable("HUB_OCR_DETPROBE") != "0";
         // detection-axis policy state: measured once per page on demand — wr at 0 and 90
         double detWr0 = double.NaN, detWr90 = double.NaN;
         void EnsureAxisMeasured()
