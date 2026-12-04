@@ -28,6 +28,8 @@ public sealed class OcrPageTransform
     public bool DetectionEscalated { get; set; }
     // additive diagnostics for offline trigger analysis — no behavioral effect
     public double IlluminationUnevenness { get; set; }
+    public bool SauvolaGate { get; set; }
+    public bool BinWon { get; set; }
     public double NoiseRatio { get; set; }
     public int BaseRectCount { get; set; }
     public int EscalationRectCount { get; set; }
@@ -258,6 +260,7 @@ public sealed class LiteOcrEngine : IDisposable
 
     public List<OcrLineRecord> RecognizePixels(byte[] bgr, int width, int height, out OcrPageTransform pageTransform)
     {
+        _sauvolaGateFired = false; _binWonEver = false;
         var transform = new OcrPageTransform();
         // geometric pre-pass (HUB_OCR_GEOPROBE=1): confident vertical-axis pages
         // start recognition at 270 — uniformly rotated scans reach correct-orientation
@@ -404,7 +407,7 @@ public sealed class LiteOcrEngine : IDisposable
                 else if (rot == RotateFlipType.Rotate180FlipNone) ImagePreprocessing.RotateBgr180(bgr, width, height, plane);
                 else if (rot == RotateFlipType.Rotate270FlipNone) ImagePreprocessing.RotateBgr270(bgr, width, height, plane);
                 else Buffer.BlockCopy(bgr, 0, plane, 0, width * height * 3);
-                var dr = DetectAndExtractRects(plane, outW, outH, _maxSide);
+                var dr = DetectAndExtractRects(plane, outW, outH, DetMaxSide());
                 int wide = 0; double wideArea = 0, totArea = 0;
                 foreach (var r in dr)
                 {
@@ -640,6 +643,8 @@ public sealed class LiteOcrEngine : IDisposable
         transform.RespacerScoreBest = bestScore;
         transform.DetectionFailed = bestDetFail;
         transform.DetectionEscalated = bestDetEsc;
+        transform.SauvolaGate = _sauvolaGateFired;
+        transform.BinWon = _binWonEver;
         transform.IlluminationUnevenness = _diagIllum;
         transform.NoiseRatio = _diagNoise;
         transform.BaseRectCount = _diagBaseRects;
@@ -710,6 +715,8 @@ public sealed class LiteOcrEngine : IDisposable
         transform.RespacerScoreBest = bestScore;
         transform.DetectionFailed = bestDetFail;
         transform.DetectionEscalated = bestDetEsc;
+        transform.SauvolaGate = _sauvolaGateFired;
+        transform.BinWon = _binWonEver;
         transform.IlluminationUnevenness = _diagIllum;
         transform.NoiseRatio = _diagNoise;
         transform.BaseRectCount = _diagBaseRects;
@@ -860,6 +867,18 @@ public sealed class LiteOcrEngine : IDisposable
     string _diagEscOutcome = "not-triggered";
     int _diagBaseRects, _diagHiRects, _diagBaseChars, _diagHiChars;
     double _diagBaseCpl, _diagIllum, _diagNoise;
+    bool _sauvolaGateFired, _binWonEver;
+    int _detMaxSideExp = -1;
+    int DetMaxSide()
+    {
+        if (_detMaxSideExp < 0)
+        {
+            int v;
+            _detMaxSideExp = int.TryParse(Environment.GetEnvironmentVariable("HUB_OCR_DETMAXSIDE"), out v) && v >= 256
+                ? Math.Min(v, _maxSide) : _maxSide;
+        }
+        return _detMaxSideExp;
+    }
     int _diagBands;
     double _diagBandH, _diagInk, _diagBandsK;
 
@@ -956,6 +975,7 @@ public sealed class LiteOcrEngine : IDisposable
         int binCh = 3;
         if (qf.IlluminationUnevenness > 0.09 && qf.NoiseRatio > 0.08)
         {
+            _sauvolaGateFired = true;
             binCh = fullbin ? 3 : 1;
             binSrc = fullbin
                 ? ImagePreprocessing.BinarizeSauvola(src, srcW, srcH)
@@ -996,13 +1016,14 @@ public sealed class LiteOcrEngine : IDisposable
         }
 
         Timing?.Mark("skew-rotate");
-        var rects = DetectAndExtractRects(src, srcW, srcH, _maxSide);
+        var rects = DetectAndExtractRects(src, srcW, srcH, DetMaxSide());
         Timing?.Mark("detect-base");
         if (binSrc != null)
         {
-            var binRects = DetectAndExtractRects(binSrc, srcW, srcH, _maxSide, binCh);
+            var binRects = DetectAndExtractRects(binSrc, srcW, srcH, DetMaxSide(), binCh);
             if (binRects.Count > rects.Count)
             {
+                _binWonEver = true;
                 // hybrid recognition is the default (validated strictly better end-to-end:
                 // winners gain MORE — 0093 CER 0.437 full-bin vs 0.265 hybrid — and victim
                 // 0082 fully restored): binarized rects rescue detection, but recognition

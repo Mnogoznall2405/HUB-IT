@@ -112,6 +112,11 @@ public sealed class PdfPageResult
     public double? GeoRatio { get; set; }
     public double? DetWr0 { get; set; }
     public double? DetWr90 { get; set; }
+    public double Illum { get; set; }
+    public double Noise { get; set; }
+    public bool SauvolaGate { get; set; }
+    public bool BinWon { get; set; }
+    public string EscOutcome { get; set; } = "";
     public double RespacerScoreBest { get; set; }
     public System.Collections.Generic.List<Hub.Documents.Ocr.StageTiming.Entry>? TimingEntries { get; set; }
         public bool DetectionFailed { get; set; }
@@ -521,6 +526,11 @@ public sealed class PdfDocumentProcessor : IDisposable
         result.GeoRatio = transform.GeoRatio;
         result.DetWr0 = transform.DetWr0;
         result.DetWr90 = transform.DetWr90;
+        result.Illum = transform.IlluminationUnevenness;
+        result.Noise = transform.NoiseRatio;
+        result.SauvolaGate = transform.SauvolaGate;
+        result.BinWon = transform.BinWon;
+        result.EscOutcome = transform.EscalationOutcome;
             result.RespacerScoreBest = transform.RespacerScoreBest;
             result.TimingEntries = transform.TimingEntries;
             result.SkewDegrees = Math.Round(transform.SkewDegrees, 2);

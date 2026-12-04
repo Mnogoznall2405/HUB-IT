@@ -1896,3 +1896,19 @@ synthetic renders). mean CER 0.064, mean WER 0.181 — versus harness baseline a
 program start (clean WER 0.235, orientation 10/15): WER -23% relative, orientation
 perfect. rot180 pages recover with the LOWEST variant CER (0.0504) — recovery is
 quality-preserving, not just orientation-correct.
+### 2026-12-04 — NEGATIVE: sauvola cascade is validated as necessary — no optimization available
+
+Systematic prevalence measurement (new serialization: illum/noise/sauvolaGate/binWon
+per page, ext-casc full 145-page pass): the feature gate fires on 18/145 pages (12%),
+and binarized detection WINS on 9/18 — a 50% conditional win rate, rescuing detection
+on 6% of the corpus. The earlier 0/8 sample was a small-sample artifact. Won vs
+not-won feature distributions overlap completely (won illum 0.096-0.277, not-won
+0.100-0.220; noise likewise) — no gate tightening can reduce the 9 false-fire costs
+without losing true rescues, reconfirming the code comment's claim with systematic
+data. The dual-detection cascade cost is the irreducible price of the rescue
+mechanism; do not re-investigate gate tuning.
+
+Escalation prevalence from the same pass: 7/145 pages accept the 1920 escalation,
+consuming 9% of corpus time — correlated with the slowest pages. Triggered-but-
+rejected frequency is invisible in output; escOutcome serialization added for the
+next measurement pass.
