@@ -16,6 +16,7 @@ AiToolRegistry only.
 """
 from __future__ import annotations
 
+import asyncio
 import importlib
 import io
 import json
@@ -1367,6 +1368,33 @@ async def test_cancel_notification_cancels_bound_executor_future(mcp_runtime) ->
         await assistant_mcp._handle_mcp_cancelled_notification(claims, {"requestId": "bound-future-cancel"})
         assert event.is_set()
         assert future.cancelled()
+    finally:
+        assistant_mcp._MCP_CANCEL_TOMBSTONES.pop(key, None)
+        assistant_mcp._MCP_CANCEL_ACTIVE.pop(key, None)
+        assistant_mcp._MCP_CANCEL_COMPLETED.pop(key, None)
+        await assistant_mcp._delete_shared_cancellation(assistant_mcp._mcp_cancel_shared_key(key))
+
+
+async def test_grant_revocation_cancels_bound_queued_future(mcp_runtime, monkeypatch) -> None:
+    from concurrent.futures import Future
+
+    grant = _grant(mcp_runtime)
+    claims, _user = assistant_mcp._authenticate_grant_user(f"Bearer {grant}")
+    key, _event = assistant_mcp._register_mcp_cancel_scope(claims, "revoked-queued-future")
+    future = Future()
+    revoked = {"value": False}
+    monkeypatch.setattr(auth_runtime_store_service, "is_jti_revoked", lambda jti: bool(revoked["value"]))
+    try:
+        assistant_mcp._bind_mcp_cancel_future(key, future)
+        watcher = asyncio.create_task(
+            assistant_mcp._watch_grant_revocation(getattr(claims, "jti", None), _event, key)
+        )
+        revoked["value"] = True
+        deadline = time.monotonic() + 3.0
+        while not future.cancelled() and time.monotonic() < deadline:
+            await asyncio.sleep(0.01)
+        assert future.cancelled(), "grant revocation did not cancel the queued executor future"
+        await asyncio.wait_for(watcher, timeout=2.0)
     finally:
         assistant_mcp._MCP_CANCEL_TOMBSTONES.pop(key, None)
         assistant_mcp._MCP_CANCEL_ACTIVE.pop(key, None)

@@ -955,6 +955,15 @@ def _attach_mcp_cancel_watcher(key: tuple[int, str, str], task: asyncio.Task) ->
     _cancel_watcher_task_threadsafe(task)
 
 
+def _cancel_bound_future_for_scope(key: tuple[int, str, str], event: threading.Event) -> None:
+    """Free queued executor work when disconnect/revocation makes its response useless."""
+    with _MCP_CANCEL_LOCK:
+        scope = _MCP_CANCEL_ACTIVE.get(key)
+        future = scope.future if scope is not None and scope.event is event else None
+    if future is not None:
+        future.cancel()
+
+
 async def _handle_mcp_cancelled_notification(claims, params: Any, request: Request | None = None) -> None:
     if not isinstance(params, dict) or "requestId" not in params:
         return
@@ -1515,7 +1524,7 @@ async def _dispatch_request_async(
     raise _JsonRpcFailure(_JSONRPC_METHOD_NOT_FOUND, "Method not found")
 
 
-async def _watch_request_disconnect(request: Request, cancellation_event: threading.Event) -> None:
+async def _watch_request_disconnect(request: Request, cancellation_event: threading.Event, cancel_key: tuple[int, str, str] | None = None) -> None:
     """Propagate client disconnect as a cooperative cancellation hint.
 
     This never claims that a blocking driver operation has stopped; it only
@@ -1527,13 +1536,15 @@ async def _watch_request_disconnect(request: Request, cancellation_event: thread
         try:
             if await request.is_disconnected():
                 cancellation_event.set()
+                if cancel_key is not None:
+                    _cancel_bound_future_for_scope(cancel_key, cancellation_event)
                 return
         except Exception:
             logger.warning("assistant_mcp_disconnect_watch_failed", exc_info=True)
         await asyncio.sleep(0.25)
 
 
-async def _watch_grant_revocation(jti: str | None, cancellation_event: threading.Event) -> None:
+async def _watch_grant_revocation(jti: str | None, cancellation_event: threading.Event, cancel_key: tuple[int, str, str] | None = None) -> None:
     """Best-effort in-flight revocation hint using the shared auth runtime store.
 
     New batch items are already re-authenticated synchronously. This watcher only
@@ -1548,6 +1559,8 @@ async def _watch_grant_revocation(jti: str | None, cancellation_event: threading
         try:
             if await run_in_threadpool(auth_runtime_store_service.is_jti_revoked, normalized):
                 cancellation_event.set()
+                if cancel_key is not None:
+                    _cancel_bound_future_for_scope(cancel_key, cancellation_event)
                 return
         except asyncio.CancelledError:
             raise
@@ -1596,10 +1609,10 @@ async def _process_message_async(
         if method == "tools/call":
             cancel_key, cancellation_event = _register_mcp_cancel_scope(claims, msg_id)
             if request is not None and cancellation_event is not None:
-                disconnect_task = asyncio.create_task(_watch_request_disconnect(request, cancellation_event))
+                disconnect_task = asyncio.create_task(_watch_request_disconnect(request, cancellation_event, cancel_key))
                 _attach_mcp_cancel_watcher(cancel_key, disconnect_task)
             if cancellation_event is not None:
-                revocation_task = asyncio.create_task(_watch_grant_revocation(getattr(claims, "jti", None), cancellation_event))
+                revocation_task = asyncio.create_task(_watch_grant_revocation(getattr(claims, "jti", None), cancellation_event, cancel_key))
                 _attach_mcp_cancel_watcher(cancel_key, revocation_task)
         result = await _dispatch_request_async(
             method=method,
