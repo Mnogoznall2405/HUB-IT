@@ -253,3 +253,34 @@ def test_voice_report_cache_stays_bounded_with_search_metadata(tmp_path, monkeyp
             assert voice_module._VOICE_REPORT_CACHE_BYTES <= voice_module._VOICE_REPORT_CACHE_MAX_BYTES
     finally:
         _clear_voice_report_cache()
+
+
+def test_voice_search_shared_cache_parallel_callers_keep_consistent_results(tmp_path, monkeypatch):
+    _write_report(tmp_path, "shared", {"summary": "parallel voice cache marker"})
+    monkeypatch.setenv("VOICEVIDEO_ROOT", str(tmp_path))
+    _clear_voice_report_cache()
+
+    contexts = []
+    for user_id, database_id in ((5, "ITINVENT"), (6, "MSK-ITINVENT"), (7, "ITINVENT"), (8, "OBJ-ITINVENT")):
+        context = _ctx()
+        context.user_id = user_id
+        context.user_payload = {"id": user_id, "role": "viewer", "username": f"operator-{user_id}"}
+        context.effective_database_id = database_id
+        contexts.append(context)
+
+    from concurrent.futures import ThreadPoolExecutor
+
+    tool = voice_module.VoiceMeetingsSearchTool()
+    args = voice_module.VoiceMeetingsSearchArgs(query="parallel voice cache marker")
+
+    def execute(context):
+        return tool.execute(context=context, args=args)
+
+    with ThreadPoolExecutor(max_workers=4) as executor:
+        results = list(executor.map(execute, contexts * 2))
+
+    assert all(result.ok for result in results)
+    payloads = [result.data for result in results]
+    assert all(payload == payloads[0] for payload in payloads)
+    assert payloads[0]["items"][0]["base_filename"] == "shared"
+    _clear_voice_report_cache()
