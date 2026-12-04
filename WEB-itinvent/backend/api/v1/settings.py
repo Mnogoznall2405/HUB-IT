@@ -84,6 +84,12 @@ class AssistantWebSettings(BaseModel):
     timeout_seconds: int = Field(default=25, ge=5, le=60)
     max_response_bytes: int = Field(default=256 * 1024, ge=64 * 1024, le=1024 * 1024)
     per_user_hourly_limit: int = Field(default=30, ge=1, le=500)
+    global_hourly_limit: int = Field(default=200, ge=1, le=10000)
+    per_user_monthly_limit: int = Field(default=300, ge=1, le=10000)
+    global_monthly_limit: int = Field(default=5000, ge=1, le=100000)
+    estimated_search_cost_usd: float = Field(default=0.007, ge=0.0, le=1.0)
+    monthly_budget_usd: float = Field(default=50.0, ge=0.0, le=100000.0)
+    strict_audit_enabled: bool = True
     blocked_host_suffixes: list[str] = Field(default_factory=list, max_length=100)
 
 

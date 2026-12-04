@@ -9,6 +9,7 @@ import logging
 import re
 import threading
 import time
+import uuid
 from collections import defaultdict, deque
 
 import httpx
@@ -19,6 +20,7 @@ from backend.services.authorization_service import PERM_CHAT_AI_WEBSEARCH
 
 from .router import authenticate_grant_with_user
 from .webconfig import assistant_web_settings, exa_api_key
+from .weboperations import WebOperationsUnavailable, WebOperationConflict, WebQuotaExceeded, authorize_operation, complete_operation
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -131,8 +133,43 @@ async def assistant_websearch_exa_mcp(request: Request, authorization: str | Non
         "jsonrpc": "2.0", "id": request_id, "method": "tools/call",
         "params": {"name": "web_search_exa", "arguments": {"query": query, "numResults": num_results}},
     }).encode("utf-8")
-    limit = int(settings.get("per_user_hourly_limit") or 30)
-    _check_rate_limit(int(grant.user_id), limit)
+    target_hash = hashlib.sha256(query.encode("utf-8")).hexdigest()
+    try:
+        operation = await run_in_threadpool(
+            authorize_operation,
+            user_id=int(grant.user_id),
+            tool="websearch",
+            idempotency_key=uuid.uuid4().hex,
+            target_sha256=target_hash,
+            host=None,
+            target_chars=len(query),
+            per_user_hourly_limit=int(settings.get("per_user_hourly_limit") or 30),
+            global_hourly_limit=int(settings.get("global_hourly_limit") or 200),
+            per_user_monthly_limit=int(settings.get("per_user_monthly_limit") or 300),
+            global_monthly_limit=int(settings.get("global_monthly_limit") or 5000),
+            monthly_budget_usd=float(settings.get("monthly_budget_usd") or 50.0),
+            estimated_cost_usd=float(settings.get("estimated_search_cost_usd") or 0.007),
+        )
+    except WebQuotaExceeded as exc:
+        raise HTTPException(
+            status_code=429,
+            detail=f"Web search quota exceeded ({exc.scope})",
+            headers={"Retry-After": str(exc.retry_after_seconds)},
+        ) from exc
+    except WebOperationConflict as exc:
+        raise HTTPException(status_code=409, detail="Web search operation conflict") from exc
+    except WebOperationsUnavailable as exc:
+        raise HTTPException(status_code=503, detail="Web search quota store unavailable") from exc
+
+    async def record_outcome(outcome_value: str, status_value: int | None = None, error_code: str | None = None) -> None:
+        await run_in_threadpool(
+            complete_operation,
+            operation.operation_id,
+            outcome=outcome_value,
+            response_status=status_value,
+            error_code=error_code,
+        )
+
     timeout_seconds = int(settings.get("timeout_seconds") or 25)
     max_response_bytes = int(settings.get("max_response_bytes") or 256 * 1024)
     audit_enabled = bool(settings.get("audit_enabled", True))
@@ -158,6 +195,7 @@ async def assistant_websearch_exa_mcp(request: Request, authorization: str | Non
                 status_code = upstream.status_code
                 if status_code != 200:
                     outcome = "provider_rejected"
+                    await record_outcome(outcome, status_code, "provider_rejected")
                     _audit(int(grant.user_id), query, outcome, status_code, enabled=audit_enabled)
                     headers = {}
                     retry_after = upstream.headers.get("retry-after")
@@ -168,10 +206,12 @@ async def assistant_websearch_exa_mcp(request: Request, authorization: str | Non
                 async for chunk in upstream.aiter_bytes():
                     if len(content) + len(chunk) > max_response_bytes:
                         outcome = "response_too_large"
+                        await record_outcome(outcome, 502, "response_too_large")
                         _audit(int(grant.user_id), query, outcome, 502, enabled=audit_enabled)
                         return Response(status_code=502, content=b"")
                     content.extend(chunk)
                 outcome = "ok"
+                await record_outcome(outcome, status_code)
                 _audit(int(grant.user_id), query, outcome, status_code, enabled=audit_enabled)
                 return Response(
                     content=bytes(content),
@@ -179,5 +219,6 @@ async def assistant_websearch_exa_mcp(request: Request, authorization: str | Non
                     media_type=upstream.headers.get("content-type", "application/json").split(";", 1)[0],
                 )
     except (httpx.HTTPError, TimeoutError):
+        await record_outcome(outcome, status_code, "provider_error")
         _audit(int(grant.user_id), query, outcome, status_code, enabled=audit_enabled)
         raise HTTPException(status_code=502, detail="Web search provider unavailable") from None

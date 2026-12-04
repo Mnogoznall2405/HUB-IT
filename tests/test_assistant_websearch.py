@@ -21,6 +21,8 @@ os.environ.setdefault("ENVIRONMENT", "development")
 
 import backend.api.deps as deps  # noqa: E402
 import backend.assistant_gateway.webaudit as assistant_webaudit  # noqa: E402
+from backend.appdb.db import initialize_app_schema  # noqa: E402
+from backend.config import config  # noqa: E402
 import backend.assistant_gateway.webconfig as assistant_webconfig  # noqa: E402
 import backend.assistant_gateway.websearch as assistant_websearch  # noqa: E402
 from backend.assistant_gateway.router import router as assistant_router  # noqa: E402
@@ -58,7 +60,10 @@ def _tool_call(query: str, **overrides):
 
 
 @pytest.fixture
-def runtime(monkeypatch):
+def runtime(monkeypatch, tmp_path):
+    database_url = f"sqlite+pysqlite:///{(tmp_path / 'assistant-web.db').as_posix()}"
+    initialize_app_schema(database_url, force=True)
+    monkeypatch.setattr(config.app_db, "database_url", database_url, raising=False)
     raw_user = {
         "id": 42,
         "username": "assistant-user",

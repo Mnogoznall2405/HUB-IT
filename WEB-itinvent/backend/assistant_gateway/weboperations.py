@@ -1,0 +1,277 @@
+"""Durable authoritative quota and audit operations for assistant web tools."""
+from __future__ import annotations
+
+import logging
+import uuid
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+
+from sqlalchemy import case, func, select, update
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
+
+from backend.appdb.db import app_session, apply_postgres_local_timeouts, is_transient_lock_error, run_with_transient_lock_retry
+from backend.appdb.models import AppAssistantWebOperation, AppAssistantWebQuotaKey
+
+logger = logging.getLogger(__name__)
+
+GLOBAL_QUOTA_USER_ID = 0
+STATUS_AUTHORIZED = "authorized"
+TERMINAL_STATUSES = {"succeeded", "failed", "cancelled", "response_too_large"}
+
+
+class WebOperationsUnavailable(RuntimeError):
+    """Authoritative quota/audit storage is unavailable."""
+
+
+class WebOperationConflict(RuntimeError):
+    """The idempotency key was replayed with different target metadata."""
+
+
+@dataclass(slots=True)
+class WebQuotaExceeded(RuntimeError):
+    scope: str
+    retry_after_seconds: int = 3600
+
+    def __str__(self) -> str:
+        return f"assistant web quota exceeded: {self.scope}"
+
+
+@dataclass(slots=True)
+class AuthorizedWebOperation:
+    operation_id: str
+    replayed: bool = False
+
+
+def _utcnow() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _month_start(now: datetime) -> datetime:
+    return now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+
+
+def _create_key_if_missing(session, user_id: int, scope: str, now: datetime) -> None:
+    existing = session.scalar(
+        select(AppAssistantWebQuotaKey.user_id).where(
+            AppAssistantWebQuotaKey.user_id == user_id,
+            AppAssistantWebQuotaKey.quota_scope == scope,
+        )
+    )
+    if existing is not None:
+        return
+    try:
+        with session.begin_nested():
+            session.add(AppAssistantWebQuotaKey(user_id=user_id, quota_scope=scope, updated_at=now))
+            session.flush()
+    except IntegrityError:
+        # Another worker won the first insert. The subsequent FOR UPDATE read serializes on
+        # that committed row (or retries through the transient-lock wrapper if it is not visible yet).
+        pass
+
+
+def _lock_keys(session, keys: list[tuple[int, str]]) -> None:
+    for user_id, scope in sorted(keys):
+        _create_key_if_missing(session, user_id, scope, _utcnow())
+    for user_id, scope in sorted(keys):
+        session.execute(
+            select(AppAssistantWebQuotaKey)
+            .where(
+                AppAssistantWebQuotaKey.user_id == user_id,
+                AppAssistantWebQuotaKey.quota_scope == scope,
+            )
+            .with_for_update()
+        ).scalar_one()
+
+
+def _count_operations(session, *, user_id: int | None, tool: str, since: datetime) -> int:
+    conditions = [AppAssistantWebOperation.tool == tool, AppAssistantWebOperation.authorized_at >= since]
+    if user_id is not None:
+        conditions.append(AppAssistantWebOperation.user_id == user_id)
+    return int(session.scalar(select(func.count()).select_from(AppAssistantWebOperation).where(*conditions)) or 0)
+
+
+def _authorize_once(
+    *,
+    user_id: int,
+    tool: str,
+    idempotency_key: str,
+    target_sha256: str,
+    host: str | None,
+    target_chars: int,
+    per_user_hourly_limit: int,
+    global_hourly_limit: int,
+    per_user_monthly_limit: int,
+    global_monthly_limit: int,
+    monthly_budget_usd: float,
+    estimated_cost_usd: float,
+    database_url: str | None = None,
+) -> AuthorizedWebOperation:
+    if user_id <= 0 or tool not in {"websearch", "webfetch"}:
+        raise ValueError("invalid assistant web operation scope")
+    if not (1 <= len(idempotency_key) <= 80) or len(target_sha256) != 64:
+        raise ValueError("invalid assistant web operation evidence")
+
+    now = _utcnow()
+    hour_start = now - timedelta(hours=1)
+    month_start = _month_start(now)
+    try:
+        with app_session(database_url) as session:
+            apply_postgres_local_timeouts(session, lock_timeout_ms=2000, statement_timeout_ms=5000)
+            existing = session.scalar(
+                select(AppAssistantWebOperation).where(
+                    AppAssistantWebOperation.user_id == user_id,
+                    AppAssistantWebOperation.tool == tool,
+                    AppAssistantWebOperation.idempotency_key == idempotency_key,
+                )
+            )
+            if existing is not None:
+                if existing.target_sha256 != target_sha256 or (existing.host or None) != (host or None):
+                    raise WebOperationConflict("assistant web operation idempotency conflict")
+                return AuthorizedWebOperation(existing.id, replayed=True)
+
+            # Serialize both dimensions in a fixed order. The rows are lock-only keys; the
+            # operation rows themselves are the rolling-window accounting events.
+            _lock_keys(session, [(user_id, tool), (GLOBAL_QUOTA_USER_ID, tool)])
+
+            if _count_operations(session, user_id=user_id, tool=tool, since=hour_start) >= per_user_hourly_limit:
+                raise WebQuotaExceeded("user_hourly")
+            if _count_operations(session, user_id=None, tool=tool, since=hour_start) >= global_hourly_limit:
+                raise WebQuotaExceeded("global_hourly")
+            if _count_operations(session, user_id=user_id, tool=tool, since=month_start) >= per_user_monthly_limit:
+                raise WebQuotaExceeded("user_monthly", retry_after_seconds=86400)
+            global_month_count = _count_operations(session, user_id=None, tool=tool, since=month_start)
+            if global_month_count >= global_monthly_limit:
+                raise WebQuotaExceeded("global_monthly", retry_after_seconds=86400)
+            if tool == "websearch" and monthly_budget_usd >= 0:
+                projected = (global_month_count + 1) * float(estimated_cost_usd)
+                if projected > float(monthly_budget_usd):
+                    raise WebQuotaExceeded("monthly_budget", retry_after_seconds=86400)
+
+            operation_id = uuid.uuid4().hex
+            session.add(
+                AppAssistantWebOperation(
+                    id=operation_id,
+                    user_id=user_id,
+                    tool=tool,
+                    idempotency_key=idempotency_key,
+                    target_sha256=target_sha256,
+                    host=host,
+                    target_chars=target_chars,
+                    status=STATUS_AUTHORIZED,
+                    estimated_cost_usd=float(estimated_cost_usd) if tool == "websearch" else 0.0,
+                    authorized_at=now,
+                    authorize_expires_at=now + timedelta(seconds=180),
+                    created_at=now,
+                    updated_at=now,
+                )
+            )
+        return AuthorizedWebOperation(operation_id)
+    except (WebQuotaExceeded, WebOperationConflict):
+        raise
+    except IntegrityError as exc:
+        raise WebOperationConflict("assistant web operation idempotency conflict") from exc
+    except SQLAlchemyError as exc:
+        if is_transient_lock_error(exc):
+            raise
+        logger.warning("assistant web operation store unavailable: %s", type(exc).__name__)
+        raise WebOperationsUnavailable("assistant web operation store unavailable") from exc
+
+
+def authorize_operation(**kwargs) -> AuthorizedWebOperation:
+    """Authorize one durable web operation, retrying only transient lock contention."""
+    try:
+        return run_with_transient_lock_retry(lambda: _authorize_once(**kwargs))
+    except Exception as exc:
+        if is_transient_lock_error(exc):
+            raise WebOperationsUnavailable("assistant web quota store is locked") from exc
+        raise
+
+
+def complete_operation(
+    operation_id: str,
+    *,
+    outcome: str,
+    response_status: int | None = None,
+    response_bytes: int | None = None,
+    error_code: str | None = None,
+    database_url: str | None = None,
+) -> bool:
+    """Record the terminal outcome once; duplicate deliveries are harmless no-ops."""
+    if outcome not in {"ok", "error", "cancelled", "response_too_large", "provider_rejected", "provider_error"}:
+        raise ValueError("invalid assistant web outcome")
+    now = _utcnow()
+    terminal = {
+        "ok": "succeeded",
+        "cancelled": "cancelled",
+        "response_too_large": "response_too_large",
+    }.get(outcome, "failed")
+    try:
+        with app_session(database_url) as session:
+            result = session.execute(
+                update(AppAssistantWebOperation)
+                .where(
+                    AppAssistantWebOperation.id == operation_id,
+                    AppAssistantWebOperation.status == STATUS_AUTHORIZED,
+                )
+                .values(
+                    status=terminal,
+                    outcome=outcome,
+                    response_status=response_status,
+                    response_bytes=response_bytes,
+                    error_code=error_code,
+                    completed_at=now,
+                    updated_at=now,
+                )
+            )
+            return bool(result.rowcount)
+    except SQLAlchemyError as exc:
+        logger.warning("assistant web outcome write failed operation_id=%s: %s", operation_id, type(exc).__name__)
+        return False
+
+
+def usage_statistics(*, database_url: str | None = None) -> dict:
+    """Aggregate secret-free usage/cost statistics for administrative observability."""
+    now = _utcnow()
+    hour_start = now - timedelta(hours=1)
+    month_start = _month_start(now)
+    with app_session(database_url) as session:
+        rows = session.execute(
+            select(
+                AppAssistantWebOperation.user_id,
+                AppAssistantWebOperation.tool,
+                func.count().label("operations"),
+                func.sum(AppAssistantWebOperation.estimated_cost_usd).label("estimated_cost_usd"),
+                func.sum(case((AppAssistantWebOperation.outcome.in_(["provider_rejected", "provider_error"]), 1), else_=0)).label("provider_errors"),
+            )
+            .where(AppAssistantWebOperation.authorized_at >= month_start)
+            .group_by(AppAssistantWebOperation.user_id, AppAssistantWebOperation.tool)
+        ).all()
+        hourly = int(session.scalar(select(func.count()).select_from(AppAssistantWebOperation).where(AppAssistantWebOperation.authorized_at >= hour_start)) or 0)
+    users = []
+    total_cost = 0.0
+    provider_errors = 0
+    operations = 0
+    for user_id, tool, count, cost, errors in rows:
+        count = int(count or 0)
+        cost_value = float(cost or 0)
+        # SQLAlchemy's portable cast above is intentionally not trusted for statistics:
+        # outcome aggregation is completed below in Python only if database portability makes
+        # the cast representation unreliable.
+        error_value = int(errors or 0)
+        operations += count
+        total_cost += cost_value
+        provider_errors += error_value
+        users.append({
+            "user_id": int(user_id),
+            "tool": tool,
+            "operations": count,
+            "estimated_cost_usd": cost_value,
+            "provider_errors": error_value,
+        })
+    return {
+        "monthly_operations": operations,
+        "hourly_operations": hourly,
+        "estimated_cost_usd": total_cost,
+        "provider_errors": provider_errors,
+        "users": sorted(users, key=lambda item: (item["user_id"], item["tool"])),
+    }

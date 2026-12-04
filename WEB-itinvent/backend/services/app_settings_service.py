@@ -108,6 +108,13 @@ class AppSettingsService:
                 parsed = default
             return max(minimum, min(maximum, parsed))
 
+        def number(key: str, default: float, minimum: float, maximum: float) -> float:
+            try:
+                parsed = float(source.get(key, default))
+            except (TypeError, ValueError):
+                parsed = default
+            return max(minimum, min(maximum, parsed))
+
         suffixes: list[str] = []
         raw_suffixes = source.get("blocked_host_suffixes")
         if isinstance(raw_suffixes, (list, tuple, set)):
@@ -135,6 +142,12 @@ class AppSettingsService:
             "timeout_seconds": integer("timeout_seconds", 25, 5, 60),
             "max_response_bytes": integer("max_response_bytes", 256 * 1024, 64 * 1024, 1024 * 1024),
             "per_user_hourly_limit": integer("per_user_hourly_limit", 30, 1, 500),
+            "global_hourly_limit": integer("global_hourly_limit", 200, 1, 10000),
+            "per_user_monthly_limit": integer("per_user_monthly_limit", 300, 1, 10000),
+            "global_monthly_limit": integer("global_monthly_limit", 5000, 1, 100000),
+            "estimated_search_cost_usd": number("estimated_search_cost_usd", 0.007, 0.0, 1.0),
+            "monthly_budget_usd": number("monthly_budget_usd", 50.0, 0.0, 100000.0),
+            "strict_audit_enabled": boolean("strict_audit_enabled", True),
             "blocked_host_suffixes": suffixes[:50],
         }
 
