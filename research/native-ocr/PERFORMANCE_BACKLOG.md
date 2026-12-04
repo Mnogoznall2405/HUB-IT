@@ -1885,3 +1885,14 @@ Validation: full u180 recovery set now **8/8** (was 7/8) — 0100-u180 orient=18
 sBest=0.607 (direct-probe potential 0.614 confirmed); upright 0100 byte-identical;
 vertical synth rot90/270 still recover correctly. Corpus-scale cost/identity gate:
 ext-rfix 145-page regression vs ext-dp reference — PASSED: 145/145 byte-identical, 0 orientation diffs, cost ratio 1.009 (neutral — the contradiction branch never fires on the upright corpus, exactly as designed).
+### 2026-12-04 — closing CER-harness measurement: orientation 15/15, quality end-state
+
+Final synthetic exact-ground-truth harness (cer_final, kit-rfix binary — nogap +
+decision-probes + routing-fix, all default-on): **orientation accuracy 15/15** —
+including rot180 3/3, so the synthetic exact-0.5 boundary failure documented at
+baseline is also closed by the contradiction insurance (upside-down corruption of
+the axis metric produces the same geoH/vertical-confirmed contradiction on clean
+synthetic renders). mean CER 0.064, mean WER 0.181 — versus harness baseline at
+program start (clean WER 0.235, orientation 10/15): WER -23% relative, orientation
+perfect. rot180 pages recover with the LOWEST variant CER (0.0504) — recovery is
+quality-preserving, not just orientation-correct.
