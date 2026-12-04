@@ -249,6 +249,8 @@ def test_migration_upgrade_and_downgrade_on_sqlite():
         namespace["upgrade"]()
         tables = set(connection.exec_driver_sql("SELECT name FROM sqlite_master WHERE type='table'").scalars())
         assert {"assistant_web_operations", "assistant_web_quota_keys"} <= tables
+        indexes = set(connection.exec_driver_sql("SELECT name FROM sqlite_master WHERE type='index'").scalars())
+        assert "ix_app_assistant_web_operations_authorized" in indexes
         namespace["downgrade"]()
         tables = set(connection.exec_driver_sql("SELECT name FROM sqlite_master WHERE type='table'").scalars())
         assert "assistant_web_operations" not in tables
