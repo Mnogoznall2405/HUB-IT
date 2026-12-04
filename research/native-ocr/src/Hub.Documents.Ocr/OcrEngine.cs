@@ -621,7 +621,12 @@ public sealed class LiteOcrEngine : IDisposable
                 if (triggerHit)
                 {
                     RunProbe(RotateFlipType.Rotate90FlipNone);
-                    RunProbe(RotateFlipType.Rotate180FlipNone);
+                    // fragment-triggered probing skips 180: the fragment signature means
+                    // text runs VERTICAL relative to the reader — 180 keeps it vertical
+                    // (merely flipped), so its output is fragment-garbage too and the
+                    // product metric can never adopt it. pure waste on this class.
+                    if (!fragmentGarbage)
+                        RunProbe(RotateFlipType.Rotate180FlipNone);
                     RunProbe(RotateFlipType.Rotate270FlipNone);
                     AcceptBest();
                 }

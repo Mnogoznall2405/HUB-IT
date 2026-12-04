@@ -2222,3 +2222,35 @@ by construction (internal rotation machinery).
   reaching processor adaptive-DPI — cheaper than the dpi300 path (11.4-11.9s).
 - Controls: p52 healthy orient-0 form unchanged; corpus regression in flight.
 - Tests 196/196.
+
+
+## 2026-12-04 (15) — tabel52 extended regression PASSED for fragment-trigger; 180-skip adopted
+
+### Full 52-page production tabel validation (goal-required gate), v17 vs pre-trigger reference
+- elapsed-sum IMPROVED: 436s -> 404s (0.926x) — rotation rescue at dpi200 (7.7-9.8s/page)
+  is cheaper than the dpi300 path it replaces (11.9-13.8s)
+- orientation: 50x270+2x0 -> 51x270+1x0. p47 corrected 0->270 (580->3490 chars);
+  the remaining orient-0 page is p52 — verified genuinely-upright form (3252 coherent
+  chars). Orientation accuracy on the document is now effectively complete.
+- 48/52 byte-identical; the 4 changed pages are exactly the rescue class.
+- CER/WER on the 145-page ground-truth corpus: macroCER 0.1342=0.1342, macroWER
+  0.2805=0.2805, 145/145 identical output, cost 0.983 — zero regression, and the
+  corpus byte-identity regression for the fragment trigger itself: 145/145, 0 diffs.
+- memory on the worst-case rescue page: peak RSS 429->471MB transient (+10%), managed
+  flat — bounded, rare pages only, no accumulation across streaming pages.
+
+### 180-skip adopted
+Fragment-triggered probing skips the 180 probe: the fragment signature means text is
+vertical relative to the reader; 180 keeps it vertical (flipped) so its output is
+fragment-garbage too and the product metric can never adopt it — pure waste.
+Cuts 1/3 of probe cost on the rescue class. p47 byte-identity verified.
+
+### OPEN: table-structure loss on rotation-rescued small-text pages
+ExtractTable is purely geometric over raw ocrLines. On rescued pages line grouping
+differs slightly from the dpi300 path: p13 lost its table entirely (24x11 -> none)
+despite near-identical text; p11/p19/p47 cell counts dropped 3-23%. Whether the dpi300
+path's tables were more correct or inflated is UNKNOWN without cell-level ground truth
+— needs visual grid comparison. Note tables extracted from garbage text (p47-ref:
+247 cells from 580 one-letter fragments) are meaningless regardless. Direction options:
+(a) geometric analysis of why grouping differs; (b) dpi300 re-render for table
+extraction only on rescued pages; (c) accept — tables on these pages were already marginal.
