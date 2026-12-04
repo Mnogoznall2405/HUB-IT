@@ -1738,3 +1738,36 @@ recovery correct with comparable CER. Row-confidence investigated as upside-down
 discriminator: NEGATIVE — confidence is compressed into [0.5, 1.0] by rescaling
 (OcrEngine.cs ~line 1140), all observed values cluster 0.51-0.57 regardless of
 orientation correctness; not usable as a signal.
+### 2026-12-04 — upside-down realistic-scan measurement + residual compound-failure hole documented
+
+Realistic upside-down distribution (u180dist harness — 8 diverse corpus pages physically
+rotated 180 as scan-only PDFs, production pipeline): s0 range 0.042-0.444 — ALL below
+the 0.5 escape boundary; the synthetic exactly-0.5 scores are a clean-rendering artifact
+not reproduced by real scans. 7/8 pages RECOVERED correctly to orientation 180 with
+strong margins (sBest 0.38-0.86). The insurance band design is validated on realistic input.
+
+RESIDUAL HOLE (documented, reproduction assets in realworld-bench/probe0100*):
+0100-u180 — horizontal upside-down mid-band page — finished at orientation 270 (wrong,
+vertical masquerade) with sBest 0.667. Per-orientation probe measurement (image mode,
+probing disabled): r0=0.143, r90=0.286, r180(correct)=0.614, r270=0.167 — the correct
+orientation wins decisively WHEN PROBED; this is a ROUTING failure, not acceptance.
+Structural analysis: 180 is never probed in (a) the geoV band, (b) the geoH
+vertical-confirmed branch (OcrEngine.cs ~line 505), (c) the uncertain-band
+vertical-confirmed branch. The failure requires compound misclassification: axis or
+geometric evidence must read a horizontal upside-down page as vertical — plausible if
+detection fragments on upside-down text (unverified hypothesis, DETDIAG capture
+inconclusive). Note ambiguous/sparse pages fall through to full legacy probing which
+DOES include 180 — they are covered.
+
+Candidate fix for next session (small, measurable): add the 180 probe to the
+vertical-confirmed axis branches ONLY when the pair winner is absolutely weak — but
+note correct vertical pages score 0.5-0.7 routinely, so the threshold cost must be
+measured on the tabel before adopting. Alternative cheap probe design: row-sampled
+staged probing (recognize ~15 rows per orientation for direction decision, full pass
+only for the winner) — directly implements the goal\'s staged-probing item and could
+make ALL orientation insurance ~3-4x cheaper. Row-sampling noise on sparse pages is
+the validation risk.
+
+CER harness note: baseline clean-input CER 0.053-0.094 is high for rendered text —
+worth investigating error composition (possible maxside-960 downscale artifact or
+systematic character-class errors) as a quality item independent of orientation work.
