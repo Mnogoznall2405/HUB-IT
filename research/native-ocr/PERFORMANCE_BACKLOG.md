@@ -2541,3 +2541,17 @@ Contended-vs-clean comparison differs <5% — earlier indicative numbers confirm
 - detection total ~49% (escalation 32 + base 17) is the structural cost center;
   the escres experiment (in flight) directly tests its largest reducible component
 - preprocessing/postprocessing are noise-floor (<1% each) — closed as cost centers
+
+
+## 2026-12-04 (27) — P2 CLOSED: session reuse correctness proven end-to-end
+
+Final gate on the deterministic build (kit-v22, production defaults): direct-session
+rendering vs PDFtoImage per-page reference chain on alternating64 — **text
+byte-identical 64/64 pages, orientations identical, zero divergences**. Combined
+with the earlier pixel-level proof (byte-exact rendering, zero order dependence)
+and the root-cause fix (deterministic detection threads=1 eliminating fp-reduction
+nondeterminism — the true source of the original 8-chars-over-64-pages divergence,
+never a rendering artifact), PDFium session reuse correctness is now proven at
+every level: pixels, text, orientation, ordering. The direct-render session path —
+already the production default — is validated retroactively. The 130MB-per-worker
+saving it provides is correctness-free. P2 CLOSED with complete evidence.
