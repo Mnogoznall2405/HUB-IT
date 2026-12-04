@@ -765,6 +765,32 @@ public sealed class LiteOcrEngine : IDisposable
     // hiChars > baseChars * 1.5 || hiScore > baseScore * 1.05 with score = chars x validity)
     public static double LinesValidityScore(List<OcrLineRecord> lines) => ValidityScore(lines);
 
+    // area-weighted coverage: fraction of hi-rect area intersecting any base rect.
+    // O(n x m) with early exit — rect counts are small (100-500).
+    private static double HiRectCoverage(
+        List<(float x, float y, float w, float h, float score)> baseRects,
+        List<(float x, float y, float w, float h, float score)> hiRects)
+    {
+        double cov = 0, tot = 0;
+        foreach (var hr in hiRects)
+        {
+            double ha = (double)hr.w * hr.h;
+            if (ha <= 0) continue;
+            tot += ha;
+            double best = 0;
+            foreach (var br in baseRects)
+            {
+                float ix = Math.Max(0, Math.Min(hr.x + hr.w, br.x + br.w) - Math.Max(hr.x, br.x));
+                float iy = Math.Max(0, Math.Min(hr.y + hr.h, br.y + br.h) - Math.Max(hr.y, br.y));
+                double inter = (double)ix * iy;
+                if (inter > best) best = inter;
+                if (best >= ha * 0.95) break;
+            }
+            cov += Math.Min(best, ha);
+        }
+        return tot > 0 ? cov / tot : 1.0;
+    }
+
     private static double ValidityScore(List<OcrLineRecord> lines)
     {
         if (RespacerInstance == null) return 1.0;
@@ -1329,6 +1355,13 @@ public sealed class LiteOcrEngine : IDisposable
             // correct high-res detection (0107: 261 fragments at 960 vs 113 lines at 1920) —
             // the gate blocked exactly the rescues the trigger exists for. Zero-harm is
             // preserved by the 1.5x decisive-recovery test below, not by rect counting.
+            // overlap instrumentation: fraction of hi-rect area already covered by base
+            // detection. Hypothesis: rejected cascades re-detect the SAME content (high
+            // overlap — nothing new to rescue); accepted rescues find genuinely new area
+            // (low overlap). If separable, the recognition phase can be skipped when
+            // overlap is high — saving 60-70% of the cascade cost on wasted triggers
+            // without any prediction risk: geometry measured before committing recognition.
+            double ovFrac = HiRectCoverage(rects, hiRects);
             if (hiRects.Count > 0)
             {
                 var hiLines = RecognizeRects(hiRects);
@@ -1352,9 +1385,9 @@ public sealed class LiteOcrEngine : IDisposable
                 {
                     lines = hiLines;
                     detectionEscalated = true;
-                    _diagEscOutcome = "accepted-v" + rawTrigVal.ToString("F2", System.Globalization.CultureInfo.InvariantCulture);
+                    _diagEscOutcome = "accepted-v" + rawTrigVal.ToString("F2", System.Globalization.CultureInfo.InvariantCulture) + "-ov" + ovFrac.ToString("F2", System.Globalization.CultureInfo.InvariantCulture);
                 }
-                else _diagEscOutcome = "rejected-v" + rawTrigVal.ToString("F2", System.Globalization.CultureInfo.InvariantCulture);
+                else _diagEscOutcome = "rejected-v" + rawTrigVal.ToString("F2", System.Globalization.CultureInfo.InvariantCulture) + "-ov" + ovFrac.ToString("F2", System.Globalization.CultureInfo.InvariantCulture);
             }
         }
 

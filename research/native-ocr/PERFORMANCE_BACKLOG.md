@@ -2087,3 +2087,77 @@ accepted. Magnitude on table-heavy documents: 15/136 triggered escalations elimi
 features. Default: 0.9 active; HUB_OCR_ESCGATE negative disables, positive overrides.
 Caveat: sz95 content repeats a ~52-page document ~4.5x — diversity of the waste sample
 is ~52 unique pages, though trigger counts are independent measurements.
+
+
+## 2026-12-04 — dpi300 rescue mechanism model + noise-pollution finding + trigger v4
+
+### Mechanism model (coherent, with one open question)
+Detection input is dpi-invariant: fixed maxside 960 cap means the detector sees the
+same physical content at the same input resolution regardless of render dpi — dense
+small text is below the detector floor at ANY render dpi (detection blindness is real:
+axis metrics zero on those pages). Recognition reads full-res plane crops, so render
+dpi directly controls recognition input detail: dpi200 small-text recognition produces
+garbage in ALL orientations — orientation resolution has no validity signal and fails
+open to 0. dpi300 crops carry 1.5x detail — recognition succeeds in the correct
+orientation, validity signal appears, orientation resolves, everything cascades.
+The rescue is recognition-driven-orientation + direct recognition quality combined.
+OPEN QUESTION: axis metrics empirically vary with dpi (zero at 200/400, healthy at
+300 on the same pages) despite nominally scale-invariant detection input — resampling-
+phase interaction with thin strokes is the remaining hypothesis, not blocking.
+
+### Noise-pollution finding — winner comparison is NOT zero-harm for borderline pages
+v1 mass-fire experiment (79% prevalence, cost 1.528x — correctly killed): 10/145
+normal-corpus pages changed output at dpi300. Diff inspection shows the extra text
+is a MIX of real recovered small text ("противопожарной", real sentence fragments)
+and character-salad noise lines ("ннненнат ан", "( Порикнулонярошдобуорр"). dpi300
+detection resolves more marginal regions — some real, some noise. The chars-x-validity
+comparison can pick noise-polluted output because fragment garbage is validity-blind.
+Implication: re-render is safe only where base output is worthless — trigger
+selectivity is the protective property, not the comparison.
+
+### Trigger v4: cpl < 5 with >= 8 lines (validated selectivity)
+cpl separability in sz data: fragment-garbage 2.3-2.7, narrow-column tables 7.1-10.6 —
+clean gap 3-7, threshold 5 sits in it. Fire-test: p11/p19 rescue fires (2930/2591
+chars coherent), narrow-table p3 does NOT fire (output unchanged), normal p2 no fire.
+Ext-corpus prevalence at v4: 0-1 of 145 pages exposed. Cost model: trigger fires only
+on worthless-output pages, so even noise-polluted re-render is net-positive; sparse-
+gate synergy — the dpi200 first pass is cheap on these pages (~2.5s, escalation gated
+as v1.00) making total rescued-page cost ~13-15s vs ~10s unrescued, the correctness
+transformation justifying it. Remaining cost-reduction candidate: skip/demote the
+dpi300-pass internal escalation when output already coherent — unmeasured.
+
+
+## 2026-12-04 — adaptive-DPI ADOPTED default-on (validated end-to-end); overlap hypothesis negative
+
+### Adoption evidence chain (complete)
+1. Corpus regression at ADAPTDPI=1 (kit-v13, cpl<5 trigger): 145/145 byte-identical,
+   cost 0.981, zero slowed pages — trigger never fires on the upright corpus.
+2. sz10 document-class comparison: 22/25 pages byte-identical, 3/25 RESCUED
+   (p11 651->2930, p13 67->814, p19 501->2591 chars — fragment-garbage to coherent
+   text, orientation corrected 0->270), 0 borderline diffs. Document elapsed-sum
+   177s->208s (1.177x) — cost confined to the three previously-worthless pages.
+3. Fire-test selectivity: narrow-table p3 (cpl 7.1) does not fire; normal pages
+   untouched. Separability data: fragment-garbage cpl 2.3-2.7 vs narrow-table 7.1-10.6.
+4. Default-binary verify: rescue fires without any env flags; kill switch
+   HUB_OCR_ADAPTDPI=0. Tests 196/196.
+Tradeoff accepted per program quality-first rule: correct-but-slower beats fast-garbage;
+cost is zero on healthy documents.
+
+### Overlap hypothesis — NEGATIVE (documented)
+Rect-coverage overlap between base and hi-res detection does NOT separate accepted
+from rejected cascades: accepted ov 0.82/0.84/0.92 vs rejected ov 0.80/0.90 — fully
+interleaved. Both classes re-detect mostly the same geometry; rescue value lives in
+the 10-20% changed area and in recognition quality, not in geometric novelty.
+Instrumentation (-ov packed in escOutcome) retained as diagnostic. Follow-up
+implication (unvalidated): since overlap is high in BOTH classes, 80-90% of cascade
+recognition is redundant row re-recognition — recognition REUSE across the cascade
+(row-level merge of base rows whose rects are stable) is the structural cost lever,
+not triggering. Complexity: row ordering/dedup/coordinate consistency — deferred.
+
+### Escalation-waste feature exploration — NEGATIVE (documented)
+Simple line-content features do not separate accepted from rejected cascades on
+sz-corpus: digit fraction med 0.09/0.10, alpha4-line fraction 0.28/0.27, short-line
+fraction 0.67/0.70, cpl 7.3/6.2 — medians nearly identical, ranges fully overlapping.
+The classes are the same kind of page; escalation success is effectively stochastic
+w.r.t. these features. The 56%-waste problem is real but resistant to pre-cascade
+prediction; the structural reuse direction above is the remaining lever.

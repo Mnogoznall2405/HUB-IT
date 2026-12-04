@@ -501,7 +501,7 @@ public sealed class PdfDocumentProcessor : IDisposable
                 // Cost: one re-render + re-recognition, paid only on small-text pages.
                 // Winner selection mirrors the escalation cascade's zero-harm comparison.
                 // Kill switch: HUB_OCR_ADAPTDPI=0.
-                if (_options.Dpi < 300 && Environment.GetEnvironmentVariable("HUB_OCR_ADAPTDPI") == "1")
+                if (_options.Dpi < 300 && Environment.GetEnvironmentVariable("HUB_OCR_ADAPTDPI") != "0")
                 {
                     // trigger v2 (validated shape): output-validity, not row height.
                     // Median row height was refuted as a trigger — most normal business
@@ -517,7 +517,7 @@ public sealed class PdfDocumentProcessor : IDisposable
                     // for this class; row-height is refuted by normal-corpus prevalence.
                     int trigChars = ocrLines.Sum(l => (l.Text ?? string.Empty).Length);
                     double cpl = ocrLines.Count > 0 ? (double)trigChars / ocrLines.Count : 0;
-                    if (ocrLines.Count >= 8 && cpl > 0 && cpl < 8)
+                    if (ocrLines.Count >= 8 && cpl > 0 && cpl < 5)
                     {
                         int baseChars = ocrLines.Sum(l => (l.Text ?? string.Empty).Length);
                         double baseScore = baseChars * Hub.Documents.Ocr.LiteOcrEngine.LinesValidityScore(ocrLines);
