@@ -608,3 +608,53 @@ def test_image_request_requires_policy_and_reaches_provider_only_when_enabled(as
     forwarded = calls[0]["messages"][0]["content"][1]["image_url"]["url"]
     assert forwarded.startswith("data:image/png;base64,")
     assert forwarded != _TEST_PNG_DATA_URL
+
+
+async def test_image_normalization_concurrency_is_bounded(assistant_runtime, monkeypatch) -> None:
+    active = 0
+    max_active = 0
+    active_lock = threading.Lock()
+
+    def bounded_normalize(*args, **kwargs):
+        nonlocal active, max_active
+        with active_lock:
+            active += 1
+            max_active = max(max_active, active)
+        try:
+            time.sleep(0.05)
+            return {
+                "messages": [{"role": "user", "content": "describe"}],
+                "model": "deepseek-v4.1-flash",
+                "temperature": 0.2,
+                "max_tokens": 100,
+                "stream": True,
+            }
+        finally:
+            with active_lock:
+                active -= 1
+
+    def stream_chat_completion(**kwargs):
+        yield {"id": "chunk-1", "model": "deepseek-v4.1-flash", "choices": [{"delta": {"content": "ok"}, "finish_reason": "stop"}]}
+
+    monkeypatch.setenv("HUB_ASSISTANT_VISION_EXTERNAL_ENABLED", "true")
+    monkeypatch.setenv("HUB_ASSISTANT_MODEL_AUTO", "deepseek-v4.1-flash")
+    monkeypatch.setattr(assistant_gateway, "normalize_gateway_request", bounded_normalize)
+    monkeypatch.setattr(assistant_gateway.openrouter_client, "stream_chat_completion", stream_chat_completion)
+    payload = _chat_payload(
+        model="auto",
+        messages=[{"role": "user", "content": [
+            {"type": "text", "text": "describe"},
+            {"type": "image_url", "image_url": {"url": _TEST_PNG_DATA_URL}},
+        ]}],
+    )
+    headers = _grant_headers(assistant_runtime)
+
+    transport = httpx.ASGITransport(app=assistant_runtime.app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+        responses = await asyncio.gather(*[
+            client.post("/api/v1/assistant/llm/v1/chat/completions", json=payload, headers=headers)
+            for _ in range(4)
+        ])
+
+    assert [response.status_code for response in responses] == [200, 200, 200, 200]
+    assert 0 < max_active <= assistant_gateway._VISION_NORMALIZATION_CONCURRENCY

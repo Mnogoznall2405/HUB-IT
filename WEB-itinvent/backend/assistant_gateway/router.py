@@ -1,6 +1,7 @@
 """Desktop Assistant grant, profile and OpenAI-compatible LLM gateway."""
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import time
@@ -58,6 +59,11 @@ _MAX_REASONING_MODELS = frozenset({
     "deepseek-v4.1-flash-1017",
     "deepseek/deepseek-v4.1-flash-1017",
 })
+# Pillow decode/re-encode is the CPU- and memory-heavy part of the gateway.  Keep
+# it off the event loop, but bound the number of simultaneous worker threads so a
+# burst of multimodal prompts cannot crowd out unrelated backend work.
+_VISION_NORMALIZATION_CONCURRENCY = 2
+_vision_normalization_semaphore = asyncio.Semaphore(_VISION_NORMALIZATION_CONCURRENCY)
 
 
 class AssistantGrantRequest(BaseModel):
@@ -293,15 +299,20 @@ async def assistant_chat_completions(
             payload[token_field] = MAX_GATEWAY_OUTPUT_TOKENS
 
     try:
-        normalized = await run_in_threadpool(
-            lambda: normalize_gateway_request(
+        def normalize_payload():
+            return normalize_gateway_request(
                 payload,
                 forced_model=resolved_model,
                 maximum_output_tokens=assistant_max_output_tokens(),
                 allow_non_streaming=True,
                 vision_policy=vision_policy,
             )
-        )
+
+        if has_image_parts:
+            async with _vision_normalization_semaphore:
+                normalized = await run_in_threadpool(normalize_payload)
+        else:
+            normalized = await run_in_threadpool(normalize_payload)
     except (ValueError, json.JSONDecodeError, OpenAiGatewayValidationError) as exc:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Invalid gateway request") from exc
 
