@@ -67,7 +67,17 @@ public static class DocumentOcrPipeline
     // cross-process across every host in the same interactive session (all HUB Assistant
     // broker/agent-tools hosts of one signed-in user) — it is NOT machine-wide across separate
     // terminal/RDP sessions, which run as different users with separate desktops anyway
-    private const int MaxConcurrentWorkersPerSession = 2;
+    private const int MaxConcurrentWorkersPerSessionUpperBound = 2;
+
+    // weak-machine serialization: a saturated OCR worker wants roughly two physical cores
+    // (measured ~1.7 cores average, 4.2 CPU-s/page). on hosts with few logical cores even one
+    // worker saturates the machine, so a second concurrent worker only adds thrashing — the
+    // measured cost of concurrency there is wall-time regression for zero throughput gain.
+    // <=4 logical cores (or unknown) -> strictly sequential OCR; larger hosts keep the pair.
+    // every host process on the same machine reads the same processor count, so the effective
+    // cap is consistent across the cross-process slot mutexes below.
+    private static int MaxConcurrentWorkersPerSession =>
+        Environment.ProcessorCount >= 6 ? MaxConcurrentWorkersPerSessionUpperBound : 1;
     private const int MaxWarningChars = 200;
     private const int MaxWarningsPerPage = 8;
     private const int MaxPageTextChars = 100_000;

@@ -256,7 +256,7 @@ public sealed partial class DocumentToolService
                             foreach (var workerWarning in outcome.Warnings.Take(4))
                                 warnings.Add($"ocr_page_{outcome.Page}: {workerWarning}");
                             if (outcome.Partial)
-                                warnings.Add($"ocr_page_{outcome.Page}_partial: recognition incomplete; treat values as uncertain.");
+                                warnings.Add($"ocr_page_{outcome.Page}_partial: recognition incomplete; treat values as uncertain. The ocr_page_{outcome.Page} warning above states the exact loss (line budget, text budget or recognition budget).");
                         }
                         if (ocrApplied > 0)
                             warnings.Add($"ocr_applied: {ocrApplied} page(s) recognized by offline OCR; text is machine-recognized, verify critical values against the document.");
@@ -282,7 +282,7 @@ public sealed partial class DocumentToolService
 
             if (aggregateTruncated)
             {
-                warnings.Add($"extraction_truncated: read_pages output limited to {maxCharsPerPage} characters per page and {MaxExtractionCharacters} characters in total.");
+                warnings.Add($"extraction_truncated: read_pages output limited to {maxCharsPerPage} characters per page and {MaxExtractionCharacters} characters in total; to continue, re-request the truncated pages as a smaller page range so the per-page and total budgets stretch further.");
             }
 
             if (totalTextChars == 0 && !warnings.Any(w => w.StartsWith("ocr_applied", StringComparison.Ordinal)))
