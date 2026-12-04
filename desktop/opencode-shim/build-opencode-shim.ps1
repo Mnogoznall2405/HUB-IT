@@ -1,4 +1,4 @@
-[CmdletBinding()]
+﻿[CmdletBinding()]
 param(
     [string]$UpstreamRoot = "",
     [string]$DotnetExe = "C:\Project\dotnet-sdk\dotnet.exe",
@@ -267,6 +267,37 @@ function Publish-AgentToolsPayload() {
     New-Item -ItemType Directory -Force $targetDirectory | Out-Null
     Copy-Item -LiteralPath $published -Destination (Join-Path $targetDirectory "Hub.AgentTools.exe") -Force
     return (Join-Path $targetDirectory "Hub.AgentTools.exe")
+}
+
+function Remove-OcrManifestEntries() {
+    $json = Read-TextNormalizedLf $manifestPath
+    $entryPattern = '(?ms)    \{\r?\n      "path": "ocr/[^\r\n"]+",\r?\n      "sha256": "[0-9A-Fa-f]{64}",\r?\n      "sizeBytes": \d+\r?\n    \}'
+    $matches2 = [regex]::Matches($json, $entryPattern)
+    if ($matches2.Count -eq 0) { return }
+    # walk entries backwards: drop the block and exactly one adjoining comma so the
+    # array stays valid JSON regardless of position (first/middle/last)
+    for ($mi = $matches2.Count - 1; $mi -ge 0; $mi--) {
+        $m = $matches2[$mi]
+        $start = $m.Index
+        $len = $m.Length
+        $after = $start + $len
+        if ($after -lt $json.Length -and $json[$after] -eq ',') {
+            $len += 1
+            if ($after + 1 -lt $json.Length -and $json[$after + 1] -eq "`n") { $len += 1 }
+            elseif ($after + 2 -lt $json.Length -and $json.Substring($after + 1, 2) -eq "`r`n") { $len += 2 }
+        }
+        elseif ($start -ge 1 -and $json[$start - 1] -eq ',') {
+            $start -= 1
+            $len += 1
+        }
+        elseif ($start -ge 2 -and $json[$start - 2] -eq ',') {
+            # comma followed by newline before the entry indentation
+            $start -= 2
+            $len += 2
+        }
+        $json = $json.Substring(0, $start) + $json.Substring($start + $len)
+    }
+    [IO.File]::WriteAllText($manifestPath, $json, [System.Text.UTF8Encoding]::new($false))
 }
 
 function Update-RuntimeManifestEntries([object[]]$Entries) {
@@ -551,6 +582,7 @@ $runtimeEntries = @(
 # OCR payload entries carry the same exact inventory shape (verified offline inputs,
 # every shipped byte hashed) — they merge into the strict whole-tree validation
 $runtimeEntries += $ocrEntries
+if ($ocrEntries.Count -gt 0) { Remove-OcrManifestEntries }
 Update-RuntimeManifestEntries $runtimeEntries
 
 Assert-RuntimeTree
