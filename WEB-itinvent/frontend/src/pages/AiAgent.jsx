@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
-import { Box, Button, Paper, Stack, Typography } from '@mui/material';
+import { Box, Button, LinearProgress, Paper, Stack, Typography } from '@mui/material';
 import { useAuth } from '../contexts/AuthContext';
 import { apiClient } from '../api/http';
 import {
@@ -218,7 +218,12 @@ function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated }) {
               });
               const present = new Set(pending.map((item) => item.permissionRequestId));
               pending.push(...[...incoming.values()].filter((item) => !present.has(item.permissionRequestId)));
-              return { ...current, pending: pending.slice(0, 32), overflow: data.overflow === true || pending.length > 32 };
+              return {
+                ...current,
+                pending: pending.slice(0, 32),
+                overflow: data.overflow === true || pending.length > 32,
+                notice: pending.length ? '' : current.notice,
+              };
             });
           } else if (data.type === 'opencode.webPermission') {
             const validId = isWebPermissionId(data.permissionRequestId);
@@ -227,10 +232,11 @@ function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated }) {
               if (isPending) {
                 if (current.pending.some((item) => item.permissionRequestId === data.permissionRequestId)) return current;
                 if (current.pending.length >= 32) return { ...current, overflow: true };
-                return { ...current, pending: [...current.pending, data] };
+                return { ...current, pending: [...current.pending, data], notice: '' };
               }
+              if (!validId) return current;
               const pending = current.pending.filter((item) => item.sessionId !== data.sessionId
-                || (validId && item.permissionRequestId !== data.permissionRequestId));
+                || item.permissionRequestId !== data.permissionRequestId);
               return pending.length === current.pending.length ? current : { ...current, pending };
             });
           }
@@ -240,11 +246,13 @@ function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated }) {
             if (!current.reply || current.reply.requestId !== data.requestId) return current;
             if (data.status !== 204 && data.status !== 404)
               return { ...current, reply: { ...current.reply, failed: true } };
+            const remaining = current.pending.filter((item) => item.permissionRequestId !== current.reply.permissionRequestId);
             return {
-              pending: current.pending.filter((item) => item.permissionRequestId !== current.reply.permissionRequestId),
+              pending: remaining,
               reply: null,
-              notice: data.status === 404 ? 'Веб-запрос больше не ожидает решения.'
-                : current.reply.decision === 'once' ? 'Веб-запрос разрешён. Результат появится в диалоге.' : '',
+              notice: remaining.length ? ''
+                : data.status === 404 ? 'Веб-запрос больше не ожидает решения.'
+                  : current.reply.decision === 'once' ? 'Веб-запрос разрешён. Результат появится в диалоге.' : '',
             };
           });
         }
@@ -308,6 +316,20 @@ function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated }) {
     }
   }, [pendingId]);
   const response = permissionState.reply?.permissionRequestId === pending?.permissionRequestId ? permissionState.reply : null;
+  const replyRequestId = response?.requestId;
+  const replyFailed = response?.failed === true;
+  useEffect(() => {
+    if (!replyRequestId || replyFailed) return undefined;
+    const timeout = window.setTimeout(() => {
+      setPermissionState((current) => (
+        current.reply?.requestId === replyRequestId && !current.reply.failed
+          ? { ...current, reply: { ...current.reply, failed: true } }
+          : current
+      ));
+    }, 20000);
+    return () => window.clearTimeout(timeout);
+  }, [replyRequestId, replyFailed]);
+
   const decide = (event, decision) => {
     // The button is in the trusted top-level HUB document, not in the OpenCode frame.
     if (!event.nativeEvent.isTrusted || !pending || pending.instanceId !== frameSession.token
@@ -329,7 +351,7 @@ function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated }) {
       <Typography id={approvalId} variant="subtitle2">
         {pending.action === 'websearch' ? 'Поисковый запрос для Exa' : 'Адрес веб-страницы'}
       </Typography>
-      <Box ref={approvalTargetRef} aria-describedby={approvalId} component="pre" dir="ltr" tabIndex={0} sx={{
+      <Box ref={approvalTargetRef} aria-labelledby={approvalId} component="pre" dir="ltr" tabIndex={0} sx={{
         m: 0, mt: 0.5, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', maxHeight: '20vh', overflow: 'auto',
       }}>{pending.target}</Box>
       <Stack direction="row" spacing={1} useFlexGap flexWrap="wrap" justifyContent="flex-end" sx={{ mt: 1 }}>
@@ -338,12 +360,20 @@ function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated }) {
           Разрешить один раз
         </Button>
       </Stack>
+      {response && !response.failed ? (
+        <LinearProgress aria-label="Отправляем решение" sx={{ mt: 1 }} />
+      ) : null}
     </Paper>
   ) : null;
   const status = effectiveBridgeStatus === 'ready' ? (
     response?.failed ? 'Не удалось отправить решение. Повторите попытку или прервите задание.'
-      : permissionState.notice || (permissionState.overflow ? 'Есть другие запросы. Для обновления откройте диалог заново.'
-        : permissionState.pending.length > 1 ? `Ожидают подтверждения: ${permissionState.pending.length}` : '')
+      : response ? 'Отправляем решение…'
+        : pending ? [
+          'Требуется подтверждение веб-запроса.',
+          permissionState.overflow ? 'Показаны не все запросы. Список обновится автоматически; если задача зависла, прервите её.' : '',
+          permissionState.pending.length > 1 ? `Ожидают подтверждения: ${permissionState.pending.length}` : '',
+        ].filter(Boolean).join(' ')
+          : permissionState.notice || (permissionState.overflow ? 'Показаны не все запросы. Список обновится автоматически; если задача зависла, прервите её.' : '')
   ) : '';
 
   return (
@@ -395,9 +425,21 @@ function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated }) {
 
 function AiAgentBoundSession({ userId, onBindingInvalidated }) {
   const [evidence, setEvidence] = useState(undefined);
+  const [sessionFailure, setSessionFailure] = useState(null);
   useEffect(() => {
     const controller = new AbortController();
     let inFlight = false;
+    let retryTimer = null;
+    let retryAttempt = 0;
+    const clearRetry = () => {
+      if (retryTimer !== null) window.clearTimeout(retryTimer);
+      retryTimer = null;
+    };
+    const scheduleRetry = () => {
+      clearRetry();
+      const delay = Math.min(15000, 2000 * (2 ** Math.min(retryAttempt, 3)));
+      retryTimer = window.setTimeout(() => void checkBinding(), delay);
+    };
     const checkBinding = async () => {
       if (inFlight) return;
       inFlight = true;
@@ -411,16 +453,32 @@ function AiAgentBoundSession({ userId, onBindingInvalidated }) {
         });
         if (binding?.hubUserId !== userId || !(binding.sessionGeneration > 0)
           || data.bindingId !== `u${userId}:g${binding.sessionGeneration}`) {
+          retryAttempt = 0;
+          clearRetry();
+          setSessionFailure('invalid');
           setEvidence(null);
           return;
         }
+        retryAttempt = 0;
+        clearRetry();
+        setSessionFailure(null);
         setEvidence((previous) => (
           previous?.bindingId === data.bindingId && previous.binding.hubUsername === binding.hubUsername
             ? previous
             : { binding, bindingId: data.bindingId }
         ));
-      } catch {
-        if (!controller.signal.aborted) setEvidence(null);
+      } catch (error) {
+        if (controller.signal.aborted) return;
+        setEvidence(null);
+        if ([401, 403].includes(error?.response?.status)) {
+          retryAttempt = 0;
+          clearRetry();
+          setSessionFailure('invalid');
+        } else {
+          setSessionFailure('temporary');
+          scheduleRetry();
+          retryAttempt += 1;
+        }
       } finally {
         inFlight = false;
       }
@@ -429,6 +487,7 @@ function AiAgentBoundSession({ userId, onBindingInvalidated }) {
     window.addEventListener('focus', checkBinding);
     window.addEventListener('online', checkBinding);
     return () => {
+      clearRetry();
       controller.abort();
       window.removeEventListener('focus', checkBinding);
       window.removeEventListener('online', checkBinding);
@@ -438,14 +497,17 @@ function AiAgentBoundSession({ userId, onBindingInvalidated }) {
   if (evidence === undefined) return <AiAgentCheckingSession />;
 
   if (!evidence) {
+    const temporary = sessionFailure === 'temporary';
     return (
       <AiAgentMessage
         presentation={{
-          chip: 'Нет доступа',
-          description: 'Не удалось подтвердить серверную версию сессии.',
+          chip: temporary ? 'Переподключение' : 'Нет доступа',
+          description: temporary ? 'Соединение с серверной сессией прервано.' : 'Не удалось подтвердить серверную версию сессии.',
         }}
-        title="HUB Assistant недоступен"
-        detail="Войдите повторно. Если проблема сохранится, обратитесь в поддержку."
+        title={temporary ? 'Восстанавливаем сессию' : 'HUB Assistant недоступен'}
+        detail={temporary
+          ? 'HUB Assistant остановлен. Проверяем подключение автоматически; после восстановления он откроется снова.'
+          : 'Войдите повторно. Если проблема сохранится, обратитесь в поддержку.'}
       />
     );
   }

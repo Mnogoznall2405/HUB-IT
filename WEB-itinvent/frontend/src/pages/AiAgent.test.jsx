@@ -1,4 +1,5 @@
 import { act, fireEvent, render, screen } from '@testing-library/react';
+import { Simulate } from 'react-dom/test-utils';
 import { MemoryRouter } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import AiAgent from './AiAgent';
@@ -7,6 +8,12 @@ const authState = vi.hoisted(() => ({
   user: { id: 7, username: 'admin' },
   loading: false,
 }));
+
+const trustedClick = (element) => {
+  act(() => {
+    Simulate.click(element, { nativeEvent: { isTrusted: true } });
+  });
+};
 
 const lifecycleRequestIdMatcher = (kind) => expect.stringMatching(new RegExp(`^${kind}_[0-9a-f]{32}$`));
 
@@ -390,6 +397,97 @@ describe('HUB Assistant host', () => {
 
     expect(host.postMessage).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'opencode.open' }));
     expect(frameUrl(screen.getByTitle('HUB Assistant')).searchParams.get('hubBridgeToken')).not.toBe(instanceId);
+  });
+
+  it('does not attribute a settled approval notice to the next queued request', async () => {
+    const host = installWebViewHost();
+    await renderSettledPage();
+    const frame = screen.getByTitle('HUB Assistant');
+    const instanceId = frameUrl(frame).searchParams.get('hubBridgeToken');
+    const native = (data) => act(() => host.listeners.forEach((handler) => handler({ data })));
+    act(() => {
+      window.dispatchEvent(new MessageEvent('message', {
+        source: frame.contentWindow,
+        data: { version: 1, type: 'opencode.hello', token: instanceId, transport: 'bridge' },
+      }));
+    });
+    await flushAssistantGrant();
+    const [open] = host.postMessage.mock.calls.map(([message]) => message).filter((message) => message.type === 'opencode.open');
+    native({ version: 1, type: 'opencode.openResult', requestId: open.requestId, status: 'bound', workingDirectory: null });
+    const first = {
+      version: 1, type: 'opencode.webPermission', instanceId,
+      sessionId: 'ses_0123456789abcdefghijklmnop', permissionRequestId: 'per_0123456789abcdefghijklmnop',
+      action: 'websearch', target: 'first public query',
+    };
+    const second = { ...first, permissionRequestId: 'per_1123456789abcdefghijklmnop', target: 'second public query' };
+    native(first);
+    native(second);
+    expect(screen.getByRole('status')).toHaveTextContent('Требуется подтверждение веб-запроса');
+
+    trustedClick(screen.getByRole('button', { name: 'Разрешить один раз' }));
+    expect(screen.getByRole('status')).toHaveTextContent('Отправляем решение');
+    expect(screen.getByRole('progressbar', { name: 'Отправляем решение' })).toBeInTheDocument();
+    const reply = host.postMessage.mock.calls.map(([message]) => message).find((message) => message.type === 'opencode.permissionReply');
+    native({ version: 1, type: 'opencode.responseStart', requestId: reply.requestId, status: 204, statusText: 'No Content', headers: {} });
+
+    expect(screen.getByText(second.target)).toBeInTheDocument();
+    expect(screen.queryByText(/Веб-запрос разрешён/)).not.toBeInTheDocument();
+    expect(screen.getByRole('status')).toHaveTextContent('Требуется подтверждение веб-запроса');
+  });
+
+  it('marks an unacknowledged permission decision as retryable after the timeout', async () => {
+    const host = installWebViewHost();
+    await renderSettledPage();
+    const frame = screen.getByTitle('HUB Assistant');
+    const instanceId = frameUrl(frame).searchParams.get('hubBridgeToken');
+    const native = (data) => act(() => host.listeners.forEach((handler) => handler({ data })));
+    act(() => {
+      window.dispatchEvent(new MessageEvent('message', {
+        source: frame.contentWindow,
+        data: { version: 1, type: 'opencode.hello', token: instanceId, transport: 'bridge' },
+      }));
+    });
+    await flushAssistantGrant();
+    const [open] = host.postMessage.mock.calls.map(([message]) => message).filter((message) => message.type === 'opencode.open');
+    native({ version: 1, type: 'opencode.openResult', requestId: open.requestId, status: 'bound', workingDirectory: null });
+    native({
+      version: 1, type: 'opencode.webPermission', instanceId,
+      sessionId: 'ses_0123456789abcdefghijklmnop', permissionRequestId: 'per_0123456789abcdefghijklmnop',
+      action: 'websearch', target: 'public query',
+    });
+
+    vi.useFakeTimers();
+    try {
+      trustedClick(screen.getByRole('button', { name: 'Разрешить один раз' }));
+      expect(screen.getByRole('button', { name: 'Разрешить один раз' })).toBeDisabled();
+      act(() => vi.advanceTimersByTime(20000));
+      expect(screen.getByRole('status')).toHaveTextContent('Не удалось отправить решение');
+      expect(screen.getByRole('button', { name: 'Разрешить один раз' })).toBeEnabled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('recreates the assistant after automatic recovery from a transient binding failure', async () => {
+    vi.useFakeTimers();
+    try {
+      assistantApi.get.mockRejectedValueOnce(Object.assign(new Error('network down'), { response: undefined }));
+      renderPage();
+      await act(async () => {
+        for (let index = 0; index < 6; index += 1) await Promise.resolve();
+      });
+      expect(screen.getByText('Восстанавливаем сессию')).toBeInTheDocument();
+      expect(screen.queryByTitle('HUB Assistant')).not.toBeInTheDocument();
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2000);
+        for (let index = 0; index < 6; index += 1) await Promise.resolve();
+      });
+      expect(screen.getByTitle('HUB Assistant')).toBeInTheDocument();
+      expect(screen.queryByText('Восстанавливаем сессию')).not.toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('does not mount when the server omits an authoritative generation', async () => {

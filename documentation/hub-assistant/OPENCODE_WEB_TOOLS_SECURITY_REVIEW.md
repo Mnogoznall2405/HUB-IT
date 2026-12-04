@@ -1,6 +1,6 @@
 # OpenCode Web Tools — security and architecture review
 
-Ветка: `feat/opencode-web-tools`. Последний проверенный implementation checkpoint перед этим документом: `f82e0d93f`. Документ фиксирует доказательства и остаточные риски. Он не является разрешением на merge/deploy.
+Ветка: `feat/opencode-web-tools`. Последний проверенный implementation checkpoint для security boundaries: `06380c447d74d9dfee7d693c604456932f3504f4`; последующие изменения на момент документа ограничены документацией. Документ фиксирует доказательства и остаточные риски. Он не является разрешением на merge/deploy.
 
 ## Verdict
 
@@ -18,11 +18,11 @@ Security boundaries подтверждены regression и limited live acceptan
 8. Sandbox-controlled web headers удаляются; host подставляет фиксированные `accept`, `content-type`, `user-agent`. Corporate grants/cookies не передаются public websites.
 9. Нет второй permission engine в policy/decision sense, второго sandbox network plane или второго document-transfer path.
 10. Durable quota/audit ledger не хранит raw query, URL body, response body, secrets или model content. `audit_enabled=false` отключает readable metadata logging, но не отключает authoritative operation ledger.
-11. PostgreSQL concurrency использует lock-before-idempotency ordering и stable sorted quota keys. Terminal completion теперь проходит bounded transient-lock retry. Hourly admin statistics имеют `authorized_at`-leading index.
+11. PostgreSQL concurrency использует lock-before-idempotency ordering и stable sorted quota keys. Terminal completion теперь проходит bounded transient-lock retry. Hourly admin statistics имеют `authorized_at`-leading index. После performance review counters читаются одним conditional aggregate scan вместо повторных COUNT/SUM scans внутри serialized admission critical section.
 
 ## Проверки, выполненные в owning environment
 
-- Backend assistant regression: **106 passed, 2 skipped**; migration index regression: **1 passed**.
+- Backend assistant regression на implementation checkpoint `06380c447`: **106 passed, 2 skipped**; после финальных UX/performance fixes focused web regression: **40 passed, 2 skipped**; migration index regression: **1 passed**.
 - Loopback PostgreSQL fresh `_test` database: concurrent idempotent admission, budget/global quota behavior и exactly-once terminal transition — **passed**. Ранее на изолированном PostgreSQL подтверждены restart persistence и fail-closed database outage.
 - Frontend targeted tests: **46 passed** для `AiAgent`/bridge lifecycle и **10 passed** для settings/admin workspace.
 - Browser lifecycle check на 1200px/320px: trusted activation, synthetic-click rejection, stale-card advance, overflow behavior и authoritative empty snapshot — **PASS**.

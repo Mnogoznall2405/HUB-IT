@@ -79,23 +79,26 @@ def _lock_keys(session, keys: list[tuple[int, str]]) -> None:
             session.execute(lock).scalar_one()
 
 
-def _count_operations(session, *, user_id: int | None, tool: str, since: datetime) -> int:
-    conditions = [AppAssistantWebOperation.tool == tool, AppAssistantWebOperation.authorized_at >= since]
-    if user_id is not None:
-        conditions.append(AppAssistantWebOperation.user_id == user_id)
-    return int(session.scalar(select(func.count()).select_from(AppAssistantWebOperation).where(*conditions)) or 0)
-
-
-def _sum_estimated_cost(session, *, tool: str, since: datetime) -> Decimal:
-    return (
-        session.scalar(
-            select(func.coalesce(func.sum(AppAssistantWebOperation.estimated_cost_usd), 0)).where(
-                AppAssistantWebOperation.tool == tool,
-                AppAssistantWebOperation.authorized_at >= since,
-            )
+def _quota_usage(session, *, user_id: int, tool: str, hour_start: datetime, month_start: datetime):
+    """Read all admission counters in one scan of the narrowest monthly/hourly range."""
+    since = min(hour_start, month_start)
+    user_match = AppAssistantWebOperation.user_id == user_id
+    hour_match = AppAssistantWebOperation.authorized_at >= hour_start
+    month_match = AppAssistantWebOperation.authorized_at >= month_start
+    counted = case((month_match, AppAssistantWebOperation.estimated_cost_usd), else_=0)
+    row = session.execute(
+        select(
+            func.coalesce(func.sum(case((user_match & hour_match, 1), else_=0)), 0),
+            func.coalesce(func.sum(case((hour_match, 1), else_=0)), 0),
+            func.coalesce(func.sum(case((user_match & month_match, 1), else_=0)), 0),
+            func.coalesce(func.sum(case((month_match, 1), else_=0)), 0),
+            func.coalesce(func.sum(counted), 0),
+        ).where(
+            AppAssistantWebOperation.tool == tool,
+            AppAssistantWebOperation.authorized_at >= since,
         )
-        or Decimal(0)
-    )
+    ).one()
+    return int(row[0] or 0), int(row[1] or 0), int(row[2] or 0), int(row[3] or 0), Decimal(row[4] or 0)
 
 
 def _prepare_durable_write(session) -> None:
@@ -149,21 +152,22 @@ def _authorize_once(
                     raise WebOperationConflict("assistant web operation authorization is no longer valid")
                 return AuthorizedWebOperation(existing.id, replayed=True)
 
-            if _count_operations(session, user_id=user_id, tool=tool, since=hour_start) >= per_user_hourly_limit:
+            user_hour_count, global_hour_count, user_month_count, global_month_count, month_cost = _quota_usage(
+                session, user_id=user_id, tool=tool, hour_start=hour_start, month_start=month_start,
+            )
+            if user_hour_count >= per_user_hourly_limit:
                 raise WebQuotaExceeded("user_hourly")
-            if _count_operations(session, user_id=None, tool=tool, since=hour_start) >= global_hourly_limit:
+            if global_hour_count >= global_hourly_limit:
                 raise WebQuotaExceeded("global_hourly")
-            if _count_operations(session, user_id=user_id, tool=tool, since=month_start) >= per_user_monthly_limit:
+            if user_month_count >= per_user_monthly_limit:
                 raise WebQuotaExceeded("user_monthly", retry_after_seconds=86400)
-            global_month_count = _count_operations(session, user_id=None, tool=tool, since=month_start)
             if global_month_count >= global_monthly_limit:
                 raise WebQuotaExceeded("global_monthly", retry_after_seconds=86400)
             estimated_cost = Decimal(0)
             if tool == "websearch":
                 estimated_cost = Decimal(str(estimated_cost_usd)).quantize(_COST_PRECISION, rounding=ROUND_CEILING)
                 budget = Decimal(str(monthly_budget_usd))
-                projected = _sum_estimated_cost(session, tool=tool, since=month_start) + estimated_cost
-                if budget <= 0 or projected > budget:
+                if budget <= 0 or month_cost + estimated_cost > budget:
                     raise WebQuotaExceeded("monthly_budget", retry_after_seconds=86400)
 
             operation_id = uuid.uuid4().hex
