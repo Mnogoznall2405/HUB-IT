@@ -12,7 +12,7 @@ diff --git a/packages/server/src/pipe-shim.ts b/packages/server/src/pipe-shim.ts
 @@ -672,6 +673,12 @@
    }
  }
- 
+
 +function egressRequestBodyLimit(url: URL) {
 +  return configuredLlmCompletionsUrl !== undefined && url.toString() === configuredLlmCompletionsUrl
 +    ? MaxLlmEgressRequestBodyBytes
@@ -25,7 +25,7 @@ diff --git a/packages/server/src/pipe-shim.ts b/packages/server/src/pipe-shim.ts
 @@ -683,7 +690,7 @@
    return maximum
  }
- 
+
 -async function streamRequestBody(pending: PendingEgress, request: Request) {
 +async function streamRequestBody(pending: PendingEgress, request: Request, bodyLimit: number) {
    if (!request.body) return
@@ -50,7 +50,7 @@ diff --git a/packages/server/src/pipe-shim.ts b/packages/server/src/pipe-shim.ts
      if (!pending.requestEndQueued) {
        pending.requestEndQueued = true
 @@ -740,12 +747,12 @@
- 
+
  async function brokeredFetch(input: Request | string | URL, init?: RequestInit): Promise<Response> {
    if (shuttingDown || protocolFailed) throw new EgressFailure("shutting-down", "The pipe shim is shutting down.")
 -  const hintedSize = bodySizeHint(init?.body)

@@ -4,7 +4,7 @@ diff --git a/packages/core/src/session/model-request.ts b/packages/core/src/sess
 @@ -47,10 +47,16 @@
  import { toLLMMessages } from "./runner/to-llm-message.js"
  import type { SessionMessage } from "./message.js"
- 
+
 -const IMAGE_BYTES_TRIGGER = 25 * 1024 * 1024 // 25 MiB
 -const IMAGE_BYTES_TARGET = 15 * 1024 * 1024 // 15 MiB
 +// HUB's assistant gateway has a stricter multimodal budget than upstream. Run the stock
@@ -38,14 +38,14 @@ diff --git a/packages/core/src/session/model-request.ts b/packages/core/src/sess
 +    }
    }
    if (cut === 0) return messages
- 
+
 
 diff --git a/packages/core/test/session-model-request.test.ts b/packages/core/test/session-model-request.test.ts
 --- a/packages/core/test/session-model-request.test.ts
 +++ b/packages/core/test/session-model-request.test.ts
 @@ -180,7 +180,7 @@
    })
- 
+
    test("replaces oldest images until the retained payload reaches the target", () => {
 -    const image = "a".repeat(9 * 1024 * 1024)
 +    const image = "a".repeat(3 * 1024 * 1024)
@@ -53,7 +53,7 @@ diff --git a/packages/core/test/session-model-request.test.ts b/packages/core/te
      const third = Message.user({ type: "media", media: Media.base64(image, "image/png"), filename: "third.png" })
      const messages = [
 @@ -201,21 +201,34 @@
- 
+
    test("keeps the replaced prefix stable as new images arrive, so the prompt cache survives", () => {
      const image = (name: string) =>
 -      Message.user({ type: "media", media: Media.base64("a".repeat(3 * 1024 * 1024), "image/png"), filename: name })
@@ -61,7 +61,7 @@ diff --git a/packages/core/test/session-model-request.test.ts b/packages/core/te
      const removed = (messages: ReturnType<typeof boundImages>) =>
        messages.filter((message) => message.content[0]?.type === "text").length
      const history = Array.from({ length: 9 }, (_, i) => image(`${i}.png`))
- 
+
 -    // 27 MiB passes the 25 MiB trigger: the oldest four go, leaving 15 MiB.
 -    expect(removed(boundImages(history))).toBe(4)
 -    // Each later image used to move the cut by one; now the cut holds until the kept payload passes the trigger again.
@@ -88,7 +88,7 @@ diff --git a/packages/core/test/session-model-request.test.ts b/packages/core/te
 +    expect(removed(20)).toBe(15)
 +    expect(removed(50)).toBe(45)
    })
- 
+
    test("replaces images nested in tool results", () => {
 -    const image = "a".repeat(13 * 1024 * 1024)
 +    const image = "a".repeat(3 * 1024 * 1024)

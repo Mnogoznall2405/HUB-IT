@@ -10,7 +10,7 @@ diff --git a/packages/app/src/composer/request.ts b/packages/app/src/composer/re
 @@ -212,10 +213,19 @@
      name: attachment.sourcePath ?? attachment.filename,
    }))
- 
+
 -  // Like comments, path references reach the model as text and the message UI through metadata.
 +  // Like comments, most path references reach the model as text and the message UI through metadata.
 +  // In the HUB employee embedding broker-uploaded images are different: they were already admitted
@@ -25,7 +25,7 @@ diff --git a/packages/app/src/composer/request.ts b/packages/app/src/composer/re
 +        return [{ uri: `file://${encodeFilePath(path)}`, mime: part.mime, name: part.filename }]
 +      })
 +    : []
- 
+
    return {
      // Quotes lead, like an email reply, and the rest follows the user's own text.
 @@ -236,7 +246,7 @@

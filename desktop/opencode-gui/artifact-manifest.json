@@ -91,8 +91,8 @@
                     {
                         "path":  "upstream-patches/v2.4.2/0014-hub-image-prompt-files.patch",
                         "appliesTo":  "packages/app/src/composer/request.ts",
-                        "sha256":  "47B1D1F3DB46B857D316F082F742F17CBD918CD42BEA4F760CFCBB290D67B54C",
-                        "sizeBytes":  1880
+                        "sha256":  "95B449632A3ABAFA4A3BB2757B9CCB98B954ECD1207FDECF0416E056940F6A8D",
+                        "sizeBytes":  1878
                     }
                 ],
     "packageOverlay":  "upstream-package/v2.4.2",
