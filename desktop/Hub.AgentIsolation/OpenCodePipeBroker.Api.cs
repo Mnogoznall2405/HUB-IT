@@ -23,6 +23,21 @@ public sealed partial class OpenCodePipeBroker
         return await StartValidatedApiRequestAsync(normalizedRequest, cancellationToken).ConfigureAwait(false);
     }
 
+    public ValueTask<OpenCodeApiStream> StartDocumentDownloadAsync(string name, CancellationToken cancellationToken = default)
+    {
+        if (!OpenCodeApiPolicy.IsDocumentDownloadName(name))
+        {
+            throw new ArgumentException("The document download name is invalid.", nameof(name));
+        }
+
+        // This privileged host-side operation intentionally bypasses the frame-facing API policy.
+        // The iframe contract exposes only saved-document actions; raw bytes may be consumed solely
+        // by the Desktop exporter, which still verifies size, SHA-256 and passive content.
+        return StartValidatedApiRequestAsync(
+            new OpenCodeApiRequestMetadata("GET", "/api/hub-documents/download?name=" + name, []),
+            cancellationToken);
+    }
+
     internal bool IsFamilySession(string sessionId) => _sessionFamily.IsFamilySession(sessionId);
 
     internal static OpenCodeApiStream CreateDocumentActionResponse(Task<int> status, Action cancel)

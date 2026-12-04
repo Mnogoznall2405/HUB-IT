@@ -1041,13 +1041,6 @@ public static class OpenCodeApiPolicy
                 && query.TryGetValue("last", out var last) && last is "0" or "1";
         }
 
-        if (path == "/api/hub-documents/download")
-        {
-            return method == "GET" && query.Count == 1
-                && query.TryGetValue("name", out var name)
-                && IsDocumentDownloadName(name);
-        }
-
         if (IsExplicitlyDenied(method, path))
         {
             return false;

@@ -129,6 +129,7 @@ public sealed class EmailDocumentToolsTests
 
         Assert.False(validation.Valid);
         Assert.Contains(validation.Errors, error => error.Code == "document_rejected" && error.Description.Contains("Nested message/rfc822", StringComparison.Ordinal));
+        await Assert.ThrowsAsync<DocumentToolException>(() => service.ReadEmailAsync("input/nested.eml"));
     }
 
     [Fact]

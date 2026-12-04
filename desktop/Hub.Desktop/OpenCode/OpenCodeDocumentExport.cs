@@ -83,8 +83,7 @@ internal sealed class OpenCodeDocumentExport(
         var published = false;
         try
         {
-            await using var source = await broker.StartApiRequestAsync(
-                new("GET", "/api/hub-documents/download?name=" + result.Name, []), cancellationToken).ConfigureAwait(false);
+            await using var source = await broker.StartDocumentDownloadAsync(result.Name, cancellationToken).ConfigureAwait(false);
             if (!await CopyVerifiedAsync(source, result, temporary, cancellationToken).ConfigureAwait(false))
                 return;
 

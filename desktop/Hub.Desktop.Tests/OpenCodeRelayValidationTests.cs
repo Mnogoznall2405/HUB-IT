@@ -41,6 +41,16 @@ public sealed class OpenCodeRelayValidationTests
     }
 
     [Fact]
+    public void DocumentDownloadIsNotCallableThroughFrameApiPolicy()
+    {
+        var options = new OpenCodeApiPolicyOptions();
+        Assert.False(OpenCodeApiPolicy.TryValidate(
+            "GET", "/api/hub-documents/download?name=report.docx", [], null,
+            WorkingDirectory, options, out _, out var rejection));
+        Assert.Equal("endpoint-denied", rejection?.Code);
+    }
+
+    [Fact]
     public void PromptValidationRejectsNonEmptyArraysUnknownFieldsBadDeliveryAndResumeFalse()
     {
         foreach (var json in new[]

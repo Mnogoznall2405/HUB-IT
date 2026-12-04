@@ -34,7 +34,7 @@ public sealed partial class DocumentToolService
         try
         {
             using var stream = payload.OpenBytes();
-            var message = MimeMessage.Load(stream);
+            using var message = LoadValidatedEmail(stream, cancellationToken);
             var warnings = new List<string>();
             var truncated = false;
             var text = LimitEmailText(message.TextBody ?? string.Empty, ref truncated);
@@ -203,7 +203,7 @@ public sealed partial class DocumentToolService
         }
     }
 
-    private static void ValidateEmail(Stream stream, CancellationToken cancellationToken)
+    private static MimeMessage LoadValidatedEmail(Stream stream, CancellationToken cancellationToken)
     {
         MimeMessage message;
         try
@@ -215,7 +215,7 @@ public sealed partial class DocumentToolService
             throw new DocumentToolException("EML could not be parsed as a bounded MIME message.", exception);
         }
 
-        using (message)
+        try
         {
             if (message.Headers.Count > 200 || message.Body is null)
             {
@@ -228,7 +228,19 @@ public sealed partial class DocumentToolService
             {
                 throw new DocumentToolException("EML exceeds the passive MIME size or entity limits.");
             }
+
+            return message;
         }
+        catch
+        {
+            message.Dispose();
+            throw;
+        }
+    }
+
+    private static void ValidateEmail(Stream stream, CancellationToken cancellationToken)
+    {
+        using var message = LoadValidatedEmail(stream, cancellationToken);
     }
 
     private sealed class EmailValidationState

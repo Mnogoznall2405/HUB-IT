@@ -238,7 +238,7 @@ function AiAgentFrameSession({ userBinding }) {
           ref={iframeRef}
           title="HUB Assistant"
           src={frameSrc}
-          sandbox={hostAvailable ? 'allow-scripts allow-downloads allow-same-origin' : 'allow-scripts allow-downloads'}
+          sandbox={hostAvailable ? 'allow-scripts allow-same-origin' : 'allow-scripts'}
           referrerPolicy="no-referrer"
           onLoad={handleFrameLoad}
           style={{ display: 'block', width: '100%', height: '100%', border: 0 }}

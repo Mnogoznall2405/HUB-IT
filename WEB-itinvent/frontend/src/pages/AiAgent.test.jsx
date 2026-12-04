@@ -94,7 +94,7 @@ describe('HUB Assistant host', () => {
     // from the wire entirely rather than being pinned to a constant.
     expect(url.searchParams.has('hubTransport')).toBe(false);
     expect(url.searchParams.get('hubBridgeToken')).toMatch(/^[0-9a-f]{32}$/);
-    expect(frame.getAttribute('sandbox')).toBe('allow-scripts allow-downloads');
+    expect(frame.getAttribute('sandbox')).toBe('allow-scripts');
     expect(frame).toHaveAttribute('referrerpolicy', 'no-referrer');
   });
 
@@ -106,7 +106,7 @@ describe('HUB Assistant host', () => {
     const url = frameUrl(frame);
     expect(url.origin).toBe('https://hub-opencode.local');
     expect(url.pathname).toBe('/opencode-gui/');
-    expect(frame).toHaveAttribute('sandbox', 'allow-scripts allow-downloads allow-same-origin');
+    expect(frame).toHaveAttribute('sandbox', 'allow-scripts allow-same-origin');
     expect(url.searchParams.get('hubBridgeToken')).toMatch(/^[0-9a-f]{32}$/);
     expect(url.searchParams.get('hubUserKey')).toBe('u7');
     expect(url.searchParams.has('sessionGeneration')).toBe(false);

@@ -129,10 +129,10 @@ public sealed class OpenCodeBrokerHostIntegrationTests
             "not a pdf"u8.ToArray());
         Assert.Equal(415, (await invalidPdf.ResponseStart.WaitAsync(TimeSpan.FromSeconds(10))).Status);
 
-        var output = Directory.CreateDirectory(Path.Combine(workingDirectory!, "output"));
-        await File.WriteAllBytesAsync(Path.Combine(output.FullName, "report.docx"), fixtureBytes);
-        await using var download = StartValidatedRequest(host, validationOptions, workingDirectory!, "GET", "/api/hub-documents/download?name=report.docx");
-        Assert.Equal(fixtureBytes, await ReadResponseBody(download));
+        Assert.False(OpenCodeApiPolicy.TryValidate(
+            "GET", "/api/hub-documents/download?name=report.docx", [], null,
+            workingDirectory!, validationOptions, out _, out var downloadRejection));
+        Assert.Equal("endpoint-denied", downloadRejection?.Code);
 
         await using var eventStream = StartValidatedRequest(host, validationOptions, workingDirectory!, "GET", "/api/event");
         var eventMetadata = await eventStream.ResponseStart.WaitAsync(TimeSpan.FromSeconds(10));
@@ -564,9 +564,8 @@ public sealed class OpenCodeBrokerHostIntegrationTests
 
                 foreach (var pair in new[] { (Path: saved, Source: "export-report.docx"), (Path: savedSheet, Source: "export-table.xlsx") })
                 {
-                    await using var download = StartValidatedRequest(host, validation, working, "GET", "/api/hub-documents/download?name=" + pair.Source);
-                    Assert.Equal(200, (await download.ResponseStart.WaitAsync(token)).Status);
-                    Assert.Equal(await ReadResponseBody(download), await File.ReadAllBytesAsync(pair.Path, token));
+                    var sandboxBytes = await File.ReadAllBytesAsync(Path.Combine(working, "output", pair.Source), token);
+                    Assert.Equal(sandboxBytes, await File.ReadAllBytesAsync(pair.Path, token));
                     using var archive = System.IO.Compression.ZipFile.OpenRead(pair.Path);
                     Assert.NotNull(archive.GetEntry(pair.Source.EndsWith(".docx", StringComparison.Ordinal) ? "word/document.xml" : "xl/workbook.xml"));
                 }
