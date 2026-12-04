@@ -112,14 +112,30 @@ def _html_to_plain_text(value: object) -> str:
     return re.sub(r"[ \t\r\f\v]+", " ", text).strip()
 
 
+def _strip_compose_quote_html(value: Any) -> Any:
+    """Remove nested raw HTML quote templates from AI-facing mail projections."""
+    if isinstance(value, dict):
+        return {
+            key: _strip_compose_quote_html(item)
+            for key, item in value.items()
+            if key != "quote_html"
+        }
+    if isinstance(value, list):
+        return [_strip_compose_quote_html(item) for item in value]
+    return value
+
+
 def _mail_message_for_ai(message: dict[str, Any]) -> dict[str, Any]:
     """Project a mail detail for LLM use without duplicating raw HTML.
 
     Raw HTML can contain hidden text/CSS instructions and often duplicates the
     plain body. Keep a truthful size marker, but give the model one canonical
     text representation plus the metadata it needs for citations/replies.
+    Compose quote templates are UI composer conveniences and are stripped
+    recursively: otherwise the same unsanitized HTML would bypass body_html
+    removal through compose_context.reply/reply_all/forward.
     """
-    payload = dict(message or {})
+    payload = _strip_compose_quote_html(dict(message or {}))
     body_html = str(payload.pop("body_html", "") or "")
     if body_html:
         payload["body_html_present"] = True

@@ -311,7 +311,7 @@ def test_tools_list_returns_full_exposed_read_set_for_authorized_user(mcp_runtim
     tools = response.json()["result"]["tools"]
     names = [tool["name"] for tool in tools]
     expected = [mcp_tool_name(tool_id) for tool_id in MCP_EXPOSED_TOOL_IDS]
-    assert len(expected) == 67
+    assert len(expected) == 66
     assert names == expected
     for tool in tools:
         assert isinstance(tool["inputSchema"], dict)

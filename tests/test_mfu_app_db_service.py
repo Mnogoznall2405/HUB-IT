@@ -442,3 +442,16 @@ def test_ai_mfu_runtime_projection_removes_snmp_community():
     assert sanitized["snmp"]["status"] == "online"
     assert "used_community" not in sanitized["snmp"]
     assert "used_community" not in sanitized
+
+
+def test_mfu_persisted_runtime_snapshot_omits_snmp_community():
+    sanitized = mfu_module.MfuRuntimeMonitor._sanitize_runtime_snapshot(
+        {
+            "ping": {"status": "online"},
+            "snmp": {"status": "ok", "used_community": "secret-community", "supplies": []},
+        }
+    )
+
+    assert sanitized is not None
+    assert "used_community" not in sanitized["snmp"]
+    assert "secret-community" not in str(sanitized)

@@ -159,7 +159,6 @@ MCP_EXPOSED_TOOL_IDS: tuple[str, ...] = (
     "me.equipment",
     "me.computer.health",
     "me.account.status",
-    "me.it_requests",
     # Knowledge base and meeting protocols.
     "kb.categories.list",
     "kb.articles.search",

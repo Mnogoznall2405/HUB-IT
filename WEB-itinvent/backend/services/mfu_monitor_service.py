@@ -914,7 +914,6 @@ class MfuRuntimeMonitor:
             "supplies": supplies,
             "trays": trays,
             "device_info": device_info,
-            "used_community": snmp_src.get("used_community"),
             "version": snmp_src.get("version"),
             "error": snmp_src.get("error"),
             "query_mode": snmp_src.get("query_mode"),
