@@ -22,6 +22,7 @@ from backend.api.v1 import hub
 from backend.models.auth import User
 
 hub_service_module = importlib.import_module("backend.services.hub_service")
+from backend.services.sql_query_counter import track_sql_queries
 
 
 DASHBOARD_READ = "dashboard.read"
@@ -831,6 +832,428 @@ def test_incomplete_poll_is_allowed_in_draft_but_not_on_publish(announcement_env
     assert draft_response.status_code == 200
     publish_response = client.post(f"/hub/announcements/{draft_response.json()['id']}/publish")
     assert publish_response.status_code == 400
+
+
+def _insert_feed_announcements(
+    service,
+    *,
+    count: int,
+    start_index: int = 0,
+    category_id: str | None = None,
+    high_priority_every_five: bool = False,
+) -> list[str]:
+    """Insert deterministic published feed rows without fanout side effects."""
+    base = datetime(2025, 1, 1, 12, 0, 0, tzinfo=timezone.utc)
+    rows = []
+    ids = []
+    for offset in range(count):
+        row_index = start_index + offset
+        announcement_id = f"bulk-{row_index:04d}"
+        published = (base + timedelta(minutes=row_index)).isoformat()
+        ids.append(announcement_id)
+        rows.append(
+            (
+                announcement_id,
+                f"Bulk announcement {row_index:04d}",
+                f"Preview {row_index}",
+                f"Body {row_index}",
+                "high" if high_priority_every_five and row_index % 5 == 0 else "normal",
+                1,
+                1,
+                "author",
+                "Announcement Author",
+                published,
+                published,
+                1,
+                "all",
+                "[]",
+                "[]",
+                "[]",
+                "[]",
+                0,
+                0,
+                None,
+                published,
+                None,
+                "published",
+                1,
+                1,
+                published,
+                category_id,
+            )
+        )
+    with service._connect() as conn:
+        conn.executemany(
+            f"""
+            INSERT INTO {service._ANN_TABLE} (
+                id, title, preview, body, priority, is_active,
+                author_user_id, author_username, author_full_name, published_at, updated_at,
+                version, audience_scope, audience_roles, audience_user_ids,
+                audience_department_codes, audience_cities, requires_ack,
+                is_pinned, pinned_until, published_from, expires_at, status,
+                comments_enabled, reactions_enabled, publication_notified_at, category_id
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            rows,
+        )
+        conn.commit()
+    return ids
+
+
+def _insert_feed_auxiliary_batch(service, announcement_ids: list[str]) -> None:
+    base = datetime(2025, 1, 1, 12, 0, 0, tzinfo=timezone.utc).isoformat()
+    attachments = []
+    reactions = []
+    comments = []
+    tag_links = []
+    polls = []
+    poll_options = []
+    poll_votes = []
+    bookmarks = []
+    for announcement_id in announcement_ids:
+        row_index = int(announcement_id.rsplit("-", 1)[1])
+        for attachment_index in range(2):
+            attachments.append(
+                (
+                    f"att-{announcement_id}-{attachment_index}",
+                    announcement_id,
+                    f"file-{attachment_index}.png" if attachment_index == 0 else f"file-{attachment_index}.pdf",
+                    f"hub_announcement_attachments/{announcement_id}/file-{attachment_index}.bin",
+                    "image/png" if attachment_index == 0 else "application/pdf",
+                    128,
+                    1,
+                    "author",
+                    base,
+                    attachment_index,
+                    1 if attachment_index == 0 else 0,
+                )
+            )
+        for reaction_index, reaction_type in enumerate(("like", "love")):
+            reactions.append(
+                (
+                    announcement_id,
+                    100 + reaction_index,
+                    reaction_type,
+                    f"user{reaction_index}",
+                    f"User {reaction_index}",
+                    base,
+                    base,
+                )
+            )
+        comments.append(
+            (
+                f"comment-{announcement_id}",
+                announcement_id,
+                100,
+                "user0",
+                "User 0",
+                "Comment",
+                base,
+                base,
+                None,
+                None,
+                None,
+                "",
+                None,
+                None,
+                1,
+            )
+        )
+        tag_links.append((announcement_id, "tag-ops"))
+        if row_index % 4 == 0:
+            poll_id = f"poll-{announcement_id}"
+            polls.append((poll_id, announcement_id, "Question?", 0, 1, None, base, base))
+            for option_index in range(2):
+                option_id = f"opt-{announcement_id}-{option_index}"
+                poll_options.append((option_id, poll_id, f"Option {option_index}", option_index))
+                poll_votes.append((poll_id, option_id, 2 + option_index, base))
+        if row_index % 10 == 0:
+            bookmarks.append((announcement_id, 2, base))
+
+    with service._connect() as conn:
+        conn.execute(
+            f"""
+            INSERT OR IGNORE INTO {service._ANN_CATEGORIES_TABLE}
+            (id, name, slug, is_active, created_by_user_id, created_at, updated_at)
+            VALUES ('cat-news', 'News', 'news', 1, 1, ?, ?)
+            """,
+            (base, base),
+        )
+        conn.execute(
+            f"INSERT OR IGNORE INTO {service._ANN_TAGS_TABLE} (id, name, slug, created_at) VALUES ('tag-ops', 'Operations', 'operations', ?)",
+            (base,),
+        )
+        conn.executemany(
+            f"""
+            INSERT INTO {service._ANN_ATTACH_TABLE} (
+                id, announcement_id, file_name, file_path, file_mime, file_size,
+                uploaded_by_user_id, uploaded_by_username, uploaded_at, sort_order, is_cover
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            attachments,
+        )
+        conn.executemany(
+            f"""
+            INSERT INTO {service._ANN_REACTIONS_TABLE} (
+                announcement_id, user_id, reaction_type, username, full_name, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            reactions,
+        )
+        conn.executemany(
+            f"""
+            INSERT INTO {service._ANN_COMMENTS_TABLE} (
+                id, announcement_id, user_id, username, full_name, body, created_at, updated_at,
+                parent_comment_id, root_comment_id, reply_to_user_id, reply_to_username,
+                deleted_at, deleted_by_user_id, change_version
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            comments,
+        )
+        conn.executemany(
+            f"INSERT INTO {service._ANN_TAG_LINKS_TABLE} (announcement_id, tag_id) VALUES (?, ?)",
+            tag_links,
+        )
+        conn.executemany(
+            f"""
+            INSERT INTO {service._ANN_POLLS_TABLE}
+            (id, announcement_id, question, allows_multiple, is_anonymous, closes_at, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            polls,
+        )
+        conn.executemany(
+            f"INSERT INTO {service._ANN_POLL_OPTIONS_TABLE} (id, poll_id, text, sort_order) VALUES (?, ?, ?, ?)",
+            poll_options,
+        )
+        conn.executemany(
+            f"INSERT INTO {service._ANN_POLL_VOTES_TABLE} (poll_id, option_id, user_id, created_at) VALUES (?, ?, ?, ?)",
+            poll_votes,
+        )
+        conn.executemany(
+            f"INSERT INTO {service._ANN_BOOKMARKS_TABLE} (announcement_id, user_id, created_at) VALUES (?, ?, ?)",
+            bookmarks,
+        )
+        conn.commit()
+
+
+def test_feed_second_page_keeps_scoped_state_and_global_counters(announcement_env):
+    """A page item must be fully hydrated even when social state is loaded only for that page."""
+    client = announcement_env["client"]
+    set_user = announcement_env["set_user"]
+    service = announcement_env["service"]
+    _insert_feed_announcements(service, count=35)
+    target_id = "bulk-0024"  # first row on the second page of 10 in published_at desc order
+    base = datetime(2025, 1, 2, 12, 0, 0, tzinfo=timezone.utc).isoformat()
+
+    with service._connect() as conn:
+        conn.execute(
+            f"""
+            INSERT OR IGNORE INTO {service._ANN_CATEGORIES_TABLE}
+            (id, name, slug, is_active, created_by_user_id, created_at, updated_at)
+            VALUES ('cat-news', 'News', 'news', 1, 1, ?, ?)
+            """,
+            (base, base),
+        )
+        conn.execute(
+            f"INSERT OR IGNORE INTO {service._ANN_TAGS_TABLE} (id, name, slug, created_at) VALUES ('tag-ops', 'Operations', 'operations', ?)",
+            (base,),
+        )
+        conn.execute(
+            f"UPDATE {service._ANN_TABLE} SET category_id = 'cat-news', requires_ack = 1 WHERE id = ?",
+            (target_id,),
+        )
+        conn.execute(
+            f"INSERT INTO {service._ANN_TAG_LINKS_TABLE} (announcement_id, tag_id) VALUES (?, 'tag-ops')",
+            (target_id,),
+        )
+        conn.execute(
+            f"""
+            INSERT INTO {service._ANN_ATTACH_TABLE} (
+                id, announcement_id, file_name, file_path, file_mime, file_size,
+                uploaded_by_user_id, uploaded_by_username, uploaded_at, sort_order, is_cover
+            ) VALUES ('att-target', ?, 'cover.png', 'hub_announcement_attachments/target/cover.png', 'image/png', 128, 1, 'author', ?, 0, 1)
+            """,
+            (target_id, base),
+        )
+        conn.executemany(
+            f"""
+            INSERT INTO {service._ANN_REACTIONS_TABLE} (
+                announcement_id, user_id, reaction_type, username, full_name, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            [
+                (target_id, 2, "like", "operator_user", "Operator User", base, base),
+                (target_id, 3, "love", "viewer_user", "Viewer User", base, base),
+            ],
+        )
+        conn.execute(
+            f"""
+            INSERT INTO {service._ANN_COMMENTS_TABLE} (
+                id, announcement_id, user_id, username, full_name, body, created_at, updated_at,
+                parent_comment_id, root_comment_id, reply_to_user_id, reply_to_username,
+                deleted_at, deleted_by_user_id, change_version
+            ) VALUES ('comment-target', ?, 2, 'operator_user', 'Operator User', 'Target comment', ?, ?, NULL, NULL, NULL, '', NULL, NULL, 1)
+            """,
+            (target_id, base, base),
+        )
+        conn.execute(
+            f"""
+            INSERT INTO {service._ANN_READS_TABLE}
+            (announcement_id, user_id, username, full_name, read_at, seen_version, acknowledged_version, acknowledged_at)
+            VALUES (?, 2, 'operator_user', 'Operator User', ?, 1, 0, NULL)
+            """,
+            (target_id, base),
+        )
+        conn.execute(
+            f"""
+            INSERT INTO {service._ANN_POLLS_TABLE}
+            (id, announcement_id, question, allows_multiple, is_anonymous, closes_at, created_at, updated_at)
+            VALUES ('poll-target', ?, 'Target question?', 0, 1, NULL, ?, ?)
+            """,
+            (target_id, base, base),
+        )
+        conn.executemany(
+            f"INSERT INTO {service._ANN_POLL_OPTIONS_TABLE} (id, poll_id, text, sort_order) VALUES (?, 'poll-target', ?, ?)",
+            [("opt-target-a", "Option A", 0), ("opt-target-b", "Option B", 1)],
+        )
+        conn.execute(
+            f"INSERT INTO {service._ANN_POLL_VOTES_TABLE} (poll_id, option_id, user_id, created_at) VALUES ('poll-target', 'opt-target-a', 2, ?)",
+            (base,),
+        )
+        conn.commit()
+
+    set_user(2)
+    response = client.get("/hub/announcements", params={"limit": 10, "offset": 10})
+    assert response.status_code == 200, response.text
+    payload = response.json()
+    assert payload["total"] == 35
+    assert len(payload["items"]) == 10
+    assert payload["unread_total"] == 34
+    assert payload["ack_pending_total"] == 1
+
+    item = payload["items"][0]
+    assert item["id"] == target_id
+    assert item["is_unread"] is False
+    assert item["is_ack_pending"] is True
+    assert item["attachments_count"] == 1
+    assert item["cover_attachment"]["file_name"] == "cover.png"
+    assert item["reaction_counts"] == {"like": 1, "love": 1}
+    assert item["viewer_reaction"] == "like"
+    assert item["likes_count"] == 1
+    assert item["comments_count"] == 1
+    assert item["category"]["id"] == "cat-news"
+    assert [tag["slug"] for tag in item["tags"]] == ["operations"]
+    assert item["poll"]["question"] == "Target question?"
+    assert item["poll"]["total_votes"] == 1
+    assert item["poll"]["total_voters"] == 1
+    assert item["poll"]["viewer_option_ids"] == ["opt-target-a"]
+
+
+def test_list_announcements_auxiliary_rows_stay_bounded_by_page_size(announcement_env, monkeypatch):
+    """Social/taxonomy/poll hydration must scale with the page, not the whole table.
+
+    This cannot be verified through a boundary status code alone: the regression
+    is the number of rows crossing the SQL boundary. The test therefore uses the
+    service's sqlite instrumentation point while still executing the real list
+    implementation end to end.
+    """
+    service = announcement_env["service"]
+    first_ids = _insert_feed_announcements(
+        service,
+        count=80,
+        category_id="cat-news",
+    )
+    _insert_feed_auxiliary_batch(service, first_ids)
+
+    auxiliary_markers = tuple(
+        table_name.lower()
+        for table_name in (
+            service._ANN_ATTACH_TABLE,
+            service._ANN_REACTIONS_TABLE,
+            service._ANN_COMMENTS_TABLE,
+            service._ANN_BOOKMARKS_TABLE,
+            service._ANN_CATEGORIES_TABLE,
+            service._ANN_TAGS_TABLE,
+            service._ANN_TAG_LINKS_TABLE,
+            service._ANN_POLLS_TABLE,
+            service._ANN_POLL_OPTIONS_TABLE,
+            service._ANN_POLL_VOTES_TABLE,
+        )
+    )
+
+    class RowCountingCursor:
+        def __init__(self, cursor, state, sql):
+            self._cursor = cursor
+            self._state = state
+            self._sql = sql.lower()
+
+        def _count(self, rows):
+            self._state["rows_fetched"] += len(rows)
+            if any(marker in self._sql for marker in auxiliary_markers):
+                self._state["auxiliary_rows"] += len(rows)
+            return rows
+
+        def fetchall(self):
+            return self._count(self._cursor.fetchall())
+
+        def fetchone(self):
+            row = self._cursor.fetchone()
+            if row is not None:
+                self._count([row])
+            return row
+
+        def __iter__(self):
+            for row in self._cursor:
+                self._count([row])
+                yield row
+
+        def __getattr__(self, name):
+            return getattr(self._cursor, name)
+
+    class RowCountingSqliteConnection(hub_service_module._CountingSqliteConnection):
+        state = {"enabled": False, "rows_fetched": 0, "auxiliary_rows": 0}
+
+        def execute(self, sql, params=()):
+            cursor = super().execute(sql, params)
+            if self.state.get("enabled"):
+                return RowCountingCursor(cursor, self.state, sql)
+            return cursor
+
+    monkeypatch.setattr(hub_service_module, "_CountingSqliteConnection", RowCountingSqliteConnection)
+
+    def measure():
+        RowCountingSqliteConnection.state = {"enabled": True, "rows_fetched": 0, "auxiliary_rows": 0}
+        try:
+            with track_sql_queries(correlation_id="test-announcements-feed") as session:
+                result = service.list_announcements(user_id=2, limit=20, offset=0)
+            return {
+                "rows_fetched": RowCountingSqliteConnection.state["rows_fetched"],
+                "auxiliary_rows": RowCountingSqliteConnection.state["auxiliary_rows"],
+                "query_count": session.count,
+                "result": result,
+            }
+        finally:
+            RowCountingSqliteConnection.state = {"enabled": False, "rows_fetched": 0, "auxiliary_rows": 0}
+
+    first = measure()
+    second_ids = _insert_feed_announcements(
+        service,
+        count=80,
+        start_index=80,
+        category_id="cat-news",
+    )
+    _insert_feed_auxiliary_batch(service, second_ids)
+    second = measure()
+
+    assert first["result"]["total"] == 80
+    assert second["result"]["total"] == 160
+    assert len(second["result"]["items"]) == 20
+    assert first["query_count"] == second["query_count"]
+    assert first["auxiliary_rows"] == second["auxiliary_rows"]
+    # Page-local hydration is non-empty but below 250 rows for this fixture;
+    # the old global scans fetched 740 rows at N=80 and 1480 rows at N=160.
+    assert 100 < second["auxiliary_rows"] < 250
 
 
 def test_announcement_queries_use_a_stable_projection():
