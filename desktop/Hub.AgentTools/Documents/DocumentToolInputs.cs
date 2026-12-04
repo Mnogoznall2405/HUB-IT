@@ -2,6 +2,13 @@ namespace Hub.AgentTools.Documents;
 
 public sealed record DocumentTableInput(IReadOnlyList<IReadOnlyList<string>> Rows);
 
+public sealed record CreateArtifactDownload(
+    string Type,
+    string Uri,
+    string Mime,
+    string Name,
+    long SizeBytes);
+
 public sealed record CreateArtifactResult(
     string Path,
     string Format,
@@ -10,4 +17,5 @@ public sealed record CreateArtifactResult(
     long SizeBytes,
     string Sha256,
     IReadOnlyList<ArtifactValidationError> Errors,
-    IReadOnlyList<string> Warnings);
+    IReadOnlyList<string> Warnings,
+    CreateArtifactDownload? Download);

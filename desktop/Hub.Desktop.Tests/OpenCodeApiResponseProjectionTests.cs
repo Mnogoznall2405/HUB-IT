@@ -505,7 +505,7 @@ public sealed class OpenCodeApiResponseProjectionTests
     [Fact]
     public async Task SseSessionCreatedForAnonymousCreateWaitsForCreateResponseCorrelation()
     {
-        var tracker = new OpenCodeSessionFamilyTracker();
+        var tracker = new OpenCodeSessionFamilyTracker(new FrozenTimeProvider());
         var tracking = OpenCodeApiResponseProjection.BeginCreateSessionTracking(
             new OpenCodeApiRequestMetadata("POST", "/api/session", [], null),
             tracker)!;
@@ -513,13 +513,20 @@ public sealed class OpenCodeApiResponseProjectionTests
         var frame = Encoding.UTF8.GetBytes(SseFrame(SessionCreatedJson(RootSessionId, parentSessionId: null)));
 
         var appendTask = projector.AppendAsync(frame, default).AsTask();
-        await Task.Delay(100);
         Assert.False(appendTask.IsCompleted);
 
         tracking.Complete(created: true, responseSessionId: RootSessionId);
         var blocks = await appendTask.WaitAsync(TestTimeout);
         Assert.Single(blocks);
         Assert.Equal(frame, blocks[0]);
+    }
+
+    private sealed class FrozenTimeProvider : TimeProvider
+    {
+        public override long GetTimestamp() => 0;
+
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period) =>
+            base.CreateTimer(callback, state, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
     }
 
     [Fact]

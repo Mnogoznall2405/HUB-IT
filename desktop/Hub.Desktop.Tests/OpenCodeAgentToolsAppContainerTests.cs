@@ -46,11 +46,11 @@ public sealed class OpenCodeAgentToolsAppContainerTests
             var writer = new StreamWriter(pipes.InputWriter, new UTF8Encoding(false), leaveOpen: true);
             var reader = new StreamReader(pipes.OutputReader, Encoding.UTF8, leaveOpen: true);
             await WriteJsonLine(writer, new { jsonrpc = "2.0", id = 1, method = "initialize", @params = new { protocolVersion = "2025-03-26", capabilities = new { }, clientInfo = new { name = "appcontainer-test", version = "1.0" } } });
+            using var initialize = await ReadJsonLine(reader, 1);
+            Assert.Equal("Hub.AgentTools", initialize.RootElement.GetProperty("result").GetProperty("serverInfo").GetProperty("name").GetString());
+
             await WriteJsonLine(writer, new { jsonrpc = "2.0", method = "notifications/initialized", @params = new { } });
             await WriteJsonLine(writer, new { jsonrpc = "2.0", id = 2, method = "tools/list", @params = new { } });
-
-            var initialize = await ReadJsonLine(reader, 1);
-            Assert.Equal("Hub.AgentTools", initialize.RootElement.GetProperty("result").GetProperty("serverInfo").GetProperty("name").GetString());
             var list = await ReadJsonLine(reader, 2);
             var names = list.RootElement.GetProperty("result").GetProperty("tools").EnumerateArray().Select(x => x.GetProperty("name").GetString()).ToHashSet(StringComparer.Ordinal);
             Assert.Equal(6, names.Count);

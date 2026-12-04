@@ -1,0 +1,160 @@
+diff --git a/packages/session-ui/src/tools/tool-renderer.tsx b/packages/session-ui/src/tools/tool-renderer.tsx
+index 80b3caa033..71a0204592 100644
+--- a/packages/session-ui/src/tools/tool-renderer.tsx
++++ b/packages/session-ui/src/tools/tool-renderer.tsx
+@@ -93,6 +93,7 @@ import {
+ } from "./run-machine"
+ import { LinkedText } from "../components/linked-text"
+ import { ToolResultImages, type ToolImage } from "./tool-result-images"
++import { ToolResultFiles, toolResultFiles } from "./tool-result-files"
+ 
+ export function ShellSubmessage(props: { text: string; animate?: boolean }) {
+   let widthRef: HTMLSpanElement | undefined
+@@ -807,6 +808,10 @@ export function CurrentContextToolGroup(props: {
+         </div>
+       </BasicTool>
+       <ToolResultImages images={tools().flatMap(currentToolImages)} onContentRendered={props.onSizeChange} />
++      <ToolResultFiles
++        files={tools().flatMap((tool) => toolResultFiles(tool.name, currentToolOutput(tool)))}
++        onContentRendered={props.onSizeChange}
++      />
+     </div>
+   )
+ }
+@@ -1689,6 +1694,9 @@ export function ToolDisplay(
+           </Match>
+         </Switch>
+         <ToolResultImages images={props.images ?? []} onContentRendered={props.onContentRendered} />
++        <Show when={props.images !== undefined}>
++          <ToolResultFiles files={toolResultFiles(props.tool, props.output)} onContentRendered={props.onContentRendered} />
++        </Show>
+       </div>
+     </Show>
+   )
+diff --git a/packages/session-ui/src/tools/tool-result-files.css b/packages/session-ui/src/tools/tool-result-files.css
+new file mode 100644
+index 0000000000..798fff091e
+--- /dev/null
++++ b/packages/session-ui/src/tools/tool-result-files.css
+@@ -0,0 +1,22 @@
++[data-component="tool-result-files"] {
++  display: flex;
++  flex-wrap: wrap;
++  gap: 8px;
++  margin-block: 8px;
++}
++
++[data-slot="tool-result-file-link"] {
++  display: block;
++  border-radius: 6px;
++  color: inherit;
++  text-decoration: none;
++}
++
++[data-slot="tool-result-file-link"] [data-component="attachment-card"] {
++  cursor: pointer;
++}
++
++[data-slot="tool-result-file-link"]:focus-visible {
++  outline: 2px solid var(--v2-border-border-strong);
++  outline-offset: 2px;
++}
+diff --git a/packages/session-ui/src/tools/tool-result-files.tsx b/packages/session-ui/src/tools/tool-result-files.tsx
+new file mode 100644
+index 0000000000..a8e0e919fc
+--- /dev/null
++++ b/packages/session-ui/src/tools/tool-result-files.tsx
+@@ -0,0 +1,93 @@
++import { Index, Show } from "solid-js"
++import { useI18n } from "@opencode/ui/context/i18n"
++import { AttachmentCard } from "../message/attachment-card"
++import { typeLabel } from "../components/message-file"
++import "./tool-result-files.css"
++
++export type ToolResultFile = {
++  type: "file"
++  uri: string
++  mime: string
++  name: string
++  sizeBytes?: number
++}
++
++const downloadName = /^[A-Za-z0-9][A-Za-z0-9_-]{0,94}\.(docx|xlsx)$/
++const mimeFor = (name: string) =>
++  name.endsWith(".docx")
++    ? "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
++    : name.endsWith(".xlsx")
++      ? "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
++      : undefined
++
++/** Document files a HUB document creation tool declares in its structured output. */
++export function toolResultFiles(tool: string, output: string | undefined): ToolResultFile[] {
++  if ((tool !== "docs_create_docx" && tool !== "docs_create_xlsx") || !output) return []
++
++  try {
++    const value: unknown = JSON.parse(output)
++    if (!value || typeof value !== "object" || !("download" in value)) return []
++    const download = value.download
++    if (!download || typeof download !== "object") return []
++    const candidate = download as Partial<ToolResultFile>
++    if (
++      candidate.type !== "file" ||
++      typeof candidate.uri !== "string" ||
++      typeof candidate.mime !== "string" ||
++      typeof candidate.name !== "string" ||
++      (candidate.sizeBytes !== undefined && (!Number.isSafeInteger(candidate.sizeBytes) || candidate.sizeBytes <= 0))
++    )
++      return []
++
++    const mime = mimeFor(candidate.name)
++    const uri = `https://hub-opencode.local/api/hub-documents/download?name=${candidate.name}`
++    if (!mime || !downloadName.test(candidate.name) || candidate.mime !== mime || candidate.uri !== uri) return []
++
++    return [
++      {
++        type: "file",
++        uri: candidate.uri,
++        mime: candidate.mime,
++        name: candidate.name,
++        ...(candidate.sizeBytes === undefined ? {} : { sizeBytes: candidate.sizeBytes }),
++      },
++    ]
++  } catch {
++    return []
++  }
++}
++
++function formatSize(bytes: number) {
++  if (bytes < 1024) return `${bytes} B`
++  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KiB`
++  return `${(bytes / (1024 * 1024)).toFixed(1)} MiB`
++}
++
++/** Download cards for generated documents. The canonical broker link is intercepted by the HUB host. */
++export function ToolResultFiles(props: { files: readonly ToolResultFile[]; onContentRendered?: () => void }) {
++  const i18n = useI18n()
++
++  return (
++    <Show when={props.files.length > 0}>
++      <div data-component="tool-result-files" data-focus-scope>
++        <Index each={props.files}>
++          {(file) => (
++            <a
++              data-slot="tool-result-file-link"
++              href={file().uri}
++              aria-label={file().name}
++              onClick={() => props.onContentRendered?.()}
++            >
++              <AttachmentCard title={file().name} hover={file().name}>
++                <span data-slot="attachment-card-label">
++                  {typeLabel(file().name, file().mime, i18n.t("ui.common.file"))}
++                  <Show when={file().sizeBytes}>{(size) => ` · ${formatSize(size())}`}</Show>
++                </span>
++              </AttachmentCard>
++            </a>
++          )}
++        </Index>
++      </div>
++    </Show>
++  )
++}

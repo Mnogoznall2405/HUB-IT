@@ -235,7 +235,7 @@ internal static class OpenCodeApiResponseProjection
         var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var cancellation = new CancellationTokenSource();
         var responseStart = AwaitEventResponseStartAsync(inner);
-        _ = Task.Run(() => PumpEventProjectionAsync(inner, output, completion, cancellation, sessionFamily, options.IsolatedWorkingDirectory));
+        _ = Task.Run(() => PumpEventProjectionAsync(inner, output, completion, cancellation, sessionFamily, options));
         return new OpenCodeApiStream(
             inner.StreamId,
             responseStart,
@@ -267,7 +267,7 @@ internal static class OpenCodeApiResponseProjection
         TaskCompletionSource completion,
         CancellationTokenSource cancellation,
         OpenCodeSessionFamilyTracker sessionFamily,
-        string isolatedDirectory)
+        OpenCodePipeBrokerOptions options)
     {
         try
         {
@@ -295,7 +295,8 @@ internal static class OpenCodeApiResponseProjection
             }
             else
             {
-                var projector = new OpenCodeSseEventProjector(sessionFamily, MaxSseEventBlockBytes, isolatedDirectory);
+                var projector = new OpenCodeSseEventProjector(
+                    sessionFamily, MaxSseEventBlockBytes, options.IsolatedWorkingDirectory, options.ExecutionSucceeded);
                 await foreach (var chunk in inner.Body.ReadAllAsync(cancellation.Token).ConfigureAwait(false))
                 {
                     var blocks = await projector.AppendAsync(chunk, cancellation.Token).ConfigureAwait(false);
@@ -1024,8 +1025,9 @@ internal static class OpenCodeApiResponseProjection
     }
 }
 
-internal sealed class OpenCodeSessionFamilyTracker
+internal sealed class OpenCodeSessionFamilyTracker(TimeProvider? timeProvider = null)
 {
+    private readonly TimeProvider _time = timeProvider ?? TimeProvider.System;
     private readonly object _sync = new();
     private readonly HashSet<string> _familySessions = new(StringComparer.Ordinal);
     private readonly Dictionary<string, string?> _sessionParents = new(StringComparer.Ordinal);
@@ -1059,6 +1061,17 @@ internal sealed class OpenCodeSessionFamilyTracker
         lock (_sync)
         {
             return _familySessions.Contains(sessionId);
+        }
+    }
+
+    internal void RegisterRestoredSession(string sessionId, string? parentSessionId)
+    {
+        lock (_sync)
+        {
+            if (!_familySessions.Contains(sessionId))
+            {
+                AddFamilySessionNoLock(sessionId, parentSessionId);
+            }
         }
     }
 
@@ -1159,7 +1172,7 @@ internal sealed class OpenCodeSessionFamilyTracker
         TimeSpan timeout,
         CancellationToken cancellationToken)
     {
-        var deadline = DateTimeOffset.UtcNow + timeout;
+        var started = _time.GetTimestamp();
         for (;;)
         {
             Task familyChanged;
@@ -1178,7 +1191,7 @@ internal sealed class OpenCodeSessionFamilyTracker
                 familyChanged = _familyChanged.Task;
             }
 
-            var remaining = deadline - DateTimeOffset.UtcNow;
+            var remaining = timeout - _time.GetElapsedTime(started);
             if (remaining <= TimeSpan.Zero)
             {
                 return false;
@@ -1186,7 +1199,7 @@ internal sealed class OpenCodeSessionFamilyTracker
 
             try
             {
-                await familyChanged.WaitAsync(remaining, cancellationToken).ConfigureAwait(false);
+                await familyChanged.WaitAsync(remaining, _time, cancellationToken).ConfigureAwait(false);
             }
             catch (TimeoutException)
             {
@@ -1351,10 +1364,15 @@ internal sealed class OpenCodeSseEventProjector
     private readonly OpenCodeSessionFamilyTracker _sessionFamily;
     private readonly long _maxBlockBytes;
     private readonly string? _isolatedDirectory;
+    private readonly Action<string, string>? _executionSucceeded;
     private readonly MemoryStream _partialLine = new();
     private readonly MemoryStream _currentBlock = new();
 
-    internal OpenCodeSseEventProjector(OpenCodeSessionFamilyTracker sessionFamily, long maxBlockBytes, string? isolatedDirectory = null)
+    internal OpenCodeSseEventProjector(
+        OpenCodeSessionFamilyTracker sessionFamily,
+        long maxBlockBytes,
+        string? isolatedDirectory = null,
+        Action<string, string>? executionSucceeded = null)
     {
         _sessionFamily = sessionFamily ?? throw new ArgumentNullException(nameof(sessionFamily));
         if (maxBlockBytes <= 0)
@@ -1364,6 +1382,7 @@ internal sealed class OpenCodeSseEventProjector
 
         _maxBlockBytes = maxBlockBytes;
         _isolatedDirectory = isolatedDirectory is null ? null : OpenCodeApiPolicy.NormalizeDirectory(isolatedDirectory);
+        _executionSucceeded = executionSucceeded;
     }
 
     internal async ValueTask<IReadOnlyList<byte[]>> AppendAsync(ReadOnlyMemory<byte> chunk, CancellationToken cancellationToken)
@@ -1562,6 +1581,14 @@ internal sealed class OpenCodeSseEventProjector
             else if (type == "session.deleted")
             {
                 _sessionFamily.ForgetSession(sessionId!);
+            }
+            else if (type == "session.execution.succeeded"
+                && _executionSucceeded is not null
+                && root.TryGetProperty("id", out var eventId)
+                && eventId.ValueKind == JsonValueKind.String
+                && OpenCodeApiPolicy.IsMessageId(eventId.GetString(), "evt_"))
+            {
+                _executionSucceeded(sessionId!, "msg_" + eventId.GetString()![4..]);
             }
 
             return true;

@@ -1,0 +1,30 @@
+diff --git a/packages/app/src/runtime/persistence/drafts.ts b/packages/app/src/runtime/persistence/drafts.ts
+--- a/packages/app/src/runtime/persistence/drafts.ts
++++ b/packages/app/src/runtime/persistence/drafts.ts
+@@ -531,8 +531,8 @@
+   return pieces
+ }
+ 
+-export function createBrowserDraftStore(): DraftStore {
+-  const request = indexedDB.open("opencode-drafts", 1)
++export function createBrowserDraftStore(databaseName = "opencode-drafts"): DraftStore {
++  const request = indexedDB.open(databaseName, 1)
+   request.addEventListener("upgradeneeded", () => {
+     request.result.createObjectStore("documents")
+     request.result.createObjectStore("blobs")
+diff --git a/packages/app/src/runtime/persistence/storage.ts b/packages/app/src/runtime/persistence/storage.ts
+--- a/packages/app/src/runtime/persistence/storage.ts
++++ b/packages/app/src/runtime/persistence/storage.ts
+@@ -510,10 +510,10 @@
+     void platform.draftStore.removeItem(`${target.storage ?? "default"}:${target.key}`)
+   }
+ 
+-  const desktop = platform?.platform === "desktop" ? platform.storage : undefined
++  const platformStorage = platform?.storage
+ 
+   const open = (name: string | undefined): SyncStorage | AsyncStorage | undefined => {
+-    if (desktop) return desktop(name)
++    if (platformStorage) return platformStorage(name)
+ 
+     return localStorageView(name)
+   }

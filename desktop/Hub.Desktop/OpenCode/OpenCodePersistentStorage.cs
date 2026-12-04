@@ -4,6 +4,9 @@ using System.Security.Principal;
 
 namespace Hub.Desktop.OpenCode;
 
+internal sealed class OpenCodeUnboundStorageException()
+    : InvalidOperationException("Existing OpenCode data has no verified storage binding.");
+
 /// <summary>
 /// Manages the permanent per-user OpenCode data tree under the centrally provisioned HUB-IT root.
 /// The Desktop user owns their subtree through the installer-provisioned CREATOR OWNER inheritance,
@@ -14,11 +17,13 @@ public static class OpenCodePersistentStorage
     public const string DataRootEnvironmentVariable = "HUB_OPENCODE_DATA_ROOT";
     private const string DefaultRootFolderName = "OpenCode";
     private const string AppContainerSidPrefix = "S-1-15-2-";
+    private const string BindingFileName = "storage.binding";
 
-    public static string ResolveDataRoot()
+    public static string ResolveDataRoot(bool developmentEnabled)
     {
-        var overrideRoot = Environment.GetEnvironmentVariable(DataRootEnvironmentVariable);
-        if (!string.IsNullOrWhiteSpace(overrideRoot))
+        if (developmentEnabled
+            && Environment.GetEnvironmentVariable(DataRootEnvironmentVariable) is { } overrideRoot
+            && !string.IsNullOrWhiteSpace(overrideRoot))
         {
             return Path.GetFullPath(overrideRoot);
         }
@@ -40,7 +45,8 @@ public static class OpenCodePersistentStorage
         var key = string.Create(
             System.Globalization.CultureInfo.InvariantCulture,
             $"u{binding.HubUserId}.w{SanitizeSegment(binding.WindowsUsername)}");
-        var userRoot = Path.Combine(dataRoot, key);
+        var userRoot = Path.Combine(Path.GetFullPath(dataRoot), key);
+        ValidateStoragePaths(userRoot);
         Directory.CreateDirectory(Path.Combine(userRoot, "project"));
         Directory.CreateDirectory(Path.Combine(userRoot, "data"));
         return userRoot;
@@ -53,6 +59,7 @@ public static class OpenCodePersistentStorage
     /// </summary>
     public static void GrantContainerAccess(string userRoot, string packageSidString)
     {
+        ValidateStoragePaths(userRoot);
         var directory = new DirectoryInfo(userRoot);
         var acl = directory.GetAccessControl();
         var currentSid = new SecurityIdentifier(packageSidString);
@@ -103,6 +110,79 @@ public static class OpenCodePersistentStorage
             throw new InvalidOperationException(
                 "Another active HUB Assistant runtime already owns this user's persistent workspace.", exception);
         }
+    }
+
+    internal static void VerifyOrInitializeBinding(string userRoot, OpenCodeUserBinding binding)
+    {
+        ValidateStoragePaths(userRoot);
+        using var identity = WindowsIdentity.GetCurrent();
+        var sid = identity.User ?? throw new InvalidOperationException("The Windows storage owner is unknown.");
+        var expected = FormattableString.Invariant($"v1:{sid.Value}:{binding.HubUserId}");
+        var path = Path.Combine(userRoot, BindingFileName);
+        var file = new FileInfo(path);
+        if (file.Exists)
+        {
+            var security = file.GetAccessControl(AccessControlSections.Access | AccessControlSections.Owner);
+            var rules = security.GetAccessRules(true, true, typeof(SecurityIdentifier));
+            if (!sid.Equals(security.GetOwner(typeof(SecurityIdentifier)))
+                || !security.AreAccessRulesProtected || rules.Count != 1
+                || rules[0] is not FileSystemAccessRule rule || !rule.IdentityReference.Equals(sid)
+                || rule.AccessControlType != AccessControlType.Allow
+                || file.Length != expected.Length || File.ReadAllText(path) != expected)
+            {
+                throw new InvalidOperationException("The OpenCode storage binding is not valid.");
+            }
+
+            return;
+        }
+
+        var databaseDirectory = Path.Combine(userRoot, "data", "opencode");
+        if (Directory.Exists(databaseDirectory) && Directory.EnumerateFileSystemEntries(databaseDirectory).Any())
+        {
+            throw new OpenCodeUnboundStorageException();
+        }
+
+        var acl = new FileSecurity();
+        acl.SetOwner(sid);
+        acl.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
+        acl.AddAccessRule(new FileSystemAccessRule(sid, FileSystemRights.FullControl, AccessControlType.Allow));
+        using var fileStream = file.Create(FileMode.CreateNew, FileSystemRights.Write, FileShare.None, 4096, FileOptions.None, acl);
+        using var writer = new StreamWriter(fileStream);
+        writer.Write(expected);
+    }
+
+    private static void ValidateStoragePaths(string userRoot)
+    {
+        // These checks reject existing redirects; they do not authenticate a tree owned by the Windows user.
+        for (var directory = new DirectoryInfo(userRoot); directory is not null; directory = directory.Parent)
+        {
+            RejectReparsePoint(directory.FullName);
+        }
+
+        RejectReparsePoint(Path.Combine(userRoot, "project"));
+        RejectReparsePoint(Path.Combine(userRoot, "runtime.lock"));
+        RejectReparsePoint(Path.Combine(userRoot, BindingFileName));
+        var data = Path.Combine(userRoot, "data");
+        RejectReparsePoint(data);
+        var databaseDirectory = Path.Combine(data, "opencode");
+        RejectReparsePoint(databaseDirectory);
+        foreach (var suffix in new[] { "", "-wal", "-shm", "-journal" })
+        {
+            RejectReparsePoint(Path.Combine(databaseDirectory, "opencode.sqlite" + suffix));
+        }
+    }
+
+    private static void RejectReparsePoint(string path)
+    {
+        try
+        {
+            if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
+            {
+                throw new InvalidOperationException("OpenCode persistent storage does not allow reparse points.");
+            }
+        }
+        catch (FileNotFoundException) { }
+        catch (DirectoryNotFoundException) { }
     }
 
     private static string SanitizeSegment(string value)

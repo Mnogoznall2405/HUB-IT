@@ -1,15 +1,19 @@
+using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
 using System.Text;
 using System.Runtime.InteropServices;
+using System.Security.AccessControl;
 using System.Text.Json;
 using Hub.AgentIsolation;
+using Hub.Desktop.Downloads;
 using Hub.Desktop.Interop;
 using Hub.Desktop.OpenCode;
 using Xunit;
 
 namespace Hub.Desktop.Tests;
 
+[Collection("OpenCodeRealShim")]
 public sealed class OpenCodeBrokerHostIntegrationTests
 {
     private const string BridgeInstanceId = "host-integration-test";
@@ -298,6 +302,34 @@ public sealed class OpenCodeBrokerHostIntegrationTests
                 sessionId = createdJson.RootElement.GetProperty("data").GetProperty("id").GetString()!;
                 Assert.False(string.IsNullOrEmpty(sessionId));
 
+                var userRoot = new DirectoryInfo(Path.GetDirectoryName(workingDirectory)!);
+                var activeAcl = userRoot.GetAccessControl().GetSecurityDescriptorSddlForm(AccessControlSections.Access);
+                await using (var contender = CreatePersistentHost(artifactProvider, runtime, dataRoot))
+                {
+                    Assert.True(contender.TryValidateBindingEvidence(evidence, out var competingBinding, out _));
+                    Assert.False((await contender.BindAsync(competingBinding!, bindTimeout.Token)).IsSuccess);
+                    Assert.Equal(activeAcl, userRoot.GetAccessControl().GetSecurityDescriptorSddlForm(AccessControlSections.Access));
+                }
+
+                await using (var otherHubUser = CreatePersistentHost(artifactProvider, runtime, dataRoot))
+                {
+                    Assert.True(otherHubUser.TryValidateBindingEvidence(
+                        new OpenCodeUserBindingEvidence(9144, "opencode-other-hub-user", 7), out var otherBinding, out _));
+                    var otherResult = await otherHubUser.BindAsync(otherBinding!, bindTimeout.Token);
+                    Assert.True(otherResult.IsSuccess, $"Other HUB user bind failed: {otherResult.ErrorCode}");
+                    Assert.NotEqual(workingDirectory, otherResult.WorkingDirectory, StringComparer.OrdinalIgnoreCase);
+                    await using var otherList = StartValidatedRequest(
+                        otherHubUser, validationOptions, otherResult.WorkingDirectory!, "GET", "/api/session");
+                    Assert.Equal(200, (await otherList.ResponseStart.WaitAsync(TimeSpan.FromSeconds(10))).Status);
+                    using var otherSessions = JsonDocument.Parse(await ReadResponseBody(otherList));
+                    Assert.Empty(otherSessions.RootElement.GetProperty("data").EnumerateArray());
+                    Assert.True(OpenCodeApiPolicy.TryValidate("GET", $"/api/session/{sessionId}", [], null,
+                        otherResult.WorkingDirectory!, validationOptions, out var foreignRequest, out _));
+                    Assert.False(otherHubUser.TryStartApiRequest(BridgeInstanceId, foreignRequest!, bindTimeout.Token,
+                        out _, out var error, out _));
+                    Assert.Equal("session-not-owned", error);
+                }
+
                 await first.CloseAsync();
                 Assert.True(Directory.Exists(workingDirectory), "The persistent workspace must survive CloseAsync: " + workingDirectory);
                 Assert.Equal(OpenCodeBrokerHostState.Unbound, first.State);
@@ -325,12 +357,296 @@ public sealed class OpenCodeBrokerHostIntegrationTests
                 Assert.Contains(sessions.RootElement.GetProperty("data").EnumerateArray(), entry =>
                     entry.GetProperty("id").GetString() == sessionId
                     && entry.GetProperty("title").GetString() == canaryTitle);
+                await using var restored = StartValidatedRequest(
+                    second, validationOptions, workingDirectory, "GET", $"/api/session/{sessionId}");
+                Assert.Equal(200, (await restored.ResponseStart.WaitAsync(TimeSpan.FromSeconds(10))).Status);
+                using var restoredSession = JsonDocument.Parse(await ReadResponseBody(restored));
+                Assert.Equal(canaryTitle, restoredSession.RootElement.GetProperty("data").GetProperty("title").GetString());
+                using var eventTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+                await using var events = StartValidatedRequest(second, validationOptions, workingDirectory, "GET", "/api/event");
+                Assert.Equal(200, (await events.ResponseStart.WaitAsync(eventTimeout.Token)).Status);
+                var eventText = new StringBuilder();
+                while (!eventText.ToString().Contains("server.connected", StringComparison.Ordinal))
+                {
+                    eventText.Append(Encoding.UTF8.GetString(await events.Body.ReadAsync(eventTimeout.Token)));
+                }
+
+                var continuation = JsonSerializer.SerializeToUtf8Bytes(new { text = "Continue the restored test session." });
+                await using var prompt = StartValidatedRequest(second, validationOptions, workingDirectory, "POST", $"/api/session/{sessionId}/prompt", continuation);
+                Assert.Equal(200, (await prompt.ResponseStart.WaitAsync(eventTimeout.Token)).Status);
+                _ = await ReadResponseBody(prompt);
+                await llm.FirstChatRequest.Task.WaitAsync(eventTimeout.Token);
+                await using var wait = StartValidatedRequest(second, validationOptions, workingDirectory, "POST", $"/api/experimental/session/{sessionId}/wait");
+                Assert.Equal(204, (await wait.ResponseStart.WaitAsync(eventTimeout.Token)).Status);
+                _ = await ReadResponseBody(wait);
+                await using var messages = StartValidatedRequest(second, validationOptions, workingDirectory, "GET", $"/api/session/{sessionId}/message");
+                Assert.Equal(200, (await messages.ResponseStart.WaitAsync(eventTimeout.Token)).Status);
+                Assert.Contains("mock-ok", Encoding.UTF8.GetString(await ReadResponseBody(messages)), StringComparison.Ordinal);
+                try
+                {
+                    while (!eventText.ToString().Contains("session.text.delta", StringComparison.Ordinal))
+                    {
+                        eventText.Append(Encoding.UTF8.GetString(await events.Body.ReadAsync(eventTimeout.Token)));
+                    }
+                }
+                catch (OperationCanceledException) when (eventTimeout.IsCancellationRequested)
+                {
+                    Assert.Fail("The restored prompt persisted its reply but the broker did not stream session.text.delta.");
+                }
                 await second.CloseAsync();
             }
         }
         finally
         {
             try { Directory.Delete(dataRoot, true); } catch { }
+        }
+    }
+
+    [Theory]
+    [InlineData("data")]
+    [InlineData("project")]
+    public void PersistentStorageRejectsRedirectedWorkspaceComponents(string component)
+    {
+        var fixture = Directory.CreateTempSubdirectory("hub-opencode-path-");
+        try
+        {
+            var binding = new StructuredOpenCodeUserBindingIssuer().Issue(
+                new OpenCodeUserBindingEvidence(9143, "opencode-persist-test", 7), Environment.UserName);
+            var userRoot = OpenCodePersistentStorage.PrepareUserRoot(fixture.FullName, binding);
+            var directory = Path.Combine(userRoot, component);
+            var target = Path.Combine(fixture.FullName, "target");
+            Directory.Move(directory, target);
+            var startInfo = new ProcessStartInfo("cmd.exe", $"/c mklink /J \"{directory}\" \"{target}\"")
+            {
+                CreateNoWindow = true,
+                UseShellExecute = false,
+            };
+            using var process = Process.Start(startInfo)!;
+            Assert.True(process.WaitForExit(5000));
+            Assert.Equal(0, process.ExitCode);
+
+            try
+            {
+                var exception = Assert.Throws<InvalidOperationException>(
+                    () => OpenCodePersistentStorage.PrepareUserRoot(fixture.FullName, binding));
+                Assert.Contains("reparse points", exception.Message, StringComparison.Ordinal);
+            }
+            finally
+            {
+                Directory.Delete(directory);
+            }
+        }
+        finally
+        {
+            fixture.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task ConfirmedTurnExportsDocumentsThroughPinnedTransferAndKeepsHistory()
+    {
+        if (Environment.GetEnvironmentVariable("HUB_RUN_OPENCODE_SHIM_TESTS") != "1")
+            return;
+
+        var fixture = Directory.CreateTempSubdirectory("hub-opencode-export-");
+        var documents = fixture.CreateSubdirectory("Документы");
+        var output = documents.CreateSubdirectory("HUB Assistant");
+        var occupied = Path.Combine(output.FullName, "export-report.docx");
+        await File.WriteAllTextAsync(occupied, "existing copy");
+        using var llm = new MockOpenAiServer();
+        var artifactProvider = CreateArtifactProvider();
+        var runtime = OpenCodeAssistantRuntimeFactory.Create(new Uri($"http://127.0.0.1:{llm.Port}"),
+            new OpenCodeAssistantGrantEvidence("hubag1.claims.signature", "2099-01-01T00:00:00Z", "auto", ["auto"]));
+        var launches = new List<ProcessStartInfo>();
+        var options = new OpenCodeBrokerRuntimeOptions
+        {
+            AssistantRuntime = runtime,
+            PersistentDataRoot = fixture.CreateSubdirectory("storage").FullName,
+            DocumentReceiptRoot = fixture.CreateSubdirectory("desktop").FullName,
+            ResolveDocuments = () => documents.FullName,
+            AllowDocumentExport = id => id == 9145,
+            CreateDocumentLauncher = () => new DesktopFileLauncher(File.Exists, startInfo =>
+            {
+                lock (launches)
+                    launches.Add(startInfo);
+                return null;
+            }, Directory.Exists),
+            HandshakeTimeout = TimeSpan.FromSeconds(20),
+        };
+        OpenCodeBrokerHost Host() => new(artifactProvider, new DefaultOpenCodeBrokerSessionFactory(options),
+            new StructuredOpenCodeUserBindingIssuer(), Environment.UserName);
+        var validation = new OpenCodeApiPolicyOptions { ApprovedModels = new HashSet<string> { "hub/auto" } };
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(90));
+        var token = timeout.Token;
+        try
+        {
+            var sessionId = "";
+            var saved = Path.Combine(output.FullName, "export-report (1).docx");
+            var savedSheet = Path.Combine(output.FullName, "export-table.xlsx");
+            string working;
+            await using (var host = Host())
+            {
+                Assert.True(host.TryValidateBindingEvidence(new(9145, "export-test", 1), out var binding, out _));
+                var bound = await host.BindAsync(binding!, token);
+                Assert.True(bound.IsSuccess, bound.ErrorCode);
+                working = bound.WorkingDirectory!;
+                await using var events = StartValidatedRequest(host, validation, working, "GET", "/api/event");
+                Assert.Equal(200, (await events.ResponseStart.WaitAsync(token)).Status);
+                var eventText = new StringBuilder();
+                async Task WaitForEventAsync(string name)
+                {
+                    while (!eventText.ToString().Contains(name, StringComparison.Ordinal))
+                        eventText.Append(Encoding.UTF8.GetString(await events.Body.ReadAsync(token)));
+                }
+                await WaitForEventAsync("server.connected");
+                await using (var created = StartValidatedRequest(host, validation, working, "POST", "/api/session",
+                    JsonSerializer.SerializeToUtf8Bytes(new { title = "export integration", model = new { providerID = "hub", id = "auto" } })))
+                {
+                    using var json = JsonDocument.Parse(await ReadResponseBody(created));
+                    sessionId = json.RootElement.GetProperty("data").GetProperty("id").GetString()!;
+                }
+
+                async Task PromptAsync(string text)
+                {
+                    await using var stream = StartValidatedRequest(host, validation, working, "POST", $"/api/session/{sessionId}/prompt",
+                        JsonSerializer.SerializeToUtf8Bytes(new { text }));
+                    Assert.Equal(200, (await stream.ResponseStart.WaitAsync(token)).Status);
+                    await ReadResponseBody(stream);
+                }
+
+                (string MessageId, string ToolId)? FindDocumentResult(string history, string name)
+                {
+                    using var json = JsonDocument.Parse(history);
+                    foreach (var message in json.RootElement.GetProperty("data").EnumerateArray())
+                    {
+                        if (!message.TryGetProperty("content", out var content))
+                            continue;
+                        foreach (var part in content.EnumerateArray())
+                        {
+                            if (part.TryGetProperty("state", out var state)
+                                && state.TryGetProperty("input", out var input)
+                                && input.TryGetProperty("path", out var path)
+                                && path.GetString() == "output/" + name)
+                                return (message.GetProperty("id").GetString()!, part.GetProperty("id").GetString()!);
+                        }
+                    }
+                    return null;
+                }
+
+                var locationQuery = "?location%5Bdirectory%5D=" + Uri.EscapeDataString(working);
+                var catalogDeadline = Stopwatch.StartNew();
+                var catalog = "";
+                do
+                {
+                    await using var mcp = StartValidatedRequest(host, validation, working, "GET", "/api/mcp" + locationQuery);
+                    catalog = Encoding.UTF8.GetString(await ReadResponseBody(mcp));
+                    if (catalog.Contains("\"name\":\"docs\",\"status\":{\"status\":\"connected\"", StringComparison.Ordinal))
+                        break;
+                    await Task.Delay(100, token);
+                }
+                while (catalogDeadline.Elapsed < TimeSpan.FromSeconds(20));
+                Assert.Contains("\"name\":\"docs\",\"status\":{\"status\":\"connected\"", catalog, StringComparison.Ordinal);
+
+                await PromptAsync("test export managed pair");
+                await WaitForEventAsync("session.execution.succeeded");
+                var outputDeadline = Stopwatch.StartNew();
+                while ((!File.Exists(saved) || !File.Exists(savedSheet)) && outputDeadline.Elapsed < TimeSpan.FromSeconds(8))
+                    await Task.Delay(30, token);
+                if (!File.Exists(saved) || !File.Exists(savedSheet))
+                {
+                    await using var history = StartValidatedRequest(host, validation, working, "GET", $"/api/session/{sessionId}/message?limit=16&order=desc");
+                    var workspaceOutput = Path.Combine(working, "output");
+                    Assert.Fail($"Document export missing. Worker files: {(Directory.Exists(workspaceOutput) ? string.Join(", ", Directory.EnumerateFiles(workspaceOutput).Select(Path.GetFileName)) : "(none)") }."
+                        + $" Export files: {string.Join(", ", output.GetFiles().Select(f => f.Name))}."
+                        + $" History: {Encoding.UTF8.GetString(await ReadResponseBody(history))}");
+                }
+                Assert.Equal("existing copy", await File.ReadAllTextAsync(occupied, token));
+
+                foreach (var pair in new[] { (Path: saved, Source: "export-report.docx"), (Path: savedSheet, Source: "export-table.xlsx") })
+                {
+                    await using var download = StartValidatedRequest(host, validation, working, "GET", "/api/hub-documents/download?name=" + pair.Source);
+                    Assert.Equal(200, (await download.ResponseStart.WaitAsync(token)).Status);
+                    Assert.Equal(await ReadResponseBody(download), await File.ReadAllBytesAsync(pair.Path, token));
+                    using var archive = System.IO.Compression.ZipFile.OpenRead(pair.Path);
+                    Assert.NotNull(archive.GetEntry(pair.Source.EndsWith(".docx", StringComparison.Ordinal) ? "word/document.xml" : "xl/workbook.xml"));
+                }
+
+                await using (var actionHistory = StartValidatedRequest(host, validation, working, "GET", $"/api/session/{sessionId}/message?limit=16&order=desc"))
+                {
+                    var target = FindDocumentResult(Encoding.UTF8.GetString(await ReadResponseBody(actionHistory)), "export-report.docx");
+                    Assert.NotNull(target);
+                    foreach (var verb in new[] { "open", "reveal" })
+                    {
+                        await using var action = StartValidatedRequest(host, validation, working, "POST", $"/api/session/{sessionId}/hub-document",
+                            JsonSerializer.SerializeToUtf8Bytes(new { messageId = target.Value.MessageId, toolId = target.Value.ToolId, action = verb }));
+                        Assert.Equal(204, (await action.ResponseStart.WaitAsync(token)).Status);
+                        await ReadResponseBody(action);
+                    }
+                }
+
+                ProcessStartInfo[] capturedLaunches;
+                lock (launches)
+                    capturedLaunches = launches.ToArray();
+                Assert.Equal(2, capturedLaunches.Length);
+                Assert.Equal(saved, capturedLaunches[0].FileName);
+                Assert.EndsWith("explorer.exe", capturedLaunches[1].FileName, StringComparison.OrdinalIgnoreCase);
+                Assert.Equal("/select,", capturedLaunches[1].ArgumentList[0]);
+                Assert.Equal(saved, capturedLaunches[1].ArgumentList[1]);
+
+                eventText.Clear();
+                await PromptAsync("test export interrupted");
+                await WaitForEventAsync("session.tool.success");
+                await using var interrupt = StartValidatedRequest(host, validation, working, "POST", $"/api/session/{sessionId}/interrupt");
+                Assert.True((await interrupt.ResponseStart.WaitAsync(token)).Status is 200 or 204);
+                await ReadResponseBody(interrupt);
+                await WaitForEventAsync("session.execution.interrupted");
+                Assert.True(File.Exists(Path.Combine(working, "output", "cancelled-report.docx")));
+                Assert.False(File.Exists(Path.Combine(output.FullName, "cancelled-report.docx")));
+                Assert.Equal(3, output.GetFiles().Length);
+            }
+
+            await using (var host = Host())
+            {
+                Assert.True(host.TryValidateBindingEvidence(new(9145, "export-test", 2), out var binding, out _));
+                var bound = await host.BindAsync(binding!, token);
+                Assert.True(bound.IsSuccess, bound.ErrorCode);
+                Assert.Equal(working, bound.WorkingDirectory);
+                await using var messages = StartValidatedRequest(host, validation, working, "GET", $"/api/session/{sessionId}/message");
+                Assert.Equal(200, (await messages.ResponseStart.WaitAsync(token)).Status);
+                var text = Encoding.UTF8.GetString(await ReadResponseBody(messages));
+                Assert.Contains("export-report.docx", text, StringComparison.Ordinal);
+                Assert.Contains("\"outcome\":\"interrupted\"", text, StringComparison.Ordinal);
+                Assert.Equal(3, output.GetFiles().Length);
+            }
+        }
+        finally
+        {
+            fixture.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
+    public void StorageBindingRejectsUnboundExistingDataAndAnotherHubUser()
+    {
+        var fixture = Directory.CreateTempSubdirectory("hub-opencode-binding-");
+        try
+        {
+            var binding = new StructuredOpenCodeUserBindingIssuer().Issue(
+                new OpenCodeUserBindingEvidence(9143, "opencode-persist-test", 7), Environment.UserName);
+            var cleanRoot = OpenCodePersistentStorage.PrepareUserRoot(fixture.FullName, binding);
+            var other = binding with { HubUserId = 9144 };
+            var otherRoot = OpenCodePersistentStorage.PrepareUserRoot(fixture.FullName, other);
+            OpenCodePersistentStorage.VerifyOrInitializeBinding(cleanRoot, binding);
+            OpenCodePersistentStorage.VerifyOrInitializeBinding(cleanRoot, binding);
+            Assert.Throws<InvalidOperationException>(() => OpenCodePersistentStorage.VerifyOrInitializeBinding(cleanRoot, other));
+
+            var database = Directory.CreateDirectory(Path.Combine(otherRoot, "data", "opencode"));
+            File.WriteAllText(Path.Combine(database.FullName, "opencode.sqlite"), "unbound fixture");
+            Assert.Throws<OpenCodeUnboundStorageException>(() => OpenCodePersistentStorage.VerifyOrInitializeBinding(otherRoot, other));
+        }
+        finally
+        {
+            fixture.Delete(recursive: true);
         }
     }
 
@@ -352,8 +668,10 @@ public sealed class OpenCodeBrokerHostIntegrationTests
             Environment.UserName);
     }
 
-    [Fact]
-    public void SubstitutedShimIsRejectedAtArtifactResolutionBeforeAnySessionStarts()
+    [Theory]
+    [InlineData("pipe-shim.js")]
+    [InlineData("skills/hub-document-review.md")]
+    public void SubstitutedRuntimeFileIsRejectedBeforeAnySessionStarts(string relativePath)
     {
         if (!string.Equals(Environment.GetEnvironmentVariable("HUB_RUN_OPENCODE_SHIM_TESTS"), "1", StringComparison.Ordinal))
         {
@@ -381,22 +699,21 @@ public sealed class OpenCodeBrokerHostIntegrationTests
                 }
             }
 
-            // Simulate the incident: a stale shim substituted into an otherwise valid pinned tree.
             // The hardlink is deleted before writing so the original artifact bytes stay untouched.
             // The substitute matches the pinned size exactly, so only the SHA256 comparison can catch it.
-            var mirrorShim = Path.Combine(mirrorRuntime, "pipe-shim.js");
-            var pinnedSize = new FileInfo(realArtifacts.PipeShimJs).Length;
-            File.Delete(mirrorShim);
+            var mirrorFile = Path.Combine(mirrorRuntime, relativePath);
+            var pinnedSize = new FileInfo(mirrorFile).Length;
+            File.Delete(mirrorFile);
             var substitute = new byte[pinnedSize];
             Array.Fill(substitute, (byte)'x');
-            File.WriteAllBytes(mirrorShim, substitute);
+            File.WriteAllBytes(mirrorFile, substitute);
 
             var corruptedProvider = OpenCodeRuntimeArtifactProvider.ForDevelopmentOrTest(
                 mirrorRoot,
                 Path.Combine(FindRepositoryRoot(), "desktop", "opencode-shim", "artifact-manifest.json"));
             var exception = Assert.Throws<InvalidOperationException>(() => corruptedProvider.ResolveAndValidate());
             Assert.Contains("SHA256", exception.Message, StringComparison.Ordinal);
-            Assert.Contains("pipe-shim.js", exception.Message, StringComparison.Ordinal);
+            Assert.Contains(Path.GetFileName(relativePath), exception.Message, StringComparison.Ordinal);
         }
         finally
         {
@@ -623,7 +940,7 @@ public sealed class OpenCodeBrokerHostIntegrationTests
                     }
 
                     FirstChatRequest.TrySetResult();
-                    await WriteIncrementalSseResponse(stream).ConfigureAwait(false);
+                    await WriteIncrementalSseResponse(stream, bodyText, _stop.Token).ConfigureAwait(false);
                 }
             }
             catch (IOException)
@@ -637,11 +954,66 @@ public sealed class OpenCodeBrokerHostIntegrationTests
             }
         }
 
-        private static async Task WriteIncrementalSseResponse(NetworkStream stream)
+        private static async Task WriteIncrementalSseResponse(NetworkStream stream, string request, CancellationToken cancellationToken)
         {
+            using var json = JsonDocument.Parse(request);
+            if (!json.RootElement.TryGetProperty("messages", out var messages))
+            {
+                await stream.WriteAsync("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"u8.ToArray())
+                    .ConfigureAwait(false);
+                return;
+            }
+            var lastExportPrompt = -1;
+            var lastTool = -1;
+            var interrupted = false;
+            for (var i = 0; i < messages.GetArrayLength(); i++)
+            {
+                var message = messages[i];
+                if (message.GetProperty("role").GetString() == "tool")
+                    lastTool = i;
+                if (message.GetProperty("role").GetString() == "user" && message.GetRawText().Contains("test export ", StringComparison.Ordinal))
+                {
+                    lastExportPrompt = i;
+                    interrupted = message.GetRawText().Contains("test export interrupted", StringComparison.Ordinal);
+                }
+            }
+            if (interrupted && lastTool > lastExportPrompt)
+            {
+                // Hold the final response so the test can cancel after MCP completed but before idle.
+                try { await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken).ConfigureAwait(false); }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { }
+                return;
+            }
+
             var headers = Encoding.ASCII.GetBytes("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n");
             await stream.WriteAsync(headers).ConfigureAwait(false);
             await stream.FlushAsync().ConfigureAwait(false);
+            if (lastExportPrompt >= 0 && lastTool < lastExportPrompt)
+            {
+                var calls = new List<object>
+                {
+                    new { index = 0, id = "call_export_word", type = "function", function = new { name = "docs_create_docx",
+                        arguments = JsonSerializer.Serialize(new { path = interrupted ? "output/cancelled-report.docx" : "output/export-report.docx",
+                            title = "Report", paragraphs = new[] { "Synthetic fixture" } }) } },
+                };
+                if (!interrupted)
+                    calls.Add(new { index = 1, id = "call_export_sheet", type = "function", function = new
+                    {
+                        name = "docs_create_xlsx", arguments = JsonSerializer.Serialize(new
+                        {
+                            path = "output/export-table.xlsx", sheetName = "Sheet1",
+                            rows = new[] { new[] { "Name", "Count" }, new[] { "Test", "1" } },
+                        }),
+                    } });
+                var choice = JsonSerializer.Serialize(new
+                {
+                    id = "chatcmpl-export", @object = "chat.completion.chunk", created = 1, model = "chat",
+                    choices = new[] { new { index = 0, delta = new { role = "assistant", tool_calls = calls }, finish_reason = "tool_calls" } },
+                });
+                await stream.WriteAsync(Encoding.UTF8.GetBytes($"data: {choice}\n\ndata: [DONE]\n\n")).ConfigureAwait(false);
+                return;
+            }
+
             var chunks = new[]
             {
                 "data: {\"id\":\"chatcmpl-mock\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"chat\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"mock-\"}}]}\n\n",

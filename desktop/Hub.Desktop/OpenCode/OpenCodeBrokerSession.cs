@@ -22,6 +22,10 @@ public sealed record OpenCodeBrokerRuntimeOptions
     /// the session keeps the fully ephemeral in-profile workspace and in-memory database.
     /// </summary>
     public string? PersistentDataRoot { get; init; }
+    internal Func<long, bool>? AllowDocumentExport { get; init; }
+    internal Func<string> ResolveDocuments { get; init; } = OpenCodeExportDirectory.ResolveDocuments;
+    internal Func<Hub.Desktop.Downloads.DesktopFileLauncher> CreateDocumentLauncher { get; init; } = static () => new();
+    internal string DocumentReceiptRoot { get; init; } = Configuration.DesktopPaths.Root;
     public TimeSpan HandshakeTimeout { get; init; } = TimeSpan.FromSeconds(15);
     public TimeSpan ShutdownTimeout { get; init; } = TimeSpan.FromSeconds(8);
 }
@@ -66,6 +70,9 @@ public sealed class OpenCodeBrokerSession : IOpenCodeBrokerSession
     private readonly OpenCodePipeBroker _broker;
     private readonly HttpMessageHandler _handler;
     private readonly FileStream? _runtimeLock;
+    private readonly OpenCodeDocumentExport? _documentExport;
+    private readonly CancellationTokenSource? _exportLifetime;
+    private Task? _exportWorker;
     private int _disposeStarted;
 
     private OpenCodeBrokerSession(
@@ -77,7 +84,8 @@ public sealed class OpenCodeBrokerSession : IOpenCodeBrokerSession
         OpenCodePipeBroker broker,
         HttpMessageHandler handler,
         string workingDirectory,
-        FileStream? runtimeLock)
+        FileStream? runtimeLock,
+        OpenCodeDocumentExport? documentExport)
     {
         _options = options;
         _handlerFactory = handlerFactory;
@@ -87,6 +95,8 @@ public sealed class OpenCodeBrokerSession : IOpenCodeBrokerSession
         _broker = broker;
         _handler = handler;
         _runtimeLock = runtimeLock;
+        _documentExport = documentExport;
+        _exportLifetime = documentExport is null ? null : new();
         WorkingDirectory = workingDirectory;
         State = OpenCodeBrokerSessionState.Created;
     }
@@ -94,6 +104,7 @@ public sealed class OpenCodeBrokerSession : IOpenCodeBrokerSession
     public OpenCodeBrokerSessionState State { get; private set; }
     public string WorkingDirectory { get; }
     public string? FaultCode { get; private set; }
+    internal bool HasBoundPersistentStorage => _runtimeLock is not null;
 
     public static OpenCodeBrokerSession Create(
         OpenCodeUserBinding binding,
@@ -112,8 +123,17 @@ public sealed class OpenCodeBrokerSession : IOpenCodeBrokerSession
         OpenCodePipeBroker? broker = null;
         HttpMessageHandler? handler = null;
         FileStream? runtimeLock = null;
+        string? persistentUserRoot = null;
         try
         {
+            if (effectiveOptions.PersistentDataRoot is not null)
+            {
+                persistentUserRoot = OpenCodePersistentStorage.PrepareUserRoot(effectiveOptions.PersistentDataRoot, binding);
+                // A contender must not touch the ACL while the active runtime holds this lock.
+                runtimeLock = OpenCodePersistentStorage.AcquireRuntimeLock(persistentUserRoot);
+                OpenCodePersistentStorage.VerifyOrInitializeBinding(persistentUserRoot, binding);
+            }
+
             container = AppContainerSession.Create();
             var runtime = container.SealRuntimeCopyReadExecute(artifacts.RuntimeRoot);
             var executable = runtime.GetExecutable("bun.exe");
@@ -131,15 +151,12 @@ public sealed class OpenCodeBrokerSession : IOpenCodeBrokerSession
             environment["XDG_STATE_HOME"] = Path.Combine(container.WorkspacePath, ".local", "state");
             var allowlist = BaseInitEnvironmentAllowlist.ToList();
             var workingDirectory = Path.Combine(container.WorkspacePath, "project");
-            string? persistentUserRoot = null;
-            if (effectiveOptions.PersistentDataRoot is not null)
+            if (persistentUserRoot is not null)
             {
                 // The permanent tree lives outside the disposable profile: the SQLite database and the
                 // OpenCode project workspace survive restarts and crash recovery through the stock WAL
                 // mechanics, and only this exact container SID receives a data grant.
-                persistentUserRoot = OpenCodePersistentStorage.PrepareUserRoot(effectiveOptions.PersistentDataRoot, binding);
                 OpenCodePersistentStorage.GrantContainerAccess(persistentUserRoot, container.PackageSid);
-                runtimeLock = OpenCodePersistentStorage.AcquireRuntimeLock(persistentUserRoot);
                 environment["XDG_DATA_HOME"] = Path.Combine(persistentUserRoot, "data");
                 workingDirectory = Path.Combine(persistentUserRoot, "project");
             }
@@ -175,6 +192,12 @@ public sealed class OpenCodeBrokerSession : IOpenCodeBrokerSession
                 StandardPipes = pipes,
                 AppContainerMode = AppContainerIsolationMode.Standard,
             });
+            var allowExport = effectiveOptions.AllowDocumentExport;
+            var export = persistentUserRoot is not null && effectiveOptions.AssistantRuntime is not null
+                && allowExport?.Invoke(binding.HubUserId) == true
+                ? new OpenCodeDocumentExport(binding.HubUserId, effectiveOptions.DocumentReceiptRoot,
+                    effectiveOptions.ResolveDocuments, () => allowExport(binding.HubUserId), effectiveOptions.CreateDocumentLauncher())
+                : null;
             handler = handlerFactory();
             broker = new OpenCodePipeBroker(
                 pipes.OutputReader,
@@ -193,6 +216,7 @@ public sealed class OpenCodeBrokerSession : IOpenCodeBrokerSession
                         EnableQuestionReplies = effectiveOptions.AssistantRuntime is not null,
                     },
                     HandshakeTimeout = effectiveOptions.HandshakeTimeout,
+                    ExecutionSucceeded = export is null ? null : export.OnExecutionSucceeded,
                 });
             return new OpenCodeBrokerSession(
                 effectiveOptions,
@@ -203,7 +227,8 @@ public sealed class OpenCodeBrokerSession : IOpenCodeBrokerSession
                 broker,
                 handler,
                 OpenCodeApiPolicy.NormalizeDirectory(workingDirectory),
-                runtimeLock);
+                runtimeLock,
+                export);
         }
         catch
         {
@@ -229,6 +254,11 @@ public sealed class OpenCodeBrokerSession : IOpenCodeBrokerSession
         {
             await _broker.StartAsync(cancellationToken).ConfigureAwait(false);
             State = OpenCodeBrokerSessionState.Running;
+            if (_documentExport is not null)
+            {
+                var lifetime = _exportLifetime!.Token;
+                _exportWorker = Task.Run(() => _documentExport.RunAsync(_broker, lifetime));
+            }
         }
         catch (Exception exception)
         {
@@ -238,11 +268,32 @@ public sealed class OpenCodeBrokerSession : IOpenCodeBrokerSession
         }
     }
 
+    internal void RegisterRestoredSession(string sessionId, string? parentSessionId) =>
+        _broker.RegisterRestoredSession(sessionId, parentSessionId);
+
     public ValueTask<OpenCodeApiStream> StartApiRequestAsync(OpenCodeApiRequestMetadata request, CancellationToken cancellationToken = default)
     {
         if (State != OpenCodeBrokerSessionState.Running || _broker.State != OpenCodePipeBrokerState.Running)
         {
             throw new InvalidOperationException("The OpenCode broker session is not ready.");
+        }
+
+        if (_documentExport is not null && request.Path.EndsWith("/hub-document", StringComparison.Ordinal)
+            && OpenCodeApiPolicy.TryValidate(request.Method, request.Path, request.Headers, request.Body,
+                WorkingDirectory, new(), out var validated, out _)
+            && validated!.SessionId is { } sessionId
+            && _broker.IsFamilySession(sessionId)
+            && OpenCodeDocumentAction.TryParse(request.Body, out var action))
+        {
+            var cancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _exportLifetime!.Token);
+            var token = cancellation.Token;
+            var status = Task.Run(() => _documentExport.RunAction(sessionId, action, token), token);
+            _ = status.ContinueWith(_ => cancellation.Dispose(), CancellationToken.None,
+                TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+            return ValueTask.FromResult(OpenCodePipeBroker.CreateDocumentActionResponse(status, () =>
+            {
+                try { cancellation.Cancel(); } catch (ObjectDisposedException) { }
+            }));
         }
 
         return _broker.StartApiRequestAsync(request, cancellationToken);
@@ -256,6 +307,8 @@ public sealed class OpenCodeBrokerSession : IOpenCodeBrokerSession
         }
 
         var failures = new List<Exception>();
+        _documentExport?.Revoke();
+        _exportLifetime?.Cancel();
         try
         {
             using var shutdownCancellation = new CancellationTokenSource(_options.ShutdownTimeout);
@@ -267,6 +320,13 @@ public sealed class OpenCodeBrokerSession : IOpenCodeBrokerSession
         }
 
         try { await _broker.DisposeAsync().AsTask().WaitAsync(_options.ShutdownTimeout).ConfigureAwait(false); } catch (Exception exception) { failures.Add(exception); }
+        if (_exportWorker is not null)
+        {
+            try { await _exportWorker.WaitAsync(_options.ShutdownTimeout).ConfigureAwait(false); }
+            catch (OperationCanceledException) when (_exportLifetime!.IsCancellationRequested) { }
+            catch (Exception exception) { failures.Add(exception); }
+        }
+        _exportLifetime?.Dispose();
         try { _process.Dispose(); } catch (Exception exception) { failures.Add(exception); }
         try { _pipes.Dispose(); } catch (Exception exception) { failures.Add(exception); }
         try { _handler.Dispose(); } catch (Exception exception) { failures.Add(exception); }

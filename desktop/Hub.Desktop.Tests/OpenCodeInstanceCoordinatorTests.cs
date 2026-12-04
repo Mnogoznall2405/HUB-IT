@@ -12,6 +12,20 @@ public sealed class OpenCodeInstanceCoordinatorTests
     private static readonly string InstanceA = new string('a', 32);
     private static readonly string InstanceB = new string('b', 32);
 
+    [Fact]
+    public async Task PortalWithoutGrantCannotBindEvenWithAValidWebViewUserShape()
+    {
+        var host = new FakeBrokerHost();
+        var posts = new List<string>();
+        using var coordinator = new OpenCodeInstanceCoordinator(
+            host, new OpenCodeApiPolicyOptions(), posts.Add, new Uri("https://hub.example"));
+
+        await coordinator.DispatchAsync(Open(InstanceA));
+
+        Assert.Equal(0, host.BindCalls);
+        Assert.True(HasPost(posts, "opencode.error", "open-a", "code", "invalid-assistant-binding"));
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

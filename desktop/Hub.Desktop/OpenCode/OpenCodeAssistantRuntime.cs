@@ -186,7 +186,7 @@ public static class OpenCodeAssistantRuntimeFactory
                 {
                     mode = "primary",
                     description = "HUB assistant with corporate and workspace document tools.",
-                    prompt = "Use docs tools to read every user attachment under input/, including text files and PDF files with a text layer. For generated Word and Excel documents use output/<filename>, with ASCII letters, digits, hyphens or underscores in the filename stem. Validate the document, then return a Markdown download link such as [Download report](https://hub-opencode.local/api/hub-documents/download?name=report.xlsx). Never include an absolute file path.",
+                    prompt = "Use docs tools to read every user attachment under input/, including text files and PDF files with a text layer. For generated Word and Excel documents use output/<filename>, with ASCII letters, digits, hyphens or underscores in the filename stem and a lowercase .docx or .xlsx extension. Validate the document. The interface renders generated files as download cards automatically; do not add manual download links. Never include an absolute file path.",
                 },
                 plan = new
                 {

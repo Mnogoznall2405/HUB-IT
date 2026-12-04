@@ -1,6 +1,6 @@
 // @refresh reload
 
-import { hubMemoryStorage } from "./hub-storage"
+import { createHubPlatformStorage, hubCanonicalStorageReady, isHubCanonicalOrigin, readHubUserKey } from "./hub-storage"
 import "@/runtime/polyfills"
 import { Title } from "@solidjs/meta"
 import { render } from "solid-js/web"
@@ -12,6 +12,7 @@ import en from "@/runtime/i18n/en"
 import zh from "@/runtime/i18n/zh"
 import { ServerConnection } from "@/runtime/server/registry"
 import pkg from "../package.json"
+import { createBrowserDraftStore } from "@/runtime/persistence/drafts"
 import { createHubBridgeFetch, HUB_SERVER_URL } from "./hub-bridge"
 
 // HUB Assistant employee lockdown. Upstream patch 0006 gates model/provider selection, shell mode, dangerous
@@ -48,7 +49,31 @@ if (!(root instanceof HTMLElement) && import.meta.env.DEV) {
 
 const hubQuery = new URLSearchParams(window.location.search)
 const hubBridgeToken = hubQuery.get("hubBridgeToken") ?? ""
+const hubUserKey = readHubUserKey(window.location.search)
+const canonicalOrigin = isHubCanonicalOrigin(window.origin)
 const bridgeFetch = createHubBridgeFetch({ token: hubBridgeToken })
+
+if (canonicalOrigin && hubUserKey) {
+  const host = globalThis as { __HUB_SAVED_DOCUMENT__?: (
+    file: { sessionId: string; messageId: string; toolId: string },
+    action: "open" | "reveal",
+  ) => Promise<boolean> }
+  host.__HUB_SAVED_DOCUMENT__ = async ({ sessionId, messageId, toolId }, action) => {
+    if (!/^ses_[a-zA-Z0-9]{26}$/.test(sessionId)) return false
+    const response = await bridgeFetch(new URL(`/api/session/${sessionId}/hub-document`, HUB_SERVER_URL), {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ messageId, toolId, action }),
+    })
+    return response.status === 204
+  }
+}
+
+if (canonicalOrigin && !hubCanonicalStorageReady()) {
+  // Fail closed rather than letting direct stock localStorage writes fall through to the origin-shared
+  // WebView2 profile. Chromium normally allows the storage object replacement used by hub-storage.ts.
+  throw new Error("HUB OpenCode isolated client storage is unavailable")
+}
 
 function documentDownload(value: string) {
   const url = URL.parse(value)
@@ -77,9 +102,10 @@ function documentDownload(value: string) {
 
 const platform: Platform = {
   platform: "web",
+  draftStore: canonicalOrigin && hubUserKey ? createBrowserDraftStore(`opencode-drafts-${hubUserKey}`) : undefined,
+  storage: canonicalOrigin ? createHubPlatformStorage(hubUserKey) : undefined,
   version: import.meta.env.VITE_OPENCODE_VERSION ?? pkg.version,
   fetch: bridgeFetch,
-  storage: () => hubMemoryStorage,
   openExternal(value) {
     if (documentDownload(value)) return
     if (!URL.canParse(value)) return
