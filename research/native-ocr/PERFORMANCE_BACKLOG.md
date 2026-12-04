@@ -2487,3 +2487,30 @@ Hub.AgentIsolation/WindowsJobObject.cs at the integration head:
    worker contract fields added since (baseRects/hiRects, extended escOutcome,
    inkCov) are additive-safe, but the host projection should be re-verified at
    re-merge time.
+
+
+## 2026-12-04 (25) — P5 scaling sweep COMPLETE: throughput invariant, memory flat at scale
+
+Final worker-level sweep (kit-v19 binary, production defaults, sequential clean runs
+for sz50/sz95; sz01-sz30 contention-caveated but consistent):
+
+| doc | pages | wall | ppm | peak RSS | t-first | p50/p95/p99 |
+|-----|-------|------|-----|----------|---------|-------------|
+| sz01 | 3 | 17s | 10.6 | 435MB | 8.8s | 5.2/8.3/8.3 |
+| sz10 | 25 | 209s | 7.2 | 530MB | 8.2s | 8.4/12.8/14.1 |
+| sz30 | 75 | 542s | 8.3 | 568MB | 8.2s | 7.5/11.0/20.8 |
+| sz50 | 125 | 896s | 8.4 | 668MB | 8.8s | 6.6/10.6/20.6 |
+| sz95 | 238 | 1725s | 8.3 | 645MB | 8.3s | 6.6/10.9/20.8 |
+
+Definitive scaling evidence:
+- throughput invariant at size: 8.3-8.4 ppm for 75/125/238-page documents; sz95
+  replication matches the independent sz95diag measurement (1704s vs 1725s, 1.2%)
+- **memory does NOT grow with document size**: peak 645MB at 238 pages vs 668MB at
+  125 — peak is a per-page-transient sampling effect, not accumulation. Together
+  with latency-position correlation -0.016 (238 pages) and -0.030 (125 pages) the
+  accumulation hypothesis is dead at every scale
+- t-first invariant 8.2-8.8s at any size (startup ~0.4s + first-page OCR)
+- sz95 integrity: 238/238 pages, zero empty, zero errors; 22 partials are the known
+  dense-table cell-budget saturation; orient 234x270 + 4x0
+- sz10 composition cost visible: 7.2ppm reflects small-text rescue class density —
+  the rescue cost is paid where quality requires it
