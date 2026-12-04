@@ -2370,3 +2370,24 @@ integration branch (or vice versa) — no conflicts expected in research files (
 research tree is disjoint), but the integration owner should re-verify worker
 contract surfaces (output fields added: baseRects/hiRects diag, escOutcome extended
 diag strings, table extraction behavior on rescued pages).
+
+
+## 2026-12-04 (20) — cancellation granularity verified row-level (P5/P1 evidence)
+
+Worker cancellation is cooperative and row-granular: ThrowIfCancellationRequested
+fires inside the row-recognition cascade (Program.cs:397/789 — every row inference)
+and at page boundaries (:458). Worst-case cancellation latency is bounded by the
+current detection pass plus one row inference — typically <1s, worst-case a few
+seconds on the densest pages mid-detection. No host-kill required for timely
+cancellation; complements the Job Object design (P1) where hard kill remains the
+last-resort enforcement. Measured cancellation timing still requires the
+integration harness (host-side), but the worker-side contract is verified sound.
+
+### P3 pixel-path allocation review (read-only)
+Engine hot path is already lean: zero new byte[]/float[] allocations in the core
+recognition loop, single Array.Copy, span/memory patterns throughout. Managed
+memory flat at ~126MB across 238-page documents confirms no allocation pressure.
+Buffer-pool/copy-elimination items from the P3 list are non-issues by measurement.
+The remaining real P3 candidate is embedded-scan extraction (skip PDFium rendering
+entirely for JPEG-embedded scans — render cost measured at ~0.2-1.4s/page cold,
+1:1 pixel equivalence at dpi200 already proven earlier).
