@@ -24,13 +24,19 @@ def assistant_web_profile(environ: Mapping[str, str] | None = None) -> dict[str,
     settings = assistant_web_settings()
     enabled = bool(settings.get("enabled"))
     provider = str(settings.get("provider") or "exa")
+    authenticated = bool(exa_api_key(environ))
     return {
         "enabled": enabled,
         "websearch_enabled": enabled,
         "webfetch_enabled": enabled and bool(settings.get("webfetch_enabled")),
         "audit_enabled": bool(settings.get("audit_enabled", True)),
         "provider": provider,
-        "search_configured": provider == "exa" and bool(exa_api_key(environ)),
+        # Exa Hosted MCP supports keyless search/fetch with provider-side free-rate limits.
+        # An optional server-side key only selects the authenticated mode; absence of a key
+        # must not disable the stock OpenCode search path after the administrator enabled it.
+        "search_configured": provider == "exa",
+        "search_mode": "authenticated" if authenticated else "free",
+        "search_authenticated": authenticated,
         "timeout_seconds": int(settings.get("timeout_seconds") or 25),
         "max_response_bytes": int(settings.get("max_response_bytes") or 256 * 1024),
         "per_user_hourly_limit": int(settings.get("per_user_hourly_limit") or 30),

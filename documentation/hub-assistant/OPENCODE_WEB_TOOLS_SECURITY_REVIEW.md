@@ -13,7 +13,7 @@
 3. Iframe/model не может выполнить permission reply через обычный relay. Top-level WebView2 channel отделён от frame channel; `always` и неизвестные поля отклоняются.
 4. `reject` не создаёт consumable use. `once` становится consumable только после stock HTTP 204, живёт не более 30 секунд, является one-time и atomic against replay.
 5. Broker повторно читает pending request и сравнивает session/request/action/target с отображёнными данными. Изменение query/URL требует нового approval.
-6. Exa key хранится только server-side в `HUB_ASSISTANT_EXA_API_KEY`, передаётся fixed upstream как `x-api-key`, не попадает в URL/sandbox/config/repository.
+6. Exa работает в двух server-controlled режимах: keyless/free без credential или authenticated с optional server-side `HUB_ASSISTANT_EXA_API_KEY`. Ключ, если задан, передаётся fixed upstream только как `x-api-key`, не попадает в URL/sandbox/config/repository. Отсутствие ключа не открывает дополнительных прав и не ослабляет HUB proxy/RBAC/DLP.
 7. Public webfetch ограничен HTTPS GET/443 без body; redirects не следуются host transport, каждый redirect повторно проходит ask/policy. DNS resolution и connect pinned к validated global addresses.
 8. Sandbox-controlled web headers удаляются; host подставляет фиксированные `accept`, `content-type`, `user-agent`. Corporate grants/cookies не передаются public websites.
 9. Нет второй permission engine в policy/decision sense, второго sandbox network plane или второго document-transfer path.
@@ -60,7 +60,7 @@ DLP блокирует только очевидные secret-like/internal patt
 
 ## Не подтверждено
 
-- Реальный Exa end-to-end и реальная стоимость/quota exhaustion: нет production Exa key.
+- Authenticated Exa end-to-end и реальная стоимость/budget exhaustion: нет production Exa key. Keyless/free end-to-end через HUB proxy подтверждён; provider-side free rate-limit observed as MCP `isError`/`_meta.ai.exa/rateLimited`, while raw HTTP 429 passthrough is covered by a mock regression rather than reliably reproducible live traffic.
 - Live GUI acceptance с реальной DeepSeek для поиска, чтения источников, Word/Excel отчётов, отмены и ошибок провайдера.
 - Compliance-grade audit и централизованная authoritative quota.
 

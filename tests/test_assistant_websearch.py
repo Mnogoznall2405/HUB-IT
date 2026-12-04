@@ -110,6 +110,8 @@ def test_grant_profile_is_personalized_by_web_permissions(runtime, monkeypatch):
     web = response.json()["web"]
     assert web["enabled"] is True
     assert web["search_configured"] is True
+    assert web["search_mode"] == "authenticated"
+    assert web["search_authenticated"] is True
     assert web["websearch_enabled"] is True
     assert web["webfetch_enabled"] is True
 
@@ -143,7 +145,7 @@ def test_valid_exa_mcp_call_is_proxied_with_server_side_key(runtime, monkeypatch
     assert b"latest .NET documentation" in seen[0].content
 
 
-def test_search_is_fail_closed_when_disabled_or_key_missing(runtime, monkeypatch):
+def test_search_is_fail_closed_when_admin_disabled(runtime, monkeypatch):
     monkeypatch.setattr(assistant_websearch, "assistant_web_settings", lambda: _settings(enabled=False))
     disabled = runtime.client.post(
         "/api/v1/assistant/websearch/exa/mcp",
@@ -152,14 +154,74 @@ def test_search_is_fail_closed_when_disabled_or_key_missing(runtime, monkeypatch
     )
     assert disabled.status_code == 403
 
-    monkeypatch.setattr(assistant_websearch, "assistant_web_settings", lambda: _settings())
+
+def test_valid_exa_mcp_call_uses_keyless_free_mode_without_server_key(runtime, monkeypatch):
     monkeypatch.delenv("HUB_ASSISTANT_EXA_API_KEY", raising=False)
-    missing_key = runtime.client.post(
+    seen = []
+
+    def upstream(request):
+        seen.append(request)
+        return httpx.Response(200, json={"jsonrpc": "2.0", "id": 1, "result": {"content": []}})
+
+    transport = httpx.MockTransport(upstream)
+    monkeypatch.setattr(
+        assistant_websearch,
+        "_create_client",
+        lambda timeout: httpx.AsyncClient(transport=transport, timeout=timeout, trust_env=False, follow_redirects=False),
+    )
+
+    response = runtime.client.post(
         "/api/v1/assistant/websearch/exa/mcp",
         json=_tool_call("documentation"),
         headers=_headers(runtime),
     )
-    assert missing_key.status_code == 503
+
+    assert response.status_code == 200
+    assert len(seen) == 1
+    assert seen[0].url.host == "mcp.exa.ai"
+    assert "x-api-key" not in seen[0].headers
+    assert not seen[0].url.query
+
+    profile = runtime.client.get("/api/v1/assistant/grant/profile", headers=_headers(runtime))
+    assert profile.status_code == 200
+    assert profile.json()["web"]["search_configured"] is True
+    assert profile.json()["web"]["search_mode"] == "free"
+
+
+def test_provider_rate_limit_is_propagated_without_leaking_upstream_body(runtime, monkeypatch):
+    def upstream(request):
+        return httpx.Response(429, content=b"provider diagnostic details", headers={"retry-after": "17"})
+
+    transport = httpx.MockTransport(upstream)
+    monkeypatch.setattr(
+        assistant_websearch,
+        "_create_client",
+        lambda timeout: httpx.AsyncClient(transport=transport, timeout=timeout, trust_env=False, follow_redirects=False),
+    )
+
+    response = runtime.client.post(
+        "/api/v1/assistant/websearch/exa/mcp",
+        json=_tool_call("documentation"),
+        headers=_headers(runtime),
+    )
+
+    assert response.status_code == 429
+    assert response.headers["retry-after"] == "17"
+    assert response.content == b""
+
+
+@pytest.mark.skipif(os.getenv("HUB_RUN_EXA_LIVE_TESTS") != "1", reason="requires explicit opt-in external network test")
+def test_keyless_exa_live_search_through_hub_proxy(runtime, monkeypatch):
+    monkeypatch.delenv("HUB_ASSISTANT_EXA_API_KEY", raising=False)
+    response = runtime.client.post(
+        "/api/v1/assistant/websearch/exa/mcp",
+        json=_tool_call("OpenCode documentation policies"),
+        headers=_headers(runtime),
+    )
+
+    assert response.status_code == 200
+    assert "event: message" in response.text
+    assert "opencode.ai/docs/policies" in response.text
 
 
 def test_user_without_websearch_permission_is_denied(runtime, monkeypatch):

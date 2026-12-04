@@ -15,7 +15,7 @@
 ## Реализованная архитектура
 
 1. **Stock OpenCode tools/UI сохранены.** OpenCode остаётся владельцем pending `ask`, карточек инструментов, истории, ошибок и отмены. `0014-host-web-permission-actions.patch` убирает web-кнопки из iframe и отключает автоодобрение при employee lockdown. Фактическая строка и два действия находятся рядом с iframe в доверенном документе HUB; отдельного модального окна нет.
-2. **Exa proxy находится на HUB backend.** Sandbox вызывает только `POST /api/v1/assistant/websearch/exa/mcp`. Bearer assistant grant добавляется host-side broker injection. Реальный Exa key существует только в серверной переменной `HUB_ASSISTANT_EXA_API_KEY` и не попадает в sandbox, config, grant, repository или user settings.
+2. **Exa proxy находится на HUB backend.** Sandbox вызывает только `POST /api/v1/assistant/websearch/exa/mcp`. Bearer assistant grant добавляется host-side broker injection. Поддерживаются два server-controlled режима одного и того же штатного Exa Hosted MCP: **Exa Free** без ключа (default после включения администратором, provider-side free rate limit) и **Exa Authenticated** при необязательной серверной переменной `HUB_ASSISTANT_EXA_API_KEY`. Ключ, если задан, существует только на backend и не попадает в sandbox, config, grant, repository или user settings. Автоматического перехода на платный режим нет: режим определяется только наличием explicitly configured server key.
 3. **Public webfetch идёт через существующий host egress broker.** Разрешён только opt-in public HTTPS GET на 443/tcp без request body. IP literals запрещены; DNS resolution выполняется host-side, неглобальные адреса отбрасываются, socket connect идёт только к validated addresses. Redirects не выполняются host transport; stock tool сам повторяет fetch для каждого redirect, поэтому каждый redirect — отдельное policy decision.
 4. **RBAC fail-closed.** Добавлены разрешения `chat.ai.websearch` и `chat.ai.webfetch`. Backend персонализирует `/grant/profile`; Desktop при отсутствии permission, ошибке сервера или malformed profile компилирует disabled runtime (`deny`). Proxy и audit endpoint дополнительно проверяют permission server-side.
 5. **Централизованная настройка без новой БД.** Используется существующий `assistant_web` в global app settings: master enabled, webfetch enabled, audit enabled, provider `exa`, timeout 5–60 секунд, response cap 64 KiB–1 MiB, per-user hourly limit 1–500, blocked host suffixes. Admin UI находится в System Settings; сотрудники не могут менять provider/API keys.
@@ -32,7 +32,7 @@
 - Только один model provider `hub`; wildcard Exa/provider permissions отсутствуют.
 - Corporate cookies/assistant grants не передаются public websites. На внешний webfetch отправляются фиксированные `accept`/`user-agent` хоста; sandbox-значения заголовков не пересылаются. Grant injection существует только на exact HUB endpoints.
 - Backend не доверяет client-supplied identity: audit/quota используют authoritative `grant.user_id`.
-- Отсутствие Exa key, disabled config, malformed profile, missing permission или provider misconfiguration приводят к fail-closed behavior.
+- Disabled config, malformed profile, missing permission или provider misconfiguration приводят к fail-closed behavior. Отсутствие Exa key не является misconfiguration: backend использует documented keyless/free mode; configured key добавляется только как upstream `x-api-key`, never in URL.
 
 ## Штатное подтверждение
 
@@ -45,7 +45,8 @@
 
 ## Проверки
 
-- Профильный backend pytest на SQLite: **46/46** (`test_assistant_websearch`, `test_app_settings_service`, `test_assistant_gateway`).
+- После keyless-корректировки backend pytest: **48 passed, 1 skipped** (`test_assistant_websearch`, `test_app_settings_service`, `test_assistant_gateway`). Отдельно opt-in live keyless test (`HUB_RUN_EXA_LIVE_TESTS=1`): **passed**. Он выполняет реальный запрос через HUB proxy к `https://mcp.exa.ai/mcp` без `HUB_ASSISTANT_EXA_API_KEY` и получает фактические результаты `opencode.ai/docs/policies`.
+- Профильный settings Vitest после корректировки: **15/15**. Desktop/AppContainer regression не повторялись, потому что diff не меняет Desktop/shim/GUI; parser профиля принимает additive `search_mode`/`search_authenticated` без strict unknown-field rejection.
 - Профильный Vitest: **58/58** (`AiAgent`, `opencodeFrameBridge`, `SettingsAppSettings`, `SettingsAiBots`). Отдельно `Chat.test.jsx`: три одинаковых падения на `870d845a9` и feature branch; они не изменялись и не скрыты.
 - Desktop Release с `HUB_RUN_OPENCODE_SHIM_TESTS=1`: **2491/2491**. Штатные `websearch`/`webfetch` в AppContainer с управляемым LLM и тестовыми сетевыми ответами. Проверены `once`, `reject`, отмена во время `ask`, новый запрос на redirect и отсутствие quota/authorization side effects без валидного approval; тесты не исключались. Перед финальным прогоном canonical shim runtime был пересобран и снова совпал с manifest. `Hub.AgentTools.Tests`: **74/74**.
 - WebView2 runtime: подфрейм на каноническом изолированном origin шлёт сообщения в `CoreWebView2Frame.WebMessageReceived`, не в верхний `CoreWebView2.WebMessageReceived`. Это отдельная проверка транспортной границы, не live-приёмка с моделью.
@@ -61,7 +62,8 @@
 
 ## Ограничения и открытые риски
 
-- Живой end-to-end поиск с реальным Exa key ещё не выполнялся; без ключа нельзя подтвердить реальные search results, quota exhaustion provider-side и точную стоимость.
+- Keyless/free end-to-end поиск через HUB proxy подтверждён реальным ответом Exa. Authenticated mode с реальным ключом, точная стоимость и `402`/budget exhaustion пока не подтверждены. Во время проверки free mode один раз вернул provider-side rate-limit как MCP `isError` с `_meta.ai.exa/rateLimited` при HTTP 200, а не HTTP 429; mock regression отдельно подтверждает passthrough реального HTTP 429 и bounded `Retry-After`. Поэтому UX/observability обязаны распознавать оба варианта.
+- Допустимость корпоративного использования: Exa Terms прямо допускают использование от имени компании уполномоченным представителем и требуют соблюдать technical documentation/usage limits. Но keyless описан самим провайдером как “trying search and fetch at a free rate limit”; production usage в документации относится к OAuth/API-key. Для production rollout нужно юридическое/комплаенс решение и, вероятно, authenticated режим; keyless остаётся безопасным техническим default для pilot/acceptance, а не SLA-backed corporate plan.
 - Live GUI acceptance с реальной DeepSeek ещё не завершена: технические и нормативные исследования, сравнение устройств, Word/Excel из веб-источников, отмена live-поиска и ошибки провайдера. Управляемые тесты не заменяют этот прогон.
 - Квоты в памяти и действуют на процесс backend или экземпляр Desktop; перезапуск и несколько workers/машин размывают общий лимит. Поэтому `per_user_hourly_limit` является approximate cost control первой фазы, а не глобально authoritative quota. Если quota должна быть жёстким cost control, требуется центральный durable/shared accounting.
 - Audit callback host-side best-effort: сбой audit endpoint не отменяет уже выполненный webfetch, а audit cap 240/hour может быть ниже configured webfetch limit до 500/hour. Это осознанный availability tradeoff первой фазы, а не preflight control. Если требуется compliance-grade audit, следующий этап должен использовать durable local queue или preflight/durable write.

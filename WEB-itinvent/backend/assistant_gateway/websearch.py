@@ -118,8 +118,6 @@ async def assistant_websearch_exa_mcp(request: Request, authorization: str | Non
     if not bool(settings.get("enabled")) or str(settings.get("provider") or "") != "exa":
         raise HTTPException(status_code=403, detail="Assistant web search is disabled")
     key = exa_api_key()
-    if not key:
-        raise HTTPException(status_code=503, detail="Assistant web search provider is not configured")
 
     body = bytearray()
     async for chunk in request.stream():
@@ -140,24 +138,30 @@ async def assistant_websearch_exa_mcp(request: Request, authorization: str | Non
     timeout = httpx.Timeout(timeout_seconds, connect=min(10.0, float(timeout_seconds)))
     status_code = 502
     outcome = "provider_error"
+    upstream_headers = {
+        "content-type": "application/json",
+        "accept": "application/json, text/event-stream",
+        "user-agent": "HUB-IT-Assistant/1.0",
+    }
+    if key:
+        upstream_headers["x-api-key"] = key
     try:
         async with asyncio.timeout(timeout_seconds), _create_client(timeout) as client:
             async with client.stream(
                 "POST",
                 _EXA_MCP_ENDPOINT,
                 content=upstream_body,
-                headers={
-                    "content-type": "application/json",
-                    "accept": "application/json, text/event-stream",
-                    "user-agent": "HUB-IT-Assistant/1.0",
-                    "x-api-key": key,
-                },
+                headers=upstream_headers,
             ) as upstream:
                 status_code = upstream.status_code
                 if status_code != 200:
                     outcome = "provider_rejected"
                     _audit(int(grant.user_id), query, outcome, status_code, enabled=audit_enabled)
-                    return Response(status_code=status_code, content=b"")
+                    headers = {}
+                    retry_after = upstream.headers.get("retry-after")
+                    if retry_after and retry_after.isdigit() and 0 <= int(retry_after) <= 3600:
+                        headers["retry-after"] = retry_after
+                    return Response(status_code=status_code, content=b"", headers=headers)
                 content = bytearray()
                 async for chunk in upstream.aiter_bytes():
                     if len(content) + len(chunk) > max_response_bytes:
