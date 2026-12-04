@@ -835,3 +835,23 @@ unpriced in quality terms.
 - note: CI diff base is feat/oc-opencode-desktop-integration (moving target) —
   findings can shift as the base advances; local reproduction must diff against
   the actual base, not main
+
+
+## V7 P0 trust-chain audit (file-backed streaming)
+Facts established:
+- host DocumentToolService hashes the STAGED document (SHA256 over byte[]) for
+  logical document identity — host-side, unaffected by worker internals
+- the worker never verified document SHA256 — input trust always derived from
+  staged-file ACLs + AppContainer isolation, not in-worker hashing
+- delta of the file-backed change: worker now reopens the input path multiple
+  times (validate stream, png sniff, per-render streams) with FileShare.Read —
+  a TOCTOU window exists if another writer can mutate the staged file mid-run
+- mitigations already in place: staging location ACL-protected (only host+worker
+  write there), size re-check at open, immutable-input semantics of the pipeline
+- residual accepted risk: same-size in-place mutation is undetectable in-worker;
+  requires write access to the protected staging directory. Documented, not
+  silently ignored. Hardening candidate if ever required: host passes an
+  inherited read handle instead of a path.
+Verdict: file-backed streaming does not weaken the effective trust chain —
+document identity is established host-side before worker launch; the byte[]
+snapshot inside the worker was never a verification mechanism.
