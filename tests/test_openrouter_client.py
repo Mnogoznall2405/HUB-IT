@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import sys
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -267,6 +268,55 @@ def test_stream_chat_completion_close_closes_upstream_stream(monkeypatch):
     chunks.close()
 
     assert stream.closed
+
+
+def test_stream_chat_completion_close_releases_a_blocked_upstream_iterator(monkeypatch):
+    from backend.ai_chat.openrouter_client import OpenRouterClient
+
+    class BlockingClosableStream:
+        def __init__(self):
+            self.closed = threading.Event()
+            self.release = threading.Event()
+            self.blocked = threading.Event()
+
+        def __iter__(self):
+            yield SimpleNamespace(id="chunk-1")
+            self.blocked.set()
+            if not self.release.wait(5):
+                raise TimeoutError("test close did not release the blocked stream")
+            yield SimpleNamespace(id="chunk-2")
+
+        def close(self):
+            self.closed.set()
+            self.release.set()
+
+    stream = BlockingClosableStream()
+    fake_client = _FakeClient([stream])
+    client = OpenRouterClient()
+    _patch_build_client(monkeypatch, client, fake_client)
+    chunks = client.stream_chat_completion(
+        messages=[{"role": "user", "content": "Create a file"}],
+        model="openai/gpt-test",
+    )
+    assert next(chunks).id == "chunk-1"
+    consumer_errors = []
+
+    def consume_next():
+        try:
+            next(chunks)
+        except Exception as exc:
+            consumer_errors.append(type(exc).__name__)
+
+    consumer = threading.Thread(target=consume_next)
+    consumer.start()
+    assert stream.blocked.wait(2)
+
+    chunks.close()
+    consumer.join(2)
+
+    assert stream.closed.is_set()
+    assert not consumer.is_alive()
+    assert consumer_errors == ["StopIteration"]
 
 
 def test_stream_chat_completion_rejects_empty_message_list(monkeypatch):

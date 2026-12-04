@@ -488,6 +488,91 @@ async def test_streaming_response_headers_do_not_wait_for_first_model_token(assi
     assert body.endswith(b"data: [DONE]\n\n")
 
 
+async def test_streaming_disconnect_closes_a_blocked_upstream_provider_stream(assistant_runtime, monkeypatch) -> None:
+    """Regression: downstream cancellation must close upstream even while a worker thread is blocked in next()."""
+    closed = threading.Event()
+    release = threading.Event()
+
+    class BlockingCloseableStream:
+        def __iter__(self):
+            yield {
+                "id": "chunk-1",
+                "model": "provider/real-auto",
+                "choices": [{"delta": {"content": "first"}, "finish_reason": None}],
+            }
+            if not release.wait(5):
+                raise TimeoutError("test upstream close did not release the blocked iterator")
+            yield {
+                "id": "chunk-2",
+                "model": "provider/real-auto",
+                "choices": [{"delta": {"content": "late"}, "finish_reason": "stop"}],
+                "usage": {"prompt_tokens": 3, "completion_tokens": 2, "total_tokens": 5},
+            }
+
+        def close(self):
+            closed.set()
+            release.set()
+
+    def stream_chat_completion(**kwargs):
+        return BlockingCloseableStream()
+
+    monkeypatch.setenv("HUB_ASSISTANT_MODEL_AUTO", "provider/real-auto")
+    monkeypatch.setattr(assistant_gateway.openrouter_client, "stream_chat_completion", stream_chat_completion)
+    authorization = _grant_headers(assistant_runtime)["Authorization"]
+    payload = json.dumps(_chat_payload(model="auto")).encode("utf-8")
+    scope = {
+        "type": "http",
+        "asgi": {"version": "3.0", "spec_version": "2.4"},
+        "http_version": "1.1",
+        "method": "POST",
+        "scheme": "http",
+        "path": "/api/v1/assistant/llm/v1/chat/completions",
+        "raw_path": b"/api/v1/assistant/llm/v1/chat/completions",
+        "query_string": b"",
+        "root_path": "",
+        "headers": [
+            (b"host", b"testserver"),
+            (b"authorization", authorization.encode("latin-1")),
+            (b"content-type", b"application/json"),
+            (b"content-length", str(len(payload)).encode("ascii")),
+        ],
+        "client": ("testclient", 50000),
+        "server": ("testserver", 80),
+        "state": {},
+    }
+    request_sent = False
+
+    async def receive():
+        nonlocal request_sent
+        if request_sent:
+            return {"type": "http.request", "body": b"", "more_body": False}
+        request_sent = True
+        return {"type": "http.request", "body": payload, "more_body": False}
+
+    first_body = asyncio.Event()
+    messages = []
+
+    async def send(message):
+        messages.append(message)
+        if message["type"] == "http.response.body" and message.get("body"):
+            first_body.set()
+
+    application = asyncio.create_task(assistant_runtime.app(scope, receive, send))
+    try:
+        await asyncio.wait_for(first_body.wait(), timeout=2.0)
+        application.cancel()
+        try:
+            await application
+        except asyncio.CancelledError:
+            pass
+    finally:
+        release.set()
+        if not application.done():
+            application.cancel()
+
+    assert closed.is_set()
+
+
 def test_non_streaming_completion_returns_json_with_bare_alias(assistant_runtime, monkeypatch) -> None:
     calls: dict[str, object] = {}
 

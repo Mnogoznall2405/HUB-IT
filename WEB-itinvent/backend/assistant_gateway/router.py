@@ -384,7 +384,7 @@ async def assistant_chat_completions(
             session_id=grant.jti,
             reasoning_effort=reasoning_effort,
         )
-        return iter(iter_openai_sse(_tracked_chunks(chunks), model_override=alias))
+        return iter_openai_sse(_tracked_chunks(chunks), model_override=alias), chunks
 
     # ``stream_chat_completion`` already waits for the upstream response headers:
     # provider authentication/status failures raise here before we commit HTTP 200.
@@ -393,7 +393,7 @@ async def assistant_chat_completions(
     # for that whole time makes stock OpenCode treat the request as a header timeout
     # and retry a completion that the provider is already streaming.
     try:
-        events = await run_in_threadpool(_open_stream)
+        events, upstream_chunks = await run_in_threadpool(_open_stream)
     except OpenRouterClientError as exc:
         _audit_llm_call(
             grant=grant,
@@ -405,18 +405,46 @@ async def assistant_chat_completions(
         )
         raise HTTPException(status_code=502, detail="Assistant model provider unavailable") from exc
 
-    def _stream():
+    def _next_event(iterator):
+        try:
+            return next(iterator), True
+        except StopIteration:
+            return b"", False
+
+    async def _stream():
         completed = False
         provider_failed = False
         try:
-            yield from events
-            completed = True
-        except OpenRouterClientError:
-            provider_failed = True
-            yield b'data: {"error":{"message":"Assistant model provider stream failed","type":"provider_error"}}\n\n'
-            yield b'data: [DONE]\n\n'
+            while True:
+                try:
+                    event, has_event = await run_in_threadpool(_next_event, events)
+                except OpenRouterClientError:
+                    provider_failed = True
+                    yield b'data: {"error":{"message":"Assistant model provider stream failed","type":"provider_error"}}\n\n'
+                    yield b'data: [DONE]\n\n'
+                    break
+                if not has_event:
+                    completed = True
+                    break
+                yield event
         finally:
-            events.close()
+            # Cancellation can arrive while a threadpool worker is blocked inside
+            # next(events). Closing that executing generator would raise ValueError
+            # and leave the provider connection open, so close the owned upstream
+            # stream directly; the blocked worker then unwinds through the normal
+            # generator cleanup chain.
+            close_upstream = getattr(upstream_chunks, "close", None)
+            if callable(close_upstream):
+                try:
+                    close_upstream()
+                except Exception as exc:
+                    logger.warning("Assistant provider stream close failed: %s", type(exc).__name__)
+            try:
+                events.close()
+            except ValueError:
+                # The generator is still executing in the worker that direct upstream
+                # close just released. It will finish and run its own cleanup chain.
+                pass
             _audit_llm_call(
                 grant=grant,
                 alias=alias,
