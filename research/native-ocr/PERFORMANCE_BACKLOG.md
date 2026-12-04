@@ -2067,3 +2067,23 @@ both bounded.
 ### Harness-vs-production fidelity verified
 HUB_OCR_MAXSIDE=960 in the research harness matches the worker built-in default exactly
 (maxSideOverride > 0 ? override : 960) — measurements are production-representative.
+
+
+## 2026-12-04 — escalation sparse-gate ADOPTED default-on at 0.9 (validated end-to-end)
+
+Multi-feature refinement of the failed single-feature gate: high-validity triggers are
+the separable waste subclass. Evidence chain: (1) mechanism — ValidityScore near 1.0 means
+base output tokens are all dictionary-valid; escalation cannot improve what is already
+clean, and sparse pages have nothing more to extract (empty-input returns 0.0, so v1.00
+is a genuine all-valid signal, not a degenerate case); (2) sz95 238-page data: accepted
+rescues max validity 0.74, v1.00-class waste all rejected — margin 0.15+ with an empty
+band in 0.75-0.99; (3) ext-corpus regression at 0.9: 145/145 byte-identical — gate never
+fires on clean-layout scans (0/145), zero risk there; (4) direct fire-test sz10 p1/p11/p13:
+gated-validity, byte-identical output, 2-3s vs ~10s ungated — savings 5-8s per sparse page;
+(5) rescue preservation verified on default binary: sz10p16 (v0.47) still escalates and
+accepted. Magnitude on table-heavy documents: 15/136 triggered escalations eliminated
+(11%) — the near-blank/sparse/cover-page class. The fragmented-table waste class
+(v0.58-0.74 rejected) remains open — overlaps accepted range, needs structure-aware
+features. Default: 0.9 active; HUB_OCR_ESCGATE negative disables, positive overrides.
+Caveat: sz95 content repeats a ~52-page document ~4.5x — diversity of the waste sample
+is ~52 unique pages, though trigger counts are independent measurements.

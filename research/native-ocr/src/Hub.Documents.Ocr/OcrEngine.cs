@@ -1304,7 +1304,7 @@ public sealed class LiteOcrEngine : IDisposable
         _diagBaseChars = baseChars;
         _diagBaseCpl = charsPerLine;
         int escRes = int.TryParse(Environment.GetEnvironmentVariable("HUB_OCR_ESCRES"), out var er) && er >= 960 ? er : 1920;
-        double escGate = double.TryParse(Environment.GetEnvironmentVariable("HUB_OCR_ESCGATE"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var eg) ? eg : -1;
+        double escGate = double.TryParse(Environment.GetEnvironmentVariable("HUB_OCR_ESCGATE"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var eg) ? eg : 0.9;
         if (escGate >= 0 && trigger)
         {
             double baseVal = ValidityScore(lines);
