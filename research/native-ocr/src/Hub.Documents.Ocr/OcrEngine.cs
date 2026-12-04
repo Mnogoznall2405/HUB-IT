@@ -353,11 +353,12 @@ public sealed class LiteOcrEngine : IDisposable
         // text; vertical rotations invert the aspect distribution. known blind spot:
         // upside-down (180) text is geometrically identical to correct — separable
         // only by recognition. measurement-only diagnostic, no policy use yet.
+        bool decisionProbes = Environment.GetEnvironmentVariable("HUB_OCR_DECISIONPROBE") == "1";
         void RunProbe(RotateFlipType rot)
         {
             if (!loresp)
             {
-                var lines = RecognizeCorePixels(bgr, width, height, rot, out double score, out double probeSkew, out bool probeDetFail, out bool probeDetEsc);
+                var lines = RecognizeCorePixels(bgr, width, height, rot, out double score, out double probeSkew, out bool probeDetFail, out bool probeDetEsc, decisionProbes);
                 probed.Add((lines, score, DegreesOf(rot), probeSkew, probeDetFail, probeDetEsc));
                 return;
             }
@@ -591,6 +592,25 @@ public sealed class LiteOcrEngine : IDisposable
                     RunProbe(RotateFlipType.Rotate270FlipNone);
                     AcceptBest();
                 }
+            }
+        }
+        // decision-probe fidelity restoration: probe passes skip the escalation
+        // cascade (wrong-orientation fragmentation always triggers it — measured 37-42%
+        // of probing cost is rescue work on garbage). when a probe wins and its output
+        // carries the escalation-trigger evidence, exactly one full-fidelity pass at
+        // the winning rotation restores output quality — identical to what the
+        // escalated probe would have produced. winners without trigger evidence keep
+        // the probe output directly: non-escalated passes are already full fidelity.
+        if (decisionProbes && !loresp && bestDegrees != initialDegrees)
+        {
+            int winChars = LineChars(bestLines);
+            double winCpl = bestLines.Count > 0 ? (double)winChars / bestLines.Count : 0;
+            bool needFull = bestLines.Count == 0 || winCpl < 12 || winChars < 700;
+            if (needFull)
+            {
+                var fullLines = RecognizeCorePixels(bgr, width, height, RotationOf(bestDegrees), out double fs2, out double fskew2, out bool ff2, out bool fe2);
+                bestLines = fullLines; bestScore = fs2; bestDetFail = ff2; bestDetEsc = fe2;
+                transform.SkewDegrees = fskew2;
             }
         }
         if (loresp)
@@ -858,7 +878,7 @@ public sealed class LiteOcrEngine : IDisposable
     // so no GDI clone and no extra copy ever exists. ownership contract matches the
     // bitmap path: srcPooled backs src and is returned in finally downstream.
     private List<OcrLineRecord> RecognizeCorePixels(byte[] bgr0, int w0, int h0, RotateFlipType rotation,
-        out double validity, out double appliedSkew, out bool detectionFailed, out bool detectionEscalated)
+        out double validity, out double appliedSkew, out bool detectionFailed, out bool detectionEscalated, bool decisionOnly = false)
     {
         int outW = rotation == RotateFlipType.Rotate180FlipNone || rotation == RotateFlipType.RotateNoneFlipNone ? w0 : h0;
         int outH = rotation == RotateFlipType.Rotate180FlipNone || rotation == RotateFlipType.RotateNoneFlipNone ? h0 : w0;
@@ -874,20 +894,20 @@ public sealed class LiteOcrEngine : IDisposable
             // orientation probes finish reading it.
             if (bgr0.Length < (int)srcLenLong)
                 throw new InvalidDataException("adopted input plane smaller than width*height*3");
-            return RecognizeCoreExtracted(bgr0, outW, outH, bgr0, out validity, out appliedSkew, out detectionFailed, out detectionEscalated);
+            return RecognizeCoreExtracted(bgr0, outW, outH, bgr0, out validity, out appliedSkew, out detectionFailed, out detectionEscalated, decisionOnly);
         }
         var srcPooled = BytePool.Rent((int)srcLenLong);
         if (rotation == RotateFlipType.Rotate90FlipNone) ImagePreprocessing.RotateBgr90(bgr0, w0, h0, srcPooled);
         else if (rotation == RotateFlipType.Rotate180FlipNone) ImagePreprocessing.RotateBgr180(bgr0, w0, h0, srcPooled);
         else if (rotation == RotateFlipType.Rotate270FlipNone) ImagePreprocessing.RotateBgr270(bgr0, w0, h0, srcPooled);
         else Buffer.BlockCopy(bgr0, 0, srcPooled, 0, w0 * h0 * 3);
-        return RecognizeCoreExtracted(srcPooled, outW, outH, srcPooled, out validity, out appliedSkew, out detectionFailed, out detectionEscalated);
+        return RecognizeCoreExtracted(srcPooled, outW, outH, srcPooled, out validity, out appliedSkew, out detectionFailed, out detectionEscalated, decisionOnly);
     }
 
     // extracted pixel-domain core shared by the GDI-bitmap entry and the direct
     // byte[] pipeline: everything downstream of pixel extraction, verbatim.
     private List<OcrLineRecord> RecognizeCoreExtracted(byte[] srcPix0, int srcW, int srcH, byte[] srcPooled,
-        out double validity, out double appliedSkew, out bool detectionFailed, out bool detectionEscalated)
+        out double validity, out double appliedSkew, out bool detectionFailed, out bool detectionEscalated, bool decisionOnly = false)
     {
         detectionFailed = false;
         detectionEscalated = false;
@@ -1243,7 +1263,7 @@ public sealed class LiteOcrEngine : IDisposable
         _diagBaseRects = rects.Count;
         _diagBaseChars = baseChars;
         _diagBaseCpl = charsPerLine;
-        if (trigger && _maxSide < 1920
+        if (trigger && !decisionOnly && _maxSide < 1920
             && Environment.GetEnvironmentVariable("HUB_OCR_NOESCALATE") != "1")
         {
             var hiRects = DetectAndExtractRects(src, srcW, srcH, 1920);

@@ -1827,3 +1827,26 @@ vertical-axis-suggested pages, which costs probes on every genuine vertical page
 row-sampled decision probes (staged probing): once probe cost drops 3-4x, widening
 180 coverage becomes affordable. THIS is now the primary motivation for the
 staged-probing implementation — it is a correctness enabler, not just a cost item.
+### 2026-12-04 — decision-probe implementation (HUB_OCR_DECISIONPROBE=1, validation gate)
+
+Probe-pass anatomy measured on insurance-band 0120 (HUB_OCR_TIMING): detect-escalation
+2167ms = 37% of page time — the fragmentation cascade fires inside wrong-orientation
+probe passes because wrong-orientation output is always fragmented/low-yield, so the
+rescue work runs on garbage. Row-capping rejected as the lever (recognition wall is
+only 236-268ms/pass parallelized); escalation-skip is the dominant one.
+
+Design implemented: probe passes run decision-only (escalation skipped); when a probe
+wins AND carries trigger evidence (chars-per-line < 12 or < 700 chars), exactly one
+full-fidelity pass at the winning rotation restores output — byte-identical to what
+the escalated probe would have produced. Winners without trigger evidence keep probe
+output directly (non-escalated passes are already full fidelity).
+
+Sample validation (verify_dprobe): 8/8 probe-paying and control pages byte-identical,
+cost ratio 0.847 aggregate — savings concentrated on probe pages (0120 0.59, 0059 0.71,
+0093 0.82, 0129 0.84), non-probing pages neutral. Winner-path validation: rot90/rot270
+synth + 2 u180 corpus pages all recovered with correct orientations; winner outputs
+byte-identical with/without the flag (0064-u180 orient 180, tbl0-r270 orient 270);
+vertical winner cost ratio 0.72.
+
+Adoption gate running: ext-dp full 145-page regression vs ext-nogap reference —
+byte-identity of all non-probe-winning pages + cost. Pending completion next session.
