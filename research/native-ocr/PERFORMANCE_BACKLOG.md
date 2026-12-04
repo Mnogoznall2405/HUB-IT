@@ -2254,3 +2254,59 @@ path's tables were more correct or inflated is UNKNOWN without cell-level ground
 247 cells from 580 one-letter fragments) are meaningless regardless. Direction options:
 (a) geometric analysis of why grouping differs; (b) dpi300 re-render for table
 extraction only on rescued pages; (c) accept — tables on these pages were already marginal.
+
+
+## 2026-12-04 (16) — escalation waste quantified exactly; probe-multiplication anatomy corrected
+
+### Corrected cost anatomy of dense-table pages (tabel p32/p33)
+Initial hypothesis of probe-multiplication was REFUTED by measurement: probing-off
+(PROBETRIGGER=-1) is byte-identical AND time-identical on p2/p16/p33 — probes never
+fire on these pages at all (score-trigger silent, cpl above fragment floor). The
+entire 22s cost of the densest pages is initial-pass + ESCALATION cascade.
+
+### Exact waste quantification (HUB_OCR_NOESCALATE=1 controls)
+- p32 rejected-v0.74: byte-IDENTICAL output, 22.1s -> 11.1s — 11.0s pure waste
+- p33 rejected-v0.61: byte-IDENTICAL output, 22.6s -> 11.5s — 11.1s pure waste
+- p16 accepted-v0.47: output DIFFERS (3535->3477 chars) — escalation is load-bearing
+- p12 accepted-v0.67: output DIFFERS (2909->2849) — load-bearing
+Densest pages pay ~50% of their time to output-neutral rejected cascades. The waste
+is exactly the trigger precision problem: fragmented cpl<12 trigger fires on ALL
+narrow-table pages (their legitimate cpl is 6-10), while genuine rescue-needing
+fragmentation lives at cpl<5.
+
+### Cap-saturation hypothesis refuted before testing
+p28 is cap-saturated (500 lines) AND escalation-accepted (v0.66) — the line cap is
+processor-side, the engine never sees it; escalation benefit comparison is uncapped.
+No predictive value in cap saturation.
+
+### Low-output audit (tabel52): all legitimate
+p1 (27 chars) verified visually + textually: sparse pink cover banner — extraction
+'ТАБЕЛЬ/Мастеров/ВЕСЬ НОЯБРЬ' is exactly correct. p13-class sparse grid pages are
+legitimate. No hidden quality gaps in low-output pages.
+
+
+## 2026-12-04 (17) — rect-ratio negative; escalation-waste prediction comprehensively closed
+
+### Rect-count ratio measurement (kit-v19, baseRects/hiRects now serialized)
+- rejected: p32 0.91, p33 0.94, p11 1.01
+- accepted: p16 1.06, p12 1.00, p17 1.11, p28 1.05, p47 1.00
+Classes interleave at ratio 1.0-1.01 with zero margin; the 0107-class defragmentation
+signature (ratio 0.43) does not generalize — accepted rescues on table pages span
+1.0-1.11. REFUTED as a predictive feature.
+
+### Comprehensive negative-results inventory for escalation-waste prediction
+All measured, all interleaving or identical across accepted/rejected:
+1. base validity (bands overlap 0.58-0.74 — the original refutation)
+2. digit fraction 0.09/0.10, alpha4-line fraction 0.28/0.27, short-line 0.67/0.70,
+   cpl 7.3/6.2 — medians near-identical
+3. geometric rect overlap — accepted 0.82-0.92 vs rejected 0.80-0.90 interleaved
+4. exact rect reproduction ~1% both classes (recognition genuinely differs)
+5. rect-count ratio 0.91-1.01 vs 1.0-1.11 interleaved
+6. cap saturation (refuted by construction — engine never sees the cap)
+The cascade cost is now documented as irreducible at constant quality from any
+pre-recognition signal tried. Magnitude exactly quantified: 11s/page = 50% of cost
+on the densest table pages (p32/p33 byte-identical without escalation). Open
+direction that survives: structure-aware features (row-width variance, column
+alignment periodicity) — genuinely different information class, unexplored.
+Alternative reframe: tighten the fragmented-trigger cpl<12 — but accepted rescues
+exist across cpl 7-10, so breadth is load-bearing too; needs the same separation.
