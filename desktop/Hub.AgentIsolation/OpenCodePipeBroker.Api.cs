@@ -458,7 +458,16 @@ public sealed partial class OpenCodePipeBroker
             throw new ArgumentException(rejection?.Message ?? "The API request is outside the broker policy.", nameof(request));
         }
 
-        return validated!.Request;
+        if (validated!.Kind == OpenCodeValidatedEndpointKind.Prompt)
+        {
+            _uploadProvenance.ValidatePromptFiles(validated.SessionId, validated.Request.Body, _options.IsolatedWorkingDirectory);
+        }
+        else
+        {
+            _uploadProvenance.TrackBrokeredUpload(validated.Request);
+        }
+
+        return validated.Request;
     }
 
     private string? ValidateHeaders(IReadOnlyList<KeyValuePair<string, string>> headers, bool allowDuplicateNames)

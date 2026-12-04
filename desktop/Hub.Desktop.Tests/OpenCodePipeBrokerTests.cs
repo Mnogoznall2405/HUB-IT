@@ -1137,6 +1137,55 @@ public sealed class OpenCodePipeBrokerTests
         Assert.Equal(OpenCodePipeBrokerState.Disposed, broker.State);
     }
 
+    [Fact]
+    public async Task PromptImageFileRequiresBrokeredUploadProvenance()
+    {
+        var workspace = Path.Combine(Path.GetTempPath(), "hub-broker-provenance-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(Path.Combine(workspace, "input"));
+        try
+        {
+            using var duplex = new TestDuplex();
+            var peer = new FakeShimPeer(duplex);
+            var options = new OpenCodePipeBrokerOptions { IsolatedWorkingDirectory = workspace };
+            await using var broker = await StartBrokerAsync(duplex, peer, options: options);
+            var id = "0123456789abcdef0123456789abcdef";
+            var bytes = Enumerable.Range(0, 96).Select(static value => (byte)value).ToArray();
+            var file = Path.Combine(workspace, "input", id + ".png");
+            await File.WriteAllBytesAsync(file, bytes);
+            var uri = new Uri(file).AbsoluteUri;
+            var body = JsonSerializer.SerializeToUtf8Bytes(new
+            {
+                id = "msg_abc123",
+                text = "inspect image",
+                files = new[] { new { uri, mime = "image/png", name = id + ".png" } },
+            });
+            var promptPath = "/api/session/ses_0123456789abcdefABCDEF0123/prompt";
+
+            await Assert.ThrowsAsync<ArgumentException>(async () =>
+                await broker.StartApiRequestAsync(ApiRequest(path: promptPath, body: body)).AsTask());
+
+            var upload = await broker.StartApiRequestAsync(new OpenCodeApiRequestMetadata(
+                "POST",
+                "/api/hub-documents/upload?id=" + id + "&ext=png&last=1",
+                [],
+                bytes)).AsTask();
+            var uploadFrame = await peer.ReadFrameAsync();
+            Assert.Equal(PipeFrameType.Request, uploadFrame.Type);
+            await peer.WriteFrameAsync(PipeFrameType.ResponseStart, upload.StreamId, ApiResponseStartPayload(200));
+            await peer.WriteFrameAsync(PipeFrameType.ResponseData, upload.StreamId, Encoding.UTF8.GetBytes("{\"path\":\"input/" + id + ".png\"}"));
+            await peer.WriteFrameAsync(PipeFrameType.ResponseEnd, upload.StreamId, ReadOnlyMemory<byte>.Empty);
+
+            var prompt = await broker.StartApiRequestAsync(ApiRequest(path: promptPath, body: body)).AsTask();
+            var promptFrame = await peer.ReadFrameAsync();
+            Assert.Equal(PipeFrameType.Request, promptFrame.Type);
+            Assert.Equal(prompt.StreamId, promptFrame.StreamId);
+        }
+        finally
+        {
+            try { Directory.Delete(workspace, recursive: true); } catch (IOException) { }
+        }
+    }
+
     private static OpenCodePipeBroker CreateBroker(
         TestDuplex duplex,
         IOpenCodeEgressPolicy policy,
