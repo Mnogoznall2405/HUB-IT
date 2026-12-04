@@ -642,6 +642,7 @@ if (LiteOcrEngine.RespacerInstance == null && _wordlistsPath.Length > 0 && Direc
                 tables = r.Tables,
                 warnings = r.Warnings,
                 elapsedMs = r.ElapsedMs,
+                timing = r.TimingEntries == null ? null : r.TimingEntries.Select(e => new { stage = e.Stage, ms = e.Ms, cpuMs = e.CpuMs, allocKb = e.AllocKb, ioReadKb = e.IoReadKb, ioWriteKb = e.IoWriteKb, privateMb = e.PrivateMb, gc0 = e.Gc0, gc1 = e.Gc1, gc2 = e.Gc2 }).ToArray(),
                 chars = r.Text.Length,
                 rawText = r.RawText,
                 text = r.Text

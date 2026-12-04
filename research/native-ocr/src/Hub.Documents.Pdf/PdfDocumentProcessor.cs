@@ -110,6 +110,7 @@ public sealed class PdfPageResult
     public double OrientationDegrees { get; set; }
     public double RespacerScore0 { get; set; }
     public double RespacerScoreBest { get; set; }
+    public System.Collections.Generic.List<Hub.Documents.Ocr.StageTiming.Entry>? TimingEntries { get; set; }
         public bool DetectionFailed { get; set; }
         public bool DetectionEscalated { get; set; }
     public double SkewDegrees { get; set; }
@@ -515,6 +516,7 @@ public sealed class PdfDocumentProcessor : IDisposable
             result.OrientationDegrees = transform.OrientationDegrees;
             result.RespacerScore0 = transform.RespacerScore0;
             result.RespacerScoreBest = transform.RespacerScoreBest;
+            result.TimingEntries = transform.TimingEntries;
             result.SkewDegrees = Math.Round(transform.SkewDegrees, 2);
             result.DetectionFailed = transform.DetectionFailed;
             result.DetectionEscalated = transform.DetectionEscalated;

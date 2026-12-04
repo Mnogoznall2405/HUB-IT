@@ -1502,3 +1502,25 @@ Final full ext-veto regression over all 145 pages running as the closing gate.
 Cost note: ext-det pass measured 0.49x baseline total page-ms — but baseline config here
 is probe-heavy (trigger 0.8 legacy full probing on mid-score pages), so the ratio reflects
 probe avoidance, not production default. Do not quote as production speedup.
+### 2026-12-04 — P6 stage timing plumbing fixed; first real profile of pg12 (dense rotated table)
+
+TimingEntries never surfaced in PDF output: PdfDocumentProcessor dropped them when
+copying transform into the page result, and the worker payload never serialized them.
+Fixed plumbing (result.TimingEntries + timing array in pdf jsonl rows).
+
+pg12 profile (probing active, detprobe config, elapsedMs 12787 under regression contention):
+- detect-escalation x3 @ ~2250ms each = 6.8s total (42% of page time) — EACH probe pass
+  re-runs the full detection escalation at high maxside
+- rec-infer sums: 2595 + 1483 + 302ms across passes
+- readpixels x3: 1546ms — PNG decode + pixel extraction repeated per orientation probe
+- detect-base x3: ~1700ms repeated per probe
+
+Structural conclusion: every orientation probe repeats the entire pipeline including
+detection. Rotation of detection rects is a pure coordinate transform — detection once
+per axis (0/90 unique; 180/270 same-axis) with mathematical rect rotation could eliminate
+most repeated detect/escalation cost. Measured opportunity, NOT yet implemented —
+correctness risk: detection is resolution/aspect dependent, rotated-input detection is
+not guaranteed identical to rotated-output detection (the detmeasure wr evidence showed
+counts DO differ by rotation: pg12 ms960 0:141 vs 270:303 rects — though that may reflect
+genuine content-axis anisotropy rather than noise). Needs experimental validation before
+any reuse.
