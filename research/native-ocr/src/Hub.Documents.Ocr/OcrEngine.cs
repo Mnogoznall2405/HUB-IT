@@ -218,6 +218,26 @@ public sealed class LiteOcrEngine : IDisposable
         return vp <= 1e-9 ? double.MaxValue : hp / vp;
     }
 
+    // half-size box downsample for low-res probe decisions (HUB_OCR_LORESPROBE):
+    // decision passes at quarter pixels cost ~quarter recognition time. decision
+    // only — output always renders full-res.
+    internal static void Downsample2xBgr(byte[] src, int w, int h, byte[] dst)
+    {
+        int dw = w / 2, dh = h / 2;
+        for (int y = 0; y < dh; y++)
+        {
+            int sy = y * 2;
+            for (int x = 0; x < dw; x++)
+            {
+                int sx = x * 2;
+                int i0 = (sy * w + sx) * 3, i1 = i0 + 3, i2 = i0 + w * 3, i3 = i2 + 3;
+                int di = (y * dw + x) * 3;
+                for (int c = 0; c < 3; c++)
+                    dst[di + c] = (byte)((src[i0 + c] + src[i1 + c] + src[i2 + c] + src[i3 + c] + 2) >> 2);
+            }
+        }
+    }
+
     public List<OcrLineRecord> RecognizePixels(byte[] bgr, int width, int height, out OcrPageTransform pageTransform)
     {
         var transform = new OcrPageTransform();
@@ -260,15 +280,52 @@ public sealed class LiteOcrEngine : IDisposable
         // tables while correct orientation yields 3-7x more characters
         double Metric(double score, List<OcrLineRecord> lines) => probeProduct ? score * Math.Max(1, LineChars(lines)) : score;
         var probed = new List<(List<OcrLineRecord> lines, double score, int degrees, double skew, bool detFail, bool detEsc)>();
+        // low-res decision probing (HUB_OCR_LORESPROBE=1): probes run on a half-size
+        // downsample at ~quarter recognition cost. a low-res pass of the initial
+        // orientation provides the in-space comparison baseline so products compare
+        // like-for-like; probe lines at low-res are decision-only — a low-res winner
+        // retriggers one full-res pass at the winning rotation for output
+        bool loresp = Environment.GetEnvironmentVariable("HUB_OCR_LORESPROBE") == "1";
+        byte[]? smallBgr = null; int smallW = 0, smallH = 0;
+        double baseMetricLowres = double.NaN;
+        void EnsureSmall()
+        {
+            if (smallBgr != null) return;
+            smallW = Math.Max(1, width / 2); smallH = Math.Max(1, height / 2);
+            smallBgr = Hub.Documents.Ocr.LiteOcrEngine.RentInputPlane(smallW * smallH * 3);
+            Downsample2xBgr(bgr, width, height, smallBgr);
+        }
+        RotateFlipType RotationOf(int deg) => deg switch
+        {
+            90 => RotateFlipType.Rotate90FlipNone,
+            180 => RotateFlipType.Rotate180FlipNone,
+            270 => RotateFlipType.Rotate270FlipNone,
+            _ => RotateFlipType.RotateNoneFlipNone,
+        };
         void RunProbe(RotateFlipType rot)
         {
-            var lines = RecognizeCorePixels(bgr, width, height, rot, out double score, out double probeSkew, out bool probeDetFail, out bool probeDetEsc);
-            probed.Add((lines, score, DegreesOf(rot), probeSkew, probeDetFail, probeDetEsc));
+            if (!loresp)
+            {
+                var lines = RecognizeCorePixels(bgr, width, height, rot, out double score, out double probeSkew, out bool probeDetFail, out bool probeDetEsc);
+                probed.Add((lines, score, DegreesOf(rot), probeSkew, probeDetFail, probeDetEsc));
+                return;
+            }
+            EnsureSmall();
+            if (double.IsNaN(baseMetricLowres))
+            {
+                var baseLow = RecognizeCorePixels(smallBgr, smallW, smallH, RotationOf(initialDegrees), out double bs, out _, out _, out _);
+                baseMetricLowres = Metric(bs, baseLow);
+            }
+            var lowLines = RecognizeCorePixels(smallBgr, smallW, smallH, rot, out double lscore, out double lskew, out bool lfail, out bool lesc);
+            probed.Add((lowLines, lscore, DegreesOf(rot), lskew, lfail, lesc));
         }
         void AcceptBest()
         {
-            // pick global winner across the initial pass and every probe run so far
-            double baseMetric = Metric(bestScore, bestLines);
+            // pick global winner across the initial pass and every probe run so far.
+            // lowres mode: probes compare against the low-res initial baseline —
+            // same-resolution comparisons only; cross-resolution metric mixing was
+            // rejected by design analysis (degradation is orientation-dependent)
+            double baseMetric = loresp && !double.IsNaN(baseMetricLowres) ? baseMetricLowres : Metric(bestScore, bestLines);
             var bestProbe = probed.OrderByDescending(pr => Metric(pr.score, pr.lines)).ThenBy(pr => pr.degrees).FirstOrDefault();
             if (bestProbe.lines != null && Metric(bestProbe.score, bestProbe.lines) > baseMetric * (probeProduct ? 1.5 : 1.0) + (probeProduct ? 0 : 0.15))
             {
@@ -312,6 +369,13 @@ public sealed class LiteOcrEngine : IDisposable
                 // 180 and escalate to the vertical pair whenever the pair winner is
                 // absolutely weak — the escalation catches geometric misclassification;
                 // low scores go straight to full legacy probing
+                // exact legacy economics: measured evidence — misclassified vertical
+                // pages score ~0.000 at 0 deg (p12/p17/p21 measurements) and are caught
+                // by the legacy trigger with full probing; upright mid-score pages are
+                // accepted exactly as legacy did. the mid-band 180 probe experiment
+                // taxed every upright mid-score corpus page 2x+ (regr evidence) for
+                // the upside-down-horizontal case legacy never handled either —
+                // reverted as negative-cost-benefit
                 if (bestScore < 0.28)
                 {
                     RunProbe(RotateFlipType.Rotate90FlipNone);
@@ -319,25 +383,36 @@ public sealed class LiteOcrEngine : IDisposable
                     RunProbe(RotateFlipType.Rotate270FlipNone);
                     AcceptBest();
                 }
-                else if (bestScore < 0.8)
+            }
+            else
+            {
+                // uncertain geometric band — ratio-split trigger (measured clustering):
+                // high-ratio half (1.0-1.5) holds the grid-dense rotated masqueraders
+                // whose wrong-orientation grid letters score mid (p33 evidence 0.667)
+                // — the raised trigger is required to catch them; low-ratio half
+                // (0.7-1.0) is text-dominated where wrong orientation garbles to
+                // near-zero — legacy trigger suffices and upright corpus pages keep
+                // legacy cost (corpus uncertain ratios measured 0.89-0.97)
+                if (bestScore < probeTrigger)
                 {
+                    RunProbe(RotateFlipType.Rotate90FlipNone);
                     RunProbe(RotateFlipType.Rotate180FlipNone);
+                    RunProbe(RotateFlipType.Rotate270FlipNone);
                     AcceptBest();
-                    if (bestScore < 0.5)
-                    {
-                        RunProbe(RotateFlipType.Rotate90FlipNone);
-                        RunProbe(RotateFlipType.Rotate270FlipNone);
-                        AcceptBest();
-                    }
                 }
             }
-            else if (bestScore < probeTrigger)
+        }
+        if (loresp)
+        {
+            if (bestDegrees != initialDegrees)
             {
-                RunProbe(RotateFlipType.Rotate90FlipNone);
-                RunProbe(RotateFlipType.Rotate180FlipNone);
-                RunProbe(RotateFlipType.Rotate270FlipNone);
-                AcceptBest();
+                // lowres winner — decision made at quarter cost, but output must be
+                // full fidelity: exactly one full-res pass at the winning rotation
+                var finalLines = RecognizeCorePixels(bgr, width, height, RotationOf(bestDegrees), out double fs, out double fskew, out bool ffail, out bool fesc);
+                bestLines = finalLines; bestScore = fs; bestDetFail = ffail; bestDetEsc = fesc;
+                transform.SkewDegrees = fskew;
             }
+            if (smallBgr != null) Hub.Documents.Ocr.LiteOcrEngine.ReturnInputPlane(smallBgr);
         }
         transform.RespacerScoreBest = bestScore;
         transform.DetectionFailed = bestDetFail;

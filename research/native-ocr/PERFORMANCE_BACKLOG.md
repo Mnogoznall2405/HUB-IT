@@ -2,6 +2,140 @@
 
 Evidence-based backlog. Every entry: hypothesis → evidence → change → verdict. Negative results preserved.
 
+## 2026-12-04 (7) — multipage probing degradation: accumulation hypothesis
+
+BISECTION COMPLETE so far (all with verified correct env):
+- single-page pg12: 8/8 deterministic correct (270/2851), parallel and serial
+- 3-page extract (pg11-13): pg12 correct (270/2851) — small multipage fine
+- full-52 harness: pg12 orient=0 len=269 scoreBest=0.0000 — PROBING DEAD
+CONCLUSION: probing degrades only in long-document processing — accumulation
+over many pages (pool state/memory pressure/resource degradation), not small
+multipage context, not binary, not config. next bisection step (queued):
+extract series of increasing length (10/20/30 pages ending at pg12) to find
+the degradation onset, then instrument probe-pass diagnostics in that window.
+the scoreBest=0.0000 signature means no probe pass improved at all — correct
+-rotation recognition appears to collapse entirely in the degraded state.
+
+
+## 2026-12-04 (6) — nondeterminism PARTIALLY REFUTED: config confound + correction
+
+CRITICAL CORRECTION to entry (5): the manual replication tests were confounded —
+PowerShell env vars do not propagate between separate shell invocations, so the
+replication runs executed WITHOUT HUB_OCR_GEOPROBE/PROBETRIGGER/PROBEPRODUCT —
+they measured LEGACY probing behavior (raw-score comparison where grid-garbage
+1.0 beats correct 0.67), NOT nondeterminism. the controlled statistical test
+with correct env (nondet_test.py): 8/8 runs deterministic correct (pg12 -> 270,
+len 2851, both parallel default and HUB_OCR_ROWPAR=1 serial). run-to-run
+nondeterminism NOT confirmed on single-page input.
+
+SURVIVING ANOMALY: the full-52 harness run (verified correct env via subprocess
+overrides) produced pg12 orient=0 len=269 scoreBest=0.0000 — probing dead in
+the multipage context while single-page probing works deterministically.
+the origdoc-isolated tests were config-confounded and count for nothing.
+bisection in flight: 3-page extract with correct env decides whether small
+multipage context suffices to break probing or accumulation over many pages
+is required.
+
+IMPLICATION FOR P2: the alternating64 8ch/64pp divergence can no longer be
+attributed to proven nondeterminism; the pdfium session question reopens but
+with a multipage-context contamination suspect in the engine itself.
+
+
+## 2026-12-04 (5) — CRITICAL: true run-to-run nondeterminism confirmed in OCR pipeline
+
+DECISIVE MEASUREMENT (pg12 of tabel, correct orientation 270 verified visually):
+- identical command + identical document + identical binary across runs produces
+  DIFFERENT orientation outcomes: first run orient=270 len=2851 correct,
+  replication orient=180 len=304 wrong. origdoc isolated replicated wrong
+  deterministically twice; extraction-single correct once then wrong on
+  replication. TRUE nondeterminism — not context structure.
+- binary-independent: reference (beb11cdef) and working-tree binaries both
+  affected; the loresp/geoH edits are exonerated.
+- UNIFYING HYPOTHESIS: this is the most plausible root cause of the P2
+  alternating64 8ch/64pp divergence — the pdfium session-reuse theory is
+  weakened (divergence appeared WITHOUT directrender in these runs; the
+  render chain was not even involved in probe-time nondeterminism).
+- mechanism candidates, unranked: (a) parallel recognition rows racing on
+  pooled buffers; (b) uninitialized reads of pooled arrays whose content
+  depends on heap layout; (c) .NET per-process string-hash randomization
+  affecting unordered Dictionary/HashSet iteration feeding output.
+- IMPACT: orientation probing decisions amplify marginal recognition
+  differences — wrong-orientation garbage occasionally outscores correct
+  recognition when the correct pass partially collapses. all validation
+  conclusions involving probing need re-examination after the root fix.
+- priority: highest — correctness of every downstream measurement depends.
+
+
+## 2026-12-04 (4) — lowres probing NEGATIVE RESULT (decisive)
+
+1. LOWRES RECOGNITION PROBING DESTROYS DECISION QUALITY — measured on tabel52:
+   pg3/5/6/9/12 all regressed to wrong orientation (correct 270 -> wrong 0,
+   e.g. pg12 2851 -> 269 chars). mechanism: the correct-orientation product
+   advantage is RESOLUTION-DEPENDENT — small text in correct orientation
+   degrades heavily at half resolution while wrong-orientation garbage is
+   equally garbage at any resolution, collapsing the margin comparison.
+   partial cost saving measured before killing (probes cost ~43% of full,
+   not 25% — maxside normalization rescales detection input regardless,
+   recognition rows normalize by line height regardless of source resolution).
+   flag HUB_OCR_LORESPROBE left in code but harness-off, documented dead.
+2. COST IMPASSE MAP (all measured): full probing correct but 2.24x corpus;
+   ratio-split 1.04x corpus but 7-page tabel regression; lowres probes 1.64x
+   corpus but decision quality collapse; parallel probing memory spikes (713MB
+   prior negative). the only untried cheap variant: detection-only orientation
+   evidence (box aspect statistics without recognition) — implementation-heavy,
+   signal quality unvalidated. everything else closed with evidence.
+3. STANDING VALIDATED STATE: geo4 behavior (uniform raised trigger in uncertain
+   band, geoV sibling pair, geoH legacy economics, no escalation away from geoV)
+   — correct on all measured tabel pages except sparse p13-class residual;
+   corpus cost 2.24x behind flags — production default unchanged (legacy).
+
+
+## 2026-12-04 (3) — ratio-split NEGATIVE RESULT + lowres probes implementation
+
+1. RATIO-SPLIT REGRESSION EVIDENCE (full 52-page measurement): sparse rotated
+   tables produce wrong-orientation score0 of 0.333-0.667 (p5 0.667, p6 0.429,
+   p18/p20 0.5, p23/p50 0.333, p45 0.667) — exactly overlapping the upright
+   corpus mid band 0.569-0.793. grid letters (V/K/P) read as valid Russian
+   abbreviations regardless of grid density. NO score threshold separates
+   orientations — quantitative closure of the threshold-search line. the
+   ratio-content correlation theory (grid-dense high ratio, text-dense low)
+   does NOT hold for sparse grids — 7 pages regressed, reverted.
+2. PARALLEL PROBING: already-rejected negative result reconfirmed in code
+   comments (713MB spikes vs 290MB floor — memory multiplication). not
+   revisited.
+3. LOWRES DECISION PROBING implemented behind HUB_OCR_LORESPROBE=1: probes
+   run on half-size downsample (~quarter cost), in-space comparison via a
+   low-res baseline pass at initial orientation, full-res output always —
+   initial winner reuses the initial pass, rotated winner pays exactly one
+   full-res final pass. validation in flight: corpus cost target <=1.3x
+   with uniform raised trigger, tabel52 correctness must hold.
+
+
+## 2026-12-04 (2) — P0 ratio-split breakthrough: legacy-cost probing validated on corpus
+
+Decisive measurements resolving the cost wall of orientation probing:
+
+1. SCORE0 DISTRIBUTION (tabel52 product-policy baseline): wrong-orientation
+   initial passes on rotated text-dominated pages score ~0.000; rotated
+   GRID-dominated pages score mid (p33: 0.667 — grid letters read as valid
+   abbreviations); upright pages score 0.569-1.000. Overlap exists ONLY in
+   the grid-mid band — no pure score threshold separates.
+2. RATIO-CONTENT CORRELATION: grid-dominated rotated pages cluster at
+   geometric ratio > 1.0 (p3 1.03, p12 1.30, p33 1.34, p31 1.41); upright
+   uncertain corpus pages cluster < 1.0 (0.89-0.97). Mechanism: grid-dominance
+   both raises the projection ratio toward horizontal-masquerade AND produces
+   the false-word effect. Text-dominated rotated pages garble to ~0 at wrong
+   orientation — legacy trigger catches them unaided.
+3. RATIO-SPLIT POLICY: uncertain band splits at ratio 1.0 — high half uses
+   the raised trigger (0.8), low half legacy (0.28); geoH reverted to exact
+   legacy economics (the mid-band 180 probe taxed every upright mid-score
+   corpus page 2x+ — measured negative cost-benefit, reverted).
+4. CORPUS REGRESSION VERDICT: 8/8 byte-identical at cost ratio **1.04**
+   (was 2.24 with uniform raised trigger, 2.39 in the first geo iteration).
+   Probing is now effectively free on normal documents.
+5. tabel52 correctness validation in flight at recording time.
+
+
 ## 2026-12-04 — P0 orientation acceleration: geometric-guided probing (measured arc)
 
 Hypothesis arc with measurements on the production tabel (52pp mixed-orientation
