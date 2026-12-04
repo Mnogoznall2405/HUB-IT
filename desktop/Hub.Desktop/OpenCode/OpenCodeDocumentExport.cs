@@ -11,6 +11,7 @@ using System.Xml;
 using Hub.AgentIsolation;
 using Hub.Desktop.Diagnostics;
 using Hub.Desktop.Downloads;
+using Hub.Shared.DocumentValidation;
 
 namespace Hub.Desktop.OpenCode;
 
@@ -354,7 +355,7 @@ internal sealed class OpenCodeDocumentExport(
         if (size != result.Size || Convert.ToHexString(digest.GetHashAndReset()) != result.Sha256)
             return false;
         destination.Position = 0;
-        if (!OpenCodePassiveArtifactValidation.IsPassiveArtifact(destination, Path.GetExtension(result.Name)))
+        if (!OpenCodePassiveArtifactValidation.IsPassiveArtifact(destination, Path.GetExtension(result.Name).ToLowerInvariant()))
             return false;
         destination.Flush(flushToDisk: true);
         return true;

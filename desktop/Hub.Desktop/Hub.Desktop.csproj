@@ -43,6 +43,7 @@
 
   <ItemGroup>
     <Compile Include="..\Shared\BoundedPdfFilterProvider.cs" Link="OpenCode\BoundedPdfFilterProvider.cs" />
+    <Compile Include="..\Shared\OpenCodePassiveArtifactValidation.cs" Link="OpenCode\OpenCodePassiveArtifactValidation.cs" />
   </ItemGroup>
 
   <ItemGroup>

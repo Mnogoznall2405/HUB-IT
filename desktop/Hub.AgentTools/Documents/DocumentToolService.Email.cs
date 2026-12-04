@@ -1,6 +1,7 @@
 using System.Text;
 using System.Text.RegularExpressions;
 using Hub.AgentTools.Workspace;
+using Hub.Shared.DocumentValidation;
 using MimeKit;
 
 namespace Hub.AgentTools.Documents;
@@ -363,6 +364,12 @@ public sealed partial class DocumentToolService
         if (errors.Count != 0)
         {
             throw new DocumentToolException("EML Office attachment failed structural validation.");
+        }
+
+        memory.Position = 0;
+        if (!OpenCodePassiveArtifactValidation.IsPassiveArtifact(memory, extension))
+        {
+            throw new DocumentToolException("EML Office attachment contains active or external content outside the passive safe subset.");
         }
     }
 

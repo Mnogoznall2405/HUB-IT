@@ -420,6 +420,18 @@ public sealed partial class DocumentToolService
                         break;
                 }
             }
+
+            if (deep && payload.Extension is ".docx" or ".xlsx" or ".pptx" or ".pdf" or ".eml" or ".txt" or ".csv" or ".tsv")
+            {
+                using var passiveStream = payload.OpenBytes();
+                if (!OpenCodePassiveArtifactValidation.IsPassiveArtifact(passiveStream, payload.Extension))
+                {
+                    errors.Add(new ArtifactValidationError(
+                        "passive_content_rejected",
+                        payload.RelativePath,
+                        "Document contains active, embedded, external or otherwise non-passive content outside the exportable safe subset."));
+                }
+            }
         }
         catch (DocumentToolException exception)
         {

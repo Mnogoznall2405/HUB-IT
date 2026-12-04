@@ -42,7 +42,7 @@ public sealed class HubDocumentTools
         return _service.ExtractTablesAsync(path, sheet, maxRows, cancellationToken);
     }
 
-    [McpServerTool(Name = "validate_artifact", ReadOnly = true, OpenWorld = false, UseStructuredContent = true), Description("Validate a staged DOCX/XLSX artifact, or check the encoding and contents of a supported text file without interpreting its syntax. PDF input is limited to bounded text-layer extraction; scans report needs_ocr.")]
+    [McpServerTool(Name = "validate_artifact", ReadOnly = true, OpenWorld = false, UseStructuredContent = true), Description("Validate a staged document artifact against structural parsing and the bounded passive export subset. Supported final artifacts are DOCX, XLSX, PPTX, PDF, EML, TXT, CSV and TSV; other supported text files are checked as literal text without interpreting syntax.")]
     public Task<ValidateArtifactResult> ValidateArtifact(
         [Description("Workspace-relative document path.")] string path,
         [Description("When true, parse the document structure; otherwise verify only the container signature.")] bool deep = true,

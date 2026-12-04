@@ -109,6 +109,24 @@ public sealed class OpenCodeDocumentExportTests
     }
 
     [Fact]
+    public async Task CopyVerifiedAcceptsUppercaseArtifactExtensionUsingSamePassivePolicy()
+    {
+        var bytes = CreateDocx(externalRelationship: false);
+        var fixture = Directory.CreateTempSubdirectory("hub-export-case-");
+        try
+        {
+            var path = Path.Combine(fixture.FullName, "copy.docx");
+            await using var destination = new FileStream(path, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None);
+            var result = ResultFor(bytes, "REPORT.DOCX");
+            Assert.True(await OpenCodeDocumentExport.CopyVerifiedAsync(Response(bytes), result, destination, default));
+        }
+        finally
+        {
+            fixture.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
     public async Task CopyVerifiedRejectsExternalRelationshipEvenWhenHashMatches()
     {
         var bytes = CreateDocx(externalRelationship: true);
@@ -316,6 +334,40 @@ public sealed class OpenCodeDocumentExportTests
         }
     }
 
+    [Fact]
+    public async Task CopyVerifiedAcceptsPassiveDocxContainingPngLogo()
+    {
+        var bytes = CreateDocxWithPng();
+        var fixture = Directory.CreateTempSubdirectory("hub-export-png-");
+        try
+        {
+            var path = Path.Combine(fixture.FullName, "copy.docx");
+            await using var destination = new FileStream(path, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None);
+            Assert.True(await OpenCodeDocumentExport.CopyVerifiedAsync(Response(bytes), ResultFor(bytes, "logo.docx"), destination, default));
+        }
+        finally
+        {
+            fixture.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task CopyVerifiedAcceptsUppercasePassiveTextAttachmentExtensionInEml()
+    {
+        var bytes = CreateEmlWithUppercaseTextAttachment();
+        var fixture = Directory.CreateTempSubdirectory("hub-export-eml-case-");
+        try
+        {
+            var path = Path.Combine(fixture.FullName, "copy.eml");
+            await using var destination = new FileStream(path, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None);
+            Assert.True(await OpenCodeDocumentExport.CopyVerifiedAsync(Response(bytes), ResultFor(bytes, "letter.eml"), destination, default));
+        }
+        finally
+        {
+            fixture.Delete(recursive: true);
+        }
+    }
+
     private static OpenCodeDocumentResult ResultFor(byte[] bytes, string name) =>
         new("msg_test", "tool_test", name, bytes.Length, Convert.ToHexString(SHA256.HashData(bytes)));
 
@@ -427,6 +479,42 @@ public sealed class OpenCodeDocumentExportTests
             .Append(xrefOffset).Append("\n%%EOF\n");
         return Encoding.ASCII.GetBytes(builder.ToString());
     }
+
+    private static byte[] CreateDocxWithPng()
+    {
+        using var output = new MemoryStream();
+        using (var archive = new ZipArchive(output, ZipArchiveMode.Create, leaveOpen: true))
+        {
+            Write(archive, "[Content_Types].xml",
+                "<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"xml\" ContentType=\"application/xml\"/><Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/><Default Extension=\"png\" ContentType=\"image/png\"/></Types>");
+            Write(archive, "_rels/.rels",
+                "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument\" Target=\"word/document.xml\"/></Relationships>");
+            Write(archive, "word/document.xml",
+                "<w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"><w:body><w:p><w:r><w:t>logo document</w:t></w:r></w:p></w:body></w:document>");
+            var entry = archive.CreateEntry("word/media/image1.png");
+            using var stream = entry.Open();
+            var png = Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==");
+            stream.Write(png);
+        }
+
+        return output.ToArray();
+    }
+
+    private static byte[] CreateEmlWithUppercaseTextAttachment() => Encoding.UTF8.GetBytes(
+        "From: sender@example.test\r\n"
+        + "To: recipient@example.test\r\n"
+        + "Subject: Passive attachment\r\n"
+        + "MIME-Version: 1.0\r\n"
+        + "Content-Type: multipart/mixed; boundary=\"hub-boundary\"\r\n\r\n"
+        + "--hub-boundary\r\n"
+        + "Content-Type: text/plain; charset=utf-8\r\n\r\n"
+        + "Passive body\r\n"
+        + "--hub-boundary\r\n"
+        + "Content-Type: text/plain; name=\"note.TXT\"\r\n"
+        + "Content-Disposition: attachment; filename=\"note.TXT\"\r\n"
+        + "Content-Transfer-Encoding: 7bit\r\n\r\n"
+        + "passive attachment\r\n"
+        + "--hub-boundary--\r\n");
 
     private static byte[] CreateEml(string html) => Encoding.UTF8.GetBytes(
         "From: sender@example.test\r\n"

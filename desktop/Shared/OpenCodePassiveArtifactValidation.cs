@@ -4,13 +4,12 @@ using System.IO.Compression;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Xml;
-using Hub.Shared.DocumentValidation;
 using MimeKit;
 using UglyToad.PdfPig;
 using UglyToad.PdfPig.Core;
 using UglyToad.PdfPig.Tokens;
 
-namespace Hub.Desktop.OpenCode;
+namespace Hub.Shared.DocumentValidation;
 
 /// <summary>
 /// Independent bounded passive-content checks for documents crossing from the sandboxed
@@ -247,9 +246,17 @@ internal static class OpenCodePassiveArtifactValidation
                 return false;
             using var imageStream = entry.Open();
             Span<byte> magic = stackalloc byte[8];
-            var read = imageStream.Read(magic);
+            var read = 0;
+            while (read < magic.Length)
+            {
+                var chunk = imageStream.Read(magic[read..]);
+                if (chunk <= 0)
+                    break;
+                read += chunk;
+            }
+
             return contentType == "image/png"
-                ? read >= 8 && magic[..8].SequenceEqual("\x89PNG\r\n\x1a\n"u8)
+                ? read >= 8 && magic[..8].SequenceEqual(new byte[] { 0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a })
                 : read >= 3 && magic[0] == 0xff && magic[1] == 0xd8 && magic[2] == 0xff;
         }
 
@@ -534,7 +541,7 @@ internal static class OpenCodePassiveArtifactValidation
 
     private static bool ValidateMimeAttachment(MimePart part, MimeScanState state)
     {
-        var extension = Path.GetExtension(part.FileName ?? string.Empty);
+        var extension = Path.GetExtension(part.FileName ?? string.Empty).ToLowerInvariant();
         if (extension is not (".docx" or ".xlsx" or ".pptx" or ".pdf" or ".txt" or ".csv" or ".tsv"))
             return false;
 

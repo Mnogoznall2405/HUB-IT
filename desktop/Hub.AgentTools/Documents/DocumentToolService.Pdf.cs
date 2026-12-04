@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text;
 using Hub.AgentTools.Workspace;
+using Hub.Shared.DocumentValidation;
 using PdfSharp.Drawing;
 using PdfSharp.Pdf;
 using PdfSharp.Fonts;
@@ -257,6 +258,12 @@ public sealed partial class DocumentToolService
 
     private static void AssertPassivePdf(byte[] bytes)
     {
+        using var passiveStream = new MemoryStream(bytes, writable: false);
+        if (!OpenCodePassiveArtifactValidation.IsPassiveArtifact(passiveStream, ".pdf"))
+        {
+            throw new DocumentToolException("PDF active or embedded content is not allowed for local editing.");
+        }
+
         using var stream = new MemoryStream(bytes, writable: false);
         using var document = OpenPdf(stream, out _);
         if (document.IsEncrypted)
