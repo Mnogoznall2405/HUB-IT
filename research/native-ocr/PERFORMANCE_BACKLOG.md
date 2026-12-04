@@ -1982,3 +1982,20 @@ machines (comma decimal separator) — env knobs no-op without any error. ESCGAT
 this; PROBETRIGGER/GEOFLOOR were already invariant. Rule for this codebase: ALL env
 knob parsing must use InvariantCulture. Any past experiment that relied on a
 non-invariant double knob on this machine may have measured nothing.
+
+
+### sz95 ROOT CAUSE SOLVED — silent 7MB output budget, not memory
+sz95.pdf actually has 238 pages. Full single-process run: 112/238 pages in 817s, rc=5
+("partial results"), memory bounded (329MB private at page 101+ — no leak, no
+degradation head-to-tail). The truncation mechanism: CooperativeOutputBudget
+hardcoded at DefaultOutputBudgetBytes = 7MB in the worker — when cumulative output
+exceeds it, remaining pages are silently skipped and the document is marked partial.
+126 of 238 pages dropped. User-facing impact: large documents lose half their content
+with only an exit code distinguishing the outcome — whether the integration surfaces
+rc=5 to users is an owner-coordination question for PR #118. The 600s-timeout
+truncated-JSON observation is independently explained by per-page append writes
+(kill mid-write). The initial 0-pages-in-10s failure does not reproduce under normal
+memory conditions. Research-harness implication: scale measurements above ~100 pages
+of output silently cap out — all future scaling work needs the budget raised or
+the partial-contract handled. No env override exists for the budget — candidate fix:
+HUB_OCR_OUTBUDGET knob + integration-contract review.
