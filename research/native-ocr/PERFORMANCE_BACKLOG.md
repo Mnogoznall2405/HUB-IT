@@ -2,6 +2,42 @@
 
 Evidence-based backlog. Every entry: hypothesis → evidence → change → verdict. Negative results preserved.
 
+## 2026-12-04 (11) — geo52 validation REPLICATED + render determinism evidence
+
+independent replication: hashhunt run-a (concurrent, memory-pressured)
+reproduces the validated geo52 result EXACTLY — 50/52 identical, same two
+fixes (p4 178->1283, p27 72->1203), zero regressions. the geo policy
+validation is now twice-replicated and robust.
+render determinism: all 52 page png renders byte-identical (sha256) across
+two concurrent full-52 workers — the PDFium/png render path is NOT the
+nondeterminism source under these conditions. combined with zeroed managed
+pools, suspicion concentrates on onnxruntime parallel fp reduction ordering
+in the multi-threaded detection session (recognition sessions are already
+single-threaded). threads=1 determinism test in flight (fpdet_test.py).
+
+
+## 2026-12-04 (10) — detection-axis probing: strong separability measured, policy implemented
+
+P0 variant 'use text detection results without full recognition' — MEASURED:
+metric wr = rect-count x wide-area-fraction of detection boxes per rotation.
+- upright corpus (0001/0005/0118/0125): wrong-axis detection COLLAPSES —
+  wr 0-8 vs correct-axis 45-56 (separation up to infinite, worst 6.8x)
+- rotated tabel pages: correct axis stronger 1.4-2.7x (grid interference
+  keeps wrong-axis nonzero, unlike clean corpus)
+- known blind spot BY DESIGN: 180 upside-down is geometrically identical —
+  but upside-down real text garbles recognition to low scores, so mid/high
+  scores + axis-horizontal is safe to accept; low scores still probe 180
+- sparse floor: wr < 5 both axes -> unreliable signal -> full legacy probing
+POLICY (HUB_OCR_DETPROBE=1, default-off): axis measured at 0/90 (wr90/wr0);
+horizontal-confirmed mid-score accepts with ZERO recognition probing;
+vertical-confirmed probes only the 90/270 pair; ambiguous/sparse -> legacy.
+CORPUS REGRESSION v1: 8/8 identical quality, cost 1.41x vs baseline (down
+from 2.24x full-probing) — remaining overhead is the axis measurement
+itself; initial-pass detection reuse implemented to halve it (v2 in test).
+the win vs production-legacy is correctness: masquerading rotated tables are
+caught at low cost instead of being missed entirely at trigger 0.28.
+
+
 ## 2026-12-04 (9) — geo probing COMPLETE 52/52 validation PASSED
 
 first complete non-truncated full-table validation of the committed geo policy

@@ -302,6 +302,12 @@ public sealed class LiteOcrEngine : IDisposable
             270 => RotateFlipType.Rotate270FlipNone,
             _ => RotateFlipType.RotateNoneFlipNone,
         };
+        // detection-only orientation measurement (HUB_OCR_DETPROBE=1): rotate a pooled
+        // copy, run detection WITHOUT recognition, report wide-box statistics — the
+        // candidate cheap probe signal. wide aspect boxes dominate correct horizontal
+        // text; vertical rotations invert the aspect distribution. known blind spot:
+        // upside-down (180) text is geometrically identical to correct — separable
+        // only by recognition. measurement-only diagnostic, no policy use yet.
         void RunProbe(RotateFlipType rot)
         {
             if (!loresp)
@@ -336,6 +342,70 @@ public sealed class LiteOcrEngine : IDisposable
                 bool swapped = bestProbe.degrees == 90 || bestProbe.degrees == 270;
                 transform.WidthPx = swapped ? height : width;
                 transform.HeightPx = swapped ? width : height;
+            }
+        }
+        // detection-axis measurement: weighted rects (count x wide-area fraction) at one
+        // rotation. measured separability (detmeasure evidence): upright corpus wrong-axis
+        // wr collapses to 0-8 vs correct 45-56; rotated tables correct-axis stronger 1.4-2.7x.
+        double DetAxisMetric(RotateFlipType rot, out int rectCount)
+        {
+            int outW = rot == RotateFlipType.Rotate180FlipNone || rot == RotateFlipType.RotateNoneFlipNone ? width : height;
+            int outH = rot == RotateFlipType.Rotate180FlipNone || rot == RotateFlipType.RotateNoneFlipNone ? height : width;
+            var plane = Hub.Documents.Ocr.LiteOcrEngine.RentInputPlane(outW * outH * 3);
+            try
+            {
+                if (rot == RotateFlipType.Rotate90FlipNone) ImagePreprocessing.RotateBgr90(bgr, width, height, plane);
+                else if (rot == RotateFlipType.Rotate180FlipNone) ImagePreprocessing.RotateBgr180(bgr, width, height, plane);
+                else if (rot == RotateFlipType.Rotate270FlipNone) ImagePreprocessing.RotateBgr270(bgr, width, height, plane);
+                else Buffer.BlockCopy(bgr, 0, plane, 0, width * height * 3);
+                var dr = DetectAndExtractRects(plane, outW, outH, _maxSide);
+                int wide = 0; double wideArea = 0, totArea = 0;
+                foreach (var r in dr)
+                {
+                    double a = (double)r.w * r.h; totArea += a;
+                    if (r.w / Math.Max(1f, r.h) > 2.0) { wide++; wideArea += a; }
+                }
+                rectCount = dr.Count;
+                double afrac = totArea > 0 ? wideArea / totArea : 0;
+                return dr.Count * afrac;
+            }
+            finally { Hub.Documents.Ocr.LiteOcrEngine.ReturnInputPlane(plane); }
+        }
+        void DetProbeMeasure()
+        {
+            foreach (var rot in new[] { RotateFlipType.RotateNoneFlipNone, RotateFlipType.Rotate90FlipNone, RotateFlipType.Rotate180FlipNone, RotateFlipType.Rotate270FlipNone })
+            {
+                double wr = DetAxisMetric(rot, out int rc);
+                Console.Error.WriteLine($"[detprobe] deg={DegreesOf(rot)} wr={wr:F1} rects={rc}");
+            }
+        }
+        bool detDiag = Environment.GetEnvironmentVariable("HUB_OCR_DETDIAG") == "1";
+        if (detDiag) DetProbeMeasure();
+        bool detPolicy = Environment.GetEnvironmentVariable("HUB_OCR_DETPROBE") == "1";
+        // detection-axis policy state: measured once per page on demand — wr at 0 and 90
+        double detWr0 = double.NaN, detWr90 = double.NaN;
+        void EnsureAxisMeasured()
+        {
+            if (!double.IsNaN(detWr0)) return;
+            // zero-cost reuse: the initial pass already ran detection at its own
+            // rotation and captured weighted-rect stats. horizontal starts (geoH and
+            // uncertain band) cover wr0 directly; geoV starts at 270 whose detection
+            // is same-axis with 90 (rotation pair) — reuse across the pair
+            bool initialHorizontal = initialDegrees == 0 || initialDegrees == 180;
+            if (initialHorizontal && !double.IsNaN(_lastPassDetWr))
+            {
+                detWr0 = _lastPassDetWr;
+                detWr90 = DetAxisMetric(RotateFlipType.Rotate90FlipNone, out _);
+            }
+            else if (!initialHorizontal && !double.IsNaN(_lastPassDetWr))
+            {
+                detWr90 = _lastPassDetWr;
+                detWr0 = DetAxisMetric(RotateFlipType.RotateNoneFlipNone, out _);
+            }
+            else
+            {
+                detWr0 = DetAxisMetric(RotateFlipType.RotateNoneFlipNone, out _);
+                detWr90 = DetAxisMetric(RotateFlipType.Rotate90FlipNone, out _);
             }
         }
         if (RespacerInstance != null && Environment.GetEnvironmentVariable("HUB_OCR_NOPROBE") != "1")
@@ -378,10 +448,33 @@ public sealed class LiteOcrEngine : IDisposable
                 // reverted as negative-cost-benefit
                 if (bestScore < 0.28)
                 {
+                    if (detPolicy)
+                    {
+                        EnsureAxisMeasured();
+                        double axisRatio = detWr90 / Math.Max(1.0, detWr0);
+                        if (detWr0 < 5 && detWr90 < 5) { /* sparse: legacy */ }
+                        else if (axisRatio > 2.0)
+                        {
+                            // vertical-confirmed: probe the vertical pair only — skip 180
+                            RunProbe(RotateFlipType.Rotate90FlipNone);
+                            RunProbe(RotateFlipType.Rotate270FlipNone);
+                            AcceptBest();
+                            goto geoHdone;
+                        }
+                        else if (axisRatio < 0.5)
+                        {
+                            // horizontal-confirmed low score: upside-down is the only
+                            // in-axis alternative — probe 180 only, skip both verticals
+                            RunProbe(RotateFlipType.Rotate180FlipNone);
+                            AcceptBest();
+                            goto geoHdone;
+                        }
+                    }
                     RunProbe(RotateFlipType.Rotate90FlipNone);
                     RunProbe(RotateFlipType.Rotate180FlipNone);
                     RunProbe(RotateFlipType.Rotate270FlipNone);
                     AcceptBest();
+                    geoHdone:;
                 }
             }
             else
@@ -393,7 +486,41 @@ public sealed class LiteOcrEngine : IDisposable
                 // (0.7-1.0) is text-dominated where wrong orientation garbles to
                 // near-zero — legacy trigger suffices and upright corpus pages keep
                 // legacy cost (corpus uncertain ratios measured 0.89-0.97)
-                if (bestScore < probeTrigger)
+                bool triggerHit = bestScore < probeTrigger;
+                if (triggerHit && detPolicy)
+                {
+                    EnsureAxisMeasured();
+                    double axisRatio = detWr90 / Math.Max(1.0, detWr0);
+                    bool sparse = detWr0 < 5 && detWr90 < 5;
+                    if (!sparse && axisRatio < 0.5)
+                    {
+                        // horizontal-confirmed: masquerade hypothesis refuted by axis evidence —
+                        // mid scores reflect genuinely readable horizontal text. upside-down real
+                        // text garbles below the readable band, so acceptance at/above the legacy
+                        // trigger preserves exact legacy correctness while skipping all probing.
+                        if (bestScore >= 0.28)
+                        {
+                            triggerHit = false;
+                        }
+                        else
+                        {
+                            RunProbe(RotateFlipType.Rotate180FlipNone);
+                            AcceptBest();
+                            triggerHit = false;
+                        }
+                    }
+                    else if (!sparse && axisRatio > 2.0)
+                    {
+                        // vertical-confirmed masquerader caught in the uncertain band:
+                        // probe the vertical pair only — 180 impossible by axis
+                        RunProbe(RotateFlipType.Rotate90FlipNone);
+                        RunProbe(RotateFlipType.Rotate270FlipNone);
+                        AcceptBest();
+                        triggerHit = false;
+                    }
+                    // sparse/ambiguous: full legacy probing below
+                }
+                if (triggerHit)
                 {
                     RunProbe(RotateFlipType.Rotate90FlipNone);
                     RunProbe(RotateFlipType.Rotate180FlipNone);
@@ -633,6 +760,7 @@ public sealed class LiteOcrEngine : IDisposable
     }
 
     // diagnostic capture of the last RecognizeCore escalation decision — additive only
+    internal double _lastPassDetWr = double.NaN;
     string _diagEscOutcome = "not-triggered";
     int _diagBaseRects, _diagHiRects, _diagBaseChars, _diagHiChars;
     double _diagBaseCpl, _diagIllum, _diagNoise;
@@ -810,6 +938,20 @@ public sealed class LiteOcrEngine : IDisposable
                 if (lineCount >= 25 && _maxSide < 1280 && Environment.GetEnvironmentVariable("HUB_OCR_ADAPT") == "1")
                 rects = DetectAndExtractRects(src, srcW, srcH, 1280);
             Timing?.Mark("detect-adaptive");
+        }
+
+        // capture detection geometry of this pass for zero-cost axis reuse (detprobe):
+        // the metric is count x wide-area-fraction of the final rect set — identical
+        // to what DetAxisMetric computes on a standalone detection
+        {
+            double wa = 0, ta = 0;
+            foreach (var r in rects)
+            {
+                double ra = (double)r.w * r.h; ta += ra;
+                if (r.w / Math.Max(1f, r.h) > 2.0) wa += ra;
+            }
+            double af = ta > 0 ? wa / ta : 0;
+            _lastPassDetWr = rects.Count * af;
         }
 
         // empty-detection fallback (real-world defect, ru-ocr-benchmark-hard print_defects):
