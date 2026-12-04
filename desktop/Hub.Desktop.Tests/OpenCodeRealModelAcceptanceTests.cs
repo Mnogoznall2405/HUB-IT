@@ -51,13 +51,21 @@ public sealed class OpenCodeRealModelAcceptanceTests
         var grant = grantDocument.RootElement.GetProperty("grant").GetString()!;
         var expiresAt = grantDocument.RootElement.GetProperty("expires_at").GetString()!;
 
+        var profileResponse = await http.GetAsync(backend + "/api/v1/assistant/profile");
+        var profileBody = await profileResponse.Content.ReadAsStringAsync();
+        Assert.True(profileResponse.StatusCode == HttpStatusCode.OK, "Assistant profile read failed: " + profileResponse.StatusCode + " " + profileBody);
+        var modelAttachments = ParseModelAttachments(profileBody);
+
         var artifactProvider = CreateArtifactProvider();
         var artifacts = artifactProvider.ResolveAndValidate();
         Assert.True(File.Exists(artifacts.PipeShimJs), "The pinned pipe shim was not resolved.");
 
         var runtime = OpenCodeAssistantRuntimeFactory.Create(
             new Uri(backend),
-            new OpenCodeAssistantGrantEvidence(grant, expiresAt, "auto", ["auto"]));
+            new OpenCodeAssistantGrantEvidence(grant, expiresAt, "auto", ["auto"])
+            {
+                ModelAttachments = modelAttachments,
+            });
         await using var host = new OpenCodeBrokerHost(
             artifactProvider,
             new DefaultOpenCodeBrokerSessionFactory(new OpenCodeBrokerRuntimeOptions
@@ -105,19 +113,23 @@ public sealed class OpenCodeRealModelAcceptanceTests
             var sessionId = createdDocument.RootElement.GetProperty("data").GetProperty("id").GetString()!;
             host.RegisterCreatedSession(BridgeInstanceId, sessionId);
 
-            var overdueXlsxScenario = string.Equals(Environment.GetEnvironmentVariable("HUB_OPENCODE_ACCEPTANCE_SCENARIO"), "overdue-xlsx", StringComparison.Ordinal);
+            var acceptanceScenario = Environment.GetEnvironmentVariable("HUB_OPENCODE_ACCEPTANCE_SCENARIO") ?? string.Empty;
+            var overdueXlsxScenario = string.Equals(acceptanceScenario, "overdue-xlsx", StringComparison.Ordinal);
+            var visionScenario = string.Equals(acceptanceScenario, "vision", StringComparison.Ordinal);
             var prompts = overdueXlsxScenario
                 ? new[]
                 {
                     "Найди мои просроченные задачи, сгруппируй их по проектам и создай Excel-отчёт. Сохрани его строго как output/overdue_tasks_report.xlsx. Обязательно используй корпоративный поиск задач, затем docs create_xlsx и validate_artifact. Не включай будущие или чужие задачи.",
                 }
-                : new[]
-                {
-                    "Reply with the single word: alpha",
-                    "Reply with the single word: beta",
-                    "What is 2+2? Answer with only the number.",
-                    "Name the capital of France in one word.",
-                };
+                : visionScenario
+                    ? Array.Empty<string>()
+                    : new[]
+                    {
+                        "Reply with the single word: alpha",
+                        "Reply with the single word: beta",
+                        "What is 2+2? Answer with only the number.",
+                        "Name the capital of France in one word.",
+                    };
             var promptResults = new List<string>();
             var seenMessageIds = new HashSet<string>(StringComparer.Ordinal);
             var finishValues = new List<string>();
@@ -163,7 +175,15 @@ public sealed class OpenCodeRealModelAcceptanceTests
                 evidence.AppendLine(JsonSerializer.Serialize(new { @event = "overdue-xlsx-validated", file = xlsxEvidence }));
             }
 
-            evidence.AppendLine("{\"event\":\"acceptance-pass\",\"prompts\":" + prompts.Length + ",\"finishes\":\"" + string.Join(",", finishValues) + "\"}");
+            if (visionScenario)
+            {
+                Assert.True(
+                    modelAttachments.TryGetValue("auto", out var autoAttachment) && autoAttachment,
+                    "The live vision acceptance backend did not approve image attachments for hub/auto.");
+                await RunVisionScenarioAsync(host, validationOptions, workingDirectory, evidenceDir, sessionId, evidence);
+            }
+
+            evidence.AppendLine("{\"event\":\"acceptance-pass\",\"prompts\":" + prompts.Length + ",\"finishes\":\"" + string.Join(",", finishValues) + "\",\"scenario\":\"" + (visionScenario ? "vision" : overdueXlsxScenario ? "overdue-xlsx" : "text") + "\"}");
             await host.CloseAsync();
             Assert.Equal(OpenCodeBrokerHostState.Unbound, host.State);
         }
@@ -171,6 +191,286 @@ public sealed class OpenCodeRealModelAcceptanceTests
         {
             await File.WriteAllTextAsync(Path.Combine(evidenceDir, "acceptance-evidence.jsonl"), evidence.ToString());
         }
+    }
+
+
+    private static IReadOnlyDictionary<string, bool> ParseModelAttachments(string profileBody)
+    {
+        using var document = JsonDocument.Parse(profileBody);
+        var result = new Dictionary<string, bool>(StringComparer.Ordinal);
+        foreach (var model in document.RootElement.GetProperty("models").EnumerateArray())
+        {
+            if (!model.TryGetProperty("id", out var idElement) || idElement.ValueKind != JsonValueKind.String)
+            {
+                continue;
+            }
+
+            var attachment = model.TryGetProperty("attachment", out var attachmentElement)
+                && attachmentElement.ValueKind == JsonValueKind.True;
+            result[idElement.GetString()!] = attachment;
+        }
+
+        return result;
+    }
+
+    private static async Task RunVisionScenarioAsync(
+        IOpenCodeBrokerHost host,
+        OpenCodeApiPolicyOptions validationOptions,
+        string workingDirectory,
+        string evidenceDir,
+        string sessionId,
+        StringBuilder evidence)
+    {
+        var fixture = CreateVisionFixture();
+        await File.WriteAllBytesAsync(Path.Combine(evidenceDir, "vision-fixture.png"), fixture.Png);
+        var imageId = Guid.NewGuid().ToString("N");
+        while (imageId.Contains(fixture.Code, StringComparison.Ordinal))
+        {
+            imageId = Guid.NewGuid().ToString("N");
+        }
+
+        for (var offset = 0; offset < fixture.Png.Length; offset += 48 * 1024)
+        {
+            var length = Math.Min(48 * 1024, fixture.Png.Length - offset);
+            var last = offset + length == fixture.Png.Length;
+            await using var chunk = StartValidatedRequest(
+                host,
+                validationOptions,
+                workingDirectory,
+                "POST",
+                $"/api/hub-documents/upload?id={imageId}&ext=png&last={(last ? 1 : 0)}",
+                fixture.Png[offset..(offset + length)]);
+            var expectedStatus = last ? 200 : 204;
+            Assert.Equal(expectedStatus, (await chunk.ResponseStart.WaitAsync(TimeSpan.FromSeconds(15))).Status);
+            var body = await ReadResponseBody(chunk);
+            if (last)
+            {
+                using var uploadResult = JsonDocument.Parse(body);
+                Assert.Equal($"input/{imageId}.png", uploadResult.RootElement.GetProperty("path").GetString());
+            }
+        }
+
+        var isolatedImage = Path.Combine(workingDirectory, "input", imageId + ".png");
+        Assert.Equal(fixture.Png, await File.ReadAllBytesAsync(isolatedImage));
+        var imageUri = new Uri(isolatedImage).AbsoluteUri;
+        var promptBody = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new
+        {
+            id = "msg_livevisionproof",
+            text = "Inspect the attached image. Answer in English, in exactly three comma-separated fields: the six-digit code, the background color, and the large corner shape.",
+            files = new[] { new { uri = imageUri, mime = "image/png", name = imageId + ".png" } },
+        }));
+        Assert.DoesNotContain(fixture.Code, Encoding.UTF8.GetString(promptBody), StringComparison.Ordinal);
+
+        await using var promptStream = StartValidatedRequest(host, validationOptions, workingDirectory, "POST", "/api/session/{sessionId}/prompt".Replace("{sessionId}", sessionId), promptBody);
+        Assert.Equal(200, (await promptStream.ResponseStart.WaitAsync(TimeSpan.FromSeconds(20))).Status);
+        _ = await ReadResponseBody(promptStream);
+
+        await using var waitStream = StartValidatedRequest(host, validationOptions, workingDirectory, "POST", "/api/experimental/session/{sessionId}/wait".Replace("{sessionId}", sessionId));
+        _ = await ReadResponseBody(waitStream);
+        Assert.Equal(204, (await waitStream.ResponseStart.WaitAsync(TimeSpan.FromSeconds(180))).Status);
+
+        await using var messagesStream = StartValidatedRequest(host, validationOptions, workingDirectory, "GET", "/api/session/{sessionId}/message".Replace("{sessionId}", sessionId));
+        Assert.Equal(200, (await messagesStream.ResponseStart.WaitAsync(TimeSpan.FromSeconds(10))).Status);
+        var messagesJson = Encoding.UTF8.GetString(await ReadResponseBody(messagesStream));
+        var assistantText = ExtractLatestAssistantText(messagesJson, out var finish, out _);
+        Assert.Equal("stop", finish);
+        Assert.False(string.IsNullOrWhiteSpace(assistantText), "The vision proof returned empty assistant text. messages=" + messagesJson[..Math.Min(3000, messagesJson.Length)]);
+        Assert.Contains(fixture.Code, assistantText, StringComparison.Ordinal);
+        Assert.Contains(fixture.ColorWord, assistantText, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains(fixture.ShapeWord, assistantText, StringComparison.OrdinalIgnoreCase);
+
+        evidence.AppendLine(JsonSerializer.Serialize(new
+        {
+            @event = "vision-proof-complete",
+            imageSha256 = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(fixture.Png)).ToLowerInvariant(),
+            expectedCode = fixture.Code,
+            expectedBackground = fixture.ColorWord,
+            expectedShape = fixture.ShapeWord,
+            assistantPreview = assistantText.Trim()[..Math.Min(300, assistantText.Trim().Length)],
+        }));
+    }
+
+    private sealed record VisionFixture(byte[] Png, string Code, string ColorWord, string ShapeWord);
+
+    private static VisionFixture CreateVisionFixture()
+    {
+        const int width = 840;
+        const int height = 320;
+        var random = System.Security.Cryptography.RandomNumberGenerator.GetBytes(10);
+        var codeChars = new char[6];
+        for (var index = 0; index < codeChars.Length; index++)
+        {
+            codeChars[index] = (char)('0' + random[index] % 10);
+        }
+
+        var code = new string(codeChars);
+        (byte red, byte green, byte blue, string word) = (random[6] % 3) switch
+        {
+            0 => ((byte)18, (byte)54, (byte)128, "blue"),
+            1 => ((byte)18, (byte)96, (byte)52, "green"),
+            _ => ((byte)118, (byte)28, (byte)34, "red"),
+        };
+        var shape = (random[7] % 3) switch
+        {
+            0 => "circle",
+            1 => "square",
+            _ => "triangle",
+        };
+        var pixels = new byte[width * height * 3];
+        FillRect(pixels, width, height, 0, 0, width, height, red, green, blue);
+        DrawShape(pixels, width, height, shape, 82, 88, 118, 248, 210, 56);
+
+        const int scale = 16;
+        const int digitWidth = 5 * scale;
+        const int digitHeight = 9 * scale;
+        var x = 205;
+        const int y = (height - digitHeight) / 2;
+        foreach (var digit in code)
+        {
+            DrawDigit(pixels, width, height, digit, x, y, scale, 255, 255, 255);
+            x += digitWidth + 24;
+        }
+
+        return new VisionFixture(EncodeRgbPng(width, height, pixels), code, word, shape);
+    }
+
+    private static void DrawDigit(byte[] pixels, int width, int height, char digit, int x, int y, int scale, byte red, byte green, byte blue)
+    {
+        var segments = digit switch
+        {
+            '0' => new[] { true, true, true, true, true, true, false },
+            '1' => new[] { false, true, true, false, false, false, false },
+            '2' => new[] { true, true, false, true, true, false, true },
+            '3' => new[] { true, true, true, true, false, false, true },
+            '4' => new[] { false, true, true, false, false, true, true },
+            '5' => new[] { true, false, true, true, false, true, true },
+            '6' => new[] { true, false, true, true, true, true, true },
+            '7' => new[] { true, true, true, false, false, false, false },
+            '8' => new[] { true, true, true, true, true, true, true },
+            _ => new[] { true, true, true, true, false, true, true },
+        };
+        if (segments[0]) FillRect(pixels, width, height, x, y, 5 * scale, scale, red, green, blue);
+        if (segments[1]) FillRect(pixels, width, height, x + 4 * scale, y, scale, 5 * scale, red, green, blue);
+        if (segments[2]) FillRect(pixels, width, height, x + 4 * scale, y + 4 * scale, scale, 5 * scale, red, green, blue);
+        if (segments[3]) FillRect(pixels, width, height, x, y + 8 * scale, 5 * scale, scale, red, green, blue);
+        if (segments[4]) FillRect(pixels, width, height, x, y + 4 * scale, scale, 5 * scale, red, green, blue);
+        if (segments[5]) FillRect(pixels, width, height, x, y, scale, 5 * scale, red, green, blue);
+        if (segments[6]) FillRect(pixels, width, height, x, y + 4 * scale, 5 * scale, scale, red, green, blue);
+    }
+
+    private static void DrawShape(byte[] pixels, int width, int height, string shape, int centerX, int centerY, int size, byte red, byte green, byte blue)
+    {
+        var half = size / 2;
+        for (var y = centerY - half; y <= centerY + half; y++)
+        {
+            for (var x = centerX - half; x <= centerX + half; x++)
+            {
+                var dx = x - centerX;
+                var dy = y - centerY;
+                var inside = shape switch
+                {
+                    "circle" => dx * dx + dy * dy <= half * half,
+                    "square" => Math.Abs(dx) <= half && Math.Abs(dy) <= half,
+                    _ => dy >= -half && Math.Abs(dx) <= (dy + half) * half / Math.Max(1, size),
+                };
+                if (inside)
+                {
+                    SetPixel(pixels, width, height, x, y, red, green, blue);
+                }
+            }
+        }
+    }
+
+    private static void FillRect(byte[] pixels, int width, int height, int x, int y, int rectWidth, int rectHeight, byte red, byte green, byte blue)
+    {
+        for (var row = y; row < y + rectHeight; row++)
+        {
+            for (var column = x; column < x + rectWidth; column++)
+            {
+                SetPixel(pixels, width, height, column, row, red, green, blue);
+            }
+        }
+    }
+
+    private static void SetPixel(byte[] pixels, int width, int height, int x, int y, byte red, byte green, byte blue)
+    {
+        if (x < 0 || y < 0 || x >= width || y >= height)
+        {
+            return;
+        }
+
+        var offset = (y * width + x) * 3;
+        pixels[offset] = red;
+        pixels[offset + 1] = green;
+        pixels[offset + 2] = blue;
+    }
+
+    private static byte[] EncodeRgbPng(int width, int height, byte[] pixels)
+    {
+        using var raw = new MemoryStream();
+        var stride = width * 3;
+        for (var y = 0; y < height; y++)
+        {
+            raw.WriteByte(0);
+            raw.Write(pixels, y * stride, stride);
+        }
+
+        using var compressed = new MemoryStream();
+        using (var zlib = new ZLibStream(compressed, CompressionLevel.SmallestSize, leaveOpen: true))
+        {
+            raw.Position = 0;
+            raw.CopyTo(zlib);
+        }
+
+        using var png = new MemoryStream();
+        png.Write([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+        var ihdr = new byte[13];
+        WriteBigEndian(ihdr, 0, width);
+        WriteBigEndian(ihdr, 4, height);
+        ihdr[8] = 8;
+        ihdr[9] = 2;
+        WritePngChunk(png, "IHDR"u8.ToArray(), ihdr);
+        WritePngChunk(png, "IDAT"u8.ToArray(), compressed.ToArray());
+        WritePngChunk(png, "IEND"u8.ToArray(), []);
+        return png.ToArray();
+    }
+
+    private static void WriteBigEndian(byte[] target, int offset, int value)
+    {
+        target[offset] = (byte)(value >> 24);
+        target[offset + 1] = (byte)(value >> 16);
+        target[offset + 2] = (byte)(value >> 8);
+        target[offset + 3] = (byte)value;
+    }
+
+    private static void WritePngChunk(Stream output, byte[] type, byte[] payload)
+    {
+        var length = new byte[4];
+        WriteBigEndian(length, 0, payload.Length);
+        output.Write(length);
+        output.Write(type);
+        output.Write(payload);
+        var crcInput = new byte[type.Length + payload.Length];
+        Array.Copy(type, crcInput, type.Length);
+        Array.Copy(payload, 0, crcInput, type.Length, payload.Length);
+        var crc = new byte[4];
+        WriteBigEndian(crc, 0, unchecked((int)Crc32(crcInput)));
+        output.Write(crc);
+    }
+
+    private static uint Crc32(byte[] bytes)
+    {
+        var crc = 0xffffffffu;
+        foreach (var value in bytes)
+        {
+            crc ^= value;
+            for (var bit = 0; bit < 8; bit++)
+            {
+                crc = (crc & 1) != 0 ? (crc >> 1) ^ 0xedb88320u : crc >> 1;
+            }
+        }
+
+        return crc ^ 0xffffffffu;
     }
 
     private static string ExtractLatestAssistantText(string messagesJson, out string finish, out string messageId)
