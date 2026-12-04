@@ -1085,11 +1085,15 @@ public sealed class LiteOcrEngine : IDisposable
             int T = od[1], C = od[2];
             var dec = CtcDecoder.Decode(logits, T, C, _keys);
             var text = dec.Text;
+            var decText = text;
             var emitSteps = dec.EmitSteps;
             double scoreSum = dec.MeanCharScore * dec.CharCount; int scoreCnt = dec.CharCount;
             // timestep spacing: gaps between consecutive CTC emission steps scale with
             // character pitch; a word space appears as a gap well above the median pitch.
-            if (emitSteps.Count > 4)
+            // HUB_OCR_NOGAPSPACE=1 disables the insertion heuristic — measurement evidence
+            // (2026-12-04 gapdiag): true space gaps (2-4) overlap slow intra-word transitions
+            // (5+) so insertions land inside words ("Н ДС", "то м") while missing real spaces
+            if (emitSteps.Count > 4 && Environment.GetEnvironmentVariable("HUB_OCR_NOGAPSPACE") != "1")
             {
                 var diffs = new List<int>();
                 for (int i = 1; i < emitSteps.Count; i++) diffs.Add(emitSteps[i] - emitSteps[i - 1]);
@@ -1111,6 +1115,23 @@ public sealed class LiteOcrEngine : IDisposable
                     }
                     text = spaced.ToString();
                 }
+            }
+            if (Environment.GetEnvironmentVariable("HUB_OCR_GAPDIAG") == "1" && emitSteps.Count > 4)
+            {
+                // diagnostic: per-row emission-gap profile aligned to characters.
+                // diffs[k] is the emission-step gap before text[k+1]. space positions in
+                // the decoded text identify model-emitted spaces; analysis compares gap
+                // magnitudes at true spaces vs intra-word positions (false-insert study)
+                var dg = new StringBuilder(decText.Length * 3 + 64);
+                dg.Append("GAPDIAG\t");
+                foreach (var tc in decText) dg.Append(tc == '\t' || tc == '\n' ? ' ' : tc);
+                dg.Append('\t');
+                for (int i = 1; i < emitSteps.Count; i++)
+                {
+                    if (i > 1) dg.Append(',');
+                    dg.Append(emitSteps[i] - emitSteps[i - 1]);
+                }
+                Console.Error.WriteLine(dg.ToString());
             }
             var rawText = text;
             // homoglyph fix: cyrillic model maps visually-identical Latin letters to
