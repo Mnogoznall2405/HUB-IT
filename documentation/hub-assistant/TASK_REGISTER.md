@@ -22,5 +22,3 @@
 | T-15 | Диагностическая сборка отдельно; production без CDP/mock/trace; MSI с runtime-артефактами, обновление/откат | A2 | T-05 | Installer, build | Проверка production-сборки | BACKLOG | |
 | T-16 | Замеры: холодный старт, TTFT, RAM/CPU, простой, документы | A8 | T-02 | BENCHMARKS.md | Таблица замеров | CHANGES_REQUESTED | `d9d6033b`; 2540 desktop + 38 frontend + 13 backend тестов; live: первый ответ через gateway ok, второй промпт не доходит (B-09) |
 | T-17 | Приёмка сценариев 1–9 | A8 + A10 | E3–E7 | | Все сценарии пройдены в Desktop | BACKLOG | |
-
-

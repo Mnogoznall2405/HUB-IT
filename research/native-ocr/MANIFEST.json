@@ -1,0 +1,199 @@
+{
+  "generated": "2026-12-01T13:25:59.584605Z",
+  "purpose": "verifiable manifest of models, dictionaries and licenses for offline OCR pipeline reproducibility",
+  "files": [
+    {
+      "kind": "model",
+      "file": "cyrillic_keys.txt",
+      "bytes": 3631,
+      "sha256": "54d92ec6d2873654d1def513c7a95951402eac2f3b90f5c9c382640bb3f6bbb5"
+    },
+    {
+      "kind": "model",
+      "file": "cyrillic_PP-OCRv5_mobile_rec.inference.yml",
+      "bytes": 6991,
+      "sha256": "5c76cc91fa98410178a09f498db10050d0ec1634a660053d3005ab7be581f501"
+    },
+    {
+      "kind": "model",
+      "file": "cyrillic_PP-OCRv5_mobile_rec.onnx",
+      "bytes": 8048799,
+      "sha256": "5371ee1ddaa7983cc62d0818d99e982b6804638c85e4f960d59a574094e172e5"
+    },
+    {
+      "kind": "model",
+      "file": "det.inference.yml",
+      "bytes": 903,
+      "sha256": "98069072e1b6b37d727fd9d9f11725faa46d6ea0de012f2ed26caea011c37699"
+    },
+    {
+      "kind": "model",
+      "file": "PP-LCNet_x0_25_textline_ori.onnx",
+      "bytes": 1019454,
+      "sha256": "94a6a0a0425f2b5f08b5df72086f2d72abe40f1d22f6d12d2cd83674f11f2ff3"
+    },
+    {
+      "kind": "model",
+      "file": "PP-OCRv5_mobile_det.onnx",
+      "bytes": 4826518,
+      "sha256": "a431985659dc921974177a95adcfbb90fd9e51989a5e04d70d0b75f597b6e61d"
+    },
+    {
+      "kind": "dictionary",
+      "file": "en.txt",
+      "bytes": 1477503,
+      "sha256": "7d4cfb6ac39a41b8c3db5f3e0aae7ebfeb14a739ddb787ed4287a97b85071945"
+    },
+    {
+      "kind": "dictionary",
+      "file": "ru.txt",
+      "bytes": 8189426,
+      "sha256": "128a5b273d1a54311ccca0422a88d907d02511351310e9888324470fd9bcdd66"
+    },
+    {
+      "kind": "structure",
+      "file": "PP-DocLayoutV3.onnx",
+      "bytes": 129920689,
+      "sha256": "dc5670ebbb42e2ba4e41395fc55e8217b007134e8b9e35023d592a8fe040a288"
+    },
+    {
+      "kind": "structure",
+      "file": "PP-DocLayoutV3_labels.txt",
+      "bytes": 265,
+      "sha256": "a04c55c3bb398fe7c5ece52d279eb26a905f9645cd58c0c812fb9de3c4790f46"
+    },
+    {
+      "kind": "structure",
+      "file": "PP-LCNet_x1_0_doc_ori.onnx",
+      "bytes": 6715311,
+      "sha256": "d85b3185075afca1a83157f73eac2e52b598d72e9d47dd19cc4a2f3605e23e3f"
+    },
+    {
+      "kind": "structure",
+      "file": "PP-LCNet_x1_0_textline_ori.onnx",
+      "bytes": 6705060,
+      "sha256": "1e82a12332d6b0b09a0643250c48a8d372515ba672e1299259adcf28b9701460"
+    },
+    {
+      "kind": "structure",
+      "file": "PP-OCRv5_mobile_det.onnx",
+      "bytes": 4826518,
+      "sha256": "a431985659dc921974177a95adcfbb90fd9e51989a5e04d70d0b75f597b6e61d"
+    },
+    {
+      "kind": "structure",
+      "file": "PP-OCRv5_mobile_rec.onnx",
+      "bytes": 16559278,
+      "sha256": "d253c3cbee6e507828a5271a30ab0ec8ae7c2a99d0cc8e6f844fe380809d22b3"
+    },
+    {
+      "kind": "structure",
+      "file": "SLANet_plus.onnx",
+      "bytes": 7758305,
+      "sha256": "d57a942af6a2f57d6a4a0372573c696a2379bf5857c45e2ac69993f3b334514b"
+    },
+    {
+      "kind": "structure",
+      "file": "craft_mlt_25k.onnx",
+      "bytes": 83058512,
+      "sha256": "47544a1e1b0f5edd9c31b0059ebc1c3e9f57886f9c3e2ba65cb222687323b187"
+    },
+    {
+      "kind": "structure",
+      "file": "cyrillic_g2.onnx",
+      "bytes": 15242872,
+      "sha256": "b9b4dfad1ab354270908a50ba28072cac36dd355cd61f003693b182ef7af575d"
+    },
+    {
+      "kind": "structure",
+      "file": "cyrillic_g2.vocab.json",
+      "bytes": 325,
+      "sha256": "4b41cd0ea790bc4650d81fe809a9679a82aeea9fc44191a4fe993e17a6069a82"
+    },
+    {
+      "kind": "structure",
+      "file": "eslav_PP-OCRv5_mobile_rec.onnx",
+      "bytes": 7912122,
+      "sha256": "bb86cdbd09c21d6bd73c0c0d5dc50379a6f94fc0078f7200a192ed1087f3e6ac"
+    },
+    {
+      "kind": "structure",
+      "file": "latin_g2.onnx",
+      "bytes": 15390904,
+      "sha256": "8af0b165299dad129e5f34d6bfd6b58be1f9aa8fa6641d6dd5fc32f1e00a9e8f"
+    },
+    {
+      "kind": "structure",
+      "file": "latin_g2.vocab.json",
+      "bytes": 716,
+      "sha256": "48f41d497c34c7240f9fcc50252c0ab5716b0a7ee4f274e0f407e0e081992575"
+    },
+    {
+      "kind": "structure",
+      "file": "ppocrv5_dict.txt",
+      "bytes": 74014,
+      "sha256": "9dfc80c50b6cb07399a47a7cf25d11db475fb4ad0e1fc96b2eff6467c8166ff3"
+    },
+    {
+      "kind": "structure",
+      "file": "ppocrv5_eslav_dict.txt",
+      "bytes": 1664,
+      "sha256": "1bbd3d43860503821debcbba74fe9bf3f9e42caf50dcf6d2f5365d7f75769c91"
+    },
+    {
+      "kind": "tessdata",
+      "file": "eng.traineddata",
+      "bytes": 4113088,
+      "sha256": "7d4322bd2a7749724879683fc3912cb542f19906c83bcc1a52132556427170b2"
+    },
+    {
+      "kind": "tessdata",
+      "file": "rus.traineddata",
+      "bytes": 3861738,
+      "sha256": "e16e5e036cce1d9ec2b00063cf8b54472625b9e14d893a169e2b0dedeb4df225"
+    },
+    {
+      "kind": "tessdatabest",
+      "file": "eng.traineddata",
+      "bytes": 15400601,
+      "sha256": "8280aed0782fe27257a68ea10fe7ef324ca0f8d85bd2fd145d1c2b560bcb66ba"
+    },
+    {
+      "kind": "tessdatabest",
+      "file": "rus.traineddata",
+      "bytes": 15301764,
+      "sha256": "b617eb6830ffabaaa795dd87ea7fd251adfe9cf0efe05eb9a2e8128b7728d6b6"
+    },
+    {
+      "kind": "model",
+      "file": "PP-OCRv6_tiny_rec_cyrillic.onnx",
+      "bytes": 2499854,
+      "sha256": "d804d23767efd82e188f591d77589d213d102a759785436c89ae6afb88721d05"
+    },
+    {
+      "kind": "model",
+      "file": "PP-OCRv6_medium_rec_cyrillic.onnx",
+      "bytes": 62764959,
+      "sha256": "997e543cc73c2f99935fce99a79a74a5165602c816e15cf2b3e923e5a3420ac0"
+    },
+    {
+      "kind": "dictionary",
+      "file": "wordlist.bin",
+      "bytes": 21226134,
+      "sha256": "e93212436cde522f98b616789720f350a3c55a56defb9922c787e5bbe4fd69da"
+    }
+  ],
+  "licenses": {
+    "PP-OCRv5 models": "Apache-2.0 (PaddleOCR, github.com/PaddlePaddle/PaddleOCR)",
+    "cyrillic_PP-OCRv5_mobile_rec": "Apache-2.0 (PaddleOCR cyrillic fork)",
+    "count_1w english frequency list": "public domain data compilation (norvig.com)",
+    "ru frequency list": "opensource russian frequency dictionaries",
+    "Microsoft.ML.OnnxRuntime": "MIT",
+    "PdfPig": "Apache-2.0",
+    "PDFtoImage": "MIT",
+    "PdfSharpCore": "MIT (fork of PDFsharp 1.x); NOTE PDFsharp 6.2.4 is last MIT original, 6.5+ is AGPL",
+    "System.Drawing.Common": "MIT",
+    "PP-OCRv6_tiny_rec_cyrillic": "Apache-2.0 (metrika-labs/PP-OCRv6_tiny_rec_cyrillic_onnx, HF)",
+    "PP-OCRv6_medium_rec_cyrillic": "Apache-2.0 (metrika-labs/PP-OCRv6_medium_rec_cyrillic_onnx, HF)"
+  }
+}

@@ -44,4 +44,3 @@ This project is not a sandbox. It must run inside the broker-controlled Windows 
 - PDF parsing is disabled before workspace resolution in this slice. The pinned PdfPig prerelease addressed the stable-release CVE, but independent review showed that byte/stream budgets cannot bound open-time page-tree parsing, xref/object-stream decoding, or high-density operator/graphics-state amplification before materialization. PDF support must remain disabled until a bounded parser integration is designed and proved with adversarial tests.
 
 The implementation reduces TOCTOU risk by hashing and parsing the same in-memory bytes, but pure path-based .NET APIs cannot make a mutable shared workspace race-proof. Immutable broker staging and OS-level isolation remain mandatory.
-

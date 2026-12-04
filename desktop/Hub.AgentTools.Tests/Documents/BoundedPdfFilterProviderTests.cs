@@ -22,5 +22,3 @@ public sealed class BoundedPdfFilterProviderTests
     }
 
 }
-
-
