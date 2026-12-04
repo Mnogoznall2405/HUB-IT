@@ -2310,3 +2310,34 @@ direction that survives: structure-aware features (row-width variance, column
 alignment periodicity) — genuinely different information class, unexplored.
 Alternative reframe: tighten the fragmented-trigger cpl<12 — but accepted rescues
 exist across cpl 7-10, so breadth is load-bearing too; needs the same separation.
+
+
+## 2026-12-04 (18) — probe dedupe adopted; consensus probing-refutation; escalation closed
+
+### Probe initial-rotation dedupe — adopted
+RunProbe now skips rotations identical to the initial pass: they cannot add
+orientation evidence (strictly lower fidelity, decision-only), and a noise win would
+discard the escalated initial output for the SAME rotation. Corpus regression
+145/145 byte-identical, tests 196/196. Saving materializes on geoV-pre-rotated pages
+entering vertical-pair probing (one of two probes was always a duplicate).
+
+### Document-level orientation consensus — refuted as a cost lever (evidence)
+The P0 candidate loses its premise: probing-off is byte-identical AND time-identical
+on representative tabel pages — probes almost never fire in practice (score-trigger
+silent on narrow tables, cpl above fragment floor). Since probing is not a cost
+driver, consensus has nothing to save. Orientation cost is now concentrated only in
+rare fragment-trigger pages, where probing is load-bearing (rescues p47-class).
+Consensus remains unnecessary complexity for mixed-orientation documents (tabel has
+genuine orient-0 pages). CLOSED without implementation.
+
+### Recognition compute floor — confirmed closed lines (do not retry)
+Batch recognition: negative with evidence. INT8 dynamic quantization: rejected on
+both axes (+0.57 CER, 2x slower). Width bucketing already live; intra-op=1/rowpar=3
+are deliberate host-protection parameters (P1 coordination territory).
+
+### Escalation-waste — FINAL closure
+Hybrid row-level redesign economics measured: narrow tables legitimately consist of
+1-2 char cells — 51-75% of rows are short — so suspicious-row selection cannot skip
+enough recognition (36-64% skip at best, implementation-heavy). Combined with the
+six refuted prediction classes, the line is comprehensively closed: waste is real
+(50% of densest-page cost) but structurally irreducible at constant quality.

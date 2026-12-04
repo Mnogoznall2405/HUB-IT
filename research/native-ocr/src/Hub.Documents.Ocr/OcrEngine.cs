@@ -364,6 +364,12 @@ public sealed class LiteOcrEngine : IDisposable
         bool decisionProbes = Environment.GetEnvironmentVariable("HUB_OCR_DECISIONPROBE") != "0";
         void RunProbe(RotateFlipType rot)
         {
+            // initial-rotation dedupe: probing the rotation the initial pass already
+            // used cannot add orientation evidence — the probe is strictly lower
+            // fidelity (decision-only, no escalation). worse, a noise win would
+            // discard the escalated initial output for the SAME rotation.
+            if (DegreesOf(rot) == initialDegrees)
+                return;
             if (!loresp)
             {
                 var lines = RecognizeCorePixels(bgr, width, height, rot, out double score, out double probeSkew, out bool probeDetFail, out bool probeDetEsc, decisionProbes);
@@ -1380,6 +1386,64 @@ public sealed class LiteOcrEngine : IDisposable
             // overlap is high — saving 60-70% of the cascade cost on wasted triggers
             // without any prediction risk: geometry measured before committing recognition.
             double ovFrac = HiRectCoverage(rects, hiRects);
+            // structure-aware base-geometry diagnostics (P6, waste prediction):
+            // sov — self-overlap: fraction of base-rect area overlapped by OTHER base
+            //   rects. fragmented detection stacks pieces of the same logical line
+            //   (high); correct detection tiles cleanly (low).
+            // xcl — x-cluster strength: fraction of rects whose x-start shares a
+            //   cluster (within one glyph width) with 3+ other rects. tables align in
+            //   columns (high); chaotic fragmentation scatters x positions (low).
+            // wcv — width coefficient of variation (exploratory, sign unclear).
+            double sovFrac = 0, xclFrac = 0, wcvVal = 0;
+            {
+                double ovA = 0, totA = 0;
+                var widths = new List<double>();
+                var xs = new List<float>();
+                for (int i = 0; i < rects.Count; i++)
+                {
+                    var a = rects[i];
+                    double aa = (double)a.w * a.h;
+                    if (aa <= 0) continue;
+                    totA += aa;
+                    widths.Add(a.w);
+                    xs.Add(a.x);
+                    double bestOv = 0;
+                    for (int j = 0; j < rects.Count; j++)
+                    {
+                        if (j == i) continue;
+                        var bq = rects[j];
+                        float ix = Math.Max(0, Math.Min(a.x + a.w, bq.x + bq.w) - Math.Max(a.x, bq.x));
+                        float iy = Math.Max(0, Math.Min(a.y + a.h, bq.y + bq.h) - Math.Max(a.y, bq.y));
+                        double inter = (double)ix * iy;
+                        if (inter > bestOv) bestOv = inter;
+                    }
+                    ovA += Math.Min(bestOv, aa);
+                }
+                sovFrac = totA > 0 ? ovA / totA : 0;
+                if (widths.Count > 1)
+                {
+                    double mw = widths.Average();
+                    double varw = widths.Select(w => (w - mw) * (w - mw)).Average();
+                    wcvVal = mw > 0 ? Math.Sqrt(varw) / mw : 0;
+                }
+                if (xs.Count > 4)
+                {
+                    xs.Sort();
+                    float medW = widths.OrderBy(w => w).ElementAt(widths.Count / 2) > 0 ? (float)widths.OrderBy(w => w).ElementAt(widths.Count / 2) : 10f;
+                    float tolX = Math.Max(8f, medW * 0.15f);
+                    var clustered = new bool[xs.Count];
+                    for (int i = 0; i < xs.Count; i++)
+                    {
+                        int near = 0;
+                        for (int j = 0; j < xs.Count; j++)
+                            if (i != j && Math.Abs(xs[j] - xs[i]) <= tolX) near++;
+                        clustered[i] = near >= 3;
+                    }
+                    int inCluster = 0;
+                    foreach (var c in clustered) if (c) inCluster++;
+                    xclFrac = (double)inCluster / xs.Count;
+                }
+            }
             int ex0 = 0, ex1 = 0, ex2 = 0;
             foreach (var hr in hiRects)
             {
@@ -1419,9 +1483,9 @@ public sealed class LiteOcrEngine : IDisposable
                 {
                     lines = hiLines;
                     detectionEscalated = true;
-                    _diagEscOutcome = "accepted-v" + rawTrigVal.ToString("F2", System.Globalization.CultureInfo.InvariantCulture) + "-ov" + ovFrac.ToString("F2", System.Globalization.CultureInfo.InvariantCulture) + "-ex" + exDiag;
+                    _diagEscOutcome = "accepted-v" + rawTrigVal.ToString("F2", System.Globalization.CultureInfo.InvariantCulture) + "-ov" + ovFrac.ToString("F2", System.Globalization.CultureInfo.InvariantCulture) + "-ex" + exDiag + "-sov" + sovFrac.ToString("F2", System.Globalization.CultureInfo.InvariantCulture) + "-xcl" + xclFrac.ToString("F2", System.Globalization.CultureInfo.InvariantCulture) + "-wcv" + wcvVal.ToString("F2", System.Globalization.CultureInfo.InvariantCulture);
                 }
-                else _diagEscOutcome = "rejected-v" + rawTrigVal.ToString("F2", System.Globalization.CultureInfo.InvariantCulture) + "-ov" + ovFrac.ToString("F2", System.Globalization.CultureInfo.InvariantCulture) + "-ex" + exDiag;
+                else _diagEscOutcome = "rejected-v" + rawTrigVal.ToString("F2", System.Globalization.CultureInfo.InvariantCulture) + "-ov" + ovFrac.ToString("F2", System.Globalization.CultureInfo.InvariantCulture) + "-ex" + exDiag + "-sov" + sovFrac.ToString("F2", System.Globalization.CultureInfo.InvariantCulture) + "-xcl" + xclFrac.ToString("F2", System.Globalization.CultureInfo.InvariantCulture) + "-wcv" + wcvVal.ToString("F2", System.Globalization.CultureInfo.InvariantCulture);
             }
         }
 
