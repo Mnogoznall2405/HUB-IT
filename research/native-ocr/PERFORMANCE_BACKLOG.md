@@ -2412,3 +2412,27 @@ multi-second page). Tests 196/196. Kill test: 2/2 complete pages intact, 0 corru
 ### P5 cancellation row now fully evidenced
 - cancel latency: 0.04s (kill) / <1s typical (cooperative timeout, row-granular)
 - data loss ceiling: 1 in-flight page; zero output corruption
+
+
+## 2026-12-04 (22) — latency-drift refuted on clean data; sz50 unseen-document validation
+
+### Latency drift — REFUTED (contamination artifact)
+Latency-position correlation on clean 125-page sz50 run: -0.030 (zero). Decile means
+oscillate 5.6-9.4s in repeating bands matching document structure, no monotonic
+growth. The first5/last5 1.4-1.5x drift in sz10/sz30 was foreground-contention
+artifact plus composition. No per-page state accumulation penalty through 125 pages
+— matches the sz95 memory flatness evidence. P5 stability axis: clean.
+
+### Adopted policies validated on unseen document class (sz50, 125 pages, free evidence)
+- orientation: 123x270 + 2x0 — correct handling of rotated-scan forms at scale;
+  page 61 sample reads coherent Russian business content (table-form fields,
+  organization, dates) — rotation rescue machinery operating correctly in production
+  defaults on documents never used in tuning
+- escalation economy: 52/125 not-triggered, accepted families ~28 pages, rejected
+  ~25, gated-validity 3. Accepted rescues include v0.47-0.48 low-validity pages —
+  consistent with corpus evidence that the 0.9 sparse gate correctly does not block
+  them. Rejected waste exists as established (irreducible per closure)
+- low-output pages 1/53/105 (27 chars each) recur at exact 52-page intervals —
+  section cover pages by document structure (tabel p1 precedent), legitimate
+- partial pages cluster in two dense bands (28-33, 80-85) — cell-budget saturation
+  on the densest tables, host-protection contract working as designed
