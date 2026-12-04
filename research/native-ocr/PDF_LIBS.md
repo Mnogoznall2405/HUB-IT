@@ -9,4 +9,3 @@ Required ops: create, merge, split, rotate, reorder, compress, forms, watermark,
 - **MuPDF/miPDFlib — REJECTED for distribution**: AGPL or commercial. Same problem as PyMuPDF.
 - iText/QuestPDF — AGPL or revenue-tiered commercial, unnecessary given PDFsharp coverage.
 - Searchable PDF: PDFsharp can draw invisible text (render mode 3) over scanned page images — standard OCR-overlay technique, implementable in ~100 lines.
-

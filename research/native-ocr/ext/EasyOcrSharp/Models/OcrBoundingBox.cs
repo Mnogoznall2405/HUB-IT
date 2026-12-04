@@ -63,4 +63,3 @@ public readonly record struct OcrBoundingBox(double MinX, double MinY, double Ma
             : Empty;
     }
 }
-

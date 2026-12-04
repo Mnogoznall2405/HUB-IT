@@ -17,4 +17,3 @@ public readonly record struct OcrPoint(double X, double Y)
             ? list
             : new ReadOnlyCollection<OcrPoint>(points.ToArray());
 }
-

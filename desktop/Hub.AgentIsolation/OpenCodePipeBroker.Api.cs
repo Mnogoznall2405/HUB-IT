@@ -6,11 +6,37 @@ namespace Hub.AgentIsolation;
 
 public sealed partial class OpenCodePipeBroker
 {
+    internal void RegisterRestoredSession(string sessionId, string? parentSessionId) =>
+        _sessionFamily.RegisterRestoredSession(sessionId, parentSessionId);
+
     public async ValueTask<OpenCodeApiStream> StartApiRequestAsync(
         OpenCodeApiRequestMetadata request,
         CancellationToken cancellationToken = default)
     {
         var normalizedRequest = ValidateAndNormalizeApiRequest(request);
+        if (normalizedRequest.Path.EndsWith("/hub-document", StringComparison.Ordinal))
+        {
+            // Only Desktop may implement this local action; never send it to the sandbox.
+            return CreateDocumentActionResponse(Task.FromResult(404), static () => { });
+        }
+
+        return await StartValidatedApiRequestAsync(normalizedRequest, cancellationToken).ConfigureAwait(false);
+    }
+
+    internal bool IsFamilySession(string sessionId) => _sessionFamily.IsFamilySession(sessionId);
+
+    internal static OpenCodeApiStream CreateDocumentActionResponse(Task<int> status, Action cancel)
+    {
+        var channel = Channel.CreateBounded<byte[]>(1);
+        channel.Writer.TryComplete();
+        async Task<OpenCodeApiResponseMetadata> MetadataAsync() =>
+            new(await status.ConfigureAwait(false), "", []);
+        return new OpenCodeApiStream(0, MetadataAsync(), channel.Reader, status, cancel);
+    }
+
+    private async ValueTask<OpenCodeApiStream> StartValidatedApiRequestAsync(
+        OpenCodeApiRequestMetadata normalizedRequest, CancellationToken cancellationToken)
+    {
         if (TryCreateProjectedApiResponse(normalizedRequest, out var projectedStream))
         {
             return projectedStream!;
@@ -19,7 +45,7 @@ public sealed partial class OpenCodePipeBroker
         var payload = OpenCodePipeBrokerProtocol.SerializeApiRequest(normalizedRequest);
         if (payload.Length > _options.MaxApiRequestFrameBytes)
         {
-            throw new ArgumentOutOfRangeException(nameof(request), "The serialized API request exceeds the broker frame limit.");
+            throw new ArgumentOutOfRangeException(nameof(normalizedRequest), "The serialized API request exceeds the broker frame limit.");
         }
 
         await _apiLifecycleLock.WaitAsync(cancellationToken).ConfigureAwait(false);

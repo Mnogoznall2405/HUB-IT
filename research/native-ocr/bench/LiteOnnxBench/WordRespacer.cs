@@ -149,6 +149,3 @@ public sealed class WordRespacer
         return sb.ToString();
     }
 }
-
-
-

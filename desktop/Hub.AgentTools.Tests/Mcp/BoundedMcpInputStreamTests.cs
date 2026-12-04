@@ -127,5 +127,3 @@ public sealed class BoundedMcpInputStreamTests
         Assert.True(stdout.Length < 64 * 1024, $"stdoutLength={stdout.Length}");
     }
 }
-
-

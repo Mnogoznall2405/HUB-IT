@@ -55,4 +55,3 @@ User priority confirmed: speed and small distribution size. Measured consequence
 ## LiteOnnxBench (custom thin adapter over PP-OCRv5 cyrillic)
 
 ADAPT-proven: ~28 MB, p50 648ms, perfect Cyrillic/Latin chars on clean docs. Open issues before INTEGRATE verdict: space recovery, RSS plateau, orientation, table structure. This is currently the ONLY viable lightweight neural path for Russian OCR on office PCs.
-

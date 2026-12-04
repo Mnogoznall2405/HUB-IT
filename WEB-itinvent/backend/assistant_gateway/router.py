@@ -195,6 +195,17 @@ async def create_assistant_grant(
     }
 
 
+@router.get("/grant/binding")
+async def get_assistant_grant_binding(
+    authorization: str | None = Header(default=None),
+):
+    claims = _authenticate_grant(authorization)
+    return JSONResponse(
+        {"user_id": claims.user_id, "binding_id": claims.binding_id},
+        headers={"Cache-Control": "no-store"},
+    )
+
+
 @router.get("/profile")
 async def get_assistant_profile(current_user: User = Depends(_assistant_permission)):
     return build_assistant_profile()

@@ -108,6 +108,22 @@ public sealed class PdfPageResult
     public double NativeValidity { get; set; }
     public double ImageCoverage { get; set; }
     public double OrientationDegrees { get; set; }
+    public double RespacerScore0 { get; set; }
+    public double? GeoRatio { get; set; }
+    public double? DetWr0 { get; set; }
+    public double? DetWr90 { get; set; }
+    public double Illum { get; set; }
+    public double Noise { get; set; }
+    public bool SauvolaGate { get; set; }
+    public bool BinWon { get; set; }
+    public string EscOutcome { get; set; } = "";
+    public int BaseRects { get; set; }
+    public int HiRects { get; set; }
+    public double InkCov { get; set; }
+    public double RespacerScoreBest { get; set; }
+    public System.Collections.Generic.List<Hub.Documents.Ocr.StageTiming.Entry>? TimingEntries { get; set; }
+        public bool DetectionFailed { get; set; }
+        public bool DetectionEscalated { get; set; }
     public double SkewDegrees { get; set; }
     public double PageWidthPt { get; set; }
     public double PageHeightPt { get; set; }
@@ -157,17 +173,34 @@ public sealed class PdfDocumentProcessor : IDisposable
     // cleanup under partial enumeration — MaxPages is hard-capped so materialization is bounded.
     // Per-page errors are isolated: one bad page yields an error record, not a batch failure.
     public IReadOnlyList<PdfPageResult> Process(byte[] pdfBytes, CancellationToken cancellationToken = default)
+        => ProcessStreaming(pdfBytes, cancellationToken).ToList();
+
+    // streaming pipeline (P5): page results are produced lazily one at a time instead of
+    // accumulating in a List for the document lifetime — consumers write output
+    // incrementally and at most one result is alive per iteration. Semantics preserved
+    // exactly: ordering, per-page error isolation, cancellation, tmpdir cleanup (the
+    // try/finally runs when the enumerator completes or is disposed — foreach guarantees
+    // disposal, including early break on output budget).
+    public IEnumerable<PdfPageResult> ProcessStreaming(byte[] pdfBytes, CancellationToken cancellationToken = default)
+        => ProcessStreaming(() => new MemoryStream(pdfBytes, writable: false), pdfBytes.Length, cancellationToken);
+
+    // file-backed core (P0): the document is consumed lazily through independent
+    // seekable streams — one for the PdfPig parse lifetime, one per page raster.
+    // measured on a 68MB/100-page scan document: peak 78MB vs 203MB for the
+    // byte[] pattern. openPdf must return a new positioned-at-zero seekable
+    // stream per invocation; the processor owns disposal of every stream it opens.
+    public IEnumerable<PdfPageResult> ProcessStreaming(Func<Stream> openPdf, long pdfLength, CancellationToken cancellationToken = default)
     {
-        if (pdfBytes.Length > _options.MaxPdfBytes)
+        if (pdfLength > _options.MaxPdfBytes)
             throw new InvalidDataException($"PDF exceeds {_options.MaxPdfBytes / 1024 / 1024} MB limit");
 
-        var results = new List<PdfPageResult>();
         var tmpDir = Path.Combine(Path.GetTempPath(), "hubdocpdf-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(tmpDir);
         _vectorCellsEmitted = 0;
         try
         {
-            using var doc = PdfDocument.Open(pdfBytes);
+            using var pigStream = openPdf();
+            using var doc = PdfDocument.Open(pigStream);
             IEnumerable<UglyToad.PdfPig.Content.Page> pagesToProcess;
             if (_options.SelectedPages != null)
             {
@@ -189,37 +222,113 @@ public sealed class PdfDocumentProcessor : IDisposable
             foreach (var page in pagesToProcess)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                try
-                {
-                    results.Add(ProcessPage(page, pdfBytes, tmpDir));
-                }
-                catch (OperationCanceledException) { throw; }
-                catch (Exception ex) when (ex is not ModelIntegrityException)
-                {
-                    // per-page isolation: record the failure explicitly, continue with other pages.
-                    // integrity failures are process-security failures and propagate instead.
-                    // partial output is always marked — silent gaps are forbidden
-                    results.Add(new PdfPageResult
-                    {
-                        Page = page.Number,
-                        Method = "error",
-                        IsPartial = true,
-                        Warnings = new[] { $"page processing failed: {ex.GetType().Name}: {ex.Message}" },
-                        PageWidthPt = page.Width,
-                        PageHeightPt = page.Height,
-                        PageRotation = page.Rotation.Value,
-                    });
-                }
+                // yield cannot appear inside try-with-catch in C# — the isolation wrapper
+                // carries the try/catch; the outer try/finally may legally yield
+                yield return ProcessPageIsolated(page, openPdf, tmpDir);
             }
         }
         finally
         {
             try { if (Directory.Exists(tmpDir)) Directory.Delete(tmpDir, recursive: true); } catch { }
         }
-        return results;
     }
 
-    private PdfPageResult ProcessPage(UglyToad.PdfPig.Content.Page page, byte[] pdfBytes, string tmpDir)
+    // SKBitmap (PDFtoImage renders BGRA8888) -> GDI+ Format32bppArgb: identical byte
+    // order, so rows copy verbatim. Handles stride mismatch; no per-pixel conversion.
+    // direct compaction of skia BGRA pixels into a tightly-packed BGR plane —
+    // byte order B,G,R per pixel, rows top-to-bottom contiguous. identical to what
+    // the LockBits 24bpp conversion produced: alpha is dropped, channels keep order.
+    // stride-aware: skia RowBytes may exceed width*4.
+    private static byte[] ExtractBgrPixels(SkiaSharp.SKBitmap src)
+    {
+        var dst = new byte[src.Width * src.Height * 3];
+        ExtractBgrPixelsInto(src, dst);
+        return dst;
+    }
+
+    private static void ExtractBgrPixelsInto(SkiaSharp.SKBitmap src, byte[] dst)
+    {
+        if (src.ColorType != SkiaSharp.SKColorType.Bgra8888)
+            throw new InvalidOperationException($"unexpected SKBitmap color type {src.ColorType} — the extraction path assumes BGRA8888");
+        int w = src.Width, h = src.Height;
+        if (dst.Length < w * h * 3)
+            throw new ArgumentException("destination plane smaller than width*height*3", nameof(dst));
+        IntPtr srcPtr = src.GetPixels();
+        int srcStride = src.RowBytes;
+        unsafe
+        {
+            fixed (byte* dstBase = dst)
+            {
+                for (int y = 0; y < h; y++)
+                {
+                    byte* srow = (byte*)srcPtr + y * srcStride;
+                    byte* drow = dstBase + y * w * 3;
+                    for (int x = 0; x < w; x++)
+                    {
+                        drow[x * 3] = srow[x * 4];
+                        drow[x * 3 + 1] = srow[x * 4 + 1];
+                        drow[x * 3 + 2] = srow[x * 4 + 2];
+                    }
+                }
+            }
+        }
+    }
+
+    static System.Drawing.Bitmap CopyToGdiBitmap(SkiaSharp.SKBitmap src)
+    {
+        if (src.ColorType != SkiaSharp.SKColorType.Bgra8888)
+            throw new InvalidOperationException($"unexpected SKBitmap color type {src.ColorType} — the copy path assumes BGRA8888 to match Format32bppArgb byte order");
+        int w = src.Width, h = src.Height;
+        var dst = new System.Drawing.Bitmap(w, h, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+        var rect = new System.Drawing.Rectangle(0, 0, w, h);
+        var data = dst.LockBits(rect, System.Drawing.Imaging.ImageLockMode.WriteOnly, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+        try
+        {
+            IntPtr srcPtr = src.GetPixels();
+            int srcStride = src.RowBytes;
+            int dstStride = data.Stride;
+            int rowBytes = w * 4;
+            unsafe
+            {
+                for (int y = 0; y < h; y++)
+                {
+                    Buffer.MemoryCopy((byte*)srcPtr + y * srcStride, (byte*)data.Scan0 + y * dstStride, rowBytes, rowBytes);
+                }
+            }
+        }
+        finally
+        {
+            dst.UnlockBits(data);
+        }
+        return dst;
+    }
+
+    private PdfPageResult ProcessPageIsolated(UglyToad.PdfPig.Content.Page page, Func<Stream> openPdf, string tmpDir)
+    {
+        try
+        {
+            return ProcessPage(page, openPdf, tmpDir);
+        }
+        catch (OperationCanceledException) { throw; }
+        catch (Exception ex) when (ex is not ModelIntegrityException)
+        {
+            // per-page isolation: record the failure explicitly, continue with other pages.
+            // integrity failures are process-security failures and propagate instead.
+            // partial output is always marked — silent gaps are forbidden
+            return new PdfPageResult
+            {
+                Page = page.Number,
+                Method = "error",
+                IsPartial = true,
+                Warnings = new[] { $"page processing failed: {ex.GetType().Name}: {ex.Message}" },
+                PageWidthPt = page.Width,
+                PageHeightPt = page.Height,
+                PageRotation = page.Rotation.Value,
+            };
+        }
+    }
+
+    private PdfPageResult ProcessPage(UglyToad.PdfPig.Content.Page page, Func<Stream> openPdf, string tmpDir)
     {
         var sw = Stopwatch.StartNew();
         var warnings = new List<string>();
@@ -329,22 +438,152 @@ public sealed class PdfDocumentProcessor : IDisposable
                 return result;
             }
 
+            // dynamic headroom gate (P5): the static clamp above bounds dimensions, but
+            // the machine's instantaneous memory state decides whether the render chain
+            // (PDFium native BGRA + GDI copy + managed BGR ~= 11 bytes/pixel peak) can be
+            // afforded right now. TotalAvailableMemoryBytes is the runtime's view of
+            // memory the process may still claim; the floor keeps the host responsive.
+            // explicit resource-limit degradation instead of an OOM taking down the job.
+            {
+                double px = pxW * pxH;
+                long estimatedBytes = (long)(px * 11.0) + 16L * 1024 * 1024; // chain + inference headroom
+                long floorBytes = 256L * 1024 * 1024; // keep-resident floor for host stability
+                long available = GC.GetGCMemoryInfo().TotalAvailableMemoryBytes;
+                if (available > 0 && estimatedBytes + floorBytes > available)
+                {
+                    warnings.Add($"page render deferred: resource-limit (need ~{estimatedBytes / 1048576}MB, available {available / 1048576}MB)");
+                    result.Method = "skipped-resource-limit";
+                    result.IsPartial = true;
+                    result.Warnings = warnings.ToArray();
+                    result.ElapsedMs = sw.Elapsed.TotalMilliseconds;
+                    return result;
+                }
+            }
+
             // in-memory rendering: no temp PNG on disk — the render is piped through a
             // MemoryStream straight into the bitmap decoder. confidential document pixels
             // never touch the filesystem; temp-dir machinery stays as a safety net only.
-            using var renderBuffer = new MemoryStream();
-            Conversion.SavePng(renderBuffer, pdfBytes, page.Number - 1, options: new RenderOptions { Dpi = _options.Dpi });
-            renderBuffer.Position = 0;
+            // direct-bitmap rendering (P4): PDFium pixels copy straight into the GDI+
+            // bitmap — no PNG encode/decode roundtrip. The PNG path spent codec CPU on
+            // ~35MB of pixels per page plus two codec copies purely as a serialization
+            // format between two in-memory bitmaps of identical byte order (BGRA).
             List<Hub.Documents.Ocr.OcrLineRecord> ocrLines;
             OcrPageTransform transform;
-            using (var pageBitmap = new System.Drawing.Bitmap(renderBuffer))
+            if (Environment.GetEnvironmentVariable("HUB_OCR_DIRECTRENDER") != "0" && PdfiumDirect.IsAvailable)
             {
-                ocrLines = GetEngine().RecognizeBitmap(pageBitmap, out transform);
+                // experimental direct render (P1): pdfium renders BGR straight into a
+                // pinned pool plane in one document session — no SKBitmap allocation,
+                // no compaction copy, no ingestion copy. Render math bit-identical to
+                // the PDFtoImage chain by probe; corpus byte-identity validated before
+                // any default-change consideration.
+                // single native handle per document: the session opens once on first
+                // page and renders all pages through the same PDFium document —
+                // no per-page xref/object re-parsing (P0 reuse investigation item)
+                if (_directSession == null && !_directSessionFailed)
+                {
+                    try { _directSession = PdfiumDirect.Session.Open(openPdf()); }
+                    catch { _directSessionFailed = true; _directSession = null; }
+                }
             }
+            // session open failure (or direct render disabled) degrades gracefully
+            // to the PDFtoImage chain — malformed/password documents keep the exact
+            // pre-direct behavior; the if/else complement keeps definite assignment
+            if (_directSession != null)
+            {
+                var rendered = _directSession.RenderPage(
+                    page.Number - 1, _options.Dpi,
+                    need => Hub.Documents.Ocr.LiteOcrEngine.RentInputPlane(need),
+                    plane => Hub.Documents.Ocr.LiteOcrEngine.ReturnInputPlane(plane));
+                ocrLines = GetEngine().RecognizePixels(rendered.Plane, rendered.Width, rendered.Height, out transform, adoptInput: true);
+                // adaptive small-text re-render (P3, measured): rows shorter than ~30px median
+                // are upscaled into the fixed 48px recognition input — information-limited by
+                // the render. dpi300 is the measured sweet spot on small-text table scans
+                // (p11 chars 651->2930 garbage->coherent; dpi400 REGRESSES via orientation-
+                // evidence collapse — do not raise the target without re-validation).
+                // Cost: one re-render + re-recognition, paid only on small-text pages.
+                // Winner selection mirrors the escalation cascade's zero-harm comparison.
+                // Kill switch: HUB_OCR_ADAPTDPI=0.
+                if (_options.Dpi < 300 && Environment.GetEnvironmentVariable("HUB_OCR_ADAPTDPI") != "0")
+                {
+                    // trigger v2 (validated shape): output-validity, not row height.
+                    // Median row height was refuted as a trigger — most normal business
+                    // documents have rows in the 10-26px band and recognize fine at dpi200.
+                    // The rescue-needing signature is low-validity output itself: garbage
+                    // fragment tokens (single letters) score 0.0 because no token reaches
+                    // the 4-letter dictionary floor. Re-render is a second opinion at
+                    // higher resolution, paid only on already-failing pages.
+                    // trigger v3: chars-per-line fragmentation — the failure signature that
+                    // actually separates the rescue class (p11: 250 lines/651 chars = 2.6 cpl;
+                    // normal pages 13+). ValidityScore is structurally blind to fragment
+                    // garbage (sub-4-letter tokens never count) — validity triggers are dead
+                    // for this class; row-height is refuted by normal-corpus prevalence.
+                    int trigChars = ocrLines.Sum(l => (l.Text ?? string.Empty).Length);
+                    double cpl = ocrLines.Count > 0 ? (double)trigChars / ocrLines.Count : 0;
+                    if (ocrLines.Count >= 8 && cpl > 0 && cpl < 5)
+                    {
+                        int baseChars = ocrLines.Sum(l => (l.Text ?? string.Empty).Length);
+                        double baseScore = baseChars * Hub.Documents.Ocr.LiteOcrEngine.LinesValidityScore(ocrLines);
+                        var rendered2 = _directSession.RenderPage(
+                            page.Number - 1, 300,
+                            need => Hub.Documents.Ocr.LiteOcrEngine.RentInputPlane(need),
+                            plane => Hub.Documents.Ocr.LiteOcrEngine.ReturnInputPlane(plane));
+                        var lines2 = GetEngine().RecognizePixels(rendered2.Plane, rendered2.Width, rendered2.Height, out var transform2, adoptInput: true);
+                        int hiChars = lines2.Sum(l => (l.Text ?? string.Empty).Length);
+                        double hiScore = hiChars * Hub.Documents.Ocr.LiteOcrEngine.LinesValidityScore(lines2);
+                        if (hiChars > baseChars * 1.5 || hiScore > baseScore * 1.05)
+                        {
+                            ocrLines = lines2;
+                            transform = transform2;
+                        }
+                    }
+                }
+            }
+            else
+            {
+                            using (var renderStream = openPdf())
+                using (var skBitmap = Conversion.ToImage(renderStream, page.Number - 1, leaveOpen: true, options: new RenderOptions { Dpi = _options.Dpi }))
+                {
+                    // low-copy path (P1): pixels compact straight out of the native skia
+                    // bitmap into the managed BGR plane — the GDI bitmap and its copy are
+                    // eliminated from the chain entirely (measured chain simplification:
+                    // one copy instead of two, no 4-channel native intermediate).
+                    // adoption path (P1): the input plane is rented from the engine pool,
+                    // extraction compacts into it, and ownership transfers to the engine —
+                    // eliminating the ingestion BlockCopy and making the plane zero-alloc
+                    // steady-state (the pool reuses it across pages).
+                    var bgr = Hub.Documents.Ocr.LiteOcrEngine.RentInputPlane(skBitmap.Width * skBitmap.Height * 3);
+                    try
+                    {
+                        ExtractBgrPixelsInto(skBitmap, bgr);
+                    }
+                    catch
+                    {
+                        Hub.Documents.Ocr.LiteOcrEngine.ReturnInputPlane(bgr);
+                        throw;
+                    }
+                    ocrLines = GetEngine().RecognizePixels(bgr, skBitmap.Width, skBitmap.Height, out transform, adoptInput: true);
+                }
 
+            }
             result.RenderDpi = _options.Dpi;
             result.OrientationDegrees = transform.OrientationDegrees;
+            result.RespacerScore0 = transform.RespacerScore0;
+        result.GeoRatio = transform.GeoRatio;
+        result.DetWr0 = transform.DetWr0;
+        result.DetWr90 = transform.DetWr90;
+        result.Illum = transform.IlluminationUnevenness;
+        result.Noise = transform.NoiseRatio;
+        result.SauvolaGate = transform.SauvolaGate;
+        result.BinWon = transform.BinWon;
+        result.EscOutcome = transform.EscalationOutcome;
+        result.BaseRects = transform.BaseRectCount;
+        result.HiRects = transform.EscalationRectCount;
+        result.InkCov = transform.InkCoverage;
+            result.RespacerScoreBest = transform.RespacerScoreBest;
+            result.TimingEntries = transform.TimingEntries;
             result.SkewDegrees = Math.Round(transform.SkewDegrees, 2);
+            result.DetectionFailed = transform.DetectionFailed;
+            result.DetectionEscalated = transform.DetectionEscalated;
 
             double scale = 72.0 / _options.Dpi;
             double imgH = transform.HeightPx;
@@ -474,8 +713,12 @@ public sealed class PdfDocumentProcessor : IDisposable
         return (minX, minY, maxX - minX, maxY - minY);
     }
 
+    private PdfiumDirect.Session? _directSession;
+    private bool _directSessionFailed;
+
     public void Dispose()
     {
+        _directSession?.Dispose();
         // caller-supplied engines are caller-owned; factory-created engines are ours
         _lazyEngine?.Dispose();
     }

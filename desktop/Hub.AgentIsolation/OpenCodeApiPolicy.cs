@@ -124,7 +124,18 @@ public static class OpenCodeApiPolicy
         var kind = OpenCodeValidatedEndpointKind.Other;
         string? sessionId = null;
         byte[]? normalizedBody = body;
-        if (upperMethod == "POST" && pathOnly == "/api/session")
+        if (TryMatchOwnedSessionAction(pathOnly, "/api/session/", out sessionId, out var documentAction)
+            && documentAction == "hub-document")
+        {
+            if (upperMethod != "POST" || queryParameters.Count != 0 || !OpenCodeDocumentAction.TryParse(body, out _))
+            {
+                rejection = new OpenCodeApiPolicyRejection("document-action-denied", "Invalid saved document action.");
+                return false;
+            }
+
+            kind = OpenCodeValidatedEndpointKind.SessionBound;
+        }
+        else if (upperMethod == "POST" && pathOnly == "/api/session")
         {
             kind = OpenCodeValidatedEndpointKind.CreateSession;
             if (!TryValidateCreateSessionBody(body, isolatedWorkingDirectory, options, out normalizedBody, out rejection))
@@ -133,7 +144,7 @@ public static class OpenCodeApiPolicy
             }
         }
         else if (TryMatchOwnedSessionAction(pathOnly, "/api/session/", out sessionId, out var action)
-            && action is "" or "model" or "prompt" or "message" or "interrupt" or "form" or "permission" or "view")
+            && action is "" or "model" or "prompt" or "message" or "interrupt" or "form" or "permission" or "view" or "inbox")
         {
             kind = OpenCodeValidatedEndpointKind.SessionBound;
             if (action == "")
@@ -185,7 +196,8 @@ public static class OpenCodeApiPolicy
                 }
             }
             else if ((action == "message" && upperMethod != "GET") || (action == "interrupt" && upperMethod != "POST")
-                || (action == "form" && upperMethod != "GET") || (action == "permission" && upperMethod != "GET"))
+                || (action == "form" && upperMethod != "GET") || (action == "permission" && upperMethod != "GET")
+                || (action == "inbox" && upperMethod != "GET"))
             {
                 rejection = new OpenCodeApiPolicyRejection("method-not-allowed", "The session endpoint method is not allowed.");
                 return false;
@@ -259,6 +271,16 @@ public static class OpenCodeApiPolicy
             && value.StartsWith("ses_", StringComparison.Ordinal)
             && value.Skip(4).All(char.IsAsciiLetterOrDigit);
     }
+
+    internal static bool IsMessageId(string? value, string prefix = "msg_") =>
+        value is { Length: > 4 and <= 80 } && value.StartsWith(prefix, StringComparison.Ordinal)
+        && value.AsSpan(4).IndexOfAnyExcept("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789") < 0;
+
+    internal static bool IsDocumentDownloadName(string name) =>
+        name.Length is > 5 and <= 100
+        && char.IsAsciiLetterOrDigit(name[0])
+        && (name.EndsWith(".docx", StringComparison.Ordinal) || name.EndsWith(".xlsx", StringComparison.Ordinal))
+        && name[..^5].All(ch => char.IsAsciiLetterOrDigit(ch) || ch is '-' or '_');
 
     public static bool IsValidMessageId(string value)
     {
@@ -1011,10 +1033,7 @@ public static class OpenCodeApiPolicy
         {
             return method == "GET" && query.Count == 1
                 && query.TryGetValue("name", out var name)
-                && name.Length is > 5 and <= 100
-                && char.IsAsciiLetterOrDigit(name[0])
-                && (name.EndsWith(".docx", StringComparison.Ordinal) || name.EndsWith(".xlsx", StringComparison.Ordinal))
-                && name[..^5].All(ch => char.IsAsciiLetterOrDigit(ch) || ch is '-' or '_');
+                && IsDocumentDownloadName(name);
         }
 
         if (IsExplicitlyDenied(method, path))
@@ -1070,9 +1089,10 @@ public static class OpenCodeApiPolicy
                 "model" => method == "POST" && query.Count == 0,
                 "prompt" => method == "POST" && query.Count == 0,
                 "message" => method == "GET" && IsMessageListQuery(query),
+                "hub-document" => method == "POST" && query.Count == 0,
                 "interrupt" => method == "POST" && (query.Count == 0
                     || query.Count == 1 && query.TryGetValue("resume", out var resume) && resume == "true"),
-                "form" => method == "GET" && query.Count == 0,
+                "form" or "inbox" => method == "GET" && query.Count == 0,
                 "permission" => method == "GET" && query.Count == 0,
                 "view" => method == "POST" && query.Count == 0,
                 _ => false,

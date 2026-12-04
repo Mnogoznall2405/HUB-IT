@@ -48,6 +48,7 @@ public sealed record OpenCodePipeBrokerOptions
     public string? InitConfigJson { get; init; }
     public string IsolatedWorkingDirectory { get; init; } = Environment.CurrentDirectory;
     public OpenCodeApiPolicyOptions ApiPolicy { get; init; } = new();
+    internal Action<string, string>? ExecutionSucceeded { get; init; }
     public TimeSpan HandshakeTimeout { get; init; } = TimeSpan.FromSeconds(5);
     public TimeSpan ControlWriteTimeout { get; init; } = TimeSpan.FromSeconds(5);
     public int MaxQueuedWriteFrames { get; init; } = 256;

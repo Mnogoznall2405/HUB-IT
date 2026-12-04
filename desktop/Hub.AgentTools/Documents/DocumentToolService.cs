@@ -746,7 +746,46 @@ public sealed partial class DocumentToolService
             validation.SizeBytes,
             validation.Sha256,
             validation.Errors,
-            validation.Warnings);
+            validation.Warnings,
+            validation.Valid ? CreateDownloadMetadata(validation.Path, validation.SizeBytes) : null);
+    }
+
+    private static CreateArtifactDownload? CreateDownloadMetadata(string path, long sizeBytes)
+    {
+        const string prefix = "output/";
+        if (!path.StartsWith(prefix, StringComparison.Ordinal))
+        {
+            return null;
+        }
+
+        var name = path[prefix.Length..];
+        if (name.Length is <= 5 or > 100 || !char.IsAsciiLetterOrDigit(name[0]))
+        {
+            return null;
+        }
+
+        var mime = name.EndsWith(".docx", StringComparison.Ordinal)
+            ? "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+            : name.EndsWith(".xlsx", StringComparison.Ordinal)
+                ? "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+                : null;
+        if (mime is null)
+        {
+            return null;
+        }
+
+        var stem = name[..^5];
+        if (stem.Length == 0 || stem.Any(ch => !char.IsAsciiLetterOrDigit(ch) && ch is not ('-' or '_')))
+        {
+            return null;
+        }
+
+        return new CreateArtifactDownload(
+            "file",
+            $"https://hub-opencode.local/api/hub-documents/download?name={name}",
+            mime,
+            name,
+            sizeBytes);
     }
 
     private static IReadOnlyList<string> ValidateGeneratedParagraphs(string title, IReadOnlyList<string>? paragraphs)
@@ -2445,7 +2484,3 @@ public sealed partial class DocumentToolService
         return extension.TrimStart('.').ToLowerInvariant();
     }
 }
-
-
-
-

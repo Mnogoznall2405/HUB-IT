@@ -293,4 +293,3 @@ Per-cell анализ (1040 ячеек, LiteONNX det+rec внутри кропа
 
 ### Vendored code (P6) — dependency audit
 Эмпирическая попытка bulk-исключения показала переплетённость: Correction→Evaluation, Extraction→Redaction, Internal→Diagnostics. Единственный настоящий leaf — Barcodes (1k LOC, исключён, сборка чистая, 43/43 тестов). Сокращение дальше требует dependency-aware рефакторинга, не удаления каталогов. Формальное сокращение LOC без анализа зависимостей невозможно — зафиксировано как честный результат.
-

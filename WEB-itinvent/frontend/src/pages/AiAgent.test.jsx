@@ -84,7 +84,7 @@ describe('HUB Assistant host', () => {
     delete window.chrome;
   });
 
-  it('embeds the GUI in a strictly sandboxed opaque-origin iframe with a fresh 128-bit bridge token', () => {
+  it('embeds the GUI in a sandboxed iframe with a fresh 128-bit bridge token', () => {
     renderPage();
 
     const frame = screen.getByTitle('HUB Assistant');
@@ -95,8 +95,21 @@ describe('HUB Assistant host', () => {
     expect(url.searchParams.has('hubTransport')).toBe(false);
     expect(url.searchParams.get('hubBridgeToken')).toMatch(/^[0-9a-f]{32}$/);
     expect(frame.getAttribute('sandbox')).toBe('allow-scripts allow-downloads');
-    expect(frame.getAttribute('sandbox')).not.toContain('allow-same-origin');
     expect(frame).toHaveAttribute('referrerpolicy', 'no-referrer');
+  });
+
+  it('uses the canonical isolated GUI origin inside the WebView2 host', () => {
+    installWebViewHost();
+    renderPage();
+
+    const frame = screen.getByTitle('HUB Assistant');
+    const url = frameUrl(frame);
+    expect(url.origin).toBe('https://hub-opencode.local');
+    expect(url.pathname).toBe('/opencode-gui/');
+    expect(frame).toHaveAttribute('sandbox', 'allow-scripts allow-downloads allow-same-origin');
+    expect(url.searchParams.get('hubBridgeToken')).toMatch(/^[0-9a-f]{32}$/);
+    expect(url.searchParams.get('hubUserKey')).toBe('u7');
+    expect(url.searchParams.has('sessionGeneration')).toBe(false);
   });
 
   it('reports bridge unavailability in a plain browser without any mock fallback or mock copy', () => {
@@ -233,7 +246,9 @@ describe('HUB Assistant host', () => {
     const view = renderPage();
 
     const firstFrame = screen.getByTitle('HUB Assistant');
-    const firstToken = frameUrl(firstFrame).searchParams.get('hubBridgeToken');
+    const firstUrl = frameUrl(firstFrame);
+    const firstToken = firstUrl.searchParams.get('hubBridgeToken');
+    expect(firstUrl.searchParams.get('hubUserKey')).toBe('u7');
     act(() => {
       window.dispatchEvent(new MessageEvent('message', {
         source: firstFrame.contentWindow,
@@ -259,7 +274,10 @@ describe('HUB Assistant host', () => {
         instanceId: firstToken,
       }),
     ]);
-    expect(frameUrl(screen.getByTitle('HUB Assistant')).searchParams.get('hubBridgeToken')).not.toBe(firstToken);
+    const secondUrl = frameUrl(screen.getByTitle('HUB Assistant'));
+    expect(secondUrl.searchParams.get('hubBridgeToken')).not.toBe(firstToken);
+    expect(secondUrl.searchParams.get('hubUserKey')).toBe('u7');
+    expect(secondUrl.searchParams.has('sessionGeneration')).toBe(false);
   });
 
   it('does not embed the runtime when the authenticated user identity is unavailable', () => {

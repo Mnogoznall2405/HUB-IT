@@ -32,13 +32,25 @@ public static class ModelIntegrity
     // The minimum load-bearing set of the production worker for each backend. A manifest
     // may carry extra files (they are hash-checked too), but absence of any of these entries
     // means the backend is not complete and must never start.
+    public const string DefaultRecognizerFile = "PP-OCRv6_tiny_rec_cyrillic.onnx";
+
+    // The lite required set depends on the recognizer actually being loaded: verifying a
+    // v5 file when the engine will load v6tiny (or vice versa) leaves the real load-bearing
+    // model unverified. The worker passes the resolved recognizer file explicitly.
+    private static string[] LiteRequiredFiles(string? liteRecognizerFile) => new[]
+    {
+        "PP-OCRv5_mobile_det.onnx",
+        string.IsNullOrEmpty(liteRecognizerFile) ? DefaultRecognizerFile : liteRecognizerFile,
+        "cyrillic_keys.txt"
+    };
+
     private static readonly IReadOnlyDictionary<string, string[]> RequiredFiles =
         new Dictionary<string, string[]>(StringComparer.Ordinal)
         {
             [KindLiteOnnx] = new[]
             {
                 "PP-OCRv5_mobile_det.onnx",
-                "cyrillic_PP-OCRv5_mobile_rec.onnx",
+                DefaultRecognizerFile,
                 "cyrillic_keys.txt"
             },
             [KindDictionary] = new[] { "ru.txt", "en.txt" },
@@ -67,7 +79,7 @@ public static class ModelIntegrity
         new Dictionary<string, string[]>(StringComparer.Ordinal)
         {
             [KindLiteOnnx] = new[] { ".onnx", ".txt" },
-            [KindDictionary] = new[] { ".txt" },
+            [KindDictionary] = new[] { ".txt", ".bin" },
             [KindStructure] = new[] { ".onnx", ".txt", ".json" },
             [KindTessdataFast] = new[] { ".traineddata" },
             [KindTessdataBest] = new[] { ".traineddata" }
@@ -102,7 +114,8 @@ public static class ModelIntegrity
         string structureDir = "",
         string tessdataDir = "",
         string tessdataBestDir = "",
-        IEnumerable<string>? requiredKinds = null)
+        IEnumerable<string>? requiredKinds = null,
+        string? liteRecognizerFile = null)
     {
         error = "";
         if (!File.Exists(manifestPath))
@@ -212,7 +225,8 @@ public static class ModelIntegrity
                 continue;
             }
 
-            foreach (var requiredFile in RequiredFiles[kind])
+            var requiredList = kind == KindLiteOnnx ? LiteRequiredFiles(liteRecognizerFile) : RequiredFiles[kind];
+            foreach (var requiredFile in requiredList)
             {
                 if (!kindEntries.Any(e => SameManifestPath(e.File, requiredFile)))
                     errors.Add($"required file missing from manifest: {kind}/{requiredFile}");
@@ -237,11 +251,18 @@ public static class ModelIntegrity
                     errors.Add($"hash mismatch: {entry.File}");
             }
 
-            foreach (var file in EnumerateLoadBearingFiles(dir, kind))
+            try
             {
-                var fullPath = Path.GetFullPath(file);
-                if (!coveredPaths.Contains(fullPath))
-                    errors.Add($"unverified file present: {kind}/{Path.GetRelativePath(dir, fullPath)}");
+                foreach (var file in EnumerateLoadBearingFiles(dir, kind))
+                {
+                    var fullPath = Path.GetFullPath(file);
+                    if (!coveredPaths.Contains(fullPath))
+                        errors.Add($"unverified file present: {kind}/{Path.GetRelativePath(dir, fullPath)}");
+                }
+            }
+            catch (Exception ex)
+            {
+                errors.Add($"directory enumeration failed for {kind}: {ex.GetType().Name}");
             }
         }
 
@@ -268,15 +289,9 @@ public static class ModelIntegrity
     private static IEnumerable<string> EnumerateLoadBearingFiles(string dir, string kind)
     {
         var extensions = LoadBearingExtensions[kind];
-        IEnumerable<string> files;
-        try
-        {
-            files = Directory.EnumerateFiles(dir, "*", SearchOption.AllDirectories).ToList();
-        }
-        catch (Exception)
-        {
-            yield break;
-        }
+        // enumeration failure is a verification error at the call site, never a silent pass:
+        // skipping here would let unverified files hide behind a permissions/io error.
+        var files = Directory.EnumerateFiles(dir, "*", SearchOption.AllDirectories).ToList();
         foreach (var file in files)
         {
             // the manifest is the trust root, not input to an OCR backend; co-locating it is legitimate

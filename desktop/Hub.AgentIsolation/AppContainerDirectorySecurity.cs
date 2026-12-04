@@ -226,4 +226,3 @@ internal static class AppContainerDirectorySecurity
         }
     }
 }
-

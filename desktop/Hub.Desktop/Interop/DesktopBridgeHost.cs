@@ -19,6 +19,16 @@ namespace Hub.Desktop.Interop;
 public sealed class DesktopBridgeHost : IDisposable
 {
     private static readonly TimeSpan OpenCodeDisposeWait = TimeSpan.FromSeconds(2);
+
+    internal static bool IsOpenCodeInstanceMessage(DesktopInboundMessageType type) =>
+        type is DesktopInboundMessageType.OpenCodeOpen
+            or DesktopInboundMessageType.OpenCodeBind
+            or DesktopInboundMessageType.OpenCodeClose
+            or DesktopInboundMessageType.OpenCodeRevoke
+            or DesktopInboundMessageType.OpenCodeApiRequest
+            or DesktopInboundMessageType.OpenCodeCancel
+            or DesktopInboundMessageType.OpenCodeGrant;
+
     private readonly CoreWebView2 _core;
     private readonly IDesktopNotificationService _notifications;
     private readonly NavigationPolicy _navigationPolicy;
@@ -503,12 +513,7 @@ public sealed class DesktopBridgeHost : IDisposable
             return;
         }
 
-        if (message.Type is DesktopInboundMessageType.OpenCodeOpen
-            or DesktopInboundMessageType.OpenCodeBind
-            or DesktopInboundMessageType.OpenCodeClose
-            or DesktopInboundMessageType.OpenCodeRevoke
-            or DesktopInboundMessageType.OpenCodeApiRequest
-            or DesktopInboundMessageType.OpenCodeCancel)
+        if (IsOpenCodeInstanceMessage(message.Type))
         {
             if (!_bridgeReady)
             {
@@ -1084,7 +1089,7 @@ internal sealed class OpenCodeInstanceCoordinator : IDisposable
 
         if (message.Type == DesktopInboundMessageType.OpenCodeGrant && message.OpenCodeGrant is { } grantUpdate)
         {
-            ExecuteGrantUpdate(grantUpdate);
+            await ExecuteGrantUpdateAsync(grantUpdate).ConfigureAwait(false);
             return;
         }
 
@@ -1109,7 +1114,7 @@ internal sealed class OpenCodeInstanceCoordinator : IDisposable
         OpenCodeAssistantRuntime? assistantRuntime = null;
         if (command.AssistantGrant is not null)
         {
-            if (_trustedBaseUri is null || _host is not IOpenCodeAssistantBrokerHost assistantHost)
+            if (_trustedBaseUri is null || _host is not IOpenCodeAssistantBrokerHost)
             {
                 PostOpenCodeError(command.RequestId, "assistant-runtime-unavailable", "The OpenCode assistant runtime is not configured on this host.");
                 return;
@@ -1125,6 +1130,17 @@ internal sealed class OpenCodeInstanceCoordinator : IDisposable
                 return;
             }
 
+            if (!await OpenCodeGrantBindingVerifier.VerifyAsync(
+                _trustedBaseUri, binding, command.AssistantGrant.Grant, _disposeCancellation.Token).ConfigureAwait(false))
+            {
+                PostOpenCodeError(command.RequestId, "invalid-assistant-binding", "The HUB server did not confirm this assistant identity.");
+                return;
+            }
+        }
+        else if (_trustedBaseUri is not null)
+        {
+            PostOpenCodeError(command.RequestId, "invalid-assistant-binding", "A verified HUB assistant grant is required.");
+            return;
         }
 
         await CompleteOpenAsync(command, messageType, binding, null, assistantRuntime).ConfigureAwait(false);
@@ -1247,22 +1263,33 @@ internal sealed class OpenCodeInstanceCoordinator : IDisposable
         }
     }
 
-    private void ExecuteGrantUpdate(OpenCodeGrantCommand command)
+    private async Task ExecuteGrantUpdateAsync(OpenCodeGrantCommand command)
     {
+        OpenCodeUserBinding? binding;
+        OpenCodeAssistantRuntime? runtime;
         lock (_sync)
         {
-            if (_disposed || _activeInstanceId != command.InstanceId || _activeAssistantRuntime is null)
+            if (_disposed || _activeInstanceId != command.InstanceId)
             {
                 return;
             }
 
-            try
+            runtime = _activeAssistantRuntime;
+            binding = _activeBinding;
+        }
+
+        if (_trustedBaseUri is null || binding is null || runtime is null
+            || !await OpenCodeGrantBindingVerifier.VerifyAsync(
+                _trustedBaseUri, binding, command.Grant, _disposeCancellation.Token).ConfigureAwait(false))
+        {
+            return;
+        }
+
+        lock (_sync)
+        {
+            if (!_disposed && _activeInstanceId == command.InstanceId && ReferenceEquals(_activeAssistantRuntime, runtime))
             {
-                _activeAssistantRuntime.HeaderSource.UpdateGrant(command.Grant);
-            }
-            catch (ArgumentException)
-            {
-                // The protocol parser validates the same bounded shape; ignore a race with malformed input.
+                runtime.HeaderSource.UpdateGrant(command.Grant);
             }
         }
     }
