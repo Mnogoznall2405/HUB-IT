@@ -220,13 +220,14 @@ class AiToolRegistry:
         # hung ITINVENT query dies at the driver instead of blocking the run.
         # When the caller supplied a narrower trusted deadline, propagate it to
         # the real driver timeout instead of merely stopping the waiter.
-        from backend.database.connection import ai_sql_query_deadline, ai_sql_query_timeout
+        from backend.database.connection import ai_sql_cancellation_event, ai_sql_query_deadline, ai_sql_query_timeout
 
         sql_timeout_sec = ai_sql_query_timeout_sec()
         if deadline_remaining is not None:
             sql_timeout_sec = max(1, min(sql_timeout_sec, int(deadline_remaining + 0.999)))
         sql_timeout_context = ai_sql_query_timeout.set(sql_timeout_sec)
         sql_deadline_context = ai_sql_query_deadline.set(context.deadline_monotonic)
+        sql_cancellation_context = ai_sql_cancellation_event.set(context.cancellation_event)
         try:
             result = tool.execute(context=context, args=args)
         except AiToolCancelledError:
@@ -241,7 +242,33 @@ class AiToolRegistry:
                 ),
                 latency_ms=max(0, int((time.perf_counter() - started_at) * 1000)),
             )
+        except Exception:
+            if context.cancellation_requested():
+                # SQLCancel/driver cancellation often surfaces as a driver-specific
+                # exception. The worker has now actually finished, so a controlled
+                # cancellation result is truthful; it still does not claim that a
+                # mutation was rolled back or that a retry is always meaningless.
+                logger.info(
+                    "ai_tool_cancelled_driver_exit run_id=%s conversation_id=%s tool_id=%s",
+                    getattr(context, "run_id", None) or "-",
+                    getattr(context, "conversation_id", None) or "-",
+                    normalized_tool_id or "-",
+                    exc_info=True,
+                )
+                return self._error_result(
+                    tool_id=normalized_tool_id,
+                    context=context,
+                    error_code="tool_cancelled",
+                    error_text="Выполнение прервано после запроса отмены.",
+                    message=(
+                        "Запрос отмены был получен. Выполнение завершилось без нормального "
+                        "результата; для read-only операции изменения не запрашивались."
+                    ),
+                    latency_ms=max(0, int((time.perf_counter() - started_at) * 1000)),
+                )
+            raise
         finally:
+            ai_sql_cancellation_event.reset(sql_cancellation_context)
             ai_sql_query_deadline.reset(sql_deadline_context)
             ai_sql_query_timeout.reset(sql_timeout_context)
         latency_ms = max(0, int((time.perf_counter() - started_at) * 1000))

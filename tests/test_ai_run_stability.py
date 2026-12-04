@@ -148,6 +148,139 @@ def test_absolute_sql_deadline_shrinks_each_later_checkout(monkeypatch):
         ai_sql_query_timeout.reset(timeout_context)
 
 
+def test_sql_cancellation_event_cancels_active_cursor_and_discards_connection():
+    """pyodbc SQLCancel is wired as best-effort driver cancellation.
+
+    This must remain unit-level: reproducing a cross-thread ODBC cancel requires
+    a real hung SQL Server statement, while the safety-critical contract here is
+    the registration/discard lifecycle.
+    """
+    from backend.database.connection import ai_sql_cancellation_event
+
+    class _FakeCursor:
+        def __init__(self) -> None:
+            self.cancel_calls = 0
+
+        def cancel(self) -> None:
+            self.cancel_calls += 1
+
+    class _ConnWithCursor(_FakePooledConn):
+        def __init__(self) -> None:
+            super().__init__()
+            self.created_cursor = _FakeCursor()
+
+        def cursor(self):
+            return self.created_cursor
+
+    conn = _ConnWithCursor()
+    pool = _StubPool(conn)
+    mgr = _manager_with_pool(pool)
+    cancellation_event = threading.Event()
+    context_handle = ai_sql_cancellation_event.set(cancellation_event)
+    try:
+        from backend.database.connection import SqlExecutionCancelledError
+
+        with pytest.raises(SqlExecutionCancelledError, match="cancelled before commit"):
+            with mgr.get_connection() as proxied:
+                assert proxied is not conn
+                cursor = proxied.cursor()
+                cancellation_event.set()
+                deadline = time.monotonic() + 2.0
+                while cursor.cancel_calls == 0 and time.monotonic() < deadline:
+                    time.sleep(0.01)
+                assert cursor.cancel_calls >= 1
+    finally:
+        ai_sql_cancellation_event.reset(context_handle)
+    assert pool.discarded == [conn]
+    assert pool.released == []
+
+
+def test_sql_cursor_created_after_cancellation_is_cancelled_immediately():
+    from backend.database.connection import ai_sql_cancellation_event
+
+    class _FakeCursor:
+        def __init__(self) -> None:
+            self.cancel_calls = 0
+
+        def cancel(self) -> None:
+            self.cancel_calls += 1
+
+    class _ConnWithCursor(_FakePooledConn):
+        def cursor(self):
+            self.created_cursor = _FakeCursor()
+            return self.created_cursor
+
+    conn = _ConnWithCursor()
+    pool = _StubPool(conn)
+    mgr = _manager_with_pool(pool)
+    cancellation_event = threading.Event()
+    cancellation_event.set()
+    context_handle = ai_sql_cancellation_event.set(cancellation_event)
+    try:
+        from backend.database.connection import SqlExecutionCancelledError
+
+        with pytest.raises(SqlExecutionCancelledError, match="cancelled before commit"):
+            with mgr.get_connection() as proxied:
+                cursor = proxied.cursor()
+                assert cursor.cancel_calls == 1
+    finally:
+        ai_sql_cancellation_event.reset(context_handle)
+    assert pool.discarded == [conn]
+
+
+def test_registry_scopes_sql_cancellation_event_for_tool_execution():
+    from backend.database.connection import ai_sql_cancellation_event
+
+    observed = []
+
+    class _ProbeTool(AiTool):
+        tool_id = "a1.test.sql-cancel-probe"
+        input_model = _NoArgs
+
+        def execute(self, *, context, args) -> AiToolResult:
+            observed.append(ai_sql_cancellation_event.get())
+            return AiToolResult(tool_id=self.tool_id, ok=True, data={"seen": True})
+
+    registry = _make_registry(_ProbeTool())
+    context = _tool_context(["a1.test.sql-cancel-probe"])
+    cancellation_event = threading.Event()
+    context.cancellation_event = cancellation_event
+    result, _audit = registry.execute_bounded(tool_id="a1.test.sql-cancel-probe", raw_args={}, context=context)
+
+    assert result.ok is True
+    assert observed == [cancellation_event]
+    assert ai_sql_cancellation_event.get() is None
+
+
+def test_driver_error_after_cancellation_returns_controlled_cancelled_result():
+    class _DriverCancelledTool(AiTool):
+        tool_id = "a1.test.driver-cancelled"
+        input_model = _NoArgs
+
+        def execute(self, *, context, args) -> AiToolResult:
+            context.cancellation_event.set()
+            raise RuntimeError("driver operation cancelled")
+
+    registry = _make_registry(_DriverCancelledTool())
+    context = _tool_context(["a1.test.driver-cancelled"])
+    context.cancellation_event = threading.Event()
+    result, _audit = registry.execute_bounded(tool_id="a1.test.driver-cancelled", raw_args={}, context=context)
+
+    assert result.ok is False
+    assert result.data["diagnostic"]["error_code"] == "tool_cancelled"
+    assert "завершилось без нормального результата" in result.data["diagnostic"]["message"]
+
+
+def test_sql_connection_without_cancellation_event_is_not_proxied():
+    conn = _FakePooledConn()
+    pool = _StubPool(conn)
+    mgr = _manager_with_pool(pool)
+    with mgr.get_connection() as checked_out:
+        assert checked_out is conn
+    assert pool.released == [conn]
+    assert pool.discarded == []
+
+
 def test_timeout_restore_failure_discards_connection():
     class _BadRestore(_FakePooledConn):
         _calls = 0
