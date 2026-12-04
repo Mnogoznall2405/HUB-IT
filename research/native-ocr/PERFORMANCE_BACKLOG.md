@@ -1687,3 +1687,25 @@ by scoring thresholds. Closed — do not re-investigate without a new signal sou
 Residual theoretical lever for vertical-page cost (unexplored): detection reuse across
 the 90/270 pair — same-axis rect sets are 180-degree rotations of each other. Needs
 rotation-equivariance validation of the detection preprocessor first.
+### 2026-12-04 — FINAL extended regression for the u180 binary: PASS — shipped state validated
+
+Full 145-page corpus regression of the exact committed binary (52889b597, upside-down
+insurance band, default-on bundle):
+
+- u180 vs ext-veto: 145/145 byte-identical — the insurance band is strictly
+  output-preserving on the corpus (180-probes lose and are discarded everywhere)
+- u180 vs ext-base: 145/145 byte-identical — the correctness gate holds for the
+  final shipped state, zero regressions
+- cost: base 806678ms / u180 414392ms = 0.514x (veto was 0.487x; the +2.7-point
+  difference is the measured insurance premium, concentrated in the 4 band pages —
+  matches the +3.2% band-check prediction)
+
+The default-on policy bundle (geoprobe+detprobe+probeproduct+trigger0.8) plus the
+upside-down insurance band is now fully validated at corpus scale. P0 orientation
+work is closed; remaining orientation-class risk is limited to documents outside
+the corpus distribution (e.g. mixed-orientation single pages, non-Cyrillic scripts).
+
+Nondeterminism replication status (detloop2, deterministic-detection build):
+round 1: 0 events / 52 pages; round 2: 0 events / 52 pages; further rounds pending.
+Cumulative post-mitigation evidence: 104+ page-OCRs of the dense tabel with zero
+text divergence — consistent with the threads=1 detection mitigation hypothesis.
