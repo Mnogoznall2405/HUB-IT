@@ -1,4 +1,4 @@
-using System.Drawing;
+﻿using System.Drawing;
 using System.Drawing.Imaging;
 using System.Text;
 using Microsoft.ML.OnnxRuntime;
@@ -600,6 +600,16 @@ public sealed class LiteOcrEngine : IDisposable
         return lines;
         }
 
+        // P1 lifetime: the binarized detection plane is dead after base detection —
+        // escalation passes use src exclusively (verified by audit of all binSrc uses).
+        binSrc = null;
+        if (Environment.GetEnvironmentVariable("HUB_OCR_MIDGC") == "1")
+        {
+            // measured experiment: reclaim the dead detection plane + detection
+            // temporaries before the recognition allocation burst, so they do not
+            // co-live inside the intra-page peak.
+            GC.Collect(2, GCCollectionMode.Optimized, blocking: true, compacting: false);
+        }
         var lines = RecognizeRects(rects);
 
         // fragmentation-escalation cascade (P1 detection, validated on resolution sweep):

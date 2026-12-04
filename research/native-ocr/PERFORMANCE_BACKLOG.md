@@ -664,3 +664,23 @@ GCMODE=ceiling<N> remains available as an experiment knob, not a candidate defau
 scan250/scan500 diverse corpora generated within cap (31MB/26MB; pool 145 unique
 images — pymupdf dedupes repeats, diversity capped at 145; quality 60/45 jpeg).
 Measurement running detached — results land in longscan-results.jsonl.
+
+
+## NEW GOAL V6 — P0 intra-page stage timeline (peakpages, 15 largest scans)
+
+Per-stage memory via stage-mem probes (StageTiming.Mark stderr channel — the jsonl
+timing chain does not carry entries for all paths, instrumentation gap noted):
+- readpixels baseline 177MB priv (gc 101MB) — bitmap+raster dominate pre-OCR state
+- features-sauvola +35MB — the float[n] gray plane, confirmed dominant transient
+- detect-base +13MB; recognition-total peak 273MB; escalation transient +40MB when firing
+- peak scales with NATIVE SCAN resolution (embedded images extracted full-res,
+  not page-render DPI) — 8.7Mpx scans drive worst-case working set
+
+## P2 ring-buffer Sauvola — implemented
+gray float[n] replaced by (win+1)-row ring (2500x3500: 250KB vs 35MB live at peak).
+BYTE-IDENTICAL BY CONSTRUCTION: same integer luma math, same accumulation order,
+same decision comparisons — only storage footprint changed. Validation in progress.
+
+## P7 longscan final
+scan250 peak 622MB / scan500 peak 615MB — flat scaling confirmed: memory bounded
+by content, not length. rc=5 partials on both — partial-page causes need review.

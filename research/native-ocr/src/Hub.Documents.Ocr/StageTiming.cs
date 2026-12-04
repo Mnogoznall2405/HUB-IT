@@ -43,6 +43,7 @@ public sealed class StageTiming
     private static extern bool GetProcessIoCounters(IntPtr hProcess, out IO_COUNTERS counters);
 
     private static readonly Process Proc = Process.GetCurrentProcess();
+    private static readonly bool MemDiagEnabled = Environment.GetEnvironmentVariable("HUB_OCR_MEMDIAG") == "1";
 
     private readonly Stopwatch _sw = Stopwatch.StartNew();
     private long _lastAlloc = GC.GetTotalAllocatedBytes(false);
@@ -93,7 +94,17 @@ public sealed class StageTiming
         _lastIoRead = ioR;
         _lastIoWrite = ioW;
         _lastG0 = g0; _lastG1 = g1; _lastG2 = g2;
-    }
+
+        // P0 stage memory timeline: stderr snapshots per stage when memdiag enabled —
+        // the jsonl serialization chain does not reliably carry timing for all page
+        // paths, stderr is the proven diagnostics channel (same as MemProbe).
+        if (MemDiagEnabled)
+        {
+            var wsNow = Proc.WorkingSet64 / 1048576.0;
+            var privNow = Proc.PrivateMemorySize64 / 1048576.0;
+            var gcNow = GC.GetTotalMemory(false) / 1048576.0;
+            Console.Error.WriteLine($"[stage-mem] {stage}: ws={wsNow:F0} priv={privNow:F0} gc={gcNow:F0}");
+        }    }
 
     // per-thread ELAPSED sums measured inside the parallel recognition loop. These are
     // sums of wall-time across worker threads, NOT cpu time — named honestly as sum-ms.

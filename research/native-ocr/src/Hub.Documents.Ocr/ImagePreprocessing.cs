@@ -163,16 +163,31 @@ public static class ImagePreprocessing
         // of LOH allocation+zeroing churn. The init loop fully overwrites [0,n), so the
         // rent is never read stale; returned in finally. Reuse is confined to this worker
         // process (one document invocation) — no cross-document confidentiality surface.
-        var grayPooled = System.Buffers.ArrayPool<float>.Shared.Rent(n);
+        // ring-buffer grayscale (P2): rows are consumed in strict sliding order —
+        // each row's luma is computed once, when the row first enters the window,
+        // into ring slot row%(win+1); the slot is only overwritten after the row has
+        // left the window for good. Arithmetic is bit-identical to the full-plane
+        // version (same integer math, same float division, same accumulation order) —
+        // only the storage footprint changes: (win+1)*w floats instead of w*h.
+        // At 2500x3500 that is 250KB instead of 35MB of live memory at peak.
+        int hw = win / 2;
+        int ringRows = win + 1;
+        var grayPooled = System.Buffers.ArrayPool<float>.Shared.Rent(ringRows * w);
         var gray = grayPooled;
+        var lumaComputed = new int[h]; // rows whose luma is present in the ring (0/1 flags would suffice but int[] is pool-free small)
         try
         {
-        for (int i = 0; i < n; i++)
+        void ComputeLumaRow(int ry)
         {
-            int si = i * 3;
-            gray[i] = (bgr[si] * 114 + bgr[si + 1] * 587 + bgr[si + 2] * 299) / 1000.0f;
+            int ringBase = (ry % ringRows) * w;
+            int rowBase = ry * w * 3;
+            for (int x = 0; x < w; x++)
+            {
+                int si = rowBase + x * 3;
+                gray[ringBase + x] = (bgr[si] * 114 + bgr[si + 1] * 587 + bgr[si + 2] * 299) / 1000.0f;
+            }
+            lumaComputed[ry] = 1;
         }
-        int hw = win / 2;
         var colSum = new double[w];
         var colSum2 = new double[w];
         var outBuf = new byte[bgr.Length];
@@ -180,7 +195,8 @@ public static class ImagePreprocessing
         // prime column accumulators with rows 0..hw (clamped)
         void AddRow(int ry, double sign)
         {
-            int rowBase = ry * w;
+            if (lumaComputed[ry] == 0) ComputeLumaRow(ry);
+            int rowBase = (ry % ringRows) * w;
             for (int x = 0; x < w; x++)
             {
                 double v = gray[rowBase + x];
@@ -209,7 +225,7 @@ public static class ImagePreprocessing
                 double var = winSum2 / count - mean * mean;
                 double std = Math.Sqrt(Math.Max(0, var));
                 double thr = mean * (1 + k * (std / r - 1));
-                byte v = gray[y * w + x] > thr ? (byte)255 : (byte)0;
+                byte v = gray[(y % ringRows) * w + x] > thr ? (byte)255 : (byte)0;
                 int di = (y * w + x) * 3;
                 outBuf[di] = v;
                 outBuf[di + 1] = v;
