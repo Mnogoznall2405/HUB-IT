@@ -1356,6 +1356,72 @@ def test_mcp_cancel_notification_cancels_queued_call_end_to_end(mcp_runtime, mon
     assert not first_thread.is_alive()
 
 
+def test_batch_tool_calls_are_preregistered_so_cancel_reaches_serialized_queued_item(mcp_runtime, monkeypatch) -> None:
+    """Cancel must address a batch invocation before its serialized turn starts."""
+    tool = ai_tool_registry.get("office.tasks.search")
+    assert tool is not None
+    original_execute = tool.execute
+    first_entered = threading.Event()
+    release_first = threading.Event()
+    second_started = threading.Event()
+    calls = {"count": 0}
+    calls_lock = threading.Lock()
+
+    def blocking_execute(*, context, args):
+        with calls_lock:
+            calls["count"] += 1
+            current = calls["count"]
+        if current == 1:
+            first_entered.set()
+            release_first.wait(8)
+        else:
+            second_started.set()
+        return original_execute(context=context, args=args)
+
+    monkeypatch.setattr(tool, "execute", blocking_execute)
+    grant = _grant(mcp_runtime)
+    search_args = {"name": "hub_office_tasks_search", "arguments": {"due_state": "overdue", "limit": 1}}
+    batch = [
+        _jsonrpc("tools/call", search_args, msg_id="batch-first"),
+        _jsonrpc("tools/call", search_args, msg_id="batch-second"),
+    ]
+    holder = {}
+
+    def _post_batch() -> None:
+        holder["response"] = _call(mcp_runtime, grant, batch)
+
+    thread = threading.Thread(target=_post_batch, daemon=True)
+    try:
+        thread.start()
+        assert first_entered.wait(3), "first serialized batch call did not start"
+        claims, _user = assistant_mcp._authenticate_grant_user(f"Bearer {grant}")
+        second_key = assistant_mcp._mcp_cancel_key(claims, "batch-second")
+        second_lease_key = assistant_mcp._mcp_cancel_shared_key(second_key)
+        second_invocation = auth_runtime_store_service.get_text(
+            assistant_mcp.MCP_INVOCATION_NAMESPACE,
+            second_lease_key,
+        )
+        assert second_invocation, "serialized batch item was not pre-registered as an active invocation"
+
+        cancel_response = _call(
+            mcp_runtime,
+            grant,
+            {"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": "batch-second"}},
+        )
+        assert cancel_response.status_code in (200, 202)
+    finally:
+        release_first.set()
+        thread.join(5)
+
+    assert not thread.is_alive(), "batch response did not finish after releasing the first call"
+    assert not second_started.is_set(), "cancelled serialized batch item started execution"
+    body = holder["response"].json()
+    assert isinstance(body, list) and len(body) == 2
+    second_payload = _tool_payload(body[1]["result"])
+    assert second_payload["ok"] is False
+    assert second_payload["data"]["diagnostic"]["error_code"] == "tool_cancelled"
+
+
 async def test_cancel_notification_cancels_bound_executor_future(mcp_runtime) -> None:
     from concurrent.futures import Future
 

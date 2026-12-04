@@ -1872,6 +1872,7 @@ async def _process_message_async(
     user_payload: dict[str, Any],
     deadline_monotonic: float | None = None,
     request: Request | None = None,
+    cancel_registration=None,
 ) -> dict[str, Any] | None:
     """Async variant of _process_message for the production MCP endpoint."""
     if not isinstance(message, dict):
@@ -1902,7 +1903,12 @@ async def _process_message_async(
     revocation_task = None
     try:
         if method == "tools/call":
-            cancel_key, cancellation_event = await _register_mcp_cancel_scope_async(claims, msg_id)
+            if cancel_registration is None:
+                cancel_key, cancellation_event = await _register_mcp_cancel_scope_async(claims, msg_id)
+            elif isinstance(cancel_registration, _JsonRpcFailure):
+                raise cancel_registration
+            else:
+                cancel_key, cancellation_event = cancel_registration
             if request is not None and cancellation_event is not None:
                 disconnect_task = asyncio.create_task(_watch_request_disconnect(request, cancellation_event, cancel_key))
                 _attach_mcp_cancel_watcher(cancel_key, disconnect_task)
@@ -1948,10 +1954,11 @@ async def _process_message_async(
             # off with the HTTP wait. Normal/immediate completion detaches here
             # and cancels those observer tasks exactly once.
             detached = _unregister_mcp_cancel_scope(cancel_key, defer_if_running=True)
-            if detached and cancellation_event is not None:
-                # Keep synchronous duplicate/reuse semantics for the client: the
-                # response is not considered complete until this incarnation's
-                # shared lease has been removed with its exact fencing token.
+            if detached and cancellation_event is not None and cancel_registration is None:
+                # Keep synchronous duplicate/reuse semantics for direct requests:
+                # the response is not complete until this incarnation's shared
+                # lease has been removed. Batch-pre-registered scopes are cleaned
+                # once by the batch owner instead of duplicating store writes here.
                 await _cleanup_mcp_invocation_scope(
                     cancel_key,
                     cancellation_event,
@@ -2085,59 +2092,92 @@ async def assistant_mcp_post(
     batch_started_at = time.monotonic()
     batch_deadline_at = batch_started_at + MCP_BATCH_DEADLINE_SEC
     batch_deadline_exceeded = False
+    preregistered_cancellations = {}
     for message in messages:
-        is_tool_call = (
+        if not (
             isinstance(message, dict)
             and message.get("method") == "tools/call"
             and "id" in message
-        )
-        if is_tool_call and tool_output_limit_exceeded:
-            # Do not amplify one HTTP request into further database-backed tool
-            # executions after the aggregate output budget has been exhausted.
-            response_object = _tool_output_limit_error(message.get("id"))
-        elif is_tool_call and batch_deadline_exceeded:
-            response_object = _jsonrpc_error(message.get("id"), _JSONRPC_INTERNAL_ERROR, "Batch tool execution deadline exceeded")
-        else:
-            call_claims, call_user, call_user_payload = claims, user, user_payload
-            if is_tool_call:
-                # Batch snapshots must not outlive revocation: re-check the
-                # grant, session, active user and sandbox permission before
-                # every executable tool item, not just once per HTTP request.
-                call_claims, call_user = await run_in_threadpool(_authenticate_grant_user, authorization)
-                call_user_payload = _user_payload(call_user)
-            response_object = await _process_message_async(
-                message,
-                claims=call_claims,
-                user=call_user,
-                user_payload=call_user_payload,
-                deadline_monotonic=batch_deadline_at if is_tool_call else None,
-                request=request,
+        ):
+            continue
+        id_key = json.dumps(message.get("id"), ensure_ascii=False, sort_keys=True, separators=(",", ":"), default=str)
+        try:
+            preregistered_cancellations[id_key] = await _register_mcp_cancel_scope_async(claims, message.get("id"))
+        except _JsonRpcFailure as exc:
+            # Preserve per-item batch semantics: one duplicate/registry failure
+            # becomes that item's JSON-RPC error rather than aborting peers.
+            preregistered_cancellations[id_key] = exc
+
+    try:
+        for message in messages:
+            is_tool_call = (
+                isinstance(message, dict)
+                and message.get("method") == "tools/call"
+                and "id" in message
             )
+            if is_tool_call and tool_output_limit_exceeded:
+                # Do not amplify one HTTP request into further database-backed tool
+                # executions after the aggregate output budget has been exhausted.
+                response_object = _tool_output_limit_error(message.get("id"))
+            elif is_tool_call and batch_deadline_exceeded:
+                response_object = _jsonrpc_error(message.get("id"), _JSONRPC_INTERNAL_ERROR, "Batch tool execution deadline exceeded")
+            else:
+                call_claims, call_user, call_user_payload = claims, user, user_payload
+                if is_tool_call:
+                    # Batch snapshots must not outlive revocation: re-check the
+                    # grant, session, active user and sandbox permission before
+                    # every executable tool item, not just once per HTTP request.
+                    call_claims, call_user = await run_in_threadpool(_authenticate_grant_user, authorization)
+                    call_user_payload = _user_payload(call_user)
+                response_object = await _process_message_async(
+                    message,
+                    claims=call_claims,
+                    user=call_user,
+                    user_payload=call_user_payload,
+                    deadline_monotonic=batch_deadline_at if is_tool_call else None,
+                    request=request,
+                    cancel_registration=preregistered_cancellations.get(
+                        json.dumps(message.get("id"), ensure_ascii=False, sort_keys=True, separators=(",", ":"), default=str)
+                    ) if is_tool_call else None,
+                )
 
-        if is_tool_call and time.monotonic() - batch_started_at > MCP_BATCH_DEADLINE_SEC:
-            # The just-finished call keeps its truthful result; the deadline only
-            # prevents further amplification in the same serialized batch.
-            batch_deadline_exceeded = True
+            if is_tool_call and time.monotonic() - batch_started_at > MCP_BATCH_DEADLINE_SEC:
+                # The just-finished call keeps its truthful result; the deadline only
+                # prevents further amplification in the same serialized batch.
+                batch_deadline_exceeded = True
 
-        if is_tool_call and response_object is not None:
-            error = response_object.get("error") if isinstance(response_object, dict) else None
-            if isinstance(error, dict) and error.get("code") == _JSONRPC_TOOL_OUTPUT_LIMIT:
-                tool_output_limit_exceeded = True
-            elif isinstance(response_object, dict) and "result" in response_object:
-                result_bytes = _serialized_json_bytes(response_object["result"])
-                if tool_output_bytes + result_bytes > MCP_MAX_TOOL_OUTPUT_BYTES:
+            if is_tool_call and response_object is not None:
+                error = response_object.get("error") if isinstance(response_object, dict) else None
+                if isinstance(error, dict) and error.get("code") == _JSONRPC_TOOL_OUTPUT_LIMIT:
                     tool_output_limit_exceeded = True
-                    response_object = _tool_output_limit_error(message.get("id"))
-                    logger.warning(
-                        "assistant_mcp_tool_output_limit user_id=%s limit_bytes=%s",
-                        int(claims.user_id),
-                        MCP_MAX_TOOL_OUTPUT_BYTES,
-                    )
-                else:
-                    tool_output_bytes += result_bytes
+                elif isinstance(response_object, dict) and "result" in response_object:
+                    result_bytes = _serialized_json_bytes(response_object["result"])
+                    if tool_output_bytes + result_bytes > MCP_MAX_TOOL_OUTPUT_BYTES:
+                        tool_output_limit_exceeded = True
+                        response_object = _tool_output_limit_error(message.get("id"))
+                        logger.warning(
+                            "assistant_mcp_tool_output_limit user_id=%s limit_bytes=%s",
+                            int(claims.user_id),
+                            MCP_MAX_TOOL_OUTPUT_BYTES,
+                        )
+                    else:
+                        tool_output_bytes += result_bytes
 
-        if response_object is not None:
-            responses.append(response_object)
+            if response_object is not None:
+                responses.append(response_object)
+
+    finally:
+        for registration in preregistered_cancellations.values():
+            if isinstance(registration, _JsonRpcFailure):
+                continue
+            cancel_key, cancellation_event = registration
+            detached = _unregister_mcp_cancel_scope(cancel_key, defer_if_running=True)
+            if detached:
+                await _cleanup_mcp_invocation_scope(
+                    cancel_key,
+                    cancellation_event,
+                    delete_cancel_marker=cancellation_event.is_set(),
+                )
 
     if not responses:
         # Notifications-only batch: 202 Accepted, empty body (spec).
