@@ -89,6 +89,13 @@ def upgrade() -> None:
             ["user_id", "tool", "authorized_at"],
             schema=schema,
         )
+    if "ix_app_assistant_web_operations_global_quota" not in indexes:
+        op.create_index(
+            "ix_app_assistant_web_operations_global_quota",
+            "assistant_web_operations",
+            ["tool", "authorized_at"],
+            schema=schema,
+        )
     if "ix_app_assistant_web_operations_created" not in indexes:
         op.create_index(
             "ix_app_assistant_web_operations_created",
@@ -113,6 +120,7 @@ def downgrade() -> None:
     for name in (
         "ix_app_assistant_web_operations_user_created",
         "ix_app_assistant_web_operations_created",
+        "ix_app_assistant_web_operations_global_quota",
         "ix_app_assistant_web_operations_quota",
     ):
         if name in indexes:

@@ -76,6 +76,7 @@ describe('AssistantWebSettingsCard', () => {
         loading={false}
         saving={false}
         onSave={onSave}
+        usageLoader={() => new Promise(() => {})}
       />,
     );
 

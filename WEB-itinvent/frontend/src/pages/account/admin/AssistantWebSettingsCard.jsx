@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Alert,
   Button,
@@ -11,6 +11,7 @@ import {
   Typography,
 } from '@mui/material';
 import SaveOutlinedIcon from '@mui/icons-material/SaveOutlined';
+import settingsAPI from '../../../api/settings';
 import { normalizeAssistantWebSettings } from './appSettingsModel';
 import SectionCard from '../shared/SectionCard';
 
@@ -26,11 +27,37 @@ function parseSuffixes(value) {
     });
 }
 
-export function AssistantWebSettingsCard({ appSettings, loading, saving, onSave }) {
+export function AssistantWebSettingsCard({ appSettings, loading, saving, onSave, usageLoader = settingsAPI.getAssistantWebUsage }) {
   const current = useMemo(() => normalizeAssistantWebSettings(appSettings?.assistant_web), [appSettings?.assistant_web]);
   const [draft, setDraft] = useState(current);
   const [suffixText, setSuffixText] = useState(current.blocked_host_suffixes.join('\n'));
+  const [usage, setUsage] = useState(null);
+  const [usageError, setUsageError] = useState('');
+  const [usageLoading, setUsageLoading] = useState(false);
+  const [usageReload, setUsageReload] = useState(0);
   const syncedRef = useRef('');
+
+  const reloadUsage = useCallback(() => setUsageReload((value) => value + 1), []);
+
+  useEffect(() => {
+    let active = true;
+    setUsageLoading(true);
+    setUsageError('');
+    Promise.resolve()
+      .then(() => usageLoader())
+      .then((data) => {
+        if (active) setUsage(data || null);
+      })
+      .catch(() => {
+        if (active) setUsageError('Не удалось загрузить статистику веб-инструментов.');
+      })
+      .finally(() => {
+        if (active) setUsageLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [usageLoader, usageReload]);
 
   useEffect(() => {
     const serialized = JSON.stringify(current);
@@ -56,6 +83,19 @@ export function AssistantWebSettingsCard({ appSettings, loading, saving, onSave 
         <Typography variant="body2" color="text.secondary" sx={{ lineHeight: 1.4 }}>
           Центральное управление штатным поиском Exa и чтением веб-страниц. Поиск работает только через authenticated Exa Hosted MCP с ключом в серверной переменной; доступ сотрудников дополнительно задаётся правами <strong>chat.ai.websearch</strong> и <strong>chat.ai.webfetch</strong>.
         </Typography>
+        {usageError ? <Alert severity="warning">{usageError}</Alert> : null}
+        {usage ? (
+          <Alert severity="info" icon={false} sx={{ py: 0.75 }}>
+            <Typography variant="caption" component="div" sx={{ lineHeight: 1.45 }}>
+              Текущий месяц: операций {usage.monthly_operations || 0}, успешных {usage.succeeded_operations || 0}, ошибок {usage.failed_operations || 0}, отменённых {usage.cancelled_operations || 0}, ошибок провайдера {usage.provider_errors || 0}. Оценочная стоимость поиска: ${Number(usage.estimated_cost_usd || 0).toFixed(4)} — это внутренняя оценка, а не фактическое списание Exa.
+            </Typography>
+            {(usage.users || []).slice(0, 6).map((item) => (
+              <Typography key={`${item.user_id}:${item.tool}`} variant="caption" component="div" color="text.secondary">
+                {item.full_name || item.username || `Пользователь #${item.user_id}`} · {item.tool}: {item.operations} операций, ошибок провайдера {item.provider_errors || 0}
+              </Typography>
+            ))}
+          </Alert>
+        ) : null}
         <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1}>
           <FormControlLabel
             control={<Switch checked={draft.enabled} onChange={(event) => update('enabled', event.target.checked)} disabled={loading || saving} />}
@@ -102,6 +142,62 @@ export function AssistantWebSettingsCard({ appSettings, loading, saving, onSave 
             sx={{ width: { xs: '100%', sm: 180 } }}
           />
         </Stack>
+        <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1}>
+          <TextField
+            label="Глобальный лимит/час"
+            type="number"
+            size="small"
+            value={draft.global_hourly_limit}
+            onChange={(event) => update('global_hourly_limit', Number(event.target.value))}
+            inputProps={{ min: 1, max: 10000 }}
+            disabled={loading || saving}
+            sx={{ width: { xs: '100%', sm: 190 } }}
+          />
+          <TextField
+            label="Лимит/месяц на пользователя"
+            type="number"
+            size="small"
+            value={draft.per_user_monthly_limit}
+            onChange={(event) => update('per_user_monthly_limit', Number(event.target.value))}
+            inputProps={{ min: 1, max: 10000 }}
+            disabled={loading || saving}
+            sx={{ width: { xs: '100%', sm: 220 } }}
+          />
+          <TextField
+            label="Глобальный лимит/месяц"
+            type="number"
+            size="small"
+            value={draft.global_monthly_limit}
+            onChange={(event) => update('global_monthly_limit', Number(event.target.value))}
+            inputProps={{ min: 1, max: 100000 }}
+            disabled={loading || saving}
+            sx={{ width: { xs: '100%', sm: 200 } }}
+          />
+        </Stack>
+        <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1}>
+          <TextField
+            label="Оценка стоимости поиска, $"
+            type="number"
+            size="small"
+            value={draft.estimated_search_cost_usd}
+            onChange={(event) => update('estimated_search_cost_usd', Number(event.target.value))}
+            inputProps={{ min: 0, max: 1, step: 0.001 }}
+            disabled={loading || saving}
+            sx={{ width: { xs: '100%', sm: 230 } }}
+            helperText="Внутренняя оценка, не фактический счёт Exa"
+          />
+          <TextField
+            label="Месячный бюджет, $"
+            type="number"
+            size="small"
+            value={draft.monthly_budget_usd}
+            onChange={(event) => update('monthly_budget_usd', Number(event.target.value))}
+            inputProps={{ min: 0, max: 100000, step: 1 }}
+            disabled={loading || saving}
+            sx={{ width: { xs: '100%', sm: 190 } }}
+            helperText="0 запрещает новые платные поиски"
+          />
+        </Stack>
         <TextField
           label="Дополнительно блокируемые доменные суффиксы"
           multiline
@@ -127,6 +223,9 @@ export function AssistantWebSettingsCard({ appSettings, loading, saving, onSave 
             disabled={loading || saving || !dirty}
           >
             {saving ? 'Сохранение...' : 'Сохранить веб-инструменты'}
+          </Button>
+          <Button variant="text" onClick={reloadUsage} disabled={usageLoading}>
+            {usageLoading ? 'Обновление статистики...' : 'Обновить статистику'}
           </Button>
           <Typography variant="caption" color="text.secondary" sx={{ lineHeight: 1.35 }}>
             Провайдер зафиксирован: Exa. Изменения применяются при следующем открытии assistant-сессии.

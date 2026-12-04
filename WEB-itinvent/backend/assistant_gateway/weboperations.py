@@ -96,6 +96,18 @@ def _count_operations(session, *, user_id: int | None, tool: str, since: datetim
     return int(session.scalar(select(func.count()).select_from(AppAssistantWebOperation).where(*conditions)) or 0)
 
 
+def _sum_estimated_cost(session, *, tool: str, since: datetime) -> float:
+    return float(
+        session.scalar(
+            select(func.coalesce(func.sum(AppAssistantWebOperation.estimated_cost_usd), 0)).where(
+                AppAssistantWebOperation.tool == tool,
+                AppAssistantWebOperation.authorized_at >= since,
+            )
+        )
+        or 0
+    )
+
+
 def _authorize_once(
     *,
     user_id: int,
@@ -151,7 +163,7 @@ def _authorize_once(
             if global_month_count >= global_monthly_limit:
                 raise WebQuotaExceeded("global_monthly", retry_after_seconds=86400)
             if tool == "websearch" and monthly_budget_usd >= 0:
-                projected = (global_month_count + 1) * float(estimated_cost_usd)
+                projected = _sum_estimated_cost(session, tool=tool, since=month_start) + float(estimated_cost_usd)
                 if projected > float(monthly_budget_usd):
                     raise WebQuotaExceeded("monthly_budget", retry_after_seconds=86400)
 

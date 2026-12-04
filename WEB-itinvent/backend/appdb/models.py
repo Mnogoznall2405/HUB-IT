@@ -2595,6 +2595,7 @@ class AppAssistantWebOperation(AppBase):
     __table_args__ = _table_args(
         UniqueConstraint("user_id", "tool", "idempotency_key", name="uq_app_assistant_web_operation_key"),
         Index("ix_app_assistant_web_operations_quota", "user_id", "tool", "authorized_at"),
+        Index("ix_app_assistant_web_operations_global_quota", "tool", "authorized_at"),
         Index("ix_app_assistant_web_operations_created", "created_at"),
         Index("ix_app_assistant_web_operations_user_created", "user_id", "created_at"),
         CheckConstraint("tool IN ('websearch', 'webfetch')", name="ck_app_assistant_web_operation_tool"),

@@ -7,6 +7,8 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
@@ -21,6 +23,10 @@ os.environ.setdefault("ENVIRONMENT", "development")
 
 from backend.appdb.db import app_session, initialize_app_schema  # noqa: E402
 from backend.appdb.models import AppAssistantWebOperation  # noqa: E402
+from backend.api.deps import get_current_admin_user  # noqa: E402
+from backend.api.v1.settings import router as settings_router  # noqa: E402
+from backend.config import config  # noqa: E402
+from backend.services.user_service import user_service  # noqa: E402
 from backend.assistant_gateway.weboperations import (  # noqa: E402
     WebOperationConflict,
     WebQuotaExceeded,
@@ -120,6 +126,43 @@ def test_terminal_or_expired_authorization_replay_is_rejected(database_url):
         row.authorize_expires_at = datetime.now(timezone.utc) - timedelta(seconds=1)
     with pytest.raises(WebOperationConflict):
         authorize_operation(**_kwargs(database_url, idempotency_key="expiring"))
+
+
+def test_admin_usage_endpoint_returns_secret_free_aggregates(database_url, monkeypatch):
+    monkeypatch.setattr(config.app_db, "database_url", database_url, raising=False)
+    monkeypatch.setattr(user_service, "list_users", lambda: [{"id": 42, "username": "assistant-user", "full_name": "Assistant User"}])
+    first = authorize_operation(**_kwargs(database_url))
+    assert complete_operation(first.operation_id, outcome="provider_error", response_status=502, database_url=database_url) is True
+
+    app = FastAPI()
+    app.include_router(settings_router, prefix="/api/v1/settings")
+    app.dependency_overrides[get_current_admin_user] = lambda: object()
+    response = TestClient(app).get("/api/v1/settings/app/assistant-web/usage")
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["monthly_operations"] == 1
+    assert payload["provider_errors"] == 1
+    assert payload["failed_operations"] == 1
+    assert payload["estimated_cost_usd"] == pytest.approx(0.007)
+    assert payload["users"] == [
+        {
+            "user_id": 42,
+            "username": "assistant-user",
+            "full_name": "Assistant User",
+            "tool": "websearch",
+            "operations": 1,
+            "estimated_cost_usd": pytest.approx(0.007),
+            "provider_errors": 1,
+            "succeeded": 0,
+            "failed": 1,
+            "cancelled": 0,
+            "response_too_large": 0,
+        }
+    ]
+    serialized = str(payload).lower()
+    assert "target" not in serialized
+    assert "operation-key" not in serialized
 
 
 def test_migration_upgrade_and_downgrade_on_sqlite():

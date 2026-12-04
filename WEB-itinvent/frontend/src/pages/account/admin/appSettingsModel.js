@@ -14,14 +14,20 @@ export function normalizeIpListForSettings(value) {
 
 export function normalizeAssistantWebSettings(value) {
   const source = value && typeof value === 'object' ? value : {};
+  const numberOr = (input, fallback) => (Number.isFinite(Number(input)) ? Number(input) : fallback);
   return {
     enabled: Boolean(source.enabled),
     webfetch_enabled: Boolean(source.webfetch_enabled),
     audit_enabled: source.audit_enabled !== false,
     provider: 'exa',
-    timeout_seconds: Number(source.timeout_seconds) || 25,
-    max_response_bytes: Number(source.max_response_bytes) || 256 * 1024,
-    per_user_hourly_limit: Number(source.per_user_hourly_limit) || 30,
+    timeout_seconds: numberOr(source.timeout_seconds, 25),
+    max_response_bytes: numberOr(source.max_response_bytes, 256 * 1024),
+    per_user_hourly_limit: numberOr(source.per_user_hourly_limit, 30),
+    global_hourly_limit: numberOr(source.global_hourly_limit, 200),
+    per_user_monthly_limit: numberOr(source.per_user_monthly_limit, 300),
+    global_monthly_limit: numberOr(source.global_monthly_limit, 5000),
+    estimated_search_cost_usd: numberOr(source.estimated_search_cost_usd, 0.007),
+    monthly_budget_usd: numberOr(source.monthly_budget_usd, 50),
     blocked_host_suffixes: normalizeIpListForSettings(source.blocked_host_suffixes).map((item) => item.toLowerCase()),
   };
 }
