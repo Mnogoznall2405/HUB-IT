@@ -37,8 +37,8 @@
     {
       "path": "upstream-patches/v2.4.2/0004-hub-image-history-budget.patch",
       "appliesTo": "packages/core/src/session/model-request.ts",
-      "sha256": "FE8AEE4A79B197FDFDA17E944432C119741AA69EDDF68446F2D9FE427F3C18CB",
-      "sizeBytes": 1502
+      "sha256": "1EB1816044E3474FF941E678CD086181BCBEDDD4D27D72DC015D31DF93BE664F",
+      "sizeBytes": 5268
     },
     {
       "path": "upstream-patches/v2.4.2/0005-hub-vision-egress-budget.patch",
@@ -83,8 +83,8 @@
     },
     {
       "path": "pipe-shim.js",
-      "sha256": "D16C6D08EDCEA9409596894711136A50D6800413C4D39A974941DE54AF1615F8",
-      "sizeBytes": 19525179
+      "sha256": "0B5A3BF693900C84EC062B2F5C8021DA5FB244CFDCFC1F846401BBE726BC98A4",
+      "sizeBytes": 19525220
     },
     {
       "path": "photon-worker.js",
@@ -103,8 +103,8 @@
     },
     {
       "path": "agent-tools/Hub.AgentTools.exe",
-      "sha256": "818029D409883C57786FFFAD587579898F2C53606FFEE3E1F678EBABA2063EAD",
-      "sizeBytes": 41043055
+      "sha256": "27CA3FCA0C9606E0F8504314AE86EF95A32AE70BD790539CB6F80133F20AD4DE",
+      "sizeBytes": 41043056
     },
     {
       "path": "agent-tools/rg.exe",
