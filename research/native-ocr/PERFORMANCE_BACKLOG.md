@@ -2,6 +2,38 @@
 
 Evidence-based backlog. Every entry: hypothesis → evidence → change → verdict. Negative results preserved.
 
+## 2026-12-04 — P0 orientation acceleration: geometric-guided probing (measured arc)
+
+Hypothesis arc with measurements on the production tabel (52pp mixed-orientation
+scan set) and corpus:
+
+1. GEOMETRIC SIGNAL VALIDATED AS AXIS-ONLY: ink-projection peakedness ratio
+   (horizontal vs vertical) separates most pages — corpus straight text
+   1.89-5.64, rotated tabel scans mostly 0.27-0.84. BUT grid-dense rotated
+   pages masquerade as horizontal: p12 ratio 1.30-1.59, p17 1.85, p21 1.60
+   (measured physically-rotated) — projection measures grid RULES not text
+   on dense tables. Grid-run filtering (erase runs > 5% of dimension) helps
+   marginally (p12 1.59->1.45) but not enough. CONCLUSION: geometric never
+   skips verification; asymmetric confusion — upright pages never reach the
+   vertical band (corpus min ratio 0.89) — geoV decisions never escalate away.
+2. MIXED-ORIENTATION DOCUMENTS EXIST IN PRODUCTION: tabel p52 is genuinely
+   upright (3261 chars) among 270-rotated pages — document-level consensus
+   REJECTED as unsafe, per-page verification mandatory.
+3. SPARSE-PAGE TRAP: pages with near-empty grids + signatures yield little
+   text in ANY orientation — product-metric comparison noise flips decisions
+   (p13 evidence: correct 270/811 chars vs flip to 0/67). For sparse pages
+   geometric axis is the only reliable signal — geoV pair decision is final.
+4. DegreesOf bug found and fixed: RotateNone mislabeled as 270 corrupted
+   orientation metadata in escalation passes.
+5. geo52 measurements: initial geo policy 46/52 orient+text match at 0.77x
+   cost — fixed sparse rotated pages (p4 178->1283, p13 67->811, p27 72->1203,
+   p29 350->1895 chars) but regressed grid-dense p12 (2851->304) and p33
+   (3623->878) through premature geoH trust. Correctness-first revision:
+   widened uncertain band (geoV<0.7, geoH>1.5), geoH mid-band probes 180 with
+   vertical escalation on absolutely-weak winners, geoV never escalates.
+   Final validation in flight.
+
+
 ## 2026-12-04 — P0 file-backed PDF: graduated-size measurement matrix COMPLETE
 
 Parse-phase isolation harness (PdfPig only, no OCR) on graduated scan PDFs,

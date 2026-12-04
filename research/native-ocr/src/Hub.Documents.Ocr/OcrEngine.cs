@@ -181,45 +181,162 @@ public sealed class LiteOcrEngine : IDisposable
         }
     }
 
+    // cheap geometric orientation-axis estimate: ink-projection peakedness ratio.
+    // horizontal text lines produce a strongly-peaked row projection in correct
+    // orientation. measured separation: straight corpus 1.89-5.64, rotated scans
+    // 0.41-0.75; the 0.8-1.3 band is unreliable and falls back to full probing.
+    // strided sampling at 1/4 resolution — negligible cost. axis-only signal:
+    // cannot distinguish upside-down within an axis pair (probes still decide).
+    internal static double GeometricAxisRatio(byte[] bgr, int width, int height)
+    {
+        const int step = 4;
+        int sw = Math.Max(1, width / step), sh = Math.Max(1, height / step);
+        var rows = new double[sh];
+        var cols = new double[sw];
+        for (int y = 0; y < sh; y++)
+        {
+            int yy = Math.Min(height - 1, y * step);
+            for (int x = 0; x < sw; x++)
+            {
+                int xx = Math.Min(width - 1, x * step);
+                int i = (yy * width + xx) * 3;
+                int lum = (bgr[i] + bgr[i + 1] + bgr[i + 2]) / 3;
+                if (lum < 128) { rows[y]++; cols[x]++; }
+            }
+        }
+        static double Peakedness(double[] p)
+        {
+            double mean = 0;
+            foreach (var v in p) mean += v;
+            mean /= p.Length;
+            if (mean <= 0) return 0;
+            double var0 = 0;
+            foreach (var v in p) { double d = v - mean; var0 += d * d; }
+            return Math.Sqrt(var0 / p.Length) / mean;
+        }
+        double hp = Peakedness(rows), vp = Peakedness(cols);
+        return vp <= 1e-9 ? double.MaxValue : hp / vp;
+    }
+
     public List<OcrLineRecord> RecognizePixels(byte[] bgr, int width, int height, out OcrPageTransform pageTransform)
     {
         var transform = new OcrPageTransform();
-        var bestLines = RecognizeCorePixels(bgr, width, height, RotateFlipType.RotateNoneFlipNone, out double bestScore, out double skew0, out bool detFail0, out bool detEsc0);
+        // geometric pre-pass (HUB_OCR_GEOPROBE=1): confident vertical-axis pages
+        // start recognition at 270 — uniformly rotated scans reach correct-orientation
+        // recognition immediately instead of wasting the first pass on garbage.
+        // score gating below bounds any geometric error to probe time, not output.
+        bool geoProbe = Environment.GetEnvironmentVariable("HUB_OCR_GEOPROBE") == "1";
+        double geoRatio = geoProbe ? GeometricAxisRatio(bgr, width, height) : double.NaN;
+        bool geoV = geoProbe && geoRatio < 0.7;
+        bool geoH = geoProbe && geoRatio > 1.5;
+        var initialRotation = geoV ? RotateFlipType.Rotate270FlipNone : RotateFlipType.RotateNoneFlipNone;
+        int initialDegrees = geoV ? 270 : 0;
+        var bestLines = RecognizeCorePixels(bgr, width, height, initialRotation, out double bestScore, out double skew0, out bool detFail0, out bool detEsc0);
         transform.RespacerScore0 = bestScore;
         bool bestDetFail = detFail0;
         bool bestDetEsc = detEsc0;
         transform.SkewDegrees = skew0;
-        transform.WidthPx = width;
-        transform.HeightPx = height;
+        transform.OrientationDegrees = initialDegrees;
+        transform.WidthPx = geoV ? height : width;
+        transform.HeightPx = geoV ? width : height;
+        int bestDegrees = initialDegrees;
         double probeTrigger = 0.28;
         if (double.TryParse(Environment.GetEnvironmentVariable("HUB_OCR_PROBETRIGGER"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double trig))
             probeTrigger = trig;
         bool probeProduct = Environment.GetEnvironmentVariable("HUB_OCR_PROBEPRODUCT") == "1";
-        if (RespacerInstance != null && bestScore < probeTrigger && Environment.GetEnvironmentVariable("HUB_OCR_NOPROBE") != "1")
+        double geoFloor = 0.4;
+        if (double.TryParse(Environment.GetEnvironmentVariable("HUB_OCR_GEOFLOOR"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double gf))
+            geoFloor = gf;
+        static int LineChars(List<OcrLineRecord> ls) { int c = 0; foreach (var l in ls) c += l.Text?.Length ?? 0; return c; }
+        static int DegreesOf(RotateFlipType r) => r switch
         {
-            var rotations = new[] { RotateFlipType.Rotate90FlipNone, RotateFlipType.Rotate180FlipNone, RotateFlipType.Rotate270FlipNone };
-            var probeResults = new List<(List<OcrLineRecord> lines, double score, int rot, double skew, bool detFail, bool detEsc)>();
-            for (int pi = 0; pi < rotations.Length; pi++)
+            RotateFlipType.RotateNoneFlipNone => 0,
+            RotateFlipType.Rotate90FlipNone => 90,
+            RotateFlipType.Rotate180FlipNone => 180,
+            _ => 270,
+        };
+        // rotation probe machinery: product metric (score*chars) when enabled —
+        // measured evidence: raw score anti-correlates with orientation on dense
+        // tables while correct orientation yields 3-7x more characters
+        double Metric(double score, List<OcrLineRecord> lines) => probeProduct ? score * Math.Max(1, LineChars(lines)) : score;
+        var probed = new List<(List<OcrLineRecord> lines, double score, int degrees, double skew, bool detFail, bool detEsc)>();
+        void RunProbe(RotateFlipType rot)
+        {
+            var lines = RecognizeCorePixels(bgr, width, height, rot, out double score, out double probeSkew, out bool probeDetFail, out bool probeDetEsc);
+            probed.Add((lines, score, DegreesOf(rot), probeSkew, probeDetFail, probeDetEsc));
+        }
+        void AcceptBest()
+        {
+            // pick global winner across the initial pass and every probe run so far
+            double baseMetric = Metric(bestScore, bestLines);
+            var bestProbe = probed.OrderByDescending(pr => Metric(pr.score, pr.lines)).ThenBy(pr => pr.degrees).FirstOrDefault();
+            if (bestProbe.lines != null && Metric(bestProbe.score, bestProbe.lines) > baseMetric * (probeProduct ? 1.5 : 1.0) + (probeProduct ? 0 : 0.15))
             {
-                var lines = RecognizeCorePixels(bgr, width, height, rotations[pi], out double score, out double probeSkew, out bool probeDetFail, out bool probeDetEsc);
-                probeResults.Add((lines, score, pi, probeSkew, probeDetFail, probeDetEsc));
-            }
-            static int LineChars(List<OcrLineRecord> ls) { int c = 0; foreach (var l in ls) c += l.Text?.Length ?? 0; return c; }
-            double baseMetric = probeProduct ? bestScore * Math.Max(1, LineChars(bestLines)) : bestScore;
-            var bestProbe = probeProduct
-                ? probeResults.OrderByDescending(pr => pr.score * Math.Max(1, LineChars(pr.lines))).ThenBy(pr => pr.rot).FirstOrDefault()
-                : probeResults.OrderByDescending(pr => pr.score).ThenBy(pr => pr.rot).FirstOrDefault();
-            double probeMetric = probeProduct && bestProbe.lines != null ? bestProbe.score * Math.Max(1, LineChars(bestProbe.lines)) : bestProbe.score;
-            bool wins = probeProduct
-                ? bestProbe.lines != null && probeMetric > baseMetric * 1.5
-                : bestProbe.lines != null && bestProbe.score > bestScore + 0.15;
-            if (wins)
-            {
-                bestScore = bestProbe.score; bestLines = bestProbe.lines; bestDetFail = bestProbe.detFail;
-                transform.OrientationDegrees = bestProbe.rot switch { 0 => 90, 1 => 180, _ => 270 };
+                bestScore = bestProbe.score; bestLines = bestProbe.lines; bestDetFail = bestProbe.detFail; bestDetEsc = bestProbe.detEsc;
+                bestDegrees = bestProbe.degrees;
+                transform.OrientationDegrees = bestProbe.degrees;
                 transform.SkewDegrees = bestProbe.skew;
-                transform.WidthPx = bestProbe.rot == 1 ? width : height;
-                transform.HeightPx = bestProbe.rot == 1 ? height : width;
+                bool swapped = bestProbe.degrees == 90 || bestProbe.degrees == 270;
+                transform.WidthPx = swapped ? height : width;
+                transform.HeightPx = swapped ? width : height;
+            }
+        }
+        if (RespacerInstance != null && Environment.GetEnvironmentVariable("HUB_OCR_NOPROBE") != "1")
+        {
+            if (geoV)
+            {
+                // vertical pair: the 270 initial pass cannot be trusted alone —
+                // upside-down tables score moderately (measured anti-correlation),
+                // so the sibling 90 always runs unless the initial pass is
+                // conclusively strong real text (upside-down real text garbles)
+                if (bestScore < 0.85)
+                {
+                    RunProbe(RotateFlipType.Rotate90FlipNone);
+                    AcceptBest();
+                }
+                // no horizontal escalation for geoV decisions: measured evidence —
+                // the confusion direction is asymmetric: grid-dense rotated pages
+                // can masquerade as horizontal (p12/p17/p21 ratios up to 1.85) but
+                // genuinely-upright pages never reach the vertical band (corpus min
+                // ratio 0.89). sparse rotated pages legitimately score near zero in
+                // every orientation — escalation there flip-flops on product noise
+                // and destroys correct geoV decisions (p13 evidence: 811 -> 67 chars).
+                // the sibling comparison still guards upside-down within the pair.
+            }
+            else if (geoH)
+            {
+                // horizontal axis — correctness-first staging after the geo52 evidence:
+                // grid-dense rotated pages can masquerade as horizontal (measured
+                // ratios up to 1.85 on physically-rotated tables). high scores accept
+                // directly (upside-down real text cannot score 0.8+); mid scores probe
+                // 180 and escalate to the vertical pair whenever the pair winner is
+                // absolutely weak — the escalation catches geometric misclassification;
+                // low scores go straight to full legacy probing
+                if (bestScore < 0.28)
+                {
+                    RunProbe(RotateFlipType.Rotate90FlipNone);
+                    RunProbe(RotateFlipType.Rotate180FlipNone);
+                    RunProbe(RotateFlipType.Rotate270FlipNone);
+                    AcceptBest();
+                }
+                else if (bestScore < 0.8)
+                {
+                    RunProbe(RotateFlipType.Rotate180FlipNone);
+                    AcceptBest();
+                    if (bestScore < 0.5)
+                    {
+                        RunProbe(RotateFlipType.Rotate90FlipNone);
+                        RunProbe(RotateFlipType.Rotate270FlipNone);
+                        AcceptBest();
+                    }
+                }
+            }
+            else if (bestScore < probeTrigger)
+            {
+                RunProbe(RotateFlipType.Rotate90FlipNone);
+                RunProbe(RotateFlipType.Rotate180FlipNone);
+                RunProbe(RotateFlipType.Rotate270FlipNone);
+                AcceptBest();
             }
         }
         transform.RespacerScoreBest = bestScore;
