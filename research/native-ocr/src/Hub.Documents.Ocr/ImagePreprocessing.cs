@@ -1,4 +1,4 @@
-namespace Hub.Documents.Ocr;
+﻿namespace Hub.Documents.Ocr;
 
 /// <summary>
 /// Adaptive page preprocessing for degraded scans. Oracle experiment (preproc-oracle2.json,
@@ -11,6 +11,46 @@ namespace Hub.Documents.Ocr;
 /// </summary>
 public static class ImagePreprocessing
 {
+    // quarter-turn rotation of tightly-packed BGR-triplet pixels — pure memory
+    // permutation replacing GDI clone+RotateFlip in the byte[] pipeline (P1).
+    // semantics match GDI exactly: Rotate90FlipNone is clockwise —
+    // dst(x', y') = src(x, y) with x' = h-1-y, y' = x in the (h,w) output.
+    public static void RotateBgr90(byte[] src, int w, int h, byte[] dst)
+    {
+        int outW = h;
+        for (int y = 0; y < h; y++)
+        for (int x = 0; x < w; x++)
+        {
+            int si = (y * w + x) * 3;
+            int di = (x * outW + (h - 1 - y)) * 3;
+            dst[di] = src[si]; dst[di + 1] = src[si + 1]; dst[di + 2] = src[si + 2];
+        }
+    }
+
+    public static void RotateBgr180(byte[] src, int w, int h, byte[] dst)
+    {
+        for (int y = 0; y < h; y++)
+        for (int x = 0; x < w; x++)
+        {
+            int si = (y * w + x) * 3;
+            int di = ((h - 1 - y) * w + (w - 1 - x)) * 3;
+            dst[di] = src[si]; dst[di + 1] = src[si + 1]; dst[di + 2] = src[si + 2];
+        }
+    }
+
+    public static void RotateBgr270(byte[] src, int w, int h, byte[] dst)
+    {
+        int outW = h;
+        for (int y = 0; y < h; y++)
+        for (int x = 0; x < w; x++)
+        {
+            int si = (y * w + x) * 3;
+            int di = ((w - 1 - x) * outW + y) * 3;
+            dst[di] = src[si]; dst[di + 1] = src[si + 1]; dst[di + 2] = src[si + 2];
+        }
+    }
+
+
     /// <summary>image quality features used for adaptive selection; all computed on a
     /// strided sample so cost is negligible even for 12 MP pages</summary>
     public struct QualityFeatures

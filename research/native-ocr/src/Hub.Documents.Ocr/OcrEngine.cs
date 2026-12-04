@@ -144,6 +144,58 @@ public sealed class LiteOcrEngine : IDisposable
 
     // bitmap overload: in-memory rendering pipelines (PDF) hand the bitmap directly —
     // no temp PNG file, no encode/decode roundtrip. Ownership stays with the caller.
+    // direct pixel entry (P1 low-copy): caller owns tightly-packed BGR-triplet pixels
+    // (byte order B,G,R per pixel, rows top-to-bottom contiguous — identical layout to
+    // ReadPixels output). The pipeline never materializes a GDI bitmap: probing rotates
+    // byte[] permutations in pooled memory instead of cloning bitmaps — eliminates the
+    // 4-channel native bitmap and every probe clone from the peak entirely.
+    public List<OcrLineRecord> RecognizePixels(byte[] bgr, int width, int height, out OcrPageTransform pageTransform)
+    {
+        var transform = new OcrPageTransform();
+        var bestLines = RecognizeCorePixels(bgr, width, height, RotateFlipType.RotateNoneFlipNone, out double bestScore, out double skew0, out bool detFail0, out bool detEsc0);
+        bool bestDetFail = detFail0;
+        bool bestDetEsc = detEsc0;
+        transform.SkewDegrees = skew0;
+        transform.WidthPx = width;
+        transform.HeightPx = height;
+        if (RespacerInstance != null && bestScore < 0.28 && Environment.GetEnvironmentVariable("HUB_OCR_NOPROBE") != "1")
+        {
+            var rotations = new[] { RotateFlipType.Rotate90FlipNone, RotateFlipType.Rotate180FlipNone, RotateFlipType.Rotate270FlipNone };
+            var probeResults = new List<(List<OcrLineRecord> lines, double score, int rot, double skew, bool detFail, bool detEsc)>();
+            for (int pi = 0; pi < rotations.Length; pi++)
+            {
+                var lines = RecognizeCorePixels(bgr, width, height, rotations[pi], out double score, out double probeSkew, out bool probeDetFail, out bool probeDetEsc);
+                probeResults.Add((lines, score, pi, probeSkew, probeDetFail, probeDetEsc));
+            }
+            var bestProbe = probeResults.OrderByDescending(pr => pr.score).ThenBy(pr => pr.rot).FirstOrDefault();
+            if (bestProbe.lines != null && bestProbe.score > bestScore + 0.15)
+            {
+                bestScore = bestProbe.score; bestLines = bestProbe.lines; bestDetFail = bestProbe.detFail;
+                transform.OrientationDegrees = bestProbe.rot switch { 0 => 90, 1 => 180, _ => 270 };
+                transform.SkewDegrees = bestProbe.skew;
+                transform.WidthPx = bestProbe.rot == 1 ? width : height;
+                transform.HeightPx = bestProbe.rot == 1 ? height : width;
+            }
+        }
+        transform.DetectionFailed = bestDetFail;
+        transform.DetectionEscalated = bestDetEsc;
+        transform.IlluminationUnevenness = _diagIllum;
+        transform.NoiseRatio = _diagNoise;
+        transform.BaseRectCount = _diagBaseRects;
+        transform.EscalationRectCount = _diagHiRects;
+        transform.BaseChars = _diagBaseChars;
+        transform.EscalationChars = _diagHiChars;
+        transform.BaseCharsPerLine = _diagBaseCpl;
+        transform.EscalationOutcome = _diagEscOutcome;
+        transform.DensityBands = _diagBands;
+        transform.DensityBandHeight = _diagBandH;
+        transform.DensityInkRatio = _diagInk;
+        transform.DensityBandsPerKpx = _diagBandsK;
+        transform.TimingEntries = Timing?.Entries;
+        pageTransform = transform;
+        return bestLines;
+    }
+
     public List<OcrLineRecord> RecognizeBitmap(Bitmap bitmap, out OcrPageTransform pageTransform)
     {
         var bmp = bitmap;
@@ -364,12 +416,44 @@ public sealed class LiteOcrEngine : IDisposable
             throw new InvalidDataException($"image {srcW}x{srcH} exceeds buffer limits");
         int srcLen = (int)srcLenLong;
         var srcPooled = BytePool.Rent(srcLen);
+        var srcPix = ReadPixels(bmp, srcPooled);
+        return RecognizeCoreExtracted(srcPix, srcW, srcH, srcPooled, out validity, out appliedSkew, out detectionFailed, out detectionEscalated);
+    }
+
+    // byte[]-domain core entry (P1): the caller's pixels are placed into the pooled
+    // working buffer exactly once — for rotated probes the placement IS the rotation,
+    // so no GDI clone and no extra copy ever exists. ownership contract matches the
+    // bitmap path: srcPooled backs src and is returned in finally downstream.
+    private List<OcrLineRecord> RecognizeCorePixels(byte[] bgr0, int w0, int h0, RotateFlipType rotation,
+        out double validity, out double appliedSkew, out bool detectionFailed, out bool detectionEscalated)
+    {
+        int outW = rotation == RotateFlipType.Rotate180FlipNone || rotation == RotateFlipType.RotateNoneFlipNone ? w0 : h0;
+        int outH = rotation == RotateFlipType.Rotate180FlipNone || rotation == RotateFlipType.RotateNoneFlipNone ? h0 : w0;
+        long srcLenLong = (long)outW * outH * 3;
+        if (srcLenLong > int.MaxValue || srcLenLong > 2_000_000_000)
+            throw new InvalidDataException($"image {outW}x{outH} exceeds buffer limits");
+        var srcPooled = BytePool.Rent((int)srcLenLong);
+        if (rotation == RotateFlipType.Rotate90FlipNone) ImagePreprocessing.RotateBgr90(bgr0, w0, h0, srcPooled);
+        else if (rotation == RotateFlipType.Rotate180FlipNone) ImagePreprocessing.RotateBgr180(bgr0, w0, h0, srcPooled);
+        else if (rotation == RotateFlipType.Rotate270FlipNone) ImagePreprocessing.RotateBgr270(bgr0, w0, h0, srcPooled);
+        else Buffer.BlockCopy(bgr0, 0, srcPooled, 0, w0 * h0 * 3);
+        return RecognizeCoreExtracted(srcPooled, outW, outH, srcPooled, out validity, out appliedSkew, out detectionFailed, out detectionEscalated);
+    }
+
+    // extracted pixel-domain core shared by the GDI-bitmap entry and the direct
+    // byte[] pipeline: everything downstream of pixel extraction, verbatim.
+    private List<OcrLineRecord> RecognizeCoreExtracted(byte[] srcPix0, int srcW, int srcH, byte[] srcPooled,
+        out double validity, out double appliedSkew, out bool detectionFailed, out bool detectionEscalated)
+    {
+        detectionFailed = false;
+        detectionEscalated = false;
+        int srcLen = srcW * srcH * 3; // dims validated by the calling entry
         byte[]? rotPooled = null;
         byte[]? binRotPooled = null;
         List<OcrLineRecord> resultLines;
         try
         {
-        var src = ReadPixels(bmp, srcPooled);
+        var src = srcPix0;
         Timing?.Mark("readpixels");
 
         // adaptive preprocessing — dual-detection cascade (zero-harm by construction).

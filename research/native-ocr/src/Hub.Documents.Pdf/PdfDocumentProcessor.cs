@@ -221,7 +221,39 @@ public sealed class PdfDocumentProcessor : IDisposable
 
     // SKBitmap (PDFtoImage renders BGRA8888) -> GDI+ Format32bppArgb: identical byte
     // order, so rows copy verbatim. Handles stride mismatch; no per-pixel conversion.
-    private static System.Drawing.Bitmap CopyToGdiBitmap(SkiaSharp.SKBitmap src)
+    // direct compaction of skia BGRA pixels into a tightly-packed BGR plane —
+    // byte order B,G,R per pixel, rows top-to-bottom contiguous. identical to what
+    // the LockBits 24bpp conversion produced: alpha is dropped, channels keep order.
+    // stride-aware: skia RowBytes may exceed width*4.
+    private static byte[] ExtractBgrPixels(SkiaSharp.SKBitmap src)
+    {
+        if (src.ColorType != SkiaSharp.SKColorType.Bgra8888)
+            throw new InvalidOperationException($"unexpected SKBitmap color type {src.ColorType} — the extraction path assumes BGRA8888");
+        int w = src.Width, h = src.Height;
+        var dst = new byte[w * h * 3];
+        IntPtr srcPtr = src.GetPixels();
+        int srcStride = src.RowBytes;
+        unsafe
+        {
+            fixed (byte* dstBase = dst)
+            {
+                for (int y = 0; y < h; y++)
+                {
+                    byte* srow = (byte*)srcPtr + y * srcStride;
+                    byte* drow = dstBase + y * w * 3;
+                    for (int x = 0; x < w; x++)
+                    {
+                        drow[x * 3] = srow[x * 4];
+                        drow[x * 3 + 1] = srow[x * 4 + 1];
+                        drow[x * 3 + 2] = srow[x * 4 + 2];
+                    }
+                }
+            }
+        }
+        return dst;
+    }
+
+    static System.Drawing.Bitmap CopyToGdiBitmap(SkiaSharp.SKBitmap src)
     {
         if (src.ColorType != SkiaSharp.SKColorType.Bgra8888)
             throw new InvalidOperationException($"unexpected SKBitmap color type {src.ColorType} — the copy path assumes BGRA8888 to match Format32bppArgb byte order");
@@ -418,9 +450,13 @@ public sealed class PdfDocumentProcessor : IDisposable
             OcrPageTransform transform;
             using (var renderStream = openPdf())
             using (var skBitmap = Conversion.ToImage(renderStream, page.Number - 1, leaveOpen: true, options: new RenderOptions { Dpi = _options.Dpi }))
-            using (var pageBitmap = CopyToGdiBitmap(skBitmap))
             {
-                ocrLines = GetEngine().RecognizeBitmap(pageBitmap, out transform);
+                // low-copy path (P1): pixels compact straight out of the native skia
+                // bitmap into the managed BGR plane — the GDI bitmap and its copy are
+                // eliminated from the chain entirely (measured chain simplification:
+                // one copy instead of two, no 4-channel native intermediate).
+                var bgr = ExtractBgrPixels(skBitmap);
+                ocrLines = GetEngine().RecognizePixels(bgr, skBitmap.Width, skBitmap.Height, out transform);
             }
 
             result.RenderDpi = _options.Dpi;
