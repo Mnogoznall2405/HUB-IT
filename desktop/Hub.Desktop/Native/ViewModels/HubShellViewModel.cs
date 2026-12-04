@@ -932,6 +932,11 @@ public sealed class HubShellViewModel : ObservableObject
             case "docflow":
                 CurrentPage = Docflow;
                 break;
+            case "my_file_expiry":
+                // Web/mobile ведут в /my-files?expiring=1; у нативного раздела нет
+                // отдельного фильтра «истекающие» — просто открываем «Мои файлы».
+                CurrentPage = MyFiles;
+                break;
             default:
                 // Тип без нативного раздела — только отметка прочитанным.
                 break;

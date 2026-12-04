@@ -152,6 +152,7 @@ $manualChecks = [ordered]@{
   offline_prepared_lists = $null
   offline_cached_pages_read_only = $null
   offline_recovery_banner = $null
+  vpn_offline_banner = $null
   lifecycle_twenty_cycles = $null
   logout_clears_session = $null
   tasks_executor_controller = $null
@@ -183,6 +184,7 @@ if ($Interactive) {
   $manualChecks.offline_prepared_lists = Read-CheckResult 'While online, does Prepare offline mode confirm only the Dashboard, Tasks and Mail lists that were actually saved?'
   $manualChecks.offline_cached_pages_read_only = Read-CheckResult 'In airplane mode, do prepared Dashboard, Tasks and Mail lists open read-only while an unprepared detail clearly says it is unavailable offline?'
   $manualChecks.offline_recovery_banner = Read-CheckResult 'After reconnecting, does a green connection-restored banner appear and then disappear without leaving the offline banner?'
+  $manualChecks.vpn_offline_banner = Read-CheckResult 'With a VPN tunnel active and the server unreachable, does the VPN card appear above the bottom navigation, open system VPN settings and disappear after the VPN is disconnected? Is it absent while the server answers through a working VPN?'
   $manualChecks.lifecycle_twenty_cycles = Read-CheckResult 'Did 20 cold starts and 20 offline-online cycles complete without a blank screen, logout, route loss or false save success?'
   $manualChecks.logout_clears_session = Read-CheckResult 'Does Logout return to Login without restoring the old session?'
   $manualChecks.tasks_executor_controller = Read-CheckResult 'Were task actions verified as executor and controller?'

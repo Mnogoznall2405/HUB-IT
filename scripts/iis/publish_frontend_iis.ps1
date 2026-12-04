@@ -1,20 +1,38 @@
 param(
-    [string]$ProjectRoot = "C:\Project\Image_scan",
+    # Empty means the repository that contains this script. Do not default to a
+    # machine-global checkout: it may be switched to another branch or contain
+    # somebody else's unfinished work.
+    [string]$ProjectRoot = "",
     [string]$IisSitePath = "C:\inetpub\wwwroot\itinvent",
     [string]$CanonicalHost = 'hubit.zsgp.ru',
     [switch]$Mirror,
     [switch]$FreshInstall,
     # Optional .env to inject into ProjectRoot for the build when it is missing
-    # there (e.g. building from a git worktree, where .env is not checked out).
+    # or empty there (for example, when building from a git worktree).
     [string]$EnvFile,
+    # Explicit commit expected at ProjectRoot HEAD. Without it HEAD must match
+    # the local origin/main ref. CopyOnly rollback artifact publishing is exempt.
+    [string]$ExpectedSha,
+    # Production feature flags that must compile as enabled. Values are never logged.
+    [string[]]$RequiredEnabledEnvKeys = @(
+        'VITE_CHAT_ENABLED',
+        'VITE_CHAT_WS_ENABLED',
+        'VITE_TASK_DISCUSSION_CHAT_ENABLED',
+        'VITE_MAIL_MODULE_ENABLED'
+    ),
+    # Uncommitted source changes are rejected by default; use only for a deliberate hotfix build.
+    [switch]$AllowDirty,
     # Copy-only deploy: publish the already-built dist to IIS without npm install/build.
     [switch]$CopyOnly
 )
 
 $ErrorActionPreference = "Stop"
 
-# The default root is a junction (C:\Project\Image_scan -> C:\Project\HUB-IT-main);
-# resolve it or Vite computes index.html paths outside the real tree and fails.
+if ([string]::IsNullOrWhiteSpace($ProjectRoot)) {
+    $ProjectRoot = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
+}
+
+# Resolve junctions or Vite computes index.html paths outside the real tree and fails.
 $rootItem = Get-Item -LiteralPath $ProjectRoot
 if ($rootItem.LinkType -in 'Junction','SymbolicLink' -and $rootItem.Target) {
     $ProjectRoot = @($rootItem.Target)[0]
@@ -126,6 +144,125 @@ function Set-CanonicalHostInWebConfig {
     }
 }
 
+function Invoke-GitForDeployment {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$Root,
+        [Parameter(Mandatory = $true)]
+        [string[]]$Arguments
+    )
+
+    $output = & git -C $Root @Arguments 2>$null
+    if ($LASTEXITCODE -ne 0) {
+        throw "git $($Arguments -join ' ') failed in $Root"
+    }
+    return $output
+}
+
+function Assert-DeploymentSource {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$Root,
+        [string]$ExpectedCommit,
+        [bool]$AllowDirtyWorktree
+    )
+
+    $insideWorktree = & git -C $Root rev-parse --is-inside-work-tree 2>$null
+    if ($LASTEXITCODE -ne 0 -or [string]$insideWorktree -ne 'true') {
+        throw "Deployment source is not a git worktree: $Root. Production builds must be traceable to a committed revision."
+    }
+
+    $head = [string](Invoke-GitForDeployment -Root $Root -Arguments @('rev-parse', 'HEAD') | Select-Object -First 1)
+    if ($ExpectedCommit) {
+        $expected = [string](Invoke-GitForDeployment -Root $Root -Arguments @('rev-parse', "$ExpectedCommit^{commit}") | Select-Object -First 1)
+        if ($head -ne $expected) {
+            throw "Deployment source HEAD $head does not match expected commit $expected. Use a clean release worktree at the approved revision."
+        }
+    } else {
+        $originMain = & git -C $Root rev-parse --verify 'origin/main^{commit}' 2>$null
+        if ($LASTEXITCODE -ne 0) {
+            throw "origin/main is not available in $Root. Fetch the approved main revision or pass -ExpectedSha explicitly."
+        }
+        $originMain = [string]($originMain | Select-Object -First 1)
+        if ($head -ne $originMain) {
+            throw "Deployment source HEAD $head does not match origin/main $originMain. Refusing to publish another branch or unmerged work; use a clean release worktree or pass -ExpectedSha explicitly."
+        }
+    }
+
+    if (-not $AllowDirtyWorktree) {
+        $statusLines = @(& git -C $Root status --porcelain 2>$null)
+        if ($LASTEXITCODE -ne 0) {
+            throw "git status failed in $Root"
+        }
+        $relevantStatus = @($statusLines | Where-Object {
+            $_ -and ($_.Length -le 3 -or $_.Substring(3) -ne '.env')
+        })
+        if ($relevantStatus.Count -gt 0) {
+            $shown = @($relevantStatus | Select-Object -First 10) -join '; '
+            throw "Deployment source has uncommitted changes: $shown. Use a clean release worktree or pass -AllowDirty for a deliberate hotfix build."
+        }
+    }
+
+    Write-Host "Deployment source verified: HEAD $($head.Substring(0, [Math]::Min(12, $head.Length)))" -ForegroundColor Cyan
+}
+
+function Read-ViteEnvAssignments {
+    param([Parameter(Mandatory = $true)][string]$Path)
+
+    $assignments = @{}
+    foreach ($line in Get-Content -LiteralPath $Path) {
+        if ($line -match '^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$') {
+            $value = $Matches[2].Trim()
+            if ($value.Length -ge 2 -and (
+                ($value.StartsWith('"') -and $value.EndsWith('"')) -or
+                ($value.StartsWith("'") -and $value.EndsWith("'"))
+            )) {
+                $value = $value.Substring(1, $value.Length - 2)
+            }
+            $assignments[$Matches[1]] = $value
+        }
+    }
+    return $assignments
+}
+
+function Test-ViteEnvValueEnabled {
+    param([string]$Value)
+    return @('1', 'true', 'yes', 'on') -contains $Value.Trim().ToLowerInvariant()
+}
+
+function Assert-ViteEnvFeatureFlags {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$Path,
+        [string[]]$RequiredKeys,
+        [Parameter(Mandatory = $true)]
+        [string]$Description
+    )
+
+    if (-not (Test-Path -LiteralPath $Path)) {
+        throw "Vite env file not found: $Path ($Description)"
+    }
+    if ((Get-Item -LiteralPath $Path).Length -eq 0) {
+        throw "Vite env file is empty: $Path ($Description). An empty file silently compiles every VITE_* feature flag to off."
+    }
+
+    if (-not $RequiredKeys -or $RequiredKeys.Count -eq 0) {
+        return
+    }
+
+    $assignments = Read-ViteEnvAssignments -Path $Path
+    $missing = @($RequiredKeys | Where-Object { -not $assignments.ContainsKey($_) })
+    $disabled = @($RequiredKeys | Where-Object {
+        $assignments.ContainsKey($_) -and -not (Test-ViteEnvValueEnabled -Value ([string]$assignments[$_]))
+    })
+    if ($missing.Count -gt 0 -or $disabled.Count -gt 0) {
+        $parts = @()
+        if ($missing.Count -gt 0) { $parts += "missing: $($missing -join ', ')" }
+        if ($disabled.Count -gt 0) { $parts += "disabled: $($disabled -join ', ')" }
+        throw "Vite env file $Path does not enable required production feature flags ($($parts -join '; ')). Values are intentionally not logged."
+    }
+}
+
 Add-ProjectNodeToPath -Root $ProjectRoot
 
 $frontendPath = Join-Path $ProjectRoot "WEB-itinvent\frontend"
@@ -136,28 +273,34 @@ if (-not (Test-Path $frontendPath)) {
     throw "Frontend path not found: $frontendPath"
 }
 
+if (-not $CopyOnly) {
+    Assert-DeploymentSource -Root $ProjectRoot -ExpectedCommit $ExpectedSha -AllowDirtyWorktree:$AllowDirty.IsPresent
+}
+
 if ($CopyOnly) {
     Write-Host "CopyOnly: skip npm install/build, publishing existing dist"
 } else {
     Write-Host "Build frontend in: $frontendPath"
     # vite.config.js resolves envDir to the repo root (frontend/../..): every
-    # VITE_* feature flag (chat, mail, ...) silently compiles to "off" when
-    # .env is absent there. Guard so a build from a worktree or a foreign
-    # path cannot silently publish a bundle with all modules disabled.
+    # VITE_* feature flag silently compiles to "off" when .env is absent or empty.
     $rootEnvPath = Join-Path $ProjectRoot ".env"
     $envFileProvisioned = $false
-    if (-not (Test-Path $rootEnvPath)) {
-        if ($EnvFile) {
-            if (-not (Test-Path $EnvFile)) {
-                throw "EnvFile not found: $EnvFile"
-            }
-            Copy-Item -LiteralPath $EnvFile -Destination $rootEnvPath
-            $envFileProvisioned = $true
-            Write-Host "EnvFile provisioned at $rootEnvPath for this build"
-        } else {
-            throw "Vite env file not found: $rootEnvPath. The frontend reads VITE_* feature flags (VITE_CHAT_ENABLED, VITE_MAIL_MODULE_ENABLED, ...) from the repo-root .env at build time; building without it silently disables those modules in the published bundle. Pass -EnvFile <path-to-.env> or restore .env in the project root."
+    $envFileExistedBefore = Test-Path -LiteralPath $rootEnvPath
+    $rootEnvEmpty = $envFileExistedBefore -and (Get-Item -LiteralPath $rootEnvPath).Length -eq 0
+    $shouldProvisionEnv = (-not $envFileExistedBefore) -or $rootEnvEmpty
+
+    if ($shouldProvisionEnv) {
+        if (-not $EnvFile) {
+            $state = if ($rootEnvEmpty) { 'is empty' } else { 'not found' }
+            throw "Vite env file ${state}: $rootEnvPath. The frontend reads VITE_* feature flags from the repo-root .env at build time; building without them silently disables production modules. Pass -EnvFile <path-to-.env> or restore a non-empty .env in the project root."
         }
+        Assert-ViteEnvFeatureFlags -Path $EnvFile -RequiredKeys $RequiredEnabledEnvKeys -Description 'EnvFile supplied for this build'
+        Copy-Item -LiteralPath $EnvFile -Destination $rootEnvPath -Force
+        $envFileProvisioned = $true
+        Write-Host "EnvFile provisioned at $rootEnvPath for this build"
     }
+
+    Assert-ViteEnvFeatureFlags -Path $rootEnvPath -RequiredKeys $RequiredEnabledEnvKeys -Description 'project root build env'
     $previousCanonicalHost = $env:VITE_CANONICAL_HOST
     $hadCanonicalHost = Test-Path 'Env:VITE_CANONICAL_HOST'
     $env:VITE_CANONICAL_HOST = $CanonicalHost
@@ -170,6 +313,9 @@ if ($CopyOnly) {
         Pop-Location
         if ($envFileProvisioned) {
             Remove-Item -LiteralPath $rootEnvPath -Force -ErrorAction SilentlyContinue
+            if ($envFileExistedBefore) {
+                New-Item -ItemType File -Path $rootEnvPath -Force | Out-Null
+            }
         }
         if ($hadCanonicalHost) {
             $env:VITE_CANONICAL_HOST = $previousCanonicalHost

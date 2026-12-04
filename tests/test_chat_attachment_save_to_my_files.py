@@ -98,7 +98,7 @@ def test_chat_attachment_is_queued_through_my_files_pipeline(monkeypatch, tmp_pa
     monkeypatch.setattr(attachments_api, "my_files_service", fake_my_files)
 
     response = _client(_user()).post(
-        "/chat/messages/message-1/attachments/attachment-1/save-to-my-files"
+        "/chat/messages/message-1/attachments/attachment-1/save-to-my-files?retention_days=7"
     )
 
     assert response.status_code == 201
@@ -126,7 +126,7 @@ def test_save_chat_attachment_uses_the_viewer_baseline_for_my_files_write(monkey
     monkeypatch.setattr(attachments_api, "my_files_service", _FakeMyFilesService(tmp_path))
 
     response = _client(_user(permissions=[PERM_CHAT_READ])).post(
-        "/chat/messages/message-1/attachments/attachment-1/save-to-my-files"
+        "/chat/messages/message-1/attachments/attachment-1/save-to-my-files?retention_days=7"
     )
 
     assert response.status_code == 201

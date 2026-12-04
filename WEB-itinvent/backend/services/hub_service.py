@@ -21,7 +21,7 @@ from urllib.parse import quote, urlencode
 from threading import Lock, RLock
 from typing import Any, Callable, Optional
 
-from sqlalchemy import inspect
+from sqlalchemy import event, inspect, text as sa_text
 
 from backend.appdb.db import get_app_database_url, get_app_engine, initialize_app_schema, is_app_database_configured
 from backend.appdb.sql_compat import SqlAlchemyCompatConnection
@@ -54,7 +54,10 @@ from backend.services.department_service import (
     department_id_from_name,
     department_service,
 )
-from backend.services.notification_preferences_service import notification_preferences_service
+from backend.services.notification_preferences_service import (
+    notification_channel_for_entity_type,
+    notification_preferences_service,
+)
 from backend.services.task_email_outbox_service import (
     TaskEmailOutboxMixin,
     _normalize_email_deadline_remind_hours,
@@ -4040,6 +4043,82 @@ class HubService(TaskEmailOutboxMixin, TaskParticipantMixin):
             self._schedule_task_email_outbox_dispatch()
         return queued
 
+    def _enqueue_notification_push_job(self, push_job: dict[str, Any]) -> None:
+        if self._defer_hub_push:
+            self._pending_hub_push_jobs.append(push_job)
+            return
+        try:
+            app_push_service.enqueue_notification(**push_job)
+        except Exception:
+            logger.warning(
+                "Failed to send hub push recipient_user_id=%s channel=%s tag=%s",
+                push_job.get("recipient_user_id"),
+                push_job.get("channel"),
+                push_job.get("tag"),
+                exc_info=True,
+            )
+
+    def _build_notification_push_job(
+        self,
+        *,
+        recipient_user_id: int,
+        title: str,
+        body: str,
+        entity_type: str,
+        entity_id: str,
+        notification_id: str,
+        bypass_quiet_hours: bool = False,
+    ) -> dict[str, Any] | None:
+        normalized_entity_type = _normalize_text(entity_type).lower()
+        recipient = self._as_int(recipient_user_id)
+        if recipient <= 0 or normalized_entity_type == "chat":
+            return None
+        channel = notification_channel_for_entity_type(normalized_entity_type)
+        if not notification_preferences_service.is_enabled(user_id=recipient, channel=channel):
+            return None
+        route = "/"
+        if normalized_entity_type == "equipment_photo":
+            route = self._equipment_photo_route(entity_id)
+        elif normalized_entity_type == "my_file_expiry":
+            route = "/my-files?expiring=1"
+        elif channel == "tasks":
+            route = "/tasks"
+        elif channel == "announcements":
+            announcement_entity, _, comment_entity = _normalize_text(entity_id).partition("#")
+            route = f"/feed?post={announcement_entity}" if announcement_entity else "/feed"
+            if comment_entity:
+                route += f"#feed-comment-{comment_entity}"
+        push_job = {
+            "recipient_user_id": recipient,
+            "title": _normalize_text(title) or "Новое уведомление",
+            "body": _normalize_text(body) or _normalize_text(title) or "Откройте приложение, чтобы посмотреть подробности.",
+            "channel": channel,
+            "route": route,
+            "tag": f"hub:{notification_id}",
+            "data": {
+                "notification_id": notification_id,
+                "entity_type": normalized_entity_type,
+                "entity_id": _normalize_text(entity_id),
+            },
+            "ttl": 12 * 60 * 60,
+        }
+        if bypass_quiet_hours:
+            # Data-loss-prevention deliveries (e.g. the my-files expiry warning
+            # inside its critical window) must reach the user even at night.
+            push_job["bypass_quiet_hours"] = True
+        return push_job
+
+    def _register_notification_push_after_commit(self, conn: Any, push_job: dict[str, Any]) -> bool:
+        add_after_commit = getattr(conn, "add_after_commit", None)
+        if not callable(add_after_commit):
+            return False
+
+        def _enqueue() -> None:
+            self._enqueue_notification_push_job(dict(push_job))
+
+        add_after_commit(_enqueue)
+        return True
+
     def _create_notification(
         self,
         *,
@@ -4097,47 +4176,22 @@ class HubService(TaskEmailOutboxMixin, TaskParticipantMixin):
             )
             self._register_notification_realtime_after_commit(conn, notification)
         self._invalidate_unread_counts_cache(int(recipient_user_id))
-        normalized_entity_type = _normalize_text(entity_type).lower()
-        if int(recipient_user_id or 0) > 0 and normalized_entity_type != "chat":
-            channel = "tasks" if normalized_entity_type == "task" else ("announcements" if normalized_entity_type == "announcement" else "system")
-            if notification_preferences_service.is_enabled(user_id=int(recipient_user_id), channel=channel):
-                route = "/"
-                if normalized_entity_type == "equipment_photo":
-                    route = self._equipment_photo_route(entity_id)
-                elif channel == "tasks":
-                    route = "/tasks"
-                elif channel == "announcements":
-                    announcement_entity, _, comment_entity = _normalize_text(entity_id).partition("#")
-                    route = f"/feed?post={announcement_entity}" if announcement_entity else "/feed"
-                    if comment_entity:
-                        route += f"#feed-comment-{comment_entity}"
-                push_job = {
-                    "recipient_user_id": int(recipient_user_id),
-                    "title": _normalize_text(title) or "Новое уведомление",
-                    "body": _normalize_text(body) or _normalize_text(title) or "Откройте приложение, чтобы посмотреть подробности.",
-                    "channel": channel,
-                    "route": route,
-                    "tag": f"hub:{notification_id}",
-                    "data": {
-                        "notification_id": notification_id,
-                        "entity_type": normalized_entity_type,
-                        "entity_id": _normalize_text(entity_id),
-                    },
-                    "ttl": 12 * 60 * 60,
-                }
-                if self._defer_hub_push:
-                    self._pending_hub_push_jobs.append(push_job)
-                else:
-                    try:
-                        app_push_service.enqueue_notification(**push_job)
-                    except Exception:
-                        logger.warning(
-                            "Failed to send hub push recipient_user_id=%s channel=%s notification_id=%s",
-                            int(recipient_user_id),
-                            channel,
-                            notification_id,
-                            exc_info=True,
-                        )
+        push_job = self._build_notification_push_job(
+            recipient_user_id=int(recipient_user_id or 0),
+            title=title,
+            body=body,
+            entity_type=entity_type,
+            entity_id=entity_id,
+            notification_id=notification_id,
+        )
+        if push_job is not None:
+            registered = False
+            if conn is not None:
+                registered = self._register_notification_push_after_commit(conn, push_job)
+            if not registered:
+                # Without an external transaction the local commit above has already
+                # finished; legacy non-after-commit connections keep the old best-effort behavior.
+                self._enqueue_notification_push_job(push_job)
         return notification_id
 
     @staticmethod
@@ -4187,6 +4241,84 @@ class HubService(TaskEmailOutboxMixin, TaskParticipantMixin):
             entity_type=entity_type,
             entity_id=entity_id,
         )
+
+    def create_user_notification_tx(
+        self,
+        *,
+        session: Any,
+        recipient_user_id: int,
+        event_type: str,
+        title: str,
+        body: str = "",
+        entity_type: str = "",
+        entity_id: str = "",
+        bypass_quiet_hours: bool = False,
+    ) -> Optional[str]:
+        """Insert one notification inside the caller's SQLAlchemy transaction.
+
+        Realtime and push are deliberately delayed until the outer transaction
+        commits: either the notification row and the caller's state change become
+        visible together, or neither does. The session must belong to the same
+        app database that stores ``hub_notifications``.
+        """
+        recipient = self._as_int(recipient_user_id)
+        if recipient <= 0:
+            return None
+        now_iso = _utc_now_iso()
+        notification_id = str(uuid.uuid4())
+        normalized = {
+            "id": notification_id,
+            "recipient_user_id": recipient,
+            "event_type": _normalize_text(event_type),
+            "title": _normalize_text(title),
+            "body": _normalize_text(body),
+            "entity_type": _normalize_text(entity_type),
+            "entity_id": _normalize_text(entity_id),
+            "created_at": now_iso,
+        }
+        dialect_name = str(getattr(session.get_bind().dialect, "name", "") or "").lower()
+        table_name = f"app.{self._NOTIF_TABLE}" if dialect_name == "postgresql" else self._NOTIF_TABLE
+        session.execute(
+            sa_text(
+                f"""
+                INSERT INTO {table_name}
+                (id, recipient_user_id, event_type, title, body, entity_type, entity_id, created_at)
+                VALUES (:id, :recipient_user_id, :event_type, :title, :body, :entity_type, :entity_id, :created_at)
+                """
+            ),
+            normalized,
+        )
+        notification = {**normalized, "unread": 1}
+
+        def _after_commit(_session: Any) -> None:
+            # SQLAlchemy propagates after_commit listener exceptions even though
+            # the database transaction has already committed. Every side effect
+            # here is best-effort; throwing would make the caller retry and could
+            # duplicate the already-committed bell notification.
+            try:
+                self._invalidate_unread_counts_cache(recipient)
+                try:
+                    from backend.realtime.hub import hub_realtime_publisher
+
+                    hub_realtime_publisher.publish_notification(dict(notification))
+                except Exception:
+                    logger.warning("Failed to publish hub realtime notification id=%s", notification_id, exc_info=True)
+                push_job = self._build_notification_push_job(
+                    recipient_user_id=recipient,
+                    title=title,
+                    body=body,
+                    entity_type=entity_type,
+                    entity_id=entity_id,
+                    notification_id=notification_id,
+                    bypass_quiet_hours=bypass_quiet_hours,
+                )
+                if push_job is not None:
+                    self._enqueue_notification_push_job(push_job)
+            except Exception:
+                logger.warning("Hub transactional notification after-commit failed id=%s", notification_id, exc_info=True)
+
+        event.listen(session, "after_commit", _after_commit, once=True)
+        return notification_id
 
     @staticmethod
     def _register_notification_realtime_after_commit(conn: Any, notification: dict[str, Any]) -> bool:

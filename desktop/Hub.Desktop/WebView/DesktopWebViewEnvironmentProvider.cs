@@ -57,7 +57,7 @@ public sealed class DesktopWebViewEnvironmentProvider
         Directory.CreateDirectory(_userDataFolder);
 
         var browserExecutableFolder = TryFindInstalledBrowserFolder();
-        var options = CreateDevelopmentOptions();
+        var options = CreateEnvironmentOptions();
         if (browserExecutableFolder is not null)
         {
             DesktopLog.Info($"WebView2 runtime resolved to {browserExecutableFolder}");
@@ -74,23 +74,21 @@ public sealed class DesktopWebViewEnvironmentProvider
             options: options);
     }
 
-    private static CoreWebView2EnvironmentOptions? CreateDevelopmentOptions()
+    private static CoreWebView2EnvironmentOptions? CreateEnvironmentOptions()
     {
-        // Recent WebView2 runtimes ignore WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS for remote
-        // debugging, so the diagnostic CDP listener must be requested explicitly. This is
-        // strictly opt-in through a local development variable and never enabled by default.
-        var value = Environment.GetEnvironmentVariable("HUB_DESKTOP_WEBVIEW2_CDP_PORT");
-        if (string.IsNullOrWhiteSpace(value)
-            || !int.TryParse(value, out var port)
-            || port < 1024
-            || port > 65535)
+#if PERF_BENCH
+        // PerfBench is the isolated test build. Elevated processes ignore the
+        // process-environment WebView2 flag, so the CDP endpoint is passed
+        // explicitly and only when the narrow test variable requests it.
+        var rawPort = Environment.GetEnvironmentVariable("HUB_DESKTOP_WEBVIEW_CDP_PORT");
+        if (DesktopPerfBench.IsEnabled
+            && int.TryParse(rawPort, out var port)
+            && port is >= 1024 and <= 65535)
         {
-            return null;
+            return new CoreWebView2EnvironmentOptions($"--remote-debugging-port={port}");
         }
-
-        DesktopLog.Warning($"WebView2 CDP diagnostics enabled on 127.0.0.1:{port} (development only)");
-        return new CoreWebView2EnvironmentOptions(
-            additionalBrowserArguments: $"--remote-debugging-port={port}");
+#endif
+        return null;
     }
 
     private static string? TryFindInstalledBrowserFolder()

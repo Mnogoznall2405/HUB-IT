@@ -11,10 +11,17 @@ import {
   TextInput,
   View,
 } from 'react-native';
-import type { MyFileFolder } from '../../api/myFilesApi';
+import type { MyFileFolder, MyFileRecord } from '../../api/myFilesApi';
 import type { FluentTokens } from '../../theme/fluentTokens';
 import { NativeModal } from '../ui/NativeModal';
-import { NativeSheetHeader } from '../ui/NativeFilterControls';
+import { NativeSheetHeader, NativeSegmentedControl } from '../ui/NativeFilterControls';
+import {
+  formatMyFileDate,
+  formatMyFilesRetentionLabel,
+  myFilesRetentionExtensionDisabledOptions,
+  MY_FILES_RETENTION_OPTIONS,
+} from '../../myFiles/nativeMyFilesModel';
+import { russianPlural } from '../../utils/russianPlural';
 
 export type MyFilesSheetAction = {
   key: string;
@@ -240,6 +247,102 @@ export function NativeMyFilesMoveSheet({
               <Text style={[styles.emptyMove, { color: tokens.textSecondary }]}>Папок пока нет — файл останется в корне.</Text>
             ) : null}
           </ScrollView>
+        </View>
+      </View>
+    </NativeModal>
+  );
+}
+
+/**
+ * Single-file retention extension. Mirrors the web MyFilesRetentionDialog:
+ * nothing is preselected, options that would shorten the current deadline are
+ * disabled (a forever file can never become finite — only «Навсегда» stays
+ * selectable), and the confirm button spells out the chosen term.
+ */
+export function NativeMyFilesRetentionSheet({
+  visible,
+  file,
+  tokens,
+  busy = false,
+  onConfirm,
+  onClose,
+}: {
+  visible: boolean;
+  file: MyFileRecord;
+  tokens: FluentTokens;
+  busy?: boolean;
+  onConfirm: (days: number) => void;
+  onClose: () => void;
+}) {
+  const [selection, setSelection] = useState<number | null>(null);
+  useEffect(() => {
+    if (visible) setSelection(null);
+  }, [visible, file?.id]);
+  const now = Date.now();
+  const disabledValues = myFilesRetentionExtensionDisabledOptions([file], now).map((days) => String(days));
+  const currentExpiry = Date.parse(String(file?.expires_at || ''));
+  const subtitle = Number(file?.retention_days) === 0
+    ? 'Сейчас хранится бессрочно'
+    : Number.isFinite(currentExpiry)
+      ? `Сейчас удалится ${formatMyFileDate(file.expires_at)}`
+      : 'Срок хранения ограничен';
+  const hint = selection === null
+    ? 'Выберите новый срок хранения.'
+    : selection === 0
+      ? 'Файл не будет удаляться автоматически и занимает место в квоте.'
+      : `Новая дата удаления: ${formatMyFileDate(new Date(now + selection * 86_400_000).toISOString())}. Действующие публичные ссылки сохранятся, если не были отозваны.`;
+  const confirmLabel = selection === null
+    ? 'Продлить'
+    : selection === 0
+      ? 'Сделать бессрочным'
+      : `Продлить на ${formatMyFilesRetentionLabel(selection, russianPlural).toLowerCase()}`;
+  const confirmDisabled = selection === null || busy;
+
+  return (
+    <NativeModal visible={visible} transparent animationType="fade" onRequestClose={() => { if (!busy) onClose(); }}>
+      <View style={styles.backdrop}>
+        <Pressable style={StyleSheet.absoluteFill} onPress={() => { if (!busy) onClose(); }} accessibilityLabel="Закрыть" accessibilityRole="button" />
+        <View accessibilityViewIsModal style={[styles.sheet, { backgroundColor: tokens.panelSolid, borderColor: tokens.borderSoft }]}>
+          <NativeSheetHeader title="Продлить срок хранения" subtitle={subtitle} tokens={tokens} onClose={onClose} closeDisabled={busy} />
+          <View style={styles.actionsScroll}>
+            <NativeSegmentedControl
+              options={MY_FILES_RETENTION_OPTIONS.map((days) => ({ value: String(days), label: formatMyFilesRetentionLabel(days, russianPlural) }))}
+              selected={selection === null ? '' : String(selection)}
+              onSelect={(value) => { if (!busy) setSelection(Number(value)); }}
+              tokens={tokens}
+              testIDPrefix="native-my-files-retention-sheet"
+              disabledValues={disabledValues}
+            />
+            {disabledValues.length ? (
+              <Text style={{ color: tokens.textTertiary, marginTop: 6, fontSize: 12 }}>
+                Недоступные варианты сокращают текущий срок хранения.
+              </Text>
+            ) : null}
+            <Text testID="native-my-files-retention-sheet-hint" style={{ color: tokens.textSecondary, marginTop: 8, fontSize: 13 }}>{hint}</Text>
+            <View style={styles.promptActions}>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Отмена"
+                disabled={busy}
+                onPress={onClose}
+                style={[styles.promptButton, { borderColor: tokens.borderSoft, opacity: busy ? 0.5 : 1 }]}
+              >
+                <Text style={{ color: tokens.textSecondary, fontWeight: '700' }}>Отмена</Text>
+              </Pressable>
+              <Pressable
+                testID="native-my-files-retention-confirm"
+                accessibilityRole="button"
+                accessibilityLabel={confirmLabel}
+                accessibilityState={{ disabled: confirmDisabled, busy }}
+                disabled={confirmDisabled}
+                onPress={() => { if (selection !== null) onConfirm(selection); }}
+                style={[styles.promptButton, { borderColor: tokens.primary, backgroundColor: tokens.primary, opacity: confirmDisabled ? 0.55 : 1 }]}
+              >
+                {busy ? <ActivityIndicator size="small" color="#fff" /> : null}
+                <Text style={{ color: '#fff', fontWeight: '800' }}>{busy ? 'Сохраняем…' : confirmLabel}</Text>
+              </Pressable>
+            </View>
+          </View>
         </View>
       </View>
     </NativeModal>

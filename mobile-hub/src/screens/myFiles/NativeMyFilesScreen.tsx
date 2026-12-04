@@ -1,6 +1,6 @@
 import { russianPlural } from '../../utils/russianPlural';
 import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
-import { useFocusEffect } from 'expo-router';
+import { useFocusEffect, useLocalSearchParams } from 'expo-router';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps } from 'react';
 import {
   ActivityIndicator,
@@ -36,6 +36,7 @@ import {
   revokeMyFileShare,
   updateMyFile,
   updateMyFileFolder,
+  updateMyFilesRetention,
   type MyFileFolder,
   type MyFileRecord,
   type MyFilesQuota,
@@ -64,6 +65,7 @@ import {
   NativeMyFilesActionSheet,
   NativeMyFilesMoveSheet,
   NativeMyFilesPromptSheet,
+  NativeMyFilesRetentionSheet,
   type MyFilesSheetAction,
 } from '../../components/myFiles/NativeMyFilesSheets';
 import { useAndroidBackHandler } from '../../chat/useAndroidBackHandler';
@@ -74,11 +76,15 @@ import {
   buildMyFilePublicFolderUrl,
   buildMyFilePublicUrl,
   formatMyFileSize,
+  formatMyFileDate,
   formatMyFilesRetentionLabel,
+  formatMyFilesUploadSubmitLabel,
+  isMyFileExpiringSoon,
   isMyFileProcessing,
   MY_FILES_RETENTION_OPTIONS,
   myFileMimeType,
   myFileName,
+  myFileRetentionErrorLabel,
   nativeMyFilePreviewKind,
 } from '../../myFiles/nativeMyFilesModel';
 import {
@@ -89,6 +95,7 @@ import {
   pickNativeMyFilesFolder,
   readNativeMyFileTextPreview,
   uploadNativeMyFile,
+  type NativeMyFileUpload,
 } from '../../myFiles/nativeMyFilesTransfers';
 import {
   getNativeMyFilesOfflineFile,
@@ -97,6 +104,7 @@ import {
   listNativeMyFilesOffline,
   removeNativeMyFileOffline,
 } from '../../myFiles/nativeMyFilesOfflineStore';
+import { isRetriableUploadError } from '../../myFiles/nativeMyFilesUploadErrors';
 import {
   type NativeMyFileDetailSnapshot,
   type NativeMyFilesInboxSnapshot,
@@ -105,13 +113,22 @@ import { usePreferences } from '../../preferences/PreferencesContext';
 import { shareNativeText } from '../../share/nativeOutgoingShare';
 import { useFluentTokens } from '../../theme/fluentTokens';
 import { useNativeBottomNavInset } from '../../navigation/useNativeBottomNavInset';
-import { NativeSegmentedControl } from '../../components/ui/NativeFilterControls';
+import { NativeFilterChip, NativeSegmentedControl } from '../../components/ui/NativeFilterControls';
 import { AccountScreenScaffold, AccountSectionCard, AccountSubpage } from '../account/AccountChrome';
 
 const PROCESSING_POLL_MS = 4_000;
 // Сервер допускает max_uploading_per_user=2; при меньшем лимите сессия ждёт
 // свободный слот через 429-retry внутри uploadNativeMyFile.
 const MY_FILES_UPLOAD_CONCURRENCY = 2;
+
+// Expo copies every picked document into a fresh cache path with a UUID, so a
+// URI comparison never recognizes the same document picked twice. Name+size is
+// the only stable fingerprint exposed by the picker. Two different files with
+// exactly the same name and size can collide, but that rare false positive is
+// preferable to silently uploading duplicate copies of the same document.
+function pendingUploadFingerprint(file: NativeMyFileUpload): string {
+  return JSON.stringify([file.name, Math.max(0, Math.trunc(Number(file.size) || 0))]);
+}
 
 type MyFilesViewMode = 'files' | 'recent' | 'favorites' | 'trash' | 'offline';
 
@@ -167,10 +184,16 @@ function NativeMyFilesContent() {
   const [fileQuery, setFileQuery] = useState('');
   const [offlineFileIds, setOfflineFileIds] = useState<Set<string>>(() => new Set());
   const [quota, setQuota] = useState<MyFilesQuota | null>(null);
-  const [retentionDays, setRetentionDays] = useState(1);
+  const [retentionDays, setRetentionDays] = useState<number | null>(null);
+  const [pendingFiles, setPendingFiles] = useState<NativeMyFileUpload[]>([]);
+  const [pickingFiles, setPickingFiles] = useState(false);
+  const [expiringOnly, setExpiringOnly] = useState(false);
+  const [retentionTarget, setRetentionTarget] = useState<MyFileRecord | null>(null);
+  const [retentionBusy, setRetentionBusy] = useState(false);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [uploadState, setUploadState] = useState<UploadState>(null);
+  const [uploadRetryReady, setUploadRetryReady] = useState(false);
   const [packingFolder, setPackingFolder] = useState(false);
   const [busyFile, setBusyFile] = useState<BusyFile>(null);
   const [busyFolderId, setBusyFolderId] = useState<string | null>(null);
@@ -197,6 +220,17 @@ function NativeMyFilesContent() {
   const loadedScopeRef = useRef('');
   const offlineModeRef = useRef(offlineMode);
   offlineModeRef.current = offlineMode;
+
+  const searchParams = useLocalSearchParams<{ expiring?: string | string[] }>();
+  const expiringParam = Array.isArray(searchParams.expiring) ? searchParams.expiring[0] : searchParams.expiring;
+  useEffect(() => {
+    // Deep link /my-files?expiring=1 (e.g. from an expiry notification) turns
+    // the filter on; it never forces it back off so the user keeps control.
+    if (expiringParam === '1' || expiringParam === 'true') setExpiringOnly(true);
+  }, [expiringParam]);
+  // The filter is meaningless for trash rows (already deleted) and the
+  // offline view (local copies) — it simply does not apply there.
+  const expiringActive = expiringOnly && (view === 'files' || view === 'recent' || view === 'favorites');
 
   useEffect(() => {
     mountedRef.current = true;
@@ -231,7 +265,7 @@ function NativeMyFilesContent() {
       if (refresh) setRefreshing(true);
       else if (!silent) setLoading(true);
       if (!silent) setError('');
-      const signature = JSON.stringify([view, currentFolderId]);
+      const signature = JSON.stringify([view, currentFolderId, expiringActive]);
       if (view === 'offline') {
         const local = await listNativeMyFilesOffline(userId);
         if (!current()) return;
@@ -280,6 +314,7 @@ function NativeMyFilesContent() {
         : listMyFiles({
           folderId: view === 'files' ? currentFolderId : null,
           view: view === 'recent' || view === 'favorites' ? view : '',
+          expiring: expiringActive,
           signal: controller.signal,
         });
       const [filesResult, quotaResult] = await Promise.allSettled([listPromise, getMyFilesQuota(controller.signal)]);
@@ -324,7 +359,7 @@ function NativeMyFilesContent() {
         if (current()) { setLoading(false); setRefreshing(false); }
       }
     }
-  }, [canRead, currentFolderId, offlineMode, userId, view]);
+  }, [canRead, currentFolderId, expiringActive, offlineMode, userId, view]);
 
   const loadAllFolders = useCallback(async () => {
     if (!canRead || offlineMode) return;
@@ -413,22 +448,59 @@ function NativeMyFilesContent() {
 
   const uploadFolderId = view === 'files' ? currentFolderId : null;
 
-  const startUpload = useCallback(async (source: 'files' | 'folder' = 'files') => {
-    if (!canWrite || offlineMode || uploadState || packingFolder || uploadLockRef.current) return;
+  // Staging pickers: files accumulate in pendingFiles and upload only starts
+  // from the explicit submit button — mirrors the web upload dialog.
+  const addPendingFiles = useCallback(async (source: 'files' | 'folder') => {
+    if (!canWrite || offlineMode || uploadState || packingFolder || pickingFiles || uploadLockRef.current) return;
+    const generation = uploadGeneration.current;
+    const current = () => mountedRef.current && generation === uploadGeneration.current;
+    setError('');
+    setNotice('');
+    if (source === 'folder') setPackingFolder(true);
+    else setPickingFiles(true);
+    try {
+      const files = source === 'folder'
+        ? [await pickNativeMyFilesFolder()].filter((file): file is NonNullable<typeof file> => Boolean(file))
+        : await pickNativeMyFiles();
+      // Поздний ответ пикера не добавляет файлы: подстраница могла закрыться
+      // (generation сменилась), а в офлайне загрузка всё равно невозможна.
+      if (!current() || offlineModeRef.current) return;
+      if (!files.length) return;
+      setUploadRetryReady(false);
+      setPendingFiles((existing) => {
+        const seen = new Set(existing.map(pendingUploadFingerprint));
+        const additions: NativeMyFileUpload[] = [];
+        for (const file of files) {
+          const fingerprint = pendingUploadFingerprint(file);
+          if (seen.has(fingerprint)) continue;
+          seen.add(fingerprint);
+          additions.push(file);
+        }
+        return [...existing, ...additions];
+      });
+    } catch (cause) {
+      if (current()) setError(formatApiError(cause, 'Не удалось выбрать файлы.'));
+    } finally {
+      if (mountedRef.current) {
+        setPackingFolder(false);
+        setPickingFiles(false);
+      }
+    }
+  }, [canWrite, offlineMode, packingFolder, pickingFiles, uploadState]);
+
+  const startUpload = useCallback(async () => {
+    if (!canWrite || retentionDays === null || offlineMode || uploadState || packingFolder || pickingFiles || uploadLockRef.current) return;
+    const selectedRetention = retentionDays;
     uploadLockRef.current = true;
     const generation = uploadGeneration.current;
     const current = () => mountedRef.current && generation === uploadGeneration.current;
     setError('');
     setNotice('');
+    setUploadRetryReady(false);
+    let retryFiles: NativeMyFileUpload[] = [];
+    let uploadFailureMessage = '';
     try {
-      if (source === 'folder') setPackingFolder(true);
-      const files = source === 'folder'
-        ? [await pickNativeMyFilesFolder()].filter((file): file is NonNullable<typeof file> => Boolean(file))
-        : await pickNativeMyFiles();
-      // Поздний ответ пикера в офлайне не запускает загрузку: резервировать
-      // серверную сессию без сети всё равно нельзя.
-      if (!current() || offlineModeRef.current) return;
-      setPackingFolder(false);
+      const files = pendingFiles;
       if (!files.length) return;
       const selectedBytes = files.reduce((sum, file) => sum + file.size, 0);
       if (quota && selectedBytes > quota.remaining_bytes) {
@@ -451,6 +523,8 @@ function NativeMyFilesContent() {
       let uploaded = 0;
       let completedBytes = 0;
       const failures: string[] = [];
+      const retriableFailureIndexes = new Set<number>();
+      let hasDefinitiveFailure = false;
       const reportProgress = () => {
         if (!current()) return;
         const sent = [...inflightBytes.values()].reduce((sum, value) => sum + value, 0);
@@ -468,9 +542,9 @@ function NativeMyFilesContent() {
       // in parallel.
       const sameKeyChain = new Map<string, Promise<unknown>>();
       const uploadSerialized = async (file: (typeof files)[number], index: number) => {
-        const key = `${sanitizeNativeFileName(file.name)} ${file.size}`;
+        const key = `${sanitizeNativeFileName(file.name)}\u001F${file.size}`;
         const previous = sameKeyChain.get(key) || Promise.resolve();
-        const run = previous.then(() => uploadNativeMyFile(file, retentionDays, {
+        const run = previous.then(() => uploadNativeMyFile(file, selectedRetention, {
           signal: controller.signal,
           folderId: uploadFolderId,
           onProgress: ({ loaded }) => {
@@ -495,6 +569,8 @@ function NativeMyFilesContent() {
             completedBytes += file.size;
           } catch (cause) {
             if (controller.signal.aborted || (cause instanceof Error && cause.name === 'AbortError')) return;
+            if (isRetriableUploadError(cause)) retriableFailureIndexes.add(index);
+            else hasDefinitiveFailure = true;
             failures.push(`«${file.name}» — ${formatApiError(cause, 'ошибка загрузки')}`);
           } finally {
             inflightNames.delete(index);
@@ -504,13 +580,22 @@ function NativeMyFilesContent() {
         }
       };
       await Promise.all(Array.from({ length: Math.min(MY_FILES_UPLOAD_CONCURRENCY, files.length) }, runNext));
+      // A transport/5xx failure leaves the server reservation resumable. Keep
+      // the same picker URIs staged so retry recomputes the same resume key
+      // (including modificationTime); successful files are dropped to avoid
+      // duplicate uploads, and definitive/protocol failures keep the old
+      // fail-closed cleanup of the whole staging list.
+      if (!controller.signal.aborted && retriableFailureIndexes.size > 0 && !hasDefinitiveFailure) {
+        retryFiles = files.filter((_, index) => retriableFailureIndexes.has(index));
+      }
       if (!current()) return;
       if (controller.signal.aborted) {
         setNotice('Загрузка отменена. Список обновлён, чтобы проверить состояние файла.');
       } else {
         if (uploaded > 0) setNotice(`Файлов добавлено в очередь: ${uploaded}. Идёт проверка безопасности.`);
         if (failures.length) {
-          setError(`Не удалось загрузить: ${failures.slice(0, 3).join('; ')}${failures.length > 3 ? ` и ещё ${failures.length - 3}` : ''}. Загрузку можно повторить.`);
+          uploadFailureMessage = `Не удалось загрузить: ${failures.slice(0, 3).join('; ')}${failures.length > 3 ? ` и ещё ${failures.length - 3}` : ''}. Загрузку можно повторить.`;
+          setError(uploadFailureMessage);
         }
       }
     } catch (cause) {
@@ -526,10 +611,25 @@ function NativeMyFilesContent() {
       if (mountedRef.current) {
         setPackingFolder(false);
         setUploadState(null);
-        if (current()) await loadData({ silent: true });
+        if (current()) {
+          if (retryFiles.length) {
+            setPendingFiles(retryFiles);
+            setUploadRetryReady(true);
+          } else {
+            setRetentionDays(null);
+            setPendingFiles([]);
+            setUploadRetryReady(false);
+          }
+          await loadData({ silent: true });
+          // The silent list refresh clears the shared error field when the
+          // list itself is healthy. The upload result belongs to the staging
+          // sheet, so restore it after the refresh instead of hiding the only
+          // explanation before the user can choose «Повторить».
+          if (uploadFailureMessage && mountedRef.current && current()) setError(uploadFailureMessage);
+        }
       }
     }
-  }, [canWrite, loadData, offlineMode, packingFolder, quota, retentionDays, uploadFolderId, uploadState]);
+  }, [canWrite, loadData, offlineMode, packingFolder, pendingFiles, pickingFiles, quota, retentionDays, uploadFolderId, uploadState]);
 
   const runFileAction = useCallback(async (
     item: MyFileRecord,
@@ -1068,6 +1168,34 @@ function NativeMyFilesContent() {
     setMoveTarget(item);
   }, [allFolders.length, loadAllFolders]);
 
+  // Ответ retention-эндпоинта пофайловый: частичный отказ — данные, а не
+  // исключение, поэтому читаем results[] и обновляем items точечно.
+  const confirmRetentionUpdate = useCallback((days: number) => {
+    const target = retentionTarget;
+    if (!target || retentionBusy) return;
+    setRetentionBusy(true);
+    void (async () => {
+      try {
+        const payload = await updateMyFilesRetention([target.id], days);
+        if (!mountedRef.current) return;
+        const result = payload.results.find((row) => row.file_id === target.id) || payload.results[0];
+        if (result?.ok) {
+          setItems((current) => current.map((entry) => entry.id === target.id
+            ? { ...entry, retention_days: result.retention_days ?? days, expires_at: result.expires_at }
+            : entry));
+          setRetentionTarget(null);
+          setNotice(days === 0 ? 'Файл больше не удаляется автоматически.' : 'Срок хранения продлён.');
+        } else {
+          setError(`Не удалось продлить срок: ${myFileRetentionErrorLabel(result?.error || '')}.`);
+        }
+      } catch (cause) {
+        if (mountedRef.current) setError(formatApiError(cause, 'Не удалось продлить срок хранения.'));
+      } finally {
+        if (mountedRef.current) setRetentionBusy(false);
+      }
+    })();
+  }, [retentionBusy, retentionTarget]);
+
   const fileActions = useMemo((): MyFilesSheetAction[] => {
     const item = fileActionsTarget;
     if (!item) return [];
@@ -1167,6 +1295,18 @@ function NativeMyFilesContent() {
         disabled: offlineMode,
         onPress: () => { setFileActionsTarget(null); openMoveSheet(item); },
       });
+      // Продление доступно только файлам с конечным сроком: бессрочным оно
+      // не нужно, а недозагруженным/заблокированным бессмысленно.
+      if (ready && Number(item.retention_days) > 0) {
+        actions.push({
+          key: 'retention',
+          label: 'Продлить срок',
+          icon: 'calendar-clock-outline',
+          testID: `native-my-file-retention-action-${item.id}`,
+          disabled: offlineMode,
+          onPress: () => { setFileActionsTarget(null); setRetentionTarget(item); },
+        });
+      }
       actions.push({
         key: 'delete',
         label: 'Удалить',
@@ -1295,9 +1435,16 @@ function NativeMyFilesContent() {
     return folders.filter((folder) => folder.name.toLocaleLowerCase('ru-RU').includes(normalizedQuery));
   }, [folders, normalizedQuery]);
   const filteredFiles = useMemo(() => {
-    if (!normalizedQuery) return items;
-    return items.filter((item) => `${item.original_file_name}\n${item.download_file_name}`.toLocaleLowerCase('ru-RU').includes(normalizedQuery));
-  }, [items, normalizedQuery]);
+    // Страховка от устаревшего backend, который игнорирует expiring=1:
+    // фильтруем и на клиенте — для актуального сервера это no-op.
+    let rows = items;
+    if (expiringActive) {
+      const now = Date.now();
+      rows = rows.filter((item) => isMyFileExpiringSoon(item, now));
+    }
+    if (!normalizedQuery) return rows;
+    return rows.filter((item) => `${item.original_file_name}\n${item.download_file_name}`.toLocaleLowerCase('ru-RU').includes(normalizedQuery));
+  }, [expiringActive, items, normalizedQuery]);
 
   const listRows = useMemo<ListRow[]>(() => [
     ...filteredFolders.map((folder): ListRow => ({ kind: 'folder', folder })),
@@ -1343,6 +1490,9 @@ function NativeMyFilesContent() {
   }
 
   const quotaPercent = quota?.limit_bytes ? Math.min(100, Math.round((quota.used_bytes / quota.limit_bytes) * 100)) : 0;
+  const pickerControlsDisabled = offlineMode || Boolean(uploadState) || packingFolder || pickingFiles;
+  const uploadSubmitDisabled = retentionDays === null || !pendingFiles.length || pickerControlsDisabled;
+  const retryPendingUpload = uploadRetryReady && pendingFiles.length > 0;
   const totalEntries = filteredFolders.length + filteredFiles.length;
   const listTitle = normalizedQuery
     ? `Найдено: ${totalEntries} из ${folders.length + items.length}`
@@ -1382,7 +1532,7 @@ function NativeMyFilesContent() {
           </Pressable>
         ) : null}
         {canWrite && view !== 'trash' && view !== 'offline' ? (
-          <Pressable testID="native-my-files-open-upload" accessibilityRole="button" accessibilityLabel="Загрузить" onPress={() => setUploadOpen(true)} style={[styles.uploadButton, { backgroundColor: tokens.primary }]}>
+          <Pressable testID="native-my-files-open-upload" accessibilityRole="button" accessibilityLabel="Загрузить" onPress={() => { setRetentionDays(null); setPendingFiles([]); setUploadRetryReady(false); setUploadOpen(true); }} style={[styles.uploadButton, { backgroundColor: tokens.primary }]}>
             <MaterialCommunityIcons name="cloud-upload-outline" size={18} color="#fff" />
             <Text style={styles.uploadButtonText}>{uploadState || packingFolder ? 'Загрузка…' : 'Загрузить'}</Text>
           </Pressable>
@@ -1406,7 +1556,7 @@ function NativeMyFilesContent() {
         </Pressable>
       ) : null}
 
-      <AccountSubpage visible={uploadOpen} title="Загрузка файлов" tokens={tokens} onClose={() => { if (!uploadAbortRef.current) uploadGeneration.current += 1; setUploadOpen(false); }}>
+      <AccountSubpage visible={uploadOpen} title="Загрузка файлов" tokens={tokens} onClose={() => { if (!uploadAbortRef.current) uploadGeneration.current += 1; setRetentionDays(null); setPendingFiles([]); setUploadRetryReady(false); setUploadOpen(false); }}>
         {error ? <Text accessibilityRole="alert" style={{ color: tokens.error }}>{error}</Text> : null}
         {notice ? <Text accessibilityLiveRegion="polite" style={{ color: tokens.success }}>{notice}</Text> : null}
         <Text style={{ color: tokens.textSecondary, marginBottom: 12 }}>
@@ -1418,35 +1568,87 @@ function NativeMyFilesContent() {
           <Text style={[styles.sectionLabel, { color: tokens.textSecondary }]}>Срок хранения нового файла</Text>
           <NativeSegmentedControl
             options={MY_FILES_RETENTION_OPTIONS.map((days) => ({ value: String(days), label: formatMyFilesRetentionLabel(days, russianPlural) }))}
-            selected={String(retentionDays)}
-            onSelect={(value) => { if (!uploadState) setRetentionDays(Number(value)); }}
+            selected={retentionDays === null ? '' : String(retentionDays)}
+            onSelect={(value) => { if (!uploadState && !packingFolder && !uploadLockRef.current) setRetentionDays(Number(value)); }}
             tokens={tokens}
             testIDPrefix="native-my-files-retention"
           />
+          <Text testID="native-my-files-retention-expiry" style={{ color: retentionDays === 1 ? tokens.error : tokens.textSecondary, marginTop: 6 }}>
+            {retentionDays === null ? 'Выберите срок, чтобы продолжить.'
+              : retentionDays === 0 ? 'Файлы не удаляются автоматически и занимают место в квоте.'
+              : `Ориентировочная дата удаления: ${formatMyFileDate(new Date(Date.now() + retentionDays * 86400000).toISOString())}. Публичные ссылки перестанут работать.`}
+          </Text>
+          <Text testID="native-my-files-upload-quota" style={{ color: tokens.textSecondary, marginTop: 8, fontSize: 12 }}>
+            {quota ? `Свободно ${formatMyFileSize(quota.remaining_bytes)} из ${formatMyFileSize(quota.limit_bytes)}` : 'Квота временно недоступна'}
+          </Text>
+          {pendingFiles.length ? (
+            <View testID="native-my-files-pending-list" style={styles.pendingList}>
+              {pendingFiles.map((file, index) => (
+                <View key={`${file.uri}-${index}`} style={[styles.pendingRow, { borderColor: tokens.borderSoft }]}>
+                  <View style={styles.pendingMeta}>
+                    <Text numberOfLines={1} style={[styles.pendingName, { color: tokens.textPrimary }]}>{file.name}</Text>
+                    <Text style={[styles.pendingSize, { color: tokens.textSecondary }]}>{formatMyFileSize(file.size)}</Text>
+                  </View>
+                  <Pressable
+                    testID={`native-my-files-pending-remove-${index}`}
+                    onPress={() => { if (!uploadState) { setUploadRetryReady(false); setPendingFiles((current) => current.filter((_, rowIndex) => rowIndex !== index)); } }}
+                    disabled={Boolean(uploadState)}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Убрать файл ${file.name}`}
+                    accessibilityState={{ disabled: Boolean(uploadState) }}
+                    style={styles.pendingRemove}
+                  >
+                    <MaterialCommunityIcons name="close" size={20} color={tokens.error} />
+                  </Pressable>
+                </View>
+              ))}
+            </View>
+          ) : (
+            <Text style={{ color: tokens.textTertiary, marginTop: 8, fontSize: 12 }}>Файлы пока не выбраны.</Text>
+          )}
+          {retryPendingUpload ? (
+            <Text testID="native-my-files-upload-retry-state" style={{ color: tokens.warning, marginTop: 8, fontSize: 12 }}>
+              Временная ошибка загрузки. Файлы сохранены в списке — нажмите «Повторить», чтобы продолжить с уже отправленного места.
+            </Text>
+          ) : null}
           <View style={styles.uploadActions}>
             <Pressable
-              testID="native-my-files-upload"
-              onPress={() => { void startUpload('files'); }}
-              disabled={offlineMode || Boolean(uploadState) || packingFolder}
+              testID="native-my-files-add-files"
+              onPress={() => { void addPendingFiles('files'); }}
+              disabled={pickerControlsDisabled}
               accessibilityRole="button"
-              accessibilityLabel="Выбрать и загрузить файлы"
-              accessibilityState={{ disabled: offlineMode || Boolean(uploadState) || packingFolder, busy: Boolean(uploadState) }}
-              style={[styles.uploadButton, { backgroundColor: tokens.primary, opacity: offlineMode || uploadState || packingFolder ? 0.55 : 1 }]}
+              accessibilityLabel={pendingFiles.length ? 'Добавить файлы' : 'Выбрать файлы'}
+              accessibilityState={{ disabled: pickerControlsDisabled, busy: pickingFiles }}
+              style={[styles.folderUploadButton, { borderColor: tokens.primary, opacity: pickerControlsDisabled ? 0.55 : 1 }]}
             >
-              <MaterialCommunityIcons name="cloud-upload-outline" size={20} color="#fff" />
-              <Text style={styles.uploadButtonText}>Загрузить файлы</Text>
+              {pickingFiles ? <ActivityIndicator size="small" color={tokens.primary} /> : <MaterialCommunityIcons name="file-plus-outline" size={20} color={tokens.primary} />}
+              <Text style={[styles.folderUploadButtonText, { color: tokens.primary }]}>{pendingFiles.length ? 'Добавить файлы' : 'Выбрать файлы'}</Text>
             </Pressable>
             <Pressable
-              testID="native-my-files-upload-folder"
-              onPress={() => { void startUpload('folder'); }}
-              disabled={offlineMode || Boolean(uploadState) || packingFolder}
+              testID="native-my-files-add-folder"
+              onPress={() => { void addPendingFiles('folder'); }}
+              disabled={pickerControlsDisabled}
               accessibilityRole="button"
-              accessibilityLabel="Выбрать папку, упаковать в ZIP и загрузить"
-              accessibilityState={{ disabled: offlineMode || Boolean(uploadState) || packingFolder, busy: packingFolder }}
-              style={[styles.folderUploadButton, { borderColor: tokens.primary, opacity: offlineMode || uploadState || packingFolder ? 0.55 : 1 }]}
+              accessibilityLabel="Выбрать папку и упаковать в ZIP"
+              accessibilityState={{ disabled: pickerControlsDisabled, busy: packingFolder }}
+              style={[styles.folderUploadButton, { borderColor: tokens.primary, opacity: pickerControlsDisabled ? 0.55 : 1 }]}
             >
               {packingFolder ? <ActivityIndicator size="small" color={tokens.primary} /> : <MaterialCommunityIcons name="folder-zip-outline" size={20} color={tokens.primary} />}
               <Text style={[styles.folderUploadButtonText, { color: tokens.primary }]}>{packingFolder ? 'Упаковка…' : 'Папка в ZIP'}</Text>
+            </Pressable>
+          </View>
+          <View style={styles.uploadActions}>
+            <Pressable
+              testID="native-my-files-upload"
+              onPress={() => { void startUpload(); }}
+              disabled={uploadSubmitDisabled}
+              accessibilityRole="button"
+              accessibilityLabel={retryPendingUpload ? 'Повторить загрузку' : 'Загрузить выбранные файлы'}
+              accessibilityState={{ disabled: uploadSubmitDisabled, busy: Boolean(uploadState) }}
+              style={[styles.uploadButton, { backgroundColor: tokens.primary, opacity: uploadSubmitDisabled ? 0.55 : 1 }]}
+            >
+              {uploadState ? <ActivityIndicator size="small" color="#fff" /> : <MaterialCommunityIcons name={retryPendingUpload ? 'refresh' : 'cloud-upload-outline'} size={20} color="#fff" />}
+              <Text style={styles.uploadButtonText}>{retryPendingUpload ? 'Повторить' : formatMyFilesUploadSubmitLabel(pendingFiles.length, retentionDays, russianPlural)}</Text>
             </Pressable>
             {uploadState ? (
               <Pressable onPress={() => uploadAbortRef.current?.abort()} accessibilityRole="button" accessibilityLabel="Отменить загрузку" style={[styles.cancelButton, { borderColor: tokens.error }]}>
@@ -1527,6 +1729,18 @@ function NativeMyFilesContent() {
           <MaterialCommunityIcons name="close" size={22} color={tokens.iconMuted} />
         </Pressable> : null}
       </View>
+
+      {view === 'files' || view === 'recent' || view === 'favorites' ? (
+        <View style={styles.filterRow}>
+          <NativeFilterChip
+            label="Скоро будут удалены"
+            selected={expiringOnly}
+            tokens={tokens}
+            testID="native-my-files-expiring-filter"
+            onPress={() => setExpiringOnly((current) => !current)}
+          />
+        </View>
+      ) : null}
 
       {loading && !listRows.length ? (
         <View style={styles.loading}><ActivityIndicator color={tokens.primary} /></View>
@@ -1637,6 +1851,17 @@ function NativeMyFilesContent() {
           onClose={() => setMoveTarget(null)}
         />
       ) : null}
+
+      {retentionTarget ? (
+        <NativeMyFilesRetentionSheet
+          visible
+          file={retentionTarget}
+          tokens={tokens}
+          busy={retentionBusy}
+          onConfirm={confirmRetentionUpdate}
+          onClose={() => { if (!retentionBusy) setRetentionTarget(null); }}
+        />
+      ) : null}
     </AccountScreenScaffold>
   );
 
@@ -1675,6 +1900,13 @@ const styles = StyleSheet.create({
   folderUploadButton: { minHeight: 46, borderRadius: 12, borderWidth: 1, paddingHorizontal: 15, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8 },
   folderUploadButtonText: { fontSize: 13, fontWeight: '800' },
   cancelButton: { minWidth: 86, minHeight: 46, borderRadius: 12, borderWidth: 1, alignItems: 'center', justifyContent: 'center' },
+  filterRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 8 },
+  pendingList: { marginTop: 8, gap: 6 },
+  pendingRow: { minHeight: 46, borderRadius: 12, borderWidth: 1, paddingLeft: 12, paddingRight: 4, flexDirection: 'row', alignItems: 'center', gap: 8 },
+  pendingMeta: { flex: 1, minWidth: 0 },
+  pendingName: { fontSize: 13, fontWeight: '700' },
+  pendingSize: { marginTop: 1, fontSize: 11 },
+  pendingRemove: { width: 40, height: 40, alignItems: 'center', justifyContent: 'center' },
   uploadProgress: { marginTop: 8 },
   progressName: { fontSize: 12, fontWeight: '700' },
   progressValue: { marginTop: 2, fontSize: 11 },

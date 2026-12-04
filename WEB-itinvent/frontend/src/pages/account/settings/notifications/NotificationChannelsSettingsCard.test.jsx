@@ -41,6 +41,7 @@ const enabledChannels = {
   tasks: true,
   task_email: true,
   announcements: true,
+  my_files: true,
   chat: true,
   chat_direct: true,
   chat_group: true,
@@ -66,6 +67,21 @@ describe('NotificationChannelsSettingsCard', () => {
     expect(screen.getByRole('checkbox', { name: 'Диалоги задач' })).toBeChecked();
     expect(screen.getByRole('checkbox', { name: 'Уведомления ИИ-агентов' })).toBeChecked();
     expect(screen.getByText(/браузере и HUB Desktop/i)).toBeInTheDocument();
+  });
+
+  it('shows the My Files expiry channel and saves only my_files', async () => {
+    render(<NotificationChannelsSettingsCard />);
+
+    const filesSwitch = await screen.findByRole('checkbox', { name: 'Мои файлы' });
+    expect(filesSwitch).toBeChecked();
+    expect(screen.getByText('Истечение срока хранения файлов')).toBeInTheDocument();
+
+    fireEvent.click(filesSwitch);
+
+    await waitFor(() => {
+      expect(mocks.updatePreferences).toHaveBeenCalledWith({ my_files: false });
+    });
+    expect(filesSwitch).not.toBeChecked();
   });
 
   it('saves only the selected chat category', async () => {

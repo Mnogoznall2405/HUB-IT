@@ -1,5 +1,5 @@
 import { forwardRef, useCallback, useContext, useEffect, useImperativeHandle, useRef, useState } from 'react';
-import { Box, Button, Chip, Divider, IconButton, Stack, Tooltip, Typography, useMediaQuery } from '@mui/material';
+import { Box, Button, Divider, IconButton, Stack, Tooltip, Typography, useMediaQuery } from '@mui/material';
 import { useTheme } from '@mui/material/styles';
 import CloseRoundedIcon from '@mui/icons-material/CloseRounded';
 import DownloadOutlinedIcon from '@mui/icons-material/DownloadOutlined';
@@ -22,6 +22,7 @@ const MyFilesEditorShell = forwardRef(function MyFilesEditorShell({
   onSessionState,
   active = true,
   compareVersion = '',
+  hideStatusStrip = false,
 }, ref) {
   const theme = useTheme();
   const isMobile = useMediaQuery(theme.breakpoints.down('md'));
@@ -45,15 +46,6 @@ const MyFilesEditorShell = forwardRef(function MyFilesEditorShell({
   const showHubToolbar = !historyActive && capabilities?.scope === scope && !nativeChrome && editorStatus.frameReady;
   const showCloseFallback = !historyActive && !showHubToolbar
     && (capabilities?.scope !== scope || !editorStatus.frameReady || ['blocked', 'error'].includes(editorStatus.phase));
-  const saveLabel = editorStatus.offline ? 'Нет связи'
-    : editorStatus.phase === 'blocked' ? 'Доступ изменён'
-    : editorStatus.phase === 'error' ? 'Ошибка редактора'
-    : editorStatus.phase === 'refreshing' ? 'Восстанавливаем документ'
-    : editorStatus.save === 'dirty' ? 'Есть неотправленные правки'
-    : editorStatus.save === 'submitted' ? 'Правки на сервере редактора'
-    : editorStatus.phase === 'loading' ? 'Подключаем редактор'
-    : editorStatus.phase === 'action-required' ? 'Требуется действие в редакторе'
-    : editorStatus.phase === 'opening' ? 'Загружаем документ' : 'Редактор готов';
   const closeHistory = useCallback(() => {
     setNativeHistoryScope('');
     requestAnimationFrame(() => { if (currentScope.current === scope) editorRef.current?.focus(); });
@@ -122,21 +114,6 @@ const MyFilesEditorShell = forwardRef(function MyFilesEditorShell({
           canRename={capabilities?.scope === scope && capabilities.canRename && auth?.hasPermission?.('my_files.write')}
           canManageAccess={capabilities?.scope === scope && capabilities.canManageAccess && auth?.hasPermission?.('my_files.share')}
           disabled={historyActive || editorStatus.offline || ['blocked', 'error', 'loading'].includes(editorStatus.phase)} onRenamed={handleTitle} />
-        <Tooltip title={isMobile ? saveLabel : 'Передача правок серверу редактора ещё не означает сохранение файла в HUB. HUB получает файл после завершения совместной сессии.'}>
-          <Chip
-            size="small"
-            variant="outlined"
-            label={isMobile ? (
-              <Box component="span" sx={{ display: 'block', width: 8, height: 8, borderRadius: '50%', bgcolor: 'currentColor' }} />
-            ) : saveLabel}
-            aria-label={saveLabel}
-            color={editorStatus.offline || editorStatus.save === 'dirty' ? 'warning' : editorStatus.save === 'submitted' ? 'info' : 'default'}
-            data-testid="my-files-office-save-state"
-            role="status"
-            aria-live="polite"
-            sx={{ flexShrink: 0, ...(isMobile ? { minWidth: 30, '& .MuiChip-label': { px: 0.6 } } : {}) }}
-          />
-        </Tooltip>
         {onDownload ? (
           <Tooltip title="Скачать копию, чтобы работать у себя. Правки в копии не попадут в общий файл: общий файл редактируется только онлайн">
             <Button
@@ -179,7 +156,7 @@ const MyFilesEditorShell = forwardRef(function MyFilesEditorShell({
           sx={{ display: 'flex', flex: 1, minWidth: 0, minHeight: 0, visibility: historyActive || !active ? 'hidden' : 'visible' }}>
           <MyFilesEditorSurface
             key={fileId} ref={editorRef} fileId={fileId} initialCompare={compareVersion} onConfig={handleConfig}
-            active={active} onStatusChange={handleStatus} onRequestClose={onClose} onTitleChange={handleTitle}
+            active={active} hideStatusStrip={hideStatusStrip} onStatusChange={handleStatus} onRequestClose={onClose} onTitleChange={handleTitle}
             onRequestHistory={() => { if (active) setNativeHistoryScope(scope); }}
             onRequestRename={title => actionsRef.current?.rename(title)}
             onRequestSharingSettings={() => actionsRef.current?.share()}

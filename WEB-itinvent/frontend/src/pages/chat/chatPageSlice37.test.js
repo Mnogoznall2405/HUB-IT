@@ -16,6 +16,7 @@ import {
   resolveRestoredMobileView,
 } from './chatSessionStorage';
 import { emitChatUnreadRefresh } from './chatUnreadRefresh';
+import { registerChatThreadRenderWindow } from '../../lib/chat/chatThreadRenderWindow';
 import {
   scheduleMessageHighlight,
   scrollThreadToMessage,
@@ -114,5 +115,54 @@ describe('useChatMessageScrollHighlight helpers', () => {
     })).toBe(true);
     expect(target.scrollIntoView).toHaveBeenCalledWith({ behavior: 'smooth', block: 'center' });
     expect(highlightMessage).toHaveBeenCalledWith('msg-42');
+  });
+
+  it('returns false for an unloaded hidden target so reveal can continue paging history', () => {
+    const container = document.createElement('div');
+    const ensureMessageRendered = vi.fn(() => false);
+    const unregister = registerChatThreadRenderWindow(container, { ensureMessageRendered });
+    try {
+      expect(scrollThreadToMessage({
+        messageId: 'missing-message',
+        threadScrollRef: { current: container },
+        cancelPendingInitialAnchor: vi.fn(),
+        traceProgrammaticThreadScroll: vi.fn(),
+        highlightMessage: vi.fn(),
+      })).toBe(false);
+      expect(ensureMessageRendered).toHaveBeenCalledWith('missing-message', expect.any(Function));
+    } finally {
+      unregister();
+    }
+  });
+
+  it('mounts a hidden render-window target at its final position before highlighting it', () => {
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const target = document.createElement('div');
+    target.setAttribute('data-chat-message-id', 'hidden-message');
+    target.scrollIntoView = vi.fn();
+    const ensureMessageRendered = vi.fn((messageId, onRendered) => {
+      container.appendChild(target);
+      onRendered(container);
+      return true;
+    });
+    const highlightMessage = vi.fn();
+    const scrollNodeIntoCenter = vi.fn(() => true);
+    const unregister = registerChatThreadRenderWindow(container, { ensureMessageRendered, scrollNodeIntoCenter });
+    try {
+      expect(scrollThreadToMessage({
+        messageId: 'hidden-message',
+        threadScrollRef: { current: container },
+        cancelPendingInitialAnchor: vi.fn(),
+        traceProgrammaticThreadScroll: vi.fn(),
+        highlightMessage,
+      })).toBe(true);
+      expect(scrollNodeIntoCenter).toHaveBeenCalledWith(container, target);
+      expect(target.scrollIntoView).not.toHaveBeenCalled();
+      expect(highlightMessage).toHaveBeenCalledWith('hidden-message');
+    } finally {
+      unregister();
+      container.remove();
+    }
   });
 });

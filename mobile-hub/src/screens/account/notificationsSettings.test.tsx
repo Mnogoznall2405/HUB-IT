@@ -20,6 +20,7 @@ const enabledChannels = {
   docflow: true,
   task_email: true,
   announcements: true,
+  my_files: true,
   chat: true,
   chat_direct: true,
   chat_group: true,
@@ -48,6 +49,23 @@ function channelSwitch(view: Awaited<ReturnType<typeof render>>, label: string) 
 }
 
 describe('NativeNotificationsSettingsScreen', () => {
+  it('shows the My Files expiry channel and saves only my_files', async () => {
+    const view = await render(<NativeNotificationsSettingsScreen />);
+
+    const filesSwitch = await waitFor(() => channelSwitch(view, 'Мои файлы'));
+    expect(filesSwitch.props.value).toBe(true);
+    expect(view.getByText('Истечение срока хранения файлов')).toBeTruthy();
+
+    fireEvent(filesSwitch, 'valueChange', false);
+
+    await waitFor(() => {
+      expect(api.updateNotificationPreferences).toHaveBeenCalledWith({ my_files: false });
+    });
+    expect(filesSwitch.props.value).toBe(false);
+    expect(channelSwitch(view, 'Лента компании').props.value).toBe(true);
+    await view.unmount();
+  });
+
   it('shows the ИИ-агенты toggle and saves only chat_ai', async () => {
     const view = await render(<NativeNotificationsSettingsScreen />);
 

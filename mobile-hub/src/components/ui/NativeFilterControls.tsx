@@ -81,12 +81,13 @@ export function NativeSheetHeader({ title, subtitle, tokens, onClose, closeDisab
   );
 }
 
-export function NativeSegmentedControl({ options, selected, onSelect, tokens, testIDPrefix }: {
+export function NativeSegmentedControl({ options, selected, onSelect, tokens, testIDPrefix, disabledValues }: {
   options: { value: string; label: string }[];
   selected: string;
   onSelect: (value: string) => void;
   tokens: FluentTokens;
   testIDPrefix?: string;
+  disabledValues?: readonly string[];
 }) {
   const { width: windowWidth, fontScale } = useWindowDimensions();
   const [measuredWidth, setMeasuredWidth] = useState(0);
@@ -104,19 +105,22 @@ export function NativeSegmentedControl({ options, selected, onSelect, tokens, te
     >
       {options.map((option) => {
         const active = option.value === selected;
+        const disabled = Boolean(disabledValues?.includes(option.value));
         return (
           <Pressable
             key={option.value}
             testID={testIDPrefix ? `${testIDPrefix}-${option.value}` : undefined}
             accessibilityRole="tab"
-            accessibilityState={{ selected: active }}
+            accessibilityState={{ selected: active, disabled }}
             accessibilityLabel={option.label}
-            onPress={() => onSelect(option.value)}
+            disabled={disabled}
+            onPress={() => { if (!disabled) onSelect(option.value); }}
             style={({ pressed }) => [
               styles.segment,
               { flexBasis: basis },
               active && { backgroundColor: tokens.primary },
-              pressed && !active && { opacity: 0.75 },
+              disabled && { opacity: 0.4 },
+              pressed && !active && !disabled && { opacity: 0.75 },
             ]}
           >
             <Text

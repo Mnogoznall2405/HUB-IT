@@ -69,6 +69,8 @@ function buildParams() {
     attachments: {
       attachmentActionTarget: null,
       setAttachmentActionTarget: jest.fn(),
+      saveToMyFilesTarget: null,
+      setSaveToMyFilesTarget: jest.fn(),
       mediaViewer: null,
       closeMediaViewer: jest.fn(),
     },

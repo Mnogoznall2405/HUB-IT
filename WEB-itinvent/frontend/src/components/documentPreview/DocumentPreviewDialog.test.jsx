@@ -184,19 +184,19 @@ describe('DocumentPreviewDialog', () => {
           kind="office_view"
           onClose={vi.fn()}
           onDownloadOriginal={onDownloadOriginal}
-          desktopOpenDownloadRef="/chat/messages/m1/attachments/a1/file"
+          desktopOpenDownloadRef="/api/v1/chat/messages/m1/attachments/a1/file"
         />
       </ThemeProvider>,
     );
 
     fireEvent.click(screen.getByRole('button', { name: 'Открыть в приложении' }));
     await waitFor(() => expect(clicks.length).toBe(1));
-    expect(clicks[0]).toContain('/chat/messages/m1/attachments/a1/file');
+    expect(clicks[0]).toContain('/api/v1/chat/messages/m1/attachments/a1/file');
     expect(onDownloadOriginal).not.toHaveBeenCalled();
     expect(desktopMocks.requestOpen).toHaveBeenCalledWith(
       'open',
       'report.docx',
-      '/chat/messages/m1/attachments/a1/file',
+      '/api/v1/chat/messages/m1/attachments/a1/file',
     );
     document.createElement.mockRestore();
   });

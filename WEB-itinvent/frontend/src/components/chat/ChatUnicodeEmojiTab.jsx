@@ -162,7 +162,7 @@ const ChatUnicodeEmojiTab = memo(function ChatUnicodeEmojiTab({ theme, ui, curre
   return (
     <Box sx={{ height: '100%', minHeight: 0, display: 'flex', flexDirection: 'column' }}>
       <Box sx={{ display: 'flex', alignItems: 'center', flexShrink: 0, gap: 0.25, mx: 1.25, my: 1, px: 0.75,
-        bgcolor: alpha(theme.palette.text.primary, 0.07), borderRadius: 999 }}>
+        bgcolor: alpha(theme.palette.text.primary, 0.07), borderRadius: '10px' }}>
         <SearchRoundedIcon aria-hidden sx={{ fontSize: 18, mx: 0.4, color: 'text.secondary' }} />
         <InputBase
           inputRef={searchRef}

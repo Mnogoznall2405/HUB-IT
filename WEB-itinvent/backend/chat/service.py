@@ -1935,6 +1935,36 @@ class ChatService:
             kind=kind,
         )
 
+    def list_message_days(
+        self,
+        *,
+        current_user_id: int,
+        conversation_id: str,
+        tz_offset_minutes: int = 0,
+    ) -> dict:
+        self._ensure_available()
+        return self._thread_reads.list_message_days(
+            current_user_id=int(current_user_id),
+            conversation_id=conversation_id,
+            tz_offset_minutes=int(tz_offset_minutes or 0),
+        )
+
+    def list_media_calendar(
+        self,
+        *,
+        current_user_id: int,
+        conversation_id: str,
+        month: str,
+        tz_offset_minutes: int = 0,
+    ) -> dict:
+        self._ensure_available()
+        return self._thread_reads.list_media_calendar(
+            current_user_id=int(current_user_id),
+            conversation_id=conversation_id,
+            month=month,
+            tz_offset_minutes=int(tz_offset_minutes or 0),
+        )
+
     def search_messages_global(
         self,
         *,

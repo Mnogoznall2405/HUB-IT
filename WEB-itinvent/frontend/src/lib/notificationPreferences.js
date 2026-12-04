@@ -5,6 +5,7 @@ export const DEFAULT_NOTIFICATION_PREFERENCES = Object.freeze({
   tasks: true,
   task_email: true,
   announcements: true,
+  my_files: true,
   chat: true,
   chat_direct: true,
   chat_group: true,
@@ -22,6 +23,7 @@ export function normalizeNotificationPreferences(value) {
     tasks: Boolean(source.tasks ?? DEFAULT_NOTIFICATION_PREFERENCES.tasks),
     task_email: Boolean(source.task_email ?? DEFAULT_NOTIFICATION_PREFERENCES.task_email),
     announcements: Boolean(source.announcements ?? DEFAULT_NOTIFICATION_PREFERENCES.announcements),
+    my_files: Boolean(source.my_files ?? DEFAULT_NOTIFICATION_PREFERENCES.my_files),
     chat: legacyChatEnabled,
     chat_direct: Boolean(source.chat_direct ?? legacyChatEnabled),
     chat_group: Boolean(source.chat_group ?? legacyChatEnabled),
@@ -45,6 +47,7 @@ function resolvePreferenceKey(notification) {
   if (channel === 'mail') return 'mail';
   if (channel === 'task') return 'tasks';
   if (channel === 'feed') return 'announcements';
+  if (channel === 'my_files') return 'my_files';
   if (channel === 'chat_direct' || channel === 'chat_group' || channel === 'chat_task' || channel === 'chat_ai') return channel;
   if (channel === 'chat' || channel === 'mention') {
     return resolveChatNotificationPreferenceKey(
@@ -55,6 +58,7 @@ function resolvePreferenceKey(notification) {
   const entityType = String(notification?.entity_type || '').trim().toLowerCase();
   if (entityType === 'task') return 'tasks';
   if (entityType === 'announcement') return 'announcements';
+  if (entityType === 'my_file_expiry') return 'my_files';
   if (entityType === 'chat') {
     return resolveChatNotificationPreferenceKey(
       notification?.conversation_kind || notification?.conversation?.kind,

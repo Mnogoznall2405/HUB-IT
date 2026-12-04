@@ -2316,6 +2316,28 @@ public sealed class NativeHubShellViewModelTests
     }
 
     [Fact]
+    public async Task MyFileExpiryNotificationOpensMyFilesPage()
+    {
+        var api = new FakeHubApiClient
+        {
+            StoredSession = Session,
+            NotificationsPoll = NotificationFeed(
+                Notification("n-exp", "my_file_expiry", "file-7", unread: 1),
+                unreadTotal: 1),
+        };
+        var model = new HubShellViewModel(api);
+        await model.InitializeAsync();
+        var item = Assert.Single(model.Notifications.Items);
+
+        await ((NativeAsyncCommand)model.Notifications.OpenCommand).ExecuteAsync(item);
+
+        // Веб-маршрут /my-files?expiring=1 → у нативного клиента просто раздел «Мои файлы».
+        Assert.True(model.IsMyFilesPage);
+        Assert.False(item.IsUnread);
+        Assert.Equal("n-exp", Assert.Single(api.NotificationReadMarkedIds));
+    }
+
+    [Fact]
     public async Task DatabaseReminderTaskNavigatorOpensTasksPage()
     {
         var api = new FakeHubApiClient

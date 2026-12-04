@@ -2647,10 +2647,17 @@ export default function ChatContextPanel({
     ];
     const title = showProfileGallery ? ASSET_KIND_META[assetKind]?.label : subjectName;
     const tileSx = {
-      flex: '1 1 0', minWidth: 0, minHeight: 52, borderRadius: 1.5, gap: 0.3,
-      display: 'flex', flexDirection: 'column', textTransform: 'none', color: 'inherit',
-      bgcolor: 'var(--chat-sheet-panel-bg)',
-      '&:hover': { bgcolor: 'var(--chat-sheet-bg-hover)' },
+      flex: '1 1 0', minWidth: 0, height: 54, minHeight: 54, px: 0.5, py: 0.35,
+      borderRadius: '10px', gap: 0.1,
+      display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center',
+      textTransform: 'none', color: 'var(--chat-sheet-panel-text)', bgcolor: 'var(--chat-sheet-panel-card)', boxShadow: 'none',
+      fontSize: 11, fontWeight: 500, lineHeight: 1.15,
+      transition: 'background-color 120ms ease, transform 100ms ease',
+      '& .MuiSvgIcon-root': { fontSize: 20, color: 'inherit' },
+      '&:hover': { bgcolor: 'var(--chat-sheet-bg-hover)', boxShadow: 'none' },
+      '&:active': { transform: 'scale(0.985)' },
+      '&.Mui-disabled': { bgcolor: 'var(--chat-sheet-panel-card)', color: 'var(--chat-sheet-panel-muted)', opacity: 0.58 },
+      '&:focus-visible': { outline: '2px solid var(--chat-sheet-panel-accent)', outlineOffset: 2 },
     };
     return (
       <Dialog
@@ -2694,7 +2701,7 @@ export default function ChatContextPanel({
                 <Typography sx={{ color: 'var(--chat-sheet-panel-muted)', fontSize: 13, textAlign: 'center' }}>
                   {conversationHeaderSubtitle || formatPresenceText(subject?.presence)}
                 </Typography>
-                <Stack direction="row" spacing={0.75} sx={{ mt: 2, width: '100%' }}>
+                <Stack direction="row" spacing={1} sx={{ mt: 2, width: '100%' }}>
                   <Button onClick={onClose} sx={tileSx}><ChatBubbleOutlineRoundedIcon fontSize="small" />Чат</Button>
                   <Button disabled={settingsUpdating || !onUpdateConversationSettings} onClick={(event) => setProfileMuteAnchor(event.currentTarget)} sx={tileSx}>
                     <NotificationsOutlinedIcon fontSize="small" />Звук

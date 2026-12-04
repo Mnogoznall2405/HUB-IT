@@ -102,7 +102,7 @@ export default function useChatPreviewController({
     // or same-named download cannot steal it. Photos are excluded and keep
     // the embedded preview in both environments.
     if (canOpenInDesktopApplication(mapped.name)) {
-      const downloadRef = `/chat/messages/${encodeURIComponent(normalizedMessageId)}/attachments/${encodeURIComponent(attachmentId)}/file`;
+      const downloadRef = buildAttachmentUrl(normalizedMessageId, attachmentId);
       const desktopOpen = await openOriginalWithDesktopApplication({
         fileName: mapped.name,
         downloadRef,

@@ -7,6 +7,7 @@ export const DEFAULT_NOTIFICATION_CHANNELS = {
   docflow: true,
   task_email: true,
   announcements: true,
+  my_files: true,
   chat: true,
   chat_direct: true,
   chat_group: true,
@@ -21,6 +22,7 @@ export type NotificationChannels = {
   docflow: boolean;
   task_email: boolean;
   announcements: boolean;
+  my_files: boolean;
   chat: boolean;
   chat_direct: boolean;
   chat_group: boolean;
@@ -181,6 +183,7 @@ export function normalizeNotificationChannels(value: unknown = {}): Notification
     docflow: Boolean(source.docflow ?? DEFAULT_NOTIFICATION_CHANNELS.docflow),
     task_email: Boolean(source.task_email ?? DEFAULT_NOTIFICATION_CHANNELS.task_email),
     announcements: Boolean(source.announcements ?? DEFAULT_NOTIFICATION_CHANNELS.announcements),
+    my_files: Boolean(source.my_files ?? DEFAULT_NOTIFICATION_CHANNELS.my_files),
     chat: legacyChatEnabled,
     chat_direct: Boolean(source.chat_direct ?? legacyChatEnabled),
     chat_group: Boolean(source.chat_group ?? legacyChatEnabled),

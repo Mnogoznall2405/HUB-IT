@@ -1,11 +1,13 @@
-﻿﻿﻿using System.Collections.ObjectModel;
+using System.Collections.ObjectModel;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Windows;
 using System.Windows.Automation;
+using System.Windows.Controls;
 using System.Windows.Interop;
 using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Media.Animation;
 using System.Windows.Shell;
 using System.Windows.Threading;
 using Hub.Desktop.Configuration;
@@ -64,6 +66,8 @@ public partial class SecondaryHubWindow : Window, IDesktopHubWindow
     private bool _editorCloseApproved;
     private bool _editorCloseCheckInProgress;
     private readonly ObservableCollection<WorkspaceTabItem> _workspaceTabs = [];
+    private DesktopWorkspaceChromeStatus? _workspaceStatus;
+    private bool _syncAnimationActive;
 
     public SecondaryHubWindow(
         DesktopOptions options,
@@ -646,6 +650,7 @@ public partial class SecondaryHubWindow : Window, IDesktopHubWindow
         WorkspaceTabsScroller.Visibility = hasDocuments ? Visibility.Visible : Visibility.Collapsed;
         WorkspaceHistoryButton.Visibility = hasDocuments ? Visibility.Visible : Visibility.Collapsed;
         WorkspaceHistoryButton.IsEnabled = state.HistoryEnabled;
+        ApplyWorkspaceStatus(state.Status, hasDocuments);
 
         var activeTitle = state.Documents
             .FirstOrDefault(document => string.Equals(document.Id, state.ActiveId, StringComparison.Ordinal))
@@ -655,12 +660,155 @@ public partial class SecondaryHubWindow : Window, IDesktopHubWindow
             : $"{activeTitle} — HUB Desktop";
     }
 
+    private void ApplyWorkspaceStatus(DesktopWorkspaceChromeStatus? status, bool hasDocuments)
+    {
+        _workspaceStatus = status;
+        WorkspaceStatusPopup.IsOpen = false;
+        WorkspaceStatusPanel.Visibility = hasDocuments && status is not null ? Visibility.Visible : Visibility.Collapsed;
+        if (status is null)
+        {
+            StopSyncAnimation();
+            return;
+        }
+
+        var othersCount = Math.Max(status.OthersCount, status.Others.Count);
+        WorkspaceParticipantsButton.Visibility = othersCount > 0 ? Visibility.Visible : Visibility.Collapsed;
+        WorkspaceParticipantsCount.Text = othersCount > 9 ? "9+" : othersCount.ToString();
+        var participantsState = othersCount == 1
+            ? "В документе работает ещё 1 участник."
+            : $"В документе работают ещё {othersCount} участника.";
+        WorkspaceParticipantsButton.ToolTip = participantsState + " Нажмите для списка.";
+        AutomationProperties.SetName(WorkspaceParticipantsButton, participantsState);
+        WorkspaceFilterButton.Visibility = status.DocType == "cell" && othersCount > 0 ? Visibility.Visible : Visibility.Collapsed;
+        WorkspaceFilterButton.ToolTip = "Фильтры и сортировка общие: изменения могут быть видны другим участникам. Для личной фильтрации используйте «Вид → Представление листа» в OnlyOffice.";
+
+        var syncing = !status.Offline && (status.Busy || status.Phase is "loading" or "opening" or "refreshing");
+        var error = !status.Offline && status.Phase is "blocked" or "error";
+        var unsaved = !status.Offline && !error && status.Save == "dirty";
+        var synced = !status.Offline && !error && !unsaved && status.Save == "submitted";
+        WorkspaceSyncGlyph.Text = syncing ? "\uE72C" : "\uE753";
+        var foregroundKey = error ? "StatusErrorBrush"
+            : status.Offline || unsaved ? "StatusWarningBrush"
+            : synced ? "StatusSuccessBrush"
+            : "SecondaryTextBrush";
+        WorkspaceSyncGlyph.SetResourceReference(TextBlock.ForegroundProperty, foregroundKey);
+        WorkspaceSyncBadge.Text = status.Offline ? "×" : error ? "!" : unsaved ? "●" : synced ? "✓" : "";
+        WorkspaceSyncBadge.SetResourceReference(TextBlock.ForegroundProperty, foregroundKey);
+        if (syncing) StartSyncAnimation(); else StopSyncAnimation();
+
+        var saved = status.SavedAt > 0
+            ? DateTimeOffset.FromUnixTimeMilliseconds(status.SavedAt).ToLocalTime().ToString("HH:mm")
+            : "ещё не было";
+        var stateText = status.Offline ? "Нет подключения. Локальные правки редактора могут быть ещё не переданы в HUB."
+            : error ? "Ошибка синхронизации или доступа. Откройте подробности."
+            : unsaved ? "Есть несохранённые изменения. Они ещё не подтверждены серверной синхронизацией HUB."
+            : syncing ? "Синхронизация выполняется."
+            : synced ? $"Изменения переданы серверу редактора в {saved}."
+            : "Ожидание синхронизации.";
+        WorkspaceSyncButton.ToolTip = stateText + " Нажмите для подробностей.";
+        AutomationProperties.SetName(WorkspaceSyncButton, stateText);
+    }
+
+    private System.Windows.Media.Brush ResourceBrush(string key) => (System.Windows.Media.Brush)Resources[key];
+
+    private void StartSyncAnimation()
+    {
+        if (!SystemParameters.ClientAreaAnimation)
+        {
+            StopSyncAnimation();
+            return;
+        }
+        if (WorkspaceSyncGlyph.RenderTransform is not RotateTransform transform)
+        {
+            transform = new RotateTransform();
+            WorkspaceSyncGlyph.RenderTransformOrigin = new System.Windows.Point(0.5, 0.5);
+            WorkspaceSyncGlyph.RenderTransform = transform;
+        }
+        if (!_syncAnimationActive)
+        {
+            transform.BeginAnimation(RotateTransform.AngleProperty, new DoubleAnimation(0, 360, TimeSpan.FromSeconds(1.2)) { RepeatBehavior = RepeatBehavior.Forever });
+            _syncAnimationActive = true;
+        }
+    }
+
+    private void StopSyncAnimation()
+    {
+        if (WorkspaceSyncGlyph.RenderTransform is RotateTransform transform)
+        {
+            transform.BeginAnimation(RotateTransform.AngleProperty, null);
+            transform.Angle = 0;
+            _syncAnimationActive = false;
+        }
+    }
+
+    private void WorkspaceSyncButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_workspaceStatus is not { } status) return;
+        var detail = status.Offline ? "Нет подключения. Не закрывайте документ: после восстановления связи редактор попробует подключиться автоматически. Локальное сохранение OnlyOffice не означает серверную синхронизацию HUB."
+            : status.Phase is "blocked" or "error" ? string.Join("\n", new[] { status.Message, status.Warning }.Where(text => !string.IsNullOrWhiteSpace(text)).Distinct())
+            : status.Save == "dirty" ? "Правки есть в редакторе, но передача и подтверждение в HUB ещё не завершены. HUB получает файл после сохранения совместной сессии или контрольной точки."
+            : status.Save == "submitted" ? "Изменения переданы серверу редактора. HUB сохраняет файл версией на контрольной точке или при закрытии совместной сессии; это не просто локальное состояние OnlyOffice, но ещё не подтверждённая версия HUB."
+            : "Документ открыт; новая синхронизация ещё не требуется.";
+        if (string.IsNullOrWhiteSpace(detail)) detail = "Не удалось получить подробности состояния синхронизации.";
+        ShowWorkspacePopup(WorkspaceSyncButton, detail);
+    }
+
+    private void WorkspaceParticipantsButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_workspaceStatus is not { } status) return;
+        var panel = new StackPanel();
+        panel.Children.Add(PopupText("Активные участники", true));
+        foreach (var name in status.Others)
+        {
+            var row = new StackPanel { Orientation = System.Windows.Controls.Orientation.Horizontal, Margin = new Thickness(0, 7, 0, 0) };
+            row.Children.Add(new Border
+            {
+                Width = 22,
+                Height = 22,
+                CornerRadius = new CornerRadius(11),
+                Background = ResourceBrush("TitleButtonPressedBrush"),
+                Child = new TextBlock { Text = new string(name.Take(1).ToArray()).ToUpperInvariant(), HorizontalAlignment = System.Windows.HorizontalAlignment.Center, VerticalAlignment = System.Windows.VerticalAlignment.Center, Foreground = ResourceBrush("TitleBarForegroundBrush") },
+            });
+            row.Children.Add(new TextBlock { Text = name, Margin = new Thickness(8, 0, 0, 0), VerticalAlignment = System.Windows.VerticalAlignment.Center, Foreground = ResourceBrush("TitleBarForegroundBrush"), TextWrapping = TextWrapping.Wrap });
+            panel.Children.Add(row);
+        }
+        if (status.OthersCount > status.Others.Count)
+        {
+            panel.Children.Add(PopupText($"И ещё {status.OthersCount - status.Others.Count} участника.", false, 7));
+        }
+        panel.Children.Add(PopupText(status.DocType == "cell" ? "Режим совместной работы: фильтры и сортировка общие." : "Режим совместной работы: документ редактируется совместно.", false, 8));
+        ShowWorkspacePopup(WorkspaceParticipantsButton, panel);
+    }
+
+    private void WorkspaceFilterButton_Click(object sender, RoutedEventArgs e) =>
+        ShowWorkspacePopup(WorkspaceFilterButton, "В этом документе Excel фильтры и сортировка являются общими и могут изменить вид других участников. Отдельного переключения режима в HUB сейчас нет; для личной фильтрации используйте «Вид → Представление листа» в OnlyOffice.");
+
+    private TextBlock PopupText(string text, bool heading = false, double topMargin = 0) => new()
+    {
+        Text = text,
+        Margin = new Thickness(0, topMargin, 0, 0),
+        FontWeight = heading ? FontWeights.SemiBold : FontWeights.Normal,
+        Foreground = ResourceBrush(heading ? "TitleBarForegroundBrush" : "SecondaryTextBrush"),
+        TextWrapping = TextWrapping.Wrap,
+    };
+
+    private void ShowWorkspacePopup(System.Windows.Controls.Button owner, string text) => ShowWorkspacePopup(owner, PopupText(text));
+
+    private void ShowWorkspacePopup(System.Windows.Controls.Button owner, UIElement content)
+    {
+        WorkspaceStatusPopupContent.Content = content;
+        WorkspaceStatusPopup.PlacementTarget = owner;
+        WorkspaceStatusPopup.IsOpen = false;
+        WorkspaceStatusPopup.IsOpen = true;
+    }
+
     /// <summary>Полная навигация сбрасывает страницу — вкладки дожидаться нового снимка нельзя.</summary>
     private void ClearWorkspaceChrome()
     {
         _workspaceTabs.Clear();
         WorkspaceTabsScroller.Visibility = Visibility.Collapsed;
         WorkspaceHistoryButton.Visibility = Visibility.Collapsed;
+        ApplyWorkspaceStatus(null, false);
         Title = DefaultWindowTitle;
     }
 
@@ -916,6 +1064,9 @@ public partial class SecondaryHubWindow : Window, IDesktopHubWindow
             SetColorResource("SecondaryTextBrush", System.Windows.SystemColors.GrayTextColor.ToString());
             SetColorResource("TitleButtonHoverBrush", System.Windows.SystemColors.HighlightColor.ToString());
             SetColorResource("TitleButtonPressedBrush", System.Windows.SystemColors.HighlightColor.ToString());
+            SetColorResource("StatusSuccessBrush", System.Windows.SystemColors.WindowTextColor.ToString());
+            SetColorResource("StatusWarningBrush", System.Windows.SystemColors.WindowTextColor.ToString());
+            SetColorResource("StatusErrorBrush", System.Windows.SystemColors.WindowTextColor.ToString());
             return;
         }
 
@@ -927,6 +1078,9 @@ public partial class SecondaryHubWindow : Window, IDesktopHubWindow
         SetColorResource("SecondaryTextBrush", dark ? "#A19F9D" : "#605E5C");
         SetColorResource("TitleButtonHoverBrush", dark ? "#252A31" : "#EDEBE9");
         SetColorResource("TitleButtonPressedBrush", dark ? "#303640" : "#E1DFDD");
+        SetColorResource("StatusSuccessBrush", dark ? "#6CCB5F" : "#107C10");
+        SetColorResource("StatusWarningBrush", dark ? "#FAA06B" : "#CA5010");
+        SetColorResource("StatusErrorBrush", dark ? "#F1707B" : "#C42B1C");
     }
 
     private void SetColorResource(string key, string color)

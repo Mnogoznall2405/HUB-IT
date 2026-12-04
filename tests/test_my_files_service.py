@@ -713,7 +713,11 @@ def test_security_scan_blocks_file_before_dedup_or_compression(tmp_path):
     assert not spool_path.exists()
 
 
-def test_security_scan_error_records_failing_engine(tmp_path):
+def test_security_scan_error_records_failing_engine(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        "backend.services.my_files_service.config.my_files_security.antivirus_fail_closed", True
+    )
+
     def timed_out_kaspersky(_path):
         raise MyFilesAntivirusError(
             "Kaspersky scan timed out",

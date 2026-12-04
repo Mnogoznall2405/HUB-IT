@@ -306,7 +306,7 @@ describe('native Chat API contract', () => {
     await updateConversationSettings('conversation-1', { is_muted: true });
     await shareTask('conversation-1', 'task-7', { replyToMessageId: 'message-1' });
     await sendSticker('conversation-1', 'sticker-2');
-    await saveAttachmentToMyFiles('message-3', 'attachment-4');
+    await saveAttachmentToMyFiles('message-3', 'attachment-4', 7);
 
     expect(mockedClient.patch).toHaveBeenCalledWith(
       '/chat/conversations/conversation-1/settings',
@@ -328,7 +328,28 @@ describe('native Chat API contract', () => {
       3,
       '/chat/messages/message-3/attachments/attachment-4/save-to-my-files',
       {},
+      { params: { retention_days: 7 } },
     );
+  });
+
+  it('sends every allowed retention term as the save-to-my-files query param', async () => {
+    for (const retentionDays of [1, 3, 7, 10, 30, 0]) {
+      mockedClient.post.mockResolvedValueOnce({ data: { id: 'my-file-1' } });
+      await saveAttachmentToMyFiles('message-3', 'attachment-4', retentionDays);
+      expect(mockedClient.post).toHaveBeenLastCalledWith(
+        '/chat/messages/message-3/attachments/attachment-4/save-to-my-files',
+        {},
+        { params: { retention_days: retentionDays } },
+      );
+    }
+  });
+
+  it('fails fast without a network call when the retention term is missing or invalid', async () => {
+    for (const retentionDays of [undefined, null, Number.NaN, 2, 5, 100, -1, '7']) {
+      await expect(saveAttachmentToMyFiles('message-3', 'attachment-4', retentionDays as never))
+        .rejects.toThrow('Выберите допустимый срок хранения файла');
+    }
+    expect(mockedClient.post).not.toHaveBeenCalled();
   });
 
   it('loads read receipts, shareable tasks, and installed sticker packs', async () => {

@@ -138,13 +138,72 @@ export function isMyFileProcessing(item: MyFileRecord): boolean {
 }
 
 export function normalizeMyFilesRetention(value: unknown): number {
-  const parsed = Number(value);
-  return MY_FILES_RETENTION_OPTIONS.includes(parsed as never) ? parsed : 1;
+  if (typeof value !== 'number' || !MY_FILES_RETENTION_OPTIONS.includes(value as never)) {
+    throw new Error('Выберите допустимый срок хранения файла');
+  }
+  return value;
 }
 
 export function formatMyFilesRetentionLabel(days: number, pluralize: (n: number, forms: [string, string, string]) => string): string {
   if (Number(days) === 0) return 'Навсегда';
   return `${days} ${pluralize(days, ['день', 'дня', 'дней'])}`;
+}
+
+/** Mirror of the backend expiring=1 filter and web matchesExpiringSoon: a
+ * finite retention whose deadline is within 72h or already passed (the
+ * sweeper may not have claimed the row yet). */
+export const MY_FILES_EXPIRING_SOON_WINDOW_MS = 72 * 3_600_000;
+
+export function isMyFileExpiringSoon(item: MyFileRecord, now: number = Date.now()): boolean {
+  if (!(Number(item?.retention_days) > 0)) return false;
+  const target = new Date(String(item?.expires_at || '')).getTime();
+  if (!Number.isFinite(target)) return false;
+  return target <= now + MY_FILES_EXPIRING_SOON_WINDOW_MS;
+}
+
+/**
+ * Retention options that an extension must not offer: anything that would
+ * shorten the current longest deadline, and any finite term when one of the
+ * files is already non-expiring (a forever file can never become finite).
+ * Mirrors web MyFilesRetentionDialog and the backend would_shorten guard.
+ */
+export function myFilesRetentionExtensionDisabledOptions(
+  files: readonly MyFileRecord[],
+  now: number = Date.now(),
+): number[] {
+  const finiteOptions = MY_FILES_RETENTION_OPTIONS.filter((days) => days > 0);
+  const list = Array.isArray(files) ? files : [];
+  if (!list.length) return [];
+  const latestExpiry = Math.max(0, ...list.map((file) => Date.parse(String(file.expires_at || '')) || 0));
+  const hasForeverFile = list.some((file) => Number(file.retention_days) === 0);
+  return finiteOptions.filter((days) => hasForeverFile || now + days * 86_400_000 < latestExpiry);
+}
+
+/** Human-readable label for the per-file error codes of POST /my-files/retention. */
+export function myFileRetentionErrorLabel(code: string): string {
+  switch (String(code || '')) {
+    case 'not_found': return 'файл не найден';
+    case 'library_files_do_not_expire': return 'файлы общих папок не удаляются автоматически';
+    case 'already_deleted': return 'файл уже удалён';
+    case 'quota_exceeded': return 'недостаточно места в квоте';
+    case 'would_shorten': return 'новый срок короче текущего';
+    default: return String(code || '') || 'ошибка сервера';
+  }
+}
+
+/** «Загрузить N файл/файла/файлов на X день/дня/дней» or «… навсегда». */
+export function formatMyFilesUploadSubmitLabel(
+  fileCount: number,
+  retentionDays: number | null,
+  pluralize: (n: number, forms: [string, string, string]) => string,
+): string {
+  const count = Math.max(0, Math.trunc(Number(fileCount) || 0));
+  if (!count) return 'Загрузить файлы';
+  const filesWord = pluralize(count, ['файл', 'файла', 'файлов']);
+  if (retentionDays === null) return `Загрузить ${count} ${filesWord}`;
+  if (Number(retentionDays) === 0) return `Загрузить ${count} ${filesWord} навсегда`;
+  const daysWord = pluralize(retentionDays, ['день', 'дня', 'дней']);
+  return `Загрузить ${count} ${filesWord} на ${retentionDays} ${daysWord}`;
 }
 
 export function buildMyFilePublicUrl(token: string, trustedOrigin: string): string {

@@ -6,6 +6,7 @@ export const SYSTEM_NOTIFICATION_CHANNELS = Object.freeze([
   'mail',
   'ticket',
   'scan',
+  'my_files',
 ]);
 
 export const SYSTEM_NOTIFICATION_URGENCIES = Object.freeze([

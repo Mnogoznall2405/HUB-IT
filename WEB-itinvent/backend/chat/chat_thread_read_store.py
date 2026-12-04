@@ -974,6 +974,166 @@ class ChatThreadReadStore:
             )
             return payload
 
+    def list_message_days(
+        self,
+        *,
+        current_user_id: int,
+        conversation_id: str,
+        tz_offset_minutes: int = 0,
+    ) -> dict:
+        """Distinct local days (YYYY-MM-DD) that have at least one visible message.
+
+        The day boundary depends on the viewer's timezone, so timestamps are shifted by
+        ``tz_offset_minutes`` (minutes to add to UTC) inside the database query.
+        """
+        normalized_conversation_id = _normalize_text(conversation_id)
+        offset = max(-840, min(840, int(tz_offset_minutes or 0)))
+
+        with chat_session() as session:
+            conversation = self._service._require_membership(
+                session=session,
+                conversation_id=normalized_conversation_id,
+                current_user_id=int(current_user_id),
+            )
+            bind = session.get_bind()
+            dialect = str(getattr(getattr(bind, "dialect", None), "name", "") or "")
+            if dialect == "sqlite":
+                modifier = f"{'+' if offset >= 0 else '-'}{abs(offset)} minutes"
+                day_expr = func.date(ChatMessage.created_at, modifier)
+            elif dialect.startswith("postgres"):
+                utc_naive = ChatMessage.created_at.op("AT TIME ZONE")("UTC")
+                day_expr = func.date(utc_naive + func.make_interval(0, 0, 0, 0, 0, offset))
+            else:
+                day_expr = func.date(ChatMessage.created_at)
+            rows = session.execute(
+                select(day_expr)
+                .where(
+                    ChatMessage.conversation_id == conversation.id,
+                    ChatMessage.is_deleted.is_(False),
+                )
+                .group_by(day_expr)
+            ).scalars().all()
+            days = sorted({str(item)[:10] for item in rows if item})
+            self._service._set_request_meta(
+                route="message_days",
+                cache_hit=False,
+                conversation_id=conversation.id,
+                items_count=len(days),
+            )
+            return {"days": days}
+
+    def list_media_calendar(
+        self,
+        *,
+        current_user_id: int,
+        conversation_id: str,
+        month: str,
+        tz_offset_minutes: int = 0,
+    ) -> dict:
+        """First image/video attachment per viewer-local day of one month.
+
+        Mirrors Telegram Desktop's search calendar (``messages.getSearchResultsCalendar``):
+        day cells show a circular thumbnail of the first media shared that day, so the
+        response carries one attachment reference per day. ``month`` is ``YYYY-MM``;
+        ``min_date``/``max_date`` bound the navigation range (first/last visible message
+        in the conversation, viewer-local).
+        """
+        from datetime import datetime, timedelta, timezone
+
+        normalized_conversation_id = _normalize_text(conversation_id)
+        offset = max(-840, min(840, int(tz_offset_minutes or 0)))
+        try:
+            year, month_number = (int(part) for part in _normalize_text(month).split("-"))
+            if not 1 <= month_number <= 12:
+                raise ValueError
+        except (TypeError, ValueError):
+            raise ValueError("media calendar month must be YYYY-MM") from None
+
+        shift = timedelta(minutes=offset)
+
+        def local_day(value) -> str:
+            if value is None:
+                return ""
+            if getattr(value, "tzinfo", None) is None:
+                value = value.replace(tzinfo=timezone.utc)
+            return (value.astimezone(timezone.utc) + shift).date().isoformat()
+
+        month_prefix = f"{year:04d}-{month_number:02d}-"
+        with chat_session() as session:
+            conversation = self._service._require_membership(
+                session=session,
+                conversation_id=normalized_conversation_id,
+                current_user_id=int(current_user_id),
+            )
+            # Все вложения диалога за нужное окно читаются разом и раскладываются
+            # по локальным дням в Python — окно расширено на сутки в обе стороны,
+            # чтобы не зависеть от диалекта БД в tz-арифметике, а строк в месяце немного.
+            month_start = datetime(year, month_number, 1, tzinfo=timezone.utc)
+            if month_number == 12:
+                month_end = datetime(year + 1, 1, 1, tzinfo=timezone.utc)
+            else:
+                month_end = datetime(year, month_number + 1, 1, tzinfo=timezone.utc)
+            window_start = month_start - timedelta(days=1) - shift
+            window_end = month_end + timedelta(days=1) - shift
+            rows = session.execute(
+                select(
+                    ChatMessageAttachment.id,
+                    ChatMessageAttachment.message_id,
+                    ChatMessageAttachment.media_kind,
+                    ChatMessage.created_at,
+                )
+                .join(ChatMessage, ChatMessage.id == ChatMessageAttachment.message_id)
+                .where(
+                    ChatMessage.conversation_id == conversation.id,
+                    ChatMessage.is_deleted.is_(False),
+                    or_(
+                        ChatMessageAttachment.media_kind.in_(("image", "video")),
+                        # Untagged uploads (media_kind NULL/''): infer from the mime type,
+                        # stickers stay excluded because they are tagged explicitly.
+                        and_(
+                            func.coalesce(ChatMessageAttachment.media_kind, "") == "",
+                            or_(
+                                ChatMessageAttachment.mime_type.like("image/%"),
+                                ChatMessageAttachment.mime_type.like("video/%"),
+                            ),
+                        ),
+                    ),
+                    ChatMessage.created_at >= window_start,
+                    ChatMessage.created_at < window_end,
+                )
+                .order_by(ChatMessage.created_at.asc(), ChatMessage.conversation_seq.asc())
+            ).all()
+            days_map: dict[str, dict] = {}
+            for attachment_id, message_id, media_kind, created_at in rows:
+                day = local_day(created_at)
+                if not day.startswith(month_prefix) or day in days_map:
+                    continue
+                days_map[day] = {
+                    "day": day,
+                    "message_id": str(message_id),
+                    "attachment_id": str(attachment_id),
+                    "media_kind": str(media_kind or ""),
+                }
+            boundary_rows = session.execute(
+                select(ChatMessage.created_at)
+                .where(
+                    ChatMessage.conversation_id == conversation.id,
+                    ChatMessage.is_deleted.is_(False),
+                )
+                .order_by(ChatMessage.created_at.asc(), ChatMessage.conversation_seq.asc())
+            ).scalars().all()
+            today_local = (datetime.now(timezone.utc) + shift).date().isoformat()
+            min_date = local_day(boundary_rows[0]) if boundary_rows else today_local
+            max_date = local_day(boundary_rows[-1]) if boundary_rows else today_local
+            days = [days_map[key] for key in sorted(days_map)]
+            self._service._set_request_meta(
+                route="media_calendar",
+                cache_hit=False,
+                conversation_id=conversation.id,
+                items_count=len(days),
+            )
+            return {"days": days, "min_date": min_date, "max_date": max_date}
+
     def search_messages_global(
         self,
         *,

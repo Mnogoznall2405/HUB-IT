@@ -15,6 +15,7 @@
     scripts\deploy.ps1 -BackendOnly     # только рестарт бэкенда + пост-чек
     scripts\deploy.ps1 -LightRestart    # restart-backend.ps1 вместо restart-all (без pm2 kill)
     scripts\deploy.ps1 -DryRun          # показать шаги, ничего не выполнять
+    scripts\deploy.ps1 -FrontendOnly -ExpectedSha <approved-sha> -EnvFile C:\secure\production.env
 #>
 param(
     [switch]$FrontendOnly,
@@ -22,7 +23,21 @@ param(
     [switch]$LightRestart,
     [switch]$SkipHealthCheck,
     [switch]$DryRun,
-    [ValidateSet('auto', 'single', 'dual')][string]$ChatMode = 'auto'
+    [ValidateSet('auto', 'single', 'dual')][string]$ChatMode = 'auto',
+    # Empty means the repository that contains this script. Never silently build
+    # another machine-global checkout such as C:\Project\Image_scan.
+    [string]$ProjectRoot = '',
+    [string]$EnvFile,
+    [string]$ExpectedSha,
+    [string[]]$RequiredEnabledEnvKeys = @(
+        'VITE_CHAT_ENABLED',
+        'VITE_CHAT_WS_ENABLED',
+        'VITE_TASK_DISCUSSION_CHAT_ENABLED',
+        'VITE_MAIL_MODULE_ENABLED'
+    ),
+    [switch]$AllowDirty,
+    [switch]$Mirror,
+    [switch]$FreshInstall
 )
 
 $ErrorActionPreference = 'Stop'
@@ -54,9 +69,23 @@ $restartAllScript = Join-Path $scriptsRoot 'pm2\restart-all.ps1'
 $restartBackendScript = Join-Path $scriptsRoot 'pm2\restart-backend.ps1'
 $healthCheckScript = Join-Path $scriptsRoot 'pm2\health-check.ps1'
 
+if ([string]::IsNullOrWhiteSpace($ProjectRoot)) {
+    $ProjectRoot = (Resolve-Path (Join-Path $scriptsRoot '..')).Path
+}
+
+$publishArguments = @{
+    ProjectRoot = $ProjectRoot
+    RequiredEnabledEnvKeys = $RequiredEnabledEnvKeys
+}
+if ($EnvFile) { $publishArguments.EnvFile = $EnvFile }
+if ($ExpectedSha) { $publishArguments.ExpectedSha = $ExpectedSha }
+if ($AllowDirty) { $publishArguments.AllowDirty = $true }
+if ($Mirror) { $publishArguments.Mirror = $true }
+if ($FreshInstall) { $publishArguments.FreshInstall = $true }
+
 if ($DryRun) {
     Write-Host '[DryRun] planned steps:' -ForegroundColor Yellow
-    if ($doFrontend) { Write-Host "  1. $publishScript" }
+    if ($doFrontend) { Write-Host "  1. $publishScript -ProjectRoot $ProjectRoot" }
     if ($doBackend) {
         if ($LightRestart) {
             Write-Host "  2. $restartBackendScript"
@@ -70,7 +99,7 @@ if ($DryRun) {
 
 if ($doFrontend) {
     Write-Step 'Frontend: npm build + publish to IIS (C:\inetpub\wwwroot\itinvent)'
-    Invoke-Step -ScriptPath $publishScript
+    Invoke-Step -ScriptPath $publishScript -Arguments $publishArguments
 }
 
 if ($doBackend) {

@@ -23,7 +23,7 @@ DESKTOP_PREFIX = "desktop/"
 ALEMBIC_HINT = "alembic/versions/"
 
 # Repo-level python glue that affects the backend runtime/tests.
-ROOT_PY_HINTS = ("start_server.py", "start_chat_server.py", "requirements.txt", "pytest.ini")
+ROOT_PY_HINTS = ("start_server.py", "start_chat_server.py", "requirements.txt", "constraints.txt", "pytest.ini")
 
 
 def classify(paths: list[str]) -> dict[str, str]:
@@ -37,12 +37,12 @@ def classify(paths: list[str]) -> dict[str, str]:
         is_doc = (
             p in DOC_EXACT
             or any(p.startswith(prefix) for prefix in DOC_PREFIXES)
-            or (p.endswith(DOC_SUFFIXES) and "/" not in p)
+            or (p.endswith(DOC_SUFFIXES) and "/" not in p and p not in ROOT_PY_HINTS)
         )
         # A docs file inside a product tree is still product-adjacent documentation;
         # it does not force runtime checks, but it is not "docs-only" for the whole PR
         # unless every other file is docs too.
-        if p.endswith(DOC_SUFFIXES) and not is_doc:
+        if p.endswith(DOC_SUFFIXES) and not is_doc and p not in ROOT_PY_HINTS:
             is_doc = True
         if not is_doc:
             docs_only = False

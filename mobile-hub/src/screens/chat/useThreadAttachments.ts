@@ -18,6 +18,8 @@ import {
   openNativeFile,
   shareNativeFile,
 } from '../../files/nativeAttachmentDownloads';
+import { formatApiError } from '../../api/formatError';
+import { normalizeMyFilesRetention } from '../../myFiles/nativeMyFilesModel';
 import { showNativeToast } from '../../components/nativeToast';
 import type { ChatAttachmentTransfer } from '../../components/chat/ChatDocumentAttachment';
 import type { FailedAttachmentAction } from './NativeChatThreadScreen';
@@ -63,11 +65,24 @@ export function useThreadAttachments({
     message: ChatMessage;
     attachment: ChatAttachment;
   } | null>(null);
+  // «Сохранить в Мои файлы» always goes through the retention picker first:
+  // the backend requires an explicit retention_days and the picker is the
+  // only legitimate source of it.
+  const [saveToMyFilesTarget, setSaveToMyFilesTarget] = useState<{
+    message: ChatMessage;
+    attachment: ChatAttachment;
+  } | null>(null);
+
+  const requestSaveToMyFiles = useCallback((message: ChatMessage, attachment: ChatAttachment) => {
+    if (attachmentTransfersRef.current[attachment.id]?.status === 'active') return;
+    setSaveToMyFilesTarget({ message, attachment });
+  }, [attachmentTransfersRef]);
 
   const runAttachmentAction = useCallback(async (
     messageIdValue: string,
     attachment: ChatAttachment,
     action: 'open' | 'share' | 'save',
+    options: { retentionDays?: number } = {},
   ) => {
     if (attachmentTransfersRef.current[attachment.id]?.status === 'active') return;
     const controller = action === 'save' ? null : new AbortController();
@@ -75,7 +90,12 @@ export function useThreadAttachments({
       downloadControllersRef.current.get(attachment.id)?.abort();
       downloadControllersRef.current.set(attachment.id, controller);
     }
-    failedAttachmentActionsRef.current.set(attachment.id, { messageId: messageIdValue, attachment, action });
+    failedAttachmentActionsRef.current.set(attachment.id, {
+      messageId: messageIdValue,
+      attachment,
+      action,
+      retentionDays: options.retentionDays,
+    });
     setAttachmentTransfers((current) => ({
       ...current,
       [attachment.id]: {
@@ -88,7 +108,11 @@ export function useThreadAttachments({
     let completed = false;
     try {
       if (action === 'save') {
-        await chatApi.saveAttachmentToMyFiles(messageIdValue, attachment.id);
+        // normalizeMyFilesRetention throws on a missing/invalid term — inside
+        // the try so a programmer error degrades to a failed transfer instead
+        // of an unhandled rejection, and the network is never hit without it.
+        const retentionDays = normalizeMyFilesRetention(options.retentionDays);
+        await chatApi.saveAttachmentToMyFiles(messageIdValue, attachment.id, retentionDays);
         if (mountedRef.current) showNativeToast('Сохранено', 'Вложение добавлено в «Мои файлы».');
         completed = true;
         return;
@@ -127,6 +151,12 @@ export function useThreadAttachments({
           cancellable: false,
         },
       }));
+      // A failed «save» surfaces no row while the media viewer covers the
+      // thread, so it also gets a toast — with the server detail (422/network)
+      // instead of a bare status change the user may never see.
+      if (action === 'save' && !cancelled) {
+        showNativeToast('Не удалось сохранить в «Мои файлы»', formatApiError(cause, 'Повторите попытку позже.'));
+      }
     } finally {
       if (controller && downloadControllersRef.current.get(attachment.id) === controller) {
         downloadControllersRef.current.delete(attachment.id);
@@ -158,7 +188,9 @@ export function useThreadAttachments({
     }
     const failedAction = failedAttachmentActionsRef.current.get(attachment.id);
     if (!failedAction) return;
-    void runAttachmentAction(failedAction.messageId, failedAction.attachment, failedAction.action);
+    void runAttachmentAction(failedAction.messageId, failedAction.attachment, failedAction.action, {
+      retentionDays: failedAction.retentionDays,
+    });
   }, [failedAttachmentActionsRef, retryPendingAttachmentUpload, runAttachmentAction]);
 
   const mediaManifestNextRetryAtRef = useRef(0);
@@ -247,6 +279,9 @@ export function useThreadAttachments({
     mediaViewerItems,
     attachmentActionTarget,
     setAttachmentActionTarget,
+    saveToMyFilesTarget,
+    setSaveToMyFilesTarget,
+    requestSaveToMyFiles,
     runAttachmentAction,
     cancelAttachmentTransfer,
     retryAttachmentTransfer,

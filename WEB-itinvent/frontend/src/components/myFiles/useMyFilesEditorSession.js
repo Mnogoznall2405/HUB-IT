@@ -57,6 +57,17 @@ export const loadDocsApi = (publicPath) => {
 };
 
 const PRESENCE_DOCUMENT_TYPES = new Set(['cell', 'word', 'slide']);
+const OFFICE_ZOOM_STORAGE_KEYS = Object.freeze([
+  'de-settings-zoom',
+  'sse-settings-zoom',
+  'pe-settings-zoom',
+  'pdfe-settings-zoom',
+]);
+export const resetOfficeZoomPreferences = () => {
+  try {
+    OFFICE_ZOOM_STORAGE_KEYS.forEach((key) => localStorage.removeItem(key));
+  } catch { /* Storage can be disabled. */ }
+};
 const supportsPresence = (config) =>
   PRESENCE_DOCUMENT_TYPES.has(config?.documentType) && config?.document?.permissions?.edit === true;
 
@@ -345,6 +356,7 @@ export default function useMyFilesEditorSession({ fileId, initialCompare = '', o
         callbacks.current.onConfig?.(config, capabilities);
         try {
           editorStartedAt = performance.now();
+          resetOfficeZoomPreferences();
           editor = new window.DocsAPI.DocEditor(target.id, { ...config, width: '100%', height: '100%', events: {
             ...events,
             ...(capabilities.canViewHistory ? { onRequestHistory: () => { if (!disposed && !terminal) callbacks.current.onRequestHistory?.(); } } : {}),

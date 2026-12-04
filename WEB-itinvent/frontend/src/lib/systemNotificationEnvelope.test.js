@@ -14,6 +14,7 @@ describe('systemNotificationEnvelope', () => {
     ['mail', '/mail?folder=inbox&message=mail-1'],
     ['ticket', '/tickets?ticket=ticket-1'],
     ['scan', '/scan-center?incident=scan-1'],
+    ['my_files', '/my-files?expiring=1'],
   ])('accepts the %s channel and preserves its local route', (channel, route) => {
     const envelope = createSystemNotificationEnvelope({
       id: buildSystemNotificationId(channel, `${channel}-1`),

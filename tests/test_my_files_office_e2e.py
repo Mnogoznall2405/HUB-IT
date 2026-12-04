@@ -44,7 +44,7 @@ from backend.services import my_files_copy_service as copy_module
 from backend.services.my_files_copy_service import MyFilesCopyService
 from backend.services import my_files_library_service as library_module
 from backend.services.my_files_library_service import MyFilesLibraryService
-from backend.services.my_files_service import STORAGE_ZSTD, MyFilesNotFoundError, MyFilesService
+from backend.services.my_files_service import STORAGE_ZSTD, MyFilesNotFoundError, MyFilesService, MyFilesValidationError
 from backend.services.auth_runtime_store_service import auth_runtime_store_service
 
 
@@ -460,6 +460,7 @@ def test_everyone_opening_a_document_during_a_session_joins_the_same_session(env
 
     assert first["document"]["key"] == joined["document"]["key"] == refreshed["document"]["key"]
     assert first["editorConfig"]["customization"]["forcesave"] is True
+    assert first["editorConfig"]["customization"]["zoom"] == 70
     assert first["editorConfig"]["customization"]["close"] == {"visible": True, "text": "Закрыть документ"}
     assert jwt.decode(first["token"], SECRET, algorithms=["HS256"])["editorConfig"] == first["editorConfig"]
     env.callback(first, status_code=2, document=b"done", users=[str(OWNER), str(COLLAB)])
@@ -1616,36 +1617,96 @@ def _processed(env, file_id: str) -> dict:
         return {"status": row.status, "retention_days": row.retention_days, "owner": row.owner_user_id, "name": row.original_file_name}
 
 
-def test_blank_documents_are_created_forever_with_free_names_and_open_in_the_editor(env):
-    created = env.client.post("/api/v1/my-files/office/new", json={"kind": "docx"})
+def test_blank_documents_on_the_personal_disk_need_an_explicit_retention(env):
+    # The retention-UX contract: no silent "forever" — a missing term is a 422
+    # before anything reaches the storage, an explicit null fails the same way.
+    missing = env.client.post("/api/v1/my-files/office/new", json={"kind": "docx"})
+    assert missing.status_code == 422, missing.text
+    explicit_null = env.client.post("/api/v1/my-files/office/new", json={"kind": "docx", "retention_days": None})
+    assert explicit_null.status_code == 422, explicit_null.text
+    # A value outside the allowed set passes the schema but fails service validation,
+    # exactly like an upload with a bogus term.
+    bogus = env.client.post("/api/v1/my-files/office/new", json={"kind": "docx", "retention_days": 5})
+    assert bogus.status_code == 400, bogus.text
+    assert env.client.get("/api/v1/my-files").json()["items"] == []
+
+    created = env.client.post("/api/v1/my-files/office/new", json={"kind": "docx", "retention_days": 7})
+    assert created.status_code == 201, created.text
+    body = created.json()
+    assert body["retention_days"] == 7
+    expiry = datetime.fromisoformat(body["expires_at"])
+    assert datetime.now(timezone.utc) + timedelta(days=6, hours=23) < expiry < datetime.now(timezone.utc) + timedelta(days=7, hours=1)
+    assert _processed(env, body["id"])["retention_days"] == 7
+
+    forever = env.client.post("/api/v1/my-files/office/new", json={"kind": "docx", "retention_days": 0})
+    assert forever.status_code == 201, forever.text
+    assert forever.json()["retention_days"] == 0
+    assert datetime.fromisoformat(forever.json()["expires_at"]) > datetime.now(timezone.utc) + timedelta(days=36000)
+
+
+@pytest.mark.parametrize("lax_value", [7.0, "7", True])
+def test_blank_document_retention_rejects_lax_json_types(env, lax_value):
+    # Same contract as upload/retention-update: a retention decision must be a
+    # real JSON integer. Floats, numeric strings and bools are 422 schema errors
+    # rather than silently coerced values, and nothing reaches the storage.
+    response = env.client.post("/api/v1/my-files/office/new", json={"kind": "docx", "retention_days": lax_value})
+
+    assert response.status_code == 422, response.text
+    assert env.client.get("/api/v1/my-files").json()["items"] == []
+    assert list((env.service.spool_root).glob("*.docx")) == []
+
+
+def test_blank_document_service_rejects_a_missing_retention_before_touching_storage(env):
+    # Defense in depth under the API layer: a direct service call without a term
+    # fails fast instead of falling back to a hidden default.
+    with pytest.raises(MyFilesValidationError, match="Retention days are required"):
+        env.copy_service.create_blank_document(actor=_user(OWNER), kind="docx")
+    with pytest.raises(MyFilesValidationError, match="one of 0, 1, 3, 7, 10 or 30"):
+        env.copy_service.create_blank_document(actor=_user(OWNER), kind="docx", retention_days=14)
+    assert env.client.get("/api/v1/my-files").json()["items"] == []
+    assert list((env.service.spool_root).glob("*.docx")) == []
+
+
+def test_blank_documents_open_in_the_editor_with_free_names_once_created(env):
+    created = env.client.post("/api/v1/my-files/office/new", json={"kind": "docx", "retention_days": 30})
     assert created.status_code == 201, created.text
     body = created.json()
     assert body["original_file_name"] == "Новый документ.docx"
-    assert body["retention_days"] == 0
     assert _processed(env, body["id"])["status"] == "ready"
     assert env.content(body["id"]).startswith(b"PK")
     assert env.editor_config(body["id"])["documentType"] == "word"
 
-    again = env.client.post("/api/v1/my-files/office/new", json={"kind": "docx"}).json()
+    again = env.client.post("/api/v1/my-files/office/new", json={"kind": "docx", "retention_days": 30}).json()
     assert again["original_file_name"] == "Новый документ (2).docx"
-    named = env.client.post("/api/v1/my-files/office/new", json={"kind": "xlsx", "name": "Бюджет"}).json()
+    named = env.client.post("/api/v1/my-files/office/new", json={"kind": "xlsx", "name": "Бюджет", "retention_days": 30}).json()
     assert named["original_file_name"] == "Бюджет.xlsx"
-    slides = env.client.post("/api/v1/my-files/office/new", json={"kind": "pptx"}).json()
+    slides = env.client.post("/api/v1/my-files/office/new", json={"kind": "pptx", "retention_days": 30}).json()
     assert slides["original_file_name"] == "Новая презентация.pptx"
-    assert env.client.post("/api/v1/my-files/office/new", json={"kind": "exe"}).status_code == 400
+    assert env.client.post("/api/v1/my-files/office/new", json={"kind": "exe", "retention_days": 30}).status_code == 400
 
     folder = _folder(env, "Отчёты")
-    inside = env.client.post("/api/v1/my-files/office/new", json={"kind": "docx", "folder_id": folder}).json()
+    inside = env.client.post("/api/v1/my-files/office/new", json={"kind": "docx", "folder_id": folder, "retention_days": 30}).json()
     assert inside["original_file_name"] == "Новый документ.docx" and inside["folder_id"] == folder
 
 
-def test_blank_documents_in_a_library_need_the_edit_role_and_use_its_quota(env):
+def test_blank_documents_in_a_library_need_no_retention_and_stay_forever(env):
     library = _make_library(env, members=[_member("user", COLLAB, "edit"), _member("user", STRANGER, "view")])
     env.as_user(COLLAB)
     created = env.client.post("/api/v1/my-files/office/new", json={"kind": "docx", "library_id": library})
     assert created.status_code == 201, created.text
+    assert created.json()["retention_days"] == 0
     assert _processed(env, created.json()["id"])["owner"] < 0
     assert env.service.quota(user_id=COLLAB)["used_bytes"] == 0
+
+    # Even a supplied term is ignored inside a library: the forever policy governs.
+    ignored = env.client.post("/api/v1/my-files/office/new", json={"kind": "docx", "library_id": library, "retention_days": 1})
+    assert ignored.status_code == 201, ignored.text
+    processed = _processed(env, ignored.json()["id"])
+    assert processed["retention_days"] == 0
+    with app_session(env.database_url) as session:
+        row = session.get(AppMyFile, ignored.json()["id"])
+        # sqlite hands the datetime back offset-naive; it is stored as UTC.
+        assert row.expires_at.replace(tzinfo=timezone.utc) > datetime.now(timezone.utc) + timedelta(days=36000)
 
     env.as_user(STRANGER)
     assert env.client.post("/api/v1/my-files/office/new", json={"kind": "docx", "library_id": library}).status_code == 404

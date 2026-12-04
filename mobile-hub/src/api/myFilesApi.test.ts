@@ -20,6 +20,7 @@ import {
   revokeMyFileShare,
   updateMyFile,
   updateMyFileFolder,
+  updateMyFilesRetention,
 } from './myFilesApi';
 
 jest.mock('./client', () => ({
@@ -140,6 +141,11 @@ it('shares, rotates, revokes and archives folders', async () => {
   expect(client.delete).toHaveBeenNthCalledWith(2, '/my-files/folders/d-1');
 });
 
+it('rejects invalid retention before creating an upload session', async () => {
+  await expect(createMyFileUploadSession({ fileName: 'a.pdf', fileSize: 1, retentionDays: NaN, mimeType: 'application/pdf' })).rejects.toThrow('Выберите допустимый срок');
+  expect(client.post).not.toHaveBeenCalled();
+});
+
 it('sends the folder id when reserving an upload session', async () => {
   client.post.mockResolvedValue({ data: { file_id: 'sess-9', chunk_size_bytes: 1024, uploaded_bytes: 0, file_size_bytes: 2048 } });
   await createMyFileUploadSession({ fileName: 'a.pdf', fileSize: 2048, retentionDays: 7, mimeType: 'application/pdf', folderId: 'd-7' });
@@ -150,4 +156,44 @@ it('sends the folder id when reserving an upload session', async () => {
   expect(client.post).toHaveBeenLastCalledWith('/my-files/upload-sessions', {
     file_name: 'b.pdf', file_size: 1, retention_days: 1, mime_type: 'application/pdf', folder_id: null,
   }, { signal: undefined });
+});
+
+it('passes the expiring filter as expiring=1 and omits it otherwise', async () => {
+  client.get.mockResolvedValue({ data: { items: [] } });
+  await listMyFiles({ expiring: true });
+  expect(client.get).toHaveBeenLastCalledWith('/my-files', { params: { expiring: '1' }, signal: undefined });
+  await listMyFiles({});
+  expect(client.get).toHaveBeenLastCalledWith('/my-files', { params: {}, signal: undefined });
+  await listMyFiles({ expiring: false });
+  expect(client.get).toHaveBeenLastCalledWith('/my-files', { params: {}, signal: undefined });
+});
+
+it('posts retention updates with stringified ids and numeric days, normalizing per-file results', async () => {
+  client.post.mockResolvedValueOnce({
+    data: {
+      updated: 1,
+      results: [
+        { file_id: 'f-1', ok: true, expires_at: '2026-09-10T10:00:00Z', retention_days: 7 },
+        { file_id: 'f-2', ok: false, error: 'would_shorten' },
+        { malformed: true },
+      ],
+    },
+  });
+  const payload = await updateMyFilesRetention(['f-1', 'f-2', 'f-1', '  '], 7);
+  expect(client.post).toHaveBeenCalledWith('/my-files/retention', {
+    file_ids: ['f-1', 'f-2'],
+    retention_days: 7,
+  });
+  expect(payload.updated).toBe(1);
+  expect(payload.results).toEqual([
+    { file_id: 'f-1', ok: true, error: '', expires_at: '2026-09-10T10:00:00Z', retention_days: 7 },
+    { file_id: 'f-2', ok: false, error: 'would_shorten', expires_at: null, retention_days: null },
+  ]);
+});
+
+it('rejects a retention update without files or with an invalid term before any request', async () => {
+  await expect(updateMyFilesRetention([], 7)).rejects.toThrow('Не выбраны файлы');
+  await expect(updateMyFilesRetention(['f-1'], 14)).rejects.toThrow('Выберите допустимый срок');
+  await expect(updateMyFilesRetention(['f-1'], NaN)).rejects.toThrow('Выберите допустимый срок');
+  expect(client.post).not.toHaveBeenCalled();
 });

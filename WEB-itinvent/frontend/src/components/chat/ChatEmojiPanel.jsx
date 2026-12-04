@@ -137,7 +137,7 @@ const ChatEmojiPanel = memo(function ChatEmojiPanel({
             bgcolor: ui.accentText || theme.palette.primary.main,
             height: 2.5,
             borderRadius: 2,
-            transform: 'scaleX(0.62)',
+            transform: 'scaleX(0.32)',
           },
         }}
       >

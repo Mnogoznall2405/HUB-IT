@@ -43,7 +43,7 @@ describe('FileActionsContextMenu', () => {
     );
 
     expect(screen.getByRole('menuitem', { name: 'Скачать' })).toBeVisible();
-    expect(screen.queryByRole('menuitem', { name: 'Открыть' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('menuitem', { name: 'Открыть в приложении Windows' })).not.toBeInTheDocument();
   });
 
   it('opens a supported document through the Desktop bridge before downloading it', async () => {
@@ -60,7 +60,7 @@ describe('FileActionsContextMenu', () => {
       />,
     );
 
-    fireEvent.click(screen.getByRole('menuitem', { name: 'Открыть' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Открыть в приложении Windows' }));
 
     await waitFor(() => expect(onDownload).toHaveBeenCalledTimes(1));
     expect(onClose).toHaveBeenCalledTimes(1);
@@ -82,7 +82,7 @@ describe('FileActionsContextMenu', () => {
       />,
     );
 
-    fireEvent.click(screen.getByRole('menuitem', { name: 'Открыть' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Открыть в приложении Windows' }));
 
     expect(await screen.findByRole('status')).toHaveTextContent('Дождитесь завершения текущей загрузки');
     expect(onDownload).not.toHaveBeenCalled();
@@ -101,7 +101,7 @@ describe('FileActionsContextMenu', () => {
       />,
     );
 
-    expect(screen.queryByRole('menuitem', { name: 'Открыть' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('menuitem', { name: 'Открыть в приложении Windows' })).not.toBeInTheDocument();
     expect(canOpenInDesktopApplication('document.PDF')).toBe(true);
     expect(canOpenInDesktopApplication('archive.zip')).toBe(false);
   });
@@ -124,8 +124,8 @@ describe('FileActionsContextMenu', () => {
       />,
     );
 
-    expect(screen.getByRole('menuitem', { name: 'Просмотр' })).toBeVisible();
-    expect(screen.getByRole('menuitem', { name: 'Открыть' })).toBeVisible();
+    expect(screen.getByRole('menuitem', { name: 'Просмотр в HUB' })).toBeVisible();
+    expect(screen.getByRole('menuitem', { name: 'Открыть в приложении Windows' })).toBeVisible();
     expect(screen.getByRole('menuitem', { name: 'Сохранить как' })).toBeVisible();
 
     // «Копировать» — единственный пункт группы «Организовать», поэтому поднят на верхний уровень.
@@ -271,7 +271,7 @@ describe('FileActionsContextMenu', () => {
       />,
     );
 
-    expect(screen.getByRole('menuitem', { name: 'Открыть' })).toBeVisible();
+    expect(screen.getByRole('menuitem', { name: 'Открыть в приложении Windows' })).toBeVisible();
     expect(screen.queryByRole('menuitem', { name: 'Печать' })).not.toBeInTheDocument();
   });
 
@@ -289,7 +289,7 @@ describe('FileActionsContextMenu', () => {
       />,
     );
 
-    expect(screen.queryByRole('menuitem', { name: 'Открыть' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('menuitem', { name: 'Открыть в приложении Windows' })).not.toBeInTheDocument();
   });
 
   it('hides photo opening when the shell lacks file-actions-v4', () => {
@@ -307,7 +307,7 @@ describe('FileActionsContextMenu', () => {
       />,
     );
 
-    expect(screen.queryByRole('menuitem', { name: 'Открыть' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('menuitem', { name: 'Открыть в приложении Windows' })).not.toBeInTheDocument();
   });
 
   it('passes the download reference to the bridge for exact binding', async () => {
@@ -325,7 +325,7 @@ describe('FileActionsContextMenu', () => {
       />,
     );
 
-    fireEvent.click(screen.getByRole('menuitem', { name: 'Открыть' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Открыть в приложении Windows' }));
     await waitFor(() => expect(bridgeMocks.requestAction).toHaveBeenCalled());
     expect(bridgeMocks.requestAction).toHaveBeenCalledWith(
       'open',

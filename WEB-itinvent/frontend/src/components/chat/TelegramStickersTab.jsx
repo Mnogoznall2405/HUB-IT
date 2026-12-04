@@ -850,7 +850,7 @@ const TelegramStickersTab = memo(function TelegramStickersTab({
           sx={{
             '& .MuiOutlinedInput-root': {
               minHeight: dense ? 32 : 34,
-              borderRadius: '999px',
+              borderRadius: '10px',
               fontSize: 13,
               bgcolor: alpha(ui.textSecondary || theme.palette.text.secondary, 0.1),
               '& fieldset': { borderColor: 'transparent' },

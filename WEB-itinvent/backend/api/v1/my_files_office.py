@@ -163,7 +163,13 @@ async def create_blank_document(
     request: Request,
     current_user: User = Depends(require_permission(PERM_MY_FILES_WRITE)),
 ) -> dict:
-    """Empty .docx / .xlsx / .pptx in the given folder; it becomes editable once the worker marks it ready."""
+    """Empty .docx / .xlsx / .pptx in the given folder; it becomes editable once the worker marks it ready.
+
+    Retention contract (breaking change of the retention-UX rollout): on the personal
+    disk ``retention_days`` is required — a missing or null value fails validation with
+    422 before anything is created, and a value outside the allowed set fails with 400.
+    Inside a library the term is ignored and the document is kept forever by policy.
+    """
     _enforce_trusted_browser_origin(request)
     _settings_or_503()
     await run_in_threadpool(enforce_upload_limits, request, user_id=int(current_user.id))
@@ -175,6 +181,7 @@ async def create_blank_document(
             name=payload.name,
             folder_id=payload.folder_id,
             library_id=payload.library_id,
+            retention_days=payload.retention_days,
             meta=_request_meta(request),
         )
     except Exception as exc:

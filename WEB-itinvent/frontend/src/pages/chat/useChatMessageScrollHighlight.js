@@ -46,7 +46,11 @@ export function scrollThreadToMessage({
         behavior: 'auto',
         block: 'center',
       });
-      node.scrollIntoView({ behavior: 'auto', block: 'center' });
+      if (typeof renderWindow.scrollNodeIntoCenter === 'function') {
+        renderWindow.scrollNodeIntoCenter(container, node);
+      } else {
+        node.scrollIntoView({ behavior: 'auto', block: 'center' });
+      }
       highlightMessage(normalizedMessageId);
     }));
   }

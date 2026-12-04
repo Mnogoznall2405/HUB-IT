@@ -67,6 +67,8 @@ export function useThreadBack({
   const {
     attachmentActionTarget,
     setAttachmentActionTarget,
+    saveToMyFilesTarget,
+    setSaveToMyFilesTarget,
     mediaViewer,
     closeMediaViewer,
   } = attachments;
@@ -148,6 +150,12 @@ export function useThreadBack({
       return;
     }
     if (layer === 'sheet') {
+      // The retention picker is the most transient sheet: when several are
+      // somehow open at once it closes first.
+      if (saveToMyFilesTarget) {
+        setSaveToMyFilesTarget(null);
+        return;
+      }
       if (attachmentActionTarget) {
         setAttachmentActionTarget(null);
         return;
@@ -197,7 +205,8 @@ export function useThreadBack({
     }
     leaveThread();
   }, [attachmentActionTarget, attachmentDraftClientMessageIdRef, attachmentDraftFiles.length,
-    clearSelection, closeMediaViewer, leaveThread, profileMember]);
+    clearSelection, closeMediaViewer, leaveThread, profileMember, saveToMyFilesTarget,
+    setSaveToMyFilesTarget]);
 
   const handleThreadBack = useCallback(() => {
     const pickerOpen = attachmentPickerVisible
@@ -211,10 +220,13 @@ export function useThreadBack({
       || pollCreateVisible
       || Boolean(imageEditorFile)
       || Boolean(profileMember);
-    const action = nextChatThreadBackAction({
+    // The retention picker can float above the media viewer, so it outranks
+    // every other layer here — the generic priority would close the viewer
+    // first and strand the sheet on a bare thread.
+    const action = saveToMyFilesTarget ? 'sheet' : nextChatThreadBackAction({
       viewer: Boolean(mediaViewer),
       voice: voiceRecording,
-      sheet: Boolean(actionMessage || attachmentActionTarget),
+      sheet: Boolean(actionMessage || attachmentActionTarget || saveToMyFilesTarget),
       forward: Boolean(forwardSource),
       search: searchOpen,
       selection: selectedMessageIds.length > 0,
@@ -234,6 +246,7 @@ export function useThreadBack({
     mediaViewer,
     memberPickerVisible,
     renameVisible,
+    saveToMyFilesTarget,
     searchOpen,
     selectedMessageIds.length,
     imageEditorFile,
