@@ -313,7 +313,7 @@ public static class ImagePreprocessing
         }
         finally
         {
-            System.Buffers.ArrayPool<float>.Shared.Return(grayPooled);
+            System.Buffers.ArrayPool<float>.Shared.Return(grayPooled, clearArray: true);
         }
     }
 
