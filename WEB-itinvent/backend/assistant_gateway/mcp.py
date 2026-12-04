@@ -87,6 +87,7 @@ MCP_MAX_BATCH_TOOL_CALLS = 4
 MCP_BATCH_DEADLINE_SEC = 120.0
 MCP_MAX_CONCURRENT_TOOL_CALLS_PER_USER = 2
 MCP_TOOL_RATE_LIMIT_PER_MINUTE = 30
+MCP_TOOLS_LIST_RATE_LIMIT_PER_MINUTE = 12
 _MCP_USER_ACTIVE_LOCK = threading.Lock()
 _MCP_USER_ACTIVE_CALLS: dict[int, int] = {}
 _MCP_CANCEL_LOCK = threading.Lock()
@@ -1281,6 +1282,17 @@ async def _handle_tools_call_async(
         lease.release_if_not_deferred()
 
 
+def _enforce_tools_list_rate(claims) -> None:
+    enforce_rate_limit(
+        namespace="assistant_mcp_tools_list",
+        key=str(int(claims.user_id)),
+        limit=MCP_TOOLS_LIST_RATE_LIMIT_PER_MINUTE,
+        window_seconds=60,
+        allow_internal_bypass=False,
+        share_counter_across_zones=True,
+    )
+
+
 def _dispatch_request(
     *,
     method: str,
@@ -1294,6 +1306,7 @@ def _dispatch_request(
     if method == "ping":
         return {}
     if method == "tools/list":
+        _enforce_tools_list_rate(claims)
         return _handle_tools_list(user_payload)
     if method == "tools/call":
         return _handle_tools_call(claims=claims, user=user, user_payload=user_payload, params=params)
@@ -1379,6 +1392,7 @@ async def _dispatch_request_async(
     if method == "ping":
         return {}
     if method == "tools/list":
+        await run_in_threadpool(_enforce_tools_list_rate, claims)
         return await run_in_threadpool(_handle_tools_list, user_payload)
     if method == "tools/call":
         return await _handle_tools_call_async(
@@ -1543,15 +1557,9 @@ def _wants_sse_only(accept: str | None) -> bool:
     return accepts_sse and not accepts_json
 
 
-@router.post("/mcp", include_in_schema=False)
-async def assistant_mcp_post(
-    request: Request,
-    authorization: str | None = Header(default=None),
-):
-    claims, user = await run_in_threadpool(_authenticate_grant_user, authorization)
+def _ensure_mcp_admin_ip_allowed(user: User, request: Request) -> None:
     network_context = build_request_network_context(request)
-    await run_in_threadpool(
-        ensure_admin_ip_allowed,
+    ensure_admin_ip_allowed(
         user,
         client_ip=network_context.client_ip,
         via_forwarded_header=bool(network_context.via_forwarded_header),
@@ -1559,6 +1567,15 @@ async def assistant_mcp_post(
         status_code=status.HTTP_403_FORBIDDEN,
         detail="Admin access is not allowed from this IP address",
     )
+
+
+@router.post("/mcp", include_in_schema=False)
+async def assistant_mcp_post(
+    request: Request,
+    authorization: str | None = Header(default=None),
+):
+    claims, user = await run_in_threadpool(_authenticate_grant_user, authorization)
+    await run_in_threadpool(_ensure_mcp_admin_ip_allowed, user, request)
     content_length = request.headers.get("content-length")
     if content_length:
         try:
@@ -1702,16 +1719,18 @@ async def assistant_mcp_post(
 
 
 @router.get("/mcp", include_in_schema=False)
-async def assistant_mcp_get(authorization: str | None = Header(default=None)):
+async def assistant_mcp_get(request: Request, authorization: str | None = Header(default=None)):
     # No standalone server-initiated SSE stream in v1. The stock client probes
     # this after notifications/initialized and treats 405 as a clean negative.
-    await run_in_threadpool(_authenticate_grant_user, authorization)
+    _claims, user = await run_in_threadpool(_authenticate_grant_user, authorization)
+    await run_in_threadpool(_ensure_mcp_admin_ip_allowed, user, request)
     return Response(status_code=status.HTTP_405_METHOD_NOT_ALLOWED)
 
 
 @router.delete("/mcp", include_in_schema=False)
-async def assistant_mcp_delete(authorization: str | None = Header(default=None)):
+async def assistant_mcp_delete(request: Request, authorization: str | None = Header(default=None)):
     # Stateless: no session is ever minted, so there is nothing to terminate.
     # The SDK's terminateSession explicitly tolerates 405.
-    await run_in_threadpool(_authenticate_grant_user, authorization)
+    _claims, user = await run_in_threadpool(_authenticate_grant_user, authorization)
+    await run_in_threadpool(_ensure_mcp_admin_ip_allowed, user, request)
     return Response(status_code=status.HTTP_405_METHOD_NOT_ALLOWED)

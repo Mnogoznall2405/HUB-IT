@@ -302,6 +302,26 @@ def _grant_all_mcp_read_permissions(runtime) -> None:
     runtime.raw_user["custom_permissions"] = sorted(set(runtime.raw_user["custom_permissions"]) | set(extra))
 
 
+def test_tools_list_is_rate_limited_per_user(mcp_runtime, monkeypatch) -> None:
+    monkeypatch.setattr(assistant_mcp, "MCP_TOOLS_LIST_RATE_LIMIT_PER_MINUTE", 1)
+    mcp_runtime.raw_user["id"] = 430000001
+    mcp_runtime.raw_users[430000001] = mcp_runtime.raw_user
+    mcp_runtime.access_token = create_access_token(
+        {
+            "sub": mcp_runtime.raw_user["username"],
+            "user_id": mcp_runtime.raw_user["id"],
+            "session_id": mcp_runtime.session_id,
+        }
+    )
+    grant = _grant(mcp_runtime)
+
+    first = _call(mcp_runtime, grant, _jsonrpc("tools/list", msg_id=101))
+    second = _call(mcp_runtime, grant, _jsonrpc("tools/list", msg_id=102))
+
+    assert first.status_code == 200
+    assert second.status_code == 429
+
+
 def test_tools_list_returns_full_exposed_read_set_for_authorized_user(mcp_runtime) -> None:
     _grant_all_mcp_read_permissions(mcp_runtime)
     grant = _grant(mcp_runtime)
@@ -1319,6 +1339,21 @@ def test_batch_deadline_is_propagated_to_registry_wait_and_context(mcp_runtime, 
     assert len(calls) == 2
     assert all(0 < call["max_wait_sec"] <= 0.4 for call in calls)
     assert calls[0]["deadline"] == calls[1]["deadline"]
+
+
+def test_get_stream_applies_admin_ip_policy_before_405(mcp_runtime, monkeypatch) -> None:
+    checked = []
+
+    def fake_ensure_admin_ip_allowed(user, **kwargs):
+        checked.append(kwargs.get("entrypoint"))
+
+    monkeypatch.setattr(assistant_mcp, "ensure_admin_ip_allowed", fake_ensure_admin_ip_allowed)
+    grant = _grant(mcp_runtime)
+
+    response = mcp_runtime.client.get(MCP_PATH, headers={"Authorization": f"Bearer {grant}"})
+
+    assert response.status_code == 405
+    assert checked == ["assistant_mcp"]
 
 
 def test_get_stream_returns_405_after_auth(mcp_runtime) -> None:
