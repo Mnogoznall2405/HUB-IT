@@ -93,6 +93,45 @@ public sealed class PdfDocumentToolsTests
         Assert.False(File.Exists(Path.Combine(fixture.RootPath, "output", "copy.pdf")));
     }
 
+    [Theory]
+    [InlineData("/AA <<>>")]
+    [InlineData("/Names << /EmbeddedFiles << /Names [] >> >>")]
+    [InlineData("/AcroForm <<>>")]
+    [InlineData("/XFA true")]
+    [InlineData("/Collection <<>>")]
+    [InlineData("/OpenAction << /S /Launch /F (calc.exe) >>")]
+    public async Task ValidateArtifact_RejectsPdfActiveAndEmbeddedContentNames(string catalogExtra)
+    {
+        using var fixture = new TestWorkspace();
+        using var workspace = new AgentWorkspace(fixture.RootPath);
+        var service = new DocumentToolService(workspace);
+        fixture.WriteFile("input/active.pdf", CreateMinimalPdfWithJavaScript(catalogExtra));
+
+        var validation = await service.ValidateArtifactAsync("input/active.pdf");
+
+        Assert.False(validation.Valid);
+        Assert.NotEmpty(validation.Errors);
+    }
+
+    [Fact]
+    public async Task EditPdf_MergeRejectsActiveInputInsteadOfPassingItThrough()
+    {
+        using var fixture = new TestWorkspace();
+        using var workspace = new AgentWorkspace(fixture.RootPath);
+        var service = new DocumentToolService(workspace);
+        Assert.True((await service.CreatePdfAsync("output/passive.pdf", "Passive", ["A"], null)).Valid);
+        fixture.WriteFile("input/passive.pdf", await File.ReadAllBytesAsync(Path.Combine(fixture.RootPath, "output", "passive.pdf")));
+        fixture.WriteFile("input/active.pdf", CreateMinimalPdfWithJavaScript());
+
+        var exception = await Assert.ThrowsAsync<DocumentToolException>(() => service.EditPdfAsync(
+            "input/unused.pdf",
+            "output/merged.pdf",
+            new PdfEditBatch("merge", InputPaths: ["input/passive.pdf", "input/active.pdf"])));
+
+        Assert.Contains("active or embedded content", exception.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.False(File.Exists(Path.Combine(fixture.RootPath, "output", "merged.pdf")));
+    }
+
     [Fact]
     public async Task ValidateArtifact_RejectsPdfWithLegacy3dContent()
     {

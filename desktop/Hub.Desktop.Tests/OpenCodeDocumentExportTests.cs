@@ -314,6 +314,9 @@ public sealed class OpenCodeDocumentExportTests
     [InlineData("<html><body><a href=\"javascript:alert(1)\">link</a></body></html>", false)]
     [InlineData("<html><body><a href=\"java\tscript:alert(1)\">link</a></body></html>", false)]
     [InlineData("<html><body background=\"https://example.test/pixel.png\"><p>text</p></body></html>", false)]
+    [InlineData("<html><body/background=\"https://example.test/pixel.png\"><p>text</p></body></html>", false)]
+    [InlineData("<html><body><p title=\"x\"onclick=\"alert(1)\">text</p></body></html>", false)]
+    [InlineData("<html><body><input type=\"image\"src=\"https://example.test/pixel.png\"><p>text</p></body></html>", false)]
     [InlineData("<html><body><v:image src=\"https://example.test/pixel.png\"></v:image><p>text</p></body></html>", false)]
     [InlineData("<html><body><input type=\"image\" src=\"https://example.test/pixel.png\"><p>text</p></body></html>", false)]
     [InlineData("<html><body><a href=\"javascript&colon;alert(1)\">link</a></body></html>", false)]
@@ -344,6 +347,73 @@ public sealed class OpenCodeDocumentExportTests
             var path = Path.Combine(fixture.FullName, "copy.docx");
             await using var destination = new FileStream(path, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None);
             Assert.True(await OpenCodeDocumentExport.CopyVerifiedAsync(Response(bytes), ResultFor(bytes, "logo.docx"), destination, default));
+        }
+        finally
+        {
+            fixture.Delete(recursive: true);
+        }
+    }
+
+    [Theory]
+    [InlineData("word/vbaProject.bin")]
+    [InlineData("word/embeddings/oleObject1.bin")]
+    [InlineData("word/activeX/oleControl1.bin")]
+    public async Task CopyVerifiedRejectsMacroOleAndActiveXPartsInDocx(string partName)
+    {
+        var bytes = AddPackagePart(CreateDocx(externalRelationship: false), partName);
+        var fixture = Directory.CreateTempSubdirectory("hub-export-active-part-");
+        try
+        {
+            var path = Path.Combine(fixture.FullName, "copy.docx");
+            await using var destination = new FileStream(path, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None);
+            Assert.False(await OpenCodeDocumentExport.CopyVerifiedAsync(Response(bytes), ResultFor(bytes, "report.docx"), destination, default));
+        }
+        finally
+        {
+            fixture.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task CopyVerifiedAppliesPassiveOfficeRulesToPptx()
+    {
+        var passive = CreatePptx(externalRelationship: false);
+        var active = CreatePptx(externalRelationship: true);
+        var fixture = Directory.CreateTempSubdirectory("hub-export-pptx-");
+        try
+        {
+            var passivePath = Path.Combine(fixture.FullName, "passive.pptx");
+            await using (var destination = new FileStream(passivePath, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None))
+            {
+                Assert.True(await OpenCodeDocumentExport.CopyVerifiedAsync(Response(passive), ResultFor(passive, "deck.pptx"), destination, default));
+            }
+
+            var activePath = Path.Combine(fixture.FullName, "active.pptx");
+            await using (var destination = new FileStream(activePath, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None))
+            {
+                Assert.False(await OpenCodeDocumentExport.CopyVerifiedAsync(Response(active), ResultFor(active, "deck.pptx"), destination, default));
+            }
+        }
+        finally
+        {
+            fixture.Delete(recursive: true);
+        }
+    }
+
+    [Theory]
+    [InlineData("notes.txt", "plain text", true)]
+    [InlineData("report.csv", "Name,Value\r\nAlpha,1\r\n", true)]
+    [InlineData("report.csv", "Name,Value\r\nAttack,=HYPERLINK(\"https://example.test\")\r\n", false)]
+    [InlineData("report.tsv", "Name\tValue\r\nAttack\t=1+1\r\n", false)]
+    public async Task CopyVerifiedAppliesPassiveTextRules(string name, string content, bool expected)
+    {
+        var bytes = Encoding.UTF8.GetBytes(content);
+        var fixture = Directory.CreateTempSubdirectory("hub-export-text-");
+        try
+        {
+            var path = Path.Combine(fixture.FullName, "copy" + Path.GetExtension(name));
+            await using var destination = new FileStream(path, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None);
+            Assert.Equal(expected, await OpenCodeDocumentExport.CopyVerifiedAsync(Response(bytes), ResultFor(bytes, name), destination, default));
         }
         finally
         {
@@ -392,6 +462,37 @@ public sealed class OpenCodeDocumentExportTests
                 "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument\" Target=\"word/document.xml\"" + targetMode + "/></Relationships>");
             Write(archive, "word/document.xml",
                 "<w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"><w:body><w:p><w:r><w:t>test</w:t></w:r></w:p></w:body></w:document>");
+        }
+        return output.ToArray();
+    }
+
+    private static byte[] AddPackagePart(byte[] packageBytes, string partName)
+    {
+        using var output = new MemoryStream();
+        output.Write(packageBytes);
+        output.Position = 0;
+        using (var archive = new ZipArchive(output, ZipArchiveMode.Update, leaveOpen: true))
+        {
+            var entry = archive.CreateEntry(partName);
+            using var stream = entry.Open();
+            stream.Write([1, 2, 3, 4]);
+        }
+
+        return output.ToArray();
+    }
+
+    private static byte[] CreatePptx(bool externalRelationship)
+    {
+        using var output = new MemoryStream();
+        using (var archive = new ZipArchive(output, ZipArchiveMode.Create, leaveOpen: true))
+        {
+            Write(archive, "[Content_Types].xml",
+                "<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"xml\" ContentType=\"application/xml\"/><Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/></Types>");
+            var targetMode = externalRelationship ? " TargetMode=\"External\"" : "";
+            Write(archive, "_rels/.rels",
+                "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument\" Target=\"ppt/presentation.xml\"" + targetMode + "/></Relationships>");
+            Write(archive, "ppt/presentation.xml",
+                "<p:presentation xmlns:p=\"http://schemas.openxmlformats.org/presentationml/2006/main\"/>");
         }
         return output.ToArray();
     }

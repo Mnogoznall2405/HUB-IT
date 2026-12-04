@@ -27,6 +27,7 @@ public sealed class AdversarialArtifactValidationTests
     [Theory]
     [InlineData("WEBSERVICE(\"https://example.test\")")]
     [InlineData("RTD(\"x\",\"y\")")]
+    [InlineData("DDE(\"cmd\",\"/c\",\"calc.exe\")")]
     [InlineData("'[external.xlsx]Sheet1'!A1")]
     public async Task ValidateArtifact_RejectsDangerousFormulaInExistingXlsx(string formula)
     {
@@ -35,6 +36,20 @@ public sealed class AdversarialArtifactValidationTests
         var service = CreateService(fixture);
 
         var result = await service.ValidateArtifactAsync("input/formula.xlsx");
+
+        Assert.False(result.Valid);
+        Assert.Contains(result.Errors, error => error.Code == "passive_content_rejected");
+    }
+
+    [Fact]
+    public async Task ValidateArtifact_RejectsExternalRelationshipInExistingXlsx()
+    {
+        using var fixture = new TestWorkspace();
+        fixture.WriteFile("input/external.xlsx", CreateXlsxWithFormula("1+1"));
+        InjectExternalRelationship(Path.Combine(fixture.RootPath, "input", "external.xlsx"), "xl/_rels/workbook.xml.rels");
+        var service = CreateService(fixture);
+
+        var result = await service.ValidateArtifactAsync("input/external.xlsx");
 
         Assert.False(result.Valid);
         Assert.Contains(result.Errors, error => error.Code == "passive_content_rejected");
@@ -53,6 +68,22 @@ public sealed class AdversarialArtifactValidationTests
         InjectExternalRelationship(Path.Combine(fixture.RootPath, "input", "mutated.pptx"));
 
         var result = await service.ValidateArtifactAsync("input/mutated.pptx");
+
+        Assert.False(result.Valid);
+        Assert.Contains(result.Errors, error => error.Code == "passive_content_rejected");
+    }
+
+    [Theory]
+    [InlineData("word/vbaProject.bin")]
+    [InlineData("word/embeddings/oleObject1.bin")]
+    [InlineData("word/activeX/oleControl1.bin")]
+    public async Task ValidateArtifact_RejectsMacroOleAndActiveXPartsInDocx(string partName)
+    {
+        using var fixture = new TestWorkspace();
+        fixture.WriteFile("input/active-part.docx", AddPackagePart(CreateDocxWithExternalRelationship(includeExternalRelationship: false), partName));
+        var service = CreateService(fixture);
+
+        var result = await service.ValidateArtifactAsync("input/active-part.docx");
 
         Assert.False(result.Valid);
         Assert.Contains(result.Errors, error => error.Code == "passive_content_rejected");
@@ -86,15 +117,33 @@ public sealed class AdversarialArtifactValidationTests
     private static DocumentToolService CreateService(TestWorkspace fixture) =>
         new(new AgentWorkspace(fixture.RootPath));
 
-    private static byte[] CreateDocxWithExternalRelationship()
+    private static byte[] CreateDocxWithExternalRelationship(bool includeExternalRelationship = true)
     {
         using var memory = new MemoryStream();
         using (var document = WordprocessingDocument.Create(memory, DocumentFormat.OpenXml.WordprocessingDocumentType.Document))
         {
             var main = document.AddMainDocumentPart();
             main.Document = new Document(new Body(new Paragraph(new Run(new Text("Passive body")))));
-            main.AddHyperlinkRelationship(new Uri("https://example.test/external"), isExternal: true);
+            if (includeExternalRelationship)
+            {
+                main.AddHyperlinkRelationship(new Uri("https://example.test/external"), isExternal: true);
+            }
             main.Document.Save();
+        }
+
+        return memory.ToArray();
+    }
+
+    private static byte[] AddPackagePart(byte[] packageBytes, string partName)
+    {
+        using var memory = new MemoryStream();
+        memory.Write(packageBytes);
+        memory.Position = 0;
+        using (var archive = new ZipArchive(memory, ZipArchiveMode.Update, leaveOpen: true))
+        {
+            var entry = archive.CreateEntry(partName);
+            using var stream = entry.Open();
+            stream.Write([1, 2, 3, 4]);
         }
 
         return memory.ToArray();
@@ -137,10 +186,10 @@ public sealed class AdversarialArtifactValidationTests
         return memory.ToArray();
     }
 
-    private static void InjectExternalRelationship(string pptxPath)
+    private static void InjectExternalRelationship(string packagePath, string relationshipsPart = "ppt/slides/_rels/slide1.xml.rels")
     {
-        using var archive = System.IO.Compression.ZipFile.Open(pptxPath, ZipArchiveMode.Update);
-        var entry = archive.GetEntry("ppt/slides/_rels/slide1.xml.rels");
+        using var archive = System.IO.Compression.ZipFile.Open(packagePath, ZipArchiveMode.Update);
+        var entry = archive.GetEntry(relationshipsPart);
         Assert.NotNull(entry);
         string xml;
         using (var reader = new StreamReader(entry!.Open(), Encoding.UTF8, detectEncodingFromByteOrderMarks: true))

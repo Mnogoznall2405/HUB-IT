@@ -199,12 +199,7 @@ public sealed partial class DocumentToolService
 
     private static void ValidatePassiveEmailHtml(string html)
     {
-        var compact = Regex.Replace(html, @"[\u0000-\u0020]+", string.Empty, RegexOptions.CultureInvariant);
-        if (Regex.IsMatch(html, @"</?\s*(script|iframe|object|embed|form|meta|link|base|svg|img|image|imagedata|style|video|audio)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)
-            || Regex.IsMatch(html, @"\son[a-z0-9_-]+\s*=", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)
-            || Regex.IsMatch(html, @"\s(?:src|srcset|background|poster|formaction|style)\s*=", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)
-            || Regex.IsMatch(compact, @"(?:javascript|vbscript|data)\s*:", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)
-            || Regex.IsMatch(html, @"url\s*\(|expression\s*\(|&#|&[A-Za-z][A-Za-z0-9]+;", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant))
+        if (!OpenCodePassiveArtifactValidation.IsPassiveEmailHtml(html))
         {
             throw new DocumentToolException("EML HTML must use passive formatting only; scripts, event handlers, forms, embedded or remote resources are rejected.");
         }
