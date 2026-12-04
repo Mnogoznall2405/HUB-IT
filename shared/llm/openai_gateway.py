@@ -11,7 +11,7 @@ from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from typing import Any, Literal
 
-from PIL import Image, ImageOps, UnidentifiedImageError
+from PIL import Image, ImageCms, ImageOps, UnidentifiedImageError
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
@@ -231,6 +231,36 @@ def _image_format_mime(format_name: str | None) -> str:
     }.get(str(format_name or ""), "")
 
 
+def _color_managed_pixels(image: Image.Image) -> Image.Image:
+    working = image
+    icc_profile = image.info.get("icc_profile")
+    if icc_profile and image.mode in {"RGB", "RGBA"}:
+        try:
+            source_profile = ImageCms.ImageCmsProfile(io.BytesIO(icc_profile))
+            srgb_profile = ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB"))
+            converted = ImageCms.profileToProfile(image, source_profile, srgb_profile, outputMode=image.mode)
+            if converted is not None:
+                working = converted
+        except (OSError, ValueError, ImageCms.PyCMSError):
+            # A malformed or unsupported profile carries no usable color contract.
+            # The pixel matrix is still safe to use after the profile is discarded.
+            working = image
+
+    converted_mode = working
+    if working.mode == "P":
+        converted_mode = working.convert("RGBA" if "transparency" in working.info else "RGB")
+
+    # Image.frombytes creates a fresh image object with an empty info mapping.
+    # Unlike Image.copy() or exif_transpose(), it cannot carry ICC/EXIF/XMP or
+    # unknown container metadata into Pillow's encoders.
+    clean = Image.frombytes(converted_mode.mode, converted_mode.size, converted_mode.tobytes())
+    if converted_mode is not working:
+        converted_mode.close()
+    if working is not image:
+        working.close()
+    return clean
+
+
 def _canonicalize_image(image: Image.Image, image_format: str) -> tuple[bytes, str]:
     # Canonicalization is mandatory: external providers receive pixels re-encoded
     # from the validated image, never the original container bytes. This removes
@@ -239,7 +269,9 @@ def _canonicalize_image(image: Image.Image, image_format: str) -> tuple[bytes, s
     target_format = "PNG" if image_format == "GIF" else image_format
     target_mime = _image_format_mime(target_format)
     output = io.BytesIO()
-    save_image = transposed
+    save_image = _color_managed_pixels(transposed)
+    if image_format == "JPEG" and transposed.info.get("qtables") is not None:
+        save_image.info["qtables"] = transposed.info["qtables"]
     try:
         if target_format == "JPEG":
             if save_image.mode not in {"RGB", "L"}:
@@ -250,8 +282,6 @@ def _canonicalize_image(image: Image.Image, image_format: str) -> tuple[bytes, s
                 output = io.BytesIO()
                 save_image.save(output, format="JPEG", quality=95, optimize=True)
         elif target_format == "PNG":
-            if image_format == "GIF":
-                save_image = save_image.convert("RGBA" if "transparency" in image.info or save_image.mode == "P" else "RGB")
             save_image.save(output, format="PNG", optimize=True)
         elif target_format == "WEBP":
             save_image.save(output, format="WEBP", lossless=True)
