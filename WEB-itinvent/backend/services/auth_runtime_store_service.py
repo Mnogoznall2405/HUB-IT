@@ -8,7 +8,7 @@ import time
 from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 
-from sqlalchemy import delete, select, text
+from sqlalchemy import delete, or_, select, text, update
 from sqlalchemy.exc import IntegrityError
 
 from backend.appdb.db import app_session, initialize_app_schema, is_app_database_configured
@@ -239,6 +239,157 @@ class AuthRuntimeStoreService:
             value = str(row.value_text or "")
             session.delete(row)
             return value
+
+    def _acquire_text_if_vacant_db(self, namespace: str, key: str, value: str, ttl_seconds: Optional[int]) -> bool:
+        normalized_namespace = self._normalize_namespace(namespace)
+        normalized_key = self._normalize_key(key)
+        expires_at = self._expires_at(ttl_seconds)
+        serialized = str(value or "")
+        now = _utc_now()
+        for _attempt in range(3):
+            try:
+                with app_session(self._database_url) as session:
+                    row = session.scalars(
+                        select(AppAuthRuntimeItem)
+                        .where(
+                            AppAuthRuntimeItem.namespace == normalized_namespace,
+                            AppAuthRuntimeItem.item_key == normalized_key,
+                        )
+                        .with_for_update()
+                    ).first()
+                    if row is not None and not self._is_expired(row.expires_at, now=now):
+                        return False
+                    if row is not None:
+                        result = session.execute(
+                            update(AppAuthRuntimeItem)
+                            .where(
+                                AppAuthRuntimeItem.namespace == normalized_namespace,
+                                AppAuthRuntimeItem.item_key == normalized_key,
+                                AppAuthRuntimeItem.expires_at.is_not(None),
+                                AppAuthRuntimeItem.expires_at <= now,
+                            )
+                            .values(value_text=serialized, expires_at=expires_at, updated_at=now),
+                            execution_options={"synchronize_session": False},
+                        )
+                        return int(getattr(result, "rowcount", 0) or 0) == 1
+                    session.add(
+                        AppAuthRuntimeItem(
+                            namespace=normalized_namespace,
+                            item_key=normalized_key,
+                            value_text=serialized,
+                            expires_at=expires_at,
+                            created_at=now,
+                            updated_at=now,
+                        )
+                    )
+                    session.flush()
+                    return True
+            except IntegrityError:
+                # A concurrent insert won the unique-key race. Re-read in a new
+                # transaction so exactly one acquirer observes success.
+                continue
+        return False
+
+    def _compare_and_delete_text_db(self, namespace: str, key: str, expected_value: str) -> bool:
+        normalized_namespace = self._normalize_namespace(namespace)
+        normalized_key = self._normalize_key(key)
+        with app_session(self._database_url) as session:
+            result = session.execute(
+                delete(AppAuthRuntimeItem).where(
+                    AppAuthRuntimeItem.namespace == normalized_namespace,
+                    AppAuthRuntimeItem.item_key == normalized_key,
+                    AppAuthRuntimeItem.value_text == str(expected_value or ""),
+                )
+            )
+            return int(getattr(result, "rowcount", 0) or 0) == 1
+
+    def _compare_and_update_text_db(
+        self,
+        namespace: str,
+        key: str,
+        expected_value: str,
+        new_value: str,
+        ttl_seconds: Optional[int],
+    ) -> bool:
+        normalized_namespace = self._normalize_namespace(namespace)
+        normalized_key = self._normalize_key(key)
+        now = _utc_now()
+        with app_session(self._database_url) as session:
+            result = session.execute(
+                update(AppAuthRuntimeItem)
+                .where(
+                    AppAuthRuntimeItem.namespace == normalized_namespace,
+                    AppAuthRuntimeItem.item_key == normalized_key,
+                    AppAuthRuntimeItem.value_text == str(expected_value or ""),
+                    or_(
+                        AppAuthRuntimeItem.expires_at.is_(None),
+                        AppAuthRuntimeItem.expires_at > now,
+                    ),
+                )
+                .values(
+                    value_text=str(new_value or ""),
+                    expires_at=self._expires_at(ttl_seconds),
+                    updated_at=now,
+                )
+            )
+            return int(getattr(result, "rowcount", 0) or 0) == 1
+
+    def acquire_text_if_vacant(self, namespace: str, key: str, value: str, ttl_seconds: Optional[int]) -> bool:
+        """Atomically acquire a runtime item if it is absent or expired.
+
+        This is the lease primitive required for multi-worker MCP invocation and
+        concurrency ownership; unlike set_text it never overwrites a live owner.
+        """
+        if self._use_database_backend():
+            return self._acquire_text_if_vacant_db(namespace, key, value, ttl_seconds)
+        full_key = self._full_key(namespace, key)
+        expires_at = None
+        ttl = int(ttl_seconds or 0)
+        if ttl > 0:
+            expires_at = _utc_ts() + ttl
+        with self._lock:
+            self._prune_memory_locked()
+            if full_key in self._memory:
+                return False
+            self._memory[full_key] = (expires_at, str(value or ""))
+            return True
+
+    def compare_and_delete_text(self, namespace: str, key: str, expected_value: str) -> bool:
+        """Delete only if the current value exactly matches the caller's fencing token."""
+        if self._use_database_backend():
+            return self._compare_and_delete_text_db(namespace, key, expected_value)
+        full_key = self._full_key(namespace, key)
+        with self._lock:
+            self._prune_memory_locked()
+            payload = self._memory.get(full_key)
+            if not payload or str(payload[1] or "") != str(expected_value or ""):
+                return False
+            self._memory.pop(full_key, None)
+            return True
+
+    def compare_and_update_text(
+        self,
+        namespace: str,
+        key: str,
+        expected_value: str,
+        new_value: str,
+        ttl_seconds: Optional[int],
+    ) -> bool:
+        """Refresh/replace a live item only for the exact current fencing token."""
+        if self._use_database_backend():
+            return self._compare_and_update_text_db(namespace, key, expected_value, new_value, ttl_seconds)
+        full_key = self._full_key(namespace, key)
+        expires_at = None
+        ttl = int(ttl_seconds or 0)
+        if ttl > 0:
+            expires_at = _utc_ts() + ttl
+        with self._lock:
+            self._prune_memory_locked()
+            payload = self._memory.get(full_key)
+            if not payload or str(payload[1] or "") != str(expected_value or ""):
+                return False
+            self._memory[full_key] = (expires_at, str(new_value or ""))
+            return True
 
     def set_text(self, namespace: str, key: str, value: str, ttl_seconds: Optional[int] = None) -> None:
         if self._use_database_backend():

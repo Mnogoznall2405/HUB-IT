@@ -133,3 +133,54 @@ def test_rotation_database_rollback_keeps_old_token(temp_dir, monkeypatch):
     assert service.get_json("refresh", "new-jti") is None
     assert service.get_refresh_rotation_grace("old-jti") is None
     assert not service.is_jti_revoked("old-jti")
+
+
+@pytest.mark.parametrize("memory", [False, True])
+def test_atomic_lease_primitives_enforce_single_owner_and_fencing(temp_dir, monkeypatch, memory):
+    service = AuthRuntimeStoreService(database_url=_sqlite_url(temp_dir))
+    if memory:
+        monkeypatch.setattr(service, "_use_database_backend", lambda: False)
+
+    assert service.acquire_text_if_vacant("lease", "slot", "owner-1", ttl_seconds=60)
+    assert not service.acquire_text_if_vacant("lease", "slot", "owner-2", ttl_seconds=60)
+    assert not service.compare_and_update_text("lease", "slot", "owner-2", "stolen", ttl_seconds=60)
+    assert service.get_text("lease", "slot") == "owner-1"
+
+    assert service.compare_and_update_text("lease", "slot", "owner-1", "owner-1-renewed", ttl_seconds=60)
+    assert service.get_text("lease", "slot") == "owner-1-renewed"
+    assert not service.compare_and_delete_text("lease", "slot", "owner-1")
+    assert service.get_text("lease", "slot") == "owner-1-renewed"
+    assert service.compare_and_delete_text("lease", "slot", "owner-1-renewed")
+    assert service.get_text("lease", "slot") is None
+    assert service.acquire_text_if_vacant("lease", "slot", "owner-2", ttl_seconds=60)
+
+
+@pytest.mark.parametrize("memory", [False, True])
+def test_atomic_lease_can_be_reclaimed_only_after_expiry(temp_dir, monkeypatch, memory):
+    now = datetime(2026, 4, 24, 10, 0, tzinfo=timezone.utc)
+    monkeypatch.setattr(runtime_module, "_utc_now", lambda: now)
+    monkeypatch.setattr(runtime_module, "_utc_ts", lambda: now.timestamp())
+    service = AuthRuntimeStoreService(database_url=_sqlite_url(temp_dir))
+    if memory:
+        monkeypatch.setattr(service, "_use_database_backend", lambda: False)
+
+    assert service.acquire_text_if_vacant("lease", "crash-slot", "crashed-owner", ttl_seconds=30)
+    assert not service.acquire_text_if_vacant("lease", "crash-slot", "next-owner", ttl_seconds=30)
+
+    now = now + timedelta(seconds=31)
+    assert service.acquire_text_if_vacant("lease", "crash-slot", "next-owner", ttl_seconds=30)
+    assert service.get_text("lease", "crash-slot") == "next-owner"
+    # The crashed owner's fencing token must not delete or refresh the reclaimed lease.
+    assert not service.compare_and_delete_text("lease", "crash-slot", "crashed-owner")
+    assert not service.compare_and_update_text("lease", "crash-slot", "crashed-owner", "zombie", ttl_seconds=30)
+    assert service.get_text("lease", "crash-slot") == "next-owner"
+
+
+def test_atomic_lease_refresh_fails_after_expiry(temp_dir, monkeypatch):
+    now = datetime(2026, 4, 24, 10, 0, tzinfo=timezone.utc)
+    monkeypatch.setattr(runtime_module, "_utc_now", lambda: now)
+    service = AuthRuntimeStoreService(database_url=_sqlite_url(temp_dir))
+    assert service.acquire_text_if_vacant("lease", "refresh-slot", "owner", ttl_seconds=10)
+
+    now = now + timedelta(seconds=11)
+    assert not service.compare_and_update_text("lease", "refresh-slot", "owner", "owner-renewed", ttl_seconds=10)
