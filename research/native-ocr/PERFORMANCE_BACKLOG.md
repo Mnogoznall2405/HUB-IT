@@ -1557,3 +1557,33 @@ pressure (130MB session-scale evidence in prior bench harnesses). Memory compari
 across paths unmeasured in this design (baseline pass lacked MEMSPLIT) — flag for P5.
 HUB_OCR_DIRECTRENDER remains opt-in pending an integration-owner decision; correctness
 evidence no longer blocks it.
+### 2026-12-04 — P3 prevalence measured: 100% of corpus is scan-only — embedded extraction is high-value
+
+p3prev measurement (pypdf object scan): all 145/145 corpus pages are scan-only (single
+full-page image, no text layer); 61/145 carry scans at resolution >= dpi200 render.
+For this content class the entire render+PNG encode+decode pipeline is pure overhead:
+the embedded JPEG at 1653x2338 exactly matches the dpi200 render (prior evidence).
+
+Implementation design for the next session:
+1. Extraction point: PdfDocumentProcessor — PdfPig is already referenced for text-layer
+   work; embedded image XObjects expose the raw JPEG stream.
+2. CORRECTNESS RISK requiring validation first: JPEG decoding is not guaranteed bit-exact
+   across decoders (IDCT implementation differences). PDFium renders through libjpeg-turbo;
+   a managed/PdfPig decode may differ by LSB noise. Before any adoption: extract embedded
+   JPEG of a scan page, decode both ways, compare pixels byte-exact. If they differ,
+   measure OCR output impact end-to-end on the full corpus — output equality is the bar,
+   not pixel equality.
+3. Coordinate mapping: the image-to-page transform matrix must be honored (rotation,
+   scaling, flipping) — scan-only pages typically place the image at full-page scale,
+   but the matrix must be verified per page, not assumed.
+4. Expected win: eliminates PDFium page rendering AND PNG encode+decode for scan pages.
+   readpixels stage measured 547-785ms per pass on pg12-class pages; render time on top.
+   With multi-pass probing the saving multiplies per probe pass IF probes reuse the same
+   decoded plane (they do — rotation operates on the decoded BGR).
+
+### P6 candidate queue (measured, unimplemented)
+- detection reuse across probe orientations: detect-escalation x3 = 42% of pg12 page time.
+  Rotation of rects is a coordinate transform, but rect counts genuinely differ by rotation
+  on real content (detmeasure evidence) — needs decision-equivalence validation, not pixel.
+- escalation-in-probes: probes pay full escalation even when the pass will be discarded.
+  skipping or deferring escalation changes probe score comparability — needs careful design.
