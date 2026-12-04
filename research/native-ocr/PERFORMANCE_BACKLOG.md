@@ -1929,3 +1929,15 @@ when pdfium native binary unavailable. Default-flip verified 3/3 byte-identical.
 Probing is no longer the cost frontier: post-decision-probes, probe-band pages are
 8/145 and consume only 8% of corpus time. New frontier: noisy non-probing pages
 (0107 noise=0.47, 0106, 0111) paying sauvola cascade + escalation + dense recognition.
+### 2026-12-04 — NEGATIVE: LPT row scheduling — no makespan benefit, reverted uncommitted
+
+Hypothesis: recognition wall (504ms) vs inference sum (1244ms) at MaxDegree=3 implied
+scheduling straggler loss. Recheck of the arithmetic: ideal wall at degree 3 is
+1244/3 = 415ms vs observed 504 — parallel efficiency is already 82%, no big win
+exists. Implemented anyway (longest-width-first permutation, output-indexed so
+byte-identity structurally guaranteed) and measured isolated on recognition-dense
+pages (0052/0107/0111, directrender off both kits, min-of-2): ratios 1.057 / 1.009 /
+0.998 — noise, no benefit. Byte-identity confirmed 3/3 but with zero upside the
+complexity is unjustified — REVERTED (never committed). Do not revisit row
+scheduling; the residual 18% parallel inefficiency is contention/arena/memory-
+bandwidth, not ordering.
