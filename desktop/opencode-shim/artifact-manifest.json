@@ -59,7 +59,7 @@
     "format": "esm",
     "minify": true,
     "tool": "tools/build-pipe-shim.ts",
-    "toolSha256": "96D090DAFC5746156D7FB576683C2BEBDC14883A95900D463105B34D820B0CD6"
+    "toolSha256": "F425A4AB50FF8B5B90C7ADC8B56FED952A69F766DCBF2E8649940E55889CE655"
   },
   "kit": {
     "kitId": "kit-20261203-074229-556d3e23",
@@ -87,6 +87,11 @@
       "sizeBytes": 19525179
     },
     {
+      "path": "photon-worker.js",
+      "sha256": "3E5C1CFC8440CCDCFFEC94BF744731AB411DF279D594A4E52FA9827D4CB4587D",
+      "sizeBytes": 25630
+    },
+    {
       "path": "photon_rs_bg-bq08arze.wasm",
       "sha256": "10468181565C56004C867F3A4AF96F89A0EF5A63A72F2B5FB12C1F1992A3615C",
       "sizeBytes": 1881634
@@ -98,8 +103,8 @@
     },
     {
       "path": "agent-tools/Hub.AgentTools.exe",
-      "sha256": "B7DDAA6CD7ACE936E3706D5DD66AFC004F0C3B9D681C798B8C43DCA8E1CA926E",
-      "sizeBytes": 41043591
+      "sha256": "818029D409883C57786FFFAD587579898F2C53606FFEE3E1F678EBABA2063EAD",
+      "sizeBytes": 41043055
     },
     {
       "path": "agent-tools/rg.exe",

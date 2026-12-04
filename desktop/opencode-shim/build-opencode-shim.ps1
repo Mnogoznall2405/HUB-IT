@@ -502,7 +502,8 @@ Update-RuntimeManifestEntries @(
     [pscustomobject]@{ RelativePath = "agent-tools/Hub.AgentTools.exe"; FilePath = $agentToolsExe; Required = $false },
     [pscustomobject]@{ RelativePath = "agent-tools/rg.exe"; FilePath = $ripgrepExe; Required = $false },
     [pscustomobject]@{ RelativePath = "skills/hub-document-review.md"; FilePath = $documentReviewSkill; Required = $false },
-    [pscustomobject]@{ RelativePath = "pipe-shim.js"; FilePath = (Join-Path $runtimeRoot "pipe-shim.js"); Required = $true }
+    [pscustomobject]@{ RelativePath = "pipe-shim.js"; FilePath = (Join-Path $runtimeRoot "pipe-shim.js"); Required = $true },
+    [pscustomobject]@{ RelativePath = "photon-worker.js"; FilePath = (Join-Path $runtimeRoot "photon-worker.js"); Required = $true }
 )
 
 Assert-RuntimeTree
