@@ -1697,6 +1697,40 @@ def test_batch_tool_call_cap_is_rejected_before_tool_execution(mcp_runtime, monk
     assert calls == []
 
 
+def test_shared_user_slots_are_bounded_and_stale_owner_cannot_delete_reacquired_slot(mcp_runtime) -> None:
+    user_id = int(mcp_runtime.raw_user["id"])
+    first = assistant_mcp._acquire_user_tool_slot(user_id, owner_id="slot-owner-1")
+    second = assistant_mcp._acquire_user_tool_slot(user_id, owner_id="slot-owner-2")
+    try:
+        assert first is not None and second is not None
+        assert assistant_mcp._acquire_user_tool_slot(user_id, owner_id="slot-owner-3") is None
+
+        # Simulate a crash/expiry followed by another worker reclaiming the same
+        # fixed slot. Releasing the stale first owner must not delete the new lease.
+        stale_key = first.slot_key
+        auth_runtime_store_service.delete(assistant_mcp.MCP_USER_SLOT_NAMESPACE, stale_key)
+        assert auth_runtime_store_service.acquire_text_if_vacant(
+            assistant_mcp.MCP_USER_SLOT_NAMESPACE,
+            stale_key,
+            "slot-owner-new",
+            assistant_mcp.MCP_INVOCATION_LEASE_TTL_SEC,
+        )
+        first.release()
+        assert auth_runtime_store_service.get_text(assistant_mcp.MCP_USER_SLOT_NAMESPACE, stale_key) == "slot-owner-new"
+        auth_runtime_store_service.compare_and_delete_text(
+            assistant_mcp.MCP_USER_SLOT_NAMESPACE,
+            stale_key,
+            "slot-owner-new",
+        )
+    finally:
+        if first is not None:
+            first.release()
+        if second is not None:
+            second.release()
+        for slot in range(assistant_mcp.MCP_MAX_CONCURRENT_TOOL_CALLS_PER_USER):
+            auth_runtime_store_service.delete(assistant_mcp.MCP_USER_SLOT_NAMESPACE, f"{user_id}:{slot}")
+
+
 def test_timeout_slot_stays_owned_until_abandoned_future_completes(mcp_runtime, monkeypatch) -> None:
     """Timeout of the waiter must not create room for a third concurrent user call."""
     completion_callbacks = []

@@ -99,6 +99,7 @@ MCP_CANCEL_SHARED_NAMESPACE = "assistant-mcp-cancel"
 # Exact active invocation leases. The value is the invocation generation and
 # therefore doubles as the fencing token for cleanup.
 MCP_INVOCATION_NAMESPACE = "assistant-mcp-invocation"
+MCP_USER_SLOT_NAMESPACE = "assistant-mcp-user-slot"
 MCP_INVOCATION_LEASE_TTL_SEC = 300
 MCP_INVOCATION_HEARTBEAT_SEC = 60.0
 MCP_CANCEL_SHARED_POLL_SEC = 0.5
@@ -106,6 +107,8 @@ MCP_CANCEL_NOTIFICATIONS_PER_MINUTE = 120
 MCP_CANCEL_TRACKING_MAX_ENTRIES = 1024
 _MCP_INVOCATION_HEARTBEAT_LOCK = threading.Lock()
 _MCP_INVOCATION_HEARTBEAT_THREAD: threading.Thread | None = None
+_MCP_USER_SLOT_LOCK = threading.Lock()
+_MCP_USER_SLOT_LEASES: dict[str, object] = {}
 # Symmetric with the inbound message budget. The aggregate is measured over the
 # serialized MCP CallToolResult objects in one HTTP request, before they can be
 # amplified by batching or duplicated into structuredContent.
@@ -990,6 +993,7 @@ def _invocation_lease_heartbeat_loop() -> None:
         time.sleep(max(0.1, float(MCP_INVOCATION_HEARTBEAT_SEC)))
         try:
             _refresh_invocation_leases()
+            _refresh_user_slot_leases()
         except Exception:
             logger.warning("assistant_mcp_invocation_heartbeat_iteration_failed", exc_info=True)
 
@@ -1166,16 +1170,18 @@ async def _handle_mcp_cancelled_notification(claims, params: Any, request: Reque
         future.cancel()
 
 
-def _try_acquire_user_tool_slot(user_id: int) -> bool:
+def _user_slot_key(user_id: int, slot_index: int) -> str:
+    return f"{int(user_id)}:{int(slot_index)}"
+
+
+def _increment_local_user_slot_metric(user_id: int) -> None:
+    # Observability/regression mirror only. Correctness belongs to the shared
+    # fixed slot lease below, not to this process-local count.
     with _MCP_USER_ACTIVE_LOCK:
-        active = int(_MCP_USER_ACTIVE_CALLS.get(int(user_id), 0))
-        if active >= MCP_MAX_CONCURRENT_TOOL_CALLS_PER_USER:
-            return False
-        _MCP_USER_ACTIVE_CALLS[int(user_id)] = active + 1
-        return True
+        _MCP_USER_ACTIVE_CALLS[int(user_id)] = int(_MCP_USER_ACTIVE_CALLS.get(int(user_id), 0)) + 1
 
 
-def _release_user_tool_slot(user_id: int) -> None:
+def _decrement_local_user_slot_metric(user_id: int) -> None:
     with _MCP_USER_ACTIVE_LOCK:
         active = int(_MCP_USER_ACTIVE_CALLS.get(int(user_id), 0))
         if active <= 1:
@@ -1184,22 +1190,38 @@ def _release_user_tool_slot(user_id: int) -> None:
             _MCP_USER_ACTIVE_CALLS[int(user_id)] = active - 1
 
 
+def _register_user_slot_lease(lease) -> None:
+    with _MCP_USER_SLOT_LOCK:
+        _MCP_USER_SLOT_LEASES[lease.owner_id] = lease
+
+
+def _unregister_user_slot_lease(lease) -> None:
+    with _MCP_USER_SLOT_LOCK:
+        if _MCP_USER_SLOT_LEASES.get(lease.owner_id) is lease:
+            _MCP_USER_SLOT_LEASES.pop(lease.owner_id, None)
+
+
 class _UserToolSlotLease:
-    """Exactly-once ownership of the process-local per-user execution slot.
+    """Exactly-once ownership of one fixed shared per-user execution slot.
 
     The waiter lifetime is not the ownership boundary: when a tool future is
-    abandoned by timeout/cancellation but continues running, the slot must stay
-    allocated until that future actually finishes. ``defer_to_future()`` is set
-    only once execution ownership has been handed to the registry completion
-    callback. Monkeypatched/direct execution paths that never reach the registry
-    still release locally in the caller's finally block.
+    abandoned by timeout/cancellation but continues running, the slot stays
+    allocated until that future actually finishes. The shared row is refreshed
+    by the process heartbeat and released only with the owner fencing token, so
+    a crashed/stale owner cannot delete a slot reacquired by another worker.
     """
 
-    def __init__(self, user_id: int) -> None:
+    def __init__(self, user_id: int, slot_index: int, owner_id: str) -> None:
         self.user_id = int(user_id)
+        self.slot_index = int(slot_index)
+        self.slot_key = _user_slot_key(user_id, slot_index)
+        self.owner_id = str(owner_id)
+        self.cancellation_event = None
+        self.cancellation_key = None
         self._lock = threading.Lock()
         self._released = False
         self._deferred_to_future = False
+        self._ownership_lost = False
 
     def defer_to_future(self) -> None:
         with self._lock:
@@ -1211,18 +1233,125 @@ class _UserToolSlotLease:
             if not self._released:
                 self._deferred_to_future = False
 
-    def release(self) -> None:
+    def _mark_released(self) -> bool:
         with self._lock:
             if self._released:
-                return
+                return False
             self._released = True
-        _release_user_tool_slot(self.user_id)
+            return True
+
+    def mark_ownership_lost(self) -> bool:
+        with self._lock:
+            if self._released or self._ownership_lost:
+                return False
+            self._ownership_lost = True
+            return True
+
+    def is_released(self) -> bool:
+        with self._lock:
+            return self._released
+
+    def release(self) -> None:
+        if not self._mark_released():
+            return
+        _unregister_user_slot_lease(self)
+        try:
+            auth_runtime_store_service.compare_and_delete_text(
+                MCP_USER_SLOT_NAMESPACE,
+                self.slot_key,
+                self.owner_id,
+            )
+        except Exception:
+            logger.warning("assistant_mcp_user_slot_delete_failed", exc_info=True)
+        finally:
+            _decrement_local_user_slot_metric(self.user_id)
+
+    async def arelease(self) -> None:
+        if not self._mark_released():
+            return
+        _unregister_user_slot_lease(self)
+        try:
+            await run_in_threadpool(
+                auth_runtime_store_service.compare_and_delete_text,
+                MCP_USER_SLOT_NAMESPACE,
+                self.slot_key,
+                self.owner_id,
+            )
+        except Exception:
+            logger.warning("assistant_mcp_user_slot_delete_failed", exc_info=True)
+        finally:
+            _decrement_local_user_slot_metric(self.user_id)
 
     def release_if_not_deferred(self) -> None:
         with self._lock:
             deferred = self._deferred_to_future
         if not deferred:
             self.release()
+
+    async def arelease_if_not_deferred(self) -> None:
+        with self._lock:
+            deferred = self._deferred_to_future
+        if not deferred:
+            await self.arelease()
+
+
+def _acquire_user_tool_slot(user_id: int, owner_id: str | None = None) -> _UserToolSlotLease | None:
+    """Atomically acquire one of the fixed per-user slots across all workers."""
+    _ensure_invocation_lease_heartbeat()
+    owner = str(owner_id or uuid.uuid4().hex)
+    for slot_index in range(MCP_MAX_CONCURRENT_TOOL_CALLS_PER_USER):
+        slot_key = _user_slot_key(user_id, slot_index)
+        try:
+            acquired = auth_runtime_store_service.acquire_text_if_vacant(
+                MCP_USER_SLOT_NAMESPACE,
+                slot_key,
+                owner,
+                MCP_INVOCATION_LEASE_TTL_SEC,
+            )
+        except Exception as exc:
+            logger.warning("assistant_mcp_user_slot_store_unavailable user_id=%s", int(user_id), exc_info=True)
+            raise _JsonRpcFailure(_JSONRPC_INTERNAL_ERROR, "MCP concurrency registry unavailable") from exc
+        if not acquired:
+            continue
+        lease = _UserToolSlotLease(user_id, slot_index, owner)
+        _register_user_slot_lease(lease)
+        _increment_local_user_slot_metric(user_id)
+        return lease
+    return None
+
+
+def _refresh_user_slot_leases() -> None:
+    with _MCP_USER_SLOT_LOCK:
+        leases = list(_MCP_USER_SLOT_LEASES.values())
+    for lease in leases:
+        if lease.is_released():
+            continue
+        try:
+            renewed = auth_runtime_store_service.compare_and_update_text(
+                MCP_USER_SLOT_NAMESPACE,
+                lease.slot_key,
+                lease.owner_id,
+                lease.owner_id,
+                MCP_INVOCATION_LEASE_TTL_SEC,
+            )
+        except Exception:
+            logger.warning("assistant_mcp_user_slot_heartbeat_failed", exc_info=True)
+            continue
+        if renewed or not lease.mark_ownership_lost():
+            continue
+        logger.error("assistant_mcp_user_slot_lease_lost user_id=%s", lease.user_id)
+        event = lease.cancellation_event
+        if event is not None:
+            event.set()
+        future = None
+        cancel_key = lease.cancellation_key
+        if cancel_key is not None:
+            with _MCP_CANCEL_LOCK:
+                scope = _MCP_CANCEL_ACTIVE.get(cancel_key)
+                if scope is not None:
+                    future = scope.future
+        if future is not None:
+            future.cancel()
 
 
 def _validate_mcp_arguments(tool_id: str, arguments: dict[str, Any]) -> str | None:
@@ -1480,10 +1609,10 @@ def _handle_tools_call(
     if prepared.early_result is not None:
         return prepared.early_result
     assert prepared.tool_id is not None
-    if not _try_acquire_user_tool_slot(int(claims.user_id)):
+    lease = _acquire_user_tool_slot(int(claims.user_id))
+    if lease is None:
         logger.warning("assistant_mcp_user_concurrency_limit user_id=%s", int(claims.user_id))
         return _tool_error_result("Слишком много одновременных MCP-запросов пользователя. Повторите после завершения текущих запросов.")
-    lease = _UserToolSlotLease(int(claims.user_id))
     try:
         return _tool_execution_error_boundary(
             claims=claims,
@@ -1520,11 +1649,13 @@ async def _handle_tools_call_async(
     if prepared.early_result is not None:
         return prepared.early_result
     assert prepared.tool_id is not None
-    if not _try_acquire_user_tool_slot(int(claims.user_id)):
+    invocation_owner = str(getattr(cancellation_event, "_shared_key", "") or "") or None
+    lease = await run_in_threadpool(lambda: _acquire_user_tool_slot(int(claims.user_id), owner_id=invocation_owner))
+    if lease is None:
         logger.warning("assistant_mcp_user_concurrency_limit user_id=%s", int(claims.user_id))
         return _tool_error_result("Слишком много одновременных MCP-запросов пользователя. Повторите после завершения текущих запросов.")
-
-    lease = _UserToolSlotLease(int(claims.user_id))
+    lease.cancellation_event = cancellation_event
+    lease.cancellation_key = cancellation_key
     try:
         async def _execute():
             return await _execute_tool_call_async(
@@ -1559,7 +1690,7 @@ async def _handle_tools_call_async(
         # future completion callback releases the slot. Otherwise the waiter is
         # the owner and must release exactly once, including validation errors,
         # monkeypatched direct execution and pre-registry failures.
-        lease.release_if_not_deferred()
+        await lease.arelease_if_not_deferred()
 
 
 def _enforce_tools_list_rate(claims) -> None:
