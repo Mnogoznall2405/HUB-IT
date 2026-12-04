@@ -1010,6 +1010,11 @@ public sealed class OpenCodePipeBrokerTests
 
         Assert.True(quotaReleased, $"Unexpected retained quota entries: {broker.WritePumpStreamQuotaCount}");
         Assert.Equal(0, handler.Calls);
+
+        // A timeout/error can race the peer's final upload frame. The broker must drain that
+        // logical end instead of killing the whole runtime as an unknown-stream violation.
+        await peer.WriteFrameAsync(PipeFrameType.EgressRequestEnd, 77, ReadOnlyMemory<byte>.Empty);
+        await Task.Delay(50);
         Assert.Equal(OpenCodePipeBrokerState.Running, broker.State);
     }
 

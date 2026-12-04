@@ -38,7 +38,10 @@ public sealed class OpenCodeBrokerHostIntegrationTests
                 "hubag1.claims.signature",
                 "2099-01-01T00:00:00Z",
                 "auto",
-                ["auto"]));
+                ["auto"])
+            {
+                ModelAttachments = new Dictionary<string, bool> { ["auto"] = true },
+            });
         await using var host = new OpenCodeBrokerHost(
             artifactProvider,
             new DefaultOpenCodeBrokerSessionFactory(new OpenCodeBrokerRuntimeOptions
@@ -129,6 +132,35 @@ public sealed class OpenCodeBrokerHostIntegrationTests
             "not a pdf"u8.ToArray());
         Assert.Equal(415, (await invalidPdf.ResponseStart.WaitAsync(TimeSpan.FromSeconds(10))).Status);
 
+        var imageId = Guid.NewGuid().ToString("N");
+        var imageBytes = CreateDeterministicPng(width: 768, height: 768);
+        Assert.True(imageBytes.Length > 1024 * 1024, "The pinned vision transport fixture must exceed the former 1 MiB egress ceiling.");
+        for (var offset = 0; offset < imageBytes.Length; offset += 48 * 1024)
+        {
+            var length = Math.Min(48 * 1024, imageBytes.Length - offset);
+            var last = offset + length == imageBytes.Length;
+            await using var imageChunk = StartValidatedRequest(
+                host,
+                validationOptions,
+                workingDirectory!,
+                "POST",
+                $"/api/hub-documents/upload?id={imageId}&ext=png&last={(last ? 1 : 0)}",
+                imageBytes[offset..(offset + length)]);
+            var expectedStatus = last ? 200 : 204;
+            Assert.Equal(expectedStatus, (await imageChunk.ResponseStart.WaitAsync(TimeSpan.FromSeconds(10))).Status);
+            if (!last)
+            {
+                _ = await ReadResponseBody(imageChunk);
+            }
+
+            if (last)
+            {
+                using var imageUploadResult = JsonDocument.Parse(await ReadResponseBody(imageChunk));
+                Assert.Equal($"input/{imageId}.png", imageUploadResult.RootElement.GetProperty("path").GetString());
+            }
+        }
+        Assert.Equal(imageBytes, await File.ReadAllBytesAsync(Path.Combine(workingDirectory!, "input", imageId + ".png")));
+
         var output = Directory.CreateDirectory(Path.Combine(workingDirectory!, "output"));
         await File.WriteAllBytesAsync(Path.Combine(output.FullName, "report.docx"), fixtureBytes);
         await using var download = StartValidatedRequest(host, validationOptions, workingDirectory!, "GET", "/api/hub-documents/download?name=report.docx");
@@ -196,7 +228,13 @@ public sealed class OpenCodeBrokerHostIntegrationTests
 
         Assert.True(sawMock, "The mock provider/model did not activate. providers=" + providerText + " models=" + modelText);
 
-        var promptBody = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new { text = "ping" }));
+        var imageUri = new Uri(Path.Combine(workingDirectory!, "input", imageId + ".png")).AbsoluteUri;
+        var promptBody = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new
+        {
+            id = "msg_visionproof",
+            text = "ping vision fixture",
+            files = new[] { new { uri = imageUri, mime = "image/png", name = imageId + ".png" } },
+        }));
         await using var promptStream = StartValidatedRequest(
             host,
             validationOptions,
@@ -208,7 +246,35 @@ public sealed class OpenCodeBrokerHostIntegrationTests
         _ = await ReadResponseBody(promptStream);
         Assert.Equal(200, promptMetadata.Status);
 
-        await llm.FirstChatRequest.Task.WaitAsync(TimeSpan.FromSeconds(15));
+        try
+        {
+            await llm.FirstChatRequest.Task.WaitAsync(TimeSpan.FromSeconds(30));
+        }
+        catch (TimeoutException)
+        {
+            string messageSnapshot;
+            try
+            {
+                await using var diagnosticMessages = StartValidatedRequest(
+                    host,
+                    validationOptions,
+                    workingDirectory!,
+                    "GET",
+                    $"/api/session/{sessionId}/message");
+                messageSnapshot = Encoding.UTF8.GetString(await ReadResponseBody(diagnosticMessages));
+            }
+            catch (Exception exception)
+            {
+                messageSnapshot = "message diagnostic failed: " + exception.Message;
+            }
+
+            throw new TimeoutException(
+                "Timed out waiting for the multimodal chat request. diag="
+                + (host as OpenCodeBrokerHost)?.SessionRuntimeDiagnosticsForTests
+                + " stderr=" + (host as OpenCodeBrokerHost)?.SessionErrorOutputForDiagnostics
+                + " events=" + eventText
+                + " messages=" + messageSnapshot);
+        }
         await using var waitStream = StartValidatedRequest(
             host,
             validationOptions,
@@ -233,9 +299,11 @@ public sealed class OpenCodeBrokerHostIntegrationTests
         Assert.True(
             chatRequests.Any(body =>
                 body.StartsWith("POST /api/v1/assistant/llm/v1/chat/completions ", StringComparison.Ordinal)
-                && body.Contains("\"ping\"", StringComparison.Ordinal)
+                && body.Contains("\"ping vision fixture\"", StringComparison.Ordinal)
+                && body.Contains("\"image_url\"", StringComparison.Ordinal)
+                && body.Contains("data:image/", StringComparison.Ordinal)
                 && body.Contains("\"stream\":true", StringComparison.Ordinal)),
-            "The mock LLM did not observe a streaming ping chat completion. requests=" + string.Join("\n---\n", chatRequests));
+            "The mock LLM did not observe a streaming multimodal chat completion. requests=" + string.Join("\n---\n", chatRequests));
 
         eventStream.Cancel();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => eventStream.Completion);
@@ -764,7 +832,7 @@ public sealed class OpenCodeBrokerHostIntegrationTests
                 out var stream,
                 out var errorCode,
                 out var errorMessage),
-            $"Host rejected {method} {path}: {errorCode} {errorMessage}");
+            $"Host rejected {method} {path}: {errorCode} {errorMessage}. diag={(host as OpenCodeBrokerHost)?.SessionRuntimeDiagnosticsForTests} stderr={(host as OpenCodeBrokerHost)?.SessionErrorOutputForDiagnostics}");
         Assert.NotNull(stream);
         return stream!;
     }
@@ -830,6 +898,83 @@ public sealed class OpenCodeBrokerHostIntegrationTests
         }
 
         throw new InvalidOperationException("Could not locate the repository root for OpenCode artifact discovery.");
+    }
+
+    private static byte[] CreateDeterministicPng(int width, int height)
+    {
+        using var raw = new MemoryStream();
+        var state = 0x9e3779b9u;
+        var row = new byte[width * 3];
+        for (var y = 0; y < height; y++)
+        {
+            raw.WriteByte(0);
+            for (var index = 0; index < row.Length; index++)
+            {
+                state ^= state << 13;
+                state ^= state >> 17;
+                state ^= state << 5;
+                row[index] = (byte)(state + y * 31 + index);
+            }
+
+            raw.Write(row, 0, row.Length);
+        }
+
+        using var compressed = new MemoryStream();
+        using (var zlib = new System.IO.Compression.ZLibStream(compressed, System.IO.Compression.CompressionLevel.SmallestSize, leaveOpen: true))
+        {
+            raw.Position = 0;
+            raw.CopyTo(zlib);
+        }
+
+        using var png = new MemoryStream();
+        png.Write([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+        var ihdr = new byte[13];
+        WriteBigEndian(ihdr, 0, width);
+        WriteBigEndian(ihdr, 4, height);
+        ihdr[8] = 8;
+        ihdr[9] = 2;
+        WritePngChunk(png, "IHDR"u8.ToArray(), ihdr);
+        WritePngChunk(png, "IDAT"u8.ToArray(), compressed.ToArray());
+        WritePngChunk(png, "IEND"u8.ToArray(), []);
+        return png.ToArray();
+    }
+
+    private static void WriteBigEndian(byte[] target, int offset, int value)
+    {
+        target[offset] = (byte)(value >> 24);
+        target[offset + 1] = (byte)(value >> 16);
+        target[offset + 2] = (byte)(value >> 8);
+        target[offset + 3] = (byte)value;
+    }
+
+    private static void WritePngChunk(Stream output, byte[] type, byte[] payload)
+    {
+        var length = new byte[4];
+        WriteBigEndian(length, 0, payload.Length);
+        output.Write(length);
+        output.Write(type);
+        output.Write(payload);
+        var crcInput = new byte[type.Length + payload.Length];
+        Array.Copy(type, crcInput, type.Length);
+        Array.Copy(payload, 0, crcInput, type.Length, payload.Length);
+        var crc = new byte[4];
+        WriteBigEndian(crc, 0, unchecked((int)Crc32(crcInput)));
+        output.Write(crc);
+    }
+
+    private static uint Crc32(byte[] bytes)
+    {
+        var crc = 0xffffffffu;
+        foreach (var value in bytes)
+        {
+            crc ^= value;
+            for (var bit = 0; bit < 8; bit++)
+            {
+                crc = (crc & 1) != 0 ? (crc >> 1) ^ 0xedb88320u : crc >> 1;
+            }
+        }
+
+        return crc ^ 0xffffffffu;
     }
 
     private sealed class MockOpenAiServer : IDisposable

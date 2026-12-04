@@ -45,7 +45,7 @@ diff --git a/packages/server/src/pipe-shim.ts b/packages/server/src/pipe-shim.ts
      pending.requestStartQueued = true
      await write(Type.EgressRequestStart, pending.streamId, payload)
 -    await streamRequestBody(pending, request)
-+    await streamRequestBody(pending, request, egressRequestBodyLimit(url))
++    await streamRequestBody(pending, request, egressRequestBodyLimit(new URL(request.url)))
      if (pending.stop.signal.aborted) throw stopReason(pending)
      if (!pending.requestEndQueued) {
        pending.requestEndQueued = true

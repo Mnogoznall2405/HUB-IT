@@ -43,8 +43,8 @@
     {
       "path": "upstream-patches/v2.4.2/0005-hub-vision-egress-budget.patch",
       "appliesTo": "packages/server/src/pipe-shim.ts",
-      "sha256": "EFC7BC4ABCAD36736F7C4DEDD2CB378DB268C527B151347BB3E1F7F108D6E5C0",
-      "sizeBytes": 3262
+      "sha256": "472CD37975732FA9788F618C6DB356D61E72392A37109512C7741C5EBA29A328",
+      "sizeBytes": 3279
     }
   ],
   "pty": {
@@ -83,8 +83,8 @@
     },
     {
       "path": "pipe-shim.js",
-      "sha256": "7772A9F138F75046DFA987A7FDC3A5C6B5C7F169C26434AB42F253B96541E8EF",
-      "sizeBytes": 19525168
+      "sha256": "D16C6D08EDCEA9409596894711136A50D6800413C4D39A974941DE54AF1615F8",
+      "sizeBytes": 19525179
     },
     {
       "path": "photon_rs_bg-bq08arze.wasm",
@@ -98,8 +98,8 @@
     },
     {
       "path": "agent-tools/Hub.AgentTools.exe",
-      "sha256": "CA78F8C6CB0D332C723C31A3C50D9E2D7C47E5DF6077F2AB7D3FA70E79474D28",
-      "sizeBytes": 41043592
+      "sha256": "B7DDAA6CD7ACE936E3706D5DD66AFC004F0C3B9D681C798B8C43DCA8E1CA926E",
+      "sizeBytes": 41043591
     },
     {
       "path": "agent-tools/rg.exe",
