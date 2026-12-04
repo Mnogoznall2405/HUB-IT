@@ -145,7 +145,7 @@ Cancellation кооперативная: Python harness не обещает мг
 
 ```powershell
 python scripts\loadtest_assistant_mcp.py `
-  --database-url "postgresql://user:password@127.0.0.1:5432/hub_it_mcp_loadtest" `
+  --database-url $env:HUBIT_LOADTEST_DATABASE_URL `
   --allow-test-db-ddl `
   --ladder 1 `
   --duration-sec 5
