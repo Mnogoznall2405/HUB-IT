@@ -136,6 +136,12 @@ internal sealed class WindowsJobObject : IDisposable
         basic.LimitFlags |= NativeMethods.JobObjectLimitJobTime;
         basic.PerJobUserTimeLimit = checked((long)limits.PerJobUserTimeLimit.Ticks);
 
+        if (limits.BelowNormalPriority)
+        {
+            basic.LimitFlags |= NativeMethods.JobObjectLimitPriorityClass;
+            basic.PriorityClass = NativeMethods.BelowNormalPriorityClass;
+        }
+
         extended.BasicLimitInformation = basic;
         return extended;
     }
