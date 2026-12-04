@@ -724,6 +724,35 @@ sauvola-gated page. Negative-result note: do NOT reintroduce rotation-destinatio
 buffer reuse for the 1ch path without a traced mechanistic explanation of which
 consumer reads stale bytes. Tests 196/196. FINAL VALIDATION: 145/145 pages byte-identical to pre-1ch baseline (kit-lowcopy2) — P2 single-channel sauvola fully validated end-to-end.
 
+## P1 direct-render specification (next major optimization, quantified motivation)
+
+Measured motivation (P6 alternating probe): render-extraction instant co-lives
+PDFium native bitmap (4n) + SKBitmap wrap (4n) + compacted BGR copy (3n) ~= 11n
+simultaneous bytes — 191MB for a 17.4Mpx page at dpi200, the dominant transient
+in the 600-750MB peak class. Direct render cuts up to ~8n (140MB at 17.4Mpx).
+
+Current path (PdfDocumentProcessor): Conversion.ToImage(renderStream, page-1,
+Dpi) -> SKBitmap BGRA8888 -> per-row compaction loop -> byte[n] BGR.
+
+Proposed path: P/Invoke PDFium directly (replaces PDFtoImage for rendering;
+keep PdfPig for structure/page enumeration):
+  FPDF_LoadCustomDocument (stream-backed — PROVEN available in the deployed
+  pdfium binary by the P0 probe) -> FPDF_LoadPage -> FPDFBitmap_CreateEx
+  (w, h, format) -> FPDFBitmap_FillRect(white) -> FPDF_RenderPageBitmap ->
+  copy rows into managed byte[] (stride may be padded) -> FPDFBitmap_Destroy,
+  FPDF_ClosePage per page; document handle reused across pages.
+Format question REQUIRES a small probe before implementation: FPDF_BITMAPFORMAT
+enum is Unknown=0, Gray=1, BGR=2, BGRx=3, BGRA=4 — if BGR(2) renders correctly,
+the bitmap is 3n natively (zero compaction); BGRx(3) is the safe fallback with
+in-copy compaction. Verify against PDFium docs/headers in the deployed binary
+version before committing to BGR.
+Interop risk controls: strict pairing of create/destroy in finally, one
+document handle per processor lifetime, size caps identical to current
+MaxRenderMegapixels, differential test: same page rendered both paths must be
+bit-identical after compaction (PDFium rasterization is deterministic).
+Estimated implementation+validation: medium; do it on a free machine with the
+differential harness (run_dpi_cer infrastructure reusable).
+
 ## P6 alternating64 longrun + peak profiling (kit-1ch, 64 pages alternating 17.4Mpx/1Mpx)
 
 Stability: all 64/64 pages processed, rc 0, peak RSS 690MB, per-quarter peaks
