@@ -1709,3 +1709,16 @@ Nondeterminism replication status (detloop2, deterministic-detection build):
 round 1: 0 events / 52 pages; round 2: 0 events / 52 pages; further rounds pending.
 Cumulative post-mitigation evidence: 104+ page-OCRs of the dense tabel with zero
 text divergence — consistent with the threads=1 detection mitigation hypothesis.
+### 2026-12-04 — detection rotation-equivariance: preliminary NEGATIVE evidence (pg12 DETDIAG)
+
+The detection-reuse-across-probes candidate (42% of pg12) presupposes that detection on
+a rotated input yields the rotation-transform of the original detections. Existing
+DETDIAG measurements bear on this: pg12 at ms960 — 0deg: 141 rects, 180deg: 147 rects.
+A 180-degree rotation is an exact pixel permutation with unchanged dimensions, so the
+preprocessing path is identical modulo rotation; the 141 vs 147 mismatch shows the
+detection network itself is NOT exactly rotation-equivariant (conv boundary effects,
+anchor/NMS ordering). Exact rect reuse is therefore unsound; only decision-level reuse
+could be considered, with unmeasured accuracy risk. Priority lowered — the cheaper
+direction is reducing probe-pass count (already shipped) rather than sharing work
+across the remaining passes. Do not implement rect-transform reuse without a dedicated
+decision-equivalence study.
