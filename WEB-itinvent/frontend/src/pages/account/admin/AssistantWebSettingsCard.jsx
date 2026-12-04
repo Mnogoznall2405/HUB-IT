@@ -54,7 +54,7 @@ export function AssistantWebSettingsCard({ appSettings, loading, saving, onSave 
     >
       <Stack spacing={1.1}>
         <Typography variant="body2" color="text.secondary" sx={{ lineHeight: 1.4 }}>
-          Центральное управление штатным поиском Exa и чтением веб-страниц. После включения по умолчанию используется бесплатный keyless режим Exa с лимитами провайдера. Опциональный ключ хранится только в серверной переменной; доступ сотрудников дополнительно задаётся правами <strong>chat.ai.websearch</strong> и <strong>chat.ai.webfetch</strong>.
+          Центральное управление штатным поиском Exa и чтением веб-страниц. Поиск работает только через authenticated Exa Hosted MCP с ключом в серверной переменной; доступ сотрудников дополнительно задаётся правами <strong>chat.ai.websearch</strong> и <strong>chat.ai.webfetch</strong>.
         </Typography>
         <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1}>
           <FormControlLabel
@@ -116,7 +116,7 @@ export function AssistantWebSettingsCard({ appSettings, loading, saving, onSave 
         />
         {draft.enabled ? (
           <Alert severity="info">
-            Поиск работает без API-ключа в режиме Exa Free. Для authenticated режима задайте только на сервере <strong>HUB_ASSISTANT_EXA_API_KEY</strong>; сотрудники не видят ключ, не выбирают провайдера и не переключают режим.
+            Для работы поиска администратор задаёт серверную переменную <strong>HUB_ASSISTANT_EXA_API_KEY</strong>. Сотрудники не видят ключ и не выбирают провайдера.
           </Alert>
         ) : null}
         <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1} alignItems={{ xs: 'stretch', sm: 'center' }}>

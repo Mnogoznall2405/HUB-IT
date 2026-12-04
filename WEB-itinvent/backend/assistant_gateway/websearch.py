@@ -118,6 +118,8 @@ async def assistant_websearch_exa_mcp(request: Request, authorization: str | Non
     if not bool(settings.get("enabled")) or str(settings.get("provider") or "") != "exa":
         raise HTTPException(status_code=403, detail="Assistant web search is disabled")
     key = exa_api_key()
+    if not key:
+        raise HTTPException(status_code=503, detail="Assistant web search provider is not configured")
 
     body = bytearray()
     async for chunk in request.stream():
