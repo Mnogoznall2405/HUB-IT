@@ -96,9 +96,16 @@ _MCP_CANCEL_TOMBSTONES: dict[tuple[int, str, str], float] = {}
 _MCP_CANCEL_COMPLETED: dict[tuple[int, str, str], float] = {}
 MCP_CANCEL_TOMBSTONE_TTL_SEC = MCP_BATCH_DEADLINE_SEC + 30.0
 MCP_CANCEL_SHARED_NAMESPACE = "assistant-mcp-cancel"
+# Exact active invocation leases. The value is the invocation generation and
+# therefore doubles as the fencing token for cleanup.
+MCP_INVOCATION_NAMESPACE = "assistant-mcp-invocation"
+MCP_INVOCATION_LEASE_TTL_SEC = 300
+MCP_INVOCATION_HEARTBEAT_SEC = 60.0
 MCP_CANCEL_SHARED_POLL_SEC = 0.5
 MCP_CANCEL_NOTIFICATIONS_PER_MINUTE = 120
 MCP_CANCEL_TRACKING_MAX_ENTRIES = 1024
+_MCP_INVOCATION_HEARTBEAT_LOCK = threading.Lock()
+_MCP_INVOCATION_HEARTBEAT_THREAD: threading.Thread | None = None
 # Symmetric with the inbound message budget. The aggregate is measured over the
 # serialized MCP CallToolResult objects in one HTTP request, before they can be
 # amplified by batching or duplicated into structuredContent.
@@ -755,6 +762,48 @@ async def _delete_shared_cancellation(shared_key: str) -> None:
         logger.warning("assistant_mcp_cancel_delete_failed", exc_info=True)
 
 
+async def _delete_invocation_lease(cancel_key: tuple[int, str, str], event: threading.Event) -> None:
+    invocation_id = str(getattr(event, "_shared_key", "") or "")
+    if not invocation_id:
+        return
+    try:
+        await run_in_threadpool(
+            auth_runtime_store_service.compare_and_delete_text,
+            MCP_INVOCATION_NAMESPACE,
+            _mcp_cancel_shared_key(cancel_key),
+            invocation_id,
+        )
+    except Exception:
+        logger.warning("assistant_mcp_invocation_lease_delete_failed", exc_info=True)
+
+
+async def _cleanup_mcp_invocation_scope(
+    cancel_key: tuple[int, str, str],
+    event: threading.Event,
+    *,
+    delete_cancel_marker: bool,
+) -> None:
+    # The active lease is the reusable-id boundary; delete it first. A stale
+    # exact cancellation marker is harmless because the next invocation has a
+    # different generation.
+    await _delete_invocation_lease(cancel_key, event)
+    if delete_cancel_marker:
+        await _delete_shared_cancellation(str(getattr(event, "_shared_key", "") or ""))
+
+
+async def _read_active_invocation(cancel_key: tuple[int, str, str]) -> str | None:
+    try:
+        value = await run_in_threadpool(
+            auth_runtime_store_service.get_text,
+            MCP_INVOCATION_NAMESPACE,
+            _mcp_cancel_shared_key(cancel_key),
+        )
+    except Exception:
+        logger.warning("assistant_mcp_invocation_lease_read_failed", exc_info=True)
+        return None
+    return str(value or "") or None
+
+
 def _schedule_shared_cancellation_task(coro) -> None:
     """Best-effort shared cancellation propagation without blocking the event loop."""
     try:
@@ -802,15 +851,18 @@ class _McpCancelScope:
 
     __slots__ = ("event", "future", "watcher_tasks", "completion_observer_attached", "owner_loop")
 
-    def __init__(self, event: threading.Event) -> None:
+    def __init__(self, event: threading.Event, owner_loop=None) -> None:
         self.event = event
         self.future = None
         self.watcher_tasks: list[asyncio.Task] = []
         self.completion_observer_attached = False
-        try:
-            self.owner_loop = asyncio.get_running_loop()
-        except RuntimeError:
-            self.owner_loop = None
+        if owner_loop is not None:
+            self.owner_loop = owner_loop
+        else:
+            try:
+                self.owner_loop = asyncio.get_running_loop()
+            except RuntimeError:
+                self.owner_loop = None
 
 
 _MCP_SHARED_CANCEL_TASKS: set[asyncio.Task] = set()
@@ -842,19 +894,122 @@ def _prune_mcp_cancel_tracking(now: float | None = None) -> None:
         overflow -= 1
 
 
-def _register_mcp_cancel_scope(claims, request_id: Any) -> tuple[tuple[int, str, str], threading.Event]:
+def _register_mcp_cancel_scope(claims, request_id: Any, owner_loop=None) -> tuple[tuple[int, str, str], threading.Event]:
+    """Register one exact invocation generation behind an atomic shared lease.
+
+    The client-local JSON-RPC id is not unique across time or server workers.
+    A random invocation id is therefore the cancellation generation; the shared
+    lease keyed by the request identity makes concurrent duplicate acquisition
+    atomic across workers, while compare-and-delete prevents a stale owner from
+    removing a newer incarnation.
+    """
     key = _mcp_cancel_key(claims, request_id)
-    event = _SharedCancellationEvent(_mcp_cancel_shared_key(key))
-    with _MCP_CANCEL_LOCK:
-        _prune_mcp_cancel_tracking()
-        if key in _MCP_CANCEL_ACTIVE:
-            raise _JsonRpcFailure(_JSONRPC_INVALID_REQUEST, "Duplicate concurrent JSON-RPC request id")
-        if _MCP_CANCEL_TOMBSTONES.pop(key, None) is not None:
-            # Cancellation won the race with registration: preserve it instead
-            # of silently starting work that the client already abandoned.
-            event.set()
-        _MCP_CANCEL_ACTIVE[key] = _McpCancelScope(event)
+    invocation_id = uuid.uuid4().hex
+    lease_key = _mcp_cancel_shared_key(key)
+    _ensure_invocation_lease_heartbeat()
+    try:
+        acquired = auth_runtime_store_service.acquire_text_if_vacant(
+            MCP_INVOCATION_NAMESPACE,
+            lease_key,
+            invocation_id,
+            MCP_INVOCATION_LEASE_TTL_SEC,
+        )
+    except Exception as exc:
+        logger.warning("assistant_mcp_invocation_lease_unavailable user_id=%s", int(claims.user_id), exc_info=True)
+        raise _JsonRpcFailure(_JSONRPC_INTERNAL_ERROR, "MCP execution registry unavailable") from exc
+    if not acquired:
+        raise _JsonRpcFailure(_JSONRPC_INVALID_REQUEST, "Duplicate concurrent JSON-RPC request id")
+
+    event = _SharedCancellationEvent(invocation_id)
+    try:
+        with _MCP_CANCEL_LOCK:
+            _prune_mcp_cancel_tracking()
+            if key in _MCP_CANCEL_ACTIVE:
+                raise _JsonRpcFailure(_JSONRPC_INVALID_REQUEST, "Duplicate concurrent JSON-RPC request id")
+            if _MCP_CANCEL_TOMBSTONES.pop(key, None) is not None:
+                # Cancellation won the race with registration in this process:
+                # preserve it instead of silently starting abandoned work.
+                event.set()
+            _MCP_CANCEL_ACTIVE[key] = _McpCancelScope(event, owner_loop=owner_loop)
+    except Exception:
+        try:
+            auth_runtime_store_service.compare_and_delete_text(
+                MCP_INVOCATION_NAMESPACE,
+                lease_key,
+                invocation_id,
+            )
+        except Exception:
+            logger.warning("assistant_mcp_invocation_lease_rollback_failed", exc_info=True)
+        raise
     return key, event
+
+
+def _refresh_invocation_leases() -> None:
+    """Refresh live invocation leases and conservatively cancel lost ownership.
+
+    Heartbeat loss is not proof that a duplicate already started, but it means
+    this process can no longer claim exclusive ownership. Cooperative cancel is
+    therefore safer than silently continuing an execution whose lease may be
+    reacquired elsewhere; non-cooperative work still finishes before it is
+    reported stopped.
+    """
+    with _MCP_CANCEL_LOCK:
+        items = list(_MCP_CANCEL_ACTIVE.items())
+    for key, scope in items:
+        event = scope.event
+        invocation_id = str(getattr(event, "_shared_key", "") or "")
+        if not invocation_id:
+            continue
+        try:
+            renewed = auth_runtime_store_service.compare_and_update_text(
+                MCP_INVOCATION_NAMESPACE,
+                _mcp_cancel_shared_key(key),
+                invocation_id,
+                invocation_id,
+                MCP_INVOCATION_LEASE_TTL_SEC,
+            )
+        except Exception:
+            # A transient store error is not ownership loss. The lease TTL is
+            # deliberately several heartbeat intervals so later passes can recover.
+            logger.warning("assistant_mcp_invocation_heartbeat_failed", exc_info=True)
+            continue
+        if renewed:
+            continue
+        with _MCP_CANCEL_LOCK:
+            if _MCP_CANCEL_ACTIVE.get(key) is not scope:
+                continue
+            future = scope.future
+        logger.error("assistant_mcp_invocation_lease_lost user_id=%s", key[0])
+        event.set()
+        if future is not None:
+            future.cancel()
+
+
+def _invocation_lease_heartbeat_loop() -> None:
+    while True:
+        time.sleep(max(0.1, float(MCP_INVOCATION_HEARTBEAT_SEC)))
+        try:
+            _refresh_invocation_leases()
+        except Exception:
+            logger.warning("assistant_mcp_invocation_heartbeat_iteration_failed", exc_info=True)
+
+
+def _ensure_invocation_lease_heartbeat() -> None:
+    global _MCP_INVOCATION_HEARTBEAT_THREAD
+    with _MCP_INVOCATION_HEARTBEAT_LOCK:
+        if _MCP_INVOCATION_HEARTBEAT_THREAD is not None and _MCP_INVOCATION_HEARTBEAT_THREAD.is_alive():
+            return
+        _MCP_INVOCATION_HEARTBEAT_THREAD = threading.Thread(
+            target=_invocation_lease_heartbeat_loop,
+            name="assistant-mcp-invocation-heartbeat",
+            daemon=True,
+        )
+        _MCP_INVOCATION_HEARTBEAT_THREAD.start()
+
+
+async def _register_mcp_cancel_scope_async(claims, request_id: Any) -> tuple[tuple[int, str, str], threading.Event]:
+    owner_loop = asyncio.get_running_loop()
+    return await run_in_threadpool(lambda: _register_mcp_cancel_scope(claims, request_id, owner_loop=owner_loop))
 
 
 def _cancel_watcher_task_threadsafe(task: asyncio.Task) -> None:
@@ -900,20 +1055,25 @@ def _unregister_mcp_cancel_scope(key: tuple[int, str, str], *, defer_if_running:
         _prune_mcp_cancel_tracking()
     for task in watcher_tasks:
         _cancel_watcher_task_threadsafe(task)
-    if should_delete_shared:
+    if not defer_if_running:
         # Future completion callbacks run on executor threads. Hand shared-store
         # cleanup back to the endpoint loop instead of blocking executor capacity
-        # or calling asyncio APIs that are not thread-safe.
-        def _enqueue_shared_delete() -> None:
-            _schedule_shared_cancellation_task(_delete_shared_cancellation(_mcp_cancel_shared_key(key)))
+        # or calling asyncio APIs that are not thread-safe. The active lease is
+        # removed with the invocation generation as fencing token.
+        def _enqueue_scope_cleanup() -> None:
+            _schedule_shared_cancellation_task(
+                _cleanup_mcp_invocation_scope(key, event, delete_cancel_marker=should_delete_shared)
+            )
 
         if owner_loop is not None and not owner_loop.is_closed():
             try:
-                owner_loop.call_soon_threadsafe(_enqueue_shared_delete)
+                owner_loop.call_soon_threadsafe(_enqueue_scope_cleanup)
             except RuntimeError:
                 pass
         else:
-            _schedule_shared_cancellation_task(_delete_shared_cancellation(_mcp_cancel_shared_key(key)))
+            _schedule_shared_cancellation_task(
+                _cleanup_mcp_invocation_scope(key, event, delete_cancel_marker=should_delete_shared)
+            )
     return True
 
 
@@ -994,10 +1154,14 @@ async def _handle_mcp_cancelled_notification(claims, params: Any, request: Reque
             # MCP cancellation is race-prone by design: the notification may
             # arrive before the original concurrent request has registered.
             _MCP_CANCEL_TOMBSTONES[key] = time.monotonic() + MCP_CANCEL_TOMBSTONE_TTL_SEC
-    # Write the shared marker before local completion callbacks can schedule
-    # its cleanup; otherwise a fast queued cancellation may delete the marker
-    # before the asynchronous cross-process write has even been stored.
-    await _write_shared_cancellation(_mcp_cancel_shared_key(key))
+    active_invocation = await _read_active_invocation(key)
+    local_invocation = str(getattr(getattr(scope, "event", None), "_shared_key", "") or "") if scope is not None else ""
+    invocation_id = active_invocation or local_invocation or None
+    if invocation_id:
+        # Cancel the exact execution generation. A generationless request-id
+        # marker would either contaminate later reuse or fail cross-worker reuse;
+        # unknown notifications therefore remain a documented protocol-limited no-op.
+        await _write_shared_cancellation(invocation_id)
     if future is not None:
         future.cancel()
 
@@ -1607,7 +1771,7 @@ async def _process_message_async(
     revocation_task = None
     try:
         if method == "tools/call":
-            cancel_key, cancellation_event = _register_mcp_cancel_scope(claims, msg_id)
+            cancel_key, cancellation_event = await _register_mcp_cancel_scope_async(claims, msg_id)
             if request is not None and cancellation_event is not None:
                 disconnect_task = asyncio.create_task(_watch_request_disconnect(request, cancellation_event, cancel_key))
                 _attach_mcp_cancel_watcher(cancel_key, disconnect_task)
@@ -1652,7 +1816,16 @@ async def _process_message_async(
             # remain alive for the same execution lifetime instead of being cut
             # off with the HTTP wait. Normal/immediate completion detaches here
             # and cancels those observer tasks exactly once.
-            _unregister_mcp_cancel_scope(cancel_key, defer_if_running=True)
+            detached = _unregister_mcp_cancel_scope(cancel_key, defer_if_running=True)
+            if detached and cancellation_event is not None:
+                # Keep synchronous duplicate/reuse semantics for the client: the
+                # response is not considered complete until this incarnation's
+                # shared lease has been removed with its exact fencing token.
+                await _cleanup_mcp_invocation_scope(
+                    cancel_key,
+                    cancellation_event,
+                    delete_cancel_marker=cancellation_event.is_set(),
+                )
         else:
             if disconnect_task is not None:
                 disconnect_task.cancel()

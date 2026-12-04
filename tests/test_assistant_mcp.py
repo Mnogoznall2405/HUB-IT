@@ -1449,22 +1449,99 @@ def test_cancellation_tombstone_prevents_late_registration(mcp_runtime) -> None:
         assistant_mcp._MCP_CANCEL_COMPLETED.pop(key, None)
 
 
-def test_shared_cancellation_store_reaches_new_execution_event(mcp_runtime) -> None:
+def test_shared_cancellation_marker_is_scoped_to_execution_incarnation(mcp_runtime) -> None:
     grant = _grant(mcp_runtime)
     claims, _user = assistant_mcp._authenticate_grant_user(f"Bearer {grant}")
-    key = assistant_mcp._mcp_cancel_key(claims, "shared-cancel")
-    shared_key = assistant_mcp._mcp_cancel_shared_key(key)
-    import asyncio
-
-    asyncio.run(assistant_mcp._write_shared_cancellation(shared_key))
+    key, first_event = assistant_mcp._register_mcp_cancel_scope(claims, "shared-cancel")
+    first_incarnation = first_event._shared_key
     try:
-        _key, event = assistant_mcp._register_mcp_cancel_scope(claims, "shared-cancel")
-        assert event.is_set()
+        asyncio.run(assistant_mcp._write_shared_cancellation(first_incarnation))
+        assert first_event.is_set()
+        assistant_mcp._unregister_mcp_cancel_scope(key)
+
+        # A late replicated marker for the completed incarnation must not poison
+        # a later invocation that happens to reuse the same client-local id.
+        asyncio.run(assistant_mcp._write_shared_cancellation(first_incarnation))
+        _key, second_event = assistant_mcp._register_mcp_cancel_scope(claims, "shared-cancel")
+        try:
+            assert second_event._shared_key != first_incarnation
+            assert not second_event.is_set()
+        finally:
+            assistant_mcp._unregister_mcp_cancel_scope(key)
     finally:
         assistant_mcp._MCP_CANCEL_ACTIVE.pop(key, None)
         assistant_mcp._MCP_CANCEL_TOMBSTONES.pop(key, None)
         assistant_mcp._MCP_CANCEL_COMPLETED.pop(key, None)
-        asyncio.run(assistant_mcp._delete_shared_cancellation(shared_key))
+        asyncio.run(assistant_mcp._delete_shared_cancellation(first_incarnation))
+
+
+def test_invocation_lease_heartbeat_uses_fencing_token_and_lost_lease_cancels(mcp_runtime, monkeypatch) -> None:
+    from concurrent.futures import Future
+
+    grant = _grant(mcp_runtime)
+    claims, _user = assistant_mcp._authenticate_grant_user(f"Bearer {grant}")
+    key, event = assistant_mcp._register_mcp_cancel_scope(claims, "lease-heartbeat")
+    lease_key = assistant_mcp._mcp_cancel_shared_key(key)
+    future = Future()
+    calls = []
+    try:
+        assistant_mcp._bind_mcp_cancel_future(key, future)
+
+        def successful_refresh(namespace, item_key, expected, new_value, ttl):
+            calls.append((namespace, item_key, expected, new_value, ttl))
+            return True
+
+        monkeypatch.setattr(auth_runtime_store_service, "compare_and_update_text", successful_refresh)
+        assistant_mcp._refresh_invocation_leases()
+        assert calls == [(
+            assistant_mcp.MCP_INVOCATION_NAMESPACE,
+            lease_key,
+            event._shared_key,
+            event._shared_key,
+            assistant_mcp.MCP_INVOCATION_LEASE_TTL_SEC,
+        )]
+        assert not event.is_set_local()
+
+        monkeypatch.setattr(auth_runtime_store_service, "compare_and_update_text", lambda *args: False)
+        assistant_mcp._refresh_invocation_leases()
+        assert event.is_set_local(), "losing the execution lease must not leave silent duplicate ownership"
+        assert future.cancelled()
+    finally:
+        monkeypatch.undo()
+        future.cancel()
+        assistant_mcp._unregister_mcp_cancel_scope(key)
+        auth_runtime_store_service.compare_and_delete_text(
+            assistant_mcp.MCP_INVOCATION_NAMESPACE,
+            lease_key,
+            event._shared_key,
+        )
+        assistant_mcp._MCP_CANCEL_ACTIVE.pop(key, None)
+        assistant_mcp._MCP_CANCEL_TOMBSTONES.pop(key, None)
+        assistant_mcp._MCP_CANCEL_COMPLETED.pop(key, None)
+
+
+def test_distributed_invocation_lease_rejects_duplicate_even_without_local_scope(mcp_runtime) -> None:
+    grant = _grant(mcp_runtime)
+    claims, _user = assistant_mcp._authenticate_grant_user(f"Bearer {grant}")
+    key, event = assistant_mcp._register_mcp_cancel_scope(claims, "distributed-duplicate")
+    lease_key = assistant_mcp._mcp_cancel_shared_key(key)
+    try:
+        # Simulate the owner being another worker (or a local crash after lease
+        # acquisition): duplicate suppression must come from the shared lease,
+        # not only from this process' memory.
+        with assistant_mcp._MCP_CANCEL_LOCK:
+            assistant_mcp._MCP_CANCEL_ACTIVE.pop(key, None)
+        with pytest.raises(assistant_mcp._JsonRpcFailure, match="Duplicate concurrent JSON-RPC request id"):
+            assistant_mcp._register_mcp_cancel_scope(claims, "distributed-duplicate")
+    finally:
+        auth_runtime_store_service.compare_and_delete_text(
+            assistant_mcp.MCP_INVOCATION_NAMESPACE,
+            lease_key,
+            event._shared_key,
+        )
+        assistant_mcp._MCP_CANCEL_ACTIVE.pop(key, None)
+        assistant_mcp._MCP_CANCEL_TOMBSTONES.pop(key, None)
+        assistant_mcp._MCP_CANCEL_COMPLETED.pop(key, None)
 
 
 async def test_disconnect_watcher_sets_cooperative_cancellation_event() -> None:
