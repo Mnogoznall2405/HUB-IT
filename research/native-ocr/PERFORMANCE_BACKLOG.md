@@ -2514,3 +2514,30 @@ Definitive scaling evidence:
   dense-table cell-budget saturation; orient 234x270 + 4x0
 - sz10 composition cost visible: 7.2ppm reflects small-text rescue class density —
   the rescue cost is paid where quality requires it
+
+
+## 2026-12-04 (26) — clean stage-cost breakdown; embedded-extraction verdict: deprioritized
+
+Clean TIMING=1 measurement (sz10 pp1-8, kit-v22, machine idle):
+
+| stage | mean ms/page | share |
+|-------|-------------|-------|
+| detect-escalation | 2156 | 31.6% |
+| rec-infer (recognition inference) | 794 | 25.6% |
+| detect-base | 525 | 16.9% |
+| readpixels (PDF render) | 476 | 15.3% |
+| recognition overhead | 303 | 9.7% |
+| preprocessing/skew/other | <30 | <1% |
+
+Contended-vs-clean comparison differs <5% — earlier indicative numbers confirmed;
+16-core headroom made overlap cost small all along.
+
+### Verdicts
+- **embedded-scan extraction DEPRIORITIZED with evidence**: render is 15.3% gross,
+  but extraction still pays JPEG decode (~half of render cost) — net saving ceiling
+  4-7% and only for scan-class PDFs, against real complexity/correctness risk in
+  coordinate transforms, multi-image pages, JBIG2/non-JPEG encodings. Quality-neutral
+  (dpi200 resampling already validated optimal). Not worth it at this margin.
+- detection total ~49% (escalation 32 + base 17) is the structural cost center;
+  the escres experiment (in flight) directly tests its largest reducible component
+- preprocessing/postprocessing are noise-floor (<1% each) — closed as cost centers
