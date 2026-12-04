@@ -353,7 +353,7 @@ public sealed class LiteOcrEngine : IDisposable
         // text; vertical rotations invert the aspect distribution. known blind spot:
         // upside-down (180) text is geometrically identical to correct — separable
         // only by recognition. measurement-only diagnostic, no policy use yet.
-        bool decisionProbes = Environment.GetEnvironmentVariable("HUB_OCR_DECISIONPROBE") == "1";
+        bool decisionProbes = Environment.GetEnvironmentVariable("HUB_OCR_DECISIONPROBE") != "0";
         void RunProbe(RotateFlipType rot)
         {
             if (!loresp)

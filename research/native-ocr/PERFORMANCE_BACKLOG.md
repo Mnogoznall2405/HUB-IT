@@ -1850,3 +1850,18 @@ vertical winner cost ratio 0.72.
 
 Adoption gate running: ext-dp full 145-page regression vs ext-nogap reference —
 byte-identity of all non-probe-winning pages + cost. Pending completion next session.
+### 2026-12-04 — decision-probe ADOPTED default-on (kill switch HUB_OCR_DECISIONPROBE=0)
+
+Adoption gate PASSED at corpus scale: ext-dp full 145-page regression vs ext-nogap
+reference — **145/145 byte-identical, 0 orientation diffs**, cost ratio **0.969**.
+Savings concentrated on probe-heavy tail pages exactly as designed: 0120 0.59,
+0122 0.61, 0124 0.68, 0059 0.72, 0093 0.80, 0129 0.81 — the pages dominating the
+p95 tail are 19-41% cheaper. Apparent slowdowns on 6 pages (1.05-1.11) are within
+machine noise (non-probing control pages measured 1.05-1.08 in the same run).
+Default-flip verified: no-env binary byte-reproduces ext-dp (3/3 spot check incl.
+probe-heavy 0120/0059).
+
+Cumulative posture vs pre-probing baseline: orientation default-on bundle was 0.487x,
+u180 insurance 0.514x, decision-probes now ~0.50x of the original baseline with the
+full upside-down + rotation insurance active. Probe-pass escalation waste (measured
+37-42% of probing cost) eliminated.
