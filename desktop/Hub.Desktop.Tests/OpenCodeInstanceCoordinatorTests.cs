@@ -218,7 +218,7 @@ public sealed class OpenCodeInstanceCoordinatorTests
         {
             var message = await received.Reader.ReadAsync(timeout.Token);
             var type = message.GetProperty("type").GetString();
-            if (type == "opencode.webPermission")
+            if (type == "opencode.webPermissionSnapshot")
                 cards.Add(message);
             if (type == "opencode.responseEnd" && message.GetProperty("requestId").GetString() == "permission-list")
                 break;
@@ -226,8 +226,9 @@ public sealed class OpenCodeInstanceCoordinatorTests
         var card = Assert.Single(cards);
         Assert.Equal(InstanceA, card.GetProperty("instanceId").GetString());
         Assert.Equal(sessionId, card.GetProperty("sessionId").GetString());
-        Assert.Equal(permissionId, card.GetProperty("permissionRequestId").GetString());
-        Assert.Equal(target, card.GetProperty("target").GetString());
+        var item = Assert.Single(card.GetProperty("pending").EnumerateArray());
+        Assert.Equal(permissionId, item.GetProperty("permissionRequestId").GetString());
+        Assert.Equal(target, item.GetProperty("target").GetString());
 
         static object Request(string id, string sessionID, string action) =>
             new { id, sessionID, action, resources = new[] { target }, source = new { type = "tool" } };

@@ -229,13 +229,23 @@ describe('HUB Assistant host', () => {
     expect(screen.queryByRole('region', { name: 'Подтверждение веб-запроса' })).not.toBeInTheDocument();
     native(first);
     native(second);
-    expect(screen.getByText(first.target)).toBeInTheDocument();
+    expect(screen.getByText(first.target)).toHaveFocus();
     expect(screen.queryByText(second.target)).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Разрешить один раз' }));
     fireEvent.click(screen.getByRole('button', { name: 'Отклонить' }));
     expect(host.postMessage).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'opencode.permissionReply' }));
     native({ ...first, action: null, target: null });
+    expect(screen.getByText(second.target)).toHaveFocus();
+    native({
+      version: 1, type: 'opencode.webPermissionSnapshot', instanceId,
+      sessionId: 'ses_1123456789abcdefghijklmnop', pending: [],
+    });
     expect(screen.getByText(second.target)).toBeInTheDocument();
+    native({
+      version: 1, type: 'opencode.webPermissionSnapshot', instanceId, sessionId: second.sessionId, pending: [],
+    });
+    expect(screen.queryByText(second.target)).not.toBeInTheDocument();
+    expect(frame).toHaveFocus();
     authState.user = { id: 8, username: 'another-employee' };
     view.rerender(<MemoryRouter initialEntries={['/ai-agent']}><AiAgent /></MemoryRouter>);
     native(second);

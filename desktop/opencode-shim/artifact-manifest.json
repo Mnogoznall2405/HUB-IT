@@ -37,14 +37,14 @@
     {
       "path": "upstream-patches/v2.4.2/0004-stock-websearch-proxy.patch",
       "appliesTo": "packages/server/src/pipe-shim.ts;packages/core/src/plugin/websearch/exa.ts",
-      "sha256": "F7E04C7F64A9A17582601DC5ECA9E47D29B7206DD677B3E2DF638DE339D235A7",
-      "sizeBytes": 5139
+      "sha256": "33E572319297AF190B3525CAC9950161D99A5C9E9059717521B1184FF5B07041",
+      "sizeBytes": 5111
     },
     {
       "path": "upstream-patches/v2.4.2/0005-bind-web-permission-to-egress.patch",
       "appliesTo": "packages/core/src/tool/plugin/websearch.ts;packages/core/src/plugin/websearch/mcp.ts;packages/core/src/plugin/websearch/exa.ts;packages/core/src/tool/plugin/webfetch.ts",
-      "sha256": "72283C124C781F9A7BB31126006E28174DD20AE7C4BD21954DD26B1B2D79D170",
-      "sizeBytes": 8278
+      "sha256": "EDE1850FCEDDF3E7DF9474269BE76ECB229C5DFCFC1CD93B5E77DBF2586FBFC8",
+      "sizeBytes": 9772
     }
   ],
   "pty": {
@@ -83,8 +83,8 @@
     },
     {
       "path": "pipe-shim.js",
-      "sha256": "F844B229344E73FE72CF221B5E0AADC0972F2C5515839C059ECAC6C6A31AD0F3",
-      "sizeBytes": 19524750
+      "sha256": "B3C57D6DBE726E01A21EC6744B082663124F6882FC6634452CD0D4057BEFCAA7",
+      "sizeBytes": 19524778
     },
     {
       "path": "photon_rs_bg-bq08arze.wasm",

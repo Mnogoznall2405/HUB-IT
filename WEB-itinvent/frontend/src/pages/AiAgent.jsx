@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { Box, Button, Paper, Stack, Typography } from '@mui/material';
 import { useAuth } from '../contexts/AuthContext';
 import { apiClient } from '../api/http';
@@ -38,7 +38,7 @@ const postOpenCodeHostMessage = (message) => {
   }
 };
 
-function AiAgentShell({ presentation, children, permission }) {
+function AiAgentShell({ presentation, children, permission, onRetry }) {
   return (
     <Box
       component="main"
@@ -61,6 +61,7 @@ function AiAgentShell({ presentation, children, permission }) {
             flex: '0 0 auto',
             display: 'flex',
             alignItems: 'center',
+            flexWrap: 'wrap',
             gap: 1,
             px: 2,
             py: 0.75,
@@ -74,6 +75,7 @@ function AiAgentShell({ presentation, children, permission }) {
           <Typography component="span" sx={{ fontSize: 12, color: 'rgba(244,247,251,0.78)' }}>
             {presentation.description}
           </Typography>
+          {onRetry ? <Button color="inherit" onClick={onRetry}>Повторить подключение</Button> : null}
         </Box>
       ) : null}
       <Box sx={{ flex: 1, minHeight: 0, bgcolor: '#fafafa' }}>
@@ -114,11 +116,18 @@ const BRIDGE_FAILURE_DESCRIPTIONS = {
   'artifact-kit-mismatch': 'Комплект агента несовместим с этой сборкой HUB Desktop. Обновите установку целиком — частичное обновление не поддерживается.',
   'relay-unavailable': 'Встроенный runtime агента отсутствует или повреждён. Переустановите HUB Desktop или обратитесь к администратору.',
   'relay-start-failed': 'Не удалось запустить встроенный runtime агента. Перезапустите HUB Desktop или обратитесь к администратору.',
-  'handshake-timeout': 'Runtime агента не ответил вовремя. Перезапустите HUB Desktop и попробуйте снова.',
+  'handshake-timeout': 'Runtime агента не ответил вовремя. Повторите подключение.',
   'assistant-grant-failed': 'Не удалось получить грант доступа ассистента. Обновите страницу или войдите заново.',
   'assistant-grant-invalid': 'Грант доступа ассистента отклонён. Обновите страницу или войдите заново.',
   'bind-rejected': 'Привязка агента отклонена. Перезапустите HUB Desktop и попробуйте снова.',
 };
+const RETRYABLE_BRIDGE_FAILURES = new Set(['handshake-timeout', 'assistant-grant-failed', 'relay-start-failed']);
+
+const isWebPermissionId = (value) => typeof value === 'string' && /^per_[A-Za-z0-9]{26}$/.test(value);
+const isPendingWebPermission = (item) => isWebPermissionId(item?.permissionRequestId)
+  && ['websearch', 'webfetch'].includes(item.action)
+  && typeof item.target === 'string' && item.target.length > 0 && item.target.length <= 2048;
+const emptyPermissionState = () => ({ pending: [], reply: null, notice: '', overflow: false });
 
 const bridgeErrorPresentation = (bridgeStatus, tokenAvailable, statusDetail, hostAvailable) => {
   if (bridgeStatus === 'unavailable' && hostAvailable && typeof statusDetail === 'string' && statusDetail !== 'webview-unavailable') {
@@ -142,12 +151,16 @@ const bridgeErrorPresentation = (bridgeStatus, tokenAvailable, statusDetail, hos
 
 function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated }) {
   const iframeRef = useRef(null);
+  const approvalPanelRef = useRef(null);
+  const approvalTargetRef = useRef(null);
+  const approvalOwnedFocus = useRef(false);
+  const approvalId = useId();
   const frameLoadCountsRef = useRef(new Map());
   const hostAvailable = useMemo(() => isWebView2OpenCodeHostAvailable(), []);
   const [frameSession, setFrameSession] = useState(() => createFrameSession(1));
   const [bridgeStatus, setBridgeStatus] = useState(hostAvailable ? 'connecting' : 'unavailable');
   const [bridgeStatusDetail, setBridgeStatusDetail] = useState(null);
-  const [permissionState, setPermissionState] = useState({ pending: [], reply: null, notice: '' });
+  const [permissionState, setPermissionState] = useState(emptyPermissionState);
   const handleBridgeStatusChange = useCallback((value, detail) => {
     setBridgeStatus(value);
     setBridgeStatusDetail(typeof detail === 'string' ? detail : null);
@@ -157,7 +170,7 @@ function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated }) {
     frameLoadCountsRef.current.clear();
     setBridgeStatus(hostAvailable ? 'connecting' : 'unavailable');
     setBridgeStatusDetail(null);
-    setPermissionState({ pending: [], reply: null, notice: '' });
+    setPermissionState(emptyPermissionState());
     setFrameSession((current) => createFrameSession(current.instance + 1));
   }, [hostAvailable]);
 
@@ -190,21 +203,39 @@ function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated }) {
     if (typeof webview?.addEventListener === 'function') {
       const hostListener = (event) => {
         const data = event?.data;
-        if (data?.version === 1 && data.type === 'opencode.webPermission' && data.instanceId === frameSession.token
-          && /^ses_[A-Za-z0-9]{26}$/.test(data.sessionId)) {
-          const validId = /^per_[A-Za-z0-9]{26}$/.test(data.permissionRequestId);
-          const isPending = validId && ['websearch', 'webfetch'].includes(data.action)
-            && typeof data.target === 'string' && data.target.length > 0 && data.target.length <= 2048;
-          setPermissionState((current) => {
-            if (isPending) {
-              if (current.pending.some((item) => item.permissionRequestId === data.permissionRequestId) || current.pending.length >= 32) return current;
-              return { ...current, pending: [...current.pending, data] };
-            }
-            const pending = current.pending.filter((item) => item.sessionId !== data.sessionId
-              || (validId && item.permissionRequestId !== data.permissionRequestId));
-            return pending.length === current.pending.length ? current : { ...current, pending };
-          });
-        } else if (data?.version === 1 && (data.type === 'opencode.responseStart' || data.type === 'opencode.error')) {
+        if (data?.version === 1 && data.instanceId === frameSession.token
+          && typeof data.sessionId === 'string' && /^ses_[A-Za-z0-9]{26}$/.test(data.sessionId)) {
+          if (data.type === 'opencode.webPermissionSnapshot' && Array.isArray(data.pending)
+            && data.pending.length <= 32 && data.pending.every(isPendingWebPermission)) {
+            const incoming = new Map(data.pending.map((item) => [
+              item.permissionRequestId, { ...item, sessionId: data.sessionId, instanceId: data.instanceId },
+            ]));
+            setPermissionState((current) => {
+              const pending = current.pending.flatMap((item) => {
+                if (item.sessionId !== data.sessionId) return [item];
+                const updated = incoming.get(item.permissionRequestId);
+                return updated ? [updated] : [];
+              });
+              const present = new Set(pending.map((item) => item.permissionRequestId));
+              pending.push(...[...incoming.values()].filter((item) => !present.has(item.permissionRequestId)));
+              return { ...current, pending: pending.slice(0, 32), overflow: data.overflow === true || pending.length > 32 };
+            });
+          } else if (data.type === 'opencode.webPermission') {
+            const validId = isWebPermissionId(data.permissionRequestId);
+            const isPending = isPendingWebPermission(data);
+            setPermissionState((current) => {
+              if (isPending) {
+                if (current.pending.some((item) => item.permissionRequestId === data.permissionRequestId)) return current;
+                if (current.pending.length >= 32) return { ...current, overflow: true };
+                return { ...current, pending: [...current.pending, data] };
+              }
+              const pending = current.pending.filter((item) => item.sessionId !== data.sessionId
+                || (validId && item.permissionRequestId !== data.permissionRequestId));
+              return pending.length === current.pending.length ? current : { ...current, pending };
+            });
+          }
+        }
+        if (data?.version === 1 && (data.type === 'opencode.responseStart' || data.type === 'opencode.error')) {
           setPermissionState((current) => {
             if (!current.reply || current.reply.requestId !== data.requestId) return current;
             if (data.status !== 204 && data.status !== 404)
@@ -212,7 +243,8 @@ function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated }) {
             return {
               pending: current.pending.filter((item) => item.permissionRequestId !== current.reply.permissionRequestId),
               reply: null,
-              notice: data.status === 404 ? 'Веб-запрос больше не ожидает решения.' : '',
+              notice: data.status === 404 ? 'Веб-запрос больше не ожидает решения.'
+                : current.reply.decision === 'once' ? 'Веб-запрос разрешён. Результат появится в диалоге.' : '',
             };
           });
         }
@@ -263,7 +295,18 @@ function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated }) {
 
   const effectiveBridgeStatus = hostAvailable ? bridgeStatus : 'unavailable';
   const presentation = bridgeErrorPresentation(effectiveBridgeStatus, Boolean(frameSession.token), bridgeStatusDetail, hostAvailable);
-  const pending = permissionState.pending[0];
+  const pending = effectiveBridgeStatus === 'ready' ? permissionState.pending[0] : null;
+  const pendingId = pending?.permissionRequestId;
+  useEffect(() => {
+    const active = document.activeElement;
+    if (pendingId && (active === document.body || active === iframeRef.current || approvalPanelRef.current?.contains(active))) {
+      approvalOwnedFocus.current = true;
+      approvalTargetRef.current?.focus();
+    } else if (!pendingId && approvalOwnedFocus.current) {
+      approvalOwnedFocus.current = false;
+      if (active === document.body) iframeRef.current?.focus();
+    }
+  }, [pendingId]);
   const response = permissionState.reply?.permissionRequestId === pending?.permissionRequestId ? permissionState.reply : null;
   const decide = (event, decision) => {
     // The button is in the trusted top-level HUB document, not in the OpenCode frame.
@@ -276,17 +319,17 @@ function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated }) {
       sessionId, permissionRequestId, action, target, decision,
     });
     setPermissionState((current) => ({
-      ...current, reply: { requestId, permissionRequestId, failed: !sent }, notice: '',
+      ...current, reply: { requestId, permissionRequestId, decision, failed: !sent }, notice: '',
     }));
   };
 
-  const permission = pending && effectiveBridgeStatus === 'ready' ? (
-    <Paper key={pending.permissionRequestId} component="section" aria-label="Подтверждение веб-запроса" elevation={0}
+  const permission = pending ? (
+    <Paper ref={approvalPanelRef} component="section" aria-label="Подтверждение веб-запроса" elevation={0}
       sx={{ flexShrink: 0, minWidth: 0, borderTop: 1, borderColor: 'divider', px: 2, py: 1.5 }}>
-      <Typography variant="subtitle2" aria-live="polite">
+      <Typography id={approvalId} variant="subtitle2">
         {pending.action === 'websearch' ? 'Поисковый запрос для Exa' : 'Адрес веб-страницы'}
       </Typography>
-      <Box component="pre" dir="ltr" tabIndex={0} sx={{
+      <Box ref={approvalTargetRef} aria-describedby={approvalId} component="pre" dir="ltr" tabIndex={0} sx={{
         m: 0, mt: 0.5, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', maxHeight: '20vh', overflow: 'auto',
       }}>{pending.target}</Box>
       <Stack direction="row" spacing={1} useFlexGap flexWrap="wrap" justifyContent="flex-end" sx={{ mt: 1 }}>
@@ -295,18 +338,28 @@ function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated }) {
           Разрешить один раз
         </Button>
       </Stack>
-      <Typography component="div" variant="caption" role="status">
-        {response?.failed ? 'Не удалось отправить решение. Повторите попытку или прервите задание.' : permissionState.notice}
-      </Typography>
     </Paper>
-  ) : permissionState.notice && effectiveBridgeStatus === 'ready' ? (
-    <Typography role="status" sx={{ px: 2, py: 0.75, bgcolor: 'background.paper', color: 'text.primary' }} variant="caption">
-      {permissionState.notice}
-    </Typography>
   ) : null;
+  const status = effectiveBridgeStatus === 'ready' ? (
+    response?.failed ? 'Не удалось отправить решение. Повторите попытку или прервите задание.'
+      : permissionState.notice || (permissionState.overflow ? 'Есть другие запросы. Для обновления откройте диалог заново.'
+        : permissionState.pending.length > 1 ? `Ожидают подтверждения: ${permissionState.pending.length}` : '')
+  ) : '';
 
   return (
-    <AiAgentShell presentation={presentation} permission={permission}>
+    <AiAgentShell
+      presentation={presentation}
+      onRetry={presentation && RETRYABLE_BRIDGE_FAILURES.has(bridgeStatusDetail) ? reloadFrame : undefined}
+      permission={(
+        <>
+          {permission}
+          <Typography component="div" role="status" variant="caption"
+            sx={{ px: 2, py: status ? 0.75 : 0, bgcolor: 'background.paper', color: 'text.primary' }}>
+            {status}
+          </Typography>
+        </>
+      )}
+    >
       {frameSrc ? (
         <iframe
           key={frameSession.instance}

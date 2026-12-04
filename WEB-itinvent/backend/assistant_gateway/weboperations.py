@@ -206,7 +206,7 @@ def authorize_operation(**kwargs) -> AuthorizedWebOperation:
         raise
 
 
-def complete_operation(
+def _complete_operation_once(
     operation_id: str,
     *,
     outcome: str,
@@ -258,8 +258,20 @@ def complete_operation(
             )
             return bool(result.rowcount)
     except SQLAlchemyError as exc:
+        if is_transient_lock_error(exc):
+            raise
         logger.warning("assistant web outcome write failed operation_id=%s: %s", operation_id, type(exc).__name__)
         raise WebOperationsUnavailable("assistant web operation store unavailable") from exc
+
+
+def complete_operation(operation_id: str, **kwargs) -> bool:
+    """Record a terminal outcome, retrying only transient lock contention."""
+    try:
+        return run_with_transient_lock_retry(lambda: _complete_operation_once(operation_id, **kwargs))
+    except Exception as exc:
+        if is_transient_lock_error(exc):
+            raise WebOperationsUnavailable("assistant web operation store is locked") from exc
+        raise
 
 
 def get_operation_evidence(

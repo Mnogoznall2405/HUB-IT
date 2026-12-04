@@ -1,6 +1,13 @@
 diff --git a/packages/core/src/tool/plugin/websearch.ts b/packages/core/src/tool/plugin/websearch.ts
 --- a/packages/core/src/tool/plugin/websearch.ts
 +++ b/packages/core/src/tool/plugin/websearch.ts
+@@ -16,4 +16,6 @@
+ const httpErrors = new Map([
++  [402, "HUB web search budget exhausted"],
+   [429, "Web search rate limited (HTTP 429)"],
+   [401, "Web search authentication failed (HTTP 401)"],
++  [503, "HUB web search unavailable"],
+ ])
 @@ -53,10 +53,12 @@
            output: Output,
            execute: (input, context) =>
@@ -56,21 +63,57 @@ diff --git a/packages/core/src/plugin/websearch/mcp.ts b/packages/core/src/plugi
 diff --git a/packages/core/src/plugin/websearch/exa.ts b/packages/core/src/plugin/websearch/exa.ts
 --- a/packages/core/src/plugin/websearch/exa.ts
 +++ b/packages/core/src/plugin/websearch/exa.ts
-@@ -35,12 +35,14 @@
-         Effect.gen(function* () {
-           const url = new URL(endpoint)
-           if (credential?.type === "key") url.searchParams.set("exaApiKey", credential.key)
-+          const approval = yield* WebSearchMcp.HubApproval
-           const result = yield* WebSearchMcp.call(
-             http,
-             url.toString(),
-             "web_search_exa",
-             { input: McpInput, output: McpOutput },
-             { query: input.query, numResults: 8 },
-+            approval && process.env.HUB_EXA_MCP_ENDPOINT ? { "x-hub-web-permission": approval } : {},
-           )
-           const content = result?.content.find((item) => item.text)
-           return content ? parseResults(content.text) : []
+@@ -4,6 +4,5 @@
+ import { Effect, Schema, Scope } from "effect"
+ import { HttpClient } from "effect/http"
+ import { WebSearchMcp } from "./mcp.js"
+-import { WebSearchProvider } from "./provider.js"
+
+ export const endpoint = process.env.HUB_EXA_MCP_ENDPOINT
+@@ -26,22 +25,25 @@
+   id: "opencode.websearch.exa",
+   effect: Effect.fn("WebSearchExa.Plugin")(function* (ctx) {
+     const http = yield* HttpClient.HttpClient
+-    yield* WebSearchProvider.register(ctx, {
+-      id: "exa",
+-      name: "Exa",
+-      env: "EXA_API_KEY",
+-      execute: (input, credential) =>
+-        Effect.gen(function* () {
+-          const url = new URL(endpoint)
+-          if (credential?.type === "key") url.searchParams.set("exaApiKey", credential.key)
+-          const result = yield* WebSearchMcp.call(
+-            http,
+-            url.toString(),
+-            "web_search_exa",
+-            { input: McpInput, output: McpOutput },
+-            { query: input.query, numResults: 8 },
+-          )
+-          const content = result?.content.find((item) => item.text)
+-          return content ? parseResults(content.text) : []
+-        }),
++    if (!endpoint) return
++    yield* ctx.websearch.transform((editor) => {
++      editor.add({
++        id: "exa",
++        name: "Exa (HUB)",
++        execute: (input) =>
++          Effect.gen(function* () {
++            const approval = yield* WebSearchMcp.HubApproval
++            if (!approval) return yield* Effect.fail(new Error("HUB web search approval is required"))
++            const result = yield* WebSearchMcp.call(
++              http,
++              endpoint,
++              "web_search_exa",
++              { input: McpInput, output: McpOutput },
++              { query: input.query, numResults: 8 },
++              { "x-hub-web-permission": approval },
++            )
++            const content = result?.content.find((item) => item.text)
++            return content ? parseResults(content.text) : []
++          }),
++      })
+     })
 diff --git a/packages/core/src/tool/plugin/webfetch.ts b/packages/core/src/tool/plugin/webfetch.ts
 --- a/packages/core/src/tool/plugin/webfetch.ts
 +++ b/packages/core/src/tool/plugin/webfetch.ts

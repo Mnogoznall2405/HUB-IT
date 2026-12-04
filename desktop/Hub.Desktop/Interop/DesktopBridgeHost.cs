@@ -944,6 +944,7 @@ internal sealed class OpenCodeInstanceCoordinator : IDisposable
     private readonly object _sync = new();
     private readonly CancellationTokenSource _disposeCancellation = new();
     private readonly Dictionary<OpenCodeRequestKey, ActiveOpenCodeRequest> _requests = new();
+    private readonly Dictionary<string, OpenCodeRequestKey> _webPermissionSnapshots = new(StringComparer.Ordinal);
     private Task _tail = Task.CompletedTask;
     private string? _activeInstanceId;
     private OpenCodeUserBinding? _activeBinding;
@@ -1494,8 +1495,17 @@ internal sealed class OpenCodeInstanceCoordinator : IDisposable
         OpenCodeValidatedApiRequest validated,
         OpenCodeApiStream stream)
     {
+        string? permissionSession = null;
         try
         {
+            if (validated.Request.Method == "GET" && OpenCodeApiPolicy.IsPermissionListPath(validated.Request.Path, out permissionSession))
+            {
+                lock (_sync)
+                {
+                    if (IsRequestCurrent(key))
+                        _webPermissionSnapshots[permissionSession!] = key;
+                }
+            }
             var responseStart = await stream.ResponseStart.ConfigureAwait(false);
             if (!IsRequestCurrent(key))
             {
@@ -1510,9 +1520,7 @@ internal sealed class OpenCodeInstanceCoordinator : IDisposable
             {
                 const int maxPermissionSnapshotBytes = 128 * 1024;
                 var isEventStream = validated.Request is { Method: "GET", Path: "/api/event" };
-                string? permissionSession = null;
-                using var permissions = responseStart.Status == 200 && validated.Request.Method == "GET"
-                    && OpenCodeApiPolicy.IsPermissionListPath(validated.Request.Path, out permissionSession) ? new MemoryStream() : null;
+                using var permissions = responseStart.Status == 200 && permissionSession is not null ? new MemoryStream() : null;
                 PostMessageForRequest(key, DesktopBridgeProtocol.CreateOpenCodeResponseStartMessage(
                     key.RequestId,
                     responseStart.Status,
@@ -1570,6 +1578,9 @@ internal sealed class OpenCodeInstanceCoordinator : IDisposable
         {
             lock (_sync)
             {
+                if (permissionSession is not null && _webPermissionSnapshots.TryGetValue(permissionSession, out var snapshot)
+                    && snapshot == key)
+                    _webPermissionSnapshots.Remove(permissionSession);
                 if (_requests.TryGetValue(key, out var current) && ReferenceEquals(current.Stream, stream))
                 {
                     _requests.Remove(key);
@@ -1611,7 +1622,13 @@ internal sealed class OpenCodeInstanceCoordinator : IDisposable
             if (pending is null && !OpenCodeApiPolicy.IsPermissionRequestId(resolved) && !terminal)
                 return;
 
-            PostWebPermission(key, sessionId!, pending?.RequestId ?? resolved, pending);
+            lock (_sync)
+            {
+                if (!IsRequestCurrent(key))
+                    return;
+                _webPermissionSnapshots.Remove(sessionId!);
+                PostWebPermission(key, sessionId!, pending?.RequestId ?? resolved, pending);
+            }
         }
         catch (JsonException)
         {
@@ -1627,10 +1644,25 @@ internal sealed class OpenCodeInstanceCoordinator : IDisposable
             if (json.RootElement.ValueKind != JsonValueKind.Object
                 || !json.RootElement.TryGetProperty("data", out var data) || data.ValueKind != JsonValueKind.Array)
                 return;
-            foreach (var item in data.EnumerateArray().Take(32))
+            var pending = data.EnumerateArray().Select(OpenCodeWebPermission.Read)
+                .Where(item => item is not null && item.SessionId == sessionId)
+                .Take(33).Select(item => new { permissionRequestId = item!.RequestId, action = item.Action, target = item.Target })
+                .ToArray();
+            lock (_sync)
             {
-                if (OpenCodeWebPermission.Read(item) is { } pending && pending.SessionId == sessionId)
-                    PostWebPermission(key, sessionId, pending.RequestId, pending);
+                // The list may have been read before a newer SSE event or before a concurrent list.
+                if (!_webPermissionSnapshots.TryGetValue(sessionId, out var current) || current != key || !IsRequestCurrent(key))
+                    return;
+                _webPermissionSnapshots.Remove(sessionId);
+                PostMessageForRequest(key, JsonSerializer.Serialize(new
+                {
+                    version = 1,
+                    type = "opencode.webPermissionSnapshot",
+                    instanceId = key.InstanceId,
+                    sessionId,
+                    pending = pending.Take(32),
+                    overflow = pending.Length > 32,
+                }));
             }
         }
         catch (JsonException)
