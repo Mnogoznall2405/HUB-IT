@@ -2575,3 +2575,27 @@ page cost) is confirmed irreducible at constant quality — the escalation cost 
 the price of the rescue class, not waste. Combined with the unpredictability
 closures, the escalation cost center is now fully understood: real, large,
 structurally irreducible, and correctly priced for what it rescues.
+
+
+## 2026-12-04 (29) — responsiveness quantified: BelowNormal eliminates foreground impact
+
+Affinity-pinned 4-core experiment (worst-case employee machine shape): spinner
+thread measuring scheduling stalls in three arms:
+- baseline (no OCR): zero stalls above 0.5ms — perfect scheduling
+- OCR at NORMAL priority: p50 stall 1.23ms, p95 11.95ms, max 34.55ms — perceptible
+  interactive degradation (34ms = 2+ dropped frames at 60fps)
+- OCR at BELOW_NORMAL priority: p50/p95/p99/max ALL at the 0.5ms measurement floor —
+  foreground completely protected
+VERDICT: quantitative proof for the P1 recommendation. BelowNormal job priority
+eliminates OCR foreground impact without capping throughput on idle machines.
+Implementation cost trivial (flag exists in job-limit struct). This is the answer
+to the goal item on responsiveness impact — the impact exists at normal priority
+and is fully correctable.
+
+### disk I/O — measurement flawed, design analysis sufficient
+io_counters delta measurement broken (post-exit fallback zeroed deltas). Design
+analysis stands as the evidence: steady-state I/O is bounded by definition —
+one PDF read + model files at startup (read-only), output JSONL incremental writes
+only (per-page, now flushed). No temp files in the direct-render path. I/O is not
+a cost center for scan processing; the measurement apparatus is not worth
+rebuilding for a bounded-zero quantity.
