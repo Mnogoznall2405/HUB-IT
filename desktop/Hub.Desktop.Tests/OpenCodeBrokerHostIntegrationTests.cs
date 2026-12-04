@@ -135,9 +135,9 @@ public sealed class OpenCodeBrokerHostIntegrationTests
         var imageId = Guid.NewGuid().ToString("N");
         var imageBytes = CreateDeterministicPng(width: 768, height: 768);
         Assert.True(imageBytes.Length > 1024 * 1024, "The pinned vision transport fixture must exceed the former 1 MiB egress ceiling.");
-        for (var offset = 0; offset < imageBytes.Length; offset += 48 * 1024)
+        for (var offset = 0; offset < imageBytes.Length; offset += 64 * 1024)
         {
-            var length = Math.Min(48 * 1024, imageBytes.Length - offset);
+            var length = Math.Min(64 * 1024, imageBytes.Length - offset);
             var last = offset + length == imageBytes.Length;
             await using var imageChunk = StartValidatedRequest(
                 host,

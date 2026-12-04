@@ -51,7 +51,7 @@ index 0000000000..ada2accf2e
 +      const last = url.searchParams.get("last")
 +      if (!/^[a-f0-9]{32}$/.test(id) || (!officePackages.has(ext) && !pdfExtensions.has(ext) && !imageExtensions.has(ext) && !textExtensions.has(ext)) || (last !== "0" && last !== "1"))
 +        return failure(400)
-+      if (!input.body?.length || input.body.length > 48 * 1024) return failure(400)
++      if (!input.body?.length || input.body.length > 64 * 1024) return failure(400)
 +      const filename = `${id}.${ext}`
 +      const now = Date.now()
 +      for (const [key, value] of uploads) if (now - value.touched >= expiryMs) uploads.delete(key)

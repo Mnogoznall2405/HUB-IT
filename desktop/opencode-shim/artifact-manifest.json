@@ -31,7 +31,7 @@
     {
       "path": "upstream-patches/v2.4.2/0003-hub-document-transfer.patch",
       "appliesTo": "packages/server/src/pipe-shim.ts",
-      "sha256": "52896C57B0EA6CE371D01B0C10FC5F5F7FEA1CDF09391CE764323CBB4F14F979",
+      "sha256": "42BD385D8BB2FA96DCEB062B94F8D727461A32864E5FBB7B8CFDF08360E00060",
       "sizeBytes": 6656
     },
     {
@@ -83,7 +83,7 @@
     },
     {
       "path": "pipe-shim.js",
-      "sha256": "0B5A3BF693900C84EC062B2F5C8021DA5FB244CFDCFC1F846401BBE726BC98A4",
+      "sha256": "F73061C909EEA02B0D07461F568F3043F012909FE33559E9066BD325EBDA222E",
       "sizeBytes": 19525220
     },
     {
@@ -103,8 +103,8 @@
     },
     {
       "path": "agent-tools/Hub.AgentTools.exe",
-      "sha256": "27CA3FCA0C9606E0F8504314AE86EF95A32AE70BD790539CB6F80133F20AD4DE",
-      "sizeBytes": 41043056
+      "sha256": "FAC8FD52271596459E9E10D7573BFD7D1FA810F786992D2E007004480447C4F3",
+      "sizeBytes": 41043053
     },
     {
       "path": "agent-tools/rg.exe",

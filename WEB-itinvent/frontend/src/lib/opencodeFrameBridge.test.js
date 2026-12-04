@@ -449,7 +449,7 @@ describe('opencode frame bridge controller', () => {
     expect(controller.activeRequestCount()).toBe(0);
   });
 
-  it('enforces the native 48 KiB apiRequest body limit with an explicit 413 and no host relay', () => {
+  it('enforces the native apiRequest body limit with an explicit 413 and no host relay', () => {
     const { controller, frameWindow, postToHost } = createHarness();
     startReadyBridge({ controller, frameWindow });
 
@@ -485,6 +485,40 @@ describe('opencode frame bridge controller', () => {
     }
 
     expect(hostMessages(postToHost, 'opencode.apiRequest')).toHaveLength(2);
+  });
+
+  it('uses a separate bounded quota for upload chunks without consuming interactive requests', () => {
+    const { controller, frameWindow, postToHost } = createHarness({
+      maxRequestsPerMinute: 1,
+      maxUploadChunkRequestsPerMinute: 3,
+    });
+    startReadyBridge({ controller, frameWindow });
+    const uploadRequest = (index) => {
+      const id = index.toString(16).padStart(32, '0');
+      const path = `/api/hub-documents/upload?id=${id}&ext=png&last=0`;
+      return requestMessage({
+        requestId: `req_${index.toString(16).padStart(32, '0')}`,
+        path,
+        url: `https://hub-opencode.local${path}`,
+      });
+    };
+
+    for (const index of [1, 2, 3, 4]) {
+      controller.handleFrameMessage({ source: frameWindow, data: uploadRequest(index) });
+    }
+    expect(hostMessages(postToHost, 'opencode.apiRequest')).toHaveLength(3);
+
+    controller.handleFrameMessage({
+      source: frameWindow,
+      data: requestMessage({ requestId: `req_${'f'.repeat(32)}` }),
+    });
+    expect(hostMessages(postToHost, 'opencode.apiRequest')).toHaveLength(4);
+
+    controller.handleFrameMessage({
+      source: frameWindow,
+      data: requestMessage({ requestId: `req_${'e'.repeat(32)}` }),
+    });
+    expect(hostMessages(postToHost, 'opencode.apiRequest')).toHaveLength(4);
   });
 
   it('times out native binds, revokes the abandoned lifecycle once and ignores a late result', () => {

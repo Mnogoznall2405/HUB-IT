@@ -34,6 +34,18 @@ public sealed class OpenCodeUploadProvenanceTrackerTests
     }
 
     [Fact]
+    public void BrokeredUploadChunksUseThe64KiBBoundedTransportBudget()
+    {
+        var tracker = new OpenCodeUploadProvenanceTracker();
+        Track(tracker, "0123456789abcdef0123456789abcdef", new byte[64 * 1024], last: false);
+        Assert.Throws<ArgumentException>(() => Track(
+            tracker,
+            "fedcba9876543210fedcba9876543210",
+            new byte[64 * 1024 + 1],
+            last: false));
+    }
+
+    [Fact]
     public void PromptFileWithoutCompletedBrokeredUploadIsRejected()
     {
         using var workspace = new TemporaryWorkspace();

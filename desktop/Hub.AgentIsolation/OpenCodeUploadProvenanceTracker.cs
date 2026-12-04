@@ -12,7 +12,7 @@ namespace Hub.AgentIsolation;
 /// </summary>
 internal sealed class OpenCodeUploadProvenanceTracker
 {
-    private const int MaxChunkBytes = 48 * 1024;
+    private const int MaxChunkBytes = 64 * 1024;
     private const long MaxUploadBytes = 8L * 1024 * 1024;
     private const long MaxTotalUploadBytes = 64L * 1024 * 1024;
     private const int MaxActiveUploads = 4;
@@ -46,7 +46,7 @@ internal sealed class OpenCodeUploadProvenanceTracker
         var body = request.Body;
         if (body is null || body.Length is 0 || body.Length > MaxChunkBytes)
         {
-            throw new ArgumentException("A brokered upload chunk must contain between 1 byte and 48 KiB.", nameof(request));
+            throw new ArgumentException("A brokered upload chunk must contain between 1 byte and 64 KiB.", nameof(request));
         }
 
         var filename = id + "." + ext;

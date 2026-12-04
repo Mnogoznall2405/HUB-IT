@@ -154,7 +154,7 @@ public static class DesktopBridgeProtocol
     public const int CurrentVersion = 1;
     public const int MaximumInboundMessageLength = 4096;
     public const int MaximumOpenCodeInboundMessageLength = 96 * 1024;
-    public const int MaximumOpenCodeApiBodyBytes = 48 * 1024;
+    public const int MaximumOpenCodeApiBodyBytes = 64 * 1024;
     public const int MaximumOpenCodeResponseChunkBytes = 16 * 1024;
     public const int MaximumSystemLifecycleMessageLength = 512;
     public const int MaximumNotificationIdLength = 128;

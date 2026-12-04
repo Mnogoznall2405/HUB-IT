@@ -321,7 +321,8 @@ public static class OpenCodeApiPolicy
             return false;
         }
 
-        if (body is not null && body.Length > 48 * 1024)
+        var bodyLimit = pathOnly == "/api/hub-documents/upload" ? 64 * 1024 : 48 * 1024;
+        if (body is not null && body.Length > bodyLimit)
         {
             rejection = new OpenCodeApiPolicyRejection("body-too-large", "The API request body exceeds the broker limit.");
             return false;

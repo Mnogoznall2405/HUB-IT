@@ -55,7 +55,7 @@
                     {
                         "path":  "upstream-patches/v2.4.2/0008-broker-document-uploads.patch",
                         "appliesTo":  "packages/app/src/composer/attachments/destination.ts",
-                        "sha256":  "42767ED89ADEBCBB7B62006B21F879CBE27F3A9840CF8C715BD8C43A3E255608",
+                        "sha256":  "B6073D54E5F4705F7521587A4AF19CC35EAF8FB38938A995C56B5F7C18AB5238",
                         "sizeBytes":  3340
                     },
                     {

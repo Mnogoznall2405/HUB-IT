@@ -35,8 +35,8 @@ index efd9408295..9ebba99298 100644
 +        const bridge = platform.fetch
 +        if (!bridge) throw new Error("HUB Desktop is unavailable.")
 +        const id = uuid().replaceAll("-", "")
-+        for (let offset = 0; offset < file.size; offset += 48 * 1024) {
-+          const end = Math.min(offset + 48 * 1024, file.size)
++        for (let offset = 0; offset < file.size; offset += 64 * 1024) {
++          const end = Math.min(offset + 64 * 1024, file.size)
 +          const last = end === file.size
 +          const url = new URL(`/api/hub-documents/upload?id=${id}&ext=${ext}&last=${Number(last)}`, sdk.http.url)
 +          const response = await bridge(url, { method: "POST", body: await file.slice(offset, end).arrayBuffer(), signal })

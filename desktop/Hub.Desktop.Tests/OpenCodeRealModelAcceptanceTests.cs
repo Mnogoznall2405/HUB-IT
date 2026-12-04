@@ -229,9 +229,9 @@ public sealed class OpenCodeRealModelAcceptanceTests
             imageId = Guid.NewGuid().ToString("N");
         }
 
-        for (var offset = 0; offset < fixture.Png.Length; offset += 48 * 1024)
+        for (var offset = 0; offset < fixture.Png.Length; offset += 64 * 1024)
         {
-            var length = Math.Min(48 * 1024, fixture.Png.Length - offset);
+            var length = Math.Min(64 * 1024, fixture.Png.Length - offset);
             var last = offset + length == fixture.Png.Length;
             await using var chunk = StartValidatedRequest(
                 host,
