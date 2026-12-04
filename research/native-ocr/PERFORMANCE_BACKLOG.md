@@ -2341,3 +2341,32 @@ Hybrid row-level redesign economics measured: narrow tables legitimately consist
 enough recognition (36-64% skip at best, implementation-heavy). Combined with the
 six refuted prediction classes, the line is comprehensively closed: waste is real
 (50% of densest-page cost) but structurally irreducible at constant quality.
+
+
+## 2026-12-04 (19) — P4 mergeability blocker PR #118 analyzed: trivial semantic conflict
+
+### Merge state
+PR #118 (22b132fd8) is 309 commits ahead of main, merge-base 3e9c38750. Trial merge
+into origin/main: exactly ONE conflicted file —
+desktop/Hub.Desktop/WebView/DesktopWebViewEnvironmentProvider.cs.
+
+### Conflict substance
+Both sides independently implemented the SAME feature — opt-in CDP remote-debugging
+port for WebView2 diagnostics — in the same method:
+- main side: CreateEnvironmentOptions(), env HUB_DESKTOP_WEBVIEW_CDP_PORT, gated by
+  PERF_BENCH conditional compilation (test builds only)
+- pr118 side: CreateDevelopmentOptions(), env HUB_DESKTOP_WEBVIEW2_CDP_PORT, runtime
+  opt-in with warning log, no compile-time gate
+Resolution is mechanical: pick one implementation (the pr118 runtime variant is
+strictly more functional and subsumes the use case) and discard the other. No design
+decision required beyond env-var naming preference. NOT a substantive blocker.
+
+### Real integration surface (non-conflicting but load-bearing)
+The research branch is now far ahead of the merge inside PR #118: adaptive-DPI,
+fragment-trigger rotation rescue, probe dedupe, sparse-gate, outbudget knob and the
+full negative-results base are all in research/native-ocr-windows but NOT in the
+PR #118 merge head. Integration requires re-merging the research branch into the
+integration branch (or vice versa) — no conflicts expected in research files (the
+research tree is disjoint), but the integration owner should re-verify worker
+contract surfaces (output fields added: baseRects/hiRects diag, escOutcome extended
+diag strings, table extraction behavior on rescued pages).
