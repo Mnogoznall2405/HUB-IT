@@ -722,7 +722,33 @@ produced the differences; rotating into a fresh BytePool.Rent(srcW*srcH) made al
 4 diverging pages byte-identical to baseline. Fix cost: one n-byte rent per rotated
 sauvola-gated page. Negative-result note: do NOT reintroduce rotation-destination
 buffer reuse for the 1ch path without a traced mechanistic explanation of which
-consumer reads stale bytes. Tests 196/196. Final 145-page validation pending.
+consumer reads stale bytes. Tests 196/196. FINAL VALIDATION: 145/145 pages byte-identical to pre-1ch baseline (kit-lowcopy2) — P2 single-channel sauvola fully validated end-to-end.
+
+## P6 alternating64 longrun + peak profiling (kit-1ch, 64 pages alternating 17.4Mpx/1Mpx)
+
+Stability: all 64/64 pages processed, rc 0, peak RSS 690MB, per-quarter peaks
+630MB -> 637MB — NO retention growth across mixed-size churn (no leak class).
+Recognition-total gc/priv per-page series flat-to-declining across the run —
+equilibrium, not accumulation.
+
+Peak composition (stage-mem probe, 524 samples): peak priv 413MB at
+detect-escalation (ws 460, gc 275). readpixels stage already at maxPriv 408 —
+memory is high BEFORE detection: the render-extraction instant co-lives PDFium
+bitmap (4n) + SKBitmap (4n) + compacted BGR copy (3n) ~= 11n simultaneous bytes
+(191MB for 17.4Mpx) — this is the dominant transient and the quantified
+motivation for P1 direct-render (potential -8n per page). gc 275 vs priv 413 at
+peak: ~140MB native/uncollected-lag component. Stage-boundary sampling misses
+intra-stage transients (continuous RSS sampling caught 690 vs 413 at boundaries)
+— documented methodology limit.
+
+1ch memory validation on peakpages (15x3.9Mpx gated pages): single-run peaks
+varied +/-40MB run-to-run on the SAME kit (lowcopy2: 462/425/492) — single-run
+RSS comparison is noise below ~50MB granularity; median-of-3 is the minimum
+honest statistic. Medians: lowcopy2 462MB vs 1ch 455MB — no regression (single-run 510 was ordering noise); medians within noise of each other as expected for sub-noise structural savings.
+Expected structural saving on these pages (2n = 7.8MB/gated page) is below
+run noise — decisive validation comes from allocation-volume arguments
+(byte[3n] -> byte[n] is strictly less allocation) plus the large-page corpus.
+Negative-result note: do NOT draw memory conclusions from single-run peak RSS.
 
 ## P5 resource governor — host-side audit + design (implementation in #118 territory)
 
