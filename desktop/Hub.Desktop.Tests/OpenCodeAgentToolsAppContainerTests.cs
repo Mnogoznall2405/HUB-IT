@@ -53,7 +53,7 @@ public sealed class OpenCodeAgentToolsAppContainerTests
             await WriteJsonLine(writer, new { jsonrpc = "2.0", id = 2, method = "tools/list", @params = new { } });
             var list = await ReadJsonLine(reader, 2);
             var names = list.RootElement.GetProperty("result").GetProperty("tools").EnumerateArray().Select(x => x.GetProperty("name").GetString()).ToHashSet(StringComparer.Ordinal);
-            Assert.Equal(6, names.Count);
+            Assert.True(names.Count >= 6, "Expected at least the original six document tools, got: " + string.Join(",", names.Order()));
             foreach (var expected in new[] { "read_document", "read_pages", "extract_tables", "validate_artifact", "create_docx", "create_xlsx" }) Assert.Contains(expected, names);
 
             await WriteJsonLine(writer, new
@@ -101,6 +101,63 @@ public sealed class OpenCodeAgentToolsAppContainerTests
             var result = read.RootElement.GetProperty("result");
             Assert.True(result.TryGetProperty("structuredContent", out var document), result.GetRawText());
             Assert.Contains("1", document.GetProperty("text").GetString()!.Split(Environment.NewLine));
+
+            await WriteJsonLine(writer, new
+            {
+                jsonrpc = "2.0",
+                id = 6,
+                method = "tools/call",
+                @params = new
+                {
+                    name = "create_docx",
+                    arguments = new
+                    {
+                        path = "output/typed.docx",
+                        planJson = "[{\"op\":\"changeText\",\"target\":{\"paraId\":\"auto-0000\",\"expect\":\"\",\"occurrence\":0},\"with\":\"Служебная записка\",\"mode\":\"Direct\"}]",
+                    },
+                },
+            });
+            using var typedDocx = await ReadJsonLine(reader, 6);
+            Assert.DoesNotContain("\"isError\":true", typedDocx.RootElement.GetRawText(), StringComparison.Ordinal);
+            Assert.True(File.Exists(Path.Combine(project, "output", "typed.docx")), typedDocx.RootElement.GetRawText());
+
+            await WriteJsonLine(writer, new
+            {
+                jsonrpc = "2.0",
+                id = 7,
+                method = "tools/call",
+                @params = new
+                {
+                    name = "create_xlsx",
+                    arguments = new
+                    {
+                        path = "output/typed.xlsx",
+                        planJson = "[{\"op\":\"setCell\",\"target\":{\"sheetId\":1,\"address\":\"A1\"},\"value\":\"Инвентарь\",\"valueKind\":\"String\"}]",
+                    },
+                },
+            });
+            using var typedXlsx = await ReadJsonLine(reader, 7);
+            Assert.DoesNotContain("\"isError\":true", typedXlsx.RootElement.GetRawText(), StringComparison.Ordinal);
+            Assert.True(File.Exists(Path.Combine(project, "output", "typed.xlsx")), typedXlsx.RootElement.GetRawText());
+
+            await WriteJsonLine(writer, new
+            {
+                jsonrpc = "2.0",
+                id = 8,
+                method = "tools/call",
+                @params = new
+                {
+                    name = "create_pptx",
+                    arguments = new
+                    {
+                        path = "output/typed.pptx",
+                        planJson = "[{\"op\":\"insertSlide\",\"slide\":{\"layout\":\"titleAndContent\",\"title\":\"Отчёт\",\"body\":[\"Первый пункт\"]}}]",
+                    },
+                },
+            });
+            using var typedPptx = await ReadJsonLine(reader, 8);
+            Assert.DoesNotContain("\"isError\":true", typedPptx.RootElement.GetRawText(), StringComparison.Ordinal);
+            Assert.True(File.Exists(Path.Combine(project, "output", "typed.pptx")), typedPptx.RootElement.GetRawText());
 
             pipes.InputWriter.Dispose();
             Assert.True(await process.WaitForExitAsync(TimeSpan.FromSeconds(8)), "AgentTools did not exit after stdin closed. stderr=" + pipes.GetErrorOutput());

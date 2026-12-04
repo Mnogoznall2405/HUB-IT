@@ -137,6 +137,7 @@ public sealed class AppContainerSession : IDisposable
                     Directory.CreateDirectory(profilePath);
                     Directory.CreateDirectory(Path.Combine(profilePath, "workspace"));
                     Directory.CreateDirectory(Path.Combine(profilePath, "workspace", "Temp"));
+                    Directory.CreateDirectory(Path.Combine(profilePath, "workspace", "Packages", profileName, "AC", "Temp"));
                     var session = new AppContainerSession(
                         profileName,
                         sidHandle,
