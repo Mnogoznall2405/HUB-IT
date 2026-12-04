@@ -2555,3 +2555,23 @@ never a rendering artifact), PDFium session reuse correctness is now proven at
 every level: pixels, text, orientation, ordering. The direct-render session path —
 already the production default — is validated retroactively. The 130MB-per-worker
 saving it provides is correctness-free. P2 CLOSED with complete evidence.
+
+
+## 2026-12-04 (28) — escres REFUTED: 1920 escalation resolution is correct, not reducible
+
+HUB_OCR_ESCRES sweep 1920/1440/1280 on 6 accepted-escalation sz50 pages + corpus
+rescue references 0107/0096:
+
+Time saving real but modest: ~15-20% per fired page at 1440 (9.2->7.1s, 10.4->8.5s).
+Quality cost decisive:
+- corpus rescue 0107: chars 4264 -> 3998 -> 3536 (-6% at 1440, -17% at 1280) —
+  genuinely rescued content volume degrades monotonically with resolution
+- 0096: 811 -> 756 -> 674 (same pattern)
+- sz50 v0.47 pages 16/68: outcome FLIPS to rejected at 1440 — rescue lost entirely
+  on marginal-acceptance pages (they keep base output instead)
+VERDICT under the quality-first rule: 1920 stays. The last measured cost-reduction
+hypothesis for the escalation cascade is closed. detect-escalation (~32% of dense-
+page cost) is confirmed irreducible at constant quality — the escalation cost is
+the price of the rescue class, not waste. Combined with the unpredictability
+closures, the escalation cost center is now fully understood: real, large,
+structurally irreducible, and correctly priced for what it rescues.
