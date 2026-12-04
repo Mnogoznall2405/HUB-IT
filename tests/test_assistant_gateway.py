@@ -97,6 +97,9 @@ def _user_headers(runtime) -> dict[str, str]:
 
 
 def _grant_headers(runtime) -> dict[str, str]:
+    # Independent gateway cases share one synthetic user; do not let the
+    # intentional production grant minute budget leak across test boundaries.
+    auth_runtime_store_service.delete("rate_limit", f"assistant_grant:{int(runtime.raw_user['id'])}")
     response = runtime.client.post(
         "/api/v1/assistant/grant",
         json={"binding_id": "desktop-binding-1"},

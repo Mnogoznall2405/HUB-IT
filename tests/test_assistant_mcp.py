@@ -224,6 +224,10 @@ def mcp_runtime(monkeypatch, temp_dir):
 
 
 def _grant(runtime) -> str:
+    # The grant endpoint intentionally has a production per-user minute budget.
+    # Tests share one synthetic user across many independent cases, so reset only
+    # that user's counter as fixture isolation; rate-limit tests use unique ids.
+    auth_runtime_store_service.delete("rate_limit", f"assistant_grant:{int(runtime.raw_user['id'])}")
     response = runtime.client.post(
         "/api/v1/assistant/grant",
         json={"binding_id": "mcp-test-binding"},
