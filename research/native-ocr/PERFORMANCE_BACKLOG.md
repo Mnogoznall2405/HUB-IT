@@ -2,6 +2,36 @@
 
 Evidence-based backlog. Every entry: hypothesis → evidence → change → verdict. Negative results preserved.
 
+## 2026-12-04 — P0 file-backed PDF: graduated-size measurement matrix COMPLETE
+
+Parse-phase isolation harness (PdfPig only, no OCR) on graduated scan PDFs,
+measuring private-memory delta of open+enumerate+text-extract:
+
+| file size | pages | file-backed delta | byte[]-mode delta |
+|-----------|-------|-------------------|-------------------|
+| 0.8 MiB   | 3     | 25 MB             | 26 MB             |
+| 9.5 MiB   | 25    | 30 MB             | 43 MB             |
+| 28.5 MiB  | 75    | 28 MB             | 82 MB             |
+| 47.7 MiB  | 125   | 31 MB             | 121 MB            |
+| 91 MiB    | 238   | 33 MB             | 211 MB            |
+
+DECISIVE RESULTS: (1) PdfPig does NOT copy the document into memory when
+opening from a seekable stream — file-backed parse memory is FLAT at 25-33MB
+across a 114x size range; internal buffering is lazy (xref/object cache only).
+(2) byte[] mode scales linearly to 211MB at 91MiB (2.3x file size including
+the read delta) — the gap widens without bound. (3) The worker entrypoint
+ALREADY consumes PDFs file-backed (ProcessStreaming openPdf factory,
+FileStream OpenShare Read) — File.ReadAllBytes is eliminated from the worker
+pipeline; the byte[] overload is a compatibility shim only. (4) Memory mapping
+evaluated as UNNECESSARY: private memory is already flat without it; MMF
+would only shave residual parse-cache noise at the cost of new correctness
+surface. Recorded as negative-result-by-analysis. Remaining P0 surface:
+host-side staging (#118 territory) — SHA256 computed by host before launch;
+residual same-size TOCTOU documented in the trust-chain audit with the
+inherited-read-handle hardening candidate. Cancellation/size-limit/immutability
+invariants preserved by the existing tests (196/196).
+
+
 ## 2026-12-04 — probe-policy regression results (quality clean, cost measured)
 
 Straight-orientation corpus regression (8 pages, dpi200): text byte-identical
