@@ -11,6 +11,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Request, status
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, field_validator
+from starlette.requests import ClientDisconnect
 
 from backend.api.deps import (
     effective_public_permissions,
@@ -23,6 +24,7 @@ from backend.services.authorization_service import PERM_CHAT_AI_SANDBOX
 from backend.services.session_auth_context_service import session_auth_context_service
 from backend.services.session_service import session_service
 from backend.services.user_service import user_service
+from backend.utils.upload_limits import read_body_limited
 from shared.llm import iter_openai_sse, normalize_gateway_request, openrouter_client, record_llm_call
 from shared.llm.errors import OpenRouterClientError
 from shared.llm.openai_gateway import (
@@ -239,17 +241,16 @@ async def get_assistant_profile(current_user: User = Depends(_assistant_permissi
     return build_assistant_profile()
 
 
-async def _read_bounded_request_body(request: Request, hard_limit: int) -> bytes:
-    chunks: list[bytes] = []
-    total = 0
-    async for chunk in request.stream():
-        if not chunk:
-            continue
-        total += len(chunk)
-        if total > hard_limit:
-            raise HTTPException(status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, detail="Gateway request is too large")
-        chunks.append(chunk)
-    return b"".join(chunks)
+async def _read_bounded_request_body(request: Request, hard_limit: int, idle_timeout_sec: float | None = 15.0) -> bytes:
+    try:
+        return await read_body_limited(
+            request,
+            hard_limit,
+            too_large=lambda: HTTPException(status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, detail="Gateway request is too large"),
+            idle_timeout_sec=idle_timeout_sec,
+        )
+    except (TimeoutError, ClientDisconnect) as exc:
+        raise HTTPException(status_code=status.HTTP_408_REQUEST_TIMEOUT, detail="Gateway request body was not completely received") from exc
 
 
 @router.post("/llm/v1/chat/completions", include_in_schema=False)

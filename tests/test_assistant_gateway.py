@@ -12,7 +12,7 @@ from types import SimpleNamespace
 
 import pytest
 import httpx
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 from openai import OpenAI
 
@@ -113,6 +113,21 @@ def _chat_payload(**overrides):
     }
     payload.update(overrides)
     return payload
+
+
+async def test_bounded_gateway_body_read_times_out_a_stalled_stream() -> None:
+    class StalledRequest:
+        headers = {}
+
+        async def stream(self):
+            yield b"{}"
+            await asyncio.sleep(1)
+            yield b"late"
+
+    with pytest.raises(HTTPException) as excinfo:
+        await assistant_gateway._read_bounded_request_body(StalledRequest(), 1024, idle_timeout_sec=0.01)
+
+    assert excinfo.value.status_code == 408
 
 
 def test_grant_issue_requires_sandbox_permission(assistant_runtime) -> None:
