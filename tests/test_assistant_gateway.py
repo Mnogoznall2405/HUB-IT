@@ -116,6 +116,27 @@ def _chat_payload(**overrides):
     return payload
 
 
+def test_grant_issue_is_rate_limited_per_user(assistant_runtime, monkeypatch) -> None:
+    monkeypatch.setattr(assistant_gateway, "ASSISTANT_GRANTS_PER_MINUTE", 2)
+    assistant_runtime.raw_user["id"] = 420000001
+    token = create_access_token(
+        {
+            "sub": assistant_runtime.raw_user["username"],
+            "user_id": assistant_runtime.raw_user["id"],
+            "session_id": assistant_runtime.session_id,
+        }
+    )
+    headers = {"Authorization": f"Bearer {token}"}
+
+    first = assistant_runtime.client.post("/api/v1/assistant/grant", json={}, headers=headers)
+    second = assistant_runtime.client.post("/api/v1/assistant/grant", json={}, headers=headers)
+    third = assistant_runtime.client.post("/api/v1/assistant/grant", json={}, headers=headers)
+
+    assert first.status_code == 200
+    assert second.status_code == 200
+    assert third.status_code == 429
+
+
 def test_grant_issue_requires_sandbox_permission(assistant_runtime) -> None:
     assistant_runtime.raw_user["custom_permissions"] = []
 

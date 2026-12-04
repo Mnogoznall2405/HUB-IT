@@ -23,6 +23,7 @@ from backend.services.authorization_service import PERM_CHAT_AI_SANDBOX
 from backend.services.session_auth_context_service import session_auth_context_service
 from backend.services.session_service import session_service
 from backend.services.user_service import user_service
+from backend.utils.rate_limit_guard import enforce_rate_limit
 from shared.llm import iter_openai_sse, normalize_gateway_request, openrouter_client, record_llm_call
 from shared.llm.errors import OpenRouterClientError
 from shared.llm.openai_gateway import MAX_GATEWAY_INPUT_BYTES, MAX_GATEWAY_OUTPUT_TOKENS, OpenAiGatewayValidationError
@@ -46,6 +47,8 @@ from .profile import (
 logger = logging.getLogger(__name__)
 router = APIRouter()
 _assistant_permission = require_permission(PERM_CHAT_AI_SANDBOX)
+ASSISTANT_GRANTS_PER_MINUTE = 30
+
 _MAX_REASONING_MODELS = frozenset({
     "deepseek-v4.1-flash",
     "deepseek/deepseek-v4.1-flash",
@@ -182,10 +185,22 @@ def _completion_payload(completion: Any) -> dict[str, Any]:
 
 @router.post("/grant")
 async def create_assistant_grant(
+    request: Request,
     payload: AssistantGrantRequest,
     current_user: User = Depends(_assistant_permission),
     session_id: str = Depends(get_current_session_id),
 ):
+    await run_in_threadpool(
+        enforce_rate_limit,
+        namespace="assistant_grant",
+        key=str(int(current_user.id)),
+        limit=ASSISTANT_GRANTS_PER_MINUTE,
+        window_seconds=60,
+        request=request,
+        include_retry_after=True,
+        allow_internal_bypass=False,
+        share_counter_across_zones=True,
+    )
     grant, expires_at = issue_assistant_grant(
         user_id=int(current_user.id),
         session_id=session_id,
