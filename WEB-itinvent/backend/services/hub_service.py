@@ -5726,8 +5726,18 @@ class HubService(TaskEmailOutboxMixin, TaskParticipantMixin):
         # The feed therefore keeps the correctness-critical candidate scan in
         # Python, but pushes exact relational pre-filters to SQL and hydrates
         # social/taxonomy/poll/attachment state only for the selected page.
-        where_clauses: list[str] = []
+        where_clauses: list[str] = [
+            # Feed rows are written in normalized lower-case form. Keeping these
+            # exact predicates in SQL lets the existing status/is_active indexes
+            # discard archived/draft/inactive rows before the Python ACL scan;
+            # the defensive Python checks below remain as a second boundary.
+            "a.status = 'published'",
+            "a.is_active = 1",
+        ]
         params: list[Any] = []
+        if priority_value in {"low", "normal", "high"}:
+            where_clauses.append("a.priority = ?")
+            params.append(priority_value)
         if bool(has_attachments):
             # attachments_count is COUNT(*) of the same rows, so >0 is exactly EXISTS.
             where_clauses.append(

@@ -27,6 +27,7 @@ from backend.services.sql_query_counter import track_sql_queries
 
 DASHBOARD_READ = "dashboard.read"
 ANNOUNCEMENTS_WRITE = "announcements.write"
+ANNOUNCEMENTS_MODERATE = "announcements.moderate"
 
 
 def _raw_user(
@@ -93,7 +94,7 @@ def announcement_env(temp_dir, monkeypatch):
         2: _raw_user(2, "operator_user", "Operator User", "operator", [DASHBOARD_READ]),
         3: _raw_user(3, "viewer_user", "Viewer User", "viewer", [DASHBOARD_READ]),
         4: _raw_user(4, "outsider", "Announcement Outsider", "operator", [DASHBOARD_READ]),
-        5: _raw_user(5, "feed_admin", "Announcement Admin", "admin", [DASHBOARD_READ, ANNOUNCEMENTS_WRITE]),
+        5: _raw_user(5, "feed_admin", "Announcement Admin", "admin", [DASHBOARD_READ, ANNOUNCEMENTS_WRITE, ANNOUNCEMENTS_MODERATE]),
     }
     users_by_id = dict(raw_users)
     store = SimpleNamespace(
@@ -1254,6 +1255,73 @@ def test_list_announcements_auxiliary_rows_stay_bounded_by_page_size(announcemen
     # Page-local hydration is non-empty but below 250 rows for this fixture;
     # the old global scans fetched 740 rows at N=80 and 1480 rows at N=160.
     assert 100 < second["auxiliary_rows"] < 250
+
+
+def test_list_announcements_sql_prefilters_non_feed_rows_before_acl_scan(announcement_env, monkeypatch):
+    """Archived/draft/inactive rows must not cross the SQL boundary into the
+    Python ACL scan. This is a performance regression test that still executes
+    the real service path end to end."""
+    service = announcement_env["service"]
+    ids = _insert_feed_announcements(service, count=80)
+    with service._connect() as conn:
+        for index, announcement_id in enumerate(ids):
+            conn.execute(
+                f"UPDATE {service._ANN_TABLE} SET status = ?, is_active = ? WHERE id = ?",
+                ("draft" if index % 2 else "published", 0 if index % 3 == 0 else 1, announcement_id),
+            )
+        conn.commit()
+
+    class MainRowCursor:
+        def __init__(self, cursor, state, count_rows):
+            self._cursor = cursor
+            self._state = state
+            self._count_rows = count_rows
+
+        def fetchall(self):
+            rows = self._cursor.fetchall()
+            if self._count_rows:
+                self._state["main_rows"] += len(rows)
+            return rows
+
+        def fetchone(self):
+            row = self._cursor.fetchone()
+            if row is not None and self._count_rows:
+                self._state["main_rows"] += 1
+            return row
+
+        def __iter__(self):
+            for row in self._cursor:
+                if self._count_rows:
+                    self._state["main_rows"] += 1
+                yield row
+
+        def __getattr__(self, name):
+            return getattr(self._cursor, name)
+
+    class MainRowCountingConnection(hub_service_module._CountingSqliteConnection):
+        state = {"enabled": False, "main_rows": 0}
+
+        def execute(self, sql, params=()):
+            cursor = super().execute(sql, params)
+            lowered = str(sql).lower()
+            count_rows = bool(
+                self.state.get("enabled")
+                and f"from {service._ANN_TABLE.lower()} a" in lowered
+                and " join " not in lowered
+            )
+            return MainRowCursor(cursor, self.state, count_rows) if self.state.get("enabled") else cursor
+
+    monkeypatch.setattr(hub_service_module, "_CountingSqliteConnection", MainRowCountingConnection)
+    MainRowCountingConnection.state = {"enabled": True, "main_rows": 0}
+    try:
+        result = service.list_announcements(user_id=2, limit=20, offset=0)
+        measured_main_rows = MainRowCountingConnection.state["main_rows"]
+    finally:
+        MainRowCountingConnection.state = {"enabled": False, "main_rows": 0}
+
+    assert result["total"] > 0
+    assert result["total"] < len(ids)
+    assert measured_main_rows == result["total"]
 
 
 def test_announcement_queries_use_a_stable_projection():
