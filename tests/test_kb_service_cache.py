@@ -72,3 +72,28 @@ def test_kb_articles_cache_invalidated_after_service_save(tmp_path):
 
     assert service._load_articles()[0]["id"] == "a2"
     assert manager.loads == 2
+
+
+class _UnversionedJsonManager:
+    def __init__(self, data_dir: Path, rows: list[dict]):
+        self.data_dir = data_dir
+        self.rows = rows
+        self.loads = 0
+
+    def load_json(self, _filename: str, default_content=None):
+        self.loads += 1
+        return self.rows
+
+    def save_json(self, _filename: str, data):
+        self.rows = data
+        return True
+
+
+def test_kb_articles_cache_disabled_without_atomic_version_probe(tmp_path):
+    manager = _UnversionedJsonManager(tmp_path, [{"id": "a1", "title": "VPN"}])
+    service = _service(tmp_path, manager)
+
+    assert service._load_articles()[0]["id"] == "a1"
+    assert service._load_articles()[0]["id"] == "a1"
+
+    assert manager.loads == 2

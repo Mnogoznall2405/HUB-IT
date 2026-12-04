@@ -31,7 +31,6 @@ KB_CARDS_FILE = "kb_cards.json"
 # Uploads are buffered in memory before writing: cap the body so one request
 # cannot exhaust process RAM (IIS limits are a net boundary, not a backstop).
 _ATTACHMENT_MAX_BYTES = 64 * 1024 * 1024
-_KB_PARSED_CACHE_TTL_SECONDS = 30.0
 _KB_VERSION_PROBE_UNSUPPORTED = object()
 
 
@@ -197,7 +196,7 @@ class KnowledgeBaseService:
         return normalized_id
 
     def _probe_articles_version(self) -> Any:
-        """Cheap document version marker; unsupported stores use a short TTL fallback."""
+        """Cheap document version marker; unsupported stores disable caching."""
         getter = getattr(self.data_manager, "get_document_version", None)
         if not callable(getter):
             return _KB_VERSION_PROBE_UNSUPPORTED
@@ -221,22 +220,25 @@ class KnowledgeBaseService:
 
         The cached document is global source data, never a user-specific/filtered
         result: visibility and ownership checks still run after this load for
-        every caller. Callers receive a deep copy because legacy write paths
-        mutate the returned rows before saving them.
+        every caller. This private read path returns shallow row copies for
+        speed; legacy read-modify-write operations must use the deep-copying
+        ``_load_articles_for_update`` helper instead.
         """
         probe = self._probe_articles_version()
+        if probe is _KB_VERSION_PROBE_UNSUPPORTED:
+            # JSON files are shared with the bot and may change in another
+            # process. Without an atomic version probe, a TTL cache could serve
+            # stale visibility/ownership data, so correctness wins over reuse.
+            rows = self.data_manager.load_json(KB_ARTICLES_FILE, default_content=[])
+            return [dict(row) for row in rows if isinstance(row, dict)] if isinstance(rows, list) else []
         with self._articles_cache_lock:
             cached = self._cached_articles
-            if cached is not None:
-                if probe is _KB_VERSION_PROBE_UNSUPPORTED:
-                    if time.monotonic() - self._articles_cache_loaded_at < _KB_PARSED_CACHE_TTL_SECONDS:
-                        return [dict(row) for row in cached]
-                elif probe == self._cached_articles_version:
-                    return [dict(row) for row in cached]
+            if cached is not None and probe == self._cached_articles_version:
+                return [dict(row) for row in cached]
             rows = self.data_manager.load_json(KB_ARTICLES_FILE, default_content=[])
             canonical = [row for row in rows if isinstance(row, dict)] if isinstance(rows, list) else []
             self._cached_articles = canonical
-            self._cached_articles_version = None if probe is _KB_VERSION_PROBE_UNSUPPORTED else probe
+            self._cached_articles_version = probe
             self._articles_cache_loaded_at = time.monotonic()
             return [dict(row) for row in canonical]
 
