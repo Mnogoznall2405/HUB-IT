@@ -27,7 +27,7 @@ Security boundaries подтверждены regression и limited live acceptan
 - Frontend targeted tests: **46 passed** для `AiAgent`/bridge lifecycle и **10 passed** для settings/admin workspace.
 - Browser lifecycle check на 1200px/320px: trusted activation, synthetic-click rejection, stale-card advance, overflow behavior и authoritative empty snapshot — **PASS**.
 - Desktop Release with authenticated-only shim kit: **2503/2503 passed** with `HUB_RUN_OPENCODE_SHIM_TESTS=1`.
-- Limited live acceptance: real pinned shim/AppContainer broker path, real DeepSeek, exact approved public query, HUB Gateway, authenticated Exa — **passed**. Ledger: one `websearch/succeeded/ok`, HTTP 200, 13968 response bytes, estimated cost `$0.007000` (estimate, not provider billing). LLM usage: 6623 + 11071 tokens.
+- Limited live acceptance: real pinned shim/AppContainer broker path, real DeepSeek, exact approved public query, HUB Gateway, authenticated Exa — **passed**. После strict projection повторный end-to-end прогон также прошёл; ledger: one `websearch/succeeded/ok`, HTTP 200, 14474 response bytes, estimated cost `$0.007000` (estimate, not provider billing). LLM usage в первом прогоне: 6623 + 11071 tokens.
 
 ## Остаточные риски
 
