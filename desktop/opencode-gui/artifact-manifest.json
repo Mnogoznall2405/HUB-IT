@@ -87,6 +87,12 @@
                         "appliesTo":  "packages/session-ui/src/message/current-message.tsx, packages/session-ui/src/timeline/session-timeline-row.tsx, packages/session-ui/src/tools/tool-renderer.tsx, packages/session-ui/src/tools/tool-result-files.tsx, packages/session-ui/src/tools/tool-result-files.css",
                         "sha256":  "E4FA3E94001A583A776A8F2D3E8A439D06D0AF0B3A672F08DB29E2DAABF4532A",
                         "sizeBytes":  10497
+                    },
+                    {
+                        "path":  "upstream-patches/v2.4.2/0014-hub-image-prompt-files.patch",
+                        "appliesTo":  "packages/app/src/composer/request.ts",
+                        "sha256":  "47B1D1F3DB46B857D316F082F742F17CBD918CD42BEA4F760CFCBB290D67B54C",
+                        "sizeBytes":  1880
                     }
                 ],
     "packageOverlay":  "upstream-package/v2.4.2",

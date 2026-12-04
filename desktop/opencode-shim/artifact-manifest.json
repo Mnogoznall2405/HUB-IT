@@ -33,6 +33,12 @@
       "appliesTo": "packages/server/src/pipe-shim.ts",
       "sha256": "52896C57B0EA6CE371D01B0C10FC5F5F7FEA1CDF09391CE764323CBB4F14F979",
       "sizeBytes": 6656
+    },
+    {
+      "path": "upstream-patches/v2.4.2/0004-hub-image-history-budget.patch",
+      "appliesTo": "packages/core/src/session/model-request.ts",
+      "sha256": "FE8AEE4A79B197FDFDA17E944432C119741AA69EDDF68446F2D9FE427F3C18CB",
+      "sizeBytes": 1502
     }
   ],
   "pty": {
@@ -71,8 +77,8 @@
     },
     {
       "path": "pipe-shim.js",
-      "sha256": "27B5A802786E807E17FE0CB46388ED0318FD31291EFF889ABD0A5B5519DF65BD",
-      "sizeBytes": 19524982
+      "sha256": "FA9CC8D5D5CACD4378FDF1D19EC60E69FD1093508499271B092E812F6E694F04",
+      "sizeBytes": 19525084
     },
     {
       "path": "photon_rs_bg-bq08arze.wasm",
@@ -86,8 +92,8 @@
     },
     {
       "path": "agent-tools/Hub.AgentTools.exe",
-      "sha256": "A52F794479DB38E1FEB39B13255907B0F8A9A68FB179EF0C3DEE9DC164854A22",
-      "sizeBytes": 41043582
+      "sha256": "5967FF9339BF71818D40D681C00F6401B33DCF13E5FA049D46F0079F3CA09140",
+      "sizeBytes": 41043584
     },
     {
       "path": "agent-tools/rg.exe",

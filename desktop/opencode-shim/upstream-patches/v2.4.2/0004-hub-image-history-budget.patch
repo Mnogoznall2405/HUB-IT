@@ -1,0 +1,19 @@
+diff --git a/packages/core/src/session/model-request.ts b/packages/core/src/session/model-request.ts
+--- a/packages/core/src/session/model-request.ts
++++ b/packages/core/src/session/model-request.ts
+@@ -47,10 +47,12 @@
+ import { toLLMMessages } from "./runner/to-llm-message.js"
+ import type { SessionMessage } from "./message.js"
+ 
+-const IMAGE_BYTES_TRIGGER = 25 * 1024 * 1024 // 25 MiB
+-const IMAGE_BYTES_TARGET = 15 * 1024 * 1024 // 15 MiB
++// HUB's assistant gateway has a stricter multimodal budget than upstream. Run the stock
++// oldest-image compaction before that budget is reached so long image conversations remain usable.
++const IMAGE_BYTES_TRIGGER = 5 * 1024 * 1024 // 5 MiB of inline base64
++const IMAGE_BYTES_TARGET = 4 * 1024 * 1024 // 4 MiB of inline base64
+ const IMAGE_REMOVED =
+-  "[This image was removed to reduce the request size and is no longer visible. Do not make claims about its contents from memory. If needed, retrieve it again with an available tool or ask the user to attach it again.]"
++  "[This image was removed to reduce the request size and is no longer visible. Tell the user clearly that this older image is no longer available to you in the current model context. Do not make claims about its contents from memory. If needed, retrieve it again with an available tool or ask the user to attach it again.]"
+ // Used when the catalog has no output limit for the model.
+ const OUTPUT_TOKEN_FALLBACK = 32_000
+ // No reply needs more, however much the model allows.

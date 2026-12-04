@@ -1,0 +1,39 @@
+diff --git a/packages/app/src/composer/request.ts b/packages/app/src/composer/request.ts
+--- a/packages/app/src/composer/request.ts
++++ b/packages/app/src/composer/request.ts
+@@ -1,4 +1,5 @@
+ import { encodeFilePath, getFilename } from "@opencode/util/path"
++import { employeeLockdown } from "@/runtime/employee-lockdown"
+ import { parseSessionMention } from "@opencode/util/session-mention"
+ import { serializePrompt } from "./prompt-parts"
+ import type { FileSelection } from "@/workspaces/files/model"
+@@ -212,10 +213,19 @@
+     name: attachment.sourcePath ?? attachment.filename,
+   }))
+ 
+-  // Like comments, path references reach the model as text and the message UI through metadata.
++  // Like comments, most path references reach the model as text and the message UI through metadata.
++  // In the HUB employee embedding broker-uploaded images are different: they were already admitted
++  // into the isolated workspace by the shim and must become native image input for the selected model.
+   const attachments = input.prompt
+     .filter(isPathAttachment)
+     .map((part) => ({ name: part.filename, mime: part.mime, path: part.path }))
++  const brokerImages = employeeLockdown()
++    ? input.prompt.filter(isPathAttachment).flatMap((part) => {
++        if (!["image/png", "image/jpeg", "image/webp", "image/gif"].includes(part.mime)) return []
++        const path = absolute(input.sessionDirectory, part.path)
++        return [{ uri: `file://${encodeFilePath(path)}`, mime: part.mime, name: part.filename }]
++      })
++    : []
+ 
+   return {
+     // Quotes lead, like an email reply, and the rest follows the user's own text.
+@@ -236,7 +246,7 @@
+       .filter(Boolean)
+       .join("\n\n"),
+     displayText: text,
+-    files: [...files, ...context, ...inline],
++    files: [...files, ...context, ...inline, ...brokerImages],
+     agents,
+     skills,
+     comments,
