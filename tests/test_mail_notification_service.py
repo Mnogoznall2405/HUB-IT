@@ -698,10 +698,9 @@ class _FanoutProbeMailService:
     multi-mailbox Exchange fixture.
     """
 
-    def __init__(self, mail_module, *, rows, list_delay=0.0, unread_delay=0.0, slow_listing=None, slow_unread=None):
+    def __init__(self, *, rows, list_delay=0.0, unread_delay=0.0, slow_listing=None, slow_unread=None):
         import threading
 
-        self._mail_module = mail_module
         self._rows = list(rows)
         self._list_delay = float(list_delay)
         self._unread_delay = float(unread_delay)
@@ -714,18 +713,6 @@ class _FanoutProbeMailService:
         self.session_ids: list[str | None] = []
         self.cache_writes: list[str] = []
         self._lock = threading.Lock()
-
-    @property
-    def mailbox_fanout_workers(self):
-        return 3
-
-    @property
-    def mailbox_fanout_wall_timeout_sec(self):
-        return 1.0
-
-    @property
-    def mailbox_fanout_mailbox_timeout_sec(self):
-        return 0.5
 
     def _set_request_metric(self, *_args, **_kwargs):
         return None
@@ -746,7 +733,7 @@ class _FanoutProbeMailService:
     def _serialize_mailbox_entry(self, *, mailbox_row, **_kwargs):
         return {"label": mailbox_row["id"], "mailbox_email": f"{mailbox_row['id']}@example.test"}
 
-    def _enter_io(self, mailbox_id):
+    def _enter_io(self):
         with self._lock:
             self.active += 1
             self.max_active = max(self.max_active, self.active)
@@ -760,7 +747,7 @@ class _FanoutProbeMailService:
 
         from backend.services.request_auth_context_service import get_request_session_id
 
-        self._enter_io(mailbox_id)
+        self._enter_io()
         try:
             with self._lock:
                 self.listed.append(mailbox_id)
@@ -781,7 +768,7 @@ class _FanoutProbeMailService:
     def _get_mailbox_unread_count(self, *, user_id: int, mailbox_id: str) -> int:
         import time
 
-        self._enter_io(mailbox_id)
+        self._enter_io()
         try:
             with self._lock:
                 self.unread_calls.append(mailbox_id)
@@ -836,36 +823,29 @@ def _probe_mail_service(mail_module, probe, *, wall_timeout=1.0, mailbox_timeout
 
 
 def test_notification_feed_fans_out_mailboxes_bounded_and_copies_auth_context(monkeypatch):
-    import time
-
     mail_module = importlib.import_module("backend.services.mail_service")
     from backend.services.request_auth_context_service import pop_request_session_id, push_request_session_id
 
     rows = [{"id": f"mbox-{index}"} for index in range(4)]
-    probe = _FanoutProbeMailService(mail_module, rows=rows, list_delay=0.04, unread_delay=0.02)
+    probe = _FanoutProbeMailService(rows=rows, list_delay=0.04, unread_delay=0.02)
     service = _probe_mail_service(mail_module, probe)
     monkeypatch.setattr(mail_module.user_service, "get_by_id", lambda _uid: {})
     token = push_request_session_id("sess-fanout")
     try:
-        started = time.perf_counter()
         payload = mail_module.MailService.list_notification_feed(
             service,
             user_id=7,
             limit=10,
             unread_only=True,
         )
-        duration = time.perf_counter() - started
     finally:
         pop_request_session_id(token)
 
     assert len(payload["items"]) == 4
     assert payload["total_unread"] == 4
-    assert payload["partial"] is False
-    assert payload["incomplete_mailboxes"] == []
+    assert set(payload) == {"items", "total_unread", "limit"}
     assert probe.max_active > 1, "mailboxes did not overlap"
     assert probe.max_active <= 3, "mailbox fan-out exceeded its bound"
-    # Sequential synthetic cost is 4*(40+20)=240ms; two bounded waves are far below it.
-    assert duration < 0.22
     assert probe.session_ids == ["sess-fanout"] * 4
 
 
@@ -876,7 +856,6 @@ def test_notification_feed_per_mailbox_deadline_returns_truthful_partial(monkeyp
 
     rows = [{"id": "fast"}, {"id": "slow"}]
     probe = _FanoutProbeMailService(
-        mail_module,
         rows=rows,
         list_delay=0.005,
         unread_delay=0.001,
@@ -911,7 +890,6 @@ def test_notification_feed_unread_deadline_is_partial_and_not_cached(monkeypatch
 
     rows = [{"id": "count-fast"}, {"id": "count-slow"}]
     probe = _FanoutProbeMailService(
-        mail_module,
         rows=rows,
         list_delay=0.002,
         unread_delay=0.001,

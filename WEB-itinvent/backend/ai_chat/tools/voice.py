@@ -93,6 +93,16 @@ def _iter_report_file_stats(root: Path, context: AiToolExecutionContext | None =
         elif item > newest[0]:
             heapq.heapreplace(newest, item)
 
+    def _consider_entry(path: Path, entry) -> None:
+        # A report disappearing between directory enumeration and stat must not
+        # abort the rest of that directory's scan (the previous pathlib scanner
+        # swallowed exactly this per-file race inside _consider).
+        try:
+            stat_result = entry.stat()
+        except OSError:
+            return
+        _consider(path, stat_result)
+
     # Do not materialize the whole tree: the heap stays bounded and only that
     # bounded heap is sorted. Traversal stops once the entry budget is spent.
     try:
@@ -123,9 +133,9 @@ def _iter_report_file_stats(root: Path, context: AiToolExecutionContext | None =
                             if not fnmatch.fnmatch(report.name, "*_report.json"):
                                 continue
                             if report.is_file():
-                                _consider(Path(report.path), report.stat())
+                                _consider_entry(Path(report.path), report)
                 elif entry.is_file() and entry.name.endswith("_report.json"):
-                    _consider(Path(entry.path), entry.stat())
+                    _consider_entry(Path(entry.path), entry)
             except OSError:
                 continue
     for _mtime, _idx, report, stat_result in sorted(newest, key=lambda item: item[0], reverse=True):
