@@ -47,7 +47,7 @@ public sealed class EmailDocumentToolsTests
             "Письмо для {{RecipientName}}",
             "sender@example.test",
             ["recipient@example.test"],
-            textBody: "Уважаемый {{RecipientName}}, срок: {{DueDate}}.")).Valid);
+            textBody: "Уважаемый {{RecipientName}}, срок: {{СрокЁ}}.")).Valid);
         fixture.WriteFile("input/template.eml", await File.ReadAllBytesAsync(Path.Combine(fixture.RootPath, "output", "template.eml")));
 
         var created = await service.CreateEmailAsync(
@@ -56,7 +56,7 @@ public sealed class EmailDocumentToolsTests
             "sender@example.test",
             ["recipient@example.test"],
             templatePath: "input/template.eml",
-            placeholders: [new EmailTemplateValueInput("RecipientName", "Пётр Петров"), new EmailTemplateValueInput("DueDate", "10.12.2026")]);
+            placeholders: [new EmailTemplateValueInput("RecipientName", "Пётр Петров"), new EmailTemplateValueInput("СрокЁ", "10.12.2026")]);
 
         Assert.True(created.Valid, string.Join(";", created.Errors.Select(e => e.Description)));
         var read = await service.ReadEmailAsync("output/filled.eml");
@@ -64,6 +64,32 @@ public sealed class EmailDocumentToolsTests
         Assert.Contains("Уважаемый Пётр Петров, срок: 10.12.2026.", read.TextBody);
         var template = await service.ReadEmailAsync("input/template.eml");
         Assert.Contains("{{RecipientName}}", template.Subject);
+    }
+
+    [Fact]
+    public async Task CreateEmail_FromTemplate_RejectsUnresolvedPlaceholdersWithoutWritingOutput()
+    {
+        using var fixture = new TestWorkspace();
+        using var workspace = new AgentWorkspace(fixture.RootPath);
+        var service = new DocumentToolService(workspace);
+        Assert.True((await service.CreateEmailAsync(
+            "output/template.eml",
+            "Письмо",
+            "sender@example.test",
+            ["recipient@example.test"],
+            textBody: "Уважаемый {{RecipientName}}, срок: {{DueDate}}.")).Valid);
+        fixture.WriteFile("input/template.eml", await File.ReadAllBytesAsync(Path.Combine(fixture.RootPath, "output", "template.eml")));
+
+        var exception = await Assert.ThrowsAsync<DocumentToolException>(() => service.CreateEmailAsync(
+            "output/filled.eml",
+            "Письмо",
+            "sender@example.test",
+            ["recipient@example.test"],
+            templatePath: "input/template.eml",
+            placeholders: [new EmailTemplateValueInput("RecipientName", "Пётр Петров")]));
+
+        Assert.Contains("unresolved", exception.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.False(File.Exists(Path.Combine(fixture.RootPath, "output", "filled.eml")));
     }
 
     [Fact]

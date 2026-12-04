@@ -11,7 +11,8 @@ public sealed partial class DocumentToolService
     private const int MaxEmailRecipients = 100;
     private const int MaxEmailAttachments = 10;
     private const long MaxEmailAttachmentBytesTotal = 16L * 1024 * 1024;
-    private static readonly Regex PlaceholderNamePattern = new("^[A-Za-zА-Яа-я0-9_. -]{1,80}$", RegexOptions.Compiled | RegexOptions.CultureInvariant);
+    private static readonly Regex PlaceholderNamePattern = new("^[A-Za-zА-Яа-яЁё0-9_. -]{1,80}$", RegexOptions.Compiled | RegexOptions.CultureInvariant);
+    private static readonly Regex UnresolvedPlaceholderPattern = new(@"\{\{[A-Za-zА-Яа-яЁё0-9_. -]{1,80}\}\}", RegexOptions.Compiled | RegexOptions.CultureInvariant);
     private static readonly IReadOnlySet<string> EmlOutputExtensions = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { ".eml" };
     private static readonly IReadOnlySet<string> AllowedEmailAttachmentExtensions = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
     {
@@ -128,6 +129,11 @@ public sealed partial class DocumentToolService
         subject = ApplyEmailPlaceholders(subject, values);
         textBody = ApplyEmailPlaceholders(textBody, values);
         htmlBody = htmlBody is null ? null : ApplyEmailPlaceholders(htmlBody, values);
+        if (!string.IsNullOrWhiteSpace(templatePath))
+        {
+            ValidateNoUnresolvedEmailPlaceholders(subject, textBody, htmlBody);
+        }
+
         if (htmlBody is not null)
         {
             ValidatePassiveEmailHtml(htmlBody);
@@ -472,6 +478,16 @@ public sealed partial class DocumentToolService
         }
 
         return text;
+    }
+
+    private static void ValidateNoUnresolvedEmailPlaceholders(string subject, string textBody, string? htmlBody)
+    {
+        if (UnresolvedPlaceholderPattern.IsMatch(subject)
+            || UnresolvedPlaceholderPattern.IsMatch(textBody)
+            || htmlBody is not null && UnresolvedPlaceholderPattern.IsMatch(htmlBody))
+        {
+            throw new DocumentToolException("EML template output still contains unresolved {{placeholder}} fields.");
+        }
     }
 
     private static string SanitizeEmailHeaderText(string value, int maximum)
