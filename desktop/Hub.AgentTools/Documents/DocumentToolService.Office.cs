@@ -164,6 +164,11 @@ public sealed partial class DocumentToolService
     private async Task<TemplateInspectResult> InspectTemplateCoreAsync(string path, CancellationToken cancellationToken)
     {
         var payload = await LoadOfficeDocumentAsync(path, cancellationToken);
+        if (payload.Extension.Equals(".xlsx", StringComparison.OrdinalIgnoreCase))
+        {
+            return await InspectXlsxTemplateCoreAsync(payload, cancellationToken);
+        }
+
         var runtime = SharedOfficeAgentTools.Value;
         var inputName = "inspect-template-" + Guid.NewGuid().ToString("N") + payload.Extension;
         var reference = runtime.Memory.Add(inputName, payload.Bytes);
@@ -216,6 +221,11 @@ public sealed partial class DocumentToolService
         if (!Enum.TryParse<MissingTemplateValueBehavior>(missingValueBehavior, ignoreCase: true, out var missingBehavior))
         {
             throw new DocumentToolException("missingValueBehavior must be Fail, Ignore, or Empty.");
+        }
+
+        if (payload.Extension.Equals(".xlsx", StringComparison.OrdinalIgnoreCase))
+        {
+            return await FillXlsxTemplateCoreAsync(payload, outputPath, scalarMap, repeating, missingBehavior, rejectUnknownValues, cancellationToken);
         }
 
         var runtime = SharedOfficeAgentTools.Value;

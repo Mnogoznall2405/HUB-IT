@@ -1,0 +1,229 @@
+using System.Globalization;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+using ClosedXML.Excel;
+using OfficeAgent.Abstractions;
+
+namespace Hub.AgentTools.Documents;
+
+public sealed partial class DocumentToolService
+{
+    private static readonly Regex XlsxPlaceholderPattern = new("\\{\\{(?<name>[A-Za-zА-Яа-яЁё0-9_.-]{1,80})\\}\\}", RegexOptions.Compiled | RegexOptions.CultureInvariant);
+
+    private Task<TemplateInspectResult> InspectXlsxTemplateCoreAsync(LoadedDocument payload, CancellationToken cancellationToken)
+    {
+        using var stream = new MemoryStream(payload.Bytes, writable: false);
+        using var workbook = new XLWorkbook(stream);
+        var slots = new List<object>();
+        foreach (var name in workbook.DefinedNames.ValidNamedRanges().OrderBy(item => item.Name, StringComparer.Ordinal))
+        {
+            var cell = TryFirstCell(name);
+            if (cell is not null)
+            {
+                slots.Add(new { Name = name.Name, Kind = "namedRange", Occurrences = 1, Bindable = true, CurrentText = cell.GetString() });
+            }
+        }
+
+        var repeating = new List<object>();
+        for (var sheetIndex = 0; sheetIndex < workbook.Worksheets.Count; sheetIndex++)
+        {
+            var sheet = workbook.Worksheets.ElementAt(sheetIndex);
+            foreach (var row in sheet.RowsUsed())
+            {
+                var fields = row.CellsUsed()
+                    .SelectMany(cell => XlsxPlaceholderPattern.Matches(cell.GetString()).Select(match => match.Groups["name"].Value))
+                    .Distinct(StringComparer.Ordinal)
+                    .OrderBy(value => value, StringComparer.Ordinal)
+                    .ToArray();
+                if (fields.Length > 1)
+                {
+                    repeating.Add(new { TablePath = $"sheet#{sheetIndex}/row#{row.RowNumber()}", TemplateRowIndex = row.RowNumber() - 1, Fields = fields, Confirmed = false, TableRowCount = 1 });
+                }
+            }
+        }
+
+        var discovery = JsonSerializer.SerializeToElement(new
+        {
+            Slots = slots,
+            RepeatingRows = repeating,
+            Diagnostics = Array.Empty<object>(),
+            MediaSlots = Array.Empty<object>(),
+            payload.Sha256,
+        });
+        return Task.FromResult(new TemplateInspectResult(payload.RelativePath, payload.Extension.TrimStart('.'), payload.SizeBytes, payload.Sha256, discovery));
+    }
+
+    private async Task<OfficeEditResult> FillXlsxTemplateCoreAsync(
+        LoadedDocument payload,
+        string outputPath,
+        IReadOnlyDictionary<string, string?> scalarMap,
+        IReadOnlyList<TemplateRepeatingTableInput> repeating,
+        MissingTemplateValueBehavior missingBehavior,
+        bool rejectUnknownValues,
+        CancellationToken cancellationToken)
+    {
+        using var input = new MemoryStream(payload.Bytes, writable: false);
+        using var workbook = new XLWorkbook(input);
+        var namedCells = new Dictionary<string, IXLCell>(StringComparer.Ordinal);
+        foreach (var name in workbook.DefinedNames.ValidNamedRanges())
+        {
+            var cell = TryFirstCell(name);
+            if (cell is not null)
+            {
+                namedCells[name.Name] = cell;
+            }
+        }
+
+        var unknown = scalarMap.Keys.Where(name => !namedCells.ContainsKey(name)).ToArray();
+        if (unknown.Length > 0 && rejectUnknownValues)
+        {
+            throw new DocumentToolException("Unknown XLSX template value: " + string.Join(", ", unknown));
+        }
+
+        var missing = namedCells.Keys.Where(name => !scalarMap.ContainsKey(name)).ToArray();
+        if (missing.Length > 0 && missingBehavior == MissingTemplateValueBehavior.Fail)
+        {
+            throw new DocumentToolException("Missing XLSX template value: " + string.Join(", ", missing));
+        }
+
+        foreach (var (name, cell) in namedCells)
+        {
+            if (scalarMap.TryGetValue(name, out var value))
+            {
+                SetCellValue(cell, value ?? string.Empty);
+            }
+            else if (missingBehavior == MissingTemplateValueBehavior.Empty)
+            {
+                cell.Clear(XLClearOptions.Contents);
+            }
+        }
+
+        var diagnostics = new List<string>();
+        foreach (var table in repeating)
+        {
+            ApplyXlsxRepeatingRows(workbook, table, missingBehavior, rejectUnknownValues, diagnostics);
+        }
+
+        if (repeating.SelectMany(table => table.Records).SelectMany(record => record.Fields).Any(field => XlsxPlaceholderPattern.IsMatch(field.Value)))
+        {
+            throw new DocumentToolException("XLSX template values must not contain unresolved placeholder syntax.");
+        }
+
+        using var output = new MemoryStream();
+        workbook.SaveAs(output);
+        var bytes = output.ToArray();
+        var allowed = OfficeOutputExtensionsFor(outputPath);
+        var written = await _workspace.WriteNewFileAsync(outputPath, allowed, bytes, cancellationToken);
+        var validation = await ValidateCreatedArtifactAsync(written.RelativePath, cancellationToken);
+        var report = JsonSerializer.SerializeToElement(new
+        {
+            Items = new[] { new { OutputName = Path.GetFileName(outputPath), Committed = validation.Valid, Diagnostics = diagnostics } },
+            Committed = validation.Valid,
+        });
+        return new OfficeEditResult(
+            validation.Valid,
+            validation.Valid,
+            new CreateArtifactResult(validation.Path, validation.Format, validation.Valid, validation.ReopenedOk, validation.SizeBytes, validation.Sha256, validation.Errors, validation.Warnings, CreateDownloadMetadata(validation.Path, validation.SizeBytes)),
+            report);
+    }
+
+    private static void ApplyXlsxRepeatingRows(XLWorkbook workbook, TemplateRepeatingTableInput table, MissingTemplateValueBehavior missingBehavior, bool rejectUnknownValues, List<string> diagnostics)
+    {
+        var parts = table.TablePath.Split('/');
+        if (parts.Length != 2 ||
+            !int.TryParse(parts[0]["sheet#".Length..], NumberStyles.None, CultureInfo.InvariantCulture, out var sheetIndex) ||
+            !int.TryParse(parts[1]["row#".Length..], NumberStyles.None, CultureInfo.InvariantCulture, out var rowNumber) ||
+            sheetIndex < 0 || sheetIndex >= workbook.Worksheets.Count || rowNumber < 1 || rowNumber - 1 != table.TemplateRowIndex)
+        {
+            throw new DocumentToolException("XLSX repeating table path does not match the inspected template location.");
+        }
+
+        var sheet = workbook.Worksheets.ElementAt(sheetIndex);
+        var templateRow = sheet.Row(rowNumber);
+        var records = table.Records;
+        if (records.Count == 0)
+        {
+            templateRow.Clear(XLClearOptions.Contents);
+            return;
+        }
+
+        if (records.Count > 1)
+        {
+            templateRow.InsertRowsBelow(records.Count - 1);
+        }
+
+        var templateCells = templateRow.CellsUsed().ToArray();
+        var placeholderNames = templateCells
+            .SelectMany(cell => XlsxPlaceholderPattern.Matches(cell.GetString()).Select(match => match.Groups["name"].Value))
+            .Distinct(StringComparer.Ordinal)
+            .ToArray();
+        foreach (var record in records)
+        {
+            var unknownFields = record.Fields.Select(field => field.Name).Where(name => !placeholderNames.Contains(name, StringComparer.Ordinal)).ToArray();
+            if (unknownFields.Length > 0 && rejectUnknownValues)
+            {
+                throw new DocumentToolException("Unknown XLSX repeating-row value: " + string.Join(", ", unknownFields));
+            }
+
+            var missingFields = placeholderNames.Where(name => record.Fields.All(field => field.Name != name)).ToArray();
+            if (missingFields.Length > 0 && missingBehavior == MissingTemplateValueBehavior.Fail)
+            {
+                throw new DocumentToolException("Missing XLSX repeating-row value: " + string.Join(", ", missingFields));
+            }
+        }
+
+        for (var recordIndex = 0; recordIndex < records.Count; recordIndex++)
+        {
+            var row = sheet.Row(rowNumber + recordIndex);
+            if (recordIndex > 0)
+            {
+                foreach (var templateCell in templateCells)
+                {
+                    var target = row.Cell(templateCell.Address.ColumnNumber);
+                    target.Style = templateCell.Style;
+                    target.Value = templateCell.Value;
+                }
+            }
+
+            var values = records[recordIndex].Fields.ToDictionary(field => field.Name, field => field.Value, StringComparer.Ordinal);
+            foreach (var cell in row.CellsUsed())
+            {
+                var text = cell.GetString();
+                var replaced = XlsxPlaceholderPattern.Replace(text, match => values.TryGetValue(match.Groups["name"].Value, out var value) ? value : match.Value);
+                if (!string.Equals(replaced, text, StringComparison.Ordinal))
+                {
+                    SetCellValue(cell, replaced);
+                }
+            }
+
+            if (missingBehavior != MissingTemplateValueBehavior.Ignore && row.CellsUsed().Any(cell => XlsxPlaceholderPattern.IsMatch(cell.GetString())))
+            {
+                throw new DocumentToolException("XLSX template output still contains unresolved {{placeholder}} fields.");
+            }
+        }
+    }
+
+    private static void SetCellValue(IXLCell cell, string value)
+    {
+        if (decimal.TryParse(value, NumberStyles.Number, CultureInfo.InvariantCulture, out var invariantNumber) ||
+            decimal.TryParse(value, NumberStyles.Number, new CultureInfo("ru-RU"), out invariantNumber))
+        {
+            cell.Value = invariantNumber;
+            return;
+        }
+
+        cell.Value = value;
+    }
+
+    private static IXLCell? TryFirstCell(IXLDefinedName name)
+    {
+        try
+        {
+            return name.Ranges.FirstOrDefault()?.FirstCell();
+        }
+        catch
+        {
+            return null;
+        }
+    }
+}
