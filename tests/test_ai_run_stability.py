@@ -124,6 +124,30 @@ def test_contextvar_timeout_applies_only_inside_scope():
     assert conn.timeout == 0
 
 
+def test_absolute_sql_deadline_shrinks_each_later_checkout(monkeypatch):
+    from backend.database.connection import ai_sql_query_deadline, ai_sql_query_timeout
+
+    conn = _FakePooledConn()
+    pool = _StubPool(conn)
+    mgr = _manager_with_pool(pool)
+    monkeypatch.setattr(time, "monotonic", lambda: 1000.0)
+    timeout_token = ai_sql_query_timeout.set(30)
+    deadline_token = ai_sql_query_deadline.set(1010.0)
+    try:
+        with mgr.get_connection() as c:
+            assert c.timeout == 10
+        monkeypatch.setattr(time, "monotonic", lambda: 1009.6)
+        with mgr.get_connection() as c:
+            assert c.timeout == 1
+        monkeypatch.setattr(time, "monotonic", lambda: 1010.1)
+        with pytest.raises(TimeoutError, match="deadline exceeded"):
+            with mgr.get_connection():
+                pass
+    finally:
+        ai_sql_query_deadline.reset(deadline_token)
+        ai_sql_query_timeout.reset(timeout_token)
+
+
 def test_timeout_restore_failure_discards_connection():
     class _BadRestore(_FakePooledConn):
         _calls = 0

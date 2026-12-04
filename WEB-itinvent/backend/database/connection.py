@@ -22,6 +22,14 @@ ai_sql_query_timeout: contextvars.ContextVar[Optional[float]] = contextvars.Cont
 )
 
 
+# Absolute monotonic execution deadline for the same scoped AI tool call.  Unlike
+# ai_sql_query_timeout it is recalculated at every checkout, so a slow COUNT plus
+# a following SELECT cannot each receive the full original budget.
+ai_sql_query_deadline: contextvars.ContextVar[Optional[float]] = contextvars.ContextVar(
+    "ai_sql_query_deadline", default=None
+)
+
+
 @contextmanager
 def sql_query_timeout_scope(seconds: Optional[float]) -> Generator[None, None, None]:
     """Apply the scoped statement timeout for the duration of the block."""
@@ -311,6 +319,13 @@ class DatabaseConnectionManager:
         timeout_override = getattr(self, "_query_timeout", None)
         if timeout_override is None:
             timeout_override = ai_sql_query_timeout.get()
+        sql_deadline = ai_sql_query_deadline.get()
+        if sql_deadline is not None:
+            remaining = float(sql_deadline) - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError("AI SQL execution deadline exceeded before connection checkout")
+            deadline_timeout = max(1, int(remaining + 0.999))
+            timeout_override = deadline_timeout if timeout_override is None else min(float(timeout_override), deadline_timeout)
         try:
             # P0 (cycle 3): the AI-scoped timeout covers the idle SELECT 1
             # ping inside acquire — it must not run unbounded either.

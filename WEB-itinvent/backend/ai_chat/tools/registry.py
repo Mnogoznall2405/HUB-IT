@@ -220,12 +220,13 @@ class AiToolRegistry:
         # hung ITINVENT query dies at the driver instead of blocking the run.
         # When the caller supplied a narrower trusted deadline, propagate it to
         # the real driver timeout instead of merely stopping the waiter.
-        from backend.database.connection import ai_sql_query_timeout
+        from backend.database.connection import ai_sql_query_deadline, ai_sql_query_timeout
 
         sql_timeout_sec = ai_sql_query_timeout_sec()
         if deadline_remaining is not None:
             sql_timeout_sec = max(1, min(sql_timeout_sec, int(deadline_remaining + 0.999)))
         sql_timeout_context = ai_sql_query_timeout.set(sql_timeout_sec)
+        sql_deadline_context = ai_sql_query_deadline.set(context.deadline_monotonic)
         try:
             result = tool.execute(context=context, args=args)
         except AiToolCancelledError:
@@ -241,6 +242,7 @@ class AiToolRegistry:
                 latency_ms=max(0, int((time.perf_counter() - started_at) * 1000)),
             )
         finally:
+            ai_sql_query_deadline.reset(sql_deadline_context)
             ai_sql_query_timeout.reset(sql_timeout_context)
         latency_ms = max(0, int((time.perf_counter() - started_at) * 1000))
         audit_row = {
