@@ -773,3 +773,21 @@ Fresh-process probe on 68MB/100-page scan doc (peak priv):
 - FileStream: 78MB, final gc 5MB — MINUS 125MB peak (-62%)
 - memory-mapped: 98MB — worse than plain FileStream (view overhead), rejected
 End-to-end validation ladder in progress.
+
+
+## V7 P0+P1 VALIDATED END-TO-END (commits 65fd11717, 902782c37)
+file-backed ladder (peak priv, chars identical everywhere):
+- doc1 162->161MB, doc10 194->191, doc50 248->209 (-39), doc100 305->244 (-61, -20%)
+- peakpages identity 15/15 pages, wall unchanged
+low-copy rasterization on top (GDI chain eliminated):
+- doc50 224->212MB first pass, fixed-kit final 209MB; peakpages 240MB
+- identity: peakpages 15/15, doc50 50/50 pages text-identical, lines 3515/3515
+- Rotate270 permutation bug caught by GDI differential tests pre-release — fixed
+combined vs original byte[] pipeline: doc100 peak 305 -> ~244-209MB class (-20-32%)
+wall time unchanged across all validations.
+
+## open items status after V7 session 1
+DONE: P0 file-backed, P1 low-copy, P2 ring tests, P5 worker-side memgate, P6 correctness
+OPEN: P2 single-channel sauvola output (audit: dead before peak — low value),
+P3 DPI ladder 150/200/250/300, P4 bounded pools, P5 host governor (integration
+worktree — sync task), P8 sync #115/#118 + PR Gate, pooled-buffer confidentiality wipe
