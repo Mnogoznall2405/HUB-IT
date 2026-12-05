@@ -130,6 +130,50 @@ def test_session_auth_check_does_not_trigger_global_cleanup(isolated_session_ser
     assert isolated_session_service.is_session_active("session-hot-auth") is True
 
 
+
+
+def test_fresh_lookup_cannot_recache_positive_after_concurrent_close(isolated_session_service, monkeypatch):
+    """Race-only security invariant: close during fresh lookup must win over a pre-close read."""
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    isolated_session_service.create_session(
+        session_id="session-close-race",
+        user_id=1,
+        username="admin",
+        role="admin",
+        ip_address="127.0.0.1",
+        user_agent="Mozilla/5.0",
+        expires_at=_utc_now_iso(timedelta(hours=8)),
+    )
+    isolated_session_service._cache_invalidate("session-close-race")
+    import copy
+
+    original_load = isolated_session_service._load_sessions
+    pre_close_snapshot = copy.deepcopy(original_load())
+    started = threading.Event()
+    release = threading.Event()
+    calls = {"count": 0}
+
+    def controlled_load():
+        calls["count"] += 1
+        if calls["count"] == 1:
+            started.set()
+            release.wait(timeout=10)
+            return copy.deepcopy(pre_close_snapshot)  # row was read before close, returned after it
+        return original_load()
+
+    monkeypatch.setattr(isolated_session_service, "_load_sessions", controlled_load)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        fresh = pool.submit(isolated_session_service.is_session_active, "session-close-race", use_cache=False)
+        assert started.wait(timeout=5)
+        isolated_session_service.close_session("session-close-race")
+        release.set()
+        assert fresh.result(timeout=5) is True  # the lookup truthfully read the row before close
+
+    assert isolated_session_service.is_session_active("session-close-race") is False
+
+
 def test_touch_session_throttles_recent_last_seen_writes(isolated_session_service):
     isolated_session_service.create_session(
         session_id="session-touch-throttle",

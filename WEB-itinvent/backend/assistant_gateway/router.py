@@ -215,9 +215,9 @@ async def create_assistant_grant(
 
 @router.post("/grant/revoke")
 async def revoke_assistant_grant(authorization: str | None = Header(default=None)):
-    claims = _authenticate_grant(authorization)
+    claims = await run_in_threadpool(_authenticate_grant, authorization)
     ttl_seconds = max(1, int(claims.expires_at - time.time()))
-    auth_runtime_store_service.revoke_jti(claims.jti, ttl_seconds)
+    await run_in_threadpool(auth_runtime_store_service.revoke_jti, claims.jti, ttl_seconds)
     logger.info("assistant_grant_revoked user_id=%s", int(claims.user_id))
     return {"revoked": True}
 
@@ -226,7 +226,7 @@ async def revoke_assistant_grant(authorization: str | None = Header(default=None
 async def get_assistant_grant_binding(
     authorization: str | None = Header(default=None),
 ):
-    claims = _authenticate_grant(authorization)
+    claims = await run_in_threadpool(_authenticate_grant, authorization)
     return JSONResponse(
         {"user_id": claims.user_id, "binding_id": claims.binding_id},
         headers={"Cache-Control": "no-store"},

@@ -473,6 +473,10 @@ class SessionService:
                 return None
             return bool(is_active), owner_user_id
 
+    def _active_cache_generation(self) -> int:
+        with self._active_cache_lock:
+            return int(self._flight_generation)
+
     def _cache_put_active(
         self,
         session_id: str,
@@ -480,6 +484,7 @@ class SessionService:
         is_active: bool,
         touched: bool = False,
         owner_user_id: Optional[int] = None,
+        expected_generation: Optional[int] = None,
     ) -> None:
         key = str(session_id or "").strip()
         if not key:
@@ -487,6 +492,8 @@ class SessionService:
         now_mono = monotonic()
         ttl = self.ACTIVE_CACHE_TTL_SEC if is_active else self.INACTIVE_CACHE_TTL_SEC
         with self._active_cache_lock:
+            if expected_generation is not None and int(expected_generation) != int(self._flight_generation):
+                return
             if not is_active:
                 self._flight_generation += 1
             prev = self._active_cache.get(key)
@@ -878,7 +885,7 @@ class SessionService:
                 return bool(cached)
             # One client's parallel requests miss the cache together; a single lookup answers them all.
             return self._active_flight.do(
-                (str(session_id), self._flight_generation),
+                (str(session_id), self._active_cache_generation()),
                 lambda: self._is_session_active_uncached(session_id),
             )
         return self._is_session_active_uncached(session_id)
@@ -911,7 +918,7 @@ class SessionService:
                     return cached_owner == expected_owner
             # cached active with unknown owner: load and cache the verified owner
             active = self._active_flight.do(
-                (normalized_id, self._flight_generation),
+                (normalized_id, self._active_cache_generation()),
                 lambda: self._is_session_active_uncached(normalized_id),
             )
         else:
@@ -952,6 +959,7 @@ class SessionService:
         )
 
     def _is_session_active_uncached(self, session_id: str) -> bool:
+        cache_generation = self._active_cache_generation()
         # This is the hot authentication path used by every REST request and
         # WebSocket revalidation. Validating one session below is sufficient
         # to enforce its expiry; a global cleanup here scanned all sessions
@@ -960,7 +968,7 @@ class SessionService:
             with app_session(self._database_url) as session:
                 row = session.get(AppSessionRecord, str(session_id or "").strip())
                 if row is None:
-                    self._cache_put_active(str(session_id), is_active=False)
+                    self._cache_put_active(str(session_id), is_active=False, expected_generation=cache_generation)
                     return False
                 item = self._normalize_db_row(row, now=_utc_now(), db_session=session)
                 active = (
@@ -974,6 +982,7 @@ class SessionService:
                     str(session_id),
                     is_active=active,
                     owner_user_id=self._session_owner_user_id(item) or 0,
+                    expected_generation=cache_generation,
                 )
                 return active
         sessions = self._load_sessions()
@@ -995,10 +1004,11 @@ class SessionService:
                 str(session_id),
                 is_active=active,
                 owner_user_id=self._session_owner_user_id(session) or 0,
+                expected_generation=cache_generation,
             )
             return active
 
-        self._cache_put_active(str(session_id), is_active=False)
+        self._cache_put_active(str(session_id), is_active=False, expected_generation=cache_generation)
         return False
 
     def _close_session_record(self, session: dict, *, reason: str, db_session=None) -> bool:
