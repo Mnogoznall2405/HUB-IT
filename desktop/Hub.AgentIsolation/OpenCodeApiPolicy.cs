@@ -321,7 +321,8 @@ public static class OpenCodeApiPolicy
             return false;
         }
 
-        if (body is not null && body.Length > 48 * 1024)
+        var bodyLimit = pathOnly == "/api/hub-documents/upload" ? 64 * 1024 : 48 * 1024;
+        if (body is not null && body.Length > bodyLimit)
         {
             rejection = new OpenCodeApiPolicyRejection("body-too-large", "The API request body exceeds the broker limit.");
             return false;
@@ -617,12 +618,37 @@ public static class OpenCodeApiPolicy
                 return false;
             }
 
+            JsonElement filesElement = default;
+            var hasFiles = false;
             foreach (var arrayName in new[] { "files", "agents", "skills" })
             {
-                if (TryGetSingle(root, arrayName, out var arrayElement)
-                    && (arrayElement.ValueKind != JsonValueKind.Array || arrayElement.GetArrayLength() != 0))
+                if (!TryGetSingle(root, arrayName, out var arrayElement))
                 {
-                    rejection = new OpenCodeApiPolicyRejection("prompt-attachments-denied", "File, agent, and skill references are denied in the first relay slice; only empty arrays may pass.");
+                    continue;
+                }
+
+                if (arrayElement.ValueKind != JsonValueKind.Array)
+                {
+                    rejection = new OpenCodeApiPolicyRejection("prompt-attachments-denied", "File, agent, and skill references must be arrays.");
+                    return false;
+                }
+
+                if (arrayName == "files" && arrayElement.GetArrayLength() != 0)
+                {
+                    if (!TryValidatePromptFiles(arrayElement))
+                    {
+                        rejection = new OpenCodeApiPolicyRejection("prompt-files-denied", "File references must be bounded broker-uploaded image files from the isolated input folder.");
+                        return false;
+                    }
+
+                    filesElement = arrayElement;
+                    hasFiles = true;
+                    continue;
+                }
+
+                if (arrayElement.GetArrayLength() != 0)
+                {
+                    rejection = new OpenCodeApiPolicyRejection("prompt-attachments-denied", "Agent and skill references are denied in the first relay slice; only empty arrays may pass.");
                     return false;
                 }
             }
@@ -692,8 +718,16 @@ public static class OpenCodeApiPolicy
 
                 writer.WriteString("text", text);
                 writer.WritePropertyName("files");
-                writer.WriteStartArray();
-                writer.WriteEndArray();
+                if (hasFiles)
+                {
+                    WriteNormalizedPromptFiles(writer, filesElement);
+                }
+                else
+                {
+                    writer.WriteStartArray();
+                    writer.WriteEndArray();
+                }
+
                 writer.WritePropertyName("agents");
                 writer.WriteStartArray();
                 writer.WriteEndArray();
@@ -815,7 +849,112 @@ public static class OpenCodeApiPolicy
     }
 
     private static bool IsInputDocumentExtension(string extension) =>
-        extension is "docx" or "xlsx" or "pdf" or "txt" or "md" or "markdown" or "csv" or "tsv" or "log" or "json" or "xml" or "yaml" or "yml";
+        extension is "png" or "jpg" or "jpeg" or "webp" or "gif"
+        or "docx" or "xlsx" or "pdf" or "txt" or "md" or "markdown" or "csv" or "tsv" or "log" or "json" or "xml" or "yaml" or "yml";
+
+    private static bool TryValidatePromptFiles(JsonElement files)
+    {
+        if (files.GetArrayLength() > 6)
+        {
+            return false;
+        }
+
+        foreach (var file in files.EnumerateArray())
+        {
+            var propertyCount = file.EnumerateObject().Count();
+            if (file.ValueKind != JsonValueKind.Object
+                || propertyCount is not (2 or 3)
+                || !TryGetSingle(file, "uri", out var uriElement)
+                || !TryGetSingle(file, "name", out var nameElement)
+                || uriElement.ValueKind != JsonValueKind.String
+                || nameElement.ValueKind != JsonValueKind.String)
+            {
+                return false;
+            }
+
+            var hasMime = TryGetSingle(file, "mime", out var mimeElement);
+            if (hasMime && mimeElement.ValueKind != JsonValueKind.String)
+            {
+                return false;
+            }
+
+            var uriText = uriElement.GetString() ?? string.Empty;
+            var mime = hasMime ? mimeElement.GetString() ?? string.Empty : string.Empty;
+            var name = nameElement.GetString() ?? string.Empty;
+            if (uriText.Length is 0 or > 4096
+                || name.Length is 0 or > 255
+                || name.Any(char.IsControl)
+                || !Uri.TryCreate(uriText, UriKind.Absolute, out var uri)
+                || !uri.IsFile
+                || uri.AbsoluteUri.Length != uriText.Length)
+            {
+                return false;
+            }
+
+            var localPath = uri.LocalPath;
+            if (localPath.Length is 0 or > 1024
+                || localPath.Split(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar).Any(part => part == ".."))
+            {
+                return false;
+            }
+
+            var directoryName = Path.GetFileName(Path.GetDirectoryName(localPath));
+            var fileName = Path.GetFileName(localPath);
+            var extension = Path.GetExtension(fileName).TrimStart('.').ToLowerInvariant();
+            var expectedMime = extension switch
+            {
+                "png" => "image/png",
+                "jpg" or "jpeg" => "image/jpeg",
+                "webp" => "image/webp",
+                "gif" => "image/gif",
+                _ => string.Empty,
+            };
+            if (!string.Equals(directoryName, "input", StringComparison.OrdinalIgnoreCase)
+                || fileName.Length != 33 + extension.Length
+                || !fileName.AsSpan(0, 32).ToArray().All(Uri.IsHexDigit)
+                || fileName.Any(char.IsUpper)
+                || expectedMime.Length == 0
+                || (hasMime && !string.Equals(mime, expectedMime, StringComparison.Ordinal)))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static void WriteNormalizedPromptFiles(Utf8JsonWriter writer, JsonElement files)
+    {
+        writer.WriteStartArray();
+        foreach (var file in files.EnumerateArray())
+        {
+            var uriText = file.GetProperty("uri").GetString() ?? string.Empty;
+            var name = file.GetProperty("name").GetString() ?? string.Empty;
+            var mime = TryGetSingle(file, "mime", out var mimeElement) && mimeElement.ValueKind == JsonValueKind.String
+                ? mimeElement.GetString() ?? string.Empty
+                : string.Empty;
+            if (mime.Length == 0)
+            {
+                var localPath = new Uri(uriText, UriKind.Absolute).LocalPath;
+                mime = Path.GetExtension(localPath).TrimStart('.').ToLowerInvariant() switch
+                {
+                    "png" => "image/png",
+                    "jpg" or "jpeg" => "image/jpeg",
+                    "webp" => "image/webp",
+                    "gif" => "image/gif",
+                    _ => string.Empty,
+                };
+            }
+
+            writer.WriteStartObject();
+            writer.WriteString("uri", uriText);
+            writer.WriteString("mime", mime);
+            writer.WriteString("name", name);
+            writer.WriteEndObject();
+        }
+
+        writer.WriteEndArray();
+    }
 
     private static void WriteNormalizedPromptMetadata(Utf8JsonWriter writer, JsonElement metadata)
     {

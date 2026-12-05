@@ -1,8 +1,10 @@
 """Desktop Assistant grant, profile and OpenAI-compatible LLM gateway."""
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
+import threading
 import time
 from typing import Any
 
@@ -10,6 +12,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Request, status
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, field_validator
+from starlette.requests import ClientDisconnect
 
 from backend.api.deps import (
     effective_public_permissions,
@@ -22,9 +25,15 @@ from backend.services.authorization_service import PERM_CHAT_AI_SANDBOX
 from backend.services.session_auth_context_service import session_auth_context_service
 from backend.services.session_service import session_service
 from backend.services.user_service import user_service
+from backend.utils.upload_limits import read_body_limited
 from shared.llm import iter_openai_sse, normalize_gateway_request, openrouter_client, record_llm_call
 from shared.llm.errors import OpenRouterClientError
-from shared.llm.openai_gateway import MAX_GATEWAY_INPUT_BYTES, MAX_GATEWAY_OUTPUT_TOKENS, OpenAiGatewayValidationError
+from shared.llm.openai_gateway import (
+    MAX_GATEWAY_INPUT_BYTES,
+    MAX_GATEWAY_MULTIMODAL_INPUT_BYTES,
+    MAX_GATEWAY_OUTPUT_TOKENS,
+    OpenAiGatewayValidationError,
+)
 
 from .grants import (
     AssistantGrantClaims,
@@ -37,6 +46,8 @@ from .profile import (
     ASSISTANT_ALIAS_PURPOSES,
     ASSISTANT_MODEL_ALIASES,
     assistant_max_output_tokens,
+    assistant_model_supports_vision,
+    assistant_vision_policy,
     build_assistant_profile,
     resolve_assistant_models,
 )
@@ -51,6 +62,17 @@ _MAX_REASONING_MODELS = frozenset({
     "deepseek-v4.1-flash-1017",
     "deepseek/deepseek-v4.1-flash-1017",
 })
+# Pillow decode/re-encode is the CPU- and memory-heavy part of the gateway.  Keep
+# it off the event loop, but bound the number of simultaneous worker threads so a
+# burst of multimodal prompts cannot crowd out unrelated backend work.
+_VISION_NORMALIZATION_CONCURRENCY = 2
+_vision_normalization_semaphore = asyncio.Semaphore(_VISION_NORMALIZATION_CONCURRENCY)
+# A multimodal request remains memory-heavy after Pillow normalization because the
+# normalized data URLs are retained for the upstream call/stream. Admit at most the
+# same number of large request lifecycles as normalization workers; excess requests
+# fail before their bodies are read instead of accumulating queued copies in RAM.
+_VISION_LIFECYCLE_ADMISSION_SLOTS = 2
+_vision_lifecycle_admission = threading.BoundedSemaphore(_VISION_LIFECYCLE_ADMISSION_SLOTS)
 
 
 class AssistantGrantRequest(BaseModel):
@@ -107,6 +129,21 @@ def _authenticate_grant(authorization: str | None) -> AssistantGrantClaims:
             bool(authorization),
         )
         raise _unauthorized() from exc
+
+
+def _payload_has_image_parts(payload: dict[str, Any]) -> bool:
+    messages = payload.get("messages")
+    if not isinstance(messages, list):
+        return False
+    for message in messages:
+        if not isinstance(message, dict):
+            continue
+        content = message.get("content")
+        if not isinstance(content, list):
+            continue
+        if any(isinstance(part, dict) and part.get("type") == "image_url" for part in content):
+            return True
+    return False
 
 
 def _payload_dict(value: Any) -> dict[str, Any]:
@@ -211,6 +248,18 @@ async def get_assistant_profile(current_user: User = Depends(_assistant_permissi
     return build_assistant_profile()
 
 
+async def _read_bounded_request_body(request: Request, hard_limit: int, idle_timeout_sec: float | None = 15.0) -> bytes:
+    try:
+        return await read_body_limited(
+            request,
+            hard_limit,
+            too_large=lambda: HTTPException(status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, detail="Gateway request is too large"),
+            idle_timeout_sec=idle_timeout_sec,
+        )
+    except (TimeoutError, ClientDisconnect) as exc:
+        raise HTTPException(status_code=status.HTTP_408_REQUEST_TIMEOUT, detail="Gateway request body was not completely received") from exc
+
+
 @router.post("/llm/v1/chat/completions", include_in_schema=False)
 async def assistant_chat_completions(
     request: Request,
@@ -218,63 +267,163 @@ async def assistant_chat_completions(
 ):
     grant = await run_in_threadpool(_authenticate_grant, authorization)
     content_length = request.headers.get("content-length")
-    if content_length:
+    declared_length: int | None = None
+    if content_length is not None:
         try:
-            if int(content_length) > MAX_GATEWAY_INPUT_BYTES:
-                raise ValueError
+            declared_length = int(content_length)
         except ValueError as exc:
-            raise HTTPException(status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, detail="Gateway request is too large") from exc
-    body = await request.body()
-    if len(body) > MAX_GATEWAY_INPUT_BYTES:
-        raise HTTPException(status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, detail="Gateway request is too large")
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid request content length") from exc
+        if declared_length < 0 or declared_length > MAX_GATEWAY_MULTIMODAL_INPUT_BYTES:
+            raise HTTPException(status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, detail="Gateway request is too large")
+
+    vision_lease_held = False
+    if declared_length is None or declared_length > MAX_GATEWAY_INPUT_BYTES:
+        vision_lease_held = _vision_lifecycle_admission.acquire(blocking=False)
+        if not vision_lease_held:
+            raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail="Assistant image request capacity is temporarily exhausted")
+
+    def release_vision_lease():
+        nonlocal vision_lease_held
+        if vision_lease_held:
+            vision_lease_held = False
+            _vision_lifecycle_admission.release()
+
+    stream_owns_lease = False
     try:
-        payload = json.loads(body)
-        if not isinstance(payload, dict):
-            raise ValueError
-    except (ValueError, json.JSONDecodeError) as exc:
-        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Invalid gateway request") from exc
-
-    alias = str(payload.get("model") or "").strip()
-    if alias not in ASSISTANT_MODEL_ALIASES:
-        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Unknown assistant model alias")
-    resolved_model = resolve_assistant_models().get(alias, "")
-    if not resolved_model:
-        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Assistant model alias is unavailable")
-    for token_field in ("max_tokens", "max_completion_tokens"):
-        token_value = payload.get(token_field)
-        if isinstance(token_value, (int, float)) and not isinstance(token_value, bool) and token_value > MAX_GATEWAY_OUTPUT_TOKENS:
-            payload[token_field] = MAX_GATEWAY_OUTPUT_TOKENS
-
-    try:
-        normalized = normalize_gateway_request(
-            payload,
-            forced_model=resolved_model,
-            maximum_output_tokens=assistant_max_output_tokens(),
-            allow_non_streaming=True,
-        )
-    except (ValueError, json.JSONDecodeError, OpenAiGatewayValidationError) as exc:
-        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Invalid gateway request") from exc
-
-    purpose = ASSISTANT_ALIAS_PURPOSES[alias]
-    reasoning_effort = "max" if resolved_model in _MAX_REASONING_MODELS else None
-    started_at = time.monotonic()
-    if not bool(normalized.get("stream", True)):
+        body = await _read_bounded_request_body(request, MAX_GATEWAY_MULTIMODAL_INPUT_BYTES)
+        if len(body) > MAX_GATEWAY_MULTIMODAL_INPUT_BYTES or (len(body) > MAX_GATEWAY_INPUT_BYTES and b'"image_url"' not in body):
+            raise HTTPException(status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, detail="Gateway request is too large")
         try:
-            completion = await run_in_threadpool(
-                lambda: openrouter_client.complete_chat_completion(
-                    messages=normalized["messages"],
-                    model=normalized["model"],
-                    purpose=purpose,
-                    temperature=normalized["temperature"],
-                    max_tokens=normalized["max_tokens"],
-                    tools=normalized.get("tools"),
-                    tool_choice=normalized.get("tool_choice"),
-                    timeout=900.0,
-                    session_id=grant.jti,
-                    reasoning_effort=reasoning_effort,
+            payload = json.loads(body)
+            if not isinstance(payload, dict):
+                raise ValueError
+        except (ValueError, json.JSONDecodeError) as exc:
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Invalid gateway request") from exc
+
+        vision_policy = assistant_vision_policy()
+        has_image_parts = _payload_has_image_parts(payload)
+        if has_image_parts and not vision_lease_held:
+            vision_lease_held = _vision_lifecycle_admission.acquire(blocking=False)
+            if not vision_lease_held:
+                raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail="Assistant image request capacity is temporarily exhausted")
+        if not has_image_parts:
+            release_vision_lease()
+        transport_budget = vision_policy.max_request_bytes if has_image_parts else MAX_GATEWAY_INPUT_BYTES
+        if len(body) > transport_budget:
+            raise HTTPException(status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, detail="Gateway request is too large")
+
+        alias = str(payload.get("model") or "").strip()
+        if alias not in ASSISTANT_MODEL_ALIASES:
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Unknown assistant model alias")
+        resolved_model = resolve_assistant_models().get(alias, "")
+        if not resolved_model:
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Assistant model alias is unavailable")
+        if has_image_parts and (
+            not vision_policy.enabled
+            or not assistant_model_supports_vision(resolved_model)
+        ):
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Assistant image input is unavailable")
+        for token_field in ("max_tokens", "max_completion_tokens"):
+            token_value = payload.get(token_field)
+            if isinstance(token_value, (int, float)) and not isinstance(token_value, bool) and token_value > MAX_GATEWAY_OUTPUT_TOKENS:
+                payload[token_field] = MAX_GATEWAY_OUTPUT_TOKENS
+
+        try:
+            def normalize_payload():
+                return normalize_gateway_request(
+                    payload,
+                    forced_model=resolved_model,
+                    maximum_output_tokens=assistant_max_output_tokens(),
+                    allow_non_streaming=True,
+                    vision_policy=vision_policy,
                 )
+
+            if has_image_parts:
+                async with _vision_normalization_semaphore:
+                    normalized = await run_in_threadpool(normalize_payload)
+            else:
+                normalized = await run_in_threadpool(normalize_payload)
+        except (ValueError, json.JSONDecodeError, OpenAiGatewayValidationError) as exc:
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Invalid gateway request") from exc
+
+        purpose = ASSISTANT_ALIAS_PURPOSES[alias]
+        reasoning_effort = "max" if resolved_model in _MAX_REASONING_MODELS else None
+        started_at = time.monotonic()
+        if not bool(normalized.get("stream", True)):
+            try:
+                completion = await run_in_threadpool(
+                    lambda: openrouter_client.complete_chat_completion(
+                        messages=normalized["messages"],
+                        model=normalized["model"],
+                        purpose=purpose,
+                        temperature=normalized["temperature"],
+                        max_tokens=normalized["max_tokens"],
+                        tools=normalized.get("tools"),
+                        tool_choice=normalized.get("tool_choice"),
+                        timeout=900.0,
+                        session_id=grant.jti,
+                        reasoning_effort=reasoning_effort,
+                    )
+                )
+                response_payload = _completion_payload(completion)
+            except OpenRouterClientError as exc:
+                _audit_llm_call(
+                    grant=grant,
+                    alias=alias,
+                    purpose=purpose,
+                    outcome="provider_error",
+                    started_at=started_at,
+                )
+                raise HTTPException(status_code=502, detail="Assistant model provider unavailable") from exc
+            response_payload.pop("provider", None)
+            response_payload["model"] = alias
+            _audit_llm_call(
+                grant=grant,
+                alias=alias,
+                purpose=purpose,
+                outcome="ok",
+                started_at=started_at,
+                usage=_token_usage(response_payload.get("usage")),
             )
-            response_payload = _completion_payload(completion)
+            return JSONResponse(response_payload)
+
+        stream_usage: dict[str, int] = {}
+
+        def _tracked_chunks(chunks):
+            try:
+                for chunk in chunks:
+                    usage = _token_usage(_payload_dict(chunk).get("usage"))
+                    if usage:
+                        stream_usage.update(usage)
+                    yield chunk
+            finally:
+                close = getattr(chunks, "close", None)
+                if callable(close):
+                    close()
+
+        def _open_stream():
+            chunks = openrouter_client.stream_chat_completion(
+                messages=normalized["messages"],
+                model=normalized["model"],
+                purpose=purpose,
+                temperature=normalized["temperature"],
+                max_tokens=normalized["max_tokens"],
+                tools=normalized.get("tools"),
+                tool_choice=normalized.get("tool_choice"),
+                timeout=900.0,
+                session_id=grant.jti,
+                reasoning_effort=reasoning_effort,
+            )
+            return iter_openai_sse(_tracked_chunks(chunks), model_override=alias), chunks
+
+        # ``stream_chat_completion`` already waits for the upstream response headers:
+        # provider authentication/status failures raise here before we commit HTTP 200.
+        # Do not consume the first SSE event as an extra validation step.  Reasoning
+        # models may produce no event for many seconds; holding back downstream headers
+        # for that whole time makes stock OpenCode treat the request as a header timeout
+        # and retry a completion that the provider is already streaming.
+        try:
+            events, upstream_chunks = await run_in_threadpool(_open_stream)
         except OpenRouterClientError as exc:
             _audit_llm_call(
                 grant=grant,
@@ -282,86 +431,67 @@ async def assistant_chat_completions(
                 purpose=purpose,
                 outcome="provider_error",
                 started_at=started_at,
-            )
-            raise HTTPException(status_code=502, detail="Assistant model provider unavailable") from exc
-        response_payload.pop("provider", None)
-        response_payload["model"] = alias
-        _audit_llm_call(
-            grant=grant,
-            alias=alias,
-            purpose=purpose,
-            outcome="ok",
-            started_at=started_at,
-            usage=_token_usage(response_payload.get("usage")),
-        )
-        return JSONResponse(response_payload)
-
-    stream_usage: dict[str, int] = {}
-
-    def _tracked_chunks(chunks):
-        for chunk in chunks:
-            usage = _token_usage(_payload_dict(chunk).get("usage"))
-            if usage:
-                stream_usage.update(usage)
-            yield chunk
-
-    def _open_stream():
-        chunks = openrouter_client.stream_chat_completion(
-            messages=normalized["messages"],
-            model=normalized["model"],
-            purpose=purpose,
-            temperature=normalized["temperature"],
-            max_tokens=normalized["max_tokens"],
-            tools=normalized.get("tools"),
-            tool_choice=normalized.get("tool_choice"),
-            timeout=900.0,
-            session_id=grant.jti,
-            reasoning_effort=reasoning_effort,
-        )
-        return iter(iter_openai_sse(_tracked_chunks(chunks), model_override=alias))
-
-    # ``stream_chat_completion`` already waits for the upstream response headers:
-    # provider authentication/status failures raise here before we commit HTTP 200.
-    # Do not consume the first SSE event as an extra validation step.  Reasoning
-    # models may produce no event for many seconds; holding back downstream headers
-    # for that whole time makes stock OpenCode treat the request as a header timeout
-    # and retry a completion that the provider is already streaming.
-    try:
-        events = await run_in_threadpool(_open_stream)
-    except OpenRouterClientError as exc:
-        _audit_llm_call(
-            grant=grant,
-            alias=alias,
-            purpose=purpose,
-            outcome="provider_error",
-            started_at=started_at,
-            usage=stream_usage,
-        )
-        raise HTTPException(status_code=502, detail="Assistant model provider unavailable") from exc
-
-    def _stream():
-        completed = False
-        provider_failed = False
-        try:
-            yield from events
-            completed = True
-        except OpenRouterClientError:
-            provider_failed = True
-            yield b'data: {"error":{"message":"Assistant model provider stream failed","type":"provider_error"}}\n\n'
-            yield b'data: [DONE]\n\n'
-        finally:
-            events.close()
-            _audit_llm_call(
-                grant=grant,
-                alias=alias,
-                purpose=purpose,
-                outcome="ok" if completed else ("provider_error" if provider_failed else "aborted"),
-                started_at=started_at,
                 usage=stream_usage,
             )
+            raise HTTPException(status_code=502, detail="Assistant model provider unavailable") from exc
 
-    return StreamingResponse(
-        _stream(),
-        media_type="text/event-stream",
-        headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
-    )
+        def _next_event(iterator):
+            try:
+                return next(iterator), True
+            except StopIteration:
+                return b"", False
+
+        async def _stream():
+            completed = False
+            provider_failed = False
+            try:
+                while True:
+                    try:
+                        event, has_event = await run_in_threadpool(_next_event, events)
+                    except OpenRouterClientError:
+                        provider_failed = True
+                        yield b'data: {"error":{"message":"Assistant model provider stream failed","type":"provider_error"}}\n\n'
+                        yield b'data: [DONE]\n\n'
+                        break
+                    if not has_event:
+                        completed = True
+                        break
+                    yield event
+            finally:
+                # Cancellation can arrive while a threadpool worker is blocked inside
+                # next(events). Closing that executing generator would raise ValueError
+                # and leave the provider connection open, so close the owned upstream
+                # stream directly; the blocked worker then unwinds through the normal
+                # generator cleanup chain.
+                close_upstream = getattr(upstream_chunks, "close", None)
+                if callable(close_upstream):
+                    try:
+                        close_upstream()
+                    except Exception as exc:
+                        logger.warning("Assistant provider stream close failed: %s", type(exc).__name__)
+                try:
+                    events.close()
+                except ValueError:
+                    # The generator is still executing in the worker that direct upstream
+                    # close just released. It will finish and run its own cleanup chain.
+                    pass
+                _audit_llm_call(
+                    grant=grant,
+                    alias=alias,
+                    purpose=purpose,
+                    outcome="ok" if completed else ("provider_error" if provider_failed else "aborted"),
+                    started_at=started_at,
+                    usage=stream_usage,
+                )
+                release_vision_lease()
+
+        response = StreamingResponse(
+            _stream(),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
+        )
+        stream_owns_lease = True
+        return response
+    finally:
+        if not stream_owns_lease:
+            release_vision_lease()

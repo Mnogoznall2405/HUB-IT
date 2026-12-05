@@ -850,7 +850,7 @@ public sealed class DesktopBridgeProtocolTests
                             id = "auto",
                             name = "HUB Assistant",
                             tool_call = true,
-                            attachment = false,
+                            attachment = true,
                             context_window = 128000,
                             max_output_tokens = 8000,
                         },
@@ -865,6 +865,7 @@ public sealed class DesktopBridgeProtocolTests
         Assert.NotNull(message.OpenCodeBind!.AssistantGrant);
         Assert.Equal("auto", message.OpenCodeBind.AssistantGrant.DefaultModel);
         Assert.Equal(["auto"], message.OpenCodeBind.AssistantGrant.ModelIds);
+        Assert.True(message.OpenCodeBind.AssistantGrant.ModelAttachments["auto"]);
     }
 
     [Fact]

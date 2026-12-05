@@ -474,8 +474,8 @@ public sealed partial class OpenCodePipeBroker
 
     private void HandleEgressLifetimeExpired(EgressStreamState streamState)
     {
-        var removedBeforeExecution = false;
-        var explicitlyCanceled = false;
+        var queueTimeout = false;
+        var releaseWithoutError = false;
         lock (_sync)
         {
             if (!_egressStreams.TryGetValue(streamState.StreamId, out var current)
@@ -485,28 +485,34 @@ public sealed partial class OpenCodePipeBroker
             }
 
             streamState.Canceled = true;
-            explicitlyCanceled = streamState.ExplicitlyCanceled;
-            if (!streamState.ExecutionStarted)
+            if (!streamState.ExecutionStarted && !streamState.TerminalErrorQueued)
             {
-                _egressStreams.Remove(streamState.StreamId);
-                _bufferedEgressBodyBytes -= streamState.AccountingBytes;
-                streamState.AccountingBytes = 0;
-                removedBeforeExecution = true;
+                // Keep the logical stream registration until the peer's end frame arrives.
+                // Dropping it here makes a valid late end indistinguishable from a protocol
+                // violation and needlessly kills the runtime on slow/aborted uploads.
+                _bufferedEgressBodyBytes -= streamState.MarkDraining();
+                streamState.TerminalErrorQueued = true;
+                if (streamState.ExplicitlyCanceled)
+                {
+                    releaseWithoutError = true;
+                }
+                else
+                {
+                    queueTimeout = true;
+                }
             }
         }
 
-        if (!removedBeforeExecution)
-        {
-            return;
-        }
-
-        if (explicitlyCanceled)
+        if (releaseWithoutError)
         {
             _writePump.ReleaseStream(PipeFrameWriteStreamNamespace.Egress, streamState.StreamId);
             return;
         }
 
-        QueueEgressErrorAndRelease(streamState.StreamId, "timeout", "The egress request exceeded its end-to-end lifetime allowance.");
+        if (queueTimeout)
+        {
+            QueueEgressErrorAndRelease(streamState.StreamId, "timeout", "The egress request exceeded its end-to-end lifetime allowance.");
+        }
     }
 
     private void QueueEgressErrorAndRelease(uint streamId, string code, string message)

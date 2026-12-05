@@ -31,8 +31,20 @@
     {
       "path": "upstream-patches/v2.4.2/0003-hub-document-transfer.patch",
       "appliesTo": "packages/server/src/pipe-shim.ts",
-      "sha256": "DE32FC740B86C3A1034279303A10163FC0019E5E732F8B7DDCE5117B81447109",
-      "sizeBytes": 5770
+      "sha256": "42BD385D8BB2FA96DCEB062B94F8D727461A32864E5FBB7B8CFDF08360E00060",
+      "sizeBytes": 6656
+    },
+    {
+      "path": "upstream-patches/v2.4.2/0004-hub-image-history-budget.patch",
+      "appliesTo": "packages/core/src/session/model-request.ts",
+      "sha256": "10017C4720A9A3DEEE8BEA85BB6EAFC3E99A31C1ED5A8BAA0215A8CA28928C87",
+      "sizeBytes": 5262
+    },
+    {
+      "path": "upstream-patches/v2.4.2/0005-hub-vision-egress-budget.patch",
+      "appliesTo": "packages/server/src/pipe-shim.ts",
+      "sha256": "0F38F3CAFDF159E796783C05E7F68842826F89EFAF75085836EB1950D29EB2B7",
+      "sizeBytes": 3276
     }
   ],
   "pty": {
@@ -47,7 +59,7 @@
     "format": "esm",
     "minify": true,
     "tool": "tools/build-pipe-shim.ts",
-    "toolSha256": "96D090DAFC5746156D7FB576683C2BEBDC14883A95900D463105B34D820B0CD6"
+    "toolSha256": "F425A4AB50FF8B5B90C7ADC8B56FED952A69F766DCBF2E8649940E55889CE655"
   },
   "kit": {
     "kitId": "kit-20261203-074229-556d3e23",
@@ -71,8 +83,13 @@
     },
     {
       "path": "pipe-shim.js",
-      "sha256": "AC1BA0BE31320E5E5D9D22B5CD41B271C9172639C8E7BC676018AE8B529878E6",
-      "sizeBytes": 19523574
+      "sha256": "F73061C909EEA02B0D07461F568F3043F012909FE33559E9066BD325EBDA222E",
+      "sizeBytes": 19525220
+    },
+    {
+      "path": "photon-worker.js",
+      "sha256": "3E5C1CFC8440CCDCFFEC94BF744731AB411DF279D594A4E52FA9827D4CB4587D",
+      "sizeBytes": 25630
     },
     {
       "path": "photon_rs_bg-bq08arze.wasm",
@@ -86,8 +103,8 @@
     },
     {
       "path": "agent-tools/Hub.AgentTools.exe",
-      "sha256": "FFE895817C0D31E58C02D80EA0F63F7691132832A8FADA7139C564B2A5ED5076",
-      "sizeBytes": 41043055
+      "sha256": "FAC8FD52271596459E9E10D7573BFD7D1FA810F786992D2E007004480447C4F3",
+      "sizeBytes": 41043053
     },
     {
       "path": "agent-tools/rg.exe",

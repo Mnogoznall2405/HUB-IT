@@ -21,8 +21,12 @@ const wsReexportPlugin: BunPlugin = {
 }
 
 const result = await Bun.build({
-  entrypoints: [path.join(normalizedUpstreamRoot, "packages", "server", "src", "pipe-shim.ts")],
+  entrypoints: [
+    path.join(normalizedUpstreamRoot, "packages", "server", "src", "pipe-shim.ts"),
+    path.join(normalizedUpstreamRoot, "packages", "core", "src", "image", "photon-worker.ts"),
+  ],
   outdir: outputDirectory,
+  naming: { entry: "[name].[ext]" },
   target: "bun",
   format: "esm",
   minify: true,

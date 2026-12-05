@@ -6,7 +6,17 @@ import unicodedata
 from typing import Mapping
 
 from shared.llm.models import resolve_model
-from shared.llm.openai_gateway import MAX_GATEWAY_INPUT_BYTES, MAX_GATEWAY_OUTPUT_TOKENS
+from shared.llm.openai_gateway import (
+    MAX_GATEWAY_IMAGE_BYTES,
+    MAX_GATEWAY_IMAGE_COUNT,
+    MAX_GATEWAY_IMAGE_DIMENSION,
+    MAX_GATEWAY_IMAGE_PIXELS,
+    MAX_GATEWAY_INPUT_BYTES,
+    MAX_GATEWAY_MULTIMODAL_INPUT_BYTES,
+    MAX_GATEWAY_OUTPUT_TOKENS,
+    MAX_GATEWAY_TOTAL_IMAGE_BYTES,
+    GatewayVisionPolicy,
+)
 
 from .grants import grant_ttl_seconds
 
@@ -25,6 +35,45 @@ ASSISTANT_ALIAS_ENV: dict[str, str] = {
     "vision": "HUB_ASSISTANT_MODEL_VISION",
 }
 _DEFAULT_MAX_OUTPUT_TOKENS = 8000
+_VISION_CAPABLE_MODELS = frozenset({
+    "deepseek-flash",
+    "deepseek-v4.1-flash",
+    "deepseek-v4.1-flash-1017",
+    "deepseek-v4-flash-vision-exp",
+})
+
+
+def _bool_env(values: Mapping[str, str], name: str, default: bool = False) -> bool:
+    raw = str(values.get(name, "1" if default else "0") or "").strip().lower()
+    return raw in {"1", "true", "yes", "on"}
+
+
+def _int_env(values: Mapping[str, str], name: str, default: int, minimum: int, maximum: int) -> int:
+    try:
+        parsed = int(str(values.get(name, str(default)) or ""))
+    except (TypeError, ValueError):
+        parsed = default
+    return max(minimum, min(maximum, parsed))
+
+
+def assistant_vision_policy(environ: Mapping[str, str] | None = None) -> GatewayVisionPolicy:
+    values = os.environ if environ is None else environ
+    return GatewayVisionPolicy(
+        enabled=_bool_env(values, "HUB_ASSISTANT_VISION_EXTERNAL_ENABLED", False),
+        max_images=_int_env(values, "HUB_ASSISTANT_VISION_MAX_IMAGES", MAX_GATEWAY_IMAGE_COUNT, 1, MAX_GATEWAY_IMAGE_COUNT),
+        max_image_bytes=_int_env(values, "HUB_ASSISTANT_VISION_MAX_IMAGE_BYTES", MAX_GATEWAY_IMAGE_BYTES, 16 * 1024, MAX_GATEWAY_IMAGE_BYTES),
+        max_total_image_bytes=_int_env(values, "HUB_ASSISTANT_VISION_MAX_TOTAL_IMAGE_BYTES", MAX_GATEWAY_TOTAL_IMAGE_BYTES, 32 * 1024, MAX_GATEWAY_TOTAL_IMAGE_BYTES),
+        max_image_pixels=_int_env(values, "HUB_ASSISTANT_VISION_MAX_IMAGE_PIXELS", MAX_GATEWAY_IMAGE_PIXELS, 16 * 1024, MAX_GATEWAY_IMAGE_PIXELS),
+        max_image_dimension=_int_env(values, "HUB_ASSISTANT_VISION_MAX_IMAGE_DIMENSION", MAX_GATEWAY_IMAGE_DIMENSION, 128, MAX_GATEWAY_IMAGE_DIMENSION),
+        max_request_bytes=_int_env(values, "HUB_ASSISTANT_VISION_MAX_REQUEST_BYTES", MAX_GATEWAY_MULTIMODAL_INPUT_BYTES, MAX_GATEWAY_INPUT_BYTES + 1, MAX_GATEWAY_MULTIMODAL_INPUT_BYTES),
+    )
+
+
+def assistant_model_supports_vision(model: object) -> bool:
+    normalized = str(model or "").strip().lower()
+    if "/" in normalized:
+        normalized = normalized.rsplit("/", 1)[-1]
+    return normalized in _VISION_CAPABLE_MODELS
 
 
 def assistant_max_output_tokens(environ: Mapping[str, str] | None = None) -> int:
@@ -61,6 +110,7 @@ def resolve_assistant_models(environ: Mapping[str, str] | None = None) -> dict[s
 def build_assistant_profile(environ: Mapping[str, str] | None = None) -> dict[str, object]:
     resolved = resolve_assistant_models(environ)
     max_output_tokens = assistant_max_output_tokens(environ)
+    vision_policy = assistant_vision_policy(environ)
     names = {
         "auto": "HUB Assistant",
         "fast": "HUB Assistant Fast",
@@ -72,7 +122,7 @@ def build_assistant_profile(environ: Mapping[str, str] | None = None) -> dict[st
             "id": alias,
             "name": names[alias],
             "tool_call": True,
-            "attachment": alias == "vision",
+            "attachment": vision_policy.enabled and assistant_model_supports_vision(resolved[alias]),
             "context_window": None,
             "max_output_tokens": max_output_tokens,
         }
@@ -85,7 +135,7 @@ def build_assistant_profile(environ: Mapping[str, str] | None = None) -> dict[st
         "default_model": "auto",
         "models": models,
         "limits": {
-            "max_request_bytes": MAX_GATEWAY_INPUT_BYTES,
+            "max_request_bytes": vision_policy.max_request_bytes if any(item["attachment"] for item in models) else MAX_GATEWAY_INPUT_BYTES,
             "grant_ttl_seconds": grant_ttl_seconds(environ),
         },
     }
