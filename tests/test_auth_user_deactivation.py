@@ -211,7 +211,7 @@ def test_refresh_rejects_deactivated_user_with_reason(deactivation_env):
 def test_update_user_deactivation_closes_sessions(deactivation_env, monkeypatch):
     env = deactivation_env
     _create_session(env)
-    admin = User(**_public_user(id=1, username="admin", role="admin"))
+    admin = User(**_public_user(id=1, username="admin", role="admin", permissions=["settings.users.manage"]))
     env["app"].dependency_overrides[deps.get_current_active_user] = lambda: admin
 
     def fake_update(user_id, **fields):
