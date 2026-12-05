@@ -12,12 +12,14 @@ Matching model (revised after independent review of PR #130):
   carry several assignments; suppressing one structural value must never hide a
   second real literal on the same line.
 - Structural suppression applies ONLY to unquoted values inside code files:
-  call expressions (`secret = str(os.environ...)`) and identifier/property/
-  accessor chains (`cancellationToken: cts.Token`, `token = input?.token`) are
-  syntactic code, never credential literals. Quoted literals always fire — an
-  alphabetic passphrase is a real credential shape, so composition rules are
-  unsound. Data/config files (.env, yaml, json, ini...) get no structural
-  suppression at all: unquoted values there are data, not code.
+  call expressions, identifier/property/accessor chains and indexed or
+  generic-bracket access expressions (for example a parameter passed as
+  cts.Token, an element read as vocab[bestIndex], or a type annotation such
+  as Optional[str]) are syntactic code, never credential literals. Quoted
+  literals always fire — an alphabetic passphrase is a real credential shape,
+  so composition rules are unsound. Data/config files (.env, yaml, json,
+  ini...) get no structural suppression at all: unquoted values there are
+  data, not code.
 """
 from __future__ import annotations
 
@@ -45,6 +47,13 @@ CODE_FILE_EXTENSIONS = {
 # Unquoted identifier/property/accessor chain: `cts.Token`, `input?.token`, `cachedToken`.
 _IDENTIFIER_CHAIN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(?:(?:\?)?\.[A-Za-z_][A-Za-z0-9_]*)*$")
 
+# Indexed or generic-bracket access on an identifier chain: `vocab[bestIndex]`,
+# `text[start..position]`, `Optional[str]`. Bracket content has no whitespace by
+# construction (the value capture already stopped at whitespace). A credential
+# literal is an opaque continuous string; it never has the shape of an
+# identifier chain with language bracket syntax.
+_INDEXED_ACCESS = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(?:(?:\?)?\.[A-Za-z_][A-Za-z0-9_]*)*(?:\[[^\[\]\s]+\])+$")
+
 # Placeholders and documented dummy values that must not fire. Applied per matched
 # value, never to the whole line.
 ALLOWLIST = re.compile(
@@ -61,6 +70,8 @@ def is_structural_code_value(value: str) -> bool:
     stripped = value.rstrip(",;)")
     if "(" in stripped:
         return True  # call expression: str(os.environ.get(...)), queryToken()
+    if _INDEXED_ACCESS.match(stripped):
+        return True  # indexer/generic bracket access: vocab[bestIndex], Optional[str]
     return bool(_IDENTIFIER_CHAIN.match(stripped))
 
 

@@ -102,6 +102,15 @@ expect_fire('sec' + 'ret = "unittestingframework"', "a.cs", "alpha-only secret q
 expect_fire("tok" + "en=correcthorsebatterystaple", ".env", "env unquoted alpha token")
 expect_fire("sec" + "ret: correcthorsebatterystaple", "secrets.yaml", "yaml unquoted alpha secret")
 
+# --- indexed / generic-bracket access is structural code, never a literal ---
+expect_clean('string tok' + 'en = vocab[bestIndex];', "a.cs", "indexer access cs")
+expect_clean('var tok' + 'en = text[start..position];', "a.cs", "range indexer access cs")
+expect_clean('def f(api' + '_key_candidate: Optional[str]) -> None:', "a.py", "generic type annotation py")
+# negative control: indexer suppression must not hide a real quoted literal on the same line
+expect_fire('var t = vocab[best]; var sec' + 'ret = "zj4kkfd021ld93xz"', "a.cs", "indexer then real literal same line")
+# negative control: bracket shape must not apply in data files
+expect_fire("tok" + "en=correcthorsebatterystaple", "secrets.ini", "ini unquoted alpha token")
+
 if FAILURES:
     print(f"scanner regression tests: {len(FAILURES)} failure(s)")
     for failure in FAILURES:
