@@ -1795,6 +1795,41 @@ def test_batch_over_message_cap_is_rejected_before_tool_execution(mcp_runtime, m
     assert calls == []
 
 
+def test_batch_permission_revocation_stops_later_tool_execution(mcp_runtime, monkeypatch) -> None:
+    """RBAC is re-evaluated inside a batch: a revoked grant must not execute later items."""
+    executed = []
+    original_authenticate = assistant_mcp._authenticate_grant_user
+    auth_calls = 0
+
+    async def fake_execute_bounded(**kwargs):
+        executed.append(kwargs["tool_id"])
+        return AiToolResult(tool_id=kwargs["tool_id"], ok=True, data={"items": []}), {}
+
+    def authenticate_then_revoke(auth_header):
+        nonlocal auth_calls
+        auth_calls += 1
+        if auth_calls == 2:
+            mcp_runtime.raw_user["custom_permissions"] = []
+        return original_authenticate(auth_header)
+
+    monkeypatch.setattr(ai_tool_registry, "execute_bounded_async", fake_execute_bounded)
+    monkeypatch.setattr(assistant_mcp, "_authenticate_grant_user", authenticate_then_revoke)
+    grant = _grant(mcp_runtime)
+    batch = [
+        _jsonrpc("ping", msg_id="before"),
+        _jsonrpc(
+            "tools/call",
+            {"name": "hub_office_tasks_search", "arguments": {"limit": 1}},
+            msg_id="tool",
+        ),
+    ]
+
+    response = mcp_runtime.client.post(MCP_PATH, json=batch, headers=_mcp_headers(grant))
+
+    assert response.status_code == 403
+    assert executed == []
+
+
 def test_batch_tool_call_cap_is_rejected_before_tool_execution(mcp_runtime, monkeypatch) -> None:
     calls = []
 
