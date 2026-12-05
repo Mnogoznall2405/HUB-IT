@@ -946,6 +946,49 @@ def test_queued_timeout_is_reported_as_never_started_not_unknown(monkeypatch):
     assert _wait_for(lambda: ai_tool_executor_stats()["in_flight"] == 0)
 
 
+def test_cancelled_queued_tool_is_rechecked_at_worker_start(monkeypatch):
+    """A cancellation already visible at worker start must prevent service execution."""
+    monkeypatch.setenv("AI_TOOL_EXECUTOR_WORKERS", "1")
+    monkeypatch.setenv("AI_TOOL_EXECUTOR_MAX_PENDING", "8")
+    gate = threading.Event()
+    blocker = _saturating_tool("a1.test.blocker", gate)
+    queued = _saturating_tool("a1.test.prestart-cancel", gate, timeout_sec=5.0)
+    registry = _make_registry(blocker, queued)
+    context = _tool_context(["a1.test.blocker", "a1.test.prestart-cancel"])
+    parent_cancellation = threading.Event()
+    context.cancellation_event = parent_cancellation
+
+    blocker_holder = threading.Thread(
+        target=lambda: registry.execute_bounded(tool_id="a1.test.blocker", raw_args={}, context=context),
+        daemon=True,
+    )
+    blocker_holder.start()
+    assert blocker.started.wait(2.0)
+
+    queued_holder = {}
+
+    def run_queued() -> None:
+        queued_holder["result"] = registry.execute_bounded(
+            tool_id="a1.test.prestart-cancel", raw_args={}, context=context
+        )
+
+    queued_thread = threading.Thread(target=run_queued, daemon=True)
+    queued_thread.start()
+    assert _wait_for(lambda: ai_tool_executor_stats()["in_flight"] == 2)
+    parent_cancellation.set()
+    gate.set()
+    queued_thread.join(timeout=3.0)
+    blocker_holder.join(timeout=3.0)
+
+    assert not queued_thread.is_alive()
+    result, _audit = queued_holder["result"]
+    assert result.ok is False
+    assert result.data["diagnostic"]["error_code"] == "tool_cancelled"
+    assert "не выполнялась" in result.data["diagnostic"]["message"]
+    assert not queued.started.is_set()
+    assert _wait_for(lambda: ai_tool_executor_stats()["in_flight"] == 0)
+
+
 async def test_execute_bounded_async_keeps_event_loop_responsive():
     """Async waiter must await the existing ai-tool future without blocking the loop."""
     slow = _HangingTool(delay=0.15)
