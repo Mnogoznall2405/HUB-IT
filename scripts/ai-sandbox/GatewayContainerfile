@@ -61,6 +61,7 @@ COPY shared/llm/__init__.py /opt/hub/shared/llm/__init__.py
 COPY shared/llm/client.py /opt/hub/shared/llm/client.py
 COPY shared/llm/env.py /opt/hub/shared/llm/env.py
 COPY shared/llm/errors.py /opt/hub/shared/llm/errors.py
+COPY shared/llm/json_stream.py /opt/hub/shared/llm/json_stream.py
 COPY shared/llm/models.py /opt/hub/shared/llm/models.py
 COPY shared/llm/openai_gateway.py /opt/hub/shared/llm/openai_gateway.py
 

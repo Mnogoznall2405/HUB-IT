@@ -1764,7 +1764,6 @@ def decorate_users(manifest_users: list[dict[str, Any]], *, run_id: str, jwt_sec
         grant, _expires = issue_assistant_grant(
             user_id=int(user["id"]),
             session_id=session_id,
-            binding_id=f"loadtest-{user['username']}",
         )
         item = dict(user)
         item["session_id"] = session_id
