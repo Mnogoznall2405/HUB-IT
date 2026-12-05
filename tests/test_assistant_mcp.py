@@ -1451,6 +1451,29 @@ async def test_cancel_notification_cancels_bound_executor_future(mcp_runtime) ->
         await assistant_mcp._delete_shared_cancellation(assistant_mcp._mcp_cancel_shared_key(key))
 
 
+async def test_disconnect_cancels_bound_queued_future(mcp_runtime) -> None:
+    from concurrent.futures import Future
+
+    class _DisconnectedRequest:
+        async def is_disconnected(self) -> bool:
+            return True
+
+    grant = _grant(mcp_runtime)
+    claims, _user = assistant_mcp._authenticate_grant_user(f"Bearer {grant}")
+    key, _event = assistant_mcp._register_mcp_cancel_scope(claims, "disconnect-queued-future")
+    future = Future()
+    try:
+        assistant_mcp._bind_mcp_cancel_future(key, future)
+        await assistant_mcp._watch_request_disconnect(_DisconnectedRequest(), _event, key)
+        assert _event.is_set()
+        assert future.cancelled()
+    finally:
+        assistant_mcp._MCP_CANCEL_TOMBSTONES.pop(key, None)
+        assistant_mcp._MCP_CANCEL_ACTIVE.pop(key, None)
+        assistant_mcp._MCP_CANCEL_COMPLETED.pop(key, None)
+        await assistant_mcp._delete_shared_cancellation(assistant_mcp._mcp_cancel_shared_key(key))
+
+
 async def test_grant_revocation_cancels_bound_queued_future(mcp_runtime, monkeypatch) -> None:
     from concurrent.futures import Future
 

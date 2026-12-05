@@ -815,6 +815,42 @@ def test_executor_saturation_rejects_and_recovers(monkeypatch):
     assert ok.ok is True and ok.data == {"answer": 42}
 
 
+def test_executor_counters_are_exact_when_blocked_calls_finish_concurrently(monkeypatch):
+    """All occupied slots finishing in the same scheduling window must release exactly once."""
+    monkeypatch.setenv("AI_TOOL_EXECUTOR_WORKERS", "2")
+    monkeypatch.setenv("AI_TOOL_EXECUTOR_MAX_PENDING", "4")
+    gate = threading.Event()
+    tool = _saturating_tool("a1.test.concurrent-finish", gate, timeout_sec=30.0)
+    registry = _make_registry(tool)
+    context = _tool_context(["a1.test.concurrent-finish"])
+    outcomes = []
+    errors = []
+
+    def call():
+        try:
+            outcomes.append(registry.execute_bounded(tool_id="a1.test.concurrent-finish", raw_args={}, context=context)[0])
+        except BaseException as exc:  # noqa: BLE001
+            errors.append(exc)
+
+    threads = [threading.Thread(target=call, daemon=True) for _ in range(6)]
+    for thread in threads:
+        thread.start()
+    assert _wait_for(lambda: ai_tool_executor_stats()["in_flight"] == 6)
+
+    gate.set()
+    for thread in threads:
+        thread.join(timeout=10)
+
+    assert not errors
+    assert len(outcomes) == 6
+    assert all(result.ok is True for result in outcomes)
+    assert _wait_for(lambda: ai_tool_executor_stats()["in_flight"] == 0)
+    stats = ai_tool_executor_stats()
+    assert stats["submitted_total"] == 6
+    assert stats["rejected_total"] == 0
+    assert stats["leaked_now"] == 0
+
+
 def test_leaked_gauge_returns_to_zero_when_abandoned_thread_finishes(monkeypatch):
     """P1-1: leaked_now is a GAUGE — it drops when the leaked thread really ends."""
     monkeypatch.setenv("AI_TOOL_EXECUTOR_WORKERS", "2")
