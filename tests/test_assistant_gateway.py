@@ -739,6 +739,7 @@ async def test_image_normalization_concurrency_is_bounded(assistant_runtime, mon
     monkeypatch.setenv("HUB_ASSISTANT_VISION_EXTERNAL_ENABLED", "true")
     monkeypatch.setenv("HUB_ASSISTANT_MODEL_AUTO", "deepseek-v4.1-flash")
     monkeypatch.setattr(assistant_gateway, "normalize_gateway_request", bounded_normalize)
+    monkeypatch.setattr(assistant_gateway, "_vision_lifecycle_admission", threading.BoundedSemaphore(4))
     monkeypatch.setattr(assistant_gateway.openrouter_client, "stream_chat_completion", stream_chat_completion)
     payload = _chat_payload(
         model="auto",
@@ -758,3 +759,59 @@ async def test_image_normalization_concurrency_is_bounded(assistant_runtime, mon
 
     assert [response.status_code for response in responses] == [200, 200, 200, 200]
     assert 0 < max_active <= assistant_gateway._VISION_NORMALIZATION_CONCURRENCY
+
+
+async def test_large_image_lifecycle_admission_is_bounded_and_released(assistant_runtime, monkeypatch) -> None:
+    started = 0
+    started_lock = threading.Lock()
+    release_normalization = threading.Event()
+
+    def blocking_normalize(*args, **kwargs):
+        nonlocal started
+        with started_lock:
+            started += 1
+        assert release_normalization.wait(2)
+        return {
+            "messages": [{"role": "user", "content": "describe"}],
+            "model": "deepseek-v4.1-flash",
+            "temperature": 0.2,
+            "max_tokens": 100,
+            "stream": True,
+        }
+
+    def stream_chat_completion(**kwargs):
+        yield {"id": "chunk-1", "model": "deepseek-v4.1-flash", "choices": [{"delta": {"content": "ok"}, "finish_reason": "stop"}]}
+
+    monkeypatch.setenv("HUB_ASSISTANT_VISION_EXTERNAL_ENABLED", "true")
+    monkeypatch.setenv("HUB_ASSISTANT_MODEL_AUTO", "deepseek-v4.1-flash")
+    monkeypatch.setattr(assistant_gateway, "normalize_gateway_request", blocking_normalize)
+    monkeypatch.setattr(assistant_gateway.openrouter_client, "stream_chat_completion", stream_chat_completion)
+    payload = _chat_payload(
+        model="auto",
+        messages=[{"role": "user", "content": [
+            {"type": "text", "text": "describe " + ("x" * (MAX_GATEWAY_INPUT_BYTES + 128))},
+            {"type": "image_url", "image_url": {"url": _TEST_PNG_DATA_URL}},
+        ]}],
+    )
+    headers = _grant_headers(assistant_runtime)
+
+    transport = httpx.ASGITransport(app=assistant_runtime.app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+        post = lambda: client.post("/api/v1/assistant/llm/v1/chat/completions", json=payload, headers=headers)
+        first = asyncio.create_task(post())
+        second = asyncio.create_task(post())
+        deadline = time.monotonic() + 2
+        while started < 2 and time.monotonic() < deadline:
+            await asyncio.sleep(0.01)
+        assert started == 2
+
+        rejected = await post()
+        assert rejected.status_code == 429
+        assert started == 2
+
+        release_normalization.set()
+        assert (await first).status_code == 200
+        assert (await second).status_code == 200
+
+        after_release = await post()
+        assert after_release.status_code == 200
