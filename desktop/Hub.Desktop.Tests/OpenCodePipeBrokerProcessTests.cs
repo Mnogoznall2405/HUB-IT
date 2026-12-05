@@ -1061,7 +1061,7 @@ public sealed partial class OpenCodePipeBrokerProcessTests
                     settings = new
                     {
                         baseURL = $"http://127.0.0.1:{port}/v1",
-                        apiKey = "broker-injected",
+                        apiKey = "broker-injected-placeholder",
                         headerTimeout = 10_000,
                         chunkTimeout = 30_000,
                     },

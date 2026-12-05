@@ -186,7 +186,7 @@ public static class OpenCodeAssistantRuntimeFactory
                     // Corporate tools: tasks, projects and the remaining read-only office tools.
                     // codemode:false is load-bearing twice over: it keeps tool calls direct (no Code
                     // Mode wrapper) and it stops the client appending ?codemode=false to the URL,
-                    // which the exact-URI egress rule would reject. The grant is broker-injected.
+                    // which the exact-URI egress rule would reject. The grant is injected by the broker.
                     hub = new
                     {
                         type = "remote",
@@ -258,7 +258,7 @@ public static class OpenCodeAssistantRuntimeFactory
                     settings = new
                     {
                         baseURL = gatewayBaseUrl,
-                        apiKey = "broker-injected",
+                        apiKey = "broker-injected-placeholder",
                         headerTimeout = 30_000,
                         chunkTimeout = 120_000,
                     },

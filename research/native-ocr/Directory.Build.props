@@ -1,0 +1,16 @@
+<Project>
+  <!--
+    The OCR tree is a Windows-only payload: Hub.Documents.Worker is published with
+    runtime win-x64, self-contained, by desktop/build-assistant-kit.ps1.
+    Without declared RuntimeIdentifiers, that publish-time restore rewrites every
+    packages.lock.json in the graph with win-x64 RID sections, and a subsequent
+    plain restore prunes them again - tracked files mutated by whichever build ran
+    last, and CI locked-mode restore (no RID) fails NU1004 whenever a mutated
+    state is committed. Declaring the RID once here makes the lock files RID-aware
+    permanently: plain restore, locked-mode CI restore, build, test and publish all
+    compute the same graph and no step mutates tracked lock files.
+  -->
+  <PropertyGroup>
+    <RuntimeIdentifiers>win-x64</RuntimeIdentifiers>
+  </PropertyGroup>
+</Project>

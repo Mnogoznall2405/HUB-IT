@@ -91,7 +91,7 @@ public sealed class OpenCodeAssistantRuntimeTests
         Assert.Single(providers.EnumerateObject());
         var hub = providers.GetProperty("hub");
         Assert.Equal("https://hub.corp.example/api/v1/assistant/llm/v1", hub.GetProperty("settings").GetProperty("baseURL").GetString());
-        Assert.Equal("broker-injected", hub.GetProperty("settings").GetProperty("apiKey").GetString());
+        Assert.Equal("broker-injected-placeholder", hub.GetProperty("settings").GetProperty("apiKey").GetString());
         Assert.True(hub.GetProperty("models").TryGetProperty("auto", out _));
         Assert.True(hub.GetProperty("models").TryGetProperty("fast", out _));
         Assert.Equal("text", hub.GetProperty("models").GetProperty("auto").GetProperty("capabilities").GetProperty("input")[0].GetString());

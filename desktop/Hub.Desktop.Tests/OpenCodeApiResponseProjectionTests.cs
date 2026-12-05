@@ -17,9 +17,9 @@ public sealed class OpenCodeApiResponseProjectionTests
     [Fact]
     public void ProviderProjectionKeepsOnlyGuiFieldsAndStripsSecretOverlays()
     {
-        const string secretKey = "sk-provider-adversarial";
+        const string secretKey = "sk-test-only-provider";
         const string secretBaseUrl = "https://secret-upstream.example.internal";
-        const string secretHeader = "Bearer provider-header-secret";
+        const string secretHeader = "Bearer test-only-provider-header";
         var bodyText = """
             {
               "location": {
@@ -73,7 +73,7 @@ public sealed class OpenCodeApiResponseProjectionTests
     [Fact]
     public void ModelProjectionKeepsPickerShapeAndStripsProviderMergedSecretsFromModelAndVariants()
     {
-        const string secretKey = "sk-model-adversarial";
+        const string secretKey = "sk-test-only-model";
         const string secretBaseUrl = "https://model-secret.example.internal";
         var bodyText = """
             {
@@ -320,7 +320,7 @@ public sealed class OpenCodeApiResponseProjectionTests
     public void AgentProjectionRewritesRequestAndPermissionsWithoutBreakingGuiShape()
     {
         const string systemPromptSecret = "secret system prompt internals";
-        const string requestSecret = "sk-agent-request";
+        const string requestSecret = "sk-test-only-agent";
         var bodyText = """
             {
               "location": { "directory": "C:\\workspace\\project" },
