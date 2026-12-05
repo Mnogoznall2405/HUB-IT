@@ -485,6 +485,50 @@ describe('opencode frame bridge controller', () => {
     }
 
     expect(hostMessages(postToHost, 'opencode.apiRequest')).toHaveLength(2);
+    expect(framePosts(frameWindow, 'opencode.responseEnd').at(-1)).toEqual(
+      expect.objectContaining({
+        requestId: `req_${'c'.repeat(32)}`,
+        error: expect.objectContaining({ code: 'hub.bridge.request-limit' }),
+      }),
+    );
+  });
+
+  it('applies one combined rolling quota across upload chunks and interactive requests', () => {
+    const { controller, frameWindow, postToHost } = createHarness({
+      maxRequestsPerMinute: 10,
+      maxUploadChunkRequestsPerMinute: 10,
+      maxTotalRequestsPerMinute: 3,
+    });
+    startReadyBridge({ controller, frameWindow });
+    const uploadRequest = (index) => {
+      const id = index.toString(16).padStart(32, '0');
+      const path = `/api/hub-documents/upload?id=${id}&ext=png&last=0`;
+      return requestMessage({
+        requestId: `req_${id}`,
+        path,
+        url: `https://hub-opencode.local${path}`,
+      });
+    };
+
+    for (const index of [1, 2]) {
+      controller.handleFrameMessage({ source: frameWindow, data: uploadRequest(index) });
+    }
+    controller.handleFrameMessage({
+      source: frameWindow,
+      data: requestMessage({ requestId: `req_${'f'.repeat(32)}` }),
+    });
+    controller.handleFrameMessage({
+      source: frameWindow,
+      data: requestMessage({ requestId: `req_${'e'.repeat(32)}` }),
+    });
+
+    expect(hostMessages(postToHost, 'opencode.apiRequest')).toHaveLength(3);
+    expect(framePosts(frameWindow, 'opencode.responseEnd').at(-1)).toEqual(
+      expect.objectContaining({
+        requestId: `req_${'e'.repeat(32)}`,
+        error: expect.objectContaining({ code: 'hub.bridge.request-limit' }),
+      }),
+    );
   });
 
   it('uses a separate bounded quota for upload chunks without consuming interactive requests', () => {

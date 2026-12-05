@@ -4,8 +4,9 @@ export const OPENCODE_FRAME_PROTOCOL_VERSION = 1;
 export const OPENCODE_SERVER_ORIGIN = 'https://hub-opencode.local';
 export const OPENCODE_FRAME_LIMITS = Object.freeze({
   activeRequests: 16,
-  requestsPerMinute: 120,
+  requestsPerMinute: 300,
   uploadChunkRequestsPerMinute: 600,
+  totalRequestsPerMinute: 600,
   // The iframe-side schema intentionally keeps the wider transport bound. The narrower
   // current desktop relay budget is enforced by the trusted React mediator below, so an
   // oversized payload gets an explicit bounded 413 instead of a generic transport failure.
@@ -509,6 +510,7 @@ export const createOpencodeFrameBridgeController = ({
   maxActiveRequests = OPENCODE_FRAME_LIMITS.activeRequests,
   maxRequestsPerMinute = OPENCODE_FRAME_LIMITS.requestsPerMinute,
   maxUploadChunkRequestsPerMinute = OPENCODE_FRAME_LIMITS.uploadChunkRequestsPerMinute,
+  maxTotalRequestsPerMinute = OPENCODE_FRAME_LIMITS.totalRequestsPerMinute,
   now = () => Date.now(),
 }) => {
   if (!isValidOpencodeFrameToken(token)) throw new Error('A valid 128-bit OpenCode frame token is required');
@@ -542,6 +544,7 @@ export const createOpencodeFrameBridgeController = ({
   const activeRequests = new Map();
   let requestTimestamps = [];
   let uploadChunkRequestTimestamps = [];
+  let totalRequestTimestamps = [];
 
   const status = (value, detail) => {
     if (typeof onBridgeStatusChange === 'function') onBridgeStatusChange(value, detail);
@@ -747,35 +750,50 @@ export const createOpencodeFrameBridgeController = ({
     });
   };
 
-  const acceptWithinRollingMinute = (timestamps, limit) => {
-    const current = now();
-    const kept = timestamps.filter((timestamp) => current - timestamp < 60_000);
-    if (kept.length >= limit) return { accepted: false, timestamps: kept };
-    kept.push(current);
-    return { accepted: true, timestamps: kept };
-  };
-
   const isBrokeredUploadChunk = (message) => (
     message.method === 'POST' && message.path.startsWith('/api/hub-documents/upload?')
   );
 
   const acceptRateLimitedRequest = (message) => {
-    if (isBrokeredUploadChunk(message)) {
-      const result = acceptWithinRollingMinute(uploadChunkRequestTimestamps, maxUploadChunkRequestsPerMinute);
-      uploadChunkRequestTimestamps = result.timestamps;
-      return result.accepted;
+    const current = now();
+    const prune = (timestamps) => timestamps.filter((timestamp) => current - timestamp < 60_000);
+    const totalKept = prune(totalRequestTimestamps);
+    const uploadChunk = isBrokeredUploadChunk(message);
+    const bucketKept = prune(uploadChunk ? uploadChunkRequestTimestamps : requestTimestamps);
+    const bucketLimit = uploadChunk ? maxUploadChunkRequestsPerMinute : maxRequestsPerMinute;
+    const accepted = totalKept.length < maxTotalRequestsPerMinute && bucketKept.length < bucketLimit;
+
+    if (accepted) {
+      totalKept.push(current);
+      bucketKept.push(current);
     }
 
-    const result = acceptWithinRollingMinute(requestTimestamps, maxRequestsPerMinute);
-    requestTimestamps = result.timestamps;
-    return result.accepted;
+    totalRequestTimestamps = totalKept;
+    if (uploadChunk) {
+      uploadChunkRequestTimestamps = bucketKept;
+    } else {
+      requestTimestamps = bucketKept;
+    }
+    return accepted;
   };
 
   const handleFrameRequest = (message) => {
-    // Count every schema-valid request before doing any potentially amplifying work. Once the
-    // rolling quota is exhausted, additional frame input is dropped silently rather than producing
-    // three unbounded synthetic response messages per hostile request.
-    if (!acceptRateLimitedRequest(message)) return;
+    // Count every schema-valid request before doing any potentially amplifying work. A rejected
+    // request receives one small terminal error frame: silently dropping it would leave the stock
+    // bridge occupied until its own response-header timeout and turn throttling into a retry storm.
+    if (!acceptRateLimitedRequest(message)) {
+      sendFrame({
+        version: OPENCODE_FRAME_PROTOCOL_VERSION,
+        type: 'opencode.responseEnd',
+        token,
+        requestId: message.requestId,
+        error: {
+          code: 'hub.bridge.request-limit',
+          message: 'Too many OpenCode bridge requests in the current rolling minute.',
+        },
+      });
+      return;
+    }
 
     if (!hostReady) {
       sendSyntheticErrorResponse(
