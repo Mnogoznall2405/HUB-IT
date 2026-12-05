@@ -172,10 +172,8 @@ hash-pinned offline build chains, no hardcoded secrets):
    requires an opt-in runtime test with `HUB_DOCUMENTS_OCR_ENABLED=1`.
 5. **Performance measurements** (startup, session restore, broker overhead)
    not yet captured for the final HEAD.
-6. **Secret-scan triage**: `scripts/ci/check_secrets_diff.py` reported 46
-   potential findings on the integration diff; visible hits are test
-   fixtures/token-variable assignments, but each must be adjudicated in
-   writing before the gate.
+6. **Secret-scan triage: COMPLETE - 0 real secrets.** All 37 findings on the full diff (scan output in `.codex_tmp/secret-scan.txt`) adjudicated as false positives: env-loaded HMAC key variable in grants.py; the random token generator in opencodeFrameBridge.js and call-site variable references; synthetic test fixtures (`hubag1.claims.signature`, `hubag1.test-claims.test-signature`); redaction-test SENTINEL values in OpenCodeApiResponseProjectionTests (intentionally fake, they test the scrubber); C# `cancellationToken` keyword matches; `objectToken`/`cachedToken` compiler/OpenXml object tokens. No real credential material anywhere in the diff.
+
 7. Vision/webfetch fleet-level capacity decisions (per-process vision
    admission arithmetic in multi-worker deployments) must be documented in
    the deployment runbook.
