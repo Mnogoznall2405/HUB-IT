@@ -1,5 +1,5 @@
 diff --git a/packages/session-ui/src/message/current-message.tsx b/packages/session-ui/src/message/current-message.tsx
-index 49a8d7515e503a5f51485d36123a4f925de330a4..deb4754feba11ad68f6ab958c2e6f502db2a35e6 100644
+index 49a8d7515e503a5f51485d36123a4f925de330a4..09a3af4934fee9f5e1be4549e2baf24da09adc32 100644
 --- a/packages/session-ui/src/message/current-message.tsx
 +++ b/packages/session-ui/src/message/current-message.tsx
 @@ -1,5 +1,5 @@
@@ -17,7 +17,7 @@ index 49a8d7515e503a5f51485d36123a4f925de330a4..deb4754feba11ad68f6ab958c2e6f502
  import {
    currentToolError,
    currentToolImages,
-@@ -23,6 +24,52 @@
+@@ -23,6 +24,68 @@
  export { SessionShellMessage } from "../tools/tool-renderer"
 
  export { currentContentDefaultOpen } from "./current-tool-state"
@@ -49,17 +49,33 @@ index 49a8d7515e503a5f51485d36123a4f925de330a4..deb4754feba11ad68f6ab958c2e6f502
 +  return paths.filter((path): path is string => path !== undefined)
 +}
 +
-+function finalDocumentFiles(sessionID: string | undefined, message: SessionMessageAssistant): ToolResultFile[] {
++function committedTransformation(tool: SessionMessageAssistantTool) {
++  if (!transformingDocumentTools.has(tool.name)) return false
++  const output = currentToolOutput(tool)
++  if (!output) return false
++
++  try {
++    const root: unknown = JSON.parse(output)
++    if (!root || typeof root !== "object") return false
++    return !("committed" in root) || (root as { committed?: unknown }).committed === true
++  } catch {
++    return false
++  }
++}
++
++function finalDocumentFiles(sessionID: string | undefined, messages: readonly SessionMessageAssistant[]): ToolResultFile[] {
 +  if (!sessionID) return []
 +
-+  const tools = message.content.flatMap((part) =>
-+    part.type === "tool" && part.state.status === "completed" ? [part] : [],
++  const tools = messages.flatMap((message) =>
++    message.content.flatMap((part) =>
++      part.type === "tool" && part.state.status === "completed" ? [{ message, tool: part }] : [],
++    ),
 +  )
 +  const consumed = new Set(
-+    tools.flatMap((tool) => (transformingDocumentTools.has(tool.name) ? consumedDocumentPaths(tool) : [])),
++    tools.flatMap(({ tool }) => (committedTransformation(tool) ? consumedDocumentPaths(tool) : [])),
 +  )
 +
-+  return tools.flatMap((tool) =>
++  return tools.flatMap(({ message, tool }) =>
 +    toolResultFiles(tool.name, currentToolOutput(tool), {
 +      sessionId: sessionID,
 +      messageId: message.id,
@@ -70,19 +86,21 @@ index 49a8d7515e503a5f51485d36123a4f925de330a4..deb4754feba11ad68f6ab958c2e6f502
 
  export function SessionUserMessage(props: {
    sessionID: string
-@@ -68,6 +115,7 @@
+@@ -68,7 +131,9 @@
  }
 
  export function SessionAssistantContent(props: {
 +  sessionID?: string
    message: SessionMessageAssistant
++  documentMessages?: readonly SessionMessageAssistant[]
    content: SessionMessageAssistant["content"][number]
    contentID: string
-@@ -83,21 +131,35 @@
+   showAssistantCopyPartID?: string | null
+@@ -83,21 +148,35 @@
    onToolOpenChange?: (open: boolean) => void
    onContentRendered?: () => void
  }) {
-+  const documentFiles = createMemo(() => finalDocumentFiles(props.sessionID, props.message))
++  const documentFiles = createMemo(() => finalDocumentFiles(props.sessionID, props.documentMessages ?? [props.message]))
 +  const finalTextID = createMemo(() => {
 +    const parts = props.message.content.filter((part) => part.type === "text")
 +    return parts.length ? props.message.content.lastIndexOf(parts[parts.length - 1]) : -1
@@ -126,26 +144,27 @@ index 49a8d7515e503a5f51485d36123a4f925de330a4..deb4754feba11ad68f6ab958c2e6f502
        </Match>
        <Match when={props.content.type === "reasoning" ? props.content : undefined}>
 diff --git a/packages/session-ui/src/timeline/session-timeline-row.tsx b/packages/session-ui/src/timeline/session-timeline-row.tsx
-index e906288baaac98a6e41f28dc914730c8242db6bc..5733b4d1a9c360376a0c0bb2c1b80b5f89fe9718 100644
+index e906288baaac98a6e41f28dc914730c8242db6bc..f4ad9656e143fc61e64a9de646f55d0f38fe6405 100644
 --- a/packages/session-ui/src/timeline/session-timeline-row.tsx
 +++ b/packages/session-ui/src/timeline/session-timeline-row.tsx
-@@ -683,6 +683,7 @@
-           <Show when={content()}>
-             {(content) => (
-               <SessionAssistantContent
-+                sessionID={input.sessionID()}
-                 message={message()}
-                 content={content()}
-                 contentID={ref()!.partID}
-@@ -392,7 +392,7 @@
-             return [
+@@ -393,7 +393,7 @@
                {
                  type: "text",
                  id: ref.partID,
 -                render: () => <SessionAssistantContent message={message} content={content} contentID={ref.partID} />,
-+                render: () => <SessionAssistantContent sessionID={input.sessionID()} message={message} content={content} contentID={ref.partID} />,
++                render: () => <SessionAssistantContent sessionID={input.sessionID()} documentMessages={input.projection.assistantMessagesByParent().get(row().userMessageID) ?? emptyAssistantMessages} message={message} content={content} contentID={ref.partID} />,
                },
              ]
+
+@@ -683,6 +683,8 @@
+           <Show when={content()}>
+             {(content) => (
+               <SessionAssistantContent
++                sessionID={input.sessionID()}
++                documentMessages={input.projection.assistantMessagesByParent().get(row().userMessageID) ?? emptyAssistantMessages}
+                 message={message()}
+                 content={content()}
+                 contentID={ref()!.partID}
 diff --git a/packages/session-ui/src/tools/tool-renderer.tsx b/packages/session-ui/src/tools/tool-renderer.tsx
 index 71a02045921fdd5899502c16b1abffe726552443..80b3caa03389bc3801c60d225a604c044dd21655 100644
 --- a/packages/session-ui/src/tools/tool-renderer.tsx
