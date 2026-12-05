@@ -16,6 +16,7 @@ public sealed record DocumentOcrOptions
     public string TessdataBestDir { get; init; } = "";
     public string WordlistsDir { get; init; } = "";
     public string ManifestPath { get; init; } = "";
+    public string WorkerSha256 { get; init; } = "";
 
     // hard ceiling — caller configuration can only tighten, never loosen. a scanned page costs
     // ~20-30 s of CPU OCR on office hardware; the batch budget must stay bounded even when the
@@ -46,6 +47,7 @@ public sealed record DocumentOcrOptions
             TessdataBestDir = Environment.GetEnvironmentVariable("HUB_DOCUMENTS_OCR_TESSDATA_BEST") ?? "",
             WordlistsDir = Environment.GetEnvironmentVariable("HUB_DOCUMENTS_OCR_WORDLISTS") ?? "",
             ManifestPath = Environment.GetEnvironmentVariable("HUB_DOCUMENTS_OCR_MANIFEST") ?? "",
+            WorkerSha256 = Environment.GetEnvironmentVariable("HUB_DOCUMENTS_OCR_WORKER_SHA256") ?? "",
             TimeoutMs = timeout,
         };
     }
@@ -70,6 +72,11 @@ public sealed record DocumentOcrOptions
         if (!WorkerPath.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
         {
             reason = "worker path is not an executable";
+            return false;
+        }
+        if (WorkerSha256.Length > 0 && (WorkerSha256.Length != 64 || !WorkerSha256.All(Uri.IsHexDigit)))
+        {
+            reason = "worker executable integrity pin is invalid";
             return false;
         }
         if (ModelsDir.Length == 0 || !Path.IsPathFullyQualified(ModelsDir) || !Directory.Exists(ModelsDir))

@@ -44,12 +44,16 @@ public sealed record OcrInvocationResult(
     IReadOnlyList<string> Warnings);
 
 /// <summary>
-/// Invokes the offline Hub.Documents.Worker inside a per-invocation AppContainer through the
-/// existing Hub.AgentIsolation primitives. Security contract:
+/// Invokes the offline Hub.Documents.Worker through the existing Hub.AgentIsolation primitives.
+/// Outside a broker container the strictest shape remains a fresh per-invocation AppContainer
+/// with a sealed runtime copy and additive model grants. Inside the broker composition Windows
+/// forbids nested profiles, so the worker is launched as a same-package child of the existing
+/// zero-network-capability broker container and placed in a nested job before resume. Security contract:
 /// - the worker never runs outside an AppContainer; if isolation cannot be established the
 ///   invocation fails closed — there is no plain-subprocess fallback;
-/// - the container is created with no capabilities (no network), the runtime is a sealed
-///   read-execute copy, models are additive read-only grants revoked after use;
+/// - the ambient broker package SID is verified before resume; the broker artifact manifest and
+///   worker hash pin validate the trusted executable, while model bytes remain under the
+///   session-scoped read-only OCR payload grant;
 /// - the input document is a hash-verified private copy inside the container workspace —
 ///   the original path is never exposed to the worker, closing the verify/open TOCTOU race;
 /// - stdin closed, stdout drained without retention, stderr bounded by the pipe set;
@@ -112,6 +116,13 @@ public static class DocumentOcrPipeline
         if (!options.IsLaunchable(out var notLaunchable))
             throw new DocumentToolException($"OCR worker is not launchable: {notLaunchable}");
 
+        // The broker artifact manifest is the trust anchor for the exact worker apphost. Validate
+        // it again at launch time: same-container execution deliberately uses the verified payload
+        // in place rather than paying a second 126 MiB copy for every recognition.
+        var workerHash = Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(options.WorkerPath))).ToLowerInvariant();
+        if (options.WorkerSha256.Length > 0 && !string.Equals(workerHash, options.WorkerSha256, StringComparison.OrdinalIgnoreCase))
+            throw new DocumentToolException("OCR worker executable failed integrity validation.");
+
         // the input document travels as a hash-verified private copy inside the container
         // workspace: even if the original workspace file is swapped after verification, the
         // worker reads exactly the bytes the host validated
@@ -145,33 +156,73 @@ public static class DocumentOcrPipeline
             workerSlotLease = WorkerSlotLease.Acquire(lifecycle.Token);
 
             lifecycle.Token.ThrowIfCancellationRequested();
-            container = AppContainerSession.Create();
-            invocationDir = Path.Combine(container.WorkspacePath, "ocr-inv");
-            Directory.CreateDirectory(invocationDir);
-            var inputPath = Path.Combine(invocationDir, "input.pdf");
-            await File.WriteAllBytesAsync(inputPath, inputBytes, lifecycle.Token).ConfigureAwait(false);
-            var outPath = Path.Combine(invocationDir, "result.jsonl");
-
-            var workerDir = Path.GetDirectoryName(Path.GetFullPath(options.WorkerPath))
-                ?? throw new DocumentToolException("OCR worker path has no parent directory.");
-            var runtime = container.SealRuntimeCopyReadExecute(workerDir);
-            var workerExeName = Path.GetFileName(options.WorkerPath);
-
-            foreach (var grantDir in GrantDirectories(options))
+            var useAmbientContainer = CurrentAppContainer.TryGetPackageSid(out _);
+            string inputPath;
+            string outPath;
+            string manifestCopy;
+            Dictionary<string, string?> environment;
+            string workerExePath;
+            string? writableRoot = null;
+            IsolatedRuntime? workerRuntime = null;
+            if (!useAmbientContainer)
             {
-                lifecycle.Token.ThrowIfCancellationRequested();
-                grants.Add(AppContainerReadOnlyGrant.Grant(container, grantDir));
+                // Direct host use keeps the original strictest shape: a fresh per-invocation
+                // package SID, a sealed runtime copy and additive model grants.
+                container = AppContainerSession.Create();
+                invocationDir = Path.Combine(container.WorkspacePath, "ocr-inv");
+                Directory.CreateDirectory(invocationDir);
+                inputPath = Path.Combine(invocationDir, "input.pdf");
+                await File.WriteAllBytesAsync(inputPath, inputBytes, lifecycle.Token).ConfigureAwait(false);
+                outPath = Path.Combine(invocationDir, "result.jsonl");
+
+                var workerDir = Path.GetDirectoryName(Path.GetFullPath(options.WorkerPath))
+                    ?? throw new DocumentToolException("OCR worker path has no parent directory.");
+                var runtime = container.SealRuntimeCopyReadExecute(workerDir);
+                var workerExeName = Path.GetFileName(options.WorkerPath);
+
+                foreach (var grantDir in GrantDirectories(options))
+                {
+                    lifecycle.Token.ThrowIfCancellationRequested();
+                    grants.Add(AppContainerReadOnlyGrant.Grant(container, grantDir));
+                }
+
+                manifestCopy = Path.Combine(invocationDir, "manifest.json");
+                File.Copy(options.ManifestPath, manifestCopy, overwrite: true);
+
+                environment = container.CreateBaseEnvironment().ToDictionary(x => x.Key, x => x.Value, StringComparer.OrdinalIgnoreCase);
+                environment["HOME"] = container.WorkspacePath;
+                environment["USERPROFILE"] = container.WorkspacePath;
+                environment["DOTNET_CLI_TELEMETRY_OPTOUT"] = "1";
+                workerRuntime = runtime;
+                workerExePath = Path.GetFullPath(options.WorkerPath);
             }
+            else
+            {
+                if (options.WorkerSha256.Length == 0)
+                    throw new DocumentToolException("OCR worker integrity pin is required inside the broker AppContainer.");
 
-            // the manifest is small and security-critical: hand the worker a private copy
-            // inside the workspace rather than granting the original location
-            var manifestCopy = Path.Combine(invocationDir, "manifest.json");
-            File.Copy(options.ManifestPath, manifestCopy, overwrite: true);
-
-            var environment = container.CreateBaseEnvironment().ToDictionary(x => x.Key, x => x.Value, StringComparer.OrdinalIgnoreCase);
-            environment["HOME"] = container.WorkspacePath;
-            environment["USERPROFILE"] = container.WorkspacePath;
-            environment["DOTNET_CLI_TELEMETRY_OPTOUT"] = "1";
+                // Hub.AgentTools is already one of the broker-pinned children inside the outer
+                // broker AppContainer. Windows does not permit a container process to create a
+                // nested package profile. The minimal composition-preserving boundary is therefore
+                // a same-container child: the outer zero-capability package SID remains the
+                // filesystem/network boundary, while the child still starts suspended in its own
+                // nested job, receives only an explicit environment and is token-verified before
+                // resume. There is no plain uncontained fallback. The OCR payload is not copied
+                // a second time: the broker artifact validator has already hash-verified the
+                // runtime tree and the session grant covers exactly that read-only payload.
+                writableRoot = Path.GetFullPath(Path.GetTempPath());
+                if (!Directory.Exists(writableRoot))
+                    throw new DocumentToolException("OCR scratch root is unavailable inside the broker AppContainer.");
+                invocationDir = Path.Combine(writableRoot, "hub-ocr-" + Guid.NewGuid().ToString("N"));
+                Directory.CreateDirectory(invocationDir);
+                inputPath = Path.Combine(invocationDir, "input.pdf");
+                await File.WriteAllBytesAsync(inputPath, inputBytes, lifecycle.Token).ConfigureAwait(false);
+                outPath = Path.Combine(invocationDir, "result.jsonl");
+                manifestCopy = Path.Combine(invocationDir, "manifest.json");
+                File.Copy(options.ManifestPath, manifestCopy, overwrite: true);
+                environment = CreateAmbientWorkerEnvironment(invocationDir);
+                workerExePath = Path.GetFullPath(options.WorkerPath);
+            }
 
             var args = new List<string>
             {
@@ -208,27 +259,39 @@ public static class DocumentOcrPipeline
             args.Add(manifestCopy);
 
             pipes = new IsolatedProcessPipeSet();
-            process = IsolatedProcess.Start(new IsolatedProcessLaunchOptions
+            var processLimits = new AgentIsolationLimits
             {
-                Executable = runtime.GetExecutable(workerExeName),
-                Arguments = args,
-                WorkingDirectory = invocationDir,
-                EnvironmentVariables = environment,
-                Limits = new AgentIsolationLimits
+                ActiveProcessLimit = 8,
+                ProcessMemoryLimitBytes = JobMemoryLimitBytes,
+                JobMemoryLimitBytes = JobMemoryLimitBytes,
+                PerProcessUserTimeLimit = TimeSpan.FromMilliseconds(options.TimeoutMs + 30_000),
+                PerJobUserTimeLimit = TimeSpan.FromMilliseconds(options.TimeoutMs + 30_000),
+                // OCR is batch compute: measured foreground stalls collapse from 34.5ms to
+                // the 0.5ms floor at below-normal with zero throughput cost on idle machines
+                BelowNormalPriority = true,
+            };
+            process = useAmbientContainer
+                ? IsolatedProcess.StartSameAppContainer(new SameAppContainerProcessLaunchOptions
                 {
-                    ActiveProcessLimit = 8,
-                    ProcessMemoryLimitBytes = JobMemoryLimitBytes,
-                    JobMemoryLimitBytes = JobMemoryLimitBytes,
-                    PerProcessUserTimeLimit = TimeSpan.FromMilliseconds(options.TimeoutMs + 30_000),
-                    PerJobUserTimeLimit = TimeSpan.FromMilliseconds(options.TimeoutMs + 30_000),
-                    // OCR is batch compute: measured foreground stalls collapse from 34.5ms to
-                    // the 0.5ms floor at below-normal with zero throughput cost on idle machines
-                    BelowNormalPriority = true,
-                },
-                AppContainer = container,
-                StandardPipes = pipes,
-                AppContainerMode = AppContainerIsolationMode.Standard,
-            });
+                    ExecutablePath = workerExePath,
+                    Arguments = args,
+                    WorkingDirectory = invocationDir,
+                    WritableRoot = writableRoot!,
+                    EnvironmentVariables = environment,
+                    Limits = processLimits,
+                    StandardPipes = pipes,
+                })
+                : IsolatedProcess.Start(new IsolatedProcessLaunchOptions
+                {
+                    Executable = workerRuntime!.GetExecutable(Path.GetFileName(workerExePath)),
+                    Arguments = args,
+                    WorkingDirectory = invocationDir,
+                    EnvironmentVariables = environment,
+                    Limits = processLimits,
+                    AppContainer = container!,
+                    StandardPipes = pipes,
+                    AppContainerMode = AppContainerIsolationMode.Standard,
+                });
 
             // stdin is never used by the worker — close the input side immediately
             pipes.InputWriter.Dispose();
@@ -370,6 +433,29 @@ public static class DocumentOcrPipeline
             workerSlotLease?.Dispose();
             try { diagCapture?.Dispose(); } catch { /* best effort */ }
         }
+    }
+
+    private static Dictionary<string, string?> CreateAmbientWorkerEnvironment(string invocationDir)
+    {
+        var windowsDir = Environment.GetEnvironmentVariable("SystemRoot");
+        if (string.IsNullOrWhiteSpace(windowsDir))
+        {
+            windowsDir = Path.GetDirectoryName(Environment.SystemDirectory) ?? @"C:\Windows";
+        }
+
+        var systemDrive = Path.GetPathRoot(windowsDir)?.TrimEnd(Path.DirectorySeparatorChar) ?? "C:";
+        return new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["SystemRoot"] = windowsDir,
+            ["SystemDrive"] = systemDrive,
+            ["PATH"] = Path.Combine(windowsDir, "System32") + Path.PathSeparator + windowsDir,
+            ["TEMP"] = invocationDir,
+            ["TMP"] = invocationDir,
+            ["HOME"] = invocationDir,
+            ["USERPROFILE"] = invocationDir,
+            ["LOCALAPPDATA"] = invocationDir,
+            ["DOTNET_CLI_TELEMETRY_OPTOUT"] = "1",
+        };
     }
 
     private static IEnumerable<string> GrantDirectories(DocumentOcrOptions options)

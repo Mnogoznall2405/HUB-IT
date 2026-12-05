@@ -1,8 +1,9 @@
-﻿using System.Buffers.Binary;
+using System.Buffers.Binary;
 using System.Diagnostics;
 using System.Net.Sockets;
 using System.Runtime.InteropServices;
 using Microsoft.Win32.SafeHandles;
+using Hub.AgentIsolation;
 
 if (args.Length == 0)
 {
@@ -13,6 +14,59 @@ try
 {
     switch (args[0])
     {
+        case "same-container-launch":
+        {
+            RequireArgs(3);
+            var writableRoot = args[1];
+            var marker = args[2];
+            var childWork = Path.Combine(writableRoot, "same-child");
+            Directory.CreateDirectory(childWork);
+            using var childPipes = new IsolatedProcessPipeSet();
+            using var child = IsolatedProcess.StartSameAppContainer(new SameAppContainerProcessLaunchOptions
+            {
+                ExecutablePath = Environment.ProcessPath ?? throw new InvalidOperationException("Process path is unavailable."),
+                Arguments = new[] { "write-file", marker, "same-container-child" },
+                WorkingDirectory = childWork,
+                WritableRoot = writableRoot,
+                EnvironmentVariables = new Dictionary<string, string?>
+                {
+                    ["SystemRoot"] = Environment.GetEnvironmentVariable("SystemRoot"),
+                    ["SystemDrive"] = Environment.GetEnvironmentVariable("SystemDrive"),
+                    ["PATH"] = Environment.GetEnvironmentVariable("PATH"),
+                    ["HOME"] = childWork,
+                    ["USERPROFILE"] = childWork,
+                    ["LOCALAPPDATA"] = childWork,
+                    ["TEMP"] = childWork,
+                    ["TMP"] = childWork,
+                    ["DOTNET_CLI_TELEMETRY_OPTOUT"] = "1",
+                },
+                StandardPipes = childPipes,
+                Limits = new AgentIsolationLimits
+                {
+                    ActiveProcessLimit = 4,
+                    ProcessMemoryLimitBytes = 512L * 1024 * 1024,
+                    JobMemoryLimitBytes = 512L * 1024 * 1024,
+                    PerProcessUserTimeLimit = TimeSpan.FromSeconds(10),
+                    PerJobUserTimeLimit = TimeSpan.FromSeconds(10),
+                    BelowNormalPriority = true,
+                },
+            });
+            childPipes.InputWriter.Dispose();
+            if (!child.WaitForExit(TimeSpan.FromSeconds(10)))
+            {
+                File.WriteAllText(marker + ".error", "same-container child timed out");
+                return 6;
+            }
+
+            if (child.ExitCode != 42)
+            {
+                File.WriteAllText(marker + ".error", "same-container child exit " + child.ExitCode);
+                return 7;
+            }
+
+            return File.Exists(marker) && File.ReadAllText(marker) == "same-container-child" ? 0 : 8;
+        }
+
         case "write-file":
             RequireArgs(3);
             File.WriteAllText(args[1], args[2]);
@@ -194,6 +248,7 @@ try
             return 0;
         }
 
+
         case "spawn-child-write":
         {
             RequireArgs(2);
@@ -278,8 +333,13 @@ try
             return 2;
     }
 }
-catch
+catch (Exception exception)
 {
+    try
+    {
+        File.WriteAllText(Path.Combine(Environment.CurrentDirectory, "same-container-exception.txt"), exception.ToString());
+    }
+    catch { }
     return 1;
 }
 

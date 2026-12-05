@@ -28,6 +28,29 @@ public sealed class AgentIsolationTests
     }
 
     [Fact]
+    public void SameAppContainerChildLaunchIsTokenVerifiedAndJobControlled()
+    {
+        using var fixture = new TempDirectory();
+        using var container = AppContainerSession.Create();
+        var marker = WorkspaceFile(container, "same-container-child.txt");
+        using var process = StartHost(
+            container,
+            fixture,
+            ["same-container-launch", container.WorkspacePath, marker],
+            Limits(activeProcessLimit: 4), appContainerMode: AppContainerIsolationMode.Standard);
+
+        Assert.True(process.WaitForExit(TimeSpan.FromSeconds(15)), "The same-container launcher probe did not finish.");
+        var exceptionFile = WorkspaceFile(container, "same-container-exception.txt");
+        var diagnostic = File.Exists(marker + ".error") ? File.ReadAllText(marker + ".error")
+            : File.Exists(exceptionFile) ? File.ReadAllText(exceptionFile)
+            : "exit=" + process.ExitCode;
+        Assert.True(File.Exists(marker), "The same-container child did not complete: " + diagnostic);
+        Assert.Equal(0, process.ExitCode);
+        Assert.Equal("same-container-child", File.ReadAllText(marker));
+    }
+
+
+    [Fact]
     public void ActiveProcessLimitOnePreventsChildProcessExecution()
     {
         using var fixture = new TempDirectory();
@@ -828,7 +851,7 @@ public sealed class AgentIsolationTests
             "Hub.AgentIsolation.TestHost",
             "bin",
             configuration,
-            "net8.0",
+            "net8.0-windows10.0.17763",
             "win-x64",
             "Hub.AgentIsolation.TestHost.exe");
         Assert.True(File.Exists(path), $"Isolation test host was not built at {path}.");

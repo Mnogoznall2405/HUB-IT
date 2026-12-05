@@ -201,6 +201,10 @@ private readonly Func<HttpMessageHandler> _handlerFactory;
                 // the grant is session-scoped and disposed with the session
                 ocrPayloadGrant = AppContainerReadOnlyGrant.Grant(container, ocrRoot);
                 environment["HUB_DOCUMENTS_OCR_MANIFEST"] = ocrManifest;
+                if (!string.IsNullOrWhiteSpace(artifacts.OcrWorkerSha256))
+                {
+                    environment["HUB_DOCUMENTS_OCR_WORKER_SHA256"] = artifacts.OcrWorkerSha256;
+                }
                 var ocrEnabled = System.Environment.GetEnvironmentVariable("HUB_DOCUMENTS_OCR_ENABLED");
                 if (!string.IsNullOrWhiteSpace(ocrEnabled))
                 {
@@ -219,6 +223,7 @@ private readonly Func<HttpMessageHandler> _handlerFactory;
                     "HUB_DOCUMENTS_OCR_TESSDATA_BEST",
                     "HUB_DOCUMENTS_OCR_WORDLISTS",
                     "HUB_DOCUMENTS_OCR_MANIFEST",
+                    "HUB_DOCUMENTS_OCR_WORKER_SHA256",
                     "HUB_DOCUMENTS_OCR_ENABLED",
                 ]);
             }

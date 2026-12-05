@@ -8,7 +8,8 @@ public sealed record OpenCodeRuntimeArtifactSet(
     string RuntimeRoot,
     string BunExe,
     string PipeShimJs,
-    string? KitId = null);
+    string? KitId = null,
+    string? OcrWorkerSha256 = null);
 
 public sealed record OpenCodeRuntimeArtifactManifestEntry(string RelativePath, long SizeBytes, string Sha256);
 
@@ -51,7 +52,8 @@ public static class OpenCodeRuntimeArtifactValidator
             throw new InvalidOperationException("The OpenCode artifact manifest must list bun.exe and pipe-shim.js at the runtime root.");
         }
 
-        return new OpenCodeRuntimeArtifactSet(fullRuntimeRoot, bunExe, pipeShim, ReadKitId(manifestPath));
+        expectedFiles.TryGetValue("ocr/worker/Hub.Documents.Worker.exe", out var ocrWorkerEntry);
+        return new OpenCodeRuntimeArtifactSet(fullRuntimeRoot, bunExe, pipeShim, ReadKitId(manifestPath), ocrWorkerEntry?.Sha256);
     }
 
     /// <summary>
