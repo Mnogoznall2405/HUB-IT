@@ -30,4 +30,3 @@ Typed `planJson` is either a JSON array of operations or an object with an `oper
 
 Use paragraph identifiers and expected text returned by `inspect_document`. For a newly created empty typed DOCX the first paragraph is normally `auto-0000`; for a document created by the simple DOCX path the first content paragraph is normally `auto-0001`. If a tool returns `invalid-json`, `unsupported-operation`, or `anchor-not-found`, correct the typed plan instead of retrying the same shape.
 When a workflow uses intermediate artifacts, do not present them as user deliverables. In the final answer name only the file or files the user should actually receive; name multiple files only when the user requested multiple independent results. Do not write intermediate filenames or paths even to explain that they are intermediate; refer to them generically as the source or intermediate artifact if needed. Superseded sources remain available in the workspace and tool history.
-

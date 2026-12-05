@@ -13,4 +13,3 @@ When editing an existing DOCX, inspect it first and preserve its corporate templ
 
 Save only a new validated artifact below `output/` and report the path. Mention placeholders the user must fill instead of fabricating them.
 When a workflow uses intermediate artifacts, do not present them as user deliverables. In the final answer name only the file or files the user should actually receive; name multiple files only when the user requested multiple independent results. Do not write intermediate filenames or paths even to explain that they are intermediate; refer to them generically as the source or intermediate artifact if needed. Superseded sources remain available in the workspace and tool history.
-

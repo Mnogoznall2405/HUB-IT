@@ -86,8 +86,8 @@
     },
     {
       "path": "agent-tools/Hub.AgentTools.exe",
-      "sha256": "5D3A66CDD88D228E11B155043295FC0482D358F8B1A92D50BF28FB8DE64C967C",
-      "sizeBytes": 46248798
+      "sha256": "F45E76F776D09769A3F0450E4607E86475D66ECF917C74AFB7E50D43B685E872",
+      "sizeBytes": 46248793
     },
     {
       "path": "agent-tools/rg.exe",
@@ -101,8 +101,8 @@
     },
     {
       "path": "skills/hub-business-correspondence.md",
-      "sha256": "197D9A9E9BDD6FE75B1DA0A1506CB28CF5C23CA66B56C0B90F30A0A776DB5499",
-      "sizeBytes": 1491
+      "sha256": "07B790EBC0690516A6FE22AD7CB2B34E0CCFC3F21E0AEBF2157D7C909D8B6C05",
+      "sizeBytes": 1490
     },
     {
       "path": "skills/hub-corporate-formatting.md",
@@ -111,33 +111,33 @@
     },
     {
       "path": "skills/hub-corporate-word.md",
-      "sha256": "8FC150F6E531434222CC71B173D9AE21B373D3B56D4843B981C8449C8619385B",
-      "sizeBytes": 1567
+      "sha256": "41E7208D03F4D3FDE5F1FF2736B6B9E6F170DF5E7005D97F5F6E0F8AF127F370",
+      "sizeBytes": 1566
     },
     {
       "path": "skills/hub-excel-workbooks.md",
-      "sha256": "6DFD33D56D0F8989F359E19584C3D48DCB34EA7A3B7ED3BF8A5CADD809C1D90B",
-      "sizeBytes": 1997
+      "sha256": "9D61557E032330861C1EF5FF0C08B0948F1AE1B6D1C6812230F969078CF547B4",
+      "sizeBytes": 1996
     },
     {
       "path": "skills/hub-office-documents.md",
-      "sha256": "9E9F6CB0E9FE688FA778AECC63E61AE5B68EF8B94D25AD9850FD8C1CD14D0284",
-      "sizeBytes": 2666
+      "sha256": "D04078D1138570BE3CCEA5E03A36338D0B6145D534E988F160BE339587882130",
+      "sizeBytes": 2665
     },
     {
       "path": "skills/hub-pdf-processing.md",
-      "sha256": "24B97438ECE58232E7E4A7B79F53906FBE2AB873E615E639A26421CD6D36F43D",
-      "sizeBytes": 1426
+      "sha256": "1D9EF6DFE471AE2FBE50F83A57EA61FF21E2D5E253FA76DAA3D71982C3F2F153",
+      "sizeBytes": 1425
     },
     {
       "path": "skills/hub-powerpoint-decks.md",
-      "sha256": "B0B545979DC6365FCD220F2DC9C7BF5C6196D1CC2895F983EC5DC441A6BE6C76",
-      "sizeBytes": 2354
+      "sha256": "8AB5270BC748C0E6205C15EA1613FAB3199C2191D1539EC6ADEB465A94255C7F",
+      "sizeBytes": 2353
     },
     {
       "path": "skills/hub-template-filling.md",
-      "sha256": "BBA6F5C55A9773E507D2D15DC202361B9637F9BB8179CF4B8C70BD5F92085E81",
-      "sizeBytes": 1793
+      "sha256": "6EFA0EC8F390C5F9D8A2B4F4C4FAAD2B6DDD2BBB4135BAAEE21E48F897EFB0B6",
+      "sizeBytes": 1792
     }
   ]
 }

@@ -19,4 +19,3 @@ The worker does not run Microsoft Excel and does not guarantee full formula eval
 
 For CSV/XLSX conversion, state that formatting, multiple sheets, charts, and formulas are not preserved unless a typed workbook plan explicitly recreates them.
 When a workflow uses intermediate artifacts, do not present them as user deliverables. In the final answer name only the file or files the user should actually receive; name multiple files only when the user requested multiple independent results. Do not write intermediate filenames or paths even to explain that they are intermediate; refer to them generically as the source or intermediate artifact if needed. Superseded sources remain available in the workspace and tool history.
-
