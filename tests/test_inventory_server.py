@@ -74,6 +74,18 @@ def _worker_config(temp_dir: str) -> InventoryServerConfig:
     )
 
 
+def test_inventory_payload_rejects_unbounded_software_items(monkeypatch):
+    monkeypatch.setattr(inventory_runtime, "INVENTORY_SOFTWARE_MAX_ITEMS", 100)
+    payload = _payload(timestamp=1_710_100_000)
+    payload["software_inventory"] = {
+        "collected_at": 1_710_100_000,
+        "items": [{"display_name": f"Program {idx}"} for idx in range(101)],
+    }
+
+    with pytest.raises(inventory_runtime.InventoryPayloadError, match="software_inventory.items"):
+        inventory_runtime.process_inventory_payload(payload)
+
+
 def test_queue_enqueue_is_idempotent(temp_dir):
     store = InventoryQueueStore(db_path=Path(temp_dir) / "queue.db")
     payload = _payload(timestamp=1_710_100_000)

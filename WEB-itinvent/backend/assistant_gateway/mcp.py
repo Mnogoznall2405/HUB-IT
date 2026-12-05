@@ -618,14 +618,15 @@ class _ToolOutputLimitExceeded(Exception):
     pass
 
 
-def _tool_error_result(text: str) -> dict[str, Any]:
+def _tool_error_result(text: str, *, error_code: str = "tool_error") -> dict[str, Any]:
     """MCP CallToolResult with isError=true — a tool-level (not protocol) failure."""
-    payload = {"ok": False, "error": text}
+    payload = {"ok": False, "error": text, "error_code": error_code}
     text = json.dumps(payload, ensure_ascii=False)
     serializer = UntrustedContextSerializer()
     return {
         "content": [{"type": "text", "text": serializer.wrap(UNTRUSTED_TOOL_RESULT, text, source="hub_mcp")}],
         "isError": True,
+        "_meta": {"hub/diagnostic": {"error_code": error_code}},
     }
 
 
@@ -1389,9 +1390,15 @@ def _shape_tool_call_result(result, *, tool_id: str) -> dict[str, Any]:
 
     _payload, call_result = _build_call_result_payload(result, data=original_data, sources=original_sources)
     original_size = _serialized_json_bytes(call_result)
+    diagnostic = original_data.get("diagnostic") if isinstance(original_data, dict) else None
+    diagnostic_meta = {}
+    if isinstance(diagnostic, dict) and diagnostic.get("error_code"):
+        diagnostic_meta = {"error_code": str(diagnostic.get("error_code"))}
     if original_size <= budget:
         if original_size > MCP_MAX_TOOL_OUTPUT_BYTES:
             raise _ToolOutputLimitExceeded
+        if diagnostic_meta:
+            call_result.setdefault("_meta", {})["hub/diagnostic"] = diagnostic_meta
         return call_result
 
     for scale in (1.0, 0.45, 0.15):
@@ -1415,6 +1422,8 @@ def _shape_tool_call_result(result, *, tool_id: str) -> dict[str, Any]:
             output_meta=output_meta,
         )
         if _serialized_json_bytes(call_result) <= budget:
+            if diagnostic_meta:
+                call_result.setdefault("_meta", {})["hub/diagnostic"] = diagnostic_meta
             return call_result
 
     raise _ToolOutputLimitExceeded
@@ -1437,7 +1446,8 @@ def _execute_tool_call(
     ):
         return _tool_error_result(
             "Requested database_id is not available to this employee through MCP. "
-            "The query was not executed."
+            "The query was not executed.",
+            error_code="tool_database_denied",
         )
     result, _audit_row = ai_tool_registry.execute_bounded(
         tool_id=tool_id,
@@ -1481,7 +1491,8 @@ async def _execute_tool_call_async(
     ):
         return _tool_error_result(
             "Requested database_id is not available to this employee through MCP. "
-            "The query was not executed."
+            "The query was not executed.",
+            error_code="tool_database_denied",
         )
     remaining_wait_sec = None
     if deadline_monotonic is not None:
@@ -1489,7 +1500,8 @@ async def _execute_tool_call_async(
         if remaining_wait_sec <= 0:
             return _tool_error_result(
                 "Серверный deadline batch-запроса истёк до запуска инструмента. "
-                "Операция гарантированно не выполнялась."
+                "Операция гарантированно не выполнялась.",
+                error_code="tool_deadline_exceeded",
             )
     if slot_lease is not None:
         # From this point normal completion is signalled by the registry future
@@ -1604,10 +1616,10 @@ def _tool_execution_error_boundary(
     except _ToolOutputLimitExceeded as exc:
         raise _JsonRpcFailure(_JSONRPC_TOOL_OUTPUT_LIMIT, "Tool output limit exceeded") from exc
     except PermissionError as exc:
-        return _tool_error_result(str(exc) or "Нет доступа к данным.")
+        return _tool_error_result(str(exc) or "Нет доступа к данным.", error_code="tool_permission_denied")
     except Exception:
         logger.exception("assistant_mcp_tool_failed tool_id=%s user_id=%s", tool_id, int(claims.user_id))
-        return _tool_error_result("Внутренняя ошибка выполнения инструмента. Операция могла не выполняться.")
+        return _tool_error_result("Внутренняя ошибка выполнения инструмента. Операция могла не выполняться.", error_code="tool_internal_error")
 
 
 def _handle_tools_call(
@@ -1625,7 +1637,10 @@ def _handle_tools_call(
     lease = _acquire_user_tool_slot(int(claims.user_id))
     if lease is None:
         logger.warning("assistant_mcp_user_concurrency_limit user_id=%s", int(claims.user_id))
-        return _tool_error_result("Слишком много одновременных MCP-запросов пользователя. Повторите после завершения текущих запросов.")
+        return _tool_error_result(
+            "Слишком много одновременных MCP-запросов пользователя. Повторите после завершения текущих запросов.",
+            error_code="tool_capacity_exceeded",
+        )
     try:
         return _tool_execution_error_boundary(
             claims=claims,
@@ -1666,7 +1681,10 @@ async def _handle_tools_call_async(
     lease = await run_in_threadpool(lambda: _acquire_user_tool_slot(int(claims.user_id), owner_id=invocation_owner))
     if lease is None:
         logger.warning("assistant_mcp_user_concurrency_limit user_id=%s", int(claims.user_id))
-        return _tool_error_result("Слишком много одновременных MCP-запросов пользователя. Повторите после завершения текущих запросов.")
+        return _tool_error_result(
+            "Слишком много одновременных MCP-запросов пользователя. Повторите после завершения текущих запросов.",
+            error_code="tool_capacity_exceeded",
+        )
     lease.cancellation_event = cancellation_event
     lease.cancellation_key = cancellation_key
     try:
@@ -1692,12 +1710,15 @@ async def _handle_tools_call_async(
         except _ToolOutputLimitExceeded as exc:
             raise _JsonRpcFailure(_JSONRPC_TOOL_OUTPUT_LIMIT, "Tool output limit exceeded") from exc
         except PermissionError as exc:
-            return _tool_error_result(str(exc) or "Нет доступа к данным.")
+            return _tool_error_result(str(exc) or "Нет доступа к данным.", error_code="tool_permission_denied")
         except asyncio.CancelledError:
             raise
         except Exception:
             logger.exception("assistant_mcp_tool_failed tool_id=%s user_id=%s", prepared.tool_id, int(claims.user_id))
-            return _tool_error_result("Внутренняя ошибка выполнения инструмента. Операция могла не выполняться.")
+            return _tool_error_result(
+                "Внутренняя ошибка выполнения инструмента. Операция могла не выполняться.",
+                error_code="tool_internal_error",
+            )
     finally:
         # If the registry accepted deferred ownership, this is a no-op and the
         # future completion callback releases the slot. Otherwise the waiter is
@@ -1780,7 +1801,8 @@ def _process_message(
             tool_id_for_audit = _resolve_mcp_tool_name(params.get("name"))
             if isinstance(result, dict) and result.get("isError"):
                 outcome = "tool_error"
-                diagnostic = result.get("diagnostic") if isinstance(result.get("diagnostic"), dict) else {}
+                meta = result.get("_meta") if isinstance(result.get("_meta"), dict) else {}
+                diagnostic = meta.get("hub/diagnostic") if isinstance(meta.get("hub/diagnostic"), dict) else {}
                 error_code = diagnostic.get("error_code") or "tool_error"
         response_object = _jsonrpc_response(msg_id, result)
         result_bytes = _serialized_json_bytes(response_object)
@@ -2004,7 +2026,7 @@ async def _process_message_async(
                 await _cleanup_mcp_invocation_scope(
                     cancel_key,
                     cancellation_event,
-                    delete_cancel_marker=cancellation_event.is_set(),
+                    delete_cancel_marker=cancellation_event.is_set_local(),
                 )
         else:
             if disconnect_task is not None:

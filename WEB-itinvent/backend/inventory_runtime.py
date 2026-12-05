@@ -47,6 +47,9 @@ INVENTORY_HEARTBEAT_DEFER_WINDOW_SECONDS = _env_positive_int(
 # Agent clock is not authoritative: a forged future timestamp would freeze the
 # host card forever (every real report would be dropped as "stale").
 INVENTORY_MAX_CLOCK_SKEW_SECONDS = 300
+# A compromised endpoint key must not be able to turn one report into unbounded
+# projection rows/index writes. The bound is configurable for exceptional fleets.
+INVENTORY_SOFTWARE_MAX_ITEMS = _env_positive_int("ITINV_INVENTORY_SOFTWARE_MAX_ITEMS", default=5000, minimum=100)
 
 
 
@@ -934,6 +937,14 @@ def process_inventory_payload(payload: Dict[str, Any]) -> Dict[str, Any]:
     current_ts = min(current_ts, now_ts + INVENTORY_MAX_CLOCK_SKEW_SECONDS)
     last_seen_at = _to_int(incoming_payload.get("last_seen_at") or current_ts, default=current_ts)
     last_seen_at = min(last_seen_at, now_ts + INVENTORY_MAX_CLOCK_SKEW_SECONDS)
+
+    software = incoming_payload.get("software_inventory")
+    if isinstance(software, dict):
+        items = software.get("items")
+        if isinstance(items, list) and len(items) > INVENTORY_SOFTWARE_MAX_ITEMS:
+            raise InventoryPayloadError(
+                f"software_inventory.items exceeds the server limit ({len(items)} > {INVENTORY_SOFTWARE_MAX_ITEMS})"
+            )
 
     mac_key = _normalize_text(incoming_payload.get("mac_address"))
     if not mac_key:
