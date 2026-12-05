@@ -83,6 +83,42 @@ public sealed class OpenCodeDocumentResultsTests
         Assert.Equal(["final.docx", "invoice.xlsx"], visible.Select(result => result.Name).Order().ToArray());
     }
 
+    [Fact]
+    public void UserFacingResultsPreferArtifactsNamedInFinalAssistantText()
+    {
+        var probe = ArtifactJson("probe.xlsx", "xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+        var final = ArtifactJson("final.docx", "docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document");
+        using var probePart = JsonDocument.Parse(PartJson("docs_create_xlsx", "path", "probe.xlsx", probe));
+        using var finalPart = JsonDocument.Parse(PartJson("docs_create_docx", "path", "final.docx", final));
+        var results = new[]
+        {
+            OpenCodeDocumentResults.ParseCompletedTool("msg_test", probePart.RootElement)!,
+            OpenCodeDocumentResults.ParseCompletedTool("msg_test", finalPart.RootElement)!,
+        };
+
+        var visible = OpenCodeDocumentResults.UserFacingResults(results, "Готово: `output/final.docx`.");
+
+        Assert.Equal(["final.docx"], visible.Select(result => result.Name).ToArray());
+    }
+
+    [Fact]
+    public void UserFacingResultsKeepConsumedArtifactWhenAgentReturnsItExplicitly()
+    {
+        var created = ArtifactJson("draft.xlsx", "xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+        var converted = ArtifactJson("roundtrip.csv", "csv", "text/csv; charset=utf-8");
+        using var createPart = JsonDocument.Parse(PartJson("docs_create_xlsx", "path", "draft.xlsx", created));
+        using var convertPart = JsonDocument.Parse(PartJson("docs_convert_document", "outputPath", "roundtrip.csv", converted, sourcePath: "output/draft.xlsx"));
+        var results = new[]
+        {
+            OpenCodeDocumentResults.ParseCompletedTool("msg_test", createPart.RootElement)!,
+            OpenCodeDocumentResults.ParseCompletedTool("msg_test", convertPart.RootElement)!,
+        };
+
+        var visible = OpenCodeDocumentResults.UserFacingResults(results, "Готово: output/draft.xlsx и output/roundtrip.csv");
+
+        Assert.Equal(["draft.xlsx", "roundtrip.csv"], visible.Select(result => result.Name).Order().ToArray());
+    }
+
     [Theory]
     [InlineData("report.exe")]
     [InlineData("Report.PDF")]

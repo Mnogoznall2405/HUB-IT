@@ -20,6 +20,8 @@ internal static class OpenCodeDocumentResults
         OpenCodePipeBroker broker, string sessionId, string idleMessageId, CancellationToken cancellationToken)
     {
         var foundIdle = false;
+        var finalAssistantSeen = false;
+        var finalAssistantText = string.Empty;
         var results = new List<OpenCodeDocumentResult>();
         var keys = new HashSet<(string, string)>();
         string? cursor = null;
@@ -62,11 +64,19 @@ internal static class OpenCodeDocumentResults
                 }
 
                 if (type == "idle")
-                    return UserFacingResults(results);
+                    return UserFacingResults(results, finalAssistantText);
                 if (type != "assistant" || !OpenCodeApiPolicy.IsMessageId(id)
                     || message.TryGetProperty("error", out _)
                     || !Property(message, "content", JsonValueKind.Array, out var parts))
                     continue;
+                if (!finalAssistantSeen)
+                {
+                    finalAssistantSeen = true;
+                    finalAssistantText = string.Join('\n', parts.EnumerateArray()
+                        .Where(part => Text(part, "type") == "text")
+                        .Select(part => Text(part, "text"))
+                        .Where(text => text is not null));
+                }
                 foreach (var part in parts.EnumerateArray())
                 {
                     if (ParseCompletedTool(id!, part) is not { } result)
@@ -78,7 +88,7 @@ internal static class OpenCodeDocumentResults
             }
 
             if (messages.GetArrayLength() < PageSize)
-                return foundIdle ? results : [];
+                return foundIdle ? UserFacingResults(results, finalAssistantText) : [];
             if (!Property(page.RootElement, "cursor", JsonValueKind.Object, out var cursors)
                 || Text(cursors, "next") is not { Length: > 0 and <= 1024 } next || next == cursor)
                 return [];
@@ -208,8 +218,18 @@ internal static class OpenCodeDocumentResults
         return paths;
     }
 
-    internal static IReadOnlyList<OpenCodeDocumentResult> UserFacingResults(IReadOnlyList<OpenCodeDocumentResult> results)
+    internal static IReadOnlyList<OpenCodeDocumentResult> UserFacingResults(
+        IReadOnlyList<OpenCodeDocumentResult> results, string? finalAssistantText = null)
     {
+        if (!string.IsNullOrEmpty(finalAssistantText))
+        {
+            var mentioned = results
+                .Where(result => finalAssistantText.Contains(result.Name, StringComparison.OrdinalIgnoreCase))
+                .ToArray();
+            if (mentioned.Length != 0)
+                return mentioned;
+        }
+
         var consumed = new HashSet<string>(
             results.SelectMany(result => result.SourcePaths)
                 .Where(path => path.StartsWith("output/", StringComparison.OrdinalIgnoreCase)),

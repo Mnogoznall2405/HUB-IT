@@ -86,8 +86,8 @@
     },
     {
       "path": "agent-tools/Hub.AgentTools.exe",
-      "sha256": "2A8184FAA43CE9F360C96AEADC075525CAE4801180C549FE543825343D7CA76F",
-      "sizeBytes": 46248394
+      "sha256": "A935027B145DBEFB534DF73E7A2FE3684018C52E3D61E1E3C9232F4184A992E3",
+      "sizeBytes": 46248397
     },
     {
       "path": "agent-tools/rg.exe",
@@ -116,8 +116,8 @@
     },
     {
       "path": "skills/hub-excel-workbooks.md",
-      "sha256": "FAAF0713D98C654FA1A509C9F3E06C62EE73CA840A5A7885D9E42715C2988932",
-      "sizeBytes": 1222
+      "sha256": "F7E38EED63799ED6A9E3DD522A014A5ABD5AA1D2BF47043D37F47A0B4CC27E93",
+      "sizeBytes": 1512
     },
     {
       "path": "skills/hub-office-documents.md",
@@ -131,8 +131,8 @@
     },
     {
       "path": "skills/hub-powerpoint-decks.md",
-      "sha256": "BE2D06F3D3C4E1AD0009DF970378B819B2916E0477DE0C71D18E50E910DB72B1",
-      "sizeBytes": 1079
+      "sha256": "226437B3B6808BCB32AF7AC058A10F0AFC356B663BC2F4466CCE08D363716D0C",
+      "sizeBytes": 1634
     },
     {
       "path": "skills/hub-template-filling.md",

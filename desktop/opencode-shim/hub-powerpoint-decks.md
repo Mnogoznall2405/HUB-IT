@@ -9,4 +9,16 @@ Plan the deck before creating it: audience, purpose, slide count, title slide, a
 
 Use `create_pptx` or `edit_pptx` typed plans. Slides, text, tables, charts, and images must remain editable PowerPoint elements, not flattened screenshots. When editing, inspect first and address durable slide/shape ids. A slide inserted by a plan cannot necessarily be edited by a later operation in that same plan; use a second validated edit pass if needed.
 
+Typed `planJson` is either a JSON array of operations or an object with an `operations` array. Do not invent alternate field names. Create slides through the nested `slide` object:
+
+```json
+[{"op":"insertSlide","slide":{"layout":"titleAndContent","title":"Отчёт","body":["Первый пункт"]}}]
+```
+
+After `inspect_document`, edit an existing title/bullet through the inspected paragraph anchor:
+
+```json
+[{"op":"changeText","target":{"paraId":"slide256/shape2","expect":"Старый bullet"},"with":"Новый bullet","mode":"Direct"}]
+```
+
 PowerPoint has no tracked-change mode in this integration. SmartArt and some animation, note, style, chart, and third-party object operations are limited; do not promise them. Preserve templates and unrelated package parts, write a new artifact below `output/`, and validate it before reporting completion.

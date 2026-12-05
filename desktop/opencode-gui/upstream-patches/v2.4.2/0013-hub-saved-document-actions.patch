@@ -1,5 +1,5 @@
 diff --git a/packages/session-ui/src/message/current-message.tsx b/packages/session-ui/src/message/current-message.tsx
-index 49a8d7515e503a5f51485d36123a4f925de330a4..09a3af4934fee9f5e1be4549e2baf24da09adc32 100644
+index 49a8d7515e503a5f51485d36123a4f925de330a4..dc9cc454948263aaed7103fa82445d302b46f30f 100644
 --- a/packages/session-ui/src/message/current-message.tsx
 +++ b/packages/session-ui/src/message/current-message.tsx
 @@ -1,5 +1,5 @@
@@ -17,7 +17,7 @@ index 49a8d7515e503a5f51485d36123a4f925de330a4..09a3af4934fee9f5e1be4549e2baf24d
  import {
    currentToolError,
    currentToolImages,
-@@ -23,6 +24,68 @@
+@@ -23,6 +24,88 @@
  export { SessionShellMessage } from "../tools/tool-renderer"
 
  export { currentContentDefaultOpen } from "./current-tool-state"
@@ -63,7 +63,11 @@ index 49a8d7515e503a5f51485d36123a4f925de330a4..09a3af4934fee9f5e1be4549e2baf24d
 +  }
 +}
 +
-+function finalDocumentFiles(sessionID: string | undefined, messages: readonly SessionMessageAssistant[]): ToolResultFile[] {
++function finalDocumentFiles(
++  sessionID: string | undefined,
++  messages: readonly SessionMessageAssistant[],
++  finalText: string,
++): ToolResultFile[] {
 +  if (!sessionID) return []
 +
 +  const tools = messages.flatMap((message) =>
@@ -74,19 +78,35 @@ index 49a8d7515e503a5f51485d36123a4f925de330a4..09a3af4934fee9f5e1be4549e2baf24d
 +  const consumed = new Set(
 +    tools.flatMap(({ tool }) => (committedTransformation(tool) ? consumedDocumentPaths(tool) : [])),
 +  )
-+
-+  return tools.flatMap(({ message, tool }) =>
++  const files = tools.flatMap(({ message, tool }) =>
 +    toolResultFiles(tool.name, currentToolOutput(tool), {
 +      sessionId: sessionID,
 +      messageId: message.id,
 +      toolId: tool.id,
-+    }).filter((file) => !consumed.has(`output/${file.name.toLowerCase()}`)),
++    }),
 +  )
++  const normalizedFinalText = finalText.toLowerCase()
++  const mentioned = files.filter((file) => normalizedFinalText.includes(file.name.toLowerCase()))
++  const visible = mentioned.length
++    ? mentioned
++    : files.filter((file) => !consumed.has(`output/${file.name.toLowerCase()}`))
++  const seen = new Set<string>()
++
++  return visible.filter((file) => {
++    const key = file.name.toLowerCase()
++    if (seen.has(key)) return false
++    seen.add(key)
++    return true
++  })
++}
++
++function assistantText(message: SessionMessageAssistant) {
++  return message.content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n")
 +}
 
  export function SessionUserMessage(props: {
    sessionID: string
-@@ -68,7 +131,9 @@
+@@ -68,7 +151,9 @@
  }
 
  export function SessionAssistantContent(props: {
@@ -96,17 +116,23 @@ index 49a8d7515e503a5f51485d36123a4f925de330a4..09a3af4934fee9f5e1be4549e2baf24d
    content: SessionMessageAssistant["content"][number]
    contentID: string
    showAssistantCopyPartID?: string | null
-@@ -83,21 +148,35 @@
+@@ -83,21 +168,41 @@
    onToolOpenChange?: (open: boolean) => void
    onContentRendered?: () => void
  }) {
-+  const documentFiles = createMemo(() => finalDocumentFiles(props.sessionID, props.documentMessages ?? [props.message]))
++  const turnMessages = () => props.documentMessages ?? [props.message]
++  const finalTurnMessage = () => turnMessages()[turnMessages().length - 1] ?? props.message
++  const finalTurnText = createMemo(() => assistantText(finalTurnMessage()))
++  const documentFiles = createMemo(() =>
++    finalDocumentFiles(props.sessionID, turnMessages(), finalTurnText()),
++  )
 +  const finalTextID = createMemo(() => {
 +    const parts = props.message.content.filter((part) => part.type === "text")
 +    return parts.length ? props.message.content.lastIndexOf(parts[parts.length - 1]) : -1
 +  })
 +  const contentIndex = createMemo(() => props.message.content.indexOf(props.content))
-+  const showDocumentFiles = () => props.content.type === "text" && contentIndex() === finalTextID()
++  const showDocumentFiles = () =>
++    finalTurnMessage().id === props.message.id && props.content.type === "text" && contentIndex() === finalTextID()
 +
    return (
      <Switch>
