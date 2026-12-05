@@ -176,8 +176,19 @@ hash-pinned offline build chains, no hardcoded secrets):
 2. **Installer lifecycle** (install/upgrade/uninstall) on an isolated machine
    or VM, plus GUI smoke inside the installed layout — pending installer
    chain completion.
-3. **Opt-in shim integration tests with real AppContainer execution** — must
-   be run explicitly and evidence captured (they silently pass otherwise).
+3. **Opt-in shim integration tests: EXECUTED FOR REAL on 2026-12-05.**
+   `HUB_RUN_OPENCODE_SHIM_TESTS=1` + validated artifact root were verifiably
+   exported into the test process; filtered run (`FullyQualifiedName~OpenCode`):
+   365 passed, 0 failed, 0 skipped in 2m43s (`desktop-shim-optin.log`).
+   Real-execution proof, not early-return: individual rerun of
+   `BrokerCanUseCoreApisFromShimInsideStandardAppContainerWithoutNetworkCapabilities`
+   took 7 seconds wall time (millisecond-scale if the env gate had
+   early-returned) and passed. The suite covers: real pinned shim in a
+   standard AppContainer with zero network capabilities, broker core APIs,
+   permitted mock-LLM egress through the broker, pinned docs-MCP restricted
+   spawner, repeated create/shutdown resource-release cycles, persistent
+   sqlite session reopening. Artifact validation temp evidence at
+   `%TEMP%\opencode-artifact-validation-*`.
 4. **OCR end-to-end activation** inside the sandbox after the F1 fix —
    requires an opt-in runtime test with `HUB_DOCUMENTS_OCR_ENABLED=1`.
 5. **Performance measurements** (startup, session restore, broker overhead)
