@@ -37,6 +37,7 @@ PERM_COMPUTERS_MANAGE = "computers.manage"
 PERM_SCAN_READ = "scan.read"
 PERM_SCAN_ACK = "scan.ack"
 PERM_SCAN_TASKS = "scan.tasks"
+PERM_SCAN_SCHEDULES_MANAGE = "scan.schedules.manage"
 PERM_VOICE_READ = "voice.read"
 PERM_VOICE_UPLOAD = "voice.upload"
 PERM_VOICE_MANAGE = "voice.manage"
@@ -62,6 +63,8 @@ PERM_CHAT_READ = "chat.read"
 PERM_CHAT_WRITE = "chat.write"
 PERM_CHAT_AI_USE = "chat.ai.use"
 PERM_CHAT_AI_SANDBOX = "chat.ai.sandbox"
+PERM_CHAT_AI_WEBSEARCH = "chat.ai.websearch"
+PERM_CHAT_AI_WEBFETCH = "chat.ai.webfetch"
 PERM_ADDRESS_BOOK_READ = "address_book.read"
 PERM_ADDRESS_BOOK_DISMISSED_READ = "address_book.dismissed.read"
 PERM_ADDRESS_BOOK_AGE_READ = "address_book.age.read"
@@ -147,7 +150,10 @@ _ADMIN_EXTRA_PERMISSIONS = {
     PERM_MONITORING_MANAGE,
     PERM_FEEDBACK_MANAGE,
     PERM_CHAT_AI_SANDBOX,
+    PERM_CHAT_AI_WEBSEARCH,
+    PERM_CHAT_AI_WEBFETCH,
     PERM_ANNOUNCEMENTS_MODERATE,
+    PERM_SCAN_SCHEDULES_MANAGE,
     PERM_TASKS_REVIEW,
     PERM_TASKS_MANAGE_ALL,
     PERM_COMPUTERS_READ_ALL,

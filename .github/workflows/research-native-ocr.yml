@@ -1,0 +1,35 @@
+name: research-native-ocr
+
+on:
+  push:
+    branches: [research/native-ocr-windows]
+    paths: ['research/native-ocr/**', '.github/workflows/research-native-ocr.yml']
+  pull_request:
+    paths: ['research/native-ocr/**']
+
+jobs:
+  build-test:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+      - name: Restore (locked mode)
+        run: |
+          dotnet restore research/native-ocr/ext/EasyOcrSharp/EasyOcrSharp.csproj --locked-mode
+          dotnet restore research/native-ocr/src/Hub.Documents.Ocr/Hub.Documents.Ocr.csproj --locked-mode
+          dotnet restore research/native-ocr/src/Hub.Documents.Pdf/Hub.Documents.Pdf.csproj --locked-mode
+          dotnet restore research/native-ocr/src/Hub.Documents.Structure/Hub.Documents.Structure.csproj --locked-mode
+          dotnet restore research/native-ocr/src/Hub.Documents.Worker/Hub.Documents.Worker.csproj --locked-mode
+          dotnet restore research/native-ocr/src/Hub.Documents.Tests/Hub.Documents.Tests.csproj --locked-mode
+      - name: Build
+        run: |
+          dotnet build research/native-ocr/ext/EasyOcrSharp/EasyOcrSharp.csproj -c Release --no-restore
+          dotnet build research/native-ocr/src/Hub.Documents.Ocr/Hub.Documents.Ocr.csproj -c Release --no-restore
+          dotnet build research/native-ocr/src/Hub.Documents.Pdf/Hub.Documents.Pdf.csproj -c Release --no-restore
+          dotnet build research/native-ocr/src/Hub.Documents.Structure/Hub.Documents.Structure.csproj -c Release --no-restore
+          dotnet build research/native-ocr/src/Hub.Documents.Worker/Hub.Documents.Worker.csproj -c Release --no-restore
+          dotnet build research/native-ocr/src/Hub.Documents.Tests/Hub.Documents.Tests.csproj -c Release --no-restore
+      - name: Test (model-free logic only)
+        run: dotnet test research/native-ocr/src/Hub.Documents.Tests/Hub.Documents.Tests.csproj -c Release --no-build

@@ -533,7 +533,11 @@ class MailMessageSerializer:
             "sender_name": sender_person.get("name"),
             "sender_email": sender_person.get("email"),
             "sender_display": sender_person.get("display") or sender_email,
-            "recipients": item_recipients(item),
+            "recipients": [
+                _normalize_text(person.get("email")).lower()
+                for person in recipient_people
+                if _normalize_text(person.get("email"))
+            ],
             "recipient_people": recipient_people,
             "received_at": received_iso,
             "is_read": bool(getattr(item, "is_read", False)),

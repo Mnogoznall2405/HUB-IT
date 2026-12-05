@@ -3,8 +3,10 @@ Knowledge base service.
 """
 from __future__ import annotations
 
+import copy
 import re
 import threading
+import time
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -29,6 +31,7 @@ KB_CARDS_FILE = "kb_cards.json"
 # Uploads are buffered in memory before writing: cap the body so one request
 # cannot exhaust process RAM (IIS limits are a net boundary, not a backstop).
 _ATTACHMENT_MAX_BYTES = 64 * 1024 * 1024
+_KB_VERSION_PROBE_UNSUPPORTED = object()
 
 
 def _read_upload_bounded(source: Any, max_bytes: int) -> bytes:
@@ -114,6 +117,10 @@ class KnowledgeBaseService:
     def __init__(self, data_manager: Optional[JSONDataManager] = None) -> None:
         self.data_manager = data_manager or JSONDataManager()
         self._lock = threading.RLock()
+        self._articles_cache_lock = threading.RLock()
+        self._cached_articles: list[dict[str, Any]] | None = None
+        self._cached_articles_version: str | None = None
+        self._articles_cache_loaded_at = 0.0
         self._attachments_root = self.data_manager.data_dir / "kb_attachments"
         self._attachments_root.mkdir(parents=True, exist_ok=True)
 
@@ -188,14 +195,60 @@ class KnowledgeBaseService:
             raise ValueError("Primary attachment must belong to the article")
         return normalized_id
 
+    def _probe_articles_version(self) -> Any:
+        """Cheap document version marker; unsupported stores disable caching."""
+        getter = getattr(self.data_manager, "get_document_version", None)
+        if not callable(getter):
+            return _KB_VERSION_PROBE_UNSUPPORTED
+        try:
+            value = getter(KB_ARTICLES_FILE)
+        except NotImplementedError:
+            return _KB_VERSION_PROBE_UNSUPPORTED
+        except Exception:
+            return _KB_VERSION_PROBE_UNSUPPORTED
+        return str(value) if value is not None else ""
+
+    def invalidate_articles_cache(self) -> None:
+        """Drop the parsed KB document copy after writes and in tests."""
+        with self._articles_cache_lock:
+            self._cached_articles = None
+            self._cached_articles_version = None
+            self._articles_cache_loaded_at = 0.0
+
     def _load_articles(self) -> list[dict[str, Any]]:
-        rows = self.data_manager.load_json(KB_ARTICLES_FILE, default_content=[])
-        if not isinstance(rows, list):
-            return []
-        return [row for row in rows if isinstance(row, dict)]
+        """Load the shared KB document through a version-keyed parsed cache.
+
+        The cached document is global source data, never a user-specific/filtered
+        result: visibility and ownership checks still run after this load for
+        every caller. This private read path returns shallow row copies for
+        speed; legacy read-modify-write operations must use the deep-copying
+        ``_load_articles_for_update`` helper instead.
+        """
+        probe = self._probe_articles_version()
+        if probe is _KB_VERSION_PROBE_UNSUPPORTED:
+            # JSON files are shared with the bot and may change in another
+            # process. Without an atomic version probe, a TTL cache could serve
+            # stale visibility/ownership data, so correctness wins over reuse.
+            rows = self.data_manager.load_json(KB_ARTICLES_FILE, default_content=[])
+            return [dict(row) for row in rows if isinstance(row, dict)] if isinstance(rows, list) else []
+        with self._articles_cache_lock:
+            cached = self._cached_articles
+            if cached is not None and probe == self._cached_articles_version:
+                return [dict(row) for row in cached]
+            rows = self.data_manager.load_json(KB_ARTICLES_FILE, default_content=[])
+            canonical = [row for row in rows if isinstance(row, dict)] if isinstance(rows, list) else []
+            self._cached_articles = canonical
+            self._cached_articles_version = probe
+            self._articles_cache_loaded_at = time.monotonic()
+            return [dict(row) for row in canonical]
+
+    def _load_articles_for_update(self) -> list[dict[str, Any]]:
+        """Mutable deep copy for legacy read-modify-write article operations."""
+        return copy.deepcopy(self._load_articles())
 
     def _save_articles(self, rows: list[dict[str, Any]]) -> None:
         self.data_manager.save_json(KB_ARTICLES_FILE, rows)
+        self.invalidate_articles_cache()
 
     @staticmethod
     def _content_to_search_text(content: dict[str, Any]) -> str:
@@ -422,7 +475,7 @@ class KnowledgeBaseService:
         }
 
         with self._lock:
-            rows = self._load_articles()
+            rows = self._load_articles_for_update()
             rows.append(article)
             self._save_articles(rows)
         normalized = self._normalize_article_row(article)
@@ -443,7 +496,7 @@ class KnowledgeBaseService:
 
         now = _utc_now_iso()
         with self._lock:
-            rows = self._load_articles()
+            rows = self._load_articles_for_update()
             for index, row in enumerate(rows):
                 if str(row.get("id") or "") != target:
                     continue
@@ -524,7 +577,7 @@ class KnowledgeBaseService:
 
         now = _utc_now_iso()
         with self._lock:
-            rows = self._load_articles()
+            rows = self._load_articles_for_update()
             for index, row in enumerate(rows):
                 if str(row.get("id") or "") != target:
                     continue
@@ -627,7 +680,7 @@ class KnowledgeBaseService:
         }
 
         with self._lock:
-            rows = self._load_articles()
+            rows = self._load_articles_for_update()
             for index, row in enumerate(rows):
                 if str(row.get("id") or "") != target:
                     continue
@@ -720,7 +773,7 @@ class KnowledgeBaseService:
             raise PermissionError("Article is not available for editing")
 
         with self._lock:
-            rows = self._load_articles()
+            rows = self._load_articles_for_update()
             for index, row in enumerate(rows):
                 if str(row.get("id") or "") != target_article:
                     continue

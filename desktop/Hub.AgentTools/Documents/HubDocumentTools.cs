@@ -1,0 +1,234 @@
+using System.ComponentModel;
+using ModelContextProtocol.Server;
+
+namespace Hub.AgentTools.Documents;
+
+[McpServerToolType]
+public sealed class HubDocumentTools
+{
+    private readonly DocumentToolService _service;
+
+    public HubDocumentTools(DocumentToolService service)
+    {
+        _service = service;
+    }
+
+    [McpServerTool(Name = "read_document", ReadOnly = true, OpenWorld = false, UseStructuredContent = true), Description("Read bounded text from a staged DOCX, XLSX, TXT, Markdown, CSV, TSV, LOG, JSON, XML, or YAML document. Text formats are read literally. Use workspace-relative paths only. PDF input is limited to bounded text-layer extraction; scans report needs_ocr.")]
+    public Task<DocumentReadResult> ReadDocument(
+        [Description("Workspace-relative document path, for example 'input/act.docx'.")] string path,
+        [Description("Maximum characters to return, 100..100000.")] int maxChars = 20_000,
+        CancellationToken cancellationToken = default)
+    {
+        return _service.ReadDocumentAsync(path, maxChars, cancellationToken);
+    }
+
+    [McpServerTool(Name = "read_pages", ReadOnly = true, OpenWorld = false, UseStructuredContent = true), Description("Read bounded text-layer pages from a PDF document. OCR is not performed; scans report needs_ocr and malformed or resource-intensive PDF structures fail closed. Use workspace-relative paths only.")]
+    public Task<DocumentPagesResult> ReadPages(
+        [Description("Workspace-relative PDF path.")] string path,
+        [Description("Comma-separated page numbers/ranges, for example '1-3,7'. Maximum 20 pages.")] string pages,
+        [Description("Maximum characters per page, 100..100000.")] int maxCharsPerPage = 8_000,
+        CancellationToken cancellationToken = default)
+    {
+        return _service.ReadPagesAsync(path, pages, maxCharsPerPage, cancellationToken);
+    }
+
+    [McpServerTool(Name = "extract_tables", ReadOnly = true, OpenWorld = false, UseStructuredContent = true), Description("Extract bounded tables from staged XLSX, DOCX, comma-separated CSV, or tab-separated TSV documents. Values are literal and never evaluated.")]
+    public Task<ExtractTablesResult> ExtractTables(
+        [Description("Workspace-relative DOCX, XLSX, CSV, or TSV path.")] string path,
+        [Description("Optional XLSX worksheet name. Ignored for other formats.")] string? sheet = null,
+        [Description("Maximum rows per table, 1..5000.")] int maxRows = 500,
+        CancellationToken cancellationToken = default)
+    {
+        return _service.ExtractTablesAsync(path, sheet, maxRows, cancellationToken);
+    }
+
+    [McpServerTool(Name = "validate_artifact", ReadOnly = true, OpenWorld = false, UseStructuredContent = true), Description("Validate a staged document artifact against structural parsing and the bounded passive export subset. Supported final artifacts are DOCX, XLSX, PPTX, PDF, EML, TXT, CSV and TSV; other supported text files are checked as literal text without interpreting syntax.")]
+    public Task<ValidateArtifactResult> ValidateArtifact(
+        [Description("Workspace-relative document path.")] string path,
+        [Description("When true, parse the document structure; otherwise verify only the container signature.")] bool deep = true,
+        CancellationToken cancellationToken = default)
+    {
+        return _service.ValidateArtifactAsync(path, deep, cancellationToken);
+    }
+
+    [McpServerTool(Name = "inspect_document", ReadOnly = true, OpenWorld = false, UseStructuredContent = true), Description("Inspect the structure of a staged DOCX, XLSX, or PPTX with OfficeAgent: paragraphs, anchors, worksheet cells, slides, shapes, tables and validation-ready snapshot data. Use this before editing an existing document.")]
+    public Task<OfficeInspectResult> InspectDocument(
+        [Description("Workspace-relative DOCX, XLSX, or PPTX path.")] string path,
+        [Description("Inspection fidelity: outline or content.")] string fidelity = "content",
+        [Description("Maximum XLSX cells to inspect, 1..10000.")] int maximumCells = 1_000,
+        CancellationToken cancellationToken = default)
+    {
+        return _service.InspectDocumentAsync(path, fidelity, maximumCells, cancellationToken);
+    }
+
+    [McpServerTool(Name = "edit_docx", ReadOnly = false, Destructive = false, OpenWorld = false, UseStructuredContent = true), Description("Apply a typed OfficeAgent document-plan JSON batch to an existing DOCX and write a new artifact below output/. The source file is never overwritten. First inspect the document and target exact anchors; plans are data operations, not code.")]
+    public Task<OfficeEditResult> EditDocx(
+        [Description("Workspace-relative source DOCX path.")] string path,
+        [Description("New workspace-relative output path below output/.")] string outputPath,
+        [Description("Typed OfficeAgent document-plan JSON operations array or object. Maximum 256000 characters.")] string planJson,
+        [Description("Validate only; do not write an output artifact.")] bool preview = false,
+        CancellationToken cancellationToken = default)
+    {
+        return _service.EditOfficeDocumentAsync(path, outputPath, planJson, ".docx", preview, cancellationToken);
+    }
+
+    [McpServerTool(Name = "edit_xlsx", ReadOnly = false, Destructive = false, OpenWorld = false, UseStructuredContent = true), Description("Apply a typed OfficeAgent document-plan JSON batch to an existing XLSX and write a new artifact below output/. The source file is never overwritten. External references, DDE/RTD, network functions and workbook-location probes are rejected; formulas are preserved and marked for Excel recalculation rather than claimed as fully evaluated.")]
+    public Task<OfficeEditResult> EditXlsx(
+        [Description("Workspace-relative source XLSX path.")] string path,
+        [Description("New workspace-relative output path below output/.")] string outputPath,
+        [Description("Typed OfficeAgent document-plan JSON operations array or object. Maximum 256000 characters.")] string planJson,
+        [Description("Validate only; do not write an output artifact.")] bool preview = false,
+        CancellationToken cancellationToken = default)
+    {
+        return _service.EditOfficeDocumentAsync(path, outputPath, planJson, ".xlsx", preview, cancellationToken);
+    }
+
+    [McpServerTool(Name = "edit_pptx", ReadOnly = false, Destructive = false, OpenWorld = false, UseStructuredContent = true), Description("Apply a typed OfficeAgent document-plan JSON batch to an existing PPTX and write a new artifact below output/. The source file is never overwritten. PowerPoint edits remain editable shapes, tables, text, slides, charts and images where the plan supports them.")]
+    public Task<OfficeEditResult> EditPptx(
+        [Description("Workspace-relative source PPTX path.")] string path,
+        [Description("New workspace-relative output path below output/.")] string outputPath,
+        [Description("Typed OfficeAgent document-plan JSON operations array or object. Maximum 256000 characters.")] string planJson,
+        [Description("Validate only; do not write an output artifact.")] bool preview = false,
+        CancellationToken cancellationToken = default)
+    {
+        return _service.EditOfficeDocumentAsync(path, outputPath, planJson, ".pptx", preview, cancellationToken);
+    }
+
+    [McpServerTool(Name = "create_pptx", ReadOnly = false, Destructive = false, OpenWorld = false, UseStructuredContent = true), Description("Create a new PPTX artifact below output/ from a typed OfficeAgent document-plan JSON batch, optionally using a staged PPTX as a template. Existing files are never overwritten; slides remain editable PowerPoint elements.")]
+    public Task<OfficeEditResult> CreatePptx(
+        [Description("New workspace-relative output path below output/, for example 'output/report.pptx'.")] string path,
+        [Description("Typed OfficeAgent document-plan JSON operations array or object. Use insertSlide/title/body operations rather than free-form code.")] string planJson,
+        [Description("Optional workspace-relative PPTX template path. The template is only read.")] string? templatePath = null,
+        CancellationToken cancellationToken = default)
+    {
+        return _service.CreateOfficeDocumentAsync(path, planJson, ".pptx", templatePath, cancellationToken);
+    }
+
+    [McpServerTool(Name = "create_docx", ReadOnly = false, Destructive = false, OpenWorld = false, UseStructuredContent = true), Description("Create a new DOCX artifact below output/. Prefer typed OfficeAgent planJson for formatted corporate documents, templates, styles, lists, headers, images and structured content; omit it for the simple literal paragraphs/tables path. Existing files are never overwritten.")]
+    public Task<CreateArtifactResult> CreateDocx(
+        [Description("New workspace-relative output path below output/, for example 'output/act.docx'.")] string path,
+        [Description("Document title for the simple literal path, maximum 200 characters.")] string title = "Document",
+        [Description("Optional paragraphs as literal text for the simple path. Maximum 200 paragraphs and 100000 total characters.")] IReadOnlyList<string>? paragraphs = null,
+        [Description("Optional tables for the simple path, each containing rows of literal string cells. Maximum 20 tables, 5000 rows per table and 100 cells per row.")] IReadOnlyList<DocumentTableInput>? tables = null,
+        [Description("Optional typed OfficeAgent document-plan JSON operations array or object. When supplied, paragraphs/tables must be omitted.")] string? planJson = null,
+        [Description("Optional workspace-relative DOCX template path used only with planJson. The template is only read.")] string? templatePath = null,
+        CancellationToken cancellationToken = default)
+    {
+        if (!string.IsNullOrWhiteSpace(planJson))
+        {
+            if (paragraphs is not null || tables is not null)
+            {
+                throw new DocumentToolException("create_docx accepts either planJson or simple paragraphs/tables, not both.");
+            }
+
+            return _service.CreateTypedOfficeArtifactAsync(path, planJson, ".docx", templatePath, cancellationToken);
+        }
+
+        return _service.CreateDocxAsync(path, title, paragraphs, tables, cancellationToken);
+    }
+
+    [McpServerTool(Name = "create_xlsx", ReadOnly = false, Destructive = false, OpenWorld = false, UseStructuredContent = true), Description("Create a new XLSX artifact below output/. Prefer typed OfficeAgent planJson for formulas, multiple worksheets, formatting and template-based workbooks; omit it for the simple literal rows path. The simple path never interprets values as formulas; typed plans reject external references, DDE/RTD and network functions.")]
+    public Task<CreateArtifactResult> CreateXlsx(
+        [Description("New workspace-relative output path below output/, for example 'output/report.xlsx'.")] string path,
+        [Description("Excel worksheet name for the simple literal path, maximum 31 characters.")] string sheetName = "Sheet1",
+        [Description("Rows of literal string cells for the simple path. Maximum 5000 rows, 100 cells per row and 50000 populated cells. Omit when planJson is supplied.")] IReadOnlyList<IReadOnlyList<string>>? rows = null,
+        [Description("Optional 1-based column numbers whose non-header values should be stored as numbers in the simple path.")] IReadOnlyList<int>? numericColumns = null,
+        [Description("Whether row 1 is a header and should be bold in the simple path.")] bool hasHeader = true,
+        [Description("Optional typed OfficeAgent document-plan JSON operations array or object. When supplied, rows must be omitted.")] string? planJson = null,
+        [Description("Optional workspace-relative XLSX template path used only with planJson. The template is only read.")] string? templatePath = null,
+        CancellationToken cancellationToken = default)
+    {
+        if (!string.IsNullOrWhiteSpace(planJson))
+        {
+            if (rows is not null)
+            {
+                throw new DocumentToolException("create_xlsx accepts either planJson or simple rows, not both.");
+            }
+
+            return _service.CreateTypedOfficeArtifactAsync(path, planJson, ".xlsx", templatePath, cancellationToken);
+        }
+
+        return _service.CreateXlsxAsync(path, sheetName, rows ?? throw new DocumentToolException("create_xlsx requires rows unless planJson is supplied."), numericColumns, hasHeader, cancellationToken);
+    }
+
+    [McpServerTool(Name = "create_pdf", ReadOnly = false, Destructive = false, OpenWorld = false, UseStructuredContent = true), Description("Create a new bounded local PDF artifact below output/ with Unicode text, simple tables, optional watermark and page numbers. This is document generation, not a high-fidelity renderer for DOCX/XLSX/PPTX conversion. Existing files are never overwritten.")]
+    public Task<CreateArtifactResult> CreatePdf(
+        [Description("New workspace-relative output path below output/, for example 'output/report.pdf'.")] string path,
+        [Description("PDF title, maximum 200 characters.")] string title,
+        [Description("Optional paragraphs as literal Unicode text. Maximum 200 paragraphs and 100000 total characters.")] IReadOnlyList<string>? paragraphs = null,
+        [Description("Optional simple tables, each containing rows of literal string cells. Maximum 20 tables, 5000 rows per table and 100 cells per row.")] IReadOnlyList<DocumentTableInput>? tables = null,
+        [Description("Optional short watermark text.")] string? watermarkText = null,
+        [Description("Whether to append page numbers.")] bool addPageNumbers = false,
+        CancellationToken cancellationToken = default)
+    {
+        return _service.CreatePdfAsync(path, title, paragraphs, tables, watermarkText, addPageNumbers, cancellationToken);
+    }
+
+    [McpServerTool(Name = "edit_pdf", ReadOnly = false, Destructive = false, OpenWorld = false, UseStructuredContent = true), Description("Perform bounded passive PDF operations and write a new artifact below output/: merge, extract pages, rotate, watermark, add page numbers, or a simple combined edit. Sources are never overwritten. Encrypted PDFs and files with JavaScript, actions, forms, embedded files or rich media are rejected rather than copied.")]
+    public Task<CreateArtifactResult> EditPdf(
+        [Description("Workspace-relative source PDF path. Ignored for merge; use inputPaths instead.")] string path,
+        [Description("New workspace-relative output path below output/, for example 'output/edited.pdf'.")] string outputPath,
+        [Description("Typed PDF edit batch: operation, optional inputPaths/pages/rotationDegrees/watermarkText/addPageNumbers.")] PdfEditBatch edit,
+        CancellationToken cancellationToken = default)
+    {
+        return _service.EditPdfAsync(path, outputPath, edit, cancellationToken);
+    }
+
+    [McpServerTool(Name = "convert_document", ReadOnly = false, Destructive = false, OpenWorld = false, UseStructuredContent = true), Description("Convert a staged document locally into a new artifact below output/. Supported bounded conversions: txt-to-docx, markdown-to-docx, markdown-to-pdf, csv-to-xlsx, tsv-to-xlsx, xlsx-to-csv, xlsx-to-tsv, docx/pptx/pdf-to-txt, and explicitly lossy text-flow docx/pptx/xlsx-to-pdf. This is not a high-fidelity Office renderer and never overwrites the source.")]
+    public Task<CreateArtifactResult> ConvertDocument(
+        [Description("Workspace-relative source document path.")] string path,
+        [Description("New workspace-relative output path below output/.")] string outputPath,
+        [Description("Conversion kind, for example csv-to-xlsx or markdown-to-pdf.")] string conversion,
+        [Description("Optional XLSX sheet name for xlsx export or generated workbook sheet name.")] string? sheet = null,
+        [Description("Optional 1-based column numbers that should become strict invariant numeric cells during CSV/TSV to XLSX conversion.")] IReadOnlyList<int>? numericColumns = null,
+        CancellationToken cancellationToken = default)
+    {
+        return _service.ConvertDocumentAsync(path, outputPath, conversion, sheet, numericColumns, cancellationToken);
+    }
+
+    [McpServerTool(Name = "inspect_template", ReadOnly = true, OpenWorld = false, UseStructuredContent = true), Description("Discover bindable slots in a staged DOCX/XLSX/PPTX template using OfficeAgent: confirmed content controls, PowerPoint shape names, media slots and unconfirmed repeating-table candidates. Use this before fill_template; do not treat inferred rows or model guesses as confirmed.")]
+    public Task<TemplateInspectResult> InspectTemplate(
+        [Description("Workspace-relative DOCX, XLSX, or PPTX template path.")] string path,
+        CancellationToken cancellationToken = default)
+    {
+        return _service.InspectTemplateAsync(path, cancellationToken);
+    }
+
+    [McpServerTool(Name = "fill_template", ReadOnly = false, Destructive = false, OpenWorld = false, UseStructuredContent = true), Description("Populate a staged DOCX/XLSX/PPTX template through OfficeAgent's native template workflow and write one new artifact below output/. Supports scalar content-control/PowerPoint-shape values and Word repeating-table records. The template is never modified; formatting and unbound parts are preserved by the typed engine. Inspect the template first.")]
+    public Task<OfficeEditResult> FillTemplate(
+        [Description("Workspace-relative template path.")] string path,
+        [Description("New workspace-relative output path below output/ with the same OOXML extension.")] string outputPath,
+        [Description("Scalar values keyed by content-control tag, bookmark tag, or unique PowerPoint shape name.")] IReadOnlyList<TemplateScalarValueInput>? scalarValues = null,
+        [Description("Optional Word repeating-table bindings with inspected table paths, zero-based template row indexes and records.")] IReadOnlyList<TemplateRepeatingTableInput>? repeatingTables = null,
+        [Description("Missing values behavior: Fail, Ignore, or Empty.")] string missingValueBehavior = "Fail",
+        [Description("Reject supplied scalar/row fields absent from the template.")] bool rejectUnknownValues = true,
+        CancellationToken cancellationToken = default)
+    {
+        return _service.FillTemplateAsync(path, outputPath, scalarValues, repeatingTables, missingValueBehavior, rejectUnknownValues, cancellationToken);
+    }
+
+    [McpServerTool(Name = "read_eml", ReadOnly = true, OpenWorld = false, UseStructuredContent = true), Description("Read a staged EML file as a bounded MIME message: subject, sender, recipients, date, text/html bodies and attachment metadata. Attachments are never extracted or executed by this tool.")]
+    public Task<EmailReadResult> ReadEmail(
+        [Description("Workspace-relative EML path.")] string path,
+        CancellationToken cancellationToken = default)
+    {
+        return _service.ReadEmailAsync(path, cancellationToken);
+    }
+
+    [McpServerTool(Name = "create_eml", ReadOnly = false, Destructive = false, OpenWorld = false, UseStructuredContent = true), Description("Create a new standards-based MIME EML artifact below output/ with correct Unicode headers/body, optional HTML/text alternatives and validated allowed document attachments. Optionally read an existing EML as a formatting sample and replace {{placeholder}} values. This tool never sends mail and never creates server drafts.")]
+    public Task<CreateArtifactResult> CreateEmail(
+        [Description("New workspace-relative output path below output/, for example 'output/letter.eml'.")] string path,
+        [Description("Email subject. When using a template, pass the final subject or repeat the template subject.")] string subject,
+        [Description("Sender email address or display-name address.")] string from,
+        [Description("Recipient email addresses.")] IReadOnlyList<string> to,
+        [Description("Optional plain-text body. If omitted with templatePath, the template text body is used.")] string? textBody = null,
+        [Description("Optional HTML body. If omitted with templatePath, the template HTML body is used.")] string? htmlBody = null,
+        [Description("Optional CC recipient email addresses.")] IReadOnlyList<string>? cc = null,
+        [Description("Optional workspace-relative validated attachments: DOCX/XLSX/PPTX/PDF/TXT/CSV/TSV only, maximum 10 files and 16 MiB total.")] IReadOnlyList<string>? attachmentPaths = null,
+        [Description("Optional workspace-relative EML template/sample path. It is only read.")] string? templatePath = null,
+        [Description("Optional typed placeholder values used to replace {{name}} in subject and bodies.")] IReadOnlyList<EmailTemplateValueInput>? placeholders = null,
+        CancellationToken cancellationToken = default)
+    {
+        return _service.CreateEmailAsync(path, subject, from, to, textBody, htmlBody, cc, attachmentPaths, templatePath, placeholders, cancellationToken);
+    }
+}

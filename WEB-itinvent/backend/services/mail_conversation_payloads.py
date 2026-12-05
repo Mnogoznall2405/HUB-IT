@@ -139,12 +139,20 @@ class MailConversationPayloadBuilder:
         group = grouped.get(key)
         received = getattr(item, "datetime_received", None) or getattr(item, "datetime_created", None)
         received_iso = received.isoformat() if received else None
-        sender = self.item_sender(item)
-        participants = [sender, *self.item_recipients(item)]
-        participant_people = [
-            self.item_sender_person(item),
-            *self.item_recipient_people(item),
+        # Serialize each person once (avatar lookup included) and derive the
+        # legacy e-mail strings from those same objects.
+        sender_person = self.item_sender_person(item)
+        recipient_people = self.item_recipient_people(item)
+        sender = _normalize_text(sender_person.get("email")).lower()
+        participants = [
+            sender,
+            *[
+                _normalize_text(person.get("email")).lower()
+                for person in recipient_people
+                if _normalize_text(person.get("email"))
+            ],
         ]
+        participant_people = [sender_person, *recipient_people]
         if group is None:
             group = {
                 "conversation_id": key,

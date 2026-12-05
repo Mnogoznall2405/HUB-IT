@@ -262,7 +262,7 @@ def test_admin_can_reach_notification_rule_update(monkeypatch):
             "notify_roles": "operator",
         },
     )
-    client = _client_for(lambda: _make_user(role="admin", permissions=[]))
+    client = _client_for(lambda: _make_user(role="admin", permissions=[], use_custom_permissions=False))
 
     response = client.patch("/tickets/notifications/rules/1", json={"threshold_days": 2})
 

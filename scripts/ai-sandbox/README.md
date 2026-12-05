@@ -133,6 +133,7 @@ git archive "$release_id" \
   shared/llm/client.py \
   shared/llm/env.py \
   shared/llm/errors.py \
+  shared/llm/json_stream.py \
   shared/llm/models.py \
   shared/llm/openai_gateway.py \
   scripts/ai-sandbox/GatewayContainerfile \

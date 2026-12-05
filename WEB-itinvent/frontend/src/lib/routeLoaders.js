@@ -72,6 +72,7 @@ export const loadSharedFileRoute = defineRouteLoader(() => import('../pages/Shar
 export const loadSharedFolderRoute = defineRouteLoader(() => import('../pages/SharedFolder'));
 export const loadHelpRoute = defineRouteLoader(() => import('../pages/Help'));
 export const loadVoiceVideoRoute = defineRouteLoader(() => import('../pages/VoiceVideo'));
+export const loadAiAgentRoute = defineRouteLoader(() => import('../pages/AiAgent'));
 
 const ROUTE_LOADERS = new Map([
   ['/login', loadLoginRoute],
@@ -115,6 +116,7 @@ const ROUTE_LOADERS = new Map([
   ['/shared-folders', loadSharedFolderRoute],
   ['/help', loadHelpRoute],
   ['/voice', loadVoiceVideoRoute],
+  ['/ai-agent', loadAiAgentRoute],
 ]);
 
 export const normalizeRouteLoaderPath = (path) => {

@@ -1,5 +1,6 @@
 import { Stack } from '@mui/material';
 import { AdminLoginAllowlistSettingsCard } from './AdminLoginAllowlistSettingsCard';
+import { AssistantWebSettingsCard } from './AssistantWebSettingsCard';
 import EnvVariablesTab from './EnvVariablesTab';
 import { PasswordVaultGroupsSettingsCard } from './PasswordVaultGroupsSettingsCard';
 import { TransferActReminderSettingsCard } from './TransferActReminderSettingsCard';
@@ -31,6 +32,12 @@ export default function SystemSettingsSection({
         onSave={onSaveAppSettings}
       />
       <TransferActReminderSettingsCard
+        appSettings={appSettings}
+        loading={appSettingsLoading}
+        saving={savingAppSettings}
+        onSave={onSaveAppSettings}
+      />
+      <AssistantWebSettingsCard
         appSettings={appSettings}
         loading={appSettingsLoading}
         saving={savingAppSettings}

@@ -18,14 +18,33 @@ public static class DesktopPerfBench
     public const string QuitAfterMsEnvironmentVariable = "HUB_DESKTOP_PERF_QUIT_AFTER_MS";
     public const string LoginUserEnvironmentVariable = "HUB_DESKTOP_PERF_LOGIN_USER";
     public const string LoginPasswordEnvironmentVariable = "HUB_DESKTOP_PERF_LOGIN_PASSWORD";
+    public const string DocumentExportUserEnvironmentVariable = "HUB_DESKTOP_PERF_DOCUMENT_EXPORT_USER_ID";
     public const string TotpSecretEnvironmentVariable = "HUB_DESKTOP_PERF_TOTP_SECRET";
     public const string NavigatePathEnvironmentVariable = "HUB_DESKTOP_PERF_PATH";
     public const string BenchApplicationId = "HUBIT.Desktop.PerfBench";
+    public const string InstanceIdEnvironmentVariable = "HUB_DESKTOP_INSTANCE_ID";
 
     public static bool IsEnabled { get; } = IsTruthy(
         Environment.GetEnvironmentVariable(EnabledEnvironmentVariable));
 
-    public static string ApplicationId => IsEnabled ? BenchApplicationId : DefaultApplicationId;
+    // PerfBench is the supported way to run an isolated desktop harness. Concurrent QA agents may
+    // need independent harnesses on one machine, so an explicitly bounded suffix can separate their
+    // single-instance pipes without ever changing the production application identity.
+    public static string ApplicationId
+    {
+        get
+        {
+            if (!IsEnabled)
+            {
+                return DefaultApplicationId;
+            }
+
+            var suffix = Environment.GetEnvironmentVariable(InstanceIdEnvironmentVariable)?.Trim() ?? string.Empty;
+            return suffix.Length is > 0 and <= 48 && suffix.All(c => char.IsLetterOrDigit(c) || c is '.' or '_' or '-')
+                ? BenchApplicationId + "." + suffix
+                : BenchApplicationId;
+        }
+    }
 #else
     public static bool IsEnabled => false;
 
@@ -299,8 +318,15 @@ public static class DesktopPerfBench
         IsEnabled
         && !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable(LoginUserEnvironmentVariable))
         && !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable(LoginPasswordEnvironmentVariable));
+
+    public static bool AllowsDocumentExport(long hubUserId) =>
+        IsEnabled
+        && long.TryParse(Environment.GetEnvironmentVariable(DocumentExportUserEnvironmentVariable), out var allowedUserId)
+        && allowedUserId == hubUserId;
 #else
     public static bool HasAutoLogin => false;
+
+    public static bool AllowsDocumentExport(long hubUserId) => false;
 #endif
 
     public static bool TryNormalizeNavigatePath(string? raw, out string path)
@@ -526,6 +552,7 @@ public static class DesktopPerfBench
     public static string CreateAuthStateScript() =>
         """
         (() => {
+          if (window.location.pathname.replace(/\/+$/, '').endsWith('/login')) return 'login';
           if (document.getElementById('login-username')) return 'login';
           if (document.getElementById('login-totp-verify')) return 'totp';
           return 'app';

@@ -1,0 +1,59 @@
+# Backend regression backlog - residual failures (final acceptance 2026-12-05)
+
+Source: full backend regression on the release-candidate head family
+(f76b25c1e..bd5f88013; backend code unchanged since f76b25c1e),
+7203 passed / 35 failed / 79 skipped in 52 min. Zero regressions attributable
+to the integration: every entry below is classified with base evidence.
+
+## A. Pre-existing failures (34) - reproduce identically on merge-base 4ec72fba
+with zero integration code present. Not release blockers; fixing them is
+out of scope of the assistant integration. Tracked here for the owning teams.
+
+- tests/test_ai_chat_runtime.py::test_ai_chat_tools_chain_employee_search_equipment_report_format_choice
+- tests/test_ai_chat_runtime.py::test_ai_chat_tools_chain_employee_search_into_equipment_lookup
+- tests/test_ai_chat_runtime.py::test_ai_chat_tools_use_effective_database_context
+- tests/test_ai_chat_runtime.py::test_ai_run_prompt_keeps_attachment_metadata_when_extraction_is_empty
+- tests/test_ai_chat_runtime.py::test_ai_run_prompt_uses_file_summary_when_caption_is_empty
+- tests/test_ai_chat_runtime.py::test_ai_tool_admin_can_target_specific_database
+- tests/test_app_db_identity_services.py::test_settings_and_db_selection_work_with_app_db_backend
+- tests/test_app_db_identity_services.py::test_settings_mobile_bottom_nav_items_work_with_json_fallback
+- tests/test_chat_calls_migration.py::test_database_without_chat_tables_is_left_alone
+- tests/test_chat_files_and_notifications_service.py::test_chat_push_subscription_receives_message_push_payload
+- tests/test_chat_files_and_notifications_service.py::test_send_message_defer_push_notifications_enqueues_outbox_jobs
+- tests/test_chat_runtime_split.py::test_chat_scale_pool_capacity_matches_cluster_budget
+- tests/test_chat_scheduled_messages.py::test_0125_creates_the_table_when_0124_was_recorded_without_it
+- tests/test_chat_scheduled_messages.py::test_0125_is_idempotent_when_0124_created_the_table
+- tests/test_chat_scheduled_messages.py::test_0125_skips_a_database_without_chat_tables
+- tests/test_chat_sticker_favorites.py::test_sticker_favorites_revision_is_the_single_head_descendant
+- tests/test_docflow_service.py::test_api_rejects_extra_fields_and_does_not_return_password
+- tests/test_e2e_ai_draft_reliability.py::test_claude_transport_keeps_recipient_arguments_through_http_worker
+- tests/test_e2e_ai_smart_memory.py::test_action_state_comes_from_storage_and_cannot_become_a_personal_fact
+- tests/test_e2e_ai_smart_memory.py::test_correction_replaces_fact_and_keeps_source_backed_versions
+- tests/test_e2e_chat_groups.py::test_mention_all_is_limited_to_owner_and_moderators
+- tests/test_e2e_route_auth_sweep.py::test_anonymous_callers_are_rejected_everywhere_except_the_reviewed_public_routes
+- tests/test_my_files_storage_v2.py::test_purge_keeps_blob_file_on_rollback_and_removes_it_after_commit
+- tests/test_tracked_env_files_are_sanitized.py::test_tracked_env_like_files_do_not_contain_non_agent_live_secrets
+- tests/test_voice_diarization_chunk.py::test_exact_num_speakers_caps_window_but_not_registry
+- tests/test_voice_diarization_chunk.py::test_invalid_chunk_config_raises
+- tests/test_voice_diarization_chunk.py::test_long_audio_uses_chunked_runner_with_global_registry_params
+- tests/test_voice_diarization_chunk.py::test_native_chunk_payload_calls_pipeline_and_aligns_embeddings
+- tests/test_voice_diarization_chunk.py::test_native_chunk_payload_rejects_misaligned_embeddings
+- tests/test_voice_diarization_chunk.py::test_short_audio_and_disabled_chunking_keep_legacy_path
+- tests/test_voice_suggest_fragments.py::test_best_mapping_is_one_to_one_and_ignores_label_names
+- tests/test_voice_suggest_fragments.py::test_disagreement_counts_only_real_conflicts_after_relabeling
+- tests/test_voice_suggest_fragments.py::test_speech_in_only_one_run_counts_half
+- tests/test_voice_video_hints.py::test_active_tile_is_the_orange_ring_not_orange_blobs_or_empty_frames
+
+## B. Test-isolation artifact (1) - passes standalone, fails only in full-suite ordering
+
+- tests/test_onlyoffice_branding.py::test_transient_read_failure_is_retried_before_branding_is_applied
+
+passes 13/13 when the module runs alone; in the full suite an earlier import
+of the singleton defeats the fake-clock injection. Test harness debt in the
+RC-line-added test itself, not a product defect.
+
+## Disposition
+
+Neither category blocks the assistant release gate. Category A failures existed
+before the integration branch was created; category B requires a test-isolation
+fix (reset the clock patch boundary), not a product change.

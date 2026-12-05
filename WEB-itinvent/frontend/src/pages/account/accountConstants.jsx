@@ -234,6 +234,9 @@ const AI_PERMISSION_GROUP = {
   group: 'AI',
   permissions: [
     { value: 'chat.ai.use', label: 'Chat: AI access' },
+    { value: 'chat.ai.sandbox', label: 'AI: HUB Assistant' },
+    { value: 'chat.ai.websearch', label: 'AI: веб-поиск ассистента' },
+    { value: 'chat.ai.webfetch', label: 'AI: чтение веб-страниц ассистентом' },
     { value: 'settings.ai.manage', label: 'Settings: AI bots manage' },
   ],
 };

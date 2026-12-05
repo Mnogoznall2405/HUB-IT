@@ -1,0 +1,24 @@
+# Generated benchmark inputs/outputs and third-party binaries/models
+# (anchored to this directory only — unanchored names like models/ would also
+# swallow vendored source trees such as ext/EasyOcrSharp/Models on Windows,
+# where core.ignorecase makes ignore matching case-insensitive)
+/artifacts/
+/corpus/
+/models/
+/packages/
+/tmp/
+*.onnx
+*.traineddata
+*.nupkg
+
+# .NET build output
+bin/
+obj/
+**/bin/
+**/obj/
+
+# Vendored EasyOcrSharp source trees named Models are source code, not model weights.
+# The repo-root .gitignore has a bare `models/` rule (line ~270) which — case-insensitively
+# on Windows — swallows these directories; re-include them explicitly here.
+!/ext/EasyOcrSharp/Models/
+!/ext/EasyOcrSharp/Structure/Engine/Models/

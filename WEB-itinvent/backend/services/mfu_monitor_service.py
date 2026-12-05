@@ -457,6 +457,11 @@ class MfuRuntimeMonitor:
                 }
         except Exception as exc:
             logger.warning("MFU persisted runtime read failed: %s", exc)
+        finally:
+            try:
+                conn.close()
+            except Exception:
+                pass
         return out
 
     def _load_runtime_state_seed(self) -> Dict[str, Dict[str, Any]]:
@@ -909,7 +914,6 @@ class MfuRuntimeMonitor:
             "supplies": supplies,
             "trays": trays,
             "device_info": device_info,
-            "used_community": snmp_src.get("used_community"),
             "version": snmp_src.get("version"),
             "error": snmp_src.get("error"),
             "query_mode": snmp_src.get("query_mode"),

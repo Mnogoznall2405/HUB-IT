@@ -33,6 +33,7 @@ $archivePath = Join-Path $packageDirectory "HUB-Desktop-$version-$runtimeIdentif
 $prerequisiteInventoryPath = Join-Path $packageDirectory 'HUB-Desktop-prerequisites.json'
 $policyArchivePath = Join-Path $packageDirectory 'HUB-Desktop-Policy-Templates.zip'
 $sbomPath = Join-Path $packageDirectory "HUB-Desktop-$version-$runtimeIdentifier.cdx.json"
+$payloadManifestPath = Join-Path $publishDirectory 'manifests\payload-manifest.json'
 $expectedUpgradeCode = '{E6CBB09A-A4C5-458B-995B-544B999F4A1F}'
 
 function Assert-File([string]$Path) {
@@ -84,10 +85,11 @@ if ($windowsAppSdkSelfContained -ne 'true' -or
     throw 'Desktop must use self-contained Windows App SDK without the DDLM bootstrapper.'
 }
 
-foreach ($path in @($setupPath, $msiPath, $archivePath, $policyArchivePath, $sbomPath)) {
+foreach ($path in @($setupPath, $msiPath, $archivePath, $policyArchivePath, $sbomPath, $payloadManifestPath)) {
     Assert-File $path
 }
 Assert-File $prerequisiteInventoryPath
+$payloadManifestSha256 = Assert-Sha256Sidecar $payloadManifestPath
 
 $prerequisites = Get-Content -LiteralPath $prerequisiteInventoryPath -Raw -Encoding utf8 |
     ConvertFrom-Json
@@ -154,12 +156,81 @@ if ($sbomRaw.IndexOf($repoRoot, [StringComparison]::OrdinalIgnoreCase) -ge 0 -or
     throw 'Desktop CycloneDX SBOM contains an absolute workspace path or forbidden secret marker.'
 }
 
+$payloadManifestRaw = Get-Content -LiteralPath $payloadManifestPath -Raw -Encoding utf8
+$payloadManifest = $payloadManifestRaw | ConvertFrom-Json
+if ($payloadManifest.schemaVersion -ne 1 -or
+    $payloadManifest.product.name -ne 'HUB Desktop' -or
+    $payloadManifest.product.version -ne $version -or
+    $payloadManifest.product.installerFlavor -ne 'Release' -or
+    $payloadManifest.product.runtimeIdentifier -ne $runtimeIdentifier -or
+    @($payloadManifest.files).Count -lt 100) {
+    throw 'Desktop payload manifest metadata validation failed.'
+}
+if ($payloadManifestRaw.IndexOf($repoRoot, [StringComparison]::OrdinalIgnoreCase) -ge 0 -or
+    $payloadManifestRaw -match '(?i)-----BEGIN (?:RSA |EC )?PRIVATE KEY-----|refresh_token|access_token') {
+    throw 'Desktop payload manifest contains an absolute workspace path or forbidden secret marker.'
+}
+
+$manifestEntries = @($payloadManifest.files)
+foreach ($entry in $manifestEntries) {
+    if ([string]::IsNullOrWhiteSpace([string]$entry.path) -or
+        [string]$entry.sha256 -notmatch '^[0-9a-f]{64}$' -or
+        [int64]$entry.sizeBytes -lt 0 -or
+        [string]::IsNullOrWhiteSpace([string]$entry.sourceArtifact) -or
+        [string]::IsNullOrWhiteSpace([string]$entry.sourceArtifactVersion) -or
+        [string]::IsNullOrWhiteSpace([string]$entry.authenticode.status)) {
+        throw "Invalid payload manifest entry: $($entry.path)"
+    }
+}
+$manifestPathSet = @($manifestEntries | ForEach-Object { [string]$_.path })
+if (@($manifestPathSet | Sort-Object -Unique).Count -ne $manifestPathSet.Count) {
+    throw 'Desktop payload manifest contains duplicate paths.'
+}
+$selfReferentialManifestPaths = @(
+    'manifests/payload-manifest.json',
+    'manifests/payload-manifest.json.sha256'
+)
+$actualPayloadPaths = @(Get-ChildItem -LiteralPath $publishDirectory -File -Recurse | ForEach-Object {
+    $_.FullName.Substring($publishDirectory.Length + 1).Replace('\', '/')
+} | Where-Object { $selfReferentialManifestPaths -notcontains $_ })
+if ($actualPayloadPaths.Count -ne $manifestPathSet.Count) {
+    throw "Payload manifest file count mismatch: manifest=$($manifestPathSet.Count), publish=$($actualPayloadPaths.Count)"
+}
+foreach ($actualPayloadPath in $actualPayloadPaths) {
+    if ($manifestPathSet -notcontains $actualPayloadPath) {
+        throw "Payload manifest does not inventory publish file: $actualPayloadPath"
+    }
+}
+foreach ($requiredManifestedPayload in @(
+    'opencode/artifact-manifest.json',
+    'opencode/runtime/bun.exe',
+    'opencode/runtime/pipe-shim.js',
+    'opencode/runtime/photon_rs_bg-bq08arze.wasm',
+    'opencode/runtime/node_modules/@opencode/pty-win32-x64/package.json',
+    'opencode/runtime/agent-tools/Hub.AgentTools.exe'
+)) {
+    if ($manifestPathSet -notcontains $requiredManifestedPayload) {
+        throw "Payload manifest is missing required OpenCode payload file: $requiredManifestedPayload"
+    }
+}
+
 $msi = & $inspectMsiScript -Path $msiPath
 $msiFileNames = @($msi.Files | ForEach-Object {
     $parts = ([string]$_).Split('|', 2)
     $parts[$parts.Count - 1]
 })
-foreach ($requiredMsiFile in @('HUB.Desktop.exe', 'Microsoft.WindowsAppRuntime.dll', 'Microsoft.WindowsAppRuntime.pri')) {
+foreach ($requiredMsiFile in @(
+    'HUB.Desktop.exe',
+    'Microsoft.WindowsAppRuntime.dll',
+    'Microsoft.WindowsAppRuntime.pri',
+    'artifact-manifest.json',
+    'bun.exe',
+    'pipe-shim.js',
+    'photon_rs_bg-bq08arze.wasm',
+    'Hub.AgentTools.exe',
+    'payload-manifest.json',
+    'payload-manifest.json.sha256'
+)) {
     if ($msiFileNames -notcontains $requiredMsiFile) {
         throw "MSI payload is missing $requiredMsiFile"
     }
@@ -181,7 +252,15 @@ $requiredPublishFiles = @(
     'Microsoft.Web.WebView2.Core.dll',
     'WebView2Loader.dll',
     'Microsoft.WindowsAppRuntime.dll',
-    'Microsoft.WindowsAppRuntime.pri'
+    'Microsoft.WindowsAppRuntime.pri',
+    'opencode\artifact-manifest.json',
+    'opencode\runtime\bun.exe',
+    'opencode\runtime\pipe-shim.js',
+    'opencode\runtime\photon_rs_bg-bq08arze.wasm',
+    'opencode\runtime\node_modules\@opencode\pty-win32-x64\package.json',
+    'opencode\runtime\agent-tools\Hub.AgentTools.exe',
+    'manifests\payload-manifest.json',
+    'manifests\payload-manifest.json.sha256'
 )
 foreach ($fileName in $requiredPublishFiles) {
     Assert-File (Join-Path $publishDirectory $fileName)
@@ -212,4 +291,7 @@ if ($forbiddenFiles.Count -gt 0) {
     SBOM = $sbomPath
     SBOMSHA256 = $sbomSha256
     SBOMComponents = @($sbom.components).Count
+    PayloadManifest = $payloadManifestPath
+    PayloadManifestSHA256 = $payloadManifestSha256
+    PayloadManifestFiles = $manifestEntries.Count
 }

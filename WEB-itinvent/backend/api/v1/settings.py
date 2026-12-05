@@ -14,12 +14,14 @@ from pydantic import BaseModel, Field
 from backend.api.deps import get_current_active_user, get_current_admin_user
 from backend.models.auth import User
 from backend.services.app_settings_service import app_settings_service
+from backend.assistant_gateway.weboperations import WebOperationsUnavailable, usage_statistics
 from backend.services.env_settings_service import env_settings_service
 from backend.services.settings_service import settings_service
 from backend.services.app_push_service import app_push_service
 from backend.services.app_push_outbox_service import app_push_outbox_service
 from backend.services.native_push_service import native_push_service
 from backend.services.notification_preferences_service import notification_preferences_service
+from backend.services.user_service import user_service
 
 
 router = APIRouter()
@@ -76,10 +78,53 @@ class AppSettingsControllerUser(BaseModel):
     role: str
 
 
+class AssistantWebSettings(BaseModel):
+    enabled: bool = False
+    webfetch_enabled: bool = False
+    audit_enabled: bool = True
+    provider: Literal["exa"] = "exa"
+    timeout_seconds: int = Field(default=25, ge=5, le=60)
+    max_response_bytes: int = Field(default=256 * 1024, ge=64 * 1024, le=1024 * 1024)
+    per_user_hourly_limit: int = Field(default=30, ge=1, le=500)
+    global_hourly_limit: int = Field(default=200, ge=1, le=10000)
+    per_user_monthly_limit: int = Field(default=300, ge=1, le=10000)
+    global_monthly_limit: int = Field(default=5000, ge=1, le=100000)
+    estimated_search_cost_usd: float = Field(default=0.007, ge=0.0, le=1.0)
+    monthly_budget_usd: float = Field(default=50.0, ge=0.0, le=100000.0)
+    blocked_host_suffixes: list[str] = Field(default_factory=list, max_length=100)
+
+
+class AssistantWebUserUsage(BaseModel):
+    user_id: int
+    username: Optional[str] = None
+    full_name: Optional[str] = None
+    tool: str
+    operations: int = 0
+    estimated_cost_usd: float = 0.0
+    provider_errors: int = 0
+    succeeded: int = 0
+    failed: int = 0
+    cancelled: int = 0
+    response_too_large: int = 0
+
+
+class AssistantWebUsageResponse(BaseModel):
+    monthly_operations: int = 0
+    hourly_operations: int = 0
+    estimated_cost_usd: float = 0.0
+    provider_errors: int = 0
+    succeeded_operations: int = 0
+    failed_operations: int = 0
+    cancelled_operations: int = 0
+    response_too_large_operations: int = 0
+    users: list[AssistantWebUserUsage] = Field(default_factory=list)
+
+
 class AppSettingsResponse(BaseModel):
     transfer_act_reminder_controller_username: Optional[str] = None
     admin_login_allowed_ips: list[str] = Field(default_factory=list)
     support_chat_username: Optional[str] = None
+    assistant_web: AssistantWebSettings = Field(default_factory=AssistantWebSettings)
     available_controllers: list[AppSettingsControllerUser] = Field(default_factory=list)
     resolved_controller: Optional[AppSettingsControllerUser] = None
     resolved_controller_source: Literal["configured", "fallback", "none"] = "none"
@@ -91,6 +136,7 @@ class AppSettingsPatchRequest(BaseModel):
     transfer_act_reminder_controller_username: Optional[str] = None
     admin_login_allowed_ips: Optional[list[str]] = None
     support_chat_username: Optional[str] = None
+    assistant_web: Optional[AssistantWebSettings] = None
 
 
 class NotificationPushConfigResponse(BaseModel):
@@ -351,6 +397,36 @@ async def patch_notification_preferences(
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return NotificationPreferencesResponse(**data)
+
+
+@router.get("/app/assistant-web/usage", response_model=AssistantWebUsageResponse)
+async def get_assistant_web_usage(
+    current_user: User = Depends(get_current_admin_user),
+):
+    _ = current_user
+    try:
+        def load_usage():
+            stats = usage_statistics()
+            identities = {}
+            try:
+                user_rows = user_service.list_users()
+            except Exception as exc:
+                logger.warning("assistant web usage identity enrichment unavailable: %s", type(exc).__name__)
+                user_rows = []
+            for row in user_rows:
+                try:
+                    identities[int(row.get("id") or 0)] = row
+                except (TypeError, ValueError):
+                    continue
+            for item in stats.get("users") or []:
+                identity = identities.get(int(item.get("user_id") or 0)) or {}
+                item["username"] = identity.get("username")
+                item["full_name"] = identity.get("full_name")
+            return stats
+
+        return AssistantWebUsageResponse(**(await run_in_threadpool(load_usage)))
+    except WebOperationsUnavailable as exc:
+        raise HTTPException(status_code=503, detail="Assistant web usage store unavailable") from exc
 
 
 @router.get("/app", response_model=AppSettingsResponse)

@@ -26,8 +26,8 @@ from backend.models.auth import User  # noqa: E402
 
 ADMIN = User(
     id=1, username="root", full_name="Root Admin", role="admin", is_active=True,
-    permissions=["database.read", "database.write"], use_custom_permissions=True,
-    custom_permissions=["database.read", "database.write"],
+    permissions=["database.read", "database.write", "database.photo_verify"], use_custom_permissions=True,
+    custom_permissions=["database.read", "database.write", "database.photo_verify"],
 )
 READER = User(
     id=2, username="reader", full_name="Reader", role="viewer", is_active=True,

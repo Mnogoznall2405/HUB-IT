@@ -163,6 +163,92 @@ def test_ai_kb_fts_migration_creates_matching_gin_index():
     assert "DROP INDEX IF EXISTS app.{INDEX_NAME}" in source
 
 
+def test_postgres_fts_acl_filtering_continues_to_visible_lower_ranked_rows(monkeypatch):
+    """LIMIT must not be applied only before ACL: inaccessible top-ranked rows
+    must not hide a visible lower-ranked KB hit."""
+    import json
+    from sqlalchemy.dialects import postgresql
+
+    retrieval_interface_module = importlib.import_module("backend.ai_chat.retrieval_interface")
+
+    class _Fallback:
+        def retrieve(self, **kwargs):
+            return []
+
+        def retrieve_template_candidates(self, **kwargs):
+            return []
+
+        def ensure_index_fresh(self, **kwargs):
+            return None
+
+        def get_metrics(self):
+            return {"backend": "python"}
+
+    def _row(article_id, owner_user_id, rank):
+        metadata = {
+            "article_id": article_id,
+            "title": f"title {article_id}",
+            "category": "network",
+            "visibility_scope": "private",
+            "owner_user_id": owner_user_id,
+        }
+        row = SimpleNamespace(
+            metadata_json=json.dumps(metadata, ensure_ascii=False),
+            kb_article_id=article_id,
+            title=f"title {article_id}",
+            content=f"content {article_id}",
+        )
+        return (row, rank)
+
+    # limit=2 makes the adapter's first batch exactly 20 rows. All are
+    # invisible; the visible hit arrives only in the second ranked batch.
+    first_batch = [_row(f"hidden-{index}", 999, 0.9) for index in range(20)]
+    second_batch = [_row("visible-1", 7, 0.8)]
+    batches = [first_batch, second_batch]
+    statements = []
+
+    class _Result:
+        def __init__(self, rows):
+            self._rows = rows
+
+        def all(self):
+            return self._rows
+
+    class _Session:
+        def execute(self, statement):
+            statements.append(statement)
+            rows = batches[len(statements) - 1] if len(statements) <= len(batches) else []
+            return _Result(rows)
+
+    @contextmanager
+    def _session(database_url=None):
+        yield _Session()
+
+    monkeypatch.setattr(retrieval_interface_module, "app_session", _session)
+    monkeypatch.setattr(
+        retrieval_interface_module,
+        "can_view_kb_item",
+        lambda user, item: item.get("owner_user_id") == user.get("id"),
+    )
+    adapter = retrieval_interface_module.PostgresFtsAiKbRetrievalAdapter(_Fallback())
+
+    result = adapter._retrieve_postgres_fts(
+        query="vpn",
+        allowed_scope=[],
+        limit=2,
+        current_user={"id": 7},
+    )
+
+    assert [item["article_id"] for item in result] == ["visible-1"]
+    assert len(statements) == 2
+    compiled = [
+        str(statement.compile(dialect=postgresql.dialect(), compile_kwargs={"literal_binds": True}))
+        for statement in statements
+    ]
+    assert "OFFSET 0" in compiled[0]
+    assert "OFFSET 20" in compiled[1]
+
+
 def test_ai_kb_index_includes_attachment_file_names(monkeypatch, tmp_path):
     """Файл без извлекаемого текста находится по имени: «бланк отпуска» → Бланк_отпуска.pdf."""
     retrieval_module = importlib.import_module("backend.ai_chat.retrieval")
@@ -532,3 +618,39 @@ def test_sync_index_reindexes_changed_article(kb_sync_env, monkeypatch):
     chunks = _chunks_for(kb_sync_env, "chg-1")
     assert chunks and any("Второе" in row.content for row in chunks)
     assert service.retrieve(query="второе")
+
+
+
+def test_ascii_retrieval_uses_sql_candidate_prefilter_but_cyrillic_keeps_python_scan(kb_sync_env, monkeypatch):
+    """The SQL stage is a performance prefilter, not a semantic replacement.
+    ASCII sqlite tokens can be filtered in SQL exactly; Cyrillic tokens cannot
+    because sqlite lower() is ASCII-only, so they must retain the Python scan.
+    """
+    module = kb_sync_env.module
+    from sqlalchemy import event
+
+    rows = [
+        _kb_article("ascii-hit", title="Uniqueascii guide"),
+        _kb_article("cyrillic-hit", title="Уникальныйпятисотыйтайтл"),
+    ]
+    _stub_kb(monkeypatch, module, _paged(rows))
+    service = module.AiKbRetrievalService()
+    service.sync_index()
+
+    statements = []
+
+    def _capture(conn, cursor, statement, parameters, context, executemany):
+        statements.append(str(statement).lower())
+
+    event.listen(kb_sync_env.engine, "before_cursor_execute", _capture)
+    try:
+        assert service.retrieve(query="uniqueascii")[0]["article_id"] == "ascii-hit"
+        ascii_statements = list(statements)
+        statements.clear()
+        assert service.retrieve(query="уникальныйпятисотыйтайтл")[0]["article_id"] == "cyrillic-hit"
+        cyrillic_statements = list(statements)
+    finally:
+        event.remove(kb_sync_env.engine, "before_cursor_execute", _capture)
+
+    assert any(" lower(" in sql and " like " in sql for sql in ascii_statements)
+    assert not any(" lower(" in sql and " like " in sql for sql in cyrillic_statements)

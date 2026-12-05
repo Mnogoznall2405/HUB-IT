@@ -3,11 +3,18 @@
   <PropertyGroup>
     <OutputType>Bundle</OutputType>
     <InstallerPlatform>x64</InstallerPlatform>
-    <OutputName>HUB-Desktop-Setup-$(DesktopVersion)-win-x64</OutputName>
-    <DefineConstants>DesktopVersion=$(DesktopVersion);MsiPath=$(MsiPath);WebView2BootstrapperPath=$(WebView2BootstrapperPath);WindowsAppRuntimePath=$(WindowsAppRuntimePath);VCRedistPath=$(VCRedistPath);IconPath=$(IconPath);LogoPath=$(LogoPath)</DefineConstants>
+    <InstallerFlavor Condition="'$(InstallerFlavor)' == ''">Release</InstallerFlavor>
+    <OutputName Condition="'$(InstallerFlavor)' == 'Diagnostic'">HUB-Assistant-Diagnostic-Setup-$(DesktopVersion)-win-x64</OutputName>
+    <OutputName Condition="'$(InstallerFlavor)' != 'Diagnostic'">HUB-Desktop-Setup-$(DesktopVersion)-win-x64</OutputName>
+    <DefineConstants>DesktopVersion=$(DesktopVersion);MsiPath=$(MsiPath);WebView2BootstrapperPath=$(WebView2BootstrapperPath);WindowsAppRuntimePath=$(WindowsAppRuntimePath);VCRedistPath=$(VCRedistPath);IconPath=$(IconPath);LogoPath=$(LogoPath);InstallerFlavor=$(InstallerFlavor)</DefineConstants>
     <DebugType>none</DebugType>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
   </PropertyGroup>
+
+  <Target Name="ValidateInstallerFlavor" BeforeTargets="PrepareForBuild">
+    <Error Condition="'$(InstallerFlavor)' != 'Release' and '$(InstallerFlavor)' != 'Diagnostic'"
+           Text="InstallerFlavor must be Release or Diagnostic; actual value: $(InstallerFlavor)" />
+  </Target>
 
   <ItemGroup>
     <PackageReference Include="WixToolset.BootstrapperApplications.wixext" Version="5.0.2" />

@@ -1,0 +1,56 @@
+diff --git a/packages/app/src/session/requests/session-permission-dock.tsx b/packages/app/src/session/requests/session-permission-dock.tsx
+--- a/packages/app/src/session/requests/session-permission-dock.tsx
++++ b/packages/app/src/session/requests/session-permission-dock.tsx
+@@ -6,6 +6,7 @@
+ import { DockPrompt } from "@opencode/session-ui/dock-prompt"
+ import { Icon } from "@opencode/ui/icon"
+ import { useLanguage } from "@/runtime/i18n/language"
++import { employeeLockdown } from "@/runtime/employee-lockdown"
+
+ const decodeToolInput = Schema.decodeUnknownOption(Schema.Record(Schema.String, Schema.Unknown))
+
+@@ -16,6 +17,8 @@
+   onDecide: (response: "once" | "always" | "reject") => void
+ }) {
+   const language = useLanguage()
++  const hostWebPermission = () => employeeLockdown()
++    && (props.request.action === "websearch" || props.request.action === "webfetch")
+
+   const toolDescription = () => {
+     const key = `settings.permissions.tool.${props.request.action}.description`
+@@ -47,6 +50,7 @@
+       footer={
+         <>
+           <div />
++          <Show when={!hostWebPermission()}>
+           <div data-slot="permission-footer-actions">
+             <Button variant="ghost" size="normal" onClick={() => props.onDecide("reject")} disabled={props.responding}>
+               {language.t("ui.permission.deny")}
+@@ -64,6 +68,7 @@
+               {language.t("ui.permission.allowOnce")}
+             </Button>
+           </div>
++          </Show>
+         </>
+       }
+     >
+diff --git a/packages/app/src/session/requests/auto-approve.ts b/packages/app/src/session/requests/auto-approve.ts
+--- a/packages/app/src/session/requests/auto-approve.ts
++++ b/packages/app/src/session/requests/auto-approve.ts
+@@ -6,6 +6,7 @@
+ import { abort } from "@opencode/util/abort"
+ import { uuid } from "@opencode/util/uuid"
+ import type { ServerSDK } from "@/runtime/server/client"
++import { employeeLockdown } from "@/runtime/employee-lockdown"
+ import { projectSettingsKey, useSettings } from "@/settings/model"
+ import {
+   INITIAL_AUTO_APPROVE_STATE,
+@@ -24,7 +25,7 @@
+ // the client-local settings cover: the app-wide default, unless a project overrides it.
+ export function createPermissionAutoApprover(input: { sdk: ServerSDK; data: Data }) {
+   const permissions = useSettings().permissions
+-  const enabled = () => permissions.autoApprovesOnServer(input.sdk.scope)
++  const enabled = () => !employeeLockdown() && permissions.autoApprovesOnServer(input.sdk.scope)
+
+   const covers = (projectID: string | undefined) =>
+     permissions.autoApproves(projectSettingsKey(input.sdk.scope, projectID))

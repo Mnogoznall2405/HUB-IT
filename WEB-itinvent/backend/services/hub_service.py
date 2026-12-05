@@ -538,6 +538,9 @@ _TASK_ANALYTICS_SELECT_COLUMNS = (
 _DEPARTMENT_SCOPE_SQL_SCAN_CAP = 2000
 _DEPARTMENT_SCOPE_FETCH_BATCH = 500
 _DEPARTMENT_SCOPE_IDS_CACHE_TTL_SEC = 3.0
+# Stay below the conservative SQLite variable limit (999) even when one or two
+# regular parameters accompany the id list; PostgreSQL accepts much larger batches.
+_ANNOUNCEMENT_ID_SQL_BATCH_SIZE = 900
 _HUB_REQUIRED_INDEXES = {
     "hub_announcements": {"idx_hub_announcements_published", "idx_hub_announcements_status_due"},
     "hub_announcement_attachments": {"idx_hub_announcement_attachments_announcement"},
@@ -616,7 +619,14 @@ class HubService(TaskEmailOutboxMixin, TaskParticipantMixin):
     _ANN_TABLE = "hub_announcements"
     # Keep the result shape stable across online schema migrations. Psycopg may
     # cache prepared statements, and SELECT * breaks those plans after ALTER TABLE.
-    _ANN_SELECT_COLUMNS = ", ".join(sorted(_HUB_REQUIRED_COLUMNS["hub_announcements"]))
+    _ANN_SELECT_COLUMN_NAMES = tuple(sorted(_HUB_REQUIRED_COLUMNS["hub_announcements"]))
+    _ANN_SELECT_COLUMNS = ", ".join(_ANN_SELECT_COLUMN_NAMES)
+    # Feed cards do not expose body unless include_body=true. Keep the same
+    # search semantics as before: body participates in q only when include_body
+    # is true, so the lean projection is safe for ordinary card requests.
+    _ANN_LIST_SELECT_COLUMNS_WITHOUT_BODY = ", ".join(
+        column for column in _ANN_SELECT_COLUMN_NAMES if column != "body"
+    )
     _ANN_READS_TABLE = "hub_announcement_reads"
     _ANN_ATTACH_TABLE = "hub_announcement_attachments"
     _ANN_LIKES_TABLE = "hub_announcement_likes"
@@ -3415,20 +3425,70 @@ class HubService(TaskEmailOutboxMixin, TaskParticipantMixin):
             return f"{departments_part} · {cities_part}"
         return departments_part or cities_part or "Для подразделений"
 
+    @staticmethod
+    def _normalized_sql_ids(values: Any) -> list[str]:
+        normalized_ids: list[str] = []
+        seen: set[str] = set()
+        for raw_id in list(values or []):
+            normalized_id = _normalize_text(raw_id)
+            if normalized_id and normalized_id not in seen:
+                seen.add(normalized_id)
+                normalized_ids.append(normalized_id)
+        return normalized_ids
+
+    def _fetch_rows_with_optional_id_filter(
+        self,
+        conn: sqlite3.Connection,
+        sql_template: str,
+        params: tuple[Any, ...] | list[Any],
+        *,
+        ids: list[str] | tuple[str, ...] | set[str] | None,
+        id_column: str,
+    ) -> list[Any]:
+        """Run a bounded auxiliary query either globally or in indexed id batches.
+
+        ``sql_template`` is internal SQL containing an ``{id_filter}`` marker in
+        a position where an additional ``AND`` predicate is valid. The marker is
+        replaced only with parameterized ``IN`` placeholders; values are never
+        interpolated. Batching keeps SQLite below its conservative variable
+        limit while letting PostgreSQL use the leading announcement/poll index.
+        """
+        if ids is None:
+            sql = sql_template.replace("{id_filter}", "")
+            return list(conn.execute(sql, tuple(params)).fetchall())
+        normalized_ids = self._normalized_sql_ids(ids)
+        if not normalized_ids:
+            return []
+        rows: list[Any] = []
+        base_params = list(params)
+        for start in range(0, len(normalized_ids), _ANNOUNCEMENT_ID_SQL_BATCH_SIZE):
+            batch = normalized_ids[start:start + _ANNOUNCEMENT_ID_SQL_BATCH_SIZE]
+            placeholders = ", ".join(["?"] * len(batch))
+            sql = sql_template.replace(
+                "{id_filter}",
+                f"AND {id_column} IN ({placeholders})",
+            )
+            rows.extend(conn.execute(sql, tuple([*base_params, *batch])).fetchall())
+        return rows
+
     def _load_announcement_reads_for_user(
         self,
         conn: sqlite3.Connection,
         *,
         user_id: int,
+        announcement_ids: list[str] | None = None,
     ) -> dict[str, Any]:
-        rows = conn.execute(
+        rows = self._fetch_rows_with_optional_id_filter(
+            conn,
             f"""
             SELECT announcement_id, seen_version, acknowledged_version, acknowledged_at, read_at
             FROM {self._ANN_READS_TABLE}
-            WHERE user_id = ?
+            WHERE user_id = ? {{id_filter}}
             """,
             (int(user_id),),
-        ).fetchall()
+            ids=announcement_ids,
+            id_column="announcement_id",
+        )
         result: dict[str, Any] = {}
         for row in rows:
             announcement_id = _normalize_text(row["announcement_id"] if not isinstance(row, dict) else row.get("announcement_id"))
@@ -3436,14 +3496,24 @@ class HubService(TaskEmailOutboxMixin, TaskParticipantMixin):
                 result[announcement_id] = row
         return result
 
-    def _load_announcement_attachment_counts(self, conn: sqlite3.Connection) -> dict[str, int]:
-        rows = conn.execute(
+    def _load_announcement_attachment_counts(
+        self,
+        conn: sqlite3.Connection,
+        *,
+        announcement_ids: list[str] | None = None,
+    ) -> dict[str, int]:
+        rows = self._fetch_rows_with_optional_id_filter(
+            conn,
             f"""
             SELECT announcement_id, COUNT(*) AS c
             FROM {self._ANN_ATTACH_TABLE}
+            WHERE 1 = 1 {{id_filter}}
             GROUP BY announcement_id
-            """
-        ).fetchall()
+            """,
+            (),
+            ids=announcement_ids,
+            id_column="announcement_id",
+        )
         result: dict[str, int] = {}
         for row in rows:
             announcement_id = _normalize_text(row["announcement_id"] if not isinstance(row, dict) else row.get("announcement_id"))
@@ -3454,15 +3524,22 @@ class HubService(TaskEmailOutboxMixin, TaskParticipantMixin):
     def _load_announcement_attachments_by_announcement(
         self,
         conn: sqlite3.Connection,
+        *,
+        announcement_ids: list[str] | None = None,
     ) -> dict[str, list[dict[str, Any]]]:
-        rows = conn.execute(
+        rows = self._fetch_rows_with_optional_id_filter(
+            conn,
             f"""
             SELECT id, announcement_id, file_name, file_mime, file_size,
                    uploaded_by_user_id, uploaded_by_username, uploaded_at, sort_order, is_cover
             FROM {self._ANN_ATTACH_TABLE}
+            WHERE 1 = 1 {{id_filter}}
             ORDER BY sort_order ASC, uploaded_at ASC
-            """
-        ).fetchall()
+            """,
+            (),
+            ids=announcement_ids,
+            id_column="announcement_id",
+        )
         result: dict[str, list[dict[str, Any]]] = {}
         for row in rows:
             item = self._attachment_row_to_dict(row)
@@ -3485,15 +3562,25 @@ class HubService(TaskEmailOutboxMixin, TaskParticipantMixin):
             ".webp",
         }
 
-    def _load_announcement_cover_attachments(self, conn: sqlite3.Connection) -> dict[str, dict[str, Any]]:
-        rows = conn.execute(
+    def _load_announcement_cover_attachments(
+        self,
+        conn: sqlite3.Connection,
+        *,
+        announcement_ids: list[str] | None = None,
+    ) -> dict[str, dict[str, Any]]:
+        rows = self._fetch_rows_with_optional_id_filter(
+            conn,
             f"""
             SELECT id, announcement_id, file_name, file_mime, file_size,
                    uploaded_by_user_id, uploaded_by_username, uploaded_at, sort_order, is_cover
             FROM {self._ANN_ATTACH_TABLE}
+            WHERE 1 = 1 {{id_filter}}
             ORDER BY is_cover DESC, sort_order ASC, uploaded_at ASC
-            """
-        ).fetchall()
+            """,
+            (),
+            ids=announcement_ids,
+            id_column="announcement_id",
+        )
         result: dict[str, dict[str, Any]] = {}
         for row in rows:
             item = self._attachment_row_to_dict(row)
@@ -3507,21 +3594,36 @@ class HubService(TaskEmailOutboxMixin, TaskParticipantMixin):
         conn: sqlite3.Connection,
         *,
         viewer_user_id: int,
+        announcement_ids: list[str] | None = None,
     ) -> tuple[dict[str, dict[str, int]], dict[str, int], dict[str, str], set[str]]:
-        reaction_rows = conn.execute(
-            f"SELECT announcement_id, reaction_type, COUNT(*) AS c FROM {self._ANN_REACTIONS_TABLE} GROUP BY announcement_id, reaction_type"
-        ).fetchall()
-        comment_rows = conn.execute(
-            f"SELECT announcement_id, COUNT(*) AS c FROM {self._ANN_COMMENTS_TABLE} WHERE deleted_at IS NULL GROUP BY announcement_id"
-        ).fetchall()
-        viewer_rows = conn.execute(
-            f"SELECT announcement_id, reaction_type FROM {self._ANN_REACTIONS_TABLE} WHERE user_id = ?",
+        reaction_rows = self._fetch_rows_with_optional_id_filter(
+            conn,
+            f"SELECT announcement_id, reaction_type, COUNT(*) AS c FROM {self._ANN_REACTIONS_TABLE} WHERE 1 = 1 {{id_filter}} GROUP BY announcement_id, reaction_type",
+            (),
+            ids=announcement_ids,
+            id_column="announcement_id",
+        )
+        comment_rows = self._fetch_rows_with_optional_id_filter(
+            conn,
+            f"SELECT announcement_id, COUNT(*) AS c FROM {self._ANN_COMMENTS_TABLE} WHERE deleted_at IS NULL {{id_filter}} GROUP BY announcement_id",
+            (),
+            ids=announcement_ids,
+            id_column="announcement_id",
+        )
+        viewer_rows = self._fetch_rows_with_optional_id_filter(
+            conn,
+            f"SELECT announcement_id, reaction_type FROM {self._ANN_REACTIONS_TABLE} WHERE user_id = ? {{id_filter}}",
             (self._as_int(viewer_user_id),),
-        ).fetchall()
-        bookmark_rows = conn.execute(
-            f"SELECT announcement_id FROM {self._ANN_BOOKMARKS_TABLE} WHERE user_id = ?",
+            ids=announcement_ids,
+            id_column="announcement_id",
+        )
+        bookmark_rows = self._fetch_rows_with_optional_id_filter(
+            conn,
+            f"SELECT announcement_id FROM {self._ANN_BOOKMARKS_TABLE} WHERE user_id = ? {{id_filter}}",
             (self._as_int(viewer_user_id),),
-        ).fetchall()
+            ids=announcement_ids,
+            id_column="announcement_id",
+        )
         reactions: dict[str, dict[str, int]] = {}
         for row in reaction_rows:
             announcement_id = _normalize_text(row["announcement_id"])
@@ -3548,18 +3650,30 @@ class HubService(TaskEmailOutboxMixin, TaskParticipantMixin):
     def _load_announcement_taxonomy_state(
         self,
         conn: sqlite3.Connection,
+        *,
+        announcement_ids: list[str] | None = None,
     ) -> tuple[dict[str, dict[str, Any]], dict[str, list[dict[str, Any]]]]:
-        category_rows = conn.execute(
+        category_rows = self._fetch_rows_with_optional_id_filter(
+            conn,
             f"""SELECT a.id AS announcement_id, c.id, c.name, c.slug
                 FROM {self._ANN_TABLE} a
-                JOIN {self._ANN_CATEGORIES_TABLE} c ON c.id = a.category_id"""
-        ).fetchall()
-        tag_rows = conn.execute(
+                JOIN {self._ANN_CATEGORIES_TABLE} c ON c.id = a.category_id
+                WHERE 1 = 1 {{id_filter}}""",
+            (),
+            ids=announcement_ids,
+            id_column="a.id",
+        )
+        tag_rows = self._fetch_rows_with_optional_id_filter(
+            conn,
             f"""SELECT l.announcement_id, t.id, t.name, t.slug
                 FROM {self._ANN_TAG_LINKS_TABLE} l
                 JOIN {self._ANN_TAGS_TABLE} t ON t.id = l.tag_id
-                ORDER BY t.name ASC"""
-        ).fetchall()
+                WHERE 1 = 1 {{id_filter}}
+                ORDER BY t.name ASC""",
+            (),
+            ids=announcement_ids,
+            id_column="l.announcement_id",
+        )
         categories = {
             _normalize_text(row["announcement_id"]): {
                 "id": _normalize_text(row["id"]),
@@ -3583,26 +3697,44 @@ class HubService(TaskEmailOutboxMixin, TaskParticipantMixin):
         conn: sqlite3.Connection,
         *,
         viewer_user_id: int,
+        announcement_ids: list[str] | None = None,
     ) -> dict[str, dict[str, Any]]:
-        poll_rows = conn.execute(
-            f"SELECT * FROM {self._ANN_POLLS_TABLE}"
-        ).fetchall()
+        poll_rows = self._fetch_rows_with_optional_id_filter(
+            conn,
+            f"SELECT * FROM {self._ANN_POLLS_TABLE} WHERE 1 = 1 {{id_filter}}",
+            (),
+            ids=announcement_ids,
+            id_column="announcement_id",
+        )
         if not poll_rows:
             return {}
-        option_rows = conn.execute(
+        poll_ids = self._normalized_sql_ids([row["id"] for row in poll_rows])
+        option_rows = self._fetch_rows_with_optional_id_filter(
+            conn,
             f"""SELECT o.id, o.poll_id, o.text, o.sort_order, COUNT(v.user_id) AS votes_count
                 FROM {self._ANN_POLL_OPTIONS_TABLE} o
                 LEFT JOIN {self._ANN_POLL_VOTES_TABLE} v ON v.option_id = o.id
+                WHERE 1 = 1 {{id_filter}}
                 GROUP BY o.id, o.poll_id, o.text, o.sort_order
-                ORDER BY o.poll_id, o.sort_order, o.id"""
-        ).fetchall()
-        viewer_rows = conn.execute(
-            f"SELECT poll_id, option_id FROM {self._ANN_POLL_VOTES_TABLE} WHERE user_id = ?",
+                ORDER BY o.poll_id, o.sort_order, o.id""",
+            (),
+            ids=poll_ids,
+            id_column="o.poll_id",
+        )
+        viewer_rows = self._fetch_rows_with_optional_id_filter(
+            conn,
+            f"SELECT poll_id, option_id FROM {self._ANN_POLL_VOTES_TABLE} WHERE user_id = ? {{id_filter}}",
             (self._as_int(viewer_user_id),),
-        ).fetchall()
-        voter_rows = conn.execute(
-            f"SELECT poll_id, COUNT(DISTINCT user_id) AS c FROM {self._ANN_POLL_VOTES_TABLE} GROUP BY poll_id"
-        ).fetchall()
+            ids=poll_ids,
+            id_column="poll_id",
+        )
+        voter_rows = self._fetch_rows_with_optional_id_filter(
+            conn,
+            f"SELECT poll_id, COUNT(DISTINCT user_id) AS c FROM {self._ANN_POLL_VOTES_TABLE} WHERE 1 = 1 {{id_filter}} GROUP BY poll_id",
+            (),
+            ids=poll_ids,
+            id_column="poll_id",
+        )
         viewer_votes: dict[str, set[str]] = {}
         for row in viewer_rows:
             viewer_votes.setdefault(_normalize_text(row["poll_id"]), set()).add(_normalize_text(row["option_id"]))
@@ -3664,11 +3796,12 @@ class HubService(TaskEmailOutboxMixin, TaskParticipantMixin):
         tags: list[dict[str, Any]] | None = None,
         cover_attachment: dict[str, Any] | None = None,
         poll: dict[str, Any] | None = None,
+        visibility_prechecked: bool = False,
     ) -> Optional[dict[str, Any]]:
         item = dict(announcement_row)
         normalized_viewer_id = self._as_int(viewer_user_id)
         can_manage = bool(is_admin or normalized_viewer_id == self._as_int(item.get("author_user_id")))
-        if not self._announcement_is_visible_to_user(item, user_id=normalized_viewer_id, is_admin=bool(is_admin)):
+        if not visibility_prechecked and not self._announcement_is_visible_to_user(item, user_id=normalized_viewer_id, is_admin=bool(is_admin)):
             if not (include_hidden_for_manager and can_manage):
                 return None
         current_version = max(1, self._as_int(item.get("version"), 1))
@@ -5595,10 +5728,15 @@ class HubService(TaskEmailOutboxMixin, TaskParticipantMixin):
             reaction_counts, comment_counts, viewer_reactions, bookmarks = self._load_announcement_social_state(
                 conn,
                 viewer_user_id=self._as_int(user_id),
+                announcement_ids=[ann_id],
             )
-            categories, tags = self._load_announcement_taxonomy_state(conn)
-            polls = self._load_announcement_polls(conn, viewer_user_id=self._as_int(user_id))
-            cover_attachment = self._load_announcement_cover_attachments(conn).get(ann_id)
+            categories, tags = self._load_announcement_taxonomy_state(conn, announcement_ids=[ann_id])
+            polls = self._load_announcement_polls(
+                conn,
+                viewer_user_id=self._as_int(user_id),
+                announcement_ids=[ann_id],
+            )
+            cover_attachment = self._load_announcement_cover_attachments(conn, announcement_ids=[ann_id]).get(ann_id)
             item = self._build_announcement_item(
                 conn,
                 row,
@@ -5717,35 +5855,261 @@ class HubService(TaskEmailOutboxMixin, TaskParticipantMixin):
         tag_filter = _normalize_text(tag).lower()
         normalized_sort_by = _normalize_text(sort_by, "published_at").lower()
         normalized_sort_dir = "asc" if _normalize_text(sort_dir).lower() == "asc" else "desc"
+        normalized_viewer_id = int(user_id)
+
+        # ACL and audience rules are not safely expressible in one portable SQL
+        # predicate (roles/users are normalized in Python, geo depends on the
+        # directory/ZUP profile, and pinned+unread ordering is viewer-specific).
+        # The feed therefore keeps the correctness-critical candidate scan in
+        # Python, but pushes exact relational pre-filters to SQL and hydrates
+        # social/taxonomy/poll/attachment state only for the selected page.
+        where_clauses: list[str] = [
+            # Feed rows are written in normalized lower-case form. Keeping these
+            # exact predicates in SQL lets the existing status/is_active indexes
+            # discard archived/draft/inactive rows before the Python ACL scan;
+            # the defensive Python checks below remain as a second boundary.
+            "a.status = 'published'",
+            "a.is_active = 1",
+        ]
+        params: list[Any] = []
+        if priority_value in {"low", "normal", "high"}:
+            where_clauses.append("a.priority = ?")
+            params.append(priority_value)
+        if bool(has_attachments):
+            # attachments_count is COUNT(*) of the same rows, so >0 is exactly EXISTS.
+            where_clauses.append(
+                f"EXISTS (SELECT 1 FROM {self._ANN_ATTACH_TABLE} aa WHERE aa.announcement_id = a.id)"
+            )
+        if bool(bookmarked_only):
+            # viewer_bookmarked is row existence for this user; this is exact and
+            # does not widen visibility (the ACL scan below still applies).
+            where_clauses.append(
+                f"EXISTS (SELECT 1 FROM {self._ANN_BOOKMARKS_TABLE} ab WHERE ab.announcement_id = a.id AND ab.user_id = ?)"
+            )
+            params.append(normalized_viewer_id)
+        where_sql = " WHERE " + " AND ".join(where_clauses) if where_clauses else ""
+        select_columns = (
+            self._ANN_SELECT_COLUMNS
+            if bool(include_body)
+            else self._ANN_LIST_SELECT_COLUMNS_WITHOUT_BODY
+        )
+
         with self._db_conn(write=False) as conn:
-            rows = conn.execute(f"SELECT {self._ANN_SELECT_COLUMNS} FROM {self._ANN_TABLE}").fetchall()
-            reads_by_announcement_id = self._load_announcement_reads_for_user(conn, user_id=int(user_id))
-            attachment_counts = self._load_announcement_attachment_counts(conn)
-            attachments_by_announcement_id = (
-                self._load_announcement_attachments_by_announcement(conn)
-                if include_body
-                else {}
-            )
-            cover_attachments = self._load_announcement_cover_attachments(conn)
-            reaction_counts, comment_counts, viewer_reactions, bookmarks = self._load_announcement_social_state(
-                conn,
-                viewer_user_id=int(user_id),
-            )
-            categories, tags = self._load_announcement_taxonomy_state(conn)
-            polls = self._load_announcement_polls(conn, viewer_user_id=int(user_id))
+            rows = conn.execute(
+                f"SELECT {select_columns} FROM {self._ANN_TABLE} a{where_sql}",
+                tuple(params),
+            ).fetchall()
             now_utc = datetime.now(timezone.utc)
-            geo_viewer = (self._users_by_id().get(int(user_id)) or {}) if audience_targeted else {}
-            items: list[dict[str, Any]] = []
+            geo_viewer = (self._users_by_id().get(normalized_viewer_id) or {}) if audience_targeted else {}
+            row_candidates: list[dict[str, Any]] = []
+            for row in rows:
+                announcement = dict(row)
+                announcement_id = _normalize_text(announcement.get("id"))
+                if not self._announcement_is_visible_to_user(
+                    announcement,
+                    user_id=normalized_viewer_id,
+                    is_admin=False,
+                ):
+                    continue
+                if _normalize_text(announcement.get("status"), "published").lower() != "published":
+                    continue
+                published_from = self._parse_iso_datetime(announcement.get("published_from"))
+                expires_at = self._parse_iso_datetime(announcement.get("expires_at"))
+                if not bool(self._as_int(announcement.get("is_active"), 1)):
+                    continue
+                if published_from and published_from > now_utc:
+                    continue
+                if expires_at and expires_at <= now_utc:
+                    continue
+                if query_terms:
+                    # recipients_summary is derived data and stays Python-exact;
+                    # computing it only for text searches avoids the old per-row cost.
+                    haystack = " ".join([
+                        _normalize_text(announcement.get("title")).lower(),
+                        _normalize_text(announcement.get("preview")).lower(),
+                        _normalize_text(announcement.get("body")).lower(),
+                        _normalize_text(announcement.get("author_full_name")).lower(),
+                        _normalize_text(self._announcement_recipients_summary(announcement)).lower(),
+                    ])
+                    if not all(term in haystack for term in query_terms):
+                        continue
+                if (
+                    priority_value in {"low", "normal", "high"}
+                    and _normalize_text(announcement.get("priority")).lower() != priority_value
+                ):
+                    continue
+                if bool(audience_targeted) and not self._announcement_geo_match(announcement, geo_viewer):
+                    continue
+                row_candidates.append({"row": announcement, "id": announcement_id})
+
+            candidate_ids = [
+                _normalize_text(candidate.get("id"))
+                for candidate in row_candidates
+                if _normalize_text(candidate.get("id"))
+            ]
+            taxonomy_for_page: tuple[dict[str, dict[str, Any]], dict[str, list[dict[str, Any]]]] | None = None
+            if category_filter or tag_filter:
+                # These filters need taxonomy rows before pagination. Load them
+                # only for surviving candidates through indexed batches, not for
+                # every announcement in the database. The same snapshot is a
+                # superset of the page and is reused for hydration below.
+                filter_categories, filter_tags = self._load_announcement_taxonomy_state(
+                    conn,
+                    announcement_ids=candidate_ids,
+                )
+                taxonomy_for_page = (filter_categories, filter_tags)
+                taxonomy_filtered: list[dict[str, Any]] = []
+                for candidate in row_candidates:
+                    announcement_id = _normalize_text(candidate.get("id"))
+                    if category_filter and _normalize_text(
+                        (filter_categories.get(announcement_id) or {}).get("id")
+                    ) != category_filter:
+                        continue
+                    if tag_filter:
+                        candidate_tags = filter_tags.get(announcement_id, [])
+                        tag_values = {
+                            _normalize_text(value.get("slug")).lower()
+                            for value in candidate_tags
+                        } | {
+                            _normalize_text(value.get("name")).lower()
+                            for value in candidate_tags
+                        }
+                        if tag_filter not in tag_values:
+                            continue
+                    taxonomy_filtered.append(candidate)
+                row_candidates = taxonomy_filtered
+                candidate_ids = [
+                    _normalize_text(candidate.get("id"))
+                    for candidate in row_candidates
+                    if _normalize_text(candidate.get("id"))
+                ]
+
+            reads_by_announcement_id = self._load_announcement_reads_for_user(
+                conn,
+                user_id=normalized_viewer_id,
+                announcement_ids=candidate_ids,
+            )
+            candidates: list[dict[str, Any]] = []
             unread_total = 0
             ack_pending_total = 0
-            for row in rows:
-                announcement_id = _normalize_text(
-                    row["id"] if not isinstance(row, dict) else row.get("id")
+            for candidate in row_candidates:
+                announcement = candidate["row"]
+                announcement_id = _normalize_text(candidate.get("id"))
+                read_row = reads_by_announcement_id.get(announcement_id, {})
+                current_version = max(1, self._as_int(announcement.get("version"), 1))
+                is_author = normalized_viewer_id == self._as_int(announcement.get("author_user_id"))
+                seen_version = (
+                    current_version
+                    if is_author
+                    else self._as_int(read_row["seen_version"] if read_row else 0)
                 )
+                acknowledged_version = (
+                    current_version
+                    if is_author
+                    else self._as_int(read_row["acknowledged_version"] if read_row else 0)
+                )
+                requires_ack = bool(self._as_int(announcement.get("requires_ack")))
+                is_unread = seen_version < current_version
+                is_ack_pending = bool(
+                    requires_ack
+                    and acknowledged_version < current_version
+                    and not is_author
+                )
+                if bool(unread_only) and not is_unread:
+                    continue
+                pinned_until = self._parse_iso_datetime(announcement.get("pinned_until"))
+                candidate.update(
+                    {
+                        "priority": _normalize_text(announcement.get("priority")).lower(),
+                        "published_at": _normalize_text(announcement.get("published_at")),
+                        "updated_at": _normalize_text(announcement.get("updated_at")),
+                        "is_unread": is_unread,
+                        "is_ack_pending": is_ack_pending,
+                        "is_pinned_active": bool(
+                            bool(self._as_int(announcement.get("is_pinned")))
+                            and (pinned_until is None or pinned_until > now_utc)
+                        ),
+                    }
+                )
+                unread_total += 1 if is_unread else 0
+                ack_pending_total += 1 if is_ack_pending else 0
+                candidates.append(candidate)
+
+            def _sort_key(item: dict[str, Any]) -> tuple[Any, ...]:
+                if normalized_sort_by == "priority":
+                    rank = {"high": 3, "normal": 2, "low": 1}.get(_normalize_text(item.get("priority")).lower(), 0)
+                    return (rank, _normalize_text(item.get("updated_at")), _normalize_text(item.get("id")))
+                if normalized_sort_by == "updated_at":
+                    return (_normalize_text(item.get("updated_at")), _normalize_text(item.get("id")))
+                return (_normalize_text(item.get("published_at")), _normalize_text(item.get("id")))
+
+            candidates.sort(key=_sort_key, reverse=normalized_sort_dir == "desc")
+            candidates.sort(
+                key=lambda item: (
+                    1 if bool(item.get("is_pinned_active")) else 0,
+                    1 if _normalize_text(item.get("priority")).lower() == "high" and bool(item.get("is_unread")) else 0,
+                ),
+                reverse=True,
+            )
+            page_candidates = candidates[safe_offset:safe_offset + safe_limit]
+            page_ids = [
+                _normalize_text(candidate.get("id"))
+                for candidate in page_candidates
+                if _normalize_text(candidate.get("id"))
+            ]
+            if page_ids:
+                attachment_counts = self._load_announcement_attachment_counts(
+                    conn,
+                    announcement_ids=page_ids,
+                )
+                attachments_by_announcement_id = (
+                    self._load_announcement_attachments_by_announcement(
+                        conn,
+                        announcement_ids=page_ids,
+                    )
+                    if include_body
+                    else {}
+                )
+                cover_attachments = self._load_announcement_cover_attachments(
+                    conn,
+                    announcement_ids=page_ids,
+                )
+                reaction_counts, comment_counts, viewer_reactions, bookmarks = self._load_announcement_social_state(
+                    conn,
+                    viewer_user_id=normalized_viewer_id,
+                    announcement_ids=page_ids,
+                )
+                if taxonomy_for_page is None:
+                    categories, tags = self._load_announcement_taxonomy_state(
+                        conn,
+                        announcement_ids=page_ids,
+                    )
+                else:
+                    categories, tags = taxonomy_for_page
+                polls = self._load_announcement_polls(
+                    conn,
+                    viewer_user_id=normalized_viewer_id,
+                    announcement_ids=page_ids,
+                )
+            else:
+                attachment_counts = {}
+                attachments_by_announcement_id = {}
+                cover_attachments = {}
+                reaction_counts = {}
+                comment_counts = {}
+                viewer_reactions = {}
+                bookmarks = set()
+                categories = {}
+                tags = {}
+                polls = {}
+
+            items: list[dict[str, Any]] = []
+            for candidate in page_candidates:
+                announcement_id = _normalize_text(candidate.get("id"))
                 item = self._build_announcement_item(
                     conn,
-                    row,
-                    viewer_user_id=int(user_id),
+                    candidate["row"],
+                    viewer_user_id=normalized_viewer_id,
                     include_body=bool(include_body),
                     read_row=reads_by_announcement_id.get(announcement_id, {}),
                     attachments=attachments_by_announcement_id.get(announcement_id, []),
@@ -5759,70 +6123,14 @@ class HubService(TaskEmailOutboxMixin, TaskParticipantMixin):
                     tags=tags.get(announcement_id, []),
                     cover_attachment=cover_attachments.get(announcement_id),
                     poll=polls.get(announcement_id, {}),
+                    visibility_prechecked=True,
                 )
-                if item is None:
-                    continue
-                if _normalize_text(item.get("status"), "published") != "published":
-                    continue
-                published_from = self._parse_iso_datetime(item.get("published_from"))
-                expires_at = self._parse_iso_datetime(item.get("expires_at"))
-                if not item.get("is_active"):
-                    continue
-                if published_from and published_from > now_utc:
-                    continue
-                if expires_at and expires_at <= now_utc:
-                    continue
-                haystack = " ".join([
-                    _normalize_text(item.get("title")).lower(),
-                    _normalize_text(item.get("preview")).lower(),
-                    _normalize_text(item.get("body")).lower(),
-                    _normalize_text(item.get("author_full_name")).lower(),
-                    _normalize_text(item.get("recipients_summary")).lower(),
-                ])
-                if query_terms and not all(term in haystack for term in query_terms):
-                    continue
-                if priority_value in {"low", "normal", "high"} and _normalize_text(item.get("priority")).lower() != priority_value:
-                    continue
-                if bool(unread_only) and not bool(item.get("is_unread")):
-                    continue
-                if bool(has_attachments) and self._as_int(item.get("attachments_count")) <= 0:
-                    continue
-                if category_filter and _normalize_text((item.get("category") or {}).get("id")) != category_filter:
-                    continue
-                if tag_filter and tag_filter not in {
-                    _normalize_text(value.get("slug")).lower() for value in item.get("tags", [])
-                } | {
-                    _normalize_text(value.get("name")).lower() for value in item.get("tags", [])
-                }:
-                    continue
-                if bool(bookmarked_only) and not bool(item.get("viewer_bookmarked")):
-                    continue
-                if bool(audience_targeted) and not self._announcement_geo_match(item, geo_viewer):
-                    continue
-                unread_total += 1 if bool(item.get("is_unread")) else 0
-                ack_pending_total += 1 if bool(item.get("is_ack_pending")) else 0
-                items.append(item)
+                if item is not None:
+                    items.append(item)
 
-        def _sort_key(item: dict[str, Any]) -> tuple[Any, ...]:
-            if normalized_sort_by == "priority":
-                rank = {"high": 3, "normal": 2, "low": 1}.get(_normalize_text(item.get("priority")).lower(), 0)
-                return (rank, _normalize_text(item.get("updated_at")), _normalize_text(item.get("id")))
-            if normalized_sort_by == "updated_at":
-                return (_normalize_text(item.get("updated_at")), _normalize_text(item.get("id")))
-            return (_normalize_text(item.get("published_at")), _normalize_text(item.get("id")))
-
-        items.sort(key=_sort_key, reverse=normalized_sort_dir == "desc")
-        items.sort(
-            key=lambda item: (
-                1 if bool(item.get("is_pinned_active")) else 0,
-                1 if _normalize_text(item.get("priority")).lower() == "high" and bool(item.get("is_unread")) else 0,
-            ),
-            reverse=True,
-        )
-        paged_items = items[safe_offset:safe_offset + safe_limit]
         return {
-            "items": paged_items,
-            "total": len(items),
+            "items": items,
+            "total": len(candidates),
             "unread_total": unread_total,
             "ack_pending_total": ack_pending_total,
             "limit": safe_limit,
@@ -6687,16 +6995,22 @@ class HubService(TaskEmailOutboxMixin, TaskParticipantMixin):
                 f"SELECT {self._ANN_SELECT_COLUMNS} FROM {self._ANN_TABLE} WHERE {where} ORDER BY updated_at DESC, id DESC LIMIT ? OFFSET ?",
                 tuple([*params, safe_limit, safe_offset]),
             ).fetchall()
-            reads = self._load_announcement_reads_for_user(conn, user_id=user_id)
-            attachment_counts = self._load_announcement_attachment_counts(conn)
-            attachments = self._load_announcement_attachments_by_announcement(conn)
-            covers = self._load_announcement_cover_attachments(conn)
+            page_ids = [
+                _normalize_text(row["id"])
+                for row in rows
+                if _normalize_text(row["id"])
+            ]
+            reads = self._load_announcement_reads_for_user(conn, user_id=user_id, announcement_ids=page_ids)
+            attachment_counts = self._load_announcement_attachment_counts(conn, announcement_ids=page_ids)
+            attachments = self._load_announcement_attachments_by_announcement(conn, announcement_ids=page_ids)
+            covers = self._load_announcement_cover_attachments(conn, announcement_ids=page_ids)
             reactions, comment_counts, viewer_reactions, bookmarks = self._load_announcement_social_state(
                 conn,
                 viewer_user_id=user_id,
+                announcement_ids=page_ids,
             )
-            categories, tags = self._load_announcement_taxonomy_state(conn)
-            polls = self._load_announcement_polls(conn, viewer_user_id=user_id)
+            categories, tags = self._load_announcement_taxonomy_state(conn, announcement_ids=page_ids)
+            polls = self._load_announcement_polls(conn, viewer_user_id=user_id, announcement_ids=page_ids)
             items = []
             for row in rows:
                 announcement_id = _normalize_text(row["id"])
@@ -8914,6 +9228,7 @@ class HubService(TaskEmailOutboxMixin, TaskParticipantMixin):
         scope: str = "my",
         role_scope: str = "both",
         status_filter: str = "",
+        status_filters: Optional[list[str]] = None,
         q: str = "",
         assignee_user_id: Optional[int] = None,
         controller_user_id: Optional[int] = None,
@@ -8944,6 +9259,17 @@ class HubService(TaskEmailOutboxMixin, TaskParticipantMixin):
         normalized_sort_by = _normalize_text(sort_by, "status").lower()
         normalized_sort_dir = "desc" if _normalize_text(sort_dir).lower() == "desc" else "asc"
         normalized_status = _normalize_text(status_filter).lower()
+        normalized_statuses = list(
+            dict.fromkeys(
+                normalized
+                for value in (status_filters or [])
+                if (normalized := _normalize_text(value).lower())
+            )
+        )
+        if normalized_status and normalized_status not in normalized_statuses:
+            normalized_statuses.append(normalized_status)
+        if len(normalized_statuses) == 1:
+            normalized_status = normalized_statuses[0]
         normalized_focus_mode = _normalize_text(focus_mode).lower()
         normalized_parent_task_id = _normalize_text(parent_task_id)
         cacheable_default = (
@@ -8952,6 +9278,7 @@ class HubService(TaskEmailOutboxMixin, TaskParticipantMixin):
             and not normalized_parent_task_id
             and not bool(top_level_only)
             and not normalized_status
+            and len(normalized_statuses) <= 1
             and not normalized_query
             and assignee_user_id is None
             and controller_user_id is None
@@ -9007,7 +9334,11 @@ class HubService(TaskEmailOutboxMixin, TaskParticipantMixin):
         if normalized_department_id:
             where_clauses.append("department_id = ?")
             params.append(normalized_department_id)
-        if normalized_status:
+        if len(normalized_statuses) > 1:
+            placeholders = ", ".join("?" for _ in normalized_statuses)
+            where_clauses.append(f"status IN ({placeholders})")
+            params.extend(normalized_statuses)
+        elif normalized_status:
             where_clauses.append("status = ?")
             params.append(normalized_status)
         if normalized_parent_task_id:
@@ -9155,6 +9486,7 @@ class HubService(TaskEmailOutboxMixin, TaskParticipantMixin):
             "filters": {
                 "role_scope": normalized_role_scope,
                 "status": normalized_status,
+                "statuses": normalized_statuses if len(normalized_statuses) > 1 else None,
                 "q": normalized_query,
                 "assignee_user_id": self._as_int(assignee_user_id) if assignee_user_id is not None else None,
                 "controller_user_id": self._as_int(controller_user_id) if controller_user_id is not None else None,

@@ -1,5 +1,7 @@
 using Hub.Desktop.Diagnostics;
 using Microsoft.Win32;
+using System.Globalization;
+using System.Security.Principal;
 
 namespace Hub.Desktop.Configuration;
 
@@ -36,6 +38,28 @@ public sealed class RegistryDesktopPolicyProvider
             ParseBoolean(diagnosticsValue),
             ParseBoolean(fallbackValue),
             ParseBoolean(screenCaptureProtectionValue));
+    }
+
+    internal bool AllowsAssistantDocumentExport(long verifiedHubUserId)
+    {
+        if (verifiedHubUserId <= 0)
+            return false;
+
+        try
+        {
+            using var identity = WindowsIdentity.GetCurrent();
+            if (identity.User is not { } sid)
+                return false;
+            // Provision only named personal Windows profiles. A machine-wide enable flag
+            // would also allow a shared or unmapped Windows profile to export.
+            return _registry.Read("AssistantDocumentOwner-" + sid.Value) is string owner
+                && owner == verifiedHubUserId.ToString(CultureInfo.InvariantCulture);
+        }
+        catch (Exception exception)
+        {
+            DesktopLog.Warning($"Assistant document export policy unavailable; error_type={exception.GetType().Name}");
+            return false;
+        }
     }
 
     private int? ReadDword(string valueName)

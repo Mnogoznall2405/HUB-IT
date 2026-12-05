@@ -58,6 +58,7 @@ from backend.database.equipment_search_reads import (
     QUERY_SEARCH_UNIVERSAL_BY_DIGIT,
     search_equipment_by_serial as _search_equipment_by_serial,
     search_equipment_universal as _search_equipment_universal,
+    search_equipment_universal_terms as _search_equipment_universal_terms,
 )
 
 logger = logging.getLogger(__name__)
@@ -338,6 +339,25 @@ def search_equipment_universal(
         db_id=db_id,
         type_no=type_no,
         field=field,
+        branch_nos=branch_nos,
+        get_db_fn=get_db,
+    )
+
+
+def search_equipment_universal_terms(
+    search_terms: Sequence[str],
+    *,
+    limit_per_term: int = 250,
+    db_id: Optional[str] = None,
+    type_no: Optional[int] = None,
+    branch_nos: Optional[Sequence[int]] = None,
+) -> List[dict]:
+    """Rows-only batched universal expansion lookup; see equipment_search_reads."""
+    return _search_equipment_universal_terms(
+        search_terms,
+        limit_per_term=limit_per_term,
+        db_id=db_id,
+        type_no=type_no,
         branch_nos=branch_nos,
         get_db_fn=get_db,
     )

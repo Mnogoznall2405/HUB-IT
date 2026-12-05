@@ -1,0 +1,10 @@
+diff --git a/packages/app/src/runtime/persistence/storage.ts b/packages/app/src/runtime/persistence/storage.ts
+--- a/packages/app/src/runtime/persistence/storage.ts
++++ b/packages/app/src/runtime/persistence/storage.ts
+@@ -553,5 +553,5 @@ export function persisted<S extends Schema.Schema<any, any, never>, Aliases ex
+   const store = createStore<S["Type"]>(Schema.decodeUnknownSync(Schema.toType(initialized))(initial))
+-  const isDesktop = platform.platform === "desktop" && !!platform.storage
++  const isDesktop = !!platform.storage
+   const draft = config.draft ? platform.draftStore : undefined
+   const prefix = `${config.storage ?? "default"}:`
+   // Only read after the first await of an async load, when `persist` below exists.

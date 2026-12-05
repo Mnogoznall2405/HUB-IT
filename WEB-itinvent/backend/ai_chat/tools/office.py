@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import html
 import re
 from datetime import datetime, timedelta, timezone
 from typing import Any, Literal, Optional
@@ -26,6 +27,7 @@ from backend.ai_chat.tools.context import (
 )
 from backend.ai_chat.tools.registry import ai_tool_registry
 from backend.services.authorization_service import (
+    PERM_ANNOUNCEMENTS_MODERATE,
     PERM_MAIL_ACCESS,
     PERM_TASKS_CREATE,
     PERM_TASKS_READ,
@@ -97,6 +99,51 @@ def _cap_limit(value: int | None, *, default: int = DEFAULT_LIMIT, maximum: int 
     except Exception:
         raw = default
     return max(1, min(maximum, raw))
+
+
+def _html_to_plain_text(value: object) -> str:
+    text = str(value or "")
+    if not text:
+        return ""
+    text = re.sub(r"(?is)<!--.*?-->", " ", text)
+    text = re.sub(r"(?is)<(script|style|meta|link|title)[^>]*>.*?</\1>", " ", text)
+    text = re.sub(r"(?i)<\s*(br|/p|/div|/tr|/li)\b[^>]*>", "\n", text)
+    text = re.sub(r"<[^>]+>", " ", text)
+    text = html.unescape(text)
+    return re.sub(r"[ \t\r\f\v]+", " ", text).strip()
+
+
+def _strip_compose_quote_html(value: Any) -> Any:
+    """Remove nested raw HTML quote templates from AI-facing mail projections."""
+    if isinstance(value, dict):
+        return {
+            key: _strip_compose_quote_html(item)
+            for key, item in value.items()
+            if key != "quote_html"
+        }
+    if isinstance(value, list):
+        return [_strip_compose_quote_html(item) for item in value]
+    return value
+
+
+def _mail_message_for_ai(message: dict[str, Any]) -> dict[str, Any]:
+    """Project a mail detail for LLM use without duplicating raw HTML.
+
+    Raw HTML can contain hidden text/CSS instructions and often duplicates the
+    plain body. Keep a truthful size marker, but give the model one canonical
+    text representation plus the metadata it needs for citations/replies.
+    Compose quote templates are UI composer conveniences and are stripped
+    recursively: otherwise the same unsanitized HTML would bypass body_html
+    removal through compose_context.reply/reply_all/forward.
+    """
+    payload = _strip_compose_quote_html(dict(message or {}))
+    body_html = str(payload.pop("body_html", "") or "")
+    if body_html:
+        payload["body_html_present"] = True
+        payload["body_html_bytes"] = len(body_html.encode("utf-8", errors="ignore"))
+        if not _normalize_text(payload.get("body_text")):
+            payload["body_text"] = _html_to_plain_text(body_html)
+    return payload
 
 
 def _mail_message_preview(item: dict[str, Any]) -> dict[str, Any]:
@@ -186,6 +233,7 @@ class MailSearchArgs(BaseModel):
     subject_filter: str = Field(default="", max_length=255)
     body_filter: str = Field(default="", max_length=255)
     limit: int = Field(default=20, ge=1, le=50)
+    offset: int = Field(default=0, ge=0, le=1000)
 
     @field_validator("*", mode="before")
     @classmethod
@@ -228,6 +276,7 @@ class TasksSearchArgs(BaseModel):
     sort_by: Literal["status", "updated_at", "due_at"] = "status"
     sort_dir: Literal["asc", "desc"] = "asc"
     limit: int = Field(default=20, ge=1, le=50)
+    offset: int = Field(default=0, ge=0, le=200)
 
     @field_validator("q", "status", "assignee_query", mode="before")
     @classmethod
@@ -396,6 +445,7 @@ class MailSearchTool(AiTool):
             folder=args.folder,
             folder_scope=args.folder_scope,
             limit=_cap_limit(args.limit),
+            offset=int(args.offset or 0),
             q=args.q,
             unread_only=bool(args.unread_only),
             has_attachments=bool(args.has_attachments),
@@ -418,7 +468,10 @@ class MailSearchTool(AiTool):
                 "returned_count": len(items),
                 "total": total,
                 "limit": int(payload.get("limit") or args.limit),
-                "truncated": total > len(items),
+                "offset": int(payload.get("offset") if payload.get("offset") is not None else args.offset),
+                "has_more": bool(payload.get("has_more")) or payload.get("next_offset") is not None,
+                "next_offset": payload.get("next_offset"),
+                "truncated": bool(payload.get("has_more")) or payload.get("next_offset") is not None or total > int(args.offset or 0) + len(items),
                 "filters": payload.get("filters") or {},
             },
         )
@@ -438,7 +491,7 @@ class MailGetMessageTool(AiTool):
             mailbox_id=args.mailbox_id,
             message_id=args.message_id,
         )
-        return AiToolResult(tool_id=self.tool_id, ok=True, database_id=None, data=message)
+        return AiToolResult(tool_id=self.tool_id, ok=True, database_id=None, data=_mail_message_for_ai(message))
 
 
 class ContactsResolveTool(AiTool):
@@ -451,12 +504,13 @@ class ContactsResolveTool(AiTool):
     def execute(self, *, context: AiToolExecutionContext, args: ContactsResolveArgs) -> AiToolResult:
         _require_permission(context, PERM_MAIL_ACCESS)
         rows = mail_service.search_contacts(int(context.user_id), args.q, mailbox_id=args.mailbox_id)
+        total_rows = len(rows)
         rows = rows[: _cap_limit(args.limit, default=10, maximum=25)]
         return AiToolResult(
             tool_id=self.tool_id,
             ok=True,
             database_id=None,
-            data={"items": rows, "count": len(rows), "returned_count": len(rows), "limit": args.limit, "truncated": False},
+            data={"items": rows, "count": len(rows), "returned_count": len(rows), "total": total_rows, "limit": args.limit, "truncated": total_rows > len(rows)},
             sources=[{"system": source} for source in sorted({row.get("source") or "exchange_contacts" for row in rows})],
         )
 
@@ -501,45 +555,51 @@ class TasksSearchTool(AiTool):
             assignee_user_id = _to_int(assignee.get("id"))
         # ACL parity with GET /tasks (hub.py): scope=all requires
         # tasks.manage_all (or admin), not the broader review permission.
-        allow_all = bool(_has_permission(context, PERM_TASKS_MANAGE_ALL) or _is_admin(context))
+        allow_all = bool(_has_permission(context, PERM_TASKS_MANAGE_ALL))
         # Parity with GET /tasks: "all" without manage rights returns 403.
         # For the AI a silent downgrade would read as "these are ALL tasks" —
         # keep the useful degraded result but surface it as partial explicitly.
         scope_downgraded = args.scope == "all" and not allow_all
         limit = _cap_limit(args.limit)
+        offset = int(args.offset or 0)
+        status_filters = _task_status_filters(args.status)
+        merged_statuses = len(status_filters) > 1
+        # «Open» spans several statuses. Keep the historical nearest-due-first
+        # ordering, but execute it as one SQL status IN (...) query instead of
+        # three paginated queries plus a Python merge/re-pagination pass.
         payloads = [
             hub_service.list_tasks(
                 user_id=int(context.user_id),
                 scope=args.scope,
                 role_scope=args.role_scope,
-                status_filter=status,
+                status_filter="" if merged_statuses else status_filters[0],
+                status_filters=status_filters if merged_statuses else None,
                 q=args.q,
                 assignee_user_id=assignee_user_id,
                 has_attachments=bool(args.has_attachments),
                 due_state=args.due_state,
-                sort_by=args.sort_by,
-                sort_dir=args.sort_dir,
+                sort_by="due_at" if merged_statuses else args.sort_by,
+                sort_dir="asc" if merged_statuses else args.sort_dir,
                 limit=limit,
-                offset=0,
+                offset=offset,
                 allow_all_scope=allow_all,
             )
-            for status in _task_status_filters(args.status)
         ]
         payload = payloads[0]
-        raw_items = [item for part in payloads for item in list(part.get("items") or [])]
-        if len(payloads) > 1:
-            # «Open» spans several statuses: merge, nearest due date first, undated last.
-            raw_items.sort(key=lambda item: (not item.get("due_at"), str(item.get("due_at") or "")))
-            raw_items = raw_items[:limit]
+        raw_items = list(payload.get("items") or [])
         items = [_task_preview(item) for item in raw_items]
         total = sum(int(part.get("total") or len(part.get("items") or [])) for part in payloads)
+        next_offset = offset + len(items) if total > offset + len(items) else None
         data: dict[str, Any] = {
             "items": items,
             "count": len(items),
             "returned_count": len(items),
             "total": total,
-            "limit": int(payload.get("limit") or args.limit),
-            "truncated": total > len(items),
+            "limit": limit,
+            "offset": offset,
+            "has_more": next_offset is not None,
+            "next_offset": next_offset,
+            "truncated": next_offset is not None,
             "filters": payload.get("filters") or {},
         }
         if scope_downgraded:
@@ -564,12 +624,12 @@ class TasksGetTool(AiTool):
 
     def execute(self, *, context: AiToolExecutionContext, args: TasksGetArgs) -> AiToolResult:
         _require_permission(context, PERM_TASKS_READ)
-        is_admin = _is_admin(context)
-        task = hub_service.get_task(args.task_id, user_id=int(context.user_id), is_admin=is_admin)
+        can_manage_all = _has_permission(context, PERM_TASKS_MANAGE_ALL)
+        task = hub_service.get_task(args.task_id, user_id=int(context.user_id), is_admin=can_manage_all)
         if not task:
             return AiToolResult(tool_id=self.tool_id, ok=False, error="Task not found")
-        comments = hub_service.list_task_comments(args.task_id, user_id=int(context.user_id), is_admin=is_admin)
-        status_log = hub_service.list_task_status_log(args.task_id, user_id=int(context.user_id), is_admin=is_admin)
+        comments = hub_service.list_task_comments(args.task_id, user_id=int(context.user_id), is_admin=can_manage_all)
+        status_log = hub_service.list_task_status_log(args.task_id, user_id=int(context.user_id), is_admin=can_manage_all)
         return AiToolResult(
             tool_id=self.tool_id,
             ok=True,
@@ -580,7 +640,8 @@ class TasksGetTool(AiTool):
 
 class WorkdaySummaryTool(AiTool):
     tool_id = OFFICE_TOOL_WORKDAY_SUMMARY
-    # A1: iterates mailboxes sequentially — allow the widest EWS bound.
+    # Mail mailbox fan-out has its own bounded service deadline; the outer
+    # bound remains for the non-mail task reads chained by this summary.
     timeout_sec = 300.0
     description = "Build a short workday summary from unread mail, urgent/overdue tasks and recent office notifications."
     input_model = WorkdaySummaryArgs
@@ -590,7 +651,11 @@ class WorkdaySummaryTool(AiTool):
         mail_summary: dict[str, Any] = {"enabled": _has_permission(context, PERM_MAIL_ACCESS)}
         if mail_summary["enabled"]:
             try:
-                feed = mail_service.list_notification_feed(user_id=int(context.user_id), limit=_cap_limit(args.mail_limit, default=10, maximum=25))
+                feed = mail_service.list_notification_feed(
+                    user_id=int(context.user_id),
+                    limit=_cap_limit(args.mail_limit, default=10, maximum=25),
+                    deadline_monotonic=context.deadline_monotonic,
+                )
                 mail_summary.update(feed)
             except Exception as exc:
                 mail_summary.update({"error": _normalize_text(exc), "items": [], "total_unread": 0})
@@ -871,7 +936,7 @@ class AnnouncementsGetTool(AiTool):
             item = hub_service.get_announcement(
                 args.announcement_id,
                 user_id=int(context.user_id),
-                is_admin=_is_admin(context),
+                is_admin=_has_permission(context, PERM_ANNOUNCEMENTS_MODERATE),
             )
         except PermissionError as exc:
             return AiToolResult(tool_id=self.tool_id, ok=False, data=None, error=str(exc))

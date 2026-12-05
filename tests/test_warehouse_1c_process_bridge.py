@@ -413,3 +413,13 @@ def test_warehouse_dispatcher_routes_balances_by_warehouses(monkeypatch):
 
     assert payload == {"status": "ok", "items": []}
     assert calls == [{"warehouse_refs": ["wh-1", "wh-2"], "limit": 750}]
+
+def test_ai_warehouse_run_coroutine_uses_current_tool_thread_outside_event_loop():
+    from backend.ai_chat.tools.warehouse import run_coroutine
+
+    caller_thread = threading.get_ident()
+
+    async def sample():
+        return threading.get_ident()
+
+    assert run_coroutine(sample()) == caller_thread

@@ -67,6 +67,9 @@ describe('SETTINGS_PERMISSION_GROUPS', () => {
 
     expect(flattened).toEqual(expect.arrayContaining([
       expect.objectContaining({ value: 'chat.ai.use', label: 'Chat: AI access' }),
+      expect.objectContaining({ value: 'chat.ai.sandbox', label: 'AI: HUB Assistant' }),
+      expect.objectContaining({ value: 'chat.ai.websearch', label: 'AI: веб-поиск ассистента' }),
+      expect.objectContaining({ value: 'chat.ai.webfetch', label: 'AI: чтение веб-страниц ассистентом' }),
       expect.objectContaining({ value: 'settings.ai.manage', label: 'Settings: AI bots manage' }),
     ]));
   });
