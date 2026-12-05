@@ -162,6 +162,11 @@ def _software_projection(payload: dict[str, Any]) -> tuple[list[dict[str, Any]],
     return rows, collected_at_json, len(raw_items)
 
 
+def _chunks(values: list[str], size: int = 500):
+    for start in range(0, len(values), size):
+        yield values[start:start + size]
+
+
 def _software_fingerprint(rows: list[dict[str, Any]]) -> str:
     canonical = sorted(
         (
@@ -391,11 +396,16 @@ class AppInventoryStore:
             "updated_at",
         )
         with app_session(self._database_url) as session:
-            rows = session.execute(
-                select(*host_columns)
-                .where(AppInventoryHost.mac_address.in_(normalized_keys), AppInventoryHost.hidden_at.is_(None))
-                .order_by(AppInventoryHost.mac_address.asc())
-            ).all()
+            rows = []
+            for key_chunk in _chunks(normalized_keys):
+                rows.extend(
+                    session.execute(
+                        select(*host_columns)
+                        .where(AppInventoryHost.mac_address.in_(key_chunk), AppInventoryHost.hidden_at.is_(None))
+                        .order_by(AppInventoryHost.mac_address.asc())
+                    ).all()
+                )
+            rows.sort(key=lambda row: str(row[0] or ""))
             hosts: dict[str, dict[str, Any]] = {}
             fallback_keys: list[str] = []
             indexed_keys: list[str] = []
@@ -429,20 +439,28 @@ class AppInventoryStore:
 
             items: list[dict[str, Any]] = []
             if needle_key is not None and indexed_keys:
-                stmt = select(AppInventorySoftwareItem).where(AppInventorySoftwareItem.mac_address.in_(indexed_keys))
-                if exact:
-                    stmt = stmt.where(
-                        AppInventorySoftwareItem.display_name_hash == hashlib.sha256(needle_key.encode("utf-8")).hexdigest(),
-                        AppInventorySoftwareItem.display_name_key == needle_key,
-                    )
-                else:
-                    stmt = stmt.where(
-                        AppInventorySoftwareItem.display_name_key.like(
-                            _escape_like_contains(needle_key),
-                            escape="\\",
+                item_rows = []
+                for key_chunk in _chunks(indexed_keys):
+                    stmt = select(AppInventorySoftwareItem).where(AppInventorySoftwareItem.mac_address.in_(key_chunk))
+                    if exact:
+                        stmt = stmt.where(
+                            AppInventorySoftwareItem.display_name_hash == hashlib.sha256(needle_key.encode("utf-8")).hexdigest(),
+                            AppInventorySoftwareItem.display_name_key == needle_key,
                         )
+                    else:
+                        stmt = stmt.where(
+                            AppInventorySoftwareItem.display_name_key.like(
+                                _escape_like_contains(needle_key),
+                                escape="\\",
+                            )
+                        )
+                    item_rows.extend(
+                        session.scalars(
+                            stmt.order_by(AppInventorySoftwareItem.mac_address.asc(), AppInventorySoftwareItem.id.asc())
+                        ).all()
                     )
-                for row in session.scalars(stmt.order_by(AppInventorySoftwareItem.mac_address.asc(), AppInventorySoftwareItem.id.asc())):
+                item_rows.sort(key=lambda row: (str(row.mac_address or ""), int(row.id or 0)))
+                for row in item_rows:
                     host = hosts.get(_normalize_mac(row.mac_address)) or {}
                     items.append(
                         {
@@ -458,12 +476,16 @@ class AppInventoryStore:
                     )
 
             if fallback_keys:
-                fallback_rows = session.execute(
-                    select(*_HOST_PAYLOAD_COLUMNS).where(
-                        AppInventoryHost.mac_address.in_(fallback_keys),
-                        AppInventoryHost.hidden_at.is_(None),
+                fallback_rows = []
+                for key_chunk in _chunks(fallback_keys):
+                    fallback_rows.extend(
+                        session.execute(
+                            select(*_HOST_PAYLOAD_COLUMNS).where(
+                                AppInventoryHost.mac_address.in_(key_chunk),
+                                AppInventoryHost.hidden_at.is_(None),
+                            )
+                        ).all()
                     )
-                ).all()
                 for row in fallback_rows:
                     payload = self._payload_from_values(**dict(zip(_HOST_PAYLOAD_KEYS, row)))
                     mac_value = _normalize_mac(payload.get("mac_address"))
