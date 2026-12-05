@@ -174,4 +174,3 @@ def test_idle_ping_is_bounded_even_without_ai_timeout(monkeypatch):
 
     assert conn.execute_timeouts == [5]
     assert conn.timeout == 0  # caller-visible driver timeout is restored
-

@@ -164,3 +164,9 @@ Regression evidence after the contract/fallout correction: full `tests/test_assi
 Assistant grant authentication now bypasses the ordinary short positive portal-session cache. This is deliberate: grants are portable bearer credentials, and their rate-limited endpoints are inexpensive enough that a fresh session lookup is preferable to a cross-worker revocation window of up to eight seconds. Ordinary portal session caching is unchanged. Boundary coverage proves grant use passes `use_cache=False`; revoked-session regression remains green.
 
 GitHub PR Gate for `7b07e6c06` completed success before this session-cache follow-up. ACT remains disabled; no merge/deploy/restart.
+
+## Bounded validation and remaining admission/computers boundaries after `d68ae849d`
+
+pyodbc pooled idle validation is now bounded even outside AI-scoped queries. Validation uses a five-second driver timeout, restores the caller-visible timeout before handout, and still fails closed when the driver refuses timeout enforcement. `tests/test_db_pool_and_engine_cache.py + tests/test_ai_run_stability.py` — **75 passed**.
+
+Still open: the full Computers lightweight page-keys fast path is not implemented because it requires a careful visibility/merge parity matrix; rate-limit admission ordering is not changed because naive reordering can weaken cancellation races. Production-like PostgreSQL/SQL Server rehearsal and real OpenCode negative tests remain external environment blockers. ACT remains disabled; no merge/deploy/restart.
