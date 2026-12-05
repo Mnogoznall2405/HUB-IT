@@ -839,7 +839,7 @@ def test_notification_feed_fans_out_mailboxes_bounded_and_copies_auth_context(mo
             unread_only=True,
         )
     finally:
-        pop_request_session_id(token)
+        pop_request_session_id(session_marker)
 
     assert len(payload["items"]) == 4
     assert payload["total_unread"] == 4
