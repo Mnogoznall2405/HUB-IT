@@ -230,6 +230,7 @@ def _grant(runtime) -> str:
     # Tests share one synthetic user across many independent cases, so reset only
     # that user's counter as fixture isolation; rate-limit tests use unique ids.
     auth_runtime_store_service.delete("rate_limit", f"assistant_grant:{int(runtime.raw_user['id'])}")
+    auth_runtime_store_service.delete("rate_limit", f"assistant_mcp_tool:{int(runtime.raw_user['id'])}")
     response = runtime.client.post(
         "/api/v1/assistant/grant",
         json={"binding_id": "mcp-test-binding"},
@@ -2104,6 +2105,102 @@ def test_timeout_slot_stays_owned_until_abandoned_future_completes(mcp_runtime, 
     assert completion_callbacks and completion_callbacks[0] is not None
     completion_callbacks[0]()
     assert assistant_mcp._MCP_USER_ACTIVE_CALLS.get(int(mcp_runtime.raw_user["id"])) is None
+
+
+def test_real_mcp_queue_exhaustion_is_truthful_and_recovers(mcp_runtime, monkeypatch, request) -> None:
+    """Real endpoint boundary for executor saturation and post-recovery cleanup."""
+    from backend.ai_chat.tools.registry import _reset_tool_executor_state_for_tests
+
+    previous_workers = os.environ.get("AI_TOOL_EXECUTOR_WORKERS")
+    previous_pending = os.environ.get("AI_TOOL_EXECUTOR_MAX_PENDING")
+
+    def restore_executor_state() -> None:
+        if previous_workers is None:
+            os.environ.pop("AI_TOOL_EXECUTOR_WORKERS", None)
+        else:
+            os.environ["AI_TOOL_EXECUTOR_WORKERS"] = previous_workers
+        if previous_pending is None:
+            os.environ.pop("AI_TOOL_EXECUTOR_MAX_PENDING", None)
+        else:
+            os.environ["AI_TOOL_EXECUTOR_MAX_PENDING"] = previous_pending
+        _reset_tool_executor_state_for_tests()
+
+    request.addfinalizer(restore_executor_state)
+    monkeypatch.setenv("AI_TOOL_EXECUTOR_WORKERS", "1")
+    monkeypatch.setenv("AI_TOOL_EXECUTOR_MAX_PENDING", "0")
+    _reset_tool_executor_state_for_tests()
+    grant = _grant(mcp_runtime)
+    tool = ai_tool_registry.get("office.tasks.search")
+    assert tool is not None
+    original_execute = tool.execute
+    gate = threading.Event()
+    entered = threading.Event()
+    started_count = 0
+    started_lock = threading.Lock()
+
+    def blocking_execute(*, context, args):
+        nonlocal started_count
+        with started_lock:
+            started_count += 1
+        entered.set()
+        gate.wait(8.0)
+        return original_execute(context=context, args=args)
+
+    monkeypatch.setattr(tool, "execute", blocking_execute)
+    holder = {}
+
+    def first_call() -> None:
+        holder["response"] = _call(
+            mcp_runtime,
+            grant,
+            _jsonrpc(
+                "tools/call",
+                {"name": "hub_office_tasks_search", "arguments": {"limit": 1}},
+                msg_id="queue-exhaustion-first",
+            ),
+        )
+
+    thread = threading.Thread(target=first_call, daemon=True)
+    try:
+        thread.start()
+        assert entered.wait(3), "first MCP call did not occupy the single executor worker"
+        rejected = _call(
+            mcp_runtime,
+            grant,
+            _jsonrpc(
+                "tools/call",
+                {"name": "hub_office_tasks_search", "arguments": {"limit": 1}},
+                msg_id="queue-exhaustion-rejected",
+            ),
+        )
+        assert rejected.status_code == 200
+        payload = _tool_payload(rejected.json()["result"])
+        assert payload["data"]["diagnostic"]["error_code"] in {"tool_capacity_exceeded", "tool_queue_timeout"}
+        assert started_count == 1, "rejected MCP call must not start tool execution"
+    finally:
+        gate.set()
+        thread.join(5)
+
+    assert not thread.is_alive()
+    assert holder["response"].status_code == 200
+    deadline = time.time() + 5.0
+    while assistant_mcp._MCP_USER_ACTIVE_CALLS.get(int(mcp_runtime.raw_user["id"])) is not None and time.time() < deadline:
+        time.sleep(0.02)
+    assert assistant_mcp._MCP_USER_ACTIVE_CALLS.get(int(mcp_runtime.raw_user["id"])) is None
+
+    monkeypatch.setattr(tool, "execute", original_execute)
+    recovered = _call(
+        mcp_runtime,
+        grant,
+        _jsonrpc(
+            "tools/call",
+            {"name": "hub_office_tasks_search", "arguments": {"limit": 1}},
+            msg_id="queue-exhaustion-recovered",
+        ),
+    )
+    assert recovered.status_code == 200
+    assert "result" in recovered.json()
+    assert "tool_capacity_exceeded" not in recovered.text
 
 
 def test_real_mcp_timeout_slots_release_after_abandoned_workers_finish(mcp_runtime, monkeypatch) -> None:
