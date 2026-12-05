@@ -38,11 +38,13 @@ QA backend port 18081, Vite preview port 15181, both loopback-only.
    `python e2e/stack/local_backend.py` with env `E2E_BACKEND_PORT=18081`,
    `E2E_FRONTEND_PORT=15181`, `E2E_STATE_NAME=.state-assistant-final-f76b25c1`.
    State is reseeded on every start (throwaway SQLite, synthetic users).
-2. Enable assistant web tools: sign in as `e2e_admin` and set
-   `assistant_web` = `{enabled: true, webfetch_enabled: true}` through the
-   settings surface (app settings service, `/api/v1/settings`). Verify
-   `search_configured: true` in the assistant web profile once the Exa key
-   is present.
+2. Enable assistant web tools (verified mechanism, 2026-12-05): sign in as
+   `e2e_admin` / `e2e-local-admin-pass` (synthetic), then
+   `PATCH /api/v1/settings/app` with body
+   `{"assistant_web":{"enabled":true,"webfetch_enabled":true}}`; GET confirms
+   `provider: exa`. Apply AFTER the backend restart - reseeding wipes state.
+   Once the Exa key is present, the assistant web profile reports
+   `search_configured: true`.
 3. Launch the unified HUB Desktop against the stand - reuse the proven
    PerfBench harness recipe (isolated instance id, loopback CDP,
    `HUB_DESKTOP_BASE_URL=http://127.0.0.1:15181/`,
