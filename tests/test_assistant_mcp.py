@@ -1234,14 +1234,33 @@ def test_cancel_notification_reaches_cooperative_tool_context(mcp_runtime, monke
     assert payload["data"]["diagnostic"]["error_code"] == "tool_cancelled"
 
 
-def test_independent_grants_may_reuse_same_jsonrpc_id_concurrently(mcp_runtime) -> None:
+def test_independent_grants_may_reuse_same_jsonrpc_id_concurrently(mcp_runtime, monkeypatch) -> None:
+    """Distinct grant identities may overlap even with the same client-local id."""
     grants = [_grant(mcp_runtime), _grant(mcp_runtime)]
+    tool = ai_tool_registry.get("office.tasks.search")
+    assert tool is not None
+    original_execute = tool.execute
+    entered_threads = []
+    entered_lock = threading.Lock()
+    overlap_observed = threading.Event()
     responses = []
     message = _jsonrpc(
         "tools/call",
         {"name": "hub_office_tasks_search", "arguments": {"limit": 1}},
         msg_id="same-client-local-id",
     )
+
+    def gated_execute(*, context, args):
+        with entered_lock:
+            entered_threads.append(threading.get_ident())
+            if len(entered_threads) >= 2:
+                overlap_observed.set()
+        # If the server incorrectly serializes distinct independent clients,
+        # this bounded wait expires and the overlap assertion below fails.
+        overlap_observed.wait(3.0)
+        return original_execute(context=context, args=args)
+
+    monkeypatch.setattr(tool, "execute", gated_execute)
 
     def worker(grant: str) -> None:
         responses.append(_call(mcp_runtime, grant, message))
@@ -1255,6 +1274,48 @@ def test_independent_grants_may_reuse_same_jsonrpc_id_concurrently(mcp_runtime) 
     assert len(responses) == 2
     assert all(response.status_code == 200 for response in responses)
     assert all("result" in response.json() for response in responses)
+    assert overlap_observed.is_set(), "distinct grants did not execute concurrently"
+    assert len(set(entered_threads)) == 2
+
+
+def test_same_grant_is_one_logical_client_for_concurrent_request_id(mcp_runtime, monkeypatch) -> None:
+    """A copied grant is not independent client identity for cancellation/routing."""
+    grant = _grant(mcp_runtime)
+    tool = ai_tool_registry.get("office.tasks.search")
+    assert tool is not None
+    original_execute = tool.execute
+    first_entered = threading.Event()
+    release_first = threading.Event()
+
+    def blocking_execute(*, context, args):
+        first_entered.set()
+        release_first.wait(5.0)
+        return original_execute(context=context, args=args)
+
+    monkeypatch.setattr(tool, "execute", blocking_execute)
+    message = _jsonrpc(
+        "tools/call",
+        {"name": "hub_office_tasks_search", "arguments": {"limit": 1}},
+        msg_id="cloned-client-id",
+    )
+    first_holder = {}
+
+    def first_call() -> None:
+        first_holder["response"] = _call(mcp_runtime, grant, message)
+
+    thread = threading.Thread(target=first_call, daemon=True)
+    try:
+        thread.start()
+        assert first_entered.wait(3), "first same-grant call did not start"
+        second = _call(mcp_runtime, grant, message)
+        assert second.status_code == 200
+        assert "error" in second.json()
+        assert "Duplicate concurrent JSON-RPC request id" in second.json()["error"]["message"]
+    finally:
+        release_first.set()
+        thread.join(5)
+    assert first_holder["response"].status_code == 200
+    assert "result" in first_holder["response"].json()
 
 
 def test_jsonrpc_id_may_be_reused_after_completion_and_late_cancel_is_ignored(mcp_runtime) -> None:
