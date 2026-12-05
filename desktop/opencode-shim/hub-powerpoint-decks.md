@@ -21,4 +21,6 @@ After `inspect_document`, edit an existing title/bullet through the inspected pa
 [{"op":"changeText","target":{"paraId":"slide256/shape2","expect":"Старый bullet"},"with":"Новый bullet","mode":"Direct"}]
 ```
 
+For a text-only edit, do not add, remove, duplicate, move, or recreate slides. Never use the nonexistent `deleteSlide` operation; slide removal is `removeSlide` and is appropriate only when the user explicitly asks to remove a slide.
+
 PowerPoint has no tracked-change mode in this integration. SmartArt and some animation, note, style, chart, and third-party object operations are limited; do not promise them. Preserve templates and unrelated package parts, write a new artifact below `output/`, and validate it before reporting completion.

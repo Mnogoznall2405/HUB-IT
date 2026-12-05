@@ -1,3 +1,4 @@
+using System.IO.Compression;
 using System.Reflection;
 using System.Text.Json;
 using Hub.AgentTools.Documents;
@@ -22,7 +23,10 @@ public sealed class OfficeDocumentToolsTests
         Assert.True(result.Artifact is not null, result.Report.ToString());
         Assert.True(result.Artifact!.Valid, string.Join(";", result.Artifact.Errors.Select(e => e.Description)));
         Assert.Equal("pptx", result.Artifact.Format);
-        Assert.True(File.Exists(Path.Combine(fixture.RootPath, "output", "report.pptx")));
+        var artifactPath = Path.Combine(fixture.RootPath, "output", "report.pptx");
+        Assert.True(File.Exists(artifactPath));
+        using var archive = ZipFile.OpenRead(artifactPath);
+        Assert.Single(archive.Entries, entry => System.Text.RegularExpressions.Regex.IsMatch(entry.FullName, @"^ppt/slides/slide\d+\.xml$"));
     }
 
     [Fact]

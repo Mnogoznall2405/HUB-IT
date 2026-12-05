@@ -1,6 +1,9 @@
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using DocumentFormat.OpenXml.Packaging;
 using Hub.AgentTools.Workspace;
+using A = DocumentFormat.OpenXml.Drawing;
+using P = DocumentFormat.OpenXml.Presentation;
 using Microsoft.Extensions.DependencyInjection;
 using OfficeAgent.Abstractions;
 using OfficeAgent.AgentFramework;
@@ -157,7 +160,10 @@ public sealed partial class DocumentToolService
                 Convert.ToBase64String(template.Bytes), planJson, preview: false, cancellationToken);
         }
 
-        return await MaterializeOfficeEditAsync(response, outputPath, preview: false, cancellationToken);
+        var transformOutput = string.IsNullOrWhiteSpace(templatePath) && requiredExtension.Equals(".pptx", StringComparison.OrdinalIgnoreCase)
+            ? bytes => RemoveUnusedInitialPowerPointSlide(bytes, planJson)
+            : (Func<byte[], byte[]>?)null;
+        return await MaterializeOfficeEditAsync(response, outputPath, preview: false, cancellationToken, transformOutput);
     }
 
     public Task<TemplateInspectResult> InspectTemplateAsync(string path, CancellationToken cancellationToken = default)
@@ -372,7 +378,8 @@ public sealed partial class DocumentToolService
         string response,
         string outputPath,
         bool preview,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        Func<byte[], byte[]>? transformOutput = null)
     {
         using var json = JsonDocument.Parse(response);
         var committed = json.RootElement.TryGetProperty("committed", out var committedElement) && committedElement.GetBoolean();
@@ -390,6 +397,11 @@ public sealed partial class DocumentToolService
         }
 
         var bytes = Convert.FromBase64String(contentBase64);
+        if (transformOutput is not null)
+        {
+            bytes = transformOutput(bytes);
+        }
+
         EnsureOfficeOutputWithinTransferEnvelope(bytes);
         var allowed = OfficeOutputExtensionsFor(outputPath);
         var output = await _workspace.WriteNewFileAsync(outputPath, allowed, bytes, cancellationToken);
@@ -408,6 +420,62 @@ public sealed partial class DocumentToolService
                 validation.Warnings,
                 CreateDownloadMetadata(validation.Path, validation.SizeBytes)),
             sanitizedReport);
+    }
+
+    private static byte[] RemoveUnusedInitialPowerPointSlide(byte[] bytes, string planJson)
+    {
+        if (!PlanContainsInsertSlide(planJson)) return bytes;
+
+        using var memory = new MemoryStream();
+        memory.Write(bytes, 0, bytes.Length);
+        memory.Position = 0;
+        using (var document = PresentationDocument.Open(memory, isEditable: true, openSettings: CreateOpenXmlOpenSettings()))
+        {
+            var presentationPart = document.PresentationPart;
+            var slideIds = presentationPart?.Presentation?.SlideIdList?.Elements<P.SlideId>().ToArray();
+            if (presentationPart is null || slideIds is null || slideIds.Length < 2) return bytes;
+
+            var first = slideIds[0];
+            var relationshipId = first.RelationshipId?.Value;
+            if (string.IsNullOrEmpty(relationshipId) || presentationPart.GetPartById(relationshipId) is not SlidePart slidePart) return bytes;
+            if (!IsUnusedInitialPowerPointSlide(slidePart)) return bytes;
+
+            presentationPart.DeletePart(slidePart);
+            first.Remove();
+            presentationPart.Presentation?.Save();
+        }
+
+        return memory.ToArray();
+    }
+
+    private static bool PlanContainsInsertSlide(string planJson)
+    {
+        using var json = JsonDocument.Parse(planJson);
+        var root = json.RootElement;
+        var operations = root.ValueKind == JsonValueKind.Array
+            ? root
+            : root.ValueKind == JsonValueKind.Object && root.TryGetProperty("operations", out var nested) ? nested : default;
+        if (operations.ValueKind != JsonValueKind.Array) return false;
+        foreach (var operation in operations.EnumerateArray())
+        {
+            if (operation.ValueKind == JsonValueKind.Object
+                && operation.TryGetProperty("op", out var op)
+                && string.Equals(op.GetString(), "insertSlide", StringComparison.OrdinalIgnoreCase)) return true;
+        }
+
+        return false;
+    }
+
+    private static bool IsUnusedInitialPowerPointSlide(SlidePart slidePart)
+    {
+        var slide = slidePart.Slide;
+        if (slide is null) return false;
+        if (slide.Descendants<A.Text>().Any(text => !string.IsNullOrWhiteSpace(text.Text))) return false;
+        if (slide.Descendants<P.Picture>().Any()
+            || slide.Descendants<P.GraphicFrame>().Any()
+            || slide.Descendants<P.ConnectionShape>().Any()
+            || slide.Descendants<P.GroupShape>().Any()) return false;
+        return slide.Descendants<P.Shape>().All(shape => shape.NonVisualShapeProperties?.ApplicationNonVisualDrawingProperties?.GetFirstChild<P.PlaceholderShape>() is not null);
     }
 
     private static JsonElement SanitizeOfficeAgentReport(JsonElement root)

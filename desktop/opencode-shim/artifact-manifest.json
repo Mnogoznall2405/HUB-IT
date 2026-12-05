@@ -86,8 +86,8 @@
     },
     {
       "path": "agent-tools/Hub.AgentTools.exe",
-      "sha256": "A935027B145DBEFB534DF73E7A2FE3684018C52E3D61E1E3C9232F4184A992E3",
-      "sizeBytes": 46248397
+      "sha256": "940050D91777EE8E4873075B3ED9BA6EC3FC32EF457265F3F6D823D72CB41802",
+      "sizeBytes": 46248801
     },
     {
       "path": "agent-tools/rg.exe",
@@ -131,8 +131,8 @@
     },
     {
       "path": "skills/hub-powerpoint-decks.md",
-      "sha256": "226437B3B6808BCB32AF7AC058A10F0AFC356B663BC2F4466CCE08D363716D0C",
-      "sizeBytes": 1634
+      "sha256": "4FC8CB12115C595647A1E802C7B56B1E81CA31D6EEE3B505E1228307FE1A6C94",
+      "sizeBytes": 1869
     },
     {
       "path": "skills/hub-template-filling.md",
