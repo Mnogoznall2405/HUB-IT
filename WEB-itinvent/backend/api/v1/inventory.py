@@ -2970,17 +2970,31 @@ def get_inventory_changes(
     if scope is None:
         response = _get_changes_summary()
     else:
-        visible = _collect_scoped_computer_records(
+        visible_records = _software_visibility_records(
             current_user=current_user,
             db_id_selected=it_object_branch_scope._objects_db_id(),
             scope="selected",
-            branch=None,
-            status_filter=None,
-            outlook_status=None,
-            q=None,
         )
-        allowed_macs = {_normalize_mac(item.get("mac_address")) for item in visible}
-        response = _build_inventory_changes_summary(int(time.time()), allowed_macs)
+        if visible_records is None:
+            visible = _collect_scoped_computer_records(
+                current_user=current_user,
+                db_id_selected=it_object_branch_scope._objects_db_id(),
+                scope="selected",
+                branch=None,
+                status_filter=None,
+                outlook_status=None,
+                q=None,
+            )
+            visible_records = {}
+            for item in visible:
+                host_key = (
+                    _normalize_text(item.get("host_key"))
+                    or _normalize_mac(item.get("mac_address"))
+                    or _normalize_text(item.get("hostname")).lower()
+                )
+                if host_key:
+                    visible_records[host_key] = item
+        response = _build_inventory_changes_summary(int(time.time()), allowed_host_keys=set(visible_records))
     return {**response, "latest_events": response["latest_events"][: int(limit)]}
 
 
@@ -3010,17 +3024,53 @@ def _get_changes_summary() -> Dict[str, Any]:
     return response
 
 
-def _build_inventory_changes_summary(now_ts: int, allowed_macs: Optional[set] = None) -> Dict[str, Any]:
+def _inventory_event_key_for_host_key(host_key: str) -> str:
+    """Convert an opaque inventory host key to the legacy event identity key."""
+    normalized = _normalize_text(host_key)
+    mac_candidate = _normalize_mac(normalized)
+    if mac_candidate and normalized == normalized.upper() and mac_candidate == normalized:
+        return f"mac:{mac_candidate}"
+    return f"host:{normalized.lower()}"
+
+
+def _build_inventory_changes_summary(
+    now_ts: int,
+    allowed_macs: Optional[set] = None,
+    *,
+    allowed_host_keys: Optional[set] = None,
+) -> Dict[str, Any]:
     """Сводка изменений за окно хранения; latest_events — максимальные 200 (лимит эндпоинта).
 
-    ``allowed_macs`` — только события этих хостов (IT-владелец видит лишь компьютеры своих филиалов).
+    Для app-db агрегаты читают только lightweight identity rows. Тяжёлые diff/
+    signature JSON декодируются лишь для bounded latest page, а scoped RBAC
+    filtering использует exact inventory host keys, включая hostname-only hosts.
     """
-    changes = _prune_old_changes(
-        _load_changes(since_ts=now_ts - HISTORY_RETENTION_DAYS * 24 * 60 * 60),
-        now_ts,
-    )
-    if allowed_macs is not None:
-        changes = [item for item in changes if _normalize_mac(item.get("mac_address")) in allowed_macs]
+    since_ts = now_ts - HISTORY_RETENTION_DAYS * 24 * 60 * 60
+    app_store = _get_inventory_app_store()
+    if app_store is not None:
+        changes = app_store.list_change_event_index_rows(since_ts=since_ts)
+    else:
+        changes = _load_changes(since_ts=since_ts)
+    changes = _prune_old_changes(changes, now_ts)
+
+    allowed_event_keys: Optional[set] = None
+    if allowed_host_keys is not None:
+        allowed_event_keys = {
+            _inventory_event_key_for_host_key(host_key)
+            for host_key in allowed_host_keys
+            if _normalize_text(host_key)
+        }
+    elif allowed_macs is not None:
+        # Backward-compatible internal caller shape: legacy callers passed only
+        # normalized MACs. New scoped callers pass exact host keys instead.
+        allowed_event_keys = {f"mac:{_normalize_mac(item)}" for item in allowed_macs if _normalize_mac(item)}
+
+    if allowed_event_keys is not None:
+        changes = [
+            item
+            for item in changes
+            if _event_host_key(_normalize_text(item.get("mac_address")), _normalize_text(item.get("hostname"))) in allowed_event_keys
+        ]
     sorted_changes = sorted(changes, key=lambda item: _to_int(item.get("detected_at"), 0), reverse=True)
 
     def _unique_hosts_since(seconds_back: int) -> int:
@@ -3049,6 +3099,15 @@ def _build_inventory_changes_summary(now_ts: int, allowed_macs: Optional[set] = 
         day_key = current_day.strftime("%Y-%m-%d")
         daily_rows.append({"date": day_key, "count": int(daily_map.get(day_key, 0))})
 
+    latest_lightweight = sorted_changes[:200]
+    if app_store is not None:
+        latest_ids = [str(item.get("event_id") or "") for item in latest_lightweight if str(item.get("event_id") or "")]
+        latest_events = app_store.list_change_events(event_ids=latest_ids)
+        order = {event_id: index for index, event_id in enumerate(latest_ids)}
+        latest_events.sort(key=lambda item: order.get(str(item.get("event_id") or ""), len(order)))
+    else:
+        latest_events = latest_lightweight
+
     return {
         "totals": {
             "changed_24h": _unique_hosts_since(24 * 60 * 60),
@@ -3056,7 +3115,7 @@ def _build_inventory_changes_summary(now_ts: int, allowed_macs: Optional[set] = 
             "changed_30d": _unique_hosts_since(30 * 24 * 60 * 60),
         },
         "daily": daily_rows,
-        "latest_events": sorted_changes[:200],
+        "latest_events": latest_events,
     }
 
 

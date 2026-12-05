@@ -1486,52 +1486,110 @@ class AppInventoryStore:
                 row.ip_primary = normalized_ip_primary
             return True
 
+    def list_change_event_index_rows(self, since_ts: int | None = None) -> list[dict[str, Any]]:
+        """Lightweight change-event identity rows for aggregate scans.
+
+        Aggregate callers need only event id/timestamp/host identity. Keeping the
+        large diff/signature JSON out of this query avoids decoding megabytes of
+        event payloads when only the bounded latest page is displayed.
+        """
+        with app_session(self._database_url) as session:
+            stmt = select(
+                AppInventoryChangeEvent.event_id,
+                AppInventoryChangeEvent.detected_at,
+                AppInventoryChangeEvent.mac_address,
+                AppInventoryChangeEvent.hostname,
+            )
+            if since_ts is not None:
+                stmt = stmt.where(AppInventoryChangeEvent.detected_at >= int(since_ts))
+            rows = session.execute(
+                stmt.order_by(
+                    AppInventoryChangeEvent.detected_at.desc(),
+                    AppInventoryChangeEvent.event_id.desc(),
+                )
+            ).all()
+        return [
+            {
+                "event_id": str(row[0] or ""),
+                "detected_at": int(row[1] or 0),
+                "mac_address": str(row[2] or ""),
+                "hostname": str(row[3] or ""),
+            }
+            for row in rows
+        ]
+
     def list_change_events(
         self,
         since_ts: int | None = None,
         *,
         host_mac: str | None = None,
         host_hostname: str | None = None,
+        event_ids: list[str] | set[str] | None = None,
+        limit: int | None = None,
     ) -> list[dict[str, Any]]:
         """События изменений; при host_mac/host_hostname — только события одного хоста (фильтр в SQL).
 
         host_mac — нормализованный MAC (HEX, верхний регистр). Без MAC — события без MAC по hostname (lower).
         Разделители MAC (':', '-', '.', пробел) убираются в SQL; полный набор символов нормализуется в API.
         """
+        requested_event_ids: list[str] | None = None
+        if event_ids is not None:
+            requested_event_ids = []
+            seen_event_ids: set[str] = set()
+            for item in event_ids:
+                event_id = str(item or "").strip()
+                if event_id and event_id not in seen_event_ids:
+                    seen_event_ids.add(event_id)
+                    requested_event_ids.append(event_id)
+            if not requested_event_ids:
+                return []
+
         with app_session(self._database_url) as session:
-            stmt = select(AppInventoryChangeEvent)
-            if since_ts is not None:
-                stmt = stmt.where(AppInventoryChangeEvent.detected_at >= int(since_ts))
-            if host_mac is not None or host_hostname is not None:
-                mac_sql = func.upper(
-                    func.replace(
+            rows = []
+            id_chunks: list[list[str] | None] = [None]
+            if requested_event_ids is not None:
+                id_chunks = list(_chunks(requested_event_ids))
+            for id_chunk in id_chunks:
+                stmt = select(AppInventoryChangeEvent)
+                if since_ts is not None:
+                    stmt = stmt.where(AppInventoryChangeEvent.detected_at >= int(since_ts))
+                if id_chunk is not None:
+                    stmt = stmt.where(AppInventoryChangeEvent.event_id.in_(id_chunk))
+                if host_mac is not None or host_hostname is not None:
+                    mac_sql = func.upper(
                         func.replace(
                             func.replace(
-                                func.replace(func.coalesce(AppInventoryChangeEvent.mac_address, ""), ":", ""),
-                                "-",
+                                func.replace(
+                                    func.replace(func.coalesce(AppInventoryChangeEvent.mac_address, ""), ":", ""),
+                                    "-",
+                                    "",
+                                ),
+                                ".",
                                 "",
                             ),
-                            ".",
+                            " ",
                             "",
-                        ),
-                        " ",
-                        "",
+                        )
                     )
+                    normalized_mac = str(host_mac or "").strip().upper()
+                    if normalized_mac:
+                        stmt = stmt.where(mac_sql == normalized_mac)
+                    else:
+                        stmt = stmt.where(
+                            mac_sql == "",
+                            func.lower(func.coalesce(AppInventoryChangeEvent.hostname, "")) == str(host_hostname or "").strip().lower(),
+                        )
+                rows.extend(
+                    session.scalars(
+                        stmt.order_by(
+                            AppInventoryChangeEvent.detected_at.desc(),
+                            AppInventoryChangeEvent.event_id.desc(),
+                        )
+                    ).all()
                 )
-                normalized_mac = str(host_mac or "").strip().upper()
-                if normalized_mac:
-                    stmt = stmt.where(mac_sql == normalized_mac)
-                else:
-                    stmt = stmt.where(
-                        mac_sql == "",
-                        func.lower(func.coalesce(AppInventoryChangeEvent.hostname, "")) == str(host_hostname or "").strip().lower(),
-                    )
-            rows = session.scalars(
-                stmt.order_by(
-                    AppInventoryChangeEvent.detected_at.desc(),
-                    AppInventoryChangeEvent.event_id.desc(),
-                )
-            ).all()
+            rows.sort(key=lambda row: (int(row.detected_at or 0), str(row.event_id or "")), reverse=True)
+            if limit is not None:
+                rows = rows[: max(1, int(limit))]
 
         result: list[dict[str, Any]] = []
         for row in rows:
