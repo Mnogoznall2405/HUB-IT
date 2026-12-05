@@ -148,6 +148,8 @@ def test_report_contains_executor_queue_fairness_and_markdown_limits():
             rss_mb=200.0,
             cpu_percent=25.0,
             executor={"workers": 3, "in_flight": 5, "leaked_now": 0, "rejected_total": 0},
+            sqlserver_pool={"pools": 1, "capacity": 10, "created": 4, "idle": 2, "in_use": 2},
+            appdb_pool={"engines": 1, "size": 5, "checked_in": 3, "checked_out": 2, "overflow": 0},
             mcp_active_total=2,
             mcp_active_max=1,
         )
@@ -168,6 +170,11 @@ def test_report_contains_executor_queue_fairness_and_markdown_limits():
     assert point["executor_running_est"] == 3
     assert point["executor_queued_est"] == 2
     assert report["resources_by_level"]["1"]["max_mcp_active_total"] == 2
+    assert point["sqlserver_connections_in_use"] == 2
+    assert point["appdb_connections_checked_out"] == 2
+    assert report["resources"]["sqlserver_pool"]["max_in_use"] == 2
+    assert report["resources"]["appdb_pool"]["max_checked_out"] == 2
+    assert report["resources_by_level"]["1"]["max_sqlserver_connections_in_use"] == 2
     markdown = module.render_markdown_report(report)
     assert "Isolated assistant MCP load report" in markdown
     assert "Interpretation limits" in markdown
@@ -248,5 +255,7 @@ def test_harness_cli_smoke_starts_isolated_backend_and_recovers(tmp_path: Path):
     assert report["cancellation"]["stages"].get("cancel_target", {}).get("count", 0) >= 1
     assert report["cancellation"]["cooperative_or_client_abort_outcomes"] >= 1
     assert report["resources"]["executor"]["final"].get("in_flight") == 0
+    assert report["resources"]["sqlserver_pool"]["max_in_use"] is not None
+    assert report["resources"]["appdb_pool"]["max_checked_out"] is not None
     assert (state_dir / "backend.stderr.log").exists()
     assert "Saved Markdown report" in completed.stdout

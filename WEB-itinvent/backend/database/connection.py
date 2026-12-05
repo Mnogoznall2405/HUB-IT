@@ -388,6 +388,35 @@ _POOLS: dict[str, _PyodbcConnectionPool] = {}
 _POOLS_LOCK = threading.Lock()
 
 
+def sql_server_pool_metrics() -> dict[str, int]:
+    """Aggregate pyodbc pool occupancy without exposing connection strings.
+
+    Counts are approximate point-in-time values by design; they are operational
+    telemetry, not synchronization primitives. ``created`` includes both idle
+    pooled handles and checked-out in-use connections.
+    """
+    with _POOLS_LOCK:
+        pools = list(_POOLS.values())
+    capacity = 0
+    created = 0
+    idle = 0
+    for pool in pools:
+        capacity += int(getattr(pool, "_pool_size", 0) or 0)
+        created += int(getattr(pool, "_created", 0) or 0)
+        queue_obj = getattr(pool, "_pool", None)
+        try:
+            idle += int(queue_obj.qsize()) if queue_obj is not None else 0
+        except Exception:
+            pass
+    return {
+        "pools": len(pools),
+        "capacity": capacity,
+        "created": created,
+        "idle": idle,
+        "in_use": max(0, created - idle),
+    }
+
+
 def _get_connection_pool(connection_string: str) -> _PyodbcConnectionPool:
     with _POOLS_LOCK:
         pool = _POOLS.get(connection_string)

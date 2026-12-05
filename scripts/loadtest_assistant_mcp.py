@@ -388,7 +388,8 @@ def build_isolated_backend_app(args: argparse.Namespace, state_dir: Path) -> tup
     from backend.assistant_gateway.mcp import router as assistant_mcp_router
     from backend.assistant_gateway.router import router as assistant_router
     from backend.api.v1 import hub as hub_router_module
-    from backend.appdb.db import initialize_app_schema
+    from backend.appdb.db import app_database_pool_metrics, initialize_app_schema
+    from backend.database.connection import sql_server_pool_metrics
     from backend.services.hub_service import hub_service
     from backend.services.session_service import session_service
     from backend.services.user_service import user_service
@@ -505,6 +506,8 @@ def build_isolated_backend_app(args: argparse.Namespace, state_dir: Path) -> tup
             "mcp_user_active_total": sum(int(v) for v in active_by_user.values()),
             "mcp_user_active_max": max((int(v) for v in active_by_user.values()), default=0),
             "mcp_user_active_users": len(active_by_user),
+            "sqlserver_pool": sql_server_pool_metrics(),
+            "appdb_pool": app_database_pool_metrics(),
         }
 
     manifest = {
@@ -651,6 +654,8 @@ class ResourceSample:
     rss_mb: float | None
     cpu_percent: float | None
     executor: dict[str, Any]
+    sqlserver_pool: dict[str, Any]
+    appdb_pool: dict[str, Any]
     mcp_active_total: int | None
     mcp_active_max: int | None
 
@@ -787,6 +792,8 @@ async def sample_resources(
             pass
     while not stop_event.is_set():
         executor: dict[str, Any] = {}
+        sqlserver_pool: dict[str, Any] = {}
+        appdb_pool: dict[str, Any] = {}
         active_total = None
         active_max = None
         try:
@@ -794,6 +801,8 @@ async def sample_resources(
             if response.status_code == 200:
                 payload = response.json()
                 executor = payload.get("ai_tool_executor") or {}
+                sqlserver_pool = payload.get("sqlserver_pool") or {}
+                appdb_pool = payload.get("appdb_pool") or {}
                 active_total = payload.get("mcp_user_active_total")
                 active_max = payload.get("mcp_user_active_max")
         except Exception:
@@ -814,6 +823,8 @@ async def sample_resources(
                 rss_mb=rss_mb,
                 cpu_percent=cpu_percent,
                 executor=executor,
+                sqlserver_pool=sqlserver_pool,
+                appdb_pool=appdb_pool,
                 mcp_active_total=active_total,
                 mcp_active_max=active_max,
             )
@@ -1385,7 +1396,11 @@ def summarize_resource_samples(samples: list[ResourceSample]) -> dict[str, Any]:
     in_flight = [int(item.executor.get("in_flight") or 0) for item in samples if item.executor]
     leaked = [int(item.executor.get("leaked_now") or 0) for item in samples if item.executor]
     active_total = [int(item.mcp_active_total or 0) for item in samples if item.mcp_active_total is not None]
+    sqlserver_in_use = [int(item.sqlserver_pool.get("in_use") or 0) for item in samples if item.sqlserver_pool]
+    appdb_checked_out = [int(item.appdb_pool.get("checked_out") or 0) for item in samples if item.appdb_pool]
     final_executor = samples[-1].executor if samples else {}
+    final_sqlserver = samples[-1].sqlserver_pool if samples else {}
+    final_appdb = samples[-1].appdb_pool if samples else {}
     return {
         "samples": len(samples),
         "rss_mb": {
@@ -1408,6 +1423,14 @@ def summarize_resource_samples(samples: list[ResourceSample]) -> dict[str, Any]:
             "max_total": max(active_total) if active_total else None,
             "final_total": active_total[-1] if active_total else None,
         },
+        "sqlserver_pool": {
+            "max_in_use": max(sqlserver_in_use) if sqlserver_in_use else None,
+            "final": final_sqlserver,
+        },
+        "appdb_pool": {
+            "max_checked_out": max(appdb_checked_out) if appdb_checked_out else None,
+            "final": final_appdb,
+        },
     }
 
 
@@ -1425,6 +1448,8 @@ def serialize_resource_samples(samples: list[ResourceSample], *, max_points: int
     rows: list[dict[str, Any]] = []
     for item in selected:
         executor = item.executor if isinstance(item.executor, dict) else {}
+        sqlserver_pool = item.sqlserver_pool if isinstance(item.sqlserver_pool, dict) else {}
+        appdb_pool = item.appdb_pool if isinstance(item.appdb_pool, dict) else {}
         in_flight = int(executor.get("in_flight") or 0)
         workers = int(executor.get("workers") or 0)
         rows.append(
@@ -1441,6 +1466,8 @@ def serialize_resource_samples(samples: list[ResourceSample], *, max_points: int
                 "executor_rejected_total": int(executor.get("rejected_total") or 0),
                 "mcp_active_total": item.mcp_active_total,
                 "mcp_active_max": item.mcp_active_max,
+                "sqlserver_connections_in_use": int(sqlserver_pool.get("in_use") or 0),
+                "appdb_connections_checked_out": int(appdb_pool.get("checked_out") or 0),
             }
         )
     return rows
@@ -1457,11 +1484,15 @@ def summarize_resources_by_level(samples: list[ResourceSample]) -> dict[str, Any
         leaked = [int(row.executor.get("leaked_now") or 0) for row in rows if row.executor]
         active = [int(row.mcp_active_total or 0) for row in rows if row.mcp_active_total is not None]
         rss = [row.rss_mb for row in rows if row.rss_mb is not None]
+        sqlserver_in_use = [int(row.sqlserver_pool.get("in_use") or 0) for row in rows if row.sqlserver_pool]
+        appdb_checked_out = [int(row.appdb_pool.get("checked_out") or 0) for row in rows if row.appdb_pool]
         result[key] = {
             "max_executor_in_flight": max(in_flight) if in_flight else None,
             "max_executor_leaked_now": max(leaked) if leaked else None,
             "max_mcp_active_total": max(active) if active else None,
             "max_rss_mb": round(max(rss), 1) if rss else None,
+            "max_sqlserver_connections_in_use": max(sqlserver_in_use) if sqlserver_in_use else None,
+            "max_appdb_connections_checked_out": max(appdb_checked_out) if appdb_checked_out else None,
         }
     return result
 
@@ -1626,6 +1657,7 @@ def render_markdown_report(report: dict[str, Any]) -> str:
         f"- Latency ms: mean {latency.get('mean_ms')}, p50 {latency.get('p50_ms')}, p95 {latency.get('p95_ms')}, p99 {latency.get('p99_ms')}, max {latency.get('max_ms')}",
         f"- Backend RSS MB: first {resources['rss_mb']['first']}, last {resources['rss_mb']['last']}, max {resources['rss_mb']['max']}, growth {resources['rss_mb']['growth']}",
         f"- Executor: max in-flight {resources['executor']['max_in_flight']}, max leaked-now {resources['executor']['max_leaked_now']}",
+        f"- SQL Server pyodbc connections: max in-use {resources.get('sqlserver_pool', {}).get('max_in_use')}; app-db connections: max checked-out {resources.get('appdb_pool', {}).get('max_checked_out')}",
         "",
         "## Ladder",
         "",
