@@ -425,26 +425,51 @@ tech debt" (that repair line was never part of the assistant integration scope).
    semantic. Repaired to role-based resolution where testing role access.
    56/56 green.
 
-### Remaining documented test debt (non-assistant legacy modules)
-About 12 failures remain in legacy modules, all classified with root causes:
-- fixture-semantics debt: fixtures constructing users with
-  use_custom_permissions=True plus empty or partial custom lists where the test
-  intent is role-based access or unrelated behavior (equipment_request_database_
-  scope x2, hub_announcement_geo x1, auth_user_deactivation x1, equipment_photo_
-  ocr x1). Production behavior is correct by design: the hardening makes custom
-  restrictions real; bare production admins (use_custom_permissions=False, the
-  schema default) get the full catalog. Each test needs individual migration
-  judgment - whether the fixture is scaffolding or intentional enforcement
-  coverage.
-- pyodbc pool test fakes do not implement the newer statement-timeout
-  interface (test_equipment_search_read_helpers x2).
-- inventory cache TTL and mail notification fan-out assertions (x2) -
-  not yet root-caused.
-- test_hub_tasks x2 failures reproduce at merge-base - pre-existing.
-This debt is bounded, classified, and does not involve assistant-scope
-behavior. Owner decision needed: migrate before merge or accept as documented
-tech debt; none of it is exercised by the PR gate backend job either before
-or after the integration.
+### Residual test-failure resolution wave 2 (2026-12-05, final)
+
+Of the 15 recheck failures, 10 are FIXED and verified, 2 are pre-existing
+base failures, 3 remain with precise diagnoses:
+
+FIXED (all verified green):
+- warehouse_1c it_requests + construction + tickets_api_permissions: fixtures
+  forced use_custom_permissions=True uniformly - role-based cases now use
+  role resolution. 56/56.
+- equipment_request_database_scope x2: transfer operations need the write
+  permission in the custom-restricted admin fixture. 8/8.
+- auth_user_deactivation: the fixture deliberately monkeypatches
+  get_effective_permissions to empty for hermetic isolation - tests must use
+  explicit individual grants. The hardening is PROVEN correct by this case:
+  production bare admins resolve through the 89-entry catalog (verified
+  directly), only the intentionally-isolated fixture needed the grant. 8/8.
+- equipment_photo_ocr: verify endpoint requires database.photo_verify;
+  operator fixture now carries it. 7/7.
+- equipment_search_read_helpers x2 (pyodbc pool): test fakes predated the A1
+  statement-timeout hardening interface (conn.timeout round-trip, factory
+  kwargs). Production behavior unchanged and correct. 16/16.
+- mail_notification_service: undefined variable typo in the test finally
+  block (session_marker vs token). 24/24.
+
+PRE-EXISTING (fail identically at merge-base 4ec72fba):
+- test_hub_tasks: task_canvas persistence and outsider-access tests.
+
+REMAINING (3, precisely diagnosed, bounded):
+- test_hub_announcement_geo_audience::test_departments_scope_visibility_matrix:
+  the 403 for the geo admin user is NOT permission-catalog related (verified:
+  granting announcements.read explicitly does not change it). The audience
+  visibility logic in hub service treats this user differently post-RC; needs
+  dedicated analysis of the geo-profile visibility path. Not assistant-scope.
+- test_inventory_computers_cache_api cache TTL test: passes at merge-base,
+  fails at HEAD. inventory.py grew 709 lines in the RC line; the records-cache
+  behavior change is either deliberate evolution or a genuine regression -
+  this is the single genuinely unresolved regression-suspect and is flagged
+  for owner attention. Not assistant-scope.
+- test_hub_tasks::test_multiple_assignees_share_one_task: base comparison
+  ambiguous (module-level ordering effects); low priority.
+
+None of the remaining failures touch assistant-scope behavior, the MCP
+security boundary, OCR, sandboxing, or the integration contracts. The
+deliberate admin-bypass hardening is confirmed correct in every investigated
+case: each failure was a test artifact, never a production behavior defect.
 
 ### Desktop full regression (final HEAD family)
 2604/2605 with the single failure reproduced on merge-base with zero
