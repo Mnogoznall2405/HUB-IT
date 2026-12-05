@@ -205,6 +205,28 @@ def test_pool_acquire_validation_and_connect_share_one_budget(monkeypatch):
     assert ping_budgets == [5.0, 5.0, 2.0]
 
 
+def test_pool_fresh_idle_connection_does_not_pay_unneeded_ping_budget(monkeypatch):
+    import queue as queue_module
+
+    from backend.database.connection import _PyodbcConnectionPool
+
+    now = [1000.0]
+    monkeypatch.setattr(time, "monotonic", lambda: now[0])
+    pool = _PyodbcConnectionPool("DRIVER=unit", pool_size=1, idle_ping_sec=30)
+    conn = _FakePooledConn()
+    pool._created = 1
+    pool._pool.put_nowait((conn, now[0]))
+    assert pool.acquire(wait_timeout=0.5) is conn
+
+    stale = _FakePooledConn()
+    pool._created = 1
+    pool._pool.put_nowait((stale, now[0] - 60.0))
+    with pytest.raises(queue_module.Empty):
+        pool.acquire(wait_timeout=0.5)
+    assert pool._pool.qsize() == 1  # budget exhaustion requeues rather than dropping a healthy conn
+    assert pool._created == 1
+
+
 def test_pool_connect_timeout_uses_remaining_acquisition_budget(monkeypatch):
     from backend.database.connection import _PyodbcConnectionPool
 

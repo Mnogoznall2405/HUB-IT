@@ -100,7 +100,7 @@ Implemented and verified in working tree:
 
 12. Broad verification before the output/tasks delta: `pytest -q tests/test_assistant_mcp.py tests/test_ai_run_stability.py tests/test_mfu_app_db_service.py tests/test_warehouse_1c_process_bridge.py` — **137 passed**. After output/tasks: `pytest -q tests/test_assistant_mcp.py tests/test_ai_tasks_acl.py tests/test_ai_tool_permissions.py tests/test_ai_new_tools.py` — **108 passed**; voice suite after cache — **5 passed**.
 
-Not completed yet: isolated load harness/ladder, announcements/computers/mail/KB/Voice source-level optimizations beyond the checkpoints above, real OpenCode negative tests, ACT enablement. See updated [MCP_PERFORMANCE_REVIEW.md](MCP_PERFORMANCE_REVIEW.md).
+Not completed yet: production-like PostgreSQL/SQL Server rehearsal, the full Computers ordinary-list page-keys/projection redesign, remaining announcements/mail/KB/Voice source-level optimization beyond the checkpoints above, real OpenCode negative tests, ACT enablement. Isolated load harness/ladder evidence now exists; see updated [MCP_PERFORMANCE_REVIEW.md](MCP_PERFORMANCE_REVIEW.md).
 
 ## Final hardening checkpoint after `20a2933b8`
 
@@ -170,3 +170,12 @@ GitHub PR Gate for `7b07e6c06` completed success before this session-cache follo
 pyodbc pooled idle validation is now bounded even outside AI-scoped queries. Validation uses a five-second driver timeout, restores the caller-visible timeout before handout, and still fails closed when the driver refuses timeout enforcement. `tests/test_db_pool_and_engine_cache.py + tests/test_ai_run_stability.py` — **75 passed**.
 
 Still open: the full Computers lightweight page-keys fast path is not implemented because it requires a careful visibility/merge parity matrix; rate-limit admission ordering is not changed because naive reordering can weaken cancellation races. Production-like PostgreSQL/SQL Server rehearsal and real OpenCode negative tests remain external environment blockers. ACT remains disabled; no merge/deploy/restart.
+
+
+## Isolated load evidence and cumulative SQL acquisition checkpoint after `d68ae849d`
+
+The corrected isolated harness was run on the current tree with fresh synthetic users and disposable loopback-only state. Mixed ladder `1/5/10/25/50/100` completed **1864 measurement requests / 1266 MCP tool calls / 0 errors**; overall p50 **26.45 ms**, p95 **121.02 ms**, p99 **242.53 ms**; level-100 p95 **163.70 ms**, throughput **47.95 rps**, fairness **0.939378**, executor max in-flight **4/36**, final `in_flight=0`, `leaked_now=0`, recovery probes passed. Deterministic cancellation fault injection with cooperative 1200 ms task delay produced 10/10 HTTP-202 cancel notifications; target observations were 10 client disconnects, 7 truthful `tool_cancelled` outcomes and 3 race-won completions, with no executor/active-invocation leak. Deliberate overload at 50 users × 2 parallel MCP calls saturated executor **36/36** and produced truthful `tool_capacity_exceeded` backpressure, `rejected_total=254`, final `in_flight=0`, `leaked_now=0`, and successful recovery probes. These remain synthetic SQLite/localhost results, not production capacity proof.
+
+Independent review of the SQL checkout deadline found that validation/connect work could still multiply the acquisition budget. The current tree closes that defect: one cumulative acquisition deadline is shared by stale-idle validation, replacement pyodbc connect and queue wait; each driver operation receives only the remaining whole-second budget; deadline expiry while waiting is classified as controlled `TimeoutError`; fresh idle connections do not pay for an unneeded ping, and budget-exhausted stale entries are requeued rather than silently dropped from accounting. Focused cumulative-budget regressions pass; full pool/stability regression is recorded with the commit checkpoint. Production ODBC behavior still requires real SQL Server rehearsal.
+
+Still open: rate-limit admission ordering requires a generation-aware redesign rather than naive reorder; Computers ordinary-list page-keys/projection fast path requires the documented parity matrix; production-like PostgreSQL/SQL Server rehearsal and real OpenCode negative tests remain external environment blockers. ACT remains disabled; no merge/deploy/restart.

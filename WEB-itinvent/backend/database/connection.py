@@ -7,7 +7,7 @@ import queue
 import threading
 import time
 from contextlib import contextmanager
-from typing import Generator, Optional
+from typing import Callable, Generator, Optional
 
 import pyodbc
 
@@ -328,10 +328,24 @@ class _PyodbcConnectionPool:
                 # it and continue with the next pooled connection.
                 raise
 
-    def _validate_idle_connection(self, conn: pyodbc.Connection, released_at: float, *, ping_timeout: Optional[float]) -> None:
+    def _validate_idle_connection(
+        self,
+        conn: pyodbc.Connection,
+        released_at: float,
+        *,
+        ping_timeout: Optional[float] = None,
+        ping_timeout_factory: Optional[Callable[[], float]] = None,
+    ) -> None:
         """Validate a pooled idle connection before handing it to a caller."""
         if time.monotonic() - released_at > self._idle_ping_sec:
-            self._ping(conn, ping_timeout=ping_timeout)
+            effective_timeout = ping_timeout_factory() if ping_timeout_factory is not None else ping_timeout
+            self._ping(conn, ping_timeout=effective_timeout)
+
+    def _requeue_idle_entry(self, conn: pyodbc.Connection, released_at: float) -> None:
+        try:
+            self._pool.put_nowait((conn, released_at))
+        except queue.Full:
+            self._abandon(conn)
 
     def _try_create_connection(self, *, connect_timeout: int = 30) -> pyodbc.Connection | None:
         should_create = False
@@ -386,9 +400,12 @@ class _PyodbcConnectionPool:
                     self._validate_idle_connection(
                         conn,
                         released_at,
-                        ping_timeout=self._budgeted_ping_timeout(ping_timeout, deadline),
+                        ping_timeout_factory=lambda: self._budgeted_ping_timeout(ping_timeout, deadline),
                     )
                     return conn
+                except queue.Empty:
+                    self._requeue_idle_entry(conn, released_at)
+                    raise
                 except SqlStatementTimeoutUnsupportedError:
                     raise  # fail-closed: do NOT fall through to another connection
                 except Exception:
@@ -411,9 +428,12 @@ class _PyodbcConnectionPool:
                 self._validate_idle_connection(
                     conn,
                     released_at,
-                    ping_timeout=self._budgeted_ping_timeout(ping_timeout, deadline),
+                    ping_timeout_factory=lambda: self._budgeted_ping_timeout(ping_timeout, deadline),
                 )
                 return conn
+            except queue.Empty:
+                self._requeue_idle_entry(conn, released_at)
+                raise
             except SqlStatementTimeoutUnsupportedError:
                 raise
             except Exception:
