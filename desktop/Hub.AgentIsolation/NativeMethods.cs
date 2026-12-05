@@ -7,6 +7,7 @@ namespace Hub.AgentIsolation;
 internal static class NativeMethods
 {
     internal const uint CreateSuspended = 0x00000004;
+        internal const uint CreateBelowNormalPriorityClass = 0x00004000;
     internal const uint CreateUnicodeEnvironment = 0x00000400;
     internal const uint CreateNoWindow = 0x08000000;
     internal const uint ExtendedStartupInfoPresent = 0x00080000;
@@ -17,6 +18,8 @@ internal static class NativeMethods
 
     internal const uint JobObjectLimitProcessTime = 0x00000002;
     internal const uint JobObjectLimitJobTime = 0x00000004;
+        internal const uint JobObjectLimitPriorityClass = 0x00000020;
+        internal const uint BelowNormalPriorityClass = 0x00004000;
     internal const uint JobObjectLimitActiveProcess = 0x00000008;
     internal const uint JobObjectLimitProcessMemory = 0x00000100;
     internal const uint JobObjectLimitJobMemory = 0x00000200;

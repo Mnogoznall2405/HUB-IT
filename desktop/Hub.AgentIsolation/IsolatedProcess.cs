@@ -163,6 +163,10 @@ public sealed class IsolatedProcess : IDisposable
             };
             var commandLine = new StringBuilder(BuildCommandLine(options.Executable.FullPath!, options.Arguments));
             var creationFlags = NativeMethods.CreateSuspended | NativeMethods.CreateUnicodeEnvironment | NativeMethods.CreateNoWindow | NativeMethods.ExtendedStartupInfoPresent;
+            if (options.Limits.BelowNormalPriority)
+            {
+                creationFlags |= NativeMethods.CreateBelowNormalPriorityClass;
+            }
             if (!NativeMethods.CreateProcessW(
                     null,
                     commandLine,

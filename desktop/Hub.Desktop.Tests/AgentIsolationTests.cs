@@ -1037,6 +1037,3 @@ public sealed class AgentIsolationTests
         }
     }
 }
-
-
-

@@ -150,6 +150,446 @@
       "path": "skills/hub-template-filling.md",
       "sha256": "6EFA0EC8F390C5F9D8A2B4F4C4FAAD2B6DDD2BBB4135BAAEE21E48F897EFB0B6",
       "sizeBytes": 1792
+    },
+    {
+      "path": "ocr/licenses/Apache-2.0.txt",
+      "sha256": "CFC7749B96F63BD31C3C42B5C471BF756814053E847C10F3EB003417BC523D30",
+      "sizeBytes": 11358
+    },
+    {
+      "path": "ocr/licenses/EasyOcrSharp-LICENSE.txt",
+      "sha256": "1BBD5E09E0478DA62F0139255DFAC7CF83F184636220C93F3B9D2235E57C44C8",
+      "sizeBytes": 1103
+    },
+    {
+      "path": "ocr/licenses/leptonica-LICENSE.txt",
+      "sha256": "87829ABB5BBB00B55A107365DA89E9A33F86C4250169E5A1E5588505BE7D5806",
+      "sizeBytes": 1521
+    },
+    {
+      "path": "ocr/licenses/LICENSE_AUDIT.md",
+      "sha256": "6A1BC1087C37361CF5C6D85A72393792DCCF4480A1D0BAC5C59A398B7EA89A46",
+      "sizeBytes": 5202
+    },
+    {
+      "path": "ocr/licenses/model-license-audit.md",
+      "sha256": "9FC649D792D1CE3B8C468622EAB9ED6B5389163BB679F00B36B308D6F5D03E47",
+      "sizeBytes": 4104
+    },
+    {
+      "path": "ocr/licenses/NOTICE.txt",
+      "sha256": "7B88B72BA041EADCFE019CB50FD5B0E70CCC11094A7BF4AFDB6D307FBEC00693",
+      "sizeBytes": 965
+    },
+    {
+      "path": "ocr/MANIFEST.json",
+      "sha256": "8F278DECC5DA8E25D53CD1046DF4D244A82899C347E96FF9535EEA230CE0B10C",
+      "sizeBytes": 6691
+    },
+    {
+      "path": "ocr/models/ppocrv5-cyrillic/cyrillic_keys.txt",
+      "sha256": "54D92EC6D2873654D1DEF513C7A95951402EAC2F3B90F5C9C382640BB3F6BBB5",
+      "sizeBytes": 3631
+    },
+    {
+      "path": "ocr/models/ppocrv5-cyrillic/cyrillic_PP-OCRv5_mobile_rec.inference.yml",
+      "sha256": "5C76CC91FA98410178A09F498DB10050D0EC1634A660053D3005AB7BE581F501",
+      "sizeBytes": 6991
+    },
+    {
+      "path": "ocr/models/ppocrv5-cyrillic/cyrillic_PP-OCRv5_mobile_rec.onnx",
+      "sha256": "5371EE1DDAA7983CC62D0818D99E982B6804638C85E4F960D59A574094E172E5",
+      "sizeBytes": 8048799
+    },
+    {
+      "path": "ocr/models/ppocrv5-cyrillic/det.inference.yml",
+      "sha256": "98069072E1B6B37D727FD9D9F11725FAA46D6EA0DE012F2ED26CAEA011C37699",
+      "sizeBytes": 903
+    },
+    {
+      "path": "ocr/models/ppocrv5-cyrillic/PP-LCNet_x0_25_textline_ori.onnx",
+      "sha256": "94A6A0A0425F2B5F08B5DF72086F2D72ABE40F1D22F6D12D2CD83674F11F2FF3",
+      "sizeBytes": 1019454
+    },
+    {
+      "path": "ocr/models/ppocrv5-cyrillic/PP-OCRv5_mobile_det.onnx",
+      "sha256": "A431985659DC921974177A95ADCFBB90FD9E51989A5E04D70D0B75F597B6E61D",
+      "sizeBytes": 4826518
+    },
+    {
+      "path": "ocr/models/ppocrv5-cyrillic/PP-OCRv6_medium_rec_cyrillic.onnx",
+      "sha256": "997E543CC73C2F99935FCE99A79A74A5165602C816E15CF2B3E923E5A3420AC0",
+      "sizeBytes": 62764959
+    },
+    {
+      "path": "ocr/models/ppocrv5-cyrillic/PP-OCRv6_tiny_rec_cyrillic.onnx",
+      "sha256": "D804D23767EFD82E188F591D77589D213D102A759785436C89AE6AFB88721D05",
+      "sizeBytes": 2499854
+    },
+    {
+      "path": "ocr/models/structure/craft_mlt_25k.onnx",
+      "sha256": "47544A1E1B0F5EDD9C31B0059EBC1C3E9F57886F9C3E2BA65CB222687323B187",
+      "sizeBytes": 83058512
+    },
+    {
+      "path": "ocr/models/structure/cyrillic_g2.onnx",
+      "sha256": "B9B4DFAD1AB354270908A50BA28072CAC36DD355CD61F003693B182EF7AF575D",
+      "sizeBytes": 15242872
+    },
+    {
+      "path": "ocr/models/structure/cyrillic_g2.vocab.json",
+      "sha256": "4B41CD0EA790BC4650D81FE809A9679A82AEEA9FC44191A4FE993E17A6069A82",
+      "sizeBytes": 325
+    },
+    {
+      "path": "ocr/models/structure/eslav_PP-OCRv5_mobile_rec.onnx",
+      "sha256": "BB86CDBD09C21D6BD73C0C0D5DC50379A6F94FC0078F7200A192ED1087F3E6AC",
+      "sizeBytes": 7912122
+    },
+    {
+      "path": "ocr/models/structure/latin_g2.onnx",
+      "sha256": "8AF0B165299DAD129E5F34D6BFD6B58BE1F9AA8FA6641D6DD5FC32F1E00A9E8F",
+      "sizeBytes": 15390904
+    },
+    {
+      "path": "ocr/models/structure/latin_g2.vocab.json",
+      "sha256": "48F41D497C34C7240F9FCC50252C0AB5716B0A7EE4F274E0F407E0E081992575",
+      "sizeBytes": 716
+    },
+    {
+      "path": "ocr/models/structure/PP-DocLayoutV3.onnx",
+      "sha256": "DC5670EBBB42E2BA4E41395FC55E8217B007134E8B9E35023D592A8FE040A288",
+      "sizeBytes": 129920689
+    },
+    {
+      "path": "ocr/models/structure/PP-DocLayoutV3_labels.txt",
+      "sha256": "A04C55C3BB398FE7C5ECE52D279EB26A905F9645CD58C0C812FB9DE3C4790F46",
+      "sizeBytes": 265
+    },
+    {
+      "path": "ocr/models/structure/PP-LCNet_x1_0_doc_ori.onnx",
+      "sha256": "D85B3185075AFCA1A83157F73EAC2E52B598D72E9D47DD19CC4A2F3605E23E3F",
+      "sizeBytes": 6715311
+    },
+    {
+      "path": "ocr/models/structure/PP-LCNet_x1_0_textline_ori.onnx",
+      "sha256": "1E82A12332D6B0B09A0643250C48A8D372515BA672E1299259ADCF28B9701460",
+      "sizeBytes": 6705060
+    },
+    {
+      "path": "ocr/models/structure/ppocrv5_dict.txt",
+      "sha256": "9DFC80C50B6CB07399A47A7CF25D11DB475FB4AD0E1FC96B2EFF6467C8166FF3",
+      "sizeBytes": 74014
+    },
+    {
+      "path": "ocr/models/structure/ppocrv5_eslav_dict.txt",
+      "sha256": "1BBD3D43860503821DEBCBBA74FE9BF3F9E42CAF50DCF6D2F5365D7F75769C91",
+      "sizeBytes": 1664
+    },
+    {
+      "path": "ocr/models/structure/PP-OCRv5_mobile_det.onnx",
+      "sha256": "A431985659DC921974177A95ADCFBB90FD9E51989A5E04D70D0B75F597B6E61D",
+      "sizeBytes": 4826518
+    },
+    {
+      "path": "ocr/models/structure/PP-OCRv5_mobile_rec.onnx",
+      "sha256": "D253C3CBEE6E507828A5271A30AB0EC8AE7C2A99D0CC8E6F844FE380809D22B3",
+      "sizeBytes": 16559278
+    },
+    {
+      "path": "ocr/models/structure/SLANet_plus.onnx",
+      "sha256": "D57A942AF6A2F57D6A4A0372573C696A2379BF5857C45E2AC69993F3B334514B",
+      "sizeBytes": 7758305
+    },
+    {
+      "path": "ocr/tessdata-best/eng.traineddata",
+      "sha256": "8280AED0782FE27257A68EA10FE7EF324CA0F8D85BD2FD145D1C2B560BCB66BA",
+      "sizeBytes": 15400601
+    },
+    {
+      "path": "ocr/tessdata-best/rus.traineddata",
+      "sha256": "B617EB6830FFABAAA795DD87EA7FD251ADFE9CF0EFE05EB9A2E8128B7728D6B6",
+      "sizeBytes": 15301764
+    },
+    {
+      "path": "ocr/tessdata-fast/eng.traineddata",
+      "sha256": "7D4322BD2A7749724879683FC3912CB542F19906C83BCC1A52132556427170B2",
+      "sizeBytes": 4113088
+    },
+    {
+      "path": "ocr/tessdata-fast/rus.traineddata",
+      "sha256": "E16E5E036CCE1D9EC2B00063CF8B54472625B9E14D893A169E2B0DEDEB4DF225",
+      "sizeBytes": 3861738
+    },
+    {
+      "path": "ocr/wordlists/en.txt",
+      "sha256": "7D4CFB6AC39A41B8C3DB5F3E0AAE7EBFEB14A739DDB787ED4287A97B85071945",
+      "sizeBytes": 1477503
+    },
+    {
+      "path": "ocr/wordlists/ru.txt",
+      "sha256": "128A5B273D1A54311CCCA0422A88D907D02511351310E9888324470FD9BCDD66",
+      "sizeBytes": 8189426
+    },
+    {
+      "path": "ocr/wordlists/wordlist.bin",
+      "sha256": "E93212436CDE522F98B616789720F350A3C55A56DEFB9922C787E5BBE4FD69DA",
+      "sizeBytes": 21226134
+    },
+    {
+      "path": "ocr/worker/Clipper2Lib.dll",
+      "sha256": "E9BF01E01F494EF6072CD46C792ED4F3004288A92B1E98C1F44931E558B8A5D0",
+      "sizeBytes": 103936
+    },
+    {
+      "path": "ocr/worker/Docnet.Core.dll",
+      "sha256": "A596D9F7A0D71F52593AEFE794139C1327E2C7901731E9C2F9D564992D81C8AA",
+      "sizeBytes": 81920
+    },
+    {
+      "path": "ocr/worker/EasyImageSharp.dll",
+      "sha256": "DDF0A3E19A3F95F9BEA782F608E3CA4C6ADDF1728A7571AD3687559E96E59D5E",
+      "sizeBytes": 978432
+    },
+    {
+      "path": "ocr/worker/EasyOcrSharp.dll",
+      "sha256": "F8ABAB5EE22E420FD00FB75A826A676C287BBB9152E1E2B063DC7E8F6E5882E0",
+      "sizeBytes": 1510912
+    },
+    {
+      "path": "ocr/worker/EasyOcrSharp.xml",
+      "sha256": "35733D371D8C993A4B1F5A8D3EA5182A37B3D69A682197BFEB698A57A0CB3246",
+      "sizeBytes": 1681916
+    },
+    {
+      "path": "ocr/worker/Hub.Documents.Ocr.dll",
+      "sha256": "BEA0742B0D16C7EE1060432515A361BA6835954998E988B06A4E75BB5D23CD45",
+      "sizeBytes": 90112
+    },
+    {
+      "path": "ocr/worker/Hub.Documents.Ocr.Tesseract.dll",
+      "sha256": "9FFBF46322CAC818D40007FF7406F5552D2600307D28E5208ACE695E947D836C",
+      "sizeBytes": 12288
+    },
+    {
+      "path": "ocr/worker/Hub.Documents.Pdf.dll",
+      "sha256": "8C610E4FAA405E16C6604E19E36FCCE3044FCFC37F14F047C0D4884A1251D970",
+      "sizeBytes": 71680
+    },
+    {
+      "path": "ocr/worker/Hub.Documents.Structure.dll",
+      "sha256": "8802E537FB84CFC1502FAE67008D7A1F48718F58DCF43A6A3071118B6252AB66",
+      "sizeBytes": 43520
+    },
+    {
+      "path": "ocr/worker/Hub.Documents.Worker.deps.json",
+      "sha256": "DD19E409BE3D8A193B6B0331938CF950F8D5CF39E6005C1C9933250569C65CCD",
+      "sizeBytes": 27856
+    },
+    {
+      "path": "ocr/worker/Hub.Documents.Worker.dll",
+      "sha256": "9819885E69FE4A9D365B7909A55B5674D5954F02703BD3A630A09C366B01788A",
+      "sizeBytes": 77824
+    },
+    {
+      "path": "ocr/worker/Hub.Documents.Worker.exe",
+      "sha256": "1C70701206D7E1F23F85113459D080A9F92F6F976E46867624B8144B3DF11635",
+      "sizeBytes": 152064
+    },
+    {
+      "path": "ocr/worker/Hub.Documents.Worker.runtimeconfig.json",
+      "sha256": "28329CF08F6505E73806B17558B187C02F0C1C516FE47EBFB7A013D082AAA306",
+      "sizeBytes": 340
+    },
+    {
+      "path": "ocr/worker/leptonica-1.87.0.dll",
+      "sha256": "0016D1F720962F703F036B5C216F02675E5163D2C055278AD6ADBCFB0CA653EB",
+      "sizeBytes": 5450752
+    },
+    {
+      "path": "ocr/worker/libSkiaSharp.dll",
+      "sha256": "C8770C219E0D3CD9BB119FAD46F2D00AE1855B11315816E86E909E3332826212",
+      "sizeBytes": 12254048
+    },
+    {
+      "path": "ocr/worker/LICENSE",
+      "sha256": "9BC7065CCC88B58A798564D82942CBA32875B7165A48EC348EA21D26735C2BF7",
+      "sizeBytes": 61124
+    },
+    {
+      "path": "ocr/worker/Microsoft.Bcl.AsyncInterfaces.dll",
+      "sha256": "82C3EB14261E9EDA644D66ABEBC7A57530EA062C0B0813DC36B0681546D26E49",
+      "sizeBytes": 20264
+    },
+    {
+      "path": "ocr/worker/Microsoft.Extensions.Configuration.Abstractions.dll",
+      "sha256": "09A28F0438F02E744079A8A8125AC2F15EE7956201B9E1F7B3DDE72099DD34F6",
+      "sizeBytes": 27472
+    },
+    {
+      "path": "ocr/worker/Microsoft.Extensions.DependencyInjection.Abstractions.dll",
+      "sha256": "BA276309AC26246D1884DE64AB8CD5BF9231923151D0BDAF973F0BEE3215BA3C",
+      "sizeBytes": 70952
+    },
+    {
+      "path": "ocr/worker/Microsoft.Extensions.Diagnostics.Abstractions.dll",
+      "sha256": "A3AEF352AB574EAC7ACCEB4E33B3321853100B0219616E280182052AB1EE3C55",
+      "sizeBytes": 29992
+    },
+    {
+      "path": "ocr/worker/Microsoft.Extensions.Diagnostics.HealthChecks.Abstractions.dll",
+      "sha256": "46A1A04452C50B114B2AFE49D646F87C5D18997DEA544239A69266C05D3F24E0",
+      "sizeBytes": 25896
+    },
+    {
+      "path": "ocr/worker/Microsoft.Extensions.Diagnostics.HealthChecks.dll",
+      "sha256": "908BD95C1F4D08238D7B11BE39C05623145178CCF1773F50A6974199DB8285C6",
+      "sizeBytes": 61224
+    },
+    {
+      "path": "ocr/worker/Microsoft.Extensions.FileProviders.Abstractions.dll",
+      "sha256": "156E1853B1AB24AD705A6DF3AA0124173659B193258396E812E0872F4E748DD3",
+      "sizeBytes": 22312
+    },
+    {
+      "path": "ocr/worker/Microsoft.Extensions.Hosting.Abstractions.dll",
+      "sha256": "BDE6531205F26BDC08225600FC61FEECB4EDBDC4F2C92BF48F7AC45E503D73B4",
+      "sizeBytes": 53072
+    },
+    {
+      "path": "ocr/worker/Microsoft.Extensions.Logging.Abstractions.dll",
+      "sha256": "814BD2C93B429D09EAB41BDDB13A4843E4C9ACC82792EDCD3B2AB573DA02D03A",
+      "sizeBytes": 72488
+    },
+    {
+      "path": "ocr/worker/Microsoft.Extensions.ObjectPool.dll",
+      "sha256": "FCE13D43EB6EA76A98A31E3EADDEE59260D4463E8509DCFB911B615CF9F24EFE",
+      "sizeBytes": 24872
+    },
+    {
+      "path": "ocr/worker/Microsoft.Extensions.Options.dll",
+      "sha256": "4124D07EC0D97CBE70C2F4A672E533BDF457088F63DEB2DEA17090B102EDC67D",
+      "sizeBytes": 64296
+    },
+    {
+      "path": "ocr/worker/Microsoft.Extensions.Primitives.dll",
+      "sha256": "A526CF4201768FD9D1C41635B6F6E6972C62D453983C733FD2B89921D8B4E020",
+      "sizeBytes": 43816
+    },
+    {
+      "path": "ocr/worker/Microsoft.ML.OnnxRuntime.dll",
+      "sha256": "739FC785C73691941355105C7FE6362BD0614538B8E48C32473CCE9090C6CD8E",
+      "sizeBytes": 253752
+    },
+    {
+      "path": "ocr/worker/Microsoft.Win32.SystemEvents.dll",
+      "sha256": "B3327CD3A71A4CC2A246AA5BD36C23C738D88F1724D0EA2F4F550623C9DAF55E",
+      "sizeBytes": 58632
+    },
+    {
+      "path": "ocr/worker/onnxruntime.dll",
+      "sha256": "CB2FA518B18356617F6F9F460C012501DA2819EC7E5C1D80BD8F5DE20492DB0C",
+      "sizeBytes": 17253728
+    },
+    {
+      "path": "ocr/worker/onnxruntime.lib",
+      "sha256": "8022D994B1ABB84D4B8B25E37937DFA921EF1E2A2EBBA66F5A9AF1F8433FA05C",
+      "sizeBytes": 2124
+    },
+    {
+      "path": "ocr/worker/onnxruntime_providers_shared.dll",
+      "sha256": "8CEA20BE64259950CDA8643AF0ED42C2A424400FC3BB9BB29F9A35CEE6B3419F",
+      "sizeBytes": 21816
+    },
+    {
+      "path": "ocr/worker/onnxruntime_providers_shared.lib",
+      "sha256": "04E1EE653CBEFA7ED5DD342747484D20422463710577BDC597D2B323D332BCEE",
+      "sizeBytes": 2314
+    },
+    {
+      "path": "ocr/worker/pdfium.dll",
+      "sha256": "D3D9F4B7C9DABE3363F30779C5C3C715C47332749FA590E4B4A2B8B6780CB1C4",
+      "sizeBytes": 7220736
+    },
+    {
+      "path": "ocr/worker/PDFtoImage.dll",
+      "sha256": "E12CCC074311DC2FAFAC92637132A8D855CE46E7DA4B7B0958F49C612063A185",
+      "sizeBytes": 96096
+    },
+    {
+      "path": "ocr/worker/SkiaSharp.dll",
+      "sha256": "8C07DD44E5930A6DE825006BD639528723423D3B34299D30446B6CF5CB8BC10A",
+      "sizeBytes": 498016
+    },
+    {
+      "path": "ocr/worker/System.Diagnostics.DiagnosticSource.dll",
+      "sha256": "DB9E6FCDC5346D71D5F8A72E0F6858BDDC049750F366BAE8CF43EF63DB97A690",
+      "sizeBytes": 221992
+    },
+    {
+      "path": "ocr/worker/System.Drawing.Common.dll",
+      "sha256": "9DA16DF4486B8CFFCD96D784521217B7823B9768CCDCB493FB099C8C79A21426",
+      "sizeBytes": 610976
+    },
+    {
+      "path": "ocr/worker/System.Numerics.Tensors.dll",
+      "sha256": "0E59EB423D5A7D82998A0537653565D05033B07C606D59ED0756C2FF028343DA",
+      "sizeBytes": 442680
+    },
+    {
+      "path": "ocr/worker/tesseract.exe",
+      "sha256": "CF8C23C18692C794DBF8713D9FDDB973440E0E8199A0BC7EBE084567342E5AF7",
+      "sizeBytes": 67584
+    },
+    {
+      "path": "ocr/worker/tesseract55.dll",
+      "sha256": "B1ACB4E977884E7C4593FF25A8BF873B644D154E9CE1D3734525E3679A37832C",
+      "sizeBytes": 2878464
+    },
+    {
+      "path": "ocr/worker/TesseractOCR.dll",
+      "sha256": "11EDA52D4FADE293390D123429905C27C81304CA966D9903895DD72106D107E9",
+      "sizeBytes": 193024
+    },
+    {
+      "path": "ocr/worker/UglyToad.PdfPig.Core.dll",
+      "sha256": "98BAFDDA6AA3EEDBB6F942299A3776EEFE62EB730850D9EF04181BEB6E500532",
+      "sizeBytes": 48128
+    },
+    {
+      "path": "ocr/worker/UglyToad.PdfPig.dll",
+      "sha256": "2CB6252E23F060F73524EEE0E59AEB7248EF88D118972FB534E22F60517C55F3",
+      "sizeBytes": 4210688
+    },
+    {
+      "path": "ocr/worker/UglyToad.PdfPig.DocumentLayoutAnalysis.dll",
+      "sha256": "9911AB240A6BF4F3F506D00104336FC413A203B5A2432ED0E1A9F67ECC2C97CA",
+      "sizeBytes": 248832
+    },
+    {
+      "path": "ocr/worker/UglyToad.PdfPig.Fonts.dll",
+      "sha256": "09C276E697D8F27028F295AE3F05C1822461BF044405DCD51FAF2DBD60AFA4B5",
+      "sizeBytes": 1084416
+    },
+    {
+      "path": "ocr/worker/UglyToad.PdfPig.Package.dll",
+      "sha256": "893DB2DA44E32321A3F2AD8E120B283526BF043EE0843648966E99FF08FAD2F8",
+      "sizeBytes": 4608
+    },
+    {
+      "path": "ocr/worker/UglyToad.PdfPig.Tokenization.dll",
+      "sha256": "809829E3A388A77CF80C3C2CDEACC8DC1363704D5ADF6326B0C93D6DFCC1B7CE",
+      "sizeBytes": 22528
+    },
+    {
+      "path": "ocr/worker/UglyToad.PdfPig.Tokens.dll",
+      "sha256": "8F61B31D07944B96AA186F3AAFA487235CFB885777498ACC21C83B57D1852283",
+      "sizeBytes": 44032
+    },
+    {
+      "path": "ocr/worker/zxing.dll",
+      "sha256": "0AAD7A70AD42A48D74F75204A9DCF05A94BB1ED66C0824F49D6F8BD08FEFB127",
+      "sizeBytes": 514560
     }
   ]
 }

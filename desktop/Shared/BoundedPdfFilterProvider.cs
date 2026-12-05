@@ -336,8 +336,3 @@ public sealed class BoundedPdfFilterProvider : BaseFilterProvider
         }
     }
 }
-
-
-
-
-

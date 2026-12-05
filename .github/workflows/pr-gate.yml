@@ -32,6 +32,7 @@ jobs:
       mobile: ${{ steps.profile.outputs.mobile }}
       migrations: ${{ steps.profile.outputs.migrations }}
       unknown: ${{ steps.profile.outputs.unknown }}
+      desktop: ${{ steps.profile.outputs.desktop }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -159,9 +160,24 @@ jobs:
           python -m pytest -q WEB-itinvent/backend/tests/test_chat_sticker_security_http.py \
             -p no:cacheprovider --durations=10
 
+  desktop-agent-tools:
+    name: desktop agent-tools tests
+    needs: [prepare]
+    if: needs.prepare.outputs.desktop == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Build and test Hub.AgentTools.Tests (Release)
+        shell: pwsh
+        run: |
+          dotnet test desktop/Hub.AgentTools.Tests/Hub.AgentTools.Tests.csproj -c Release --nologo
+
   gate:
     name: PR Gate
-    needs: [prepare, hygiene, alembic, frontend, backend]
+    needs: [prepare, hygiene, alembic, frontend, backend, desktop-agent-tools]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5

@@ -714,7 +714,7 @@ public sealed class DocumentToolServiceTests
     }
 
     [Fact]
-    public async Task ReadPages_Rejects_pdf_before_range_parsing()
+    public async Task ReadPages_Parses_pdf_and_still_bounds_range_input()
     {
         using var fixture = new TestWorkspace();
         fixture.WriteFile("input/doc.pdf", CreatePdf("one"));

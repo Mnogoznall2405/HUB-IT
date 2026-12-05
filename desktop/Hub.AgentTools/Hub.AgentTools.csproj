@@ -2,7 +2,7 @@
 
   <PropertyGroup>
     <OutputType>Exe</OutputType>
-    <TargetFramework>net8.0</TargetFramework>
+    <TargetFramework>net8.0-windows10.0.17763</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
@@ -14,6 +14,11 @@
   <ItemGroup>
     <Compile Include="..\Shared\BoundedPdfFilterProvider.cs" Link="Documents\BoundedPdfFilterProvider.cs" />
     <Compile Include="..\Shared\OpenCodePassiveArtifactValidation.cs" Link="Documents\OpenCodePassiveArtifactValidation.cs" />
+    <Compile Include="..\..\research\native-ocr\src\Hub.Documents.Pdf\VectorTableExtractor.cs" Link="Documents\VectorTableExtractor.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Hub.AgentIsolation\Hub.AgentIsolation.csproj" />
   </ItemGroup>
 
   <ItemGroup>
