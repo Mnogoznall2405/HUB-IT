@@ -189,8 +189,23 @@ hash-pinned offline build chains, no hardcoded secrets):
    spawner, repeated create/shutdown resource-release cycles, persistent
    sqlite session reopening. Artifact validation temp evidence at
    `%TEMP%\opencode-artifact-validation-*`.
-4. **OCR end-to-end activation** inside the sandbox after the F1 fix —
-   requires an opt-in runtime test with `HUB_DOCUMENTS_OCR_ENABLED=1`.
+4. **OCR isolated-worker E2E: POSITIVE PROOF on final HEAD 2026-12-05.**
+   `DocumentOcrIsolatedLaunchTests` with kit payload paths
+   (HUB_OCR_TEST_WORKER/MODELS=…\models\ppocrv5-cyrillic/TESSDATA/MANIFEST/
+   SCANPDF=fixture-scanned.pdf): **3/3 passed** —
+   `IsolatedWorkerRecognizesScanPageAndNetworkIsAbsent` produced real
+   recognized text (>20 chars, method=ocr) from the scanned page inside a
+   per-invocation AppContainer with network absent; tampered-input-hash and
+   unknown-profile negatives reject before any launch. Note: kind roots are
+   nested by design (`models\ppocrv5-cyrillic`, `models\structure`) matching
+   production BrokerSession wiring; the manifest entries are relative to
+   each kind root. Matrix coverage elsewhere: electronic PDF/tables via
+   DocumentExtract*Tests (195/195 green on final HEAD), exact cancellation
+   semantics in PipelineBehaviorTests, orientation/rotation preprocessing in
+   RotateBgrDifferentialTests (196/196 green). Remaining gaps: rotated/mixed
+   scan through the isolated path and the interactive UI flow (owner item C).
+   In-sandbox activation through the broker env chain (F1 fix) still needs a
+   broker-level opt-in test.
 5. **Performance measurements** (startup, session restore, broker overhead)
    not yet captured for the final HEAD.
 6. **Secret-scan triage: COMPLETE - 0 real secrets.** All 37 findings on the full diff (scan output in `.codex_tmp/secret-scan.txt`) adjudicated as false positives: env-loaded HMAC key variable in grants.py; the random token generator in opencodeFrameBridge.js and call-site variable references; synthetic test fixtures (`hubag1.claims.signature`, `hubag1.test-claims.test-signature`); redaction-test SENTINEL values in OpenCodeApiResponseProjectionTests (intentionally fake, they test the scrubber); C# `cancellationToken` keyword matches; `objectToken`/`cachedToken` compiler/OpenXml object tokens. No real credential material anywhere in the diff.
@@ -203,3 +218,83 @@ hash-pinned offline build chains, no hardcoded secrets):
 
 Only when every item above is green or explicitly owner-accepted in writing
 may the merge to `main` proceed, followed by post-merge verification.
+## Owner-action items (precise, consolidated 2026-12-05)
+
+### A. Live provider acceptance (blocked on credentials)
+
+No provider keys exist in this environment (verified: OPENCODE_GO_API_KEY,
+HUB_ASSISTANT_EXA_API_KEY, HUB_ASSISTANT_EXA_LIVE_API_KEY, OPENROUTER_API_KEY
+all absent). Never paste keys into chat. To complete live acceptance:
+
+1. Add to the QA backend environment (deployment `.env`, NOT git):
+   - `OPENROUTER_API_KEY` or the configured DeepSeek/OpenRouter key variable
+     consumed by `shared/llm/client.py` for `HUB_ASSISTANT_MODEL_AUTO=deepseek/deepseek-v4.1-flash`;
+   - `HUB_ASSISTANT_EXA_API_KEY` for server-side websearch;
+   - set `HUB_ASSISTANT_VISION_EXTERNAL_ENABLED=true` ONLY after the corporate
+     image-processing policy approval (it is false by design).
+2. Run an isolated loopback backend with a real database
+   (`APP_DATABASE_URL` to a scratch PostgreSQL - the pytest harness under
+   `tests/` spins disposable instances automatically and shows how).
+3. Create/grant a QA user, export a dev token into
+   `HUB_OPENCODE_ACCEPTANCE_TOKEN_FILE` (file, not command line).
+4. Execute: `HUB_RUN_OPENCODE_ACCEPTANCE=1 dotnet test --filter
+   FullyQualifiedName~OpenCodeRealModelAcceptanceTests` with
+   `HUB_OPENCODE_ACCEPTANCE_BACKEND=http://127.0.0.2:18041`.
+5. Minimal real-call set that constitutes live acceptance: one streaming
+   completion, one non-streaming completion, one image-bearing completion
+   (if vision enabled), one websearch through the Exa proxy
+   (`HUB_OPENCODE_ACCEPTANCE_SCENARIO=web-research` plus
+   `HUB_OPENCODE_APPROVED_PUBLIC_QUERY` set to the exact approved query),
+   one webfetch host-approval cycle, one corporate MCP read tool call.
+
+Until then, controlled-fixture evidence (mock-LLM broker tests, policy/quotas/
+cancellation suite: 232 backend + 365 shim-filtered desktop tests green) is
+transport/permission evidence only - it is NOT live DeepSeek/Exa acceptance.
+
+### B. Installer lifecycle (blocked on isolated machine)
+
+This machine runs production agents (HUB-IT Agent 1.4.26 / C# 1.4.18) and has
+no Windows Sandbox/Hyper-V. Required on a VM or spare machine:
+install `HUB-Desktop-Setup-0.1.54-win-x64.exe` -> first-run GUI smoke ->
+upgrade over itself -> uninstall residue check. Verify per-machine Event Log
+and that no production machine is ever used. MSI contents already verified:
+2946 files incl. bun.exe, pipe-shim.js, artifact-manifest.json,
+opencode-gui index.html, Hub.AgentTools.exe (exactly one each).
+
+### C. Interactive UI acceptance (owner-interactive by design)
+
+`research/native-ocr/E2E_OWNER_INSTRUCTIONS.md` describes the sanctioned
+interactive chain (CDP harness `modelb-acceptance.js`, fixtures in
+`desktop/opencode-shim/acceptance/fixtures/`). Paths must be repointed from
+the historical `HUB-IT-ocr-int` worktree to this RC worktree; PerfBench build
+already exists at `desktop/Hub.Desktop/bin/PerfBench/net8.0-windows10.0.17763.0/win-x64/HUB.Desktop.exe`.
+Covered scenarios must include: electronic PDF, plain scan, rotated scan,
+mixed PDF, tables, cancellation mid-OCR, partial results, feature-flag-OFF
+regression, session restore after reload with document cards.
+
+## Multi-worker capacity arithmetic (deployment runbook input)
+
+Vision admission is per-process: `_VISION_LIFECYCLE_ADMISSION_SLOTS=2` and the
+normalization semaphore are worker-local. With W uvicorn workers the fleet
+admits 2W concurrent vision lifecycles; worst-case in-flight image payload is
+2W x 4 MiB (`HUB_ASSISTANT_VISION_MAX_TOTAL_IMAGE_BYTES`) plus Pillow
+decode/re-encode CPU on up to 2W concurrent normalization pipelines.
+Example: W=4 -> 8 concurrent lifecycles, ~32 MiB payloads, 8 CPU-heavy
+pipelines. LLM upstream concurrency slots are centrally shared through the
+runtime store (cross-process safe); vision normalization is not. If the fleet
+target is lower CPU burst, scale workers or lower the per-process constants -
+they are compile-time constants today, not env-tunable. Grant revocation
+propagation across workers is bounded at <=3 s by design of the positive
+allow-cache; session invalidation is always fresh (use_cache=False).
+
+## Risk dispositions requiring explicit owner sign-off
+
+1. Provider success/chunk payloads forward non-whitelisted extension fields
+   (mitigated: only `provider` stripped, `model` rewritten; non-200 already
+   sanitized). Accepted-risk or whitelist follow-up - owner decision.
+2. <=3 s cross-process grant revocation latency (session invalidation
+   unaffected). Accepted-risk or fresh-mode follow-up - owner decision.
+3. ICE60 suppression scoped to 21 third-party .ttf font assets (evidence in
+   wixproj comment). Owner sign-off requested.
+4. OCR feature enablement is host-env opt-in, not server-profile-driven.
+   Owner decision for fleet control model.
