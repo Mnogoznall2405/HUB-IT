@@ -33,9 +33,15 @@ results for the combined tree.
 #125 contains the Desktop line through `27bf8cf56`, not the #116 tip.
 #126 contains current `main` and the Desktop line through `796b2ecfa`.
 #127, #115 and #129 each contain the current #116 tip. #118 contains #115.
-The OC1 tip `d67142ac8` is in #116. #74/#105 are separate A11 release work,
-#106 is chat-engine research, and #108 is the independent voice migration
-track; none is included merely because it is open.
+
+## Integration commits
+
+- `8684b5e1c` merge: Native Vision (#129) — deliberate combined semantics for
+  gateway tests, OpenCodeApiPolicy/runtime, shim patch series (see commit body).
+- `17f27cb18` fix(opencode): kit stamp carried through MSBuild publish as
+  assembly metadata; dev overrides gated to PerfBench.
+- `aef87c621` docs(integration): status document.
+- `3ffea7d6d` fix(assistant): close independent-review findings (below).
 
 ## Recovery and decisions
 
@@ -43,26 +49,138 @@ track; none is included merely because it is open.
   (18 refs). Includes the existing full document publication stash `79109cc7c`,
   prior UI/document/research tips, and the unrelated dirty root's original HEAD.
 - ACL-restricted local snapshots record original tracked diffs, worktree
-  status, and five identified untracked GUI/runtime sources. Source checkouts,
-  profiles, configurations, data, build evidence and running processes remain
-  in place. Private locations and raw artifacts are not GitHub content.
+  status, and five identified untracked GUI/runtime sources.
 - #116 retains the `main` compile-time guard for WebView2 CDP: only `PerfBench`
   with explicit opt-in may pass the debug port. Production `Release` does not.
 - #125 brings in server-side ACL/identity hardening; the four legacy DLP
-  collector implementation files stay unchanged and excluded from supported
-  runtime/packaging.
-- App/chat migrations fork from `20261127_0185`: `main` ends at
-  `20261202_0187`, #125 at `20261128_0187`, #127 at `20261204_0188`. Reserve
-  `20261205_0189` in the integration queue for a merge-only revision with
-  these three parents. Do not rewrite the incoming migration IDs or `main`
-  history. Confirm the actual production revision separately before claiming
-  previous-release upgrade coverage.
+  collector implementation files stay unchanged and excluded.
+- Migrations: merge-only revision `20261205_0189` with parents
+  `20261202_0187`, `20261128_0187`, `20261204_0188`; single head verified;
+  fresh install, upgrade from base, downgrade to common ancestor, re-upgrade
+  all rehearsed on isolated local PostgreSQL.
 
-## Acceptance
+## Verification evidence (candidate HEAD family)
 
-Existing evidence is evidence for the named source SHA only. The combined
-candidate has no release gate evidence yet. In particular, session restore
-and document card persistence, grant/session cancellation across MCP and LLM,
-runtime artifact regeneration, an isolated PostgreSQL rehearsal, full
-MCP/Office/OCR/Vision/web acceptance, Windows installer lifecycle, performance
-checks, and independent review of the final HEAD remain unverified.
+Python/backend (isolated dev config, no production data):
+- Combined assistant suite after review fixes: **232 passed, 1 skipped**
+  (test_assistant_mcp + test_assistant_websearch + test_assistant_gateway +
+  test_openrouter_client + test_shared_llm_openai_gateway), exit=0,
+  log `backend-security-fixes-rerun.log`.
+- Prior pairwise runs: websearch+MCP 128 passed; gateway+MCP 139 passed.
+- The single earlier flake (slot-cancellation cleanup) was timing, not
+  semantics: owner-fenced exactly-once release is scheduling-independent;
+  cleanup deadline raised 3s -> 10s for shared-executor drain under load;
+  full combined suite then green twice in a row.
+
+.NET desktop:
+- `Hub.Desktop.Tests` filtered OpenCode/DesktopBridgeProtocol: **487 passed**
+  after the MSBuild kit-stamping hardening (exit=0).
+- `Hub.AgentTools.Tests` full: **195 passed** incl. generated-PPTX external
+  relationship regression.
+- OpenCode shim integration tests require `HUB_RUN_OPENCODE_SHIM_TESTS=1` plus
+  a validated artifact root; they early-return otherwise and are counted as
+  passed. Evidence of real AppContainer execution must come from an opt-in
+  run; see gaps below.
+
+Frontend:
+- `opencodeFrameBridge.test.js` 33/33, `AiAgent.test.jsx` 18/18 after clean
+  `npm ci` (949 packages).
+
+OpenCode patch chains:
+- All 14 GUI patches and all 7 shim patches apply to pinned upstream v2.4.3
+  commit `4e517ca4987fd57daffef1b47dd16c31c165b114` with no failed hunks
+  (series order in `series` file governs the duplicate numeric prefixes).
+
+OCR:
+- Six OCR workflow projects restored `--locked-mode`, Release build,
+  **196 passed, 0 failed**; Tesseract 5.5.5; worker kit 88 files / 502053968
+  bytes, all 30 manifest assets byte-exact.
+
+Kit builds (orchestrator `desktop/build-assistant-kit.ps1`):
+- `kit-20261205-114346-aef87c62` at `aef87c621` — first green end-to-end kit.
+- `kit-20261205-120441-3ffea7d6` at `3ffea7d6d` — final kit including all
+  review fixes; provenance `treeDirtyAtBuildStart=false`, Release, runtime
+  manifest 286/286 files exact; OCR payload 269 files / 575599160 bytes.
+
+## Independent reviews and their disposition
+
+Two independent differential reviews ran against the integration diff.
+
+Backend review — verdict REJECT-until-fixed, now addressed:
+- HIGH fixed in `3ffea7d6d`: `mcp.py` buffered `request.body()` before its
+  256 KiB cap (chunked memory DoS, no idle timeout) — now uses
+  `read_body_limited` with 15s idle timeout, 408 on stall/disconnect.
+- MEDIUM fixed: `websearch.py` body loop had no idle timeout — same primitive.
+- MEDIUM fixed: `webaudit.py` accepted numeric IPv4 obfuscation (`127.1`,
+  `0177.1`, `0x7f.1`) that browser-style parsers canonicalize to loopback —
+  now rejected; `example.com`-style names unaffected (verified live).
+- MEDIUM openly accepted, documented: provider success/chunk payloads forward
+  non-whitelisted extension fields (provider-metadata channel). Normal non-200
+  provider errors are already sanitized; the residual requires a misbehaving
+  or compromised provider returning 200-shaped diagnostics. Follow-up:
+  response-schema whitelist for `id/object/created/model/choices/usage` +
+  reasoning fields.
+- LOW accepted: cross-process grant JTI revocation propagation bounded at ~3s
+  by the documented positive-cache TTL; fresh session ownership checks are
+  unaffected (use_cache=False everywhere in grant paths).
+
+Desktop review — verdict CONDITIONAL, no exploitable finding, all nine stated
+security invariants PASS (exact manifest validation, kit binding fail-closed,
+dev surface compile-time eliminated in Release, exact-URI default-deny egress
+with connect-time IP pinning, zero network capability in the AppContainer,
+server-confirmed grant binding, host-exclusive web permission decisions,
+hash-pinned offline build chains, no hardcoded secrets):
+- F1 fixed in `3ffea7d6d`: OCR env vars were scrubbed by the shim init
+  allowlist so OCR could never activate end-to-end; the eight
+  `HUB_DOCUMENTS_OCR_*` names are now allowlisted when the payload is
+  provisioned. Consumption side verified present (`DocumentOcrOptions`).
+  End-to-end OCR activation inside the sandbox still needs an opt-in runtime
+  test — see gaps.
+- F2 fixed: upload provenance tracker now accepts `pptx`/`eml`, matching the
+  API policy (was fail-closed stricter).
+- O1 fixed: GUI virtual host refuses reparse-point files.
+- H1 accepted as cosmetic: duplicate numeric prefixes in the shim series file
+  (explicit series order governs); dead `IsLoopbackOrPrivateHost` helper;
+  upstream version string naming. Non-blocking hygiene.
+- O2 noted: OCR enablement is host-env opt-in, not server-profile-driven;
+  owner decision recorded here as accepted for this release.
+
+## Installer/packaging state
+
+- `scripts/desktop/publish.ps1` validates the exact runtime tree against the
+  manifest, stamps `OpenCodeKitId` as assembly metadata through
+  `dotnet publish`, copies the GUI into `opencode-public\opencode-gui`, and
+  verifies the published manifest still carries the same kit id.
+- `scripts/desktop/build-installer.ps1` chains publish + payload validation +
+  signed Microsoft prerequisite verification + MSI/bundle build.
+- Installer build evidence: see `installer-build.log` (this section is updated
+  when the chain completes; failure or absence keeps the gate red).
+
+## Remaining gate gaps (blocking merge)
+
+1. **Real-model/web live acceptance** (`HUB_RUN_OPENCODE_ACCEPTANCE=1`)
+   requires a loopback dev backend plus provider credentials
+   (`OPENCODE_GO_API_KEY`/DeepSeek, Exa). No such credentials exist in this
+   environment and secrets must not be harvested. BLOCKED on owner-supplied
+   credentials through an approved secure path.
+2. **Installer lifecycle** (install/upgrade/uninstall) on an isolated machine
+   or VM, plus GUI smoke inside the installed layout — pending installer
+   chain completion.
+3. **Opt-in shim integration tests with real AppContainer execution** — must
+   be run explicitly and evidence captured (they silently pass otherwise).
+4. **OCR end-to-end activation** inside the sandbox after the F1 fix —
+   requires an opt-in runtime test with `HUB_DOCUMENTS_OCR_ENABLED=1`.
+5. **Performance measurements** (startup, session restore, broker overhead)
+   not yet captured for the final HEAD.
+6. **Secret-scan triage**: `scripts/ci/check_secrets_diff.py` reported 46
+   potential findings on the integration diff; visible hits are test
+   fixtures/token-variable assignments, but each must be adjudicated in
+   writing before the gate.
+7. Vision/webfetch fleet-level capacity decisions (per-process vision
+   admission arithmetic in multi-worker deployments) must be documented in
+   the deployment runbook.
+8. Desktop reviewer coverage notes: installer internals beyond grep level and
+   `OpenCodePipeBrokerProtocol` serialization were not line-reviewed.
+
+Only when every item above is green or explicitly owner-accepted in writing
+may the merge to `main` proceed, followed by post-merge verification.
