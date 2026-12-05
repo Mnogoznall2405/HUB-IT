@@ -1,6 +1,6 @@
 # PR #129 Native OpenCode Vision — независимый review
 
-Дата: 2026-12-05. HEAD на момент review: `1e178c8af`.
+Дата: 2026-12-05. Обновлённый review HEAD: `06fd993d9`.
 
 ## Executive summary
 
@@ -8,10 +8,10 @@
 |---|---:|
 | Critical | 0 |
 | High | 0 |
-| Medium | 2 |
+| Medium | 0 |
 | Low / informational | 2 |
 
-**Recommendation:** CONDITIONAL APPROVE для draft PR: критических и high security-регрессий в проверенном diff не найдено, но перед production нужно закрыть residual resource-admission вопрос и подтвердить повторяемость drag-and-drop acceptance. Merge и deploy в scope review не входили.
+**Recommendation:** APPROVE для продолжения draft integration review: критических, high и medium security/verification findings в проверенном diff после follow-up fixes не осталось. PR всё ещё не следует merge/deploy в этом scope: нужна координация интеграционного стека PR #125/#126/#127 и обычный финальный CI/review gate. Оставшиеся low/informational ограничения задокументированы ниже.
 
 **Проверенные высокорискованные области:**
 
@@ -41,7 +41,7 @@
 
 **Resolution:** fixed in `1e178c8af` — gateway использует существующий `read_body_limited` с idle timeout 15s; stalled/disconnected body возвращает 408. Regression test `test_bounded_gateway_body_read_times_out_a_stalled_stream` passed; backend suite 89/89 passed.
 
-### Medium — residual: normalization semaphore не является полным admission control для multimodal memory
+### FIXED — Medium: normalization semaphore не являлся полным admission control для multimodal memory
 
 **Location:** `WEB-itinvent/backend/assistant_gateway/router.py`, `_VISION_NORMALIZATION_CONCURRENCY = 2` и call site около `normalize_gateway_request`.
 
@@ -49,25 +49,25 @@
 
 **Impact:** authenticated/user-influenced clients могут создать память выше ожидаемой даже без превышения per-request caps. Это не unbounded image decode, но и не полный memory admission control.
 
-**Recommendation before production:** добавить bounded admission для всего lifecycle multimodal request (не только Pillow normalization), с явным 429/503 и метрикой queue wait; затем повторить RSS benchmark.
+**Resolution:** fixed in `06fd993d9`. Gateway теперь допускает не более двух concurrent vision request lifecycles. Large/unknown-length bodies acquire admission перед чтением; small image payloads acquire после classification и перед normalization. Lease удерживается через normalization и upstream streaming и освобождается на success/error/cancellation. Oversubscribed requests получают bounded 429. Regression test проходит; backend suite 90/90 passed. Controlled benchmark после fix: 4 concurrent requests ×2 images → два 200 и два 429; при normalization limit 2 duration 255.7 ms, peak RSS 182.3 MiB, RSS delta 60.0 MiB вместо прежнего delta 118.3 MiB при четырёх admitted lifecycles.
 
-### Medium / UX verification — drag-and-drop однажды не отправил prompt в combined run, retry прошёл
+### FIXED — Medium / UX verification: combined rapid acceptance исчерпывал interactive frame-bridge quota
 
 **Evidence:** первый combined live run после rebuild: picker PASS, paste PASS, dnd FAIL (`llmCalls: []`, prompt/attachment visible, ответ отсутствует). Isolated retry dnd через ~45 секунд: PASS, reply `370992, yellow, circle`, 2 successful LLM calls.
 
 **Assessment:** это не доказанный product defect, потому что retry прошёл и harness использует synthetic `DataTransfer` plus fixed sleeps. Но это и не идеально repeatable acceptance. Возможные causes: race вокруг completion of chunked upload/send enablement, transient broker/frame failure либо request-rate interaction. Логи не содержат достаточного correlated evidence.
 
-**Recommendation:** перед final approval повторить combined matrix на чистой сессии; если failure воспроизведётся, instrument exact `/session/.../message` response/status в acceptance harness. Не ослаблять validation ради flake.
+**Resolution:** instrumented exact traffic показал root cause: stock GUI создал 120 non-upload requests менее чем за 40 секунд rapid acceptance, исчерпав quota 120/minute; последующие session/model/permission requests silently dropались mediator и зависали в iframe bridge, а upstream `server thrashing detected` был вторичным симптомом. Fixed in `65db75b7c`: interactive budget 300/minute, upload chunks 600/minute, combined total ceiling 600/minute, throttled request получает один terminal error frame вместо silent drop. Instrumented combined run after fix: picker/paste/dnd PASS, rate-limit events 0. Final committed-code run: picker/paste/dnd PASS. Frontend regression tests 33/33 passed.
 
 ### Low / informational — provenance гарантия действует на validation boundary, не на всё время чтения runtime
 
 **Evidence:** broker повторно проверяет canonical path/size/SHA-256/reparse/hard-link перед допуском image prompt. Однако после validation isolated runtime читает file сам; HUB не удерживает immutable fd/snapshot на всё время чтения. Внутри employee AppContainer это принятый trust boundary, но формулировка «не может быть подменён после загрузки» должна пониматься как «любое подменённое состояние обнаруживается при validation boundary», а не как absolute rollback protection.
 
-### Low / informational — upload chunk quota является explicit security/performance tradeoff
+### RESOLVED / informational — upload chunk quota теперь обоснован measured transport и active-upload bound
 
 **Evidence:** upload chunks получили отдельный quota 600/minute против interactive 120/minute, а chunk вырос до 64 KiB. Worst-case schema-valid request rate стал выше, хотя всё ещё bounded (active requests 16, active uploads 4, max file 8 MiB, total upload 64 MiB, per-endpoint body caps). Это не bypass broker validation, но quota `600` выбрана as transport budget, а не измеренным minimum.
 
-**Mitigation:** пользовательские 0.4–0.5 MiB live images требуют только 7–8 chunks; max-size throughput теперь ограничен quota, но bounded. При production hardening стоит измерить реальную roundtrip rate и выбрать минимальный quota, не вводящий artificial floor.
+**Resolution evidence:** live instrumented brokered upload показал 23 chunks, median около 7 ms и steady-state 3–15 ms; первый chunk включал startup/provenance cost 898 ms. Max 8 MiB file requires 128 chunks. Active upload cap is 4, so worst legitimate concurrent full-size burst is 512 chunks/minute. Quota 600/minute gives only ~17% headroom and is therefore a bounded near-minimum operational budget, not an arbitrary large allowance. Combined total bridge ceiling is also 600/minute.
 
 ## Architecture review
 
@@ -86,12 +86,12 @@
 | Check | Result |
 |---|---|
 | Pillow normalization, 4 concurrent requests ×2 images, concurrency 1/2/4 | 579.9/490.2/467.4 ms; peak RSS 157.4/183.9/240.7 MiB |
-| Upload chunks 48→64 KiB | 6 MiB: 128→96 roundtrips (-25%); 8 MiB: 171→128 (-25.1%) |
+| Upload chunks 48→64 KiB | 6 MiB: 128→96 roundtrips (-25%); 8 MiB: 171→128 (-25.1%); live steady-state chunk roundtrip 3–15 ms, median около 7 ms |
 | GUI reproducible build | success; final bundle contains exact `i+=65536` chunk loop |
 | Photon worker | runtime artifact executed resize request and returned output image |
 | Pinned runtime proof | passed with PNG >1 MiB, real pinned shim/AppContainer |
 
-Caveat: roundtrip table is analytical transport arithmetic, not a network benchmark; memory benchmark is controlled local ASGI, not production load.
+Caveat: chunk-count table is transport arithmetic; live roundtrip measurement covered 0.4–0.5 MiB images, not a full physical network production benchmark. Memory benchmark is controlled local ASGI, not production load.
 
 ## Interface/accessibility/layout review
 
@@ -101,7 +101,8 @@ No actionable HUB-diff-specific accessibility/layout/UI-polish findings were con
 
 ## Verification performed
 
-- Python targeted backend suite: **89/89 passed** after slow-body fix.
+- Python targeted backend suite: **90/90 passed** after lifecycle admission fix.
+- Frontend frame bridge suite: **33/33 passed** after rate-control fix.
 - Desktop targeted suites earlier at final transport state: **142/142 passed**; broker/provenance suite **105/105 passed**.
 - Pinned runtime integration proof with real shim/AppContainer: **passed** for brokered PNG >1 MiB → stock files[] → exact LLM completions request → `image_url`/`data:image` → mock gateway.
 - Shim patch chain and GUI patch chain: `git apply` succeeded against pinned upstream commit.
@@ -109,7 +110,7 @@ No actionable HUB-diff-specific accessibility/layout/UI-polish findings were con
 - Live Desktop/WebView2/DeepSeek:
   - picker PASS: `445643, red, triangle`;
   - paste PASS: `989398, green, square`;
-  - dnd initial combined FAIL, isolated retry PASS: `370992, yellow, circle`.
+  - dnd PASS in final combined committed-code run: `370992, yellow, circle`.
 
 ## Verification limits
 
@@ -117,4 +118,5 @@ No actionable HUB-diff-specific accessibility/layout/UI-polish findings were con
 - Не проверялось, что внешний provider прекращает billing/compute после client cancellation; доказано только закрытие HUB-owned upstream stream.
 - Не выполнялся multi-process/multi-user production-scale load test.
 - Не выполнялся full upstream OpenCode accessibility audit.
-- Combined live matrix после final retry ещё должна быть перечитана из final evidence перед обновлением PR description.
+- DnD использует real WebView event dispatch/DataTransfer, но не physical OS drag gesture.
+- Full upstream accessibility/RTL/zoom audit остаётся вне scope.
