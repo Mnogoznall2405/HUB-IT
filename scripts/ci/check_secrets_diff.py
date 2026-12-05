@@ -147,14 +147,29 @@ def redact(line: str) -> str:
 def scan_diff_lines(lines: list[str]) -> list[str]:
     findings: list[str] = []
     current_file = ""
+    inner_file = ""
     for line in lines:
         if line.startswith("+++ b/"):
             current_file = line[6:]
+            inner_file = ""
             continue
-        if not line.startswith("+") or line.startswith("+++"):
+        if not line.startswith("+"):
+            continue
+        if line.startswith("+++"):
+            # Nested diff: a .patch/.diff file added by this diff is itself a
+            # unified diff. Its inner file header appears here as '++++ b/target'
+            # (outer '+' prefix + inner '+++ b/'). Track it so hunk content is
+            # classified by the language of the file being patched - TypeScript
+            # hunks get code rules, a patched .env still gets data rules.
+            if current_file.endswith((".patch", ".diff")) and line.startswith("++++ b/"):
+                inner_file = line[7:]
             continue
         content = line[1:]
-        for name in scan_added_line(content, current_file):
+        if current_file.endswith((".patch", ".diff")) and inner_file:
+            effective_file = inner_file
+        else:
+            effective_file = current_file
+        for name in scan_added_line(content, effective_file):
             findings.append(f"{current_file}: {name}: {redact(content)}")
             break  # one finding per line is enough signal; every match was evaluated
     return findings

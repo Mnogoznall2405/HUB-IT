@@ -17,7 +17,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from check_secrets_diff import scan_added_line  # noqa: E402
+from check_secrets_diff import scan_added_line, scan_diff_lines  # noqa: E402
 
 FAILURES: list[str] = []
 
@@ -110,6 +110,37 @@ expect_clean('def f(api' + '_key_candidate: Optional[str]) -> None:', "a.py", "g
 expect_fire('var t = vocab[best]; var sec' + 'ret = "zj4kkfd021ld93xz"', "a.cs", "indexer then real literal same line")
 # negative control: bracket shape must not apply in data files
 expect_fire("tok" + "en=correcthorsebatterystaple", "secrets.ini", "ini unquoted alpha token")
+
+
+# --- nested diff classification: patch content follows the inner target file ---
+def expect_diff_fire(lines: list[str], label: str) -> None:
+    if not scan_diff_lines(lines):
+        FAILURES.append(f"MISSED ({label}): nested diff")
+
+
+def expect_diff_clean(lines: list[str], label: str) -> None:
+    found = scan_diff_lines(lines)
+    if found:
+        FAILURES.append(f"FALSE POSITIVE ({label}, {found}): nested diff")
+
+
+# a patch adding TypeScript: hunk content is code - call expressions are structural
+expect_diff_clean([
+    "+++ b/upstream/fix.patch",
+    "+diff --git a/src/server.ts b/src/server.ts",
+    "++++ b/src/server.ts",
+    "+@@ -1,0 +1,2 @@",
+    "++  const pass" + "word = randomBytes(32).toString(\"base64url\")",
+], "patch of ts: call expression suppressed")
+
+# a patch adding a dotenv file: hunk content is data - unquoted alpha secrets fire
+expect_diff_fire([
+    "+++ b/upstream/fix.patch",
+    "+diff --git a/.env b/.env",
+    "++++ b/.env",
+    "+@@ -1,0 +1,1 @@",
+    "+pass" + "word=correcthorsebatterystaple",
+], "patch of env: unquoted alpha secret fires")
 
 if FAILURES:
     print(f"scanner regression tests: {len(FAILURES)} failure(s)")
