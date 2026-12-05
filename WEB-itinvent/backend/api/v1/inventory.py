@@ -3722,8 +3722,11 @@ def _visible_software_projection(
         outlook_status=None,
         q=None,
     )
-    visible = {_normalize_mac(item.get("mac_address")): item for item in records}
-    visible.pop("", None)
+    visible: Dict[str, Dict[str, Any]] = {}
+    for item in records:
+        host_key = _normalize_mac(item.get("mac_address")) or _normalize_text(item.get("hostname")).lower()
+        if host_key:
+            visible[host_key] = item
     app_store = _get_inventory_app_store()
     projection = (
         app_store.software_projection(set(visible), needle, exact=exact)
@@ -3837,7 +3840,7 @@ def search_computers_software(
         version = _normalize_text(item.get("display_version"))
         if below_key is not None and _software_version_key(version) >= below_key:
             continue
-        mac_value = _normalize_mac(item.get("mac_address"))
+        mac_value = _normalize_text(item.get("mac_address"))
         record = visible.get(mac_value) or {}
         installs.append(
             {
@@ -3893,19 +3896,22 @@ def get_computers_software_presence(
     )
 
     best_versions: Dict[str, str] = {}
+    installed_macs: set[str] = set()
     for item in matched_items:
-        mac_value = _normalize_mac(item.get("mac_address"))
+        mac_value = _normalize_text(item.get("mac_address"))
         version = _normalize_text(item.get("display_version"))
+        installed_macs.add(mac_value)
         current = best_versions.get(mac_value, "")
-        if not current or _software_version_key(version) > _software_version_key(current):
+        if version and (not current or _software_version_key(version) > _software_version_key(current)):
             best_versions[mac_value] = version
 
     rows: List[Dict[str, Any]] = []
     installed_count = 0
     for host in hosts:
-        mac_value = _normalize_mac(host.get("mac_address"))
+        mac_value = _normalize_text(host.get("mac_address"))
         installed_version = best_versions.get(mac_value, "")
-        if installed_version:
+        installed = mac_value in installed_macs
+        if installed:
             installed_count += 1
         record = visible.get(mac_value) or {}
         rows.append(
@@ -3916,12 +3922,13 @@ def get_computers_software_presence(
                 "user_full_name": _normalize_text(host.get("user_full_name"))
                 or _normalize_text(record.get("user_full_name")),
                 "branch_name": _normalize_text(record.get("branch_name")),
+                "installed": installed,
                 "installed_version": installed_version or None,
                 "collected_at": host.get("software_collected_at"),
                 "has_software_inventory": bool(host.get("has_software_inventory")),
             }
         )
-    rows.sort(key=lambda row: (row["installed_version"] is None, row["hostname"].lower()))
+    rows.sort(key=lambda row: (not row["installed"], row["hostname"].lower()))
     return {
         "items": rows[:limit],
         "total": len(rows),

@@ -860,7 +860,7 @@ def test_upsert_host_does_not_clear_soft_hide(monkeypatch):
     monkeypatch.setattr(
         store_module.AppInventoryStore,
         "_replace_search_indexes",
-        lambda self, session, host_key, payload, now: None,
+        lambda self, session, host_key, payload, now, **kwargs: None,
     )
 
     app_store = store_module.AppInventoryStore(database_url=None)

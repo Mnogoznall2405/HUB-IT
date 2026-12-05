@@ -1168,12 +1168,9 @@ async def _handle_mcp_cancelled_notification(claims, params: Any, request: Reque
             # A cancellation that loses the race with completion must not
             # poison later reuse of the same client-local request id.
             return
-        else:
-            # Without an invocation generation the protocol cannot distinguish
-            # an early cancel for a not-yet-registered request from a stale or
-            # unrelated cancel for the same client-local id. Ignoring unknown
-            # notifications is the only correctness-preserving baseline.
-            return
+        # If the notification was routed to another worker there is no local
+        # scope. Do not return here: the exact invocation lease is shared, so
+        # this worker can still forward cancellation to the owner generation.
     active_invocation = await _read_active_invocation(key)
     local_invocation = str(getattr(getattr(scope, "event", None), "_shared_key", "") or "") if scope is not None else ""
     invocation_id = active_invocation or local_invocation or None

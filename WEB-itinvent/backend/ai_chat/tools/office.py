@@ -27,6 +27,7 @@ from backend.ai_chat.tools.context import (
 )
 from backend.ai_chat.tools.registry import ai_tool_registry
 from backend.services.authorization_service import (
+    PERM_ANNOUNCEMENTS_MODERATE,
     PERM_MAIL_ACCESS,
     PERM_TASKS_CREATE,
     PERM_TASKS_READ,
@@ -554,7 +555,7 @@ class TasksSearchTool(AiTool):
             assignee_user_id = _to_int(assignee.get("id"))
         # ACL parity with GET /tasks (hub.py): scope=all requires
         # tasks.manage_all (or admin), not the broader review permission.
-        allow_all = bool(_has_permission(context, PERM_TASKS_MANAGE_ALL) or _is_admin(context))
+        allow_all = bool(_has_permission(context, PERM_TASKS_MANAGE_ALL))
         # Parity with GET /tasks: "all" without manage rights returns 403.
         # For the AI a silent downgrade would read as "these are ALL tasks" —
         # keep the useful degraded result but surface it as partial explicitly.
@@ -623,12 +624,12 @@ class TasksGetTool(AiTool):
 
     def execute(self, *, context: AiToolExecutionContext, args: TasksGetArgs) -> AiToolResult:
         _require_permission(context, PERM_TASKS_READ)
-        is_admin = _is_admin(context)
-        task = hub_service.get_task(args.task_id, user_id=int(context.user_id), is_admin=is_admin)
+        can_manage_all = _has_permission(context, PERM_TASKS_MANAGE_ALL)
+        task = hub_service.get_task(args.task_id, user_id=int(context.user_id), is_admin=can_manage_all)
         if not task:
             return AiToolResult(tool_id=self.tool_id, ok=False, error="Task not found")
-        comments = hub_service.list_task_comments(args.task_id, user_id=int(context.user_id), is_admin=is_admin)
-        status_log = hub_service.list_task_status_log(args.task_id, user_id=int(context.user_id), is_admin=is_admin)
+        comments = hub_service.list_task_comments(args.task_id, user_id=int(context.user_id), is_admin=can_manage_all)
+        status_log = hub_service.list_task_status_log(args.task_id, user_id=int(context.user_id), is_admin=can_manage_all)
         return AiToolResult(
             tool_id=self.tool_id,
             ok=True,
@@ -935,7 +936,7 @@ class AnnouncementsGetTool(AiTool):
             item = hub_service.get_announcement(
                 args.announcement_id,
                 user_id=int(context.user_id),
-                is_admin=_is_admin(context),
+                is_admin=_has_permission(context, PERM_ANNOUNCEMENTS_MODERATE),
             )
         except PermissionError as exc:
             return AiToolResult(tool_id=self.tool_id, ok=False, data=None, error=str(exc))

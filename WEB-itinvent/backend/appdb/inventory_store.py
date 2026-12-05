@@ -139,7 +139,11 @@ def _software_projection(payload: dict[str, Any]) -> tuple[list[dict[str, Any]],
     software = payload.get("software_inventory") if isinstance(payload.get("software_inventory"), dict) else {}
     raw_items = [item for item in list(software.get("items") or []) if isinstance(item, dict)]
     rows: list[dict[str, Any]] = []
-    collected_at_json = _json_scalar(software.get("collected_at"))
+    collected_at_json = (
+        json.dumps(software.get("collected_at"), ensure_ascii=False, separators=(",", ":"))
+        if "collected_at" in software
+        else None
+    )
     for item in raw_items:
         name = _normalize_text(item.get("display_name"))
         if not name:
@@ -362,8 +366,7 @@ class AppInventoryStore:
         Rows written before the projection existed keep the legacy payload fallback. Once the
         projection metadata is present, the item rows are the authoritative write-through copy.
         """
-        normalized_keys = [_normalize_mac(item) or str(item or "").strip().lower() for item in host_keys or []]
-        normalized_keys = sorted({item for item in normalized_keys if item})
+        normalized_keys = sorted({str(item or "").strip() for item in host_keys or [] if str(item or "").strip()})
         if not normalized_keys:
             return {"hosts": [], "items": []}
         needle_key = _normalize_text(needle).lower() if needle is not None else None
@@ -375,6 +378,7 @@ class AppInventoryStore:
             AppInventoryHost.software_indexed_at,
             AppInventoryHost.software_collected_at_json,
             AppInventoryHost.software_item_count,
+            AppInventoryHost.updated_at,
         )
         host_keys_order = (
             "mac_address",
@@ -384,6 +388,7 @@ class AppInventoryStore:
             "software_indexed_at",
             "software_collected_at_json",
             "software_item_count",
+            "updated_at",
         )
         with app_session(self._database_url) as session:
             rows = session.execute(
@@ -397,8 +402,16 @@ class AppInventoryStore:
             for row in rows:
                 values = dict(zip(host_keys_order, row))
                 mac_value = _normalize_mac(values["mac_address"])
-                indexed = values["software_indexed_at"] is not None
+                indexed_at = values["software_indexed_at"]
+                updated_at = values["updated_at"]
+                stale_after_external_write = (
+                    indexed_at is not None
+                    and updated_at is not None
+                    and updated_at > indexed_at
+                )
+                indexed = indexed_at is not None and not stale_after_external_write
                 item_count = int(values["software_item_count"] or 0) if indexed else 0
+                collected_at = _decode_json_scalar(values["software_collected_at_json"])
                 hosts[mac_value] = {
                     "mac_address": mac_value,
                     "hostname": _normalize_text(values["hostname"]),
@@ -406,8 +419,8 @@ class AppInventoryStore:
                     "user_full_name": _normalize_text(values["user_full_name"]),
                     "software_indexed": indexed,
                     "software_item_count": item_count,
-                    "software_collected_at": _decode_json_scalar(values["software_collected_at_json"]),
-                    "has_software_inventory": bool(item_count),
+                    "software_collected_at": collected_at,
+                    "has_software_inventory": bool(item_count) or collected_at is not None,
                 }
                 if indexed:
                     indexed_keys.append(mac_value)
@@ -461,7 +474,7 @@ class AppInventoryStore:
                     raw_items = [item for item in list(software.get("items") or []) if isinstance(item, dict)]
                     host["software_item_count"] = len(raw_items)
                     host["software_collected_at"] = software.get("collected_at")
-                    host["has_software_inventory"] = bool(raw_items)
+                    host["has_software_inventory"] = bool(raw_items) or "collected_at" in software
                     if needle_key is None:
                         continue
                     for item in raw_items:
@@ -1187,13 +1200,22 @@ class AppInventoryStore:
             row.payload_json = json.dumps(stored_payload, ensure_ascii=False)
             row.updated_at = now
             # Soft-hide flags are operator-owned; agent ingest must not clear them.
-            if row.report_type != "heartbeat":
-                software_rows, software_collected_at_json, software_item_count = _software_projection(stored_payload)
-                row.software_indexed_at = now
-                row.software_collected_at_json = software_collected_at_json
-                row.software_item_count = software_item_count
-                row.software_fingerprint = _software_fingerprint(software_rows)
-                self._replace_search_indexes(session, host_key, stored_payload, now)
+            previous_software_fingerprint = getattr(row, "software_fingerprint", None)
+            software_rows, software_collected_at_json, software_item_count = _software_projection(stored_payload)
+            software_fingerprint = _software_fingerprint(software_rows)
+            row.software_indexed_at = now
+            row.software_collected_at_json = software_collected_at_json
+            row.software_item_count = software_item_count
+            row.software_fingerprint = software_fingerprint
+            self._replace_search_indexes(
+                session,
+                host_key,
+                stored_payload,
+                now,
+                software_rows=software_rows,
+                software_fingerprint=software_fingerprint,
+                previous_software_fingerprint=previous_software_fingerprint,
+            )
             for event in sorted(change_events or [], key=lambda item: _to_int(item.get("detected_at"), 0)):
                 if isinstance(event, dict):
                     self._apply_change_event(session, event)
@@ -1462,15 +1484,24 @@ class AppInventoryStore:
                     )
                 )
 
-    def _replace_search_indexes(self, session, host_key: str, payload: dict[str, Any], now: datetime) -> None:
+    def _replace_search_indexes(
+        self,
+        session,
+        host_key: str,
+        payload: dict[str, Any],
+        now: datetime,
+        *,
+        software_rows: list[dict[str, Any]] | None = None,
+        software_fingerprint: str | None = None,
+        previous_software_fingerprint: str | None = None,
+    ) -> None:
         session.execute(delete(AppInventoryUserProfile).where(AppInventoryUserProfile.mac_address == host_key))
         session.execute(delete(AppInventoryOutlookFile).where(AppInventoryOutlookFile.mac_address == host_key))
-        software_rows, _collected_at_json, _item_count = _software_projection(payload)
-        software_fingerprint = _software_fingerprint(software_rows)
-        persisted_fingerprint = session.scalar(
-            select(AppInventoryHost.software_fingerprint).where(AppInventoryHost.mac_address == host_key)
-        )
-        if persisted_fingerprint != software_fingerprint:
+        if software_rows is None:
+            software_rows, _collected_at_json, _item_count = _software_projection(payload)
+        if software_fingerprint is None:
+            software_fingerprint = _software_fingerprint(software_rows)
+        if previous_software_fingerprint != software_fingerprint:
             session.execute(delete(AppInventorySoftwareItem).where(AppInventorySoftwareItem.mac_address == host_key))
             for row in software_rows:
                 session.add(

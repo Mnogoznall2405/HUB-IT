@@ -103,6 +103,19 @@ def _search(**overrides):
     return inventory.search_computers_software(**params)
 
 
+def _presence(**overrides):
+    params = dict(
+        current_user=_user(),
+        db_id_selected="DB1",
+        scope="selected",
+        q="reader",
+        match="exact",
+        limit=2000,
+    )
+    params.update(overrides)
+    return inventory.get_computers_software_presence(**params)
+
+
 def test_software_search_finds_installs_across_computers_and_filters_old_versions(app_env):
     _receive("AA-BB-CC-DD-EE-01", "PC-01", [("Adobe Reader", "23.8.1"), ("7-Zip", "23.01")])
     _receive("AA-BB-CC-DD-EE-02", "PC-02", [("Adobe Reader", "24.2.0")])
@@ -356,3 +369,38 @@ def test_fleet_health_flags_silent_old_and_broken_agents(app_env):
     assert issues["PC-SILENT"] == {"silent"}
     assert result["sidecars"]["dead_letter_total"] == 40
     assert [row["hostname"] for row in result["problems"]][0] == "PC-SILENT"
+
+def test_heartbeat_software_payload_refreshes_projection_without_rewrite_when_unchanged(app_env):
+    mac = "AA-BB-CC-DD-EE-01"
+    _receive(mac, "PC-01", [("Adobe Reader", "23.8.1")])
+    _bind(app_env, mac, "PC-01", "Tyumen")
+    store = AppInventoryStore(database_url=app_env["url"])
+    heartbeat_payload = {
+        "mac_address": mac,
+        "hostname": "PC-01",
+        "report_type": "heartbeat",
+        "timestamp": T0,
+        "software_inventory": {
+            "collected_at": T0,
+            "items": [{"display_name": "Notepad++", "display_version": "8.6"}],
+        },
+    }
+    assert store.upsert_host(heartbeat_payload) is True
+    assert _search()["total"] == 0
+    assert _search(q="notepad")["total"] == 1
+
+
+def test_presence_counts_unversioned_install_and_empty_inventory_is_known(app_env):
+    _receive("AA-BB-CC-DD-EE-01", "PC-01", [("Adobe Reader", "")])
+    _receive("AA-BB-CC-DD-EE-02", "PC-02", [])
+    _bind(app_env, "AA-BB-CC-DD-EE-01", "PC-01", "Tyumen")
+    _bind(app_env, "AA-BB-CC-DD-EE-02", "PC-02", "Moscow")
+
+    presence = _presence(q="adobe reader")
+    rows = {row["hostname"]: row for row in presence["items"]}
+    assert rows["PC-01"]["installed"] is True
+    assert rows["PC-01"]["installed_version"] is None
+    assert rows["PC-02"]["installed"] is False
+    assert rows["PC-02"]["has_software_inventory"] is True
+    assert presence["computers_installed"] == 1
+    assert presence["computers_with_software"] == 2

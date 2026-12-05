@@ -1520,6 +1520,26 @@ def test_unknown_cancellation_does_not_poison_later_request_id_reuse(mcp_runtime
         assistant_mcp._MCP_CANCEL_COMPLETED.pop(key, None)
 
 
+def test_remote_worker_cancellation_uses_shared_invocation_lease(mcp_runtime) -> None:
+    grant = _grant(mcp_runtime)
+    claims, _user = assistant_mcp._authenticate_grant_user(f"Bearer {grant}")
+    key, event = assistant_mcp._register_mcp_cancel_scope(claims, "remote-worker-cancel")
+    invocation_id = event._shared_key
+    try:
+        # Simulate the notification landing on another backend worker: the exact
+        # invocation lease exists in shared storage, but this process has no
+        # process-local cancellation scope for the request id.
+        with assistant_mcp._MCP_CANCEL_LOCK:
+            assistant_mcp._MCP_CANCEL_ACTIVE.pop(key, None)
+        asyncio.run(assistant_mcp._handle_mcp_cancelled_notification(claims, {"requestId": "remote-worker-cancel"}))
+        assert assistant_mcp._read_shared_cancellation(invocation_id) is True
+    finally:
+        assistant_mcp._MCP_CANCEL_ACTIVE.pop(key, None)
+        assistant_mcp._MCP_CANCEL_TOMBSTONES.pop(key, None)
+        assistant_mcp._MCP_CANCEL_COMPLETED.pop(key, None)
+        asyncio.run(assistant_mcp._delete_shared_cancellation(invocation_id))
+
+
 def test_shared_cancellation_marker_is_scoped_to_execution_incarnation(mcp_runtime) -> None:
     grant = _grant(mcp_runtime)
     claims, _user = assistant_mcp._authenticate_grant_user(f"Bearer {grant}")

@@ -81,7 +81,11 @@ def _json_scalar(value) -> str | None:
 def _software_rows(payload: dict) -> tuple[list[dict], str | None, int]:
     software = payload.get("software_inventory") if isinstance(payload.get("software_inventory"), dict) else {}
     raw_items = [item for item in list(software.get("items") or []) if isinstance(item, dict)]
-    collected_at_json = _json_scalar(software.get("collected_at"))
+    collected_at_json = (
+        json.dumps(software.get("collected_at"), ensure_ascii=False, separators=(",", ":"))
+        if "collected_at" in software
+        else None
+    )
     rows: list[dict] = []
     for item in raw_items:
         name = _normalize_text(item.get("display_name"))
@@ -236,8 +240,8 @@ def upgrade() -> None:
         return
     _add_host_columns(schema)
     _create_items_table(schema)
-    _backfill(schema)
     _create_indexes(schema)
+    _backfill(schema)
 
 
 def downgrade() -> None:
