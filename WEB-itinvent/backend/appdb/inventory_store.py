@@ -689,8 +689,16 @@ class AppInventoryStore:
                     folded(AppInventoryHost.user_full_name).like(pattern),
                 ]
             )
-        if include_payload and fields & {"identity", "user", "profiles", "outlook"}:
-            # payload_json покрывает payload-поля: ip_list, current_user, папки профилей, производные outlook-пути
+        payload_scan_needed = False
+        if include_payload:
+            if fields & {"profiles", "outlook"}:
+                # Folder names и производные outlook-пути пока не нормализованы полностью.
+                payload_scan_needed = True
+            elif "identity" in fields and re.fullmatch(r"[0-9a-f:.]+", token):
+                # В identity payload_json нужен только для альтернативных ip_list;
+                # hostname/MAC/ip_primary уже имеют indexed host columns.
+                payload_scan_needed = True
+        if payload_scan_needed:
             host_conditions.append(folded(AppInventoryHost.payload_json).like(pattern))
             if escaped_pattern != pattern:
                 host_conditions.append(func.lower(AppInventoryHost.payload_json).like(escaped_pattern))
