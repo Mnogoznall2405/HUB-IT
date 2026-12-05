@@ -3702,6 +3702,37 @@ def _visible_host_payloads(
     return hosts, visible
 
 
+def _visible_software_projection(
+    *,
+    current_user: User,
+    db_id_selected: Optional[str],
+    scope: str,
+    needle: str,
+    exact: bool = False,
+) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]], Dict[str, Dict[str, Any]]]:
+    """Software rows for visible computers without decoding every indexed host payload."""
+    if _normalize_scope(scope) == "all":
+        ensure_user_permission(current_user, PERM_COMPUTERS_READ_ALL)
+    records = _collect_scoped_computer_records(
+        current_user=current_user,
+        db_id_selected=db_id_selected,
+        scope=scope,
+        branch=None,
+        status_filter=None,
+        outlook_status=None,
+        q=None,
+    )
+    visible = {_normalize_mac(item.get("mac_address")): item for item in records}
+    visible.pop("", None)
+    app_store = _get_inventory_app_store()
+    projection = (
+        app_store.software_projection(set(visible), needle, exact=exact)
+        if app_store is not None and visible
+        else {"hosts": [], "items": []}
+    )
+    return list(projection.get("hosts") or []), list(projection.get("items") or []), visible
+
+
 @router.get("/computers/usb/search")
 def search_computers_usb(
     current_user: User = Depends(require_permission(PERM_COMPUTERS_READ)),
@@ -3792,37 +3823,35 @@ def search_computers_software(
     if len(needle) < 2:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Query is too short")
     below_key = _software_version_key(version_below) if _normalize_text(version_below) else None
-    hosts, visible = _visible_host_payloads(current_user=current_user, db_id_selected=db_id_selected, scope=scope)
+    hosts, matched_items, visible = _visible_software_projection(
+        current_user=current_user,
+        db_id_selected=db_id_selected,
+        scope=scope,
+        needle=needle,
+    )
 
     installs: List[Dict[str, Any]] = []
-    hosts_with_software = 0
-    for host in hosts:
-        software = host.get("software_inventory") if isinstance(host.get("software_inventory"), dict) else {}
-        items = [item for item in list(software.get("items") or []) if isinstance(item, dict)]
-        if items:
-            hosts_with_software += 1
-        mac_value = _normalize_mac(host.get("mac_address"))
+    hosts_with_software = sum(1 for host in hosts if host.get("has_software_inventory"))
+    for item in matched_items:
+        name = _normalize_text(item.get("display_name"))
+        version = _normalize_text(item.get("display_version"))
+        if below_key is not None and _software_version_key(version) >= below_key:
+            continue
+        mac_value = _normalize_mac(item.get("mac_address"))
         record = visible.get(mac_value) or {}
-        for item in items:
-            name = _normalize_text(item.get("display_name"))
-            if needle not in name.lower():
-                continue
-            version = _normalize_text(item.get("display_version"))
-            if below_key is not None and _software_version_key(version) >= below_key:
-                continue
-            installs.append(
-                {
-                    "program": name,
-                    "version": version,
-                    "publisher": _normalize_text(item.get("publisher")),
-                    "install_date": _normalize_text(item.get("install_date")),
-                    "hostname": _normalize_text(host.get("hostname")),
-                    "mac_address": mac_value,
-                    "user_login": _normalize_text(host.get("user_login")),
-                    "branch_name": _normalize_text(record.get("branch_name")),
-                    "collected_at": software.get("collected_at"),
-                }
-            )
+        installs.append(
+            {
+                "program": name,
+                "version": version,
+                "publisher": _normalize_text(item.get("publisher")),
+                "install_date": _normalize_text(item.get("install_date")),
+                "hostname": _normalize_text(item.get("hostname")),
+                "mac_address": mac_value,
+                "user_login": _normalize_text(item.get("user_login")),
+                "branch_name": _normalize_text(record.get("branch_name")),
+                "collected_at": item.get("collected_at"),
+            }
+        )
     installs.sort(
         key=lambda row: (row["program"].lower(), _software_version_key(row["version"]), row["hostname"].lower())
     )
@@ -3855,28 +3884,29 @@ def get_computers_software_presence(
     match_mode = str(match or "").strip().lower()
     if match_mode not in {"exact", "contains"}:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="match must be exact|contains")
-    hosts, visible = _visible_host_payloads(current_user=current_user, db_id_selected=db_id_selected, scope=scope)
+    hosts, matched_items, visible = _visible_software_projection(
+        current_user=current_user,
+        db_id_selected=db_id_selected,
+        scope=scope,
+        needle=needle,
+        exact=match_mode == "exact",
+    )
 
-    def _matches(name: str) -> bool:
-        lowered = name.lower()
-        return needle in lowered if match_mode == "contains" else lowered == needle
+    best_versions: Dict[str, str] = {}
+    for item in matched_items:
+        mac_value = _normalize_mac(item.get("mac_address"))
+        version = _normalize_text(item.get("display_version"))
+        current = best_versions.get(mac_value, "")
+        if not current or _software_version_key(version) > _software_version_key(current):
+            best_versions[mac_value] = version
 
     rows: List[Dict[str, Any]] = []
     installed_count = 0
     for host in hosts:
-        software = host.get("software_inventory") if isinstance(host.get("software_inventory"), dict) else {}
-        items = [item for item in list(software.get("items") or []) if isinstance(item, dict)]
-        installed_version = ""
-        for item in items:
-            name = _normalize_text(item.get("display_name"))
-            if not name or not _matches(name):
-                continue
-            version = _normalize_text(item.get("display_version"))
-            if not installed_version or _software_version_key(version) > _software_version_key(installed_version):
-                installed_version = version
+        mac_value = _normalize_mac(host.get("mac_address"))
+        installed_version = best_versions.get(mac_value, "")
         if installed_version:
             installed_count += 1
-        mac_value = _normalize_mac(host.get("mac_address"))
         record = visible.get(mac_value) or {}
         rows.append(
             {
@@ -3887,8 +3917,8 @@ def get_computers_software_presence(
                 or _normalize_text(record.get("user_full_name")),
                 "branch_name": _normalize_text(record.get("branch_name")),
                 "installed_version": installed_version or None,
-                "collected_at": software.get("collected_at"),
-                "has_software_inventory": bool(items),
+                "collected_at": host.get("software_collected_at"),
+                "has_software_inventory": bool(host.get("has_software_inventory")),
             }
         )
     rows.sort(key=lambda row: (row["installed_version"] is None, row["hostname"].lower()))

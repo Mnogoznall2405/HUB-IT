@@ -21,7 +21,9 @@ inventory = importlib.util.module_from_spec(SPEC)
 assert SPEC is not None and SPEC.loader is not None
 SPEC.loader.exec_module(inventory)
 
+from backend.appdb.db import app_session  # noqa: E402
 from backend.appdb.inventory_store import AppInventoryStore  # noqa: E402
+from sqlalchemy import text  # noqa: E402
 
 AGENT_KEY = "test-inventory-agent-key"
 T0 = 1_710_000_500
@@ -121,6 +123,56 @@ def test_software_search_finds_installs_across_computers_and_filters_old_version
 
     limited = _search(limit=1)
     assert limited["total"] == 2 and limited["truncated"] is True and len(limited["items"]) == 1
+
+
+def test_software_projection_escapes_like_wildcards_and_legacy_fallback_keeps_parity(app_env):
+    _receive(
+        "AA-BB-CC-DD-EE-01",
+        "PC-01",
+        [("100%_Tool", "1.0"), ("100X Tool", "2.0"), (r"C:\Tooling", "3.0")],
+    )
+    _bind(app_env, "AA-BB-CC-DD-EE-01", "PC-01", "Tyumen")
+
+    indexed = _search(q="100%_")
+    assert [(row["program"], row["version"]) for row in indexed["items"]] == [("100%_Tool", "1.0")]
+    assert [row["program"] for row in _search(q=r"c:\t")["items"]] == [r"C:\Tooling"]
+
+    with app_session(app_env["url"]) as session:
+        session.execute(text("UPDATE inventory_hosts SET software_indexed_at = NULL"))
+
+    fallback = _search(q="100%_")
+    assert fallback["items"] == indexed["items"]
+    assert fallback["total"] == indexed["total"]
+    assert fallback["computers_with_software"] == indexed["computers_with_software"]
+
+
+def test_software_projection_is_replaced_when_a_new_snapshot_arrives(app_env):
+    mac = "AA-BB-CC-DD-EE-01"
+    _receive(mac, "PC-01", [("Adobe Reader", "23.8.1")])
+    _bind(app_env, mac, "PC-01", "Tyumen")
+    assert _search()["total"] == 1
+
+    _receive(mac, "PC-01", [("Notepad++", "8.6")])
+    assert _search()["total"] == 0
+    assert _search(q="notepad")["total"] == 1
+
+
+def test_unchanged_software_snapshot_does_not_rewrite_projection_rows(app_env):
+    mac = "AA-BB-CC-DD-EE-01"
+    _receive(mac, "PC-01", [("Adobe Reader", "23.8.1"), ("7-Zip", "23.01")])
+    _bind(app_env, mac, "PC-01", "Tyumen")
+    with app_session(app_env["url"]) as session:
+        before = session.execute(
+            text("SELECT id, updated_at FROM inventory_software_items ORDER BY id")
+        ).all()
+
+    _receive(mac, "PC-01", [("Adobe Reader", "23.8.1"), ("7-Zip", "23.01")])
+
+    with app_session(app_env["url"]) as session:
+        after = session.execute(
+            text("SELECT id, updated_at FROM inventory_software_items ORDER BY id")
+        ).all()
+    assert after == before
 
 
 def test_computer_detail_carries_software_list_for_the_card(app_env):

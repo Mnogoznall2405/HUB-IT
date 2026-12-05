@@ -1,6 +1,7 @@
 """App-database-backed inventory storage helpers."""
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import time
@@ -16,6 +17,7 @@ from backend.appdb.models import (
     AppInventoryHost,
     AppInventoryHostSqlContext,
     AppInventoryOutlookFile,
+    AppInventorySoftwareItem,
     AppInventoryUserProfile,
 )
 
@@ -116,6 +118,64 @@ def _normalize_outlook_file_rows(payload: dict[str, Any]) -> list[dict[str, Any]
             }
         )
     return rows
+
+
+def _json_scalar(value: Any) -> str | None:
+    if value is None:
+        return None
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+
+
+def _decode_json_scalar(value: Any) -> Any:
+    if value in (None, ""):
+        return None
+    try:
+        return json.loads(str(value))
+    except Exception:
+        return None
+
+
+def _software_projection(payload: dict[str, Any]) -> tuple[list[dict[str, Any]], str | None, int]:
+    software = payload.get("software_inventory") if isinstance(payload.get("software_inventory"), dict) else {}
+    raw_items = [item for item in list(software.get("items") or []) if isinstance(item, dict)]
+    rows: list[dict[str, Any]] = []
+    collected_at_json = _json_scalar(software.get("collected_at"))
+    for item in raw_items:
+        name = _normalize_text(item.get("display_name"))
+        if not name:
+            continue
+        key = name.lower()
+        rows.append(
+            {
+                "display_name": name,
+                "display_name_key": key,
+                "display_name_hash": hashlib.sha256(key.encode("utf-8")).hexdigest(),
+                "display_version": _normalize_text(item.get("display_version")) or None,
+                "publisher": _normalize_text(item.get("publisher")) or None,
+                "install_date": _normalize_text(item.get("install_date")) or None,
+            }
+        )
+    return rows, collected_at_json, len(raw_items)
+
+
+def _software_fingerprint(rows: list[dict[str, Any]]) -> str:
+    canonical = sorted(
+        (
+            _normalize_text(row.get("display_name")),
+            _normalize_text(row.get("display_name_key")),
+            _normalize_text(row.get("display_version")),
+            _normalize_text(row.get("publisher")),
+            _normalize_text(row.get("install_date")),
+        )
+        for row in rows
+    )
+    encoded = json.dumps(canonical, ensure_ascii=False, separators=(",", ":"))
+    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
+
+def _escape_like_contains(value: str) -> str:
+    escaped = str(value or "").replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    return f"%{escaped}%"
 
 
 _HOST_PAYLOAD_COLUMNS = (
@@ -289,6 +349,141 @@ class AppInventoryStore:
                 stmt = stmt.where(AppInventoryHost.hidden_at.is_(None))
             rows = session.execute(stmt).all()
             return [self._payload_from_values(**dict(zip(_HOST_PAYLOAD_KEYS, row))) for row in rows]
+
+    def software_projection(
+        self,
+        host_keys: set[str] | list[str],
+        needle: str | None = None,
+        *,
+        exact: bool = False,
+    ) -> dict[str, list[dict[str, Any]]]:
+        """Return visible host software metadata and matching installs without parsing indexed payloads.
+
+        Rows written before the projection existed keep the legacy payload fallback. Once the
+        projection metadata is present, the item rows are the authoritative write-through copy.
+        """
+        normalized_keys = [_normalize_mac(item) or str(item or "").strip().lower() for item in host_keys or []]
+        normalized_keys = sorted({item for item in normalized_keys if item})
+        if not normalized_keys:
+            return {"hosts": [], "items": []}
+        needle_key = _normalize_text(needle).lower() if needle is not None else None
+        host_columns = (
+            AppInventoryHost.mac_address,
+            AppInventoryHost.hostname,
+            AppInventoryHost.user_login,
+            AppInventoryHost.user_full_name,
+            AppInventoryHost.software_indexed_at,
+            AppInventoryHost.software_collected_at_json,
+            AppInventoryHost.software_item_count,
+        )
+        host_keys_order = (
+            "mac_address",
+            "hostname",
+            "user_login",
+            "user_full_name",
+            "software_indexed_at",
+            "software_collected_at_json",
+            "software_item_count",
+        )
+        with app_session(self._database_url) as session:
+            rows = session.execute(
+                select(*host_columns)
+                .where(AppInventoryHost.mac_address.in_(normalized_keys), AppInventoryHost.hidden_at.is_(None))
+                .order_by(AppInventoryHost.mac_address.asc())
+            ).all()
+            hosts: dict[str, dict[str, Any]] = {}
+            fallback_keys: list[str] = []
+            indexed_keys: list[str] = []
+            for row in rows:
+                values = dict(zip(host_keys_order, row))
+                mac_value = _normalize_mac(values["mac_address"])
+                indexed = values["software_indexed_at"] is not None
+                item_count = int(values["software_item_count"] or 0) if indexed else 0
+                hosts[mac_value] = {
+                    "mac_address": mac_value,
+                    "hostname": _normalize_text(values["hostname"]),
+                    "user_login": _normalize_text(values["user_login"]),
+                    "user_full_name": _normalize_text(values["user_full_name"]),
+                    "software_indexed": indexed,
+                    "software_item_count": item_count,
+                    "software_collected_at": _decode_json_scalar(values["software_collected_at_json"]),
+                    "has_software_inventory": bool(item_count),
+                }
+                if indexed:
+                    indexed_keys.append(mac_value)
+                else:
+                    fallback_keys.append(mac_value)
+
+            items: list[dict[str, Any]] = []
+            if needle_key is not None and indexed_keys:
+                stmt = select(AppInventorySoftwareItem).where(AppInventorySoftwareItem.mac_address.in_(indexed_keys))
+                if exact:
+                    stmt = stmt.where(
+                        AppInventorySoftwareItem.display_name_hash == hashlib.sha256(needle_key.encode("utf-8")).hexdigest(),
+                        AppInventorySoftwareItem.display_name_key == needle_key,
+                    )
+                else:
+                    stmt = stmt.where(
+                        AppInventorySoftwareItem.display_name_key.like(
+                            _escape_like_contains(needle_key),
+                            escape="\\",
+                        )
+                    )
+                for row in session.scalars(stmt.order_by(AppInventorySoftwareItem.mac_address.asc(), AppInventorySoftwareItem.id.asc())):
+                    host = hosts.get(_normalize_mac(row.mac_address)) or {}
+                    items.append(
+                        {
+                            "mac_address": _normalize_mac(row.mac_address),
+                            "hostname": _normalize_text(host.get("hostname")),
+                            "user_login": _normalize_text(host.get("user_login")),
+                            "display_name": _normalize_text(row.display_name),
+                            "display_version": _normalize_text(row.display_version),
+                            "publisher": _normalize_text(row.publisher),
+                            "install_date": _normalize_text(row.install_date),
+                            "collected_at": host.get("software_collected_at"),
+                        }
+                    )
+
+            if fallback_keys:
+                fallback_rows = session.execute(
+                    select(*_HOST_PAYLOAD_COLUMNS).where(
+                        AppInventoryHost.mac_address.in_(fallback_keys),
+                        AppInventoryHost.hidden_at.is_(None),
+                    )
+                ).all()
+                for row in fallback_rows:
+                    payload = self._payload_from_values(**dict(zip(_HOST_PAYLOAD_KEYS, row)))
+                    mac_value = _normalize_mac(payload.get("mac_address"))
+                    host = hosts.get(mac_value)
+                    if host is None:
+                        continue
+                    software = payload.get("software_inventory") if isinstance(payload.get("software_inventory"), dict) else {}
+                    raw_items = [item for item in list(software.get("items") or []) if isinstance(item, dict)]
+                    host["software_item_count"] = len(raw_items)
+                    host["software_collected_at"] = software.get("collected_at")
+                    host["has_software_inventory"] = bool(raw_items)
+                    if needle_key is None:
+                        continue
+                    for item in raw_items:
+                        name = _normalize_text(item.get("display_name"))
+                        key = name.lower()
+                        matched = key == needle_key if exact else needle_key in key
+                        if not name or not matched:
+                            continue
+                        items.append(
+                            {
+                                "mac_address": mac_value,
+                                "hostname": _normalize_text(payload.get("hostname")),
+                                "user_login": _normalize_text(payload.get("user_login")),
+                                "display_name": name,
+                                "display_version": _normalize_text(item.get("display_version")),
+                                "publisher": _normalize_text(item.get("publisher")),
+                                "install_date": _normalize_text(item.get("install_date")),
+                                "collected_at": software.get("collected_at"),
+                            }
+                        )
+
+            return {"hosts": list(hosts.values()), "items": items}
 
     @staticmethod
     def _folded_search_expr(column):
@@ -993,6 +1188,11 @@ class AppInventoryStore:
             row.updated_at = now
             # Soft-hide flags are operator-owned; agent ingest must not clear them.
             if row.report_type != "heartbeat":
+                software_rows, software_collected_at_json, software_item_count = _software_projection(stored_payload)
+                row.software_indexed_at = now
+                row.software_collected_at_json = software_collected_at_json
+                row.software_item_count = software_item_count
+                row.software_fingerprint = _software_fingerprint(software_rows)
                 self._replace_search_indexes(session, host_key, stored_payload, now)
             for event in sorted(change_events or [], key=lambda item: _to_int(item.get("detected_at"), 0)):
                 if isinstance(event, dict):
@@ -1045,6 +1245,9 @@ class AppInventoryStore:
             )
             session.execute(
                 delete(AppInventoryOutlookFile).where(AppInventoryOutlookFile.mac_address == host_key)
+            )
+            session.execute(
+                delete(AppInventorySoftwareItem).where(AppInventorySoftwareItem.mac_address == host_key)
             )
             ctx_filters = [AppInventoryHostSqlContext.mac_address == host_key]
             if hostname:
@@ -1209,6 +1412,7 @@ class AppInventoryStore:
             session.execute(delete(AppInventoryChangeEvent))
             session.execute(delete(AppInventoryUserProfile))
             session.execute(delete(AppInventoryOutlookFile))
+            session.execute(delete(AppInventorySoftwareItem))
             session.execute(delete(AppInventoryHostSqlContext))
 
             now = _utcnow()
@@ -1218,6 +1422,7 @@ class AppInventoryStore:
                 host_key = _payload_host_key(item)
                 if not host_key:
                     continue
+                software_rows, software_collected_at_json, software_item_count = _software_projection(item)
                 session.add(
                     AppInventoryHost(
                         mac_address=host_key,
@@ -1229,6 +1434,10 @@ class AppInventoryStore:
                         last_seen_at=int(item.get("last_seen_at")) if item.get("last_seen_at") not in (None, "") else None,
                         last_full_snapshot_at=int(item.get("last_full_snapshot_at")) if item.get("last_full_snapshot_at") not in (None, "") else None,
                         payload_json=json.dumps(item, ensure_ascii=False),
+                        software_indexed_at=now,
+                        software_collected_at_json=software_collected_at_json,
+                        software_item_count=software_item_count,
+                        software_fingerprint=_software_fingerprint(software_rows),
                         updated_at=now,
                     )
                 )
@@ -1256,6 +1465,26 @@ class AppInventoryStore:
     def _replace_search_indexes(self, session, host_key: str, payload: dict[str, Any], now: datetime) -> None:
         session.execute(delete(AppInventoryUserProfile).where(AppInventoryUserProfile.mac_address == host_key))
         session.execute(delete(AppInventoryOutlookFile).where(AppInventoryOutlookFile.mac_address == host_key))
+        software_rows, _collected_at_json, _item_count = _software_projection(payload)
+        software_fingerprint = _software_fingerprint(software_rows)
+        persisted_fingerprint = session.scalar(
+            select(AppInventoryHost.software_fingerprint).where(AppInventoryHost.mac_address == host_key)
+        )
+        if persisted_fingerprint != software_fingerprint:
+            session.execute(delete(AppInventorySoftwareItem).where(AppInventorySoftwareItem.mac_address == host_key))
+            for row in software_rows:
+                session.add(
+                    AppInventorySoftwareItem(
+                        mac_address=host_key,
+                        display_name=row["display_name"],
+                        display_name_key=row["display_name_key"],
+                        display_name_hash=row["display_name_hash"],
+                        display_version=row["display_version"],
+                        publisher=row["publisher"],
+                        install_date=row["install_date"],
+                        updated_at=now,
+                    )
+                )
         for row in _normalize_profile_rows(payload):
             session.add(
                 AppInventoryUserProfile(

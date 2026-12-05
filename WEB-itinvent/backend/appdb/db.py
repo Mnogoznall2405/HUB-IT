@@ -397,6 +397,19 @@ def _initialize_app_schema_uncached(database_url: str | None = None) -> None:
                     connection.execute(text("ALTER TABLE inventory_host_sql_contexts ADD COLUMN inventory_inv_no VARCHAR(64)"))
                 if "inventory_model_name" not in inventory_context_columns:
                     connection.execute(text("ALTER TABLE inventory_host_sql_contexts ADD COLUMN inventory_model_name VARCHAR(255)"))
+            inventory_host_columns = {
+                str(row[1] or "").strip().lower()
+                for row in connection.execute(text("PRAGMA table_info('inventory_hosts')"))
+            }
+            if inventory_host_columns:
+                if "software_indexed_at" not in inventory_host_columns:
+                    connection.execute(text("ALTER TABLE inventory_hosts ADD COLUMN software_indexed_at DATETIME NULL"))
+                if "software_collected_at_json" not in inventory_host_columns:
+                    connection.execute(text("ALTER TABLE inventory_hosts ADD COLUMN software_collected_at_json TEXT NULL"))
+                if "software_item_count" not in inventory_host_columns:
+                    connection.execute(text("ALTER TABLE inventory_hosts ADD COLUMN software_item_count INTEGER NULL"))
+                if "software_fingerprint" not in inventory_host_columns:
+                    connection.execute(text("ALTER TABLE inventory_hosts ADD COLUMN software_fingerprint VARCHAR(64) NULL"))
 
 
 def initialize_app_schema(database_url: str | None = None, *, force: bool = False) -> None:

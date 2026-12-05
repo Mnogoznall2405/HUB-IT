@@ -199,35 +199,34 @@ class SoftwareSearchTool(AiTool):
             }
             visible.pop("", None)
             app_store = _get_inventory_app_store()
-            hosts = app_store.list_hosts(set(visible)) if app_store is not None and visible else []
+            projection = (
+                app_store.software_projection(set(visible), needle)
+                if app_store is not None and visible
+                else {"hosts": [], "items": []}
+            )
+            hosts = list(projection.get("hosts") or [])
+            matched_items = list(projection.get("items") or [])
         except Exception as exc:
             logger.warning("ai computers.software_search failed: %s", type(exc).__name__)
             return AiToolResult(tool_id=self.tool_id, ok=False, error=f"Данные о программах недоступны: {exc}")
         installs = []
-        hosts_with_inventory = 0
-        for host in hosts:
-            software = host.get("software_inventory") if isinstance(host.get("software_inventory"), dict) else {}
-            items = [item for item in list(software.get("items") or []) if isinstance(item, dict)]
-            if items:
-                hosts_with_inventory += 1
-            for item in items:
-                name = _normalize_text(item.get("display_name"))
-                if needle not in name.lower():
-                    continue
-                version = _normalize_text(item.get("display_version"))
-                if args.version_below and _version_key(version) >= _version_key(args.version_below):
-                    continue
-                installs.append(
-                    {
-                        "program": name,
-                        "version": version or None,
-                        "publisher": _normalize_text(item.get("publisher")) or None,
-                        "install_date": _normalize_text(item.get("install_date")) or None,
-                        "hostname": _normalize_text(host.get("hostname")) or None,
-                        "user_login": _normalize_text(host.get("user_login")) or None,
-                        "collected_at": _iso(software.get("collected_at")),
-                    }
-                )
+        hosts_with_inventory = sum(1 for host in hosts if host.get("has_software_inventory"))
+        for item in matched_items:
+            name = _normalize_text(item.get("display_name"))
+            version = _normalize_text(item.get("display_version"))
+            if args.version_below and _version_key(version) >= _version_key(args.version_below):
+                continue
+            installs.append(
+                {
+                    "program": name,
+                    "version": version or None,
+                    "publisher": _normalize_text(item.get("publisher")) or None,
+                    "install_date": _normalize_text(item.get("install_date")) or None,
+                    "hostname": _normalize_text(item.get("hostname")) or None,
+                    "user_login": _normalize_text(item.get("user_login")) or None,
+                    "collected_at": _iso(item.get("collected_at")),
+                }
+            )
         installs.sort(key=lambda row: (row["program"].lower(), _version_key(row.get("version") or ""), row.get("hostname") or ""))
         return AiToolResult(
             tool_id=self.tool_id,

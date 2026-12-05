@@ -245,7 +245,31 @@ def test_software_search_respects_visibility_and_version(monkeypatch):
         }
     ]
     requested = {}
-    store = SimpleNamespace(list_hosts=lambda keys: requested.setdefault("keys", set(keys)) and hosts)
+
+    def fake_projection(keys, needle):
+        requested["keys"] = set(keys)
+        software = hosts[0]["software_inventory"]
+        return {
+            "hosts": [
+                {
+                    "hostname": "WS-01",
+                    "user_login": "ivanov",
+                    "has_software_inventory": True,
+                }
+            ],
+            "items": [
+                {
+                    **item,
+                    "hostname": "WS-01",
+                    "user_login": "ivanov",
+                    "collected_at": software["collected_at"],
+                }
+                for item in software["items"]
+                if needle in item["display_name"].lower()
+            ],
+        }
+
+    store = SimpleNamespace(software_projection=fake_projection)
     monkeypatch.setattr(inventory_read, "get_inventory_app_store", lambda: store)
     result = it_reports.SoftwareSearchTool().execute(
         context=_ctx(), args=it_reports.SoftwareSearchArgs(query="7-zip", version_below="22")
