@@ -824,7 +824,7 @@ def test_tools_call_wraps_result_in_nonce_delimited_untrusted_envelope(mcp_runti
     assert "<< UNTRUSTED_TOOL_RESULT nonce=deadbeef" in text
 
 
-def test_tools_call_expanded_tool_permission_is_rechecked_per_call(mcp_runtime, monkeypatch) -> None:
+def test_tools_call_expanded_tool_permission_is_rechecked_per_call(mcp_runtime, monkeypatch, caplog) -> None:
     """Removing database.read after grant issuance blocks the next inventory call before execution."""
     mcp_runtime.raw_user["custom_permissions"] = ["chat.ai.sandbox", "database.read"]
     grant = _grant(mcp_runtime)
@@ -835,6 +835,7 @@ def test_tools_call_expanded_tool_permission_is_rechecked_per_call(mcp_runtime, 
         return AiToolResult(tool_id=kwargs["tool_id"], ok=True, data={"items": []}), {}
 
     monkeypatch.setattr(ai_tool_registry, "execute_bounded_async", fake_execute_bounded)
+    caplog.set_level(logging.INFO, logger="backend.assistant_gateway.mcp")
     mcp_runtime.raw_user["custom_permissions"] = ["chat.ai.sandbox"]
     response = _call(
         mcp_runtime,
@@ -846,12 +847,23 @@ def test_tools_call_expanded_tool_permission_is_rechecked_per_call(mcp_runtime, 
     result = response.json()["result"]
     assert result["isError"] is True
     assert "Нет доступа" in result["content"][0]["text"]
+    assert result["_meta"]["hub/diagnostic"]["error_code"] == "tool_permission_denied"
     assert calls == []
+    assert any("outcome=tool_error" in rec.getMessage() and "error_code=tool_permission_denied" in rec.getMessage() for rec in caplog.records)
 
 
-def test_mcp_per_user_rate_limit_rejects_excess_calls(mcp_runtime, monkeypatch) -> None:
+def test_mcp_per_user_rate_limit_rejects_excess_calls(mcp_runtime, monkeypatch, caplog) -> None:
     auth_runtime_store_service.delete("rate_limit", "assistant_mcp_tool:42")
     monkeypatch.setattr(assistant_mcp, "MCP_TOOL_RATE_LIMIT_PER_MINUTE", 1)
+    caplog.set_level(logging.INFO, logger="backend.assistant_gateway.mcp")
+    audit_events = []
+    original_audit = assistant_mcp._audit_mcp_call
+
+    def recording_audit(**kwargs):
+        audit_events.append(dict(kwargs))
+        return original_audit(**kwargs)
+
+    monkeypatch.setattr(assistant_mcp, "_audit_mcp_call", recording_audit)
     grant = _grant(mcp_runtime)
     message = _jsonrpc("tools/call", {"name": "hub_office_tasks_search", "arguments": {"limit": 1}})
 
@@ -860,6 +872,8 @@ def test_mcp_per_user_rate_limit_rejects_excess_calls(mcp_runtime, monkeypatch) 
 
     assert first.status_code == 200
     assert second.status_code == 429
+    assert any(event.get("outcome") == "rate_limited" and event.get("error_code") == "http_429" for event in audit_events)
+    assert not any(event.get("outcome") == "ok" and event.get("error_code") == "http_429" for event in audit_events)
 
 
 def test_mcp_per_user_concurrency_limit_rejects_parallel_overflow(mcp_runtime, monkeypatch) -> None:
@@ -2226,6 +2240,52 @@ async def test_registration_cancelled_during_store_acquire_cleans_completed_scop
         auth_runtime_store_service.delete(assistant_mcp.MCP_INVOCATION_NAMESPACE, lease_key)
 
 
+async def test_slot_acquisition_cancelled_during_store_acquire_releases_completed_lease(monkeypatch) -> None:
+    """A cancelled waiter must not leave a heartbeat-renewed orphaned user slot."""
+    user_id = 424243
+    owner_id = "slot-cancel-owner"
+    slot_key = assistant_mcp._user_slot_key(user_id, 0)
+    entered = threading.Event()
+    release = threading.Event()
+    original_acquire = auth_runtime_store_service.acquire_text_if_vacant
+
+    def blocking_acquire(*args, **kwargs):
+        entered.set()
+        release.wait(3.0)
+        return original_acquire(*args, **kwargs)
+
+    monkeypatch.setattr(auth_runtime_store_service, "acquire_text_if_vacant", blocking_acquire)
+    task = asyncio.create_task(assistant_mcp._acquire_user_tool_slot_async(user_id, owner_id=owner_id))
+    try:
+        for _ in range(100):
+            if entered.is_set():
+                break
+            await asyncio.sleep(0.01)
+        assert entered.is_set()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        release.set()
+
+        deadline = time.monotonic() + 3.0
+        while time.monotonic() < deadline:
+            with assistant_mcp._MCP_USER_SLOT_LOCK:
+                local_leases = list(assistant_mcp._MCP_USER_SLOT_LEASES)
+            lease_value = auth_runtime_store_service.get_text(assistant_mcp.MCP_USER_SLOT_NAMESPACE, slot_key)
+            if not local_leases and lease_value is None:
+                break
+            await asyncio.sleep(0.02)
+        with assistant_mcp._MCP_USER_SLOT_LOCK:
+            assert not list(assistant_mcp._MCP_USER_SLOT_LEASES)
+        assert auth_runtime_store_service.get_text(assistant_mcp.MCP_USER_SLOT_NAMESPACE, slot_key) is None
+        assert assistant_mcp._MCP_USER_ACTIVE_CALLS.get(user_id) is None
+    finally:
+        release.set()
+        if not task.done():
+            task.cancel()
+        auth_runtime_store_service.delete(assistant_mcp.MCP_USER_SLOT_NAMESPACE, slot_key)
+
+
 async def test_tool_context_build_does_not_block_event_loop(monkeypatch) -> None:
     """Settings/database lookup is synchronous and must stay off the async loop."""
     entered = threading.Event()
@@ -2603,7 +2663,7 @@ def test_batch_of_notifications_only_returns_202(mcp_runtime) -> None:
     assert response.status_code == 202
 
 
-def test_batch_aggregate_tool_output_limit_stops_further_tool_execution(mcp_runtime, monkeypatch) -> None:
+def test_batch_aggregate_tool_output_limit_stops_further_tool_execution(mcp_runtime, monkeypatch, caplog) -> None:
     monkeypatch.setattr(assistant_mcp, "MCP_MAX_TOOL_OUTPUT_BYTES", 500)
     calls = []
     large_text = "x" * 300
@@ -2613,6 +2673,14 @@ def test_batch_aggregate_tool_output_limit_stops_further_tool_execution(mcp_runt
         return {"content": [{"type": "text", "text": large_text}], "isError": False}
 
     monkeypatch.setattr(assistant_mcp, "_execute_tool_call_async", fake_execute_tool_call)
+    audit_events = []
+    original_audit = assistant_mcp._audit_mcp_call
+
+    def recording_audit(**kwargs):
+        audit_events.append(dict(kwargs))
+        return original_audit(**kwargs)
+
+    monkeypatch.setattr(assistant_mcp, "_audit_mcp_call", recording_audit)
     grant = _grant(mcp_runtime)
     batch = [
         _jsonrpc(
@@ -2636,6 +2704,7 @@ def test_batch_aggregate_tool_output_limit_stops_further_tool_execution(mcp_runt
     # The second call is the one that reveals the aggregate overflow; the third
     # must never reach the registry.
     assert len(calls) == 2
+    assert any(event.get("outcome") == "output_limited" and event.get("error_code") == -32000 for event in audit_events)
 
 
 def test_single_oversized_tool_output_returns_jsonrpc_error(mcp_runtime, monkeypatch) -> None:

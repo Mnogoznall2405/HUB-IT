@@ -166,6 +166,53 @@ def test_managed_announcements_paginate_and_filter(announcement_env):
     assert client.get("/hub/announcements/manage").status_code == 403
 
 
+def test_detail_and_manage_scope_auxiliary_hydration_to_selected_ids(announcement_env, monkeypatch):
+    """External output cannot reveal global auxiliary scans; instrument real service boundaries."""
+    client = announcement_env["client"]
+    service = announcement_env["service"]
+    created = [_create_announcement(client, title=f"Scoped auxiliary {i}", status="draft") for i in range(4)]
+    target = created[0]
+    loader_calls = []
+
+    loader_names = [
+        "_load_announcement_reads_for_user",
+        "_load_announcement_attachment_counts",
+        "_load_announcement_attachments_by_announcement",
+        "_load_announcement_cover_attachments",
+        "_load_announcement_social_state",
+        "_load_announcement_taxonomy_state",
+        "_load_announcement_polls",
+    ]
+
+    for name in loader_names:
+        original = getattr(service, name)
+
+        def recording_loader(*args, _name=name, _original=original, **kwargs):
+            loader_calls.append((_name, kwargs.get("announcement_ids")))
+            return _original(*args, **kwargs)
+
+        monkeypatch.setattr(service, name, recording_loader)
+
+    announcement_env["set_user"](5)
+    detail = client.get(f"/hub/announcements/{target['id']}")
+    assert detail.status_code == 200, detail.text
+    assert detail.json()["id"] == target["id"]
+    detail_scopes = dict(loader_calls)
+    assert detail_scopes["_load_announcement_cover_attachments"] == [target["id"]]
+    assert detail_scopes["_load_announcement_social_state"] == [target["id"]]
+    assert detail_scopes["_load_announcement_taxonomy_state"] == [target["id"]]
+    assert detail_scopes["_load_announcement_polls"] == [target["id"]]
+
+    loader_calls.clear()
+    managed = client.get("/hub/announcements/manage", params={"status": "draft", "limit": 2})
+    assert managed.status_code == 200, managed.text
+    page_ids = {item["id"] for item in managed.json()["items"]}
+    assert len(page_ids) == 2
+    for name, scoped_ids in loader_calls:
+        assert scoped_ids is not None, name
+        assert set(scoped_ids) == page_ids, name
+
+
 def test_targeted_announcements_visibility_and_author_seen_state(announcement_env):
     client = announcement_env["client"]
     set_user = announcement_env["set_user"]

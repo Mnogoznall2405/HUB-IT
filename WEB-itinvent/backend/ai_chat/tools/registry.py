@@ -582,24 +582,37 @@ class AiToolRegistry:
                 leaked_now = _leaked_now
                 outcome = "pending"
         if outcome == "finished":
-            return future.result()
+            if not future.cancelled():
+                return future.result()
+            # A cancellation notification can win before the timeout waiter
+            # inspects the future. Cancelled queued work is a controlled
+            # never-started outcome, not an internal error and not a leak.
+            with _capacity_lock:
+                _queue_timeout_total += 1
+            outcome = "queue_timeout"
         # If the task was still queued it never ran (queue timeout, not a leak);
         # if it is running the leak marking stands. A task that finished in
         # between returns its real result — the callback already netted accounting.
-        if future.cancel():
+        elif future.cancel():
             with _capacity_lock:
                 state["leaked"] = False  # callback already undid the gauge
                 _leaked_total -= 1
                 _queue_timeout_total += 1
             outcome = "queue_timeout"
         elif future.done():
-            # The future won the race with the timeout waiter and returns its
-            # real result here. It was never abandoned observable work, so the
-            # provisional leaked-total increment is reclassified; the done
-            # callback remains responsible for exact leaked_now correction.
+            # The future won the race with the timeout waiter. Natural finish
+            # returns its real result; a successfully cancelled queued future is
+            # controlled never-started work rather than CancelledError/internal.
             with _capacity_lock:
                 _leaked_total -= 1
-            return future.result()
+                if future.cancelled():
+                    state["leaked"] = False
+                    _queue_timeout_total += 1
+                    outcome = "queue_timeout"
+                else:
+                    outcome = "finished_race"
+            if outcome == "finished_race":
+                return future.result()
         else:
             outcome = "leaked"
             # A waiter timeout must not mutate the caller-owned/shared event:

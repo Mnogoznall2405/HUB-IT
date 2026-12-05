@@ -214,7 +214,10 @@ class AuthRuntimeStoreService:
             if row is None:
                 return None
             if self._is_expired(row.expires_at):
-                session.delete(row)
+                # Never delete in a read path. A concurrent renewal can commit
+                # between SELECT and DELETE, and an unconditional PK delete would
+                # remove the renewed live lease. cleanup_expired() performs the
+                # atomic expires_at<=now cleanup instead.
                 return None
             return str(row.value_text or "")
 
@@ -242,21 +245,15 @@ class AuthRuntimeStoreService:
                         AppAuthRuntimeItem.item_key.in_(chunk),
                     )
                 ).all()
-                expired_keys = []
                 for item_key, expires_at in rows:
                     if self._is_expired(expires_at, now=now):
-                        expired_keys.append(item_key)
+                        # Same renewal race as get_text(): read paths must not
+                        # delete by PK. Expired rows are reclaimed only by the
+                        # atomic conditional cleanup_expired() statement.
                         continue
                     original = normalized_to_original.get(str(item_key))
                     if original is not None:
                         found.add(original)
-                if expired_keys:
-                    session.execute(
-                        delete(AppAuthRuntimeItem).where(
-                            AppAuthRuntimeItem.namespace == normalized_namespace,
-                            AppAuthRuntimeItem.item_key.in_(expired_keys),
-                        )
-                    )
         return found
 
     def _delete_text_db(self, namespace: str, key: str) -> None:

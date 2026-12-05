@@ -1130,6 +1130,9 @@ def _refresh_grant_revocations() -> None:
     if not pending:
         return
     try:
+        # Deliberately bypass the positive "not revoked" cache here: in-flight
+        # cancellation is a revocation-latency security control, while the batch
+        # already bounds backend cost to one read per active-worker sweep.
         revoked_jtis = auth_runtime_store_service.get_many_text(
             "revoked_jti",
             [jti for _key, _scope, jti in pending],
@@ -1596,6 +1599,33 @@ def _refresh_user_slot_leases() -> None:
             future.cancel()
 
 
+async def _acquire_user_tool_slot_async(user_id: int, owner_id: str | None = None) -> _UserToolSlotLease | None:
+    """Acquire a shared user slot without stranding it if the waiter is cancelled.
+
+    Threadpool acquisition may complete after asyncio cancellation. Shield that
+    completion and release any late lease through the existing exactly-once
+    owner-fenced path instead of letting heartbeat renew an orphaned slot forever.
+    """
+    acquire_task = asyncio.create_task(
+        run_in_threadpool(lambda: _acquire_user_tool_slot(user_id, owner_id=owner_id))
+    )
+    try:
+        return await asyncio.shield(acquire_task)
+    except asyncio.CancelledError:
+        def _cleanup_completed_acquire(task: asyncio.Task) -> None:
+            if task.cancelled():
+                return
+            try:
+                lease = task.result()
+            except Exception:
+                return
+            if lease is not None:
+                _release_slot_off_event_loop(lease)
+
+        acquire_task.add_done_callback(_cleanup_completed_acquire)
+        raise
+
+
 def _release_slot_off_event_loop(lease: _UserToolSlotLease) -> None:
     """Release slot ownership without doing runtime-store DB I/O in the event loop.
 
@@ -1825,7 +1855,8 @@ def _prepare_tools_call(
             arguments,
             _tool_error_result(
                 "Нет доступа к этому инструменту: у сотрудника отсутствует необходимое право. "
-                "Данные не запрашивались."
+                "Данные не запрашивались.",
+                error_code="tool_permission_denied",
             ),
             False,
         )
@@ -1923,7 +1954,7 @@ async def _handle_tools_call_async(
         return prepared.early_result
     assert prepared.tool_id is not None
     invocation_owner = str(getattr(cancellation_event, "_shared_key", "") or "") or None
-    lease = await run_in_threadpool(lambda: _acquire_user_tool_slot(int(claims.user_id), owner_id=invocation_owner))
+    lease = await _acquire_user_tool_slot_async(int(claims.user_id), owner_id=invocation_owner)
     if lease is None:
         logger.warning("assistant_mcp_user_concurrency_limit user_id=%s", int(claims.user_id))
         return _tool_error_result(
@@ -2042,8 +2073,6 @@ def _process_message(
             user_payload=user_payload,
         )
         if method == "tools/call":
-            params = message.get("params") if isinstance(message.get("params"), dict) else {}
-            tool_id_for_audit = _resolve_mcp_tool_name(params.get("name"))
             if isinstance(result, dict) and result.get("isError"):
                 outcome = "tool_error"
                 meta = result.get("_meta") if isinstance(result.get("_meta"), dict) else {}
@@ -2061,7 +2090,9 @@ def _process_message(
         response_object = _jsonrpc_error(msg_id, exc.code, exc.message)
         result_bytes = _serialized_json_bytes(response_object)
         return response_object
-    except HTTPException:
+    except HTTPException as exc:
+        outcome = "rate_limited" if exc.status_code == status.HTTP_429_TOO_MANY_REQUESTS else "http_error"
+        error_code = f"http_{int(exc.status_code)}"
         raise
     except Exception:
         outcome = "internal_error"
@@ -2184,6 +2215,9 @@ async def _process_message_async(
             if request is not None and cancellation_event is not None:
                 disconnect_task = asyncio.create_task(_watch_request_disconnect(request, cancellation_event, cancel_key))
                 _attach_mcp_cancel_watcher(cancel_key, disconnect_task)
+        if method == "tools/call":
+            params = message.get("params") if isinstance(message.get("params"), dict) else {}
+            tool_id_for_audit = _resolve_mcp_tool_name(params.get("name"))
         result = await _dispatch_request_async(
             method=method,
             params=message.get("params"),
@@ -2195,8 +2229,6 @@ async def _process_message_async(
             cancellation_key=cancel_key,
         )
         if method == "tools/call":
-            params = message.get("params") if isinstance(message.get("params"), dict) else {}
-            tool_id_for_audit = _resolve_mcp_tool_name(params.get("name"))
             if isinstance(result, dict) and result.get("isError"):
                 outcome = "tool_error"
                 meta = result.get("_meta") if isinstance(result.get("_meta"), dict) else {}
@@ -2214,7 +2246,9 @@ async def _process_message_async(
         response_object = _jsonrpc_error(msg_id, exc.code, exc.message)
         result_bytes = _serialized_json_bytes(response_object)
         return response_object
-    except HTTPException:
+    except HTTPException as exc:
+        outcome = "rate_limited" if exc.status_code == status.HTTP_429_TOO_MANY_REQUESTS else "http_error"
+        error_code = f"http_{int(exc.status_code)}"
         raise
     except asyncio.CancelledError:
         outcome = "cancelled"
@@ -2466,6 +2500,17 @@ async def assistant_mcp_post(
                             "assistant_mcp_tool_output_limit user_id=%s limit_bytes=%s",
                             int(claims.user_id),
                             MCP_MAX_TOOL_OUTPUT_BYTES,
+                        )
+                        params = message.get("params") if isinstance(message.get("params"), dict) else {}
+                        _audit_mcp_call(
+                            claims=claims,
+                            method="tools/call",
+                            tool_id=_resolve_mcp_tool_name(params.get("name")),
+                            outcome="output_limited",
+                            started_at=batch_started_at,
+                            request=request,
+                            result_bytes=tool_output_bytes + result_bytes,
+                            error_code=_JSONRPC_TOOL_OUTPUT_LIMIT,
                         )
                     else:
                         tool_output_bytes += result_bytes

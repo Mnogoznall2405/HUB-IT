@@ -5596,10 +5596,15 @@ class HubService(TaskEmailOutboxMixin, TaskParticipantMixin):
             reaction_counts, comment_counts, viewer_reactions, bookmarks = self._load_announcement_social_state(
                 conn,
                 viewer_user_id=self._as_int(user_id),
+                announcement_ids=[ann_id],
             )
-            categories, tags = self._load_announcement_taxonomy_state(conn)
-            polls = self._load_announcement_polls(conn, viewer_user_id=self._as_int(user_id))
-            cover_attachment = self._load_announcement_cover_attachments(conn).get(ann_id)
+            categories, tags = self._load_announcement_taxonomy_state(conn, announcement_ids=[ann_id])
+            polls = self._load_announcement_polls(
+                conn,
+                viewer_user_id=self._as_int(user_id),
+                announcement_ids=[ann_id],
+            )
+            cover_attachment = self._load_announcement_cover_attachments(conn, announcement_ids=[ann_id]).get(ann_id)
             item = self._build_announcement_item(
                 conn,
                 row,
@@ -6858,16 +6863,22 @@ class HubService(TaskEmailOutboxMixin, TaskParticipantMixin):
                 f"SELECT {self._ANN_SELECT_COLUMNS} FROM {self._ANN_TABLE} WHERE {where} ORDER BY updated_at DESC, id DESC LIMIT ? OFFSET ?",
                 tuple([*params, safe_limit, safe_offset]),
             ).fetchall()
-            reads = self._load_announcement_reads_for_user(conn, user_id=user_id)
-            attachment_counts = self._load_announcement_attachment_counts(conn)
-            attachments = self._load_announcement_attachments_by_announcement(conn)
-            covers = self._load_announcement_cover_attachments(conn)
+            page_ids = [
+                _normalize_text(row["id"])
+                for row in rows
+                if _normalize_text(row["id"])
+            ]
+            reads = self._load_announcement_reads_for_user(conn, user_id=user_id, announcement_ids=page_ids)
+            attachment_counts = self._load_announcement_attachment_counts(conn, announcement_ids=page_ids)
+            attachments = self._load_announcement_attachments_by_announcement(conn, announcement_ids=page_ids)
+            covers = self._load_announcement_cover_attachments(conn, announcement_ids=page_ids)
             reactions, comment_counts, viewer_reactions, bookmarks = self._load_announcement_social_state(
                 conn,
                 viewer_user_id=user_id,
+                announcement_ids=page_ids,
             )
-            categories, tags = self._load_announcement_taxonomy_state(conn)
-            polls = self._load_announcement_polls(conn, viewer_user_id=user_id)
+            categories, tags = self._load_announcement_taxonomy_state(conn, announcement_ids=page_ids)
+            polls = self._load_announcement_polls(conn, viewer_user_id=user_id, announcement_ids=page_ids)
             items = []
             for row in rows:
                 announcement_id = _normalize_text(row["id"])

@@ -89,6 +89,28 @@ def test_db_runtime_store_increments_rate_counter_atomically(temp_dir, monkeypat
     assert reset["count"] == 1
 
 
+def test_expired_lease_reads_do_not_delete_rows_before_conditional_cleanup(temp_dir, monkeypatch):
+    now = datetime(2026, 4, 24, 10, 0, tzinfo=timezone.utc)
+    monkeypatch.setattr(runtime_module, "_utc_now", lambda: now)
+    service = AuthRuntimeStoreService(database_url=_sqlite_url(temp_dir))
+    service.set_text("lease", "renewable", "owner", ttl_seconds=10)
+
+    monkeypatch.setattr(runtime_module, "_utc_now", lambda: now + timedelta(seconds=11))
+    assert service.get_text("lease", "renewable") is None
+    assert service.get_many_text("lease", ["renewable"]) == set()
+
+    from backend.appdb.models import AppAuthRuntimeItem
+
+    with runtime_module.app_session(service._database_url) as session:
+        row = session.get(AppAuthRuntimeItem, {"namespace": "lease", "item_key": "renewable"})
+        assert row is not None
+
+    assert service.cleanup_expired() == 1
+    with runtime_module.app_session(service._database_url) as session:
+        row = session.get(AppAuthRuntimeItem, {"namespace": "lease", "item_key": "renewable"})
+        assert row is None
+
+
 def test_db_runtime_store_cleanup_expired_rows(temp_dir, monkeypatch):
     now = datetime(2026, 4, 24, 10, 0, tzinfo=timezone.utc)
     monkeypatch.setattr(runtime_module, "_utc_now", lambda: now)

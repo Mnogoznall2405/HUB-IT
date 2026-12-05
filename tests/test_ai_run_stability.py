@@ -1072,6 +1072,32 @@ def test_timeout_finish_race_does_not_count_abandoned_leak(monkeypatch):
     assert after["leaked_total"] == before["leaked_total"]
 
 
+def test_timeout_cancel_race_is_reported_as_never_started_queue_timeout(monkeypatch):
+    """An externally cancelled queued future must not surface as internal CancelledError."""
+    monkeypatch.setenv("AI_TOOL_EXECUTOR_WORKERS", "1")
+    registry = _make_registry(_QuickTool())
+    context = _tool_context(["a1.test.quick"])
+
+    from concurrent.futures import Future
+
+    future = Future()
+    assert future.cancel()
+    before = ai_tool_executor_stats()
+    result, _meta = registry._future_timeout_result(
+        future=future,
+        state={"leaked": False, "gen": registry_module._generation},
+        timeout_sec=1.0,
+        normalized_tool_id="a1.test.quick",
+        context=context,
+    )
+
+    assert result.ok is False
+    assert result.data["diagnostic"]["error_code"] == "tool_queue_timeout"
+    assert "не выполнялась" in result.data["diagnostic"]["message"]
+    after = ai_tool_executor_stats()
+    assert after["leaked_total"] == before["leaked_total"]
+
+
 async def test_execute_bounded_async_completion_callback_tracks_abandoned_future(monkeypatch):
     """Timeout of the waiter must not be treated as completion of the worker."""
     monkeypatch.setenv("AI_TOOL_EXECUTOR_WORKERS", "1")
