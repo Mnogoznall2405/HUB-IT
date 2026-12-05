@@ -330,38 +330,67 @@ class _PyodbcConnectionPool:
                 # it and continue with the next pooled connection.
                 raise
 
-    def acquire(self, *, ping_timeout: Optional[float] = None) -> pyodbc.Connection:
-        try:
-            conn, released_at = self._pool.get_nowait()
-            try:
-                # Ping only when the connection sat idle long enough to risk a
-                # server-side/network timeout — a fresh borrow needs no SELECT 1.
-                if time.monotonic() - released_at > self._idle_ping_sec:
-                    self._ping(conn, ping_timeout=ping_timeout)
-                return conn
-            except SqlStatementTimeoutUnsupportedError:
-                raise  # fail-closed: do NOT fall through to another connection
-            except Exception:
-                self._abandon(conn)
-        except queue.Empty:
-            pass
+    def _validate_idle_connection(self, conn: pyodbc.Connection, released_at: float, *, ping_timeout: Optional[float]) -> None:
+        """Validate a pooled idle connection before handing it to a caller."""
+        if time.monotonic() - released_at > self._idle_ping_sec:
+            self._ping(conn, ping_timeout=ping_timeout)
 
+    def _try_create_connection(self) -> pyodbc.Connection | None:
         should_create = False
         with self._lock:
             if self._created < self._pool_size:
                 self._created += 1
                 should_create = True
+        if not should_create:
+            return None
+        try:
+            return self._create_connection()
+        except Exception:
+            with self._lock:
+                self._created = max(0, self._created - 1)
+            raise
 
-        if should_create:
+    def acquire(self, *, ping_timeout: Optional[float] = None) -> pyodbc.Connection:
+        deadline = time.monotonic() + 30.0
+        while True:
+            # Drain all immediately available idle entries, not just the first.
+            # A broken head-of-queue connection must not hide healthy entries or
+            # turn into a false 30-second pool wait.
+            while True:
+                try:
+                    conn, released_at = self._pool.get_nowait()
+                except queue.Empty:
+                    break
+                try:
+                    self._validate_idle_connection(conn, released_at, ping_timeout=ping_timeout)
+                    return conn
+                except SqlStatementTimeoutUnsupportedError:
+                    raise  # fail-closed: do NOT fall through to another connection
+                except Exception:
+                    self._abandon(conn)
+
+            conn = self._try_create_connection()
+            if conn is not None:
+                return conn
+
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise queue.Empty
             try:
-                return self._create_connection()
-            except Exception:
-                with self._lock:
-                    self._created = max(0, self._created - 1)
+                conn, released_at = self._pool.get(timeout=remaining)
+            except queue.Empty:
                 raise
-
-        conn, _released_at = self._pool.get(timeout=30)
-        return conn
+            try:
+                # Connections obtained through the blocking path are idle pool
+                # entries too; validate them before use instead of trusting them blindly.
+                self._validate_idle_connection(conn, released_at, ping_timeout=ping_timeout)
+                return conn
+            except SqlStatementTimeoutUnsupportedError:
+                raise
+            except Exception:
+                self._abandon(conn)
+                # Loop back: capacity may now permit a replacement connection,
+                # and other healthy idle entries may still be present.
 
     def discard(self, conn: pyodbc.Connection) -> None:
         """Drop a connection that is not known to be usable (failed rollback/disconnect)."""
