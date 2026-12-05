@@ -118,7 +118,12 @@ public sealed record OpenCodeAssistantGrantEvidence(
     string Grant,
     string ExpiresAt,
     string DefaultModel,
-    IReadOnlyList<string> ModelIds);
+    IReadOnlyList<string> ModelIds)
+{
+    /// <summary>Server-approved native attachment capability by bare model alias.</summary>
+    public IReadOnlyDictionary<string, bool> ModelAttachments { get; init; } =
+        new Dictionary<string, bool>(StringComparer.Ordinal);
+}
 public sealed record OpenCodeBindCommand(
     string RequestId,
     string InstanceId,
@@ -168,7 +173,7 @@ public static class DesktopBridgeProtocol
     public const int CurrentVersion = 1;
     public const int MaximumInboundMessageLength = 4096;
     public const int MaximumOpenCodeInboundMessageLength = 96 * 1024;
-    public const int MaximumOpenCodeApiBodyBytes = 48 * 1024;
+    public const int MaximumOpenCodeApiBodyBytes = 64 * 1024;
     public const int MaximumOpenCodeResponseChunkBytes = 16 * 1024;
     public const int MaximumSystemLifecycleMessageLength = 512;
     public const int MaximumNotificationIdLength = 128;
@@ -1537,13 +1542,14 @@ public static class DesktopBridgeProtocol
             || !profile.TryGetProperty("limits", out var limitsElement)
             || limitsElement.ValueKind != JsonValueKind.Object
             || !HasExactProperties(limitsElement, "max_request_bytes", "grant_ttl_seconds")
-            || !TryGetPositiveBoundedInt(limitsElement, "max_request_bytes", 1024 * 1024)
+            || !TryGetPositiveBoundedInt(limitsElement, "max_request_bytes", 6 * 1024 * 1024)
             || !TryGetPositiveBoundedInt(limitsElement, "grant_ttl_seconds", 24 * 60 * 60))
         {
             return false;
         }
 
         var modelIds = new List<string>();
+        var modelAttachments = new Dictionary<string, bool>(StringComparer.Ordinal);
         var modelCount = 0;
         foreach (var modelElement in modelsElement.EnumerateArray())
         {
@@ -1556,7 +1562,7 @@ public static class DesktopBridgeProtocol
                 || modelIds.Contains(modelId, StringComparer.Ordinal)
                 || !TryGetBoundedString(modelElement, "name", 128, out _)
                 || !TryGetBoolean(modelElement, "tool_call", out _)
-                || !TryGetBoolean(modelElement, "attachment", out _)
+                || !TryGetBoolean(modelElement, "attachment", out var attachment)
                 || !TryGetPositiveBoundedInt(modelElement, "max_output_tokens", 64_000))
             {
                 return false;
@@ -1570,6 +1576,7 @@ public static class DesktopBridgeProtocol
             }
 
             modelIds.Add(modelId);
+            modelAttachments[modelId] = attachment;
         }
 
         if (modelIds.Count == 0 || !modelIds.Contains(defaultModel, StringComparer.Ordinal))
@@ -1577,7 +1584,10 @@ public static class DesktopBridgeProtocol
             return false;
         }
 
-        evidence = new OpenCodeAssistantGrantEvidence(grant, expiresAt, defaultModel, modelIds);
+        evidence = new OpenCodeAssistantGrantEvidence(grant, expiresAt, defaultModel, modelIds)
+        {
+            ModelAttachments = modelAttachments,
+        };
         return true;
     }
 
@@ -1686,33 +1696,22 @@ public static class DesktopBridgeProtocol
         byte[]? body = null;
         if (hasBody)
         {
-            if (bodyElement.ValueKind != JsonValueKind.String
-                || !Convert.TryFromBase64String(bodyElement.GetString() ?? string.Empty, new byte[MaximumOpenCodeApiBodyBytes], out var written))
+            if (bodyElement.ValueKind != JsonValueKind.String)
             {
-                var encoded = bodyElement.ValueKind == JsonValueKind.String ? bodyElement.GetString() ?? string.Empty : string.Empty;
-                try
-                {
-                    body = Convert.FromBase64String(encoded);
-                }
-                catch (FormatException)
-                {
-                    return false;
-                }
-            }
-            else
-            {
-                var encoded = bodyElement.GetString() ?? string.Empty;
-                try
-                {
-                    body = Convert.FromBase64String(encoded);
-                }
-                catch (FormatException)
-                {
-                    return false;
-                }
+                return false;
             }
 
-            if (body is null || body.Length > MaximumOpenCodeApiBodyBytes)
+            var encoded = bodyElement.GetString() ?? string.Empty;
+            try
+            {
+                body = Convert.FromBase64String(encoded);
+            }
+            catch (FormatException)
+            {
+                return false;
+            }
+
+            if (body.Length > MaximumOpenCodeApiBodyBytes)
             {
                 return false;
             }

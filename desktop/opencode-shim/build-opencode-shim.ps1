@@ -580,7 +580,8 @@ foreach ($skillSource in Get-ChildItem -LiteralPath $shimRoot -Filter "hub-*.md"
 $runtimeManifestEntries = @(
     [pscustomobject]@{ RelativePath = "agent-tools/Hub.AgentTools.exe"; FilePath = $agentToolsExe; Required = $false },
     [pscustomobject]@{ RelativePath = "agent-tools/rg.exe"; FilePath = $ripgrepExe; Required = $false },
-    [pscustomobject]@{ RelativePath = "pipe-shim.js"; FilePath = (Join-Path $runtimeRoot "pipe-shim.js"); Required = $true }
+    [pscustomobject]@{ RelativePath = "pipe-shim.js"; FilePath = (Join-Path $runtimeRoot "pipe-shim.js"); Required = $true },
+    [pscustomobject]@{ RelativePath = "photon-worker.js"; FilePath = (Join-Path $runtimeRoot "photon-worker.js"); Required = $true }
 ) + $skillManifestEntries + $ocrEntries
 if ($ocrEntries.Count -gt 0) { Remove-OcrManifestEntries }
 Update-RuntimeManifestEntries $runtimeManifestEntries

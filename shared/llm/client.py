@@ -348,6 +348,46 @@ def _retry_delay_seconds(attempt_index: int) -> float:
     return capped + jitter
 
 
+class _CloseableStreamIterator:
+    """Iterator wrapper whose close() can be called while another thread is blocked in next()."""
+
+    def __init__(self, stream: Any, *, model: str) -> None:
+        self._stream = stream
+        self._iterator = iter(stream)
+        self._model = model
+        self._closed = False
+        self._close_lock = threading.Lock()
+
+    def __iter__(self) -> "_CloseableStreamIterator":
+        return self
+
+    def __next__(self) -> Any:
+        if self._closed:
+            raise StopIteration
+        try:
+            item = next(self._iterator)
+            if self._closed:
+                raise StopIteration
+            return item
+        except StopIteration:
+            raise
+        except Exception as exc:
+            logger.warning("RouterAI streaming response interrupted: model=%s error=%s", self._model, exc)
+            raise _wrap_openrouter_error(exc) from exc
+
+    def close(self) -> None:
+        with self._close_lock:
+            if self._closed:
+                return
+            self._closed = True
+        close = getattr(self._stream, "close", None)
+        if callable(close):
+            try:
+                close()
+            except Exception as exc:
+                logger.warning("RouterAI streaming response close failed: model=%s error=%s", self._model, exc)
+
+
 def _build_response_format(
     *,
     response_schema: dict[str, Any] | None,
@@ -667,14 +707,7 @@ class OpenRouterClient:
             logger.warning("RouterAI streaming completion failed: model=%s error=%s", resolved_model, exc)
             raise _wrap_openrouter_error(exc)
 
-        def _iterate() -> Iterator[Any]:
-            try:
-                yield from stream
-            except Exception as exc:
-                logger.warning("RouterAI streaming response interrupted: model=%s error=%s", resolved_model, exc)
-                raise _wrap_openrouter_error(exc) from exc
-
-        return _iterate()
+        return _CloseableStreamIterator(stream, model=resolved_model)
 
     def complete_chat_completion(
         self,

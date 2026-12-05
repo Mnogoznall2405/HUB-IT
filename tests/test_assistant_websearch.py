@@ -112,8 +112,11 @@ def runtime(monkeypatch, tmp_path):
     monkeypatch.setattr(auth_runtime_store_service, "is_jti_revoked", lambda jti: False)
     monkeypatch.setattr(user_service, "get_by_id", lambda user_id: dict(raw_user) if int(user_id) == raw_user["id"] else None)
     monkeypatch.setattr(user_service, "get_by_username", lambda username: dict(raw_user))
-    monkeypatch.setattr(session_service, "is_session_active_for_user", lambda sid, user_id: sid == session_id)
-    monkeypatch.setattr(session_service, "is_session_active", lambda sid: True)
+    def active_session_for_user(sid, user_id, *, use_cache=True):
+        return sid == session_id and int(user_id) == raw_user["id"]
+
+    monkeypatch.setattr(session_service, "is_session_active_for_user", active_session_for_user)
+    monkeypatch.setattr(session_service, "is_session_active", lambda sid, **kwargs: sid == session_id)
     monkeypatch.setattr(session_service, "touch_session_nowait", lambda sid: None)
     monkeypatch.setattr(trusted_device_service, "is_token_device_valid", lambda *, user_id, token_device_id: True)
     monkeypatch.setattr(deps, "with_owner_permissions", lambda permissions, user_id: list(permissions))

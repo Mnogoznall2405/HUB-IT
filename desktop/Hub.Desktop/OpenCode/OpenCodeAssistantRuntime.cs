@@ -78,6 +78,7 @@ public static class OpenCodeAssistantRuntimeFactory
         }
 
         var headerSource = new OpenCodeAssistantGrantHeaderSource(grant.Grant);
+        var visionEnabled = grant.ModelAttachments.Values.Any(static enabled => enabled);
         var basePath = trustedBaseUri.AbsolutePath.TrimEnd('/');
         var gatewayPath = basePath + GatewayPath;
         var gatewayBaseUrl = trustedBaseUri.AbsoluteUri.TrimEnd('/') + GatewayBasePath;
@@ -98,7 +99,7 @@ public static class OpenCodeAssistantRuntimeFactory
             ExactQuery = string.Empty,
             AllowedRequestHeaders = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "content-type", "accept", "user-agent" },
             NetworkScope = OpenCodeEgressNetworkScope.PrivateNetworkAllowed,
-            MaxRequestBodyBytes = 160_000,
+            MaxRequestBodyBytes = visionEnabled ? 6 * 1024 * 1024 : 160_000,
             MaxResponseBodyBytes = 32L * 1024 * 1024,
             TotalTimeout = TimeSpan.FromMinutes(15),
             InjectedHeaders = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase),
@@ -144,19 +145,24 @@ public static class OpenCodeAssistantRuntimeFactory
             InjectedHeaderSource = headerSource,
         };
 
-        // DeepSeek V4.1 Flash is text-only: without an explicit capabilities entry upstream defaults
-        // to input ["text","image"], which would let the GUI offer image attachments the model cannot
-        // accept. Tool calling stays enabled — the corporate and document MCPs depend on it.
+        // The server profile is authoritative for the pinned provider/model capabilities. Only
+        // aliases explicitly marked as attachment-capable advertise image input to stock OpenCode;
+        // everything else remains text-only. Tool calling stays enabled — the corporate and document
+        // MCPs depend on it.
         var models = grant.ModelIds.ToDictionary(
             alias => alias,
-            _ => (object)new
+            alias =>
             {
-                capabilities = new
+                var attachment = grant.ModelAttachments.TryGetValue(alias, out var enabled) && enabled;
+                return (object)new
                 {
-                    tools = true,
-                    input = new[] { "text" },
-                    output = new[] { "text" },
-                },
+                    capabilities = new
+                    {
+                        tools = true,
+                        input = attachment ? new[] { "text", "image" } : new[] { "text" },
+                        output = new[] { "text" },
+                    },
+                };
             },
             StringComparer.Ordinal);
         var config = new
@@ -208,6 +214,19 @@ public static class OpenCodeAssistantRuntimeFactory
             experimental = new
             {
                 subagent_depth = 1,
+            },
+            // DeepSeek rescales large images provider-side, but the sandbox must not move
+            // unbounded base64 through the broker. Photon normalizes once inside OpenCode,
+            // preserving PNG transparency and falling back to JPEG only when needed.
+            media = new
+            {
+                image = new
+                {
+                    auto_resize = true,
+                    max_width = 1_600,
+                    max_height = 1_600,
+                    max_base64_bytes = 1_700_000,
+                },
             },
             agents = new
             {

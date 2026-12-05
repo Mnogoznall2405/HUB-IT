@@ -31,20 +31,32 @@
     {
       "path": "upstream-patches/v2.4.2/0003-hub-document-transfer.patch",
       "appliesTo": "packages/server/src/pipe-shim.ts",
-      "sha256": "184326AA37247259803D3AA7F8549609E6EEDB13653CCA3CB0B5ADEF33805137",
-      "sizeBytes": 5810
+      "sha256": "58FC122B3E5FFD5E1E772376574448D75DBF5ADFE18778B1BA700E7862F152D9",
+      "sizeBytes": 6696
     },
     {
       "path": "upstream-patches/v2.4.2/0004-stock-websearch-proxy.patch",
       "appliesTo": "packages/server/src/pipe-shim.ts;packages/core/src/plugin/websearch/exa.ts",
-      "sha256": "33E572319297AF190B3525CAC9950161D99A5C9E9059717521B1184FF5B07041",
-      "sizeBytes": 5111
+      "sha256": "AA7DE9AEA0519CD050AAE4BB13192BDBB88F2893CB5AEFB838C4DC0DFE6E7EB8",
+      "sizeBytes": 4978
     },
     {
       "path": "upstream-patches/v2.4.2/0005-bind-web-permission-to-egress.patch",
       "appliesTo": "packages/core/src/tool/plugin/websearch.ts;packages/core/src/plugin/websearch/mcp.ts;packages/core/src/plugin/websearch/exa.ts;packages/core/src/tool/plugin/webfetch.ts",
       "sha256": "EDE1850FCEDDF3E7DF9474269BE76ECB229C5DFCFC1CD93B5E77DBF2586FBFC8",
       "sizeBytes": 9772
+    },
+    {
+      "path": "upstream-patches/v2.4.2/0004-hub-image-history-budget.patch",
+      "appliesTo": "packages/core/src/session/model-request.ts",
+      "sha256": "10017C4720A9A3DEEE8BEA85BB6EAFC3E99A31C1ED5A8BAA0215A8CA28928C87",
+      "sizeBytes": 5262
+    },
+    {
+      "path": "upstream-patches/v2.4.2/0005-hub-vision-egress-budget.patch",
+      "appliesTo": "packages/server/src/pipe-shim.ts",
+      "sha256": "0F38F3CAFDF159E796783C05E7F68842826F89EFAF75085836EB1950D29EB2B7",
+      "sizeBytes": 3276
     }
   ],
   "pty": {
@@ -59,7 +71,7 @@
     "format": "esm",
     "minify": true,
     "tool": "tools/build-pipe-shim.ts",
-    "toolSha256": "96D090DAFC5746156D7FB576683C2BEBDC14883A95900D463105B34D820B0CD6"
+    "toolSha256": "F425A4AB50FF8B5B90C7ADC8B56FED952A69F766DCBF2E8649940E55889CE655"
   },
   "kit": {
     "kitId": "kit-20261203-074229-556d3e23",
@@ -83,8 +95,8 @@
     },
     {
       "path": "pipe-shim.js",
-      "sha256": "0FA6F44146989FE92F712802D197AEFBC3067E183C04B8E2CC86EBF44D576F4A",
-      "sizeBytes": 19523872
+      "sha256": "4873301D95FAC83D19457CDD02DCB12F8CDE8DFB3F3371CF2F8BDEF9665CF90B",
+      "sizeBytes": 19525773
     },
     {
       "path": "photon_rs_bg-bq08arze.wasm",
@@ -98,8 +110,8 @@
     },
     {
       "path": "agent-tools/Hub.AgentTools.exe",
-      "sha256": "F45E76F776D09769A3F0450E4607E86475D66ECF917C74AFB7E50D43B685E872",
-      "sizeBytes": 46248793
+      "sha256": "3E23A3137FC14B5481D4D6F30AC0E51DE22535276320577C044648F471FE35D2",
+      "sizeBytes": 52425575
     },
     {
       "path": "agent-tools/rg.exe",
@@ -150,6 +162,16 @@
       "path": "skills/hub-template-filling.md",
       "sha256": "6EFA0EC8F390C5F9D8A2B4F4C4FAAD2B6DDD2BBB4135BAAEE21E48F897EFB0B6",
       "sizeBytes": 1792
+    },
+    {
+      "path": "photon-worker.js",
+      "sha256": "3E5C1CFC8440CCDCFFEC94BF744731AB411DF279D594A4E52FA9827D4CB4587D",
+      "sizeBytes": 25630
+    },
+    {
+      "path": "skills/hub-web-research.md",
+      "sha256": "279A5FB90A3545F255F1A822C9D84EBAEF0669D53DA3F26B2A16A6D330EFBA7B",
+      "sizeBytes": 1403
     },
     {
       "path": "ocr/licenses/Apache-2.0.txt",
@@ -257,14 +279,14 @@
       "sizeBytes": 716
     },
     {
-      "path": "ocr/models/structure/PP-DocLayoutV3.onnx",
-      "sha256": "DC5670EBBB42E2BA4E41395FC55E8217B007134E8B9E35023D592A8FE040A288",
-      "sizeBytes": 129920689
-    },
-    {
       "path": "ocr/models/structure/PP-DocLayoutV3_labels.txt",
       "sha256": "A04C55C3BB398FE7C5ECE52D279EB26A905F9645CD58C0C812FB9DE3C4790F46",
       "sizeBytes": 265
+    },
+    {
+      "path": "ocr/models/structure/PP-DocLayoutV3.onnx",
+      "sha256": "DC5670EBBB42E2BA4E41395FC55E8217B007134E8B9E35023D592A8FE040A288",
+      "sizeBytes": 129920689
     },
     {
       "path": "ocr/models/structure/PP-LCNet_x1_0_doc_ori.onnx",
@@ -277,16 +299,6 @@
       "sizeBytes": 6705060
     },
     {
-      "path": "ocr/models/structure/ppocrv5_dict.txt",
-      "sha256": "9DFC80C50B6CB07399A47A7CF25D11DB475FB4AD0E1FC96B2EFF6467C8166FF3",
-      "sizeBytes": 74014
-    },
-    {
-      "path": "ocr/models/structure/ppocrv5_eslav_dict.txt",
-      "sha256": "1BBD3D43860503821DEBCBBA74FE9BF3F9E42CAF50DCF6D2F5365D7F75769C91",
-      "sizeBytes": 1664
-    },
-    {
       "path": "ocr/models/structure/PP-OCRv5_mobile_det.onnx",
       "sha256": "A431985659DC921974177A95ADCFBB90FD9E51989A5E04D70D0B75F597B6E61D",
       "sizeBytes": 4826518
@@ -295,6 +307,16 @@
       "path": "ocr/models/structure/PP-OCRv5_mobile_rec.onnx",
       "sha256": "D253C3CBEE6E507828A5271A30AB0EC8AE7C2A99D0CC8E6F844FE380809D22B3",
       "sizeBytes": 16559278
+    },
+    {
+      "path": "ocr/models/structure/ppocrv5_dict.txt",
+      "sha256": "9DFC80C50B6CB07399A47A7CF25D11DB475FB4AD0E1FC96B2EFF6467C8166FF3",
+      "sizeBytes": 74014
+    },
+    {
+      "path": "ocr/models/structure/ppocrv5_eslav_dict.txt",
+      "sha256": "1BBD3D43860503821DEBCBBA74FE9BF3F9E42CAF50DCF6D2F5365D7F75769C91",
+      "sizeBytes": 1664
     },
     {
       "path": "ocr/models/structure/SLANet_plus.onnx",
@@ -353,7 +375,7 @@
     },
     {
       "path": "ocr/worker/EasyOcrSharp.dll",
-      "sha256": "F8ABAB5EE22E420FD00FB75A826A676C287BBB9152E1E2B063DC7E8F6E5882E0",
+      "sha256": "1BFD947F19AFFD529AC05D4F3511210986E28B94E4452BDDF7DD7CFC76EEFEFC",
       "sizeBytes": 1510912
     },
     {
@@ -363,22 +385,22 @@
     },
     {
       "path": "ocr/worker/Hub.Documents.Ocr.dll",
-      "sha256": "BEA0742B0D16C7EE1060432515A361BA6835954998E988B06A4E75BB5D23CD45",
+      "sha256": "2321604FC4F58838A25FB3D7485D4EE505F9D8489844B95383A67A024CEF4EE4",
       "sizeBytes": 90112
     },
     {
       "path": "ocr/worker/Hub.Documents.Ocr.Tesseract.dll",
-      "sha256": "9FFBF46322CAC818D40007FF7406F5552D2600307D28E5208ACE695E947D836C",
+      "sha256": "E13A475A8B031C525A2D3F1E5108D943CDC6216F93EF7A034B17F60968BE0024",
       "sizeBytes": 12288
     },
     {
       "path": "ocr/worker/Hub.Documents.Pdf.dll",
-      "sha256": "8C610E4FAA405E16C6604E19E36FCCE3044FCFC37F14F047C0D4884A1251D970",
+      "sha256": "244E254A4D44265A6966BA9DA063F7E59EC7A7BD08D82F2E14C58A1219D037D0",
       "sizeBytes": 71680
     },
     {
       "path": "ocr/worker/Hub.Documents.Structure.dll",
-      "sha256": "8802E537FB84CFC1502FAE67008D7A1F48718F58DCF43A6A3071118B6252AB66",
+      "sha256": "FA93DAFC98109A1F594A40C73C82CA5C1097C768553A666C5276D1EA5225084D",
       "sizeBytes": 43520
     },
     {
@@ -388,12 +410,12 @@
     },
     {
       "path": "ocr/worker/Hub.Documents.Worker.dll",
-      "sha256": "9819885E69FE4A9D365B7909A55B5674D5954F02703BD3A630A09C366B01788A",
+      "sha256": "1E27368123D943FC309529354792EF3307EBE1B132449E1C49D24CEDDC7D6D1B",
       "sizeBytes": 77824
     },
     {
       "path": "ocr/worker/Hub.Documents.Worker.exe",
-      "sha256": "1C70701206D7E1F23F85113459D080A9F92F6F976E46867624B8144B3DF11635",
+      "sha256": "5E018FB108287FCC2FD28583F128E3B3A630ADB155D058BD428D8133C680F7E7",
       "sizeBytes": 152064
     },
     {
@@ -487,16 +509,6 @@
       "sizeBytes": 58632
     },
     {
-      "path": "ocr/worker/onnxruntime.dll",
-      "sha256": "CB2FA518B18356617F6F9F460C012501DA2819EC7E5C1D80BD8F5DE20492DB0C",
-      "sizeBytes": 17253728
-    },
-    {
-      "path": "ocr/worker/onnxruntime.lib",
-      "sha256": "8022D994B1ABB84D4B8B25E37937DFA921EF1E2A2EBBA66F5A9AF1F8433FA05C",
-      "sizeBytes": 2124
-    },
-    {
       "path": "ocr/worker/onnxruntime_providers_shared.dll",
       "sha256": "8CEA20BE64259950CDA8643AF0ED42C2A424400FC3BB9BB29F9A35CEE6B3419F",
       "sizeBytes": 21816
@@ -505,6 +517,16 @@
       "path": "ocr/worker/onnxruntime_providers_shared.lib",
       "sha256": "04E1EE653CBEFA7ED5DD342747484D20422463710577BDC597D2B323D332BCEE",
       "sizeBytes": 2314
+    },
+    {
+      "path": "ocr/worker/onnxruntime.dll",
+      "sha256": "CB2FA518B18356617F6F9F460C012501DA2819EC7E5C1D80BD8F5DE20492DB0C",
+      "sizeBytes": 17253728
+    },
+    {
+      "path": "ocr/worker/onnxruntime.lib",
+      "sha256": "8022D994B1ABB84D4B8B25E37937DFA921EF1E2A2EBBA66F5A9AF1F8433FA05C",
+      "sizeBytes": 2124
     },
     {
       "path": "ocr/worker/pdfium.dll",

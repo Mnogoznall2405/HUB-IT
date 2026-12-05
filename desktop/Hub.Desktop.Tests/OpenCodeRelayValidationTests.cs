@@ -91,6 +91,22 @@ public sealed class OpenCodeRelayValidationTests
     }
 
     [Fact]
+    public void UploadChunksUse64KiBTransportBudgetWhileOtherPostBodiesRemain48KiB()
+    {
+        const string uploadPath = "/api/hub-documents/upload?id=0123456789abcdef0123456789abcdef&ext=png&last=0";
+        var options = new OpenCodeApiPolicyOptions();
+        Assert.True(OpenCodeApiPolicy.TryValidate(
+            "POST", uploadPath, [], new byte[64 * 1024], WorkingDirectory, options, out _, out var uploadRejection), uploadRejection?.Message);
+        Assert.False(OpenCodeApiPolicy.TryValidate(
+            "POST", uploadPath, [], new byte[64 * 1024 + 1], WorkingDirectory, options, out _, out var oversizedUploadRejection));
+        Assert.Equal("body-too-large", oversizedUploadRejection!.Code);
+
+        Assert.False(OpenCodeApiPolicy.TryValidate(
+            "POST", "/api/session", [], new byte[48 * 1024 + 1], WorkingDirectory, options, out _, out var sessionRejection));
+        Assert.Equal("body-too-large", sessionRejection!.Code);
+    }
+
+    [Fact]
     public void PromptValidationRejectsNonEmptyArraysUnknownFieldsBadDeliveryAndResumeFalse()
     {
         foreach (var json in new[]

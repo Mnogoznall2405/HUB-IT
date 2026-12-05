@@ -114,6 +114,8 @@ private readonly Func<HttpMessageHandler> _handlerFactory;
     public string WorkingDirectory { get; }
     public string? FaultCode { get; private set; }
     internal bool HasBoundPersistentStorage => _runtimeLock is not null;
+    internal string ErrorOutputForDiagnostics => _pipes.GetErrorOutput();
+    internal string RuntimeDiagnosticsForTests => $"state={State} broker={_broker.State} brokerFault={_broker.Fault?.GetType().Name}: {_broker.Fault?.Message} processExited={_process.HasExited} exitCode={(_process.HasExited ? _process.ExitCode.ToString() : "running")}";
 
     public static OpenCodeBrokerSession Create(
         OpenCodeUserBinding binding,

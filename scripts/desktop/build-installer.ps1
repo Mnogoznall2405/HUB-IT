@@ -145,6 +145,7 @@ $requiredPayloadFiles = @(
     'opencode\artifact-manifest.json',
     'opencode\runtime\bun.exe',
     'opencode\runtime\pipe-shim.js',
+    'opencode-public\opencode-gui\index.html',
     'manifests\payload-manifest.json',
     'manifests\payload-manifest.json.sha256'
 )

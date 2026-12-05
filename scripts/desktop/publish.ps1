@@ -52,12 +52,16 @@ if ([string]::IsNullOrWhiteSpace($OpenCodeArtifactRoot)) {
 $OpenCodeArtifactRoot = [System.IO.Path]::GetFullPath($OpenCodeArtifactRoot)
 $openCodeRuntimeSource = Join-Path $OpenCodeArtifactRoot 'runtime'
 $openCodeManifestSource = Join-Path $repoRoot 'desktop\opencode-shim\artifact-manifest.json'
+$openCodeGuiSource = Join-Path $repoRoot 'WEB-itinvent\frontend\public\opencode-gui'
 
 if (-not (Test-Path -LiteralPath $packageReadme -PathType Leaf)) {
     throw "Package README is missing: $packageReadme"
 }
 if (-not (Test-Path -LiteralPath $payloadManifestScript -PathType Leaf)) {
     throw "Payload manifest generator is missing: $payloadManifestScript"
+}
+if (-not $SkipOpenCodeRuntime -and -not (Test-Path -LiteralPath (Join-Path $openCodeGuiSource 'index.html') -PathType Leaf)) {
+    throw "OpenCode GUI static artifact is missing: $openCodeGuiSource"
 }
 if ($isDiagnostic -and -not (Test-Path -LiteralPath $preflightProjectPath -PathType Leaf)) {
     throw "Preflight project is missing: $preflightProjectPath"
@@ -370,6 +374,11 @@ if ($isDiagnostic) {
 $openCodeIncluded = -not $SkipOpenCodeRuntime
 if ($openCodeIncluded) {
     [void](Copy-OpenCodeRuntimeToPublish)
+    $openCodeGuiTarget = Join-Path $publishDirectory 'opencode-public\opencode-gui'
+    New-Item -ItemType Directory -Path $openCodeGuiTarget -Force | Out-Null
+    foreach ($child in Get-ChildItem -LiteralPath $openCodeGuiSource -Force) {
+        Copy-Item -LiteralPath $child.FullName -Destination $openCodeGuiTarget -Recurse -Force
+    }
 }
 
 $requiredFiles = @(
@@ -391,7 +400,8 @@ if ($openCodeIncluded) {
     $requiredFiles += @(
         'opencode\artifact-manifest.json',
         'opencode\runtime\bun.exe',
-        'opencode\runtime\pipe-shim.js'
+        'opencode\runtime\pipe-shim.js',
+        'opencode-public\opencode-gui\index.html'
     )
 }
 if ($isDiagnostic) {
@@ -470,7 +480,8 @@ try {
         $requiredArchiveEntries += @(
             "$packageName/opencode/artifact-manifest.json",
             "$packageName/opencode/runtime/bun.exe",
-            "$packageName/opencode/runtime/pipe-shim.js"
+            "$packageName/opencode/runtime/pipe-shim.js",
+            "$packageName/opencode-public/opencode-gui/index.html"
         )
     }
     if ($isDiagnostic) {

@@ -13,7 +13,7 @@ from types import SimpleNamespace
 
 import pytest
 import httpx
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 from openai import OpenAI
 
@@ -51,6 +51,7 @@ def assistant_runtime(monkeypatch):
         "custom_permissions": ["chat.ai.sandbox"],
         "auth_source": "local",
     }
+    auth_runtime_store_service.delete("rate_limit", f"assistant_llm_completion:{raw_user['id']}")
     state = {"session_active": True}
     session_id = "assistant-auth-session"
     active_sessions = {session_id}
@@ -143,6 +144,21 @@ def test_grant_issue_is_rate_limited_per_user(assistant_runtime, monkeypatch) ->
     assert first.status_code == 200
     assert second.status_code == 200
     assert third.status_code == 429
+
+
+async def test_bounded_gateway_body_read_times_out_a_stalled_stream() -> None:
+    class StalledRequest:
+        headers = {}
+
+        async def stream(self):
+            yield b"{}"
+            await asyncio.sleep(1)
+            yield b"late"
+
+    with pytest.raises(HTTPException) as excinfo:
+        await assistant_gateway._read_bounded_request_body(StalledRequest(), 1024, idle_timeout_sec=0.01)
+
+    assert excinfo.value.status_code == 408
 
 
 def test_grant_issue_requires_sandbox_permission(assistant_runtime) -> None:
@@ -665,6 +681,97 @@ async def test_streaming_response_headers_do_not_wait_for_first_model_token(assi
     assert body.endswith(b"data: [DONE]\n\n")
 
 
+@pytest.mark.parametrize("spec_version", ["2.3", "2.4"])
+async def test_streaming_disconnect_closes_a_blocked_upstream_provider_stream(assistant_runtime, monkeypatch, spec_version) -> None:
+    """Regression: downstream cancellation must close upstream even while a worker thread is blocked in next()."""
+    closed = threading.Event()
+    release = threading.Event()
+    upstream_blocked = asyncio.Event()
+    disconnect = asyncio.Event()
+    loop = asyncio.get_running_loop()
+
+    class BlockingCloseableStream:
+        def __iter__(self):
+            yield {
+                "id": "chunk-1",
+                "model": "provider/real-auto",
+                "choices": [{"delta": {"content": "first"}, "finish_reason": None}],
+            }
+            loop.call_soon_threadsafe(upstream_blocked.set)
+            if not release.wait(5):
+                raise TimeoutError("test upstream close did not release the blocked iterator")
+            yield {
+                "id": "chunk-2",
+                "model": "provider/real-auto",
+                "choices": [{"delta": {"content": "late"}, "finish_reason": "stop"}],
+                "usage": {"prompt_tokens": 3, "completion_tokens": 2, "total_tokens": 5},
+            }
+
+        def close(self):
+            closed.set()
+            release.set()
+
+    def stream_chat_completion(**kwargs):
+        return BlockingCloseableStream()
+
+    monkeypatch.setenv("HUB_ASSISTANT_MODEL_AUTO", "provider/real-auto")
+    monkeypatch.setattr(assistant_gateway.openrouter_client, "stream_chat_completion", stream_chat_completion)
+    authorization = _grant_headers(assistant_runtime)["Authorization"]
+    payload = json.dumps(_chat_payload(model="auto")).encode("utf-8")
+    scope = {
+        "type": "http",
+        "asgi": {"version": "3.0", "spec_version": spec_version},
+        "http_version": "1.1",
+        "method": "POST",
+        "scheme": "http",
+        "path": "/api/v1/assistant/llm/v1/chat/completions",
+        "raw_path": b"/api/v1/assistant/llm/v1/chat/completions",
+        "query_string": b"",
+        "root_path": "",
+        "headers": [
+            (b"host", b"testserver"),
+            (b"authorization", authorization.encode("latin-1")),
+            (b"content-type", b"application/json"),
+            (b"content-length", str(len(payload)).encode("ascii")),
+        ],
+        "client": ("testclient", 50000),
+        "server": ("testserver", 80),
+        "state": {},
+    }
+    request_sent = False
+
+    async def receive():
+        nonlocal request_sent
+        if request_sent:
+            await disconnect.wait()
+            return {"type": "http.disconnect"}
+        request_sent = True
+        return {"type": "http.request", "body": payload, "more_body": False}
+
+    async def send(message):
+        pass
+
+    application = asyncio.create_task(assistant_runtime.app(scope, receive, send))
+    try:
+        await asyncio.wait_for(upstream_blocked.wait(), timeout=2.0)
+        if spec_version == "2.3":
+            disconnect.set()
+            await asyncio.wait_for(application, timeout=2.0)
+        else:
+            application.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(application, timeout=2.0)
+        assert closed.is_set()
+        assert auth_runtime_store_service.get_text(
+            assistant_gateway.ASSISTANT_LLM_UPSTREAM_SLOT_NAMESPACE,
+            f"{assistant_runtime.raw_user['id']}:0",
+        ) is None
+    finally:
+        release.set()
+        if not application.done():
+            application.cancel()
+
+
 def test_non_streaming_completion_returns_json_with_bare_alias(assistant_runtime, monkeypatch) -> None:
     calls: dict[str, object] = {}
 
@@ -792,3 +899,173 @@ def test_llm_route_is_hidden_from_openapi() -> None:
     assert "/api/v1/assistant/grant" in paths
     assert "/api/v1/assistant/profile" in paths
     assert "/api/v1/assistant/llm/v1/chat/completions" not in paths
+
+_TEST_PNG_DATA_URL = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+
+
+def test_vision_profile_is_disabled_by_default(assistant_runtime) -> None:
+    response = assistant_runtime.client.get("/api/v1/assistant/profile", headers=_user_headers(assistant_runtime))
+
+    assert response.status_code == 200
+    assert [item["attachment"] for item in response.json()["models"]] == [False, False, False, False]
+
+
+def test_vision_profile_follows_policy_and_confirmed_model_capability(assistant_runtime, monkeypatch) -> None:
+    monkeypatch.setenv("HUB_ASSISTANT_VISION_EXTERNAL_ENABLED", "true")
+    monkeypatch.setenv("HUB_ASSISTANT_MODEL_AUTO", "deepseek-v4.1-flash")
+    monkeypatch.setenv("HUB_ASSISTANT_MODEL_FAST", "provider/text-only")
+    monkeypatch.setenv("HUB_ASSISTANT_MODEL_REASONING", "provider/text-only")
+    monkeypatch.setenv("HUB_ASSISTANT_MODEL_VISION", "deepseek/deepseek-v4.1-flash-1017")
+
+    response = assistant_runtime.client.get("/api/v1/assistant/profile", headers=_user_headers(assistant_runtime))
+
+    assert response.status_code == 200
+    assert [item["attachment"] for item in response.json()["models"]] == [True, False, False, True]
+    assert response.json()["limits"]["max_request_bytes"] == 6 * 1024 * 1024
+
+
+def test_image_request_requires_policy_and_reaches_provider_only_when_enabled(assistant_runtime, monkeypatch) -> None:
+    calls = []
+
+    def stream_chat_completion(**kwargs):
+        calls.append(kwargs)
+        yield {"id": "chunk-1", "model": "deepseek-v4.1-flash", "choices": [{"delta": {"content": "ok"}, "finish_reason": "stop"}]}
+
+    monkeypatch.setenv("HUB_ASSISTANT_MODEL_AUTO", "deepseek-v4.1-flash")
+    monkeypatch.setattr(assistant_gateway.openrouter_client, "stream_chat_completion", stream_chat_completion)
+    payload = _chat_payload(
+        model="auto",
+        messages=[{"role": "user", "content": [
+            {"type": "text", "text": "describe"},
+            {"type": "image_url", "image_url": {"url": _TEST_PNG_DATA_URL}},
+        ]}],
+    )
+
+    disabled = assistant_runtime.client.post(
+        "/api/v1/assistant/llm/v1/chat/completions",
+        json=payload,
+        headers=_grant_headers(assistant_runtime),
+    )
+    assert disabled.status_code == 422
+    assert calls == []
+
+    monkeypatch.setenv("HUB_ASSISTANT_VISION_EXTERNAL_ENABLED", "true")
+    enabled = assistant_runtime.client.post(
+        "/api/v1/assistant/llm/v1/chat/completions",
+        json=payload,
+        headers=_grant_headers(assistant_runtime),
+    )
+
+    assert enabled.status_code == 200
+    forwarded = calls[0]["messages"][0]["content"][1]["image_url"]["url"]
+    assert forwarded.startswith("data:image/png;base64,")
+    assert forwarded != _TEST_PNG_DATA_URL
+
+
+async def test_image_normalization_concurrency_is_bounded(assistant_runtime, monkeypatch) -> None:
+    active = 0
+    max_active = 0
+    active_lock = threading.Lock()
+
+    def bounded_normalize(*args, **kwargs):
+        nonlocal active, max_active
+        with active_lock:
+            active += 1
+            max_active = max(max_active, active)
+        try:
+            time.sleep(0.05)
+            return {
+                "messages": [{"role": "user", "content": "describe"}],
+                "model": "deepseek-v4.1-flash",
+                "temperature": 0.2,
+                "max_tokens": 100,
+                "stream": True,
+            }
+        finally:
+            with active_lock:
+                active -= 1
+
+    def stream_chat_completion(**kwargs):
+        yield {"id": "chunk-1", "model": "deepseek-v4.1-flash", "choices": [{"delta": {"content": "ok"}, "finish_reason": "stop"}]}
+
+    monkeypatch.setenv("HUB_ASSISTANT_VISION_EXTERNAL_ENABLED", "true")
+    monkeypatch.setenv("HUB_ASSISTANT_MODEL_AUTO", "deepseek-v4.1-flash")
+    monkeypatch.setattr(assistant_gateway, "normalize_gateway_request", bounded_normalize)
+    monkeypatch.setattr(assistant_gateway, "_vision_lifecycle_admission", threading.BoundedSemaphore(4))
+    monkeypatch.setattr(assistant_gateway, "_vision_normalization_semaphore", asyncio.Semaphore(2))
+    monkeypatch.setattr(assistant_gateway, "ASSISTANT_LLM_CONCURRENT_UPSTREAM_PER_USER", 4)
+    monkeypatch.setattr(assistant_gateway.openrouter_client, "stream_chat_completion", stream_chat_completion)
+    payload = _chat_payload(
+        model="auto",
+        messages=[{"role": "user", "content": [
+            {"type": "text", "text": "describe"},
+            {"type": "image_url", "image_url": {"url": _TEST_PNG_DATA_URL}},
+        ]}],
+    )
+    headers = _grant_headers(assistant_runtime)
+
+    transport = httpx.ASGITransport(app=assistant_runtime.app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+        responses = await asyncio.gather(*[
+            client.post("/api/v1/assistant/llm/v1/chat/completions", json=payload, headers=headers)
+            for _ in range(4)
+        ])
+
+    assert [response.status_code for response in responses] == [200, 200, 200, 200]
+    assert 0 < max_active <= assistant_gateway._VISION_NORMALIZATION_CONCURRENCY
+
+
+async def test_large_image_lifecycle_admission_is_bounded_and_released(assistant_runtime, monkeypatch) -> None:
+    started = 0
+    started_lock = threading.Lock()
+    release_normalization = threading.Event()
+
+    def blocking_normalize(*args, **kwargs):
+        nonlocal started
+        with started_lock:
+            started += 1
+        assert release_normalization.wait(2)
+        return {
+            "messages": [{"role": "user", "content": "describe"}],
+            "model": "deepseek-v4.1-flash",
+            "temperature": 0.2,
+            "max_tokens": 100,
+            "stream": True,
+        }
+
+    def stream_chat_completion(**kwargs):
+        yield {"id": "chunk-1", "model": "deepseek-v4.1-flash", "choices": [{"delta": {"content": "ok"}, "finish_reason": "stop"}]}
+
+    monkeypatch.setenv("HUB_ASSISTANT_VISION_EXTERNAL_ENABLED", "true")
+    monkeypatch.setenv("HUB_ASSISTANT_MODEL_AUTO", "deepseek-v4.1-flash")
+    monkeypatch.setattr(assistant_gateway, "normalize_gateway_request", blocking_normalize)
+    monkeypatch.setattr(assistant_gateway.openrouter_client, "stream_chat_completion", stream_chat_completion)
+    payload = _chat_payload(
+        model="auto",
+        messages=[{"role": "user", "content": [
+            {"type": "text", "text": "describe " + ("x" * (MAX_GATEWAY_INPUT_BYTES + 128))},
+            {"type": "image_url", "image_url": {"url": _TEST_PNG_DATA_URL}},
+        ]}],
+    )
+    headers = _grant_headers(assistant_runtime)
+
+    transport = httpx.ASGITransport(app=assistant_runtime.app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+        post = lambda: client.post("/api/v1/assistant/llm/v1/chat/completions", json=payload, headers=headers)
+        first = asyncio.create_task(post())
+        second = asyncio.create_task(post())
+        deadline = time.monotonic() + 2
+        while started < 2 and time.monotonic() < deadline:
+            await asyncio.sleep(0.01)
+        assert started == 2
+
+        rejected = await post()
+        assert rejected.status_code == 429
+        assert started == 2
+
+        release_normalization.set()
+        assert (await first).status_code == 200
+        assert (await second).status_code == 200
+
+        after_release = await post()
+        assert after_release.status_code == 200

@@ -3,7 +3,8 @@ param(
     [string]$UpstreamRoot = "",
     [string]$BunExe = "",
     [string]$PreviewOutputRoot = "",
-    [switch]$SkipDependencyInstall
+    [switch]$SkipDependencyInstall,
+    [switch]$KeepWorkspace
 )
 
 $ErrorActionPreference = "Stop"
@@ -36,7 +37,7 @@ function Assert-ManifestFile([string]$RelativePath, [string]$ExpectedHash, [long
     return $path
 }
 
-function Reset-Directory([string]$Path) {
+function Reset-Directory([string]$Path, [switch]$NoRecreate) {
     if (Test-Path $Path) {
         # Bun's nested .bun dependency layout exceeds the legacy Remove-Item path limit on Windows.
         # Empty it with robocopy first, then remove the now-shallow directory normally.
@@ -47,7 +48,7 @@ function Reset-Directory([string]$Path) {
         Remove-Item -Recurse -Force $Path -ErrorAction SilentlyContinue
         if (Test-Path $Path) { throw "Could not reset directory: $Path" }
     }
-    New-Item -ItemType Directory -Force $Path | Out-Null
+    if (-not $NoRecreate) { New-Item -ItemType Directory -Force $Path | Out-Null }
 }
 
 if ([string]::IsNullOrWhiteSpace($UpstreamRoot)) {
@@ -185,4 +186,14 @@ $provenance = [ordered]@{
     mockBackend = $false
 }
 $provenance | ConvertTo-Json -Depth 8 | Set-Content (Join-Path $artifactRoot "provenance.json") -Encoding UTF8
+
+# The upstream/node_modules workspace is a multi-GB throwaway build input. Keep it
+# only for explicit diagnostics; successful reproducible builds must not accumulate
+# one workspace per run on the system drive.
+if (-not $KeepWorkspace) {
+    Reset-Directory $workspace -NoRecreate
+    Reset-Directory $distRoot -NoRecreate
+    Remove-Item -LiteralPath $runRoot -Force -ErrorAction SilentlyContinue
+}
+
 Write-Host "OpenCode GUI prototype is ready in $outputRoot"

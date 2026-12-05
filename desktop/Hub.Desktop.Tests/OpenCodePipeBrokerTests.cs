@@ -564,6 +564,45 @@ public sealed class OpenCodePipeBrokerTests
         Assert.Equal(1, handler.HeaderValues("content-type").Count(value => value == "application/json"));
     }
 
+
+    [Theory]
+    [InlineData(524288)]
+    [InlineData(1048576)]
+    [InlineData(2097152)]
+    [InlineData(4194304)]
+    [InlineData(6291456)]
+    public async Task EgressBufferedRequestTransportCarriesBoundedPayloadsUpToSixMiB(int payloadBytes)
+    {
+        using var duplex = new TestDuplex();
+        var peer = new FakeShimPeer(duplex);
+        var permit = Permit() with { MaxRequestBodyBytes = 6 * 1024 * 1024 };
+        var policy = new StaticEgressPolicy(OpenCodeEgressDecision.Allow(permit));
+        var handler = new ControlledHttpMessageHandler(_ => new HttpResponseMessage(HttpStatusCode.NoContent));
+        await using var broker = await StartBrokerAsync(duplex, peer, policy, handler);
+        const uint streamId = 52;
+        var chunk = new byte[64 * 1024];
+        for (var index = 0; index < chunk.Length; index++)
+        {
+            chunk[index] = (byte)(index % 251);
+        }
+
+        await peer.WriteFrameAsync(PipeFrameType.EgressRequestStart, streamId, EgressStartPayload(bodyMode: "buffered", timeoutMilliseconds: 15 * 60 * 1000));
+        var remaining = payloadBytes;
+        while (remaining > 0)
+        {
+            var size = Math.Min(remaining, chunk.Length);
+            await peer.WriteFrameAsync(PipeFrameType.EgressRequestData, streamId, chunk.AsMemory(0, size));
+            remaining -= size;
+        }
+        await peer.WriteFrameAsync(PipeFrameType.EgressRequestEnd, streamId, ReadOnlyMemory<byte>.Empty);
+
+        var responseStart = await peer.ReadFrameAsync();
+        var responseEnd = await peer.ReadFrameAsync();
+        Assert.Equal(PipeFrameType.EgressResponseStart, responseStart.Type);
+        Assert.Equal(PipeFrameType.EgressResponseEnd, responseEnd.Type);
+        Assert.Equal(payloadBytes, handler.RequestBodyLength);
+    }
+
     [Fact]
     public async Task EgressPolicyDenialReturnsControlledErrorAndDoesNotExecute()
     {
@@ -1083,6 +1122,11 @@ public sealed class OpenCodePipeBrokerTests
 
         Assert.True(quotaReleased, $"Unexpected retained quota entries: {broker.WritePumpStreamQuotaCount}");
         Assert.Equal(0, handler.Calls);
+
+        // A timeout/error can race the peer's final upload frame. The broker must drain that
+        // logical end instead of killing the whole runtime as an unknown-stream violation.
+        await peer.WriteFrameAsync(PipeFrameType.EgressRequestEnd, 77, ReadOnlyMemory<byte>.Empty);
+        await Task.Delay(50);
         Assert.Equal(OpenCodePipeBrokerState.Running, broker.State);
     }
 
@@ -1208,6 +1252,61 @@ public sealed class OpenCodePipeBrokerTests
         await broker.DisposeAsync().AsTask().WaitAsync(TestTimeout);
 
         Assert.Equal(OpenCodePipeBrokerState.Disposed, broker.State);
+    }
+
+    [Fact]
+    public async Task PromptImageFileRequiresBrokeredUploadProvenance()
+    {
+        var workspace = Path.Combine(Path.GetTempPath(), "hub-broker-provenance-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(Path.Combine(workspace, "input"));
+        try
+        {
+            using var duplex = new TestDuplex();
+            var peer = new FakeShimPeer(duplex);
+            var options = new OpenCodePipeBrokerOptions { IsolatedWorkingDirectory = workspace };
+            await using var broker = await StartBrokerAsync(duplex, peer, options: options);
+            var id = "0123456789abcdef0123456789abcdef";
+            var bytes = Enumerable.Range(0, 96).Select(static value => (byte)value).ToArray();
+            var file = Path.Combine(workspace, "input", id + ".png");
+            await File.WriteAllBytesAsync(file, bytes);
+            var uri = new Uri(file).AbsoluteUri;
+            var body = JsonSerializer.SerializeToUtf8Bytes(new
+            {
+                id = "msg_abc123",
+                text = "inspect image",
+                files = new[] { new { uri, name = id + ".png" } },
+            });
+            var promptPath = "/api/session/ses_0123456789abcdefABCDEF0123/prompt";
+
+            await Assert.ThrowsAsync<ArgumentException>(async () =>
+                await broker.StartApiRequestAsync(ApiRequest(path: promptPath, body: body)).AsTask());
+
+            var upload = await broker.StartApiRequestAsync(new OpenCodeApiRequestMetadata(
+                "POST",
+                "/api/hub-documents/upload?id=" + id + "&ext=png&last=1",
+                [],
+                bytes)).AsTask();
+            var uploadFrame = await peer.ReadFrameAsync();
+            Assert.Equal(PipeFrameType.Request, uploadFrame.Type);
+            await peer.WriteFrameAsync(PipeFrameType.ResponseStart, upload.StreamId, ApiResponseStartPayload(200));
+            await peer.WriteFrameAsync(PipeFrameType.ResponseData, upload.StreamId, Encoding.UTF8.GetBytes("{\"path\":\"input/" + id + ".png\"}"));
+            await peer.WriteFrameAsync(PipeFrameType.ResponseEnd, upload.StreamId, ReadOnlyMemory<byte>.Empty);
+
+            var prompt = await broker.StartApiRequestAsync(ApiRequest(path: promptPath, body: body)).AsTask();
+            var promptFrame = await peer.ReadFrameAsync();
+            Assert.Equal(PipeFrameType.Request, promptFrame.Type);
+            Assert.Equal(prompt.StreamId, promptFrame.StreamId);
+            using var promptFrameJson = JsonDocument.Parse(promptFrame.Payload);
+            var normalizedBody = Convert.FromBase64String(promptFrameJson.RootElement.GetProperty("bodyBase64").GetString()!);
+            using var normalizedJson = JsonDocument.Parse(normalizedBody);
+            var normalizedFile = normalizedJson.RootElement.GetProperty("files")[0];
+            Assert.Equal("image/png", normalizedFile.GetProperty("mime").GetString());
+            Assert.Equal(uri, normalizedFile.GetProperty("uri").GetString());
+        }
+        finally
+        {
+            try { Directory.Delete(workspace, recursive: true); } catch (IOException) { }
+        }
     }
 
     private static OpenCodePipeBroker CreateBroker(
@@ -1372,6 +1471,7 @@ public sealed class OpenCodePipeBrokerTests
         public string? Method { get; private set; }
         public string? Url { get; private set; }
         public string? RequestBody { get; private set; }
+        public int? RequestBodyLength { get; private set; }
         public TaskCompletionSource Started { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource Canceled { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private HttpRequestMessage? Request { get; set; }
@@ -1397,7 +1497,17 @@ public sealed class OpenCodePipeBrokerTests
             Request = request;
             Method = request.Method.Method;
             Url = request.RequestUri?.ToString();
-            RequestBody = request.Content is null ? null : await request.Content.ReadAsStringAsync(cancellationToken);
+            if (request.Content is null)
+            {
+                RequestBody = null;
+                RequestBodyLength = null;
+            }
+            else
+            {
+                var body = await request.Content.ReadAsByteArrayAsync(cancellationToken);
+                RequestBodyLength = body.Length;
+                RequestBody = body.Length <= 1024 ? Encoding.UTF8.GetString(body) : null;
+            }
             Started.TrySetResult();
             if (_response is not null)
             {

@@ -86,6 +86,8 @@ public sealed class OpenCodeBrokerHost : IOpenCodeAssistantBrokerHost
     public OpenCodeBrokerHostState State { get; private set; }
     public OpenCodeUserBinding? Binding { get; private set; }
     public string? WorkingDirectory { get; private set; }
+    internal string SessionErrorOutputForDiagnostics => (_session as OpenCodeBrokerSession)?.ErrorOutputForDiagnostics ?? string.Empty;
+    internal string SessionRuntimeDiagnosticsForTests => (_session as OpenCodeBrokerSession)?.RuntimeDiagnosticsForTests ?? string.Empty;
 
     public bool TryValidateBindingEvidence(OpenCodeUserBindingEvidence evidence, out OpenCodeUserBinding? binding, out string? errorCode)
     {

@@ -3,7 +3,7 @@ new file mode 100644
 index 0000000000..ada2accf2e
 --- /dev/null
 +++ b/packages/server/src/hub-documents.ts
-@@ -0,0 +1,87 @@
+@@ -0,0 +1,98 @@
 +import fs from "node:fs/promises"
 +import path from "node:path"
 +
@@ -11,10 +11,20 @@ index 0000000000..ada2accf2e
 +const expiryMs = 60_000
 +const officePackages = new Set(["docx", "xlsx", "pptx"])
 +const pdfExtensions = new Set(["pdf"])
++const imageExtensions = new Set(["png", "jpg", "jpeg", "webp", "gif"])
 +const textExtensions = new Set(["txt", "md", "markdown", "csv", "tsv", "log", "json", "xml", "yaml", "yml", "eml"])
 +const uploads = new Map<string, { chunks: Uint8Array[]; size: number; touched: number }>()
 +let remainingUploadBytes = 64 * 1024 * 1024
 +const failure = (status: number) => new Response(null, { status })
++
++function imageSignature(bytes: Buffer, ext: string) {
++  const at = (offset: number, values: number[]) => bytes.length >= offset + values.length && values.every((value, index) => bytes[offset + index] === value)
++  if (ext === "png") return at(0, [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
++  if (ext === "jpg" || ext === "jpeg") return at(0, [0xff, 0xd8, 0xff])
++  if (ext === "gif") { const signature = bytes.length >= 6 ? bytes.subarray(0, 6).toString("latin1") : ""; return signature === "GIF87a" || signature === "GIF89a" }
++  if (ext === "webp") return at(0, [0x52, 0x49, 0x46, 0x46]) && bytes.length >= 12 && bytes.subarray(8, 12).toString("latin1") === "WEBP"
++  return false
++}
 +
 +// A canceled upload may never make another request. Expire its buffers without waiting for new traffic.
 +setInterval(() => {
@@ -39,9 +49,9 @@ index 0000000000..ada2accf2e
 +      const id = url.searchParams.get("id") ?? ""
 +      const ext = url.searchParams.get("ext") ?? ""
 +      const last = url.searchParams.get("last")
-+      if (!/^[a-f0-9]{32}$/.test(id) || (!officePackages.has(ext) && !pdfExtensions.has(ext) && !textExtensions.has(ext)) || (last !== "0" && last !== "1"))
++      if (!/^[a-f0-9]{32}$/.test(id) || (!officePackages.has(ext) && !pdfExtensions.has(ext) && !imageExtensions.has(ext) && !textExtensions.has(ext)) || (last !== "0" && last !== "1"))
 +        return failure(400)
-+      if (!input.body?.length || input.body.length > 48 * 1024) return failure(400)
++      if (!input.body?.length || input.body.length > 64 * 1024) return failure(400)
 +      const filename = `${id}.${ext}`
 +      const now = Date.now()
 +      for (const [key, value] of uploads) if (now - value.touched >= expiryMs) uploads.delete(key)
@@ -62,6 +72,7 @@ index 0000000000..ada2accf2e
 +      const bytes = Buffer.concat(upload.chunks)
 +      if (officePackages.has(ext) && (bytes.length < 4 || bytes.readUInt32LE(0) !== 0x04034b50)) return failure(415)
 +      if (pdfExtensions.has(ext) && (bytes.length < 5 || bytes.subarray(0, 5).toString("latin1") !== "%PDF-")) return failure(415)
++      if (imageExtensions.has(ext) && !imageSignature(bytes, ext)) return failure(415)
 +      // The worker validates encoding before exposing contents; no text is interpreted by the shim.
 +      if (bytes.length > remainingUploadBytes) return failure(413)
 +      remainingUploadBytes -= bytes.length
