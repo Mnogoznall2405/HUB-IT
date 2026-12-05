@@ -174,6 +174,50 @@ def test_fresh_lookup_cannot_recache_positive_after_concurrent_close(isolated_se
     assert isolated_session_service.is_session_active("session-close-race") is False
 
 
+def test_fresh_owner_lookup_survives_unrelated_invalidation_during_read(isolated_session_service, monkeypatch):
+    """Fresh assistant-grant owner verification must not depend on a shared-cache write."""
+    import copy
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    isolated_session_service.create_session(
+        session_id="session-owner-race",
+        user_id=7,
+        username="owner",
+        role="viewer",
+        ip_address="127.0.0.1",
+        user_agent="Mozilla/5.0",
+        expires_at=_utc_now_iso(timedelta(hours=8)),
+    )
+    isolated_session_service._cache_invalidate("session-owner-race")
+    original_load = isolated_session_service._load_sessions
+    snapshot = copy.deepcopy(original_load())
+    started = threading.Event()
+    release = threading.Event()
+    calls = {"count": 0}
+
+    def controlled_load():
+        calls["count"] += 1
+        if calls["count"] == 1:
+            started.set()
+            release.wait(timeout=10)
+            return copy.deepcopy(snapshot)
+        return original_load()
+
+    monkeypatch.setattr(isolated_session_service, "_load_sessions", controlled_load)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        fresh = pool.submit(
+            isolated_session_service.is_session_active_for_user,
+            "session-owner-race",
+            7,
+            use_cache=False,
+        )
+        assert started.wait(timeout=5)
+        isolated_session_service._cache_invalidate("unrelated-session")
+        release.set()
+        assert fresh.result(timeout=5) is True
+
+
 def test_touch_session_throttles_recent_last_seen_writes(isolated_session_service):
     isolated_session_service.create_session(
         session_id="session-touch-throttle",

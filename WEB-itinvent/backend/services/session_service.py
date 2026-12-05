@@ -924,8 +924,12 @@ class SessionService:
         else:
             # Assistant grants are high-value portable credentials. Their callers
             # may require a fresh revocation boundary instead of the short-lived
-            # positive cache used by ordinary portal requests.
-            active = self._is_session_active_uncached(normalized_id)
+            # positive cache used by ordinary portal requests. Owner verification
+            # uses the lookup result directly: an unrelated invalidation during the
+            # fresh read may conservatively suppress the shared-cache write, but it
+            # must not turn a valid owner-bound session into a spurious denial.
+            active, owner_user_id = self._lookup_session_active_uncached(normalized_id)
+            return bool(active) and owner_user_id == expected_owner
         if not active:
             return False
         cached = self._cache_get_active_owner(normalized_id)
@@ -958,33 +962,20 @@ class SessionService:
             token_device_id=f"trusted:{trusted_id}",
         )
 
-    def _is_session_active_uncached(self, session_id: str) -> bool:
-        cache_generation = self._active_cache_generation()
-        # This is the hot authentication path used by every REST request and
-        # WebSocket revalidation. Validating one session below is sufficient
-        # to enforce its expiry; a global cleanup here scanned all sessions
-        # and held APP DB transactions during message delivery.
+    def _lookup_session_active_uncached(self, session_id: str) -> tuple[bool, Optional[int]]:
+        """Fresh session truth without depending on a shared-cache write."""
         if self._use_app_database:
             with app_session(self._database_url) as session:
                 row = session.get(AppSessionRecord, str(session_id or "").strip())
                 if row is None:
-                    self._cache_put_active(str(session_id), is_active=False, expected_generation=cache_generation)
-                    return False
+                    return False, None
                 item = self._normalize_db_row(row, now=_utc_now(), db_session=session)
                 active = (
                     item.get("status") == "active"
                     and bool(item.get("is_active", True))
                     and self._trusted_device_still_valid(item)
                 )
-                # A read must not mark the session as touched: touch_session() would
-                # then skip the write and last_seen_at (idle anchor) would never move.
-                self._cache_put_active(
-                    str(session_id),
-                    is_active=active,
-                    owner_user_id=self._session_owner_user_id(item) or 0,
-                    expected_generation=cache_generation,
-                )
-                return active
+                return active, self._session_owner_user_id(item)
         sessions = self._load_sessions()
         changed = False
         now = _utc_now()
@@ -1000,16 +991,25 @@ class SessionService:
                 and bool(session.get("is_active", True))
                 and self._trusted_device_still_valid(session)
             )
-            self._cache_put_active(
-                str(session_id),
-                is_active=active,
-                owner_user_id=self._session_owner_user_id(session) or 0,
-                expected_generation=cache_generation,
-            )
-            return active
+            return active, self._session_owner_user_id(session)
+        return False, None
 
-        self._cache_put_active(str(session_id), is_active=False, expected_generation=cache_generation)
-        return False
+    def _is_session_active_uncached(self, session_id: str) -> bool:
+        cache_generation = self._active_cache_generation()
+        # This is the hot authentication path used by every REST request and
+        # WebSocket revalidation. Validating one session below is sufficient
+        # to enforce its expiry; a global cleanup here scanned all sessions
+        # and held APP DB transactions during message delivery.
+        active, owner_user_id = self._lookup_session_active_uncached(session_id)
+        # A read must not mark the session as touched: touch_session() would
+        # then skip the write and last_seen_at (idle anchor) would never move.
+        self._cache_put_active(
+            str(session_id),
+            is_active=active,
+            owner_user_id=owner_user_id or 0,
+            expected_generation=cache_generation,
+        )
+        return active
 
     def _close_session_record(self, session: dict, *, reason: str, db_session=None) -> bool:
         now_iso = _utc_now_iso()
