@@ -65,7 +65,7 @@ public sealed class AdversarialArtifactValidationTests
         Assert.True(created.Committed, created.Report.GetRawText());
         var fullPath = Path.Combine(fixture.RootPath, "output", "report.pptx");
         fixture.WriteFile("input/mutated.pptx", await File.ReadAllBytesAsync(fullPath));
-        InjectExternalRelationship(Path.Combine(fixture.RootPath, "input", "mutated.pptx"));
+        InjectExternalRelationship(Path.Combine(fixture.RootPath, "input", "mutated.pptx"), "ppt/_rels/presentation.xml.rels");
 
         var result = await service.ValidateArtifactAsync("input/mutated.pptx");
 
@@ -186,7 +186,7 @@ public sealed class AdversarialArtifactValidationTests
         return memory.ToArray();
     }
 
-    private static void InjectExternalRelationship(string packagePath, string relationshipsPart = "ppt/slides/_rels/slide1.xml.rels")
+    private static void InjectExternalRelationship(string packagePath, string relationshipsPart)
     {
         using var archive = System.IO.Compression.ZipFile.Open(packagePath, ZipArchiveMode.Update);
         var entry = archive.GetEntry(relationshipsPart);
