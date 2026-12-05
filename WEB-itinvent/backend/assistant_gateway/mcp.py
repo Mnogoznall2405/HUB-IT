@@ -108,6 +108,8 @@ MCP_CANCEL_SHARED_POLL_SEC = 0.5
 MCP_REVOCATION_SHARED_POLL_SEC = 2.0
 MCP_CANCEL_NOTIFICATIONS_PER_MINUTE = 120
 MCP_CANCEL_TRACKING_MAX_ENTRIES = 1024
+MCP_RUNTIME_CLEANUP_INTERVAL_SEC = 60.0
+MCP_RUNTIME_CLEANUP_BATCH_SIZE = 500
 _MCP_INVOCATION_HEARTBEAT_LOCK = threading.Lock()
 _MCP_INVOCATION_HEARTBEAT_THREAD: threading.Thread | None = None
 _MCP_CROSSWORKER_CANCEL_LOCK = threading.Lock()
@@ -1227,6 +1229,7 @@ def _refresh_grant_revocations() -> None:
 
 def _crossworker_cancel_watch_loop() -> None:
     next_revocation_check = 0.0
+    next_runtime_cleanup = time.monotonic() + float(MCP_RUNTIME_CLEANUP_INTERVAL_SEC)
     while True:
         time.sleep(max(0.1, float(MCP_CANCEL_SHARED_POLL_SEC)))
         try:
@@ -1235,6 +1238,16 @@ def _crossworker_cancel_watch_loop() -> None:
             if now >= next_revocation_check:
                 next_revocation_check = now + max(0.1, float(MCP_REVOCATION_SHARED_POLL_SEC))
                 _refresh_grant_revocations()
+            if now >= next_runtime_cleanup:
+                next_runtime_cleanup = now + float(MCP_RUNTIME_CLEANUP_INTERVAL_SEC)
+                try:
+                    removed = auth_runtime_store_service.cleanup_expired(
+                        batch_size=MCP_RUNTIME_CLEANUP_BATCH_SIZE
+                    )
+                    if removed:
+                        logger.info("assistant_mcp_runtime_cleanup removed=%d", removed)
+                except Exception:
+                    logger.warning("assistant_mcp_runtime_cleanup_failed", exc_info=True)
         except Exception:
             logger.warning("assistant_mcp_crossworker_cancel_watch_failed", exc_info=True)
 

@@ -608,6 +608,40 @@ def test_non_streaming_completion_returns_json_with_bare_alias(assistant_runtime
     assert calls["purpose"] == "chat"
 
 
+def test_llm_completions_are_rate_limited_per_user_before_provider_call(assistant_runtime, monkeypatch) -> None:
+    monkeypatch.setattr(assistant_gateway, "ASSISTANT_LLM_COMPLETIONS_PER_MINUTE", 2)
+    user_id = int(assistant_runtime.raw_user["id"])
+    auth_runtime_store_service.delete("rate_limit", f"assistant_llm_completion:{user_id}")
+    provider_calls = []
+
+    def complete_chat_completion(**kwargs):
+        provider_calls.append(kwargs)
+        return {
+            "id": "completion-rate",
+            "model": "provider/real-fast",
+            "choices": [{"message": {"role": "assistant", "content": "ok"}, "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
+        }
+
+    monkeypatch.setenv("HUB_ASSISTANT_MODEL_FAST", "provider/real-fast")
+    monkeypatch.setattr(assistant_gateway.openrouter_client, "complete_chat_completion", complete_chat_completion)
+    headers = _grant_headers(assistant_runtime)
+    for _ in range(2):
+        response = assistant_runtime.client.post(
+            "/api/v1/assistant/llm/v1/chat/completions",
+            json=_chat_payload(model="fast", stream=False),
+            headers=headers,
+        )
+        assert response.status_code == 200
+    response = assistant_runtime.client.post(
+        "/api/v1/assistant/llm/v1/chat/completions",
+        json=_chat_payload(model="fast", stream=False),
+        headers=headers,
+    )
+    assert response.status_code == 429
+    assert len(provider_calls) == 2
+
+
 def test_profile_exposes_only_bare_aliases_and_no_urls_or_real_model_ids(assistant_runtime, monkeypatch) -> None:
     monkeypatch.setenv("HUB_ASSISTANT_MODEL_AUTO", "provider/real-auto")
     monkeypatch.setenv("HUB_ASSISTANT_MODEL_FAST", "provider/real-fast")

@@ -205,3 +205,79 @@ def test_filtered_or_nondefault_sort_requests_do_not_use_fast_path(app_env, monk
     _search(sort_by="last_seen", q=None)
     _search(branch="Tyumen", q=None, sort_by="hostname")
     assert calls == []
+
+def test_include_summary_uses_legacy_full_summary_not_fast_page(app_env, monkeypatch):
+    for index in range(12):
+        mac = f"AA-BB-CC-DD-EE-{index:02X}"
+        hostname = f"PC-{index:02d}"
+        _receive(mac, hostname)
+        _bind(app_env, mac, hostname, f"INV-{index:02d}")
+    calls = []
+    original_fast = inventory._lightweight_unfiltered_hostname_page
+
+    def disabled_fast(**kwargs):
+        calls.append(kwargs)
+        return None
+
+    monkeypatch.setattr(inventory, "_lightweight_unfiltered_hostname_page", disabled_fast)
+    _clear_cache()
+    legacy = _search(limit=5, include_summary=True)
+
+    monkeypatch.setattr(inventory, "_lightweight_unfiltered_hostname_page", original_fast)
+    spy_calls = []
+
+    def spy_fast(**kwargs):
+        spy_calls.append(kwargs)
+        return original_fast(**kwargs)
+
+    monkeypatch.setattr(inventory, "_lightweight_unfiltered_hostname_page", spy_fast)
+    _clear_cache()
+    fast = _search(limit=5, include_summary=True)
+
+    assert fast == legacy
+    assert fast["total"] == 12
+    assert fast["summary"]["total"] == 12
+    assert spy_calls == [], "summary requests must not use page-only fast path"
+
+
+def test_zero_host_inventory_returns_empty_page_not_crash(app_env):
+    _clear_cache()
+    result = _search(limit=10, offset=0)
+    assert result["items"] == []
+    assert result["total"] == 0
+
+
+def test_warm_cache_hit_does_not_scan_fleet_for_fastpath_guard(app_env, monkeypatch):
+    _receive("AA-BB-CC-DD-EE-01", "PC-01")
+    _bind(app_env, "AA-BB-CC-DD-EE-01", "PC-01", "INV-01")
+    monkeypatch.setattr(inventory, "_lightweight_unfiltered_hostname_page", lambda **kwargs: None)
+    _clear_cache()
+    cold = _search(limit=10)
+    assert cold["total"] == 1
+
+    original_fast = inventory._lightweight_unfiltered_hostname_page
+    monkeypatch.setattr(inventory, "_lightweight_unfiltered_hostname_page", original_fast)
+    plan_calls = []
+    original_plan = inventory._software_visibility_plan
+
+    def spy_plan(**kwargs):
+        plan_calls.append(kwargs)
+        return original_plan(**kwargs)
+
+    monkeypatch.setattr(inventory, "_software_visibility_plan", spy_plan)
+    warm = _search(limit=10)
+    assert warm == cold
+    assert plan_calls == [], "warm cache must be rejected before lightweight fleet/context scan"
+
+
+def test_hostname_key_colliding_with_canonical_mac_falls_back_to_legacy(app_env):
+    store = AppInventoryStore(database_url=app_env["url"])
+    assert store.upsert_host({
+        "hostname": "aabbccddeeff",
+        "mac_address": "",
+        "last_seen_at": T0 - 30,
+        "report_type": "full_snapshot",
+    })
+    _receive("AA-BB-CC-DD-EE-FF", "PC-real-mac")
+    plan = inventory._software_visibility_plan(current_user=_user(), db_id_selected="DB1", scope="selected")
+    assert plan is None, "ambiguous exact-key collision must use the exact legacy enrichment path"

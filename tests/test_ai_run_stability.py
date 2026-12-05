@@ -343,15 +343,11 @@ def test_sql_cancellation_event_cancels_active_cursor_and_discards_connection():
     assert pool.released == []
 
 
-def test_sql_cursor_created_after_cancellation_is_cancelled_immediately():
+def test_sql_checkout_after_cancellation_never_creates_cursor():
     from backend.database.connection import ai_sql_cancellation_event
 
     class _FakeCursor:
-        def __init__(self) -> None:
-            self.cancel_calls = 0
-
-        def cancel(self) -> None:
-            self.cancel_calls += 1
+        pass
 
     class _ConnWithCursor(_FakePooledConn):
         def cursor(self):
@@ -367,12 +363,38 @@ def test_sql_cursor_created_after_cancellation_is_cancelled_immediately():
     try:
         from backend.database.connection import SqlExecutionCancelledError
 
-        with pytest.raises(SqlExecutionCancelledError, match="cancelled before commit"):
+        with pytest.raises(SqlExecutionCancelledError, match="cancelled before connection use"):
             with mgr.get_connection() as proxied:
-                cursor = proxied.cursor()
-                assert cursor.cancel_calls == 1
+                proxied.cursor()
     finally:
         ai_sql_cancellation_event.reset(context_handle)
+    assert not hasattr(conn, "created_cursor")
+    assert pool.discarded == [conn]
+
+
+def test_sql_cursor_after_cancellation_is_refused_before_driver_statement():
+    from backend.database.connection import ai_sql_cancellation_event
+
+    class _ConnWithCursor(_FakePooledConn):
+        def cursor(self):
+            self.cursor_created = True
+            raise AssertionError("cursor must not be created after cancellation")
+
+    conn = _ConnWithCursor()
+    pool = _StubPool(conn)
+    mgr = _manager_with_pool(pool)
+    cancellation_event = threading.Event()
+    context_handle = ai_sql_cancellation_event.set(cancellation_event)
+    try:
+        from backend.database.connection import SqlExecutionCancelledError
+
+        with pytest.raises(SqlExecutionCancelledError, match="cancelled before cursor start"):
+            with mgr.get_connection() as proxied:
+                cancellation_event.set()
+                proxied.cursor()
+    finally:
+        ai_sql_cancellation_event.reset(context_handle)
+    assert not hasattr(conn, "cursor_created")
     assert pool.discarded == [conn]
 
 

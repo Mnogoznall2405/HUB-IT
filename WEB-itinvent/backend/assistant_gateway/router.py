@@ -48,6 +48,7 @@ logger = logging.getLogger(__name__)
 router = APIRouter()
 _assistant_permission = require_permission(PERM_CHAT_AI_SANDBOX)
 ASSISTANT_GRANTS_PER_MINUTE = 30
+ASSISTANT_LLM_COMPLETIONS_PER_MINUTE = 30
 
 _MAX_REASONING_MODELS = frozenset({
     "deepseek-v4.1-flash",
@@ -244,6 +245,15 @@ async def assistant_chat_completions(
     authorization: str | None = Header(default=None),
 ):
     grant = await run_in_threadpool(_authenticate_grant, authorization)
+    await run_in_threadpool(
+        enforce_rate_limit,
+        namespace="assistant_llm_completion",
+        key=str(int(grant.user_id)),
+        limit=ASSISTANT_LLM_COMPLETIONS_PER_MINUTE,
+        window_seconds=60,
+        allow_internal_bypass=False,
+        share_counter_across_zones=True,
+    )
     content_length = request.headers.get("content-length")
     if content_length:
         try:

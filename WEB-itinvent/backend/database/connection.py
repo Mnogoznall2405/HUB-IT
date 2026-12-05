@@ -133,6 +133,9 @@ class _CancellableSqlConnectionProxy:
         object.__setattr__(self, "_cancellation_registration", registration)
 
     def cursor(self, *args, **kwargs):
+        self._cancellation_registration.cancel_if_requested()
+        if self._cancellation_registration.cancel_requested:
+            raise SqlExecutionCancelledError("AI SQL execution cancelled before cursor start")
         cursor = self._connection.cursor(*args, **kwargs)
         self._cancellation_registration.add_cursor(cursor)
         return cursor
@@ -598,6 +601,9 @@ class DatabaseConnectionManager:
             if cancellation_event is not None:
                 cancellation_registration = _SqlCursorCancellationRegistration(cancellation_event)
                 _register_sql_cancellation(cancellation_registration)
+                cancellation_registration.cancel_if_requested()
+                if cancellation_registration.cancel_requested:
+                    raise SqlExecutionCancelledError("AI SQL execution cancelled before connection use")
                 yield _CancellableSqlConnectionProxy(conn, cancellation_registration)
                 # Close the race between the last service statement and checkout:
                 # once cancellation is observed, never commit a partially consumed

@@ -225,3 +225,27 @@ def test_atomic_lease_refresh_fails_after_expiry(temp_dir, monkeypatch):
 
     now = now + timedelta(seconds=11)
     assert not service.compare_and_update_text("lease", "refresh-slot", "owner", "owner-renewed", ttl_seconds=10)
+
+def test_db_runtime_store_cleanup_expired_honors_batch_size(temp_dir, monkeypatch):
+    database_url = f"sqlite:///{(Path(temp_dir) / 'runtime-cleanup-batch.db').as_posix()}"
+    monkeypatch.setenv("APP_DATABASE_URL", database_url)
+    service = AuthRuntimeStoreService(database_url=database_url)
+    for index in range(4):
+        service.set_text("cleanup", f"expired-{index}", "1", ttl_seconds=10)
+    service.set_text("cleanup", "active", "1", ttl_seconds=120)
+    # DB rows are aged directly because the service deliberately does not expose
+    # a test-only clock hook.
+    from backend.appdb.db import app_session
+    from backend.appdb.models import AppAuthRuntimeItem
+    from datetime import timedelta
+
+    with app_session(database_url) as session:
+        rows = session.query(AppAuthRuntimeItem).filter(AppAuthRuntimeItem.namespace == "cleanup").all()
+        for row in rows:
+            if row.item_key.startswith("expired-"):
+                row.expires_at = row.expires_at - timedelta(seconds=60)
+
+    assert service.cleanup_expired(batch_size=2) == 2
+    assert service.cleanup_expired(batch_size=2) == 2
+    assert service.cleanup_expired(batch_size=2) == 0
+    assert service.get_text("cleanup", "active") == "1"

@@ -8,7 +8,7 @@ import time
 from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 
-from sqlalchemy import delete, or_, select, text, update
+from sqlalchemy import delete, or_, select, text, tuple_, update
 from sqlalchemy.exc import IntegrityError
 
 from backend.appdb.db import app_session, initialize_app_schema, is_app_database_configured
@@ -686,16 +686,30 @@ class AuthRuntimeStoreService:
                     raise
         raise RuntimeError("Failed to increment auth runtime counter")
 
-    def cleanup_expired(self) -> int:
+    def cleanup_expired(self, batch_size: int | None = None) -> int:
         if self._use_database_backend():
             now = _utc_now()
             with app_session(self._database_url) as session:
-                result = session.execute(
-                    delete(AppAuthRuntimeItem).where(
-                        AppAuthRuntimeItem.expires_at.is_not(None),
-                        AppAuthRuntimeItem.expires_at <= now,
+                filters = [
+                    AppAuthRuntimeItem.expires_at.is_not(None),
+                    AppAuthRuntimeItem.expires_at <= now,
+                ]
+                if batch_size is not None:
+                    rows = session.execute(
+                        select(AppAuthRuntimeItem.namespace, AppAuthRuntimeItem.item_key)
+                        .where(*filters)
+                        .order_by(AppAuthRuntimeItem.expires_at)
+                        .limit(max(1, int(batch_size)))
+                    ).all()
+                    if not rows:
+                        return 0
+                    result = session.execute(
+                        delete(AppAuthRuntimeItem).where(
+                            tuple_(AppAuthRuntimeItem.namespace, AppAuthRuntimeItem.item_key).in_(rows)
+                        )
                     )
-                )
+                    return int(result.rowcount or 0)
+                result = session.execute(delete(AppAuthRuntimeItem).where(*filters))
                 return int(result.rowcount or 0)
         with self._lock:
             before = len(self._memory)

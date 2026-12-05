@@ -280,6 +280,54 @@ def test_concurrent_misses_share_one_rebuild(app_env, monkeypatch):
     assert all(result == ["PC-01", "PC-02"] for result in results)
 
 
+def test_slow_owner_timeout_reports_unavailable_without_scan_stampede(app_env, monkeypatch):
+    _seed_three_hosts(app_env)
+    original = inventory._compute_scoped_records
+    calls = []
+    owner_entered = threading.Event()
+    release = threading.Event()
+    calls_lock = threading.Lock()
+
+    def counted(**kwargs):
+        with calls_lock:
+            calls.append(1)
+        owner_entered.set()
+        release.wait(timeout=10)
+        return original(**kwargs)
+
+    monkeypatch.setattr(inventory, "_compute_scoped_records", counted)
+    monkeypatch.setattr(inventory, "COMPUTERS_RECORDS_FLIGHT_WAIT_SEC", 0.01)
+    outcomes = []
+    outcomes_lock = threading.Lock()
+
+    def owner_worker():
+        try:
+            outcomes.append(("owner", _search(limit=2)["total"]))
+        except Exception as exc:
+            outcomes.append(("owner_error", type(exc).__name__))
+
+    def waiter_worker():
+        try:
+            outcomes.append(("waiter", _search(limit=2)["total"]))
+        except inventory.HTTPException as exc:
+            outcomes.append(("waiter_http", exc.status_code))
+
+    owner = threading.Thread(target=owner_worker)
+    owner.start()
+    assert owner_entered.wait(timeout=10)
+    waiters = [threading.Thread(target=waiter_worker) for _ in range(3)]
+    for thread in waiters:
+        thread.start()
+    for thread in waiters:
+        thread.join(timeout=10)
+    assert ("waiter_http", 503) in outcomes
+    assert len(calls) == 1, "timed-out waiters must not start independent full scans"
+
+    release.set()
+    owner.join(timeout=10)
+    assert ("owner", 3) in outcomes
+
+
 def test_status_filter_is_rebuilt_synchronously_instead_of_served_stale(app_env, monkeypatch):
     _seed_three_hosts(app_env)
     original = inventory._compute_scoped_records

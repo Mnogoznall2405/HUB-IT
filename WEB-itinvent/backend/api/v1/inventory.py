@@ -2348,9 +2348,15 @@ def _collect_all_scoped_computer_records(
     if not owner:
         try:
             shared = flight.result(timeout=COMPUTERS_RECORDS_FLIGHT_WAIT_SEC)
-        except FutureTimeoutError:
-            # Владелец завис: строим самостоятельно, без регистрации в single-flight.
-            return _build_now(changes_index)
+        except FutureTimeoutError as exc:
+            # A slow owner must not turn concurrent misses into an unbounded full-scan
+            # stampede. Report truthful temporary unavailability; the shared owner
+            # continues and later requests can use its completed result/cache.
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Список компьютеров обновляется. Повторите запрос через несколько секунд.",
+                headers={"Retry-After": "5"},
+            ) from exc
         _count_computers_list("wait")
         return _serve_cached_computer_records(shared, status_filter)
     return _run_computers_flight(cache_key, flight, lambda: _build_now(changes_index), inline=True)
@@ -2442,7 +2448,7 @@ def _key_tag(cache_key: tuple) -> str:
 def _claim_computers_flight(cache_key: tuple, content_version: Any) -> Tuple[Future, bool]:
     with _computers_flights_lock:
         current = _computers_flights.get(cache_key)
-        if current is not None and current[0] == content_version and not current[1].done():
+        if current is not None and current[0] == content_version:
             return current[1], False
         flight: Future = Future()
         _computers_flights[cache_key] = (content_version, flight)
@@ -2469,8 +2475,8 @@ def _run_computers_flight(
         result = build()
     except BaseException as exc:
         _count_computers_list("rebuild_error")
-        _release_computers_flight(cache_key, flight)
         flight.set_exception(exc)
+        _release_computers_flight(cache_key, flight)
         if not isinstance(exc, Exception):
             raise
         logger.warning("computers_rebuild failed key=%s error=%s", _key_tag(cache_key), type(exc).__name__)
@@ -2483,8 +2489,8 @@ def _run_computers_flight(
     with _computers_list_counters_lock:
         _computers_list_counters["rebuild_ms_last"] = round(elapsed_ms, 1)
     logger.debug("computers_rebuild ok key=%s ms=%.1f records=%d", _key_tag(cache_key), elapsed_ms, len(result))
-    _release_computers_flight(cache_key, flight)
     flight.set_result(result)
+    _release_computers_flight(cache_key, flight)
     return result
 
 
@@ -3161,20 +3167,21 @@ def _lightweight_unfiltered_hostname_page(
             content_version = None
     if content_version is None:
         return None
-    plan = _software_visibility_plan(
+    fields = _parse_computer_search_fields(search_fields)
+    requested_scope = _normalize_scope(scope)
+    reverse = _normalize_text(sort_dir).lower() == "desc"
+    can_read_all = _can_read_all_databases(current_user)
+    db_candidates = _resolve_computer_db_candidates(
         current_user=current_user,
         db_id_selected=db_id_selected,
         scope=scope,
     )
-    if plan is None:
-        return None
-    visible, meta = plan
-    fields = _parse_computer_search_fields(search_fields)
-    requested_scope = _normalize_scope(scope)
-    reverse = _normalize_text(sort_dir).lower() == "desc"
-    db_candidates = list(meta.get("db_candidates") or [])
-    context_db_ids = list(meta.get("context_db_ids") or [])
-    can_read_all = bool(meta.get("can_read_all"))
+    context_db_ids = list(db_candidates)
+    if requested_scope == "selected":
+        for database_id in _get_accessible_db_ids(current_user):
+            normalized_database_id = _normalize_text(database_id)
+            if normalized_database_id and normalized_database_id not in context_db_ids:
+                context_db_ids.append(normalized_database_id)
     cache_key = (
         requested_scope,
         can_read_all,
@@ -3192,7 +3199,22 @@ def _lightweight_unfiltered_hostname_page(
     if entry is not None and entry[1] == content_version:
         age = now_mono - entry[0]
         if age <= COMPUTERS_RECORDS_CACHE_STALE_MAX_SEC:
-            return None  # let the ordinary cache/SWR path serve it
+            return None  # let the ordinary cache/SWR path serve it without a fleet scan
+
+    plan = _software_visibility_plan(
+        current_user=current_user,
+        db_id_selected=db_id_selected,
+        scope=scope,
+    )
+    if plan is None:
+        return None
+    visible, meta = plan
+    if (
+        list(meta.get("db_candidates") or []) != list(db_candidates)
+        or list(meta.get("context_db_ids") or []) != list(context_db_ids)
+        or bool(meta.get("can_read_all")) != bool(can_read_all)
+    ):
+        return None
 
     host_order = [key for key in (meta.get("host_order") or []) if key in visible]
     sorted_keys = sorted(
@@ -3323,6 +3345,7 @@ def _build_computers_search_payload(
             and not include_hidden
             and not hidden_only
             and not hide_vm_172
+            and not include_summary
             and (_normalize_text(sort_by).lower() or "hostname") == "hostname"
         ):
             fast_page = _lightweight_unfiltered_hostname_page(
@@ -3951,7 +3974,7 @@ def _visible_host_payloads(
 def _host_key_mac_part(host_key: str) -> str:
     """Return the MAC component only when an opaque host key is a canonical MAC."""
     candidate = _normalize_mac(host_key)
-    return candidate if len(candidate) == 12 and candidate == str(host_key or "").strip().upper() else ""
+    return candidate if len(candidate) == 12 and candidate == str(host_key or "").strip() else ""
 
 
 def _software_visibility_plan(
@@ -3985,7 +4008,14 @@ def _software_visibility_plan(
 
     identity_rows = app_store.list_host_identity_rows()
     if not identity_rows:
-        return {}
+        return {}, {
+            "merge": {},
+            "host_order": [],
+            "requested_scope": requested_scope,
+            "can_read_all": can_read_all,
+            "db_candidates": db_candidates,
+            "context_db_ids": context_db_ids,
+        }
     hosts: list[dict[str, str]] = []
     context_hosts: list[dict[str, str]] = []
     for row in identity_rows:
@@ -4002,6 +4032,17 @@ def _software_visibility_plan(
         }
         hosts.append(host_row)
         context_hosts.append({"mac_address": mac_part, "hostname": hostname})
+
+    canonical_key_folds = {
+        host["host_key"].casefold()
+        for host in hosts
+        if host["mac_part"]
+    }
+    if any(
+        not host["mac_part"] and host["host_key"].casefold() in canonical_key_folds
+        for host in hosts
+    ):
+        return None  # exact-key collision: legacy payload enrichment remains authoritative
 
     contexts = app_store.list_sql_contexts(hosts=context_hosts, db_ids=context_db_ids) if context_db_ids else {}
     database_name_map = _get_database_name_map()

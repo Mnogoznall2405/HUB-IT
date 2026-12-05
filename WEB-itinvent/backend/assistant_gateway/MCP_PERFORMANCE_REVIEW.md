@@ -137,3 +137,15 @@ The representative ladder was repeated after the fresh-session, grant-endpoint t
 Cancellation portion of the same final-head run: 10/10 cancel notifications returned HTTP 202; 20 cancel targets produced 10 client disconnects, 5 truthful `tool_cancelled` outcomes and 5 race-won completions, with no executor or active-invocation leak. Deliberate overload rerun (50 users × 2 parallel MCP calls, cooperative 1200 ms delay) produced **245 measurement requests**, 199 truthful `tool_capacity_exceeded`, executor max **36/36**, `rejected_total=251`, `queue_timeout_total=0`, final `in_flight=0`, `leaked_now=0`, active MCP final **0**, and successful recovery probes. Fairness under deliberate overload was **0.641212** and is not comparable to normal-load fairness.
 
 These are synthetic SQLite/localhost results with stubbed LLM calls, not production PostgreSQL/SQL Server capacity proof. Real OpenCode negative tests remain blocked because `OPENCODE_GO_API_KEY` is absent in this environment, even though the OpenCode binary exists.
+
+## Independent-review remediation checkpoint
+
+Independent final reviews found concrete follow-up defects; the current tree fixes the bounded ones:
+
+- Computers fast path now excludes `include_summary` requests, returns a valid empty plan for zero-host inventory, treats canonical MAC identity case-exactly, and falls back to legacy exact enrichment on hostname/canonical-key collisions. Warm cache eligibility is checked before the lightweight fleet/context scan. Regression coverage: summary parity, zero-host, warm-no-scan and collision fallback.
+- Computers single-flight no longer starts independent full scans after waiter timeout: waiters receive truthful bounded 503 while the shared owner continues; flight completion is published before release, closing the duplicate-owner race.
+- SQL cancellation now refuses connection use/cursor creation after the scoped cancellation event is already set, instead of relying on pyodbc `cancel()` as a future-statement barrier.
+- MCP runtime lease/tombstone retention now has a bounded periodic cleanup in the existing central watcher: expired runtime rows are deleted in batches of 500 every 60 seconds. Generation-aware rate-limit admission ordering remains a separate BLOCKED redesign; this cleanup does not change cancellation semantics.
+- Assistant LLM completions now enforce a shared per-user 30 completions/minute rate limit before request-body processing/upstream provider calls.
+
+Still open/BLOCKED: in-flight LLM stream/session revocation is not yet generation-aware; explicit MCP grant revoke cancellation exists, but server-side session revocation does not yet cancel already-running MCP tools or LLM streams. Production PostgreSQL/SQL Server/ODBC rehearsal and real OpenCode negative tests remain externally blocked. Final synthetic load evidence was collected before these remediation commits and must not be represented as post-remediation capacity proof.
