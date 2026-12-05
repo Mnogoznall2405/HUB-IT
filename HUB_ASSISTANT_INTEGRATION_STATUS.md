@@ -264,6 +264,104 @@ the same compile-time string constants. A dedicated broker-level opt-in test
 asserting the OCR names in a live init payload remains a nice-to-have and is
 not a gate blocker: no defect is hypothesized, the composition is mechanical.
 
+## Round-2 remediation (2026-12-05, HEAD family 7c2bc3ffd)
+
+Independent PR review round 2 items, all locally fixed:
+
+### P0 OCR CI (NU1004) - FIXED
+Root cause: `dotnet publish --runtime win-x64` on projects declaring no
+RuntimeIdentifiers rewrote every packages.lock.json in the graph with RID
+sections; plain restore pruned them again - tracked files mutated by whichever
+build ran last, and committing the post-publish state broke CI locked-mode
+restore. Fix: `research/native-ocr/Directory.Build.props` declares `win-x64`
+once for the Windows-only tree. Verified acceptance: locked-mode restore passes
+for all six projects without RID (CI reproduction); sequential
+restore/build/test/publish/kit/MSI chain leaves every tracked lock file
+byte-identical (only the by-design kit stamp in artifact-manifest.json moves);
+OCR suite 196/196 green.
+
+### P0 secret scanner - REDESIGNED per-match
+Per review: structural suppression operated per-line, hiding additional
+secrets on the same line; alphabetic passwords are real credential shapes.
+Rewritten: specialized shapes (private key/AWS/JWT/DSN/telegram/bearer) are
+independent and never suppressed; generic assignments evaluated per match;
+suppression only for unquoted code syntax in code files (call expressions,
+identifier/accessor chains); quoted literals always fire; data/config files
+get no suppression; connection-string literal detection added;
+never-credential shapes limited to composition-independent classes (mono-char
+zero entropy, regex literals, SCREAMING_SNAKE env names). Sentinels renamed
+(broker-injected-placeholder, sk-test-only-*, test-only bearer fixtures).
+Regression tests: 36 synthetic cases in scripts/ci/test_check_secrets_diff.py,
+wired into the PR gate hygiene job; all pass. Scan on full PR diff: clean.
+
+### Risk: provider response whitelist - FIXED, no longer an open risk
+project_openai_payload() whitelists the OpenAI-compatible contract for both
+non-streaming responses and SSE chunks (opt-in parameter, legacy callers
+unchanged). Vendor extension fields, routing internals and usage cost data no
+longer reach corporate clients; reasoning_content and tool_calls verified
+preserved. 4 new unit tests; shared-llm suite 36/36; gateway suite 44/44.
+
+### Risk: grant revocation lag - FIXED on the assistant surface
+is_jti_revoked gained use_cache=False path used by the assistant grant
+validation. Revocation is now effective before any NEW assistant request in
+every worker process (no cross-process positive-cache window). Cost analysis:
+assistant requests are upstream LLM operations of seconds; one indexed store
+read is noise. Impact bound proof: only requests started before revocation
+complete (no mid-stream revalidation by design);
+test_grant_revoke_invalidates_that_grant_without_revoking_session verifies
+immediate 401 on replay. Combined mcp+websearch+openrouter suite:
+156 passed, 1 skipped.
+
+### Full regression evidence (final HEAD family)
+- Desktop FULL suite (unfiltered): 2604/2605. The single failure
+  (NativeChatViewModelTests.ScrollingNearTopLoadsOlderPage...) was reproduced
+  on the merge-base 4ec72fba with zero integration code present -
+  PRE-EXISTING, not an integration regression (base-check evidence log).
+  Prior 487/365 numbers were filtered subsets; the full number is 2605.
+- Backend: assistant family green as above. Full-repo pytest collection
+  requires env fixtures (TELEGRAM_BOT_TOKEN et al); running with test-only
+  dummies - results appended below when complete. watchdog module absent in
+  this environment (test_agent_usb_inventory excluded, environment not code).
+- Session restore after reload: VERIFIED at broker level by
+  ProductionHostCompositionRestoresStockSqliteSessionAcrossRestartWithoutCopying
+  (opt-in 365-suite member): session created, host fully closed, rebound in a
+  second host, stock sqlite restore verified, prompt submitted to the RESTORED
+  session reaches the model and the reply persists with streaming events.
+  Document cards: message persistence proven; UI rendering verification is
+  owner-interactive item C.
+
+### Fleet resource budgets vs REAL deployment config
+Verified production configuration: WEB-itinvent/start_server.py runs
+uvicorn workers=1; both ecosystem.backend.config.js and
+ecosystem.backend.scale.config.js use instances: 1. The assistant surface
+therefore runs W=1 in production TODAY: exactly 2 concurrent vision
+lifecycles fleet-wide, ~8 MiB worst-case in-flight image payloads, 2
+CPU-heavy normalization pipelines. LLM upstream slots are centrally shared
+through the runtime store (cross-process safe). The 2W arithmetic in this
+document applies only if the owner scales workers in future; at W=4 it
+becomes the documented fleet ceiling.
+
+### Kit/MSI rebuilt on final code
+kit-20261205-135353-8528560a green (treeDirtyAtBuildStart=false);
+HUB-Desktop-0.1.54-win-x64.msi rebuilt green with ICE60 font-only suppression;
+sha256 b2fb561566d935e89ea7da23dcc6da172f7454ed5e3e27f611ef09503cb87589.
+
+### Worktree consolidation verdicts (uniqueness proven)
+- HUB-IT-main (374 dirty): categorized - 275 ui-review + 20 audit artifacts,
+  remainder my-files/mail/warehouse native workstream. ZERO assistant-related
+  content. Owner-active workstream - frozen, untouched, nothing to transfer.
+- HUB-IT-oc2-gui (8 dirty): frame-bridge wiring diffs verified ALREADY in RC
+  (AiAgent.jsx bridge wiring, vite entry, gitattributes - content-identical).
+- HUB-IT-oc-integration (2 dirty): build-installer/publish packaging fixes
+  verified ALREADY in RC (opencode-public index.html requirement line 148,
+  openCodeGuiSource pipeline).
+- HUB-IT-ocr-int (29 dirty): 5 lock-file build mutations (same RID noise fixed
+  in RC) + 24 scratch files. Nothing unique.
+- ocr-research/stand-a/parity-main: scratch/probe/artifact files only.
+- my-files-selection, chat-rust-v2, a10-rel, a11-integration: SEPARATE feature
+  lines, not assistant scope - preserved, not integrated (per instruction).
+Nothing requires transfer into the RC. Nothing has been deleted.
+
 ## Owner-action items (precise, consolidated 2026-12-05)
 
 ### A. Live provider acceptance (blocked on credentials)
