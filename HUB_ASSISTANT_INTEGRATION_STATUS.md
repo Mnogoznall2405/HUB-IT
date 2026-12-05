@@ -617,10 +617,17 @@ clean after OCR, kit stamp and installer build. Outputs:
 D6C85478F7A36056E3562CC57DB8358B985312A0DDD9407D34CD46FE32B0C967 and
 `HUB-Desktop-Setup-0.1.54-win-x64.exe` 724,043,622 bytes SHA256
 6FE65E35463DE1446DDEE222911E7273E2875675AA360CCAC5E7748B306118BC. Packaged
-GUI index.html SHA256 matches the validated source byte-for-byte. No ICE
-suppression was used. An administrative extraction (`msiexec /a`, file-level
-only, no registration) ran as additional integrity evidence. Install/upgrade/
-uninstall lifecycle is still NOT done - it requires the isolated machine.
+GUI index.html SHA256 matches the validated source byte-for-byte.
+Correction to an earlier draft of this section: ICE60 suppression IS present
+in the installer project (`SuppressIces` in
+desktop/Hub.Desktop.Installer/Hub.Desktop.Installer.wixproj) - font-only,
+with in-tree evidence: exactly 21 files trigger it, all third-party GUI font
+assets (KaTeX/Inter ttf web assets, not MSI-registered system fonts), no
+HUB-owned binary affected, all other ICE validation enabled. Owner sign-off
+on this justification is open question 4 below. An administrative extraction
+(`msiexec /a`, file-level only, no registration) ran as additional integrity
+evidence. Install/upgrade/uninstall lifecycle is still NOT done - it requires
+the isolated machine.
 
 ### Unified-build live smoke (2026-12-05, final HEAD family)
 
