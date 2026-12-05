@@ -16,7 +16,7 @@ public sealed class OpenCodeAssistantRuntimeTests
         var runtime = OpenCodeAssistantRuntimeFactory.Create(
             new Uri(baseUri),
             new OpenCodeAssistantGrantEvidence(
-                "hubag1.claims.signature",
+                "hubag1.test-only-claims.test-only-sig",
                 "2099-01-01T00:00:00Z",
                 "auto",
                 ["auto"]));
@@ -31,7 +31,7 @@ public sealed class OpenCodeAssistantRuntimeTests
         Assert.NotNull(decision.Permit);
         Assert.Equal(OpenCodeEgressNetworkScope.PrivateNetworkAllowed, decision.Permit.NetworkScope);
         Assert.Equal(TimeSpan.FromMinutes(15), decision.Permit.TotalTimeout);
-        Assert.Equal("Bearer hubag1.claims.signature", decision.Permit.InjectedHeaders["authorization"]);
+        Assert.Equal("Bearer hubag1.test-only-claims.test-only-sig", decision.Permit.InjectedHeaders["authorization"]);
     }
 
     [Fact]
@@ -40,7 +40,7 @@ public sealed class OpenCodeAssistantRuntimeTests
         var runtime = OpenCodeAssistantRuntimeFactory.Create(
             new Uri("https://hub.corp.example"),
             new OpenCodeAssistantGrantEvidence(
-                "hubag1.claims.signature",
+                "hubag1.test-only-claims.test-only-sig",
                 "2099-01-01T00:00:00Z",
                 "auto",
                 ["auto"]));
@@ -59,7 +59,7 @@ public sealed class OpenCodeAssistantRuntimeTests
         Assert.True(decision.IsAllowed);
         Assert.NotNull(decision.Permit);
         Assert.Equal(TimeSpan.FromMinutes(5), decision.Permit.TotalTimeout);
-        Assert.Equal("Bearer hubag1.claims.signature", decision.Permit.InjectedHeaders["authorization"]);
+        Assert.Equal("Bearer hubag1.test-only-claims.test-only-sig", decision.Permit.InjectedHeaders["authorization"]);
         Assert.DoesNotContain(decision.Permit.InjectedHeaders, header => string.Equals(header.Key, "mcp-session-id", StringComparison.OrdinalIgnoreCase));
     }
 
@@ -69,7 +69,7 @@ public sealed class OpenCodeAssistantRuntimeTests
         var runtime = OpenCodeAssistantRuntimeFactory.Create(
             new Uri("https://hub.corp.example"),
             new OpenCodeAssistantGrantEvidence(
-                "hubag1.claims.signature",
+                "hubag1.test-only-claims.test-only-sig",
                 "2099-01-01T00:00:00Z",
                 "auto",
                 ["auto", "fast"]));
@@ -140,7 +140,7 @@ public sealed class OpenCodeAssistantRuntimeTests
         var runtime = OpenCodeAssistantRuntimeFactory.Create(
             new Uri("https://hub.corp.example"),
             new OpenCodeAssistantGrantEvidence(
-                "hubag1.claims.signature",
+                "hubag1.test-only-claims.test-only-sig",
                 "2099-01-01T00:00:00Z",
                 "auto",
                 ["auto"]),
@@ -183,7 +183,7 @@ public sealed class OpenCodeAssistantRuntimeTests
                 new KeyValuePair<string, string>("accept", "application/json, text/event-stream"),
             ]));
         Assert.True(proxyDecision.IsAllowed);
-        Assert.Equal("Bearer " + "hubag1.claims.signature", proxyDecision.Permit!.InjectedHeaders["authorization"]);
+        Assert.Equal("Bearer " + "hubag1.test-only-claims.test-only-sig", proxyDecision.Permit!.InjectedHeaders["authorization"]);
         Assert.Equal(16 * 1024, proxyDecision.Permit.MaxRequestBodyBytes);
 
         var fetchDecision = await runtime.EgressPolicy.EvaluateAsync(new OpenCodeEgressRequestMetadata(
@@ -210,7 +210,7 @@ public sealed class OpenCodeAssistantRuntimeTests
         var runtime = OpenCodeAssistantRuntimeFactory.Create(
             new Uri("https://hub.corp.example"),
             new OpenCodeAssistantGrantEvidence(
-                "hubag1.claims.signature",
+                "hubag1.test-only-claims.test-only-sig",
                 "2099-01-01T00:00:00Z",
                 "auto",
                 ["auto"]),
@@ -236,7 +236,7 @@ public sealed class OpenCodeAssistantVisionRuntimeTests
         var runtime = OpenCodeAssistantRuntimeFactory.Create(
             new Uri("https://hub.corp.example"),
             new OpenCodeAssistantGrantEvidence(
-                "hubag1.claims.signature",
+                "hubag1.test-only-claims.test-only-sig",
                 "2099-01-01T00:00:00Z",
                 "auto",
                 ["auto", "fast"])

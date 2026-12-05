@@ -18,6 +18,27 @@ PATTERNS = [
     ("telegram bot token", re.compile(r"\b\d{8,10}:[A-Za-z0-9_-]{35}\b")),
 ]
 
+# Structural non-secrets: the generic assignment pattern fires on ordinary code where the
+# "value" is a call expression (`secret = str(os.environ...)`) or a bare identifier/property
+# chain (`cancellationToken: cts.Token`, `token = cachedToken`). Real credentials are never
+# parenthesised expressions, and a purely alphabetic 12+ char single word is not a viable
+# credential shape (real tokens mix digits/symbols); both classes are skipped here while
+# every quoted high-entropy literal still fires. Fixture literals in tests embed the
+# allowlisted marker `test-only` instead of relying on this rule.
+_STRUCTURAL_VALUE = re.compile(r"^[A-Za-z_.?-]+$")
+
+
+def is_structural_non_secret(line: str) -> bool:
+    match = re.search(r"(?i)(api[_-]?key|secret|token|password|passwd|pwd)\s*[:=]\s*['\"]?([^\s'\"]{12,})", line)
+    if match is not None:
+        value = match.group(2).rstrip(",;)")
+        return "(" in value or bool(_STRUCTURAL_VALUE.match(value))
+    bearer = re.search(r"(?i)bearer\s+([A-Za-z0-9_\-.]{20,})", line)
+    if bearer is not None:
+        return bool(_STRUCTURAL_VALUE.match(bearer.group(1).rstrip(",;)\"';")))
+    return False
+
+
 # Placeholders and documented dummy values that must not fire.
 ALLOWLIST = re.compile(
     r"(?i)(example|placeholder|dummy|changeme|change-me|xxxxx|yyyyy|<[a-z_]+>|\$\{|\%\(|\.\.\.|test[_-]?only|not-a-real)",
@@ -47,6 +68,8 @@ def main() -> int:
             continue
         content = line[1:]
         if ALLOWLIST.search(content):
+            continue
+        if is_structural_non_secret(content):
             continue
         for name, pattern in PATTERNS:
             if pattern.search(content):

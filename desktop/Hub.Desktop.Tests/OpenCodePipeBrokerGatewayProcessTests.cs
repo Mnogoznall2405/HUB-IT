@@ -25,7 +25,7 @@ public sealed partial class OpenCodePipeBrokerProcessTests
         var baseUri = new Uri(string.IsNullOrWhiteSpace(externalBase) ? $"http://127.0.0.1:{gateway.Port}" : externalBase);
         var runtime = OpenCodeAssistantRuntimeFactory.Create(
             baseUri,
-            new OpenCodeAssistantGrantEvidence(Environment.GetEnvironmentVariable("HUB_B09_GRANT") is { Length: > 0 } b09Grant ? b09Grant : "hubag1.test-claims.test-signature", "2099-01-01T00:00:00Z", "auto", ["auto"]));
+            new OpenCodeAssistantGrantEvidence(Environment.GetEnvironmentVariable("HUB_B09_GRANT") is { Length: > 0 } b09Grant ? b09Grant : "hubag1.test-only-claims.test-only-sig", "2099-01-01T00:00:00Z", "auto", ["auto"]));
         using var harness = StartIsolatedShimHarness(artifacts, useProjectDirectory: true);
         var projectDirectory = harness.WorkingDirectory;
         var eventText = new StringBuilder();
@@ -130,7 +130,7 @@ public sealed partial class OpenCodePipeBrokerProcessTests
             // it is admitted once, reaches the provider once, and appears once in history.
             Assert.Single(mainRequests, body => LastUserText(body) == duplicateMarker);
 
-            Assert.All(gateway.Authorizations, value => Assert.Equal("Bearer hubag1.test-claims.test-signature", value));
+            Assert.All(gateway.Authorizations, value => Assert.Equal("Bearer hubag1.test-only-claims.test-only-sig", value));
 
             await using var messagesStream = await broker.StartApiRequestAsync(new OpenCodeApiRequestMetadata("GET", $"/api/session/{sessionId}/message", [])).AsTask().WaitAsync(TimeSpan.FromSeconds(10));
             var messages = Encoding.UTF8.GetString(await ReadResponseBody(messagesStream));

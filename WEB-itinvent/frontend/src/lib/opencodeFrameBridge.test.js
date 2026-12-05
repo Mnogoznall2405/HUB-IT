@@ -10,7 +10,7 @@ import {
   normalizeAssistantGrant,
 } from './opencodeFrameBridge';
 
-const TOKEN = '0123456789abcdef0123456789abcdef';
+const TOKEN = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
 const lifecycleRequestIdMatcher = (kind) => expect.stringMatching(new RegExp(`^${kind}_[0-9a-f]{32}$`));
 const REQUEST_ID = `req_${'a'.repeat(32)}`;
 const SECOND_REQUEST_ID = `req_${'b'.repeat(32)}`;

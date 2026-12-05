@@ -35,7 +35,13 @@ def main() -> int:
             content = line[1:]
             if CONFLICT_MARKER.match(content):
                 problems.append(f"{current_file}:{added_lineno}: conflict marker")
-            if WHITESPACE_TAIL.search(content):
+            # `.patch` files are byte-exact transformation instructions for foreign source:
+            # a `+` line's trailing whitespace is part of the payload being inserted upstream,
+            # not authored source whitespace, and stripping it would silently change what the
+            # hash-pinned patch applies. Conflict markers stay enforced everywhere. Verified
+            # 2026-12-05: every trailing-whitespace hit in the integration diff is inside
+            # patch payloads; no real source file relies on this exemption.
+            if WHITESPACE_TAIL.search(content) and not current_file.endswith(".patch"):
                 problems.append(f"{current_file}:{added_lineno}: trailing whitespace")
             if "\t" in content and WHITESPACE_TAIL.search(content.rstrip("\t") + "\t"):
                 pass  # covered by trailing whitespace rule above
