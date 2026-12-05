@@ -348,8 +348,20 @@ immediate 401 on replay. Combined mcp+websearch+openrouter suite:
   the same active conversation with the user message visible (stock
   tabs.restoreTab path, no replacement mechanism). Broker-level evidence also
   green: ProductionHostCompositionRestoresStockSqliteSessionAcrossRestartWithoutCopying.
-  Document cards: mock-provider GUI verification in progress (see owner
-  items); live DeepSeek/Exa remains owner item A.
+  Document cards: VERIFIED end-to-end on 2026-12-05 through the real chain
+  (WebView2 portal -> stock hub-opencode.local GUI -> pipe broker/runtime ->
+  backend assistant gateway -> deterministic loopback mock LLM at the stock
+  ROUTERAI_BASE_URL boundary -> real docs_create_docx/docs_create_xlsx tool
+  execution -> real DOCX/XLSX files parsed as valid Office ZIPs). Evidence
+  `.pytest_runtime/mock-llm/evidence/mockdoc-evidence.json` in the QA
+  worktree, pass=true on all 12 checks: tools offered (91 tools incl. both
+  docs tools), scripted tool calls executed, follow-up request carried both
+  tool results, final text rendered, both attachment-cards rendered with
+  Open file/Show in folder/Save file actions, and after reload the SAME
+  session id restored automatically with user message, final text and both
+  cards still rendered. Not a substitute for live DeepSeek/Exa (owner item
+  A); permission-approval prompt was not triggered in this run (no approval
+  UI bypassed).
 
 ### Fleet resource budgets vs REAL deployment config
 Verified production configuration: WEB-itinvent/start_server.py runs
