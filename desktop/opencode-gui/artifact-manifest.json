@@ -84,9 +84,9 @@
                     },
                     {
                         "path":  "upstream-patches/v2.4.2/0013-hub-saved-document-actions.patch",
-                        "appliesTo":  "packages/session-ui/src/message/current-message.tsx, packages/session-ui/src/timeline/session-timeline-row.tsx, packages/session-ui/src/tools/tool-renderer.tsx, packages/session-ui/src/tools/tool-result-files.tsx, packages/session-ui/src/tools/tool-result-files.css",
-                        "sha256":  "C8FF05FB1CD4E5D0C18A9BEEA8ADFC8C3A284EA89D370D834E8A30A278EE88D7",
-                        "sizeBytes":  9712
+                        "appliesTo":  "packages/session-ui/src/message/current-message.tsx, packages/session-ui/src/timeline/session-timeline-row.tsx, packages/session-ui/src/tools/tool-renderer.tsx, packages/session-ui/src/tools/tool-result-files.tsx, packages/session-ui/src/tools/tool-result-files.css, packages/app/src/runtime/i18n/en.ts",
+                        "sha256":  "0265F38DB55488F4A56CC9B29804F7A5D75C61DE0C8A27B3B011B3F6CC5815E7",
+                        "sizeBytes":  13005
                     }
                 ],
     "packageOverlay":  "upstream-package/v2.4.2",

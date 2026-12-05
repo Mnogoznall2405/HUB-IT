@@ -4,7 +4,10 @@ using Hub.AgentIsolation;
 
 namespace Hub.Desktop.OpenCode;
 
-internal sealed record OpenCodeDocumentResult(string MessageId, string ToolId, string Name, long Size, string Sha256);
+internal sealed record OpenCodeDocumentResult(string MessageId, string ToolId, string Name, long Size, string Sha256)
+{
+    internal IReadOnlyList<string> SourcePaths { get; init; } = [];
+}
 
 internal static class OpenCodeDocumentResults
 {
@@ -59,7 +62,7 @@ internal static class OpenCodeDocumentResults
                 }
 
                 if (type == "idle")
-                    return results;
+                    return UserFacingResults(results);
                 if (type != "assistant" || !OpenCodeApiPolicy.IsMessageId(id)
                     || message.TryGetProperty("error", out _)
                     || !Property(message, "content", JsonValueKind.Array, out var parts))
@@ -172,12 +175,48 @@ internal static class OpenCodeDocumentResults
             var outputPath = Text(input, usesOutputPath ? "outputPath" : "path");
             if (!usesOutputPath && Text(input, "outputPath") is not null)
                 return null;
-            return ParseOutput(messageId, id!, outputPath, output);
+            var result = ParseOutput(messageId, id!, outputPath, output);
+            return result is null ? null : result with { SourcePaths = ConsumedSourcePaths(toolName!, input) };
         }
         catch (JsonException)
         {
             return null;
         }
+    }
+
+    private static IReadOnlyList<string> ConsumedSourcePaths(string toolName, JsonElement input)
+    {
+        var paths = new List<string>();
+        if ((toolName is "docs_edit_docx" or "docs_edit_xlsx" or "docs_edit_pptx" or "docs_edit_pdf"
+            or "docs_fill_template" or "docs_convert_document")
+            && Text(input, "path") is { Length: > 0 } path)
+        {
+            paths.Add(path);
+        }
+
+        if (toolName == "docs_edit_pdf"
+            && Property(input, "edit", JsonValueKind.Object, out var edit)
+            && Property(edit, "inputPaths", JsonValueKind.Array, out var inputPaths))
+        {
+            foreach (var item in inputPaths.EnumerateArray())
+            {
+                if (item.ValueKind == JsonValueKind.String && item.GetString() is { Length: > 0 } mergePath)
+                    paths.Add(mergePath);
+            }
+        }
+
+        return paths;
+    }
+
+    internal static IReadOnlyList<OpenCodeDocumentResult> UserFacingResults(IReadOnlyList<OpenCodeDocumentResult> results)
+    {
+        var consumed = new HashSet<string>(
+            results.SelectMany(result => result.SourcePaths)
+                .Where(path => path.StartsWith("output/", StringComparison.OrdinalIgnoreCase)),
+            StringComparer.OrdinalIgnoreCase);
+        if (consumed.Count == 0)
+            return results;
+        return results.Where(result => !consumed.Contains("output/" + result.Name)).ToArray();
     }
 
     private static bool IsArtifactProducingTool(string? name) => name is

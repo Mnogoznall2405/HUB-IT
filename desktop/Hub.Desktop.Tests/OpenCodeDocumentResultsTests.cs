@@ -61,6 +61,28 @@ public sealed class OpenCodeDocumentResultsTests
         Assert.Null(OpenCodeDocumentResults.ParseCompletedTool("msg_test", wrongInput.RootElement));
     }
 
+    [Fact]
+    public void UserFacingResultsSuppressOnlyArtifactsConsumedBySuccessfulTransformations()
+    {
+        var created = ArtifactJson("draft.docx", "docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document");
+        var edited = ArtifactJson("final.docx", "docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document");
+        var independent = ArtifactJson("invoice.xlsx", "xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+        var nestedEdit = "{\"valid\":true,\"committed\":true,\"artifact\":" + edited + ",\"report\":{}}";
+        using var createPart = JsonDocument.Parse(PartJson("docs_create_docx", "path", "draft.docx", created));
+        using var editPart = JsonDocument.Parse(PartJson("docs_edit_docx", "outputPath", "final.docx", nestedEdit, sourcePath: "output/draft.docx"));
+        using var independentPart = JsonDocument.Parse(PartJson("docs_create_xlsx", "path", "invoice.xlsx", independent));
+        var results = new[]
+        {
+            OpenCodeDocumentResults.ParseCompletedTool("msg_test", createPart.RootElement)!,
+            OpenCodeDocumentResults.ParseCompletedTool("msg_test", editPart.RootElement)!,
+            OpenCodeDocumentResults.ParseCompletedTool("msg_test", independentPart.RootElement)!,
+        };
+
+        var visible = OpenCodeDocumentResults.UserFacingResults(results);
+
+        Assert.Equal(["final.docx", "invoice.xlsx"], visible.Select(result => result.Name).Order().ToArray());
+    }
+
     [Theory]
     [InlineData("report.exe")]
     [InlineData("Report.PDF")]

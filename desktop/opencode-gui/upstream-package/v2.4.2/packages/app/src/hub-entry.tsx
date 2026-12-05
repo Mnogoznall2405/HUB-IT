@@ -56,7 +56,7 @@ const bridgeFetch = createHubBridgeFetch({ token: hubBridgeToken })
 if (canonicalOrigin && hubUserKey) {
   const host = globalThis as { __HUB_SAVED_DOCUMENT__?: (
     file: { sessionId: string; messageId: string; toolId: string },
-    action: "open" | "reveal",
+    action: "open" | "reveal" | "save",
   ) => Promise<boolean> }
   host.__HUB_SAVED_DOCUMENT__ = async ({ sessionId, messageId, toolId }, action) => {
     if (!/^ses_[a-zA-Z0-9]{26}$/.test(sessionId)) return false

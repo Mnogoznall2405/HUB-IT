@@ -1,8 +1,76 @@
 diff --git a/packages/session-ui/src/message/current-message.tsx b/packages/session-ui/src/message/current-message.tsx
-index 49a8d7515e503a5f51485d36123a4f925de330a4..eaa759f0709ac35c15ee1b05648e5f66e1c60539 100644
+index 49a8d7515e503a5f51485d36123a4f925de330a4..deb4754feba11ad68f6ab958c2e6f502db2a35e6 100644
 --- a/packages/session-ui/src/message/current-message.tsx
 +++ b/packages/session-ui/src/message/current-message.tsx
-@@ -68,6 +68,7 @@
+@@ -1,5 +1,5 @@
+ import type { SessionMessageAssistant, SessionMessageAssistantTool, SessionMessageUser } from "@opencode/client/promise"
+-import { Match, Switch, type ComponentProps } from "solid-js"
++import { createMemo, Match, Switch, type ComponentProps } from "solid-js"
+ import type { SessionUserActions, SessionUserAttachmentReference, SessionUserComment } from "../actions"
+ import { AssistantReasoningContent, AssistantTextContent, CurrentUserMessageDisplay } from "./message-content"
+ import {
+@@ -8,6 +8,7 @@
+   CurrentReadToolGroup,
+   ToolDisplay,
+ } from "../tools/tool-renderer"
++import { ToolResultFiles, toolResultFiles, type ToolResultFile } from "../tools/tool-result-files"
+ import {
+   currentToolError,
+   currentToolImages,
+@@ -23,6 +24,52 @@
+ export { SessionShellMessage } from "../tools/tool-renderer"
+
+ export { currentContentDefaultOpen } from "./current-tool-state"
++
++const transformingDocumentTools = new Set([
++  "docs_edit_docx",
++  "docs_edit_xlsx",
++  "docs_edit_pptx",
++  "docs_edit_pdf",
++  "docs_fill_template",
++  "docs_convert_document",
++])
++
++function normalizedOutputPath(value: unknown) {
++  if (typeof value !== "string") return undefined
++  const path = value.replace(/\\/g, "/")
++  return path.startsWith("output/") ? path.toLowerCase() : undefined
++}
++
++function consumedDocumentPaths(tool: SessionMessageAssistantTool) {
++  const input = currentToolInput(tool)
++  const paths = [normalizedOutputPath(input.path)]
++  const edit = input.edit
++  if (edit && typeof edit === "object" && !Array.isArray(edit)) {
++    const inputPaths = (edit as { inputPaths?: unknown }).inputPaths
++    if (Array.isArray(inputPaths)) paths.push(...inputPaths.map(normalizedOutputPath))
++  }
++
++  return paths.filter((path): path is string => path !== undefined)
++}
++
++function finalDocumentFiles(sessionID: string | undefined, message: SessionMessageAssistant): ToolResultFile[] {
++  if (!sessionID) return []
++
++  const tools = message.content.flatMap((part) =>
++    part.type === "tool" && part.state.status === "completed" ? [part] : [],
++  )
++  const consumed = new Set(
++    tools.flatMap((tool) => (transformingDocumentTools.has(tool.name) ? consumedDocumentPaths(tool) : [])),
++  )
++
++  return tools.flatMap((tool) =>
++    toolResultFiles(tool.name, currentToolOutput(tool), {
++      sessionId: sessionID,
++      messageId: message.id,
++      toolId: tool.id,
++    }).filter((file) => !consumed.has(`output/${file.name.toLowerCase()}`)),
++  )
++}
+
+ export function SessionUserMessage(props: {
+   sessionID: string
+@@ -68,6 +115,7 @@
  }
 
  export function SessionAssistantContent(props: {
@@ -10,35 +78,58 @@ index 49a8d7515e503a5f51485d36123a4f925de330a4..eaa759f0709ac35c15ee1b05648e5f66
    message: SessionMessageAssistant
    content: SessionMessageAssistant["content"][number]
    contentID: string
-@@ -121,6 +122,9 @@
-             input={currentToolInput(tool())}
-             metadata={currentToolMetadata(tool())}
-             output={currentToolOutput(tool())}
-+            documentOrigin={props.sessionID && tool().state.status === "completed"
-+              ? { sessionId: props.sessionID, messageId: props.message.id, toolId: tool().id }
-+              : undefined}
-             images={currentToolImages(tool())}
-             status={tool().state.status}
-             error={currentToolError(tool())}
+@@ -83,21 +131,35 @@
+   onToolOpenChange?: (open: boolean) => void
+   onContentRendered?: () => void
+ }) {
++  const documentFiles = createMemo(() => finalDocumentFiles(props.sessionID, props.message))
++  const finalTextID = createMemo(() => {
++    const parts = props.message.content.filter((part) => part.type === "text")
++    return parts.length ? props.message.content.lastIndexOf(parts[parts.length - 1]) : -1
++  })
++  const contentIndex = createMemo(() => props.message.content.indexOf(props.content))
++  const showDocumentFiles = () => props.content.type === "text" && contentIndex() === finalTextID()
++
+   return (
+     <Switch>
+       <Match when={props.content.type === "text" ? props.content : undefined}>
+         {(content) => (
+-          <AssistantTextContent
+-            id={props.contentID}
+-            text={content().text}
+-            message={props.message}
+-            showCopy={props.showAssistantCopyPartID === props.contentID}
+-            keepCopyVisible={props.keepCopyVisible}
+-            turnDurationMs={props.turnDurationMs}
+-            turnTokensPerSecond={props.turnTokensPerSecond}
+-            sources={props.sources}
+-            onOpenSources={props.onOpenSources}
+-          />
++          <>
++            <AssistantTextContent
++              id={props.contentID}
++              text={content().text}
++              message={props.message}
++              showCopy={props.showAssistantCopyPartID === props.contentID}
++              keepCopyVisible={props.keepCopyVisible}
++              turnDurationMs={props.turnDurationMs}
++              turnTokensPerSecond={props.turnTokensPerSecond}
++              sources={props.sources}
++              onOpenSources={props.onOpenSources}
++            />
++            <ToolResultFiles
++              files={showDocumentFiles() ? documentFiles() : []}
++              onContentRendered={props.onContentRendered}
++            />
++          </>
+         )}
+       </Match>
+       <Match when={props.content.type === "reasoning" ? props.content : undefined}>
 diff --git a/packages/session-ui/src/timeline/session-timeline-row.tsx b/packages/session-ui/src/timeline/session-timeline-row.tsx
-index e906288baaac98a6e41f28dc914730c8242db6bc..c19ea5764dd8882033779797f1738fb936e609f3 100644
+index e906288baaac98a6e41f28dc914730c8242db6bc..5733b4d1a9c360376a0c0bb2c1b80b5f89fe9718 100644
 --- a/packages/session-ui/src/timeline/session-timeline-row.tsx
 +++ b/packages/session-ui/src/timeline/session-timeline-row.tsx
-@@ -438,6 +438,13 @@
-         <div class="contents" data-notices-only={parts().every((part) => part.type === "notice") ? "" : undefined}>
-           <SessionContextToolGroup
-             parts={parts()}
-+            documentOrigin={(tool) => {
-+              const group = row().group
-+              if (group.type !== "context") return undefined
-+              const anchor = patchPartKeys.get(tool)
-+              const ref = group.refs.find((ref) => `${ref.messageID}:${ref.partID}` === anchor)
-+              return ref ? { sessionId: input.sessionID(), messageId: ref.messageID, toolId: tool.id } : undefined
-+            }}
-             patchGroupKey={(tools) => {
-               const parts = tools.map((tool) => patchPartKeys.get(tool)!)
-
-@@ -683,6 +690,7 @@
+@@ -683,6 +683,7 @@
            <Show when={content()}>
              {(content) => (
                <SessionAssistantContent
@@ -47,53 +138,38 @@ index e906288baaac98a6e41f28dc914730c8242db6bc..c19ea5764dd8882033779797f1738fb9
                  content={content()}
                  contentID={ref()!.partID}
 diff --git a/packages/session-ui/src/tools/tool-renderer.tsx b/packages/session-ui/src/tools/tool-renderer.tsx
-index 71a02045921fdd5899502c16b1abffe726552443..8df8141bb592ea6a125fa00f1f8c52fcb0511002 100644
+index 71a02045921fdd5899502c16b1abffe726552443..80b3caa03389bc3801c60d225a604c044dd21655 100644
 --- a/packages/session-ui/src/tools/tool-renderer.tsx
 +++ b/packages/session-ui/src/tools/tool-renderer.tsx
-@@ -93,7 +93,7 @@
+@@ -93,7 +93,6 @@
  } from "./run-machine"
  import { LinkedText } from "../components/linked-text"
  import { ToolResultImages, type ToolImage } from "./tool-result-images"
 -import { ToolResultFiles, toolResultFiles } from "./tool-result-files"
-+import { ToolResultFiles, toolResultFiles, type ToolResultFile } from "./tool-result-files"
 
  export function ShellSubmessage(props: { text: string; animate?: boolean }) {
    let widthRef: HTMLSpanElement | undefined
-@@ -386,6 +386,7 @@
-   fileOpen?: (path: string) => boolean | undefined
-   onFileOpenChange?: (path: string, open: boolean) => void
-   patchGroupKey?: (tools: SessionMessageAssistantTool[]) => string
-+  documentOrigin?: (tool: SessionMessageAssistantTool) => ToolResultFile["origin"]
- }) {
-   const i18n = useI18n()
-   const data = useData()
-@@ -809,7 +810,8 @@
+@@ -808,10 +807,6 @@
+         </div>
        </BasicTool>
        <ToolResultImages images={tools().flatMap(currentToolImages)} onContentRendered={props.onSizeChange} />
-       <ToolResultFiles
+-      <ToolResultFiles
 -        files={tools().flatMap((tool) => toolResultFiles(tool.name, currentToolOutput(tool)))}
-+        files={tools().flatMap((tool) => toolResultFiles(tool.name, currentToolOutput(tool),
-+          tool.state.status === "completed" ? props.documentOrigin?.(tool) : undefined))}
-         onContentRendered={props.onSizeChange}
-       />
+-        onContentRendered={props.onSizeChange}
+-      />
      </div>
-@@ -1608,6 +1610,7 @@
-     error?: string
-     /** Images the call returned. A group of calls shows its calls' images itself. */
-     images?: readonly ToolImage[]
-+    documentOrigin?: ToolResultFile["origin"]
-   },
- ) {
-   const data = useData()
-@@ -1695,7 +1698,7 @@
+   )
+ }
+@@ -1694,9 +1689,6 @@
+           </Match>
          </Switch>
          <ToolResultImages images={props.images ?? []} onContentRendered={props.onContentRendered} />
-         <Show when={props.images !== undefined}>
+-        <Show when={props.images !== undefined}>
 -          <ToolResultFiles files={toolResultFiles(props.tool, props.output)} onContentRendered={props.onContentRendered} />
-+          <ToolResultFiles files={toolResultFiles(props.tool, props.output, props.documentOrigin)} onContentRendered={props.onContentRendered} />
-         </Show>
+-        </Show>
        </div>
      </Show>
+   )
 diff --git a/packages/session-ui/src/tools/tool-result-files.css b/packages/session-ui/src/tools/tool-result-files.css
 index 7b690d1b0e8a0e0fb89bd06a12965c853c0c4819..18f13335963334eb5cb4a3b40e359692f2cd30bb 100644
 --- a/packages/session-ui/src/tools/tool-result-files.css
@@ -136,7 +212,7 @@ index 7b690d1b0e8a0e0fb89bd06a12965c853c0c4819..18f13335963334eb5cb4a3b40e359692
 +  font-size: 12px;
 +}
 diff --git a/packages/session-ui/src/tools/tool-result-files.tsx b/packages/session-ui/src/tools/tool-result-files.tsx
-index d6c5a1efff8e53df04c7236b57bbe611d456c07f..830e472aebaf88f1a678806bde49f26d131ed495 100644
+index d6c5a1efff8e53df04c7236b57bbe611d456c07f..a0bd6d778deaebe36c93f028a25cfcf8d68938e3 100644
 --- a/packages/session-ui/src/tools/tool-result-files.tsx
 +++ b/packages/session-ui/src/tools/tool-result-files.tsx
 @@ -1,4 +1,4 @@
@@ -154,7 +230,7 @@ index d6c5a1efff8e53df04c7236b57bbe611d456c07f..830e472aebaf88f1a678806bde49f26d
 +
 +type SavedDocumentHost = (
 +  file: NonNullable<ToolResultFile["origin"]>,
-+  action: "open" | "reveal",
++  action: "open" | "reveal" | "save",
 +) => Promise<boolean>
 
  const downloadName = /^[A-Za-z0-9][A-Za-z0-9_-]{0,94}\.(docx|xlsx|pptx|pdf|txt|csv|tsv|eml)$/
@@ -185,22 +261,26 @@ index d6c5a1efff8e53df04c7236b57bbe611d456c07f..830e472aebaf88f1a678806bde49f26d
        },
      ]
    } catch {
-@@ -88,6 +103,38 @@
+@@ -88,6 +103,45 @@
    if (bytes < 1024) return `${bytes} B`
    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KiB`
    return `${(bytes / (1024 * 1024)).toFixed(1)} MiB`
 +}
 +
 +function SavedDocumentActions(props: { origin: NonNullable<ToolResultFile["origin"]> }) {
++  const i18n = useI18n()
 +  const [busy, setBusy] = createSignal(false)
 +  const [failed, setFailed] = createSignal(false)
-+  const ru = globalThis.navigator?.language.startsWith("ru")
-+  const invoke = async (action: "open" | "reveal") => {
++  const [saved, setSaved] = createSignal(false)
++  const invoke = async (action: "open" | "reveal" | "save") => {
 +    if (busy()) return
 +    setBusy(true)
 +    setFailed(false)
++    setSaved(false)
 +    try {
-+      setFailed(!(await savedDocumentHost()?.(props.origin, action)))
++      const ok = await savedDocumentHost()?.(props.origin, action)
++      setFailed(!ok)
++      setSaved(ok === true && action === "save")
 +    } catch {
 +      setFailed(true)
 +    } finally {
@@ -211,20 +291,23 @@ index d6c5a1efff8e53df04c7236b57bbe611d456c07f..830e472aebaf88f1a678806bde49f26d
 +  return (
 +    <div data-slot="saved-document-actions" onClick={(event) => event.stopPropagation()}>
 +      <button type="button" disabled={busy()} onClick={() => void invoke("open")}>
-+        {ru ? "Открыть файл" : "Open file"}
++        {i18n.t("hubDocuments.open")}
 +      </button>
 +      <button type="button" disabled={busy()} onClick={() => void invoke("reveal")}>
-+        {ru ? "Показать в папке" : "Show in folder"}
++        {i18n.t("hubDocuments.reveal")}
++      </button>
++      <button type="button" disabled={busy()} onClick={() => void invoke("save")}>
++        {i18n.t("hubDocuments.save")}
 +      </button>
 +      <div role="status" data-slot="saved-document-error">
-+        {failed() ? (ru ? "Локальная копия недоступна." : "No local copy available.") : ""}
++        {failed() ? i18n.t("hubDocuments.error") : saved() ? i18n.t("hubDocuments.saved") : ""}
 +      </div>
 +    </div>
 +  )
  }
 
  /** Cards for generated documents. Raw sandbox bytes are never turned into a browser download here. */
-@@ -106,6 +153,9 @@
+@@ -106,6 +160,9 @@
                    <Show when={file().sizeBytes}>{(size) => ` · ${formatSize(size())}`}</Show>
                  </span>
                </AttachmentCard>
@@ -234,3 +317,19 @@ index d6c5a1efff8e53df04c7236b57bbe611d456c07f..830e472aebaf88f1a678806bde49f26d
              </div>
            )}
          </Index>
+diff --git a/packages/app/src/runtime/i18n/en.ts b/packages/app/src/runtime/i18n/en.ts
+index 6596aa72aa202766be2c1388e50d40598bc429f4..60ee50080558af83d0d31cf3301bd6ca758a6e57 100644
+--- a/packages/app/src/runtime/i18n/en.ts
++++ b/packages/app/src/runtime/i18n/en.ts
+@@ -413,6 +413,11 @@
+   "common.saving": "Saving…",
+   "common.default": "Default",
+   "common.attachment": "attachment",
++  "hubDocuments.open": "Open file",
++  "hubDocuments.reveal": "Show in folder",
++  "hubDocuments.save": "Save file",
++  "hubDocuments.error": "No local copy available.",
++  "hubDocuments.saved": "File saved.",
+
+   "prompt.placeholder.shell": "Enter shell command… {{example}}",
+   "prompt.placeholder.normal": 'Ask anything… "{{example}}"',
