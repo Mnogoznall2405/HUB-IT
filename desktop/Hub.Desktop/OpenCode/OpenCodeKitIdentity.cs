@@ -1,13 +1,14 @@
+using System.Reflection;
+
 namespace Hub.Desktop.OpenCode;
 
 /// <summary>
-/// Build-kit identity embedded into this binary. The kit build orchestrator rewrites
-/// <see cref="ExpectedKitId"/> with the kit identifier of the artifact set the binary ships with,
-/// before compiling production or QA builds. The empty default marks an unstamped development
-/// build: development/test artifact resolution skips the comparison, while the production layout
-/// refuses to initialize the Assistant from an unstamped binary.
+/// Build-kit identity embedded by MSBuild for the artifact set shipped with the binary.
+/// Production artifact resolution refuses an unstamped build.
 /// </summary>
 internal static class OpenCodeKitIdentity
 {
-    public const string ExpectedKitId = "";
+    public static string ExpectedKitId { get; } = typeof(OpenCodeKitIdentity).Assembly
+        .GetCustomAttributes<AssemblyMetadataAttribute>()
+        .SingleOrDefault(attribute => attribute.Key == "OpenCodeKitId")?.Value ?? string.Empty;
 }

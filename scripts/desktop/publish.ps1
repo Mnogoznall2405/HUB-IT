@@ -266,7 +266,6 @@ function Test-OpenCodeRuntimeTree(
 }
 
 function Copy-OpenCodeRuntimeToPublish {
-    $sourceManifest = Test-OpenCodeRuntimeTree -RuntimeRoot $openCodeRuntimeSource -ManifestPath $openCodeManifestSource
     $openCodeTarget = Join-Path $publishDirectory 'opencode'
     $runtimeTarget = Join-Path $openCodeTarget 'runtime'
     $manifestTarget = Join-Path $openCodeTarget 'artifact-manifest.json'
@@ -277,8 +276,19 @@ function Copy-OpenCodeRuntimeToPublish {
         Copy-Item -LiteralPath $child.FullName -Destination $runtimeTarget -Recurse -Force
     }
 
-    [void](Test-OpenCodeRuntimeTree -RuntimeRoot $runtimeTarget -ManifestPath $manifestTarget)
-    return $sourceManifest
+    return (Test-OpenCodeRuntimeTree -RuntimeRoot $runtimeTarget -ManifestPath $manifestTarget)
+}
+
+$openCodeIncluded = -not $SkipOpenCodeRuntime
+$openCodeKitId = $null
+if ($openCodeIncluded) {
+    $sourceManifest = Test-OpenCodeRuntimeTree -RuntimeRoot $openCodeRuntimeSource -ManifestPath $openCodeManifestSource
+    if (-not $sourceManifest.PSObject.Properties['kit'] -or
+        -not $sourceManifest.kit -or -not $sourceManifest.kit.PSObject.Properties['kitId'] -or
+        $sourceManifest.kit.kitId -cnotmatch '^kit-\d{8}-\d{6}-[a-f0-9]{8}$') {
+        throw 'OpenCode runtime must be stamped by desktop/build-assistant-kit.ps1 before packaging.'
+    }
+    $openCodeKitId = [string]$sourceManifest.kit.kitId
 }
 
 foreach ($outputDirectory in @($publishDirectory, $runnerPublishDirectory, $preflightPublishDirectory)) {
@@ -298,6 +308,9 @@ $publishArguments = @(
     '-p:DebugSymbols=false',
     '--output', $publishDirectory
 )
+if ($openCodeIncluded) {
+    $publishArguments += "-p:OpenCodeKitId=$openCodeKitId"
+}
 if ($NoRestore) {
     $publishArguments += '--no-restore'
 }
@@ -371,9 +384,18 @@ if ($isDiagnostic) {
     }
 }
 
-$openCodeIncluded = -not $SkipOpenCodeRuntime
 if ($openCodeIncluded) {
-    [void](Copy-OpenCodeRuntimeToPublish)
+    $publishedManifest = Copy-OpenCodeRuntimeToPublish
+    # AssemblyMetadata stores UTF-8 serialized strings in the custom attribute blob.
+    # Read the blob marker without loading a .NET 8 assembly into Windows PowerShell.
+    $expectedKitAttribute = [string][char]1 + [char]0 + [char]13 + 'OpenCodeKitId' +
+        [char]$openCodeKitId.Length + $openCodeKitId + [char]0 + [char]0
+    $desktopBytes = [IO.File]::ReadAllBytes((Join-Path $publishDirectory 'HUB.Desktop.dll'))
+    $desktopMetadata = [Text.Encoding]::ASCII.GetString($desktopBytes)
+    if ($publishedManifest.kit.kitId -cne $openCodeKitId -or
+        -not $desktopMetadata.Contains($expectedKitAttribute)) {
+        throw 'Published OpenCode manifest kit does not match the desktop publish input.'
+    }
     $openCodeGuiTarget = Join-Path $publishDirectory 'opencode-public\opencode-gui'
     New-Item -ItemType Directory -Path $openCodeGuiTarget -Force | Out-Null
     foreach ($child in Get-ChildItem -LiteralPath $openCodeGuiSource -Force) {

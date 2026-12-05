@@ -37,7 +37,10 @@ public static class OpenCodeGuiVirtualHost
 
     public static void Attach(CoreWebView2 core)
     {
-        var publicRoot = ResolvePublicRoot();
+        var configuredRoot = DesktopPerfBench.IsEnabled
+            ? Environment.GetEnvironmentVariable(PublicRootEnvironmentVariable)
+            : null;
+        var publicRoot = ResolvePublicRoot(configuredRoot);
         if (publicRoot is null)
         {
             return;
@@ -52,7 +55,7 @@ public static class OpenCodeGuiVirtualHost
 
     internal static string? ResolvePublicRoot(string? configuredRoot = null, string? baseDirectory = null)
     {
-        var root = configuredRoot ?? Environment.GetEnvironmentVariable(PublicRootEnvironmentVariable);
+        var root = configuredRoot;
         if (string.IsNullOrWhiteSpace(root))
         {
             root = Path.Combine(baseDirectory ?? AppContext.BaseDirectory, "opencode-public");

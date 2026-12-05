@@ -11,9 +11,9 @@
       4. OpenCode GUI static artifact via build-opencode-gui.ps1
       5. Desktop shell, compiled with the kit identifier embedded
 
-    The kit identifier ties the binary and the artifacts together: it is stamped into
-    OpenCodeKitIdentity.cs before the desktop compile (and restored afterwards), and into
-    the kit object of the artifact manifest. At runtime the artifact provider refuses
+    The kit identifier ties the binary and the artifacts together: it is passed to
+    MSBuild as OpenCodeKitId and written into the kit object of the artifact manifest.
+    At runtime the artifact provider refuses
     mismatched or unstamped combinations, so a partial or stale publish can never run
     silently. Never publish individual files in arbitrary order: publish the artifact
     roots produced by a single orchestrator run as one unit.
@@ -45,7 +45,6 @@ $repoRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot "..")).Path
 $shimScript = Join-Path $desktopRoot "opencode-shim\build-opencode-shim.ps1"
 $guiScript = Join-Path $desktopRoot "opencode-gui\build-opencode-gui.ps1"
 $manifestPath = Join-Path $desktopRoot "opencode-shim\artifact-manifest.json"
-$identityPath = Join-Path $desktopRoot "Hub.Desktop\OpenCode\OpenCodeKitIdentity.cs"
 $artifactRoot = Join-Path $repoRoot "artifacts\opencode"
 $desktopProject = Join-Path $desktopRoot "Hub.Desktop\Hub.Desktop.csproj"
 $ocrWorkerProject = Join-Path $repoRoot "research\native-ocr\src\Hub.Documents.Worker\Hub.Documents.Worker.csproj"
@@ -66,7 +65,6 @@ Write-Host "Shell for child builds: $shellExe"
 if (-not (Test-Path -LiteralPath $DotnetExe -PathType Leaf)) { throw "dotnet SDK executable not found: $DotnetExe" }
 if (-not (Test-Path -LiteralPath $shimScript -PathType Leaf)) { throw "Shim build script not found: $shimScript" }
 if (-not (Test-Path -LiteralPath $guiScript -PathType Leaf)) { throw "GUI build script not found: $guiScript" }
-if (-not (Test-Path -LiteralPath $identityPath -PathType Leaf)) { throw "Kit identity source not found: $identityPath" }
 
 function Get-Sha256Hex([string]$Path) {
     return (Get-FileHash -Algorithm SHA256 -LiteralPath $Path).Hash.ToUpperInvariant()
@@ -380,51 +378,20 @@ $manifestJson = [regex]::Replace($manifestJson, '("generatedUtc":\s*")[^"]*(")',
 $script:manifest = $manifestJson | ConvertFrom-Json
 [System.IO.File]::WriteAllText($manifestPath, $manifestJson, [System.Text.UTF8Encoding]::new($false))
 
-$originalIdentity = [System.IO.File]::ReadAllBytes($identityPath)
-$stamped = $false
-try {
-    if (-not $SkipDesktop) {
-        Write-Host "==> Stamping OpenCodeKitIdentity with $kitId"
-        $identitySource = [System.IO.File]::ReadAllText($identityPath)
-        $stampedSource = [regex]::Replace(
-            $identitySource,
-            'public const string ExpectedKitId = "[^"]*";',
-            'public const string ExpectedKitId = "' + $kitId + '";')
-        if ($stampedSource -notmatch [regex]::Escape('"' + $kitId + '"')) { throw "Kit identity stamping did not take effect" }
-        [System.IO.File]::WriteAllText($identityPath, $stampedSource, [System.Text.UTF8Encoding]::new($false))
-        $stamped = $true
-
-        Write-Host "==> Building HUB Desktop ($Configuration)"
-        & $DotnetExe build $desktopProject --configuration $Configuration --nologo | Out-Host
-        if ($LASTEXITCODE -ne 0) { throw "Desktop build failed with exit code $LASTEXITCODE" }
-    }
-}
-finally {
-    if ($stamped) {
-        # The committed source keeps the unstamped development default; the kit id lives in the
-        # compiled binary and in the artifact manifest, not in the git tree.
-        [System.IO.File]::WriteAllBytes($identityPath, $originalIdentity)
-    }
-}
-
 if (-not $SkipDesktop) {
-    Write-Host "==> Verifying the kit binding in the compiled binary"
+    Write-Host "==> Building HUB Desktop ($Configuration)"
+    & $DotnetExe build $desktopProject --configuration $Configuration --nologo "-p:OpenCodeKitId=$kitId" | Out-Host
+    if ($LASTEXITCODE -ne 0) { throw "Desktop build failed with exit code $LASTEXITCODE" }
+
     $desktopDll = Join-Path $desktopRoot "Hub.Desktop\bin\$Configuration\net8.0-windows10.0.17763.0\win-x64\Hub.Desktop.dll"
-    if (-not (Test-Path -LiteralPath $desktopDll -PathType Leaf)) {
-        $desktopDll = Join-Path $desktopRoot "Hub.Desktop\bin\$Configuration\net8.0-windows\win-x64\Hub.Desktop.dll"
+    $assembly = [System.Reflection.Assembly]::Load([IO.File]::ReadAllBytes($desktopDll))
+    $stamps = @($assembly.GetCustomAttributesData() | Where-Object {
+        $_.AttributeType.FullName -eq 'System.Reflection.AssemblyMetadataAttribute' -and
+        $_.ConstructorArguments[0].Value -ceq 'OpenCodeKitId'
+    })
+    if ($stamps.Count -ne 1 -or $stamps[0].ConstructorArguments[1].Value -cne $kitId) {
+        throw "The compiled desktop binary does not carry the expected OpenCode kit stamp"
     }
-    if (-not (Test-Path -LiteralPath $desktopDll -PathType Leaf)) { throw "Compiled desktop binary not found under bin\$Configuration" }
-    # .NET string literals live in the #US metadata heap as UTF-16LE; blob alignment is not
-    # guaranteed even, so probe both alignments through a managed conversion.
-    $binaryBytes = [System.IO.File]::ReadAllBytes($desktopDll)
-    $found = $false
-    foreach ($start in 0, 1) {
-        $length = $binaryBytes.Length - $start
-        if ($length % 2 -eq 1) { $length-- }
-        $asText = [System.Text.Encoding]::Unicode.GetString($binaryBytes, $start, $length)
-        if ($asText.Contains($kitId)) { $found = $true; break }
-    }
-    if (-not $found) { throw "The compiled desktop binary does not carry the kit id $kitId - the stamp did not reach the binary" }
     Write-Host "    verified: $desktopDll carries $kitId"
 }
 

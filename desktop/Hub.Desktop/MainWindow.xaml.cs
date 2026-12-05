@@ -1866,7 +1866,7 @@ public partial class MainWindow : Window, IDesktopHubWindow, IDesktopGlobalActio
 
     private static IOpenCodeBrokerHost CreateOpenCodeBrokerHost()
     {
-        var developmentEnabled = string.Equals(
+        var developmentEnabled = DesktopPerfBench.IsEnabled && string.Equals(
             Environment.GetEnvironmentVariable("HUB_DESKTOP_ENABLE_OPENCODE_DEV"),
             "1",
             StringComparison.Ordinal);

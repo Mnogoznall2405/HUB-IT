@@ -41,6 +41,10 @@
     <PackageReference Include="System.Security.Cryptography.Pkcs" Version="[10.0.13]" />
   </ItemGroup>
 
+  <ItemGroup Condition="'$(OpenCodeKitId)' != ''">
+    <AssemblyMetadata Include="OpenCodeKitId" Value="$(OpenCodeKitId)" />
+  </ItemGroup>
+
   <ItemGroup>
     <Compile Include="..\Shared\BoundedPdfFilterProvider.cs" Link="OpenCode\BoundedPdfFilterProvider.cs" />
     <Compile Include="..\Shared\OpenCodePassiveArtifactValidation.cs" Link="OpenCode\OpenCodePassiveArtifactValidation.cs" />
