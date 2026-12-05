@@ -303,6 +303,53 @@ def test_unchanged_software_snapshot_does_not_rewrite_projection_rows(app_env):
     assert after == before
 
 
+def test_unchanged_profile_outlook_projections_are_not_rewritten(app_env):
+    def receive(size_bytes: int):
+        payload = inventory.InventoryPayload(
+            hostname="PC-PROFILE",
+            system_serial="SYS-PC-PROFILE",
+            mac_address="AA-BB-CC-DD-EE-30",
+            current_user="CORP\\user",
+            user_login="CORP\\user",
+            report_type="full_snapshot",
+            timestamp=T0 - 60,
+            user_profile_sizes={
+                "profiles": [{
+                    "user_name": "user",
+                    "profile_path": "C:\\Users\\user",
+                    "total_size_bytes": size_bytes,
+                    "files_count": 10,
+                    "dirs_count": 3,
+                    "errors_count": 0,
+                    "partial": False,
+                }]
+            },
+            outlook={"active_store": {"path": "C:\\Mail\\user.ost", "type": "ost", "size_bytes": size_bytes, "last_modified_at": T0 - 30}},
+        )
+        assert inventory.receive_inventory(payload, x_api_key=AGENT_KEY)["success"] is True
+
+    receive(1000)
+    with app_session(app_env["url"]) as session:
+        before_profiles = session.execute(text("SELECT id, updated_at FROM inventory_user_profiles ORDER BY id")).all()
+        before_outlook = session.execute(text("SELECT id, updated_at FROM inventory_outlook_files ORDER BY id")).all()
+    assert before_profiles and before_outlook
+
+    receive(1000)
+
+    with app_session(app_env["url"]) as session:
+        after_profiles = session.execute(text("SELECT id, updated_at FROM inventory_user_profiles ORDER BY id")).all()
+        after_outlook = session.execute(text("SELECT id, updated_at FROM inventory_outlook_files ORDER BY id")).all()
+    assert after_profiles == before_profiles
+    assert after_outlook == before_outlook
+
+    receive(2000)
+    with app_session(app_env["url"]) as session:
+        changed_profiles = session.execute(text("SELECT id, updated_at FROM inventory_user_profiles ORDER BY id")).all()
+        changed_outlook = session.execute(text("SELECT id, updated_at FROM inventory_outlook_files ORDER BY id")).all()
+    assert changed_profiles != before_profiles
+    assert changed_outlook != before_outlook
+
+
 def test_computer_detail_carries_software_list_for_the_card(app_env):
     _receive("AA-BB-CC-DD-EE-01", "PC-01", [("Adobe Reader", "23.8.1"), ("7-Zip", "23.01")])
     _bind(app_env, "AA-BB-CC-DD-EE-01", "PC-01", "Tyumen")

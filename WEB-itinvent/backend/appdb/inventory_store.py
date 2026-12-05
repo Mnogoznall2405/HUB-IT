@@ -1326,7 +1326,9 @@ class AppInventoryStore:
             software_fingerprint=software_fingerprint,
             previous_software_fingerprint=previous_software_fingerprint,
         )
-        if change_events and prune_events_before_ts is not None:
+        if prune_events_before_ts is not None:
+            # The retention contract is tied to accepted writes, not to hardware
+            # churn: otherwise old rows survive indefinitely on stable hosts.
             self._prune_change_events_in_session(session, prune_events_before_ts)
         for event in sorted(change_events or [], key=lambda item: _to_int(item.get("detected_at"), 0)):
             if isinstance(event, dict):
@@ -1615,8 +1617,73 @@ class AppInventoryStore:
         software_fingerprint: str | None = None,
         previous_software_fingerprint: str | None = None,
     ) -> None:
-        session.execute(delete(AppInventoryUserProfile).where(AppInventoryUserProfile.mac_address == host_key))
-        session.execute(delete(AppInventoryOutlookFile).where(AppInventoryOutlookFile.mac_address == host_key))
+        profile_rows = _normalize_profile_rows(payload)
+        outlook_rows = _normalize_outlook_file_rows(payload)
+
+        def profile_key(row: dict[str, Any]) -> tuple:
+            return (
+                row.get("user_name"),
+                row.get("profile_path"),
+                int(row.get("total_size_bytes") or 0),
+                int(row.get("files_count") or 0),
+                int(row.get("dirs_count") or 0),
+                int(row.get("errors_count") or 0),
+                bool(row.get("partial")),
+            )
+
+        def outlook_key(row: dict[str, Any]) -> tuple:
+            return (
+                row.get("kind"),
+                row.get("file_path"),
+                row.get("file_type"),
+                int(row.get("size_bytes") or 0),
+                row.get("last_modified_at"),
+            )
+
+        existing_profile_keys = sorted(
+            profile_key(
+                {
+                    "user_name": row.user_name,
+                    "profile_path": row.profile_path,
+                    "total_size_bytes": row.total_size_bytes,
+                    "files_count": row.files_count,
+                    "dirs_count": row.dirs_count,
+                    "errors_count": row.errors_count,
+                    "partial": row.partial,
+                }
+            )
+            for row in session.scalars(
+                select(AppInventoryUserProfile).where(AppInventoryUserProfile.mac_address == host_key)
+            ).all()
+        )
+        existing_outlook_keys = sorted(
+            outlook_key(
+                {
+                    "kind": row.kind,
+                    "file_path": row.file_path,
+                    "file_type": row.file_type,
+                    "size_bytes": row.size_bytes,
+                    "last_modified_at": row.last_modified_at,
+                }
+            )
+            for row in session.scalars(
+                select(AppInventoryOutlookFile).where(AppInventoryOutlookFile.mac_address == host_key)
+            ).all()
+        )
+        desired_profile_keys = sorted(profile_key(row) for row in profile_rows)
+        desired_outlook_keys = sorted(outlook_key(row) for row in outlook_rows)
+        # Replacing deterministic projections on every report turns unchanged
+        # heartbeat/full snapshots into delete+insert write amplification. Compare
+        # with the actual indexed rows instead: unchanged data costs two small
+        # indexed reads, while missing/stale rows from mixed-version writers still
+        # self-heal because their row set does not match the desired derivative.
+        replace_profiles = existing_profile_keys != desired_profile_keys
+        replace_outlook = existing_outlook_keys != desired_outlook_keys
+        if replace_profiles:
+            session.execute(delete(AppInventoryUserProfile).where(AppInventoryUserProfile.mac_address == host_key))
+        if replace_outlook:
+            session.execute(delete(AppInventoryOutlookFile).where(AppInventoryOutlookFile.mac_address == host_key))
+
         if software_rows is None:
             software_rows, _collected_at_json, _item_count = _software_projection(payload)
         if software_fingerprint is None:
@@ -1636,29 +1703,31 @@ class AppInventoryStore:
                         updated_at=now,
                     )
                 )
-        for row in _normalize_profile_rows(payload):
-            session.add(
-                AppInventoryUserProfile(
-                    mac_address=host_key,
-                    user_name=row["user_name"],
-                    profile_path=row["profile_path"],
-                    total_size_bytes=row["total_size_bytes"],
-                    files_count=row["files_count"],
-                    dirs_count=row["dirs_count"],
-                    errors_count=row["errors_count"],
-                    partial=row["partial"],
-                    updated_at=now,
+        if replace_profiles:
+            for row in profile_rows:
+                session.add(
+                    AppInventoryUserProfile(
+                        mac_address=host_key,
+                        user_name=row["user_name"],
+                        profile_path=row["profile_path"],
+                        total_size_bytes=row["total_size_bytes"],
+                        files_count=row["files_count"],
+                        dirs_count=row["dirs_count"],
+                        errors_count=row["errors_count"],
+                        partial=row["partial"],
+                        updated_at=now,
+                    )
                 )
-            )
-        for row in _normalize_outlook_file_rows(payload):
-            session.add(
-                AppInventoryOutlookFile(
-                    mac_address=host_key,
-                    kind=row["kind"],
-                    file_path=row["file_path"],
-                    file_type=row["file_type"],
-                    size_bytes=row["size_bytes"],
-                    last_modified_at=row["last_modified_at"],
-                    updated_at=now,
+        if replace_outlook:
+            for row in outlook_rows:
+                session.add(
+                    AppInventoryOutlookFile(
+                        mac_address=host_key,
+                        kind=row["kind"],
+                        file_path=row["file_path"],
+                        file_type=row["file_type"],
+                        size_bytes=row["size_bytes"],
+                        last_modified_at=row["last_modified_at"],
+                        updated_at=now,
+                    )
                 )
-            )

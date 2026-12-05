@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 import os
 import re
@@ -874,8 +875,27 @@ def _add_hardware_change_event(
     hostname = _normalize_text(merged_record.get("hostname"))
     change_types = sorted(diff.keys())
 
+    report_type = _normalize_text(merged_record.get("report_type")) or "full_snapshot"
+    identity = _event_host_key(mac_address, hostname)
+    # The second-resolution timestamp is not unique: two different reports can be
+    # merged for the same host within one second. Bind the id to the canonical
+    # transition content so an exact retry remains idempotent while a distinct
+    # diff cannot overwrite the first event. Keep the human-readable prefix
+    # bounded because event_id is a fixed-width primary key in PostgreSQL.
+    fingerprint_payload = {
+        "identity": identity,
+        "detected_at": int(current_ts),
+        "change_types": change_types,
+        "diff": diff,
+        "before_signature": previous_sig,
+        "after_signature": current_sig,
+        "report_type": report_type,
+    }
+    fingerprint = hashlib.sha256(
+        json.dumps(fingerprint_payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"), default=str).encode("utf-8")
+    ).hexdigest()[:24]
     event = {
-        "event_id": f"{_event_host_key(mac_address, hostname)}:{current_ts}",
+        "event_id": f"{identity[:100]}:{current_ts}:{fingerprint}",
         "detected_at": current_ts,
         "mac_address": mac_address,
         "hostname": hostname,
@@ -883,7 +903,7 @@ def _add_hardware_change_event(
         "diff": diff,
         "before_signature": previous_sig,
         "after_signature": current_sig,
-        "report_type": _normalize_text(merged_record.get("report_type")) or "full_snapshot",
+        "report_type": report_type,
     }
     changes.append(event)
 

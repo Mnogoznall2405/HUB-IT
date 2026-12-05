@@ -404,6 +404,63 @@ def test_user_profile_sizes_are_stored_without_hardware_change_noise(temp_dir, m
     assert changes == []
 
 
+def test_same_second_distinct_hardware_events_do_not_overwrite_each_other(temp_dir, monkeypatch):
+    database_url = _sqlite_url(temp_dir)
+    monkeypatch.setattr(inventory_runtime, "is_app_database_configured", lambda: True)
+    monkeypatch.setattr(inventory_runtime, "get_app_database_url", lambda: database_url)
+    ts = int(time.time())
+
+    inventory_runtime.process_inventory_payload(_payload(timestamp=ts, monitor_serial="MON-A"))
+    inventory_runtime.process_inventory_payload(_payload(timestamp=ts, monitor_serial="MON-B"))
+    inventory_runtime.process_inventory_payload(_payload(timestamp=ts, monitor_serial="MON-B"))  # exact retry: no duplicate
+    inventory_runtime.process_inventory_payload(_payload(timestamp=ts, monitor_serial="MON-C"))
+
+    changes = AppInventoryStore(database_url=database_url).list_change_events()
+
+    assert len(changes) == 2
+    assert len({row["event_id"] for row in changes}) == 2
+    assert {row["after_signature"]["monitors"][0].split("|", 1)[0] for row in changes} == {"mon-c", "mon-b"}
+
+
+def test_retention_prune_runs_on_accepted_write_even_without_new_change_events(temp_dir, monkeypatch):
+    database_url = _sqlite_url(temp_dir)
+    monkeypatch.setattr(inventory_runtime, "is_app_database_configured", lambda: True)
+    monkeypatch.setattr(inventory_runtime, "get_app_database_url", lambda: database_url)
+    app_store = AppInventoryStore(database_url=database_url)
+    now_ts = int(time.time())
+    old_ts = now_ts - (inventory_runtime.HISTORY_RETENTION_DAYS + 1) * 24 * 60 * 60
+    app_store.append_change_event({
+        "event_id": "mac:AABBCCDDEE10:old",
+        "detected_at": old_ts,
+        "mac_address": "AA-BB-CC-DD-EE-10",
+        "hostname": "PC-INV-01",
+        "change_types": ["monitors"],
+        "diff": {},
+        "before_signature": {},
+        "after_signature": {},
+        "report_type": "full_snapshot",
+    })
+    payload = _payload(timestamp=now_ts, monitor_serial="MON-STABLE")
+    inventory_runtime.process_inventory_payload(payload)
+    app_store.append_change_event({
+        "event_id": "mac:AABBCCDDEE10:old",
+        "detected_at": old_ts,
+        "mac_address": "AA-BB-CC-DD-EE-10",
+        "hostname": "PC-INV-01",
+        "change_types": ["monitors"],
+        "diff": {},
+        "before_signature": {},
+        "after_signature": {},
+        "report_type": "full_snapshot",
+    })
+    assert len(app_store.list_change_events()) == 1
+
+    # Same snapshot is accepted but creates no hardware diff; retention must still run.
+    inventory_runtime.process_inventory_payload(payload)
+
+    assert app_store.list_change_events() == []
+
+
 def test_inventory_worker_flushes_300_items_without_backlog(temp_dir, monkeypatch):
     store = InventoryQueueStore(db_path=Path(temp_dir) / "queue.db")
     config = _worker_config(temp_dir)
