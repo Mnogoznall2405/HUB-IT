@@ -7,13 +7,18 @@ import logging
 import threading
 import time
 from concurrent.futures import CancelledError as FutureCancelledError, Future, ThreadPoolExecutor, TimeoutError as FutureTimeoutError
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from pydantic import ValidationError
 
 from backend.ai_chat.tools.base import AiTool, AiToolResult, AiToolValidationError
-from backend.ai_chat.tools.context import AiToolCancelledError, AiToolExecutionContext
+from backend.ai_chat.tools.context import (
+    AiToolCancelledError,
+    AiToolExecutionContext,
+    TOOL_EFFECT_READ,
+    tool_effect,
+)
 from backend.ai_chat.timeouts import (
     ai_sql_query_timeout_sec,
     ai_tool_executor_max_pending,
@@ -109,6 +114,33 @@ def _normalize_text(value: object) -> str:
     return str(value or "").strip()
 
 
+class _LinkedToolCancellationEvent:
+    """Per-tool cancellation token linked to the caller-owned parent token.
+
+    Timeout/deadline cancellation is local to one invocation. Parent cancellation
+    still propagates through ``is_set()`` without mutating a run-wide/shared event.
+    """
+
+    def __init__(self, parent: object | None) -> None:
+        self._local = threading.Event()
+        self._parent = parent
+
+    def set(self) -> None:
+        self._local.set()
+
+    def is_set(self) -> bool:
+        if self._local.is_set():
+            return True
+        parent = self._parent
+        if parent is None:
+            return False
+        is_set = getattr(parent, "is_set", None)
+        try:
+            return bool(is_set()) if callable(is_set) else bool(parent)
+        except Exception:
+            return False
+
+
 @dataclass(slots=True)
 class _BoundedSubmission:
     """Internal executor submission state shared by sync and async waiters."""
@@ -117,6 +149,7 @@ class _BoundedSubmission:
     timeout_sec: float
     state: dict[str, Any] | None
     immediate_result: tuple[AiToolResult, dict[str, Any]] | None
+    driver_cancellation_event: object | None = None
 
 
 class AiToolRegistry:
@@ -384,6 +417,8 @@ class AiToolRegistry:
                 ),
             )
 
+        driver_cancellation_event = _LinkedToolCancellationEvent(context.cancellation_event)
+        execution_context = replace(context, cancellation_event=driver_cancellation_event)
         # copy_context: preserve contextvars (SQL timeout scope is set inside
         # execute() anyway; this keeps any other request-scoped vars intact).
         ctx = contextvars.copy_context()
@@ -391,7 +426,7 @@ class AiToolRegistry:
             self.execute,
             tool_id=tool_id,
             raw_args=raw_args,
-            context=context,
+            context=execution_context,
         )
         # Done callback: the ONLY place capacity is released — on actual task
         # completion (or successful pre-start cancellation), never on caller
@@ -504,6 +539,7 @@ class AiToolRegistry:
             timeout_sec=timeout_sec,
             state=state,
             immediate_result=None,
+            driver_cancellation_event=driver_cancellation_event,
         )
 
     def _future_timeout_result(
@@ -514,6 +550,7 @@ class AiToolRegistry:
         timeout_sec: float,
         normalized_tool_id: str,
         context: AiToolExecutionContext,
+        driver_cancellation_event: object | None = None,
     ) -> tuple[AiToolResult, dict[str, Any]]:
         """Classify a waiter timeout without pretending a running thread stopped."""
         global _leaked_now, _leaked_total, _queue_timeout_total
@@ -545,6 +582,14 @@ class AiToolRegistry:
             return future.result()
         else:
             outcome = "leaked"
+            # A waiter timeout must not mutate the caller-owned/shared event:
+            # sibling calls in the same run may still be valid. For read-only
+            # tools the per-invocation linked token asks cooperative drivers to
+            # stop work whose outcome is already reported as unknown.
+            if tool_effect(normalized_tool_id) == TOOL_EFFECT_READ:
+                setter = getattr(driver_cancellation_event, "set", None)
+                if callable(setter):
+                    setter()
         latency_ms = int(timeout_sec * 1000)
         if outcome == "queue_timeout":
             logger.warning(
@@ -621,6 +666,7 @@ class AiToolRegistry:
                 timeout_sec=submission.timeout_sec,
                 normalized_tool_id=_normalize_text(tool_id),
                 context=context,
+                driver_cancellation_event=submission.driver_cancellation_event,
             )
 
     async def execute_bounded_async(
@@ -708,6 +754,7 @@ class AiToolRegistry:
                     timeout_sec=submission.timeout_sec,
                     normalized_tool_id=_normalize_text(tool_id),
                     context=context,
+                    driver_cancellation_event=submission.driver_cancellation_event,
                 )
             except asyncio.CancelledError:
                 # wrap_future surfaces a cancelled concurrent future as asyncio

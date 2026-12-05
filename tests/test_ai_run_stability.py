@@ -248,8 +248,53 @@ def test_registry_scopes_sql_cancellation_event_for_tool_execution():
     result, _audit = registry.execute_bounded(tool_id="a1.test.sql-cancel-probe", raw_args={}, context=context)
 
     assert result.ok is True
-    assert observed == [cancellation_event]
+    assert len(observed) == 1
+    linked_event = observed[0]
+    assert linked_event is not None
+    assert linked_event is not cancellation_event
+    assert not linked_event.is_set()
+    cancellation_event.set()
+    assert linked_event.is_set()
     assert ai_sql_cancellation_event.get() is None
+
+
+def test_read_tool_timeout_sets_only_linked_sql_cancellation():
+    """Timeout asks this invocation's driver to stop without poisoning siblings."""
+    from backend.database.connection import ai_sql_cancellation_event
+
+    gate = threading.Event()
+    observed = []
+
+    class _SlowReadProbeTool(AiTool):
+        tool_id = "itinvent.computers.search"  # classified as read-only
+        input_model = _NoArgs
+        timeout_sec = 0.05
+
+        def execute(self, *, context, args) -> AiToolResult:
+            observed.append(ai_sql_cancellation_event.get())
+            gate.wait(timeout=5.0)
+            return AiToolResult(tool_id=self.tool_id, ok=True, data={"late": True})
+
+    registry = _make_registry(_SlowReadProbeTool())
+    context = _tool_context(["itinvent.computers.search"])
+    parent_event = threading.Event()
+    context.cancellation_event = parent_event
+
+    result, _audit = registry.execute_bounded(
+        tool_id="itinvent.computers.search",
+        raw_args={},
+        context=context,
+    )
+
+    assert result.ok is False
+    assert result.data["diagnostic"]["error_code"] == "tool_timeout"
+    assert len(observed) == 1
+    linked_event = observed[0]
+    assert linked_event is not None
+    assert linked_event is not parent_event
+    assert linked_event.is_set()
+    assert not parent_event.is_set()
+    gate.set()
 
 
 def test_driver_error_after_cancellation_returns_controlled_cancelled_result():
