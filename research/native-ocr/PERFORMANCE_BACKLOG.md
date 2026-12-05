@@ -2678,3 +2678,25 @@ compare text+orientation byte-identity (user-facing semantics), unaffected by
 escOutcome internals; host typed parsing reads known fields only. Decision: keep —
 reverting would cost revalidation cycles for zero user benefit. Noted here for
 integrator transparency.
+
+## Final preservation note (2026-12-04) — campaign permanently frozen
+
+Optimization and feature work on the OCR line is stopped by owner decision at the
+integration-candidate checkpoint. This backlog is the complete record: every accepted
+optimization with its validation, every refuted hypothesis with its evidence, every
+measurement the integration contract relies on. The items below remain OPEN but
+deliberately unstarted — they are the V2+ reservoir, not gaps in V1:
+
+- embedded-scan extraction (4-7% ceiling, scan-class only; coordinate-transform risk)
+- probe-orientation detection reuse (~42% of escalation detection cost on probe-heavy
+  pages; requires rect-rotation equivalence validation)
+- escalation resolution sweep closed at 1920 — no further resolution work (1440/1280
+  refuted on genuine rescues)
+- host-side automatic continuation for recognition-budget partials (V1 surfaces exact
+  loss + manual continuation instead)
+
+Everything else measured as a cost-reduction candidate was closed with evidence:
+stage anatomy is irreducible at constant quality (detection ~49%, recognition
+inference ~25.6%, render ~15.3%). Diminishing-returns verdict confirmed by the final
+experiment series. Do not restart these programs without a new owner decision.
+

@@ -105,3 +105,14 @@ the login boundary, but its final confirmation is the owner interactive run in s
 Every autonomously verifiable segment of the chain is green: trust chain byte-exact end to end,
 worker correct on all document classes, isolation/priority/serialization enforced, partials
 explicit and propagated, CI green.
+
+## 8. Amendment 2026-12-04 — controlled-integration handoff
+
+The owner accepted Native OCR V1 as a **verified integration candidate**. Status is
+corrected to: **GO for controlled integration into the unified HUB Assistant branch —
+NOT a final production GO**. The interactive GUI E2E acceptance (section 4) was NOT
+performed by the OCR line and is transferred, unexecuted, into the shared integration
+acceptance matrix — see `INTEGRATION_HANDOFF.md` section 3 (items OCR-A1..A10, all
+PENDING OWNER). No claim of full GUI E2E is made anywhere in this line. Post-handoff,
+development of this branch stops by owner decision; further OCR optimization is frozen.
+
