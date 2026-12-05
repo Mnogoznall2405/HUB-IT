@@ -140,6 +140,20 @@ class _LinkedToolCancellationEvent:
         except Exception:
             return False
 
+    def wait(self, timeout: float | None = None) -> bool:
+        """threading.Event-compatible wait, including parent cancellation."""
+        if self.is_set():
+            return True
+        deadline = None if timeout is None else time.monotonic() + max(0.0, float(timeout))
+        while True:
+            remaining = None if deadline is None else deadline - time.monotonic()
+            if remaining is not None and remaining <= 0:
+                return self.is_set()
+            slice_sec = 0.05 if remaining is None else min(0.05, remaining)
+            self._local.wait(slice_sec)
+            if self.is_set():
+                return True
+
 
 @dataclass(slots=True)
 class _BoundedSubmission:

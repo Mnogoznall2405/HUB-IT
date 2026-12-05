@@ -1030,6 +1030,72 @@ def test_expired_grant_is_rejected(mcp_runtime) -> None:
     assert response.status_code == 401
 
 
+def test_real_grant_revocation_cancels_in_flight_mcp_call(mcp_runtime, monkeypatch) -> None:
+    """Real /grant/revoke boundary: in-flight cooperative work is cancelled."""
+    from backend.ai_chat.tools.context import AiToolCancelledError
+
+    grant = _grant(mcp_runtime)
+    revoked_jtis = set()
+    monkeypatch.setattr(
+        auth_runtime_store_service,
+        "is_jti_revoked",
+        lambda jti: str(jti) in revoked_jtis,
+    )
+    monkeypatch.setattr(
+        auth_runtime_store_service,
+        "revoke_jti",
+        lambda jti, ttl_seconds=None: revoked_jtis.add(str(jti)),
+    )
+
+    tool = ai_tool_registry.get("office.tasks.search")
+    assert tool is not None
+    original_execute = tool.execute
+    first_entered = threading.Event()
+
+    def cooperative_execute(*, context, args):
+        first_entered.set()
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline:
+            if context.cancellation_event is not None and context.cancellation_event.wait(0.05):
+                raise AiToolCancelledError("grant revoked during MCP execution")
+        return original_execute(context=context, args=args)
+
+    monkeypatch.setattr(tool, "execute", cooperative_execute)
+    holder = {}
+
+    def first_call() -> None:
+        holder["response"] = _call(
+            mcp_runtime,
+            grant,
+            _jsonrpc(
+                "tools/call",
+                {"name": "hub_office_tasks_search", "arguments": {"limit": 1}},
+                msg_id="revoke-in-flight",
+            ),
+        )
+
+    thread = threading.Thread(target=first_call, daemon=True)
+    thread.start()
+    assert first_entered.wait(3), "in-flight MCP call did not start"
+
+    revoke = mcp_runtime.client.post(
+        "/api/v1/assistant/grant/revoke",
+        headers={"Authorization": f"Bearer {grant}"},
+    )
+    assert revoke.status_code == 200
+    assert revoke.json() == {"revoked": True}
+
+    thread.join(6)
+    assert not thread.is_alive(), "revoked in-flight MCP call did not finish"
+    response = holder["response"]
+    assert response.status_code == 200
+    payload = _tool_payload(response.json()["result"])
+    assert payload["data"]["diagnostic"]["error_code"] == "tool_cancelled"
+
+    followup = _call(mcp_runtime, grant, _jsonrpc("tools/list"))
+    assert followup.status_code == 401
+
+
 def test_revoked_session_invalidates_grant_per_call(mcp_runtime) -> None:
     """Per-call revalidation: killing the portal session kills MCP access."""
     grant = _grant(mcp_runtime)
