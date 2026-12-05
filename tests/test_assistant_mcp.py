@@ -1738,6 +1738,7 @@ def test_shared_cancellation_marker_is_scoped_to_execution_incarnation(mcp_runti
     first_incarnation = first_event._shared_key
     try:
         asyncio.run(assistant_mcp._write_shared_cancellation(first_incarnation))
+        assistant_mcp._refresh_cross_worker_cancellations()
         assert first_event.is_set()
         assistant_mcp._unregister_mcp_cancel_scope(key)
 
@@ -1747,6 +1748,7 @@ def test_shared_cancellation_marker_is_scoped_to_execution_incarnation(mcp_runti
         _key, second_event = assistant_mcp._register_mcp_cancel_scope(claims, "shared-cancel")
         try:
             assert second_event._shared_key != first_incarnation
+            assistant_mcp._refresh_cross_worker_cancellations()
             assert not second_event.is_set()
         finally:
             assistant_mcp._unregister_mcp_cancel_scope(key)
@@ -2105,6 +2107,156 @@ def test_timeout_slot_stays_owned_until_abandoned_future_completes(mcp_runtime, 
     assert completion_callbacks and completion_callbacks[0] is not None
     completion_callbacks[0]()
     assert assistant_mcp._MCP_USER_ACTIVE_CALLS.get(int(mcp_runtime.raw_user["id"])) is None
+
+
+async def test_registration_cancelled_during_store_acquire_cleans_completed_scope(monkeypatch) -> None:
+    """A cancelled waiter must not strand a registration that finishes later in threadpool."""
+    claims = SimpleNamespace(user_id=424242, jti="registration-cancel-test", session_id="")
+    request_id = "registration-cancel-race"
+    cancel_key = assistant_mcp._mcp_cancel_key(claims, request_id)
+    lease_key = assistant_mcp._mcp_cancel_shared_key(cancel_key)
+    entered = threading.Event()
+    release = threading.Event()
+    original_acquire = auth_runtime_store_service.acquire_text_if_vacant
+
+    def blocking_acquire(*args, **kwargs):
+        entered.set()
+        release.wait(3.0)
+        return original_acquire(*args, **kwargs)
+
+    monkeypatch.setattr(auth_runtime_store_service, "acquire_text_if_vacant", blocking_acquire)
+    task = asyncio.create_task(assistant_mcp._register_mcp_cancel_scope_async(claims, request_id))
+    try:
+        for _ in range(100):
+            if entered.is_set():
+                break
+            await asyncio.sleep(0.01)
+        assert entered.is_set()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        release.set()
+
+        deadline = time.monotonic() + 3.0
+        while time.monotonic() < deadline:
+            with assistant_mcp._MCP_CANCEL_LOCK:
+                active = cancel_key in assistant_mcp._MCP_CANCEL_ACTIVE
+            lease_value = auth_runtime_store_service.get_text(assistant_mcp.MCP_INVOCATION_NAMESPACE, lease_key)
+            if not active and lease_value is None:
+                break
+            await asyncio.sleep(0.02)
+        with assistant_mcp._MCP_CANCEL_LOCK:
+            assert cancel_key not in assistant_mcp._MCP_CANCEL_ACTIVE
+        assert auth_runtime_store_service.get_text(assistant_mcp.MCP_INVOCATION_NAMESPACE, lease_key) is None
+    finally:
+        release.set()
+        if not task.done():
+            task.cancel()
+        auth_runtime_store_service.delete(assistant_mcp.MCP_INVOCATION_NAMESPACE, lease_key)
+
+
+async def test_tool_context_build_does_not_block_event_loop(monkeypatch) -> None:
+    """Settings/database lookup is synchronous and must stay off the async loop."""
+    entered = threading.Event()
+    release = threading.Event()
+
+    def blocking_context(**_kwargs):
+        entered.set()
+        release.wait(2.0)
+        return SimpleNamespace(resolve_tool_database_id=lambda value: value)
+
+    async def fake_execute_bounded_async(**kwargs):
+        callback = kwargs.get("completion_callback")
+        if callback is not None:
+            callback()
+        return AiToolResult(tool_id=kwargs["tool_id"], ok=True, data={"items": []}), {}
+
+    monkeypatch.setattr(assistant_mcp, "_build_tool_context", blocking_context)
+    monkeypatch.setattr(ai_tool_registry, "execute_bounded_async", fake_execute_bounded_async)
+    task = asyncio.create_task(
+        assistant_mcp._execute_tool_call_async(
+            claims=SimpleNamespace(user_id=1),
+            user=SimpleNamespace(),
+            user_payload={},
+            tool_id="office.tasks.search",
+            arguments={},
+        )
+    )
+    for _ in range(100):
+        if entered.is_set():
+            break
+        await asyncio.sleep(0.01)
+    assert entered.is_set()
+    heartbeats = 0
+    for _ in range(5):
+        await asyncio.sleep(0.01)
+        heartbeats += 1
+    release.set()
+    result = await asyncio.wait_for(task, timeout=2.0)
+    assert result["isError"] is False
+    assert heartbeats == 5
+
+
+def test_mcp_invocation_lease_cleanup_is_exactly_once(mcp_runtime, monkeypatch) -> None:
+    """Normal completion must not duplicate invocation compare-and-delete cleanup."""
+    original_delete = auth_runtime_store_service.compare_and_delete_text
+    invocation_deletes = []
+
+    def wrapped_delete(namespace, key, expected, *args, **kwargs):
+        if namespace == assistant_mcp.MCP_INVOCATION_NAMESPACE:
+            invocation_deletes.append(key)
+        return original_delete(namespace, key, expected, *args, **kwargs)
+
+    monkeypatch.setattr(auth_runtime_store_service, "compare_and_delete_text", wrapped_delete)
+    grant = _grant(mcp_runtime)
+    response = _call(
+        mcp_runtime,
+        grant,
+        _jsonrpc("tools/call", {"name": "hub_office_tasks_search", "arguments": {"limit": 1}}, msg_id="lease-cleanup-once"),
+    )
+    assert response.status_code == 200
+    deadline = time.time() + 3.0
+    while not invocation_deletes and time.time() < deadline:
+        time.sleep(0.02)
+    assert len(invocation_deletes) == 1
+
+
+def test_async_tool_audit_preserves_meta_error_code(mcp_runtime, monkeypatch) -> None:
+    """Async endpoint telemetry must read hub/diagnostic from MCP _meta."""
+    captured = []
+    original_audit = assistant_mcp._audit_mcp_call
+
+    def wrapped_audit(**kwargs):
+        captured.append(kwargs)
+        return original_audit(**kwargs)
+
+    monkeypatch.setattr(assistant_mcp, "_audit_mcp_call", wrapped_audit)
+
+    async def fake_execute_bounded_async(**kwargs):
+        callback = kwargs.get("completion_callback")
+        if callback is not None:
+            callback()
+        return (
+            AiToolResult(
+                tool_id=kwargs["tool_id"],
+                ok=False,
+                data={"diagnostic": {"error_code": "tool_timeout", "may_still_run": True}},
+                error="timeout",
+            ),
+            {},
+        )
+
+    monkeypatch.setattr(ai_tool_registry, "execute_bounded_async", fake_execute_bounded_async)
+    grant = _grant(mcp_runtime)
+    response = _call(
+        mcp_runtime,
+        grant,
+        _jsonrpc("tools/call", {"name": "hub_office_tasks_search", "arguments": {"limit": 1}}, msg_id="audit-error-code"),
+    )
+    assert response.status_code == 200
+    matching = [item for item in captured if item.get("method") == "tools/call"]
+    assert matching
+    assert matching[-1].get("error_code") == "tool_timeout"
 
 
 def test_real_mcp_queue_exhaustion_is_truthful_and_recovers(mcp_runtime, monkeypatch, request) -> None:

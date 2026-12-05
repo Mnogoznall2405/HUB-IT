@@ -818,6 +818,10 @@ async def _delete_invocation_lease(cancel_key: tuple[int, str, str], event: thre
     invocation_id = str(getattr(event, "_shared_key", "") or "")
     if not invocation_id:
         return
+    claim = getattr(event, "claim_lease_cleanup", None)
+    release_claim = getattr(event, "release_lease_cleanup_claim", None)
+    if callable(claim) and not claim():
+        return
     try:
         await run_in_threadpool(
             auth_runtime_store_service.compare_and_delete_text,
@@ -826,6 +830,8 @@ async def _delete_invocation_lease(cancel_key: tuple[int, str, str], event: thre
             invocation_id,
         )
     except Exception:
+        if callable(release_claim):
+            release_claim()
         logger.warning("assistant_mcp_invocation_lease_delete_failed", exc_info=True)
 
 
@@ -871,30 +877,37 @@ def _schedule_shared_cancellation_task(coro) -> None:
 
 
 class _SharedCancellationEvent(threading.Event):
-    """Local cancellation event with cheap polling of the shared auth runtime store.
+    """Cancellation state for one exact invocation generation.
 
-    MCP cancellation notifications can be routed to a different server worker
-    than the worker executing the tool. Polling is deliberately throttled; it
-    is a cooperative hint, never a claim that a non-cooperative driver call has
-    already stopped.
+    Cross-worker propagation is owned by the central batched watcher. Individual
+    events deliberately do not poll the runtime store: otherwise every active
+    SQL invocation duplicates the same read fan-out that the watcher already
+    performs in one bounded batch.
     """
 
     def __init__(self, shared_key: str) -> None:
         super().__init__()
         self._shared_key = shared_key
-        self._next_shared_check = 0.0
+        self._lease_cleanup_lock = threading.Lock()
+        self._lease_cleanup_claimed = False
+
+    def claim_lease_cleanup(self) -> bool:
+        """Exactly-one local cleanup attempt owner for this invocation generation."""
+        with self._lease_cleanup_lock:
+            if self._lease_cleanup_claimed:
+                return False
+            self._lease_cleanup_claimed = True
+            return True
+
+    def release_lease_cleanup_claim(self) -> None:
+        """Allow a later owner to retry after a transient runtime-store failure."""
+        with self._lease_cleanup_lock:
+            self._lease_cleanup_claimed = False
 
     def is_set_local(self) -> bool:
         return super().is_set()
 
     def is_set(self) -> bool:
-        if super().is_set():
-            return True
-        now = time.monotonic()
-        if now >= self._next_shared_check:
-            self._next_shared_check = now + MCP_CANCEL_SHARED_POLL_SEC
-            if _read_shared_cancellation(self._shared_key):
-                self.set()
         return super().is_set()
 
 
@@ -1123,8 +1136,34 @@ def _ensure_invocation_lease_heartbeat() -> None:
 
 
 async def _register_mcp_cancel_scope_async(claims, request_id: Any) -> tuple[tuple[int, str, str], threading.Event]:
+    """Register in a worker thread without leaking the lease if the waiter is cancelled.
+
+    Cancelling the endpoint task cannot cancel the already-running threadpool
+    registration. Shield the inner task and, if the waiter was cancelled, clean
+    up any registration that completes afterwards instead of leaving it to the
+    heartbeat forever.
+    """
     owner_loop = asyncio.get_running_loop()
-    return await run_in_threadpool(lambda: _register_mcp_cancel_scope(claims, request_id, owner_loop=owner_loop))
+    register_task = asyncio.create_task(
+        run_in_threadpool(lambda: _register_mcp_cancel_scope(claims, request_id, owner_loop=owner_loop))
+    )
+    try:
+        return await asyncio.shield(register_task)
+    except asyncio.CancelledError:
+        def _cleanup_completed_registration(task: asyncio.Task) -> None:
+            if task.cancelled():
+                return
+            try:
+                cancel_key, _event = task.result()
+            except Exception:
+                return
+            # No executor future can be bound yet: the waiter never received
+            # this registration. Unregistering here transfers lease cleanup to
+            # the normal shared cleanup path.
+            _unregister_mcp_cancel_scope(cancel_key)
+
+        register_task.add_done_callback(_cleanup_completed_registration)
+        raise
 
 
 def _cancel_watcher_task_threadsafe(task: asyncio.Task) -> None:
@@ -1592,7 +1631,8 @@ async def _execute_tool_call_async(
     duration of the call. A trusted batch deadline narrows both the registry
     wait and the context visible to cooperative services.
     """
-    context = _build_tool_context(
+    context = await run_in_threadpool(
+        _build_tool_context,
         claims=claims,
         user=user,
         user_payload=user_payload,
@@ -2098,7 +2138,8 @@ async def _process_message_async(
             tool_id_for_audit = _resolve_mcp_tool_name(params.get("name"))
             if isinstance(result, dict) and result.get("isError"):
                 outcome = "tool_error"
-                diagnostic = result.get("diagnostic") if isinstance(result.get("diagnostic"), dict) else {}
+                meta = result.get("_meta") if isinstance(result.get("_meta"), dict) else {}
+                diagnostic = meta.get("hub/diagnostic") if isinstance(meta.get("hub/diagnostic"), dict) else {}
                 error_code = diagnostic.get("error_code") or "tool_error"
         response_object = _jsonrpc_response(msg_id, result)
         result_bytes = _serialized_json_bytes(response_object)
@@ -2276,20 +2317,44 @@ async def assistant_mcp_post(
     batch_deadline_at = batch_started_at + MCP_BATCH_DEADLINE_SEC
     batch_deadline_exceeded = False
     preregistered_cancellations = {}
-    for message in messages:
-        if not (
-            isinstance(message, dict)
-            and message.get("method") == "tools/call"
-            and "id" in message
-        ):
-            continue
-        id_key = _jsonrpc_id_key(message.get("id"))
-        try:
-            preregistered_cancellations[id_key] = await _register_mcp_cancel_scope_async(claims, message.get("id"))
-        except _JsonRpcFailure as exc:
-            # Preserve per-item batch semantics: one duplicate/registry failure
-            # becomes that item's JSON-RPC error rather than aborting peers.
-            preregistered_cancellations[id_key] = exc
+    preregistration_complete = False
+    try:
+        for message in messages:
+            if not (
+                isinstance(message, dict)
+                and message.get("method") == "tools/call"
+                and "id" in message
+            ):
+                continue
+            id_key = _jsonrpc_id_key(message.get("id"))
+            try:
+                preregistered_cancellations[id_key] = await _register_mcp_cancel_scope_async(claims, message.get("id"))
+            except _JsonRpcFailure as exc:
+                # Preserve per-item batch semantics: one duplicate/registry failure
+                # becomes that item's JSON-RPC error rather than aborting peers.
+                preregistered_cancellations[id_key] = exc
+
+        preregistration_complete = True
+    finally:
+        if not preregistration_complete:
+            # Cancellation/exception during pre-registration must not strand
+            # registrations that already completed; the main execution
+            # try/finally below is not entered in that case.
+            for registration in preregistered_cancellations.values():
+                if isinstance(registration, _JsonRpcFailure):
+                    continue
+                try:
+                    cancel_key, cancellation_event = registration
+                    detached = _unregister_mcp_cancel_scope(cancel_key, defer_if_running=True)
+                    if detached:
+                        is_set_local = getattr(cancellation_event, "is_set_local", cancellation_event.is_set)
+                        await _cleanup_mcp_invocation_scope(
+                            cancel_key,
+                            cancellation_event,
+                            delete_cancel_marker=is_set_local(),
+                        )
+                except Exception:
+                    logger.warning("assistant_mcp_batch_registration_cleanup_failed", exc_info=True)
 
     try:
         for message in messages:
