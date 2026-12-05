@@ -30,6 +30,16 @@ _HOST_RE = re.compile(r"^(?!-)[a-z0-9-]{1,63}(?<!-)(?:\.(?!-)[a-z0-9-]{1,63}(?<!
 _INTERNAL_SUFFIXES = ("localhost", ".local", ".lan", ".internal", ".intranet", ".corp", ".home")
 
 
+_NUMERIC_HOST_PART_RE = re.compile(r"^(0x[0-9a-f]+|0[0-7]+|[0-9]+)$", re.IGNORECASE)
+
+
+def _is_numeric_ipv4_obfuscation(normalized: str) -> bool:
+    parts = normalized.split(".")
+    if len(parts) < 2 or len(parts) > 4:
+        return False
+    return all(_NUMERIC_HOST_PART_RE.match(part) for part in parts)
+
+
 def validate_public_host(value: str) -> str:
     normalized = value.strip().rstrip(".").lower()
     try:
@@ -40,6 +50,8 @@ def validate_public_host(value: str) -> str:
         raise ValueError("IP literal hosts are not accepted")
     if not _HOST_RE.fullmatch(normalized):
         raise ValueError("invalid host")
+    if _is_numeric_ipv4_obfuscation(normalized):
+        raise ValueError("numeric host forms are not accepted")
     if normalized == "localhost" or any(normalized.endswith(suffix) for suffix in _INTERNAL_SUFFIXES):
         raise ValueError("internal host")
     return normalized

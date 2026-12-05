@@ -11,6 +11,8 @@ import uuid
 from contextlib import suppress
 
 import httpx
+from starlette.requests import ClientDisconnect
+from backend.utils.upload_limits import read_body_limited
 from fastapi import APIRouter, Header, HTTPException, Request, Response, status
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
@@ -222,11 +224,15 @@ async def assistant_websearch_exa_mcp(request: Request, authorization: str | Non
     if not key:
         raise HTTPException(status_code=503, detail="Assistant web search provider is not configured")
 
-    body = bytearray()
-    async for chunk in request.stream():
-        if len(body) + len(chunk) > _MAX_PROXY_REQUEST_BYTES:
-            raise HTTPException(status_code=413, detail="Web search request is too large")
-        body.extend(chunk)
+    try:
+        body = await read_body_limited(
+            request,
+            _MAX_PROXY_REQUEST_BYTES,
+            too_large=lambda: HTTPException(status_code=413, detail="Web search request is too large"),
+            idle_timeout_sec=15.0,
+        )
+    except (TimeoutError, ClientDisconnect) as exc:
+        raise HTTPException(status_code=status.HTTP_408_REQUEST_TIMEOUT, detail="Web search request body was not completely received") from exc
     query, num_results, request_id = _parse_tool_call(body)
     upstream_body = json.dumps({
         "jsonrpc": "2.0", "id": request_id, "method": "tools/call",

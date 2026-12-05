@@ -20,7 +20,7 @@ internal sealed class OpenCodeUploadProvenanceTracker
     private static readonly HashSet<string> AllowedExtensions = new(StringComparer.Ordinal)
     {
         "png", "jpg", "jpeg", "webp", "gif",
-        "docx", "xlsx", "pdf",
+        "docx", "xlsx", "pptx", "pdf", "eml",
         "txt", "md", "markdown", "csv", "tsv", "log", "json", "xml", "yaml", "yml",
     };
 

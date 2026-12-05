@@ -209,6 +209,20 @@ private readonly Func<HttpMessageHandler> _handlerFactory;
             }
 
             var allowlist = BaseInitEnvironmentAllowlist.ToList();
+            if (environment.ContainsKey("HUB_DOCUMENTS_OCR_WORKER"))
+            {
+                allowlist.AddRange([
+                    "HUB_DOCUMENTS_OCR_WORKER",
+                    "HUB_DOCUMENTS_OCR_MODELS",
+                    "HUB_DOCUMENTS_OCR_STRUCTURE_MODELS",
+                    "HUB_DOCUMENTS_OCR_TESSDATA",
+                    "HUB_DOCUMENTS_OCR_TESSDATA_BEST",
+                    "HUB_DOCUMENTS_OCR_WORDLISTS",
+                    "HUB_DOCUMENTS_OCR_MANIFEST",
+                    "HUB_DOCUMENTS_OCR_ENABLED",
+                ]);
+            }
+
             if (!string.IsNullOrWhiteSpace(effectiveOptions.AssistantRuntime?.WebSearchEndpoint))
             {
                 environment["HUB_EXA_MCP_ENDPOINT"] = effectiveOptions.AssistantRuntime.WebSearchEndpoint;

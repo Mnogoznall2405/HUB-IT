@@ -130,6 +130,12 @@ public static class OpenCodeGuiVirtualHost
 
         try
         {
+            if ((File.GetAttributes(filePath) & FileAttributes.ReparsePoint) != 0)
+            {
+                e.Response = core.Environment.CreateWebResourceResponse(null, 404, "Not Found", string.Empty);
+                return;
+            }
+
             var stream = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.Read);
             var extension = Path.GetExtension(filePath);
             var contentType = serveIndex

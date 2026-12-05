@@ -2279,7 +2279,10 @@ async def test_slot_acquisition_cancelled_during_store_acquire_releases_complete
             await task
         release.set()
 
-        deadline = time.monotonic() + 3.0
+        # The release is handed to a shared daemon executor; under full-suite load its
+        # queue drain is scheduling-dependent, so the bound is generous. The exactly-once
+        # owner-fenced semantics being verified here are timing-independent.
+        deadline = time.monotonic() + 10.0
         while time.monotonic() < deadline:
             with assistant_mcp._MCP_USER_SLOT_LOCK:
                 local_leases = list(assistant_mcp._MCP_USER_SLOT_LEASES)

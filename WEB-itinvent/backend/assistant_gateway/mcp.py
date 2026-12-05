@@ -67,6 +67,8 @@ from backend.api.deps import ensure_admin_ip_allowed
 from backend.models.auth import User
 from backend.services.auth_runtime_store_service import auth_runtime_store_service
 from backend.utils.rate_limit_guard import enforce_rate_limit
+from backend.utils.upload_limits import read_body_limited
+from starlette.requests import ClientDisconnect
 from backend.utils.request_network import build_request_network_context
 
 # Importing the registry package registers the built-in tool set (side effect).
@@ -2421,16 +2423,15 @@ async def assistant_mcp_post(
 ):
     claims, user = await run_in_threadpool(_authenticate_grant_user, authorization)
     await run_in_threadpool(_ensure_mcp_admin_ip_allowed, user, request)
-    content_length = request.headers.get("content-length")
-    if content_length:
-        try:
-            if int(content_length) > MCP_MAX_MESSAGE_BYTES:
-                raise ValueError
-        except ValueError as exc:
-            raise HTTPException(status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, detail="MCP message is too large") from exc
-    body = await request.body()
-    if len(body) > MCP_MAX_MESSAGE_BYTES:
-        raise HTTPException(status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, detail="MCP message is too large")
+    try:
+        body = await read_body_limited(
+            request,
+            MCP_MAX_MESSAGE_BYTES,
+            too_large=lambda: HTTPException(status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, detail="MCP message is too large"),
+            idle_timeout_sec=15.0,
+        )
+    except (TimeoutError, ClientDisconnect) as exc:
+        raise HTTPException(status_code=status.HTTP_408_REQUEST_TIMEOUT, detail="MCP request body was not completely received") from exc
     try:
         payload = json.loads(body)
     except (ValueError, json.JSONDecodeError):
