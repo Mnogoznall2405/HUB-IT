@@ -69,9 +69,9 @@ def assistant_runtime(monkeypatch):
     monkeypatch.setattr(
         session_service,
         "is_session_active_for_user",
-        lambda sid, user_id: bool(state["session_active"]) and sid == session_id and int(user_id) == raw_user["id"],
+        lambda sid, user_id, **kwargs: bool(state["session_active"]) and sid == session_id and int(user_id) == raw_user["id"],
     )
-    monkeypatch.setattr(session_service, "is_session_active", lambda sid: bool(state["session_active"]))
+    monkeypatch.setattr(session_service, "is_session_active", lambda sid, **kwargs: bool(state["session_active"]))
     monkeypatch.setattr(session_service, "touch_session_nowait", lambda sid: None)
     monkeypatch.setattr(
         trusted_device_service,
@@ -263,6 +263,23 @@ def test_expired_grant_is_rejected(assistant_runtime) -> None:
     )
 
     assert response.status_code == 401
+
+
+def test_grant_auth_requires_fresh_session_check(assistant_runtime, monkeypatch) -> None:
+    """Assistant grants must not inherit the ordinary portal positive session cache."""
+    calls = []
+
+    def spy_session_active_for_user(sid, user_id, **kwargs):
+        calls.append(kwargs)
+        return sid == assistant_runtime.session_id and int(user_id) == assistant_runtime.raw_user["id"]
+
+    monkeypatch.setattr(session_service, "is_session_active_for_user", spy_session_active_for_user)
+    headers = _grant_headers(assistant_runtime)
+    calls.clear()  # grant issuance also exercises ordinary session auth; isolate grant use below
+    response = assistant_runtime.client.get("/api/v1/assistant/grant/binding", headers=headers)
+
+    assert response.status_code == 200
+    assert calls and all(call.get("use_cache") is False for call in calls)
 
 
 def test_revoked_auth_session_invalidates_grant(assistant_runtime) -> None:

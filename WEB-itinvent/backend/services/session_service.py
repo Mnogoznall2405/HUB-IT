@@ -869,17 +869,19 @@ class SessionService:
             self._cache_put_active(normalized_id, is_active=True, touched=True)
         return touched
 
-    def is_session_active(self, session_id: Optional[str]) -> bool:
+    def is_session_active(self, session_id: Optional[str], *, use_cache: bool = True) -> bool:
         if not session_id:
             return True
-        cached = self._cache_get_active(str(session_id))
-        if cached is not None:
-            return bool(cached)
-        # One client's parallel requests miss the cache together; a single lookup answers them all.
-        return self._active_flight.do(
-            (str(session_id), self._flight_generation),
-            lambda: self._is_session_active_uncached(session_id),
-        )
+        if use_cache:
+            cached = self._cache_get_active(str(session_id))
+            if cached is not None:
+                return bool(cached)
+            # One client's parallel requests miss the cache together; a single lookup answers them all.
+            return self._active_flight.do(
+                (str(session_id), self._flight_generation),
+                lambda: self._is_session_active_uncached(session_id),
+            )
+        return self._is_session_active_uncached(session_id)
 
     @staticmethod
     def _session_owner_user_id(session: dict) -> Optional[int]:
@@ -889,7 +891,7 @@ class SessionService:
             return None
         return owner if owner > 0 else None
 
-    def is_session_active_for_user(self, session_id: Optional[str], user_id: int) -> bool:
+    def is_session_active_for_user(self, session_id: Optional[str], user_id: int, *, use_cache: bool = True) -> bool:
         """Active check bound to the session owner: a token or ticket is honored
         only when its session_id belongs to the user it claims to act for."""
         normalized_id = str(session_id or "").strip()
@@ -899,18 +901,24 @@ class SessionService:
             return False
         if not normalized_id or expected_owner <= 0:
             return False
-        cached = self._cache_get_active_owner(normalized_id)
-        if cached is not None:
-            is_active, cached_owner = cached
-            if not is_active:
-                return False
-            if cached_owner is not None:
-                return cached_owner == expected_owner
-        # cached active with unknown owner: load and cache the verified owner
-        active = self._active_flight.do(
-            (normalized_id, self._flight_generation),
-            lambda: self._is_session_active_uncached(normalized_id),
-        )
+        if use_cache:
+            cached = self._cache_get_active_owner(normalized_id)
+            if cached is not None:
+                is_active, cached_owner = cached
+                if not is_active:
+                    return False
+                if cached_owner is not None:
+                    return cached_owner == expected_owner
+            # cached active with unknown owner: load and cache the verified owner
+            active = self._active_flight.do(
+                (normalized_id, self._flight_generation),
+                lambda: self._is_session_active_uncached(normalized_id),
+            )
+        else:
+            # Assistant grants are high-value portable credentials. Their callers
+            # may require a fresh revocation boundary instead of the short-lived
+            # positive cache used by ordinary portal requests.
+            active = self._is_session_active_uncached(normalized_id)
         if not active:
             return False
         cached = self._cache_get_active_owner(normalized_id)

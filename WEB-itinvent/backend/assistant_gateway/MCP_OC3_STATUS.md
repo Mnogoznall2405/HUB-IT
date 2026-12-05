@@ -158,3 +158,9 @@ Invocation lease cleanup is now retried by the existing heartbeat when the first
 SQL checkout now treats pool queue time as part of the same absolute AI SQL deadline: the wait budget passed into the pyodbc pool is capped by remaining deadline time, and the driver statement timeout is recomputed after actual checkout. A deadline expiring during checkout prevents SQL execution. Focused regressions prove an 8.7-second checkout wait inside a 10-second deadline leaves only the remaining rounded driver timeout instead of resetting a fresh 10-second timeout.
 
 Regression evidence after the contract/fallout correction: full `tests/test_assistant_mcp.py + tests/test_ai_run_stability.py + tests/test_auth_runtime_store_service.py + tests/test_db_pool_and_engine_cache.py` — **185 passed**. Remaining open architecture items: rate-limit admission still occurs after shared lease registration; portal-session positive cache is not immediate cross-worker revocation; true multi-process PostgreSQL/SQL Server rehearsal remains externally blocked. ACT remains disabled; no merge/deploy/restart.
+
+## Fresh session revalidation for assistant grants after `7b07e6c06`
+
+Assistant grant authentication now bypasses the ordinary short positive portal-session cache. This is deliberate: grants are portable bearer credentials, and their rate-limited endpoints are inexpensive enough that a fresh session lookup is preferable to a cross-worker revocation window of up to eight seconds. Ordinary portal session caching is unchanged. Boundary coverage proves grant use passes `use_cache=False`; revoked-session regression remains green.
+
+GitHub PR Gate for `7b07e6c06` completed success before this session-cache follow-up. ACT remains disabled; no merge/deploy/restart.

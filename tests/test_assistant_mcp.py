@@ -148,9 +148,9 @@ def mcp_runtime(monkeypatch, temp_dir):
     monkeypatch.setattr(
         session_service,
         "is_session_active_for_user",
-        lambda sid, user_id: bool(state["session_active"]) and sid == session_id and int(user_id) == grant_user["id"],
+        lambda sid, user_id, **kwargs: bool(state["session_active"]) and sid == session_id and int(user_id) == grant_user["id"],
     )
-    monkeypatch.setattr(session_service, "is_session_active", lambda sid: bool(state["session_active"]))
+    monkeypatch.setattr(session_service, "is_session_active", lambda sid, **kwargs: bool(state["session_active"]))
     monkeypatch.setattr(session_service, "touch_session_nowait", lambda sid: None)
     monkeypatch.setattr(
         trusted_device_service,

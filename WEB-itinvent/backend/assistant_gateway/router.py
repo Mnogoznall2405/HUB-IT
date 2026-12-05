@@ -84,8 +84,8 @@ def _bearer_token(authorization: str | None) -> str:
 def _load_user_for_grant(claims: AssistantGrantClaims) -> User:
     if auth_runtime_store_service.is_jti_revoked(claims.jti):
         raise AssistantGrantError("grant is revoked")
-    if not session_service.is_session_active_for_user(claims.session_id, claims.user_id):
-        if not session_service.is_session_active(claims.session_id):
+    if not session_service.is_session_active_for_user(claims.session_id, claims.user_id, use_cache=False):
+        if not session_service.is_session_active(claims.session_id, use_cache=False):
             session_auth_context_service.delete_session_context(claims.session_id)
         raise AssistantGrantError("grant session is inactive")
     user_raw = user_service.get_by_id(claims.user_id)
