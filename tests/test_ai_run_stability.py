@@ -179,6 +179,32 @@ def test_pool_wait_consumes_absolute_sql_deadline(monkeypatch):
         ai_sql_query_timeout.reset(timeout_context)
 
 
+def test_sql_deadline_expired_while_pool_wait_is_controlled_timeout(monkeypatch):
+    """A deadline-capped pool wait must not escape as an internal queue.Empty."""
+    import queue
+
+    from backend.database.connection import ai_sql_query_deadline
+
+    conn = _FakePooledConn()
+    pool = _StubPool(conn)
+    mgr = _manager_with_pool(pool)
+
+    def no_capacity_acquire(*, ping_timeout=None, wait_timeout=None):
+        pool.wait_timeout = wait_timeout
+        raise queue.Empty
+
+    pool.acquire = no_capacity_acquire
+    deadline_context = ai_sql_query_deadline.set(time.monotonic() + 0.25)
+    try:
+        with pytest.raises(TimeoutError, match="while waiting for connection checkout"):
+            with mgr.get_connection():
+                pass
+    finally:
+        ai_sql_query_deadline.reset(deadline_context)
+    assert pool.wait_timeout is not None and pool.wait_timeout <= 0.25
+    assert conn.commits == 0
+
+
 def test_sql_deadline_expired_during_pool_checkout_prevents_execution(monkeypatch):
     from backend.database.connection import ai_sql_query_deadline
 

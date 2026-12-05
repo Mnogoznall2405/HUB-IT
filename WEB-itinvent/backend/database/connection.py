@@ -513,7 +513,12 @@ class DatabaseConnectionManager:
         try:
             # P0 (cycle 3): the AI-scoped timeout covers the idle SELECT 1
             # ping inside acquire — it must not run unbounded either.
-            conn = self._pool.acquire(ping_timeout=timeout_override, wait_timeout=checkout_wait_timeout)
+            try:
+                conn = self._pool.acquire(ping_timeout=timeout_override, wait_timeout=checkout_wait_timeout)
+            except queue.Empty as exc:
+                if sql_deadline is not None:
+                    raise TimeoutError("AI SQL execution deadline exceeded while waiting for connection checkout") from exc
+                raise
             if sql_deadline is not None:
                 # Pool queue time consumes the same absolute budget as SQL execution.
                 # Recompute after checkout; otherwise a 4.5s queue wait can still
