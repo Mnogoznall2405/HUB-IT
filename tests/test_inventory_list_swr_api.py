@@ -60,6 +60,7 @@ def app_env(temp_dir, monkeypatch):
     monkeypatch.setattr(inventory, "_computers_hot_keys", inventory.OrderedDict())
     monkeypatch.setattr(inventory, "_changes_index_cache", None)
     monkeypatch.setattr(inventory, "_network_lookup_index_cache", None)
+    monkeypatch.setattr(inventory, "_lightweight_unfiltered_hostname_page", lambda **kwargs: None)
     return {"url": database_url, "clock": clock}
 
 
