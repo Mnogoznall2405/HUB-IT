@@ -30,7 +30,24 @@ public sealed record DocumentTableResult(
     string Source,
     IReadOnlyList<IReadOnlyList<string>> Rows,
     int RowCount,
-    bool Truncated);
+    bool Truncated,
+    // structural provenance preserved through the MCP boundary: analysis-scale bounding box
+    // and reading order for OCR-structure tables, pdf-points box for vector tables
+    double? X = null,
+    double? Y = null,
+    double? Width = null,
+    double? Height = null,
+    int? ReadingOrder = null,
+    // coordinate-space discriminator: pdf-points for vector tables, analysis-scale pixels
+    // for OCR-structure output; null for non-pdf formats. PageNumber is 1-based when known
+    string? CoordinateSpace = null,
+    int? PageNumber = null,
+    // mean structure-block confidence for OCR tables: the consumer-visible uncertainty signal.
+    // null for vector tables (electronic text is exact) and non-pdf formats
+    double? Confidence = null,
+    // merged-cell spans that the flat string matrix cannot express: "row,col,rowSpan,colSpan"
+    // for every cell whose span exceeds 1x1. null when no merged cells exist
+    IReadOnlyList<string>? MergedCells = null);
 
 public sealed record ExtractTablesResult(
     string Path,

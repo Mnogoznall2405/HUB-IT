@@ -1089,3 +1089,91 @@ Minimal host-mediated document export implemented and validated. Full desktop su
 Повторная живая проверка на isolated PerfBench/WebView2 с реальной моделью `deepseek-v4.1-flash` закрыла два оставшихся сценария. Для `qaverify-conflict.docx` первый файл был опубликован в `Documents\HUB Assistant` с size=1629 и SHA-256 `01A80585EBA6C155AFCC394FE09B7D0B429F238A224DB4459AE826E10F27CAD8`. Повторный prompt с тем же именем завершился ошибкой upstream `create_docx`: existing output files are never overwritten. Модель подтвердила unchanged output directory; в пользовательской папке остался ровно один файл с неизменёнными size/hash/timestamp, duplicate `(1)` не создан. Скриншоты: `.codex_tmp/pr116-final-live/debug-current.png`, `conflict-repeat-sent.png`.
 
 Отмена проверена отдельным большим XLSX prompt (`qaverify-cancel.xlsx`, 5000 rows). После click по running stop control UI показал `Прервано`; gateway log зафиксировал `outcome="aborted"` для session `e0572574a15d0c6f75f3cc6bb5afee9d`. После ожидания `qaverify-cancel.xlsx` отсутствовал в `Documents\HUB Assistant`; единственным test artifact оставался уже существующий `qaverify-conflict.docx`. Скриншот: `.codex_tmp/pr116-final-live/cancel-after-click.png`. Живая отмена подтверждает пользовательский interrupt path; сценарий частично созданного файла перед interrupted turn по-прежнему закрыт deterministic AppContainer coverage.
+
+
+## V6.2 iteration state (2026-12-02) — security closure and structure contract
+
+### Confirmed runtime facts this iteration
+
+- **P1 residual security defects fixed and regression-pinned** (commit cb03d401): strict worker
+  exit-code contract (0 requires all pages present — silent omission is a hard violation; 5 partial
+  enforced; 2/3/4 rejected), streaming JSONL parser with UTF-8 byte budget enforced before line
+  allocation, duplicate detection covering error/empty entries, lifecycle-wide timeout/cancellation,
+  HUB_OCR_DEBUG_DIR content capture REMOVED (confidential document text must never persist),
+  AppContainerReadOnlyGrant rejects reparse points/junctions and verifies grant ACE presence
+  before launch plus revoke evidence after cleanup. 8 parser regression tests; fixture BOM lesson:
+  UTF8 BOM corrupted first-line JSON and produced misleading silent rejection — fixtures must be BOMless.
+- **P2 negative isolation proofs — REAL RUNTIME, 5/5 pass** (commit 1a77d4d1): dedicated attack probe
+  (OcrIsolationProbe, self-contained, artifact at ocr-research-artifacts/probe-sc) inside the same
+  AppContainer+Job machinery: network connect denied even to loopback; read of world-readable canary
+  outside workspace denied (token-based filtering, not ACL-only); write into additive read-only
+  granted models dir denied; 4 GB allocation inside 256 MB job does not survive; terminate path
+  destroys the process tree promptly. Tests emit explicit NOT-RUN lines when unprovisioned —
+  skipped coverage is never silent. Run: set HUB_OCR_PROBE_DIR then dotnet test filter OcrIsolationNegativeTests.
+- **P3 structure contract + extract_tables scan path** (commit 92abd3ae): structure-ocr in
+  KnownMethods; blocks parse with strict validation (bounded counts/text/rows/cells, finite
+  coordinates); OcrBlockOutcome carries order/coords/corrected+raw text/confidence/rows; structure
+  pages assemble reading-order text from blocks so the empty-page contract evaluates real content;
+  --structure-models passed when configured, dir joins read-only ACL grants; extract_tables PDF
+  branch: per-page probing decides OCR need (electronic pages never re-recognized), structure
+  profile through isolated pipeline, table blocks become DocumentTableResult with provenance
+  warnings; OCR off/unlaunchable = hard deterministic failure. 12/12 parser regression, 100/100 suite.
+
+### Measured distribution footprint (V6.2)
+
+- self-contained worker: 211.9 MB / 239 files (win-x64, includes ONNX runtime native)
+- recognition models: 13.3 MB / 7 files; tessdata-fast 7.6 MB; tessdata-best 29.3 MB
+- installed OCR kit estimate ~262 MB uncompressed; compressed distribution not yet measured
+- per-invocation runtime copy of ~212 MB remains the dominant launch cost — immutable-runtime
+  reuse investigation is OPEN and must not be adopted without parallel-concurrency safety proof
+
+### Honest open items (not closed, not documented-as-closed)
+
+- P4 electronic vector tables (PdfPig lattice/stream) — NOT implemented; scan tables work, electronic
+  PDFs report the gap in warnings. Background agent 6745ed13 appears stalled — treat as lost.
+- P5 offline kit assembly through build-assistant-kit.ps1 — footprint measured, kit NOT assembled,
+  clean-machine validation not performed
+- P6 full UI E2E (Desktop/WebView2 → MCP → broker → worker) — NOT run; service-boundary proofs exist
+  but the mandate explicitly says they are not a substitute
+- P7 benchmark re-run on hardened worker, isolation overhead measurement, token-level serial scoring —
+  NOT performed
+- worker-side output budget during formation (P1.3) — parser-side budget enforced; worker-side
+  cooperative cap still open on research branch
+- concurrency stress (two simultaneous user OCR requests) — not proven
+
+
+## V6.3 iteration state (2026-12-02, second entry) — review-gap closure and vector tables
+
+### Confirmed runtime facts this iteration
+
+- **Independent review was right**: published pipeline lacked ExitCode checks, lifecycle-wide timeout,
+  VerifyRevoked calls and consistent byte accounting. All fixed and proven THROUGH THE PRODUCTION PATH
+  (fixture worker + real AppContainer isolation, 6/6 tests): exit 2/3/4/unknown rejected, clean-exit-
+  missing-pages is a hard contract violation, exit 5 forces partial, complete exit-0 succeeds.
+  Grant revocation verified before parsing; unverifiable revoke fails the invocation closed.
+- **Fixture BOM lesson repeated in the fixture itself**: StreamWriter with explicit Encoding.UTF8 emits
+  a BOM corrupting first-line JSON — use new UTF8Encoding(false) everywhere JSONL is written.
+- **Vector tables recovered from stalled agent 6745ed13 and completed**: lattice + stream extraction on
+  PdfPig primitives (research: 84/84 incl. end-to-end worker CLI test; camelot/tabula corpus validated
+  by the agent: foo 43/43 cells, agstat 353 cells, merged cells, multi-table, rotated pages).
+  Shared-source linked into AgentTools (rotation math decoupled, byte-identical algorithm).
+- **extract_tables completed**: electronic pages extract in-process — passing tests run with the feature
+  flag explicitly OFF, proving no worker is launched for electronic content. Scanned pages go through
+  the isolated structure pipeline; mixed documents combine both; partial degradation is honest.
+  4/4 positive tests: ruled lattice exact cells, unruled stream, prose zero tables, env-gated scan chain.
+- **Routing beyond the 10-char floor**: text-layer usability now gates on replacement/control character
+  density — corrupted encodings route to OCR even when long; 4 focused tests.
+- **Worker cooperative output cap** (7 MiB < host 8 MiB): lines complete whole, remaining pages skipped,
+  exit 5 — the host never sees silent truncation even before its own hard budget fires.
+- **Secret-scan false positive eliminated without exception debt** (lifecycleToken variable inlined);
+  scan verified locally with the exact CI script: no findings, 7 pre-existing pinpoint exceptions apply.
+- Suite state: integration 114/114, research 84/84. Both PRs mergeable=true.
+
+### Honest open items (V6.3 leftovers, not documented-as-closed)
+
+- P4 offline kit: assembly through build-assistant-kit.ps1, compressed size, clean-machine validation — NOT done
+- P5 concurrency proofs (parallel AppContainers, cross-document access, real listener network proof) — NOT done;
+  current network proof is loopback-connect denial, no live listener
+- P6 full UI E2E (Desktop/WebView2 → OpenCode GUI → MCP → broker) — NOT run; service-level proofs are not a substitute
+- P7 benchmark re-run, isolation overhead measurement, token-level serial scoring — NOT done
+- scan-chain extract_tables positive test remains env-gated (needs provisioned scan fixture layout)

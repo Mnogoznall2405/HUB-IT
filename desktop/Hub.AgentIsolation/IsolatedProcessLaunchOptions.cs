@@ -33,4 +33,12 @@ public sealed record AgentIsolationLimits
     public required long JobMemoryLimitBytes { get; init; }
     public required TimeSpan PerProcessUserTimeLimit { get; init; }
     public required TimeSpan PerJobUserTimeLimit { get; init; }
+
+    // when set, every process in the job runs at below-normal scheduling priority: batch
+    // compute (the OCR worker is the motivating case) yields to any foreground interactive
+    // work instead of competing with it. measured on the research bench: foreground thread
+    // scheduling stalls collapse from p99/max 34.5ms (normal priority) to the 0.5ms timer
+    // floor while OCR wall-time throughput is unchanged on an otherwise idle machine.
+
+    public bool BelowNormalPriority { get; init; }
 }

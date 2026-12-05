@@ -2,7 +2,7 @@
 
   <PropertyGroup>
     <OutputType>Exe</OutputType>
-    <TargetFramework>net8.0</TargetFramework>
+    <TargetFramework>net8.0-windows10.0.17763</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
@@ -10,6 +10,16 @@
     <RootNamespace>Hub.AgentTools</RootNamespace>
     <NuGetAudit>true</NuGetAudit>
   </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Hub.AgentIsolation\Hub.AgentIsolation.csproj" />
+  </ItemGroup>
+
+  <!-- shared-source: vector table extraction is pure PdfPig geometry with zero OCR dependencies;
+       linking the research files keeps one implementation instead of a diverging port -->
+  <ItemGroup>
+    <Compile Include="..\..\research\native-ocr\src\Hub.Documents.Pdf\VectorTableExtractor.cs" Link="Documents\VectorTableExtractor.cs" />
+  </ItemGroup>
 
   <ItemGroup>
     <PackageReference Include="ClosedXML" Version="[0.105.1]" />
