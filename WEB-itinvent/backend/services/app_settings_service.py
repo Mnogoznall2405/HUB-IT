@@ -90,6 +90,66 @@ class AppSettingsService:
         return normalized_items
 
     @staticmethod
+    def _normalize_assistant_web(value: Any) -> dict[str, Any]:
+        source = value if isinstance(value, dict) else {}
+
+        def boolean(key: str, default: bool = False) -> bool:
+            raw = source.get(key, default)
+            if isinstance(raw, bool):
+                return raw
+            if isinstance(raw, str):
+                return raw.strip().lower() in {"1", "true", "yes", "on"}
+            return bool(raw)
+
+        def integer(key: str, default: int, minimum: int, maximum: int) -> int:
+            try:
+                parsed = int(source.get(key, default))
+            except (TypeError, ValueError):
+                parsed = default
+            return max(minimum, min(maximum, parsed))
+
+        def number(key: str, default: float, minimum: float, maximum: float) -> float:
+            try:
+                parsed = float(source.get(key, default))
+            except (TypeError, ValueError):
+                parsed = default
+            return max(minimum, min(maximum, parsed))
+
+        suffixes: list[str] = []
+        raw_suffixes = source.get("blocked_host_suffixes")
+        if isinstance(raw_suffixes, (list, tuple, set)):
+            for item in raw_suffixes:
+                suffix = str(item or "").strip().lower().strip(".")
+                try:
+                    suffix = suffix.encode("idna").decode("ascii")
+                except UnicodeError:
+                    continue
+                if (
+                    suffix
+                    and len(suffix) <= 200
+                    and ".." not in suffix
+                    and all(part.replace("-", "a").isalnum() for part in suffix.split("."))
+                    and suffix not in suffixes
+                ):
+                    suffixes.append(suffix)
+
+        return {
+            "enabled": boolean("enabled"),
+            "webfetch_enabled": boolean("webfetch_enabled"),
+            "audit_enabled": boolean("audit_enabled", True),
+            "provider": "exa",
+            "timeout_seconds": integer("timeout_seconds", 25, 5, 60),
+            "max_response_bytes": integer("max_response_bytes", 256 * 1024, 64 * 1024, 1024 * 1024),
+            "per_user_hourly_limit": integer("per_user_hourly_limit", 30, 1, 500),
+            "global_hourly_limit": integer("global_hourly_limit", 200, 1, 10000),
+            "per_user_monthly_limit": integer("per_user_monthly_limit", 300, 1, 10000),
+            "global_monthly_limit": integer("global_monthly_limit", 5000, 1, 100000),
+            "estimated_search_cost_usd": number("estimated_search_cost_usd", 0.007, 0.0, 1.0),
+            "monthly_budget_usd": number("monthly_budget_usd", 50.0, 0.0, 100000.0),
+            "blocked_host_suffixes": suffixes[:50],
+        }
+
+    @staticmethod
     def _is_admin_user(row: dict[str, Any]) -> bool:
         return str(row.get("role") or "").strip().lower() == "admin"
 
@@ -156,6 +216,7 @@ class AppSettingsService:
             "transfer_act_reminder_controller_username": configured_username,
             "admin_login_allowed_ips": admin_login_allowed_ips,
             "support_chat_username": support_chat_username,
+            "assistant_web": self._normalize_assistant_web(raw.get("assistant_web")),
         }
 
     def update_settings(self, patch: dict[str, Any]) -> dict[str, Any]:
@@ -175,6 +236,11 @@ class AppSettingsService:
                 self._normalize_username(patch.get("support_chat_username"))
                 or self.DEFAULTS["support_chat_username"]
             )
+        if "assistant_web" in patch:
+            merged = dict(current.get("assistant_web") or {})
+            if isinstance(patch.get("assistant_web"), dict):
+                merged.update(patch["assistant_web"])
+            current["assistant_web"] = self._normalize_assistant_web(merged)
         data.update(current)
         self._save_all(data)
         return current
@@ -255,6 +321,7 @@ class AppSettingsService:
             "transfer_act_reminder_controller_username": configured_username,
             "admin_login_allowed_ips": list(settings.get("admin_login_allowed_ips") or []),
             "support_chat_username": settings.get("support_chat_username"),
+            "assistant_web": self._normalize_assistant_web(settings.get("assistant_web")),
             "available_controllers": controllers,
             "resolved_controller": resolved,
             "resolved_controller_source": source,

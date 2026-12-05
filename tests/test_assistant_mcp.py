@@ -233,7 +233,7 @@ def _grant(runtime) -> str:
     auth_runtime_store_service.delete("rate_limit", f"assistant_mcp_tool:{int(runtime.raw_user['id'])}")
     response = runtime.client.post(
         "/api/v1/assistant/grant",
-        json={"binding_id": "mcp-test-binding"},
+        json={},
         headers={"Authorization": f"Bearer {runtime.access_jwt}"},
     )
     assert response.status_code == 200

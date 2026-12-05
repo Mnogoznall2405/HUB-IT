@@ -8,6 +8,7 @@ using Hub.Desktop.Printing;
 using Hub.Desktop.Shell;
 using Hub.Desktop.Transfers;
 using Hub.Desktop.OpenCode;
+using Hub.AgentIsolation;
 
 namespace Hub.Desktop.Interop;
 
@@ -44,6 +45,7 @@ public enum DesktopInboundMessageType
     OpenCodeApiRequest,
     OpenCodeCancel,
     OpenCodeGrant,
+    OpenCodePermissionReply,
 }
 
 public enum DesktopThemeMode
@@ -133,6 +135,8 @@ public sealed record OpenCodeApiRequestCommand(
     IReadOnlyList<KeyValuePair<string, string>> Headers,
     byte[]? Body);
 public sealed record OpenCodeCancelCommand(string RequestId, string InstanceId, string TargetRequestId);
+public sealed record OpenCodePermissionReplyCommand(
+    string RequestId, string InstanceId, string SessionId, string PermissionRequestId, string Action, string Target, string Decision);
 
 public sealed record DesktopInboundMessage(
     DesktopInboundMessageType Type,
@@ -156,7 +160,8 @@ public sealed record DesktopInboundMessage(
     OpenCodeBindCommand? OpenCodeBind = null,
     OpenCodeApiRequestCommand? OpenCodeApi = null,
     OpenCodeCancelCommand? OpenCodeCancel = null,
-    OpenCodeGrantCommand? OpenCodeGrant = null);
+    OpenCodeGrantCommand? OpenCodeGrant = null,
+    OpenCodePermissionReplyCommand? OpenCodePermissionReply = null);
 
 public static class DesktopBridgeProtocol
 {
@@ -319,6 +324,7 @@ public static class DesktopBridgeProtocol
                 OpenCodeRevokeMessageType => TryParseOpenCodeLifecycle(root, DesktopInboundMessageType.OpenCodeRevoke, out message),
                 OpenCodeApiRequestMessageType => TryParseOpenCodeApiRequest(root, out message),
                 OpenCodeCancelMessageType => TryParseOpenCodeCancel(root, out message),
+                "opencode.permissionReply" => TryParseOpenCodePermissionReply(root, out message),
                 OpenCodeGrantMessageType => TryParseOpenCodeGrant(root, out message),
                 _ => false,
             };
@@ -1598,6 +1604,25 @@ public static class DesktopBridgeProtocol
             && parts[1].Length > 0
             && parts[2].Length > 0
             && parts.Skip(1).All(part => part.All(character => char.IsAsciiLetterOrDigit(character) || character is '-' or '_'));
+    }
+
+    private static bool TryParseOpenCodePermissionReply(JsonElement root, out DesktopInboundMessage message)
+    {
+        message = default!;
+        if (root.GetRawText().Length > 14 * 1024
+            || !HasExactProperties(root, "type", "version", "requestId", "instanceId", "sessionId", "permissionRequestId", "action", "target", "decision")
+            || !TryGetBoundedString(root, "requestId", 64, out var requestId) || !IsValidRequestId(requestId)
+            || !TryGetBoundedString(root, "instanceId", 64, out var instanceId) || !IsValidOpenCodeInstanceId(instanceId)
+            || !TryGetBoundedString(root, "sessionId", 30, out var sessionId) || !OpenCodeApiPolicy.IsValidSessionId(sessionId)
+            || !TryGetBoundedString(root, "permissionRequestId", 30, out var permissionId) || !OpenCodeApiPolicy.IsPermissionRequestId(permissionId)
+            || !TryGetBoundedString(root, "action", 9, out var action)
+            || !TryGetBoundedString(root, "target", 2048, out var target) || !OpenCodeWebPermission.IsTarget(action, target)
+            || !TryGetBoundedString(root, "decision", 6, out var decision) || decision is not ("once" or "reject"))
+            return false;
+
+        message = new(DesktopInboundMessageType.OpenCodePermissionReply, RequestId: requestId,
+            OpenCodePermissionReply: new(requestId, instanceId, sessionId, permissionId, action, target, decision));
+        return true;
     }
 
     private static bool TryParseOpenCodeApiRequest(JsonElement root, out DesktopInboundMessage message)

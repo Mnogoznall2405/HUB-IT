@@ -151,6 +151,12 @@ public sealed class OpenCodeBrokerSession : IOpenCodeBrokerSession
             environment["XDG_DATA_HOME"] = Path.Combine(container.WorkspacePath, ".local", "share");
             environment["XDG_STATE_HOME"] = Path.Combine(container.WorkspacePath, ".local", "state");
             var allowlist = BaseInitEnvironmentAllowlist.ToList();
+            if (!string.IsNullOrWhiteSpace(effectiveOptions.AssistantRuntime?.WebSearchEndpoint))
+            {
+                environment["HUB_EXA_MCP_ENDPOINT"] = effectiveOptions.AssistantRuntime.WebSearchEndpoint;
+                allowlist.Add("HUB_EXA_MCP_ENDPOINT");
+            }
+
             var workingDirectory = Path.Combine(container.WorkspacePath, "project");
             if (persistentUserRoot is not null)
             {
@@ -206,7 +212,7 @@ public sealed class OpenCodeBrokerSession : IOpenCodeBrokerSession
             broker = new OpenCodePipeBroker(
                 pipes.OutputReader,
                 pipes.InputWriter,
-                CreateEgressPolicy(effectiveOptions),
+                CreateEgressPolicy(effectiveOptions, binding),
                 handler,
                 () => { try { process.Terminate(); } catch { } },
                 new OpenCodePipeBrokerOptions
@@ -221,6 +227,9 @@ public sealed class OpenCodeBrokerSession : IOpenCodeBrokerSession
                     },
                     HandshakeTimeout = effectiveOptions.HandshakeTimeout,
                     ExecutionSucceeded = export is null ? null : export.OnExecutionSucceeded,
+                    WebSearchEndpoint = effectiveOptions.AssistantRuntime?.WebSearchEndpoint is { } endpoint ? new Uri(endpoint) : null,
+                    EnableWebfetch = effectiveOptions.AssistantRuntime?.WebProfile is { Enabled: true, WebfetchEnabled: true },
+                    EgressAuditCallback = OpenCodeWebfetchAuditClient.Create(effectiveOptions.AssistantRuntime),
                 });
             return new OpenCodeBrokerSession(
                 effectiveOptions,
@@ -274,6 +283,10 @@ public sealed class OpenCodeBrokerSession : IOpenCodeBrokerSession
 
     internal void RegisterRestoredSession(string sessionId, string? parentSessionId) =>
         _broker.RegisterRestoredSession(sessionId, parentSessionId);
+
+    internal ValueTask<OpenCodeApiStream> ReplyToWebPermissionAsync(
+        OpenCodeApiRequestMetadata request, OpenCodeWebPermission displayed, CancellationToken cancellationToken) =>
+        _broker.ReplyToWebPermissionAsync(request, displayed, cancellationToken);
 
     public ValueTask<OpenCodeApiStream> StartApiRequestAsync(OpenCodeApiRequestMetadata request, CancellationToken cancellationToken = default)
     {
@@ -348,11 +361,18 @@ public sealed class OpenCodeBrokerSession : IOpenCodeBrokerSession
         }
     }
 
-    private static IOpenCodeEgressPolicy CreateEgressPolicy(OpenCodeBrokerRuntimeOptions options)
+    private static IOpenCodeEgressPolicy CreateEgressPolicy(OpenCodeBrokerRuntimeOptions options, OpenCodeUserBinding binding)
     {
         // A missing assistant runtime is deliberately fail-closed: the shim also requires an
         // explicit configuration, so no hidden fallback provider or network path can appear here.
-        return options.AssistantRuntime?.EgressPolicy ?? new ExactUriEgressPolicy([]);
+        var policy = options.AssistantRuntime?.EgressPolicy ?? new ExactUriEgressPolicy([]);
+        return options.AssistantRuntime is { WebProfile.Enabled: true, WebProfile.WebfetchEnabled: true } runtime
+            ? new OpenCodeWebfetchRateLimitPolicy(
+                policy,
+                binding.HubUserId,
+                runtime.WebProfile.PerUserHourlyLimit,
+                OpenCodeWebfetchAuditClient.CreateAuthorizationCheck(runtime))
+            : policy;
     }
 }
 

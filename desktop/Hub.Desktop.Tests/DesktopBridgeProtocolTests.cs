@@ -944,4 +944,26 @@ public sealed class DesktopBridgeProtocolTests
         Assert.True(DesktopBridgeHost.IsOpenCodeInstanceMessage(DesktopInboundMessageType.OpenCodeApiRequest));
         Assert.False(DesktopBridgeHost.IsOpenCodeInstanceMessage(DesktopInboundMessageType.Ready));
     }
+
+    [Theory]
+    [InlineData("once", "", true)]
+    [InlineData("reject", "", true)]
+    [InlineData("always", "", false)]
+    [InlineData("once", ""","token":"extra" """, false)]
+    [InlineData("once", ""","decision":"reject" """, false)]
+    public void OpenCodeWebPermissionReplyHasClosedNativeShape(string decision, string extra, bool accepted)
+    {
+        var json = $$"""
+            {"version":1,"type":"opencode.permissionReply","requestId":"permission_0123456789abcdef0123456789abcdef",
+            "instanceId":"0123456789abcdef0123456789abcdef","sessionId":"ses_0123456789abcdefghijklmnop",
+            "permissionRequestId":"per_0123456789abcdefghijklmnop","action":"webfetch",
+            "target":"https://docs.example.test/reference","decision":"{{decision}}"{{extra}}}
+            """;
+        Assert.Equal(accepted, DesktopBridgeProtocol.TryParseInbound(json, out var parsed));
+        if (accepted)
+        {
+            Assert.Equal(DesktopInboundMessageType.OpenCodePermissionReply, parsed.Type);
+            Assert.Equal(decision, parsed.OpenCodePermissionReply!.Decision);
+        }
+    }
 }

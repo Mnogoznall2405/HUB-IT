@@ -320,7 +320,16 @@ public sealed class OpenCodeBrokerHost : IOpenCodeAssistantBrokerHost
                 }
             }
 
-            var valueTask = session.StartApiRequestAsync(request.Request, cancellationToken);
+            if (request.DisplayedWebPermission is not null && session is not OpenCodeBrokerSession)
+            {
+                errorCode = "permission-request-denied";
+                errorMessage = "Web permission replies require the isolated assistant runtime.";
+                return false;
+            }
+
+            var valueTask = request.DisplayedWebPermission is { } displayed
+                ? ((OpenCodeBrokerSession)session).ReplyToWebPermissionAsync(request.Request, displayed, cancellationToken)
+                : session.StartApiRequestAsync(request.Request, cancellationToken);
             stream = valueTask.IsCompletedSuccessfully ? valueTask.Result : valueTask.AsTask().GetAwaiter().GetResult();
             return true;
         }

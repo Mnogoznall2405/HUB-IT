@@ -43,7 +43,10 @@ public sealed record OpenCodeAssistantRuntime(
     string ConfigJson,
     IOpenCodeEgressPolicy EgressPolicy,
     OpenCodeAssistantGrantHeaderSource HeaderSource,
-    IReadOnlySet<string> ApprovedModels);
+    IReadOnlySet<string> ApprovedModels,
+    string? WebSearchEndpoint,
+    OpenCodeAssistantWebProfile WebProfile,
+    Uri TrustedBaseUri);
 
 public static class OpenCodeAssistantRuntimeFactory
 {
@@ -58,7 +61,10 @@ public static class OpenCodeAssistantRuntimeFactory
     /// </summary>
     private static readonly string[] DocumentServerCommand = ["Hub.AgentTools.exe", "--workspace", "."];
 
-    public static OpenCodeAssistantRuntime Create(Uri trustedBaseUri, OpenCodeAssistantGrantEvidence grant)
+    public static OpenCodeAssistantRuntime Create(
+        Uri trustedBaseUri,
+        OpenCodeAssistantGrantEvidence grant,
+        OpenCodeAssistantWebProfile? webProfile = null)
     {
         ArgumentNullException.ThrowIfNull(trustedBaseUri);
         ArgumentNullException.ThrowIfNull(grant);
@@ -77,6 +83,11 @@ public static class OpenCodeAssistantRuntimeFactory
         var gatewayBaseUrl = trustedBaseUri.AbsoluteUri.TrimEnd('/') + GatewayBasePath;
         var mcpPath = basePath + McpPath;
         var mcpUrl = trustedBaseUri.AbsoluteUri.TrimEnd('/') + McpPath;
+        var web = webProfile ?? OpenCodeAssistantWebProfile.Disabled;
+        var webSearchEnabled = web.Enabled && web.WebsearchEnabled && web.SearchConfigured && web.Provider == "exa";
+        var webFetchEnabled = web.Enabled && web.WebfetchEnabled;
+        var webSearchPath = basePath + "/api/v1/assistant/websearch/exa/mcp";
+        var webSearchUrl = trustedBaseUri.AbsoluteUri.TrimEnd('/') + "/api/v1/assistant/websearch/exa/mcp";
         var egressRule = new OpenCodeEgressRule
         {
             Scheme = trustedBaseUri.Scheme,
@@ -116,6 +127,23 @@ public static class OpenCodeAssistantRuntimeFactory
             InjectedHeaderSource = headerSource,
         };
 
+        var webSearchEgressRule = new OpenCodeEgressRule
+        {
+            Scheme = trustedBaseUri.Scheme,
+            Host = trustedBaseUri.Host,
+            Port = trustedBaseUri.Port,
+            Methods = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "POST" },
+            ExactPaths = new HashSet<string>(StringComparer.Ordinal) { webSearchPath },
+            ExactQuery = string.Empty,
+            AllowedRequestHeaders = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "content-type", "accept", "user-agent" },
+            NetworkScope = OpenCodeEgressNetworkScope.PrivateNetworkAllowed,
+            MaxRequestBodyBytes = 16 * 1024,
+            MaxResponseBodyBytes = web.MaxResponseBytes,
+            TotalTimeout = TimeSpan.FromSeconds(web.TimeoutSeconds),
+            InjectedHeaders = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase),
+            InjectedHeaderSource = headerSource,
+        };
+
         // DeepSeek V4.1 Flash is text-only: without an explicit capabilities entry upstream defaults
         // to input ["text","image"], which would let the GUI offer image attachments the model cannot
         // accept. Tool calling stays enabled — the corporate and document MCPs depend on it.
@@ -138,6 +166,7 @@ public static class OpenCodeAssistantRuntimeFactory
             automations = false,
             snapshots = false,
             plugins = Array.Empty<string>(),
+            websearch = webSearchEnabled ? (object)new { provider = "exa" } : false,
             mcp = new
             {
                 timeout = new
@@ -221,8 +250,8 @@ public static class OpenCodeAssistantRuntimeFactory
             {
                 new { action = "shell", resource = "*", effect = "deny" },
                 new { action = "edit", resource = "*", effect = "deny" },
-                new { action = "webfetch", resource = "*", effect = "deny" },
-                new { action = "websearch", resource = "*", effect = "deny" },
+                new { action = "webfetch", resource = "*", effect = webFetchEnabled ? "ask" : "deny" },
+                new { action = "websearch", resource = "*", effect = webSearchEnabled ? "ask" : "deny" },
                 new { action = "external_directory", resource = "*", effect = "deny" },
                 new { action = "subagent", resource = "*", effect = "allow" },
                 new { action = "question", resource = "*", effect = "allow" },
@@ -236,6 +265,8 @@ public static class OpenCodeAssistantRuntimeFactory
                 new { action = "integration.connect", resource = "*", effect = "deny" },
                 new { action = "integration.use", resource = "*", effect = "deny" },
                 new { action = "integration.use", resource = "hub", effect = "allow" },
+                new { action = "integration.use", resource = "exa", effect = webSearchEnabled ? "allow" : "deny" },
+                new { action = "websearch.use", resource = "exa", effect = webSearchEnabled ? "allow" : "deny" },
                 new { action = "provider.use", resource = "opencode", effect = "deny" },
                 new { action = "provider.use", resource = "hub", effect = "allow" },
                 // Policy evaluation is last-match-wins, so the targeted MCP allows must sit after
@@ -250,11 +281,25 @@ public static class OpenCodeAssistantRuntimeFactory
             throw new ArgumentException("The compiled OpenCode assistant configuration exceeds the shim limit.", nameof(grant));
         }
 
+        var egressRules = new List<OpenCodeEgressRule> { egressRule, mcpEgressRule };
+        if (webSearchEnabled)
+        {
+            egressRules.Add(webSearchEgressRule);
+        }
+
         return new OpenCodeAssistantRuntime(
             configJson,
-            new ExactUriEgressPolicy([egressRule, mcpEgressRule]),
+            new ExactUriEgressPolicy(
+                egressRules,
+                allowPublicWebGet: webFetchEnabled,
+                blockedWebHostSuffixes: web.BlockedHostSuffixes,
+                maxPublicWebResponseBytes: web.MaxResponseBytes,
+                publicWebTimeout: TimeSpan.FromSeconds(web.TimeoutSeconds)),
             headerSource,
-            new HashSet<string>(grant.ModelIds.Select(alias => "hub/" + alias), StringComparer.Ordinal));
+            new HashSet<string>(grant.ModelIds.Select(alias => "hub/" + alias), StringComparer.Ordinal),
+            webSearchEnabled ? webSearchUrl : null,
+            web,
+            trustedBaseUri);
     }
 
     private static bool IsLoopbackOrPrivateHost(Uri uri)

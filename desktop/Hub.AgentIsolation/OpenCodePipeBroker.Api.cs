@@ -20,6 +20,13 @@ public sealed partial class OpenCodePipeBroker
             return CreateDocumentActionResponse(Task.FromResult(404), static () => { });
         }
 
+        var path = normalizedRequest.Path.Split('?', 2)[0];
+        if (normalizedRequest.Method == "POST" && path.StartsWith("/api/session/", StringComparison.Ordinal)
+            && path.EndsWith("/interrupt", StringComparison.Ordinal))
+        {
+            RevokeWebUses(path.Split('/')[3]);
+        }
+
         return await StartValidatedApiRequestAsync(normalizedRequest, cancellationToken).ConfigureAwait(false);
     }
 
@@ -116,7 +123,8 @@ public sealed partial class OpenCodePipeBroker
             normalizedRequest,
             _options,
             _sessionFamily,
-            createSessionTracking);
+            createSessionTracking,
+            RevokeWebUses);
     }
 
     private void CancelApiStream(uint streamId)

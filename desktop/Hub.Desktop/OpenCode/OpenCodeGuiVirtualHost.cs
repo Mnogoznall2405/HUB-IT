@@ -12,6 +12,12 @@ public static class OpenCodeGuiVirtualHost
     private const string PublicRootEnvironmentVariable = "HUB_OPENCODE_GUI_PUBLIC_ROOT";
     private const string GuiDirectoryName = "opencode-gui";
     private const string GuiPrefix = "/opencode-gui";
+    // Markdown can contain remote images even after sanitization. The employee GUI must not
+    // initiate those requests from WebView2, where the AppContainer egress broker is not in path.
+    private const string GuiContentSecurityPolicy =
+        "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; "
+        + "img-src 'self' data: blob:; media-src 'self' data: blob:; connect-src 'self'; "
+        + "worker-src 'self' blob:; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'";
 
     private static readonly IReadOnlyDictionary<string, string> ContentTypes = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
     {
@@ -136,6 +142,7 @@ public static class OpenCodeGuiVirtualHost
                 $"Content-Type: {contentType}",
                 $"Content-Length: {stream.Length}",
                 $"Cache-Control: {cacheControl}",
+                $"Content-Security-Policy: {GuiContentSecurityPolicy}",
                 "X-Content-Type-Options: nosniff");
             e.Response = core.Environment.CreateWebResourceResponse(stream, 200, "OK", headers);
         }

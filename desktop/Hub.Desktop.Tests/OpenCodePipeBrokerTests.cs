@@ -586,6 +586,118 @@ public sealed class OpenCodePipeBrokerTests
     }
 
     [Fact]
+    public async Task WebEgressConsumesOnlyTheMatchingOnceAndInterruptRevokesAnotherApproval()
+    {
+        const string session = "ses_0123456789abcdefghijklmnop";
+        const string otherSession = "ses_1123456789abcdefghijklmnop";
+        const string first = "per_0123456789abcdefghijklmnop";
+        const string second = "per_1123456789abcdefghijklmnop";
+        const string url = "https://docs.example.test/current";
+        const string otherUrl = "https://docs.example.test/reference";
+        using var duplex = new TestDuplex();
+        var peer = new FakeShimPeer(duplex);
+        var handler = new ControlledHttpMessageHandler(_ => new HttpResponseMessage(HttpStatusCode.NoContent));
+        var authorizationCalls = 0;
+        var auditObserved = new TaskCompletionSource<OpenCodeEgressAuditEvent>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var policy = new OpenCodeWebfetchRateLimitPolicy(
+            new ExactUriEgressPolicy([], allowPublicWebGet: true),
+            987_654_321,
+            30,
+            (_, permissionRequestId, _) =>
+            {
+                authorizationCalls++;
+                Assert.Equal(first, permissionRequestId);
+                return Task.FromResult(new OpenCodeWebfetchAuthorizationResult(true, new string('a', 32)));
+            });
+        await using var broker = await StartBrokerAsync(duplex, peer, policy,
+            handler, options: new()
+            {
+                EnableWebfetch = true,
+                EgressAuditCallback = (auditEvent, _) =>
+                {
+                    auditObserved.TrySetResult(auditEvent);
+                    return Task.CompletedTask;
+                },
+            });
+        broker.RegisterRestoredSession(session, null);
+        broker.RegisterRestoredSession(otherSession, null);
+
+        var a = new OpenCodeWebPermission(session, first, "webfetch", url);
+        var b = new OpenCodeWebPermission(session, second, "webfetch", otherUrl);
+        await CheckPendingAsync(a with { SessionId = otherSession }, 404, native: null);
+        await CheckPendingAsync(a, 404, native: a with { Action = "shell" });
+        await CheckPendingAsync(a, 204, native: a);
+        await CheckPendingAsync(b, 204, native: b);
+        await CheckEgressAsync(41, url, null, false);
+        await CheckEgressAsync(42, otherUrl, first, false);
+        Assert.Equal(0, authorizationCalls);
+        await CheckEgressAsync(43, url, first, true);
+        Assert.Equal(1, authorizationCalls);
+        await CheckEgressAsync(44, url, first, false);
+        Assert.Equal(1, authorizationCalls);
+
+        await using var interrupt = await broker.StartApiRequestAsync(ApiRequest($"/api/session/{session}/interrupt"));
+        var interrupted = await peer.ReadFrameAsync();
+        Assert.Equal(PipeFrameType.Request, interrupted.Type);
+        await CheckEgressAsync(45, otherUrl, second, false);
+        await peer.WriteFrameAsync(PipeFrameType.ResponseStart, interrupted.StreamId, ApiResponseStartPayload(204));
+        await peer.WriteFrameAsync(PipeFrameType.ResponseEnd, interrupted.StreamId, ReadOnlyMemory<byte>.Empty);
+        Assert.Equal(1, handler.Calls);
+        Assert.Equal(1, authorizationCalls);
+        Assert.Empty(handler.HeaderValues(OpenCodeWebPermission.EgressHeader));
+        var auditEvent = await auditObserved.Task.WaitAsync(TestTimeout);
+        Assert.Equal(new string('a', 32), auditEvent.OperationId);
+        Assert.Equal("ok", auditEvent.Outcome);
+        Assert.Equal(url, auditEvent.Url.AbsoluteUri);
+
+        async Task CheckPendingAsync(OpenCodeWebPermission shown, int expected, OpenCodeWebPermission? native)
+        {
+            using var timeout = new CancellationTokenSource(TestTimeout);
+            var pending = broker.ReplyToWebPermissionAsync(
+                ApiRequest($"/api/session/{shown.SessionId}/permission/{shown.RequestId}/reply", """{"decision":"once"}"""u8.ToArray()),
+                shown, timeout.Token).AsTask();
+            var read = await peer.ReadFrameAsync();
+            Assert.Equal(PipeFrameType.Request, read.Type);
+            await peer.WriteFrameAsync(PipeFrameType.ResponseStart, read.StreamId, ApiResponseStartPayload(native is null ? 404 : 200));
+            if (native is not null)
+                await peer.WriteFrameAsync(PipeFrameType.ResponseData, read.StreamId, JsonSerializer.SerializeToUtf8Bytes(new
+                {
+                    data = new { id = native.RequestId, sessionID = native.SessionId, action = native.Action, resources = new[] { native.Target }, source = new { type = "tool" } },
+                }));
+            await peer.WriteFrameAsync(PipeFrameType.ResponseEnd, read.StreamId, ReadOnlyMemory<byte>.Empty);
+            if (expected == 204)
+            {
+                var reply = await peer.ReadFrameAsync();
+                Assert.Equal(PipeFrameType.Request, reply.Type);
+                await peer.WriteFrameAsync(PipeFrameType.ResponseStart, reply.StreamId, ApiResponseStartPayload(204));
+                await peer.WriteFrameAsync(PipeFrameType.ResponseEnd, reply.StreamId, ReadOnlyMemory<byte>.Empty);
+            }
+            await using var response = await pending.WaitAsync(TestTimeout);
+            Assert.Equal(expected, (await response.ResponseStart.WaitAsync(TestTimeout)).Status);
+        }
+
+        async Task CheckEgressAsync(uint stream, string target, string? approval, bool allowed)
+        {
+            await peer.WriteFrameAsync(PipeFrameType.EgressRequestStart, stream, JsonSerializer.SerializeToUtf8Bytes(new
+            {
+                method = "GET", url = target, redirect = "never", timeout = 5000, bodyMode = "none",
+                headers = approval is null ? Array.Empty<string[]>() : new[] { new[] { OpenCodeWebPermission.EgressHeader, approval } },
+            }));
+            await peer.WriteFrameAsync(PipeFrameType.EgressRequestEnd, stream, ReadOnlyMemory<byte>.Empty);
+            var frame = await peer.ReadFrameAsync();
+            Assert.Equal(stream, frame.StreamId);
+            Assert.Equal(allowed ? PipeFrameType.EgressResponseStart : PipeFrameType.EgressError, frame.Type);
+            if (allowed)
+                Assert.Equal(PipeFrameType.EgressResponseEnd, (await peer.ReadFrameAsync()).Type);
+            else
+            {
+                using var error = JsonDocument.Parse(frame.Payload);
+                Assert.Equal("web-approval-required", error.RootElement.GetProperty("code").GetString());
+            }
+        }
+    }
+
+    [Fact]
     public async Task EgressPolicyDenialBeforeEndDrainsRequestBodyAndSessionCanContinue()
     {
         using var duplex = new TestDuplex();

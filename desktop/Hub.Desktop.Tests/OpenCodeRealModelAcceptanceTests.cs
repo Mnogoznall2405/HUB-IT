@@ -28,6 +28,13 @@ public sealed class OpenCodeRealModelAcceptanceTests
         }
 
         var backend = (Environment.GetEnvironmentVariable("HUB_OPENCODE_ACCEPTANCE_BACKEND") ?? "http://127.0.0.2:18041").TrimEnd('/');
+        var webResearch = string.Equals(Environment.GetEnvironmentVariable("HUB_OPENCODE_ACCEPTANCE_SCENARIO"), "web-research", StringComparison.Ordinal);
+        var approvedQuery = Environment.GetEnvironmentVariable("HUB_OPENCODE_APPROVED_PUBLIC_QUERY");
+        if (webResearch)
+        {
+            Assert.True(new Uri(backend).IsLoopback, "Paid research acceptance must use an isolated loopback Gateway.");
+            Assert.False(string.IsNullOrWhiteSpace(approvedQuery), "Set the exact public search query approved for this acceptance run.");
+        }
         var token = Environment.GetEnvironmentVariable("HUB_OPENCODE_ACCEPTANCE_TOKEN");
         var tokenFile = Environment.GetEnvironmentVariable("HUB_OPENCODE_ACCEPTANCE_TOKEN_FILE");
         if (string.IsNullOrWhiteSpace(token) && !string.IsNullOrWhiteSpace(tokenFile) && File.Exists(tokenFile))
@@ -42,12 +49,20 @@ public sealed class OpenCodeRealModelAcceptanceTests
 
         using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(30) };
         http.DefaultRequestHeaders.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", token);
-        var grantResponse = await http.PostAsync(
+        using var bindingResponse = await http.GetAsync(backend + "/api/v1/assistant/session-binding");
+        Assert.Equal(HttpStatusCode.OK, bindingResponse.StatusCode);
+        using var bindingDocument = JsonDocument.Parse(await bindingResponse.Content.ReadAsByteArrayAsync());
+        var bindingPayload = bindingDocument.RootElement;
+        var bindingEvidence = new OpenCodeUserBindingEvidence(
+            bindingPayload.GetProperty("hubUserId").GetInt64(),
+            bindingPayload.GetProperty("hubUsername").GetString()!,
+            bindingPayload.GetProperty("sessionGeneration").GetInt64());
+        using var grantResponse = await http.PostAsync(
             backend + "/api/v1/assistant/grant",
-            new StringContent("{\"binding_id\":\"u7:g4\"}", Encoding.UTF8, "application/json"));
-        var grantBody = await grantResponse.Content.ReadAsStringAsync();
-        Assert.True(grantResponse.StatusCode == HttpStatusCode.OK, "Grant issue failed: " + grantResponse.StatusCode + " " + grantBody);
-        using var grantDocument = JsonDocument.Parse(grantBody);
+            new StringContent(JsonSerializer.Serialize(new { binding_id = bindingPayload.GetProperty("bindingId").GetString() }),
+                Encoding.UTF8, "application/json"));
+        Assert.Equal(HttpStatusCode.OK, grantResponse.StatusCode);
+        using var grantDocument = JsonDocument.Parse(await grantResponse.Content.ReadAsByteArrayAsync());
         var grant = grantDocument.RootElement.GetProperty("grant").GetString()!;
         var expiresAt = grantDocument.RootElement.GetProperty("expires_at").GetString()!;
 
@@ -55,9 +70,18 @@ public sealed class OpenCodeRealModelAcceptanceTests
         var artifacts = artifactProvider.ResolveAndValidate();
         Assert.True(File.Exists(artifacts.PipeShimJs), "The pinned pipe shim was not resolved.");
 
+        var webProfile = webResearch
+            ? await OpenCodeAssistantProfileClient.GetWebProfileAsync(new Uri(backend), grant, CancellationToken.None)
+            : OpenCodeAssistantWebProfile.Disabled;
+        if (webResearch)
+        {
+            Assert.True(webProfile.Enabled && webProfile.WebsearchEnabled && webProfile.SearchConfigured,
+                "The server-side authenticated search profile is not configured.");
+        }
         var runtime = OpenCodeAssistantRuntimeFactory.Create(
             new Uri(backend),
-            new OpenCodeAssistantGrantEvidence(grant, expiresAt, "auto", ["auto"]));
+            new OpenCodeAssistantGrantEvidence(grant, expiresAt, "auto", ["auto"]),
+            webProfile);
         await using var host = new OpenCodeBrokerHost(
             artifactProvider,
             new DefaultOpenCodeBrokerSessionFactory(new OpenCodeBrokerRuntimeOptions
@@ -74,9 +98,10 @@ public sealed class OpenCodeRealModelAcceptanceTests
         try
         {
             Assert.True(
-                host.TryValidateBindingEvidence(new OpenCodeUserBindingEvidence(9142, "opencode-acceptance", 7), out var binding, out var evidenceError),
+                host.TryValidateBindingEvidence(bindingEvidence, out var binding, out var evidenceError),
                 "Binding evidence was rejected: " + evidenceError);
             using var bindTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+            Assert.True(await OpenCodeGrantBindingVerifier.VerifyAsync(new Uri(backend), binding!, grant, bindTimeout.Token));
             var bindResult = await host.BindAsync(binding!, bindTimeout.Token);
             Assert.True(bindResult.IsSuccess, $"Bind failed: {bindResult.ErrorCode} {bindResult.ErrorMessage}");
             var workingDirectory = bindResult.WorkingDirectory!;
@@ -106,7 +131,12 @@ public sealed class OpenCodeRealModelAcceptanceTests
             host.RegisterCreatedSession(BridgeInstanceId, sessionId);
 
             var overdueXlsxScenario = string.Equals(Environment.GetEnvironmentVariable("HUB_OPENCODE_ACCEPTANCE_SCENARIO"), "overdue-xlsx", StringComparison.Ordinal);
-            var prompts = overdueXlsxScenario
+            var prompts = webResearch ? new[]
+                {
+                    $"Call websearch exactly once with this exact public query (without quotes or rewriting): {approvedQuery}\n" +
+                    "Wait for approval. Then summarize the current technical documentation in two sentences and cite two links from the search results. Do not use other tools.",
+                }
+                : overdueXlsxScenario
                 ? new[]
                 {
                     "Найди мои просроченные задачи, сгруппируй их по проектам и создай Excel-отчёт. Сохрани его строго как output/overdue_tasks_report.xlsx. Обязательно используй корпоративный поиск задач, затем docs create_xlsx и validate_artifact. Не включай будущие или чужие задачи.",
@@ -129,6 +159,12 @@ public sealed class OpenCodeRealModelAcceptanceTests
                 Assert.Equal(200, (await promptStream.ResponseStart.WaitAsync(TimeSpan.FromSeconds(15))).Status);
                 _ = await ReadResponseBody(promptStream);
 
+                if (webResearch)
+                {
+                    await ApproveExactResearchQueryAsync(host, validationOptions, workingDirectory, sessionId, approvedQuery!);
+                    evidence.AppendLine("{\"event\":\"exact-approved-query-forwarded\"}");
+                }
+
                 await using var waitStream = StartValidatedRequest(host, validationOptions, workingDirectory, "POST", $"/api/experimental/session/{sessionId}/wait");
                 _ = await ReadResponseBody(waitStream);
                 Assert.Equal(204, (await waitStream.ResponseStart.WaitAsync(TimeSpan.FromSeconds(120))).Status);
@@ -139,6 +175,11 @@ public sealed class OpenCodeRealModelAcceptanceTests
                 lastMessagesJson = messagesJson;
                 var assistantText = ExtractLatestAssistantText(messagesJson, out var finish, out var messageId);
                 Assert.False(string.IsNullOrWhiteSpace(assistantText), "Empty assistant text for prompt: " + prompt + " messages=" + messagesJson[..Math.Min(2000, messagesJson.Length)]);
+                if (webResearch)
+                {
+                    Assert.Contains("https://", assistantText, StringComparison.Ordinal);
+                    Assert.True(HasSuccessfulSearch(messagesJson), "Stock websearch did not produce a successful result with sources.");
+                }
                 Assert.True(seenMessageIds.Add(messageId), "Duplicate assistant message id observed: " + messageId);
                 finishValues.Add(finish);
                 promptResults.Add(prompt + " => " + assistantText.Trim()[..Math.Min(80, assistantText.Trim().Length)]);
@@ -171,6 +212,49 @@ public sealed class OpenCodeRealModelAcceptanceTests
         {
             await File.WriteAllTextAsync(Path.Combine(evidenceDir, "acceptance-evidence.jsonl"), evidence.ToString());
         }
+    }
+
+    private static async Task ApproveExactResearchQueryAsync(
+        IOpenCodeBrokerHost host, OpenCodeApiPolicyOptions validation, string directory, string sessionId, string query)
+    {
+        var path = $"/api/session/{sessionId}/permission";
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(100));
+        while (!timeout.IsCancellationRequested)
+        {
+            await using var list = StartValidatedRequest(host, validation, directory, "GET", path);
+            Assert.Equal(200, (await list.ResponseStart.WaitAsync(timeout.Token)).Status);
+            using var result = JsonDocument.Parse(await ReadResponseBody(list));
+            var pending = result.RootElement.GetProperty("data").EnumerateArray()
+                .Select(OpenCodeWebPermission.Read).FirstOrDefault(item => item is not null);
+            if (pending is not null)
+            {
+                Assert.True(pending.SessionId == sessionId && pending.Action == "websearch" && pending.Target == query,
+                    "DeepSeek did not request the exact approved public query; no egress approved.");
+                IReadOnlyList<KeyValuePair<string, string>> headers = [new("content-type", "application/json")];
+                Assert.True(OpenCodeApiPolicy.TryValidateTrustedWebReply(
+                    new("POST", $"{path}/{pending.RequestId}/reply", headers, """{"decision":"once"}"""u8.ToArray()),
+                    directory, out var reply, out _));
+                Assert.True(host.TryStartApiRequest(BridgeInstanceId, reply! with { DisplayedWebPermission = pending },
+                    timeout.Token, out var stream, out _, out _));
+                await using var approved = stream!;
+                Assert.Equal(204, (await approved.ResponseStart.WaitAsync(timeout.Token)).Status);
+                return;
+            }
+            await Task.Delay(300, timeout.Token);
+        }
+        throw new TimeoutException("DeepSeek did not request stock websearch.");
+    }
+
+    private static bool HasSuccessfulSearch(string messagesJson)
+    {
+        using var document = JsonDocument.Parse(messagesJson);
+        return document.RootElement.GetProperty("data").EnumerateArray()
+            .Where(message => message.TryGetProperty("content", out var parts) && parts.ValueKind == JsonValueKind.Array)
+            .SelectMany(message => message.GetProperty("content").EnumerateArray())
+            .Any(part => part.TryGetProperty("name", out var name) && name.GetString() == "websearch"
+                && part.TryGetProperty("state", out var state)
+                && state.TryGetProperty("status", out var status) && status.GetString() == "completed"
+                && state.GetRawText().Contains("https://", StringComparison.Ordinal));
     }
 
     private static string ExtractLatestAssistantText(string messagesJson, out string finish, out string messageId)

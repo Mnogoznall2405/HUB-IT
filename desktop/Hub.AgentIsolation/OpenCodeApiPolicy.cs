@@ -29,7 +29,10 @@ public enum OpenCodeValidatedEndpointKind
 public sealed record OpenCodeValidatedApiRequest(
     OpenCodeApiRequestMetadata Request,
     OpenCodeValidatedEndpointKind Kind,
-    string? SessionId);
+    string? SessionId)
+{
+    internal OpenCodeWebPermission? DisplayedWebPermission { get; init; }
+}
 
 public sealed record OpenCodeApiPolicyRejection(string Code, string Message);
 
@@ -109,6 +112,26 @@ public static class OpenCodeApiPolicy
         string isolatedWorkingDirectory,
         OpenCodeApiPolicyOptions options,
         out OpenCodeValidatedApiRequest? validated,
+        out OpenCodeApiPolicyRejection? rejection) =>
+        TryValidateCore(method, path, headers, body, isolatedWorkingDirectory, options, false, out validated, out rejection);
+
+    internal static bool TryValidateTrustedWebReply(
+        OpenCodeApiRequestMetadata request,
+        string isolatedWorkingDirectory,
+        out OpenCodeValidatedApiRequest? validated,
+        out OpenCodeApiPolicyRejection? rejection) =>
+        TryValidateCore(request.Method, request.Path, request.Headers, request.Body, isolatedWorkingDirectory, new(),
+            true, out validated, out rejection);
+
+    private static bool TryValidateCore(
+        string method,
+        string path,
+        IReadOnlyList<KeyValuePair<string, string>> headers,
+        byte[]? body,
+        string isolatedWorkingDirectory,
+        OpenCodeApiPolicyOptions options,
+        bool trustedWebReply,
+        out OpenCodeValidatedApiRequest? validated,
         out OpenCodeApiPolicyRejection? rejection)
     {
         validated = null;
@@ -124,7 +147,20 @@ public static class OpenCodeApiPolicy
         var kind = OpenCodeValidatedEndpointKind.Other;
         string? sessionId = null;
         byte[]? normalizedBody = body;
-        if (TryMatchOwnedSessionAction(pathOnly, "/api/session/", out sessionId, out var documentAction)
+        if (trustedWebReply || TryMatchPermissionRequest(pathOnly, out _, out _, out _))
+        {
+            if (!TryMatchPermissionRequest(pathOnly, out sessionId, out _, out var reply)
+                || queryParameters.Count != 0 || trustedWebReply != reply
+                || (reply ? upperMethod != "POST" || !TryReadPermissionDecision(body, out _)
+                          : upperMethod != "GET" || body is { Length: > 0 }))
+            {
+                rejection = new OpenCodeApiPolicyRejection("permission-request-denied", "Invalid permission read or untrusted reply.");
+                return false;
+            }
+
+            kind = OpenCodeValidatedEndpointKind.SessionBound;
+        }
+        else if (TryMatchOwnedSessionAction(pathOnly, "/api/session/", out sessionId, out var documentAction)
             && documentAction == "hub-document")
         {
             if (upperMethod != "POST" || queryParameters.Count != 0 || !OpenCodeDocumentAction.TryParse(body, out _))
@@ -226,7 +262,7 @@ public static class OpenCodeApiPolicy
             kind = OpenCodeValidatedEndpointKind.SessionBound;
         }
 
-        if (!IsEndpointAllowed(upperMethod, pathOnly, queryParameters))
+        if (!trustedWebReply && !IsEndpointAllowed(upperMethod, pathOnly, queryParameters))
         {
             rejection = new OpenCodeApiPolicyRejection("endpoint-denied", "The endpoint is outside the brokered OpenCode API allowlist.");
             return false;
@@ -1109,7 +1145,54 @@ public static class OpenCodeApiPolicy
             && method == "POST"
             && query.Count == 0
             || query.Count == 0 && TryMatchQuestionAction(path, out _, out var reply)
-                && method == (reply ? "POST" : "DELETE");
+                && method == (reply ? "POST" : "DELETE")
+            || method == "GET" && query.Count == 0
+                && TryMatchPermissionRequest(path, out _, out _, out var permissionReply) && !permissionReply;
+    }
+
+    internal static bool IsPermissionRequestId(string? value) =>
+        value is { Length: 30 } && value.StartsWith("per_", StringComparison.Ordinal)
+        && value.Skip(4).All(char.IsAsciiLetterOrDigit);
+
+    internal static bool IsPermissionListPath(string path, out string? sessionId) =>
+        TryMatchOwnedSessionAction(path, "/api/session/", out sessionId, out var action) && action == "permission";
+
+    internal static bool TryMatchPermissionRequest(string path, out string? sessionId, out string? requestId, out bool reply)
+    {
+        sessionId = null;
+        requestId = null;
+        reply = false;
+        if (!path.StartsWith("/api/session/", StringComparison.Ordinal))
+            return false;
+
+        var parts = path.Split('/');
+        if (parts.Length is not (6 or 7) || !IsValidSessionId(parts[3]) || parts[4] != "permission"
+            || !IsPermissionRequestId(parts[5]) || parts.Length == 7 && parts[6] != "reply")
+            return false;
+
+        sessionId = parts[3];
+        requestId = parts[5];
+        reply = parts.Length == 7;
+        return true;
+    }
+
+    internal static bool TryReadPermissionDecision(byte[]? body, out string? decision)
+    {
+        decision = null;
+        if (body is not { Length: > 0 and <= 64 })
+            return false;
+        try
+        {
+            using var json = JsonDocument.Parse(body, new JsonDocumentOptions { MaxDepth = 2 });
+            var root = json.RootElement;
+            return root.ValueKind == JsonValueKind.Object && root.EnumerateObject().Count() == 1
+                && root.TryGetProperty("decision", out var value) && value.ValueKind == JsonValueKind.String
+                && (decision = value.GetString()) is "once" or "reject";
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
     }
 
     private static bool TryMatchQuestionAction(string path, out string? sessionId, out bool reply)
@@ -1178,8 +1261,7 @@ public static class OpenCodeApiPolicy
             }
         }
 
-        // Permission reads are a reviewed read-only session surface, but every write verb that could
-        // grant, reply to, or mutate permissions stays explicitly denied as a family.
+        // The generic GUI relay never writes permissions. Web replies use the separate trusted path.
         if (method != "GET"
             && path.Split('/', StringSplitOptions.RemoveEmptyEntries).Contains("permission", StringComparer.Ordinal))
         {
