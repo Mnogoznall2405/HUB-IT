@@ -573,12 +573,12 @@ def test_tools_call_tasks_search_supports_offset_pagination(mcp_runtime) -> None
     first = _call(
         mcp_runtime,
         grant,
-        _jsonrpc("tools/call", {"name": "hub_office_tasks_search", "arguments": {"limit": 1, "sort_by": "due_at", "sort_dir": "asc"}}),
+        _jsonrpc("tools/call", {"name": "hub_office_tasks_search", "arguments": {"limit": 1, "sort_by": "due_at", "sort_dir": "asc"}}, msg_id="tasks-page-0"),
     )
     second = _call(
         mcp_runtime,
         grant,
-        _jsonrpc("tools/call", {"name": "hub_office_tasks_search", "arguments": {"limit": 1, "offset": 1, "sort_by": "due_at", "sort_dir": "asc"}}),
+        _jsonrpc("tools/call", {"name": "hub_office_tasks_search", "arguments": {"limit": 1, "offset": 1, "sort_by": "due_at", "sort_dir": "asc"}}, msg_id="tasks-page-1"),
     )
     first_payload = _tool_payload(first.json()["result"])
     second_payload = _tool_payload(second.json()["result"])
@@ -739,7 +739,7 @@ def test_expanded_read_groups_execute_through_mcp_boundary(mcp_runtime, monkeypa
         ("hub_voice_meetings_search", {"query": "MCP smoke", "limit": 5}, lambda data: data["items"][0].get("base_filename") == "meeting-a"),
     ]
     for wire_name, arguments, check in calls:
-        response = _call(mcp_runtime, grant, _jsonrpc("tools/call", {"name": wire_name, "arguments": arguments}))
+        response = _call(mcp_runtime, grant, _jsonrpc("tools/call", {"name": wire_name, "arguments": arguments}, msg_id=f"expanded-{wire_name}"))
         assert response.status_code == 200, wire_name
         result = response.json()["result"]
         assert result.get("isError") is not True, wire_name
@@ -865,10 +865,11 @@ def test_mcp_per_user_rate_limit_rejects_excess_calls(mcp_runtime, monkeypatch, 
 
     monkeypatch.setattr(assistant_mcp, "_audit_mcp_call", recording_audit)
     grant = _grant(mcp_runtime)
-    message = _jsonrpc("tools/call", {"name": "hub_office_tasks_search", "arguments": {"limit": 1}})
+    first_message = _jsonrpc("tools/call", {"name": "hub_office_tasks_search", "arguments": {"limit": 1}}, msg_id="rate-first")
+    second_message = _jsonrpc("tools/call", {"name": "hub_office_tasks_search", "arguments": {"limit": 1}}, msg_id="rate-second")
 
-    first = _call(mcp_runtime, grant, message)
-    second = _call(mcp_runtime, grant, message)
+    first = _call(mcp_runtime, grant, first_message)
+    second = _call(mcp_runtime, grant, second_message)
 
     assert first.status_code == 200
     assert second.status_code == 429
@@ -935,6 +936,7 @@ def test_inventory_database_id_is_server_checked_not_trusted(mcp_runtime, monkey
         _jsonrpc(
             "tools/call",
             {"name": "hub_itinvent_equipment_search", "arguments": {"query": "SN123", "database_id": "MSK-ITINVENT"}},
+            msg_id="inventory-foreign-db",
         ),
     )
     assert foreign.status_code == 200
@@ -948,6 +950,7 @@ def test_inventory_database_id_is_server_checked_not_trusted(mcp_runtime, monkey
         _jsonrpc(
             "tools/call",
             {"name": "hub_itinvent_equipment_search", "arguments": {"query": "SN123", "database_id": "ITINVENT"}},
+            msg_id="inventory-own-db",
         ),
     )
     assert own.status_code == 200
@@ -975,6 +978,7 @@ def test_act_classified_tool_is_not_executed_and_returns_t08_error(mcp_runtime) 
                 "name": "hub_office_action_task_create_draft",
                 "arguments": {"title": "must not be created", "description": "x"},
             },
+            msg_id="act-create-draft",
         ),
     )
 
@@ -989,7 +993,7 @@ def test_act_classified_tool_is_not_executed_and_returns_t08_error(mcp_runtime) 
     search = _call(
         mcp_runtime,
         grant,
-        _jsonrpc("tools/call", {"name": "hub_office_tasks_search", "arguments": {"q": "must not be created"}}),
+        _jsonrpc("tools/call", {"name": "hub_office_tasks_search", "arguments": {"q": "must not be created"}}, msg_id="act-proof-search"),
     )
     payload = _tool_payload(search.json()["result"])
     titles = [item.get("title") for item in payload["data"]["items"]]
@@ -1264,7 +1268,7 @@ def test_direct_calls_to_excluded_active_broad_and_non_read_tools_never_execute(
         "hub_ai_request_tool_group",
     )
     for wire_name in wire_names:
-        response = _call(mcp_runtime, grant, _jsonrpc("tools/call", {"name": wire_name, "arguments": {}}))
+        response = _call(mcp_runtime, grant, _jsonrpc("tools/call", {"name": wire_name, "arguments": {}}, msg_id=f"excluded-{wire_name}"))
         assert response.status_code == 200, wire_name
         body = response.json()
         assert body["error"]["code"] == -32602, wire_name
@@ -1407,7 +1411,7 @@ def test_same_grant_is_one_logical_client_for_concurrent_request_id(mcp_runtime,
     assert "result" in first_holder["response"].json()
 
 
-def test_jsonrpc_id_may_be_reused_after_completion_and_late_cancel_is_ignored(mcp_runtime) -> None:
+def test_jsonrpc_id_reuse_after_completion_is_rejected_and_late_cancel_cannot_retarget(mcp_runtime) -> None:
     grant = _grant(mcp_runtime)
     message = _jsonrpc(
         "tools/call",
@@ -1424,7 +1428,9 @@ def test_jsonrpc_id_may_be_reused_after_completion_and_late_cancel_is_ignored(mc
 
     assert first.status_code == 200 and "result" in first.json()
     assert cancel.status_code == 202
-    assert second.status_code == 200 and "result" in second.json()
+    assert second.status_code == 200
+    assert "result" not in second.json()
+    assert "already used recently" in second.json()["error"]["message"]
 
 
 def test_mcp_cancel_notification_cancels_queued_call_end_to_end(mcp_runtime, monkeypatch) -> None:
@@ -1725,7 +1731,7 @@ async def test_cross_worker_cancellation_frees_owning_queued_future(mcp_runtime)
         with assistant_mcp._MCP_CANCEL_LOCK:
             assistant_mcp._MCP_CANCEL_ACTIVE.pop(key, None)
         await assistant_mcp._delete_shared_cancellation(str(getattr(event, "_shared_key", "") or ""))
-        await assistant_mcp._delete_invocation_lease(key, event)
+        await assistant_mcp._finalize_invocation_lease(key, event)
 
 
 def test_remote_worker_cancellation_uses_shared_invocation_lease(mcp_runtime) -> None:
@@ -1760,8 +1766,14 @@ def test_shared_cancellation_marker_is_scoped_to_execution_incarnation(mcp_runti
         assistant_mcp._unregister_mcp_cancel_scope(key)
 
         # A late replicated marker for the completed incarnation must not poison
-        # a later invocation that happens to reuse the same client-local id.
+        # a later generation after the lease legitimately expires/is reclaimed.
+        # Immediate reuse is forbidden by the completed tombstone; deleting the
+        # row here simulates that expiry boundary rather than normal reuse.
         asyncio.run(assistant_mcp._write_shared_cancellation(first_incarnation))
+        auth_runtime_store_service.delete(
+            assistant_mcp.MCP_INVOCATION_NAMESPACE,
+            assistant_mcp._mcp_cancel_shared_key(key),
+        )
         _key, second_event = assistant_mcp._register_mcp_cancel_scope(claims, "shared-cancel")
         try:
             assert second_event._shared_key != first_incarnation
@@ -2330,15 +2342,15 @@ async def test_tool_context_build_does_not_block_event_loop(monkeypatch) -> None
 
 def test_mcp_invocation_lease_cleanup_is_exactly_once(mcp_runtime, monkeypatch) -> None:
     """Normal completion must not duplicate invocation compare-and-delete cleanup."""
-    original_delete = auth_runtime_store_service.compare_and_delete_text
-    invocation_deletes = []
+    original_finalize = auth_runtime_store_service.compare_and_update_text
+    invocation_finalizes = []
 
-    def wrapped_delete(namespace, key, expected, *args, **kwargs):
+    def wrapped_finalize(namespace, key, expected, new_value, ttl, *args, **kwargs):
         if namespace == assistant_mcp.MCP_INVOCATION_NAMESPACE:
-            invocation_deletes.append(key)
-        return original_delete(namespace, key, expected, *args, **kwargs)
+            invocation_finalizes.append(key)
+        return original_finalize(namespace, key, expected, new_value, ttl, *args, **kwargs)
 
-    monkeypatch.setattr(auth_runtime_store_service, "compare_and_delete_text", wrapped_delete)
+    monkeypatch.setattr(auth_runtime_store_service, "compare_and_update_text", wrapped_finalize)
     grant = _grant(mcp_runtime)
     response = _call(
         mcp_runtime,
@@ -2347,9 +2359,54 @@ def test_mcp_invocation_lease_cleanup_is_exactly_once(mcp_runtime, monkeypatch) 
     )
     assert response.status_code == 200
     deadline = time.time() + 3.0
-    while not invocation_deletes and time.time() < deadline:
+    while not invocation_finalizes and time.time() < deadline:
         time.sleep(0.02)
-    assert len(invocation_deletes) == 1
+    assert len(invocation_finalizes) == 1
+
+
+async def test_failed_invocation_lease_delete_is_retried_with_owner_fence(monkeypatch) -> None:
+    """Transient cleanup failure must not block request-id reuse until lease TTL."""
+    cancel_key = (424244, "lease-retry-grant", "lease-retry-id")
+    lease_key = assistant_mcp._mcp_cancel_shared_key(cancel_key)
+    invocation_id = "lease-retry-generation"
+    event = assistant_mcp._SharedCancellationEvent(invocation_id)
+    auth_runtime_store_service.set_text(
+        assistant_mcp.MCP_INVOCATION_NAMESPACE,
+        lease_key,
+        invocation_id,
+        assistant_mcp.MCP_INVOCATION_LEASE_TTL_SEC,
+    )
+    original_finalize = auth_runtime_store_service.compare_and_update_text
+    failures = []
+
+    def flaky_finalize(namespace, key, expected, new_value, ttl, *args, **kwargs):
+        if namespace == assistant_mcp.MCP_INVOCATION_NAMESPACE and key == lease_key and not failures:
+            failures.append(key)
+            raise RuntimeError("transient store failure")
+        return original_finalize(namespace, key, expected, new_value, ttl, *args, **kwargs)
+
+    monkeypatch.setattr(auth_runtime_store_service, "compare_and_update_text", flaky_finalize)
+    try:
+        await assistant_mcp._cleanup_mcp_invocation_scope(cancel_key, event, delete_cancel_marker=False)
+        assert failures == [lease_key]
+        assert auth_runtime_store_service.get_text(assistant_mcp.MCP_INVOCATION_NAMESPACE, lease_key) == invocation_id
+        with assistant_mcp._MCP_INVOCATION_FINALIZE_PENDING_LOCK:
+            assert assistant_mcp._MCP_INVOCATION_FINALIZE_PENDING.get(lease_key) == invocation_id
+
+        assistant_mcp._retry_invocation_lease_finalizes()
+        assert auth_runtime_store_service.get_text(assistant_mcp.MCP_INVOCATION_NAMESPACE, lease_key) == assistant_mcp._completed_invocation_value(invocation_id)
+        assert not auth_runtime_store_service.acquire_text_if_vacant(
+            assistant_mcp.MCP_INVOCATION_NAMESPACE,
+            lease_key,
+            "next-generation",
+            60,
+        )
+        with assistant_mcp._MCP_INVOCATION_FINALIZE_PENDING_LOCK:
+            assert lease_key not in assistant_mcp._MCP_INVOCATION_FINALIZE_PENDING
+    finally:
+        auth_runtime_store_service.delete(assistant_mcp.MCP_INVOCATION_NAMESPACE, lease_key)
+        with assistant_mcp._MCP_INVOCATION_FINALIZE_PENDING_LOCK:
+            assistant_mcp._MCP_INVOCATION_FINALIZE_PENDING.pop(lease_key, None)
 
 
 def test_async_tool_audit_preserves_meta_error_code(mcp_runtime, monkeypatch) -> None:

@@ -350,8 +350,9 @@ class _PyodbcConnectionPool:
                 self._created = max(0, self._created - 1)
             raise
 
-    def acquire(self, *, ping_timeout: Optional[float] = None) -> pyodbc.Connection:
-        deadline = time.monotonic() + 30.0
+    def acquire(self, *, ping_timeout: Optional[float] = None, wait_timeout: Optional[float] = None) -> pyodbc.Connection:
+        wait_budget = 30.0 if wait_timeout is None else max(0.0, min(30.0, float(wait_timeout)))
+        deadline = time.monotonic() + wait_budget
         while True:
             # Drain all immediately available idle entries, not just the first.
             # A broken head-of-queue connection must not hide healthy entries or
@@ -496,14 +497,17 @@ class DatabaseConnectionManager:
         conn = None
         broken = False
         prev_timeout: Optional[float] = None
-        timeout_override = getattr(self, "_query_timeout", None)
-        if timeout_override is None:
-            timeout_override = ai_sql_query_timeout.get()
+        configured_timeout = getattr(self, "_query_timeout", None)
+        if configured_timeout is None:
+            configured_timeout = ai_sql_query_timeout.get()
+        timeout_override = configured_timeout
         sql_deadline = ai_sql_query_deadline.get()
+        checkout_wait_timeout = None
         if sql_deadline is not None:
             remaining = float(sql_deadline) - time.monotonic()
             if remaining <= 0:
                 raise TimeoutError("AI SQL execution deadline exceeded before connection checkout")
+            checkout_wait_timeout = remaining
             deadline_timeout = max(1, int(remaining + 0.999))
             timeout_override = deadline_timeout if timeout_override is None else min(float(timeout_override), deadline_timeout)
         cancellation_registration = None
@@ -511,7 +515,16 @@ class DatabaseConnectionManager:
         try:
             # P0 (cycle 3): the AI-scoped timeout covers the idle SELECT 1
             # ping inside acquire — it must not run unbounded either.
-            conn = self._pool.acquire(ping_timeout=timeout_override)
+            conn = self._pool.acquire(ping_timeout=timeout_override, wait_timeout=checkout_wait_timeout)
+            if sql_deadline is not None:
+                # Pool queue time consumes the same absolute budget as SQL execution.
+                # Recompute after checkout; otherwise a 4.5s queue wait can still
+                # receive a fresh 5s driver timeout and overrun the server deadline.
+                remaining = float(sql_deadline) - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError("AI SQL execution deadline exceeded after connection checkout")
+                deadline_timeout = max(1, int(remaining + 0.999))
+                timeout_override = deadline_timeout if configured_timeout is None else min(float(configured_timeout), deadline_timeout)
             if timeout_override is not None:
                 # A1/P0-2 fail-closed: when a timeout was requested we must be
                 # sure the driver actually accepted it — abort before any SQL

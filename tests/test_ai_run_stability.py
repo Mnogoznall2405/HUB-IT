@@ -70,9 +70,11 @@ class _StubPool:
         self.released: list[_FakePooledConn] = []
         self.discarded: list[_FakePooledConn] = []
         self.ping_timeout = None
+        self.wait_timeout = None
 
-    def acquire(self, *, ping_timeout=None) -> _FakePooledConn:
+    def acquire(self, *, ping_timeout=None, wait_timeout=None) -> _FakePooledConn:
         self.ping_timeout = ping_timeout
+        self.wait_timeout = wait_timeout
         return self.conn
 
     def release(self, conn) -> None:
@@ -146,6 +148,60 @@ def test_absolute_sql_deadline_shrinks_each_later_checkout(monkeypatch):
     finally:
         ai_sql_query_deadline.reset(deadline_context)
         ai_sql_query_timeout.reset(timeout_context)
+
+
+def test_pool_wait_consumes_absolute_sql_deadline(monkeypatch):
+    """Queue time before checkout must shrink, not reset, the driver timeout."""
+    from backend.database.connection import ai_sql_query_deadline, ai_sql_query_timeout
+
+    conn = _FakePooledConn()
+    pool = _StubPool(conn)
+    mgr = _manager_with_pool(pool)
+    now = [1000.0]
+    monkeypatch.setattr(time, "monotonic", lambda: now[0])
+
+    original_acquire = pool.acquire
+
+    def delayed_acquire(*, ping_timeout=None, wait_timeout=None):
+        pool.wait_timeout = wait_timeout
+        now[0] += 8.7
+        return original_acquire(ping_timeout=ping_timeout, wait_timeout=wait_timeout)
+
+    pool.acquire = delayed_acquire
+    timeout_context = ai_sql_query_timeout.set(30)
+    deadline_context = ai_sql_query_deadline.set(1010.0)
+    try:
+        with mgr.get_connection() as c:
+            assert c.timeout == 2  # 1.3s remaining is ceil-rounded to 2s
+        assert pool.wait_timeout == 10.0
+    finally:
+        ai_sql_query_deadline.reset(deadline_context)
+        ai_sql_query_timeout.reset(timeout_context)
+
+
+def test_sql_deadline_expired_during_pool_checkout_prevents_execution(monkeypatch):
+    from backend.database.connection import ai_sql_query_deadline
+
+    conn = _FakePooledConn()
+    pool = _StubPool(conn)
+    mgr = _manager_with_pool(pool)
+    now = [1000.0]
+    monkeypatch.setattr(time, "monotonic", lambda: now[0])
+    original_acquire = pool.acquire
+
+    def expired_acquire(*, ping_timeout=None, wait_timeout=None):
+        now[0] += 10.1
+        return original_acquire(ping_timeout=ping_timeout, wait_timeout=wait_timeout)
+
+    pool.acquire = expired_acquire
+    deadline_context = ai_sql_query_deadline.set(1010.0)
+    try:
+        with pytest.raises(TimeoutError, match="after connection checkout"):
+            with mgr.get_connection():
+                pass
+    finally:
+        ai_sql_query_deadline.reset(deadline_context)
+    assert conn.commits == 0
 
 
 def test_sql_cancellation_event_cancels_active_cursor_and_discards_connection():
@@ -462,7 +518,7 @@ def test_next_request_gets_healthy_connection_after_discard():
             self.released = []
             self.discarded = []
 
-        def acquire(self, *, ping_timeout=None):
+        def acquire(self, *, ping_timeout=None, wait_timeout=None):
             return self.conns.pop(0)
 
     class _NoTimeout(_FakePooledConn):

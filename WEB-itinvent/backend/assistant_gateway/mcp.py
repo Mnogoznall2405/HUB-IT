@@ -787,6 +787,56 @@ def _mcp_cancel_shared_key(key: tuple[int, str, str]) -> str:
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 
+_MCP_INVOCATION_FINALIZE_PENDING: dict[str, str] = {}
+_MCP_INVOCATION_FINALIZE_PENDING_LOCK = threading.Lock()
+
+
+def _queue_invocation_lease_finalize_retry(lease_key: str, invocation_id: str) -> None:
+    """Queue bounded owner-fenced retry after a transient lease-finalize failure."""
+    with _MCP_INVOCATION_FINALIZE_PENDING_LOCK:
+        if len(_MCP_INVOCATION_FINALIZE_PENDING) >= MCP_CANCEL_TRACKING_MAX_ENTRIES:
+            logger.error("assistant_mcp_invocation_lease_finalize_retry_overflow")
+            return
+        _MCP_INVOCATION_FINALIZE_PENDING[str(lease_key)] = str(invocation_id)
+
+
+def _retry_invocation_lease_finalizes() -> None:
+    """Finalize invocation leases whose first exactly-once cleanup hit a store error.
+
+    compare-and-update is owner-fenced: a false result means the row is already
+    finalized/expired or belongs to a newer generation, so the old retry has no further use.
+    Exceptions stay pending for the next heartbeat instead of blocking workers.
+    """
+    with _MCP_INVOCATION_FINALIZE_PENDING_LOCK:
+        pending = list(_MCP_INVOCATION_FINALIZE_PENDING.items())
+    for lease_key, invocation_id in pending:
+        try:
+            auth_runtime_store_service.compare_and_update_text(
+                MCP_INVOCATION_NAMESPACE,
+                lease_key,
+                invocation_id,
+                _completed_invocation_value(invocation_id),
+                int(MCP_CANCEL_TOMBSTONE_TTL_SEC),
+            )
+        except Exception:
+            logger.warning("assistant_mcp_invocation_lease_finalize_retry_failed", exc_info=True)
+            continue
+        with _MCP_INVOCATION_FINALIZE_PENDING_LOCK:
+            if _MCP_INVOCATION_FINALIZE_PENDING.get(lease_key) == invocation_id:
+                _MCP_INVOCATION_FINALIZE_PENDING.pop(lease_key, None)
+
+
+MCP_INVOCATION_COMPLETED_PREFIX = "completed:"
+
+
+def _completed_invocation_value(invocation_id: str) -> str:
+    return MCP_INVOCATION_COMPLETED_PREFIX + str(invocation_id)
+
+
+def _is_completed_invocation_value(value: str | None) -> bool:
+    return str(value or "").startswith(MCP_INVOCATION_COMPLETED_PREFIX)
+
+
 def _read_shared_cancellation(shared_key: str) -> bool:
     try:
         return bool(auth_runtime_store_service.get_text(MCP_CANCEL_SHARED_NAMESPACE, shared_key))
@@ -815,7 +865,7 @@ async def _delete_shared_cancellation(shared_key: str) -> None:
         logger.warning("assistant_mcp_cancel_delete_failed", exc_info=True)
 
 
-async def _delete_invocation_lease(cancel_key: tuple[int, str, str], event: threading.Event) -> None:
+async def _finalize_invocation_lease(cancel_key: tuple[int, str, str], event: threading.Event) -> None:
     invocation_id = str(getattr(event, "_shared_key", "") or "")
     if not invocation_id:
         return
@@ -823,17 +873,28 @@ async def _delete_invocation_lease(cancel_key: tuple[int, str, str], event: thre
     release_claim = getattr(event, "release_lease_cleanup_claim", None)
     if callable(claim) and not claim():
         return
-    try:
-        await run_in_threadpool(
-            auth_runtime_store_service.compare_and_delete_text,
+    lease_key = _mcp_cancel_shared_key(cancel_key)
+    delete_task = asyncio.create_task(
+        run_in_threadpool(
+            auth_runtime_store_service.compare_and_update_text,
             MCP_INVOCATION_NAMESPACE,
-            _mcp_cancel_shared_key(cancel_key),
+            lease_key,
             invocation_id,
+            _completed_invocation_value(invocation_id),
+            int(MCP_CANCEL_TOMBSTONE_TTL_SEC),
         )
+    )
+    try:
+        await asyncio.shield(delete_task)
+    except asyncio.CancelledError:
+        _queue_invocation_lease_finalize_retry(lease_key, invocation_id)
+        logger.warning("assistant_mcp_invocation_lease_finalize_interrupted")
+        raise
     except Exception:
+        _queue_invocation_lease_finalize_retry(lease_key, invocation_id)
         if callable(release_claim):
             release_claim()
-        logger.warning("assistant_mcp_invocation_lease_delete_failed", exc_info=True)
+        logger.warning("assistant_mcp_invocation_lease_finalize_failed", exc_info=True)
 
 
 async def _cleanup_mcp_invocation_scope(
@@ -845,7 +906,7 @@ async def _cleanup_mcp_invocation_scope(
     # The active lease is the reusable-id boundary; delete it first. A stale
     # exact cancellation marker is harmless because the next invocation has a
     # different generation.
-    await _delete_invocation_lease(cancel_key, event)
+    await _finalize_invocation_lease(cancel_key, event)
     if delete_cancel_marker:
         await _delete_shared_cancellation(str(getattr(event, "_shared_key", "") or ""))
 
@@ -860,7 +921,10 @@ async def _read_active_invocation(cancel_key: tuple[int, str, str]) -> str | Non
     except Exception:
         logger.warning("assistant_mcp_invocation_lease_read_failed", exc_info=True)
         return None
-    return str(value or "") or None
+    text = str(value or "")
+    if not text or _is_completed_invocation_value(text):
+        return None
+    return text
 
 
 def _schedule_shared_cancellation_task(coro) -> None:
@@ -986,6 +1050,15 @@ def _register_mcp_cancel_scope(claims, request_id: Any, owner_loop=None) -> tupl
         logger.warning("assistant_mcp_invocation_lease_unavailable user_id=%s", int(claims.user_id), exc_info=True)
         raise _JsonRpcFailure(_JSONRPC_INTERNAL_ERROR, "MCP execution registry unavailable") from exc
     if not acquired:
+        try:
+            existing_value = auth_runtime_store_service.get_text(MCP_INVOCATION_NAMESPACE, lease_key)
+        except Exception:
+            existing_value = None
+        if _is_completed_invocation_value(existing_value):
+            raise _JsonRpcFailure(
+                _JSONRPC_INVALID_REQUEST,
+                "JSON-RPC request id was already used recently; use a new request id",
+            )
         raise _JsonRpcFailure(_JSONRPC_INVALID_REQUEST, "Duplicate concurrent JSON-RPC request id")
 
     event = _SharedCancellationEvent(invocation_id)
@@ -1056,6 +1129,7 @@ def _invocation_lease_heartbeat_loop() -> None:
             _refresh_invocation_leases()
             _refresh_user_slot_leases()
             _retry_user_slot_deletes()
+            _retry_invocation_lease_finalizes()
         except Exception:
             logger.warning("assistant_mcp_invocation_heartbeat_iteration_failed", exc_info=True)
 
