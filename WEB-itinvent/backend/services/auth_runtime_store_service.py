@@ -709,8 +709,11 @@ class AuthRuntimeStoreService:
         normalized = str(jti or "").strip()
         if not normalized:
             return
-        self._jti_not_revoked.forget(normalized)
+        # Write the tombstone before invalidating the local allow cache. In the
+        # reverse order a concurrent miss can observe the pre-revocation state
+        # in the gap and then re-cache "allowed" after forget() has run.
         self.set_text("revoked_jti", normalized, "1", ttl_seconds=max(1, int(ttl_seconds or 1)))
+        self._jti_not_revoked.forget(normalized)
 
     def is_jti_revoked(self, jti: str | None) -> bool:
         normalized = str(jti or "").strip()
@@ -719,11 +722,12 @@ class AuthRuntimeStoreService:
         # Hot path of every authenticated request: only "not revoked" is remembered, briefly.
         if self._jti_not_revoked.is_allowed(normalized):
             return False
+        generation = self._jti_not_revoked.generation
         revoked = self._jti_flight.do(
-            (normalized, self._jti_not_revoked.generation),
+            (normalized, generation),
             lambda: self.get_text("revoked_jti", normalized) is not None,
         )
-        if not revoked:
+        if not revoked and generation == self._jti_not_revoked.generation:
             self._jti_not_revoked.remember(normalized)
         return revoked
 
