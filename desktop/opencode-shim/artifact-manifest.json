@@ -86,8 +86,8 @@
     },
     {
       "path": "agent-tools/Hub.AgentTools.exe",
-      "sha256": "977344847CB42F960F0303285523F9B7BC3836876997B1991372D0217B6EDBFD",
-      "sizeBytes": 46245712
+      "sha256": "2A8184FAA43CE9F360C96AEADC075525CAE4801180C549FE543825343D7CA76F",
+      "sizeBytes": 46248394
     },
     {
       "path": "agent-tools/rg.exe",
@@ -121,8 +121,8 @@
     },
     {
       "path": "skills/hub-office-documents.md",
-      "sha256": "7838AB590D93D87C239BC305156742D70F40748C8234206DF1C11B712023201B",
-      "sizeBytes": 1171
+      "sha256": "FF8D9E86B0217B57B0F194B0EC00F9F362AF5F6A6E3FAECD2B79070465C9148E",
+      "sizeBytes": 2181
     },
     {
       "path": "skills/hub-pdf-processing.md",

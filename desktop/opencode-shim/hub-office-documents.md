@@ -13,3 +13,19 @@ Use this workflow for office-document creation or editing:
 4. For a new formatted DOCX or XLSX, use `create_docx`/`create_xlsx` with typed `planJson`; use the simple literal mode only for simple documents.
 5. Do not use arbitrary code, shell commands, macros, external links, external workbook references, DDE/RTD, network functions, or workbook-location probes.
 6. Validate or read the generated artifact before reporting completion. State unsupported formatting or preservation limits explicitly.
+
+Typed `planJson` is either a JSON array of operations or an object with an `operations` array. Use the exact OfficeAgent field names; do not invent `find`, `replace`, `value`, or `replacement`. Common examples:
+
+```json
+[{"op":"changeText","target":{"paraId":"auto-0001","expect":"Старый текст"},"with":"Новый текст","mode":"Direct"}]
+```
+
+```json
+[{"op":"setCell","target":{"sheetId":1,"address":"A1"},"value":"Инвентарь","valueKind":"String"}]
+```
+
+```json
+[{"op":"insertSlide","slide":{"layout":"titleAndContent","title":"Отчёт","body":["Первый пункт"]}}]
+```
+
+Use paragraph identifiers and expected text returned by `inspect_document`. For a newly created empty typed DOCX the first paragraph is normally `auto-0000`; for a document created by the simple DOCX path the first content paragraph is normally `auto-0001`. If a tool returns `invalid-json`, `unsupported-operation`, or `anchor-not-found`, correct the typed plan instead of retrying the same shape.

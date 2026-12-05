@@ -81,6 +81,24 @@ public sealed class OpenCodeAgentToolsAppContainerTests
             await WriteJsonLine(writer, new
             {
                 jsonrpc = "2.0",
+                id = 30,
+                method = "tools/call",
+                @params = new
+                {
+                    name = "create_xlsx",
+                    arguments = new
+                    {
+                        path = "output/probe.xlsx",
+                        rows = new[] { new[] { "duplicate" } },
+                    },
+                },
+            });
+            using var duplicate = await ReadJsonLine(reader, 30);
+            Assert.Contains("Generated document already exists", duplicate.RootElement.GetRawText(), StringComparison.Ordinal);
+
+            await WriteJsonLine(writer, new
+            {
+                jsonrpc = "2.0",
                 id = 4,
                 method = "tools/call",
                 @params = new { name = "extract_tables", arguments = new { path = "output/probe.xlsx" } },

@@ -137,6 +137,15 @@ index e906288baaac98a6e41f28dc914730c8242db6bc..5733b4d1a9c360376a0c0bb2c1b80b5f
                  message={message()}
                  content={content()}
                  contentID={ref()!.partID}
+@@ -392,7 +392,7 @@
+             return [
+               {
+                 type: "text",
+                 id: ref.partID,
+-                render: () => <SessionAssistantContent message={message} content={content} contentID={ref.partID} />,
++                render: () => <SessionAssistantContent sessionID={input.sessionID()} message={message} content={content} contentID={ref.partID} />,
+               },
+             ]
 diff --git a/packages/session-ui/src/tools/tool-renderer.tsx b/packages/session-ui/src/tools/tool-renderer.tsx
 index 71a02045921fdd5899502c16b1abffe726552443..80b3caa03389bc3801c60d225a604c044dd21655 100644
 --- a/packages/session-ui/src/tools/tool-renderer.tsx
