@@ -9,6 +9,7 @@ from datetime import datetime, timezone
 from typing import Any, Optional
 
 from sqlalchemy import and_, case, delete, func, or_, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from backend.appdb.db import app_session, ensure_app_schema_initialized
@@ -286,6 +287,10 @@ class AppInventoryStore:
         if not isinstance(payload, dict):
             payload = {}
 
+        # The primary key is the canonical host identity even when the machine
+        # reported no MAC. Keep it explicit: refolding a hostname as a MAC is not
+        # identity-preserving, but legacy consumers may still read mac_address.
+        payload["host_key"] = str(mac_address or "")
         if not payload.get("mac_address"):
             payload["mac_address"] = str(mac_address or "")
         if hostname is not None:
@@ -411,7 +416,7 @@ class AppInventoryStore:
             indexed_keys: list[str] = []
             for row in rows:
                 values = dict(zip(host_keys_order, row))
-                mac_value = _normalize_mac(values["mac_address"])
+                mac_value = str(values["mac_address"] or "").strip()
                 indexed_at = values["software_indexed_at"]
                 updated_at = values["updated_at"]
                 stale_after_external_write = (
@@ -461,10 +466,10 @@ class AppInventoryStore:
                     )
                 item_rows.sort(key=lambda row: (str(row.mac_address or ""), int(row.id or 0)))
                 for row in item_rows:
-                    host = hosts.get(_normalize_mac(row.mac_address)) or {}
+                    host = hosts.get(str(row.mac_address or "").strip()) or {}
                     items.append(
                         {
-                            "mac_address": _normalize_mac(row.mac_address),
+                            "mac_address": str(row.mac_address or "").strip(),
                             "hostname": _normalize_text(host.get("hostname")),
                             "user_login": _normalize_text(host.get("user_login")),
                             "display_name": _normalize_text(row.display_name),
@@ -488,7 +493,7 @@ class AppInventoryStore:
                     )
                 for row in fallback_rows:
                     payload = self._payload_from_values(**dict(zip(_HOST_PAYLOAD_KEYS, row)))
-                    mac_value = _normalize_mac(payload.get("mac_address"))
+                    mac_value = str(row[0] or "").strip()
                     host = hosts.get(mac_value)
                     if host is None:
                         continue
@@ -1202,24 +1207,33 @@ class AppInventoryStore:
         if not host_key:
             return False
         now = _utcnow()
-        with app_session(self._database_url) as session:
-            row = session.get(AppInventoryHost, host_key, with_for_update=True)
-            persisted_payload = self._row_payload(row) if row is not None else {}
-            merge_result = merge_builder(dict(persisted_payload) if row is not None else None)
-            if merge_result is None:
-                return False
-            stored_payload, change_events = merge_result
-            if not isinstance(stored_payload, dict):
-                return False
-            return self._upsert_host_locked(
-                session,
-                row,
-                host_key,
-                dict(stored_payload),
-                change_events,
-                now,
-                prune_events_before_ts=prune_events_before_ts,
-            )
+        # The first insert of a host has no row to lock. If a concurrent writer
+        # wins that insert, retry once in a fresh transaction: the second attempt
+        # locks the now-existing row and merges against its committed payload.
+        for attempt in (1, 2):
+            try:
+                with app_session(self._database_url) as session:
+                    row = session.get(AppInventoryHost, host_key, with_for_update=True)
+                    persisted_payload = self._row_payload(row) if row is not None else {}
+                    merge_result = merge_builder(dict(persisted_payload) if row is not None else None)
+                    if merge_result is None:
+                        return False
+                    stored_payload, change_events = merge_result
+                    if not isinstance(stored_payload, dict):
+                        return False
+                    return self._upsert_host_locked(
+                        session,
+                        row,
+                        host_key,
+                        dict(stored_payload),
+                        change_events,
+                        now,
+                        prune_events_before_ts=prune_events_before_ts,
+                    )
+            except IntegrityError:
+                if attempt == 2:
+                    raise
+        return False
 
     def _upsert_host_locked(
         self,
@@ -1319,7 +1333,10 @@ class AppInventoryStore:
                 row.hidden_at = None
                 row.hidden_by = None
                 row.hidden_reason = None
-            row.updated_at = _utcnow()
+            now = _utcnow()
+            row.updated_at = now
+            if row.software_indexed_at is not None:
+                row.software_indexed_at = now
             session.flush()
             return self._row_payload(row)
 
@@ -1394,6 +1411,8 @@ class AppInventoryStore:
             if normalized_ip_primary:
                 row.ip_primary = normalized_ip_primary
             row.updated_at = now
+            if row.software_indexed_at is not None:
+                row.software_indexed_at = now
             return True
 
     def list_change_events(

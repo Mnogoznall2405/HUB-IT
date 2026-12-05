@@ -48,16 +48,47 @@ class InventoryQueueStore:
             conn.execute(
                 "CREATE INDEX IF NOT EXISTS idx_inventory_ingest_queue_status_next_attempt ON inventory_ingest_queue(status, next_attempt_at, created_at)"
             )
+            columns = {str(row["name"] or "") for row in conn.execute("PRAGMA table_info(inventory_ingest_queue)").fetchall()}
+            if "claim_owner" not in columns:
+                conn.execute("ALTER TABLE inventory_ingest_queue ADD COLUMN claim_owner TEXT NOT NULL DEFAULT ''")
+            if "claim_expires_at" not in columns:
+                conn.execute("ALTER TABLE inventory_ingest_queue ADD COLUMN claim_expires_at INTEGER NOT NULL DEFAULT 0")
             conn.commit()
 
     def recover_interrupted(self) -> int:
-        """Requeue rows left in 'processing' by a previous worker instance.
+        """Requeue only expired processing leases left by a crashed worker/process.
 
-        Only the process that owns the worker may call this (at startup): opening a store for
-        maintenance (cleanup/vacuum) must not reset rows a live worker is processing."""
+        Legacy rows have a zero expiry and are recovered at startup. Rows owned by
+        another live worker are never reset blindly: duplicate/orphan processes must
+        not turn a healthy in-flight ingest into a duplicate.
+        """
+        now_ts = int(time.time())
         with self._lock, self._conn as conn:
             cursor = conn.execute(
-                "UPDATE inventory_ingest_queue SET status = 'queued' WHERE status = 'processing'"
+                """
+                UPDATE inventory_ingest_queue
+                SET status = 'queued', claim_owner = '', claim_expires_at = 0
+                WHERE status = 'processing' AND claim_expires_at <= ?
+                """,
+                (now_ts,),
+            )
+            conn.commit()
+            self._invalidate_stats_cache()
+            return int(cursor.rowcount or 0)
+
+    def recover_owner(self, claim_owner: str) -> int:
+        """Requeue rows of a worker known to be dead in this process."""
+        owner = str(claim_owner or "")
+        if not owner:
+            return 0
+        with self._lock, self._conn as conn:
+            cursor = conn.execute(
+                """
+                UPDATE inventory_ingest_queue
+                SET status = 'queued', claim_owner = '', claim_expires_at = 0
+                WHERE status = 'processing' AND claim_owner = ?
+                """,
+                (owner,),
             )
             conn.commit()
             self._invalidate_stats_cache()
@@ -103,8 +134,12 @@ class InventoryQueueStore:
                     "duplicate": True,
                 }
 
-    def claim_next_batch(self, *, limit: int) -> List[Dict[str, Any]]:
+    CLAIM_LEASE_SECONDS = 900
+
+    def claim_next_batch(self, *, limit: int, owner_id: str = "", lease_seconds: int | None = None) -> List[Dict[str, Any]]:
         now_ts = int(time.time())
+        owner = str(owner_id or f"store:{id(self)}")
+        lease_expires_at = now_ts + max(30, int(lease_seconds or self.CLAIM_LEASE_SECONDS))
         with self._lock, self._conn as conn:
             rows = conn.execute(
                 """
@@ -118,13 +153,24 @@ class InventoryQueueStore:
             ).fetchall()
             if not rows:
                 return []
-            ids = [str(row["id"]) for row in rows]
-            conn.executemany(
-                "UPDATE inventory_ingest_queue SET status = 'processing' WHERE id = ?",
-                [(row_id,) for row_id in ids],
-            )
+            claimed_rows = []
+            for row in rows:
+                # Conditional compare-and-set: even if two processes selected the
+                # same candidate before either commit, only one can transition it.
+                cursor = conn.execute(
+                    """
+                    UPDATE inventory_ingest_queue
+                    SET status = 'processing', claim_owner = ?, claim_expires_at = ?
+                    WHERE id = ? AND status = 'queued'
+                    """,
+                    (owner, lease_expires_at, str(row["id"])),
+                )
+                if int(cursor.rowcount or 0) == 1:
+                    claimed_rows.append(row)
             conn.commit()
-            self._invalidate_stats_cache()
+            if claimed_rows:
+                self._invalidate_stats_cache()
+            rows = claimed_rows
 
         claimed: List[Dict[str, Any]] = []
         for row in rows:
@@ -146,46 +192,83 @@ class InventoryQueueStore:
                     "next_attempt_at": int(row["next_attempt_at"] or 0),
                     "last_error": str(row["last_error"] or ""),
                     "processed_at": int(row["processed_at"] or 0) if row["processed_at"] is not None else None,
+                    "claim_owner": owner,
                 }
             )
         return claimed
 
-    def mark_done(self, queue_id: str, *, processed_at: Optional[int] = None) -> None:
-        processed_ts = int(processed_at or time.time())
+    def renew_claim(self, queue_id: str, *, claim_owner: str, lease_seconds: int | None = None) -> bool:
+        expires_at = int(time.time()) + max(30, int(lease_seconds or self.CLAIM_LEASE_SECONDS))
         with self._lock, self._conn as conn:
-            conn.execute(
-                "UPDATE inventory_ingest_queue SET status = 'done', processed_at = ?, last_error = '' WHERE id = ?",
-                (processed_ts, queue_id),
-            )
-            conn.commit()
-        self._invalidate_stats_cache()
-
-    def mark_retry(self, queue_id: str, *, error_text: str, next_attempt_at: int, attempt_count: int) -> None:
-        with self._lock, self._conn as conn:
-            conn.execute(
+            cursor = conn.execute(
                 """
                 UPDATE inventory_ingest_queue
-                SET status = 'queued', attempt_count = ?, next_attempt_at = ?, last_error = ?, processed_at = NULL
-                WHERE id = ?
+                SET claim_expires_at = ?
+                WHERE id = ? AND status = 'processing' AND claim_owner = ?
                 """,
-                (int(attempt_count), int(next_attempt_at), str(error_text or "")[:4000], queue_id),
+                (expires_at, queue_id, str(claim_owner or "")),
+            )
+            conn.commit()
+            return int(cursor.rowcount or 0) == 1
+
+    def mark_done(self, queue_id: str, *, processed_at: Optional[int] = None, claim_owner: str = "") -> bool:
+        processed_ts = int(processed_at or time.time())
+        owner_clause = " AND claim_owner = ?" if claim_owner else ""
+        params = (processed_ts, queue_id, str(claim_owner)) if claim_owner else (processed_ts, queue_id)
+        with self._lock, self._conn as conn:
+            cursor = conn.execute(
+                "UPDATE inventory_ingest_queue SET status = 'done', processed_at = ?, last_error = '', claim_owner = '', claim_expires_at = 0 WHERE id = ?"
+                + owner_clause,
+                params,
             )
             conn.commit()
         self._invalidate_stats_cache()
+        return int(cursor.rowcount or 0) == 1
 
-    def mark_dead(self, queue_id: str, *, error_text: str, processed_at: Optional[int], attempt_count: int) -> None:
-        processed_ts = int(processed_at or time.time())
+    def mark_retry(self, queue_id: str, *, error_text: str, next_attempt_at: int, attempt_count: int, claim_owner: str = "") -> bool:
+        owner_clause = " AND claim_owner = ?" if claim_owner else ""
+        params = (
+            (int(attempt_count), int(next_attempt_at), str(error_text or "")[:4000], queue_id, str(claim_owner))
+            if claim_owner
+            else (int(attempt_count), int(next_attempt_at), str(error_text or "")[:4000], queue_id)
+        )
         with self._lock, self._conn as conn:
-            conn.execute(
+            cursor = conn.execute(
                 """
                 UPDATE inventory_ingest_queue
-                SET status = 'dead', attempt_count = ?, processed_at = ?, last_error = ?
+                SET status = 'queued', attempt_count = ?, next_attempt_at = ?, last_error = ?, processed_at = NULL,
+                    claim_owner = '', claim_expires_at = 0
                 WHERE id = ?
-                """,
-                (int(attempt_count), processed_ts, str(error_text or "")[:4000], queue_id),
+                """
+                + owner_clause,
+                params,
             )
             conn.commit()
         self._invalidate_stats_cache()
+        return int(cursor.rowcount or 0) == 1
+
+    def mark_dead(self, queue_id: str, *, error_text: str, processed_at: Optional[int], attempt_count: int, claim_owner: str = "") -> bool:
+        processed_ts = int(processed_at or time.time())
+        owner_clause = " AND claim_owner = ?" if claim_owner else ""
+        params = (
+            (int(attempt_count), processed_ts, str(error_text or "")[:4000], queue_id, str(claim_owner))
+            if claim_owner
+            else (int(attempt_count), processed_ts, str(error_text or "")[:4000], queue_id)
+        )
+        with self._lock, self._conn as conn:
+            cursor = conn.execute(
+                """
+                UPDATE inventory_ingest_queue
+                SET status = 'dead', attempt_count = ?, processed_at = ?, last_error = ?,
+                    claim_owner = '', claim_expires_at = 0
+                WHERE id = ?
+                """
+                + owner_clause,
+                params,
+            )
+            conn.commit()
+        self._invalidate_stats_cache()
+        return int(cursor.rowcount or 0) == 1
 
     def cleanup_retention(self, *, done_retention_days: int, dead_retention_days: int) -> Dict[str, int]:
         now_ts = int(time.time())

@@ -267,7 +267,7 @@ def test_worker_survives_claim_batch_exception(temp_dir):
         def cleanup_retention(self, *, done_retention_days: int, dead_retention_days: int) -> dict:
             return {"done_removed": 0, "dead_removed": 0}
 
-        def claim_next_batch(self, *, limit: int) -> list:
+        def claim_next_batch(self, *, limit: int, owner_id: str = "") -> list:
             self.claim_calls += 1
             if self.claim_calls == 1:
                 self.error_seen.set()
@@ -518,9 +518,30 @@ def test_opening_a_second_store_does_not_requeue_rows_a_worker_is_processing(tem
 
     assert worker_store.claim_next_batch(limit=10) == []
 
-    # After a real restart the owner recovers the interrupted row explicitly.
+    # Completion is fenced by owner: another worker/process cannot mark the row done.
+    assert worker_store.mark_done(claimed[0]["id"], claim_owner="other-worker") is False
+    assert worker_store.claim_next_batch(limit=10) == []
+
+    # After a real crash the row becomes recoverable only when its lease expires.
+    with worker_store._lock, worker_store._conn as conn:
+        conn.execute("UPDATE inventory_ingest_queue SET claim_expires_at = 0 WHERE id = ?", (claimed[0]["id"],))
+        conn.commit()
     restarted = InventoryQueueStore(db_path=db_path, recover_interrupted=True)
     assert [row["id"] for row in restarted.claim_next_batch(limit=10)] == [claimed[0]["id"]]
+
+def test_dead_worker_owner_rows_are_recovered_for_replacement_thread(temp_dir):
+    db_path = Path(temp_dir) / "queue.db"
+    store = InventoryQueueStore(db_path=db_path)
+    store.enqueue({"host": "a"}, "dedupe-owner-recovery")
+    claimed = store.claim_next_batch(limit=1, owner_id="dead-worker")
+    assert len(claimed) == 1
+
+    assert store.recover_owner("dead-worker") == 1
+    reclaimed = store.claim_next_batch(limit=1, owner_id="replacement-worker")
+
+    assert [row["id"] for row in reclaimed] == [claimed[0]["id"]]
+    assert reclaimed[0]["claim_owner"] == "replacement-worker"
+
 
 def test_app_db_merge_builder_receives_persisted_state_read_under_lock(temp_dir):
     database_url = _sqlite_url(temp_dir)

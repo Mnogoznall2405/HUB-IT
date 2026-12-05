@@ -3724,7 +3724,11 @@ def _visible_software_projection(
     )
     visible: Dict[str, Dict[str, Any]] = {}
     for item in records:
-        host_key = _normalize_mac(item.get("mac_address")) or _normalize_text(item.get("hostname")).lower()
+        host_key = (
+            _normalize_text(item.get("host_key"))
+            or _normalize_mac(item.get("mac_address"))
+            or _normalize_text(item.get("hostname")).lower()
+        )
         if host_key:
             visible[host_key] = item
     app_store = _get_inventory_app_store()

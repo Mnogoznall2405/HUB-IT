@@ -138,6 +138,48 @@ def test_software_search_finds_installs_across_computers_and_filters_old_version
     assert limited["total"] == 2 and limited["truncated"] is True and len(limited["items"]) == 1
 
 
+def test_software_projection_supports_hostname_only_host_key(app_env):
+    store = AppInventoryStore(database_url=app_env["url"])
+    assert store.upsert_host(
+        {
+            "hostname": "nomac-pc",
+            "mac_address": "",
+            "user_login": "CORP\\user",
+            "report_type": "full_snapshot",
+            "timestamp": T0 - 60,
+            "last_seen_at": T0 - 60,
+            "software_inventory": {
+                "collected_at": T0 - 30,
+                "items": [{"display_name": "Adobe Reader", "display_version": "24.2.0"}],
+            },
+        }
+    )
+
+    found = _search()
+    presence = _presence(q="adobe reader")
+
+    assert [(row["hostname"], row["mac_address"]) for row in found["items"]] == [("nomac-pc", "nomac-pc")]
+    row = next(item for item in presence["items"] if item["hostname"] == "nomac-pc")
+    assert row["installed"] is True
+    assert row["mac_address"] == "nomac-pc"
+
+
+def test_presence_touch_does_not_invalidate_software_projection(app_env):
+    _receive("AA-BB-CC-DD-EE-09", "PC-TOUCH", [("Adobe Reader", "24.2.0")])
+    store = AppInventoryStore(database_url=app_env["url"])
+
+    assert store.touch_host_presence(
+        "AA-BB-CC-DD-EE-09",
+        last_seen_at=T0,
+        report_type="heartbeat",
+        hostname="PC-TOUCH",
+    )
+    projection = store.software_projection({"AABBCCDDEE09"}, "adobe reader", exact=False)
+
+    assert projection["hosts"][0]["software_indexed"] is True
+    assert [row["display_name"] for row in projection["items"]] == ["Adobe Reader"]
+
+
 def test_software_projection_escapes_like_wildcards_and_legacy_fallback_keeps_parity(app_env):
     _receive(
         "AA-BB-CC-DD-EE-01",

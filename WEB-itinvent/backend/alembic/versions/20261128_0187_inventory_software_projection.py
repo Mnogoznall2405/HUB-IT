@@ -142,10 +142,15 @@ def _create_indexes(schema: str | None) -> None:
     existing = {name.lower() for name in _index_names(schema, ITEMS_TABLE)}
     indexes = (
         ("ix_app_inventory_software_items_mac_name_hash", ["mac_address", "display_name_hash"]),
+        ("ix_app_inventory_software_items_name_hash_mac", ["display_name_hash", "mac_address"]),
     )
     for name, columns in indexes:
         if name.lower() not in existing:
             op.create_index(name, ITEMS_TABLE, columns, schema=schema)
+
+
+def _create_trgm_index(schema: str | None) -> None:
+    existing = {name.lower() for name in _index_names(schema, ITEMS_TABLE)}
     if op.get_bind().dialect.name == "postgresql" and "ix_app_inventory_software_items_name_trgm" not in existing:
         op.execute("CREATE EXTENSION IF NOT EXISTS pg_trgm")
         op.execute(
@@ -242,6 +247,8 @@ def upgrade() -> None:
     _create_items_table(schema)
     _create_indexes(schema)
     _backfill(schema)
+    # Keep the expensive trigram index out of item-row backfill maintenance.
+    _create_trgm_index(schema)
 
 
 def downgrade() -> None:

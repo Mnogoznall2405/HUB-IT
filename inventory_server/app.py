@@ -102,6 +102,9 @@ def ensure_worker_alive() -> InventoryWorker:
         stop_event.clear()
         current_worker = worker
         if isinstance(current_worker, threading.Thread) and current_worker.ident is not None:
+            recovered = store.recover_owner(getattr(current_worker, "owner_id", ""))
+            if recovered:
+                logger.warning("Inventory queue recovered %s rows from dead worker thread", recovered)
             current_worker = _create_worker()
             worker = current_worker
         try:

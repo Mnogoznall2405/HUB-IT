@@ -1753,6 +1753,7 @@ class AppInventorySoftwareItem(AppBase):
     __tablename__ = "inventory_software_items"
     __table_args__ = _table_args(
         Index("ix_app_inventory_software_items_mac_name_hash", "mac_address", "display_name_hash"),
+        Index("ix_app_inventory_software_items_name_hash_mac", "display_name_hash", "mac_address"),
         schema=APP_SCHEMA,
     )
 
