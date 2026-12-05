@@ -2016,6 +2016,53 @@ def test_batch_tool_call_cap_is_rejected_before_tool_execution(mcp_runtime, monk
     assert calls == []
 
 
+def test_failed_user_slot_delete_is_retried_with_owner_fencing(mcp_runtime, monkeypatch) -> None:
+    user_id = 424243
+    slot_key = assistant_mcp._user_slot_key(user_id, 0)
+    owner = "slot-retry-owner"
+    assert auth_runtime_store_service.acquire_text_if_vacant(
+        assistant_mcp.MCP_USER_SLOT_NAMESPACE,
+        slot_key,
+        owner,
+        60,
+    )
+    original_compare_delete = auth_runtime_store_service.compare_and_delete_text
+    failures_left = {"count": 1}
+
+    def fail_first_compare_delete(*args, **kwargs):
+        if failures_left["count"]:
+            failures_left["count"] -= 1
+            raise RuntimeError("transient appdb outage")
+        return original_compare_delete(*args, **kwargs)
+
+    monkeypatch.setattr(auth_runtime_store_service, "compare_and_delete_text", fail_first_compare_delete)
+    lease = assistant_mcp._UserToolSlotLease(user_id, 0, owner)
+    try:
+        lease.release()
+        assert auth_runtime_store_service.get_text(assistant_mcp.MCP_USER_SLOT_NAMESPACE, slot_key) == owner
+
+        monkeypatch.setattr(auth_runtime_store_service, "compare_and_delete_text", original_compare_delete)
+        assistant_mcp._retry_user_slot_deletes()
+        assert auth_runtime_store_service.get_text(assistant_mcp.MCP_USER_SLOT_NAMESPACE, slot_key) is None
+
+        # A queued retry for an older owner must never delete a slot reacquired
+        # by a newer owner; compare-and-delete false means the retry is complete.
+        assert auth_runtime_store_service.acquire_text_if_vacant(
+            assistant_mcp.MCP_USER_SLOT_NAMESPACE,
+            slot_key,
+            "new-owner",
+            60,
+        )
+        assistant_mcp._queue_user_slot_delete_retry(slot_key, owner)
+        assistant_mcp._retry_user_slot_deletes()
+        assert auth_runtime_store_service.get_text(assistant_mcp.MCP_USER_SLOT_NAMESPACE, slot_key) == "new-owner"
+    finally:
+        auth_runtime_store_service.compare_and_delete_text(assistant_mcp.MCP_USER_SLOT_NAMESPACE, slot_key, "new-owner")
+        auth_runtime_store_service.compare_and_delete_text(assistant_mcp.MCP_USER_SLOT_NAMESPACE, slot_key, owner)
+        with assistant_mcp._MCP_USER_SLOT_DELETE_PENDING_LOCK:
+            assistant_mcp._MCP_USER_SLOT_DELETE_PENDING.pop(slot_key, None)
+
+
 def test_shared_user_slots_are_bounded_and_stale_owner_cannot_delete_reacquired_slot(mcp_runtime) -> None:
     user_id = int(mcp_runtime.raw_user["id"])
     first = assistant_mcp._acquire_user_tool_slot(user_id, owner_id="slot-owner-1")

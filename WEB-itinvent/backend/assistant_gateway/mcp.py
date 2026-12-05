@@ -1053,6 +1053,7 @@ def _invocation_lease_heartbeat_loop() -> None:
         try:
             _refresh_invocation_leases()
             _refresh_user_slot_leases()
+            _retry_user_slot_deletes()
         except Exception:
             logger.warning("assistant_mcp_invocation_heartbeat_iteration_failed", exc_info=True)
 
@@ -1353,6 +1354,41 @@ def _unregister_user_slot_lease(lease) -> None:
             _MCP_USER_SLOT_LEASES.pop(lease.owner_id, None)
 
 
+_MCP_USER_SLOT_DELETE_PENDING: dict[str, str] = {}
+_MCP_USER_SLOT_DELETE_PENDING_LOCK = threading.Lock()
+
+
+def _queue_user_slot_delete_retry(slot_key: str, owner_id: str) -> None:
+    """Retry a failed slot delete from the shared heartbeat instead of blocking workers."""
+    with _MCP_USER_SLOT_DELETE_PENDING_LOCK:
+        _MCP_USER_SLOT_DELETE_PENDING[str(slot_key)] = str(owner_id)
+
+
+def _retry_user_slot_deletes() -> None:
+    """Best-effort owner-fenced reaper for slot rows whose first delete failed.
+
+    A false compare-and-delete means the row is already gone or belongs to a
+    newer owner; in both cases retrying the old owner token has no useful effect.
+    Exceptions keep the entry pending so a transient AppDB outage does not hold
+    the fixed slot until lease TTL expiry.
+    """
+    with _MCP_USER_SLOT_DELETE_PENDING_LOCK:
+        pending = list(_MCP_USER_SLOT_DELETE_PENDING.items())
+    for slot_key, owner_id in pending:
+        try:
+            auth_runtime_store_service.compare_and_delete_text(
+                MCP_USER_SLOT_NAMESPACE,
+                slot_key,
+                owner_id,
+            )
+        except Exception:
+            logger.warning("assistant_mcp_user_slot_delete_retry_failed", exc_info=True)
+            continue
+        with _MCP_USER_SLOT_DELETE_PENDING_LOCK:
+            if _MCP_USER_SLOT_DELETE_PENDING.get(slot_key) == owner_id:
+                _MCP_USER_SLOT_DELETE_PENDING.pop(slot_key, None)
+
+
 class _UserToolSlotLease:
     """Exactly-once ownership of one fixed shared per-user execution slot.
 
@@ -1414,6 +1450,7 @@ class _UserToolSlotLease:
                 self.owner_id,
             )
         except Exception:
+            _queue_user_slot_delete_retry(self.slot_key, self.owner_id)
             logger.warning("assistant_mcp_user_slot_delete_failed", exc_info=True)
         finally:
             _decrement_local_user_slot_metric(self.user_id)
@@ -1430,6 +1467,7 @@ class _UserToolSlotLease:
                 self.owner_id,
             )
         except Exception:
+            _queue_user_slot_delete_retry(self.slot_key, self.owner_id)
             logger.warning("assistant_mcp_user_slot_delete_failed", exc_info=True)
         finally:
             _decrement_local_user_slot_metric(self.user_id)
