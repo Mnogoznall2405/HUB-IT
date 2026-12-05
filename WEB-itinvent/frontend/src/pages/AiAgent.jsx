@@ -1,0 +1,321 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Box, Typography } from '@mui/material';
+import { useAuth } from '../contexts/AuthContext';
+import { apiClient } from '../api/http';
+import {
+  createOpencodeFrameBridgeController,
+  createOpencodeUserBinding,
+  generateOpencodeFrameToken,
+  isWebView2OpenCodeHostAvailable,
+} from '../lib/opencodeFrameBridge';
+
+const OPENCODE_GUI_URL = '/opencode-gui/';
+const OPENCODE_GUI_CANONICAL_URL = 'https://hub-opencode.local/opencode-gui/';
+
+const userIdentityKey = (user) => {
+  const id = user?.id;
+  if (id !== undefined && id !== null && String(id).trim()) return String(id);
+  const username = user?.username;
+  return username !== undefined && username !== null && String(username).trim() ? String(username) : '';
+};
+
+const createFrameSession = (instance) => {
+  try {
+    return { instance, token: generateOpencodeFrameToken() };
+  } catch {
+    return { instance, token: null };
+  }
+};
+
+const postOpenCodeHostMessage = (message) => {
+  try {
+    const webview = window.chrome?.webview;
+    if (typeof webview?.postMessage !== 'function') return false;
+    webview.postMessage(message);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+function AiAgentShell({ presentation, children }) {
+  return (
+    <Box
+      component="main"
+      sx={{
+        // MainLayout lays /ai-agent out as a fixed-height route below the header spacer; a 100dvh shell
+        // overflowed the viewport by the header height and hid the composer's send button.
+        flex: '1 1 auto',
+        minHeight: 0,
+        display: 'flex',
+        flexDirection: 'column',
+        bgcolor: '#fafafa',
+        color: '#f4f7fb',
+        overflow: 'hidden',
+      }}
+    >
+      {presentation ? (
+        <Box
+          role="status"
+          sx={{
+            flex: '0 0 auto',
+            display: 'flex',
+            alignItems: 'center',
+            gap: 1,
+            px: 2,
+            py: 0.75,
+            bgcolor: '#421417',
+            borderBottom: '1px solid rgba(255,255,255,0.12)',
+          }}
+        >
+          <Typography component="span" sx={{ fontSize: 12, fontWeight: 700, flex: '0 0 auto' }}>
+            {presentation.chip}
+          </Typography>
+          <Typography component="span" sx={{ fontSize: 12, color: 'rgba(244,247,251,0.78)' }}>
+            {presentation.description}
+          </Typography>
+        </Box>
+      ) : null}
+      <Box sx={{ flex: 1, minHeight: 0, bgcolor: '#fafafa' }}>
+        {children}
+      </Box>
+    </Box>
+  );
+}
+
+function AiAgentMessage({ presentation, title, detail }) {
+  return (
+    <AiAgentShell presentation={presentation}>
+      <Box
+        sx={{
+          height: '100%',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          bgcolor: '#0b1017',
+          color: '#f4f7fb',
+          px: 3,
+          textAlign: 'center',
+        }}
+      >
+        <Box>
+          <Typography sx={{ fontSize: 18, fontWeight: 700, mb: 1 }}>{title}</Typography>
+          <Typography sx={{ color: 'rgba(244,247,251,0.68)', fontSize: 14 }}>{detail}</Typography>
+        </Box>
+      </Box>
+    </AiAgentShell>
+  );
+}
+
+// The only state surfaced as persistent chrome is a hard bridge failure. Connecting/ready states
+// are transient and stay invisible so the embedded GUI owns the whole viewport.
+const BRIDGE_FAILURE_DESCRIPTIONS = {
+  'artifact-kit-mismatch': 'Комплект агента несовместим с этой сборкой HUB Desktop. Обновите установку целиком — частичное обновление не поддерживается.',
+  'relay-unavailable': 'Встроенный runtime агента отсутствует или повреждён. Переустановите HUB Desktop или обратитесь к администратору.',
+  'relay-start-failed': 'Не удалось запустить встроенный runtime агента. Перезапустите HUB Desktop или обратитесь к администратору.',
+  'handshake-timeout': 'Runtime агента не ответил вовремя. Перезапустите HUB Desktop и попробуйте снова.',
+  'assistant-grant-failed': 'Не удалось получить грант доступа ассистента. Обновите страницу или войдите заново.',
+  'assistant-grant-invalid': 'Грант доступа ассистента отклонён. Обновите страницу или войдите заново.',
+  'bind-rejected': 'Привязка агента отклонена. Перезапустите HUB Desktop и попробуйте снова.',
+};
+
+const bridgeErrorPresentation = (bridgeStatus, tokenAvailable, statusDetail, hostAvailable) => {
+  if (bridgeStatus === 'unavailable' && hostAvailable && typeof statusDetail === 'string' && statusDetail !== 'webview-unavailable') {
+    // The WebView2 host responded, so the user IS in HUB Desktop: this is a real relay/bridge
+    // failure, not a wrong-client situation. Surface the diagnostic instead of the desktop-only banner.
+    return {
+      chip: 'HUB Assistant недоступен',
+      description: BRIDGE_FAILURE_DESCRIPTIONS[statusDetail] || `Сбой моста агента (${statusDetail}). Перезапустите HUB Desktop или обратитесь к администратору.`,
+    };
+  }
+
+  if (!tokenAvailable || bridgeStatus === 'unavailable') {
+    return {
+      chip: 'Только в HUB Desktop',
+      description: 'Откройте раздел «HUB Assistant» в приложении HUB Desktop.',
+    };
+  }
+
+  return null;
+};
+
+function AiAgentFrameSession({ userBinding }) {
+  const iframeRef = useRef(null);
+  const frameLoadCountsRef = useRef(new Map());
+  const hostAvailable = useMemo(() => isWebView2OpenCodeHostAvailable(), []);
+  const [frameSession, setFrameSession] = useState(() => createFrameSession(1));
+  const [bridgeStatus, setBridgeStatus] = useState(hostAvailable ? 'connecting' : 'unavailable');
+  const [bridgeStatusDetail, setBridgeStatusDetail] = useState(null);
+  const handleBridgeStatusChange = useCallback((value, detail) => {
+    setBridgeStatus(value);
+    setBridgeStatusDetail(typeof detail === 'string' ? detail : null);
+  }, []);
+
+  const requestAssistantGrant = useCallback(async () => {
+    const generation = userBinding?.sessionGeneration ?? 0;
+    const bindingId = `u${userBinding.hubUserId}:g${generation}`;
+    const response = await apiClient.post('/assistant/grant', { binding_id: bindingId });
+    const data = response.data;
+    return { grant: data.grant, expiresAt: data.expiresAt ?? data.expires_at, profile: data.profile };
+  }, [userBinding]);
+
+  const reloadFrame = useCallback(() => {
+    frameLoadCountsRef.current.clear();
+    setBridgeStatus(hostAvailable ? 'connecting' : 'unavailable');
+    setBridgeStatusDetail(null);
+    setFrameSession((current) => createFrameSession(current.instance + 1));
+  }, [hostAvailable]);
+
+  useEffect(() => {
+    if (!frameSession.token) return undefined;
+
+    const controller = createOpencodeFrameBridgeController({
+      token: frameSession.token,
+      userBinding,
+      getFrameWindow: () => iframeRef.current?.contentWindow ?? null,
+      postToHost: postOpenCodeHostMessage,
+      onBridgeStatusChange: handleBridgeStatusChange,
+      getAssistantGrant: requestAssistantGrant,
+    });
+
+    const frameListener = (event) => controller.handleFrameMessage(event);
+    window.addEventListener('message', frameListener);
+
+    const webview = window.chrome?.webview;
+    let removeHostListener;
+    if (typeof webview?.addEventListener === 'function') {
+      const hostListener = (event) => controller.handleHostMessage(event?.data);
+      webview.addEventListener('message', hostListener);
+      removeHostListener = () => webview.removeEventListener('message', hostListener);
+    }
+
+    return () => {
+      window.removeEventListener('message', frameListener);
+      removeHostListener?.();
+      // Dispose synchronously so a same-user reload/account switch cannot bind the replacement
+      // iframe before the old native broker revocation has been posted. Controller internals make
+      // this revoke idempotent, including React StrictMode cleanup/setup pairs.
+      controller.dispose();
+    };
+  }, [frameSession.token, userBinding, requestAssistantGrant, handleBridgeStatusChange]);
+
+  const handleFrameLoad = useCallback(() => {
+    const counts = frameLoadCountsRef.current;
+    const count = (counts.get(frameSession.instance) ?? 0) + 1;
+    counts.set(frameSession.instance, count);
+    for (const key of Array.from(counts.keys())) {
+      if (key !== frameSession.instance) counts.delete(key);
+    }
+
+    // A same-document iframe reload would otherwise keep using the old authority. Replace it with
+    // a newly generated token; the old controller cleanup revokes the previous one exactly once.
+    if (count > 1) reloadFrame();
+  }, [frameSession.instance, reloadFrame]);
+
+  const frameSrc = useMemo(() => {
+    if (!frameSession.token) return null;
+    const params = new URLSearchParams();
+    params.set('hubBridgeToken', frameSession.token);
+    // In the WebView2 host the GUI runs on its canonical isolated origin so stock client
+    // persistence works without exposing portal storage; the portal path is the browser fallback.
+    const base = hostAvailable ? OPENCODE_GUI_CANONICAL_URL : OPENCODE_GUI_URL;
+    if (hostAvailable && Number.isSafeInteger(userBinding?.hubUserId) && userBinding.hubUserId > 0) {
+      // Client persistence is scoped only by the stable HUB user id. Session generation intentionally
+      // stays out of this key so drafts/tabs survive a normal re-login of the same user.
+      params.set('hubUserKey', `u${userBinding.hubUserId}`);
+    }
+    return `${base}?${params.toString()}`;
+  }, [frameSession.token, hostAvailable, userBinding]);
+
+  const effectiveBridgeStatus = hostAvailable ? bridgeStatus : 'unavailable';
+  const presentation = bridgeErrorPresentation(effectiveBridgeStatus, Boolean(frameSession.token), bridgeStatusDetail, hostAvailable);
+
+  return (
+    <AiAgentShell presentation={presentation}>
+      {frameSrc ? (
+        <iframe
+          key={frameSession.instance}
+          ref={iframeRef}
+          title="HUB Assistant"
+          src={frameSrc}
+          sandbox={hostAvailable ? 'allow-scripts allow-downloads allow-same-origin' : 'allow-scripts allow-downloads'}
+          referrerPolicy="no-referrer"
+          onLoad={handleFrameLoad}
+          style={{ display: 'block', width: '100%', height: '100%', border: 0 }}
+        />
+      ) : (
+        <Box
+          sx={{
+            height: '100%',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            bgcolor: '#0b1017',
+            color: '#f4f7fb',
+            px: 3,
+            textAlign: 'center',
+          }}
+        >
+          <Typography sx={{ color: 'rgba(244,247,251,0.72)', fontSize: 14 }}>
+            Не удалось запустить HUB Assistant. Обновите страницу и попробуйте снова.
+          </Typography>
+        </Box>
+      )}
+    </AiAgentShell>
+  );
+}
+
+export default function AiAgent() {
+  const { user, loading } = useAuth();
+  const userKey = userIdentityKey(user);
+  const userId = user?.id;
+  const username = user?.username;
+  const sessionGeneration = user?.sessionGeneration ?? user?.session_generation;
+  const userBinding = useMemo(
+    () => createOpencodeUserBinding({ id: userId, username, sessionGeneration }),
+    [userId, username, sessionGeneration],
+  );
+
+  if (loading) {
+    return (
+      <AiAgentMessage
+        presentation={null}
+        title="Проверяем сессию"
+        detail="HUB Assistant откроется после проверки вашей учётной записи."
+      />
+    );
+  }
+
+  if (!userKey) {
+    return (
+      <AiAgentMessage
+        presentation={{
+          chip: 'Нет доступа',
+          description: 'Для работы нужна подтверждённая учётная запись HUB.',
+        }}
+        title="HUB Assistant недоступен"
+        detail="Войдите в HUB, чтобы продолжить."
+      />
+    );
+  }
+
+  if (!userBinding) {
+    return (
+      <AiAgentMessage
+        presentation={{
+          chip: 'Нет доступа',
+          description: 'Не удалось проверить учётную запись HUB.',
+        }}
+        title="HUB Assistant недоступен"
+        detail="Войдите повторно. Если проблема сохранится, обратитесь в поддержку."
+      />
+    );
+  }
+
+  return (
+    <AiAgentFrameSession
+      key={`${userKey}:${sessionGeneration ?? 0}`}
+      userBinding={userBinding}
+    />
+  );
+}

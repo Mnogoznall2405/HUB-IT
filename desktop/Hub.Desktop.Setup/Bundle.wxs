@@ -2,10 +2,22 @@
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
      xmlns:bal="http://wixtoolset.org/schemas/v4/wxs/bal"
      xmlns:util="http://wixtoolset.org/schemas/v4/wxs/util">
-  <Bundle Name="HUB Desktop"
+<?if $(InstallerFlavor) = "Diagnostic" ?>
+  <?define ProductName = "HUB Assistant Diagnostic" ?>
+  <?define InstallFolderName = "HUB Assistant Diagnostic" ?>
+  <?define BundleUpgradeCode = "DA1F03CC-7F1A-4AB8-8CA5-A8D0AF2AEE50" ?>
+  <?define LaunchMessage = "HUB Assistant Diagnostic поддерживает только 64-разрядные Windows 10 и Windows 11." ?>
+<?else?>
+  <?define ProductName = "HUB Desktop" ?>
+  <?define InstallFolderName = "HUB Desktop" ?>
+  <?define BundleUpgradeCode = "00AB6996-3F42-4E0A-A348-16A62FF4FA09" ?>
+  <?define LaunchMessage = "HUB Desktop поддерживает только 64-разрядные Windows 10 и Windows 11." ?>
+<?endif?>
+
+  <Bundle Name="$(ProductName)"
           Manufacturer="HUB-IT"
           Version="$(DesktopVersion)"
-          UpgradeCode="00AB6996-3F42-4E0A-A348-16A62FF4FA09"
+          UpgradeCode="$(BundleUpgradeCode)"
           IconSourceFile="$(IconPath)"
           Compressed="yes">
     <BootstrapperApplication>
@@ -14,12 +26,12 @@
                                               LogoFile="$(LogoPath)"
                                               ShowVersion="yes"
                                               LocalizationFile="HyperlinkTheme.ru-ru.wxl"
-                                              LaunchTarget="[ProgramFiles64Folder]HUB-IT\HUB Desktop\HUB.Desktop.exe"
-                                              LaunchWorkingFolder="[ProgramFiles64Folder]HUB-IT\HUB Desktop" />
+                                              LaunchTarget="[ProgramFiles64Folder]HUB-IT\$(InstallFolderName)\HUB.Desktop.exe"
+                                              LaunchWorkingFolder="[ProgramFiles64Folder]HUB-IT\$(InstallFolderName)" />
     </BootstrapperApplication>
 
     <bal:Condition Condition="VersionNT64 &gt;= v10.0 AND WindowsBuildNumber &gt;= 17763"
-                   Message="HUB Desktop поддерживает только 64-разрядные Windows 10 и Windows 11." />
+                   Message="$(LaunchMessage)" />
 
     <util:RegistrySearch Id="FindWebView2Machine"
                          Root="HKLM"
@@ -78,7 +90,7 @@
                   Vital="yes" />
 
       <MsiPackage Id="HubDesktopMsi"
-                  DisplayName="HUB Desktop"
+                  DisplayName="$(ProductName)"
                   SourceFile="$(MsiPath)"
                   Visible="no"
                   Vital="yes"

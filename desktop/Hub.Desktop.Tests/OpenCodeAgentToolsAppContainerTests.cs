@@ -1,0 +1,139 @@
+using System.Text;
+using System.Text.Json;
+using Hub.AgentIsolation;
+using Xunit;
+
+namespace Hub.Desktop.Tests;
+
+public sealed class OpenCodeAgentToolsAppContainerTests
+{
+    [Fact]
+    public async Task AgentToolsCreatesAndExtractsXlsxInsideStandardAppContainerOverMcp()
+    {
+        if (!string.Equals(Environment.GetEnvironmentVariable("HUB_RUN_OPENCODE_SHIM_TESTS"), "1", StringComparison.Ordinal)) return;
+        var artifacts = OpenCodeShimTestArtifacts.Resolve();
+        var fixture = Path.Combine(Path.GetTempPath(), "hub-agenttools-ac-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(fixture);
+        AppContainerSession? container = null;
+        IsolatedProcessPipeSet? pipes = null;
+        IsolatedProcess? process = null;
+        try
+        {
+            var staging = Path.Combine(fixture, "runtime");
+            Directory.CreateDirectory(staging);
+            File.Copy(artifacts.AgentToolsExe, Path.Combine(staging, "Hub.AgentTools.exe"));
+            container = AppContainerSession.Create();
+            var runtime = container.SealRuntimeCopyReadExecute(staging);
+            var project = Path.Combine(container.WorkspacePath, "project");
+            Directory.CreateDirectory(project);
+            var environment = container.CreateBaseEnvironment().ToDictionary(x => x.Key, x => x.Value, StringComparer.OrdinalIgnoreCase);
+            environment["HOME"] = container.WorkspacePath;
+            environment["USERPROFILE"] = container.WorkspacePath;
+            environment["HUB_AGENTTOOLS_DEBUG_PARSE_ERRORS"] = "1";
+            pipes = new IsolatedProcessPipeSet();
+            process = IsolatedProcess.Start(new IsolatedProcessLaunchOptions
+            {
+                Executable = runtime.GetExecutable("Hub.AgentTools.exe"),
+                Arguments = ["--workspace", "."],
+                WorkingDirectory = project,
+                EnvironmentVariables = environment,
+                Limits = new AgentIsolationLimits { ActiveProcessLimit = 2, ProcessMemoryLimitBytes = 1024L * 1024 * 1024, JobMemoryLimitBytes = 1024L * 1024 * 1024, PerProcessUserTimeLimit = TimeSpan.FromMinutes(2), PerJobUserTimeLimit = TimeSpan.FromMinutes(2) },
+                AppContainer = container,
+                StandardPipes = pipes,
+                AppContainerMode = AppContainerIsolationMode.Standard,
+            });
+
+            var writer = new StreamWriter(pipes.InputWriter, new UTF8Encoding(false), leaveOpen: true);
+            var reader = new StreamReader(pipes.OutputReader, Encoding.UTF8, leaveOpen: true);
+            await WriteJsonLine(writer, new { jsonrpc = "2.0", id = 1, method = "initialize", @params = new { protocolVersion = "2025-03-26", capabilities = new { }, clientInfo = new { name = "appcontainer-test", version = "1.0" } } });
+            using var initialize = await ReadJsonLine(reader, 1);
+            Assert.Equal("Hub.AgentTools", initialize.RootElement.GetProperty("result").GetProperty("serverInfo").GetProperty("name").GetString());
+
+            await WriteJsonLine(writer, new { jsonrpc = "2.0", method = "notifications/initialized", @params = new { } });
+            await WriteJsonLine(writer, new { jsonrpc = "2.0", id = 2, method = "tools/list", @params = new { } });
+            var list = await ReadJsonLine(reader, 2);
+            var names = list.RootElement.GetProperty("result").GetProperty("tools").EnumerateArray().Select(x => x.GetProperty("name").GetString()).ToHashSet(StringComparer.Ordinal);
+            Assert.Equal(6, names.Count);
+            foreach (var expected in new[] { "read_document", "read_pages", "extract_tables", "validate_artifact", "create_docx", "create_xlsx" }) Assert.Contains(expected, names);
+
+            await WriteJsonLine(writer, new
+            {
+                jsonrpc = "2.0",
+                id = 3,
+                method = "tools/call",
+                @params = new
+                {
+                    name = "create_xlsx",
+                    arguments = new
+                    {
+                        path = "output/probe.xlsx",
+                        sheetName = "Sheet1",
+                        rows = new[] { new[] { "a" }, new[] { "1" } },
+                        hasHeader = true,
+                    },
+                },
+            });
+            var create = await ReadJsonLine(reader, 3);
+            var structured = create.RootElement.GetProperty("result").GetProperty("structuredContent");
+            Assert.True(structured.GetProperty("valid").GetBoolean(), "create_xlsx validation failed inside the standard AppContainer: " + create.RootElement.GetRawText());
+            Assert.True(structured.GetProperty("reopenedOk").GetBoolean(), "create_xlsx did not reopen inside the standard AppContainer: " + create.RootElement.GetRawText());
+
+            await WriteJsonLine(writer, new
+            {
+                jsonrpc = "2.0",
+                id = 4,
+                method = "tools/call",
+                @params = new { name = "extract_tables", arguments = new { path = "output/probe.xlsx" } },
+            });
+            using var extract = await ReadJsonLine(reader, 4);
+            var extracted = extract.RootElement.GetProperty("result");
+            Assert.True(extracted.TryGetProperty("structuredContent", out var contents), extracted.GetRawText());
+            Assert.Equal("1", contents.GetProperty("tables")[0].GetProperty("rows")[1][0].GetString());
+
+            await WriteJsonLine(writer, new
+            {
+                jsonrpc = "2.0",
+                id = 5,
+                method = "tools/call",
+                @params = new { name = "read_document", arguments = new { path = "output/probe.xlsx" } },
+            });
+            using var read = await ReadJsonLine(reader, 5);
+            var result = read.RootElement.GetProperty("result");
+            Assert.True(result.TryGetProperty("structuredContent", out var document), result.GetRawText());
+            Assert.Contains("1", document.GetProperty("text").GetString()!.Split(Environment.NewLine));
+
+            pipes.InputWriter.Dispose();
+            Assert.True(await process.WaitForExitAsync(TimeSpan.FromSeconds(8)), "AgentTools did not exit after stdin closed. stderr=" + pipes.GetErrorOutput());
+        }
+        catch (Exception exception)
+        {
+            throw new InvalidOperationException("AgentTools AppContainer stdio handshake failed. stderr=" + pipes?.GetErrorOutput(), exception);
+        }
+        finally
+        {
+            try { if (process is not null && !process.HasExited) process.Terminate(); } catch { }
+            try { process?.Dispose(); } catch { }
+            try { pipes?.Dispose(); } catch { }
+            try { container?.Dispose(); } catch { }
+            try { if (Directory.Exists(fixture)) Directory.Delete(fixture, recursive: true); } catch { }
+        }
+    }
+
+    private static async Task WriteJsonLine(StreamWriter writer, object value)
+    {
+        await writer.WriteLineAsync(JsonSerializer.Serialize(value));
+        await writer.FlushAsync();
+    }
+
+    private static async Task<JsonDocument> ReadJsonLine(StreamReader reader, int id)
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        while (true)
+        {
+            var line = await reader.ReadLineAsync(timeout.Token) ?? throw new EndOfStreamException("AgentTools stdout closed.");
+            if (line.Trim().Length == 0) continue;
+            var document = JsonDocument.Parse(line);
+            if (document.RootElement.TryGetProperty("id", out var responseId) && responseId.GetInt32() == id) return document;
+        }
+    }
+}

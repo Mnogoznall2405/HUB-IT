@@ -26,6 +26,7 @@ import DescriptionOutlinedIcon from '@mui/icons-material/DescriptionOutlined';
 import ExitToAppOutlinedIcon from '@mui/icons-material/ExitToAppOutlined';
 import HelpOutlineOutlinedIcon from '@mui/icons-material/HelpOutlineOutlined';
 import RecordVoiceOverOutlinedIcon from '@mui/icons-material/RecordVoiceOverOutlined';
+import SmartToyOutlinedIcon from '@mui/icons-material/SmartToyOutlined';
 import MenuRoundedIcon from '@mui/icons-material/MenuRounded';
 import { CHAT_FEATURE_ENABLED } from '../../lib/chatFeature';
 import { INVENTORY_SECTION_LABEL } from '../../lib/appBranding';
@@ -44,6 +45,14 @@ export const navigationItems = [
     permission: 'chat.read',
     group: 'main',
   }] : []),
+  {
+    path: '/ai-agent',
+    label: 'HUB Assistant',
+    shortLabel: 'AI-агент',
+    icon: <SmartToyOutlinedIcon />,
+    permission: 'chat.ai.sandbox',
+    group: 'main',
+  },
   { path: '/mail', label: 'Почта', shortLabel: 'Почта', icon: <MailOutlineIcon />, permission: 'mail.access', group: 'main' },
   { path: '/docflow', label: 'Документооборот', shortLabel: 'Документы', icon: <DescriptionOutlinedIcon />, permission: 'docflow.read', group: 'main' },
   { path: '/construction', label: 'Объекты строительства', shortLabel: 'Объекты', icon: <DomainOutlinedIcon />, permission: 'construction.read', group: 'main' },

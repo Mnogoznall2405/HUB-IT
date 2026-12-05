@@ -385,7 +385,11 @@ export function MainLayoutInner({
   const isDocflowRoute = location.pathname.startsWith('/docflow');
   const isDlpRoute = location.pathname.startsWith('/dlp') || location.pathname.startsWith('/file-egress');
   const isAddressBookRoute = location.pathname.startsWith('/address-book');
-  const isFixedHeightRoute = isChatRoute || isMailRoute || isDocflowRoute || isDlpRoute || isAddressBookRoute;
+  // The embedded OpenCode GUI scrolls inside its iframe and docks the composer to the bottom edge, so the page
+  // must fit below the shell header; a viewport-tall page here pushed the send controls below the fold.
+  const isAiAgentRoute = location.pathname.startsWith('/ai-agent');
+  const isFixedHeightRoute = isChatRoute || isMailRoute || isDocflowRoute || isDlpRoute || isAddressBookRoute
+    || isAiAgentRoute;
   const isMobileChatRoute = isPhone && isChatRoute;
   const isDesktopChatRoute = !isPhone && isChatRoute;
   // Д2-5 (раздел 29, п. 5): на странице чата меню портала — узкая полоса иконок

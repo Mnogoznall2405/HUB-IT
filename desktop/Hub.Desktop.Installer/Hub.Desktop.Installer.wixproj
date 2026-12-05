@@ -4,12 +4,19 @@
     <OutputType>Package</OutputType>
     <InstallerPlatform>x64</InstallerPlatform>
     <Cultures>ru-ru</Cultures>
-    <OutputName>HUB-Desktop-$(DesktopVersion)-win-x64</OutputName>
-    <DefineConstants>DesktopVersion=$(DesktopVersion);IconPath=$(IconPath)</DefineConstants>
+    <InstallerFlavor Condition="'$(InstallerFlavor)' == ''">Release</InstallerFlavor>
+    <OutputName Condition="'$(InstallerFlavor)' == 'Diagnostic'">HUB-Assistant-Diagnostic-$(DesktopVersion)-win-x64</OutputName>
+    <OutputName Condition="'$(InstallerFlavor)' != 'Diagnostic'">HUB-Desktop-$(DesktopVersion)-win-x64</OutputName>
+    <DefineConstants>DesktopVersion=$(DesktopVersion);IconPath=$(IconPath);InstallerFlavor=$(InstallerFlavor)</DefineConstants>
     <DebugType>none</DebugType>
     <DefaultCompressionLevel>high</DefaultCompressionLevel>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
   </PropertyGroup>
+
+  <Target Name="ValidateInstallerFlavor" BeforeTargets="PrepareForBuild">
+    <Error Condition="'$(InstallerFlavor)' != 'Release' and '$(InstallerFlavor)' != 'Diagnostic'"
+           Text="InstallerFlavor must be Release or Diagnostic; actual value: $(InstallerFlavor)" />
+  </Target>
 
   <ItemGroup>
     <BindPath Include="$(PublishDir)" BindName="Publish" />

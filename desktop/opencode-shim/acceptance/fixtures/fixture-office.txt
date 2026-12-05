@@ -1,0 +1,2 @@
+QA office text note.
+Control value: QA-TXT-MARKER

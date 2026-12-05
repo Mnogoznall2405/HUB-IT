@@ -60,6 +60,7 @@ import {
   loadConstructionObjectDetailRoute,
   loadConstructionDirectionDetailRoute,
   loadFileEgressRoute,
+  loadAiAgentRoute,
 } from './lib/routeLoaders';
 
 // Pages
@@ -81,6 +82,7 @@ const Computers = lazy(loadComputersRoute);
 const FileEgress = lazy(loadFileEgressRoute);
 const ScanCenter = lazy(loadScanCenterRoute);
 const VoiceVideo = lazy(loadVoiceVideoRoute);
+const AiAgent = lazy(loadAiAgentRoute);
 const Mfu = lazy(loadMfuRoute);
 const Monitoring = lazy(loadMonitoringRoute);
 const Mail = lazy(loadMailRoute);
@@ -112,6 +114,7 @@ const routePermissions = [
   { path: '/tasks', permissions: ['tasks.read'] },
   { path: '/tickets', permissions: ['tickets.read'] },
   ...(CHAT_FEATURE_ENABLED ? [{ path: '/chat', permissions: ['chat.read'] }] : []),
+  { path: '/ai-agent', permissions: ['chat.ai.sandbox'] },
   { path: '/database', permissions: ['database.read'] },
   { path: '/networks', permissions: ['networks.read'] },
   { path: '/mfu', permissions: ['mfu.read'] },
@@ -525,6 +528,11 @@ function AuthenticatedAppShell() {
                       element={<PermissionRoute permission="chat.read"><Chat /></PermissionRoute>}
                     />
                   ) : null}
+                  <Route
+                    path="/ai-agent"
+                    handle={{ hubBare: true }}
+                    element={<PermissionRoute permission="chat.ai.sandbox"><AiAgent /></PermissionRoute>}
+                  />
                   <Route
                     path="/database"
                     element={<PermissionRoute permission="database.read"><Database /></PermissionRoute>}

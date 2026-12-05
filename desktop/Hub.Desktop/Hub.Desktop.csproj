@@ -39,6 +39,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <ProjectReference Include="..\Hub.AgentIsolation\Hub.AgentIsolation.csproj" />
     <ProjectReference Include="..\Hub.Desktop.UpdateCore\Hub.Desktop.UpdateCore.csproj" />
   </ItemGroup>
 

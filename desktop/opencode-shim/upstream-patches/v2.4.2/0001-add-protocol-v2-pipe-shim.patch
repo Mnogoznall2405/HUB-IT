@@ -1,0 +1,1249 @@
+diff --git a/packages/server/src/pipe-shim.ts b/packages/server/src/pipe-shim.ts
+new file mode 100644
+index 00000000..5bc6d8c7
+--- /dev/null
++++ b/packages/server/src/pipe-shim.ts
+@@ -0,0 +1,1243 @@
++import { Effect, Exit, Layer, Scope } from "effect"
++import { randomBytes } from "node:crypto"
++import fs from "node:fs/promises"
++import path from "node:path"
++import { Global } from "@opencode/util/global"
++import { EnvironmentUnavailable } from "@opencode/core/environment/unavailable"
++import { CrossSpawnSpawner } from "@opencode/util/cross-spawn-spawner"
++import { ServerFetch } from "./fetch"
++
++const protocolWrite = process.stdout.write.bind(process.stdout)
++const stderrWrite = process.stderr.write.bind(process.stderr)
++for (const method of ["log", "info", "warn", "debug", "error"] as const) {
++  console[method] = (...args: unknown[]) => {
++    stderrWrite(args.map(String).join(" ") + "\n")
++  }
++}
++
++// stdout is the framed protocol channel. Dependencies must never be able to splice
++// diagnostics into it; the bound protocolWrite above is the only remaining writer.
++process.stdout.write = ((chunk: unknown, encodingOrCallback?: unknown, callback?: unknown) => {
++  const text = typeof chunk === "string" ? chunk : Buffer.isBuffer(chunk) ? chunk.toString("utf8") : String(chunk)
++  stderrWrite(text)
++  const done = typeof encodingOrCallback === "function" ? encodingOrCallback : typeof callback === "function" ? callback : undefined
++  if (done) queueMicrotask(() => (done as () => void)())
++  return true
++}) as unknown as typeof process.stdout.write
++
++const MaxFrameBytes = 1024 * 1024
++const MaxChunkBytes = 64 * 1024
++const MaxActiveRequests = 16
++const MaxActiveEgress = 8
++const MaxEgressRequestBodyBytes = 1024 * 1024
++const MaxEgressResponseBytes = 16 * 1024 * 1024
++const MaxEgressResponseBufferedBytes = 1024 * 1024
++const MaxApiResponseBytes = 8 * 1024 * 1024
++const MaxOutputFrames = 256
++const MaxOutputBytes = 4 * 1024 * 1024
++const MaxHeaderCount = 64
++const MaxHeaderNameBytes = 128
++const MaxHeaderValueBytes = 4096
++const MaxHeaderTotalBytes = 8192
++const MaxApiPathBytes = 2048
++const MaxApiRequestBodyBytes = 512 * 1024
++const MaxEgressMetadataBytes = 16 * 1024
++const MaxEgressDrainFrames = 64
++const MaxEgressDrainBytes = 2 * 1024 * 1024
++const DefaultEgressTimeoutMs = 5 * 60 * 1000
++const LlmEgressTimeoutMs = 15 * 60 * 1000
++
++const enum Type {
++  Init = 0x01,
++  Ready = 0x02,
++  Request = 0x03,
++  ResponseStart = 0x04,
++  ResponseData = 0x05,
++  ResponseEnd = 0x06,
++  Cancel = 0x07,
++  Shutdown = 0x08,
++  Error = 0x09,
++  EgressRequestStart = 0x0a,
++  EgressRequestData = 0x0b,
++  EgressRequestEnd = 0x0c,
++  EgressResponseStart = 0x0d,
++  EgressResponseData = 0x0e,
++  EgressResponseEnd = 0x0f,
++  EgressError = 0x10,
++  EgressCancel = 0x11,
++}
++
++class ProtocolViolation extends Error {}
++
++class EgressFailure extends Error {
++  constructor(
++    readonly code: string,
++    message: string,
++  ) {
++    super(message)
++    this.name = "EgressFailure"
++  }
++}
++
++function frame(type: Type, streamId: number, payload: Uint8Array = new Uint8Array()) {
++  const size = 5 + payload.byteLength
++  if (size > MaxFrameBytes) throw new Error("frame too large")
++  const out = Buffer.alloc(9 + payload.byteLength)
++  out.writeUInt32LE(size, 0)
++  out[4] = type
++  out.writeUInt32LE(streamId, 5)
++  out.set(payload, 9)
++  return out
++}
++
++type OutputItem = {
++  bytes: Uint8Array
++  resolve: () => void
++  reject: (error: Error) => void
++}
++
++const outputQueue: OutputItem[] = []
++const outputIdleWaiters = new Set<() => void>()
++let outputWriting = false
++let outputFailure: Error | undefined
++let outputQueuedBytes = 0
++
++function notifyOutputIdle() {
++  if (outputWriting || outputQueue.length !== 0) return
++  for (const resolve of outputIdleWaiters) resolve()
++  outputIdleWaiters.clear()
++}
++
++function failOutput(error: Error) {
++  if (outputFailure) return
++  outputFailure = error
++  for (const pending of outputQueue.splice(0)) pending.reject(error)
++  outputQueuedBytes = 0
++  stderrWrite("stdout protocol failure: " + error.message + "\n")
++  setTimeout(() => process.exit(1), 0)
++}
++
++process.stdout.on("error", (error) => failOutput(error instanceof Error ? error : new Error(String(error))))
++
++async function pumpOutput() {
++  if (outputWriting) return
++  outputWriting = true
++  try {
++    while (outputQueue.length > 0) {
++      const item = outputQueue.shift()!
++      outputQueuedBytes -= item.bytes.byteLength
++      try {
++        const canContinue = protocolWrite(item.bytes)
++        if (!canContinue) {
++          await new Promise<void>((resolve, reject) => {
++            process.stdout.once("drain", resolve)
++            process.stdout.once("error", reject)
++          })
++        }
++        item.resolve()
++      } catch (error) {
++        const failure = error instanceof Error ? error : new Error(String(error))
++        item.reject(failure)
++        failOutput(failure)
++        return
++      }
++    }
++  } finally {
++    outputWriting = false
++    notifyOutputIdle()
++  }
++}
++
++function write(type: Type, streamId: number, payload?: Uint8Array) {
++  if (outputFailure) return Promise.reject(outputFailure)
++  const bytes = frame(type, streamId, payload)
++  if (outputQueue.length >= MaxOutputFrames || outputQueuedBytes + bytes.byteLength > MaxOutputBytes) {
++    const failure = new Error("stdout protocol output queue is full")
++    failOutput(failure)
++    return Promise.reject(failure)
++  }
++  const promise = new Promise<void>((resolve, reject) => {
++    outputQueue.push({ bytes, resolve, reject })
++    outputQueuedBytes += bytes.byteLength
++  })
++  void pumpOutput()
++  return promise
++}
++
++function json(type: Type, streamId: number, value: unknown) {
++  return write(type, streamId, Buffer.from(JSON.stringify(value), "utf8"))
++}
++
++function boundedText(value: string, maxBytes: number, fallback: string) {
++  const cleaned = value.replace(/[\0-\x08\x0b\x0c\x0e-\x1f\x7f]+/g, " ").trim()
++  const input = cleaned.length > 0 ? cleaned : fallback
++  if (Buffer.byteLength(input, "utf8") <= maxBytes) return input
++  return Buffer.from(input, "utf8").subarray(0, maxBytes).toString("utf8").replace(/�+$/u, "") || fallback
++}
++
++function fail(streamId: number, code: string, message: string) {
++  return json(Type.Error, streamId, {
++    code: boundedText(code, 256, "shim-error"),
++    message: boundedText(message, 2048, "The shim operation failed."),
++  })
++}
++
++async function flushOutput() {
++  if (!outputWriting && outputQueue.length === 0) return
++  await new Promise<void>((resolve) => {
++    outputIdleWaiters.add(resolve)
++    notifyOutputIdle()
++  })
++}
++
++function errorMessage(error: unknown) {
++  return error instanceof Error ? error.message : String(error)
++}
++
++function errorCode(error: unknown, fallback = "request-failed") {
++  if (error instanceof EgressFailure) return error.code
++  if (error instanceof DOMException && error.name === "AbortError") return "cancelled"
++  return fallback
++}
++
++function parseJsonObject(payload: Uint8Array, frameName: string) {
++  let value: unknown
++  try {
++    value = JSON.parse(Buffer.from(payload).toString("utf8"))
++  } catch (error) {
++    throw new ProtocolViolation(`${frameName} contains malformed JSON: ${errorMessage(error)}`)
++  }
++  if (typeof value !== "object" || value === null || Array.isArray(value)) {
++    throw new ProtocolViolation(`${frameName} payload is not a JSON object`)
++  }
++  return value as Record<string, unknown>
++}
++
++function requiredString(input: Record<string, unknown>, name: string, maxBytes: number) {
++  const value = input[name]
++  if (typeof value !== "string" || value.length === 0 || Buffer.byteLength(value, "utf8") > maxBytes) {
++    throw new ProtocolViolation(`${name} is missing, empty, or too large`)
++  }
++  return value
++}
++
++function isValidToken(value: string) {
++  return /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/.test(value)
++}
++
++function invalidHeaderValueCharacter(character: string) {
++  const code = character.charCodeAt(0)
++  return (code < 32 && character !== "\t") || code === 127
++}
++
++function validateHeaderPairs(headers: ReadonlyArray<readonly [string, string]>, allowDuplicates: boolean) {
++  if (headers.length > MaxHeaderCount) throw new Error("The header count exceeds the broker limit.")
++  const names = new Set<string>()
++  let totalBytes = 0
++  for (const [name, value] of headers) {
++    if (!isValidToken(name) || Buffer.byteLength(name, "utf8") > MaxHeaderNameBytes) {
++      throw new Error("A header name is invalid or exceeds the broker limit.")
++    }
++    if ([...value].some(invalidHeaderValueCharacter) || Buffer.byteLength(value, "utf8") > MaxHeaderValueBytes) {
++      throw new Error("A header value is invalid or exceeds the broker limit.")
++    }
++    totalBytes += Buffer.byteLength(name, "utf8") + Buffer.byteLength(value, "utf8")
++    if (totalBytes > MaxHeaderTotalBytes) throw new Error("The total header size exceeds the broker limit.")
++    const lower = name.toLowerCase()
++    if (!allowDuplicates && names.has(lower)) throw new Error("Duplicate API request header names are not representable.")
++    names.add(lower)
++  }
++}
++
++function parseEnvironmentAllowlist(init: Record<string, unknown>) {
++  if (init.version !== 2) throw new Error("unsupported init protocol version; protocol v2 is required")
++  if (!Array.isArray(init.envAllowlist) || init.envAllowlist.length > 128) {
++    throw new Error("init envAllowlist must be an array of at most 128 names")
++  }
++  const seen = new Set<string>()
++  const result: string[] = []
++  for (const value of init.envAllowlist) {
++    if (
++      typeof value !== "string" ||
++      value.trim().length === 0 ||
++      value.length > 256 ||
++      value.includes("=") ||
++      [...value].some((character) => {
++        const code = character.charCodeAt(0)
++        return code < 32 || code === 127
++      })
++    ) {
++      throw new Error("init envAllowlist contains an invalid environment name")
++    }
++    const lower = value.toLowerCase()
++    if (seen.has(lower)) throw new Error("init envAllowlist contains a duplicate environment name")
++    seen.add(lower)
++    result.push(value)
++  }
++  return result
++}
++
++function applyEnvironmentAllowlist(names: readonly string[]) {
++  const inherited = Object.entries(process.env).filter((entry): entry is [string, string] => typeof entry[1] === "string")
++  const exact = new Map(inherited)
++  const insensitive = new Map<string, string>()
++  for (const [key, value] of inherited) insensitive.set(key.toLowerCase(), value)
++
++  for (const key of Object.keys(process.env)) delete process.env[key]
++  for (const name of names) {
++    const value = exact.get(name) ?? (process.platform === "win32" ? insensitive.get(name.toLowerCase()) : undefined)
++    if (value !== undefined && !value.includes("\0")) process.env[name] = value
++  }
++}
++
++function firstNonEmpty(...values: Array<string | undefined>) {
++  return values.find((value) => value !== undefined && value.length > 0)
++}
++
++let handler: ((request: Request) => Promise<Response>) | undefined
++let scope: Scope.Closeable | undefined
++let initialized = false
++let initStarted = false
++let buffered = Buffer.alloc(0)
++let shuttingDown = false
++let shutdownStarted = false
++let protocolFailed = false
++
++const activeRequests = new Map<number, { controller: AbortController; task: Promise<void> }>()
++const seenApiStreamIds = new Set<number>()
++
++async function boot(payload: Uint8Array) {
++  if (initStarted) throw new ProtocolViolation("duplicate init")
++  initStarted = true
++  const init = parseJsonObject(payload, "Init")
++  const allowlist = parseEnvironmentAllowlist(init)
++  applyEnvironmentAllowlist(allowlist)
++
++  // The child process launch environment is host-controlled already; the protocol allowlist
++  // decides which of those values may survive. HOME/USERPROFILE may be synthesized only when
++  // those exact names are themselves allowlisted, using an allowlisted workspace path (or the
++  // host-selected working directory), never an unallowlisted inherited ambient user path.
++  const home = firstNonEmpty(process.env.HOME, process.env.USERPROFILE, process.env.LOCALAPPDATA) ?? process.cwd()
++  const allowlistedName = (wanted: string) => allowlist.find((name) => name.toLowerCase() === wanted)
++  const homeName = allowlistedName("home")
++  const userProfileName = allowlistedName("userprofile")
++  if (homeName && !process.env[homeName]) process.env[homeName] = home
++  if (userProfileName && !process.env[userProfileName]) process.env[userProfileName] = home
++
++  const data = path.join(firstNonEmpty(process.env.XDG_DATA_HOME) ?? path.join(home, ".local", "share"), "opencode")
++  const cache = path.join(firstNonEmpty(process.env.XDG_CACHE_HOME) ?? path.join(home, ".cache"), "opencode")
++  const config = path.join(firstNonEmpty(process.env.XDG_CONFIG_HOME) ?? path.join(home, ".config"), "opencode")
++  const state = path.join(firstNonEmpty(process.env.XDG_STATE_HOME) ?? path.join(home, ".local", "state"), "opencode")
++  const tmp = path.join(home, "tmp", "opencode")
++  const globalPaths = {
++    home,
++    data,
++    cache,
++    config,
++    state,
++    tmp,
++    bin: path.join(cache, "bin"),
++    log: path.join(data, "log"),
++    repos: path.join(data, "repos"),
++  }
++  await Promise.all(Object.values(globalPaths).map((directory) => fs.mkdir(directory, { recursive: true })))
++  const globalLayer = Layer.succeed(Global.Service, Global.make(globalPaths))
++  // The host is the only source of configuration. Earlier embedded fallback and merge logic
++  // could silently resurrect a mock provider or weaken a malformed host document, so the shim
++  // now fails closed and consumes exactly one explicit stock OpenCode configuration object.
++  if (init.config === undefined) {
++    throw new ProtocolViolation("Init config is required; the shim does not provide a fallback configuration")
++  }
++  const suppliedConfig = init.config
++  if (typeof suppliedConfig !== "object" || suppliedConfig === null || Array.isArray(suppliedConfig)) {
++    throw new ProtocolViolation("Init config must be a plain object")
++  }
++  const embeddedConfig = JSON.stringify(suppliedConfig)
++  if (Buffer.byteLength(embeddedConfig, "utf8") > 64 * 1024) {
++    throw new ProtocolViolation("Init config exceeds the 64 KiB protocol limit")
++  }
++  const supplied = suppliedConfig as Record<string, unknown>
++  const exactScalar = (key: string, expected: unknown) => {
++    if (supplied[key] !== expected) {
++      throw new ProtocolViolation(`Init config must contain ${key}=${JSON.stringify(expected)}`)
++    }
++  }
++  exactScalar("update", "disable")
++  exactScalar("share", "disabled")
++  exactScalar("automations", false)
++  exactScalar("snapshots", false)
++  if (!Array.isArray(supplied.plugins) || supplied.plugins.length !== 0) {
++    throw new ProtocolViolation("Init config must disable plugins with an empty plugins array")
++  }
++  const rules = (key: "permissions" | "policies") => {
++    const value = supplied[key]
++    if (!Array.isArray(value)) {
++      throw new ProtocolViolation(`Init config must contain a ${key} array`)
++    }
++    return value
++  }
++  const hasExactRule = (value: unknown[], action: string, resource: string, effect: string) =>
++    value.some((candidate) =>
++      typeof candidate === "object"
++      && candidate !== null
++      && !Array.isArray(candidate)
++      && (candidate as Record<string, unknown>).action === action
++      && (candidate as Record<string, unknown>).resource === resource
++      && (candidate as Record<string, unknown>).effect === effect)
++  const permissions = rules("permissions")
++  for (const action of ["shell", "webfetch", "websearch", "external_directory"]) {
++    if (!hasExactRule(permissions, action, "*", "deny")) {
++      throw new ProtocolViolation(`Init config is missing the deny-all permission for ${action}`)
++    }
++  }
++  for (const action of ["question", "subagent", "edit"]) {
++    if (!hasExactRule(permissions, action, "*", "allow")) {
++      throw new ProtocolViolation(`Init config is missing the allow permission for ${action}`)
++    }
++  }
++  const policies = rules("policies")
++  for (const [action, resource] of [
++    ["plugin.use", "*"],
++    ["mcp.use", "*"],
++    ["skill.use", "*"],
++    ["websearch.use", "*"],
++    ["integration.connect", "*"],
++    ["provider.use", "opencode"],
++  ] as const) {
++    if (!hasExactRule(policies, action, resource, "deny")) {
++      throw new ProtocolViolation(`Init config is missing the deny policy for ${action} ${resource}`)
++    }
++  }
++  if (!hasExactRule(policies, "provider.use", "hub", "allow")) {
++    throw new ProtocolViolation("Init config is missing the explicit provider.use hub allow policy")
++  }
++  // Skill directories are assigned by the shim, not by Init or workspace config.
++  if (supplied.skills !== undefined) throw new ProtocolViolation("Init config cannot select skill sources")
++  if (typeof supplied.providers !== "object" || supplied.providers === null || Array.isArray(supplied.providers)) {
++    throw new ProtocolViolation("Init config must contain a providers object")
++  }
++  const providers = Object.keys(supplied.providers as Record<string, unknown>)
++  if (providers.length !== 1 || providers[0] !== "hub") {
++    throw new ProtocolViolation("Init config must define exactly one provider named hub")
++  }
++  const password = randomBytes(32).toString("base64url")
++  authorization = `Basic ${Buffer.from(`opencode:${password}`).toString("base64")}`
++  scope = await Effect.runPromise(Scope.make())
++  configuredLlmCompletionsUrl = readConfiguredLlmCompletionsUrl(supplied.providers)
++  const skillRoot = path.join(path.dirname(process.execPath), "skills")
++  const skillId = "hub-document-review"
++  const hasBundledSkill = await Bun.file(path.join(skillRoot, `${skillId}.md`)).exists()
++  const runtimeConfig = JSON.stringify({
++    ...supplied,
++    skills: hasBundledSkill ? [skillRoot] : [],
++    policies: [...policies,
++      { action: "skill.use", resource: "*", effect: "deny" },
++      ...(hasBundledSkill ? [{ action: "skill.use", resource: skillId, effect: "allow" }] : [])],
++  })
++  handler = await Effect.runPromise(
++    ServerFetch.make({
++      app: { name: "opencode-pipe-shim", version: "2.4.3" },
++      password,
++      database: { path: process.argv.includes("--persistent-sqlite", 2) ? path.join(data, "opencode.sqlite") : ":memory:" },
++      models: { fetch: false },
++      fetch: brokeredFetch,
++      config: { project: false, global: false, claude: false, content: runtimeConfig },
++      fs: { filewatcher: false, fff: false },
++    }, {
++      overrides: [
++        Global.node.replace(globalLayer),
++        // The Windows AppContainer/Bun combination cannot complete realpath() even for an
++        // otherwise writable workspace. Treat the server location as having no local execution
++        // plane, matching the workerd profile: shell/PTY are already denied, while model traffic
++        // remains brokered. File access then uses lexical containment instead of boot-time realpath.
++        CrossSpawnSpawner.node.replace(EnvironmentUnavailable.layer),
++      ],
++    }).pipe(Effect.provideService(Scope.Scope, scope)),
++  )
++  await json(Type.Ready, 0, { version: 2, pid: process.pid })
++  initialized = true
++}
++
++type EgressResponseBuffer = {
++  stream: ReadableStream<Uint8Array>
++  enqueue: (chunk: Uint8Array) => void
++  end: () => void
++  fail: (error: Error) => void
++  queuedBytes: () => number
++}
++
++function createEgressResponseBuffer(onCancel: () => void): EgressResponseBuffer {
++  let controller: ReadableStreamDefaultController<Uint8Array> | undefined
++  let queued = 0
++  let terminal: "end" | Error | undefined
++  const queue: Uint8Array[] = []
++  const flush = () => {
++    if (!controller) return
++    try {
++      if (terminal instanceof Error) {
++        queue.length = 0
++        queued = 0
++        controller.error(terminal)
++        return
++      }
++      while (queue.length > 0 && (controller.desiredSize ?? 0) > 0) {
++        const chunk = queue.shift()!
++        queued -= chunk.byteLength
++        controller.enqueue(chunk)
++      }
++      if (terminal === "end" && queue.length === 0) controller.close()
++    } catch {
++      // Web stream controllers throw when the consumer has already errored or cancelled the stream.
++    }
++  }
++  const stream = new ReadableStream<Uint8Array>({
++    start(value) {
++      controller = value
++      flush()
++    },
++    pull() {
++      flush()
++    },
++    cancel() {
++      onCancel()
++    },
++  })
++  return {
++    stream,
++    enqueue(chunk) {
++      queue.push(chunk)
++      queued += chunk.byteLength
++      flush()
++    },
++    end() {
++      terminal ??= "end"
++      flush()
++    },
++    fail(error) {
++      terminal ??= error
++      flush()
++    },
++    queuedBytes: () => queued,
++  }
++}
++
++type PendingEgress = {
++  streamId: number
++  method: string
++  redirect: RequestRedirect
++  resolve: (response: Response) => void
++  reject: (error: Error) => void
++  response: EgressResponseBuffer
++  started: boolean
++  bodyAllowed: boolean
++  receivedBytes: number
++  signal: AbortSignal
++  onAbort: () => void
++  stop: AbortController
++  cancelSent: boolean
++  requestStartQueued: boolean
++  requestEndQueued: boolean
++}
++
++const activeEgress = new Map<number, PendingEgress>()
++let configuredLlmCompletionsUrl: string | undefined
++const drainingEgress = new Map<number, { frames: number; bytes: number }>()
++let nextEgressStreamId = 1
++
++function allocateEgressStreamId() {
++  if (nextEgressStreamId > 0xffffffff) throw new EgressFailure("stream-id-exhausted", "The egress stream identifier space is exhausted.")
++  return nextEgressStreamId++
++}
++
++function egressAbortError() {
++  return new DOMException("The operation was aborted.", "AbortError")
++}
++
++function stopReason(pending: PendingEgress) {
++  return pending.stop.signal.reason instanceof Error ? pending.stop.signal.reason : egressAbortError()
++}
++
++function removeEgress(pending: PendingEgress) {
++  if (activeEgress.get(pending.streamId) !== pending) return false
++  activeEgress.delete(pending.streamId)
++  pending.signal.removeEventListener("abort", pending.onAbort)
++  return true
++}
++
++function queueEgressTerminationFrames(pending: PendingEgress, cancel: boolean) {
++  if (!pending.requestStartQueued || shuttingDown || protocolFailed) return
++  if (cancel && !pending.cancelSent) {
++    pending.cancelSent = true
++    drainingEgress.set(pending.streamId, { frames: 0, bytes: 0 })
++    void write(Type.EgressCancel, pending.streamId).catch(() => undefined)
++  }
++  // The current broker drains a pre-execution egress stream until it sees the
++  // logical end frame. Cancellation/error must therefore still complete the
++  // framed request lifecycle, even though the remaining body is discarded locally.
++  if (!pending.requestEndQueued) {
++    pending.requestEndQueued = true
++    void write(Type.EgressRequestEnd, pending.streamId).catch(() => undefined)
++  }
++}
++
++function terminateEgress(pending: PendingEgress, error: Error, notifyHost: boolean) {
++  if (!removeEgress(pending)) return
++  pending.stop.abort(error)
++  queueEgressTerminationFrames(pending, notifyHost)
++  if (!pending.started) {
++    pending.reject(error)
++    return
++  }
++  pending.response.fail(error)
++}
++
++function completeEgress(pending: PendingEgress) {
++  if (!removeEgress(pending)) return
++  pending.response.end()
++}
++
++function isNullBodyStatus(status: number) {
++  return (status >= 100 && status < 200) || status === 204 || status === 205 || status === 304
++}
++
++function responseBodyAllowed(method: string, status: number) {
++  return method !== "HEAD" && !isNullBodyStatus(status)
++}
++
++function bodySizeHint(body: unknown) {
++  if (typeof body === "string") return Buffer.byteLength(body, "utf8")
++  if (body instanceof ArrayBuffer) return body.byteLength
++  if (ArrayBuffer.isView(body)) return body.byteLength
++  if (body instanceof Blob) return body.size
++  if (body instanceof URLSearchParams) return Buffer.byteLength(body.toString(), "utf8")
++  return undefined
++}
++
++function rawHeaderPairs(headers: HeadersInit | undefined): Array<readonly [string, string]> {
++  if (!headers) return []
++  if (headers instanceof Headers) return [...headers].map(([name, value]) => [name, value] as const)
++  if (Array.isArray(headers)) {
++    return headers.map((entry) => {
++      if (!Array.isArray(entry) || entry.length !== 2) throw new EgressFailure("invalid-headers", "An egress header entry is not a pair.")
++      return [String(entry[0]), String(entry[1])] as const
++    })
++  }
++  return Object.entries(headers).map(([name, value]) => [name, String(value)] as const)
++}
++
++function egressHeaderPairs(input: Request | string | URL, init: RequestInit | undefined, request: Request) {
++  const source = init?.headers ?? (input instanceof Request ? input.headers : undefined)
++  const pairs = [...rawHeaderPairs(source)]
++  const present = new Set(pairs.map(([name]) => name.toLowerCase()))
++  for (const [name, value] of request.headers) {
++    const lower = name.toLowerCase()
++    if (present.has(lower)) continue
++    present.add(lower)
++    pairs.push([name, value])
++  }
++  try {
++    validateHeaderPairs(pairs, true)
++  } catch (error) {
++    throw new EgressFailure("invalid-headers", errorMessage(error))
++  }
++  const credentialHeaders = new Set(["authorization", "proxy-authorization", "cookie", "x-api-key", "api-key", "x-auth-token", "openai-api-key"])
++  const internalMetadataHeaders = new Set([
++    "x-opencode-session-id",
++    "x-session-affinity",
++    "x-session-id",
++    "x-opencode-project",
++    "x-opencode-session",
++    "x-opencode-client",
++    "b3",
++    "traceparent",
++    "tracestate",
++    "baggage",
++  ])
++  return pairs.filter(([name]) => {
++    const lower = name.toLowerCase()
++    return !credentialHeaders.has(lower) && !internalMetadataHeaders.has(lower)
++  })
++}
++
++function readConfiguredLlmCompletionsUrl(providersValue: unknown) {
++  try {
++    const hub = (providersValue as { hub?: { settings?: { baseURL?: unknown } } } | undefined)?.hub
++    const baseURL = hub?.settings?.baseURL
++    if (typeof baseURL !== "string" || baseURL.length === 0) return undefined
++    const base = new URL(baseURL.endsWith("/") ? baseURL : `${baseURL}/`)
++    if (base.username || base.password || base.search || base.hash) return undefined
++    return new URL("chat/completions", base).toString()
++  } catch {
++    return undefined
++  }
++}
++
++function egressTimeout(init: RequestInit | undefined, url: URL) {
++  const maximum = configuredLlmCompletionsUrl !== undefined && url.toString() === configuredLlmCompletionsUrl
++    ? LlmEgressTimeoutMs
++    : DefaultEgressTimeoutMs
++  const value = (init as { timeout?: unknown } | undefined)?.timeout
++  if (typeof value === "number" && Number.isFinite(value) && value > 0) {
++    return Math.min(Math.ceil(value), maximum)
++  }
++  return maximum
++}
++
++async function streamRequestBody(pending: PendingEgress, request: Request) {
++  if (!request.body) return
++  const reader = request.body.getReader()
++  let total = 0
++  let failed = false
++  try {
++    for (;;) {
++      if (pending.stop.signal.aborted) throw stopReason(pending)
++      const next = await readResponseChunk(reader, pending.stop.signal)
++      if (next.done) break
++      total += next.value.byteLength
++      if (total > MaxEgressRequestBodyBytes) {
++        throw new EgressFailure("request-too-large", "The egress request body exceeds the shim byte limit.")
++      }
++      for (let offset = 0; offset < next.value.byteLength; offset += MaxChunkBytes) {
++        if (pending.stop.signal.aborted) throw stopReason(pending)
++        await write(Type.EgressRequestData, pending.streamId, next.value.slice(offset, offset + MaxChunkBytes))
++      }
++    }
++  } catch (error) {
++    failed = true
++    throw error
++  } finally {
++    if (failed || pending.stop.signal.aborted) await reader.cancel().catch(() => undefined)
++  }
++}
++
++async function sendEgressRequest(pending: PendingEgress, request: Request, headers: ReadonlyArray<readonly [string, string]>, timeout: number) {
++  try {
++    const metadata = {
++      method: request.method,
++      url: request.url,
++      redirect: "never",
++      timeout,
++      headers,
++      bodyMode: request.body ? "buffered" : "none",
++    }
++    const payload = Buffer.from(JSON.stringify(metadata), "utf8")
++    if (payload.byteLength > MaxEgressMetadataBytes) {
++      throw new EgressFailure("metadata-too-large", "The egress request metadata exceeds the broker limit.")
++    }
++    if (pending.stop.signal.aborted) throw stopReason(pending)
++    pending.requestStartQueued = true
++    await write(Type.EgressRequestStart, pending.streamId, payload)
++    await streamRequestBody(pending, request)
++    if (pending.stop.signal.aborted) throw stopReason(pending)
++    if (!pending.requestEndQueued) {
++      pending.requestEndQueued = true
++      await write(Type.EgressRequestEnd, pending.streamId)
++    }
++  } catch (error) {
++    terminateEgress(pending, error instanceof Error ? error : new Error(String(error)), true)
++  }
++}
++
++async function brokeredFetch(input: Request | string | URL, init?: RequestInit): Promise<Response> {
++  if (shuttingDown || protocolFailed) throw new EgressFailure("shutting-down", "The pipe shim is shutting down.")
++  const hintedSize = bodySizeHint(init?.body)
++  if (hintedSize !== undefined && hintedSize > MaxEgressRequestBodyBytes) {
++    throw new EgressFailure("request-too-large", "The egress request body exceeds the shim byte limit.")
++  }
++  const request = new Request(input, init)
++  const url = new URL(request.url)
++  if (url.protocol !== "https:" && url.protocol !== "http:") throw new EgressFailure("invalid-url", "The egress protocol is not allowed.")
++  if (activeEgress.size >= MaxActiveEgress) throw new EgressFailure("active-limit", "Too many egress requests are active.")
++  const headers = egressHeaderPairs(input, init, request)
++
++  const streamId = allocateEgressStreamId()
++  const stop = new AbortController()
++  const signal = request.signal
++  let resolveStart!: (response: Response) => void
++  let rejectStart!: (error: Error) => void
++  const startPromise = new Promise<Response>((resolve, reject) => {
++    resolveStart = resolve
++    rejectStart = reject
++  })
++  let pending!: PendingEgress
++  const response = createEgressResponseBuffer(() => {
++    terminateEgress(pending, new EgressFailure("cancelled", "The egress response body was cancelled."), true)
++  })
++  const onAbort = () => terminateEgress(pending, egressAbortError(), true)
++  pending = {
++    streamId,
++    method: request.method.toUpperCase(),
++    redirect: request.redirect,
++    resolve: resolveStart,
++    reject: rejectStart,
++    response,
++    started: false,
++    bodyAllowed: true,
++    receivedBytes: 0,
++    signal,
++    onAbort,
++    stop,
++    cancelSent: false,
++    requestStartQueued: false,
++    requestEndQueued: false,
++  }
++  activeEgress.set(streamId, pending)
++  signal.addEventListener("abort", onAbort, { once: true })
++
++  if (signal.aborted) terminateEgress(pending, egressAbortError(), true)
++  else void sendEgressRequest(pending, request, headers, egressTimeout(init, url))
++  return startPromise
++}
++
++function parseHeadersValue(value: unknown, frameName: string) {
++  if (value === undefined) return [] as Array<readonly [string, string]>
++  const pairs: Array<readonly [string, string]> = []
++  if (Array.isArray(value)) {
++    for (const entry of value) {
++      if (!Array.isArray(entry) || entry.length !== 2 || typeof entry[0] !== "string" || typeof entry[1] !== "string") {
++        throw new ProtocolViolation(`${frameName} headers contain an invalid pair`)
++      }
++      pairs.push([entry[0], entry[1]])
++    }
++    return pairs
++  }
++  if (typeof value === "object" && value !== null) {
++    for (const [name, headerValue] of Object.entries(value)) {
++      if (typeof headerValue !== "string") throw new ProtocolViolation(`${frameName} headers contain a non-string value`)
++      pairs.push([name, headerValue])
++    }
++    return pairs
++  }
++  throw new ProtocolViolation(`${frameName} headers are neither an object nor an array of pairs`)
++}
++
++function headersFromPairs(pairs: ReadonlyArray<readonly [string, string]>, frameName: string) {
++  const headers = new Headers()
++  try {
++    for (const [name, value] of pairs) headers.append(name, value)
++  } catch (error) {
++    throw new ProtocolViolation(`${frameName} headers are invalid: ${errorMessage(error)}`)
++  }
++  return headers
++}
++
++function inactiveEgressFrame(type: Type, streamId: number, payload: Uint8Array) {
++  const draining = drainingEgress.get(streamId)
++  if (!draining) {
++    if (streamId >= nextEgressStreamId) throw new ProtocolViolation(`egress frame for never-allocated stream ${streamId}`)
++    throw new ProtocolViolation(`egress frame for inactive stream ${streamId}`)
++  }
++  draining.frames++
++  draining.bytes += payload.byteLength
++  if (draining.frames > MaxEgressDrainFrames || draining.bytes > MaxEgressDrainBytes) {
++    throw new ProtocolViolation(`egress stream ${streamId} exceeded the post-cancel drain allowance`)
++  }
++  if (type === Type.EgressResponseEnd || type === Type.EgressError || type === Type.EgressCancel) drainingEgress.delete(streamId)
++}
++
++function isRedirectStatus(status: number) {
++  return status === 300 || status === 301 || status === 302 || status === 303 || status === 307 || status === 308
++}
++
++function handleEgressResponseStart(streamId: number, payload: Uint8Array) {
++  const pending = activeEgress.get(streamId)
++  if (!pending) {
++    inactiveEgressFrame(Type.EgressResponseStart, streamId, payload)
++    return
++  }
++  if (pending.started) throw new ProtocolViolation(`duplicate egress response start for stream ${streamId}`)
++  const input = parseJsonObject(payload, "EgressResponseStart")
++  const status = input.status
++  if (typeof status !== "number" || !Number.isInteger(status) || status < 200 || status > 599) {
++    throw new ProtocolViolation("EgressResponseStart status is outside the final HTTP response range")
++  }
++  const statusText = input.statusText === undefined ? "" : input.statusText
++  if (typeof statusText !== "string" || Buffer.byteLength(statusText, "utf8") > 1024) {
++    throw new ProtocolViolation("EgressResponseStart statusText is invalid")
++  }
++  const headers = headersFromPairs(parseHeadersValue(input.headers, "EgressResponseStart"), "EgressResponseStart")
++
++  if (pending.redirect === "error" && isRedirectStatus(status)) {
++    terminateEgress(pending, new EgressFailure("redirect", "The egress endpoint returned a redirect while redirect mode was error."), true)
++    return
++  }
++
++  pending.started = true
++  pending.bodyAllowed = responseBodyAllowed(pending.method, status)
++  const body = pending.bodyAllowed ? pending.response.stream : null
++  pending.resolve(new Response(body, { status, statusText, headers }))
++}
++
++function handleEgressResponseData(streamId: number, payload: Uint8Array) {
++  const pending = activeEgress.get(streamId)
++  if (!pending) {
++    inactiveEgressFrame(Type.EgressResponseData, streamId, payload)
++    return
++  }
++  if (!pending.started) throw new ProtocolViolation(`egress response data before start for stream ${streamId}`)
++  pending.receivedBytes += payload.byteLength
++  if (pending.receivedBytes > MaxEgressResponseBytes) {
++    terminateEgress(pending, new EgressFailure("response-too-large", "The egress response body exceeds the shim byte limit."), true)
++    return
++  }
++  // HEAD and null-body statuses are explicitly bodyless even if an upstream implementation emits bytes.
++  if (!pending.bodyAllowed) return
++  if (pending.response.queuedBytes() + payload.byteLength > MaxEgressResponseBufferedBytes) {
++    terminateEgress(pending, new EgressFailure("response-backpressure", "The egress response consumer is not keeping up."), true)
++    return
++  }
++  pending.response.enqueue(new Uint8Array(payload))
++}
++
++function handleEgressResponseEnd(streamId: number, payload: Uint8Array) {
++  if (payload.byteLength !== 0) throw new ProtocolViolation("EgressResponseEnd must not have a payload")
++  const pending = activeEgress.get(streamId)
++  if (!pending) {
++    inactiveEgressFrame(Type.EgressResponseEnd, streamId, payload)
++    return
++  }
++  if (!pending.started) throw new ProtocolViolation(`egress response ended before start for stream ${streamId}`)
++  completeEgress(pending)
++}
++
++function handleEgressError(streamId: number, payload: Uint8Array) {
++  const pending = activeEgress.get(streamId)
++  if (!pending) {
++    inactiveEgressFrame(Type.EgressError, streamId, payload)
++    return
++  }
++  const input = parseJsonObject(payload, "EgressError")
++  const code = requiredString(input, "code", 256)
++  const message = requiredString(input, "message", 2048)
++  terminateEgress(pending, new EgressFailure(code, message), false)
++}
++
++function handleHostEgressCancel(streamId: number, payload: Uint8Array) {
++  if (payload.byteLength !== 0) throw new ProtocolViolation("EgressCancel must not have a payload")
++  const pending = activeEgress.get(streamId)
++  if (!pending) {
++    inactiveEgressFrame(Type.EgressCancel, streamId, payload)
++    return
++  }
++  terminateEgress(pending, new EgressFailure("cancelled", "The host cancelled the egress request."), false)
++}
++
++function handleEgressFrame(type: number, streamId: number, payload: Uint8Array) {
++  try {
++    if (streamId === 0) throw new ProtocolViolation(`egress frame type ${type} used control stream zero`)
++    if (type === Type.EgressResponseStart) handleEgressResponseStart(streamId, payload)
++    else if (type === Type.EgressResponseData) handleEgressResponseData(streamId, payload)
++    else if (type === Type.EgressResponseEnd) handleEgressResponseEnd(streamId, payload)
++    else if (type === Type.EgressError) handleEgressError(streamId, payload)
++    else if (type === Type.EgressCancel) handleHostEgressCancel(streamId, payload)
++    else throw new ProtocolViolation(`frame type ${type} is invalid in the host-to-shim direction`)
++  } catch (error) {
++    void fatalProtocolError(errorMessage(error))
++  }
++}
++
++type ApiRequestInput = {
++  method: string
++  path: string
++  headers: Array<readonly [string, string]>
++  body: Buffer | undefined
++}
++
++function parseApiRequest(payload: Uint8Array): ApiRequestInput {
++  const input = parseJsonObject(payload, "Request")
++  const method = requiredString(input, "method", 64).toUpperCase()
++  if (!isValidToken(method)) throw new ProtocolViolation("Request method is not a valid HTTP token")
++  const pathValue = requiredString(input, "path", MaxApiPathBytes)
++  if (
++    !pathValue.startsWith("/") ||
++    [...pathValue].some((character) => {
++      const code = character.charCodeAt(0)
++      return code < 32 || code === 127 || /\s/u.test(character) || character === "#"
++    })
++  ) {
++    throw new ProtocolViolation("Request path is not an absolute request path")
++  }
++  if (typeof input.headers !== "object" || input.headers === null || Array.isArray(input.headers)) {
++    throw new ProtocolViolation("Request headers must be an object")
++  }
++  const headers = Object.entries(input.headers).map(([name, value]) => {
++    if (typeof value !== "string") throw new ProtocolViolation("Request header values must be strings")
++    return [name, value] as const
++  })
++  try {
++    validateHeaderPairs(headers, false)
++  } catch (error) {
++    throw new ProtocolViolation(errorMessage(error))
++  }
++  let body: Buffer | undefined
++  if (input.bodyBase64 !== undefined) {
++    if (typeof input.bodyBase64 !== "string" || !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(input.bodyBase64)) {
++      throw new ProtocolViolation("Request bodyBase64 is not canonical padded base64")
++    }
++    body = Buffer.from(input.bodyBase64, "base64")
++    if (body.byteLength > MaxApiRequestBodyBytes) throw new ProtocolViolation("Request body exceeds the broker byte limit")
++  }
++  return { method, path: pathValue, headers, body }
++}
++
++function requestHeaders(input: ReadonlyArray<readonly [string, string]>, passwordlessAuthorization: string) {
++  const headers = new Headers()
++  const blocked = new Set(["authorization", "cookie", "host", "origin", "connection", "content-length", "transfer-encoding", "upgrade"])
++  for (const [name, value] of input) {
++    if (!blocked.has(name.toLowerCase())) headers.append(name, value)
++  }
++  headers.set("authorization", passwordlessAuthorization)
++  return headers
++}
++
++// Initialized only after boot; retained only in memory.
++let authorization = ""
++
++function abortError(signal: AbortSignal) {
++  return signal.reason instanceof Error ? signal.reason : new Error("request cancelled")
++}
++
++async function readResponseChunk(reader: ReadableStreamDefaultReader<Uint8Array>, signal: AbortSignal) {
++  if (signal.aborted) throw abortError(signal)
++  return new Promise<Awaited<ReturnType<ReadableStreamDefaultReader<Uint8Array>["read"]>>>((resolve, reject) => {
++    let settled = false
++    const cleanup = () => signal.removeEventListener("abort", onAbort)
++    const onAbort = () => {
++      if (settled) return
++      settled = true
++      reject(abortError(signal))
++    }
++    signal.addEventListener("abort", onAbort, { once: true })
++    reader.read().then(
++      (result) => {
++        if (settled) return
++        settled = true
++        cleanup()
++        resolve(result)
++      },
++      (error) => {
++        if (settled) return
++        settled = true
++        cleanup()
++        reject(error)
++      },
++    )
++  })
++}
++
++function responseHeaderPairs(headers: Headers) {
++  const result: Array<readonly [string, string]> = []
++  const getSetCookie = (headers as Headers & { getSetCookie?: () => string[] }).getSetCookie
++  const setCookies = typeof getSetCookie === "function" ? getSetCookie.call(headers) : []
++  for (const [name, value] of headers) {
++    if (name.toLowerCase() === "set-cookie" && setCookies.length > 0) continue
++    result.push([name, value])
++  }
++  for (const value of setCookies) result.push(["set-cookie", value])
++  return result
++}
++
++async function serve(frameStream: number, input: ApiRequestInput, signal: AbortSignal) {
++  if (!handler) throw new Error("request before init")
++  if (signal.aborted) throw abortError(signal)
++  const response = await handler(
++    new Request(`http://opencode.pipe${input.path}`, {
++      method: input.method,
++      headers: requestHeaders(input.headers, authorization),
++      body: input.body ? new Uint8Array(input.body) : undefined,
++      signal,
++    }),
++  )
++  if (signal.aborted) throw abortError(signal)
++  await json(Type.ResponseStart, frameStream, {
++    status: response.status,
++    statusText: response.statusText,
++    headers: responseHeaderPairs(response.headers),
++  })
++
++  if (!responseBodyAllowed(input.method, response.status)) {
++    if (response.body) await response.body.cancel().catch(() => undefined)
++    return
++  }
++  if (!response.body) return
++
++  const reader = response.body.getReader()
++  let total = 0
++  try {
++    for (;;) {
++      const next = await readResponseChunk(reader, signal)
++      if (next.done) break
++      total += next.value.byteLength
++      if (total > MaxApiResponseBytes) throw new Error("The API response body exceeds the shim byte limit.")
++      for (let offset = 0; offset < next.value.byteLength; offset += MaxChunkBytes) {
++        if (signal.aborted) throw abortError(signal)
++        await write(Type.ResponseData, frameStream, next.value.slice(offset, offset + MaxChunkBytes))
++      }
++    }
++  } finally {
++    if (signal.aborted) await reader.cancel().catch(() => undefined)
++  }
++}
++
++function startRequest(streamId: number, payload: Uint8Array) {
++  const input = parseApiRequest(payload)
++  if (seenApiStreamIds.has(streamId)) throw new ProtocolViolation(`host reused API request stream ${streamId}`)
++  seenApiStreamIds.add(streamId)
++  if (activeRequests.size >= MaxActiveRequests) throw new ProtocolViolation("too many active request streams")
++  const controller = new AbortController()
++  const task = (async () => {
++    try {
++      await serve(streamId, input, controller.signal)
++    } catch (error) {
++      if (!controller.signal.aborted && !shuttingDown && !protocolFailed) {
++        await fail(streamId, errorCode(error), errorMessage(error)).catch(() => undefined)
++      }
++    } finally {
++      await write(Type.ResponseEnd, streamId).catch(() => undefined)
++      activeRequests.delete(streamId)
++    }
++  })().catch((error: unknown) => {
++    stderrWrite("request task failure: " + errorMessage(error) + "\n")
++  })
++  activeRequests.set(streamId, { controller, task })
++}
++
++function isInboundFrameType(type: number) {
++  return (
++    type === Type.Init ||
++    type === Type.Request ||
++    type === Type.Cancel ||
++    type === Type.Shutdown ||
++    type === Type.EgressResponseStart ||
++    type === Type.EgressResponseData ||
++    type === Type.EgressResponseEnd ||
++    type === Type.EgressError ||
++    type === Type.EgressCancel
++  )
++}
++
++async function dispatch(type: number, streamId: number, payload: Uint8Array) {
++  try {
++    if (type === Type.Init) {
++      if (streamId !== 0) throw new ProtocolViolation("Init must use control stream zero")
++      await boot(payload)
++      return
++    }
++    if (!initialized) throw new ProtocolViolation("first frame must be protocol v2 init")
++    if (type === Type.Request) {
++      if (streamId === 0) throw new ProtocolViolation("Request used control stream zero")
++      if (!shuttingDown) startRequest(streamId, payload)
++      return
++    }
++    if (type === Type.Shutdown) {
++      if (streamId !== 0 || payload.byteLength !== 0) throw new ProtocolViolation("Shutdown must use empty control stream zero payload")
++      shuttingDown = true
++      for (const request of activeRequests.values()) request.controller.abort()
++      for (const pending of [...activeEgress.values()]) terminateEgress(pending, egressAbortError(), false)
++      process.stdin.destroy()
++      return
++    }
++    if (type === Type.Cancel) {
++      if (streamId === 0 || payload.byteLength !== 0) throw new ProtocolViolation("Cancel must use an empty payload on a nonzero API stream")
++      activeRequests.get(streamId)?.controller.abort()
++      return
++    }
++    throw new ProtocolViolation(`frame type ${type} is invalid in the host-to-shim direction`)
++  } catch (error) {
++    await fatalProtocolError(errorMessage(error))
++  }
++}
++
++let dispatchChain: Promise<void> = Promise.resolve()
++function enqueueDispatch(type: number, streamId: number, payload: Uint8Array) {
++  dispatchChain = dispatchChain.then(() => dispatch(type, streamId, payload))
++}
++
++async function fatalProtocolError(message: string) {
++  if (protocolFailed) return
++  protocolFailed = true
++  shuttingDown = true
++  stderrWrite("pipe protocol failure: " + message + "\n")
++  await fail(0, "protocol-fatal", message).catch(() => undefined)
++  await Promise.race([flushOutput(), new Promise((resolve) => setTimeout(resolve, 250))])
++  process.exit(1)
++}
++
++function isEgressHostFrame(type: number) {
++  return (
++    type === Type.EgressResponseStart ||
++    type === Type.EgressResponseData ||
++    type === Type.EgressResponseEnd ||
++    type === Type.EgressError ||
++    type === Type.EgressCancel
++  )
++}
++
++process.stdin.on("data", (chunk: Buffer) => {
++  if (protocolFailed) return
++  buffered = Buffer.concat([buffered, chunk])
++  for (;;) {
++    if (buffered.byteLength < 4) return
++    const size = buffered.readUInt32LE(0)
++    if (size < 5 || size > MaxFrameBytes) {
++      void fatalProtocolError(`invalid frame length ${size}`)
++      return
++    }
++    if (buffered.byteLength < 4 + size) return
++    const total = 4 + size
++    const type = buffered[4]
++    const streamId = buffered.readUInt32LE(5)
++    const payload = Buffer.from(buffered.subarray(9, total))
++    buffered = buffered.subarray(total)
++    if (!isInboundFrameType(type)) {
++      void fatalProtocolError(`frame type ${type} is not valid in the host-to-shim direction`)
++      return
++    }
++    if (isEgressHostFrame(type)) {
++      handleEgressFrame(type, streamId, payload)
++      continue
++    }
++    enqueueDispatch(type, streamId, payload)
++  }
++})
++
++process.stdin.on("error", (error) => {
++  void fatalProtocolError("stdin failure: " + errorMessage(error))
++})
++
++function delay(milliseconds: number) {
++  return new Promise<void>((resolve) => setTimeout(resolve, milliseconds))
++}
++
++async function shutdownProcess() {
++  if (shutdownStarted) return
++  shutdownStarted = true
++  if (buffered.byteLength !== 0 && !protocolFailed) {
++    await fatalProtocolError("stdin ended in the middle of a frame")
++    return
++  }
++  shuttingDown = true
++  for (const request of activeRequests.values()) request.controller.abort()
++  for (const pending of [...activeEgress.values()]) terminateEgress(pending, egressAbortError(), false)
++  const cleanup = (async () => {
++    await Promise.allSettled([...activeRequests.values()].map((request) => request.task))
++    await dispatchChain.catch(() => undefined)
++    if (scope) await Effect.runPromise(Scope.close(scope, Exit.void)).catch(() => undefined)
++    await flushOutput().catch(() => undefined)
++  })()
++  await Promise.race([cleanup, delay(1500)])
++  process.exit(0)
++}
++
++process.stdin.on("close", () => {
++  void shutdownProcess()
++})
++
++setTimeout(() => {
++  if (!initialized) {
++    stderrWrite("pipe protocol failure: init timeout\n")
++    process.exit(2)
++  }
++}, 5000).unref()
++
++stderrWrite("opencode pipe shim prototype started\n")

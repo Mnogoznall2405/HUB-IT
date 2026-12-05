@@ -842,4 +842,106 @@ public sealed class DesktopBridgeProtocolTests
         Assert.Equal(2, root.GetProperty("files").EnumerateArray().Count());
     }
 
+
+    [Fact]
+    public void OpenCodeOpenAcceptsBoundedAssistantGrantEvidence()
+    {
+        var json = JsonSerializer.Serialize(new
+        {
+            type = "opencode.open",
+            version = 1,
+            requestId = "open_0123456789abcdef0123456789abcdef",
+            instanceId = "0123456789abcdef0123456789abcdef",
+            user = new { hubUserId = 7, hubUsername = "admin", sessionGeneration = 3 },
+            assistantGrant = new
+            {
+                grant = "hubag1.claims.signature",
+                expiresAt = "2099-01-01T00:00:00Z",
+                profile = new
+                {
+                    version = 1,
+                    provider_id = "hub",
+                    default_model = "auto",
+                    models = new[]
+                    {
+                        new
+                        {
+                            id = "auto",
+                            name = "HUB Assistant",
+                            tool_call = true,
+                            attachment = false,
+                            context_window = 128000,
+                            max_output_tokens = 8000,
+                        },
+                    },
+                    limits = new { max_request_bytes = 160000, grant_ttl_seconds = 3600 },
+                },
+            },
+        });
+
+        Assert.True(DesktopBridgeProtocol.TryParseInbound(json, out var message));
+        Assert.Equal(DesktopInboundMessageType.OpenCodeOpen, message.Type);
+        Assert.NotNull(message.OpenCodeBind!.AssistantGrant);
+        Assert.Equal("auto", message.OpenCodeBind.AssistantGrant.DefaultModel);
+        Assert.Equal(["auto"], message.OpenCodeBind.AssistantGrant.ModelIds);
+    }
+
+    [Fact]
+    public void OpenCodeOpenRejectsForeignAssistantProviderProfile()
+    {
+        var json = JsonSerializer.Serialize(new
+        {
+            type = "opencode.open",
+            version = 1,
+            requestId = "open_0123456789abcdef0123456789abcdef",
+            instanceId = "0123456789abcdef0123456789abcdef",
+            user = new { hubUserId = 7, hubUsername = "admin" },
+            assistantGrant = new
+            {
+                grant = "hubag1.claims.signature",
+                expiresAt = "2099-01-01T00:00:00Z",
+                profile = new
+                {
+                    version = 1,
+                    provider_id = "opencode",
+                    default_model = "auto",
+                    models = new[]
+                    {
+                        new
+                        {
+                            id = "auto",
+                            name = "HUB Assistant",
+                            tool_call = true,
+                            attachment = false,
+                            context_window = (int?)null,
+                            max_output_tokens = 8000,
+                        },
+                    },
+                    limits = new { max_request_bytes = 160000, grant_ttl_seconds = 3600 },
+                },
+            },
+        });
+
+        Assert.False(DesktopBridgeProtocol.TryParseInbound(json, out _));
+    }
+
+    [Fact]
+    public void OpenCodeGrantRefreshHasClosedBoundedShape()
+    {
+        const string valid = "{\"type\":\"opencode.grant\",\"version\":1,\"requestId\":\"grant_0123456789abcdef0123456789abcdef\",\"instanceId\":\"0123456789abcdef0123456789abcdef\",\"grant\":\"hubag1.nextclaims.nextsignature\",\"expiresAt\":\"2099-01-01T00:00:00Z\"}";
+        Assert.True(DesktopBridgeProtocol.TryParseInbound(valid, out var message));
+        Assert.Equal(DesktopInboundMessageType.OpenCodeGrant, message.Type);
+        Assert.Equal("hubag1.nextclaims.nextsignature", message.OpenCodeGrant!.Grant);
+
+        const string invalid = "{\"type\":\"opencode.grant\",\"version\":1,\"requestId\":\"grant_0123456789abcdef0123456789abcdef\",\"instanceId\":\"0123456789abcdef0123456789abcdef\",\"grant\":\"Bearer secret\",\"expiresAt\":\"2099-01-01T00:00:00Z\"}";
+        Assert.False(DesktopBridgeProtocol.TryParseInbound(invalid, out _));
+    }
+
+    [Fact]
+    public void OpenCodeGrantIsRoutedToTheInstanceCoordinator()
+    {
+        Assert.True(DesktopBridgeHost.IsOpenCodeInstanceMessage(DesktopInboundMessageType.OpenCodeGrant));
+        Assert.True(DesktopBridgeHost.IsOpenCodeInstanceMessage(DesktopInboundMessageType.OpenCodeApiRequest));
+        Assert.False(DesktopBridgeHost.IsOpenCodeInstanceMessage(DesktopInboundMessageType.Ready));
+    }
 }

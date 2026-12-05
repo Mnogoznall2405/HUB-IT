@@ -53,6 +53,7 @@ vi.mock('./pages/Feed', () => ({ default: () => <main data-testid="page-feed">fe
 vi.mock('./pages/Tickets', () => ({ default: () => <main data-testid="page-tickets">tickets page</main> }));
 vi.mock('./pages/Tasks', () => ({ default: () => <main data-testid="page-tasks">tasks page</main> }));
 vi.mock('./pages/Settings', () => ({ default: () => <main data-testid="page-settings">settings page</main> }));
+vi.mock('./pages/AiAgent', () => ({ default: () => <main data-testid="page-ai-agent">ai agent page</main> }));
 vi.mock('./pages/About', () => ({ default: () => <main data-testid="page-about">about</main> }));
 vi.mock('./pages/Login', () => ({ default: () => <main>login screen</main> }));
 
@@ -136,5 +137,24 @@ describe('grouped hub route layout', () => {
     expect(screen.queryByTestId('page-tickets')).toBeNull();
     expect(await screen.findByTestId('page-dashboard')).toBeInTheDocument();
     expect(window.location.pathname).toBe('/dashboard');
+  });
+
+  it('renders /ai-agent only for the AI sandbox permission', async () => {
+    harness.authState.user = { id: 7, role: 'admin', about_onboarding_completed_at: '2026-08-13T10:00:00Z' };
+    harness.authState.authenticated = true;
+    harness.authState.permissions = ['dashboard.read', 'chat.ai.sandbox'];
+    window.history.replaceState({}, '', '/ai-agent');
+
+    const { unmount } = render(<App />);
+    expect(await screen.findByTestId('page-ai-agent')).toBeInTheDocument();
+    unmount();
+
+    harness.authState.permissions = ['dashboard.read'];
+    window.history.replaceState({}, '', '/ai-agent');
+    render(<App />);
+
+    await waitFor(() => expect(window.location.pathname).not.toBe('/ai-agent'));
+    expect(screen.queryByTestId('page-ai-agent')).toBeNull();
+    expect(await screen.findByTestId('page-dashboard')).toBeInTheDocument();
   });
 });

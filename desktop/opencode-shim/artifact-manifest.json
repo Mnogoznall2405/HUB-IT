@@ -1,0 +1,103 @@
+{
+  "schemaVersion": 1,
+  "artifactSet": "hub-opencode-pipe-shim",
+  "platform": "win-x64",
+  "opencode": {
+    "version": "2.4.3",
+    "repository": "https://github.com/anomalyco/opencode.git",
+    "tag": "v2.4.3",
+    "commit": "4e517ca4987fd57daffef1b47dd16c31c165b114",
+    "license": "MIT"
+  },
+  "bun": {
+    "version": "1.4.4",
+    "downloadUrl": "https://github.com/oven-sh/bun/releases/download/bun-v1.4.4/bun-windows-x64.zip",
+    "executableSha256": "CB1D8E6564E655E49D30CEAD359750A1CBBD12F42651CAA4B62244D7BD93C244",
+    "executableSizeBytes": 115281496
+  },
+  "patches": [
+    {
+      "path": "upstream-patches/v2.4.2/0001-add-protocol-v2-pipe-shim.patch",
+      "appliesTo": "packages/server/src/pipe-shim.ts",
+      "sha256": "F03940BDD38EE0D53CD6C44A393F310E3F381D4A332825913C1B52F4C54BD31F",
+      "sizeBytes": 49683
+    },
+    {
+      "path": "upstream-patches/v2.4.2/0002-restricted-mcp-spawner.patch",
+      "appliesTo": "packages/server/src/pipe-shim.ts",
+      "sha256": "CEEAE28A8F918B311B72E16C27903FAB777C568D90083D4A73928225D1700405",
+      "sizeBytes": 14387
+    },
+    {
+      "path": "upstream-patches/v2.4.2/0003-hub-document-transfer.patch",
+      "appliesTo": "packages/server/src/pipe-shim.ts",
+      "sha256": "DE32FC740B86C3A1034279303A10163FC0019E5E732F8B7DDCE5117B81447109",
+      "sizeBytes": 5770
+    }
+  ],
+  "pty": {
+    "package": "@opencode/pty-win32-x64",
+    "version": "0.6.0",
+    "tarballUrl": "https://registry.npmjs.org/@opencode/pty-win32-x64/-/pty-win32-x64-0.6.0.tgz",
+    "integrity": "sha512-Qb0dqKJyRqe8Q2olfiEc47UybtIUEH12SWag0PkVqDqXabWA3urvcO4+hhD4g/WDkm9F6lPzafiSddtjb2HMtA=="
+  },
+  "build": {
+    "entrypoint": "packages/server/src/pipe-shim.ts",
+    "target": "bun",
+    "format": "esm",
+    "minify": true,
+    "tool": "tools/build-pipe-shim.ts",
+    "toolSha256": "96D090DAFC5746156D7FB576683C2BEBDC14883A95900D463105B34D820B0CD6"
+  },
+  "kit": {
+    "kitId": "kit-20261203-074229-556d3e23",
+    "hubitSha": "556d3e237f04b3f07db1b13d10650a9272a9dade",
+    "generatedUtc": "2026-12-03T07:47:58.6126770Z",
+    "protocols": {
+      "frame": 1,
+      "pipe": 2
+    },
+    "dependencies": {
+      "bun": "1.4.4",
+      "dotnet": "8.0",
+      "opencode": "2.4.3"
+    }
+  },
+  "runtimeFiles": [
+    {
+      "path": "bun.exe",
+      "sha256": "CB1D8E6564E655E49D30CEAD359750A1CBBD12F42651CAA4B62244D7BD93C244",
+      "sizeBytes": 115281496
+    },
+    {
+      "path": "pipe-shim.js",
+      "sha256": "AC1BA0BE31320E5E5D9D22B5CD41B271C9172639C8E7BC676018AE8B529878E6",
+      "sizeBytes": 19523574
+    },
+    {
+      "path": "photon_rs_bg-bq08arze.wasm",
+      "sha256": "10468181565C56004C867F3A4AF96F89A0EF5A63A72F2B5FB12C1F1992A3615C",
+      "sizeBytes": 1881634
+    },
+    {
+      "path": "node_modules/@opencode/pty-win32-x64/package.json",
+      "sha256": "2C2F2FFB2BC9B81E581DB2C1A3B4EE92839660C9BC58EB9998510319BBF62DDA",
+      "sizeBytes": 538
+    },
+    {
+      "path": "agent-tools/Hub.AgentTools.exe",
+      "sha256": "FFE895817C0D31E58C02D80EA0F63F7691132832A8FADA7139C564B2A5ED5076",
+      "sizeBytes": 41043055
+    },
+    {
+      "path": "agent-tools/rg.exe",
+      "sha256": "DECDD4992F3F1B9A5EF9898F1B40AB16886D579D6516B4EFD3D5EAA19364E408",
+      "sizeBytes": 4266496
+    },
+    {
+      "path": "skills/hub-document-review.md",
+      "sha256": "B7E3122B8C0F5B35C18C72E216BB1FA3E8EC728A246D6F13E759B94D392A8A19",
+      "sizeBytes": 801
+    }
+  ]
+}

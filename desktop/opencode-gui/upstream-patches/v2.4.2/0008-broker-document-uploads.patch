@@ -1,0 +1,51 @@
+diff --git a/packages/app/src/composer/attachments/destination.ts b/packages/app/src/composer/attachments/destination.ts
+index efd9408295..9ebba99298 100644
+--- a/packages/app/src/composer/attachments/destination.ts
++++ b/packages/app/src/composer/attachments/destination.ts
+@@ -4,6 +4,8 @@ import { useServerSDK } from "@/runtime/server/client"
+ import { createApiForServer } from "@/runtime/server/api"
+ import { uuid } from "@opencode/util/uuid"
+ import { useWorkspaceLocation } from "@/workspaces/location"
++import { employeeLockdown } from "@/runtime/employee-lockdown"
++import { usePlatform } from "@/runtime/platform/platform"
+ import type { ComposerControls } from "../adapter"
+ 
+ // Where a prompt is headed: the model that reads it and the server that runs its tools.
+@@ -20,11 +22,36 @@ export function useAttachmentDestination(controls: Accessor<ComposerControls>) {
+   const server = useServer()
+   const sdk = useServerSDK()
+   const location = useWorkspaceLocation()
++  const platform = usePlatform()
+ 
+   return (): AttachmentDestination => ({
+     input: controls().model.selection.current()?.capabilities.input ?? { image: false, pdf: false },
+-    local: server.isLocal,
++    local: !employeeLockdown() && server.isLocal,
+     upload: async (file, report, signal) => {
++      if (employeeLockdown()) {
++        const ext = /\.([a-z]+)$/i.exec(file.name)?.[1]?.toLowerCase()
++        if (!ext || !["docx", "xlsx", "pdf", "txt", "md", "markdown", "csv", "tsv", "log", "json", "xml", "yaml", "yml"].includes(ext))
++          throw new Error("Supported documents: DOCX, XLSX, PDF, TXT, Markdown, CSV, TSV, LOG, JSON, XML, YAML.")
++        if (file.size === 0 || file.size > 8 * 1024 * 1024) throw new Error("Document size must be between 1 byte and 8 MB.")
++        const bridge = platform.fetch
++        if (!bridge) throw new Error("HUB Desktop is unavailable.")
++        const id = uuid().replaceAll("-", "")
++        for (let offset = 0; offset < file.size; offset += 48 * 1024) {
++          const end = Math.min(offset + 48 * 1024, file.size)
++          const last = end === file.size
++          const url = new URL(`/api/hub-documents/upload?id=${id}&ext=${ext}&last=${Number(last)}`, sdk.http.url)
++          const response = await bridge(url, { method: "POST", body: await file.slice(offset, end).arrayBuffer(), signal })
++          if (!response.ok) throw new Error("HUB Desktop could not store the document.")
++          report(end)
++          if (last) {
++            const result = await response.json()
++            if (result.path === `input/${id}.${ext}`) return result.path
++            throw new Error("HUB Desktop returned an invalid document reference.")
++          }
++        }
++        throw new Error("Document upload did not complete.")
++      }
++
+       const info = await sdk.api.server.info({ signal })
+       const api = createApiForServer({ server: sdk.http, fetch: progressFetch(report) })
+ 

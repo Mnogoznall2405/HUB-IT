@@ -1,0 +1,549 @@
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import sys
+import threading
+import time
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+import httpx
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+from openai import OpenAI
+
+
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+WEB_ROOT = PROJECT_ROOT / "WEB-itinvent"
+if str(WEB_ROOT) not in sys.path:
+    sys.path.insert(0, str(WEB_ROOT))
+
+os.environ.setdefault("APP_ENV", "development")
+os.environ.setdefault("ENVIRONMENT", "development")
+
+import backend.api.deps as deps  # noqa: E402
+from backend.assistant_gateway.grants import issue_assistant_grant  # noqa: E402
+from backend.assistant_gateway.router import router as assistant_router  # noqa: E402
+import backend.assistant_gateway.router as assistant_gateway  # noqa: E402
+from backend.services.auth_runtime_store_service import auth_runtime_store_service  # noqa: E402
+from backend.services.session_service import session_service  # noqa: E402
+from backend.services.trusted_device_service import trusted_device_service  # noqa: E402
+from backend.services.user_service import user_service  # noqa: E402
+from backend.utils.security import create_access_token  # noqa: E402
+from shared.llm.openai_gateway import MAX_GATEWAY_INPUT_BYTES  # noqa: E402
+
+
+@pytest.fixture
+def assistant_runtime(monkeypatch):
+    raw_user = {
+        "id": 42,
+        "username": "assistant-user",
+        "is_active": True,
+        "role": "viewer",
+        "use_custom_permissions": True,
+        "custom_permissions": ["chat.ai.sandbox"],
+        "auth_source": "local",
+    }
+    state = {"session_active": True}
+    session_id = "assistant-auth-session"
+    access_token = create_access_token(
+        {"sub": raw_user["username"], "user_id": raw_user["id"], "session_id": session_id}
+    )
+
+    monkeypatch.setattr(auth_runtime_store_service, "is_jti_revoked", lambda jti: False)
+    monkeypatch.setattr(
+        user_service,
+        "get_by_id",
+        lambda user_id: dict(raw_user) if int(user_id) == raw_user["id"] else None,
+    )
+    monkeypatch.setattr(
+        user_service,
+        "get_by_username",
+        lambda username: dict(raw_user) if str(username) == raw_user["username"] else None,
+    )
+    monkeypatch.setattr(
+        session_service,
+        "is_session_active_for_user",
+        lambda sid, user_id: bool(state["session_active"]) and sid == session_id and int(user_id) == raw_user["id"],
+    )
+    monkeypatch.setattr(session_service, "is_session_active", lambda sid: bool(state["session_active"]))
+    monkeypatch.setattr(session_service, "touch_session_nowait", lambda sid: None)
+    monkeypatch.setattr(
+        trusted_device_service,
+        "is_token_device_valid",
+        lambda *, user_id, token_device_id: True,
+    )
+    monkeypatch.setattr(deps, "with_owner_permissions", lambda permissions, user_id: list(permissions))
+
+    app = FastAPI()
+    app.include_router(assistant_router, prefix="/api/v1/assistant")
+    return SimpleNamespace(
+        app=app,
+        client=TestClient(app),
+        raw_user=raw_user,
+        state=state,
+        session_id=session_id,
+        access_token=access_token,
+    )
+
+
+def _user_headers(runtime) -> dict[str, str]:
+    return {"Authorization": f"Bearer {runtime.access_token}"}
+
+
+def _grant_headers(runtime) -> dict[str, str]:
+    response = runtime.client.post(
+        "/api/v1/assistant/grant",
+        json={"binding_id": "desktop-binding-1"},
+        headers=_user_headers(runtime),
+    )
+    assert response.status_code == 200
+    return {"Authorization": f"Bearer {response.json()['grant']}"}
+
+
+def _chat_payload(**overrides):
+    payload = {
+        "model": "auto",
+        "messages": [{"role": "user", "content": "check"}],
+        "stream": True,
+    }
+    payload.update(overrides)
+    return payload
+
+
+def test_grant_issue_requires_sandbox_permission(assistant_runtime) -> None:
+    assistant_runtime.raw_user["custom_permissions"] = []
+
+    response = assistant_runtime.client.post(
+        "/api/v1/assistant/grant",
+        json={"binding_id": None},
+        headers=_user_headers(assistant_runtime),
+    )
+
+    assert response.status_code == 403
+
+
+def test_grant_issue_roundtrip_contains_session_binding_and_profile(assistant_runtime) -> None:
+    response = assistant_runtime.client.post(
+        "/api/v1/assistant/grant",
+        json={"binding_id": "desktop-binding-1"},
+        headers=_user_headers(assistant_runtime),
+    )
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["grant"].startswith("hubag1.")
+    assert payload["expires_at"].endswith("Z")
+    assert payload["profile"]["provider_id"] == "hub"
+    verified = assistant_gateway.verify_assistant_grant(payload["grant"])
+    assert verified.user_id == assistant_runtime.raw_user["id"]
+    assert verified.session_id == assistant_runtime.session_id
+    assert verified.binding_id == "desktop-binding-1"
+
+
+def test_grant_binding_returns_verified_subject_and_rejects_invalid_token(assistant_runtime) -> None:
+    response = assistant_runtime.client.post(
+        "/api/v1/assistant/grant",
+        json={"binding_id": "desktop-binding-1"},
+        headers=_user_headers(assistant_runtime),
+    )
+    assert response.status_code == 200
+    grant = response.json()["grant"]
+    path = "/api/v1/assistant/grant/binding"
+    verified = assistant_runtime.client.get(path, headers={"Authorization": f"Bearer {grant}"})
+    assert verified.status_code == 200
+    assert verified.headers["cache-control"] == "no-store"
+    assert verified.json() == {
+        "user_id": assistant_runtime.raw_user["id"],
+        "binding_id": "desktop-binding-1",
+    }
+    assert assistant_runtime.client.get(path, headers={"Authorization": "Bearer invalid"}).status_code == 401
+
+
+def test_tampered_grant_signature_is_rejected(assistant_runtime) -> None:
+    grant = _grant_headers(assistant_runtime)["Authorization"].split(" ", 1)[1]
+    parts = grant.split(".")
+    parts[2] = ("A" if parts[2][0] != "A" else "B") + parts[2][1:]
+
+    response = assistant_runtime.client.post(
+        "/api/v1/assistant/llm/v1/chat/completions",
+        json=_chat_payload(),
+        headers={"Authorization": "Bearer " + ".".join(parts)},
+    )
+
+    assert response.status_code == 401
+
+
+def test_expired_grant_is_rejected(assistant_runtime) -> None:
+    expired_grant, _ = issue_assistant_grant(
+        user_id=assistant_runtime.raw_user["id"],
+        session_id=assistant_runtime.session_id,
+        now=datetime.now(timezone.utc) - timedelta(hours=2),
+    )
+
+    response = assistant_runtime.client.post(
+        "/api/v1/assistant/llm/v1/chat/completions",
+        json=_chat_payload(),
+        headers={"Authorization": f"Bearer {expired_grant}"},
+    )
+
+    assert response.status_code == 401
+
+
+def test_revoked_auth_session_invalidates_grant(assistant_runtime) -> None:
+    headers = _grant_headers(assistant_runtime)
+    assistant_runtime.state["session_active"] = False
+
+    response = assistant_runtime.client.post(
+        "/api/v1/assistant/llm/v1/chat/completions",
+        json=_chat_payload(),
+        headers=headers,
+    )
+
+    assert response.status_code == 401
+
+
+def test_revoked_sandbox_permission_invalidates_grant(assistant_runtime) -> None:
+    headers = _grant_headers(assistant_runtime)
+    assistant_runtime.raw_user["custom_permissions"] = []
+
+    response = assistant_runtime.client.post(
+        "/api/v1/assistant/llm/v1/chat/completions",
+        json=_chat_payload(),
+        headers=headers,
+    )
+
+    assert response.status_code == 403
+
+
+def test_user_jwt_is_rejected_on_llm_and_grant_is_rejected_on_user_endpoints(assistant_runtime) -> None:
+    user_jwt_response = assistant_runtime.client.post(
+        "/api/v1/assistant/llm/v1/chat/completions",
+        json=_chat_payload(),
+        headers=_user_headers(assistant_runtime),
+    )
+    grant_headers = _grant_headers(assistant_runtime)
+    grant_response = assistant_runtime.client.post(
+        "/api/v1/assistant/grant",
+        json={"binding_id": None},
+        headers=grant_headers,
+    )
+    profile_response = assistant_runtime.client.get("/api/v1/assistant/profile", headers=grant_headers)
+
+    assert user_jwt_response.status_code == 401
+    assert grant_response.status_code == 401
+    assert profile_response.status_code == 401
+
+
+def test_unknown_or_prefixed_model_alias_is_rejected(assistant_runtime) -> None:
+    for alias in ("unknown", "hub/auto"):
+        response = assistant_runtime.client.post(
+            "/api/v1/assistant/llm/v1/chat/completions",
+            json=_chat_payload(model=alias),
+            headers=_grant_headers(assistant_runtime),
+        )
+        assert response.status_code == 422
+
+
+def test_oversize_gateway_body_is_rejected(assistant_runtime) -> None:
+    response = assistant_runtime.client.post(
+        "/api/v1/assistant/llm/v1/chat/completions",
+        content=b"x" * (MAX_GATEWAY_INPUT_BYTES + 1),
+        headers={**_grant_headers(assistant_runtime), "Content-Type": "application/json"},
+    )
+
+    assert response.status_code == 413
+
+
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize(("model", "uses_max"), [
+    ("deepseek-v4.1-flash", True),
+    ("deepseek/deepseek-v4.1-flash", True),
+    ("provider/other-model", False),
+])
+def test_deepseek_max_reasoning_reaches_provider(assistant_runtime, monkeypatch, stream, model, uses_max):
+    requests = []
+
+    def provider(request):
+        requests.append(json.loads(request.content))
+        completion = {
+            "id": "completion-test",
+            "created": 1,
+            "model": model,
+            "object": "chat.completion.chunk" if stream else "chat.completion",
+            "choices": [{
+                "index": 0,
+                "finish_reason": "stop",
+                "delta" if stream else "message": {"role": "assistant", "content": "ok"},
+            }],
+        }
+        if stream:
+            return httpx.Response(200, headers={"Content-Type": "text/event-stream"},
+                                  text=f"data: {json.dumps(completion)}\n\ndata: [DONE]\n\n")
+        return httpx.Response(200, json=completion)
+
+    monkeypatch.setenv("HUB_ASSISTANT_MODEL_AUTO", model)
+    monkeypatch.setenv("HUB_ASSISTANT_MAX_OUTPUT_TOKENS", "8000")
+    monkeypatch.setattr(assistant_gateway.openrouter_client, "_resolve_base_url", lambda: "https://provider.example/v1")
+    with OpenAI(base_url="https://provider.example/v1", api_key="test-key",
+                http_client=httpx.Client(transport=httpx.MockTransport(provider))) as upstream:
+        monkeypatch.setattr(assistant_gateway.openrouter_client, "_build_client", lambda **_: upstream)
+        response = assistant_runtime.client.post(
+            "/api/v1/assistant/llm/v1/chat/completions",
+            json=_chat_payload(stream=stream, max_tokens=9000),
+            headers=_grant_headers(assistant_runtime),
+        )
+
+    assert response.status_code == 200
+    assert len(requests) == 1
+    assert requests[0]["model"] == model
+    assert requests[0]["max_tokens"] == 8000
+    if uses_max:
+        assert requests[0]["reasoning_effort"] == "max"
+    else:
+        assert "reasoning_effort" not in requests[0]
+
+
+def test_streaming_completion_uses_server_model_and_rewrites_chunks_to_bare_alias(
+    assistant_runtime,
+    monkeypatch,
+) -> None:
+    calls: dict[str, object] = {}
+
+    def stream_chat_completion(**kwargs):
+        calls.update(kwargs)
+        yield {
+            "id": "chunk-1",
+            "model": "provider/real-auto",
+            "provider": "openrouter",
+            "choices": [{"delta": {"content": "ok"}}],
+        }
+        yield {
+            "id": "chunk-2",
+            "model": "provider/real-auto",
+            "choices": [],
+            "usage": {"prompt_tokens": 3, "completion_tokens": 1, "total_tokens": 4},
+        }
+
+    monkeypatch.setenv("HUB_ASSISTANT_MODEL_AUTO", "provider/real-auto")
+    monkeypatch.setenv("HUB_ASSISTANT_MAX_OUTPUT_TOKENS", "8000")
+    monkeypatch.setattr(assistant_gateway.openrouter_client, "stream_chat_completion", stream_chat_completion)
+
+    response = assistant_runtime.client.post(
+        "/api/v1/assistant/llm/v1/chat/completions",
+        json=_chat_payload(model="auto", max_tokens=9000, max_completion_tokens=32000),
+        headers=_grant_headers(assistant_runtime),
+    )
+
+    assert response.status_code == 200
+    assert response.text.endswith("data: [DONE]\n\n")
+    assert '"model":"auto"' in response.text
+    assert "provider/real-auto" not in response.text
+    assert "\"provider\"" not in response.text
+    assert calls["model"] == "provider/real-auto"
+    assert calls["purpose"] == "chat"
+    assert calls["max_tokens"] == 8000
+
+
+def test_streaming_completion_accepts_replayed_assistant_reasoning_fields(
+    assistant_runtime,
+    monkeypatch,
+) -> None:
+    """B-11 regression: stock OpenCode replays scalar reasoning on assistant history."""
+    calls: dict[str, object] = {}
+
+    def stream_chat_completion(**kwargs):
+        calls.update(kwargs)
+        yield {
+            "id": "chunk-1",
+            "model": "provider/real-auto",
+            "choices": [{"delta": {"content": "ok"}, "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": 8, "completion_tokens": 1, "total_tokens": 9},
+        }
+
+    monkeypatch.setenv("HUB_ASSISTANT_MODEL_AUTO", "provider/real-auto")
+    monkeypatch.setattr(assistant_gateway.openrouter_client, "stream_chat_completion", stream_chat_completion)
+    replayed_messages = [
+        {"role": "user", "content": "first: reply one"},
+        {"role": "assistant", "content": "one", "reasoning": "brief reasoning"},
+        {"role": "user", "content": "second: reply two"},
+        {"role": "assistant", "content": "two", "reasoning": "brief reasoning"},
+        {"role": "user", "content": "third: reply three"},
+    ]
+
+    response = assistant_runtime.client.post(
+        "/api/v1/assistant/llm/v1/chat/completions",
+        json=_chat_payload(model="auto", messages=replayed_messages),
+        headers=_grant_headers(assistant_runtime),
+    )
+
+    assert response.status_code == 200
+    assert response.text.endswith("data: [DONE]\n\n")
+    forwarded = calls["messages"]
+    assert forwarded[1] == {"role": "assistant", "content": "one", "reasoning": "brief reasoning"}
+    assert forwarded[3] == {"role": "assistant", "content": "two", "reasoning": "brief reasoning"}
+
+
+def test_replayed_assistant_unknown_non_reasoning_extra_key_is_rejected(assistant_runtime, monkeypatch) -> None:
+    upstream_calls: list[dict[str, object]] = []
+
+    def stream_chat_completion(**kwargs):
+        upstream_calls.append(kwargs)
+        yield {"choices": [{"delta": {"content": "unreachable"}, "finish_reason": "stop"}]}
+
+    monkeypatch.setenv("HUB_ASSISTANT_MODEL_AUTO", "provider/real-auto")
+    monkeypatch.setattr(assistant_gateway.openrouter_client, "stream_chat_completion", stream_chat_completion)
+    replayed_messages = [
+        {"role": "user", "content": "first"},
+        {"role": "assistant", "content": "one", "reasoning": "brief reasoning", "citations": []},
+        {"role": "user", "content": "second"},
+    ]
+
+    response = assistant_runtime.client.post(
+        "/api/v1/assistant/llm/v1/chat/completions",
+        json=_chat_payload(model="auto", messages=replayed_messages),
+        headers=_grant_headers(assistant_runtime),
+    )
+
+    assert response.status_code == 422
+    assert upstream_calls == []
+
+
+async def test_streaming_response_headers_do_not_wait_for_first_model_token(assistant_runtime, monkeypatch) -> None:
+    """B-09 regression: slow/reasoning TTFT must not look like a downstream header timeout."""
+    first_token = threading.Event()
+
+    def stream_chat_completion(**kwargs):
+        if not first_token.wait(10):
+            raise TimeoutError("test token release did not happen")
+        yield {
+            "id": "chunk-1",
+            "model": "provider/real-auto",
+            "choices": [{"delta": {"content": "ok"}, "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": 3, "completion_tokens": 1, "total_tokens": 4},
+        }
+
+    monkeypatch.setenv("HUB_ASSISTANT_MODEL_AUTO", "provider/real-auto")
+    monkeypatch.setattr(assistant_gateway.openrouter_client, "stream_chat_completion", stream_chat_completion)
+    authorization = _grant_headers(assistant_runtime)["Authorization"]
+    payload = json.dumps(_chat_payload(model="auto")).encode("utf-8")
+    scope = {
+        "type": "http",
+        "asgi": {"version": "3.0", "spec_version": "2.4"},
+        "http_version": "1.1",
+        "method": "POST",
+        "scheme": "http",
+        "path": "/api/v1/assistant/llm/v1/chat/completions",
+        "raw_path": b"/api/v1/assistant/llm/v1/chat/completions",
+        "query_string": b"",
+        "root_path": "",
+        "headers": [
+            (b"host", b"testserver"),
+            (b"authorization", authorization.encode("latin-1")),
+            (b"content-type", b"application/json"),
+            (b"content-length", str(len(payload)).encode("ascii")),
+        ],
+        "client": ("testclient", 50000),
+        "server": ("testserver", 80),
+        "state": {},
+    }
+    request_sent = False
+
+    async def receive():
+        nonlocal request_sent
+        if request_sent:
+            return {"type": "http.request", "body": b"", "more_body": False}
+        request_sent = True
+        return {"type": "http.request", "body": payload, "more_body": False}
+
+    response_started = asyncio.Event()
+    messages = []
+
+    async def send(message):
+        messages.append(message)
+        if message["type"] == "http.response.start":
+            response_started.set()
+
+    started = time.monotonic()
+    application = asyncio.create_task(assistant_runtime.app(scope, receive, send))
+    try:
+        await asyncio.wait_for(response_started.wait(), timeout=1.0)
+        opened_after = time.monotonic() - started
+        first_token.set()
+        await asyncio.wait_for(application, timeout=3.0)
+    finally:
+        first_token.set()
+        if not application.done():
+            application.cancel()
+
+    start_message = next(item for item in messages if item["type"] == "http.response.start")
+    body = b"".join(item.get("body", b"") for item in messages if item["type"] == "http.response.body")
+    assert start_message["status"] == 200
+    assert opened_after < 1.0
+    assert b"ok" in body
+    assert body.endswith(b"data: [DONE]\n\n")
+
+
+def test_non_streaming_completion_returns_json_with_bare_alias(assistant_runtime, monkeypatch) -> None:
+    calls: dict[str, object] = {}
+
+    def complete_chat_completion(**kwargs):
+        calls.update(kwargs)
+        return {
+            "id": "completion-1",
+            "model": "provider/real-fast",
+            "provider": "openrouter",
+            "choices": [{"message": {"role": "assistant", "content": "title"}, "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": 5, "completion_tokens": 2, "total_tokens": 7},
+        }
+
+    monkeypatch.setenv("HUB_ASSISTANT_MODEL_FAST", "provider/real-fast")
+    monkeypatch.setattr(assistant_gateway.openrouter_client, "complete_chat_completion", complete_chat_completion)
+
+    response = assistant_runtime.client.post(
+        "/api/v1/assistant/llm/v1/chat/completions",
+        json=_chat_payload(model="fast", stream=False),
+        headers=_grant_headers(assistant_runtime),
+    )
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["model"] == "fast"
+    assert "provider" not in payload
+    assert payload["choices"][0]["message"]["content"] == "title"
+    assert "provider/real-fast" not in response.text
+    assert calls["model"] == "provider/real-fast"
+    assert calls["purpose"] == "chat"
+
+
+def test_profile_exposes_only_bare_aliases_and_no_urls_or_real_model_ids(assistant_runtime, monkeypatch) -> None:
+    monkeypatch.setenv("HUB_ASSISTANT_MODEL_AUTO", "provider/real-auto")
+    monkeypatch.setenv("HUB_ASSISTANT_MODEL_FAST", "provider/real-fast")
+    monkeypatch.setenv("HUB_ASSISTANT_MODEL_REASONING", "provider/real-reasoning")
+    monkeypatch.setenv("HUB_ASSISTANT_MODEL_VISION", "provider/real-vision")
+
+    response = assistant_runtime.client.get("/api/v1/assistant/profile", headers=_user_headers(assistant_runtime))
+
+    assert response.status_code == 200
+    body = response.text
+    payload = response.json()
+    assert payload["default_model"] == "auto"
+    assert [item["id"] for item in payload["models"]] == ["auto", "fast", "reasoning", "vision"]
+    assert "provider/real" not in body
+    assert "http://" not in body
+    assert "https://" not in body
+
+
+def test_llm_route_is_hidden_from_openapi() -> None:
+    app = FastAPI()
+    app.include_router(assistant_router, prefix="/api/v1/assistant")
+
+    paths = set(app.openapi()["paths"])
+
+    assert "/api/v1/assistant/grant" in paths
+    assert "/api/v1/assistant/profile" in paths
+    assert "/api/v1/assistant/llm/v1/chat/completions" not in paths

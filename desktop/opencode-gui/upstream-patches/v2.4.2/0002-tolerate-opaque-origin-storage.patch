@@ -1,0 +1,59 @@
+diff --git a/packages/app/src/runtime/i18n/language.tsx b/packages/app/src/runtime/i18n/language.tsx
+index a3d12ce..f5be8c6 100644
+--- a/packages/app/src/runtime/i18n/language.tsx
++++ b/packages/app/src/runtime/i18n/language.tsx
+@@ -213,10 +213,10 @@ export const languageSchema = Persistence.struct({
+ })
+ 
+ function readStoredLocale() {
+-  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- probing for a browser global
+-  if (typeof localStorage !== "object") return
+-
+   try {
++    // Even `typeof localStorage` throws in an opaque-origin sandbox on Chromium.
++    if (typeof localStorage !== "object") return
++
+     const raw = localStorage.getItem("opencode.global.dat:language")
+ 
+     if (!raw) return
+@@ -397,7 +397,11 @@ export const { use: useLanguage, provider: LanguageProvider } = createSimpleCont
+       const value = locale()
+       document.documentElement.lang = intl()
+       document.documentElement.dir = direction()
+-      document.cookie = cookie(value)
++      try {
++        document.cookie = cookie(value)
++      } catch {
++        // Opaque-origin sandboxed embeds cannot write cookies; locale still works through memory storage.
++      }
+     })
+ 
+     createEffect(() => {
+diff --git a/packages/app/src/shell/notifications/coordinator.ts b/packages/app/src/shell/notifications/coordinator.ts
+index a0960d5..899774a 100644
+--- a/packages/app/src/shell/notifications/coordinator.ts
++++ b/packages/app/src/shell/notifications/coordinator.ts
+@@ -136,8 +136,9 @@ export function createNotificationCoordinator() {
+ function claim(kind: "sound" | "system", eventID: string, claimed: Set<string>) {
+   if (claimed.has(eventID)) return false
+ 
+-  if (typeof localStorage !== "undefined") {
+-    try {
++  try {
++    // Even `typeof localStorage` throws in an opaque-origin sandbox on Chromium.
++    if (typeof localStorage !== "undefined") {
+       const storageKey = `opencode:notification-${kind}`
+       const value: unknown = JSON.parse(localStorage.getItem(storageKey) ?? "[]")
+       const events = Array.isArray(value) ? value.filter(Predicate.isString) : []
+@@ -149,9 +150,9 @@ function claim(kind: "sound" | "system", eventID: string, claimed: Set<string>)
+       }
+ 
+       localStorage.setItem(storageKey, JSON.stringify([...events, eventID].slice(-MAX_CLAIMED)))
+-    } catch {
+-      // The in-memory claim still prevents duplicates in this renderer when storage is unavailable.
+     }
++  } catch {
++    // The in-memory claim still prevents duplicates in this renderer when storage is unavailable.
+   }
+ 
+   claimed.add(eventID)

@@ -122,3 +122,23 @@ def test_gateway_preserves_reasoning_for_deepseek_tool_roundtrip():
     assert normalized['messages'][1]['tool_call_id'] == 'call-1'
     with pytest.raises(OpenAiGatewayValidationError):
         normalize_gateway_request({'messages': [{'role': 'user', 'reasoning_content': 'invalid'}]}, forced_model='model')
+
+
+@pytest.mark.parametrize(
+    ('field', 'value'),
+    [
+        ('reasoning', '144/12 = 12.'),
+        ('reasoning_content', 'Inspect the test file'),
+        ('reasoning_text', 'provider-specific reasoning text'),
+        ('reasoning_opaque', 'opaque-provider-state'),
+        ('reasoning_details', [{'type': 'reasoning.text', 'text': '144/12 = 12.', 'format': 'deepseek-v1', 'index': 0}]),
+    ],
+)
+def test_gateway_passes_stock_opencode_reasoning_replay_fields_only_on_assistant(field, value):
+    assistant = {'role': 'assistant', 'content': '12', field: value}
+
+    normalized = normalize_gateway_request({'messages': [assistant]}, forced_model='deepseek/deepseek-v4.1-flash')
+
+    assert normalized['messages'][0][field] == value
+    with pytest.raises(OpenAiGatewayValidationError):
+        normalize_gateway_request({'messages': [{'role': 'user', 'content': '12', field: value}]}, forced_model='model')
