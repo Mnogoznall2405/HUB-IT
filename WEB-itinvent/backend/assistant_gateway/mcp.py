@@ -1745,6 +1745,7 @@ def _process_message(
     claims,
     user: User,
     user_payload: dict[str, Any],
+    request: Request | None = None,
 ) -> dict[str, Any] | None:
     """Handle one JSON-RPC message. Returns a response object, or None for notifications."""
     if not isinstance(message, dict):
@@ -1764,6 +1765,8 @@ def _process_message(
     started_at = time.monotonic()
     tool_id_for_audit: str | None = None
     outcome = "ok"
+    result_bytes = None
+    error_code = None
     try:
         result = _dispatch_request(
             method=method,
@@ -1779,21 +1782,27 @@ def _process_message(
                 outcome = "tool_error"
                 diagnostic = result.get("diagnostic") if isinstance(result.get("diagnostic"), dict) else {}
                 error_code = diagnostic.get("error_code") or "tool_error"
-        result_bytes = _serialized_json_bytes(result) if method == "tools/call" else None
-        return _jsonrpc_response(msg_id, result)
+        response_object = _jsonrpc_response(msg_id, result)
+        result_bytes = _serialized_json_bytes(response_object)
+        return response_object
     except _JsonRpcFailure as exc:
         outcome = "protocol_error"
         error_code = exc.code
         if method == "tools/call":
             params = message.get("params") if isinstance(message.get("params"), dict) else {}
             tool_id_for_audit = _resolve_mcp_tool_name(params.get("name"))
-        return _jsonrpc_error(msg_id, exc.code, exc.message)
+        response_object = _jsonrpc_error(msg_id, exc.code, exc.message)
+        result_bytes = _serialized_json_bytes(response_object)
+        return response_object
     except HTTPException:
         raise
     except Exception:
         outcome = "internal_error"
+        error_code = _JSONRPC_INTERNAL_ERROR
         logger.exception("assistant_mcp_dispatch_failed method=%s user_id=%s", method, int(claims.user_id))
-        return _jsonrpc_error(msg_id, _JSONRPC_INTERNAL_ERROR, "Internal error")
+        response_object = _jsonrpc_error(msg_id, _JSONRPC_INTERNAL_ERROR, "Internal error")
+        result_bytes = _serialized_json_bytes(response_object)
+        return response_object
     finally:
         if method in {"tools/call", "tools/list"}:
             _audit_mcp_call(
@@ -1952,22 +1961,33 @@ async def _process_message_async(
             tool_id_for_audit = _resolve_mcp_tool_name(params.get("name"))
             if isinstance(result, dict) and result.get("isError"):
                 outcome = "tool_error"
-        return _jsonrpc_response(msg_id, result)
+                diagnostic = result.get("diagnostic") if isinstance(result.get("diagnostic"), dict) else {}
+                error_code = diagnostic.get("error_code") or "tool_error"
+        response_object = _jsonrpc_response(msg_id, result)
+        result_bytes = _serialized_json_bytes(response_object)
+        return response_object
     except _JsonRpcFailure as exc:
         outcome = "protocol_error"
+        error_code = exc.code
         if method == "tools/call":
             params = message.get("params") if isinstance(message.get("params"), dict) else {}
             tool_id_for_audit = _resolve_mcp_tool_name(params.get("name"))
-        return _jsonrpc_error(msg_id, exc.code, exc.message)
+        response_object = _jsonrpc_error(msg_id, exc.code, exc.message)
+        result_bytes = _serialized_json_bytes(response_object)
+        return response_object
     except HTTPException:
         raise
     except asyncio.CancelledError:
         outcome = "cancelled"
+        error_code = "cancelled"
         raise
     except Exception:
         outcome = "internal_error"
+        error_code = _JSONRPC_INTERNAL_ERROR
         logger.exception("assistant_mcp_dispatch_failed method=%s user_id=%s", method, int(claims.user_id))
-        return _jsonrpc_error(msg_id, _JSONRPC_INTERNAL_ERROR, "Internal error")
+        response_object = _jsonrpc_error(msg_id, _JSONRPC_INTERNAL_ERROR, "Internal error")
+        result_bytes = _serialized_json_bytes(response_object)
+        return response_object
     finally:
         if cancel_key is not None:
             # If the waiter timed out but the underlying executor future is still
@@ -1998,6 +2018,9 @@ async def _process_message_async(
                 tool_id=tool_id_for_audit,
                 outcome=outcome,
                 started_at=started_at,
+                request=request,
+                result_bytes=result_bytes,
+                error_code=error_code,
             )
 
 

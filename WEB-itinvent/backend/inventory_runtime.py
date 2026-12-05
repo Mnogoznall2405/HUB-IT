@@ -984,32 +984,55 @@ def process_inventory_payload(payload: Dict[str, Any]) -> Dict[str, Any]:
                     "retry_after_sec": retry_after_sec,
                 }
 
-    merged = _merge_payload(previous_record, incoming_payload)
-    merged["report_type"] = report_type
-    merged["timestamp"] = current_ts
-    merged["last_seen_at"] = effective_last_seen_at
+    def build_merged_record(fresh_previous_record):
+        """Merge against the newest persisted state known at the point of use.
 
-    new_change_events: List[Dict[str, Any]] = []
+        For app-db ingest this callback runs inside ``upsert_host_merged`` after
+        the host row lock, so concurrent reports cannot overwrite sections that
+        another writer committed after an unlocked pre-read. For the legacy JSON
+        fallback it is invoked with the already loaded local snapshot.
+        """
+        fresh_previous = fresh_previous_record if isinstance(fresh_previous_record, dict) else None
+        fresh_persisted_ts = _to_int(fresh_previous.get("timestamp"), default=0) if fresh_previous else 0
+        if fresh_persisted_ts > 0 and current_ts < fresh_persisted_ts:
+            return None
+        fresh_last_seen_at = _to_int(fresh_previous.get("last_seen_at"), default=0) if fresh_previous else 0
+        merged_last_seen_at = max(last_seen_at, fresh_last_seen_at)
 
-    if report_type == "full_snapshot":
-        merged["last_full_snapshot_at"] = current_ts
-        _add_hardware_change_event(new_change_events, previous_record, merged, current_ts)
-    elif not merged.get("last_full_snapshot_at"):
-        merged["last_full_snapshot_at"] = current_ts
+        merged = _merge_payload(fresh_previous, incoming_payload)
+        merged["report_type"] = report_type
+        merged["timestamp"] = current_ts
+        merged["last_seen_at"] = merged_last_seen_at
 
-    if app_store is not None and new_change_events:
-        # Bounded retention prune runs before the write, as it did before the events joined the snapshot
-        # transaction (events older than the window must not be pruned right after being stored).
-        try:
-            app_store.prune_change_events(int(time.time()) - HISTORY_RETENTION_DAYS * 24 * 60 * 60)
-        except Exception as exc:
-            logger.warning("Failed to prune inventory change history: %s", exc)
+        change_events: List[Dict[str, Any]] = []
+        if report_type == "full_snapshot":
+            merged["last_full_snapshot_at"] = current_ts
+            _add_hardware_change_event(change_events, fresh_previous, merged, current_ts)
+        elif not merged.get("last_full_snapshot_at"):
+            merged["last_full_snapshot_at"] = current_ts
+        return merged, change_events
 
-    save_result = _save_inventory_host(
-        merged,
-        current_data=current_data,
-        change_events=new_change_events if app_store is not None else None,
-    )
+    if app_store is not None:
+        save_result = app_store.upsert_host_merged(
+            incoming_payload,
+            build_merged_record,
+            prune_events_before_ts=int(time.time()) - HISTORY_RETENTION_DAYS * 24 * 60 * 60,
+        )
+        new_change_events = []
+    else:
+        merge_result = build_merged_record(previous_record)
+        if merge_result is None:
+            save_result = False
+            merged = {}
+            new_change_events = []
+        else:
+            merged, new_change_events = merge_result
+            save_result = _save_inventory_host(
+                merged,
+                current_data=current_data,
+                change_events=None,
+            )
+
     if save_result is False:
         return {
             "success": True,

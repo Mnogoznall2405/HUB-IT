@@ -532,6 +532,11 @@ def test_tool_audit_records_reach_bridged_uvicorn_stream(mcp_runtime, monkeypatc
         backend_main._install_uvicorn_access_noise_filter()
         backend_main._install_application_logger_bridge()
         assert handler.level == logging.NOTSET
+        monkeypatch.setattr(
+            assistant_mcp,
+            "build_request_network_context",
+            lambda request: SimpleNamespace(client_ip="192.0.2.10", network_zone="test-net", via_forwarded_header=False),
+        )
 
         grant = _grant(mcp_runtime)
         response = _call(
@@ -546,9 +551,10 @@ def test_tool_audit_records_reach_bridged_uvicorn_stream(mcp_runtime, monkeypatc
         assert "assistant_mcp_call" in output
         assert "method=tools/call" in output
         assert "result_bytes=" in output
+        assert "result_bytes=0" not in output
         assert "error_code=" in output
-        assert "client_ip=" in output
-        assert "network_zone=" in output
+        assert "client_ip=192.0.2.10" in output
+        assert "network_zone=test-net" in output
         assert "ai_tool_call" in output
     finally:
         for name, (handlers, level, propagate, disabled, filters) in saved.items():

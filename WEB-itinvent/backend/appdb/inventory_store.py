@@ -1151,74 +1151,126 @@ class AppInventoryStore:
             row.updated_at = now
 
     def upsert_host(self, payload: dict[str, Any], change_events: list[dict[str, Any]] | None = None) -> bool:
-        """Store the snapshot; ``change_events`` ride in the same transaction, so the diff history can
-        never be lost after a snapshot was accepted (a later report would diff against the new snapshot)."""
+        """Store an already merged snapshot and its change events in one transaction."""
         host_key = _payload_host_key(payload)
         if not host_key:
             return False
         stored_payload = dict(payload)
-        incoming_timestamp = _to_int(stored_payload.get("timestamp"), 0)
-        if stored_payload.get("last_seen_at") in (None, "") and incoming_timestamp > 0:
-            stored_payload["last_seen_at"] = incoming_timestamp
         now = _utcnow()
         with app_session(self._database_url) as session:
             row = session.get(AppInventoryHost, host_key, with_for_update=True)
-            if row is None:
-                row = AppInventoryHost(mac_address=host_key)
-                session.add(row)
-            else:
-                persisted_payload = self._row_payload(row)
-                persisted_timestamp = _to_int(persisted_payload.get("timestamp"), 0)
-                if persisted_timestamp > 0 and incoming_timestamp > 0 and incoming_timestamp < persisted_timestamp:
-                    return False
+            return self._upsert_host_locked(session, row, host_key, stored_payload, change_events, now)
 
-                persisted_last_seen_at = _to_int(row.last_seen_at, 0)
-                incoming_last_seen_at = _to_int(stored_payload.get("last_seen_at"), 0)
-                if persisted_last_seen_at > incoming_last_seen_at:
-                    stored_payload["last_seen_at"] = persisted_last_seen_at
+    def upsert_host_merged(
+        self,
+        incoming_payload: dict[str, Any],
+        merge_builder,
+        *,
+        prune_events_before_ts: int | None = None,
+    ) -> bool:
+        """Build and store the merged snapshot while the host row is locked.
 
-                persisted_full_snapshot_at = _to_int(row.last_full_snapshot_at, 0)
-                incoming_full_snapshot_at = _to_int(stored_payload.get("last_full_snapshot_at"), 0)
-                if persisted_full_snapshot_at > incoming_full_snapshot_at:
-                    stored_payload["last_full_snapshot_at"] = persisted_full_snapshot_at
-
-            row.hostname = str(stored_payload.get("hostname") or "").strip() or None
-            row.user_login = str(stored_payload.get("user_login") or "").strip() or None
-            row.user_full_name = str(stored_payload.get("user_full_name") or "").strip() or None
-            row.ip_primary = str(stored_payload.get("ip_primary") or "").strip() or None
-            row.report_type = str(stored_payload.get("report_type") or "full_snapshot").strip() or "full_snapshot"
-            row.last_seen_at = (
-                int(stored_payload.get("last_seen_at"))
-                if stored_payload.get("last_seen_at") not in (None, "")
-                else None
-            )
-            row.last_full_snapshot_at = (
-                int(stored_payload.get("last_full_snapshot_at"))
-                if stored_payload.get("last_full_snapshot_at") not in (None, "")
-                else None
-            )
-            row.payload_json = json.dumps(stored_payload, ensure_ascii=False)
-            row.updated_at = now
-            # Soft-hide flags are operator-owned; agent ingest must not clear them.
-            previous_software_fingerprint = getattr(row, "software_fingerprint", None)
-            software_rows, software_collected_at_json, software_item_count = _software_projection(stored_payload)
-            software_fingerprint = _software_fingerprint(software_rows)
-            row.software_indexed_at = now
-            row.software_collected_at_json = software_collected_at_json
-            row.software_item_count = software_item_count
-            row.software_fingerprint = software_fingerprint
-            self._replace_search_indexes(
+        ``merge_builder`` receives the payload read after ``SELECT ... FOR UPDATE``.
+        It must return ``(merged_payload, change_events)`` or ``None`` when the
+        incoming report became stale against that fresh persisted state. Keeping
+        the merge here prevents concurrent writers from losing sections that were
+        committed after an unlocked pre-read.
+        """
+        host_key = _payload_host_key(incoming_payload)
+        if not host_key:
+            return False
+        now = _utcnow()
+        with app_session(self._database_url) as session:
+            row = session.get(AppInventoryHost, host_key, with_for_update=True)
+            persisted_payload = self._row_payload(row) if row is not None else {}
+            merge_result = merge_builder(dict(persisted_payload) if row is not None else None)
+            if merge_result is None:
+                return False
+            stored_payload, change_events = merge_result
+            if not isinstance(stored_payload, dict):
+                return False
+            return self._upsert_host_locked(
                 session,
+                row,
                 host_key,
-                stored_payload,
+                dict(stored_payload),
+                change_events,
                 now,
-                software_rows=software_rows,
-                software_fingerprint=software_fingerprint,
-                previous_software_fingerprint=previous_software_fingerprint,
+                prune_events_before_ts=prune_events_before_ts,
             )
-            for event in sorted(change_events or [], key=lambda item: _to_int(item.get("detected_at"), 0)):
-                if isinstance(event, dict):
-                    self._apply_change_event(session, event)
+
+    def _upsert_host_locked(
+        self,
+        session,
+        row,
+        host_key: str,
+        stored_payload: dict[str, Any],
+        change_events: list[dict[str, Any]] | None,
+        now: datetime,
+        *,
+        prune_events_before_ts: int | None = None,
+    ) -> bool:
+        incoming_timestamp = _to_int(stored_payload.get("timestamp"), 0)
+        if stored_payload.get("last_seen_at") in (None, "") and incoming_timestamp > 0:
+            stored_payload["last_seen_at"] = incoming_timestamp
+        if row is None:
+            row = AppInventoryHost(mac_address=host_key)
+            session.add(row)
+        else:
+            persisted_payload = self._row_payload(row)
+            persisted_timestamp = _to_int(persisted_payload.get("timestamp"), 0)
+            if persisted_timestamp > 0 and incoming_timestamp > 0 and incoming_timestamp < persisted_timestamp:
+                return False
+
+            persisted_last_seen_at = _to_int(row.last_seen_at, 0)
+            incoming_last_seen_at = _to_int(stored_payload.get("last_seen_at"), 0)
+            if persisted_last_seen_at > incoming_last_seen_at:
+                stored_payload["last_seen_at"] = persisted_last_seen_at
+
+            persisted_full_snapshot_at = _to_int(row.last_full_snapshot_at, 0)
+            incoming_full_snapshot_at = _to_int(stored_payload.get("last_full_snapshot_at"), 0)
+            if persisted_full_snapshot_at > incoming_full_snapshot_at:
+                stored_payload["last_full_snapshot_at"] = persisted_full_snapshot_at
+
+        row.hostname = str(stored_payload.get("hostname") or "").strip() or None
+        row.user_login = str(stored_payload.get("user_login") or "").strip() or None
+        row.user_full_name = str(stored_payload.get("user_full_name") or "").strip() or None
+        row.ip_primary = str(stored_payload.get("ip_primary") or "").strip() or None
+        row.report_type = str(stored_payload.get("report_type") or "full_snapshot").strip() or "full_snapshot"
+        row.last_seen_at = (
+            int(stored_payload.get("last_seen_at"))
+            if stored_payload.get("last_seen_at") not in (None, "")
+            else None
+        )
+        row.last_full_snapshot_at = (
+            int(stored_payload.get("last_full_snapshot_at"))
+            if stored_payload.get("last_full_snapshot_at") not in (None, "")
+            else None
+        )
+        row.payload_json = json.dumps(stored_payload, ensure_ascii=False)
+        row.updated_at = now
+        # Soft-hide flags are operator-owned; agent ingest must not clear them.
+        previous_software_fingerprint = getattr(row, "software_fingerprint", None)
+        software_rows, software_collected_at_json, software_item_count = _software_projection(stored_payload)
+        software_fingerprint = _software_fingerprint(software_rows)
+        row.software_indexed_at = now
+        row.software_collected_at_json = software_collected_at_json
+        row.software_item_count = software_item_count
+        row.software_fingerprint = software_fingerprint
+        self._replace_search_indexes(
+            session,
+            host_key,
+            stored_payload,
+            now,
+            software_rows=software_rows,
+            software_fingerprint=software_fingerprint,
+            previous_software_fingerprint=previous_software_fingerprint,
+        )
+        if change_events and prune_events_before_ts is not None:
+            self._prune_change_events_in_session(session, prune_events_before_ts)
+        for event in sorted(change_events or [], key=lambda item: _to_int(item.get("detected_at"), 0)):
+            if isinstance(event, dict):
+                self._apply_change_event(session, event)
         return True
 
     def set_host_hidden(
@@ -1414,19 +1466,22 @@ class AppInventoryStore:
     # lock on the write path, so each call removes at most one batch and later calls finish the backlog.
     PRUNE_BATCH_SIZE = 2000
 
-    def prune_change_events(self, cutoff_ts: int, *, batch_size: int | None = None) -> int:
+    def _prune_change_events_in_session(self, session, cutoff_ts: int, *, batch_size: int | None = None) -> int:
         limit = max(1, int(batch_size or self.PRUNE_BATCH_SIZE))
+        event_ids = session.scalars(
+            select(AppInventoryChangeEvent.event_id)
+            .where(AppInventoryChangeEvent.detected_at < int(cutoff_ts))
+            .order_by(AppInventoryChangeEvent.detected_at.asc())
+            .limit(limit)
+        ).all()
+        if not event_ids:
+            return 0
+        session.execute(delete(AppInventoryChangeEvent).where(AppInventoryChangeEvent.event_id.in_(event_ids)))
+        return len(event_ids)
+
+    def prune_change_events(self, cutoff_ts: int, *, batch_size: int | None = None) -> int:
         with app_session(self._database_url) as session:
-            event_ids = session.scalars(
-                select(AppInventoryChangeEvent.event_id)
-                .where(AppInventoryChangeEvent.detected_at < int(cutoff_ts))
-                .order_by(AppInventoryChangeEvent.detected_at.asc())
-                .limit(limit)
-            ).all()
-            if not event_ids:
-                return 0
-            session.execute(delete(AppInventoryChangeEvent).where(AppInventoryChangeEvent.event_id.in_(event_ids)))
-            return len(event_ids)
+            return self._prune_change_events_in_session(session, cutoff_ts, batch_size=batch_size)
 
     def replace_from_legacy(self, snapshot: dict[str, Any], changes: list[dict[str, Any]]) -> None:
         with app_session(self._database_url) as session:

@@ -509,3 +509,27 @@ def test_opening_a_second_store_does_not_requeue_rows_a_worker_is_processing(tem
     # After a real restart the owner recovers the interrupted row explicitly.
     restarted = InventoryQueueStore(db_path=db_path, recover_interrupted=True)
     assert [row["id"] for row in restarted.claim_next_batch(limit=10)] == [claimed[0]["id"]]
+
+def test_app_db_merge_builder_receives_persisted_state_read_under_lock(temp_dir):
+    database_url = _sqlite_url(temp_dir)
+    app_store = AppInventoryStore(database_url=database_url)
+    first = _payload(timestamp=1_710_100_000, monitor_serial="MON-LOCKED-BEFORE")
+    assert app_store.upsert_host(first) is True
+
+    incoming = _payload(timestamp=1_710_100_100, monitor_serial="MON-LOCKED-AFTER")
+    seen_previous = []
+
+    def merge_builder(previous_record):
+        seen_previous.append(dict(previous_record or {}))
+        merged = dict(previous_record or {})
+        merged["timestamp"] = incoming["timestamp"]
+        merged["report_type"] = incoming["report_type"]
+        merged["monitors"] = incoming["monitors"]
+        return merged, []
+
+    assert app_store.upsert_host_merged(incoming, merge_builder) is True
+    host = app_store.get_host("AA-BB-CC-DD-EE-10")
+
+    assert seen_previous and seen_previous[0]["monitors"][0]["serial_number"] == "MON-LOCKED-BEFORE"
+    assert host is not None
+    assert host["monitors"][0]["serial_number"] == "MON-LOCKED-AFTER"
