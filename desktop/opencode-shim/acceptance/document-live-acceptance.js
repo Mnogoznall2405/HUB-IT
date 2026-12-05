@@ -371,14 +371,12 @@ function liveSessionState(sessionId) {
         }
       }
       const beforeReloadCards = cards.length;
-      const sessionFrameUrl = frame.url();
       await page.reload({ waitUntil: 'domcontentloaded' }).catch(() => undefined);
       await page.waitForSelector('iframe', { timeout: 15000 }).catch(() => undefined);
-      // The portal intentionally starts a new draft after a full reload. Restore
-      // the previous OpenCode session through its canonical session URL instead of
-      // treating that product routing choice as lost history.
-      await page.locator('iframe').first().evaluate((element, url) => { element.src = url; }, sessionFrameUrl).catch(() => undefined);
-      await page.waitForTimeout(8000);
+      // Use the stock OpenCode reload/persistence path. Mutating the iframe URL
+      // here is not a valid deep-link probe: the portal treats a same-document
+      // frame reload as a new authority and revokes the old broker session.
+      await page.waitForTimeout(12000);
       const restoredFrame = openCodeFrame(page);
       outcome.dialogRestore = {
         beforeReloadCards,
