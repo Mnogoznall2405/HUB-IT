@@ -1979,6 +1979,89 @@ def test_timeout_slot_stays_owned_until_abandoned_future_completes(mcp_runtime, 
     assert assistant_mcp._MCP_USER_ACTIVE_CALLS.get(int(mcp_runtime.raw_user["id"])) is None
 
 
+def test_real_mcp_timeout_slots_release_after_abandoned_workers_finish(mcp_runtime, monkeypatch) -> None:
+    """Integrated timeout boundary: abandoned workers own slots until real completion."""
+    grant = _grant(mcp_runtime)
+    tool = ai_tool_registry.get("office.tasks.search")
+    assert tool is not None
+    original_execute = tool.execute
+    gate = threading.Event()
+    started_count = 0
+    started_lock = threading.Lock()
+
+    def slow_execute(*, context, args):
+        nonlocal started_count
+        with started_lock:
+            started_count += 1
+        gate.wait(timeout=8.0)
+        return original_execute(context=context, args=args)
+
+    monkeypatch.setattr(tool, "execute", slow_execute)
+    monkeypatch.setattr(tool, "timeout_sec", 1.0)
+
+    def call_in_thread(msg_id: int, out: dict) -> None:
+        client = TestClient(mcp_runtime.app)
+        out[msg_id] = client.post(
+            MCP_PATH,
+            json=_jsonrpc(
+                "tools/call",
+                {"name": "hub_office_tasks_search", "arguments": {"limit": 1}},
+                msg_id=msg_id,
+            ),
+            headers=_mcp_headers(grant),
+        )
+
+    outputs = {}
+    threads = [
+        threading.Thread(target=call_in_thread, args=(911, outputs), daemon=True),
+        threading.Thread(target=call_in_thread, args=(912, outputs), daemon=True),
+    ]
+    for thread in threads:
+        thread.start()
+    deadline = time.time() + 5.0
+    while started_count < 2 and time.time() < deadline:
+        time.sleep(0.02)
+    assert started_count == 2
+
+    third = mcp_runtime.client.post(
+        MCP_PATH,
+        json=_jsonrpc(
+            "tools/call",
+            {"name": "hub_office_tasks_search", "arguments": {"limit": 1}},
+            msg_id=913,
+        ),
+        headers=_mcp_headers(grant),
+    )
+    assert third.status_code == 200
+    assert "tool_capacity_exceeded" in third.text
+    assert started_count == 2
+
+    for thread in threads:
+        thread.join(timeout=5.0)
+    assert 911 in outputs and 912 in outputs
+    assert "tool_timeout" in outputs[911].text
+    assert "tool_timeout" in outputs[912].text
+
+    gate.set()
+    cleanup_deadline = time.time() + 5.0
+    while assistant_mcp._MCP_USER_ACTIVE_CALLS.get(int(mcp_runtime.raw_user["id"])) is not None and time.time() < cleanup_deadline:
+        time.sleep(0.02)
+    assert assistant_mcp._MCP_USER_ACTIVE_CALLS.get(int(mcp_runtime.raw_user["id"])) is None
+
+    monkeypatch.setattr(tool, "execute", original_execute)
+    fourth = mcp_runtime.client.post(
+        MCP_PATH,
+        json=_jsonrpc(
+            "tools/call",
+            {"name": "hub_office_tasks_search", "arguments": {"limit": 1}},
+            msg_id=914,
+        ),
+        headers=_mcp_headers(grant),
+    )
+    assert fourth.status_code == 200
+    assert "tool_capacity_exceeded" not in fourth.text
+
+
 def test_submit_incomplete_does_not_create_permanent_user_slot_leak(mcp_runtime, monkeypatch) -> None:
     """An unobservable submit failure is rare; it must not lock the employee out forever."""
 
