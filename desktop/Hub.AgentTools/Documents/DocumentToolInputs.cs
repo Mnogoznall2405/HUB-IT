@@ -2,6 +2,25 @@ namespace Hub.AgentTools.Documents;
 
 public sealed record DocumentTableInput(IReadOnlyList<IReadOnlyList<string>> Rows);
 
+public sealed record PdfEditBatch(
+    string Operation,
+    IReadOnlyList<string>? InputPaths = null,
+    string? Pages = null,
+    int? RotationDegrees = null,
+    string? WatermarkText = null,
+    bool AddPageNumbers = false);
+
+public sealed record EmailTemplateValueInput(string Name, string Value);
+
+public sealed record TemplateScalarValueInput(string Name, string Value);
+
+public sealed record TemplateRepeatingRowInput(IReadOnlyList<TemplateScalarValueInput> Fields);
+
+public sealed record TemplateRepeatingTableInput(
+    string TablePath,
+    int TemplateRowIndex,
+    IReadOnlyList<TemplateRepeatingRowInput> Records);
+
 public sealed record CreateArtifactDownload(
     string Type,
     string Uri,

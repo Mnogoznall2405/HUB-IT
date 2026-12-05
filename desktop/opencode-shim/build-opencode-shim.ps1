@@ -493,18 +493,21 @@ function Publish-RipgrepPayload() {
 $ripgrepExe = Publish-RipgrepPayload
 $skillDirectory = Join-Path $runtimeRoot "skills"
 New-Item -ItemType Directory -Force $skillDirectory | Out-Null
-$documentReviewSkill = Join-Path $skillDirectory "hub-document-review.md"
-Copy-TextNormalizedLf (Join-Path $shimRoot "hub-document-review.md") $documentReviewSkill
+$skillManifestEntries = @()
+foreach ($skillSource in Get-ChildItem -LiteralPath $shimRoot -Filter "hub-*.md" -File | Sort-Object Name) {
+    $skillTarget = Join-Path $skillDirectory $skillSource.Name
+    Copy-TextNormalizedLf $skillSource.FullName $skillTarget
+    $skillManifestEntries += [pscustomobject]@{ RelativePath = "skills/$($skillSource.Name)"; FilePath = $skillTarget; Required = $false }
+}
 # pipe-shim.js is content-derived from the pinned upstream+patchset and therefore
 # stable for a fixed patchset/build tool, but its bytes still enter the same exact
 # runtime manifest as every other executable payload.
-Update-RuntimeManifestEntries @(
+$runtimeManifestEntries = @(
     [pscustomobject]@{ RelativePath = "agent-tools/Hub.AgentTools.exe"; FilePath = $agentToolsExe; Required = $false },
     [pscustomobject]@{ RelativePath = "agent-tools/rg.exe"; FilePath = $ripgrepExe; Required = $false },
-    [pscustomobject]@{ RelativePath = "skills/hub-document-review.md"; FilePath = $documentReviewSkill; Required = $false },
     [pscustomobject]@{ RelativePath = "pipe-shim.js"; FilePath = (Join-Path $runtimeRoot "pipe-shim.js"); Required = $true }
-)
-
+) + $skillManifestEntries
+Update-RuntimeManifestEntries $runtimeManifestEntries
 Assert-RuntimeTree
 
 $provenance = [ordered]@{

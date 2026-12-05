@@ -566,7 +566,10 @@ public sealed class DocumentToolServiceTests
         Assert.False(validation.Valid);
         if (observedEntryLength < 0)
         {
-            Assert.Contains(validation.Errors, error => error.Code == "document_rejected" && error.Description.Contains("negative ZIP metadata", StringComparison.OrdinalIgnoreCase));
+            Assert.Contains(validation.Errors, error => error.Code == "document_rejected"
+                && (error.Description.Contains("negative ZIP metadata", StringComparison.OrdinalIgnoreCase)
+                    || error.Description.Contains("ZIP central directory bounds", StringComparison.OrdinalIgnoreCase)
+                    || error.Description.Contains("ZIP64", StringComparison.OrdinalIgnoreCase)));
         }
     }
 

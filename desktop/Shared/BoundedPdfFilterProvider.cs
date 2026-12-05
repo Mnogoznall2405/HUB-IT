@@ -1,10 +1,11 @@
 using System.Buffers;
+using System.IO;
 using System.IO.Compression;
 using System.Runtime.InteropServices;
 using UglyToad.PdfPig.Filters;
 using UglyToad.PdfPig.Tokens;
 
-namespace Hub.AgentTools.Documents;
+namespace Hub.Shared.DocumentValidation;
 
 public sealed class BoundedPdfFilterProvider : BaseFilterProvider
 {

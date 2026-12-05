@@ -3,7 +3,7 @@ new file mode 100644
 index 00000000..5bc6d8c7
 --- /dev/null
 +++ b/packages/server/src/pipe-shim.ts
-@@ -0,0 +1,1243 @@
+@@ -0,0 +1,1245 @@
 +import { Effect, Exit, Layer, Scope } from "effect"
 +import { randomBytes } from "node:crypto"
 +import fs from "node:fs/promises"
@@ -391,12 +391,12 @@ index 00000000..5bc6d8c7
 +      && (candidate as Record<string, unknown>).resource === resource
 +      && (candidate as Record<string, unknown>).effect === effect)
 +  const permissions = rules("permissions")
-+  for (const action of ["shell", "webfetch", "websearch", "external_directory"]) {
++  for (const action of ["shell", "edit", "webfetch", "websearch", "external_directory"]) {
 +    if (!hasExactRule(permissions, action, "*", "deny")) {
 +      throw new ProtocolViolation(`Init config is missing the deny-all permission for ${action}`)
 +    }
 +  }
-+  for (const action of ["question", "subagent", "edit"]) {
++  for (const action of ["question", "subagent"]) {
 +    if (!hasExactRule(permissions, action, "*", "allow")) {
 +      throw new ProtocolViolation(`Init config is missing the allow permission for ${action}`)
 +    }
@@ -431,14 +431,16 @@ index 00000000..5bc6d8c7
 +  scope = await Effect.runPromise(Scope.make())
 +  configuredLlmCompletionsUrl = readConfiguredLlmCompletionsUrl(supplied.providers)
 +  const skillRoot = path.join(path.dirname(process.execPath), "skills")
-+  const skillId = "hub-document-review"
-+  const hasBundledSkill = await Bun.file(path.join(skillRoot, `${skillId}.md`)).exists()
++  const bundledSkillIds = ["hub-document-review", "hub-office-documents", "hub-corporate-word", "hub-excel-workbooks", "hub-powerpoint-decks", "hub-pdf-processing", "hub-template-filling", "hub-business-correspondence", "hub-corporate-formatting"]
++  const bundledSkills = [] as string[]
++  for (const skillId of bundledSkillIds) if (await Bun.file(path.join(skillRoot, `${skillId}.md`)).exists()) bundledSkills.push(skillId)
++  const hasBundledSkill = bundledSkills.length > 0
 +  const runtimeConfig = JSON.stringify({
 +    ...supplied,
 +    skills: hasBundledSkill ? [skillRoot] : [],
 +    policies: [...policies,
 +      { action: "skill.use", resource: "*", effect: "deny" },
-+      ...(hasBundledSkill ? [{ action: "skill.use", resource: skillId, effect: "allow" }] : [])],
++      ...bundledSkills.map((skillId) => ({ action: "skill.use", resource: skillId, effect: "allow" }))],
 +  })
 +  handler = await Effect.runPromise(
 +    ServerFetch.make({
