@@ -3695,8 +3695,15 @@ def _visible_host_payloads(
         outlook_status=None,
         q=None,
     )
-    visible = {_normalize_mac(item.get("mac_address")): item for item in records}
-    visible.pop("", None)
+    visible = {}
+    for item in records:
+        host_key = (
+            _normalize_text(item.get("host_key"))
+            or _normalize_mac(item.get("mac_address"))
+            or _normalize_text(item.get("hostname")).lower()
+        )
+        if host_key:
+            visible[host_key] = item
     app_store = _get_inventory_app_store()
     hosts = app_store.list_hosts(set(visible)) if app_store is not None and visible else []
     return hosts, visible
@@ -3745,7 +3752,7 @@ def _software_visibility_records(
     for row in identity_rows:
         host_key = _normalize_text(row.get("mac_address"))  # opaque PK: canonical MAC or lowercase hostname
         hostname = _normalize_text(row.get("hostname")).lower()
-        if not host_key or row.get("hidden_at") not in (None, "", 0):
+        if not host_key or row.get("hidden_at") is not None:
             continue
         mac_part = _host_key_mac_part(host_key)
         host_row = {
@@ -3774,7 +3781,7 @@ def _software_visibility_records(
 
     visible: Dict[str, Dict[str, Any]] = {}
     unresolved: list[dict[str, str]] = []
-    merge_groups: Dict[tuple[str, str, str], set[str]] = {}
+    merge_groups: Dict[tuple[str, str, str], list[str]] = {}
 
     for host in hosts:
         selected_context: Optional[Dict[str, Any]] = None
@@ -3814,7 +3821,9 @@ def _software_visibility_records(
         visible[host["host_key"]] = record
         inv_no = _normalize_text(resolved_context.get("inv_no"))
         if inv_no and database_id and host["hostname"]:
-            merge_groups.setdefault((database_id, inv_no, host["hostname"]), set()).add(host["host_key"])
+            group_keys = merge_groups.setdefault((database_id, inv_no, host["hostname"]), [])
+            if host["host_key"] not in group_keys:
+                group_keys.append(host["host_key"])
 
     # Multi-NIC cards are represented by one row per MAC in the agent data but by
     # one card in the UI. The current merge contract chooses the row with the newest
@@ -3975,7 +3984,7 @@ def search_computers_usb(
         items = [item for item in list(usb.get("items") or []) if isinstance(item, dict)]
         if items:
             hosts_with_usb += 1
-        mac_value = _normalize_mac(host.get("mac_address"))
+        mac_value = _normalize_text(host.get("host_key")) or _normalize_mac(host.get("mac_address"))
         record = visible.get(mac_value) or {}
         for item in items:
             if present_only and not item.get("present"):
@@ -4274,7 +4283,7 @@ def get_fleet_health(
             issue_counts[code] += 1
         if not info["issues"]:
             continue
-        mac_value = _normalize_mac(host.get("mac_address"))
+        mac_value = _normalize_text(host.get("host_key")) or _normalize_mac(host.get("mac_address"))
         record = visible.get(mac_value) or {}
         problems.append(
             {

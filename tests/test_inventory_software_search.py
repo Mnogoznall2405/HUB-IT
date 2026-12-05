@@ -6,7 +6,9 @@
 from __future__ import annotations
 
 import importlib.util
+import json
 import sys
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -23,6 +25,7 @@ SPEC.loader.exec_module(inventory)
 
 from backend.appdb.db import app_session  # noqa: E402
 from backend.appdb.inventory_store import AppInventoryStore  # noqa: E402
+from backend.appdb.models import AppInventoryHost  # noqa: E402
 from sqlalchemy import text  # noqa: E402
 
 AGENT_KEY = "test-inventory-agent-key"
@@ -217,6 +220,43 @@ def test_multi_nic_duplicate_merge_stays_lightweight_and_keeps_newest_host(app_e
     assert calls == []
 
 
+def test_multi_nic_equal_last_seen_tie_is_deterministic_without_payload_decode(app_env, monkeypatch):
+    store = AppInventoryStore(database_url=app_env["url"])
+    for mac, version in (("AA-BB-CC-DD-EE-22", "24.2.0"), ("AA-BB-CC-DD-EE-21", "23.8.1")):
+        assert store.upsert_host({
+            "hostname": "PC-MULTINIC-TIE",
+            "system_serial": "SYS-PC-MULTINIC-TIE",
+            "mac_address": mac,
+            "user_login": "CORP\\user",
+            "report_type": "full_snapshot",
+            "timestamp": T0 - 30,
+            "last_seen_at": T0 - 30,
+            "software_inventory": {"collected_at": T0 - 30, "items": [{"display_name": "Adobe Reader", "display_version": version}]},
+        })
+        assert store.bind_sql_context_row(
+            mac_address=mac,
+            hostname="PC-MULTINIC-TIE",
+            db_id="DB1",
+            context={"inv_no": "INV-MULTINIC-TIE", "branch_no": "101", "branch_name": "Tyumen", "model_name": "Dell"},
+        )
+    calls = []
+    original_list_hosts = AppInventoryStore.list_hosts
+
+    def spy_list_hosts(self, *args, **kwargs):
+        calls.append((args, kwargs))
+        return original_list_hosts(self, *args, **kwargs)
+
+    monkeypatch.setattr(AppInventoryStore, "list_hosts", spy_list_hosts)
+
+    found = _search()
+
+    # Legacy merge receives rows ORDER BY mac_address ASC and max() keeps the first
+    # row on a complete tie, so the lexicographically smaller canonical MAC wins.
+    assert [(row["mac_address"], row["version"]) for row in found["items"]] == [("AABBCCDDEE21", "23.8.1")]
+    assert found["computers_checked"] == 1
+    assert calls == []
+
+
 def test_software_visibility_hides_host_bound_only_to_another_accessible_database(app_env, monkeypatch):
     _receive("AA-BB-CC-DD-EE-01", "PC-CURRENT", [("Adobe Reader", "23.8.1")])
     _receive("AA-BB-CC-DD-EE-02", "PC-FOREIGN", [("Adobe Reader", "23.8.1")])
@@ -400,6 +440,57 @@ def _usb_search(**overrides):
     )
     params.update(overrides)
     return inventory.search_computers_usb(**params)
+
+
+def test_list_hosts_exact_key_resolution_does_not_mix_mac_and_hostname_collision(app_env):
+    store = AppInventoryStore(database_url=app_env["url"])
+    assert store.upsert_host({
+        "hostname": "PC-REAL-MAC",
+        "mac_address": "AA-BB-CC-DD-EE-FF",
+        "report_type": "full_snapshot",
+        "timestamp": T0 - 60,
+        "last_seen_at": T0 - 60,
+    })
+    assert store.upsert_host({
+        "hostname": "aabbccddeeff",
+        "mac_address": "",
+        "report_type": "full_snapshot",
+        "timestamp": T0 - 60,
+        "last_seen_at": T0 - 60,
+    })
+
+    mac_rows = store.list_hosts({"AABBCCDDEEFF"})
+    hostname_rows = store.list_hosts({"aabbccddeeff"})
+
+    assert [row["host_key"] for row in mac_rows] == ["AABBCCDDEEFF"]
+    assert [row["host_key"] for row in hostname_rows] == ["aabbccddeeff"]
+
+
+def test_heartbeat_does_not_mask_external_payload_write_staleness(app_env):
+    store = AppInventoryStore(database_url=app_env["url"])
+    host_key = "AABBCCDDEE31"
+    assert store.upsert_host({
+        "hostname": "PC-EXTERNAL",
+        "mac_address": "AA-BB-CC-DD-EE-31",
+        "report_type": "full_snapshot",
+        "timestamp": T0 - 60,
+        "last_seen_at": T0 - 60,
+        "software_inventory": {"collected_at": T0 - 30, "items": [{"display_name": "Old Program", "display_version": "1.0"}]},
+    })
+
+    # Simulate a mixed-version/external writer: payload changes, projection metadata does not.
+    with app_session(app_env["url"]) as session:
+        row = session.get(AppInventoryHost, host_key)
+        payload = json.loads(row.payload_json)
+        payload["software_inventory"] = {"collected_at": T0, "items": [{"display_name": "New Program", "display_version": "2.0"}]}
+        row.payload_json = json.dumps(payload, ensure_ascii=False)
+        row.updated_at = datetime.now(timezone.utc) + timedelta(minutes=1)
+
+    assert store.touch_host_presence(host_key, last_seen_at=T0, report_type="heartbeat", hostname="PC-EXTERNAL")
+    projection = store.software_projection({host_key}, "new program", exact=False)
+
+    assert projection["hosts"][0]["software_indexed"] is False
+    assert [row["display_name"] for row in projection["items"]] == ["New Program"]
 
 
 def test_usb_search_finds_the_same_flash_drive_on_different_computers(app_env):

@@ -350,30 +350,78 @@ class AppInventoryStore:
     ) -> list[dict[str, Any]]:
         with app_session(self._database_url) as session:
             # Core-выборка колонок без ORM-сущностей на строку (горячий путь списка).
-            rows = []
-            key_chunks = [None]
-            if host_keys is not None:
-                key_aliases: list[str] = []
-                seen_aliases: set[str] = set()
-                for item in host_keys:
-                    raw = str(item or "").strip()
-                    for alias in (raw, raw.lower(), _normalize_mac(item)):
-                        if alias and alias not in seen_aliases:
-                            seen_aliases.add(alias)
-                            key_aliases.append(alias)
-                if not key_aliases:
-                    return []
-                key_chunks = list(_chunks(key_aliases))
-            for key_chunk in key_chunks:
-                stmt = select(*_HOST_PAYLOAD_COLUMNS).order_by(AppInventoryHost.mac_address.asc())
-                if key_chunk is not None:
+            rows_by_key: dict[str, Any] = {}
+
+            def load_keys(keys: list[str]) -> None:
+                for key_chunk in _chunks(keys):
+                    stmt = select(*_HOST_PAYLOAD_COLUMNS).order_by(AppInventoryHost.mac_address.asc())
                     stmt = stmt.where(AppInventoryHost.mac_address.in_(key_chunk))
+                    if hidden_only:
+                        stmt = stmt.where(AppInventoryHost.hidden_at.is_not(None))
+                    elif not include_hidden:
+                        stmt = stmt.where(AppInventoryHost.hidden_at.is_(None))
+                    for row in session.execute(stmt).all():
+                        rows_by_key.setdefault(str(row[0] or ""), row)
+
+            if host_keys is None:
+                stmt = select(*_HOST_PAYLOAD_COLUMNS).order_by(AppInventoryHost.mac_address.asc())
                 if hidden_only:
                     stmt = stmt.where(AppInventoryHost.hidden_at.is_not(None))
                 elif not include_hidden:
                     stmt = stmt.where(AppInventoryHost.hidden_at.is_(None))
-                rows.extend(session.execute(stmt).all())
-            rows.sort(key=lambda row: str(row[0] or ""))
+                rows = session.execute(stmt).all()
+            else:
+                input_keys: list[str] = []
+                seen_inputs: set[str] = set()
+                for item in host_keys:
+                    raw = str(item or "").strip()
+                    if raw and raw not in seen_inputs:
+                        seen_inputs.add(raw)
+                        input_keys.append(raw)
+                if not input_keys:
+                    return []
+
+                # Exact keys win before any compatibility normalization. This is
+                # security-critical: a canonical MAC key and a hostname-only key
+                # can collide after case folding (for example AABBCCDDEEFF vs
+                # aabbccddeeff), but they are different host identities.
+                load_keys(input_keys)
+                resolved_keys: list[str] = []
+                missing_inputs: list[str] = []
+                for raw in input_keys:
+                    if raw in rows_by_key:
+                        resolved_keys.append(raw)
+                    else:
+                        missing_inputs.append(raw)
+
+                # Compatibility fallback for caller-supplied legacy MAC spellings
+                # (AA-BB-...) and uppercase hostnames. It runs only when exact
+                # lookup found no row, and each input resolves to at most one row.
+                fallback_candidates: list[str] = []
+                candidates_by_input: list[tuple[str, list[str]]] = []
+                for raw in missing_inputs:
+                    candidates: list[str] = []
+                    for candidate in (_normalize_mac(raw), raw.lower()):
+                        if candidate and candidate != raw and candidate not in candidates:
+                            candidates.append(candidate)
+                    if candidates:
+                        candidates_by_input.append((raw, candidates))
+                        for candidate in candidates:
+                            if candidate not in fallback_candidates:
+                                fallback_candidates.append(candidate)
+                if fallback_candidates:
+                    load_keys(fallback_candidates)
+                    for _raw, candidates in candidates_by_input:
+                        for candidate in candidates:
+                            if candidate in rows_by_key:
+                                resolved_keys.append(candidate)
+                                break
+
+                rows = [
+                    rows_by_key[key]
+                    for key in sorted(set(resolved_keys))
+                    if key in rows_by_key
+                ]
             return [self._payload_from_values(**dict(zip(_HOST_PAYLOAD_KEYS, row))) for row in rows]
 
     def software_projection(
@@ -447,7 +495,7 @@ class AppInventoryStore:
                     "software_indexed": indexed,
                     "software_item_count": item_count,
                     "software_collected_at": collected_at,
-                    "has_software_inventory": bool(item_count) or collected_at is not None,
+                    "has_software_inventory": bool(item_count) or values["software_collected_at_json"] is not None,
                 }
                 if indexed:
                     indexed_keys.append(mac_value)
@@ -1026,7 +1074,7 @@ class AppInventoryStore:
                     AppInventoryHost.hostname,
                     AppInventoryHost.last_seen_at,
                     AppInventoryHost.hidden_at,
-                )
+                ).order_by(AppInventoryHost.mac_address.asc())
             ).all()
         return [
             {
@@ -1359,10 +1407,6 @@ class AppInventoryStore:
                 row.hidden_at = None
                 row.hidden_by = None
                 row.hidden_reason = None
-            now = _utcnow()
-            row.updated_at = now
-            if row.software_indexed_at is not None:
-                row.software_indexed_at = now
             session.flush()
             return self._row_payload(row)
 
@@ -1436,9 +1480,6 @@ class AppInventoryStore:
                 row.user_full_name = normalized_user_full_name
             if normalized_ip_primary:
                 row.ip_primary = normalized_ip_primary
-            row.updated_at = now
-            if row.software_indexed_at is not None:
-                row.software_indexed_at = now
             return True
 
     def list_change_events(
