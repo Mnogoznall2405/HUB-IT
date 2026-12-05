@@ -133,7 +133,7 @@ def mcp_runtime(monkeypatch, temp_dir):
         {"sub": grant_user["username"], "user_id": grant_user["id"], "session_id": session_id}
     )
 
-    monkeypatch.setattr(auth_runtime_store_service, "is_jti_revoked", lambda jti: False)
+    monkeypatch.setattr(auth_runtime_store_service, "is_jti_revoked", lambda jti, *, use_cache=True: False)
     monkeypatch.setattr(
         user_service,
         "get_by_id",
@@ -1060,7 +1060,7 @@ def test_real_grant_revocation_cancels_in_flight_mcp_call(mcp_runtime, monkeypat
     monkeypatch.setattr(
         auth_runtime_store_service,
         "is_jti_revoked",
-        lambda jti: type(auth_runtime_store_service).is_jti_revoked(auth_runtime_store_service, jti),
+        lambda jti, *, use_cache=True: type(auth_runtime_store_service).is_jti_revoked(auth_runtime_store_service, jti, use_cache=use_cache),
     )
     revoked_jtis = set()
     original_revoke_jti = auth_runtime_store_service.revoke_jti

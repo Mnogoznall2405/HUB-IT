@@ -109,7 +109,7 @@ def runtime(monkeypatch, tmp_path):
     }
     session_id = "assistant-auth-session"
     access_jwt = create_access_token({"sub": raw_user["username"], "user_id": raw_user["id"], "session_id": session_id})
-    monkeypatch.setattr(auth_runtime_store_service, "is_jti_revoked", lambda jti: False)
+    monkeypatch.setattr(auth_runtime_store_service, "is_jti_revoked", lambda jti, *, use_cache=True: False)
     monkeypatch.setattr(user_service, "get_by_id", lambda user_id: dict(raw_user) if int(user_id) == raw_user["id"] else None)
     monkeypatch.setattr(user_service, "get_by_username", lambda username: dict(raw_user))
     def active_session_for_user(sid, user_id, *, use_cache=True):

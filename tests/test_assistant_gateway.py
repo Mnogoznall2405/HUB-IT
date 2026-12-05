@@ -59,7 +59,7 @@ def assistant_runtime(monkeypatch):
         {"sub": raw_user["username"], "user_id": raw_user["id"], "session_id": session_id}
     )
 
-    monkeypatch.setattr(auth_runtime_store_service, "is_jti_revoked", lambda jti: False)
+    monkeypatch.setattr(auth_runtime_store_service, "is_jti_revoked", lambda jti, *, use_cache=True: False)
     monkeypatch.setattr(
         user_service,
         "get_by_id",
@@ -295,7 +295,7 @@ def test_grant_revoke_invalidates_that_grant_without_revoking_session(assistant_
     monkeypatch.setattr(
         auth_runtime_store_service,
         "is_jti_revoked",
-        lambda jti: any(item[0] == jti for item in revoked),
+        lambda jti, *, use_cache=True: any(item[0] == jti for item in revoked),
     )
     headers = _grant_headers(assistant_runtime)
     grant = headers["Authorization"].split(" ", 1)[1]

@@ -447,11 +447,72 @@ def _chunk_payload(chunk: Any) -> dict[str, Any]:
     raise OpenAiGatewayValidationError("Provider returned an unsupported streaming chunk")
 
 
-def iter_openai_sse(chunks: Iterable[Any], *, model_override: str | None = None) -> Iterator[bytes]:
+# Response-projection whitelists. The corporate gateway must not forward provider
+# extension fields: they are uncontrolled schema surface (usage cost internals,
+# upstream provider metadata, vendor-specific debugging fields) and corporate
+# clients only consume the OpenAI-compatible contract below. Reasoning fields are
+# kept because DeepSeek reasoning roundtrips through them.
+_COMPLETION_TOP_FIELDS = frozenset({"id", "object", "created", "model", "choices", "usage", "system_fingerprint", "service_tier"})
+_CHOICE_FIELDS = frozenset({"index", "message", "delta", "finish_reason", "logprobs"})
+_MESSAGE_FIELDS = frozenset({"role", "content", "tool_calls", "reasoning_content", "reasoning", "refusal", "function_call"})
+_TOOL_CALL_FIELDS = frozenset({"index", "id", "type", "function"})
+_FUNCTION_FIELDS = frozenset({"name", "arguments"})
+_USAGE_FIELDS = frozenset({"prompt_tokens", "completion_tokens", "total_tokens", "prompt_tokens_details", "completion_tokens_details"})
+
+
+def _project_mapping(value: Any, allowed: frozenset) -> dict[str, Any]:
+    if not isinstance(value, dict):
+        return {}
+    return {key: item for key, item in value.items() if key in allowed}
+
+
+def project_openai_payload(payload: dict[str, Any]) -> dict[str, Any]:
+    """Project a provider completion/chunk onto the whitelisted OpenAI-compatible shape."""
+    projected = _project_mapping(payload, _COMPLETION_TOP_FIELDS)
+    usage = payload.get("usage")
+    if isinstance(usage, dict) and "usage" in projected:
+        projected["usage"] = _project_mapping(usage, _USAGE_FIELDS)
+    choices = payload.get("choices")
+    if isinstance(choices, list):
+        projected_choices = []
+        for choice in choices:
+            if not isinstance(choice, dict):
+                continue
+            projected_choice = _project_mapping(choice, _CHOICE_FIELDS)
+            for key in ("message", "delta"):
+                message = choice.get(key)
+                if isinstance(message, dict) and key in projected_choice:
+                    projected_message = _project_mapping(message, _MESSAGE_FIELDS)
+                    tool_calls = message.get("tool_calls")
+                    if isinstance(tool_calls, list) and "tool_calls" in projected_message:
+                        projected_calls = []
+                        for call in tool_calls:
+                            if not isinstance(call, dict):
+                                continue
+                            projected_call = _project_mapping(call, _TOOL_CALL_FIELDS)
+                            function = call.get("function")
+                            if isinstance(function, dict) and "function" in projected_call:
+                                projected_call["function"] = _project_mapping(function, _FUNCTION_FIELDS)
+                            projected_calls.append(projected_call)
+                        projected_message["tool_calls"] = projected_calls
+                    projected_choice[key] = projected_message
+            projected_choices.append(projected_choice)
+        projected["choices"] = projected_choices
+    return projected
+
+
+def iter_openai_sse(
+    chunks: Iterable[Any],
+    *,
+    model_override: str | None = None,
+    project: bool = False,
+) -> Iterator[bytes]:
     """Serialize provider chunks without buffering model output in HUB memory."""
     try:
         for chunk in chunks:
             chunk_payload = _chunk_payload(chunk)
+            if project:
+                chunk_payload = project_openai_payload(chunk_payload)
             if model_override:
                 chunk_payload.pop("provider", None)
                 chunk_payload["model"] = str(model_override)

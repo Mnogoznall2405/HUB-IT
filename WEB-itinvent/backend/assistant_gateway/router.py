@@ -41,6 +41,7 @@ from shared.llm.openai_gateway import (
     MAX_GATEWAY_MULTIMODAL_INPUT_BYTES,
     MAX_GATEWAY_OUTPUT_TOKENS,
     OpenAiGatewayValidationError,
+    project_openai_payload,
 )
 
 from .grants import (
@@ -158,7 +159,7 @@ def _bearer_token(authorization: str | None) -> str:
 
 
 def _load_user_for_grant(claims: AssistantGrantClaims) -> User:
-    if auth_runtime_store_service.is_jti_revoked(claims.jti):
+    if auth_runtime_store_service.is_jti_revoked(claims.jti, use_cache=False):
         raise AssistantGrantError("grant is revoked")
     if not session_service.is_session_active_for_user(claims.session_id, claims.user_id, use_cache=False):
         if not session_service.is_session_active(claims.session_id, use_cache=False):
@@ -529,6 +530,7 @@ async def assistant_chat_completions(
                     started_at=started_at,
                 )
                 raise HTTPException(status_code=502, detail="Assistant model provider unavailable") from exc
+            response_payload = project_openai_payload(response_payload)
             response_payload.pop("provider", None)
             response_payload["model"] = alias
             _audit_llm_call(
@@ -563,7 +565,7 @@ async def assistant_chat_completions(
                 session_id=grant.jti,
                 reasoning_effort=reasoning_effort,
             )
-            return iter_openai_sse(_tracked_chunks(chunks), model_override=alias), chunks
+            return iter_openai_sse(_tracked_chunks(chunks), model_override=alias, project=True), chunks
 
         # ``stream_chat_completion`` already waits for the upstream response headers:
         # provider authentication/status failures raise here before we commit HTTP 200.

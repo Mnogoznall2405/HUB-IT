@@ -726,12 +726,16 @@ class AuthRuntimeStoreService:
         self.set_text("revoked_jti", normalized, "1", ttl_seconds=max(1, int(ttl_seconds or 1)))
         self._jti_not_revoked.forget(normalized)
 
-    def is_jti_revoked(self, jti: str | None) -> bool:
+    def is_jti_revoked(self, jti: str | None, *, use_cache: bool = True) -> bool:
         normalized = str(jti or "").strip()
         if not normalized:
             return False
         # Hot path of every authenticated request: only "not revoked" is remembered, briefly.
-        if self._jti_not_revoked.is_allowed(normalized):
+        # Long-running privileged flows (assistant LLM/MCP grants) pass use_cache=False:
+        # their per-request cost is dominated by upstream work measured in seconds, so a
+        # fresh store read is noise, and cross-process revocation must not lag behind the
+        # per-process positive allow-cache window.
+        if use_cache and self._jti_not_revoked.is_allowed(normalized):
             return False
         generation = self._jti_not_revoked.generation
         revoked = self._jti_flight.do(

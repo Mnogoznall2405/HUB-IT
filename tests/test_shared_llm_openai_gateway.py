@@ -491,3 +491,107 @@ def test_gateway_rejects_animated_images(fmt):
             forced_model="deepseek-v4.1-flash",
             vision_policy=GatewayVisionPolicy(enabled=True),
         )
+
+def test_project_openai_payload_strips_provider_extension_fields():
+    from shared.llm.openai_gateway import project_openai_payload
+
+    payload = {
+        "id": "chatcmpl-1",
+        "object": "chat.completion",
+        "created": 1,
+        "model": "deepseek-v4.1-flash",
+        "provider": "openrouter-internal-routing",
+        "x_request_id": "req-internal-123",
+        "usage": {"prompt_tokens": 3, "completion_tokens": 4, "total_tokens": 7, "cost": 0.0042, "upstream": "x"},
+        "choices": [
+            {
+                "index": 0,
+                "message": {"role": "assistant", "content": "ok", "vendor_debug": {"trace": 1}},
+                "finish_reason": "stop",
+                "native_finish_reason": "stop-internal",
+            }
+        ],
+    }
+
+    projected = project_openai_payload(payload)
+
+    assert projected["id"] == "chatcmpl-1"
+    assert "provider" not in projected
+    assert "x_request_id" not in projected
+    assert projected["usage"] == {"prompt_tokens": 3, "completion_tokens": 4, "total_tokens": 7}
+    choice = projected["choices"][0]
+    assert "native_finish_reason" not in choice
+    assert choice["finish_reason"] == "stop"
+    assert "vendor_debug" not in choice["message"]
+    assert choice["message"]["content"] == "ok"
+
+
+def test_project_openai_payload_preserves_reasoning_and_tool_calls():
+    from shared.llm.openai_gateway import project_openai_payload
+
+    payload = {
+        "id": "c2",
+        "object": "chat.completion.chunk",
+        "created": 1,
+        "model": "m",
+        "choices": [
+            {
+                "index": 0,
+                "delta": {
+                    "role": "assistant",
+                    "content": None,
+                    "reasoning_content": "thinking",
+                    "tool_calls": [
+                        {"index": 0, "id": "call1", "type": "function", "function": {"name": "f", "arguments": "{}", "extra": 1}, "unexpected": True}
+                    ],
+                },
+                "finish_reason": "tool_calls",
+            }
+        ],
+    }
+
+    projected = project_openai_payload(payload)
+
+    delta = projected["choices"][0]["delta"]
+    assert delta["reasoning_content"] == "thinking"
+    call = delta["tool_calls"][0]
+    assert "unexpected" not in call
+    assert "extra" not in call["function"]
+    assert call["function"] == {"name": "f", "arguments": "{}"}
+
+
+def test_iter_openai_sse_projects_chunks_when_enabled():
+    import json as _json
+    from shared.llm.openai_gateway import iter_openai_sse
+
+    chunks = [
+        {
+            "id": "c3",
+            "object": "chat.completion.chunk",
+            "created": 1,
+            "model": "upstream-name",
+            "provider": "internal",
+            "vendor_field": 42,
+            "choices": [{"index": 0, "delta": {"content": "hi"}, "finish_reason": None}],
+        }
+    ]
+
+    events = list(iter_openai_sse(iter(chunks), model_override="alias", project=True))
+    first = _json.loads(events[0][len(b"data: "):].decode("utf-8"))
+
+    assert "vendor_field" not in first
+    assert "provider" not in first
+    assert first["model"] == "alias"
+    assert first["choices"][0]["delta"]["content"] == "hi"
+    assert events[-1] == b"data: [DONE]\n\n"
+
+
+def test_iter_openai_sse_default_preserves_legacy_passthrough():
+    import json as _json
+    from shared.llm.openai_gateway import iter_openai_sse
+
+    chunks = [{"id": "c4", "vendor_field": 7, "choices": []}]
+    events = list(iter_openai_sse(iter(chunks)))
+    first = _json.loads(events[0][len(b"data: "):].decode("utf-8"))
+    assert first["vendor_field"] == 7
+
