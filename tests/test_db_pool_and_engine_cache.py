@@ -154,3 +154,24 @@ def test_blocking_acquire_validates_released_idle_connection(monkeypatch):
     assert pool.acquire(ping_timeout=7) is conn
     thread.join(timeout=1)
     assert pings == [(conn, 7)]
+
+def test_idle_ping_is_bounded_even_without_ai_timeout(monkeypatch):
+    """Pool validation must not issue an unbounded SELECT 1 outside the AI path."""
+    pool = sql_connection._PyodbcConnectionPool("cs", pool_size=1, idle_ping_sec=0.0)
+
+    class TimeoutProbeConn(_FakeConn):
+        def __init__(self):
+            super().__init__()
+            self.timeout = 0
+            self.execute_timeouts = []
+
+        def execute(self, *args):
+            self.execute_timeouts.append(self.timeout)
+            return self
+
+    conn = TimeoutProbeConn()
+    pool._ping(conn, ping_timeout=None)
+
+    assert conn.execute_timeouts == [5]
+    assert conn.timeout == 0  # caller-visible driver timeout is restored
+

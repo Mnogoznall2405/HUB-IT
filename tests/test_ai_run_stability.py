@@ -620,12 +620,13 @@ def test_idle_ping_runs_under_ai_timeout():
     assert conn.timeout == 0  # restored before the conn is handed out
 
 
-def test_idle_ping_without_override_untouched():
+def test_idle_ping_without_override_is_bounded_and_restored():
     conn = _FakePyodbcConn()
     pool = _pool_with(conn)
-    pool.acquire()  # non-AI path: no timeout requested
+    pool.acquire()  # non-AI path: validation is still bounded independently of query timeout
     assert conn.cursor_calls == 1
-    assert conn.ping_timeout_seen == 0  # driver default — never touched
+    assert conn.ping_timeout_seen == 5
+    assert conn.timeout == 0  # caller-visible driver default is restored before handout
 
 
 def test_idle_ping_timeout_refusal_fails_closed():

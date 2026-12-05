@@ -293,20 +293,18 @@ class _PyodbcConnectionPool:
             self._created = max(0, self._created - 1)
 
     def _ping(self, conn: pyodbc.Connection, *, ping_timeout: Optional[float]) -> None:
-        """SELECT 1 health check. When ``ping_timeout`` is requested (AI path)
-        the driver timeout covers the ping itself — fail closed on refusal,
-        verify the restore, never run an unbounded statement."""
-        if ping_timeout is None:
-            cursor = conn.cursor()
-            try:
-                cursor.execute("SELECT 1")
-            finally:
-                cursor.close()
-            return
+        """Bounded SELECT 1 health check.
+
+        Validation of a pooled idle connection must never become an unbounded
+        blocking statement merely because the caller is outside the AI path.
+        The driver timeout covers the ping itself — fail closed on refusal,
+        verify the restore, never run an unbounded statement.
+        """
+        effective_timeout = 5.0 if ping_timeout is None else float(ping_timeout)
         try:
             prev_timeout = conn.timeout
-            conn.timeout = int(ping_timeout)
-            if conn.timeout != int(ping_timeout):
+            conn.timeout = max(1, int(effective_timeout + 0.999))
+            if conn.timeout != max(1, int(effective_timeout + 0.999)):
                 raise RuntimeError("driver ignored statement timeout")
         except Exception as exc:
             self._abandon(conn)
