@@ -22,7 +22,22 @@ Run from the repository root:
 node desktop/opencode-shim/acceptance/modelb-acceptance.js <state-file.json> [scenario-filter]
 node desktop/opencode-shim/acceptance/modelb-combined-attach.js <state-file.json>
 node desktop/opencode-shim/acceptance/modelb-cancel-test.js <state-file.json>
+node desktop/opencode-shim/acceptance/document-live-acceptance.js <state-file.json> [scenario-filter]
+python desktop/opencode-shim/acceptance/mcp-document-inventory.py
 ```
+
+`document-live-acceptance.js` drives the document-format matrix through the real
+Desktop/OpenCode/model path. It records tool outcome stage, session/tool ids,
+cards, workspace files and host-mediated publication evidence after every scenario
+in `artifacts/acceptance-evidence/document-live-acceptance.json`. The scenario
+filter is comma-separated; useful focused runs are `docx-create-edit`,
+`xlsx-create-edit`, `pptx-create-edit`, `template-fill`, `pdf-create-edit`,
+`eml-create-read`, `txt-csv-tsv-convert` and `document-review`.
+
+`mcp-document-inventory.py` performs controlled direct MCP inventory and writes
+machine-readable registration/schema/call evidence to
+`artifacts/acceptance-evidence/document-mcp-inventory.json`. It uses an isolated
+temporary workspace and fixtures, including the generated `template-order.docx`.
 
 For an isolated search run, use `write-read,edit,glob,grep-probe` as the
 scenario filter. The first two scenarios create and update `qa-note.txt` in
