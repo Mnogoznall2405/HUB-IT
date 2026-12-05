@@ -195,6 +195,38 @@ describe('AppLifecycle notification authentication', () => {
     expect(router.navigate).not.toHaveBeenCalled();
   });
 
+  it('preserves the My Files expiring filter from a push through cold-start authentication', async () => {
+    let responseListener: ((response: Notifications.NotificationResponse) => void) | undefined;
+    jest.mocked(Notifications.addNotificationResponseReceivedListener).mockImplementation((listener) => {
+      responseListener = listener;
+      return { remove: jest.fn() } as Notifications.EventSubscription;
+    });
+    jest.mocked(Notifications.getLastNotificationResponseAsync).mockResolvedValue(null);
+    const expiryResponse = {
+      actionIdentifier: 'expo.modules.notifications.actions.DEFAULT',
+      notification: {
+        request: {
+          identifier: 'my-file-expiry:file-1',
+          content: { data: { route: '/my-files?expiring=1', entity_type: 'my_file_expiry' } },
+        },
+      },
+    } as unknown as Notifications.NotificationResponse;
+
+    const view = await render(<AppLifecycle />);
+    await waitFor(() => expect(responseListener).toBeDefined());
+    await act(async () => responseListener?.(expiryResponse));
+
+    expect(postAuthDestination('android', '/dashboard')).toEqual({
+      pathname: '/(shell)/my-files',
+      params: { expiring: '1' },
+    });
+
+    mockUser = signedInUser;
+    await view.rerender(<AppLifecycle />);
+    await waitFor(() => expect(processNotificationAction).toHaveBeenCalledWith(expiryResponse));
+    expect(router.navigate).not.toHaveBeenCalled();
+  });
+
   it('opens a notification immediately without waiting for badge reconciliation', async () => {
     mockUser = signedInUser;
     let responseListener: ((response: Notifications.NotificationResponse) => void) | undefined;

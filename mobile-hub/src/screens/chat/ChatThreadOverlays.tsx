@@ -9,6 +9,7 @@ import { resolveChatMessageIsOwn } from '../../chat/chatState';
 import { getNativeChatQueueState } from '../../chat/nativeChatOutbox';
 import { MessageActionsSheet } from '../../components/chat/MessageActionsSheet';
 import { ChatAttachmentActionsSheet } from '../../components/chat/ChatAttachmentActionsSheet';
+import { ChatSaveToMyFilesSheet } from '../../components/chat/ChatSaveToMyFilesSheet';
 import { ChatAttachmentPanel } from '../../components/chat/ChatAttachmentPanel';
 import { ChatPollCreateSheet } from '../../components/chat/ChatPollCreateSheet';
 import { ChatAttachmentDraftSheet } from '../../components/chat/ChatAttachmentDraftSheet';
@@ -162,6 +163,9 @@ export function ChatThreadOverlays({
     setMediaViewer,
     attachmentActionTarget,
     setAttachmentActionTarget,
+    saveToMyFilesTarget,
+    setSaveToMyFilesTarget,
+    requestSaveToMyFiles,
     runAttachmentAction,
     loadMoreMediaManifest,
     openMediaViewer,
@@ -261,11 +265,20 @@ export function ChatThreadOverlays({
         }}
         onSave={() => {
           if (!attachmentActionTarget) return;
-          void runAttachmentAction(
-            attachmentActionTarget.message.id,
-            attachmentActionTarget.attachment,
-            'save',
-          );
+          // Never fire the save directly: the backend requires an explicit
+          // retention term, so the action only opens the retention picker.
+          requestSaveToMyFiles(attachmentActionTarget.message, attachmentActionTarget.attachment);
+        }}
+      />
+      <ChatSaveToMyFilesSheet
+        visible={Boolean(saveToMyFilesTarget)}
+        fileName={saveToMyFilesTarget?.attachment?.file_name || ''}
+        onClose={() => setSaveToMyFilesTarget(null)}
+        onConfirm={(retentionDays) => {
+          const target = saveToMyFilesTarget;
+          setSaveToMyFilesTarget(null);
+          if (!target) return;
+          void runAttachmentAction(target.message.id, target.attachment, 'save', { retentionDays });
         }}
       />
       {/* T8: Telegram-style attachment panel — inline above the composer with
@@ -377,7 +390,9 @@ export function ChatThreadOverlays({
         }}
         onSave={() => {
           if (!mediaViewer) return;
-          void runAttachmentAction(mediaViewer.message.id, mediaViewer.attachment, 'save');
+          // Same retention-first flow as the attachment action sheet — the
+          // viewer stays open underneath the picker.
+          requestSaveToMyFiles(mediaViewer.message, mediaViewer.attachment);
         }}
         onForward={() => {
           if (!mediaViewer) return;

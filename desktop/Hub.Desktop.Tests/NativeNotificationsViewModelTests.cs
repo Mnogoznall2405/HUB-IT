@@ -313,6 +313,21 @@ public sealed class NativeNotificationsViewModelTests
         Assert.Single(model.Items);
     }
 
+    [Theory]
+    [InlineData("task", "✅")]
+    [InlineData("announcement", "📰")]
+    [InlineData("chat", "💬")]
+    [InlineData("mail", "✉")]
+    [InlineData("docflow", "📄")]
+    [InlineData("my_file_expiry", "⏳")]
+    [InlineData("unknown-kind", "🔔")]
+    public void EntityGlyphMapsKnownTypesAndFallsBack(string entityType, string glyph)
+    {
+        var item = new NotificationItemViewModel(
+            Item("n-g", "Тест", entityType: entityType));
+        Assert.Equal(glyph, item.EntityGlyph);
+    }
+
     private static HubNotificationItem Item(
         string id, string title,
         string createdAt = "2026-11-20T10:00:00Z",

@@ -1,8 +1,8 @@
 {
   "name": "mobile-hub",
-  "version": "1.1.84",
+  "version": "1.1.85",
   "hubit": {
-    "androidVersionCode": 86
+    "androidVersionCode": 87
   },
   "main": "expo-router/entry",
   "scripts": {

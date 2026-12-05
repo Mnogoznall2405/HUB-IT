@@ -63,14 +63,14 @@ def test_advisory_lock_uses_a_dedicated_engine(monkeypatch):
 def test_my_files_worker_pool_has_processing_headroom():
     from pathlib import Path
 
-    source = (
-        Path(__file__).resolve().parents[1]
-        / "scripts"
-        / "pm2"
-        / "ecosystem.backend.config.js"
-    ).read_text(encoding="utf-8")
-    worker_block = source.split("name: 'itinvent-my-files-worker'", 1)[1].split("},\n    },", 1)[0]
+    root = Path(__file__).resolve().parents[1]
+    ecosystem = (root / "scripts" / "pm2" / "ecosystem.backend.config.js").read_text(encoding="utf-8")
+    worker_block = ecosystem.split("name: 'itinvent-my-files-worker'", 1)[1].split("},\n    },", 1)[0]
+    # Pool sizes live in db-pools.js since 4f35f51f; the ecosystem must spread them in.
+    assert "...dbPool('itinvent-my-files-worker')" in worker_block
 
-    assert "APP_DB_POOL_SIZE: '4'" in worker_block
-    assert "APP_DB_MAX_OVERFLOW: '2'" in worker_block
-    assert "APP_DB_DEDICATED_CONNECTIONS: '1'" in worker_block
+    pools = (root / "scripts" / "pm2" / "db-pools.js").read_text(encoding="utf-8")
+    worker_entry = pools.split("'itinvent-my-files-worker':", 1)[1].split("},", 1)[0]
+    assert "APP_DB_POOL_SIZE: '4'" in worker_entry
+    assert "APP_DB_MAX_OVERFLOW: '2'" in worker_entry
+    assert "APP_DB_DEDICATED_CONNECTIONS: '1'" in worker_entry

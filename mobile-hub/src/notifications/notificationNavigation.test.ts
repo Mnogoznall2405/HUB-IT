@@ -23,6 +23,22 @@ describe('notification portal navigation', () => {
     expect(portalPathFromNotificationResponse(responseWithData({ route }))).toBe(expected);
   });
 
+  it.each([
+    [{ entity_type: 'my_file_expiry' }, '/my-files?expiring=1'],
+    [{ entity_type: 'my_file' }, '/my-files'],
+    [{ entity_type: 'my_file_folder' }, '/my-files'],
+    [{ entity_type: 'my_file_expiry', route: '/' }, '/my-files?expiring=1'],
+  ])('maps my-files entity payloads %j to %s when no route is present', (data, expected) => {
+    expect(portalPathFromNotificationResponse(responseWithData(data))).toBe(expected);
+  });
+
+  it('prefers an explicit route over the entity fallback', () => {
+    expect(portalPathFromNotificationResponse(responseWithData({
+      entity_type: 'my_file_expiry',
+      route: '/my-files',
+    }))).toBe('/my-files');
+  });
+
   it('falls back to a conversation deep link for legacy Chat payloads', () => {
     expect(portalPathFromNotificationResponse(responseWithData({
       conversation_id: 'conversation / one',

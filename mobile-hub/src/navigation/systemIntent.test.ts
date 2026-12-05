@@ -20,6 +20,8 @@ it.each([
   ['hubit://database?scan=1', '/database?scan=1'],
   ['https://hubit.zsgp.ru/database?scan=1', '/database?scan=1'],
   ['https://hubit.zsgp.ru/my-files', '/my-files'],
+  ['https://hubit.zsgp.ru/my-files?expiring=1', '/my-files?expiring=1'],
+  ['hubit://my-files?expiring=true', '/my-files?expiring=1'],
   ['https://hubit.zsgp.ru/company-structure?node=dep%2F1&block=block-1&view=focus', '/company-structure?nodeId=dep%2F1&blockId=block-1'],
   ['https://hubit.zsgp.ru/docflow', '/docflow'],
   ['https://hubit.zsgp.ru/docflow?task=task-1', '/docflow?task=task-1'],
@@ -75,6 +77,17 @@ it('remembers the native My Files screen through login', () => {
   rememberSystemIntentDestination('/my-files');
   expect(consumePendingPortalPath()).toBe('/my-files');
   expect(consumePendingPortalPath()).toBe('');
+});
+
+it.each(['1', 'true'])('remembers the My Files expiring filter through login when expiring=%s', (value) => {
+  rememberSystemIntentDestination(`/my-files?expiring=${value}`);
+  expect(consumePendingPortalPath()).toBe('/my-files?expiring=1');
+  expect(consumePendingPortalPath()).toBe('');
+});
+
+it.each(['0', 'yes', '1 evil'])('drops a non-allowlisted My Files expiring value %s through login', (value) => {
+  rememberSystemIntentDestination(`/my-files?expiring=${encodeURIComponent(value)}`);
+  expect(consumePendingPortalPath()).toBe('/my-files');
 });
 
 it('remembers a native Company Structure focus through login as its portal path', () => {

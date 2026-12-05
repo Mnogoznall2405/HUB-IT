@@ -50,6 +50,7 @@ def test_viewer_config_is_read_only_and_embedded(_onlyoffice_env):
     assert perms["review"] is False
     assert perms["fillForms"] is False
     assert config["editorConfig"]["mode"] == "view"
+    assert config["editorConfig"]["customization"]["zoom"] == 70
     assert config["editorConfig"]["customization"]["coEditing"] == {"mode": "strict", "change": False}
     # The viewer config is self-contained for Document Server.
     claims = oo._decode(config["token"], SECRET)

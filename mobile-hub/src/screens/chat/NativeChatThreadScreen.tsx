@@ -205,6 +205,8 @@ export type FailedAttachmentAction = {
   messageId: string;
   attachment: ChatAttachment;
   action: 'open' | 'share' | 'save';
+  /** «save» retries must reuse the term the user picked in the retention sheet. */
+  retentionDays?: number;
 };
 
 type ChatThreadSnapshot = NativeChatThreadSnapshot;
@@ -873,6 +875,7 @@ export function NativeChatThreadScreen({
     mediaViewerItems,
     attachmentActionTarget,
     setAttachmentActionTarget,
+    setSaveToMyFilesTarget,
     runAttachmentAction,
     cancelAttachmentTransfer,
     retryAttachmentTransfer,
@@ -939,7 +942,8 @@ export function NativeChatThreadScreen({
     setPinnedMessageId(null);
     setMediaViewer(null);
     setAttachmentActionTarget(null);
-  }, [conversationId, user?.id, setAttachmentActionTarget, setHasNewer, setNewerCursor,
+    setSaveToMyFilesTarget(null);
+  }, [conversationId, user?.id, setAttachmentActionTarget, setSaveToMyFilesTarget, setHasNewer, setNewerCursor,
     setHasOlder, setOlderCursor, setMediaViewer, setSelectedMessageIds]);
 
   // F-REACTORS: long-press a reaction chip → "who reacted" (names from the

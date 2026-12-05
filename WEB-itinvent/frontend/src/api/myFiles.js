@@ -54,7 +54,7 @@ const uploadResumeKey = (file, folderId) => [
 const resumeStorageKey = (account) => `${UPLOAD_RESUME_KEY}:${encodeURIComponent(account.userKey)}`;
 const sessionChangedError = () => Object.assign(new Error('Сессия изменилась. Повторите загрузку в своём аккаунте.'), { code: 'ERR_SESSION_CHANGED' });
 
-const findResumableSession = async ({ file, folderId, signal, account, assertCurrent }) => {
+const findResumableSession = async ({ file, folderId, retentionDays, signal, account, assertCurrent }) => {
   assertCurrent();
   const key = uploadResumeKey(file, folderId);
   const ownEntry = readUploadResumeMap(resumeStorageKey(account))[key];
@@ -68,6 +68,9 @@ const findResumableSession = async ({ file, folderId, signal, account, assertCur
     assertCurrent();
     if (Number(status?.file_size_bytes || 0) !== Number(file?.size || 0)) return null;
     if (String(status?.file_id || '') !== fileId) return null;
+    // A cached reservation may have been created under a different explicit term.
+    // Unknown or mismatched terms must go through a new authoritative reservation.
+    if (status?.retention_days !== retentionDays) return null;
     if (!ownEntry) {
       // The protected endpoint verifies ownership. Migrate only that entry;
       // unknown legacy entries may still belong to another account.
@@ -83,6 +86,7 @@ const findResumableSession = async ({ file, folderId, signal, account, assertCur
       file_id: fileId,
       chunk_size_bytes: status?.chunk_size_bytes,
       uploaded_bytes: status?.uploaded_bytes,
+      retention_days: status.retention_days,
       ranges: status?.ranges,
     };
   } catch {
@@ -115,9 +119,13 @@ const clearUploadResume = (file, folderId, account, fileId) => {
   }
 };
 
+// Strict pass-through: the server is the authority on retention and rejects
+// missing/invalid values with 422. Never silently substitute a default here —
+// a hidden 1-day fallback is exactly the data-loss bug this redesign removes.
 const normalizeRetentionDays = (value) => {
+  if (value === null || value === undefined || value === '') return null;
   const days = Number(value);
-  return RETENTION_OPTIONS.includes(days) ? days : 1;
+  return RETENTION_OPTIONS.includes(days) ? days : null;
 };
 
 export const formatMyFilesRetentionLabel = (days) => (
@@ -152,6 +160,24 @@ const normalizeUploadRanges = (ranges, totalBytes) => {
 const rangeIsCovered = (ranges, start, end) => (
   Array.isArray(ranges) && ranges.some(([rs, re]) => rs <= start && re >= end)
 );
+
+/**
+ * Protocol violations are never retriable: the server did answer, so the
+ * network is fine — re-sending the same bytes would hit the same mismatch.
+ * They must cancel the reservation instead of keeping it for resume.
+ */
+const uploadProtocolError = (message) => Object.assign(new Error(message), { code: 'ERR_UPLOAD_PROTOCOL' });
+
+// The server merges a chunk's range before building its ack, so a well-formed
+// ack always covers the bytes it confirms. Anything else — a mangled body from
+// a middlebox, a foreign session id, a missing range map — means the bytes can
+// no longer be trusted to line up with the server's state.
+const chunkAckIsWellFormed = (ack, fileId, offset, end, totalBytes) => {
+  if (!ack || typeof ack !== 'object') return false;
+  if (String(ack?.file_id || '') !== String(fileId || '')) return false;
+  const ranges = normalizeUploadRanges(ack?.ranges, totalBytes);
+  return Boolean(ranges && rangeIsCovered(ranges, offset, end));
+};
 
 const buildUploadTasks = (coveredRanges, totalBytes, chunkSizeBytes) => {
   const tasks = [];
@@ -209,6 +235,7 @@ const describeUploadFailure = (error, { aborted = false } = {}) => {
 const isRetriableUploadError = (error) => {
   if (!error) return false;
   if (error?.code === 'ERR_STALLED') return true;
+  if (error?.code === 'ERR_UPLOAD_PROTOCOL') return false;
   if (error?.name === 'AbortError' || error?.code === 'ERR_CANCELED') return false;
   const status = Number(error?.response?.status || 0);
   if (!status) return true; // network / timeout without HTTP status
@@ -253,7 +280,7 @@ export const myFilesRetentionOptions = RETENTION_OPTIONS;
 export const myFilesAPI = {
   listFiles: async ({
     folderId = null, view = '', q = '', libraryId = null, include = '', ifNoneMatch = '',
-    limit = 0, cursor = '', sort = '', order = '', typeFilter = '', dateFilter = '', tzOffset = null, signal,
+    limit = 0, cursor = '', sort = '', order = '', typeFilter = '', dateFilter = '', tzOffset = null, expiring = false, signal,
   } = {}) => {
     const params = {};
     if (folderId) params.folder_id = folderId;
@@ -268,6 +295,7 @@ export const myFilesAPI = {
     if (typeFilter) params.type_filter = typeFilter;
     if (dateFilter) params.date_filter = dateFilter;
     if (tzOffset !== null && tzOffset !== undefined) params.tz_offset_minutes = tzOffset;
+    if (expiring) params.expiring = '1';
     const response = await apiClient.get('/my-files', {
       params,
       signal,
@@ -332,6 +360,13 @@ export const myFilesAPI = {
       `/my-files/${encodeURIComponent(fileId)}`,
       payload,
     );
+    return response.data;
+  },
+  updateRetention: async (fileIds, retentionDays) => {
+    const response = await apiClient.post('/my-files/retention', {
+      file_ids: fileIds.map((id) => String(id)),
+      retention_days: Number(retentionDays),
+    });
     return response.data;
   },
   moveFileToLibrary: async (fileId, { libraryId, folderId = null }) => {
@@ -433,7 +468,7 @@ export const myFilesAPI = {
     const response = await apiClient.get('/my-files/quota', { signal });
     return response.data;
   },
-  createUploadSession: async ({ file, retentionDays = 1, folderId = null, libraryId = null, signal } = {}) => {
+  createUploadSession: async ({ file, retentionDays, folderId = null, libraryId = null, signal } = {}) => {
     const response = await apiClient.post('/my-files/upload-sessions', {
       file_name: String(file?.name || 'file.bin'),
       file_size: Number(file?.size || 0),
@@ -483,8 +518,10 @@ export const myFilesAPI = {
     );
     return response.data;
   },
-  uploadFile: async ({ file, retentionDays = 1, folderId = null, libraryId = null, onUploadProgress, signal: outerSignal, parallelChunks = UPLOAD_PARALLEL_CHUNKS, accountSession = captureBrowserAccountSession() } = {}) => {
+  uploadFile: async ({ file, retentionDays, folderId = null, libraryId = null, onUploadProgress, signal: outerSignal, parallelChunks = UPLOAD_PARALLEL_CHUNKS, accountSession = captureBrowserAccountSession() } = {}) => {
     if (!accountSession.isCurrent()) throw sessionChangedError();
+    const chosenRetention = normalizeRetentionDays(retentionDays);
+    if (chosenRetention === null) throw new Error('Выберите допустимый срок хранения файла');
     const accountController = new AbortController();
     const operationController = new AbortController();
     const signal = operationController.signal;
@@ -507,13 +544,19 @@ export const myFilesAPI = {
     let fileId = '';
     emitUploadProgress(onUploadProgress, 0, totalBytes);
     try {
-      const session = (await findResumableSession({ file, folderId: resumeScope, signal, account: accountSession, assertCurrent }))
-        || await createUploadSessionWithCapacityRetry({ file, retentionDays, folderId, libraryId, signal, assertCurrent });
+      const session = (await findResumableSession({ file, folderId: resumeScope, retentionDays: chosenRetention, signal, account: accountSession, assertCurrent }))
+        || await createUploadSessionWithCapacityRetry({ file, retentionDays: chosenRetention, folderId, libraryId, signal, assertCurrent });
       assertCurrent();
+      // The session id is read before any echo validation: every protocol
+      // failure below must still cancel the reservation it came from — otherwise
+      // it leaks server-side until the reservation TTL expires two hours later.
       fileId = String(session?.file_id || '').trim();
+      if (session?.retention_days !== chosenRetention) {
+        throw uploadProtocolError('Сервер не подтвердил выбранный срок хранения. Обновите приложение и повторите загрузку.');
+      }
       const chunkSizeBytes = Number(session?.chunk_size_bytes || 0);
       if (!fileId || !Number.isFinite(chunkSizeBytes) || chunkSizeBytes <= 0) {
-        throw new Error('My files upload session response is invalid');
+        throw uploadProtocolError('My files upload session response is invalid');
       }
       saveUploadResume(file, resumeScope, fileId, accountSession);
 
@@ -579,8 +622,11 @@ export const myFilesAPI = {
         };
         for (let attempt = 0; ; attempt += 1) {
           try {
-            await uploadChunkWithWatchdog();
+            const ack = await uploadChunkWithWatchdog();
             assertCurrent();
+            if (!chunkAckIsWellFormed(ack, fileId, offset, end, totalBytes)) {
+              throw uploadProtocolError('Сервер подтвердил некорректный объём загрузки');
+            }
             inFlight.delete(taskIndex);
             confirmedBytes += end - offset;
             emitAggregate();

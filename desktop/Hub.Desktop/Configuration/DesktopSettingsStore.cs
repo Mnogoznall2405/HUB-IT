@@ -56,7 +56,8 @@ public sealed record DesktopSettings(
     string? InstalledReleaseNotesVersion = null,
     IReadOnlyList<string>? InstalledReleaseNotes = null,
     bool TaskbarPinPromptHandled = false,
-    double WebViewZoom = 1.0)
+    double WebViewZoom = 1.0,
+    bool AssistantDocumentAutoSaveEnabled = true)
 {
     public static DesktopSettings Default { get; } = new(
         DeferredUpdateVersion: null,
@@ -168,7 +169,8 @@ public sealed class DesktopSettingsStore
                 settings.InstalledReleaseNotesVersion,
                 settings.InstalledReleaseNotes,
                 settings.TaskbarPinPromptHandled,
-                settings.WebViewZoom);
+                settings.WebViewZoom,
+                settings.AssistantDocumentAutoSaveEnabled);
             var json = JsonSerializer.Serialize(document, JsonOptions);
             File.WriteAllText(temporaryPath, json, new UTF8Encoding(false));
             File.Move(temporaryPath, SettingsPath, overwrite: true);
@@ -266,7 +268,8 @@ public sealed class DesktopSettingsStore
             document.InstalledReleaseNotesVersion,
             document.InstalledReleaseNotes,
             document.TaskbarPinPromptHandled,
-            document.WebViewZoom);
+            document.WebViewZoom,
+            document.AssistantDocumentAutoSaveEnabled);
         try
         {
             Validate(candidate);
@@ -383,5 +386,6 @@ public sealed class DesktopSettingsStore
         string? InstalledReleaseNotesVersion = null,
         IReadOnlyList<string>? InstalledReleaseNotes = null,
         bool TaskbarPinPromptHandled = false,
-        double WebViewZoom = 1.0);
+        double WebViewZoom = 1.0,
+        bool AssistantDocumentAutoSaveEnabled = true);
 }

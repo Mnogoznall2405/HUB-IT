@@ -238,6 +238,25 @@ class ChatMessageSearchResponse(BaseModel):
     total_count: Optional[int] = None
 
 
+class ChatMessageDaysResponse(BaseModel):
+    # Local days (YYYY-MM-DD, viewer timezone) with at least one visible message.
+    days: list[str] = Field(default_factory=list)
+
+
+class ChatMediaCalendarDay(BaseModel):
+    # First image/video attachment of one viewer-local day (search-calendar thumbnail).
+    day: str
+    message_id: str
+    attachment_id: str
+    media_kind: str = ""
+
+
+class ChatMediaCalendarResponse(BaseModel):
+    days: list[ChatMediaCalendarDay] = Field(default_factory=list)
+    min_date: Optional[str] = None
+    max_date: Optional[str] = None
+
+
 class ChatGlobalMessageSearchHit(BaseModel):
     conversation_id: str
     conversation_title: str

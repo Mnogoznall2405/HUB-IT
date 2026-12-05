@@ -24,6 +24,7 @@ public partial class DesktopSettingsWindow : Window
         StartLastRadio.IsChecked = settings.StartupPage == DesktopStartupPage.LastSafePage;
         AskOnCloseCheck.IsChecked = settings.CloseBehavior == DesktopCloseBehavior.AskOnce;
         GlobalHotkeyCheck.IsChecked = settings.GlobalHotkeyEnabled;
+        DocumentAutoSaveCheck.IsChecked = settings.AssistantDocumentAutoSaveEnabled;
         foreach (var preset in ZoomPresets)
         {
             WebViewZoomCombo.Items.Add(new ComboBoxItem
@@ -53,6 +54,7 @@ public partial class DesktopSettingsWindow : Window
                 ? DesktopCloseBehavior.AskOnce
                 : DesktopCloseBehavior.AlwaysHide,
             GlobalHotkeyEnabled = GlobalHotkeyCheck.IsChecked == true,
+            AssistantDocumentAutoSaveEnabled = DocumentAutoSaveCheck.IsChecked == true,
             WebViewZoom = WebViewZoomCombo.SelectedItem is ComboBoxItem { Tag: double zoom }
                 ? zoom
                 : _original.WebViewZoom,

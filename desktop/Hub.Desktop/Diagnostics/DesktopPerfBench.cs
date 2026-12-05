@@ -18,6 +18,7 @@ public static class DesktopPerfBench
     public const string QuitAfterMsEnvironmentVariable = "HUB_DESKTOP_PERF_QUIT_AFTER_MS";
     public const string LoginUserEnvironmentVariable = "HUB_DESKTOP_PERF_LOGIN_USER";
     public const string LoginPasswordEnvironmentVariable = "HUB_DESKTOP_PERF_LOGIN_PASSWORD";
+    public const string DocumentExportUserEnvironmentVariable = "HUB_DESKTOP_PERF_DOCUMENT_EXPORT_USER_ID";
     public const string TotpSecretEnvironmentVariable = "HUB_DESKTOP_PERF_TOTP_SECRET";
     public const string NavigatePathEnvironmentVariable = "HUB_DESKTOP_PERF_PATH";
     public const string BenchApplicationId = "HUBIT.Desktop.PerfBench";
@@ -317,8 +318,15 @@ public static class DesktopPerfBench
         IsEnabled
         && !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable(LoginUserEnvironmentVariable))
         && !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable(LoginPasswordEnvironmentVariable));
+
+    public static bool AllowsDocumentExport(long hubUserId) =>
+        IsEnabled
+        && long.TryParse(Environment.GetEnvironmentVariable(DocumentExportUserEnvironmentVariable), out var allowedUserId)
+        && allowedUserId == hubUserId;
 #else
     public static bool HasAutoLogin => false;
+
+    public static bool AllowsDocumentExport(long hubUserId) => false;
 #endif
 
     public static bool TryNormalizeNavigatePath(string? raw, out string path)
@@ -544,6 +552,7 @@ public static class DesktopPerfBench
     public static string CreateAuthStateScript() =>
         """
         (() => {
+          if (window.location.pathname.replace(/\/+$/, '').endsWith('/login')) return 'login';
           if (document.getElementById('login-username')) return 'login';
           if (document.getElementById('login-totp-verify')) return 'totp';
           return 'app';

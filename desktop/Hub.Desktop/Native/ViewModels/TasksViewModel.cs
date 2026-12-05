@@ -1355,6 +1355,11 @@ public sealed class TasksViewModel : ObservableObject
             "Недостаточно прав для этого действия.",
         HubApiException { StatusCode: System.Net.HttpStatusCode.TooManyRequests } =>
             "Слишком много попыток. Подождите минуту и повторите.",
+        HubApiException { StatusCode: System.Net.HttpStatusCode.RequestEntityTooLarge } =>
+            "Файл слишком большой: превышен лимит сервера.",
+        HubApiException apiEx when apiEx.StatusCode == System.Net.HttpStatusCode.BadRequest
+            && apiEx.Message.Contains("quota", StringComparison.OrdinalIgnoreCase) =>
+            "Недостаточно места в квоте. Удалите лишние файлы или выберите файлы меньшего размера.",
         HubApiException apiEx when !string.IsNullOrWhiteSpace(apiEx.Message) =>
             apiEx.Message,
         _ => "Не удалось выполнить запрос. Повторите попытку.",

@@ -14,6 +14,7 @@ describe('notificationPreferences', () => {
       tasks: true,
       task_email: false,
       announcements: false,
+      my_files: false,
       chat: true,
       ignored: false,
     })).toEqual({
@@ -21,6 +22,7 @@ describe('notificationPreferences', () => {
       tasks: true,
       task_email: false,
       announcements: false,
+      my_files: false,
       chat: true,
       chat_direct: true,
       chat_group: true,
@@ -34,6 +36,7 @@ describe('notificationPreferences', () => {
     [{ channel: 'mail' }, 'mail'],
     [{ channel: 'task' }, 'tasks'],
     [{ channel: 'feed' }, 'announcements'],
+    [{ channel: 'my_files' }, 'my_files'],
     [{ channel: 'chat' }, 'chat'],
     [{ channel: 'mention' }, 'chat'],
     [{ channel: 'chat', conversation_kind: 'direct' }, 'chat_direct'],
@@ -43,6 +46,7 @@ describe('notificationPreferences', () => {
     [{ channel: 'mention', conversation_kind: 'task' }, 'chat_task'],
     [{ entity_type: 'task' }, 'tasks'],
     [{ entity_type: 'announcement' }, 'announcements'],
+    [{ entity_type: 'my_file_expiry' }, 'my_files'],
   ])('maps %j to the existing %s preference', (notification, disabledKey) => {
     const preferences = normalizeNotificationPreferences({ [disabledKey]: false });
     expect(isNotificationChannelEnabled(notification, preferences)).toBe(false);
@@ -53,6 +57,7 @@ describe('notificationPreferences', () => {
       mail: false,
       tasks: false,
       announcements: false,
+      my_files: false,
       chat: false,
     });
     expect(isNotificationChannelEnabled({ channel: 'ticket' }, preferences)).toBe(true);
@@ -71,6 +76,7 @@ describe('notificationPreferences', () => {
       tasks: true,
       task_email: true,
       announcements: true,
+      my_files: true,
       chat: true,
       chat_direct: true,
       chat_group: true,

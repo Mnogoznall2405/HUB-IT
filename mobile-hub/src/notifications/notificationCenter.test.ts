@@ -26,6 +26,12 @@ describe('native notification center model', () => {
     })).resolves.toBe('/chat?conversation=conversation-1&message=message-2');
     await expect(hubNotificationPortalPath({ id: '4', entity_type: 'unknown', entity_id: 'x' }))
       .resolves.toBe('/dashboard');
+    await expect(hubNotificationPortalPath({ id: '6', entity_type: 'my_file_expiry', entity_id: 'f-1' }))
+      .resolves.toBe('/my-files?expiring=1');
+    await expect(hubNotificationPortalPath({ id: '7', entity_type: 'my_file', entity_id: 'f-2' }))
+      .resolves.toBe('/my-files');
+    await expect(hubNotificationPortalPath({ id: '8', entity_type: 'my_file_folder', entity_id: 'd-1' }))
+      .resolves.toBe('/my-files');
     await expect(hubNotificationPortalPath({ id: '5', entity_type: 'docflow', entity_id: 'task-1' }))
       .resolves.toBe('/docflow?task=task-1');
     await expect(hubNotificationPortalPath({

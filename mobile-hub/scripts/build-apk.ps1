@@ -256,7 +256,8 @@ function Set-GradleProperty($path, $name, $value) {
 
 function Patch-GradleWindowsSettings {
   $gradleProperties = Join-Path $androidRoot 'gradle.properties'
-  Set-GradleProperty $gradleProperties 'org.gradle.jvmargs' '-Xmx2048m -XX:MaxMetaspaceSize=1024m'
+  # R8 minification of the current dependency set crosses the 2 GiB daemon heap.
+  Set-GradleProperty $gradleProperties 'org.gradle.jvmargs' '-Xmx4096m -XX:MaxMetaspaceSize=1024m'
   Set-GradleProperty $gradleProperties 'org.gradle.parallel' 'false'
   Set-GradleProperty $gradleProperties 'org.gradle.workers.max' '1'
   Set-GradleProperty $gradleProperties 'org.gradle.vfs.watch' 'false'

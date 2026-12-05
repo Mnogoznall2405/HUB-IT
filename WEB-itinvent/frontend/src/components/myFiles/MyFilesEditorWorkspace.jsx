@@ -1,4 +1,4 @@
-import { useCallback, useContext, useEffect, useRef, useState } from 'react';
+import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { Alert, Box, Button, IconButton, Stack, Tab, Tabs, Tooltip, Typography } from '@mui/material';
 import CloseRoundedIcon from '@mui/icons-material/CloseRounded';
 import HistoryRoundedIcon from '@mui/icons-material/HistoryRounded';
@@ -6,6 +6,7 @@ import AuthContext from '../../contexts/AuthContext';
 import {
   DESKTOP_CAPABILITIES_CHANGED_EVENT,
   DESKTOP_WORKSPACE_CHROME_CAPABILITY,
+  DESKTOP_WORKSPACE_CHROME_STATUS_CAPABILITY,
   DESKTOP_WORKSPACE_CHROME_COMMAND_EVENT,
   isDesktopCapabilityAvailable,
   syncDesktopWorkspaceChrome,
@@ -13,7 +14,8 @@ import {
 import MyFilesEditorShell from './MyFilesEditorShell';
 
 const validId = value => typeof value === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(value);
-const sameStatus = (a, b) => ['phase', 'save', 'offline', 'frameReady'].every(key => a?.[key] === b?.[key]);
+const sameStatus = (a, b) => ['phase', 'save', 'offline', 'frameReady', 'busy', 'message', 'warning', 'othersCount', 'docType', 'savedAt'].every(key => a?.[key] === b?.[key])
+  && (Array.isArray(a?.others) ? a.others : []).join('\u0000') === (Array.isArray(b?.others) ? b.others : []).join('\u0000');
 
 /** A workspace belongs to one account; documents are never carried into the next account. */
 export default function MyFilesEditorWorkspace(props) {
@@ -28,6 +30,7 @@ function DocumentWorkspace({ fileId, compareVersion = '', requestKey, onActiveDo
     activeId: validId(fileId) ? fileId : '',
   }));
   const [nativeChrome, setNativeChrome] = useState(() => isDesktopCapabilityAvailable(DESKTOP_WORKSPACE_CHROME_CAPABILITY));
+  const [nativeStatus, setNativeStatus] = useState(() => isDesktopCapabilityAvailable(DESKTOP_WORKSPACE_CHROME_STATUS_CAPABILITY));
   const current = useRef(workspace);
   const editors = useRef(new Map());
   const closeFrame = useRef(null);
@@ -92,12 +95,28 @@ function DocumentWorkspace({ fileId, compareVersion = '', requestKey, onActiveDo
 
   // The second Desktop window advertises workspace-chrome and draws the tab strip natively.
   useEffect(() => {
-    const onCapabilities = () => setNativeChrome(isDesktopCapabilityAvailable(DESKTOP_WORKSPACE_CHROME_CAPABILITY));
+    const onCapabilities = () => {
+      setNativeChrome(isDesktopCapabilityAvailable(DESKTOP_WORKSPACE_CHROME_CAPABILITY));
+      setNativeStatus(isDesktopCapabilityAvailable(DESKTOP_WORKSPACE_CHROME_STATUS_CAPABILITY));
+    };
     window.addEventListener(DESKTOP_CAPABILITIES_CHANGED_EVENT, onCapabilities);
     return () => window.removeEventListener(DESKTOP_CAPABILITIES_CHANGED_EVENT, onCapabilities);
   }, []);
 
   const historyEnabled = Boolean(active?.status?.frameReady) && !active?.status?.offline && active?.status?.phase !== 'blocked';
+  const activeStatus = active?.status;
+  const editorStatus = useMemo(() => (activeStatus ? {
+    save: ['clean', 'dirty', 'submitted'].includes(activeStatus.save) ? activeStatus.save : 'clean',
+    phase: typeof activeStatus.phase === 'string' ? activeStatus.phase : '',
+    offline: activeStatus.offline === true,
+    busy: activeStatus.busy === true,
+    savedAt: Number(activeStatus.savedAt) || 0,
+    othersCount: Math.max(0, Number(activeStatus.othersCount) || 0),
+    others: Array.isArray(activeStatus.others) ? activeStatus.others.filter(name => typeof name === 'string') : [],
+    docType: typeof activeStatus.docType === 'string' ? activeStatus.docType : '',
+    message: typeof activeStatus.message === 'string' ? activeStatus.message : '',
+    warning: typeof activeStatus.warning === 'string' ? activeStatus.warning : '',
+  } : undefined), [activeStatus]);
   useEffect(() => {
     if (!nativeChrome) return;
     syncDesktopWorkspaceChrome({
@@ -108,8 +127,9 @@ function DocumentWorkspace({ fileId, compareVersion = '', requestKey, onActiveDo
       })),
       activeId: workspace.activeId || '',
       history: historyEnabled,
+      status: editorStatus,
     });
-  }, [nativeChrome, workspace, historyEnabled]);
+  }, [nativeChrome, workspace, historyEnabled, editorStatus]);
   useEffect(() => () => {
     if (nativeChromeRef.current) {
       syncDesktopWorkspaceChrome({ documents: [], activeId: '', history: false });
@@ -172,6 +192,7 @@ function DocumentWorkspace({ fileId, compareVersion = '', requestKey, onActiveDo
           <MyFilesEditorShell ref={instance => { if (instance) editors.current.set(item.id, instance); else editors.current.delete(item.id); }}
             fileId={item.id} fileName={item.title || 'Документ'} active={selected} compareVersion={item.id === fileId ? compareVersion : ''}
             onClose={() => remove(item.id)} onTitle={title => rename(item.id, title)} onSessionState={value => status(item.id, value)}
+            hideStatusStrip={nativeChrome && nativeStatus}
             onDownload={onDownload ? () => callbacks.current.onDownload?.(item.id) : undefined} />
         </Box>;
       })}

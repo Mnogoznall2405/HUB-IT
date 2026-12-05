@@ -330,7 +330,12 @@ function routePathFromHref(href: NativeModuleHref): string {
     const suffix = query.toString();
     return `/database/${encodeURIComponent(href.params.invNo)}${suffix ? `?${suffix}` : ''}`;
   }
-  if (href.pathname === '/(shell)/my-files') return '/my-files';
+  if (href.pathname === '/(shell)/my-files') {
+    const query = new URLSearchParams();
+    if (href.params?.expiring) query.set('expiring', String(href.params.expiring));
+    const suffix = query.toString();
+    return `/my-files${suffix ? `?${suffix}` : ''}`;
+  }
   if (href.pathname === '/(shell)/company-structure') {
     const query = new URLSearchParams();
     if (href.params?.nodeId) query.set('nodeId', href.params.nodeId);

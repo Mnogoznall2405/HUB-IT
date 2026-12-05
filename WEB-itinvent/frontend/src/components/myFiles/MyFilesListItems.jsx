@@ -24,7 +24,6 @@ import LinkOutlinedIcon from '@mui/icons-material/LinkOutlined';
 import MoreVertRoundedIcon from '@mui/icons-material/MoreVertRounded';
 import PeopleAltOutlinedIcon from '@mui/icons-material/PeopleAltOutlined';
 import RestoreOutlinedIcon from '@mui/icons-material/RestoreOutlined';
-import ScheduleOutlinedIcon from '@mui/icons-material/ScheduleOutlined';
 import ShareOutlinedIcon from '@mui/icons-material/ShareOutlined';
 import StarOutlineRoundedIcon from '@mui/icons-material/StarOutlineRounded';
 import StarRoundedIcon from '@mui/icons-material/StarRounded';
@@ -95,6 +94,38 @@ const getRemainingShort = (expiresAt) => {
   return 'меньше часа';
 };
 
+// Compact remaining-time text for finite-retention files: minutes under an
+// hour, hours under a day, days otherwise. Empty when nothing applies.
+export const getRetentionRemainingText = (item) => {
+  if (!(Number(item?.retention_days) > 0)) return '';
+  const target = new Date(String(item?.expires_at || '')).getTime();
+  if (!Number.isFinite(target)) return '';
+  const diffMs = target - Date.now();
+  if (diffMs <= 0) return 'срок истёк';
+  const minutes = Math.floor(diffMs / 60000);
+  if (minutes < 60) return `${Math.max(1, minutes)} мин.`;
+  const hours = Math.floor(diffMs / 3600000);
+  if (hours < 24) return `${hours} ч.`;
+  return `${Math.ceil(diffMs / 86400000)} дн.`;
+};
+
+// Severity scale: >3d neutral, <=3d warning, <=24h error (incl. already expired).
+export const getRetentionSeverity = (item) => {
+  if (!(Number(item?.retention_days) > 0)) return null;
+  const target = new Date(String(item?.expires_at || '')).getTime();
+  if (!Number.isFinite(target)) return null;
+  const diffMs = target - Date.now();
+  if (diffMs <= 86400000) return 'error';
+  if (diffMs <= 3 * 86400000) return 'warning';
+  return 'neutral';
+};
+
+export const RETENTION_SEVERITY_COLORS = {
+  error: 'error.main',
+  warning: 'warning.main',
+  neutral: 'text.secondary',
+};
+
 const getRetentionLabel = (item) => {
   if (Number(item?.retention_days) === 0) return 'Навсегда';
   const remaining = getRemainingShort(item?.expires_at);
@@ -137,13 +168,6 @@ function StatusMark({ testId, title, hiddenText, color = 'text.secondary', child
   );
 }
 
-const retentionDaysLeft = (item) => {
-  if (!(Number(item?.retention_days) > 0)) return null;
-  const target = new Date(String(item?.expires_at || '')).getTime();
-  if (!Number.isFinite(target)) return null;
-  return Math.ceil((target - Date.now()) / 86400000);
-};
-
 function RowStatusIcons({ entry, kind }) {
   const marks = [];
   if (hasCoEditing(entry)) {
@@ -166,17 +190,29 @@ function RowStatusIcons({ entry, kind }) {
     );
   }
   if (kind === 'file') {
-    const daysLeft = retentionDaysLeft(entry);
-    if (daysLeft !== null && daysLeft <= 7) {
+    const severity = getRetentionSeverity(entry);
+    if (severity) {
       marks.push(
         <StatusMark
           key="retention"
           testId={`my-files-retention-${entry.id}`}
           title={getRetentionTitle(entry)}
           hiddenText={getRetentionLabel(entry)}
-          color={daysLeft <= 3 ? 'error.main' : 'warning.main'}
+          color={RETENTION_SEVERITY_COLORS[severity]}
         >
-          <ScheduleOutlinedIcon sx={{ fontSize: 16 }} />
+          <Typography
+            component="span"
+            variant="caption"
+            sx={{
+              fontWeight: severity === 'neutral' ? 500 : 700,
+              lineHeight: 1,
+              whiteSpace: 'nowrap',
+              // Wide layouts show the dedicated expires column instead.
+              [`@container (min-width: ${ROW_COL_EXPIRES_MIN}px)`]: { display: 'none' },
+            }}
+          >
+            {getRetentionRemainingText(entry)}
+          </Typography>
         </StatusMark>,
       );
     }
@@ -200,6 +236,7 @@ function RowStatusIcons({ entry, kind }) {
 export const ROW_COL_UPDATED_MIN = 620;
 export const ROW_COL_SIZE_MIN = 760;
 export const ROW_COL_OWNER_MIN = 960;
+export const ROW_COL_EXPIRES_MIN = 1020;
 export const ROW_COL_TRASH_RETENTION_MIN = 400;
 export const ROW_COL_TRASH_DATE_MIN = 560;
 
@@ -220,9 +257,10 @@ export const secondaryColumnSx = (minWidth, display = 'block') => {
   return sx;
 };
 
-const _rowGridColumnsCache = [null, null];
-export const rowGridColumns = (isTrashView) => {
-  const cached = _rowGridColumnsCache[isTrashView ? 1 : 0];
+const _rowGridColumnsCache = new Map();
+export const rowGridColumns = (isTrashView, showExpiresColumn = true) => {
+  const cacheKey = `${isTrashView ? 1 : 0}:${showExpiresColumn ? 1 : 0}`;
+  const cached = _rowGridColumnsCache.get(cacheKey);
   if (cached) return cached;
   const columns = isTrashView
   ? {
@@ -245,8 +283,13 @@ export const rowGridColumns = (isTrashView) => {
     [`@container (min-width: ${ROW_COL_OWNER_MIN}px)`]: {
       gridTemplateColumns: '40px minmax(0,1fr) 140px 160px 96px 48px',
     },
+    ...(showExpiresColumn ? {
+      [`@container (min-width: ${ROW_COL_EXPIRES_MIN}px)`]: {
+        gridTemplateColumns: '40px minmax(0,1fr) 140px 160px 96px 88px 48px',
+      },
+    } : {}),
   };
-  _rowGridColumnsCache[isTrashView ? 1 : 0] = columns;
+  _rowGridColumnsCache.set(cacheKey, columns);
   return columns;
 };
 
@@ -274,6 +317,7 @@ function OwnerCell({ entry, currentUsername }) {
 export const FolderRow = memo(function FolderRow({
   folder,
   isTrashView,
+  showExpiresColumn = true,
   currentUsername,
   canWrite,
   canShare,
@@ -317,7 +361,7 @@ export const FolderRow = memo(function FolderRow({
         ...VIRTUALIZED_ROW_SX,
         position: 'relative',
         display: 'grid',
-        ...rowGridColumns(isTrashView),
+        ...rowGridColumns(isTrashView, showExpiresColumn),
         gap: 1,
         alignItems: 'center',
         px: 1,
@@ -388,6 +432,7 @@ export const FolderRow = memo(function FolderRow({
       <Typography variant="body2" color="text.secondary" sx={secondaryColumnSx(isTrashView ? ROW_COL_TRASH_RETENTION_MIN : ROW_COL_SIZE_MIN)}>
         {Number(folder.file_count || 0) > 0 ? `${folder.file_count} шт.` : '—'}
       </Typography>
+      {!isTrashView && showExpiresColumn ? <Box sx={secondaryColumnSx(ROW_COL_EXPIRES_MIN)} /> : null}
       <Box className="row-actions" sx={ROW_ACTIONS_SX}>
         {isTrashView ? (
           <>
@@ -510,6 +555,7 @@ export const FolderRow = memo(function FolderRow({
 export const FileRow = memo(function FileRow({
   item,
   isTrashView,
+  showExpiresColumn = true,
   currentUsername,
   canWrite,
   canShare,
@@ -567,7 +613,7 @@ export const FileRow = memo(function FileRow({
         ...VIRTUALIZED_ROW_SX,
         position: 'relative',
         display: 'grid',
-        ...rowGridColumns(isTrashView),
+        ...rowGridColumns(isTrashView, showExpiresColumn),
         gap: 1,
         alignItems: 'center',
         px: 1,
@@ -637,6 +683,21 @@ export const FileRow = memo(function FileRow({
       <Typography variant="body2" color="text.secondary" sx={secondaryColumnSx(isTrashView ? ROW_COL_TRASH_RETENTION_MIN : ROW_COL_SIZE_MIN)}>
         {formatFileSize(item.original_size_bytes)}
       </Typography>
+      {!isTrashView && showExpiresColumn ? (
+        <Typography
+          variant="caption"
+          data-testid={`my-files-expires-cell-${item.id}`}
+          title={Number(item.retention_days) > 0 ? getRetentionTitle(item) : 'Хранится бессрочно'}
+          sx={{
+            ...secondaryColumnSx(ROW_COL_EXPIRES_MIN),
+            fontWeight: 600,
+            whiteSpace: 'nowrap',
+            color: RETENTION_SEVERITY_COLORS[getRetentionSeverity(item)] || 'text.secondary',
+          }}
+        >
+          {Number(item.retention_days) > 0 ? getRetentionRemainingText(item) : ''}
+        </Typography>
+      ) : null}
       <Box className="row-actions" sx={ROW_ACTIONS_SX}>
         {isTrashView ? (
           <>

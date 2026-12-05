@@ -1075,6 +1075,7 @@ export default function ChatDialogs({
             <ChatSearchFilters
               conversation={activeConversation}
               open={searchOpen}
+              ui={ui}
               filters={messageSearchFilters}
               onChange={onMessageSearchFiltersChange}
             />

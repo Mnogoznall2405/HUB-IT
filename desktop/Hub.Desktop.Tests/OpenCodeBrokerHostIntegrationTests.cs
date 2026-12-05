@@ -129,10 +129,10 @@ public sealed class OpenCodeBrokerHostIntegrationTests
             "not a pdf"u8.ToArray());
         Assert.Equal(415, (await invalidPdf.ResponseStart.WaitAsync(TimeSpan.FromSeconds(10))).Status);
 
-        var output = Directory.CreateDirectory(Path.Combine(workingDirectory!, "output"));
-        await File.WriteAllBytesAsync(Path.Combine(output.FullName, "report.docx"), fixtureBytes);
-        await using var download = StartValidatedRequest(host, validationOptions, workingDirectory!, "GET", "/api/hub-documents/download?name=report.docx");
-        Assert.Equal(fixtureBytes, await ReadResponseBody(download));
+        Assert.False(OpenCodeApiPolicy.TryValidate(
+            "GET", "/api/hub-documents/download?name=report.docx", [], null,
+            workingDirectory!, validationOptions, out _, out var downloadRejection));
+        Assert.Equal("endpoint-denied", downloadRejection?.Code);
 
         await using var eventStream = StartValidatedRequest(host, validationOptions, workingDirectory!, "GET", "/api/event");
         var eventMetadata = await eventStream.ResponseStart.WaitAsync(TimeSpan.FromSeconds(10));
@@ -458,13 +458,16 @@ public sealed class OpenCodeBrokerHostIntegrationTests
         var runtime = OpenCodeAssistantRuntimeFactory.Create(new Uri($"http://127.0.0.1:{llm.Port}"),
             new OpenCodeAssistantGrantEvidence("hubag1.claims.signature", "2099-01-01T00:00:00Z", "auto", ["auto"]));
         var launches = new List<ProcessStartInfo>();
+        var receiptDataRoot = fixture.CreateSubdirectory("desktop").FullName;
+        var automaticExportEnabled = 1;
         var options = new OpenCodeBrokerRuntimeOptions
         {
             AssistantRuntime = runtime,
             PersistentDataRoot = fixture.CreateSubdirectory("storage").FullName,
-            DocumentReceiptRoot = fixture.CreateSubdirectory("desktop").FullName,
+            DocumentReceiptRoot = receiptDataRoot,
             ResolveDocuments = () => documents.FullName,
             AllowDocumentExport = id => id == 9145,
+            AllowAutomaticDocumentExport = id => id == 9145 && Interlocked.CompareExchange(ref automaticExportEnabled, 0, 0) == 1,
             CreateDocumentLauncher = () => new DesktopFileLauncher(File.Exists, startInfo =>
             {
                 lock (launches)
@@ -564,9 +567,8 @@ public sealed class OpenCodeBrokerHostIntegrationTests
 
                 foreach (var pair in new[] { (Path: saved, Source: "export-report.docx"), (Path: savedSheet, Source: "export-table.xlsx") })
                 {
-                    await using var download = StartValidatedRequest(host, validation, working, "GET", "/api/hub-documents/download?name=" + pair.Source);
-                    Assert.Equal(200, (await download.ResponseStart.WaitAsync(token)).Status);
-                    Assert.Equal(await ReadResponseBody(download), await File.ReadAllBytesAsync(pair.Path, token));
+                    var sandboxBytes = await File.ReadAllBytesAsync(Path.Combine(working, "output", pair.Source), token);
+                    Assert.Equal(sandboxBytes, await File.ReadAllBytesAsync(pair.Path, token));
                     using var archive = System.IO.Compression.ZipFile.OpenRead(pair.Path);
                     Assert.NotNull(archive.GetEntry(pair.Source.EndsWith(".docx", StringComparison.Ordinal) ? "word/document.xml" : "xl/workbook.xml"));
                 }
@@ -582,16 +584,60 @@ public sealed class OpenCodeBrokerHostIntegrationTests
                         Assert.Equal(204, (await action.ResponseStart.WaitAsync(token)).Status);
                         await ReadResponseBody(action);
                     }
+
+                    File.Delete(saved);
+                    await using var manualSave = StartValidatedRequest(host, validation, working, "POST", $"/api/session/{sessionId}/hub-document",
+                        JsonSerializer.SerializeToUtf8Bytes(new { messageId = target.Value.MessageId, toolId = target.Value.ToolId, action = "save" }));
+                    Assert.Equal(204, (await manualSave.ResponseStart.WaitAsync(token)).Status);
+                    await ReadResponseBody(manualSave);
+                    Assert.True(File.Exists(saved));
+                    Assert.Equal(await File.ReadAllBytesAsync(Path.Combine(working, "output", "export-report.docx"), token), await File.ReadAllBytesAsync(saved, token));
+
+                    File.Delete(saved);
+                    await using var recoveredOpen = StartValidatedRequest(host, validation, working, "POST", $"/api/session/{sessionId}/hub-document",
+                        JsonSerializer.SerializeToUtf8Bytes(new { messageId = target.Value.MessageId, toolId = target.Value.ToolId, action = "open" }));
+                    Assert.Equal(204, (await recoveredOpen.ResponseStart.WaitAsync(token)).Status);
+                    await ReadResponseBody(recoveredOpen);
+                    Assert.True(File.Exists(saved));
+
+                    var receiptRoot = Path.Combine(receiptDataRoot, "opencode-receipts-u9145");
+                    var receipt = Assert.Single(Directory.GetFiles(receiptRoot), path =>
+                        File.ReadAllText(path).Contains("export-report (1).docx", StringComparison.Ordinal));
+                    File.Delete(receipt);
+                    File.Delete(saved);
+                    await using var unpublishedSave = StartValidatedRequest(host, validation, working, "POST", $"/api/session/{sessionId}/hub-document",
+                        JsonSerializer.SerializeToUtf8Bytes(new { messageId = target.Value.MessageId, toolId = target.Value.ToolId, action = "save" }));
+                    Assert.Equal(204, (await unpublishedSave.ResponseStart.WaitAsync(token)).Status);
+                    await ReadResponseBody(unpublishedSave);
+                    Assert.True(File.Exists(saved));
                 }
 
                 ProcessStartInfo[] capturedLaunches;
                 lock (launches)
                     capturedLaunches = launches.ToArray();
-                Assert.Equal(2, capturedLaunches.Length);
+                Assert.Equal(3, capturedLaunches.Length);
                 Assert.Equal(saved, capturedLaunches[0].FileName);
                 Assert.EndsWith("explorer.exe", capturedLaunches[1].FileName, StringComparison.OrdinalIgnoreCase);
                 Assert.Equal("/select,", capturedLaunches[1].ArgumentList[0]);
                 Assert.Equal(saved, capturedLaunches[1].ArgumentList[1]);
+
+                Interlocked.Exchange(ref automaticExportEnabled, 0);
+                eventText.Clear();
+                await PromptAsync("test export manual only");
+                await WaitForEventAsync("session.execution.succeeded");
+                await Task.Delay(500, token);
+                var manualSaved = Path.Combine(output.FullName, "manual-report.docx");
+                Assert.False(File.Exists(manualSaved));
+                string manualHistory;
+                await using (var history = StartValidatedRequest(host, validation, working, "GET", $"/api/session/{sessionId}/message?limit=16&order=desc"))
+                    manualHistory = Encoding.UTF8.GetString(await ReadResponseBody(history));
+                var manualTarget = FindDocumentResult(manualHistory, "manual-report.docx");
+                Assert.NotNull(manualTarget);
+                await using var manualOnlySave = StartValidatedRequest(host, validation, working, "POST", $"/api/session/{sessionId}/hub-document",
+                    JsonSerializer.SerializeToUtf8Bytes(new { messageId = manualTarget.Value.MessageId, toolId = manualTarget.Value.ToolId, action = "save" }));
+                Assert.Equal(204, (await manualOnlySave.ResponseStart.WaitAsync(token)).Status);
+                await ReadResponseBody(manualOnlySave);
+                Assert.Equal(await File.ReadAllBytesAsync(Path.Combine(working, "output", "manual-report.docx"), token), await File.ReadAllBytesAsync(manualSaved, token));
 
                 eventText.Clear();
                 await PromptAsync("test export interrupted");
@@ -602,7 +648,7 @@ public sealed class OpenCodeBrokerHostIntegrationTests
                 await WaitForEventAsync("session.execution.interrupted");
                 Assert.True(File.Exists(Path.Combine(working, "output", "cancelled-report.docx")));
                 Assert.False(File.Exists(Path.Combine(output.FullName, "cancelled-report.docx")));
-                Assert.Equal(3, output.GetFiles().Length);
+                Assert.Equal(4, output.GetFiles().Length);
             }
 
             await using (var host = Host())
@@ -616,7 +662,7 @@ public sealed class OpenCodeBrokerHostIntegrationTests
                 var text = Encoding.UTF8.GetString(await ReadResponseBody(messages));
                 Assert.Contains("export-report.docx", text, StringComparison.Ordinal);
                 Assert.Contains("\"outcome\":\"interrupted\"", text, StringComparison.Ordinal);
-                Assert.Equal(3, output.GetFiles().Length);
+                Assert.Equal(4, output.GetFiles().Length);
             }
         }
         finally
@@ -966,6 +1012,7 @@ public sealed class OpenCodeBrokerHostIntegrationTests
             var lastExportPrompt = -1;
             var lastTool = -1;
             var interrupted = false;
+            var manualOnly = false;
             for (var i = 0; i < messages.GetArrayLength(); i++)
             {
                 var message = messages[i];
@@ -975,6 +1022,7 @@ public sealed class OpenCodeBrokerHostIntegrationTests
                 {
                     lastExportPrompt = i;
                     interrupted = message.GetRawText().Contains("test export interrupted", StringComparison.Ordinal);
+                    manualOnly = message.GetRawText().Contains("test export manual only", StringComparison.Ordinal);
                 }
             }
             if (interrupted && lastTool > lastExportPrompt)
@@ -993,7 +1041,7 @@ public sealed class OpenCodeBrokerHostIntegrationTests
                 var calls = new List<object>
                 {
                     new { index = 0, id = "call_export_word", type = "function", function = new { name = "docs_create_docx",
-                        arguments = JsonSerializer.Serialize(new { path = interrupted ? "output/cancelled-report.docx" : "output/export-report.docx",
+                        arguments = JsonSerializer.Serialize(new { path = interrupted ? "output/cancelled-report.docx" : manualOnly ? "output/manual-report.docx" : "output/export-report.docx",
                             title = "Report", paragraphs = new[] { "Synthetic fixture" } }) } },
                 };
                 if (!interrupted)
@@ -1001,7 +1049,7 @@ public sealed class OpenCodeBrokerHostIntegrationTests
                     {
                         name = "docs_create_xlsx", arguments = JsonSerializer.Serialize(new
                         {
-                            path = "output/export-table.xlsx", sheetName = "Sheet1",
+                            path = manualOnly ? "output/manual-table.xlsx" : "output/export-table.xlsx", sheetName = "Sheet1",
                             rows = new[] { new[] { "Name", "Count" }, new[] { "Test", "1" } },
                         }),
                     } });

@@ -4,6 +4,7 @@ fastapi>=0.162.5
 uvicorn[standard]
 pyodbc
 python-jose
+ldap3>=2.9.1
 pydantic[email]
 python-multipart>=0.0.33
 python-dotenv>=1.2.2

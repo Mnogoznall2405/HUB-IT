@@ -1132,21 +1132,60 @@ public partial class MainWindow : Window, IDesktopHubWindow, IDesktopGlobalActio
 
         try
         {
-            await Task.Delay(800);
-            DesktopPerfBench.MarkOnce("login_password_submit");
-            _ = await core.ExecuteScriptAsync(passwordScript);
-            await Task.Delay(2500);
-            var totpScript = DesktopPerfBench.CreateTotpLoginScript();
-            if (totpScript is not null)
+            var submitted = false;
+            for (var attempt = 0; attempt < 30 && !submitted; attempt += 1)
             {
-                DesktopPerfBench.MarkOnce("login_totp_submit");
-                _ = await core.ExecuteScriptAsync(totpScript);
-                await Task.Delay(4500);
+                await Task.Delay(500);
+                var passwordResultJson = await core.ExecuteScriptAsync(passwordScript);
+                var passwordResult = System.Text.Json.JsonSerializer.Deserialize<string>(passwordResultJson);
+                submitted = string.Equals(passwordResult, "submitted", StringComparison.Ordinal);
             }
 
-            var encoded = await core.ExecuteScriptAsync(DesktopPerfBench.CreateAuthStateScript());
-            var state = System.Text.Json.JsonSerializer.Deserialize<string>(encoded);
-            if (string.Equals(state, "app", StringComparison.Ordinal))
+            if (!submitted)
+            {
+                DesktopPerfBench.MarkOnce("login_form_missing");
+                return;
+            }
+
+            DesktopPerfBench.MarkOnce("login_password_submit");
+            var totpScript = DesktopPerfBench.CreateTotpLoginScript();
+            var totpSubmitted = false;
+            var authenticated = false;
+            for (var attempt = 0; attempt < 70 && !authenticated; attempt += 1)
+            {
+                await Task.Delay(1000);
+                var encoded = await core.ExecuteScriptAsync(DesktopPerfBench.CreateAuthStateScript());
+                var state = System.Text.Json.JsonSerializer.Deserialize<string>(encoded);
+                if (string.Equals(state, "app", StringComparison.Ordinal))
+                {
+                    authenticated = true;
+                    break;
+                }
+
+                if (string.Equals(state, "login", StringComparison.Ordinal) && attempt % 5 == 4)
+                {
+                    var retryJson = await core.ExecuteScriptAsync(passwordScript);
+                    if (string.Equals(System.Text.Json.JsonSerializer.Deserialize<string>(retryJson), "submitted", StringComparison.Ordinal))
+                    {
+                        DesktopPerfBench.MarkOnce("login_password_retry");
+                    }
+                }
+
+                if (!totpSubmitted
+                    && totpScript is not null
+                    && string.Equals(state, "totp", StringComparison.Ordinal))
+                {
+                    var totpResultJson = await core.ExecuteScriptAsync(totpScript);
+                    var totpResult = System.Text.Json.JsonSerializer.Deserialize<string>(totpResultJson);
+                    totpSubmitted = string.Equals(totpResult, "submitted", StringComparison.Ordinal);
+                    if (totpSubmitted)
+                    {
+                        DesktopPerfBench.MarkOnce("login_totp_submit");
+                    }
+                }
+            }
+
+            if (authenticated)
             {
                 DesktopPerfBench.MarkOnce("authenticated_ready");
                 await NavigateBenchRouteAsync(core);
@@ -1840,7 +1879,9 @@ public partial class MainWindow : Window, IDesktopHubWindow, IDesktopGlobalActio
             new DefaultOpenCodeBrokerSessionFactory(new OpenCodeBrokerRuntimeOptions
             {
                 PersistentDataRoot = OpenCodePersistentStorage.ResolveDataRoot(developmentEnabled),
-                AllowDocumentExport = new RegistryDesktopPolicyProvider().AllowsAssistantDocumentExport,
+                AllowDocumentExport = id => new RegistryDesktopPolicyProvider().AllowsAssistantDocumentExport(id)
+                    || DesktopPerfBench.AllowsDocumentExport(id),
+                AllowAutomaticDocumentExport = _ => new DesktopSettingsStore(DesktopPaths.SettingsFile).Load().AssistantDocumentAutoSaveEnabled,
             }),
             new StructuredOpenCodeUserBindingIssuer(),
             Environment.UserName);

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Alert,
+  Box,
   Button,
   FormControlLabel,
   FormGroup,
@@ -24,6 +25,7 @@ const PRIMARY_NOTIFICATION_CHANNELS = [
   ['tasks', 'Задачи'],
   ['task_email', 'Email по задачам'],
   ['announcements', 'Лента компании'],
+  ['my_files', 'Мои файлы', 'Истечение срока хранения файлов'],
 ];
 
 const CHAT_NOTIFICATION_CHANNELS = [
@@ -203,20 +205,30 @@ export function NotificationChannelsSettingsCard({ embedded = false }) {
                 Другие события
               </Typography>
               <FormGroup>
-                {PRIMARY_NOTIFICATION_CHANNELS.map(([key, label]) => (
-                  <FormControlLabel
-                    key={key}
-                    control={(
-                      <Switch
-                        name={key}
-                        checked={Boolean(channels[key])}
-                        onChange={(event) => handleToggle(key, event?.target?.checked)}
-                        disabled={switchesLocked}
-                      />
-                    )}
-                    label={label}
-                    sx={{ m: 0, minHeight: 40 }}
-                  />
+                {PRIMARY_NOTIFICATION_CHANNELS.map(([key, label, description]) => (
+                  <Box key={key}>
+                    <FormControlLabel
+                      control={(
+                        <Switch
+                          name={key}
+                          checked={Boolean(channels[key])}
+                          onChange={(event) => handleToggle(key, event?.target?.checked)}
+                          disabled={switchesLocked}
+                        />
+                      )}
+                      label={label}
+                      sx={{ m: 0, minHeight: 40 }}
+                    />
+                    {description ? (
+                      <Typography
+                        variant="caption"
+                        color="text.secondary"
+                        sx={{ display: 'block', pl: 5.5, mt: -0.5, lineHeight: 1.35 }}
+                      >
+                        {description}
+                      </Typography>
+                    ) : null}
+                  </Box>
                 ))}
               </FormGroup>
             </Stack>

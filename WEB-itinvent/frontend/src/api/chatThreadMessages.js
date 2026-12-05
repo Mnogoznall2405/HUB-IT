@@ -64,6 +64,28 @@ export const chatThreadMessagesAPI = {
     return response.data;
   },
 
+  getMediaCalendar: async (conversationId, params = {}, options = {}) => {
+    const response = await apiClient.get(
+      `/chat/conversations/${encodeURIComponent(conversationId)}/media-calendar`,
+      {
+        params,
+        signal: options?.signal,
+      },
+    );
+    return response.data;
+  },
+
+  getMessageDays: async (conversationId, params = {}, options = {}) => {
+    const response = await apiClient.get(
+      `/chat/conversations/${encodeURIComponent(conversationId)}/message-days`,
+      {
+        params,
+        signal: options?.signal,
+      },
+    );
+    return response.data;
+  },
+
   searchMessagesGlobal: async (params = {}) => {
     const response = await apiClient.get('/chat/messages/search', { params });
     return response.data;

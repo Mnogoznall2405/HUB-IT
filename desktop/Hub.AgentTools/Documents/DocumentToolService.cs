@@ -9,11 +9,14 @@ using DocumentFormat.OpenXml;
 using DocumentFormat.OpenXml.Packaging;
 using DocumentFormat.OpenXml.Validation;
 using Hub.AgentTools.Workspace;
+using Hub.Shared.DocumentValidation;
 using UglyToad.PdfPig;
 using UglyToad.PdfPig.Core;
 using UglyToad.PdfPig.Tokens;
 using UglyToad.PdfPig.DocumentLayoutAnalysis.TextExtractor;
 using Spreadsheet = DocumentFormat.OpenXml.Spreadsheet;
+using Drawing = DocumentFormat.OpenXml.Drawing;
+using Presentation = DocumentFormat.OpenXml.Presentation;
 using WordprocessingTable = DocumentFormat.OpenXml.Wordprocessing.Table;
 using WordprocessingText = DocumentFormat.OpenXml.Wordprocessing.Text;
 
@@ -34,6 +37,7 @@ public sealed partial class DocumentToolService
     private const int MaxTitleCharacters = 200;
     private const int MaxExtractionCharacters = 500_000;
     private const int MaxPdfPagesPerScan = 200;
+    private const int MaxPptxSlidesPerScan = 200;
     private const int MaxPdfPageTreeDepth = 64;
     private const int MaxPdfPageTreeNodes = 2_048;
     private const int MaxPdfContentReferencesPerPage = 64;
@@ -58,10 +62,11 @@ public sealed partial class DocumentToolService
     private const int MaxOpenXmlDepth = 64;
     private const int MaxOpenXmlTextCharacters = 20_000_000;
     private const int MaxOpenXmlTokenCharacters = 1_000_000;
+    private const long MaxExportArtifactBytes = 8L * 1024 * 1024;
 
     private static readonly IReadOnlySet<string> SupportedExtensions = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
     {
-        ".docx", ".xlsx", ".pdf", ".txt", ".md", ".markdown", ".csv", ".tsv", ".log", ".json", ".xml", ".yaml", ".yml",
+        ".docx", ".xlsx", ".pptx", ".pdf", ".eml", ".txt", ".md", ".markdown", ".csv", ".tsv", ".log", ".json", ".xml", ".yaml", ".yml",
     };
 
     private static readonly IReadOnlySet<string> DocxOutputExtensions = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
@@ -114,6 +119,9 @@ public sealed partial class DocumentToolService
                     break;
                 case ".xlsx":
                     (text, pagesOrSheets, tablesCount, extractionTruncated) = ExtractXlsxText(stream, warnings, cancellationToken);
+                    break;
+                case ".pptx":
+                    (text, pagesOrSheets, tablesCount, extractionTruncated) = ExtractPptxText(stream, warnings, cancellationToken);
                     break;
                 default:
                     (text, extractionTruncated) = DecodeText(stream, maxChars, cancellationToken);
@@ -369,14 +377,21 @@ public sealed partial class DocumentToolService
         try
         {
             using var stream = payload.OpenBytes();
-            if (payload.Extension is not (".docx" or ".xlsx" or ".pdf"))
+            if (payload.Extension is not (".docx" or ".xlsx" or ".pptx" or ".pdf" or ".eml"))
             {
                 _ = DecodeText(stream, MaxExtractionCharacters, cancellationToken);
                 reopenedOk = deep;
             }
             else if (!deep)
             {
-                ValidateSignature(stream, payload.Extension);
+                if (payload.Extension == ".eml")
+                {
+                    ValidateEmail(stream, cancellationToken);
+                }
+                else
+                {
+                    ValidateSignature(stream, payload.Extension);
+                }
                 reopenedOk = false;
             }
             else
@@ -395,6 +410,26 @@ public sealed partial class DocumentToolService
                         ValidateSpreadsheet(stream, errors, cancellationToken);
                         reopenedOk = true;
                         break;
+                    case ".pptx":
+                        ValidatePresentation(stream, errors, cancellationToken);
+                        reopenedOk = true;
+                        break;
+                    case ".eml":
+                        ValidateEmail(stream, cancellationToken);
+                        reopenedOk = true;
+                        break;
+                }
+            }
+
+            if (deep && payload.Extension is ".docx" or ".xlsx" or ".pptx" or ".pdf" or ".eml" or ".txt" or ".csv" or ".tsv")
+            {
+                using var passiveStream = payload.OpenBytes();
+                if (!OpenCodePassiveArtifactValidation.IsPassiveArtifact(passiveStream, payload.Extension))
+                {
+                    errors.Add(new ArtifactValidationError(
+                        "passive_content_rejected",
+                        payload.RelativePath,
+                        "Document contains active, embedded, external or otherwise non-passive content outside the exportable safe subset."));
                 }
             }
         }
@@ -430,16 +465,26 @@ public sealed partial class DocumentToolService
     private async Task<CreateArtifactResult> ValidateCreatedArtifactAsync(string path, CancellationToken cancellationToken)
     {
         var validation = await ValidateArtifactCoreAsync(path, deep: true, cancellationToken);
+        var errors = validation.Errors.ToList();
+        if (validation.SizeBytes > MaxExportArtifactBytes)
+        {
+            errors.Add(new ArtifactValidationError(
+                "artifact_too_large",
+                validation.Path,
+                $"Generated artifacts are limited to {MaxExportArtifactBytes} bytes because the brokered Desktop transfer is bounded to 8 MiB."));
+        }
+
+        var valid = validation.Valid && errors.Count == 0;
         return new CreateArtifactResult(
             validation.Path,
             validation.Format,
-            validation.Valid,
+            valid,
             validation.ReopenedOk,
             validation.SizeBytes,
             validation.Sha256,
-            validation.Errors,
+            errors,
             validation.Warnings,
-            validation.Valid ? CreateDownloadMetadata(validation.Path, validation.SizeBytes) : null);
+            valid ? CreateDownloadMetadata(validation.Path, validation.SizeBytes) : null);
     }
 
     private static CreateArtifactDownload? CreateDownloadMetadata(string path, long sizeBytes)
@@ -451,22 +496,30 @@ public sealed partial class DocumentToolService
         }
 
         var name = path[prefix.Length..];
-        if (name.Length is <= 5 or > 100 || !char.IsAsciiLetterOrDigit(name[0]))
+        if (name.Length is <= 4 or > 100 || !char.IsAsciiLetterOrDigit(name[0]))
         {
             return null;
         }
 
-        var mime = name.EndsWith(".docx", StringComparison.Ordinal)
-            ? "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
-            : name.EndsWith(".xlsx", StringComparison.Ordinal)
-                ? "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-                : null;
+        var extension = Path.GetExtension(name);
+        var mime = extension switch
+        {
+            ".docx" => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            ".xlsx" => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            ".pptx" => "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+            ".pdf" => "application/pdf",
+            ".txt" => "text/plain; charset=utf-8",
+            ".csv" => "text/csv; charset=utf-8",
+            ".tsv" => "text/tab-separated-values; charset=utf-8",
+            ".eml" => "message/rfc822",
+            _ => null,
+        };
         if (mime is null)
         {
             return null;
         }
 
-        var stem = name[..^5];
+        var stem = name[..^extension.Length];
         if (stem.Length == 0 || stem.Any(ch => !char.IsAsciiLetterOrDigit(ch) && ch is not ('-' or '_')))
         {
             return null;
@@ -1179,14 +1232,8 @@ public sealed partial class DocumentToolService
         var rowsTotal = 0;
         var truncated = false;
 
-        foreach (var block in body.ChildElements)
+        void AppendBlock(DocumentFormat.OpenXml.OpenXmlElement block)
         {
-            cancellationToken.ThrowIfCancellationRequested();
-            if (builder.Truncated || truncated)
-            {
-                break;
-            }
-
             if (block is DocumentFormat.OpenXml.Wordprocessing.Paragraph paragraph)
             {
                 var text = string.Concat(paragraph.Descendants<WordprocessingText>().Select(node => node.Text));
@@ -1194,14 +1241,17 @@ public sealed partial class DocumentToolService
                 {
                     builder.AppendLine(text.TrimEnd());
                 }
+
+                return;
             }
-            else if (block is WordprocessingTable table)
+
+            if (block is WordprocessingTable table)
             {
                 if (tablesCount >= MaxExtractedTables)
                 {
                     truncated = true;
                     warnings.Add($"extraction_truncated: DOCX table scan limited to {MaxExtractedTables} tables.");
-                    break;
+                    return;
                 }
 
                 tablesCount++;
@@ -1226,7 +1276,31 @@ public sealed partial class DocumentToolService
                     rowsTotal++;
                     builder.AppendLine(string.Join('\t', cells));
                 }
+
+                return;
             }
+
+            foreach (var child in block.ChildElements)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (builder.Truncated || truncated)
+                {
+                    break;
+                }
+
+                AppendBlock(child);
+            }
+        }
+
+        foreach (var block in body.ChildElements)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (builder.Truncated || truncated)
+            {
+                break;
+            }
+
+            AppendBlock(block);
         }
 
         if (rowsTotal >= MaxTableRowsTotal)
@@ -1308,6 +1382,82 @@ public sealed partial class DocumentToolService
 
         AddFormulaWarning(warnings, formulaCells);
         return (builder.ToString(), sheets, tablesCount, truncated || builder.Truncated);
+    }
+
+    private static (string Text, int Slides, int TablesCount, bool Truncated) ExtractPptxText(Stream stream, List<string> warnings, CancellationToken cancellationToken)
+    {
+        ValidateOpenXmlBudget(stream);
+        using var document = PresentationDocument.Open(stream, isEditable: false, openSettings: CreateOpenXmlOpenSettings());
+        var presentationPart = document.PresentationPart ?? throw new DocumentToolException("PPTX presentation has no presentation part.");
+        var slideIds = presentationPart.Presentation?.SlideIdList?.Elements<Presentation.SlideId>().ToArray() ?? [];
+        var builder = new BoundedTextBuilder();
+        var slides = 0;
+        var tablesCount = 0;
+        var truncated = false;
+        var notesOmitted = false;
+
+        foreach (var slideId in slideIds)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (slides >= MaxPptxSlidesPerScan || builder.Truncated)
+            {
+                truncated = true;
+                break;
+            }
+
+            var relationshipId = slideId.RelationshipId?.Value;
+            if (string.IsNullOrEmpty(relationshipId) || presentationPart.GetPartById(relationshipId) is not SlidePart slidePart)
+            {
+                truncated = true;
+                warnings.Add("extraction_truncated: a PPTX slide relationship could not be resolved.");
+                continue;
+            }
+
+            slides++;
+            builder.AppendLine("# Slide " + slides);
+            var slide = slidePart.Slide ?? throw new DocumentToolException("PPTX slide part has no slide XML.");
+            foreach (var paragraph in slide.Descendants<Drawing.Paragraph>())
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (builder.Truncated)
+                {
+                    truncated = true;
+                    break;
+                }
+
+                var text = string.Concat(paragraph.Descendants<Drawing.Text>().Select(node => node.Text));
+                if (!string.IsNullOrWhiteSpace(text))
+                {
+                    builder.AppendLine(text.TrimEnd());
+                }
+            }
+
+            tablesCount += slide.Descendants<Drawing.Table>().Count();
+            notesOmitted |= slidePart.NotesSlidePart?.NotesSlide?.Descendants<Drawing.Text>().Any(node => !string.IsNullOrWhiteSpace(node.Text)) == true;
+        }
+
+        if (slideIds.Length > MaxPptxSlidesPerScan)
+        {
+            warnings.Add($"extraction_truncated: PPTX scan limited to {MaxPptxSlidesPerScan} slides.");
+        }
+
+        if (tablesCount > MaxExtractedTables)
+        {
+            warnings.Add($"extraction_truncated: PPTX table count exceeds {MaxExtractedTables}; visible table text is still extracted in slide order.");
+            truncated = true;
+        }
+
+        if (notesOmitted)
+        {
+            warnings.Add("pptx_notes_omitted: speaker notes are not included in PPTX text extraction.");
+        }
+
+        if (builder.Truncated)
+        {
+            warnings.Add($"extraction_truncated: text output limited to {MaxExtractionCharacters} characters.");
+        }
+
+        return (builder.ToString(), slides, Math.Min(tablesCount, MaxExtractedTables), truncated || builder.Truncated);
     }
 
     private static void ExtractXlsxTables(
@@ -1537,7 +1687,7 @@ public sealed partial class DocumentToolService
         const int eocdFixedBytes = 22;
         if (length < eocdFixedBytes)
         {
-            return;
+            throw new DocumentToolException("Open XML package has no ZIP end-of-central-directory record.");
         }
 
         var searchBytes = (int)Math.Min(length, eocdFixedBytes + maxCommentBytes);
@@ -1556,7 +1706,7 @@ public sealed partial class DocumentToolService
 
         if (eocdTailOffset < 0)
         {
-            return;
+            throw new DocumentToolException("Open XML package has no ZIP end-of-central-directory record.");
         }
 
         static ushort ReadUInt16(byte[] bytes, int offset) => (ushort)(bytes[offset] | (bytes[offset + 1] << 8));
@@ -1573,7 +1723,7 @@ public sealed partial class DocumentToolService
         var eocdOffset = length - searchBytes + eocdTailOffset;
         if (eocdOffset + eocdFixedBytes + commentLength != length)
         {
-            return;
+            throw new DocumentToolException("Open XML package has unsupported trailing ZIP data.");
         }
 
         if (diskNumber != 0 || centralDisk != 0 || entriesOnDisk != entriesTotal)
@@ -1591,7 +1741,7 @@ public sealed partial class DocumentToolService
             throw new DocumentToolException($"Open XML package exceeds the {MaxOpenXmlEntries} entry limit.");
         }
 
-        if ((long)centralOffset32 + centralBytes32 > eocdOffset)
+        if ((long)centralOffset32 + centralBytes32 != eocdOffset)
         {
             throw new DocumentToolException("Open XML package has invalid ZIP central directory bounds.");
         }
@@ -2118,7 +2268,12 @@ public sealed partial class DocumentToolService
 
     private static void ValidatePdf(Stream stream, List<string> warnings, CancellationToken cancellationToken)
     {
-        _ = ExtractPdfText(stream, warnings, cancellationToken);
+        using var copy = new MemoryStream();
+        stream.CopyTo(copy);
+        var bytes = copy.ToArray();
+        AssertPassivePdf(bytes);
+        using var textStream = new MemoryStream(bytes, writable: false);
+        _ = ExtractPdfText(textStream, warnings, cancellationToken);
     }
 
     private static void ValidateWordprocessing(Stream stream, List<ArtifactValidationError> errors, CancellationToken cancellationToken)
@@ -2137,6 +2292,19 @@ public sealed partial class DocumentToolService
         if (!workbookPart.WorksheetParts.Any())
         {
             throw new DocumentToolException("XLSX workbook has no worksheets.");
+        }
+
+        AddOpenXmlValidationErrors(document, errors, cancellationToken);
+    }
+
+    private static void ValidatePresentation(Stream stream, List<ArtifactValidationError> errors, CancellationToken cancellationToken)
+    {
+        ValidateOpenXmlBudget(stream);
+        using var document = PresentationDocument.Open(stream, isEditable: false, openSettings: CreateOpenXmlOpenSettings());
+        var presentationPart = document.PresentationPart ?? throw new DocumentToolException("PPTX presentation has no presentation part.");
+        if (!presentationPart.SlideParts.Any())
+        {
+            throw new DocumentToolException("PPTX presentation has no slides.");
         }
 
         AddOpenXmlValidationErrors(document, errors, cancellationToken);

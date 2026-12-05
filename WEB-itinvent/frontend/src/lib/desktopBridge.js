@@ -45,6 +45,8 @@ const WORKSPACE_CHROME_MESSAGE_TYPE = 'workspace.chrome';
 const WORKSPACE_CHROME_COMMAND_MESSAGE_TYPE = 'workspace.chrome.command';
 const MAXIMUM_WORKSPACE_DOCUMENTS = 16;
 const MAXIMUM_WORKSPACE_DOCUMENT_TITLE_LENGTH = 128;
+const MAXIMUM_WORKSPACE_STATUS_PARTICIPANTS = 8;
+const MAXIMUM_WORKSPACE_STATUS_TEXT_LENGTH = 240;
 const WORKSPACE_DOCUMENT_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/u;
 const WORKSPACE_CHROME_COMMANDS = new Set(['activate', 'close', 'history']);
 const FILE_SHARED_MESSAGE_TYPE = 'file.shared';
@@ -68,7 +70,7 @@ const MAXIMUM_NOTIFICATION_TITLE_LENGTH = 128;
 const MAXIMUM_NOTIFICATION_BODY_LENGTH = 512;
 const MAXIMUM_ROUTE_LENGTH = 1024;
 const MAXIMUM_WINDOWS_USERNAME_LENGTH = 50;
-const MAXIMUM_CAPABILITIES = 16;
+const MAXIMUM_CAPABILITIES = 24;
 const MAXIMUM_CAPABILITY_LENGTH = 64;
 const MAXIMUM_SHELL_COUNTER = 9999;
 const MAXIMUM_QUICK_ROUTES = 12;
@@ -117,6 +119,7 @@ const MAXIMUM_NOTIFICATION_GROUP_LENGTH = 64;
 const NOTIFICATION_GROUP_PATTERN = /^(?:chat|task):[A-Za-z0-9._:-]{1,59}$/u;
 export const DESKTOP_MAIL_COMPOSE_COMPLETED_EVENT = 'itinvent:desktop-mail-compose-completed';
 export const DESKTOP_WORKSPACE_CHROME_CAPABILITY = 'workspace-chrome';
+export const DESKTOP_WORKSPACE_CHROME_STATUS_CAPABILITY = 'workspace-chrome-status';
 export const DESKTOP_WORKSPACE_CHROME_COMMAND_EVENT = 'itinvent:desktop-workspace-chrome-command';
 export const DESKTOP_SYSTEM_RESUME_EVENT = 'desktop.system.resume';
 export const DESKTOP_NETWORK_CHANGED_EVENT = 'desktop.network.changed';
@@ -564,6 +567,27 @@ const isValidWorkspaceChromeDocument = (entry) => (
   && typeof entry.dirty === 'boolean'
 );
 
+const isValidWorkspaceChromeStatus = (status) => (
+  status == null || (
+    status
+    && typeof status === 'object'
+    && !Array.isArray(status)
+    && Object.keys(status).length === 10
+    && ['clean', 'dirty', 'submitted'].includes(status.save)
+    && typeof status.phase === 'string' && status.phase.length <= 32 && !CONTROL_CHARACTER_PATTERN.test(status.phase)
+    && typeof status.offline === 'boolean'
+    && typeof status.busy === 'boolean'
+    && Number.isFinite(status.savedAt) && status.savedAt >= 0
+    && Number.isInteger(status.othersCount) && status.othersCount >= 0 && status.othersCount <= 200
+    && Array.isArray(status.others)
+    && status.others.length <= MAXIMUM_WORKSPACE_STATUS_PARTICIPANTS
+    && status.others.every(name => typeof name === 'string' && name.length <= 120 && !CONTROL_CHARACTER_PATTERN.test(name))
+    && typeof status.docType === 'string' && status.docType.length <= 16 && !CONTROL_CHARACTER_PATTERN.test(status.docType)
+    && typeof status.message === 'string' && status.message.length <= MAXIMUM_WORKSPACE_STATUS_TEXT_LENGTH && !CONTROL_CHARACTER_PATTERN.test(status.message)
+    && typeof status.warning === 'string' && status.warning.length <= MAXIMUM_WORKSPACE_STATUS_TEXT_LENGTH && !CONTROL_CHARACTER_PATTERN.test(status.warning)
+  )
+);
+
 const isValidWorkspaceChromeState = (state) => (
   state
   && typeof state === 'object'
@@ -576,6 +600,7 @@ const isValidWorkspaceChromeState = (state) => (
   && (!state.activeId || WORKSPACE_DOCUMENT_ID_PATTERN.test(state.activeId))
   && (!state.activeId || state.documents.some(document => document.id === state.activeId))
   && typeof state.history === 'boolean'
+  && isValidWorkspaceChromeStatus(state.status)
 );
 
 // Лимиты нативной полосы — мягкие: лишние вкладки и длинные заголовки режем,
@@ -589,7 +614,13 @@ const normalizeWorkspaceChromeState = (state) => {
         ? { ...entry, title: entry.title.slice(0, MAXIMUM_WORKSPACE_DOCUMENT_TITLE_LENGTH) }
         : entry
     ));
-  return documents === state.documents ? state : { ...state, documents };
+  const status = state.status && typeof state.status === 'object' ? {
+    ...state.status,
+    others: Array.isArray(state.status.others) ? state.status.others.slice(0, MAXIMUM_WORKSPACE_STATUS_PARTICIPANTS) : [],
+    message: typeof state.status.message === 'string' ? state.status.message.slice(0, MAXIMUM_WORKSPACE_STATUS_TEXT_LENGTH) : '',
+    warning: typeof state.status.warning === 'string' ? state.status.warning.slice(0, MAXIMUM_WORKSPACE_STATUS_TEXT_LENGTH) : '',
+  } : state.status;
+  return documents === state.documents && status === state.status ? state : { ...state, documents, status };
 };
 
 // Команда нативной полосы: history идёт без id, activate/close — с id вкладки.
@@ -1012,8 +1043,13 @@ export function syncDesktopWorkspaceChrome(state) {
     documents: normalized.documents,
     activeId: normalized.activeId,
     history: normalized.history,
+    ...(normalized.status && isDesktopCapabilityAvailable(DESKTOP_WORKSPACE_CHROME_STATUS_CAPABILITY) ? { status: normalized.status } : {}),
   };
-  if (JSON.stringify(message).length > MAXIMUM_INBOUND_MESSAGE_LENGTH) return false;
+  if (JSON.stringify(message).length > MAXIMUM_INBOUND_MESSAGE_LENGTH) {
+    if (!message.status) return false;
+    delete message.status;
+    if (JSON.stringify(message).length > MAXIMUM_INBOUND_MESSAGE_LENGTH) return false;
+  }
 
   try {
     const transport = getWebViewTransport();

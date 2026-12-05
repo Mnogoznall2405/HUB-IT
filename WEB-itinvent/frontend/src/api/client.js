@@ -312,6 +312,14 @@ export const chatAPI = {
     return chatThreadMessagesAPI.searchMessages;
   },
 
+  get getMessageDays() {
+    return chatThreadMessagesAPI.getMessageDays;
+  },
+
+  get getMediaCalendar() {
+    return chatThreadMessagesAPI.getMediaCalendar;
+  },
+
   get searchMessagesGlobal() {
     return chatThreadMessagesAPI.searchMessagesGlobal;
   },

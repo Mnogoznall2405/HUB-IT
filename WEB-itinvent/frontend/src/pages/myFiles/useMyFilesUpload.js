@@ -44,7 +44,7 @@ export function useMyFilesUpload({
   const fileInputRef = useRef(null);
   const folderInputRef = useRef(null);
   const [dragActive, setDragActive] = useState(false);
-  const [retentionDays, setRetentionDays] = useState(1);
+  const [retentionDays, setRetentionDays] = useState(null);
   const [pendingUploadFiles, setPendingUploadFiles] = useState([]);
   const [pendingFolderFiles, setPendingFolderFiles] = useState([]);
   const [uploadDialogOpen, setUploadDialogOpen] = useState(false);
@@ -185,7 +185,7 @@ export function useMyFilesUpload({
             try {
               await myFilesAPI.uploadFile({
                 file,
-                retentionDays: selectedRetentionDays,
+                retentionDays: libraryId ? 0 : selectedRetentionDays,
                 folderId: targetFolderId,
                 libraryId,
                 parallelChunks,
@@ -301,17 +301,17 @@ export function useMyFilesUpload({
         resetFileInputs();
         return;
       }
-      setRetentionDays(1);
       setPendingFolderFiles(selected);
       setPendingUploadFiles([]);
       setUploadDialogOpen(true);
+      setRetentionDays(null);
       return;
     }
 
-    setRetentionDays(1);
     setPendingFolderFiles([]);
     setPendingUploadFiles(selected);
     setUploadDialogOpen(true);
+    setRetentionDays(null);
   }, [accountSession, canWrite, notifyWarning, quota, quotaLimitBytes, resetFileInputs]);
 
   const acceptDesktopSharedFiles = useCallback(() => {
@@ -535,6 +535,10 @@ export function useMyFilesUpload({
     [pendingFolderFiles],
   );
 
+  const removePendingUploadFile = useCallback((index) => {
+    setPendingUploadFiles((current) => current.filter((_, itemIndex) => itemIndex !== index));
+  }, []);
+
   const cancelUpload = useCallback(() => {
     if (!accountSession.isCurrent()) return;
     uploadAbortRef.current?.abort();
@@ -572,6 +576,7 @@ export function useMyFilesUpload({
     pendingUploadFiles,
     pendingFolderFiles,
     pendingFolderSummary,
+    removePendingUploadFile,
     retentionDays,
     setRetentionDays,
     dragActive,

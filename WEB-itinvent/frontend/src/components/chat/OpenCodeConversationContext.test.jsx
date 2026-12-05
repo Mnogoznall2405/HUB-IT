@@ -91,9 +91,12 @@ describe('OpenCodeConversationContext', () => {
     await waitFor(() => expect(chatAiSandboxAPI.attachFile).toHaveBeenCalledWith('file-new'));
 
     fireEvent.click(screen.getByRole('button', { name: 'Сохранить в Мои файлы' }));
+    expect(chatDirectoryAPI.saveAttachmentToMyFiles).not.toHaveBeenCalled();
+    fireEvent.click(await screen.findByRole('menuitem', { name: '7 дн.' }));
     await waitFor(() => expect(chatDirectoryAPI.saveAttachmentToMyFiles).toHaveBeenCalledWith(
       'message-1',
       'attachment-1',
+      7,
     ));
     expect(await screen.findByText('Файл отправлен на проверку и сохранение в «Мои файлы».')).toBeInTheDocument();
 
@@ -101,9 +104,11 @@ describe('OpenCodeConversationContext', () => {
     await waitFor(() => expect(chatAiSandboxAPI.attachArchive).toHaveBeenCalledWith('conversation-1'));
 
     fireEvent.click(screen.getByRole('button', { name: 'Сохранить архив в Мои файлы' }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: '30 дн.' }));
     await waitFor(() => expect(chatDirectoryAPI.saveAttachmentToMyFiles).toHaveBeenCalledWith(
       'archive-message',
       'archive-attachment',
+      30,
     ));
     expect(await screen.findByText('Архив отправлен на проверку и сохранение в «Мои файлы».')).toBeInTheDocument();
   });

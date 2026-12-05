@@ -53,6 +53,7 @@ STATUS_FORCE_SAVE_ERROR = 7
 SAVE_STATUSES = {STATUS_READY_TO_SAVE, STATUS_FORCE_SAVE}
 
 SOURCE_TOKEN_TTL_SEC = 600
+DEFAULT_DOCUMENT_ZOOM = 70
 _SOURCE_TOKEN_TYPE = "src"
 _CALLBACK_TOKEN_TYPE = "cb"
 _DS_CACHE_PATH_PREFIX = "/cache/files/"
@@ -338,7 +339,7 @@ def build_editor_config(
             "user": {"id": str(int(user_id)), "name": str(user_name or f"user-{user_id}")[:120]},
             # Forcesave checkpoints save mid-session progress and keep a restorable version
             # per save; the session key stays pinned so saves cannot fork the session.
-            "customization": {"autosave": True, "forcesave": True,
+            "customization": {"autosave": True, "forcesave": True, "zoom": DEFAULT_DOCUMENT_ZOOM,
                               "close": {"visible": True, "text": "Закрыть документ"}},
         },
     }
@@ -400,6 +401,7 @@ def build_viewer_config(
             "user": {"id": str(int(user_id or 0)) or "0", "name": str(user_name or "viewer")[:120]},
             "customization": {
                 "autosave": False,
+                "zoom": DEFAULT_DOCUMENT_ZOOM,
                 "compactHeader": kind == "embedded",
                 "compactToolbar": kind == "embedded",
                 "toolbarNoTabs": kind == "embedded",

@@ -20,8 +20,11 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, BinaryIO, Callable
+from zoneinfo import ZoneInfo
 
-from sqlalchemy import case, delete, func, or_, select, text, update
+from sqlalchemy import case, delete, func, or_, select, text, tuple_, update
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
 from backend.appdb.db import AppDatabaseConfigurationError, app_session, ensure_app_schema_initialized, is_app_database_configured
@@ -33,6 +36,7 @@ from backend.appdb.models import (
     AppMyFileBlob,
     AppMyFileCollaborator,
     AppMyFileDownloadGrant,
+    AppMyFileExpiryNotice,
     AppMyFileFolder,
     AppMyFileFolderCollaborator,
     AppMyFileLibrary,
@@ -64,6 +68,7 @@ from backend.services.my_files_storage_layout import (
     resolve_under_root,
     storage_v2_enabled,
 )
+from backend.services.notification_preferences_service import notification_preferences_service
 from backend.services.secret_crypto_service import (
     SecretCryptoError,
     decrypt_my_files_share_token,
@@ -74,7 +79,6 @@ from backend.services.secret_crypto_service import (
 logger = logging.getLogger("backend.services.my_files_service")
 
 ALLOWED_RETENTION_DAYS = (0, 1, 3, 7, 10, 30)
-DEFAULT_RETENTION_DAYS = 1
 MAX_RETENTION_DAYS = 30
 # 0 означает «Навсегда»: удаление по expires_at не срабатывает, т.к.
 # expires_at выставляется далеко в будущее (без миграции NOT NULL -> NULL).
@@ -105,6 +109,19 @@ PREVIEW_STATUS_QUEUED = "queued"
 PREVIEW_STATUS_PROCESSING = "processing"
 PREVIEW_STATUS_READY = "ready"
 PREVIEW_STATUS_ERROR = "error"
+
+EXPIRY_NOTICE_PENDING = "pending"
+EXPIRY_NOTICE_SENT = "sent"
+EXPIRY_NOTICE_SUPERSEDED = "superseded"
+EXPIRY_NOTICE_EXPIRED_UNSENT = "expired_unsent"
+EXPIRY_NOTICE_BASELINE = "baseline"
+EXPIRY_NOTICE_TERMINAL_STATUSES = (
+    EXPIRY_NOTICE_SENT,
+    EXPIRY_NOTICE_SUPERSEDED,
+    EXPIRY_NOTICE_EXPIRED_UNSENT,
+    EXPIRY_NOTICE_BASELINE,
+)
+EXPIRY_NOTICE_DEFAULT_TIMEZONE = "Asia/Yekaterinburg"
 
 STORAGE_STORED = "stored"
 STORAGE_ZSTD = "zstd"
@@ -184,13 +201,14 @@ def _decode_listing_cursor(cursor: str, sort: str) -> tuple[Any, str | None]:
 
 
 # Sort keys whose cursor values deserialize back into typed bind parameters.
-_CURSOR_DATETIME_SORTS = {"created", "updated"}
+_CURSOR_DATETIME_SORTS = {"created", "updated", "expires"}
 _CURSOR_NUMERIC_SORTS = {"size"}
 _LISTING_SORT_COLUMNS = {
     "name": func.lower(AppMyFile.original_file_name),
     "size": AppMyFile.original_size_bytes,
     "updated": AppMyFile.updated_at,
     "created": AppMyFile.created_at,
+    "expires": AppMyFile.expires_at,
 }
 
 # Server-side type filter mirrors the client's getFileTypeKey precedence
@@ -290,6 +308,28 @@ def _coerce_utc(value: datetime | None) -> datetime | None:
     if value.tzinfo is None:
         return value.replace(tzinfo=timezone.utc)
     return value.astimezone(timezone.utc)
+
+
+def _env_int(name: str, default: int, *, minimum: int, maximum: int) -> int:
+    try:
+        value = int(str(os.getenv(name, str(default)) or default))
+    except Exception:
+        value = default
+    return max(minimum, min(maximum, value))
+
+
+_EXPIRY_NOTICE_OWNER_LOCKS: dict[int, threading.RLock] = {}
+_EXPIRY_NOTICE_OWNER_LOCKS_GUARD = threading.Lock()
+
+
+def _expiry_notice_owner_lock(owner_user_id: int) -> threading.RLock:
+    owner = int(owner_user_id)
+    with _EXPIRY_NOTICE_OWNER_LOCKS_GUARD:
+        lock = _EXPIRY_NOTICE_OWNER_LOCKS.get(owner)
+        if lock is None:
+            lock = threading.RLock()
+            _EXPIRY_NOTICE_OWNER_LOCKS[owner] = lock
+        return lock
 
 
 def _normalize_text(value: Any) -> str:
@@ -583,6 +623,8 @@ class MyFilesService:
         self._legacy_share_migration_disabled = False
         self._last_stale_cleanup_at = float("-inf")
         self._last_tmp_cleanup_at = float("-inf")
+        self._last_expiry_notify_at = float("-inf")
+        self._last_expiry_ledger_cleanup_at = float("-inf")
 
     def _upload_lock(self, file_id: str) -> threading.RLock:
         digest = hashlib.sha256(_normalize_text(file_id).encode("utf-8")).digest()
@@ -658,6 +700,52 @@ class MyFilesService:
         row.share_created_at = None
 
     @staticmethod
+    def _renew_retention_on_restore_locked(row: AppMyFile, *, now: datetime) -> None:
+        """Renew an expiring personal file whose trash entry is being restored.
+
+        Restore is an explicit keep action.  If the file is already expired or
+        would expire within one hour, keeping the old deadline would either send
+        it straight back to cleanup or make the restored bell warning useless,
+        so the deadline is restarted as ``now + retention_days``.  Forever files
+        (``retention_days == 0``) already have a far-future sentinel deadline and
+        are never rewritten.  Files with more than one hour left keep their
+        original expiry instant and therefore their existing ledger version.
+        """
+        retention = int(row.retention_days)
+        if retention <= 0:
+            return
+        expires_at = _coerce_utc(row.expires_at)
+        if expires_at is not None and expires_at <= now + timedelta(hours=1):
+            row.expires_at = now + timedelta(days=retention)
+
+    @staticmethod
+    def _supersede_expiry_notices_locked(
+        session,
+        file_ids: list[str] | set[str] | tuple[str, ...],
+        *,
+        now: datetime,
+        terminal_status: str = EXPIRY_NOTICE_SUPERSEDED,
+        not_expires_at: datetime | None = None,
+    ) -> int:
+        """Cancel pending expiry notices in the same transaction as their file mutation."""
+        normalized_ids = sorted({_normalize_text(file_id) for file_id in file_ids if _normalize_text(file_id)})
+        if not normalized_ids:
+            return 0
+        conditions = [
+            AppMyFileExpiryNotice.file_id.in_(normalized_ids),
+            AppMyFileExpiryNotice.status == EXPIRY_NOTICE_PENDING,
+        ]
+        if not_expires_at is not None:
+            conditions.append(AppMyFileExpiryNotice.expires_at != not_expires_at)
+        result = session.execute(
+            update(AppMyFileExpiryNotice)
+            .where(*conditions)
+            .values(status=terminal_status, updated_at=now)
+            .execution_options(synchronize_session=False)
+        )
+        return max(0, int(result.rowcount or 0))
+
+    @staticmethod
     def _encrypt_share_token(token: str) -> str:
         try:
             return encrypt_my_files_share_token(token)
@@ -710,10 +798,11 @@ class MyFilesService:
 
     @staticmethod
     def validate_retention_days(value: Any) -> int:
-        try:
-            days = int(value)
-        except Exception as exc:
-            raise MyFilesValidationError("Retention days must be a number") from exc
+        # Retention is a required domain decision, not a coerced optional value:
+        # bools, numeric strings, None and floats are rejected at the service boundary too.
+        if isinstance(value, bool) or not isinstance(value, int):
+            raise MyFilesValidationError("Retention days must be an integer")
+        days = value
         if days not in ALLOWED_RETENTION_DAYS or days > MAX_RETENTION_DAYS:
             raise MyFilesValidationError("Retention days must be one of 0, 1, 3, 7, 10 or 30 (0 keeps files forever)")
         return days
@@ -788,7 +877,7 @@ class MyFilesService:
             "original_size_bytes": original_size,
             "stored_size_bytes": stored_size,
             "saved_size_bytes": max(0, original_size - stored_size) if stored_size else 0,
-            "retention_days": int(row.retention_days) if row.retention_days is not None else DEFAULT_RETENTION_DAYS,
+            "retention_days": int(row.retention_days),
             "folder_id": _normalize_text(getattr(row, "folder_id", "")) or None,
             "status": _normalize_text(row.status) or STATUS_QUEUED,
             "storage_mode": _normalize_text(row.storage_mode),
@@ -1822,6 +1911,8 @@ class MyFilesService:
                         AppMyFile.deleted_at.is_(None),
                         AppMyFile.original_file_name == safe_name,
                         AppMyFile.original_size_bytes == size,
+                        AppMyFile.retention_days == safe_days,
+                        AppMyFile.expires_at > now,
                         AppMyFile.updated_at > resume_cutoff,
                     )
                     if in_library:
@@ -2019,6 +2110,7 @@ class MyFilesService:
             "chunk_size_bytes": UPLOAD_CHUNK_SIZE_BYTES,
             "uploaded_bytes": uploaded_bytes,
             "file_size_bytes": expected_size,
+            "retention_days": int(row.retention_days),
             "ranges": ranges,
             "complete": uploaded_bytes == expected_size,
         }
@@ -2542,6 +2634,8 @@ class MyFilesService:
                 file_row.spool_path = ""
                 self._clear_share(file_row)
             if files:
+                # Trash is reversible: pending expiry notices stay pending and
+                # flush-time reverify defers them until restore or final purge.
                 session.execute(
                     delete(AppMyFileDownloadGrant).where(
                         AppMyFileDownloadGrant.file_id.in_([f.id for f in files])
@@ -2566,10 +2660,16 @@ class MyFilesService:
         folder_id: str,
         meta: MyFilesRequestMeta | None = None,
     ) -> int:
+        """Restore a trashed folder tree.
+
+        Restore is an explicit keep action: a time-boxed file whose deadline is
+        already past or less than one hour away is renewed to ``now + retention_days``.
+        Forever files and files with a longer remaining lifetime keep their expiry.
+        """
         database_url = self._database_url_or_raise()
         actor_id = _actor_id(actor)
         with app_session(database_url) as session:
-            row = session.get(AppMyFileFolder, _normalize_text(folder_id))
+            row = session.get(AppMyFileFolder, _normalize_text(folder_id), with_for_update=True)
             if (
                 row is None
                 or row.deleted_at is None
@@ -2588,16 +2688,29 @@ class MyFilesService:
                 ),
             ]
             now = _utc_now()
+            # The file rows are locking reads serialized against ``cleanup_expired``:
+            # a row the sweeper has already terminally deleted no longer matches the
+            # predicates once the lock is granted (and is re-checked below), so a
+            # restore can never resurrect a file whose blob is physically gone.
             files = session.scalars(
-                select(AppMyFile).where(
+                select(AppMyFile)
+                .where(
                     AppMyFile.owner_user_id == owner_user_id,
                     AppMyFile.folder_id.in_(folder_ids),
                     AppMyFile.deleted_at.is_not(None),
                     AppMyFile.status != STATUS_DELETED,
                 )
+                .order_by(AppMyFile.id.asc())
+                .with_for_update()
             ).all()
-            for file_row in files:
+            restored_files = [
+                file_row
+                for file_row in files
+                if file_row.deleted_at is not None and _normalize_text(file_row.status) != STATUS_DELETED
+            ]
+            for file_row in restored_files:
                 file_row.deleted_at = None
+                self._renew_retention_on_restore_locked(file_row, now=now)
                 file_row.updated_at = now
             for folder_row in session.scalars(
                 select(AppMyFileFolder).where(AppMyFileFolder.id.in_(folder_ids))
@@ -2605,7 +2718,7 @@ class MyFilesService:
                 folder_row.deleted_at = None
                 folder_row.updated_at = now
             self._write_audit(session, action="folder_restored", row=None, actor=actor, meta=meta)
-            return len(files)
+            return len(restored_files)
 
     def purge_folder(
         self,
@@ -2654,6 +2767,7 @@ class MyFilesService:
                 file_row.spool_path = ""
                 self._clear_share(file_row)
             if files:
+                self._supersede_expiry_notices_locked(session, [f.id for f in files], now=now)
                 session.execute(
                     delete(AppMyFileDownloadGrant).where(
                         AppMyFileDownloadGrant.file_id.in_([f.id for f in files])
@@ -2748,6 +2862,7 @@ class MyFilesService:
                 file_row.spool_path = ""
                 self._clear_share(file_row)
             if files:
+                self._supersede_expiry_notices_locked(session, [f.id for f in files], now=now)
                 session.execute(
                     delete(AppMyFileDownloadGrant).where(
                         AppMyFileDownloadGrant.file_id.in_([f.id for f in files])
@@ -2808,6 +2923,126 @@ class MyFilesService:
                 self._write_audit(session, action="file_updated", row=row, actor=actor, meta=meta)
             return self._response(row, session=session)
 
+    def extend_files_retention(
+        self,
+        *,
+        actor: Any,
+        file_ids: list[Any],
+        retention_days: Any,
+        meta: MyFilesRequestMeta | None = None,
+    ) -> dict[str, Any]:
+        """Change the retention of existing files. Each file is updated in its own
+        transaction so one failure does not block the rest of a bulk request.
+
+        The row lock (``with_for_update``) serializes against ``cleanup_expired``:
+        either the extension wins and the sweeper re-reads the future ``expires_at``,
+        or the file is already gone and the caller gets an error — never a silent
+        resurrection of a half-deleted row.
+        """
+        database_url = self._database_url_or_raise()
+        actor_id = _actor_id(actor)
+        # Validation is deliberately request-scoped: an invalid retention fails the
+        # whole call before any file is touched (matches upload validation semantics).
+        safe_days = self.validate_retention_days(retention_days)
+        results: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        ordered_ids: list[str] = []
+        for raw_id in file_ids or []:
+            file_id = _normalize_text(raw_id)
+            if not file_id or file_id in seen:
+                continue
+            seen.add(file_id)
+            ordered_ids.append(file_id)
+        updated = 0
+        for file_id in ordered_ids[:200]:
+            item = self._extend_one_file_retention(
+                database_url,
+                actor=actor,
+                actor_id=actor_id,
+                file_id=file_id,
+                safe_days=safe_days,
+                meta=meta,
+            )
+            if item.get("ok"):
+                updated += 1
+            results.append(item)
+        return {"results": results, "updated": updated}
+
+    def _extend_one_file_retention(
+        self,
+        database_url: str,
+        *,
+        actor: Any,
+        actor_id: int,
+        file_id: str,
+        safe_days: int,
+        meta: MyFilesRequestMeta | None,
+    ) -> dict[str, Any]:
+        # Reservation and expiry extension must serialize the shared quota check,
+        # not just mutations of the same file. Match reservation lock order:
+        # global advisory lock first, then row lock. Scope 0 still acquires the
+        # global lock that every owner reservation acquires.
+        with self._reservation_lock, app_session(database_url) as session:
+            self._lock_reservation_locked(session, 0)
+            row = session.get(AppMyFile, file_id, with_for_update=True)
+            if row is None or row.deleted_at is not None or not self.may_act_locked(
+                session, actor_id, row.owner_user_id, need="edit"
+            ):
+                return {"file_id": file_id, "ok": False, "error": "not_found"}
+            if int(row.owner_user_id) < 0:
+                return {"file_id": file_id, "ok": False, "error": "library_files_do_not_expire"}
+            if _normalize_text(row.status) == STATUS_DELETED:
+                return {"file_id": file_id, "ok": False, "error": "already_deleted"}
+            owner_user_id = int(row.owner_user_id)
+            now = _utc_now()
+            current_expiry = _coerce_utc(row.expires_at)
+            active_statuses = (STATUS_UPLOADING, STATUS_QUEUED, STATUS_SCANNING, STATUS_PROCESSING, STATUS_READY)
+            counts_now = (
+                _normalize_text(row.status) in active_statuses
+                and current_expiry is not None
+                and current_expiry > now
+            )
+            # An expired file does not occupy quota; extending it re-activates its bytes.
+            # Without this check a user could expire-then-extend to exceed the limit.
+            if not counts_now and _normalize_text(row.status) in active_statuses:
+                used = self._quota_used_locked(session, owner_user_id)
+                limit = self._user_quota_limit_locked(session, owner_user_id)
+                if used + int(row.original_size_bytes or 0) > limit:
+                    return {"file_id": file_id, "ok": False, "error": "quota_exceeded"}
+            old_retention = int(row.retention_days or 0)
+            old_expires_iso = current_expiry.isoformat() if current_expiry is not None else ""
+            new_expires = now + timedelta(days=FOREVER_EXPIRES_DAYS if safe_days == 0 else safe_days)
+            if (old_retention == 0 and safe_days != 0) or (
+                current_expiry is not None and new_expires < current_expiry
+            ):
+                return {"file_id": file_id, "ok": False, "error": "would_shorten"}
+            row.retention_days = safe_days
+            row.expires_at = new_expires
+            row.updated_at = now
+            self._supersede_expiry_notices_locked(
+                session,
+                [row.id],
+                now=now,
+                not_expires_at=new_expires,
+            )
+            self._write_audit(
+                session,
+                action="retention_extended",
+                row=row,
+                actor=actor,
+                meta=meta,
+                details=(
+                    f"retention_days {old_retention} -> {safe_days}; "
+                    f"expires_at {old_expires_iso} -> {new_expires.isoformat()}"
+                ),
+            )
+            return {
+                "file_id": file_id,
+                "ok": True,
+                "expires_at": new_expires.isoformat(),
+                "retention_days": safe_days,
+            }
+
     def move_file_to_library(
         self, *, actor: Any, file_id: str, library_id: str,
         folder_id: str | None = None, meta: MyFilesRequestMeta | None = None,
@@ -2855,6 +3090,7 @@ class MyFilesService:
             row.retention_days = FOREVER_RETENTION_DAYS
             row.expires_at = now + timedelta(days=FOREVER_EXPIRES_DAYS)
             row.updated_at = now
+            self._supersede_expiry_notices_locked(session, [row.id], now=now)
             self._write_audit(session, action="file_moved_to_library", row=row, actor=actor, meta=meta)
             return {**self._response(row, session=session, viewer_user_id=actor_id),
                     "library_id": library.id, "library_name": library.name}
@@ -2876,6 +3112,7 @@ class MyFilesService:
         type_filter: str = "",
         date_filter: str = "",
         tz_offset_minutes: int = 0,
+        expiring: bool = False,
     ) -> dict[str, Any]:
         normalized_view = _normalize_text(view).lower()
         include_set = {part.strip().lower() for part in str(include or "").split(",") if part.strip()}
@@ -2906,6 +3143,7 @@ class MyFilesService:
                 _normalize_text(date_filter).lower(),
                 date_cutoff_ctx.isoformat() if date_cutoff_ctx else "",
                 str(int(tz_offset_minutes or 0)),
+                "exp1" if expiring else "",
             )
         )
         if normalized_view != "library" and not _normalize_text(library_id):
@@ -2933,7 +3171,7 @@ class MyFilesService:
                 user_id=user_id, folder_id=folder_id, view=view, query=query,
                 limit=limit, cursor=cursor, sort=sort, order=order,
                 type_filter=type_filter, date_filter=date_filter,
-                tz_offset_minutes=tz_offset_minutes,
+                tz_offset_minutes=tz_offset_minutes, expiring_filter=expiring,
             )
             if normalized_view != "shared" and (normalized_view == "recent" or _normalize_text(query)):
                 self._merge_library_results(result, user_id=user_id, view=normalized_view, query=query)
@@ -2971,7 +3209,7 @@ class MyFilesService:
             user_id=owner, folder_id=folder_id, view="", query=query, viewer_user_id=user_id,
             limit=limit, cursor=cursor, sort=sort, order=order,
             type_filter=type_filter, date_filter=date_filter,
-            tz_offset_minutes=tz_offset_minutes,
+            tz_offset_minutes=tz_offset_minutes, expiring_filter=expiring,
         )
         for entry in [*result.get("items", []), *result.get("folders", []), *result.get("breadcrumbs", [])]:
             entry["my_role"] = role
@@ -3131,6 +3369,7 @@ class MyFilesService:
         type_filter: str = "",
         date_filter: str = "",
         tz_offset_minutes: int = 0,
+        expiring_filter: bool = False,
     ) -> dict[str, Any]:
         database_url = self._database_url_or_raise()
         now = _utc_now()
@@ -3205,6 +3444,16 @@ class MyFilesService:
                     AppMyFile.deleted_at.is_(None),
                     AppMyFile.expires_at > now,
                 )
+                if expiring_filter:
+                    # Same "expiring soon" predicate as the folder listing: finite
+                    # retention whose deadline is within 72h or already passed.
+                    # It must filter the query itself — recent caps at 50 rows, so
+                    # a client-side postfilter would blank the view whenever fresh
+                    # non-expiring rows push an expiring file past the limit.
+                    file_query = file_query.where(
+                        AppMyFile.retention_days > 0,
+                        AppMyFile.expires_at <= _utc_now() + timedelta(hours=72),
+                    )
                 if normalized_view == "favorites":
                     file_query = file_query.where(AppMyFile.is_favorite.is_(True)).order_by(AppMyFile.updated_at.desc())
                     flat_folders = session.scalars(
@@ -3271,6 +3520,11 @@ class MyFilesService:
             date_cutoff = _date_filter_cutoff(_normalize_text(date_filter).lower(), tz_offset_minutes)
             if date_cutoff is not None:
                 file_predicates.append(AppMyFile.updated_at >= date_cutoff)
+            if expiring_filter:
+                # "Expiring soon": finite retention whose deadline is within 72h or
+                # already passed (the sweeper may not have claimed the row yet).
+                file_predicates.append(AppMyFile.retention_days > 0)
+                file_predicates.append(AppMyFile.expires_at <= _utc_now() + timedelta(hours=72))
             file_select = select(AppMyFile).where(*file_predicates)
             sort_key = _normalize_text(sort).lower()
             if sort_key == "owner":
@@ -3315,6 +3569,8 @@ class MyFilesService:
                     tail_value = int(tail.original_size_bytes or 0)
                 elif cursor_sort == "updated":
                     tail_value = tail.updated_at
+                elif cursor_sort == "expires":
+                    tail_value = tail.expires_at
                 else:
                     tail_value = tail.created_at
                 next_cursor = _encode_listing_cursor(cursor_sort, tail_value, tail.id)
@@ -4119,6 +4375,11 @@ class MyFilesService:
         self.cleanup_expired(limit=100)
         self.cleanup_stale_uploads(limit=100)
         self.cleanup_orphan_tmp_files()
+        self.notify_expiring_files()
+        # Terminal ledger rows are audit-like data, but they are only useful for
+        # debugging/reconciliation. Keep them bounded without coupling cleanup
+        # to user-facing notification sends.
+        self.cleanup_expiry_notice_ledger()
         if not self._legacy_share_migration_disabled:
             try:
                 self.migrate_legacy_share_tokens(limit=100)
@@ -4126,6 +4387,452 @@ class MyFilesService:
                 self._legacy_share_migration_disabled = True
                 logger.error("Legacy my-files share-token migration disabled: %s", exc)
         self.recover_stale_processing()
+
+    @staticmethod
+    def _expiry_notice_timezone(owner_user_id: int):
+        timezone_name = EXPIRY_NOTICE_DEFAULT_TIMEZONE
+        try:
+            preferences = notification_preferences_service.get_preferences(user_id=int(owner_user_id))
+            timezone_name = _normalize_text((preferences.get("quiet_hours") or {}).get("timezone")) or timezone_name
+        except Exception:
+            pass
+        try:
+            return ZoneInfo(timezone_name)
+        except Exception:
+            return ZoneInfo(EXPIRY_NOTICE_DEFAULT_TIMEZONE)
+
+    @staticmethod
+    def _build_expiry_notification_text(live: list[tuple[AppMyFileExpiryNotice, AppMyFile]], tz: Any) -> tuple[str, str]:
+        ordered = sorted(
+            live,
+            key=lambda item: (_coerce_utc(item[1].expires_at) or datetime.max.replace(tzinfo=timezone.utc), item[0].file_id),
+        )
+        nearest_file = ordered[0][1]
+        nearest_expiry = _coerce_utc(nearest_file.expires_at)
+        expiry_text = nearest_expiry.astimezone(tz).strftime("%d.%m.%Y %H:%M") if nearest_expiry is not None else ""
+        names = [_normalize_text(item.original_file_name) or "file" for _notice, item in ordered[:3]]
+        if len(ordered) == 1:
+            return (
+                f"Файл «{names[0]}» скоро будет удалён",
+                f"Срок хранения истекает {expiry_text}. "
+                "Продлите срок в «Моих файлах», если файл ещё нужен.",
+            )
+        listed = ", ".join(f"«{name}»" for name in names)
+        extra = f" и ещё {len(ordered) - len(names)}" if len(ordered) > len(names) else ""
+        return (
+            f"{len(ordered)} файла(ов) скоро будут удалены",
+            f"{listed}{extra}. Ближайшее удаление — {expiry_text}. "
+            "Откройте «Мои файлы» → «Скоро будут удалены», чтобы продлить срок.",
+        )
+
+    def scan_and_claim_expiry_notices(self, *, now: Any = None) -> dict[str, int]:
+        """Claim newly visible expiry versions in the durable ledger.
+
+        The anti-join is only a write-noise optimization: correctness comes from
+        ``ON CONFLICT DO NOTHING`` on ``(file_id, expires_at)`` even when several
+        workers scan the same files concurrently.
+        """
+        totals = {"scanned": 0, "claimed": 0, "errors": 0}
+        if not self.configured:
+            return totals
+        moment = _coerce_utc(now) or _utc_now()
+        sweep_batch = _env_int("MY_FILES_EXPIRY_SWEEP_BATCH", 300, minimum=1, maximum=5000)
+        short_window = moment + timedelta(hours=2)
+        long_window = moment + timedelta(hours=24)
+        try:
+            database_url = self._database_url_or_raise()
+            with app_session(database_url) as session:
+                candidates = session.execute(
+                    select(AppMyFile.id, AppMyFile.expires_at, AppMyFile.owner_user_id)
+                    .select_from(AppMyFile)
+                    .outerjoin(
+                        AppMyFileExpiryNotice,
+                        (AppMyFileExpiryNotice.file_id == AppMyFile.id)
+                        & (AppMyFileExpiryNotice.expires_at == AppMyFile.expires_at),
+                    )
+                    .where(
+                        AppMyFile.owner_user_id > 0,
+                        AppMyFile.retention_days > 0,
+                        AppMyFile.deleted_at.is_(None),
+                        AppMyFile.status == STATUS_READY,
+                        AppMyFile.expires_at > moment,
+                        # Redundant upper bound on purpose: it is logically implied by the
+                        # disjunction below, but the planner cannot derive it from the OR
+                        # and otherwise scans every future file (measured 7.5x on 50k rows).
+                        AppMyFile.expires_at <= long_window,
+                        or_(
+                            (AppMyFile.retention_days == 1) & (AppMyFile.expires_at <= short_window),
+                            (AppMyFile.retention_days != 1) & (AppMyFile.expires_at <= long_window),
+                        ),
+                        AppMyFileExpiryNotice.file_id.is_(None),
+                    )
+                    .order_by(AppMyFile.expires_at.asc(), AppMyFile.id.asc())
+                    .limit(sweep_batch * 3)
+                ).all()
+                totals["scanned"] = len(candidates)
+                if not candidates:
+                    return totals
+                values = [
+                    {
+                        "file_id": _normalize_text(file_id),
+                        "expires_at": _coerce_utc(expires_at),
+                        "owner_user_id": int(owner_user_id),
+                        "status": EXPIRY_NOTICE_PENDING,
+                        "notify_after": moment,
+                        "claimed_at": moment,
+                        "created_at": moment,
+                        "updated_at": moment,
+                    }
+                    for file_id, expires_at, owner_user_id in candidates
+                    if _normalize_text(file_id) and _coerce_utc(expires_at) is not None and int(owner_user_id or 0) > 0
+                ]
+                if not values:
+                    return totals
+                insert_factory = pg_insert if session.get_bind().dialect.name == "postgresql" else sqlite_insert
+                claimed = 0
+                # Chunk multi-row INSERTs inside the same transaction: even an
+                # increased sweep env must stay below driver parameter limits.
+                insert_chunk_size = min(sweep_batch, 500)
+                for offset in range(0, len(values), insert_chunk_size):
+                    result = session.execute(
+                        insert_factory(AppMyFileExpiryNotice.__table__)
+                        .values(values[offset:offset + insert_chunk_size])
+                        .on_conflict_do_nothing()
+                    )
+                    claimed += max(0, int(result.rowcount or 0))
+                totals["claimed"] = claimed
+        except Exception as exc:
+            totals["errors"] += 1
+            logger.warning("my-files expiry ledger scan failed: %s", exc, exc_info=True)
+        return totals
+
+    def _flush_owner_expiry_notices(
+        self,
+        database_url: str,
+        *,
+        owner_user_id: int,
+        now: datetime,
+        owner_min_interval: timedelta,
+        force_send_within: timedelta,
+    ) -> dict[str, int]:
+        result = {"files": 0, "notified": 0, "deferred": 0, "superseded": 0, "expired_unsent": 0}
+        owner = int(owner_user_id)
+        # PostgreSQL gets a cross-process advisory xact lock below. The Python
+        # mutex is the sqlite/dev fallback inside this process; sqlite then takes
+        # a write lock with a candidate UPDATE, which serializes other processes.
+        with _expiry_notice_owner_lock(owner):
+            with app_session(database_url) as session:
+                dialect_name = session.get_bind().dialect.name
+                is_postgres = dialect_name == "postgresql"
+                if is_postgres:
+                    # pg_advisory_xact_lock takes bigint. hashtextextended keeps the
+                    # owner namespace in 64 bits, unlike the 32-bit hashtext bucket.
+                    session.execute(
+                        text("SELECT pg_advisory_xact_lock(hashtextextended(:lock_scope, 0)::bigint)"),
+                        {"lock_scope": f"myfile-expiry-owner:{owner}"},
+                    )
+                else:
+                    session.execute(
+                        update(AppMyFileExpiryNotice)
+                        .where(
+                            AppMyFileExpiryNotice.owner_user_id == owner,
+                            AppMyFileExpiryNotice.status == EXPIRY_NOTICE_PENDING,
+                            AppMyFileExpiryNotice.notify_after <= now,
+                        )
+                        .values(updated_at=now)
+                        .execution_options(synchronize_session=False)
+                    )
+                # Bound the per-owner batch so one owner with many due rows cannot
+                # turn the flush into one long lock-holding transaction. The order is
+                # deterministic and nearest-expiry-first, so rows beyond the limit stay
+                # pending for the next passes and the force-send checkpoint of the
+                # processed rows is never later than that of the postponed ones.
+                owner_batch = _env_int("MY_FILES_EXPIRY_OWNER_BATCH", 200, minimum=1, maximum=1000)
+                query = (
+                    select(AppMyFileExpiryNotice)
+                    .where(
+                        AppMyFileExpiryNotice.owner_user_id == owner,
+                        AppMyFileExpiryNotice.status == EXPIRY_NOTICE_PENDING,
+                        AppMyFileExpiryNotice.notify_after <= now,
+                    )
+                    .order_by(AppMyFileExpiryNotice.expires_at.asc(), AppMyFileExpiryNotice.file_id.asc())
+                    .limit(owner_batch)
+                )
+                if is_postgres:
+                    query = query.with_for_update(skip_locked=True)
+                notices = session.scalars(query).all()
+                if not notices:
+                    return result
+
+                files = {
+                    row.id: row
+                    for row in session.scalars(
+                        select(AppMyFile).where(AppMyFile.id.in_([notice.file_id for notice in notices]))
+                    ).all()
+                }
+                live: list[tuple[AppMyFileExpiryNotice, AppMyFile]] = []
+                transient_defer = timedelta(
+                    seconds=_env_int("MY_FILES_EXPIRY_TRANSIENT_DEFER_SEC", 1800, minimum=60, maximum=24 * 3600)
+                )
+                for notice in notices:
+                    file_row = files.get(notice.file_id)
+                    notice_expiry = _coerce_utc(notice.expires_at)
+                    file_expiry = _coerce_utc(file_row.expires_at) if file_row is not None else None
+                    terminal_status = ""
+                    if (
+                        file_row is None
+                        or int(file_row.owner_user_id or 0) != owner
+                        or owner <= 0
+                        or int(file_row.retention_days or 0) <= 0
+                        or notice_expiry is None
+                        or file_expiry is None
+                        or file_expiry != notice_expiry
+                    ):
+                        # Identity/version mismatches are irreversible and kill this ledger row.
+                        terminal_status = EXPIRY_NOTICE_SUPERSEDED
+                    elif file_expiry <= now:
+                        # A terminal miss is recorded before the reversible-state check:
+                        # trash/scanning must never turn an already missed warning into a late send.
+                        terminal_status = EXPIRY_NOTICE_EXPIRED_UNSENT
+                    elif file_row.deleted_at is not None or _normalize_text(file_row.status) != STATUS_READY:
+                        # Trash and transient scanning are reversible. Keep the row pending,
+                        # but take it out of the live group and retry after the configured delay.
+                        # The defer is clamped to the force-send checkpoint: a file that becomes
+                        # ready again inside its critical window must still be warned about, so
+                        # past the checkpoint the row simply stays due and is re-verified on every
+                        # flush pass (cadence-bound, not a busy-loop) until it leaves the transient
+                        # state or expires unsent. ``notify_after`` therefore never passes expiry.
+                        force_checkpoint = file_expiry - force_send_within
+                        notify_at = min(now + transient_defer, force_checkpoint)
+                        notice.notify_after = max(notify_at, now)
+                        notice.updated_at = now
+                        result["deferred"] += 1
+                        continue
+                    if terminal_status:
+                        notice.status = terminal_status
+                        notice.updated_at = now
+                        result[terminal_status] = result.get(terminal_status, 0) + 1
+                    else:
+                        live.append((notice, file_row))
+                if not live:
+                    return result
+
+                last_sent = _coerce_utc(
+                    session.scalar(
+                        select(func.max(AppMyFileExpiryNotice.sent_at)).where(
+                            AppMyFileExpiryNotice.owner_user_id == owner,
+                            AppMyFileExpiryNotice.status == EXPIRY_NOTICE_SENT,
+                        )
+                    )
+                )
+                nearest_expiry = min(
+                    _coerce_utc(file_row.expires_at)
+                    for _notice, file_row in live
+                    if _coerce_utc(file_row.expires_at) is not None
+                )
+                force_send = nearest_expiry - now <= force_send_within
+                defer_until: datetime | None = None
+                if not force_send:
+                    if last_sent is not None and now - last_sent < owner_min_interval:
+                        defer_until = last_sent + owner_min_interval
+                    # Preference failures are operational errors and must not fall back
+                    # to immediate delivery: surfacing the exception retries the owner later.
+                    quiet_end = (
+                        notification_preferences_service.quiet_hours_end(
+                            user_id=owner,
+                            channel="my_files",
+                            now=now,
+                        )
+                        if notification_preferences_service.is_quiet_hours_active(
+                            user_id=owner,
+                            channel="my_files",
+                            now_utc=now,
+                        )
+                        else None
+                    )
+                    if quiet_end is not None and (defer_until is None or quiet_end > defer_until):
+                        defer_until = quiet_end
+
+                if defer_until is not None:
+                    # Never defer past the force-send checkpoint: otherwise a
+                    # one-day file entering its two-hour window just after a
+                    # notification (or during quiet hours) could expire unsent.
+                    force_checkpoint = nearest_expiry - force_send_within
+                    notify_at = min(defer_until, force_checkpoint)
+                    for notice, _file_row in live:
+                        notice.notify_after = notify_at
+                        notice.updated_at = now
+                    result["deferred"] += len(live)
+                    return result
+
+                title, body = self._build_expiry_notification_text(live, self._expiry_notice_timezone(owner))
+                from backend.services.hub_service import hub_service
+
+                notification_id = hub_service.create_user_notification_tx(
+                    session=session,
+                    recipient_user_id=owner,
+                    event_type="my_files.expiring",
+                    title=title,
+                    body=body,
+                    entity_type="my_file_expiry",
+                    entity_id="expiring",
+                    # Inside the critical window the push bypasses quiet hours
+                    # end-to-end: losing the file forever is worse than a night-time
+                    # notification, and the bell alone is easy to miss.
+                    bypass_quiet_hours=force_send,
+                )
+                if not notification_id:
+                    raise RuntimeError("transactional hub notification was not created")
+                for notice, _file_row in live:
+                    notice.status = EXPIRY_NOTICE_SENT
+                    notice.notification_id = notification_id
+                    notice.sent_at = now
+                    notice.updated_at = now
+                result["files"] = len(live)
+                result["notified"] = 1
+        return result
+
+    def flush_pending_expiry_notices(self, *, now: Any = None) -> dict[str, int]:
+        """Send due owner-grouped expiry notifications from the durable ledger."""
+        totals = {
+            "owners": 0,
+            "files": 0,
+            "notified": 0,
+            "deferred": 0,
+            "superseded": 0,
+            "expired_unsent": 0,
+            "errors": 0,
+        }
+        if not self.configured:
+            return totals
+        moment = _coerce_utc(now) or _utc_now()
+        owners_cap = _env_int("MY_FILES_EXPIRY_FLUSH_OWNERS_CAP", 50, minimum=1, maximum=500)
+        owner_min_interval = timedelta(
+            seconds=_env_int("MY_FILES_EXPIRY_OWNER_MIN_INTERVAL_SEC", 3 * 60 * 60, minimum=0, maximum=7 * 24 * 3600)
+        )
+        force_send_within = timedelta(
+            seconds=_env_int("MY_FILES_EXPIRY_FORCE_SEND_WITHIN_SEC", 45 * 60, minimum=0, maximum=24 * 3600)
+        )
+        try:
+            database_url = self._database_url_or_raise()
+            with app_session(database_url) as session:
+                owners = [
+                    int(owner)
+                    for owner in session.scalars(
+                        select(AppMyFileExpiryNotice.owner_user_id)
+                        .where(
+                            AppMyFileExpiryNotice.status == EXPIRY_NOTICE_PENDING,
+                            AppMyFileExpiryNotice.notify_after <= moment,
+                        )
+                        .group_by(AppMyFileExpiryNotice.owner_user_id)
+                        .order_by(func.min(AppMyFileExpiryNotice.expires_at).asc(), AppMyFileExpiryNotice.owner_user_id.asc())
+                        .limit(owners_cap)
+                    ).all()
+                    if int(owner or 0) > 0
+                ]
+        except Exception as exc:
+            totals["errors"] += 1
+            logger.warning("my-files expiry owner scan failed: %s", exc, exc_info=True)
+            return totals
+        totals["owners"] = len(owners)
+        if not owners:
+            return totals
+
+        # Bell delivery is intentionally unconditional. The my_files channel
+        # preference gates only push delivery inside hub_service; expiry risk is
+        # significant enough that opting out must not erase the durable warning.
+        for owner in owners:
+            try:
+                owner_result = self._flush_owner_expiry_notices(
+                    database_url,
+                    owner_user_id=owner,
+                    now=moment,
+                    owner_min_interval=owner_min_interval,
+                    force_send_within=force_send_within,
+                )
+                for key in ("files", "notified", "deferred", "superseded", "expired_unsent"):
+                    totals[key] += int(owner_result.get(key, 0))
+            except Exception as exc:
+                totals["errors"] += 1
+                logger.warning("my-files expiry notification failed owner=%s: %s", owner, exc, exc_info=True)
+        return totals
+
+    def notify_expiring_files(self, *, now: Any = None) -> dict[str, int]:
+        """Scan expiry versions and flush due notifications with ledger idempotency."""
+        totals = {
+            "scanned": 0,
+            "claimed": 0,
+            "owners": 0,
+            "files": 0,
+            "notified": 0,
+            "deferred": 0,
+            "superseded": 0,
+            "expired_unsent": 0,
+            "errors": 0,
+        }
+        if not self.configured:
+            return totals
+        now_monotonic = time.monotonic()
+        if now is None and now_monotonic - self._last_expiry_notify_at < 600:
+            return totals
+        self._last_expiry_notify_at = now_monotonic
+        for part in (
+            self.scan_and_claim_expiry_notices(now=now),
+            self.flush_pending_expiry_notices(now=now),
+        ):
+            for key, value in part.items():
+                totals[key] = totals.get(key, 0) + int(value or 0)
+        return totals
+
+    def cleanup_expiry_notice_ledger(
+        self,
+        *,
+        now: Any = None,
+        batch_size: int = 200,
+        max_batches: int = 5,
+    ) -> int:
+        """Delete terminal ledger rows older than 90 days in bounded batches."""
+        if not self.configured:
+            return 0
+        now_monotonic = time.monotonic()
+        if now is None and now_monotonic - self._last_expiry_ledger_cleanup_at < 3600:
+            # The worker loop invokes maintenance every few seconds; a once-per-hour
+            # bounded cleanup is enough for rows whose retention horizon is 90 days.
+            return 0
+        self._last_expiry_ledger_cleanup_at = now_monotonic
+        moment = _coerce_utc(now) or _utc_now()
+        cutoff = moment - timedelta(days=90)
+        batch_size = max(1, min(500, int(batch_size or 200)))
+        max_batches = max(1, min(50, int(max_batches or 5)))
+        deleted_total = 0
+        try:
+            database_url = self._database_url_or_raise()
+            for _batch_index in range(max_batches):
+                with app_session(database_url) as session:
+                    rows = session.execute(
+                        select(AppMyFileExpiryNotice.file_id, AppMyFileExpiryNotice.expires_at)
+                        .where(
+                            AppMyFileExpiryNotice.status.in_(EXPIRY_NOTICE_TERMINAL_STATUSES),
+                            AppMyFileExpiryNotice.created_at < cutoff,
+                        )
+                        .order_by(AppMyFileExpiryNotice.created_at.asc(), AppMyFileExpiryNotice.file_id.asc())
+                        .limit(batch_size)
+                    ).all()
+                    if not rows:
+                        break
+                    keys = [(_normalize_text(file_id), expires_at) for file_id, expires_at in rows]
+                    result = session.execute(
+                        delete(AppMyFileExpiryNotice).where(
+                            tuple_(AppMyFileExpiryNotice.file_id, AppMyFileExpiryNotice.expires_at).in_(keys)
+                        )
+                    )
+                    deleted = max(0, int(result.rowcount or 0))
+                    deleted_total += deleted
+                if len(rows) < batch_size or deleted == 0:
+                    break
+        except Exception as exc:
+            logger.warning("my-files expiry ledger cleanup failed: %s", exc, exc_info=True)
+        return deleted_total
 
     def cleanup_orphan_tmp_files(self) -> dict[str, int]:
         """Drop stale ``*.tmp`` / ``*.tmp-*`` artifacts left by crashed writers."""
@@ -4809,6 +5516,8 @@ class MyFilesService:
             # Удаление отправляет файл в корзину: блоб и статус сохраняются
             # до окончательной очистки по expires_at (cleanup_expired).
             self._clear_share(row)
+            # Trash is reversible. Do not kill the pending notice version here;
+            # flush reverify defers it and a restore can therefore re-arm the warning.
             session.execute(delete(AppMyFileDownloadGrant).where(AppMyFileDownloadGrant.file_id == row.id))
             row.deleted_at = now
             row.updated_at = now
@@ -4825,9 +5534,21 @@ class MyFilesService:
         actor: Any = None,
         meta: MyFilesRequestMeta | None = None,
     ) -> None:
+        """Restore a trashed file.
+
+        A file expiring now or within one hour is renewed to ``now + retention_days``
+        because restore explicitly signals intent to keep it. Forever files and
+        files with more than one hour left keep their original expiry instant.
+
+        The row lock (``with_for_update``) serializes against ``cleanup_expired``
+        the same way the retention extension does: either the restore wins and the
+        sweeper skips/re-reads the row, or the sweeper has already terminally
+        deleted it and the post-lock ``status`` check fails the restore instead of
+        resurrecting a file whose blob is physically gone.
+        """
         database_url = self._database_url_or_raise()
         with app_session(database_url) as session:
-            row = session.get(AppMyFile, _normalize_text(file_id))
+            row = session.get(AppMyFile, _normalize_text(file_id), with_for_update=True)
             if (
                 row is None
                 or row.deleted_at is None
@@ -4839,8 +5560,10 @@ class MyFilesService:
                 parent = session.get(AppMyFileFolder, row.folder_id)
                 if parent is None or parent.deleted_at is not None:
                     row.folder_id = None
+            now = _utc_now()
             row.deleted_at = None
-            row.updated_at = _utc_now()
+            self._renew_retention_on_restore_locked(row, now=now)
+            row.updated_at = now
             self._write_audit(session, action="restored", row=row, actor=actor, meta=meta)
 
     def purge_file(
@@ -4870,6 +5593,7 @@ class MyFilesService:
             self._release_file_collab_locked(session, row.id, blob_paths)
             row.status = STATUS_DELETED
             self._clear_share(row)
+            self._supersede_expiry_notices_locked(session, [row.id], now=now)
             session.execute(delete(AppMyFileDownloadGrant).where(AppMyFileDownloadGrant.file_id == row.id))
             row.updated_at = now
             row.spool_path = ""
@@ -5933,6 +6657,12 @@ class MyFilesService:
                             spool_paths.append(Path(_normalize_text(row.spool_path)))
                         row.status = STATUS_DELETED
                         self._clear_share(row)
+                        self._supersede_expiry_notices_locked(
+                            session,
+                            [row.id],
+                            now=_utc_now(),
+                            terminal_status=EXPIRY_NOTICE_EXPIRED_UNSENT,
+                        )
                         row.deleted_at = _utc_now()
                         row.updated_at = _utc_now()
                         row.spool_path = ""

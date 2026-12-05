@@ -1,6 +1,6 @@
 using Xunit;
 using System.Text;
-using Hub.AgentTools.Documents;
+using Hub.Shared.DocumentValidation;
 using UglyToad.PdfPig.Tokens;
 
 namespace Hub.AgentTools.Tests.Documents;

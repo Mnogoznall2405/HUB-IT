@@ -3,7 +3,7 @@ import { Alert, Box, Button, LinearProgress } from '@mui/material';
 import ArrowBackRoundedIcon from '@mui/icons-material/ArrowBackRounded';
 import AuthContext from '../../contexts/AuthContext';
 import { myFilesOfficeAPI } from '../../api/myFilesOffice';
-import { loadDocsApi, rememberOfficePublicPath } from './useMyFilesEditorSession';
+import { loadDocsApi, rememberOfficePublicPath, resetOfficeZoomPreferences } from './useMyFilesEditorSession';
 
 const messageOf = error => typeof error?.response?.data?.detail === 'string' ? error.response.data.detail : 'История временно недоступна. Повторите загрузку.';
 
@@ -86,6 +86,7 @@ export default function MyFilesOfficeHistoryView({ fileId, fileName, onClose, ac
         const target = document.createElement('div');
         target.id = `office-history-${fileId}`;
         hostRef.current.replaceChildren(target);
+        resetOfficeZoomPreferences();
         editor = new window.DocsAPI.DocEditor(target.id, { ...config, width: '100%', height: '100%', events: {
           onDocumentReady: () => {
             if (disposed) return;
