@@ -1209,10 +1209,13 @@ def _get_changes_index(now_ts: int, content_version: Optional[tuple]) -> Dict[st
             and time.monotonic() - cached[0] <= COMPUTERS_RECORDS_CACHE_TTL_SEC
         ):
             return cached[2]
-    changes = _prune_old_changes(
-        _load_changes(since_ts=now_ts - HISTORY_RETENTION_DAYS * 24 * 60 * 60),
-        now_ts,
-    )
+    since_ts = now_ts - HISTORY_RETENTION_DAYS * 24 * 60 * 60
+    app_store = _get_inventory_app_store()
+    if app_store is not None:
+        raw_changes = app_store.list_change_event_index_rows(since_ts=since_ts)
+    else:
+        raw_changes = _load_changes(since_ts=since_ts)
+    changes = _prune_old_changes(raw_changes, now_ts)
     index = _build_changes_index(changes, now_ts)
     if cacheable:
         with _derived_cache_lock:
@@ -2963,22 +2966,23 @@ def receive_inventory(
 def get_inventory_changes(
     limit: int = Query(50, ge=1, le=200),
     current_user: User = Depends(require_permission(PERM_COMPUTERS_READ)),
+    db_id_selected: Optional[str] = Depends(get_current_database_id),
 ):
     global _changes_last_request
     _changes_last_request = time.monotonic()
     scope = it_object_branch_scope.computer_scope(current_user)
-    if scope is None:
+    if scope is None and _can_read_all_databases(current_user):
         response = _get_changes_summary()
     else:
         visible_records = _software_visibility_records(
             current_user=current_user,
-            db_id_selected=it_object_branch_scope._objects_db_id(),
+            db_id_selected=db_id_selected,
             scope="selected",
         )
         if visible_records is None:
             visible = _collect_scoped_computer_records(
                 current_user=current_user,
-                db_id_selected=it_object_branch_scope._objects_db_id(),
+                db_id_selected=db_id_selected,
                 scope="selected",
                 branch=None,
                 status_filter=None,
@@ -4452,15 +4456,30 @@ def lookup_computers_by_inv_nos(
     if not requested:
         return {"items": {}}
 
+    accessible_db_list = [_normalize_text(item) for item in _get_accessible_db_ids(current_user) if _normalize_text(item)]
+    accessible_db_ids = set(accessible_db_list)
+    explicit_db_id = _normalize_text(db_id)
+    configured_default_db_id = _normalize_text(config.database.database)
+    if explicit_db_id:
+        requested_db_id = explicit_db_id
+    elif configured_default_db_id in accessible_db_ids:
+        requested_db_id = configured_default_db_id
+    elif accessible_db_list:
+        requested_db_id = accessible_db_list[0]
+    else:
+        requested_db_id = configured_default_db_id
+    if requested_db_id and requested_db_id not in accessible_db_ids:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Database is not available for current user")
+
     try:
         from backend.database import queries
 
-        rows = queries.get_equipment_items_by_inv_nos(requested, _normalize_text(db_id) or None)
+        rows = queries.get_equipment_items_by_inv_nos(requested, requested_db_id or None)
     except Exception as exc:
         logger.debug("Inventory inv-lookup equipment query skipped: %s", exc)
         rows = []
     # An IT owner maps only equipment of his branches to live computers.
-    lookup_scope = it_object_branch_scope.branch_scope(current_user, _normalize_text(db_id) or None)
+    lookup_scope = it_object_branch_scope.branch_scope(current_user, requested_db_id or None)
     rows = it_object_branch_scope.filter_rows(rows, lookup_scope)
 
     mac_to_inv: Dict[str, str] = {}

@@ -235,7 +235,11 @@ def test_worker_moves_repeated_failures_to_dead_letter(temp_dir, monkeypatch):
     worker._handle_item(first_item)
     stats_after_retry = store.queue_stats()
 
-    worker._handle_item({"id": queue_id, "payload": payload, "attempt_count": 1})
+    time.sleep(1.1)
+    second_item = store.claim_next_batch(limit=1, owner_id=worker.owner_id)[0]
+    assert second_item["id"] == queue_id
+    assert second_item["attempt_count"] == 1
+    worker._handle_item(second_item)
     stats_after_dead = store.queue_stats()
 
     assert stats_after_retry["queue_depth"] == 1
@@ -659,6 +663,13 @@ def test_opening_a_second_store_does_not_requeue_rows_a_worker_is_processing(tem
 
     # Completion is fenced by owner: another worker/process cannot mark the row done.
     assert worker_store.mark_done(claimed[0]["id"], claim_owner="other-worker") is False
+    assert worker_store.mark_dead(
+        claimed[0]["id"],
+        error_text="stale owner",
+        processed_at=None,
+        attempt_count=1,
+        claim_owner="other-worker",
+    ) is False
     assert worker_store.claim_next_batch(limit=10) == []
 
     # After a real crash the row becomes recoverable only when its lease expires.

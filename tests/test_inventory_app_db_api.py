@@ -121,6 +121,52 @@ def test_inventory_changes_summary_scoped_filter_uses_exact_hostname_host_keys(t
     assert {row["event_id"] for row in result["latest_events"]} == {"visible-mac", "visible-host"}
 
 
+def test_inventory_changes_endpoint_applies_database_visibility_without_read_all(temp_dir, monkeypatch):
+    database_url = _sqlite_url(temp_dir)
+    monkeypatch.setattr(inventory, "is_app_database_configured", lambda: True)
+    monkeypatch.setattr(inventory, "get_app_database_url", lambda: database_url)
+    store = inventory.AppInventoryStore(database_url=database_url)
+    now_ts = 1_800_000_000
+    for event_id, mac in (
+        ("visible", "AA-BB-CC-DD-EE-01"),
+        ("foreign", "AA-BB-CC-DD-EE-02"),
+    ):
+        store.append_change_event({
+            "event_id": event_id,
+            "detected_at": now_ts,
+            "mac_address": mac,
+            "hostname": event_id.upper(),
+            "change_types": ["monitors"],
+            "diff": {},
+            "before_signature": {},
+            "after_signature": {},
+            "report_type": "full_snapshot",
+        })
+    monkeypatch.setattr(inventory, "_get_inventory_app_store", lambda: store)
+    monkeypatch.setattr(inventory.it_object_branch_scope, "computer_scope", lambda current_user: None)
+    monkeypatch.setattr(inventory, "_can_read_all_databases", lambda current_user: False)
+    monkeypatch.setattr(
+        inventory,
+        "_software_visibility_records",
+        lambda **kwargs: {"AABBCCDDEE01": {"mac_address": "AABBCCDDEE01"}},
+    )
+    limited_user = inventory.User(
+        id=2,
+        username="limited",
+        role="viewer",
+        permissions=["computers.read"],
+    )
+
+    result = inventory.get_inventory_changes(
+        limit=10,
+        current_user=limited_user,
+        db_id_selected="DB1",
+    )
+
+    assert result["totals"]["changed_24h"] == 1
+    assert [row["event_id"] for row in result["latest_events"]] == ["visible"]
+
+
 def test_inventory_endpoints_support_app_db_backend(temp_dir, monkeypatch):
     database_url = _sqlite_url(temp_dir)
 

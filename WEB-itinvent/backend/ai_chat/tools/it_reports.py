@@ -129,19 +129,52 @@ class ComputersChangesTool(AiTool):
     stage = "checking_itinvent"
 
     def execute(self, *, context: AiToolExecutionContext, args: ComputersChangesArgs) -> AiToolResult:
-        from backend.api.v1.inventory import _load_changes
-        from backend.services.inventory_read import normalize_mac as _normalize_mac
+        from backend.ai_chat.tools.computers import portal_user_model
+        from backend.api.v1.inventory import (
+            _event_host_key,
+            _inventory_event_key_for_host_key,
+            _load_changes,
+            _software_visibility_records,
+        )
+        from backend.services.inventory_read import get_inventory_app_store as _get_inventory_app_store, normalize_mac as _normalize_mac
 
         since_ts = int(time.time()) - int(args.days) * 86400
         try:
-            visible_macs = {_normalize_mac(record.get("mac_address")) for record in _visible_computer_records(context)}
-            events = _load_changes(since_ts=since_ts)
+            user_model = portal_user_model(context.user_payload)
+            db_id_selected = _normalize_text(context.effective_database_id) or None
+            visible_records = _software_visibility_records(
+                current_user=user_model,
+                db_id_selected=db_id_selected,
+                scope="selected",
+            )
+            if visible_records is None:
+                visible_records = {}
+                for record in _visible_computer_records(context):
+                    host_key = (
+                        _normalize_text(record.get("host_key"))
+                        or _normalize_mac(record.get("mac_address"))
+                        or _normalize_text(record.get("hostname")).lower()
+                    )
+                    if host_key:
+                        visible_records[host_key] = record
+            allowed_event_keys = {
+                _inventory_event_key_for_host_key(host_key)
+                for host_key in visible_records
+                if _normalize_text(host_key)
+            }
+            app_store = _get_inventory_app_store()
+            events = (
+                app_store.list_change_event_index_rows(since_ts=since_ts)
+                if app_store is not None
+                else _load_changes(since_ts=since_ts)
+            )
         except Exception as exc:
             logger.warning("ai computers.changes failed: %s", type(exc).__name__)
             return AiToolResult(tool_id=self.tool_id, ok=False, error=f"Данные об изменениях недоступны: {exc}")
         rows = []
         for event in events:
-            if _normalize_mac(event.get("mac_address")) not in visible_macs:
+            event_key = _event_host_key(_normalize_text(event.get("mac_address")), _normalize_text(event.get("hostname")))
+            if event_key not in allowed_event_keys:
                 continue
             if args.hostname and _normalize_text(event.get("hostname")).lower() != args.hostname.lower():
                 continue
@@ -149,7 +182,19 @@ class ComputersChangesTool(AiTool):
                 continue
             rows.append(event)
         rows.sort(key=lambda item: -int(float(item.get("detected_at") or 0)))
-        items = [_change_view(event) for event in rows[: args.limit]]
+        page_rows = rows[: args.limit]
+        if app_store is not None and page_rows:
+            try:
+                event_ids = [str(event.get("event_id") or "") for event in page_rows if str(event.get("event_id") or "")]
+                hydrated = {
+                    str(event.get("event_id") or ""): event
+                    for event in app_store.list_change_events(event_ids=event_ids)
+                }
+                page_rows = [hydrated.get(str(event.get("event_id") or ""), event) for event in page_rows]
+            except Exception as exc:
+                logger.warning("ai computers.changes hydration failed: %s", type(exc).__name__)
+                return AiToolResult(tool_id=self.tool_id, ok=False, error=f"Данные об изменениях недоступны: {exc}")
+        items = [_change_view(event) for event in page_rows]
         return AiToolResult(
             tool_id=self.tool_id,
             ok=True,
@@ -190,22 +235,17 @@ class SoftwareSearchTool(AiTool):
     stage = "checking_itinvent"
 
     def execute(self, *, context: AiToolExecutionContext, args: SoftwareSearchArgs) -> AiToolResult:
-        from backend.services.inventory_read import get_inventory_app_store as _get_inventory_app_store, normalize_mac as _normalize_mac
+        from backend.ai_chat.tools.computers import portal_user_model
+        from backend.api.v1.inventory import _visible_software_projection
 
         needle = args.query.lower()
         try:
-            visible = {
-                _normalize_mac(record.get("mac_address")): record for record in _visible_computer_records(context)
-            }
-            visible.pop("", None)
-            app_store = _get_inventory_app_store()
-            projection = (
-                app_store.software_projection(set(visible), needle)
-                if app_store is not None and visible
-                else {"hosts": [], "items": []}
+            hosts, matched_items, _visible = _visible_software_projection(
+                current_user=portal_user_model(context.user_payload),
+                db_id_selected=_normalize_text(context.effective_database_id) or None,
+                scope="selected",
+                needle=needle,
             )
-            hosts = list(projection.get("hosts") or [])
-            matched_items = list(projection.get("items") or [])
         except Exception as exc:
             logger.warning("ai computers.software_search failed: %s", type(exc).__name__)
             return AiToolResult(tool_id=self.tool_id, ok=False, error=f"Данные о программах недоступны: {exc}")

@@ -172,19 +172,16 @@ def _is_valid_agent_api_key(candidate: Optional[str]) -> bool:
 
 
 def _bound_identity_matches(bound_name: str, claimed_name: Optional[str]) -> bool:
-    """Case-insensitive hostname match — Windows computer names are case-insensitive.
+    """Case-insensitive exact hostname match — Windows computer names are case-insensitive.
 
-    Agents report ``COMPUTERNAME`` (NetBIOS, truncated to 15 chars) while
-    enrollment binds ``socket.gethostname()`` (full DNS hostname). A 15-char
-    claimed name equal to the bound name's prefix is the same machine.
+    NetBIOS truncation is not treated as identity equivalence: two long hostnames
+    may share the same 15-character prefix, so accepting prefixes would allow one
+    enrolled machine to satisfy another machine's binding. Agents must report the
+    same canonical hostname that was enrolled.
     """
     bound = str(bound_name or "").strip().casefold()
     claimed = str(claimed_name or "").strip().casefold()
-    if not bound or not claimed:
-        return False
-    if bound == claimed:
-        return True
-    return len(bound) > 15 and bound[:15] == claimed
+    return bool(bound and claimed and bound == claimed)
 
 
 def _model_dump(payload: InventoryPayload) -> Dict[str, Any]:
@@ -978,7 +975,9 @@ def process_inventory_payload(payload: Dict[str, Any]) -> Dict[str, Any]:
 
     app_store = _get_inventory_app_store()
     current_data = None if app_store is not None else _load_inventory_snapshot()
-    previous_record = app_store.get_host(mac_key) if app_store is not None else current_data.get(mac_key)
+    previous_record = (
+        app_store.get_host(mac_key) if report_type == "heartbeat" else None
+    ) if app_store is not None else current_data.get(mac_key)
 
     previous_persisted_ts = (
         _to_int(previous_record.get("timestamp"), default=0)

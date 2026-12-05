@@ -25,6 +25,7 @@ from fastapi import FastAPI, Header, HTTPException, Request, status
 from fastapi.responses import HTMLResponse, Response
 
 from backend import inventory_runtime
+from backend.utils.upload_limits import read_json_body_limited
 
 from .config import config
 from .database import InventoryQueueStore
@@ -177,6 +178,17 @@ def _scope_computer_name(x_api_key: Optional[str], computer_name: str) -> str:
     return requested or bound
 
 
+def _reject_probe_readback(x_api_key: Optional[str]) -> None:
+    """Agent ingest keys are write-only for DLP/probe data.
+
+    Probe readback is available through the authenticated portal API, where user
+    permissions and audit apply. Shared fleet ingest keys must not become
+    fleet-wide readers when one agent endpoint is compromised.
+    """
+    _check_agent_key(x_api_key)
+    raise HTTPException(status_code=403, detail="Probe readback requires the authenticated portal API")
+
+
 def _check_agent_inventory_binding(x_api_key: Optional[str], mac_address: Optional[str]) -> None:
     """A bound key must not overwrite a host card owned by another computer.
 
@@ -290,7 +302,7 @@ def _ingest_fs_egress_events(events: List[Dict[str, Any]]) -> int:
 @app.post("/api/v1/inventory/fs-egress")
 async def receive_fs_egress(request: Request, x_api_key: Optional[str] = Header(None)) -> dict:
     _check_agent_key(x_api_key)
-    body = await request.json()
+    body = await read_json_body_limited(request)
     events = body.get("events") if isinstance(body, dict) else None
     if not isinstance(events, list):
         raise HTTPException(status_code=400, detail="events list required")
@@ -313,7 +325,7 @@ def list_fs_egress(
     offset: int = 0,
     x_api_key: Optional[str] = Header(None),
 ) -> dict:
-    _check_agent_key(x_api_key)
+    _reject_probe_readback(x_api_key)
     computer_name = _scope_computer_name(x_api_key, computer_name)
     items = _get_egress_store().list_file_left(
         computer_name=computer_name,
@@ -386,7 +398,7 @@ def _process_telegram_probe_payload(payload: Dict[str, Any]) -> Dict[str, Any]:
 @app.post("/api/v1/inventory/telegram-probe")
 async def receive_telegram_probe(request: Request, x_api_key: Optional[str] = Header(None)) -> dict:
     _check_agent_key(x_api_key)
-    payload = await request.json()
+    payload = await read_json_body_limited(request)
     if not isinstance(payload, dict):
         raise HTTPException(status_code=400, detail="JSON object required")
     _check_agent_identity(x_api_key, payload.get("computer_name"))
@@ -399,7 +411,7 @@ def list_telegram_probe(
     limit: int = 100,
     x_api_key: Optional[str] = Header(None),
 ) -> dict:
-    _check_agent_key(x_api_key)
+    _reject_probe_readback(x_api_key)
     computer_name = _scope_computer_name(x_api_key, computer_name)
     return {
         "success": True,
@@ -409,7 +421,7 @@ def list_telegram_probe(
 
 @app.get("/api/v1/inventory/telegram-probe/report")
 def telegram_probe_report(computer_name: str, x_api_key: Optional[str] = Header(None)):
-    _check_agent_key(x_api_key)
+    _reject_probe_readback(x_api_key)
     computer_name = _scope_computer_name(x_api_key, computer_name)
     row = _get_egress_store().get_report(computer_name)
     if not row:
@@ -471,7 +483,7 @@ def _process_browser_probe_payload(payload: Dict[str, Any]) -> Dict[str, Any]:
 @app.post("/api/v1/inventory/browser-probe")
 async def receive_browser_probe(request: Request, x_api_key: Optional[str] = Header(None)) -> dict:
     _check_agent_key(x_api_key)
-    payload = await request.json()
+    payload = await read_json_body_limited(request)
     if not isinstance(payload, dict):
         raise HTTPException(status_code=400, detail="JSON object required")
     _check_agent_identity(x_api_key, payload.get("computer_name"))
@@ -486,7 +498,7 @@ def list_browser_probe(
     offset: int = 0,
     x_api_key: Optional[str] = Header(None),
 ) -> dict:
-    _check_agent_key(x_api_key)
+    _reject_probe_readback(x_api_key)
     computer_name = _scope_computer_name(x_api_key, computer_name)
     items = _get_egress_store().list_browser_visits(
         computer_name=computer_name,
@@ -547,7 +559,7 @@ def _process_max_probe_payload(payload: Dict[str, Any]) -> Dict[str, Any]:
 @app.post("/api/v1/inventory/max-probe")
 async def receive_max_probe(request: Request, x_api_key: Optional[str] = Header(None)) -> dict:
     _check_agent_key(x_api_key)
-    payload = await request.json()
+    payload = await read_json_body_limited(request)
     if not isinstance(payload, dict):
         raise HTTPException(status_code=400, detail="JSON object required")
     _check_agent_identity(x_api_key, payload.get("computer_name"))
@@ -560,7 +572,7 @@ def list_max_probe(
     limit: int = 100,
     x_api_key: Optional[str] = Header(None),
 ) -> dict:
-    _check_agent_key(x_api_key)
+    _reject_probe_readback(x_api_key)
     computer_name = _scope_computer_name(x_api_key, computer_name)
     return {
         "success": True,
@@ -570,7 +582,7 @@ def list_max_probe(
 
 @app.get("/api/v1/inventory/max-probe/media/{computer_name}/{file_name}")
 def max_probe_media(computer_name: str, file_name: str, x_api_key: Optional[str] = Header(None)):
-    _check_agent_key(x_api_key)
+    _reject_probe_readback(x_api_key)
     computer_name = _scope_computer_name(x_api_key, computer_name)
     safe_name = str(file_name or "").replace("\\", "/").split("/")[-1].strip()
     if not computer_name.strip() or not safe_name or ".." in safe_name:

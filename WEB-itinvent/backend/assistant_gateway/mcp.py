@@ -2240,10 +2240,11 @@ async def assistant_mcp_post(
             cancel_key, cancellation_event = registration
             detached = _unregister_mcp_cancel_scope(cancel_key, defer_if_running=True)
             if detached:
+                is_set_local = getattr(cancellation_event, "is_set_local", cancellation_event.is_set)
                 await _cleanup_mcp_invocation_scope(
                     cancel_key,
                     cancellation_event,
-                    delete_cancel_marker=cancellation_event.is_set(),
+                    delete_cancel_marker=is_set_local(),
                 )
 
     if not responses:

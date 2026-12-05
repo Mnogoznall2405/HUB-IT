@@ -6,6 +6,7 @@ import base64
 import json
 import logging
 import os
+import socket
 import threading
 import time
 from pathlib import Path
@@ -245,7 +246,7 @@ class BrowserProbeSync:
 
     def _build_batch(self, pending: Dict[str, Any]) -> tuple[bytes, Dict[str, int], Dict[str, Path]]:
         identity = {
-            "computer_name": str(pending.get("computer_name") or os.getenv("COMPUTERNAME", "")).strip(),
+            "computer_name": str(socket.gethostname() or pending.get("computer_name") or os.getenv("COMPUTERNAME", "")).strip(),
             "windows_user": str(pending.get("windows_user") or os.getenv("USERNAME", "")).strip(),
         }
         prefix = _json_bytes(identity)[:-1]

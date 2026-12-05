@@ -56,6 +56,7 @@ class InventoryWorker(threading.Thread):
                     error_text=error_text,
                     processed_at=int(time.time()),
                     attempt_count=attempt_count,
+                    claim_owner=claim_owner,
                 )
                 logger.error("Inventory queue item moved to dead-letter id=%s error=%s", queue_id, error_text)
                 return

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import json
 import sys
 import time
 from pathlib import Path
@@ -38,6 +39,7 @@ def bound_scan_config(monkeypatch):
 def bound_inventory_config(monkeypatch):
     config = dataclasses.replace(
         inventory_app.config,
+        api_keys=("ring-key",),
         agent_api_keys={"ws-001": "inv-key-a", "ws-002": "inv-key-b"},
     )
     monkeypatch.setattr(inventory_app, "config", config)
@@ -47,9 +49,14 @@ def bound_inventory_config(monkeypatch):
 class _JsonRequest:
     def __init__(self, body):
         self._body = body
+        self._raw = json.dumps(body).encode("utf-8")
+        self.headers = {"content-length": str(len(self._raw))}
 
     async def json(self):
         return self._body
+
+    async def stream(self):
+        yield self._raw
 
 
 def test_scan_agent_api_keys_parse(monkeypatch):
@@ -169,6 +176,22 @@ def test_inventory_bound_key_fs_egress_events_must_belong_to_it(
     assert exc_info.value.status_code == 403
 
 
+def test_inventory_probe_readback_is_not_available_to_agent_keys(bound_inventory_config):
+    read_calls = [
+        lambda key: inventory_app.list_fs_egress(x_api_key=key),
+        lambda key: inventory_app.list_telegram_probe(x_api_key=key),
+        lambda key: inventory_app.telegram_probe_report(computer_name="ws-001", x_api_key=key),
+        lambda key: inventory_app.list_browser_probe(x_api_key=key),
+        lambda key: inventory_app.list_max_probe(x_api_key=key),
+        lambda key: inventory_app.max_probe_media(computer_name="ws-001", file_name="shot.png", x_api_key=key),
+    ]
+    for key in ("ring-key", "inv-key-a"):
+        for call in read_calls:
+            with pytest.raises(HTTPException) as exc_info:
+                call(key)
+            assert exc_info.value.status_code == 403
+
+
 def test_inventory_bound_key_probe_ingest_rejects_foreign_computer(
     bound_inventory_config, monkeypatch
 ):
@@ -185,27 +208,6 @@ def test_inventory_bound_key_probe_ingest_rejects_foreign_computer(
             )
         )
     assert exc_info.value.status_code == 401
-
-
-def test_inventory_bound_key_reads_are_scoped_to_own_computer(
-    bound_inventory_config, monkeypatch
-):
-    captured = {}
-    monkeypatch.setattr(
-        inventory_app,
-        "_get_egress_store",
-        lambda: SimpleNamespace(
-            list_telegram_chats=lambda computer_name, limit: captured.update(name=computer_name) or []
-        ),
-    )
-
-    out = inventory_app.list_telegram_probe(computer_name="", limit=5, x_api_key="inv-key-a")
-    assert out["success"] is True
-    assert captured["name"] == "ws-001"
-
-    with pytest.raises(HTTPException) as exc_info:
-        inventory_app.list_telegram_probe(computer_name="ws-002", limit=5, x_api_key="inv-key-a")
-    assert exc_info.value.status_code == 403
 
 
 def test_scan_config_starts_with_bound_keys_only(monkeypatch):
@@ -270,9 +272,9 @@ def test_backend_runtime_bound_key_helpers(backend_bound_env):
     assert inventory_runtime._is_valid_agent_api_key("nope") is False
     assert inventory_runtime._bound_identity_matches("ws-001", "WS-001") is True
     assert inventory_runtime._bound_identity_matches("ws-001", "ws-002") is False
-    # Enrollment binds gethostname() (full DNS name); probes send COMPUTERNAME
-    # (NetBIOS, first 15 chars). Same machine must pass the identity check.
-    assert inventory_runtime._bound_identity_matches("belg-enrgy-0001-d", "BELG-ENRGY-0001") is True
+    # NetBIOS truncation is not an identity credential: different long hostnames
+    # may share the first 15 chars, so only the exact enrolled hostname passes.
+    assert inventory_runtime._bound_identity_matches("belg-enrgy-0001-d", "BELG-ENRGY-0001") is False
     assert inventory_runtime._bound_identity_matches("belg-enrgy-0001-d", "belg-enrgy-0001-d") is True
     # A different machine sharing no prefix relation must still fail.
     assert inventory_runtime._bound_identity_matches("belg-enrgy-0001-d", "belg-enrgy-0002") is False

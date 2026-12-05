@@ -1499,6 +1499,7 @@ class AppInventoryStore:
                 AppInventoryChangeEvent.detected_at,
                 AppInventoryChangeEvent.mac_address,
                 AppInventoryChangeEvent.hostname,
+                AppInventoryChangeEvent.change_types_json,
             )
             if since_ts is not None:
                 stmt = stmt.where(AppInventoryChangeEvent.detected_at >= int(since_ts))
@@ -1514,6 +1515,7 @@ class AppInventoryStore:
                 "detected_at": int(row[1] or 0),
                 "mac_address": str(row[2] or ""),
                 "hostname": str(row[3] or ""),
+                "change_types": self._decode_json(row[4], []),
             }
             for row in rows
         ]
