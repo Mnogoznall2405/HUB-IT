@@ -38,6 +38,7 @@ import asyncio
 import hashlib
 import json
 import logging
+import math
 import re
 import threading
 import time
@@ -746,8 +747,33 @@ def _handle_tools_list(user_payload: dict[str, Any]) -> dict[str, Any]:
 
 
 
+def _canonical_jsonrpc_id(request_id: Any) -> Any:
+    """Return the canonical JSON-RPC id used for identity comparisons.
+
+    JSON numeric values have no separate int/float identity. Integral floats
+    therefore canonicalize to int; booleans, fractional and non-finite numbers
+    are rejected because they are not valid request-id values for this server.
+    """
+    if request_id is None or isinstance(request_id, str):
+        return request_id
+    if isinstance(request_id, bool):
+        raise ValueError("boolean JSON-RPC request id")
+    if isinstance(request_id, int):
+        return request_id
+    if isinstance(request_id, float):
+        if math.isfinite(request_id) and request_id.is_integer():
+            return int(request_id)
+        raise ValueError("non-integral JSON-RPC request id")
+    raise ValueError("unsupported JSON-RPC request id")
+
+
+def _jsonrpc_id_key(request_id: Any) -> str:
+    canonical = _canonical_jsonrpc_id(request_id)
+    return json.dumps(canonical, ensure_ascii=False, sort_keys=True, separators=(",", ":"), default=str)
+
+
 def _mcp_cancel_key(claims, request_id: Any) -> tuple[int, str, str]:
-    normalized_id = json.dumps(request_id, ensure_ascii=False, sort_keys=True, separators=(",", ":"), default=str)
+    normalized_id = _jsonrpc_id_key(request_id)
     # Cancellation is scoped to the grant used by this MCP client. Distinct
     # OpenCode/Desktop clients of the same employee normally hold distinct
     # grant identifiers even when they share the underlying web session.
@@ -1227,7 +1253,10 @@ async def _handle_mcp_cancelled_notification(claims, params: Any, request: Reque
         allow_internal_bypass=False,
         share_counter_across_zones=True,
     )
-    key = _mcp_cancel_key(claims, params.get("requestId"))
+    try:
+        key = _mcp_cancel_key(claims, params.get("requestId"))
+    except ValueError:
+        return
     with _MCP_CANCEL_LOCK:
         _prune_mcp_cancel_tracking()
         scope = _MCP_CANCEL_ACTIVE.get(key)
@@ -2226,12 +2255,13 @@ async def assistant_mcp_post(
         if not isinstance(message, dict) or "id" not in message:
             continue
         msg_id = message.get("id")
-        if msg_id is not None and not isinstance(msg_id, (str, int, float)):
+        try:
+            id_key = _jsonrpc_id_key(msg_id)
+        except ValueError:
             return JSONResponse(
-                _jsonrpc_error(None, _JSONRPC_INVALID_REQUEST, "JSON-RPC request id must be a string, number or null"),
+                _jsonrpc_error(None, _JSONRPC_INVALID_REQUEST, "JSON-RPC request id must be a string, integral number or null"),
                 status_code=status.HTTP_400_BAD_REQUEST,
             )
-        id_key = json.dumps(msg_id, ensure_ascii=False, sort_keys=True, separators=(",", ":"), default=str)
         if id_key in request_id_keys:
             return JSONResponse(
                 _jsonrpc_error(None, _JSONRPC_INVALID_REQUEST, "Duplicate JSON-RPC request id in batch"),
@@ -2253,7 +2283,7 @@ async def assistant_mcp_post(
             and "id" in message
         ):
             continue
-        id_key = json.dumps(message.get("id"), ensure_ascii=False, sort_keys=True, separators=(",", ":"), default=str)
+        id_key = _jsonrpc_id_key(message.get("id"))
         try:
             preregistered_cancellations[id_key] = await _register_mcp_cancel_scope_async(claims, message.get("id"))
         except _JsonRpcFailure as exc:
@@ -2290,7 +2320,7 @@ async def assistant_mcp_post(
                     deadline_monotonic=batch_deadline_at if is_tool_call else None,
                     request=request,
                     cancel_registration=preregistered_cancellations.get(
-                        json.dumps(message.get("id"), ensure_ascii=False, sort_keys=True, separators=(",", ":"), default=str)
+                        _jsonrpc_id_key(message.get("id"))
                     ) if is_tool_call else None,
                 )
 

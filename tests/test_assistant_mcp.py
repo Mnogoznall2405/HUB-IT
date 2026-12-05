@@ -2024,7 +2024,43 @@ def test_batch_rejects_structured_jsonrpc_request_id(mcp_runtime) -> None:
         headers=_mcp_headers(grant),
     )
     assert response.status_code == 400
-    assert "request id must be a string, number or null" in response.json()["error"]["message"]
+    assert "request id must be a string, integral number or null" in response.json()["error"]["message"]
+
+
+def test_integral_float_jsonrpc_id_canonicalizes_for_duplicates_and_cancellation(mcp_runtime) -> None:
+    grant = _grant(mcp_runtime)
+    batch = [
+        _jsonrpc("ping", msg_id=1),
+        _jsonrpc("ping", msg_id=1.0),
+    ]
+    response = mcp_runtime.client.post(MCP_PATH, json=batch, headers=_mcp_headers(grant))
+    assert response.status_code == 400
+    assert response.json()["error"]["message"] == "Duplicate JSON-RPC request id in batch"
+
+    claims, _user = assistant_mcp._authenticate_grant_user(f"Bearer {grant}")
+    assert assistant_mcp._mcp_cancel_key(claims, 1) == assistant_mcp._mcp_cancel_key(claims, 1.0)
+
+
+@pytest.mark.parametrize("msg_id", [True, 1.5])
+def test_batch_rejects_non_integral_jsonrpc_request_id(mcp_runtime, msg_id) -> None:
+    grant = _grant(mcp_runtime)
+    response = mcp_runtime.client.post(
+        MCP_PATH,
+        json=[_jsonrpc("ping", msg_id=msg_id)],
+        headers=_mcp_headers(grant),
+    )
+    assert response.status_code == 400
+    assert "request id must be a string, integral number or null" in response.json()["error"]["message"]
+
+
+def test_batch_rejects_nonfinite_jsonrpc_request_id(mcp_runtime) -> None:
+    grant = _grant(mcp_runtime)
+    body = json.dumps([_jsonrpc("ping", msg_id=float("nan"))], allow_nan=True).encode("utf-8")
+    headers = _mcp_headers(grant)
+    headers["content-type"] = "application/json"
+    response = mcp_runtime.client.post(MCP_PATH, content=body, headers=headers)
+    assert response.status_code == 400
+    assert "request id must be a string, integral number or null" in response.json()["error"]["message"]
 
 
 def test_batch_of_notifications_only_returns_202(mcp_runtime) -> None:
