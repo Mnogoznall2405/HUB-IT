@@ -1549,6 +1549,40 @@ def test_unknown_cancellation_does_not_poison_later_request_id_reuse(mcp_runtime
         assistant_mcp._MCP_CANCEL_COMPLETED.pop(key, None)
 
 
+async def test_cross_worker_cancellation_frees_owning_queued_future(mcp_runtime) -> None:
+    """A marker written by another worker must cancel this owner's queued future."""
+    from concurrent.futures import Future
+
+    grant = _grant(mcp_runtime)
+    claims, _user = assistant_mcp._authenticate_grant_user(f"Bearer {grant}")
+    request_id = "cross-worker-queued-future"
+    key, event = assistant_mcp._register_mcp_cancel_scope(claims, request_id)
+    future = Future()
+    try:
+        assistant_mcp._bind_mcp_cancel_future(key, future)
+        with assistant_mcp._MCP_CANCEL_LOCK:
+            owner_scope = assistant_mcp._MCP_CANCEL_ACTIVE.pop(key, None)
+        assert owner_scope is not None
+
+        # Simulate a second server worker: it has no process-local scope, but
+        # can still write the exact shared generation marker from the lease.
+        await assistant_mcp._handle_mcp_cancelled_notification(claims, {"requestId": request_id})
+
+        with assistant_mcp._MCP_CANCEL_LOCK:
+            assistant_mcp._MCP_CANCEL_ACTIVE.setdefault(key, owner_scope)
+        assistant_mcp._refresh_cross_worker_cancellations()
+
+        assert event.is_set()
+        assert future.cancelled()
+    finally:
+        assistant_mcp._MCP_CANCEL_TOMBSTONES.pop(key, None)
+        assistant_mcp._MCP_CANCEL_COMPLETED.pop(key, None)
+        with assistant_mcp._MCP_CANCEL_LOCK:
+            assistant_mcp._MCP_CANCEL_ACTIVE.pop(key, None)
+        await assistant_mcp._delete_shared_cancellation(str(getattr(event, "_shared_key", "") or ""))
+        await assistant_mcp._delete_invocation_lease(key, event)
+
+
 def test_remote_worker_cancellation_uses_shared_invocation_lease(mcp_runtime) -> None:
     grant = _grant(mcp_runtime)
     claims, _user = assistant_mcp._authenticate_grant_user(f"Bearer {grant}")
@@ -1884,6 +1918,34 @@ def test_shared_user_slots_are_bounded_and_stale_owner_cannot_delete_reacquired_
             second.release()
         for slot in range(assistant_mcp.MCP_MAX_CONCURRENT_TOOL_CALLS_PER_USER):
             auth_runtime_store_service.delete(assistant_mcp.MCP_USER_SLOT_NAMESPACE, f"{user_id}:{slot}")
+
+
+async def test_slot_completion_release_avoids_event_loop_db_io(mcp_runtime, monkeypatch) -> None:
+    """Completion cleanup must not block the event loop on runtime-store I/O."""
+    user_id = int(mcp_runtime.raw_user["id"])
+    lease = assistant_mcp._acquire_user_tool_slot(user_id, owner_id="test-offloop-release")
+    assert lease is not None
+    event_loop_thread = threading.get_ident()
+    release_threads = []
+    original_delete = auth_runtime_store_service.compare_and_delete_text
+
+    def wrapped_delete(*args, **kwargs):
+        release_threads.append(threading.get_ident())
+        return original_delete(*args, **kwargs)
+
+    monkeypatch.setattr(auth_runtime_store_service, "compare_and_delete_text", wrapped_delete)
+    try:
+        assistant_mcp._release_slot_off_event_loop(lease)
+        for _ in range(100):
+            if release_threads and lease.is_released():
+                break
+            await asyncio.sleep(0.01)
+        assert release_threads, "shared slot delete was not scheduled"
+        assert all(thread_id != event_loop_thread for thread_id in release_threads)
+        assert lease.is_released()
+    finally:
+        if not lease.is_released():
+            lease.release()
 
 
 def test_timeout_slot_stays_owned_until_abandoned_future_completes(mcp_runtime, monkeypatch) -> None:

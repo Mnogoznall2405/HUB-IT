@@ -35,6 +35,25 @@ def test_db_runtime_store_expires_ttl_items(temp_dir, monkeypatch):
     assert service.get_text("ttl", "key") is None
 
 
+@pytest.mark.parametrize("memory", [False, True])
+def test_get_many_text_returns_only_present_unexpired_keys(temp_dir, monkeypatch, memory):
+    now = datetime(2026, 4, 24, 10, 0, tzinfo=timezone.utc)
+    monkeypatch.setattr(runtime_module, "_utc_now", lambda: now)
+    monkeypatch.setattr(runtime_module, "_utc_ts", lambda: now.timestamp())
+    service = AuthRuntimeStoreService(database_url=_sqlite_url(temp_dir))
+    if memory:
+        monkeypatch.setattr(service, "_use_database_backend", lambda: False)
+
+    service.set_text("batch", "active", "1", ttl_seconds=120)
+    service.set_text("batch", "expired", "1", ttl_seconds=10)
+    service.set_text("other", "active", "1", ttl_seconds=120)
+    later = now + timedelta(seconds=30)
+    monkeypatch.setattr(runtime_module, "_utc_now", lambda: later)
+    monkeypatch.setattr(runtime_module, "_utc_ts", lambda: later.timestamp())
+
+    assert service.get_many_text("batch", ["active", "expired", "missing", "active"]) == {"active"}
+
+
 def test_db_runtime_store_consumes_once(temp_dir):
     service = AuthRuntimeStoreService(database_url=_sqlite_url(temp_dir))
 

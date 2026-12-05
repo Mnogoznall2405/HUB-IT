@@ -152,6 +152,16 @@ class AuthRuntimeStoreService:
                 return None
             return str(payload[1] or "")
 
+    def _get_many_text_memory(self, full_keys: dict[str, str]) -> set[str]:
+        """Return original keys whose normalized full keys exist in memory."""
+        found: set[str] = set()
+        with self._lock:
+            self._prune_memory_locked()
+            for original_key, full_key in full_keys.items():
+                if full_key in self._memory:
+                    found.add(original_key)
+        return found
+
     def _delete_text_memory(self, full_key: str) -> None:
         with self._lock:
             self._memory.pop(full_key, None)
@@ -207,6 +217,47 @@ class AuthRuntimeStoreService:
                 session.delete(row)
                 return None
             return str(row.value_text or "")
+
+    def _get_many_text_db(self, namespace: str, keys: list[str]) -> set[str]:
+        """Return unexpired keys present in DB, using bounded IN batches."""
+        normalized_namespace = self._normalize_namespace(namespace)
+        normalized_to_original = {
+            self._normalize_key(key): str(key)
+            for key in keys
+        }
+        found: set[str] = set()
+        now = _utc_now()
+        normalized_keys = list(normalized_to_original)
+        with app_session(self._database_url) as session:
+            for start in range(0, len(normalized_keys), 500):
+                chunk = normalized_keys[start:start + 500]
+                if not chunk:
+                    continue
+                rows = session.execute(
+                    select(
+                        AppAuthRuntimeItem.item_key,
+                        AppAuthRuntimeItem.expires_at,
+                    ).where(
+                        AppAuthRuntimeItem.namespace == normalized_namespace,
+                        AppAuthRuntimeItem.item_key.in_(chunk),
+                    )
+                ).all()
+                expired_keys = []
+                for item_key, expires_at in rows:
+                    if self._is_expired(expires_at, now=now):
+                        expired_keys.append(item_key)
+                        continue
+                    original = normalized_to_original.get(str(item_key))
+                    if original is not None:
+                        found.add(original)
+                if expired_keys:
+                    session.execute(
+                        delete(AppAuthRuntimeItem).where(
+                            AppAuthRuntimeItem.namespace == normalized_namespace,
+                            AppAuthRuntimeItem.item_key.in_(expired_keys),
+                        )
+                    )
+        return found
 
     def _delete_text_db(self, namespace: str, key: str) -> None:
         normalized_namespace = self._normalize_namespace(namespace)
@@ -401,6 +452,25 @@ class AuthRuntimeStoreService:
         if self._use_database_backend():
             return self._get_text_db(namespace, key)
         return self._get_text_memory(self._full_key(namespace, key))
+
+    def get_many_text(self, namespace: str, keys: list[str]) -> set[str]:
+        """Return the input keys present and unexpired, batched for DB backends."""
+        unique_keys = []
+        seen = set()
+        for key in keys:
+            normalized = str(key or "")
+            if normalized and normalized not in seen:
+                seen.add(normalized)
+                unique_keys.append(normalized)
+        if not unique_keys:
+            return set()
+        if self._use_database_backend():
+            return self._get_many_text_db(namespace, unique_keys)
+        full_keys = {
+            key: self._full_key(namespace, key)
+            for key in unique_keys
+        }
+        return self._get_many_text_memory(full_keys)
 
     def delete(self, namespace: str, key: str) -> None:
         if self._use_database_backend():

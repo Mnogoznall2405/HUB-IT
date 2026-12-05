@@ -1001,6 +1001,34 @@ async def test_execute_bounded_async_queued_timeout_preserves_never_started_cont
     assert ai_tool_executor_stats()["in_flight"] == 0
 
 
+def test_timeout_finish_race_does_not_count_abandoned_leak(monkeypatch):
+    """A natural finish during timeout reclassification is not a leaked execution."""
+    monkeypatch.setenv("AI_TOOL_EXECUTOR_WORKERS", "1")
+    registry = _make_registry(_QuickTool())
+    context = _tool_context(["a1.test.quick"])
+    expected = (AiToolResult(tool_id="a1.test.quick", ok=True, data={"answer": 42}), {})
+
+    from concurrent.futures import Future
+
+    class _FinishDuringCancelFuture(Future):
+        def cancel(self):
+            self.set_result(expected)
+            return False
+
+    before = ai_tool_executor_stats()
+    result = registry._future_timeout_result(
+        future=_FinishDuringCancelFuture(),
+        state={"leaked": False, "gen": registry_module._generation},
+        timeout_sec=1.0,
+        normalized_tool_id="a1.test.quick",
+        context=context,
+    )
+
+    assert result == expected
+    after = ai_tool_executor_stats()
+    assert after["leaked_total"] == before["leaked_total"]
+
+
 async def test_execute_bounded_async_completion_callback_tracks_abandoned_future(monkeypatch):
     """Timeout of the waiter must not be treated as completion of the worker."""
     monkeypatch.setenv("AI_TOOL_EXECUTOR_WORKERS", "1")

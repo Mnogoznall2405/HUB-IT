@@ -579,6 +579,12 @@ class AiToolRegistry:
                 _queue_timeout_total += 1
             outcome = "queue_timeout"
         elif future.done():
+            # The future won the race with the timeout waiter and returns its
+            # real result here. It was never abandoned observable work, so the
+            # provisional leaked-total increment is reclassified; the done
+            # callback remains responsible for exact leaked_now correction.
+            with _capacity_lock:
+                _leaked_total -= 1
             return future.result()
         else:
             outcome = "leaked"

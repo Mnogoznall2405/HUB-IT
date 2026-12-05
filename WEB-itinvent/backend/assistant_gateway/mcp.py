@@ -42,6 +42,7 @@ import re
 import threading
 import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import Any
 
@@ -107,6 +108,9 @@ MCP_CANCEL_NOTIFICATIONS_PER_MINUTE = 120
 MCP_CANCEL_TRACKING_MAX_ENTRIES = 1024
 _MCP_INVOCATION_HEARTBEAT_LOCK = threading.Lock()
 _MCP_INVOCATION_HEARTBEAT_THREAD: threading.Thread | None = None
+_MCP_CROSSWORKER_CANCEL_LOCK = threading.Lock()
+_MCP_CROSSWORKER_CANCEL_THREAD: threading.Thread | None = None
+_MCP_SLOT_RELEASE_EXECUTOR = ThreadPoolExecutor(max_workers=2, thread_name_prefix="mcp-slot-release")
 _MCP_USER_SLOT_LOCK = threading.Lock()
 _MCP_USER_SLOT_LEASES: dict[str, object] = {}
 # Symmetric with the inbound message budget. The aggregate is measured over the
@@ -929,6 +933,7 @@ def _register_mcp_cancel_scope(claims, request_id: Any, owner_loop=None) -> tupl
     invocation_id = uuid.uuid4().hex
     lease_key = _mcp_cancel_shared_key(key)
     _ensure_invocation_lease_heartbeat()
+    _ensure_crossworker_cancel_watcher()
     try:
         acquired = auth_runtime_store_service.acquire_text_if_vacant(
             MCP_INVOCATION_NAMESPACE,
@@ -1011,6 +1016,71 @@ def _invocation_lease_heartbeat_loop() -> None:
             _refresh_user_slot_leases()
         except Exception:
             logger.warning("assistant_mcp_invocation_heartbeat_iteration_failed", exc_info=True)
+
+
+def _refresh_cross_worker_cancellations() -> None:
+    """Apply shared cancellation markers in the owning worker.
+
+    Cancellation notifications may be routed to a different process. The owner
+    polls exact invocation markers here in a background thread, sets the local
+    cooperative event and cancels only the future bound to that same scope. This
+    is what frees queued executor work before a worker thread starts it.
+    """
+    with _MCP_CANCEL_LOCK:
+        active = list(_MCP_CANCEL_ACTIVE.items())
+    pending: list[tuple[tuple[int, str, str], object, str]] = []
+    for key, scope in active:
+        event = scope.event
+        is_set_local = getattr(event, "is_set_local", event.is_set)
+        try:
+            if bool(is_set_local()):
+                continue
+        except Exception:
+            continue
+        shared_key = str(getattr(event, "_shared_key", "") or "")
+        if shared_key:
+            pending.append((key, scope, shared_key))
+    try:
+        shared_keys = [shared_key for _key, _scope, shared_key in pending]
+        cancelled_keys = auth_runtime_store_service.get_many_text(
+            MCP_CANCEL_SHARED_NAMESPACE,
+            shared_keys,
+        )
+    except Exception:
+        logger.warning("assistant_mcp_cancel_batch_read_failed", exc_info=True)
+        cancelled_keys = set()
+    for key, scope, shared_key in pending:
+        if shared_key not in cancelled_keys:
+            continue
+        event = scope.event
+        event.set()
+        with _MCP_CANCEL_LOCK:
+            current = _MCP_CANCEL_ACTIVE.get(key)
+            future = current.future if current is scope else None
+        if future is not None:
+            future.cancel()
+
+
+def _crossworker_cancel_watch_loop() -> None:
+    while True:
+        time.sleep(max(0.1, float(MCP_CANCEL_SHARED_POLL_SEC)))
+        try:
+            _refresh_cross_worker_cancellations()
+        except Exception:
+            logger.warning("assistant_mcp_crossworker_cancel_watch_failed", exc_info=True)
+
+
+def _ensure_crossworker_cancel_watcher() -> None:
+    global _MCP_CROSSWORKER_CANCEL_THREAD
+    with _MCP_CROSSWORKER_CANCEL_LOCK:
+        if _MCP_CROSSWORKER_CANCEL_THREAD is not None and _MCP_CROSSWORKER_CANCEL_THREAD.is_alive():
+            return
+        _MCP_CROSSWORKER_CANCEL_THREAD = threading.Thread(
+            target=_crossworker_cancel_watch_loop,
+            name="assistant-mcp-crossworker-cancel-watch",
+            daemon=True,
+        )
+        _MCP_CROSSWORKER_CANCEL_THREAD.start()
 
 
 def _ensure_invocation_lease_heartbeat() -> None:
@@ -1368,6 +1438,22 @@ def _refresh_user_slot_leases() -> None:
             future.cancel()
 
 
+def _release_slot_off_event_loop(lease: _UserToolSlotLease) -> None:
+    """Release slot ownership without doing runtime-store DB I/O in the event loop.
+
+    ``release()`` is exactly-once. When a completion callback is invoked in the
+    event loop (immediate rejection or queued cancellation), only the ownership
+    mark/unregister happen there; the shared-store delete is handed to a short
+    daemon thread. Worker-thread completions still use the direct synchronous path.
+    """
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        lease.release()
+        return
+    _MCP_SLOT_RELEASE_EXECUTOR.submit(lease.release)
+
+
 def _validate_mcp_arguments(tool_id: str, arguments: dict[str, Any]) -> str | None:
     tool = ai_tool_registry.get(tool_id)
     if tool is None:
@@ -1517,7 +1603,7 @@ async def _execute_tool_call_async(
         raw_args=arguments,
         context=context,
         max_wait_sec=remaining_wait_sec,
-        completion_callback=slot_lease.release if slot_lease is not None else None,
+        completion_callback=(lambda lease=slot_lease: _release_slot_off_event_loop(lease)) if slot_lease is not None else None,
         cancellation_handle_callback=cancellation_handle_callback,
     )
     diagnostic = result.data.get("diagnostic") if isinstance(result.data, dict) else {}
