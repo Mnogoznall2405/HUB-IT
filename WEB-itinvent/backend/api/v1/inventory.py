@@ -1209,10 +1209,13 @@ def _get_changes_index(now_ts: int, content_version: Optional[tuple]) -> Dict[st
             and time.monotonic() - cached[0] <= COMPUTERS_RECORDS_CACHE_TTL_SEC
         ):
             return cached[2]
-    changes = _prune_old_changes(
-        _load_changes(since_ts=now_ts - HISTORY_RETENTION_DAYS * 24 * 60 * 60),
-        now_ts,
-    )
+    since_ts = now_ts - HISTORY_RETENTION_DAYS * 24 * 60 * 60
+    app_store = _get_inventory_app_store()
+    if app_store is not None:
+        raw_changes = app_store.list_change_event_index_rows(since_ts=since_ts)
+    else:
+        raw_changes = _load_changes(since_ts=since_ts)
+    changes = _prune_old_changes(raw_changes, now_ts)
     index = _build_changes_index(changes, now_ts)
     if cacheable:
         with _derived_cache_lock:
@@ -1804,6 +1807,7 @@ def _trim_computer_list_record(
     record: Dict[str, Any],
     *,
     include_profile_rows: bool = False,
+    include_ops_health: bool = False,
 ) -> Dict[str, Any]:
     outlook_raw = record.get("outlook") if isinstance(record.get("outlook"), dict) else {}
     profile_sizes = record.get("user_profile_sizes") if isinstance(record.get("user_profile_sizes"), dict) else {}
@@ -1905,6 +1909,14 @@ def _trim_computer_list_record(
             "total_size_bytes": profile_sizes.get("total_size_bytes") or record.get("user_profile_sizes_total_bytes"),
             "partial": profile_sizes.get("partial") or record.get("user_profile_sizes_partial"),
         }
+    if include_ops_health:
+        ops_health = record.get("ops_health") if isinstance(record.get("ops_health"), dict) else {}
+        trimmed["ops_health"] = {
+            "pending_reboot": ops_health.get("pending_reboot"),
+            "pending_reboot_reasons": list(ops_health.get("pending_reboot_reasons") or [])[:5],
+            "system_drive_free_gb": ops_health.get("system_drive_free_gb"),
+            "low_disk": ops_health.get("low_disk"),
+        }
     return trimmed
 
 
@@ -1945,6 +1957,7 @@ def _heavy_enrich_computer_records(
     changes_index: Dict[str, Dict[str, Any]],
     attach_network: Any,
     include_profile_rows: bool = False,
+    include_ops_health: bool = False,
 ) -> None:
     for record in records:
         _enrich_outlook_fields(record)
@@ -1957,6 +1970,7 @@ def _heavy_enrich_computer_records(
         records[index] = _trim_computer_list_record(
             record,
             include_profile_rows=include_profile_rows,
+            include_ops_health=include_ops_health,
         )
 
 
@@ -2334,9 +2348,15 @@ def _collect_all_scoped_computer_records(
     if not owner:
         try:
             shared = flight.result(timeout=COMPUTERS_RECORDS_FLIGHT_WAIT_SEC)
-        except FutureTimeoutError:
-            # Владелец завис: строим самостоятельно, без регистрации в single-flight.
-            return _build_now(changes_index)
+        except FutureTimeoutError as exc:
+            # A slow owner must not turn concurrent misses into an unbounded full-scan
+            # stampede. Report truthful temporary unavailability; the shared owner
+            # continues and later requests can use its completed result/cache.
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Список компьютеров обновляется. Повторите запрос через несколько секунд.",
+                headers={"Retry-After": "5"},
+            ) from exc
         _count_computers_list("wait")
         return _serve_cached_computer_records(shared, status_filter)
     return _run_computers_flight(cache_key, flight, lambda: _build_now(changes_index), inline=True)
@@ -2428,7 +2448,7 @@ def _key_tag(cache_key: tuple) -> str:
 def _claim_computers_flight(cache_key: tuple, content_version: Any) -> Tuple[Future, bool]:
     with _computers_flights_lock:
         current = _computers_flights.get(cache_key)
-        if current is not None and current[0] == content_version and not current[1].done():
+        if current is not None and current[0] == content_version:
             return current[1], False
         flight: Future = Future()
         _computers_flights[cache_key] = (content_version, flight)
@@ -2455,8 +2475,8 @@ def _run_computers_flight(
         result = build()
     except BaseException as exc:
         _count_computers_list("rebuild_error")
-        _release_computers_flight(cache_key, flight)
         flight.set_exception(exc)
+        _release_computers_flight(cache_key, flight)
         if not isinstance(exc, Exception):
             raise
         logger.warning("computers_rebuild failed key=%s error=%s", _key_tag(cache_key), type(exc).__name__)
@@ -2469,8 +2489,8 @@ def _run_computers_flight(
     with _computers_list_counters_lock:
         _computers_list_counters["rebuild_ms_last"] = round(elapsed_ms, 1)
     logger.debug("computers_rebuild ok key=%s ms=%.1f records=%d", _key_tag(cache_key), elapsed_ms, len(result))
-    _release_computers_flight(cache_key, flight)
     flight.set_result(result)
+    _release_computers_flight(cache_key, flight)
     return result
 
 
@@ -2636,6 +2656,7 @@ def _compute_scoped_records(
     content_version: Optional[tuple],
     pre: Dict[str, Any],
     cache_key: Optional[tuple],
+    host_keys_override: Optional[set[str]] = None,
 ) -> List[Dict[str, Any]]:
     """Сборка записей из снимка БД без чтения кэша. При cache_key результат кладётся в кэш с версией."""
     fields = pre["fields"]
@@ -2679,7 +2700,7 @@ def _compute_scoped_records(
         return []
 
     current_data = _load_inventory_snapshot(
-        host_keys=candidate_keys,
+        host_keys=host_keys_override if host_keys_override is not None else candidate_keys,
         include_hidden=include_hidden or hidden_only,
         hidden_only=hidden_only,
     )
@@ -2952,24 +2973,39 @@ def receive_inventory(
 def get_inventory_changes(
     limit: int = Query(50, ge=1, le=200),
     current_user: User = Depends(require_permission(PERM_COMPUTERS_READ)),
+    db_id_selected: Optional[str] = Depends(get_current_database_id),
 ):
     global _changes_last_request
     _changes_last_request = time.monotonic()
     scope = it_object_branch_scope.computer_scope(current_user)
-    if scope is None:
+    if scope is None and _can_read_all_databases(current_user):
         response = _get_changes_summary()
     else:
-        visible = _collect_scoped_computer_records(
+        visible_records = _software_visibility_records(
             current_user=current_user,
-            db_id_selected=it_object_branch_scope._objects_db_id(),
+            db_id_selected=db_id_selected,
             scope="selected",
-            branch=None,
-            status_filter=None,
-            outlook_status=None,
-            q=None,
         )
-        allowed_macs = {_normalize_mac(item.get("mac_address")) for item in visible}
-        response = _build_inventory_changes_summary(int(time.time()), allowed_macs)
+        if visible_records is None:
+            visible = _collect_scoped_computer_records(
+                current_user=current_user,
+                db_id_selected=db_id_selected,
+                scope="selected",
+                branch=None,
+                status_filter=None,
+                outlook_status=None,
+                q=None,
+            )
+            visible_records = {}
+            for item in visible:
+                host_key = (
+                    _normalize_text(item.get("host_key"))
+                    or _normalize_mac(item.get("mac_address"))
+                    or _normalize_text(item.get("hostname")).lower()
+                )
+                if host_key:
+                    visible_records[host_key] = item
+        response = _build_inventory_changes_summary(int(time.time()), allowed_host_keys=set(visible_records))
     return {**response, "latest_events": response["latest_events"][: int(limit)]}
 
 
@@ -2999,17 +3035,53 @@ def _get_changes_summary() -> Dict[str, Any]:
     return response
 
 
-def _build_inventory_changes_summary(now_ts: int, allowed_macs: Optional[set] = None) -> Dict[str, Any]:
+def _inventory_event_key_for_host_key(host_key: str) -> str:
+    """Convert an opaque inventory host key to the legacy event identity key."""
+    normalized = _normalize_text(host_key)
+    mac_candidate = _normalize_mac(normalized)
+    if mac_candidate and normalized == normalized.upper() and mac_candidate == normalized:
+        return f"mac:{mac_candidate}"
+    return f"host:{normalized.lower()}"
+
+
+def _build_inventory_changes_summary(
+    now_ts: int,
+    allowed_macs: Optional[set] = None,
+    *,
+    allowed_host_keys: Optional[set] = None,
+) -> Dict[str, Any]:
     """Сводка изменений за окно хранения; latest_events — максимальные 200 (лимит эндпоинта).
 
-    ``allowed_macs`` — только события этих хостов (IT-владелец видит лишь компьютеры своих филиалов).
+    Для app-db агрегаты читают только lightweight identity rows. Тяжёлые diff/
+    signature JSON декодируются лишь для bounded latest page, а scoped RBAC
+    filtering использует exact inventory host keys, включая hostname-only hosts.
     """
-    changes = _prune_old_changes(
-        _load_changes(since_ts=now_ts - HISTORY_RETENTION_DAYS * 24 * 60 * 60),
-        now_ts,
-    )
-    if allowed_macs is not None:
-        changes = [item for item in changes if _normalize_mac(item.get("mac_address")) in allowed_macs]
+    since_ts = now_ts - HISTORY_RETENTION_DAYS * 24 * 60 * 60
+    app_store = _get_inventory_app_store()
+    if app_store is not None:
+        changes = app_store.list_change_event_index_rows(since_ts=since_ts)
+    else:
+        changes = _load_changes(since_ts=since_ts)
+    changes = _prune_old_changes(changes, now_ts)
+
+    allowed_event_keys: Optional[set] = None
+    if allowed_host_keys is not None:
+        allowed_event_keys = {
+            _inventory_event_key_for_host_key(host_key)
+            for host_key in allowed_host_keys
+            if _normalize_text(host_key)
+        }
+    elif allowed_macs is not None:
+        # Backward-compatible internal caller shape: legacy callers passed only
+        # normalized MACs. New scoped callers pass exact host keys instead.
+        allowed_event_keys = {f"mac:{_normalize_mac(item)}" for item in allowed_macs if _normalize_mac(item)}
+
+    if allowed_event_keys is not None:
+        changes = [
+            item
+            for item in changes
+            if _event_host_key(_normalize_text(item.get("mac_address")), _normalize_text(item.get("hostname"))) in allowed_event_keys
+        ]
     sorted_changes = sorted(changes, key=lambda item: _to_int(item.get("detected_at"), 0), reverse=True)
 
     def _unique_hosts_since(seconds_back: int) -> int:
@@ -3038,6 +3110,15 @@ def _build_inventory_changes_summary(now_ts: int, allowed_macs: Optional[set] = 
         day_key = current_day.strftime("%Y-%m-%d")
         daily_rows.append({"date": day_key, "count": int(daily_map.get(day_key, 0))})
 
+    latest_lightweight = sorted_changes[:200]
+    if app_store is not None:
+        latest_ids = [str(item.get("event_id") or "") for item in latest_lightweight if str(item.get("event_id") or "")]
+        latest_events = app_store.list_change_events(event_ids=latest_ids)
+        order = {event_id: index for index, event_id in enumerate(latest_ids)}
+        latest_events.sort(key=lambda item: order.get(str(item.get("event_id") or ""), len(order)))
+    else:
+        latest_events = latest_lightweight
+
     return {
         "totals": {
             "changed_24h": _unique_hosts_since(24 * 60 * 60),
@@ -3045,8 +3126,168 @@ def _build_inventory_changes_summary(now_ts: int, allowed_macs: Optional[set] = 
             "changed_30d": _unique_hosts_since(30 * 24 * 60 * 60),
         },
         "daily": daily_rows,
-        "latest_events": sorted_changes[:200],
+        "latest_events": latest_events,
     }
+
+
+
+def _lightweight_unfiltered_hostname_page(
+    *,
+    current_user: User,
+    db_id_selected: Optional[str],
+    scope: str,
+    search_fields: Any,
+    sort_dir: str,
+    limit: Optional[int],
+    offset: int,
+    content_version: Optional[tuple],
+    changes_index: Optional[Dict[str, Dict[str, Any]]],
+) -> Optional[Dict[str, Any]]:
+    """Cold-miss page fast path for the default computers list.
+
+    Only the unfiltered hostname listing is eligible.  The lightweight identity
+    scan chooses the exact page keys; enrichment/merge/RBAC then still run through
+    ``_compute_scoped_records`` for those keys.  If the exact sequence cannot be
+    reproduced, the caller falls back to the legacy full scan.
+    """
+    if limit is None:
+        return None
+    try:
+        safe_limit = max(1, min(500, int(limit or 50)))
+        safe_offset = max(0, int(offset or 0))
+    except (TypeError, ValueError):
+        return None
+    app_store = _get_inventory_app_store()
+    if app_store is None:
+        return None
+    if content_version is None:
+        try:
+            content_version = app_store.content_version_probe()
+        except Exception:
+            content_version = None
+    if content_version is None:
+        return None
+    fields = _parse_computer_search_fields(search_fields)
+    requested_scope = _normalize_scope(scope)
+    reverse = _normalize_text(sort_dir).lower() == "desc"
+    can_read_all = _can_read_all_databases(current_user)
+    db_candidates = _resolve_computer_db_candidates(
+        current_user=current_user,
+        db_id_selected=db_id_selected,
+        scope=scope,
+    )
+    context_db_ids = list(db_candidates)
+    if requested_scope == "selected":
+        for database_id in _get_accessible_db_ids(current_user):
+            normalized_database_id = _normalize_text(database_id)
+            if normalized_database_id and normalized_database_id not in context_db_ids:
+                context_db_ids.append(normalized_database_id)
+    cache_key = (
+        requested_scope,
+        can_read_all,
+        tuple(db_candidates),
+        tuple(context_db_ids),
+        "", "", "", "",
+        tuple(sorted(fields)),
+        "hostname",
+        reverse,
+        False, False, False, False,
+    )
+    now_mono = time.monotonic()
+    with _computers_records_cache_lock:
+        entry = _computers_records_cache.get(cache_key)
+    if entry is not None and entry[1] == content_version:
+        age = now_mono - entry[0]
+        if age <= COMPUTERS_RECORDS_CACHE_STALE_MAX_SEC:
+            return None  # let the ordinary cache/SWR path serve it without a fleet scan
+
+    plan = _software_visibility_plan(
+        current_user=current_user,
+        db_id_selected=db_id_selected,
+        scope=scope,
+    )
+    if plan is None:
+        return None
+    visible, meta = plan
+    if (
+        list(meta.get("db_candidates") or []) != list(db_candidates)
+        or list(meta.get("context_db_ids") or []) != list(context_db_ids)
+        or bool(meta.get("can_read_all")) != bool(can_read_all)
+    ):
+        return None
+
+    host_order = [key for key in (meta.get("host_order") or []) if key in visible]
+    sorted_keys = sorted(
+        host_order,
+        key=lambda key: _normalize_text((visible.get(key) or {}).get("hostname")).lower(),
+        reverse=reverse,
+    )
+    total = len(sorted_keys)
+    page_keys = sorted_keys[safe_offset:safe_offset + safe_limit]
+    if not page_keys:
+        return {"records": [], "total": total}
+    merge_meta = meta.get("merge") if isinstance(meta.get("merge"), dict) else {}
+    hydrate_keys: set[str] = set(page_keys)
+    for key in page_keys:
+        hydrate_keys.update((merge_meta.get(key) or {}).get("alias_keys") or [])
+    pre = {
+        "fields": fields,
+        "app_store": app_store,
+        "requested_scope": requested_scope,
+        "can_read_all": can_read_all,
+        "db_candidates": db_candidates,
+        "context_db_ids": context_db_ids,
+    }
+    compute_kwargs = dict(
+        current_user=current_user,
+        db_id_selected=db_id_selected,
+        scope=scope,
+        branch=None,
+        status_filter=None,
+        outlook_status=None,
+        q=None,
+        search_fields=search_fields,
+        sort_by="hostname",
+        sort_dir=sort_dir,
+        changed_only=False,
+        include_hidden=False,
+        hidden_only=False,
+        hide_vm_172=False,
+    )
+
+    def _build_full() -> List[Dict[str, Any]]:
+        return _compute_scoped_records(
+            **compute_kwargs,
+            network_lookup=None,
+            changes_index=changes_index,
+            content_version=content_version,
+            pre=pre,
+            cache_key=cache_key,
+        )
+
+    # Preserve warm-cache behaviour for pagination/derived search without making
+    # the cold caller wait for the full corpus scan.
+    _track_hot_list_key(cache_key, dict(compute_kwargs, copy_items=False, track_hot=False))
+    _schedule_computers_rebuild(cache_key, content_version, _build_full)
+
+    records = _compute_scoped_records(
+        **compute_kwargs,
+        network_lookup=None,
+        changes_index=changes_index,
+        content_version=content_version,
+        pre=pre,
+        cache_key=None,
+        host_keys_override=hydrate_keys,
+    )
+    record_keys = [_normalize_text(item.get("host_key")) for item in records]
+    if record_keys != page_keys:
+        logger.warning(
+            "computers_fastpath parity mismatch expected=%d actual=%d; falling back",
+            len(page_keys),
+            len(record_keys),
+        )
+        return None
+    return {"records": records, "total": total}
 
 
 def _build_computers_search_payload(
@@ -3069,6 +3310,7 @@ def _build_computers_search_payload(
     offset: int = 0,
     include_summary: bool = False,
     content_version: Optional[tuple] = None,
+    include_ops_health: bool = False,
 ) -> Dict[str, Any]:
     fields = _parse_computer_search_fields(search_fields)
     needle = _normalize_text(q).lower()
@@ -3093,26 +3335,53 @@ def _build_computers_search_payload(
             except Exception:
                 network_index = None
     try:
-        records = _collect_scoped_computer_records(
-            current_user=current_user,
-            db_id_selected=db_id_selected,
-            scope=scope,
-            branch=branch,
-            status_filter=status_filter,
-            outlook_status=outlook_status,
-            q=q,
-            search_fields=search_fields,
-            sort_by=sort_by,
-            sort_dir=sort_dir,
-            changed_only=changed_only,
-            include_hidden=include_hidden,
-            hidden_only=hidden_only,
-            hide_vm_172=hide_vm_172,
-            network_lookup=network_index,
-            changes_index=changes_index,
-            content_version=content_version,
-            copy_items=False,
-        )
+        fast_page = None
+        if (
+            not needle
+            and not _normalize_text(branch)
+            and not _normalize_text(status_filter)
+            and not _normalize_text(outlook_status)
+            and not changed_only
+            and not include_hidden
+            and not hidden_only
+            and not hide_vm_172
+            and not include_summary
+            and (_normalize_text(sort_by).lower() or "hostname") == "hostname"
+        ):
+            fast_page = _lightweight_unfiltered_hostname_page(
+                current_user=current_user,
+                db_id_selected=db_id_selected,
+                scope=scope,
+                search_fields=search_fields,
+                sort_dir=sort_dir,
+                limit=limit,
+                offset=offset,
+                content_version=content_version,
+                changes_index=changes_index,
+            )
+        if fast_page is None:
+            records = _collect_scoped_computer_records(
+                current_user=current_user,
+                db_id_selected=db_id_selected,
+                scope=scope,
+                branch=branch,
+                status_filter=status_filter,
+                outlook_status=outlook_status,
+                q=q,
+                search_fields=search_fields,
+                sort_by=sort_by,
+                sort_dir=sort_dir,
+                changed_only=changed_only,
+                include_hidden=include_hidden,
+                hidden_only=hidden_only,
+                hide_vm_172=hide_vm_172,
+                network_lookup=network_index,
+                changes_index=changes_index,
+                content_version=content_version,
+                copy_items=False,
+            )
+        else:
+            records = list(fast_page["records"])
 
         if needle and "network" in fields:
             # records могут быть ссылками из кэша: network_link пишем только в копии.
@@ -3155,15 +3424,20 @@ def _build_computers_search_payload(
             _attach_network_fields(records)
             records = _apply_search_filter(records, q, fields)
 
-        total = len(records)
         safe_offset = max(0, int(offset or 0))
-        if limit is None:
-            page_items = [dict(item) for item in records]
-            safe_limit = len(records)
-        else:
+        if fast_page is not None:
+            total = int(fast_page["total"])
             safe_limit = max(1, min(500, int(limit or 50)))
-            # Копируем только страницу: обогащение ниже меняет элементы, кэш не должен.
-            page_items = [dict(item) for item in records[safe_offset:safe_offset + safe_limit]]
+            page_items = [dict(item) for item in records]
+        else:
+            total = len(records)
+            if limit is None:
+                page_items = [dict(item) for item in records]
+                safe_limit = len(records)
+            else:
+                safe_limit = max(1, min(500, int(limit or 50)))
+                # Копируем только страницу: обогащение ниже меняет элементы, кэш не должен.
+                page_items = [dict(item) for item in records[safe_offset:safe_offset + safe_limit]]
 
         if page_items:
             network_cache_enrich: Dict[str, Optional[Dict[str, Any]]] = {}
@@ -3215,6 +3489,7 @@ def _build_computers_search_payload(
                 changes_index=changes_index,
                 attach_network=_attach_network_fields_enrich,
                 include_profile_rows=bool(needle and "profiles" in fields),
+                include_ops_health=include_ops_health,
             )
             if needle:
                 tokens = _search_tokens(needle)
@@ -3682,11 +3957,319 @@ def _visible_host_payloads(
         outlook_status=None,
         q=None,
     )
-    visible = {_normalize_mac(item.get("mac_address")): item for item in records}
-    visible.pop("", None)
+    visible = {}
+    for item in records:
+        host_key = (
+            _normalize_text(item.get("host_key"))
+            or _normalize_mac(item.get("mac_address"))
+            or _normalize_text(item.get("hostname")).lower()
+        )
+        if host_key:
+            visible[host_key] = item
     app_store = _get_inventory_app_store()
     hosts = app_store.list_hosts(set(visible)) if app_store is not None and visible else []
     return hosts, visible
+
+
+def _host_key_mac_part(host_key: str) -> str:
+    """Return the MAC component only when an opaque host key is a canonical MAC."""
+    candidate = _normalize_mac(host_key)
+    return candidate if len(candidate) == 12 and candidate == str(host_key or "").strip() else ""
+
+
+def _software_visibility_plan(
+    *,
+    current_user: User,
+    db_id_selected: Optional[str],
+    scope: str,
+) -> Optional[tuple[Dict[str, Dict[str, Any]], Dict[str, Any]]]:
+    """Resolve software visibility without decoding payloads for SQL-bound hosts.
+
+    Returns ``None`` when exact legacy enrichment is required (notably duplicate
+    NIC/card merge candidates). Hosts whose network-scope visibility cannot be
+    decided from SQL context are the only ones whose payloads are loaded.
+    """
+    app_store = _get_inventory_app_store()
+    if app_store is None:
+        return None
+    requested_scope = _normalize_scope(scope)
+    can_read_all = _can_read_all_databases(current_user)
+    db_candidates = _resolve_computer_db_candidates(
+        current_user=current_user,
+        db_id_selected=db_id_selected,
+        scope=scope,
+    )
+    context_db_ids = list(db_candidates)
+    if requested_scope == "selected":
+        for database_id in _get_accessible_db_ids(current_user):
+            normalized_database_id = _normalize_text(database_id)
+            if normalized_database_id and normalized_database_id not in context_db_ids:
+                context_db_ids.append(normalized_database_id)
+
+    identity_rows = app_store.list_host_identity_rows()
+    if not identity_rows:
+        return {}, {
+            "merge": {},
+            "host_order": [],
+            "requested_scope": requested_scope,
+            "can_read_all": can_read_all,
+            "db_candidates": db_candidates,
+            "context_db_ids": context_db_ids,
+        }
+    hosts: list[dict[str, str]] = []
+    context_hosts: list[dict[str, str]] = []
+    for row in identity_rows:
+        host_key = _normalize_text(row.get("mac_address"))  # opaque PK: canonical MAC or lowercase hostname
+        hostname = _normalize_text(row.get("hostname")).lower()
+        if not host_key or row.get("hidden_at") is not None:
+            continue
+        mac_part = _host_key_mac_part(host_key)
+        host_row = {
+            "host_key": host_key,
+            "hostname": hostname,
+            "mac_part": mac_part,
+            "last_seen_at": int(row.get("last_seen_at") or 0),
+        }
+        hosts.append(host_row)
+        context_hosts.append({"mac_address": mac_part, "hostname": hostname})
+
+    canonical_key_folds = {
+        host["host_key"].casefold()
+        for host in hosts
+        if host["mac_part"]
+    }
+    if any(
+        not host["mac_part"] and host["host_key"].casefold() in canonical_key_folds
+        for host in hosts
+    ):
+        return None  # exact-key collision: legacy payload enrichment remains authoritative
+
+    contexts = app_store.list_sql_contexts(hosts=context_hosts, db_ids=context_db_ids) if context_db_ids else {}
+    database_name_map = _get_database_name_map()
+
+    def lookup_context(mac_part: str, hostname: str, db_id: str) -> Optional[Dict[str, Any]]:
+        normalized_db_id = _normalize_text(db_id)
+        for key in (
+            (mac_part, hostname, normalized_db_id),
+            (mac_part, "", normalized_db_id),
+            ("", hostname, normalized_db_id),
+        ):
+            context = contexts.get(key)
+            if isinstance(context, dict):
+                return context
+        return None
+
+    visible: Dict[str, Dict[str, Any]] = {}
+    unresolved: list[dict[str, str]] = []
+    merge_groups: Dict[tuple[str, str, str], list[str]] = {}
+    merge_metadata: Dict[str, Dict[str, Any]] = {}
+
+    for host in hosts:
+        selected_context: Optional[Dict[str, Any]] = None
+        any_context: Optional[Dict[str, Any]] = None
+        for candidate_db in context_db_ids:
+            context = lookup_context(host["mac_part"], host["hostname"], candidate_db)
+            if not isinstance(context, dict):
+                continue
+            enriched_context = dict(context)
+            enriched_context["database_id"] = candidate_db
+            enriched_context["database_name"] = database_name_map.get(candidate_db, candidate_db)
+            if any_context is None:
+                any_context = enriched_context
+            if candidate_db in db_candidates and selected_context is None:
+                selected_context = enriched_context
+
+        excluded = not can_read_all and selected_context is None and any_context is not None
+        resolved_context = selected_context if selected_context is not None else (any_context if can_read_all else None)
+        if excluded:
+            continue
+        if resolved_context is None:
+            unresolved.append(host)
+            continue
+
+        branch_name = _normalize_text(resolved_context.get("branch_name")) or EMPTY_BRANCH_LABEL
+        database_id = _normalize_text(resolved_context.get("database_id"))
+        record = {
+            "host_key": host["host_key"],
+            "mac_address": host["mac_part"],
+            "hostname": host["hostname"],
+            "branch_no": resolved_context.get("branch_no"),
+            "branch_name": branch_name,
+            "database_id": database_id,
+            "database_name": _normalize_text(resolved_context.get("database_name")) or database_id,
+            "user_full_name": _normalize_person_name(resolved_context.get("employee_name")),
+        }
+        visible[host["host_key"]] = record
+        inv_no = _normalize_text(resolved_context.get("inv_no"))
+        if inv_no and database_id and host["hostname"]:
+            group_keys = merge_groups.setdefault((database_id, inv_no, host["hostname"]), [])
+            if host["host_key"] not in group_keys:
+                group_keys.append(host["host_key"])
+
+    # Multi-NIC cards are represented by one row per MAC in the agent data but by
+    # one card in the UI. The current merge contract chooses the row with the newest
+    # last_seen_at (then preferring a real MAC) among non-hidden rows with the same
+    # database + inventory number + hostname. Identity rows carry exactly that
+    # metadata, so the keeper choice is reproduced here without payload decode.
+    host_by_key = {host["host_key"]: host for host in hosts}
+    for duplicate_keys in merge_groups.values():
+        if len(duplicate_keys) < 2:
+            continue
+        if any(int((host_by_key.get(key) or {}).get("last_seen_at") or 0) <= 0 for key in duplicate_keys):
+            return None  # legacy row without reliable metadata: exact enriched fallback
+        keeper_key = max(
+            duplicate_keys,
+            key=lambda key: (
+                int((host_by_key.get(key) or {}).get("last_seen_at") or 0),
+                bool((host_by_key.get(key) or {}).get("mac_part")),
+            ),
+        )
+        dropped_keys = [key for key in duplicate_keys if key != keeper_key]
+        merge_metadata[keeper_key] = {
+            "alias_keys": dropped_keys,
+            "alias_macs": [
+                _normalize_text((host_by_key.get(key) or {}).get("mac_part"))
+                for key in dropped_keys
+                if _normalize_text((host_by_key.get(key) or {}).get("mac_part"))
+            ],
+            "merged_hosts_count": len(duplicate_keys),
+        }
+        for dropped_key in dropped_keys:
+            visible.pop(dropped_key, None)
+
+    if unresolved:
+        unresolved_snapshots = _load_inventory_snapshot(
+            host_keys={host["host_key"] for host in unresolved},
+            include_hidden=False,
+            hidden_only=False,
+        )
+        payload_by_key: Dict[str, Dict[str, Any]] = {}
+        for item in unresolved_snapshots.values():
+            if not isinstance(item, dict):
+                continue
+            key = (
+                _normalize_text(item.get("host_key"))
+                or _normalize_mac(item.get("mac_address"))
+                or _normalize_text(item.get("hostname")).lower()
+            )
+            if key:
+                payload_by_key[key] = item
+
+        for host in unresolved:
+            payload = payload_by_key.get(host["host_key"])
+            if payload is None:
+                continue  # hidden or disappeared since identity read
+            network_scope = _resolve_inventory_network_scope(payload)
+            excluded = False
+            resolved_context = None
+            if isinstance(network_scope, dict):
+                network_database_id = _normalize_text(network_scope.get("database_id"))
+                if requested_scope == "all" or network_database_id in db_candidates or can_read_all:
+                    resolved_context = {
+                        "branch_no": None,
+                        "branch_name": _normalize_text(network_scope.get("branch_name")) or EMPTY_BRANCH_LABEL,
+                        "database_id": network_database_id,
+                        "database_name": database_name_map.get(network_database_id, network_database_id),
+                        "employee_name": "",
+                    }
+                else:
+                    excluded = True
+            if excluded:
+                continue
+            if resolved_context is None:
+                resolved_context = {
+                    "branch_no": None,
+                    "branch_name": UNASSIGNED_BRANCH_LABEL,
+                    "database_id": "",
+                    "database_name": "Без привязки",
+                    "employee_name": "",
+                }
+            visible[host["host_key"]] = {
+                "host_key": host["host_key"],
+                "mac_address": host["mac_part"],
+                "hostname": host["hostname"],
+                "branch_no": resolved_context.get("branch_no"),
+                "branch_name": _normalize_text(resolved_context.get("branch_name")) or EMPTY_BRANCH_LABEL,
+                "database_id": _normalize_text(resolved_context.get("database_id")),
+                "database_name": _normalize_text(resolved_context.get("database_name")),
+                "user_full_name": _normalize_person_name(resolved_context.get("employee_name")),
+            }
+
+    owner_scope = it_object_branch_scope.computer_scope(current_user)
+    if owner_scope is not None:
+        visible = {
+            key: record
+            for key, record in visible.items()
+            if it_object_branch_scope.computer_allowed(record, owner_scope)
+        }
+    return visible, {
+        "merge": merge_metadata,
+        "host_order": [host["host_key"] for host in hosts],
+        "requested_scope": requested_scope,
+        "can_read_all": can_read_all,
+        "db_candidates": db_candidates,
+        "context_db_ids": context_db_ids,
+    }
+
+
+def _software_visibility_records(
+    *,
+    current_user: User,
+    db_id_selected: Optional[str],
+    scope: str,
+) -> Optional[Dict[str, Dict[str, Any]]]:
+    plan = _software_visibility_plan(
+        current_user=current_user,
+        db_id_selected=db_id_selected,
+        scope=scope,
+    )
+    if plan is None:
+        return None
+    return plan[0]
+
+
+def _visible_software_projection(
+    *,
+    current_user: User,
+    db_id_selected: Optional[str],
+    scope: str,
+    needle: str,
+    exact: bool = False,
+) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]], Dict[str, Dict[str, Any]]]:
+    """Software rows for visible computers without decoding every indexed host payload."""
+    if _normalize_scope(scope) == "all":
+        ensure_user_permission(current_user, PERM_COMPUTERS_READ_ALL)
+    visible = _software_visibility_records(
+        current_user=current_user,
+        db_id_selected=db_id_selected,
+        scope=scope,
+    )
+    if visible is None:
+        records = _collect_scoped_computer_records(
+            current_user=current_user,
+            db_id_selected=db_id_selected,
+            scope=scope,
+            branch=None,
+            status_filter=None,
+            outlook_status=None,
+            q=None,
+        )
+        visible = {}
+        for item in records:
+            host_key = (
+                _normalize_text(item.get("host_key"))
+                or _normalize_mac(item.get("mac_address"))
+                or _normalize_text(item.get("hostname")).lower()
+            )
+            if host_key:
+                visible[host_key] = item
+    app_store = _get_inventory_app_store()
+    projection = (
+        app_store.software_projection(set(visible), needle, exact=exact)
+        if app_store is not None and visible
+        else {"hosts": [], "items": []}
+    )
+    return list(projection.get("hosts") or []), list(projection.get("items") or []), visible
 
 
 @router.get("/computers/usb/search")
@@ -3714,7 +4297,7 @@ def search_computers_usb(
         items = [item for item in list(usb.get("items") or []) if isinstance(item, dict)]
         if items:
             hosts_with_usb += 1
-        mac_value = _normalize_mac(host.get("mac_address"))
+        mac_value = _normalize_text(host.get("host_key")) or _normalize_mac(host.get("mac_address"))
         record = visible.get(mac_value) or {}
         for item in items:
             if present_only and not item.get("present"):
@@ -3779,37 +4362,35 @@ def search_computers_software(
     if len(needle) < 2:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Query is too short")
     below_key = _software_version_key(version_below) if _normalize_text(version_below) else None
-    hosts, visible = _visible_host_payloads(current_user=current_user, db_id_selected=db_id_selected, scope=scope)
+    hosts, matched_items, visible = _visible_software_projection(
+        current_user=current_user,
+        db_id_selected=db_id_selected,
+        scope=scope,
+        needle=needle,
+    )
 
     installs: List[Dict[str, Any]] = []
-    hosts_with_software = 0
-    for host in hosts:
-        software = host.get("software_inventory") if isinstance(host.get("software_inventory"), dict) else {}
-        items = [item for item in list(software.get("items") or []) if isinstance(item, dict)]
-        if items:
-            hosts_with_software += 1
-        mac_value = _normalize_mac(host.get("mac_address"))
+    hosts_with_software = sum(1 for host in hosts if host.get("has_software_inventory"))
+    for item in matched_items:
+        name = _normalize_text(item.get("display_name"))
+        version = _normalize_text(item.get("display_version"))
+        if below_key is not None and _software_version_key(version) >= below_key:
+            continue
+        mac_value = _normalize_text(item.get("mac_address"))
         record = visible.get(mac_value) or {}
-        for item in items:
-            name = _normalize_text(item.get("display_name"))
-            if needle not in name.lower():
-                continue
-            version = _normalize_text(item.get("display_version"))
-            if below_key is not None and _software_version_key(version) >= below_key:
-                continue
-            installs.append(
-                {
-                    "program": name,
-                    "version": version,
-                    "publisher": _normalize_text(item.get("publisher")),
-                    "install_date": _normalize_text(item.get("install_date")),
-                    "hostname": _normalize_text(host.get("hostname")),
-                    "mac_address": mac_value,
-                    "user_login": _normalize_text(host.get("user_login")),
-                    "branch_name": _normalize_text(record.get("branch_name")),
-                    "collected_at": software.get("collected_at"),
-                }
-            )
+        installs.append(
+            {
+                "program": name,
+                "version": version,
+                "publisher": _normalize_text(item.get("publisher")),
+                "install_date": _normalize_text(item.get("install_date")),
+                "hostname": _normalize_text(item.get("hostname")),
+                "mac_address": mac_value,
+                "user_login": _normalize_text(item.get("user_login")),
+                "branch_name": _normalize_text(record.get("branch_name")),
+                "collected_at": item.get("collected_at"),
+            }
+        )
     installs.sort(
         key=lambda row: (row["program"].lower(), _software_version_key(row["version"]), row["hostname"].lower())
     )
@@ -3842,28 +4423,32 @@ def get_computers_software_presence(
     match_mode = str(match or "").strip().lower()
     if match_mode not in {"exact", "contains"}:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="match must be exact|contains")
-    hosts, visible = _visible_host_payloads(current_user=current_user, db_id_selected=db_id_selected, scope=scope)
+    hosts, matched_items, visible = _visible_software_projection(
+        current_user=current_user,
+        db_id_selected=db_id_selected,
+        scope=scope,
+        needle=needle,
+        exact=match_mode == "exact",
+    )
 
-    def _matches(name: str) -> bool:
-        lowered = name.lower()
-        return needle in lowered if match_mode == "contains" else lowered == needle
+    best_versions: Dict[str, str] = {}
+    installed_macs: set[str] = set()
+    for item in matched_items:
+        mac_value = _normalize_text(item.get("mac_address"))
+        version = _normalize_text(item.get("display_version"))
+        installed_macs.add(mac_value)
+        current = best_versions.get(mac_value, "")
+        if version and (not current or _software_version_key(version) > _software_version_key(current)):
+            best_versions[mac_value] = version
 
     rows: List[Dict[str, Any]] = []
     installed_count = 0
     for host in hosts:
-        software = host.get("software_inventory") if isinstance(host.get("software_inventory"), dict) else {}
-        items = [item for item in list(software.get("items") or []) if isinstance(item, dict)]
-        installed_version = ""
-        for item in items:
-            name = _normalize_text(item.get("display_name"))
-            if not name or not _matches(name):
-                continue
-            version = _normalize_text(item.get("display_version"))
-            if not installed_version or _software_version_key(version) > _software_version_key(installed_version):
-                installed_version = version
-        if installed_version:
+        mac_value = _normalize_text(host.get("mac_address"))
+        installed_version = best_versions.get(mac_value, "")
+        installed = mac_value in installed_macs
+        if installed:
             installed_count += 1
-        mac_value = _normalize_mac(host.get("mac_address"))
         record = visible.get(mac_value) or {}
         rows.append(
             {
@@ -3873,12 +4458,13 @@ def get_computers_software_presence(
                 "user_full_name": _normalize_text(host.get("user_full_name"))
                 or _normalize_text(record.get("user_full_name")),
                 "branch_name": _normalize_text(record.get("branch_name")),
+                "installed": installed,
                 "installed_version": installed_version or None,
-                "collected_at": software.get("collected_at"),
-                "has_software_inventory": bool(items),
+                "collected_at": host.get("software_collected_at"),
+                "has_software_inventory": bool(host.get("has_software_inventory")),
             }
         )
-    rows.sort(key=lambda row: (row["installed_version"] is None, row["hostname"].lower()))
+    rows.sort(key=lambda row: (not row["installed"], row["hostname"].lower()))
     return {
         "items": rows[:limit],
         "total": len(rows),
@@ -4010,7 +4596,7 @@ def get_fleet_health(
             issue_counts[code] += 1
         if not info["issues"]:
             continue
-        mac_value = _normalize_mac(host.get("mac_address"))
+        mac_value = _normalize_text(host.get("host_key")) or _normalize_mac(host.get("mac_address"))
         record = visible.get(mac_value) or {}
         problems.append(
             {
@@ -4120,15 +4706,30 @@ def lookup_computers_by_inv_nos(
     if not requested:
         return {"items": {}}
 
+    accessible_db_list = [_normalize_text(item) for item in _get_accessible_db_ids(current_user) if _normalize_text(item)]
+    accessible_db_ids = set(accessible_db_list)
+    explicit_db_id = _normalize_text(db_id)
+    configured_default_db_id = _normalize_text(config.database.database)
+    if explicit_db_id:
+        requested_db_id = explicit_db_id
+    elif configured_default_db_id in accessible_db_ids:
+        requested_db_id = configured_default_db_id
+    elif accessible_db_list:
+        requested_db_id = accessible_db_list[0]
+    else:
+        requested_db_id = configured_default_db_id
+    if requested_db_id and requested_db_id not in accessible_db_ids:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Database is not available for current user")
+
     try:
         from backend.database import queries
 
-        rows = queries.get_equipment_items_by_inv_nos(requested, _normalize_text(db_id) or None)
+        rows = queries.get_equipment_items_by_inv_nos(requested, requested_db_id or None)
     except Exception as exc:
         logger.debug("Inventory inv-lookup equipment query skipped: %s", exc)
         rows = []
     # An IT owner maps only equipment of his branches to live computers.
-    lookup_scope = it_object_branch_scope.branch_scope(current_user, _normalize_text(db_id) or None)
+    lookup_scope = it_object_branch_scope.branch_scope(current_user, requested_db_id or None)
     rows = it_object_branch_scope.filter_rows(rows, lookup_scope)
 
     mac_to_inv: Dict[str, str] = {}

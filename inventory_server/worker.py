@@ -4,6 +4,7 @@ import logging
 import sys
 import threading
 import time
+import uuid
 from pathlib import Path
 from typing import Optional
 
@@ -33,6 +34,7 @@ class InventoryWorker(threading.Thread):
         self.config = config
         self.stop_event = stop_event
         self.last_successful_flush_at: Optional[int] = None
+        self.owner_id = f"inventory-worker:{uuid.uuid4()}"
         self._last_cleanup_at: int = int(time.time())
 
     def _next_backoff(self, attempt_count: int) -> int:
@@ -42,6 +44,7 @@ class InventoryWorker(threading.Thread):
         queue_id = str(item.get("id") or "")
         payload = item.get("payload") if isinstance(item.get("payload"), dict) else {}
         attempt_count = int(item.get("attempt_count") or 0) + 1
+        claim_owner = str(item.get("claim_owner") or self.owner_id)
         try:
             inventory_runtime.process_inventory_payload(payload)
         except Exception as exc:
@@ -53,6 +56,7 @@ class InventoryWorker(threading.Thread):
                     error_text=error_text,
                     processed_at=int(time.time()),
                     attempt_count=attempt_count,
+                    claim_owner=claim_owner,
                 )
                 logger.error("Inventory queue item moved to dead-letter id=%s error=%s", queue_id, error_text)
                 return
@@ -63,11 +67,12 @@ class InventoryWorker(threading.Thread):
                 error_text=error_text,
                 next_attempt_at=next_attempt_at,
                 attempt_count=attempt_count,
+                claim_owner=claim_owner,
             )
             logger.warning("Inventory queue item retry scheduled id=%s attempt=%s error=%s", queue_id, attempt_count, error_text)
             return
 
-        self.store.mark_done(queue_id, processed_at=int(time.time()))
+        self.store.mark_done(queue_id, processed_at=int(time.time()), claim_owner=claim_owner)
         self.last_successful_flush_at = int(time.time())
 
     def _cleanup_if_due(self) -> None:
@@ -92,13 +97,14 @@ class InventoryWorker(threading.Thread):
         while not self.stop_event.is_set():
             try:
                 self._cleanup_if_due()
-                batch = self.store.claim_next_batch(limit=int(self.config.batch_size))
+                batch = self.store.claim_next_batch(limit=int(self.config.batch_size), owner_id=self.owner_id)
                 if not batch:
                     self.stop_event.wait(float(self.config.worker_interval_sec))
                     continue
                 for item in batch:
                     if self.stop_event.is_set():
                         break
+                    self.store.renew_claim(str(item.get("id") or ""), claim_owner=self.owner_id)
                     self._handle_item(item)
             except Exception as exc:
                 logger.exception("Inventory worker loop failed: %s", exc)

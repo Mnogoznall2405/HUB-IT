@@ -11,7 +11,7 @@ from datetime import datetime, timezone
 from typing import Any
 from uuid import uuid4
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, func, or_, select
 
 from backend.ai_chat.document_extractors import extract_text_from_path
 from backend.appdb.db import app_session, ensure_app_schema_initialized
@@ -90,6 +90,46 @@ def _chunk_text(text: str, *, size: int = 1200, overlap: int = 180) -> list[str]
 
 def _tokenize(value: str) -> list[str]:
     return [item.lower() for item in TOKEN_RE.findall(str(value or ""))]
+
+
+def _escape_like_token(value: str) -> str:
+    return str(value or "").replace("!", "!!").replace("%", "!%").replace("_", "!_")
+
+
+def _sql_candidate_filter_supported(session: Any, tokens: list[str]) -> bool:
+    dialect_name = str(getattr(getattr(session.get_bind(), "dialect", None), "name", "") or "").lower()
+    if dialect_name == "postgresql":
+        # PostgreSQL lower() covers the same Unicode letters used by the Python
+        # scorer closely enough for the indexed candidate prefilter; final
+        # scoring still runs in Python below.
+        return True
+    if dialect_name == "sqlite":
+        # SQLite lower() is ASCII-only. Use SQL prefiltering there only when
+        # the tokens are ASCII; Cyrillic queries must keep the Python scan to
+        # preserve exact case-insensitive recall in tests/dev databases.
+        return all(str(token or "").isascii() for token in tokens)
+    return False
+
+
+def _select_candidate_chunks(session: Any, tokens: list[str]) -> list[AppAiKbChunk]:
+    statement = select(AppAiKbChunk)
+    unique_tokens = list(dict.fromkeys(str(token or "").lower() for token in tokens if str(token or "").strip()))
+    if unique_tokens and _sql_candidate_filter_supported(session, unique_tokens):
+        token_predicates = []
+        for token in unique_tokens:
+            pattern = f"%{_escape_like_token(token)}%"
+            token_predicates.append(
+                or_(
+                    func.lower(AppAiKbChunk.title).like(pattern, escape="!"),
+                    func.lower(AppAiKbChunk.content).like(pattern, escape="!"),
+                    # Template scoring also uses summary/tags stored in metadata_json.
+                    # Including metadata makes the SQL stage a correctness-preserving
+                    # superset; exact scoring and ACL remain in Python below.
+                    func.lower(AppAiKbChunk.metadata_json).like(pattern, escape="!"),
+                )
+            )
+        statement = statement.where(or_(*token_predicates))
+    return list(session.scalars(statement).all())
 
 
 def _load_json_object(raw_value: Any) -> dict[str, Any]:
@@ -190,6 +230,10 @@ class AiKbRetrievalService:
                         "article_type": article.get("article_type"),
                         "department_id": article.get("department_id"),
                         "visibility_scope": article.get("visibility_scope"),
+                        # Ownership is access-bearing metadata: it must invalidate the
+                        # indexed visibility projection even when the text did not change.
+                        "owner_user_id": article.get("owner_user_id"),
+                        "created_by": article.get("created_by"),
                         "primary_attachment_id": _normalize_text((primary_attachment or {}).get("id")),
                         "content": article.get("content"),
                         "attachments": [
@@ -331,7 +375,7 @@ class AiKbRetrievalService:
             return []
         allowed = {str(item or "").strip().lower() for item in list(allowed_scope or []) if str(item or "").strip()}
         with app_session() as session:
-            rows = session.scalars(select(AppAiKbChunk)).all()
+            rows = _select_candidate_chunks(session, tokens)
         scored: list[tuple[int, AppAiKbChunk]] = []
         for row in rows:
             metadata = _load_json_object(row.metadata_json)
@@ -384,7 +428,7 @@ class AiKbRetrievalService:
             return []
         allowed = {str(item or "").strip().lower() for item in list(allowed_scope or []) if str(item or "").strip()}
         with app_session() as session:
-            chunks = session.scalars(select(AppAiKbChunk)).all()
+            chunks = _select_candidate_chunks(session, tokens)
         best_by_article: dict[str, dict[str, Any]] = {}
         for row in chunks:
             metadata = _load_json_object(row.metadata_json)

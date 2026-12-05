@@ -63,6 +63,53 @@ def test_export_reads_all_pages_on_server_and_keeps_rows_out_of_model_prompt(mon
     assert json.loads(prompt_text)[0]["data"]["files"][0]["attached_to_chat"] is True
 
 
+def test_export_batches_type_place_expansion_terms(monkeypatch):
+    it_module = importlib.import_module("backend.ai_chat.tools.itinvent")
+    context_module = importlib.import_module("backend.ai_chat.tools.context")
+
+    universal_calls: list[tuple[str, int]] = []
+    expansion_calls: list[tuple[tuple[str, ...], int, str]] = []
+
+    def fake_search(search_term, page=1, limit=50, db_id=None):
+        universal_calls.append((str(search_term), int(page)))
+        return {"equipment": [], "total": 0}
+
+    monitor_row = {
+        "inv_no": "1001",
+        "serial_no": "SN-1001",
+        "type_name": "Монитор",
+        "model_name": "Dell P2422H",
+        "branch_name": "Грибоедова, 64",
+        "location_name": "Кабинет 201",
+    }
+    other_monitor = dict(monitor_row, inv_no="1002", serial_no="SN-1002", branch_name="Ленина 1")
+    printer_row = dict(monitor_row, inv_no="1003", serial_no="SN-1003", type_name="Принтер")
+
+    def fake_batch(search_terms, *, limit_per_term, db_id=None):
+        expansion_calls.append((tuple(search_terms), int(limit_per_term), str(db_id or "")))
+        # Same shape as the SQL batch: type hits first, place hits second;
+        # the overlapping row may be present in both expansion parts.
+        return [monitor_row, other_monitor, dict(monitor_row), printer_row]
+
+    monkeypatch.setattr(it_module.queries, "search_equipment_universal", fake_search)
+    monkeypatch.setattr(it_module.queries, "search_equipment_universal_terms", fake_batch)
+    monkeypatch.setattr(context_module, "get_all_db_configs", lambda: [{"id": "ITINVENT", "name": "Main"}])
+
+    tool = it_module.EquipmentExportTool()
+    args = tool.validate_args({
+        "query": "найди мне все мониторы на грибоедова 64",
+        "columns": ["model", "inv_no", "serial_no"],
+    })
+    payload = tool.execute(context=_context(context_module), args=args).to_payload()
+
+    assert universal_calls == [("найди мне все мониторы на грибоедова 64", 1)]
+    assert expansion_calls == [(("монитор", "грибоедова 64"), 5000, "ITINVENT")]
+    assert payload["ok"] is True
+    assert payload["data"]["rows_exported"] == 1
+    rows = payload["data"]["files"][0]["sheets"][0]["rows"]
+    assert rows == [["Модель", "Инв. номер", "Серийный номер"], ["Dell P2422H", "1001", "SN-1001"]]
+
+
 def test_export_refuses_when_nothing_found_or_files_disabled(monkeypatch):
     it_module = importlib.import_module("backend.ai_chat.tools.itinvent")
     context_module = importlib.import_module("backend.ai_chat.tools.context")

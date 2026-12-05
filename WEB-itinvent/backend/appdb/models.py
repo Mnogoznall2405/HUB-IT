@@ -1739,9 +1739,32 @@ class AppInventoryHost(AppBase):
     last_seen_at: Mapped[int | None] = mapped_column(Integer, nullable=True, index=True)
     last_full_snapshot_at: Mapped[int | None] = mapped_column(Integer, nullable=True)
     payload_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
+    software_indexed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    software_collected_at_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    software_item_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    software_fingerprint: Mapped[str | None] = mapped_column(String(64), nullable=True)
     hidden_at: Mapped[int | None] = mapped_column(Integer, nullable=True, index=True)
     hidden_by: Mapped[str | None] = mapped_column(String(255), nullable=True)
     hidden_reason: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
+
+
+class AppInventorySoftwareItem(AppBase):
+    __tablename__ = "inventory_software_items"
+    __table_args__ = _table_args(
+        Index("ix_app_inventory_software_items_mac_name_hash", "mac_address", "display_name_hash"),
+        Index("ix_app_inventory_software_items_name_hash_mac", "display_name_hash", "mac_address"),
+        schema=APP_SCHEMA,
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    mac_address: Mapped[str] = mapped_column(String(64), nullable=False)
+    display_name: Mapped[str] = mapped_column(Text, nullable=False)
+    display_name_key: Mapped[str] = mapped_column(Text, nullable=False)
+    display_name_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    display_version: Mapped[str | None] = mapped_column(Text, nullable=True)
+    publisher: Mapped[str | None] = mapped_column(Text, nullable=True)
+    install_date: Mapped[str | None] = mapped_column(Text, nullable=True)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
 
 

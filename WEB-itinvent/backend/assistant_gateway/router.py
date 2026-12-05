@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import logging
 import time
+import uuid
 from typing import Any
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request, status
@@ -18,10 +19,12 @@ from backend.api.deps import (
     require_permission,
 )
 from backend.models.auth import User
+from backend.services.auth_runtime_store_service import auth_runtime_store_service
 from backend.services.authorization_service import PERM_CHAT_AI_SANDBOX
 from backend.services.session_auth_context_service import session_auth_context_service
 from backend.services.session_service import session_service
 from backend.services.user_service import user_service
+from backend.utils.rate_limit_guard import enforce_rate_limit
 from shared.llm import iter_openai_sse, normalize_gateway_request, openrouter_client, record_llm_call
 from shared.llm.errors import OpenRouterClientError
 from shared.llm.openai_gateway import MAX_GATEWAY_INPUT_BYTES, MAX_GATEWAY_OUTPUT_TOKENS, OpenAiGatewayValidationError
@@ -45,6 +48,12 @@ from .profile import (
 logger = logging.getLogger(__name__)
 router = APIRouter()
 _assistant_permission = require_permission(PERM_CHAT_AI_SANDBOX)
+ASSISTANT_GRANTS_PER_MINUTE = 30
+ASSISTANT_LLM_COMPLETIONS_PER_MINUTE = 30
+ASSISTANT_LLM_CONCURRENT_UPSTREAM_PER_USER = 2
+ASSISTANT_LLM_UPSTREAM_SLOT_TTL_SEC = 960
+ASSISTANT_LLM_UPSTREAM_SLOT_NAMESPACE = "assistant-llm-upstream-slot"
+
 _MAX_REASONING_MODELS = frozenset({
     "deepseek-v4.1-flash",
     "deepseek/deepseek-v4.1-flash",
@@ -60,6 +69,34 @@ class AssistantGrantRequest(BaseModel):
     @classmethod
     def _validate_binding_id(cls, value: str | None) -> str | None:
         return validate_binding_id(value)
+
+
+def _acquire_llm_upstream_slot(user_id: int) -> tuple[str, str] | None:
+    owner = uuid.uuid4().hex
+    for index in range(max(1, int(ASSISTANT_LLM_CONCURRENT_UPSTREAM_PER_USER))):
+        key = f"{int(user_id)}:{index}"
+        if auth_runtime_store_service.acquire_text_if_vacant(
+            ASSISTANT_LLM_UPSTREAM_SLOT_NAMESPACE,
+            key,
+            owner,
+            ttl_seconds=ASSISTANT_LLM_UPSTREAM_SLOT_TTL_SEC,
+        ):
+            return key, owner
+    return None
+
+
+def _release_llm_upstream_slot(slot: tuple[str, str] | None) -> None:
+    if slot is None:
+        return
+    key, owner = slot
+    try:
+        auth_runtime_store_service.compare_and_delete_text(
+            ASSISTANT_LLM_UPSTREAM_SLOT_NAMESPACE,
+            key,
+            owner,
+        )
+    except Exception:
+        logger.warning("assistant_llm_slot_release_failed", exc_info=True)
 
 
 def _unauthorized() -> HTTPException:
@@ -78,8 +115,10 @@ def _bearer_token(authorization: str | None) -> str:
 
 
 def _load_user_for_grant(claims: AssistantGrantClaims) -> User:
-    if not session_service.is_session_active_for_user(claims.session_id, claims.user_id):
-        if not session_service.is_session_active(claims.session_id):
+    if auth_runtime_store_service.is_jti_revoked(claims.jti):
+        raise AssistantGrantError("grant is revoked")
+    if not session_service.is_session_active_for_user(claims.session_id, claims.user_id, use_cache=False):
+        if not session_service.is_session_active(claims.session_id, use_cache=False):
             session_auth_context_service.delete_session_context(claims.session_id)
         raise AssistantGrantError("grant session is inactive")
     user_raw = user_service.get_by_id(claims.user_id)
@@ -179,10 +218,22 @@ def _completion_payload(completion: Any) -> dict[str, Any]:
 
 @router.post("/grant")
 async def create_assistant_grant(
+    request: Request,
     payload: AssistantGrantRequest,
     current_user: User = Depends(_assistant_permission),
     session_id: str = Depends(get_current_session_id),
 ):
+    await run_in_threadpool(
+        enforce_rate_limit,
+        namespace="assistant_grant",
+        key=str(int(current_user.id)),
+        limit=ASSISTANT_GRANTS_PER_MINUTE,
+        window_seconds=60,
+        request=request,
+        include_retry_after=True,
+        allow_internal_bypass=False,
+        share_counter_across_zones=True,
+    )
     grant, expires_at = issue_assistant_grant(
         user_id=int(current_user.id),
         session_id=session_id,
@@ -195,11 +246,20 @@ async def create_assistant_grant(
     }
 
 
+@router.post("/grant/revoke")
+async def revoke_assistant_grant(authorization: str | None = Header(default=None)):
+    claims = await run_in_threadpool(_authenticate_grant, authorization)
+    ttl_seconds = max(1, int(claims.expires_at - time.time()))
+    await run_in_threadpool(auth_runtime_store_service.revoke_jti, claims.jti, ttl_seconds)
+    logger.info("assistant_grant_revoked user_id=%s", int(claims.user_id))
+    return {"revoked": True}
+
+
 @router.get("/grant/binding")
 async def get_assistant_grant_binding(
     authorization: str | None = Header(default=None),
 ):
-    claims = _authenticate_grant(authorization)
+    claims = await run_in_threadpool(_authenticate_grant, authorization)
     return JSONResponse(
         {"user_id": claims.user_id, "binding_id": claims.binding_id},
         headers={"Cache-Control": "no-store"},
@@ -217,6 +277,15 @@ async def assistant_chat_completions(
     authorization: str | None = Header(default=None),
 ):
     grant = await run_in_threadpool(_authenticate_grant, authorization)
+    await run_in_threadpool(
+        enforce_rate_limit,
+        namespace="assistant_llm_completion",
+        key=str(int(grant.user_id)),
+        limit=ASSISTANT_LLM_COMPLETIONS_PER_MINUTE,
+        window_seconds=60,
+        allow_internal_bypass=False,
+        share_counter_across_zones=True,
+    )
     content_length = request.headers.get("content-length")
     if content_length:
         try:
@@ -258,22 +327,32 @@ async def assistant_chat_completions(
     purpose = ASSISTANT_ALIAS_PURPOSES[alias]
     reasoning_effort = "max" if resolved_model in _MAX_REASONING_MODELS else None
     started_at = time.monotonic()
+    slot = await run_in_threadpool(_acquire_llm_upstream_slot, int(grant.user_id))
+    if slot is None:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many concurrent assistant model requests",
+            headers={"Retry-After": "5"},
+        )
     if not bool(normalized.get("stream", True)):
         try:
-            completion = await run_in_threadpool(
-                lambda: openrouter_client.complete_chat_completion(
-                    messages=normalized["messages"],
-                    model=normalized["model"],
-                    purpose=purpose,
-                    temperature=normalized["temperature"],
-                    max_tokens=normalized["max_tokens"],
-                    tools=normalized.get("tools"),
-                    tool_choice=normalized.get("tool_choice"),
-                    timeout=900.0,
-                    session_id=grant.jti,
-                    reasoning_effort=reasoning_effort,
+            try:
+                completion = await run_in_threadpool(
+                    lambda: openrouter_client.complete_chat_completion(
+                        messages=normalized["messages"],
+                        model=normalized["model"],
+                        purpose=purpose,
+                        temperature=normalized["temperature"],
+                        max_tokens=normalized["max_tokens"],
+                        tools=normalized.get("tools"),
+                        tool_choice=normalized.get("tool_choice"),
+                        timeout=900.0,
+                        session_id=grant.jti,
+                        reasoning_effort=reasoning_effort,
+                    )
                 )
-            )
+            finally:
+                _release_llm_upstream_slot(slot)
             response_payload = _completion_payload(completion)
         except OpenRouterClientError as exc:
             _audit_llm_call(
@@ -329,6 +408,7 @@ async def assistant_chat_completions(
     try:
         events = await run_in_threadpool(_open_stream)
     except OpenRouterClientError as exc:
+        _release_llm_upstream_slot(slot)
         _audit_llm_call(
             grant=grant,
             alias=alias,
@@ -351,6 +431,7 @@ async def assistant_chat_completions(
             yield b'data: [DONE]\n\n'
         finally:
             events.close()
+            _release_llm_upstream_slot(slot)
             _audit_llm_call(
                 grant=grant,
                 alias=alias,

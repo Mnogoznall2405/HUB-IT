@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import socket
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -92,7 +93,7 @@ class BrowserHistoryCollector:
 
     def _save_state(self) -> None:
         payload = {
-            "computer_name": str(os.environ.get("COMPUTERNAME", "") or ""),
+            "computer_name": str(socket.gethostname() or os.environ.get("COMPUTERNAME", "") or ""),
             "visit_cursors": self._cursors,
             "updated_at": _utcnow_iso(),
         }
@@ -138,7 +139,7 @@ class BrowserHistoryCollector:
         self._save_state()
         total = sum(len(rows) for rows in visits_by_user.values())
         if self.syncer and visits_by_user:
-            computer = str(os.environ.get("COMPUTERNAME", "") or "")
+            computer = str(socket.gethostname() or os.environ.get("COMPUTERNAME", "") or "")
             for user, rows in visits_by_user.items():
                 self.syncer.enqueue(
                     {

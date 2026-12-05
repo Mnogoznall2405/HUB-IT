@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import concurrent.futures
 import logging
+import threading
 from typing import Any, Literal, Optional
 
 from pydantic import BaseModel, Field, field_validator
@@ -32,7 +33,7 @@ def _normalize_text(value: object) -> str:
     return str(value or "").strip()
 
 
-def run_coroutine(coro) -> Any:
+def run_coroutine(coro, timeout_override: float | None = None) -> Any:
     """Run a coroutine from synchronous tool code, also when this thread already runs a loop.
 
     A1: bounded wait — the inner 1C call has its own ~45s budget, this is the
@@ -42,6 +43,19 @@ def run_coroutine(coro) -> Any:
     from backend.ai_chat.timeouts import ai_warehouse_call_timeout_sec
 
     timeout = ai_warehouse_call_timeout_sec()
+    if timeout_override is not None:
+        timeout = max(0.05, min(timeout, float(timeout_override)))
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        # The normal production path: AiToolRegistry already runs this sync tool
+        # inside its dedicated worker thread. Driving the coroutine there avoids a
+        # third one-shot thread per 1C call. Unlike the old outer-thread timeout,
+        # wait_for propagates real cooperative cancellation into the coroutine.
+        async def _bounded():
+            return await asyncio.wait_for(coro, timeout=timeout)
+
+        return asyncio.run(_bounded())
     executor = concurrent.futures.ThreadPoolExecutor(max_workers=1)
     try:
         return executor.submit(asyncio.run, coro).result(timeout=timeout)
@@ -53,6 +67,11 @@ def run_coroutine(coro) -> Any:
         # Do not wait for a still-running inner call: it has its own internal
         # deadline and the daemon thread may finish on its own.
         executor.shutdown(wait=False, cancel_futures=True)
+
+
+def _deadline_timeout_override(context: AiToolExecutionContext) -> float | None:
+    remaining = context.deadline_remaining_sec()
+    return remaining if remaining is not None else None
 
 
 def _warehouse_service():
@@ -123,6 +142,7 @@ class ItRequestsSearchArgs(BaseModel):
     view: Literal["active", "history", "all"] = "active"
     overdue_only: bool = False
     limit: int = Field(default=15, ge=1, le=MAX_ROWS)
+    cursor: Optional[str] = Field(default=None, max_length=1000, description="Opaque next_cursor returned by the previous page")
 
     @field_validator("query", mode="before")
     @classmethod
@@ -150,7 +170,10 @@ class BalancesSearchTool(AiTool):
 
     def execute(self, *, context: AiToolExecutionContext, args: BalancesSearchArgs) -> AiToolResult:
         try:
-            payload = run_coroutine(_warehouse_service().get_balances(text=args.query, limit=200, include_meta=True))
+            payload = run_coroutine(
+                _warehouse_service().get_balances(text=args.query, limit=200, include_meta=True),
+                timeout_override=_deadline_timeout_override(context),
+            )
         except Exception as exc:
             logger.warning("ai warehouse.balances failed: %s", type(exc).__name__)
             return AiToolResult(tool_id=self.tool_id, ok=False, error=_warehouse_error(exc))
@@ -217,7 +240,9 @@ class ItRequestsSearchTool(AiTool):
                     search=args.query or "",
                     overdue=True if args.overdue_only else None,
                     limit=args.limit,
-                )
+                    cursor=args.cursor,
+                ),
+                timeout_override=_deadline_timeout_override(context),
             )
         except Exception as exc:
             logger.warning("ai warehouse.it_requests failed: %s", type(exc).__name__)
@@ -231,6 +256,8 @@ class ItRequestsSearchTool(AiTool):
                 "total": (payload or {}).get("total", len(items)),
                 "count": len(items),
                 "has_more": bool((payload or {}).get("next_cursor")),
+                "next_cursor": (payload or {}).get("next_cursor") or None,
+                "truncated": bool((payload or {}).get("next_cursor")),
                 "items": items,
             },
         )
@@ -244,7 +271,10 @@ class ItRequestGetTool(AiTool):
 
     def execute(self, *, context: AiToolExecutionContext, args: ItRequestGetArgs) -> AiToolResult:
         try:
-            detail = run_coroutine(_warehouse_service().get_it_request_detail(args.request_ref))
+            detail = run_coroutine(
+                _warehouse_service().get_it_request_detail(args.request_ref),
+                timeout_override=_deadline_timeout_override(context),
+            )
         except Exception as exc:
             return AiToolResult(tool_id=self.tool_id, ok=False, error=_warehouse_error(exc))
         if not isinstance(detail, dict):
@@ -290,7 +320,8 @@ class MyItRequestsTool(AiTool):
             return AiToolResult(tool_id=self.tool_id, ok=False, error="В учётной записи портала не указано ФИО.")
         try:
             payload = run_coroutine(
-                _warehouse_service().get_it_requests(view="all", search=identity.full_name, limit=50)
+                _warehouse_service().get_it_requests(view="all", search=identity.full_name, limit=50),
+                timeout_override=_deadline_timeout_override(context),
             )
         except Exception as exc:
             return AiToolResult(tool_id=self.tool_id, ok=False, error=_warehouse_error(exc))

@@ -7,6 +7,7 @@ import json
 import logging
 import os
 import re
+import socket
 import sys
 import time
 from collections import OrderedDict
@@ -186,7 +187,7 @@ class BrowserProbeWatcher:
     def _identity(self) -> tuple[str, str]:
         return (
             str(os.environ.get("USERNAME", "") or ""),
-            str(os.environ.get("COMPUTERNAME", "") or ""),
+            str(socket.gethostname() or os.environ.get("COMPUTERNAME", "") or ""),
         )
 
     def _load_state(self) -> None:

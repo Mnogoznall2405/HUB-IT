@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import time
 from dataclasses import dataclass
 from typing import Any, Optional
 
@@ -426,7 +427,13 @@ def resolve_effective_database_id(
     user_payload: dict[str, Any] | None,
     explicit_database_id: str | None = None,
 ) -> str | None:
+    raw_explicit = _normalize_text(explicit_database_id)
     explicit = normalize_database_id(explicit_database_id)
+    if raw_explicit and not explicit:
+        # An explicitly requested but unknown/unconfigured database must fail
+        # closed. Silently falling back would run inventory queries in the
+        # wrong database while the user believes another one was selected.
+        return None
     user = user_payload if isinstance(user_payload, dict) else {}
     role = _normalize_text(user.get("role")).lower()
     raw_assigned = _normalize_text(user.get("assigned_database")) or _normalize_text(
@@ -456,6 +463,10 @@ def resolve_effective_database_id(
     return None
 
 
+class AiToolCancelledError(Exception):
+    """Cooperative cancellation checkpoint reached inside a read-only tool."""
+
+
 @dataclass(slots=True)
 class AiToolExecutionContext:
     bot_id: str
@@ -483,6 +494,11 @@ class AiToolExecutionContext:
     intent_mode: str | None = None
     # Counted in the run profile: model tool_calls refused by run_allowed_tools.
     mode_denied_calls: int = 0
+    # Server-owned execution deadline in time.monotonic() units and an optional
+    # cooperative cancellation token. They are never accepted from model/MCP
+    # arguments; callers pass them through the trusted context only.
+    deadline_monotonic: float | None = None
+    cancellation_event: Any = None
 
     @property
     def is_admin(self) -> bool:
@@ -496,6 +512,27 @@ class AiToolExecutionContext:
     def allowed_databases(self) -> list[str]:
         normalized = normalize_tool_settings(self.tool_settings)
         return list(normalized.get("allowed_databases") or [])
+
+    def deadline_remaining_sec(self) -> float | None:
+        """Remaining server-owned execution budget, or None when unbounded by caller."""
+        if self.deadline_monotonic is None:
+            return None
+        return max(0.0, float(self.deadline_monotonic) - time.monotonic())
+
+    def cancellation_requested(self) -> bool:
+        event = self.cancellation_event
+        if event is None:
+            return False
+        is_set = getattr(event, "is_set", None)
+        try:
+            return bool(is_set()) if callable(is_set) else bool(event)
+        except Exception:
+            return False
+
+    def raise_if_cancelled(self) -> None:
+        """Cooperative checkpoint for bounded scans/fan-out loops in read tools."""
+        if self.cancellation_requested():
+            raise AiToolCancelledError("Tool execution was cancelled")
 
     @property
     def max_tool_rounds(self) -> int:
@@ -541,8 +578,11 @@ class AiToolExecutionContext:
         return targets
 
     def resolve_tool_database_id(self, requested_database_id: object = None) -> str | None:
+        raw_requested = _normalize_text(requested_database_id)
         requested = normalize_database_id(requested_database_id)
         current = normalize_database_id(self.effective_database_id)
+        if raw_requested and not requested:
+            return None
         if not requested:
             return current
         if not self.is_admin:

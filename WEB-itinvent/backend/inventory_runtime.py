@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 import os
 import re
@@ -47,6 +48,9 @@ INVENTORY_HEARTBEAT_DEFER_WINDOW_SECONDS = _env_positive_int(
 # Agent clock is not authoritative: a forged future timestamp would freeze the
 # host card forever (every real report would be dropped as "stale").
 INVENTORY_MAX_CLOCK_SKEW_SECONDS = 300
+# A compromised endpoint key must not be able to turn one report into unbounded
+# projection rows/index writes. The bound is configurable for exceptional fleets.
+INVENTORY_SOFTWARE_MAX_ITEMS = _env_positive_int("ITINV_INVENTORY_SOFTWARE_MAX_ITEMS", default=5000, minimum=100)
 
 
 
@@ -168,19 +172,16 @@ def _is_valid_agent_api_key(candidate: Optional[str]) -> bool:
 
 
 def _bound_identity_matches(bound_name: str, claimed_name: Optional[str]) -> bool:
-    """Case-insensitive hostname match — Windows computer names are case-insensitive.
+    """Case-insensitive exact hostname match — Windows computer names are case-insensitive.
 
-    Agents report ``COMPUTERNAME`` (NetBIOS, truncated to 15 chars) while
-    enrollment binds ``socket.gethostname()`` (full DNS hostname). A 15-char
-    claimed name equal to the bound name's prefix is the same machine.
+    NetBIOS truncation is not treated as identity equivalence: two long hostnames
+    may share the same 15-character prefix, so accepting prefixes would allow one
+    enrolled machine to satisfy another machine's binding. Agents must report the
+    same canonical hostname that was enrolled.
     """
     bound = str(bound_name or "").strip().casefold()
     claimed = str(claimed_name or "").strip().casefold()
-    if not bound or not claimed:
-        return False
-    if bound == claimed:
-        return True
-    return len(bound) > 15 and bound[:15] == claimed
+    return bool(bound and claimed and bound == claimed)
 
 
 def _model_dump(payload: InventoryPayload) -> Dict[str, Any]:
@@ -597,6 +598,12 @@ def _enrich_user_profile_size_fields(record: Dict[str, Any]) -> None:
     record["user_profile_sizes_partial"] = bool(user_profile_sizes.get("partial"))
 
 
+def _inventory_report_fingerprint(payload: Dict[str, Any]) -> str:
+    """Content hash of one incoming report, used only for retry idempotency."""
+    encoded = json.dumps(payload or {}, ensure_ascii=False, sort_keys=True, separators=(",", ":"), default=str)
+    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
+
 def _merge_payload(previous: Any, incoming: Dict[str, Any]) -> Dict[str, Any]:
     merged: Dict[str, Any] = dict(previous) if isinstance(previous, dict) else {}
     for key, value in incoming.items():
@@ -871,8 +878,27 @@ def _add_hardware_change_event(
     hostname = _normalize_text(merged_record.get("hostname"))
     change_types = sorted(diff.keys())
 
+    report_type = _normalize_text(merged_record.get("report_type")) or "full_snapshot"
+    identity = _event_host_key(mac_address, hostname)
+    # The second-resolution timestamp is not unique: two different reports can be
+    # merged for the same host within one second. Bind the id to the canonical
+    # transition content so an exact retry remains idempotent while a distinct
+    # diff cannot overwrite the first event. Keep the human-readable prefix
+    # bounded because event_id is a fixed-width primary key in PostgreSQL.
+    fingerprint_payload = {
+        "identity": identity,
+        "detected_at": int(current_ts),
+        "change_types": change_types,
+        "diff": diff,
+        "before_signature": previous_sig,
+        "after_signature": current_sig,
+        "report_type": report_type,
+    }
+    fingerprint = hashlib.sha256(
+        json.dumps(fingerprint_payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"), default=str).encode("utf-8")
+    ).hexdigest()[:24]
     event = {
-        "event_id": f"{_event_host_key(mac_address, hostname)}:{current_ts}",
+        "event_id": f"{identity[:100]}:{current_ts}:{fingerprint}",
         "detected_at": current_ts,
         "mac_address": mac_address,
         "hostname": hostname,
@@ -880,7 +906,7 @@ def _add_hardware_change_event(
         "diff": diff,
         "before_signature": previous_sig,
         "after_signature": current_sig,
-        "report_type": _normalize_text(merged_record.get("report_type")) or "full_snapshot",
+        "report_type": report_type,
     }
     changes.append(event)
 
@@ -931,9 +957,17 @@ def process_inventory_payload(payload: Dict[str, Any]) -> Dict[str, Any]:
     report_type = _normalize_report_type(incoming_payload.get("report_type"))
     now_ts = int(time.time())
     current_ts = _to_int(incoming_payload.get("timestamp") or now_ts, default=now_ts)
-    current_ts = min(current_ts, now_ts + INVENTORY_MAX_CLOCK_SKEW_SECONDS)
+    current_ts = max(0, min(current_ts, now_ts + INVENTORY_MAX_CLOCK_SKEW_SECONDS))
     last_seen_at = _to_int(incoming_payload.get("last_seen_at") or current_ts, default=current_ts)
-    last_seen_at = min(last_seen_at, now_ts + INVENTORY_MAX_CLOCK_SKEW_SECONDS)
+    last_seen_at = max(0, min(last_seen_at, now_ts + INVENTORY_MAX_CLOCK_SKEW_SECONDS))
+
+    software = incoming_payload.get("software_inventory")
+    if isinstance(software, dict):
+        items = software.get("items")
+        if isinstance(items, list) and len(items) > INVENTORY_SOFTWARE_MAX_ITEMS:
+            raise InventoryPayloadError(
+                f"software_inventory.items exceeds the server limit ({len(items)} > {INVENTORY_SOFTWARE_MAX_ITEMS})"
+            )
 
     mac_key = _normalize_text(incoming_payload.get("mac_address"))
     if not mac_key:
@@ -941,7 +975,9 @@ def process_inventory_payload(payload: Dict[str, Any]) -> Dict[str, Any]:
 
     app_store = _get_inventory_app_store()
     current_data = None if app_store is not None else _load_inventory_snapshot()
-    previous_record = app_store.get_host(mac_key) if app_store is not None else current_data.get(mac_key)
+    previous_record = (
+        app_store.get_host(mac_key) if report_type == "heartbeat" else None
+    ) if app_store is not None else current_data.get(mac_key)
 
     previous_persisted_ts = (
         _to_int(previous_record.get("timestamp"), default=0)
@@ -962,6 +998,7 @@ def process_inventory_payload(payload: Dict[str, Any]) -> Dict[str, Any]:
             "retry_after_sec": 0,
         }
 
+    report_fingerprint = _inventory_report_fingerprint(incoming_payload)
     effective_last_seen_at = max(last_seen_at, previous_last_seen_at)
 
     if report_type == "heartbeat" and app_store is not None and isinstance(previous_record, dict):
@@ -984,32 +1021,75 @@ def process_inventory_payload(payload: Dict[str, Any]) -> Dict[str, Any]:
                     "retry_after_sec": retry_after_sec,
                 }
 
-    merged = _merge_payload(previous_record, incoming_payload)
-    merged["report_type"] = report_type
-    merged["timestamp"] = current_ts
-    merged["last_seen_at"] = effective_last_seen_at
+    def build_merged_record(fresh_previous_record):
+        """Merge against the newest persisted state known at the point of use.
 
-    new_change_events: List[Dict[str, Any]] = []
+        For app-db ingest this callback runs inside ``upsert_host_merged`` after
+        the host row lock, so concurrent reports cannot overwrite sections that
+        another writer committed after an unlocked pre-read. For the legacy JSON
+        fallback it is invoked with the already loaded local snapshot.
+        """
+        fresh_previous = fresh_previous_record if isinstance(fresh_previous_record, dict) else None
+        fresh_persisted_ts = _to_int(fresh_previous.get("timestamp"), default=0) if fresh_previous else 0
+        if fresh_persisted_ts > 0 and current_ts < fresh_persisted_ts:
+            return None
+        fresh_last_seen_at = _to_int(fresh_previous.get("last_seen_at"), default=0) if fresh_previous else 0
+        merged_last_seen_at = max(last_seen_at, fresh_last_seen_at)
 
-    if report_type == "full_snapshot":
-        merged["last_full_snapshot_at"] = current_ts
-        _add_hardware_change_event(new_change_events, previous_record, merged, current_ts)
-    elif not merged.get("last_full_snapshot_at"):
-        merged["last_full_snapshot_at"] = current_ts
+        applied_reports: list[dict[str, Any]] = []
+        seen_report_keys: set[tuple[int, str]] = set()
+        if fresh_previous:
+            raw_applied = fresh_previous.get("_applied_reports")
+            for item in list(raw_applied or []) if isinstance(raw_applied, list) else []:
+                if not isinstance(item, dict):
+                    continue
+                applied_ts = _to_int(item.get("timestamp"), default=0)
+                digest = _normalize_text(item.get("fingerprint"))
+                key = (applied_ts, digest)
+                if applied_ts > 0 and digest and key not in seen_report_keys:
+                    seen_report_keys.add(key)
+                    applied_reports.append({"timestamp": applied_ts, "fingerprint": digest})
+        if (current_ts, report_fingerprint) in seen_report_keys:
+            # A delayed retry is byte-for-byte the same report, not a state transition.
+            # It must not roll back a newer same-second report merely because the
+            # report clock has second resolution.
+            return None
 
-    if app_store is not None and new_change_events:
-        # Bounded retention prune runs before the write, as it did before the events joined the snapshot
-        # transaction (events older than the window must not be pruned right after being stored).
-        try:
-            app_store.prune_change_events(int(time.time()) - HISTORY_RETENTION_DAYS * 24 * 60 * 60)
-        except Exception as exc:
-            logger.warning("Failed to prune inventory change history: %s", exc)
+        merged = _merge_payload(fresh_previous, incoming_payload)
+        merged["report_type"] = report_type
+        merged["timestamp"] = current_ts
+        merged["last_seen_at"] = merged_last_seen_at
+        applied_reports.append({"timestamp": current_ts, "fingerprint": report_fingerprint})
+        merged["_applied_reports"] = applied_reports[-32:]
 
-    save_result = _save_inventory_host(
-        merged,
-        current_data=current_data,
-        change_events=new_change_events if app_store is not None else None,
-    )
+        change_events: List[Dict[str, Any]] = []
+        if report_type == "full_snapshot":
+            merged["last_full_snapshot_at"] = current_ts
+            _add_hardware_change_event(change_events, fresh_previous, merged, current_ts)
+        elif not merged.get("last_full_snapshot_at"):
+            merged["last_full_snapshot_at"] = current_ts
+        return merged, change_events
+
+    if app_store is not None:
+        save_result = app_store.upsert_host_merged(
+            incoming_payload,
+            build_merged_record,
+        )
+        new_change_events = []
+    else:
+        merge_result = build_merged_record(previous_record)
+        if merge_result is None:
+            save_result = False
+            merged = {}
+            new_change_events = []
+        else:
+            merged, new_change_events = merge_result
+            save_result = _save_inventory_host(
+                merged,
+                current_data=current_data,
+                change_events=None,
+            )
+
     if save_result is False:
         return {
             "success": True,
@@ -1022,7 +1102,12 @@ def process_inventory_payload(payload: Dict[str, Any]) -> Dict[str, Any]:
         logger.error("Failed to save inventory snapshot")
         raise RuntimeError("Failed to save data")
 
-    if app_store is None:
+    if app_store is not None:
+        try:
+            app_store.prune_change_events(int(time.time()) - HISTORY_RETENTION_DAYS * 24 * 60 * 60)
+        except Exception:
+            logger.warning("Inventory change-event retention prune failed", exc_info=True)
+    else:
         changes = _prune_old_changes(_load_changes(), current_ts)
         if new_change_events:
             changes.extend(new_change_events)

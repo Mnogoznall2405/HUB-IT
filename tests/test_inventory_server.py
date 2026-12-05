@@ -18,6 +18,8 @@ if str(WEB_ROOT) not in sys.path:
 
 from backend import inventory_runtime
 from backend.appdb.inventory_store import AppInventoryStore
+from backend.appdb.models import AppInventoryHost
+from backend.appdb.db import app_session
 from inventory_server import app as app_module
 from inventory_server.config import InventoryServerConfig
 from inventory_server.database import InventoryQueueStore
@@ -74,6 +76,18 @@ def _worker_config(temp_dir: str) -> InventoryServerConfig:
     )
 
 
+def test_inventory_payload_rejects_unbounded_software_items(monkeypatch):
+    monkeypatch.setattr(inventory_runtime, "INVENTORY_SOFTWARE_MAX_ITEMS", 100)
+    payload = _payload(timestamp=1_710_100_000)
+    payload["software_inventory"] = {
+        "collected_at": 1_710_100_000,
+        "items": [{"display_name": f"Program {idx}"} for idx in range(101)],
+    }
+
+    with pytest.raises(inventory_runtime.InventoryPayloadError, match="software_inventory.items"):
+        inventory_runtime.process_inventory_payload(payload)
+
+
 def test_queue_enqueue_is_idempotent(temp_dir):
     store = InventoryQueueStore(db_path=Path(temp_dir) / "queue.db")
     payload = _payload(timestamp=1_710_100_000)
@@ -102,8 +116,9 @@ def test_worker_flushes_queue_into_app_db(temp_dir, monkeypatch):
         lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("local_store should not be used")),
     )
 
-    payload_v1 = _payload(timestamp=1_710_100_000, monitor_serial="MON-1")
-    payload_v2 = _payload(timestamp=1_710_100_120, monitor_serial="MON-2")
+    base_ts = int(time.time()) - 120
+    payload_v1 = _payload(timestamp=base_ts, monitor_serial="MON-1")
+    payload_v2 = _payload(timestamp=base_ts + 120, monitor_serial="MON-2")
     store.enqueue(payload_v1, inventory_runtime.build_inventory_dedupe_key(payload_v1))
     store.enqueue(payload_v2, inventory_runtime.build_inventory_dedupe_key(payload_v2))
 
@@ -116,7 +131,7 @@ def test_worker_flushes_queue_into_app_db(temp_dir, monkeypatch):
     changes = app_store.list_change_events()
 
     assert host is not None
-    assert host["timestamp"] == 1_710_100_120
+    assert host["timestamp"] == base_ts + 120
     assert host["monitors"][0]["serial_number"] == "MON-2"
     assert len(changes) == 1
     assert changes[0]["change_types"] == ["monitors"]
@@ -220,7 +235,11 @@ def test_worker_moves_repeated_failures_to_dead_letter(temp_dir, monkeypatch):
     worker._handle_item(first_item)
     stats_after_retry = store.queue_stats()
 
-    worker._handle_item({"id": queue_id, "payload": payload, "attempt_count": 1})
+    time.sleep(1.1)
+    second_item = store.claim_next_batch(limit=1, owner_id=worker.owner_id)[0]
+    assert second_item["id"] == queue_id
+    assert second_item["attempt_count"] == 1
+    worker._handle_item(second_item)
     stats_after_dead = store.queue_stats()
 
     assert stats_after_retry["queue_depth"] == 1
@@ -255,7 +274,7 @@ def test_worker_survives_claim_batch_exception(temp_dir):
         def cleanup_retention(self, *, done_retention_days: int, dead_retention_days: int) -> dict:
             return {"done_removed": 0, "dead_removed": 0}
 
-        def claim_next_batch(self, *, limit: int) -> list:
+        def claim_next_batch(self, *, limit: int, owner_id: str = "") -> list:
             self.claim_calls += 1
             if self.claim_calls == 1:
                 self.error_seen.set()
@@ -392,6 +411,142 @@ def test_user_profile_sizes_are_stored_without_hardware_change_noise(temp_dir, m
     assert changes == []
 
 
+def test_same_second_distinct_hardware_events_do_not_overwrite_each_other(temp_dir, monkeypatch):
+    database_url = _sqlite_url(temp_dir)
+    monkeypatch.setattr(inventory_runtime, "is_app_database_configured", lambda: True)
+    monkeypatch.setattr(inventory_runtime, "get_app_database_url", lambda: database_url)
+    ts = int(time.time())
+
+    inventory_runtime.process_inventory_payload(_payload(timestamp=ts, monitor_serial="MON-A"))
+    inventory_runtime.process_inventory_payload(_payload(timestamp=ts, monitor_serial="MON-B"))
+    inventory_runtime.process_inventory_payload(_payload(timestamp=ts, monitor_serial="MON-B"))  # exact retry: no duplicate
+    inventory_runtime.process_inventory_payload(_payload(timestamp=ts, monitor_serial="MON-C"))
+
+    changes = AppInventoryStore(database_url=database_url).list_change_events()
+
+    assert len(changes) == 2
+    assert len({row["event_id"] for row in changes}) == 2
+    assert {row["after_signature"]["monitors"][0].split("|", 1)[0] for row in changes} == {"mon-c", "mon-b"}
+
+
+def test_delayed_same_second_retry_does_not_roll_back_newer_report(temp_dir, monkeypatch):
+    database_url = _sqlite_url(temp_dir)
+    monkeypatch.setattr(inventory_runtime, "is_app_database_configured", lambda: True)
+    monkeypatch.setattr(inventory_runtime, "get_app_database_url", lambda: database_url)
+    ts = int(time.time())
+    report_b = _payload(timestamp=ts, monitor_serial="MON-B")
+
+    inventory_runtime.process_inventory_payload(_payload(timestamp=ts, monitor_serial="MON-A"))
+    inventory_runtime.process_inventory_payload(report_b)
+    inventory_runtime.process_inventory_payload(_payload(timestamp=ts, monitor_serial="MON-C"))
+    retry_result = inventory_runtime.process_inventory_payload(report_b)
+
+    app_store = AppInventoryStore(database_url=database_url)
+    host = app_store.get_host("AA-BB-CC-DD-EE-10")
+    changes = app_store.list_change_events()
+    assert retry_result["stale_ignored"] is True
+    assert host["monitors"][0]["serial_number"] == "MON-C"
+    assert len(changes) == 2
+
+
+def test_retention_prune_failure_does_not_reject_accepted_inventory_write(temp_dir, monkeypatch):
+    database_url = _sqlite_url(temp_dir)
+    monkeypatch.setattr(inventory_runtime, "is_app_database_configured", lambda: True)
+    monkeypatch.setattr(inventory_runtime, "get_app_database_url", lambda: database_url)
+
+    def fail_prune(*args, **kwargs):
+        raise RuntimeError("simulated prune lock failure")
+
+    monkeypatch.setattr(AppInventoryStore, "prune_change_events", fail_prune)
+    result = inventory_runtime.process_inventory_payload(_payload(timestamp=int(time.time()), monitor_serial="MON-A"))
+
+    assert result["success"] is True
+    assert AppInventoryStore(database_url=database_url).get_host("AA-BB-CC-DD-EE-10") is not None
+
+
+def test_nullable_profile_projection_keys_do_not_break_ingest(temp_dir):
+    app_store = AppInventoryStore(database_url=_sqlite_url(temp_dir))
+    payload = _payload(timestamp=int(time.time()))
+    payload["user_profile_sizes"] = {
+        "collected_at": int(time.time()),
+        "profiles": [
+            {"user_name": "user-only", "total_size_bytes": 1},
+            {"profile_path": "C:\\Users\\path-only", "total_size_bytes": 2},
+        ],
+    }
+
+    assert app_store.upsert_host(payload) is True
+    assert app_store.upsert_host(payload) is True
+    assert app_store.get_host("AA-BB-CC-DD-EE-10") is not None
+
+
+def test_hidden_exact_hostname_key_does_not_fallback_to_colliding_mac(temp_dir):
+    app_store = AppInventoryStore(database_url=_sqlite_url(temp_dir))
+    assert app_store.upsert_host({"hostname": "PC-REAL-MAC", "mac_address": "AA-BB-CC-DD-EE-FF", "timestamp": int(time.time())})
+    assert app_store.upsert_host({"hostname": "aabbccddeeff", "mac_address": "", "timestamp": int(time.time())})
+    with app_session(app_store._database_url) as session:
+        session.get(AppInventoryHost, "aabbccddeeff").hidden_at = int(time.time())
+
+    assert app_store.list_hosts({"aabbccddeeff"}) == []
+
+
+def test_extreme_negative_timestamp_is_bounded_before_event_id_creation(temp_dir, monkeypatch):
+    database_url = _sqlite_url(temp_dir)
+    monkeypatch.setattr(inventory_runtime, "is_app_database_configured", lambda: True)
+    monkeypatch.setattr(inventory_runtime, "get_app_database_url", lambda: database_url)
+
+    monkeypatch.setattr(AppInventoryStore, "prune_change_events", lambda *args, **kwargs: 0)
+    first = _payload(timestamp=-(10 ** 40), monitor_serial="MON-A")
+    second = _payload(timestamp=-(10 ** 40), monitor_serial="MON-B")
+    assert inventory_runtime.process_inventory_payload(first)["success"] is True
+    assert inventory_runtime.process_inventory_payload(second)["success"] is True
+    changes = AppInventoryStore(database_url=database_url).list_change_events()
+    assert len(changes) == 1
+    assert len(changes[0]["event_id"]) <= 160
+
+
+def test_retention_prune_runs_on_accepted_write_even_without_new_change_events(temp_dir, monkeypatch):
+    database_url = _sqlite_url(temp_dir)
+    monkeypatch.setattr(inventory_runtime, "is_app_database_configured", lambda: True)
+    monkeypatch.setattr(inventory_runtime, "get_app_database_url", lambda: database_url)
+    app_store = AppInventoryStore(database_url=database_url)
+    now_ts = int(time.time())
+    old_ts = now_ts - (inventory_runtime.HISTORY_RETENTION_DAYS + 1) * 24 * 60 * 60
+    app_store.append_change_event({
+        "event_id": "mac:AABBCCDDEE10:old",
+        "detected_at": old_ts,
+        "mac_address": "AA-BB-CC-DD-EE-10",
+        "hostname": "PC-INV-01",
+        "change_types": ["monitors"],
+        "diff": {},
+        "before_signature": {},
+        "after_signature": {},
+        "report_type": "full_snapshot",
+    })
+    payload = _payload(timestamp=now_ts, monitor_serial="MON-STABLE")
+    inventory_runtime.process_inventory_payload(payload)
+    app_store.append_change_event({
+        "event_id": "mac:AABBCCDDEE10:old",
+        "detected_at": old_ts,
+        "mac_address": "AA-BB-CC-DD-EE-10",
+        "hostname": "PC-INV-01",
+        "change_types": ["monitors"],
+        "diff": {},
+        "before_signature": {},
+        "after_signature": {},
+        "report_type": "full_snapshot",
+    })
+    assert len(app_store.list_change_events()) == 1
+
+    # A fresh same-content snapshot is accepted but creates no hardware diff;
+    # retention must still run. A byte-identical retry is intentionally idempotent.
+    retry_payload = dict(payload)
+    retry_payload['timestamp'] = now_ts + 1
+    inventory_runtime.process_inventory_payload(retry_payload)
+
+    assert app_store.list_change_events() == []
+
+
 def test_inventory_worker_flushes_300_items_without_backlog(temp_dir, monkeypatch):
     store = InventoryQueueStore(db_path=Path(temp_dir) / "queue.db")
     config = _worker_config(temp_dir)
@@ -506,6 +661,58 @@ def test_opening_a_second_store_does_not_requeue_rows_a_worker_is_processing(tem
 
     assert worker_store.claim_next_batch(limit=10) == []
 
-    # After a real restart the owner recovers the interrupted row explicitly.
+    # Completion is fenced by owner: another worker/process cannot mark the row done.
+    assert worker_store.mark_done(claimed[0]["id"], claim_owner="other-worker") is False
+    assert worker_store.mark_dead(
+        claimed[0]["id"],
+        error_text="stale owner",
+        processed_at=None,
+        attempt_count=1,
+        claim_owner="other-worker",
+    ) is False
+    assert worker_store.claim_next_batch(limit=10) == []
+
+    # After a real crash the row becomes recoverable only when its lease expires.
+    with worker_store._lock, worker_store._conn as conn:
+        conn.execute("UPDATE inventory_ingest_queue SET claim_expires_at = 0 WHERE id = ?", (claimed[0]["id"],))
+        conn.commit()
     restarted = InventoryQueueStore(db_path=db_path, recover_interrupted=True)
     assert [row["id"] for row in restarted.claim_next_batch(limit=10)] == [claimed[0]["id"]]
+
+def test_dead_worker_owner_rows_are_recovered_for_replacement_thread(temp_dir):
+    db_path = Path(temp_dir) / "queue.db"
+    store = InventoryQueueStore(db_path=db_path)
+    store.enqueue({"host": "a"}, "dedupe-owner-recovery")
+    claimed = store.claim_next_batch(limit=1, owner_id="dead-worker")
+    assert len(claimed) == 1
+
+    assert store.recover_owner("dead-worker") == 1
+    reclaimed = store.claim_next_batch(limit=1, owner_id="replacement-worker")
+
+    assert [row["id"] for row in reclaimed] == [claimed[0]["id"]]
+    assert reclaimed[0]["claim_owner"] == "replacement-worker"
+
+
+def test_app_db_merge_builder_receives_persisted_state_read_under_lock(temp_dir):
+    database_url = _sqlite_url(temp_dir)
+    app_store = AppInventoryStore(database_url=database_url)
+    first = _payload(timestamp=1_710_100_000, monitor_serial="MON-LOCKED-BEFORE")
+    assert app_store.upsert_host(first) is True
+
+    incoming = _payload(timestamp=1_710_100_100, monitor_serial="MON-LOCKED-AFTER")
+    seen_previous = []
+
+    def merge_builder(previous_record):
+        seen_previous.append(dict(previous_record or {}))
+        merged = dict(previous_record or {})
+        merged["timestamp"] = incoming["timestamp"]
+        merged["report_type"] = incoming["report_type"]
+        merged["monitors"] = incoming["monitors"]
+        return merged, []
+
+    assert app_store.upsert_host_merged(incoming, merge_builder) is True
+    host = app_store.get_host("AA-BB-CC-DD-EE-10")
+
+    assert seen_previous and seen_previous[0]["monitors"][0]["serial_number"] == "MON-LOCKED-BEFORE"
+    assert host is not None
+    assert host["monitors"][0]["serial_number"] == "MON-LOCKED-AFTER"

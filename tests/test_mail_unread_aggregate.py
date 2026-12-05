@@ -87,6 +87,36 @@ def test_get_unread_count_raises_instead_of_fabricating_zero_on_mailbox_failure(
     assert service.cached_writes == []
 
 
+def test_get_unread_count_deadline_raises_instead_of_fabricating_zero():
+    class _SlowService(_StrictService):
+        @property
+        def mailbox_fanout_wall_timeout_sec(self):
+            return 0.15
+
+        @property
+        def mailbox_fanout_mailbox_timeout_sec(self):
+            return 0.05
+
+        def _get_mailbox_unread_count(self, *, user_id: int, mailbox_id: str) -> int:
+            import time
+
+            self.count_calls.append(mailbox_id)
+            if mailbox_id == "mbox-slow":
+                time.sleep(0.20)
+            return int(self._counts[mailbox_id])
+
+    service = _SlowService(
+        rows=[{"id": "mbox-fast"}, {"id": "mbox-slow"}],
+        counts={"mbox-fast": 5, "mbox-slow": 3},
+    )
+
+    with pytest.raises(MailServiceError):
+        service.get_unread_count(user_id=7)
+
+    assert service.cached_writes == []
+    assert set(service.count_calls) == {"mbox-fast", "mbox-slow"}
+
+
 def test_get_unread_count_caches_total_only_when_all_mailboxes_succeed():
     service = _StrictService(
         rows=[{"id": "mbox-a"}, {"id": "mbox-b"}],

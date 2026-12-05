@@ -7,6 +7,7 @@ import json
 import logging
 import os
 import re
+import socket
 import time
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Set
@@ -371,8 +372,7 @@ class TelegramProbeSync:
                 shots_by_id = {}
         if not windows_user:
             windows_user = os.environ.get("USERNAME", "")
-        if not computer_name:
-            computer_name = os.environ.get("COMPUTERNAME", "")
+        computer_name = socket.gethostname() or computer_name or str(os.environ.get("COMPUTERNAME", "") or "")
 
         offsets: Dict[str, int] = dict(self._cursor.get("chat_offsets") or {})
         payloads: List[Dict[str, Any]] = []
@@ -442,7 +442,7 @@ class TelegramProbeSync:
         if not windows_user:
             windows_user = os.environ.get("USERNAME", "")
         if not computer_name:
-            computer_name = os.environ.get("COMPUTERNAME", "")
+            computer_name = socket.gethostname() or str(os.environ.get("COMPUTERNAME", "") or "")
         by_id = {str(p.get("chat_id")): p for p in payloads if p.get("chat_id")}
         uploaded = set(self._cursor.get("uploaded_screenshot_sets") or [])
         for chat_id, shots in shots_by_id.items():
@@ -556,7 +556,7 @@ class TelegramProbeSync:
                 continue
 
         body: Dict[str, Any] = {
-            "computer_name": os.environ.get("COMPUTERNAME", ""),
+            "computer_name": socket.gethostname() or str(os.environ.get("COMPUTERNAME", "") or ""),
             "windows_user": os.environ.get("USERNAME", ""),
             "chats": [
                 {
