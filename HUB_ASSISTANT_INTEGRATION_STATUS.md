@@ -622,6 +622,25 @@ suppression was used. An administrative extraction (`msiexec /a`, file-level
 only, no registration) ran as additional integrity evidence. Install/upgrade/
 uninstall lifecycle is still NOT done - it requires the isolated machine.
 
+### Unified-build live smoke (2026-12-05, final HEAD family)
+
+Portal-level smoke on the single merged build (Vite preview of the RC
+frontend + isolated SQLite backend): login as synthetic admin plus all 14
+core routes (/dashboard /feed /tasks /tickets /chat /ai-agent /mail /docflow
+/address-book /company-structure /my-files /database /computers /monitoring)
+render with HTTP 200, no error boundaries, non-empty content - 15/15 PASS.
+Evidence `.pytest_runtime/portal-smoke-evidence.json` in the QA worktree.
+Deep per-module functional verification is covered by the backend regression
+and module test suites; assistant end-to-end evidence is documented above.
+
+### CI on final HEAD
+
+GitHub checks for PR #130 on 702718ef1 verified via the checks page
+(unauthenticated API was rate-limited; browser evidence): both workflows -
+PR Gate (19 jobs) and research-native-ocr (11 jobs) - show success-check
+rollups, no failure or pending icons. API/gh re-confirmation advised when
+rate limit resets.
+
 ### C. Interactive UI acceptance (owner-interactive by design)
 
 `research/native-ocr/E2E_OWNER_INSTRUCTIONS.md` describes the sanctioned
