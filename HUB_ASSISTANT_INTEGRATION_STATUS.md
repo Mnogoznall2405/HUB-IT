@@ -151,11 +151,21 @@ hash-pinned offline build chains, no hardcoded secrets):
   manifest, stamps `OpenCodeKitId` as assembly metadata through
   `dotnet publish`, copies the GUI into `opencode-public\opencode-gui`, and
   verifies the published manifest still carries the same kit id.
-- `scripts/desktop/build-installer.ps1` chains publish + payload validation +
-  signed Microsoft prerequisite verification + MSI/bundle build.
-- Installer build evidence: see `installer-build.log` (this section is updated
-  when the chain completes; failure or absence keeps the gate red).
-
+- Installer chain COMPLETED green on 2026-12-05 (`installer-build2.log`):
+  MSI `HUB-Desktop-0.1.54-win-x64.msi` 563.33 MiB sha256
+  `626c31e601456791d6a73ddb6c6ef53620a21d647af94d310d7ee475eefb56a8`;
+  bundle `HUB-Desktop-Setup-0.1.54-win-x64.exe` 690.49 MiB sha256
+  `a74150da6e84094b47f8a87afbf45589cd91a0e08688e23ac8f7d7e803b30436`;
+  zero build errors. Artifacts under
+  `desktop/Hub.Desktop/bin/Release/net8.0-windows10.0.17763.0/win-x64/package/`.
+- ICE60 resolution (commit `58df5a3e5`): all 21 triggering files proven via
+  the built MSI File table to be third-party GUI font assets (.ttf KaTeX/Inter)
+  only; zero executables, zero HUB-owned files, zero signed binaries affected;
+  all other ICE checks remain enabled.
+- Lifecycle tests: this machine HAS production agents installed (HUB-IT Agent
+  1.4.26, HUB-IT Agent (C#) 1.4.18, C:\Program Files\HUB-IT) and has NO
+  Windows Sandbox/Hyper-V. Install/upgrade/uninstall therefore requires an
+  owner-provided isolated machine or VM - not performed locally by design.
 ## Remaining gate gaps (blocking merge)
 
 1. **Real-model/web live acceptance** (`HUB_RUN_OPENCODE_ACCEPTANCE=1`)
