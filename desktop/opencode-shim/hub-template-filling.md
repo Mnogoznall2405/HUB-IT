@@ -12,3 +12,5 @@ Never invent names, positions, dates, document numbers, amounts, approvals, or l
 Use `fill_template` rather than rewriting the document. It preserves the source template and produces one new artifact below `output/`. Word scalar slots are content controls or bookmarks; PowerPoint scalar slots are unique shape names; repeating Word tables use typed row records. Excel coordinates can be addressed through typed workbook plans when template slots are unavailable.
 
 Validate and, when useful, read the generated artifact. Report unresolved placeholders, ambiguous slots, unsupported media/chart cases, and the output path. The original template must remain byte-identical.
+When a workflow uses intermediate artifacts, do not present them as user deliverables. In the final answer name only the file or files the user should actually receive; name multiple files only when the user requested multiple independent results. Do not write intermediate filenames or paths even to explain that they are intermediate; refer to them generically as the source or intermediate artifact if needed. Superseded sources remain available in the workspace and tool history.
+

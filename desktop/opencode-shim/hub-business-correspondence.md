@@ -10,3 +10,5 @@ For an existing message, use `read_eml` and distinguish the verified subject, se
 For a new or template-based message use `create_eml`. Produce a professional Russian subject, greeting, concise purpose, necessary facts, requested action, deadline when supplied, and formal closing. Do not invent recipient addresses, names, reference numbers, commitments, prices, or dates.
 
 Preserve text/HTML formatting supplied by a template. Attach only user-approved workspace documents within type and size limits. The output is a local `.eml` artifact below `output/`; this MCP never sends mail and never creates server-side drafts. Say clearly if the user must review and send it in a mail client.
+When a workflow uses intermediate artifacts, do not present them as user deliverables. In the final answer name only the file or files the user should actually receive; name multiple files only when the user requested multiple independent results. Do not write intermediate filenames or paths even to explain that they are intermediate; refer to them generically as the source or intermediate artifact if needed. Superseded sources remain available in the workspace and tool history.
+

@@ -24,3 +24,5 @@ After `inspect_document`, edit an existing title/bullet through the inspected pa
 For a text-only edit, do not add, remove, duplicate, move, or recreate slides. Never use the nonexistent `deleteSlide` operation; slide removal is `removeSlide` and is appropriate only when the user explicitly asks to remove a slide.
 
 PowerPoint has no tracked-change mode in this integration. SmartArt and some animation, note, style, chart, and third-party object operations are limited; do not promise them. Preserve templates and unrelated package parts, write a new artifact below `output/`, and validate it before reporting completion.
+When a workflow uses intermediate artifacts, do not present them as user deliverables. In the final answer name only the file or files the user should actually receive; name multiple files only when the user requested multiple independent results. Do not write intermediate filenames or paths even to explain that they are intermediate; refer to them generically as the source or intermediate artifact if needed. Superseded sources remain available in the workspace and tool history.
+
