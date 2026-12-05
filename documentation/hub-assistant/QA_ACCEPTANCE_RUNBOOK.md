@@ -89,10 +89,28 @@ drive-evidence.json, screenshots). No product defects confirmed.
    markers and both document cards restored after portal reload AND after
    full desktop restart.
 
-Findings register: (a) inconclusive cold-start first submit - under targeted
-retest; (b) cosmetic double `hub_hub_` prefix in displayed MCP tool names -
-no functional impact; (c) positive vision/OCR/websearch paths are
-configuration-gated as documented above, not defects.
+Findings register: (a) cold-start first submit - RESOLVED as harness
+artifact: 3/3 correctly instrumented stock-GUI trials accepted the first
+submit in ~660 ms with exact answers persisted; (b) cosmetic double
+`hub_hub_` prefix in displayed MCP tool names - no functional impact;
+(c) **CONFIRMED product defect candidate, owner decision required** -
+nested-AppContainer OCR: with `HUB_DOCUMENTS_OCR_ENABLED=1` the live broker
+chain still yields `chars=0`/`ocr_failed` because the document-MCP host
+already runs inside the broker AppContainer and `DocumentOcrPipeline` then
+denies itself a second per-invocation container
+(`CreateAppContainerProfile` -> E_ACCESSDENIED, reproduced in a harness-only
+nested probe). The OCR payload is complete and manifest-verified
+(269/269 entries) and the SAME worker+fixture passes the direct isolated
+test in ~3 s - models/environment are not the problem. Blast radius is
+exactly one file: `DocumentOcrPipeline.cs` is the only per-invocation
+AppContainer consumer in Hub.AgentTools; all other document tools work live
+(docx/xlsx proven end-to-end). Failure is fail-closed with honest user
+messaging - no security or stability risk, a feature-availability gap.
+Options: (1) pre-release isolation-composition fix - architectural change,
+needs security review of container/job boundaries; (2) release with GUI-OCR
+unavailable (documented limitation) and fix post-release. Evidence:
+`.pytest_runtime/final-live-acceptance/followup-verdict.json`,
+`ocr-positive/` including `ocr-blocking-analysis.json`.
 
 ## 4. MSI lifecycle (separate test machine)
 
