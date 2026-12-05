@@ -350,6 +350,7 @@ def test_pyodbc_pool_pings_only_idle_connections(monkeypatch):
     class FakeConn:
         def __init__(self):
             self.pings = []
+            self.timeout = 0
         def cursor(self):
             return FakeCursor(self.pings)
         def close(self):
@@ -376,7 +377,7 @@ def test_pyodbc_pool_failed_create_does_not_leak_created_slots(monkeypatch):
     pool = db_connection._PyodbcConnectionPool("DSN=test", pool_size=1)
     attempts = []
 
-    def failing_create():
+    def failing_create(**_kwargs):
         attempts.append(1)
         raise RuntimeError("connect failed")
 
