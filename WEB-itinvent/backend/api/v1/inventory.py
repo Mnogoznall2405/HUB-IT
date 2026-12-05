@@ -3201,6 +3201,11 @@ def _lightweight_unfiltered_hostname_page(
         if age <= COMPUTERS_RECORDS_CACHE_STALE_MAX_SEC:
             return None  # let the ordinary cache/SWR path serve it without a fleet scan
 
+    with _computers_flights_lock:
+        pending = _computers_flights.get(cache_key)
+        if pending is not None and pending[0] == content_version:
+            return None  # let the ordinary path join the matching rebuild
+
     plan = _software_visibility_plan(
         current_user=current_user,
         db_id_selected=db_id_selected,

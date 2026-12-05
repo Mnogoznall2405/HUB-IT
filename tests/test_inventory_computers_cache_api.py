@@ -10,6 +10,7 @@ from __future__ import annotations
 import importlib.util
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -63,6 +64,8 @@ def app_env(temp_dir, monkeypatch):
     monkeypatch.setattr(inventory, "_resolve_network_link", lambda conn, mac_address, ip_list: None)
     # Кэш процесса общий для тестов: каждый тест начинает с пустого состояния.
     monkeypatch.setattr(inventory, "_computers_records_cache", inventory.OrderedDict())
+    monkeypatch.setattr(inventory, "_computers_flights", {})
+    monkeypatch.setattr(inventory, "_computers_hot_keys", inventory.OrderedDict())
     monkeypatch.setattr(inventory, "_changes_index_cache", None)
     monkeypatch.setattr(inventory, "_network_lookup_index_cache", None)
     return {"url": database_url, "clock": clock}
@@ -136,25 +139,51 @@ def _seed_three_hosts(env):
 def test_first_page_is_served_from_records_cache_until_content_changes(app_env, monkeypatch):
     _seed_three_hosts(app_env)
     host_reads = []
+    scheduled = []
     original_list_hosts = AppInventoryStore.list_hosts
 
-    def counting_list_hosts(self, *args, **kwargs):
-        host_reads.append(1)
-        return original_list_hosts(self, *args, **kwargs)
+    def counting_list_hosts(self, host_keys=None, **kwargs):
+        host_reads.append(None if host_keys is None else len(host_keys))
+        return original_list_hosts(self, host_keys, **kwargs)
+
+    def defer_rebuild(func, *args, **kwargs):
+        scheduled.append((func, args, kwargs))
+
+    def finish_rebuild():
+        func, args, kwargs = scheduled.pop(0)
+        func(*args, **kwargs)
 
     monkeypatch.setattr(AppInventoryStore, "list_hosts", counting_list_hosts)
+    monkeypatch.setattr(inventory, "_computers_rebuild_executor", SimpleNamespace(submit=defer_rebuild))
 
     first = _search(limit=2)
-    second = _search(limit=2)
     assert [row["hostname"] for row in first["items"]] == ["PC-01", "PC-02"]
-    assert second["items"] == first["items"]
-    assert len(host_reads) == 1, "вторая страница в пределах TTL должна браться из кэша записей"
+    assert host_reads == [2]
+    assert len(scheduled) == 1
 
-    # Полная карточка меняет содержимое: кэш не должен отдать старое имя хоста.
+    _, flight = next(iter(inventory._computers_flights.values()))
+    original_result = flight.result
+
+    def finish_while_waiting(*, timeout):
+        finish_rebuild()
+        return original_result(timeout=timeout)
+
+    monkeypatch.setattr(flight, "result", finish_while_waiting)
+    assert _search(limit=2)["items"] == first["items"]
+    assert host_reads == [2, None]
+    assert scheduled == []
+
+    assert _search(limit=2)["items"] == first["items"]
+    assert host_reads == [2, None]
+
     _receive("AA-BB-CC-DD-EE-01", "PC-01-RENAMED", timestamp=T0 - 30)
     refreshed = _search(limit=2)
     assert refreshed["items"][0]["hostname"] == "PC-01-RENAMED"
-    assert len(host_reads) == 2
+    assert host_reads == [2, None, 2]
+    assert len(scheduled) == 1
+    finish_rebuild()
+    assert _search(limit=2)["items"] == refreshed["items"]
+    assert host_reads == [2, None, 2, None]
 
 
 def test_cached_page_items_are_copies_not_shared_cache_entries(app_env):
