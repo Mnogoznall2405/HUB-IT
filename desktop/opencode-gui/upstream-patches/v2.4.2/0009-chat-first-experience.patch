@@ -23,7 +23,7 @@ index f3f2ad51e3..6d8e1c0a76 100644
    const settings = useSettings()
  
    const projectNavigation = useProjectNavigation()
-@@ -32,6 +37,57 @@ export function Home() {
+@@ -32,6 +37,64 @@ export function Home() {
    )
  }
  
@@ -34,7 +34,14 @@ index f3f2ad51e3..6d8e1c0a76 100644
 +  const [attempt, setAttempt] = createSignal(0)
 +  let inflight = false
 +  createEffect((opened: boolean) => {
-+    if (opened || !tabs.ready()) return opened
++    if (opened || !tabs.restoreReady()) return opened
++    const restored = tabs.restoreTab()
++    if (restored) {
++      tabs.select(restored)
++      return true
++    }
++
++    // Fresh profiles still open the default composer.
 +    const connection = global.servers.list()[0]
 +    if (!connection) return false
 +    const server = ServerConnection.key(connection)

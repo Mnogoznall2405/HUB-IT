@@ -61,8 +61,8 @@
     {
       "path": "upstream-patches/v2.4.2/0009-chat-first-experience.patch",
       "appliesTo": "packages/app/src/home/route.tsx, packages/app/src/shell/routes/routes.tsx, packages/app/src/settings/command.tsx, packages/app/src/shell/titlebar/titlebar.tsx",
-      "sha256": "FCC6F60312BCC2F333557DD0DABA9C5B483792E08E33334BB209B6D24827B3FD",
-      "sizeBytes": 15897
+      "sha256": "32B5B49180715D5250A382D25FA0BA17D6F1055A30687C57E77692BA9DD9346B",
+      "sizeBytes": 16078
     },
     {
       "path": "upstream-patches/v2.4.2/0010-opaque-origin-markdown-worker.patch",
