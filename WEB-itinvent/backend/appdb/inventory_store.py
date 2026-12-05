@@ -384,7 +384,18 @@ class AppInventoryStore:
                 # Exact keys win before any compatibility normalization. This is
                 # security-critical: a canonical MAC key and a hostname-only key
                 # can collide after case folding (for example AABBCCDDEEFF vs
-                # aabbccddeeff), but they are different host identities.
+                # aabbccddeeff), but they are different host identities. Existence
+                # is checked without hidden filtering: a hidden exact identity must
+                # block fallback to a different colliding machine rather than be
+                # reinterpreted as a legacy spelling.
+                existing_exact_keys: set[str] = set()
+                for key_chunk in _chunks(input_keys):
+                    existing_exact_keys.update(
+                        str(item or "")
+                        for item in session.scalars(
+                            select(AppInventoryHost.mac_address).where(AppInventoryHost.mac_address.in_(key_chunk))
+                        ).all()
+                    )
                 load_keys(input_keys)
                 resolved_keys: list[str] = []
                 missing_inputs: list[str] = []
@@ -400,6 +411,8 @@ class AppInventoryStore:
                 fallback_candidates: list[str] = []
                 candidates_by_input: list[tuple[str, list[str]]] = []
                 for raw in missing_inputs:
+                    if raw in existing_exact_keys:
+                        continue
                     candidates: list[str] = []
                     for candidate in (_normalize_mac(raw), raw.lower()):
                         if candidate and candidate != raw and candidate not in candidates:
@@ -1264,8 +1277,6 @@ class AppInventoryStore:
         self,
         incoming_payload: dict[str, Any],
         merge_builder,
-        *,
-        prune_events_before_ts: int | None = None,
     ) -> bool:
         """Build and store the merged snapshot while the host row is locked.
 
@@ -1300,7 +1311,6 @@ class AppInventoryStore:
                         dict(stored_payload),
                         change_events,
                         now,
-                        prune_events_before_ts=prune_events_before_ts,
                     )
             except IntegrityError:
                 if attempt == 2:
@@ -1315,8 +1325,6 @@ class AppInventoryStore:
         stored_payload: dict[str, Any],
         change_events: list[dict[str, Any]] | None,
         now: datetime,
-        *,
-        prune_events_before_ts: int | None = None,
     ) -> bool:
         incoming_timestamp = _to_int(stored_payload.get("timestamp"), 0)
         if stored_payload.get("last_seen_at") in (None, "") and incoming_timestamp > 0:
@@ -1374,10 +1382,6 @@ class AppInventoryStore:
             software_fingerprint=software_fingerprint,
             previous_software_fingerprint=previous_software_fingerprint,
         )
-        if prune_events_before_ts is not None:
-            # The retention contract is tied to accepted writes, not to hardware
-            # churn: otherwise old rows survive indefinitely on stable hosts.
-            self._prune_change_events_in_session(session, prune_events_before_ts)
         for event in sorted(change_events or [], key=lambda item: _to_int(item.get("detected_at"), 0)):
             if isinstance(event, dict):
                 self._apply_change_event(session, event)
@@ -1576,12 +1580,16 @@ class AppInventoryStore:
 
     def _prune_change_events_in_session(self, session, cutoff_ts: int, *, batch_size: int | None = None) -> int:
         limit = max(1, int(batch_size or self.PRUNE_BATCH_SIZE))
-        event_ids = session.scalars(
+        stmt = (
             select(AppInventoryChangeEvent.event_id)
             .where(AppInventoryChangeEvent.detected_at < int(cutoff_ts))
             .order_by(AppInventoryChangeEvent.detected_at.asc())
             .limit(limit)
-        ).all()
+        )
+        dialect_name = getattr(getattr(session, "bind", None), "dialect", None)
+        if getattr(dialect_name, "name", "") in {"postgresql", "mysql", "mariadb"}:
+            stmt = stmt.with_for_update(skip_locked=True)
+        event_ids = session.scalars(stmt).all()
         if not event_ids:
             return 0
         session.execute(delete(AppInventoryChangeEvent).where(AppInventoryChangeEvent.event_id.in_(event_ids)))
@@ -1681,8 +1689,11 @@ class AppInventoryStore:
                 row.get("last_modified_at"),
             )
 
+        def ordered_projection_key(parts: tuple) -> str:
+            return json.dumps(parts, ensure_ascii=False, separators=(",", ":"), default=str)
+
         existing_profile_keys = sorted(
-            profile_key(
+            ordered_projection_key(profile_key(
                 {
                     "user_name": row.user_name,
                     "profile_path": row.profile_path,
@@ -1692,13 +1703,13 @@ class AppInventoryStore:
                     "errors_count": row.errors_count,
                     "partial": row.partial,
                 }
-            )
+            ))
             for row in session.scalars(
                 select(AppInventoryUserProfile).where(AppInventoryUserProfile.mac_address == host_key)
             ).all()
         )
         existing_outlook_keys = sorted(
-            outlook_key(
+            ordered_projection_key(outlook_key(
                 {
                     "kind": row.kind,
                     "file_path": row.file_path,
@@ -1706,13 +1717,13 @@ class AppInventoryStore:
                     "size_bytes": row.size_bytes,
                     "last_modified_at": row.last_modified_at,
                 }
-            )
+            ))
             for row in session.scalars(
                 select(AppInventoryOutlookFile).where(AppInventoryOutlookFile.mac_address == host_key)
             ).all()
         )
-        desired_profile_keys = sorted(profile_key(row) for row in profile_rows)
-        desired_outlook_keys = sorted(outlook_key(row) for row in outlook_rows)
+        desired_profile_keys = sorted(ordered_projection_key(profile_key(row)) for row in profile_rows)
+        desired_outlook_keys = sorted(ordered_projection_key(outlook_key(row)) for row in outlook_rows)
         # Replacing deterministic projections on every report turns unchanged
         # heartbeat/full snapshots into delete+insert write amplification. Compare
         # with the actual indexed rows instead: unchanged data costs two small

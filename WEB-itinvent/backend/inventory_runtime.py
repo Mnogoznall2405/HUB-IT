@@ -601,6 +601,12 @@ def _enrich_user_profile_size_fields(record: Dict[str, Any]) -> None:
     record["user_profile_sizes_partial"] = bool(user_profile_sizes.get("partial"))
 
 
+def _inventory_report_fingerprint(payload: Dict[str, Any]) -> str:
+    """Content hash of one incoming report, used only for retry idempotency."""
+    encoded = json.dumps(payload or {}, ensure_ascii=False, sort_keys=True, separators=(",", ":"), default=str)
+    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
+
 def _merge_payload(previous: Any, incoming: Dict[str, Any]) -> Dict[str, Any]:
     merged: Dict[str, Any] = dict(previous) if isinstance(previous, dict) else {}
     for key, value in incoming.items():
@@ -954,9 +960,9 @@ def process_inventory_payload(payload: Dict[str, Any]) -> Dict[str, Any]:
     report_type = _normalize_report_type(incoming_payload.get("report_type"))
     now_ts = int(time.time())
     current_ts = _to_int(incoming_payload.get("timestamp") or now_ts, default=now_ts)
-    current_ts = min(current_ts, now_ts + INVENTORY_MAX_CLOCK_SKEW_SECONDS)
+    current_ts = max(0, min(current_ts, now_ts + INVENTORY_MAX_CLOCK_SKEW_SECONDS))
     last_seen_at = _to_int(incoming_payload.get("last_seen_at") or current_ts, default=current_ts)
-    last_seen_at = min(last_seen_at, now_ts + INVENTORY_MAX_CLOCK_SKEW_SECONDS)
+    last_seen_at = max(0, min(last_seen_at, now_ts + INVENTORY_MAX_CLOCK_SKEW_SECONDS))
 
     software = incoming_payload.get("software_inventory")
     if isinstance(software, dict):
@@ -993,6 +999,7 @@ def process_inventory_payload(payload: Dict[str, Any]) -> Dict[str, Any]:
             "retry_after_sec": 0,
         }
 
+    report_fingerprint = _inventory_report_fingerprint(incoming_payload)
     effective_last_seen_at = max(last_seen_at, previous_last_seen_at)
 
     if report_type == "heartbeat" and app_store is not None and isinstance(previous_record, dict):
@@ -1030,10 +1037,31 @@ def process_inventory_payload(payload: Dict[str, Any]) -> Dict[str, Any]:
         fresh_last_seen_at = _to_int(fresh_previous.get("last_seen_at"), default=0) if fresh_previous else 0
         merged_last_seen_at = max(last_seen_at, fresh_last_seen_at)
 
+        applied_reports: list[dict[str, Any]] = []
+        seen_report_keys: set[tuple[int, str]] = set()
+        if fresh_previous:
+            raw_applied = fresh_previous.get("_applied_reports")
+            for item in list(raw_applied or []) if isinstance(raw_applied, list) else []:
+                if not isinstance(item, dict):
+                    continue
+                applied_ts = _to_int(item.get("timestamp"), default=0)
+                digest = _normalize_text(item.get("fingerprint"))
+                key = (applied_ts, digest)
+                if applied_ts > 0 and digest and key not in seen_report_keys:
+                    seen_report_keys.add(key)
+                    applied_reports.append({"timestamp": applied_ts, "fingerprint": digest})
+        if (current_ts, report_fingerprint) in seen_report_keys:
+            # A delayed retry is byte-for-byte the same report, not a state transition.
+            # It must not roll back a newer same-second report merely because the
+            # report clock has second resolution.
+            return None
+
         merged = _merge_payload(fresh_previous, incoming_payload)
         merged["report_type"] = report_type
         merged["timestamp"] = current_ts
         merged["last_seen_at"] = merged_last_seen_at
+        applied_reports.append({"timestamp": current_ts, "fingerprint": report_fingerprint})
+        merged["_applied_reports"] = applied_reports[-32:]
 
         change_events: List[Dict[str, Any]] = []
         if report_type == "full_snapshot":
@@ -1047,7 +1075,6 @@ def process_inventory_payload(payload: Dict[str, Any]) -> Dict[str, Any]:
         save_result = app_store.upsert_host_merged(
             incoming_payload,
             build_merged_record,
-            prune_events_before_ts=int(time.time()) - HISTORY_RETENTION_DAYS * 24 * 60 * 60,
         )
         new_change_events = []
     else:
@@ -1076,7 +1103,12 @@ def process_inventory_payload(payload: Dict[str, Any]) -> Dict[str, Any]:
         logger.error("Failed to save inventory snapshot")
         raise RuntimeError("Failed to save data")
 
-    if app_store is None:
+    if app_store is not None:
+        try:
+            app_store.prune_change_events(int(time.time()) - HISTORY_RETENTION_DAYS * 24 * 60 * 60)
+        except Exception:
+            logger.warning("Inventory change-event retention prune failed", exc_info=True)
+    else:
         changes = _prune_old_changes(_load_changes(), current_ts)
         if new_change_events:
             changes.extend(new_change_events)

@@ -18,6 +18,8 @@ if str(WEB_ROOT) not in sys.path:
 
 from backend import inventory_runtime
 from backend.appdb.inventory_store import AppInventoryStore
+from backend.appdb.models import AppInventoryHost
+from backend.appdb.db import app_session
 from inventory_server import app as app_module
 from inventory_server.config import InventoryServerConfig
 from inventory_server.database import InventoryQueueStore
@@ -114,8 +116,9 @@ def test_worker_flushes_queue_into_app_db(temp_dir, monkeypatch):
         lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("local_store should not be used")),
     )
 
-    payload_v1 = _payload(timestamp=1_710_100_000, monitor_serial="MON-1")
-    payload_v2 = _payload(timestamp=1_710_100_120, monitor_serial="MON-2")
+    base_ts = int(time.time()) - 120
+    payload_v1 = _payload(timestamp=base_ts, monitor_serial="MON-1")
+    payload_v2 = _payload(timestamp=base_ts + 120, monitor_serial="MON-2")
     store.enqueue(payload_v1, inventory_runtime.build_inventory_dedupe_key(payload_v1))
     store.enqueue(payload_v2, inventory_runtime.build_inventory_dedupe_key(payload_v2))
 
@@ -128,7 +131,7 @@ def test_worker_flushes_queue_into_app_db(temp_dir, monkeypatch):
     changes = app_store.list_change_events()
 
     assert host is not None
-    assert host["timestamp"] == 1_710_100_120
+    assert host["timestamp"] == base_ts + 120
     assert host["monitors"][0]["serial_number"] == "MON-2"
     assert len(changes) == 1
     assert changes[0]["change_types"] == ["monitors"]
@@ -422,6 +425,82 @@ def test_same_second_distinct_hardware_events_do_not_overwrite_each_other(temp_d
     assert {row["after_signature"]["monitors"][0].split("|", 1)[0] for row in changes} == {"mon-c", "mon-b"}
 
 
+def test_delayed_same_second_retry_does_not_roll_back_newer_report(temp_dir, monkeypatch):
+    database_url = _sqlite_url(temp_dir)
+    monkeypatch.setattr(inventory_runtime, "is_app_database_configured", lambda: True)
+    monkeypatch.setattr(inventory_runtime, "get_app_database_url", lambda: database_url)
+    ts = int(time.time())
+    report_b = _payload(timestamp=ts, monitor_serial="MON-B")
+
+    inventory_runtime.process_inventory_payload(_payload(timestamp=ts, monitor_serial="MON-A"))
+    inventory_runtime.process_inventory_payload(report_b)
+    inventory_runtime.process_inventory_payload(_payload(timestamp=ts, monitor_serial="MON-C"))
+    retry_result = inventory_runtime.process_inventory_payload(report_b)
+
+    app_store = AppInventoryStore(database_url=database_url)
+    host = app_store.get_host("AA-BB-CC-DD-EE-10")
+    changes = app_store.list_change_events()
+    assert retry_result["stale_ignored"] is True
+    assert host["monitors"][0]["serial_number"] == "MON-C"
+    assert len(changes) == 2
+
+
+def test_retention_prune_failure_does_not_reject_accepted_inventory_write(temp_dir, monkeypatch):
+    database_url = _sqlite_url(temp_dir)
+    monkeypatch.setattr(inventory_runtime, "is_app_database_configured", lambda: True)
+    monkeypatch.setattr(inventory_runtime, "get_app_database_url", lambda: database_url)
+
+    def fail_prune(*args, **kwargs):
+        raise RuntimeError("simulated prune lock failure")
+
+    monkeypatch.setattr(AppInventoryStore, "prune_change_events", fail_prune)
+    result = inventory_runtime.process_inventory_payload(_payload(timestamp=int(time.time()), monitor_serial="MON-A"))
+
+    assert result["success"] is True
+    assert AppInventoryStore(database_url=database_url).get_host("AA-BB-CC-DD-EE-10") is not None
+
+
+def test_nullable_profile_projection_keys_do_not_break_ingest(temp_dir):
+    app_store = AppInventoryStore(database_url=_sqlite_url(temp_dir))
+    payload = _payload(timestamp=int(time.time()))
+    payload["user_profile_sizes"] = {
+        "collected_at": int(time.time()),
+        "profiles": [
+            {"user_name": "user-only", "total_size_bytes": 1},
+            {"profile_path": "C:\\Users\\path-only", "total_size_bytes": 2},
+        ],
+    }
+
+    assert app_store.upsert_host(payload) is True
+    assert app_store.upsert_host(payload) is True
+    assert app_store.get_host("AA-BB-CC-DD-EE-10") is not None
+
+
+def test_hidden_exact_hostname_key_does_not_fallback_to_colliding_mac(temp_dir):
+    app_store = AppInventoryStore(database_url=_sqlite_url(temp_dir))
+    assert app_store.upsert_host({"hostname": "PC-REAL-MAC", "mac_address": "AA-BB-CC-DD-EE-FF", "timestamp": int(time.time())})
+    assert app_store.upsert_host({"hostname": "aabbccddeeff", "mac_address": "", "timestamp": int(time.time())})
+    with app_session(app_store._database_url) as session:
+        session.get(AppInventoryHost, "aabbccddeeff").hidden_at = int(time.time())
+
+    assert app_store.list_hosts({"aabbccddeeff"}) == []
+
+
+def test_extreme_negative_timestamp_is_bounded_before_event_id_creation(temp_dir, monkeypatch):
+    database_url = _sqlite_url(temp_dir)
+    monkeypatch.setattr(inventory_runtime, "is_app_database_configured", lambda: True)
+    monkeypatch.setattr(inventory_runtime, "get_app_database_url", lambda: database_url)
+
+    monkeypatch.setattr(AppInventoryStore, "prune_change_events", lambda *args, **kwargs: 0)
+    first = _payload(timestamp=-(10 ** 40), monitor_serial="MON-A")
+    second = _payload(timestamp=-(10 ** 40), monitor_serial="MON-B")
+    assert inventory_runtime.process_inventory_payload(first)["success"] is True
+    assert inventory_runtime.process_inventory_payload(second)["success"] is True
+    changes = AppInventoryStore(database_url=database_url).list_change_events()
+    assert len(changes) == 1
+    assert len(changes[0]["event_id"]) <= 160
+
+
 def test_retention_prune_runs_on_accepted_write_even_without_new_change_events(temp_dir, monkeypatch):
     database_url = _sqlite_url(temp_dir)
     monkeypatch.setattr(inventory_runtime, "is_app_database_configured", lambda: True)
@@ -455,8 +534,11 @@ def test_retention_prune_runs_on_accepted_write_even_without_new_change_events(t
     })
     assert len(app_store.list_change_events()) == 1
 
-    # Same snapshot is accepted but creates no hardware diff; retention must still run.
-    inventory_runtime.process_inventory_payload(payload)
+    # A fresh same-content snapshot is accepted but creates no hardware diff;
+    # retention must still run. A byte-identical retry is intentionally idempotent.
+    retry_payload = dict(payload)
+    retry_payload['timestamp'] = now_ts + 1
+    inventory_runtime.process_inventory_payload(retry_payload)
 
     assert app_store.list_change_events() == []
 
