@@ -2,6 +2,11 @@
 
 **Final Release Gate: NOT PASSED. Do not merge or deploy.**
 
+Acceptance checkpoint: code `3cbb7e1c6` in Draft PR #130. The previous
+checkpoint `f76b25c1e` passed GitHub PR Gate and
+`research-native-ocr/build-test`. CI does not replace the full local
+regression, live OpenCode GUI, or installer lifecycle.
+
 Task: user-authorized integration of the OpenCode-first HUB Assistant on
 `integration/hub-assistant-release-candidate`. The release candidate starts at
 `origin/main` `4ec72fba3f79b7845543c21f38684c55deeca9dd`. Work is isolated from
@@ -114,15 +119,12 @@ Backend review — verdict REJECT-until-fixed, now addressed:
 - MEDIUM fixed: `webaudit.py` accepted numeric IPv4 obfuscation (`127.1`,
   `0177.1`, `0x7f.1`) that browser-style parsers canonicalize to loopback —
   now rejected; `example.com`-style names unaffected (verified live).
-- MEDIUM openly accepted, documented: provider success/chunk payloads forward
-  non-whitelisted extension fields (provider-metadata channel). Normal non-200
-  provider errors are already sanitized; the residual requires a misbehaving
-  or compromised provider returning 200-shaped diagnostics. Follow-up:
-  response-schema whitelist for `id/object/created/model/choices/usage` +
-  reasoning fields.
-- LOW accepted: cross-process grant JTI revocation propagation bounded at ~3s
-  by the documented positive-cache TTL; fresh session ownership checks are
-  unaffected (use_cache=False everywhere in grant paths).
+- MEDIUM fixed in `7c2bc3ffd`: assistant success responses and stream chunks
+  use an explicit OpenAI-compatible field allowlist. Non-200 errors stay
+  sanitized; see the projection regression below.
+- LOW fixed in `7c2bc3ffd`: assistant grant JTI and session validation use
+  fresh cross-process reads on every new request. This is not retroactive
+  cancellation of an in-flight completion or previously approved operation.
 
 Desktop review — verdict CONDITIONAL, no exploitable finding, all nine stated
 security invariants PASS (exact manifest validation, kit binding fail-closed,
@@ -143,7 +145,7 @@ hash-pinned offline build chains, no hardcoded secrets):
   (explicit series order governs); dead `IsLoopbackOrPrivateHost` helper;
   upstream version string naming. Non-blocking hygiene.
 - O2 noted: OCR enablement is host-env opt-in, not server-profile-driven;
-  owner decision recorded here as accepted for this release.
+  fleet rollout policy still needs explicit owner sign-off.
 
 ## Installer/packaging state
 
@@ -173,9 +175,9 @@ hash-pinned offline build chains, no hardcoded secrets):
    (`OPENCODE_GO_API_KEY`/DeepSeek, Exa). No such credentials exist in this
    environment and secrets must not be harvested. BLOCKED on owner-supplied
    credentials through an approved secure path.
-2. **Installer lifecycle** (install/upgrade/uninstall) on an isolated machine
-   or VM, plus GUI smoke inside the installed layout — pending installer
-   chain completion.
+2. **Installer lifecycle** (install/first-run smoke/upgrade/uninstall with
+   residue inspection) on an isolated Windows machine or VM. The installer
+   chain is built; the lifecycle has not been run.
 3. **Opt-in shim integration tests: EXECUTED FOR REAL on 2026-12-05.**
    `HUB_RUN_OPENCODE_SHIM_TESTS=1` + validated artifact root were verifiably
    exported into the test process; filtered run (`FullyQualifiedName~OpenCode`):
@@ -206,12 +208,21 @@ hash-pinned offline build chains, no hardcoded secrets):
    scan through the isolated path and the interactive UI flow (owner item C).
    In-sandbox activation through the broker env chain (F1 fix) still needs a
    broker-level opt-in test.
-5. **Performance measurements**: the PerfBench harness exists and the build
-   is present (`desktop/Hub.Desktop/bin/PerfBench/.../HUB.Desktop.exe`,
-   isolated application id `HUBIT.Desktop.PerfBench`). Meaningful runs require
-   the QA backend with a test user + TOTP secret (login is part of the measured
-   path) - owner-environment dependent, folded into owner item C. Multi-worker
-   fleet arithmetic is documented below as runbook input.
+5. **Performance measurements: EXECUTED 2026-12-05 on `3cbb7e1c`.** Two
+   independent layers, both synthetic-SQLite/loopback on a host concurrently
+   running backend pytest - smoke evidence, not production capacity proof.
+   (a) Authenticated PerfBench startup, `/dashboard`: cold 3/3 pass,
+   `bench_ready` p50 6.649 s, WebView2-ready p50 1.097 s, first paint
+   p50 1.234 s; warm-up passed but 0/3 warm measured runs emitted the harness
+   login markers (`login_form_missing` on the reused profile) - no valid warm
+   percentile, not evidence of warm-auth failure.
+   (b) Assistant MCP load harness, mixed profile, ladder 1/5/10/25/50/100,
+   20 s per level: 1820 measurement requests, 1293 MCP tool calls, **0 errors**;
+   overall latency p50 44.57 ms / p95 285.12 ms / p99 582.21 ms; level-100
+   p95 393.63 ms at 46.2 rps; zero-inclusive fairness 0.949; backend RSS max
+   262.6 MB; executor max in-flight 5/36, final 0, no leaks; recovery probes
+   passed. Reports in the QA worktree `.pytest_runtime/mcp-perf-3cbb7e1/`.
+   Production-like PostgreSQL/SQL Server rehearsal remains a deployment gate.
 6. **Secret-scan triage: COMPLETE - 0 real secrets.** All 37 findings on the full diff (scan output in `.codex_tmp/secret-scan.txt`) adjudicated as false positives: env-loaded HMAC key variable in grants.py; the random token generator in opencodeFrameBridge.js and call-site variable references; synthetic test fixtures (`hubag1.claims.signature`, `hubag1.test-claims.test-signature`); redaction-test SENTINEL values in OpenCodeApiResponseProjectionTests (intentionally fake, they test the scrubber); C# `cancellationToken` keyword matches; `objectToken`/`cachedToken` compiler/OpenXml object tokens. No real credential material anywhere in the diff.
 
 7. Vision/webfetch fleet-level capacity decisions (per-process vision
@@ -318,17 +329,27 @@ immediate 401 on replay. Combined mcp+websearch+openrouter suite:
   on the merge-base 4ec72fba with zero integration code present -
   PRE-EXISTING, not an integration regression (base-check evidence log).
   Prior 487/365 numbers were filtered subsets; the full number is 2605.
-- Backend: assistant family green as above. Full-repo pytest collection
-  requires env fixtures (TELEGRAM_BOT_TOKEN et al); running with test-only
-  dummies - results appended below when complete. watchdog module absent in
-  this environment (test_agent_usb_inventory excluded, environment not code).
-- Session restore after reload: VERIFIED at broker level by
-  ProductionHostCompositionRestoresStockSqliteSessionAcrossRestartWithoutCopying
-  (opt-in 365-suite member): session created, host fully closed, rebound in a
-  second host, stock sqlite restore verified, prompt submitted to the RESTORED
-  session reaches the model and the reply persists with streaming events.
-  Document cards: message persistence proven; UI rendering verification is
-  owner-interactive item C.
+- Backend full regression FINAL (f76b25c1e..3cbb7e1c differ only in the GUI
+  patch + manifest, so backend evidence is valid for the final head):
+  **7203 passed / 35 failed / 79 skipped in 52 min**, down from 7081/84
+  before the fixture repairs. Exact-node reconciliation of the original 84
+  failures: **49 fixed and passing** (incl. all three owner-targeted items -
+  inventory records-cache TTL, geo audience visibility matrix, multiple
+  assignees), **34 reproduce identically on merge-base 4ec72fba with zero
+  integration code = pre-existing**, and exactly 1 remainder
+  (test_onlyoffice_branding transient-read retry) is an RC-line-new test that
+  passes 13/13 standalone and fails only in full-suite ordering - test
+  isolation artifact (fake clock defeated by earlier singleton import), not a
+  product defect. **Zero new failures** beyond the original 84 in the final
+  run. watchdog module absent in this environment (test_agent_usb_inventory
+  excluded, environment not code).
+- Session restore after reload: VERIFIED live through the real WebView2 GUI
+  on the final patched build - after submit, two consecutive reloads restored
+  the same active conversation with the user message visible (stock
+  tabs.restoreTab path, no replacement mechanism). Broker-level evidence also
+  green: ProductionHostCompositionRestoresStockSqliteSessionAcrossRestartWithoutCopying.
+  Document cards: mock-provider GUI verification in progress (see owner
+  items); live DeepSeek/Exa remains owner item A.
 
 ### Fleet resource budgets vs REAL deployment config
 Verified production configuration: WEB-itinvent/start_server.py runs
@@ -393,18 +414,17 @@ tokens and mixed structural-plus-literal lines all still fire.
 ## Round-4 full regression evidence (2026-12-05, HEAD family post-70bb45407)
 
 ### Backend full regression executed
-7243 tests collected (10 modules excluded: they require unavailable
-infrastructure - live redis, real telegram bot runtime, fs-egress storage,
-voice pipeline; env fixtures do not substitute). Result: 7081 passed,
-84 failed, 80 skipped in 46 minutes. This is the FULL available suite,
-distinct from earlier targeted subsets.
+Historical run: 7243 collected, 7081 passed, 84 failed, 80 skipped in
+46 minutes. This is the source of the 84 original failure IDs, not the
+new unfiltered `tests/` run.
 
-### Definitive pre-existing vs regression classification
-The same 38 failing modules were re-run on the merge-base 4ec72fba (zero
-integration code): 55 of the 84 failures reproduce identically - PRE-EXISTING,
-not integration regressions. This includes all test_ai_chat_runtime failures,
-which the a11-line commit 116e2cf05 itself labels "pre-existing chat_runtime
-tech debt" (that repair line was never part of the assistant integration scope).
+### Baseline comparison by exact test ID
+The selected-module run on merge-base `4ec72fba3` reported 55 failures.
+Exactly 54 node IDs match the 84 original candidate failures; 30 original
+failures do not appear in the baseline failure list. One additional test,
+`test_ai_tool_non_admin_cannot_override_database`, failed only in the
+baseline run. A node ID match establishes that the test failed in both
+runs, not necessarily that the failure mechanism was identical.
 
 ### Real integration defects FOUND by the regression and FIXED
 1. ai-sandbox gateway container artifact omitted shared/llm/json_stream.py
@@ -427,8 +447,8 @@ tech debt" (that repair line was never part of the assistant integration scope).
 
 ### Residual test-failure resolution wave 2 (2026-12-05, final)
 
-Of the 15 recheck failures, 10 are FIXED and verified, 2 are pre-existing
-base failures, 3 remain with precise diagnoses:
+Of the 15 recheck failures, 13 are fixed and verified in targeted runs;
+2 also failed on the base.
 
 FIXED (all verified green):
 - warehouse_1c it_requests + construction + tickets_api_permissions: fixtures
@@ -452,41 +472,92 @@ FIXED (all verified green):
 PRE-EXISTING (fail identically at merge-base 4ec72fba):
 - test_hub_tasks: task_canvas persistence and outsider-access tests.
 
-REMAINING (3, precisely diagnosed, bounded):
-- test_hub_announcement_geo_audience::test_departments_scope_visibility_matrix:
-  the 403 for the geo admin user is NOT permission-catalog related (verified:
-  granting announcements.read explicitly does not change it). The audience
-  visibility logic in hub service treats this user differently post-RC; needs
-  dedicated analysis of the geo-profile visibility path. Not assistant-scope.
-- test_inventory_computers_cache_api cache TTL test: passes at merge-base,
-  fails at HEAD. inventory.py grew 709 lines in the RC line; the records-cache
-  behavior change is either deliberate evolution or a genuine regression -
-  this is the single genuinely unresolved regression-suspect and is flagged
-  for owner attention. Not assistant-scope.
-- test_hub_tasks::test_multiple_assignees_share_one_task: base comparison
-  ambiguous (module-level ordering effects); low priority.
+Closed on `f76b25c1e` (original reproductions: failed on `5ca597360`,
+passed on `4ec72fba3`):
 
-None of the remaining failures touch assistant-scope behavior, the MCP
-security boundary, OCR, sandboxing, or the integration contracts. The
-deliberate admin-bypass hardening is confirmed correct in every investigated
-case: each failure was a test artifact, never a production behavior defect.
+- Inventory records-cache TTL: the original test counted cold-page
+  hydration and intentional background warm-up together. A deterministic
+  regression test exposed a separate duplicate page read while the same
+  version was warming. Repeated requests now use the existing single-flight
+  rebuild. Verified first page, no extra read on warm hits, and immediate
+  refresh after a host rename.
+- Geo-audience visibility: matching audience members retain access. An
+  out-of-audience custom admin without `announcements.moderate` still gets
+  403; the same role with the permission may read. Only test fixtures changed.
+- Multiple assignees: the fixture actor that requests `scope=all` now has
+  `tasks.manage_all`. Both assignees still see and execute the same task
+  under their existing permissions. No role bypass was restored.
 
-### Desktop full regression (final HEAD family)
-2604/2605 with the single failure reproduced on merge-base with zero
-integration code (base-check evidence) - pre-existing, not a regression.
-Document export/publication tests are members of the green 2604.
+The combined six-module check reported 113 passed and 2 failures that
+also failed on the base (task deletion with Chat disabled). A new unfiltered
+`tests/` run in an isolated checkout at `f76b25c1e` collected 7315 tests,
+plus 2 collection-time skips; its final results are pending.
 
-### CI state on pushed HEAD 70bb45407
-PR Gate all green (prepare/hygiene/alembic/frontend/backend/desktop agent-tools)
-and research-native-ocr build-test green - both on the same HEAD, verified in
-the GitHub checks UI. The commits since then are test/docs/fixture repairs and
-the permission catalog fix; CI re-verifies on final push.
+### Desktop full regression on `f76b25c1e`
+Unfiltered Release solution run: Hub.Desktop.Tests 2604 passed / 1 failed;
+Hub.AgentTools.Tests 195 passed. The only failure was the existing native
+chat test `ScrollingNearTopLoadsOlderPageWithoutMovingVisibleMessage`,
+also reproduced on merge-base `4ec72fba3`. The real-shim AppContainer
+test ran and passed (3.30 s), and the broker stock-SQLite restart test ran
+and passed (30.74 s). Broker document publication passed in test coverage;
+this is not a live GUI publication result. Live provider acceptance was
+disabled for this run.
+
+### CI state on pushed code `f76b25c1e`
+Draft PR #130: seven green PR Gate checks (prepare, hygiene, alembic,
+frontend, backend, desktop agent-tools, aggregate gate) and green
+`research-native-ocr/build-test`, verified on the same commit in GitHub.
 
 ## Owner-action items (precise, consolidated 2026-12-05)
 
+The isolated checkout runs a loopback-only SQLite E2E backend and built
+Vite frontend with synthetic accounts. A dedicated PerfBench WebView2 profile
+successfully opens the real pinned OpenCode GUI over the AppContainer broker.
+No production data, profiles or credentials were reused. The previously
+documented DeepSeek/Exa acceptance ran on another checkpoint. Reuse of that
+approved environment was checked read-only on 2026-12-05: candidate worktrees
+(HUB-IT-oc2-gui, HUB-IT-oc1-isolation, HUB-IT-ocr-int, HUB-IT-oc-integration)
+have no usable provider configuration - `.env` files are absent or zero
+bytes - and none of the documented backend/CDP ports (15176, 18041, 15041,
+9222) is listening. No secret material was opened. Conclusion: the approved
+live-provider environment is NOT reusable as-is; live DeepSeek/Exa acceptance
+requires owner-supplied credentials through the approved secure path
+(item A). To still exercise the document pipeline on the final build, a
+deterministic loopback mock provider (standard OpenAI-compatible test double
+at the stock `ROUTERAI_BASE_URL` boundary, same pattern as the broker's
+permitted mock-LLM tests) is being used for GUI document-card verification;
+it is not a substitute for item A.
+
+### Active conversation reload
+
+The original stock session and submitted message survived in history, but
+the employee startup path opened a draft on every portal reload. The GUI
+patch now waits for OpenCode tab hydration and uses its own tab restoration
+and selection, without a second state store. The rebuilt GUI in a clean
+WebView2 profile opened a draft on first use, then automatically reopened the
+same submitted conversation and displayed the message after two portal
+reloads. This used the real OpenCode runtime and synthetic auth, without a
+successful provider completion. Live document-card rendering/restoration and
+publication still require an approved provider QA run. An installer built
+before this GUI change does not contain the fix.
+
+### Local startup performance baseline
+
+Stock PerfBench, authenticated `/dashboard`, on `f76b25c1e`, three cold
+and three warm attempts on the isolated stack. All three cold samples
+passed: desktop `bench_ready` p50 6.649 s; WebView2-ready p50 1.097 s;
+desktop first paint p50 1.234 s. The warm-up passed, but 0/3 measured warm
+runs emitted the harness's login/navigation success markers: the
+reused profile reached `login_form_missing` and still emitted an
+authenticated frontend probe. No valid warm percentile; this is not
+evidence that warm authentication failed. The host was running backend
+pytest concurrently. These are startup baselines, not assistant provider,
+MCP, or multi-worker latency results.
+
 ### A. Live provider acceptance (blocked on credentials)
 
-No provider keys exist in this environment (verified: OPENCODE_GO_API_KEY,
+No approved QA provider keys are available in the current process environment
+(presence check only: OPENCODE_GO_API_KEY,
 HUB_ASSISTANT_EXA_API_KEY, HUB_ASSISTANT_EXA_LIVE_API_KEY, OPENROUTER_API_KEY
 all absent). Never paste keys into chat. To complete live acceptance:
 
@@ -525,6 +596,20 @@ and that no production machine is ever used. MSI contents already verified:
 2946 files incl. bun.exe, pipe-shim.js, artifact-manifest.json,
 opencode-gui index.html, Hub.AgentTools.exe (exactly one each).
 
+Refreshed installer chain on final code `3cbb7e1c` (includes the active-tab
+restore GUI fix): kit `kit-20261205-172528-3cbb7e1c`, runtime copied
+byte-identical (286/286 files, SHA256+size verified). Sequential locked-mode
+OCR restore/build/test passed and `git diff` on all packages.lock.json stayed
+clean after OCR, kit stamp and installer build. Outputs:
+`HUB-Desktop-0.1.54-win-x64.msi` 590,706,347 bytes SHA256
+D6C85478F7A36056E3562CC57DB8358B985312A0DDD9407D34CD46FE32B0C967 and
+`HUB-Desktop-Setup-0.1.54-win-x64.exe` 724,043,622 bytes SHA256
+6FE65E35463DE1446DDEE222911E7273E2875675AA360CCAC5E7748B306118BC. Packaged
+GUI index.html SHA256 matches the validated source byte-for-byte. No ICE
+suppression was used. An administrative extraction (`msiexec /a`, file-level
+only, no registration) ran as additional integrity evidence. Install/upgrade/
+uninstall lifecycle is still NOT done - it requires the isolated machine.
+
 ### C. Interactive UI acceptance (owner-interactive by design)
 
 `research/native-ocr/E2E_OWNER_INSTRUCTIONS.md` describes the sanctioned
@@ -547,18 +632,14 @@ Example: W=4 -> 8 concurrent lifecycles, ~32 MiB payloads, 8 CPU-heavy
 pipelines. LLM upstream concurrency slots are centrally shared through the
 runtime store (cross-process safe); vision normalization is not. If the fleet
 target is lower CPU burst, scale workers or lower the per-process constants -
-they are compile-time constants today, not env-tunable. Grant revocation
-propagation across workers is bounded at <=3 s by design of the positive
-allow-cache; session invalidation is always fresh (use_cache=False).
+they are compile-time constants today, not env-tunable. Assistant grant and
+session revocation checks bypass positive caches for new requests. Revocation
+does not interrupt requests or authorized operations already in progress;
+bounded terminal outcome recording can complete after revocation.
 
 ## Risk dispositions requiring explicit owner sign-off
 
-1. Provider success/chunk payloads forward non-whitelisted extension fields
-   (mitigated: only `provider` stripped, `model` rewritten; non-200 already
-   sanitized). Accepted-risk or whitelist follow-up - owner decision.
-2. <=3 s cross-process grant revocation latency (session invalidation
-   unaffected). Accepted-risk or fresh-mode follow-up - owner decision.
-3. ICE60 suppression scoped to 21 third-party .ttf font assets (evidence in
+1. ICE60 suppression scoped to 21 third-party .ttf font assets (evidence in
    wixproj comment). Owner sign-off requested.
-4. OCR feature enablement is host-env opt-in, not server-profile-driven.
+2. OCR feature enablement is host-env opt-in, not server-profile-driven.
    Owner decision for fleet control model.
