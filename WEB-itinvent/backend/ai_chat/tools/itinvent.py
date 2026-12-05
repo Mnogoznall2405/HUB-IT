@@ -240,6 +240,17 @@ def _extract_equipment_search_hints(query: str) -> dict[str, Any]:
     return hints
 
 
+def _equipment_expansion_search_terms(query: str, hints: dict[str, Any]) -> list[str]:
+    """Distinct fallback terms for a compound equipment query, in legacy order."""
+    expanded_terms: list[str] = []
+    for term in [hints.get("type_query"), hints.get("place_query")]:
+        search_term = _normalize_text(term)
+        if not search_term or search_term == query or search_term in expanded_terms:
+            continue
+        expanded_terms.append(search_term)
+    return expanded_terms
+
+
 def _equipment_row_key(row: dict[str, Any]) -> str:
     for key in ("inv_no", "inventory_number", "inventory_no", "serial_no", "serial_number", "hw_serial_no"):
         value = _normalize_text(_row_value(row, key))
@@ -844,26 +855,20 @@ class EquipmentSearchUniversalTool(AiTool):
         raw_items = list((rows or {}).get("equipment") or [])
         total = int((rows or {}).get("total") or len(raw_items))
         query_hints = _extract_equipment_search_hints(args.query)
-        expanded_terms: list[str] = []
+        expanded_terms = _equipment_expansion_search_terms(args.query, query_hints) if query_hints else []
         if query_hints:
             merged: dict[str, dict[str, Any]] = {
                 _equipment_row_key(row): row for row in raw_items if isinstance(row, dict)
             }
-            if not any(_equipment_row_matches_hints(row, query_hints) for row in merged.values()):
-                for term in [query_hints.get("type_query"), query_hints.get("place_query")]:
-                    search_term = _normalize_text(term)
-                    if not search_term or search_term == args.query or search_term in expanded_terms:
-                        continue
-                    expanded_terms.append(search_term)
-                    expanded_rows = queries.search_equipment_universal(
-                        search_term,
-                        page=1,
-                        limit=args.limit,
-                        db_id=database_id,
-                    )
-                    for row in list((expanded_rows or {}).get("equipment") or []):
-                        if isinstance(row, dict):
-                            merged.setdefault(_equipment_row_key(row), row)
+            if expanded_terms and not any(_equipment_row_matches_hints(row, query_hints) for row in merged.values()):
+                expanded_rows = queries.search_equipment_universal_terms(
+                    expanded_terms,
+                    limit_per_term=args.limit,
+                    db_id=database_id,
+                )
+                for row in list(expanded_rows or []):
+                    if isinstance(row, dict):
+                        merged.setdefault(_equipment_row_key(row), row)
             filtered_items = [
                 row for row in merged.values() if isinstance(row, dict) and _equipment_row_matches_hints(row, query_hints)
             ]
@@ -977,13 +982,15 @@ class EquipmentExportTool(AiTool):
         hints = _extract_equipment_search_hints(args.query)
         if hints:
             merged = {_equipment_row_key(row): row for row in raw_items}
-            if not any(_equipment_row_matches_hints(row, hints) for row in merged.values()):
-                for term in [hints.get("type_query"), hints.get("place_query")]:
-                    search_term = _normalize_text(term)
-                    if not search_term or search_term == args.query:
-                        continue
-                    extra, _ = _fetch_universal_rows(search_term, database_id, max_rows=EXPORT_MAX_ROWS)
-                    for row in extra:
+            expanded_terms = _equipment_expansion_search_terms(args.query, hints)
+            if expanded_terms and not any(_equipment_row_matches_hints(row, hints) for row in merged.values()):
+                extra = queries.search_equipment_universal_terms(
+                    expanded_terms,
+                    limit_per_term=EXPORT_MAX_ROWS,
+                    db_id=database_id,
+                )
+                for row in list(extra or []):
+                    if isinstance(row, dict):
                         merged.setdefault(_equipment_row_key(row), row)
             raw_items = [row for row in merged.values() if _equipment_row_matches_hints(row, hints)]
             total = len(raw_items)

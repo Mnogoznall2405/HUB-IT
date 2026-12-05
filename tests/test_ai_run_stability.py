@@ -70,9 +70,11 @@ class _StubPool:
         self.released: list[_FakePooledConn] = []
         self.discarded: list[_FakePooledConn] = []
         self.ping_timeout = None
+        self.wait_timeout = None
 
-    def acquire(self, *, ping_timeout=None) -> _FakePooledConn:
+    def acquire(self, *, ping_timeout=None, wait_timeout=None) -> _FakePooledConn:
         self.ping_timeout = ping_timeout
+        self.wait_timeout = wait_timeout
         return self.conn
 
     def release(self, conn) -> None:
@@ -122,6 +124,376 @@ def test_contextvar_timeout_applies_only_inside_scope():
         with mgr.get_connection() as c:
             assert c.timeout == 21
     assert conn.timeout == 0
+
+
+def test_absolute_sql_deadline_shrinks_each_later_checkout(monkeypatch):
+    from backend.database.connection import ai_sql_query_deadline, ai_sql_query_timeout
+
+    conn = _FakePooledConn()
+    pool = _StubPool(conn)
+    mgr = _manager_with_pool(pool)
+    monkeypatch.setattr(time, "monotonic", lambda: 1000.0)
+    timeout_context = ai_sql_query_timeout.set(30)
+    deadline_context = ai_sql_query_deadline.set(1010.0)
+    try:
+        with mgr.get_connection() as c:
+            assert c.timeout == 10
+        monkeypatch.setattr(time, "monotonic", lambda: 1009.6)
+        with mgr.get_connection() as c:
+            assert c.timeout == 1
+        monkeypatch.setattr(time, "monotonic", lambda: 1010.1)
+        with pytest.raises(TimeoutError, match="deadline exceeded"):
+            with mgr.get_connection():
+                pass
+    finally:
+        ai_sql_query_deadline.reset(deadline_context)
+        ai_sql_query_timeout.reset(timeout_context)
+
+
+def test_pool_wait_consumes_absolute_sql_deadline(monkeypatch):
+    """Queue time before checkout must shrink, not reset, the driver timeout."""
+    from backend.database.connection import ai_sql_query_deadline, ai_sql_query_timeout
+
+    conn = _FakePooledConn()
+    pool = _StubPool(conn)
+    mgr = _manager_with_pool(pool)
+    now = [1000.0]
+    monkeypatch.setattr(time, "monotonic", lambda: now[0])
+
+    original_acquire = pool.acquire
+
+    def delayed_acquire(*, ping_timeout=None, wait_timeout=None):
+        pool.wait_timeout = wait_timeout
+        now[0] += 8.7
+        return original_acquire(ping_timeout=ping_timeout, wait_timeout=wait_timeout)
+
+    pool.acquire = delayed_acquire
+    timeout_context = ai_sql_query_timeout.set(30)
+    deadline_context = ai_sql_query_deadline.set(1010.0)
+    try:
+        with mgr.get_connection() as c:
+            assert c.timeout == 2  # 1.3s remaining is ceil-rounded to 2s
+        assert pool.wait_timeout == 10.0
+    finally:
+        ai_sql_query_deadline.reset(deadline_context)
+        ai_sql_query_timeout.reset(timeout_context)
+
+
+def test_pool_acquire_validation_and_connect_share_one_budget(monkeypatch):
+    """Several stale idle connections must not multiply the acquisition deadline."""
+    import queue as queue_module
+
+    from backend.database.connection import _PyodbcConnectionPool
+
+    now = [1000.0]
+    monkeypatch.setattr(time, "monotonic", lambda: now[0])
+    pool = _PyodbcConnectionPool("DRIVER=unit", pool_size=3, idle_ping_sec=1)
+    pool._created = 3
+    for idx in range(3):
+        pool._pool.put_nowait((_FakePooledConn(), now[0] - 10.0))
+
+    ping_budgets = []
+
+    def slow_broken_ping(conn, *, ping_timeout=None):
+        ping_budgets.append(ping_timeout)
+        now[0] += 4.0
+        raise RuntimeError("blackholed socket")
+
+    monkeypatch.setattr(pool, "_ping", slow_broken_ping)
+    with pytest.raises(queue_module.Empty):
+        pool.acquire(wait_timeout=10)
+    assert ping_budgets == [5.0, 5.0, 2.0]
+
+
+def test_pool_fresh_idle_connection_does_not_pay_unneeded_ping_budget(monkeypatch):
+    import queue as queue_module
+
+    from backend.database.connection import _PyodbcConnectionPool
+
+    now = [1000.0]
+    monkeypatch.setattr(time, "monotonic", lambda: now[0])
+    pool = _PyodbcConnectionPool("DRIVER=unit", pool_size=1, idle_ping_sec=30)
+    conn = _FakePooledConn()
+    pool._created = 1
+    pool._pool.put_nowait((conn, now[0]))
+    assert pool.acquire(wait_timeout=0.5) is conn
+
+    stale = _FakePooledConn()
+    pool._created = 1
+    pool._pool.put_nowait((stale, now[0] - 60.0))
+    with pytest.raises(queue_module.Empty):
+        pool.acquire(wait_timeout=0.5)
+    assert pool._pool.qsize() == 1  # budget exhaustion requeues rather than dropping a healthy conn
+    assert pool._created == 1
+
+
+def test_pool_connect_timeout_uses_remaining_acquisition_budget(monkeypatch):
+    from backend.database.connection import _PyodbcConnectionPool
+
+    now = [1000.0]
+    monkeypatch.setattr(time, "monotonic", lambda: now[0])
+    pool = _PyodbcConnectionPool("DRIVER=unit", pool_size=1, idle_ping_sec=0)
+    conn = _FakePooledConn()
+    connect_timeouts = []
+
+    def fake_create_connection(*, timeout=30):
+        connect_timeouts.append(timeout)
+        return conn
+
+    monkeypatch.setattr(pool, "_create_connection", fake_create_connection)
+    assert pool.acquire(wait_timeout=7) is conn
+    assert connect_timeouts == [7]
+
+
+def test_sql_deadline_expired_while_pool_wait_is_controlled_timeout(monkeypatch):
+    """A deadline-capped pool wait must not escape as an internal queue.Empty."""
+    import queue
+
+    from backend.database.connection import ai_sql_query_deadline
+
+    conn = _FakePooledConn()
+    pool = _StubPool(conn)
+    mgr = _manager_with_pool(pool)
+
+    def no_capacity_acquire(*, ping_timeout=None, wait_timeout=None):
+        pool.wait_timeout = wait_timeout
+        raise queue.Empty
+
+    pool.acquire = no_capacity_acquire
+    deadline_context = ai_sql_query_deadline.set(time.monotonic() + 0.25)
+    try:
+        with pytest.raises(TimeoutError, match="while waiting for connection checkout"):
+            with mgr.get_connection():
+                pass
+    finally:
+        ai_sql_query_deadline.reset(deadline_context)
+    assert pool.wait_timeout is not None and pool.wait_timeout <= 0.25
+    assert conn.commits == 0
+
+
+def test_sql_deadline_expired_during_pool_checkout_prevents_execution(monkeypatch):
+    from backend.database.connection import ai_sql_query_deadline
+
+    conn = _FakePooledConn()
+    pool = _StubPool(conn)
+    mgr = _manager_with_pool(pool)
+    now = [1000.0]
+    monkeypatch.setattr(time, "monotonic", lambda: now[0])
+    original_acquire = pool.acquire
+
+    def expired_acquire(*, ping_timeout=None, wait_timeout=None):
+        now[0] += 10.1
+        return original_acquire(ping_timeout=ping_timeout, wait_timeout=wait_timeout)
+
+    pool.acquire = expired_acquire
+    deadline_context = ai_sql_query_deadline.set(1010.0)
+    try:
+        with pytest.raises(TimeoutError, match="after connection checkout"):
+            with mgr.get_connection():
+                pass
+    finally:
+        ai_sql_query_deadline.reset(deadline_context)
+    assert conn.commits == 0
+
+
+def test_sql_cancellation_event_cancels_active_cursor_and_discards_connection():
+    """pyodbc SQLCancel is wired as best-effort driver cancellation.
+
+    This must remain unit-level: reproducing a cross-thread ODBC cancel requires
+    a real hung SQL Server statement, while the safety-critical contract here is
+    the registration/discard lifecycle.
+    """
+    from backend.database.connection import ai_sql_cancellation_event
+
+    class _FakeCursor:
+        def __init__(self) -> None:
+            self.cancel_calls = 0
+
+        def cancel(self) -> None:
+            self.cancel_calls += 1
+
+    class _ConnWithCursor(_FakePooledConn):
+        def __init__(self) -> None:
+            super().__init__()
+            self.created_cursor = _FakeCursor()
+
+        def cursor(self):
+            return self.created_cursor
+
+    conn = _ConnWithCursor()
+    pool = _StubPool(conn)
+    mgr = _manager_with_pool(pool)
+    cancellation_event = threading.Event()
+    context_handle = ai_sql_cancellation_event.set(cancellation_event)
+    try:
+        from backend.database.connection import SqlExecutionCancelledError
+
+        with pytest.raises(SqlExecutionCancelledError, match="cancelled before commit"):
+            with mgr.get_connection() as proxied:
+                assert proxied is not conn
+                cursor = proxied.cursor()
+                cancellation_event.set()
+                deadline = time.monotonic() + 2.0
+                while cursor.cancel_calls == 0 and time.monotonic() < deadline:
+                    time.sleep(0.01)
+                assert cursor.cancel_calls >= 1
+    finally:
+        ai_sql_cancellation_event.reset(context_handle)
+    assert pool.discarded == [conn]
+    assert pool.released == []
+
+
+def test_sql_checkout_after_cancellation_never_creates_cursor():
+    from backend.database.connection import ai_sql_cancellation_event
+
+    class _FakeCursor:
+        pass
+
+    class _ConnWithCursor(_FakePooledConn):
+        def cursor(self):
+            self.created_cursor = _FakeCursor()
+            return self.created_cursor
+
+    conn = _ConnWithCursor()
+    pool = _StubPool(conn)
+    mgr = _manager_with_pool(pool)
+    cancellation_event = threading.Event()
+    cancellation_event.set()
+    context_handle = ai_sql_cancellation_event.set(cancellation_event)
+    try:
+        from backend.database.connection import SqlExecutionCancelledError
+
+        with pytest.raises(SqlExecutionCancelledError, match="cancelled before connection use"):
+            with mgr.get_connection() as proxied:
+                proxied.cursor()
+    finally:
+        ai_sql_cancellation_event.reset(context_handle)
+    assert not hasattr(conn, "created_cursor")
+    assert pool.discarded == [conn]
+
+
+def test_sql_cursor_after_cancellation_is_refused_before_driver_statement():
+    from backend.database.connection import ai_sql_cancellation_event
+
+    class _ConnWithCursor(_FakePooledConn):
+        def cursor(self):
+            self.cursor_created = True
+            raise AssertionError("cursor must not be created after cancellation")
+
+    conn = _ConnWithCursor()
+    pool = _StubPool(conn)
+    mgr = _manager_with_pool(pool)
+    cancellation_event = threading.Event()
+    context_handle = ai_sql_cancellation_event.set(cancellation_event)
+    try:
+        from backend.database.connection import SqlExecutionCancelledError
+
+        with pytest.raises(SqlExecutionCancelledError, match="cancelled before cursor start"):
+            with mgr.get_connection() as proxied:
+                cancellation_event.set()
+                proxied.cursor()
+    finally:
+        ai_sql_cancellation_event.reset(context_handle)
+    assert not hasattr(conn, "cursor_created")
+    assert pool.discarded == [conn]
+
+
+def test_registry_scopes_sql_cancellation_event_for_tool_execution():
+    from backend.database.connection import ai_sql_cancellation_event
+
+    observed = []
+
+    class _ProbeTool(AiTool):
+        tool_id = "a1.test.sql-cancel-probe"
+        input_model = _NoArgs
+
+        def execute(self, *, context, args) -> AiToolResult:
+            observed.append(ai_sql_cancellation_event.get())
+            return AiToolResult(tool_id=self.tool_id, ok=True, data={"seen": True})
+
+    registry = _make_registry(_ProbeTool())
+    context = _tool_context(["a1.test.sql-cancel-probe"])
+    cancellation_event = threading.Event()
+    context.cancellation_event = cancellation_event
+    result, _audit = registry.execute_bounded(tool_id="a1.test.sql-cancel-probe", raw_args={}, context=context)
+
+    assert result.ok is True
+    assert len(observed) == 1
+    linked_event = observed[0]
+    assert linked_event is not None
+    assert linked_event is not cancellation_event
+    assert not linked_event.is_set()
+    cancellation_event.set()
+    assert linked_event.is_set()
+    assert ai_sql_cancellation_event.get() is None
+
+
+def test_read_tool_timeout_sets_only_linked_sql_cancellation():
+    """Timeout asks this invocation's driver to stop without poisoning siblings."""
+    from backend.database.connection import ai_sql_cancellation_event
+
+    gate = threading.Event()
+    observed = []
+
+    class _SlowReadProbeTool(AiTool):
+        tool_id = "itinvent.computers.search"  # classified as read-only
+        input_model = _NoArgs
+        timeout_sec = 0.05
+
+        def execute(self, *, context, args) -> AiToolResult:
+            observed.append(ai_sql_cancellation_event.get())
+            gate.wait(timeout=5.0)
+            return AiToolResult(tool_id=self.tool_id, ok=True, data={"late": True})
+
+    registry = _make_registry(_SlowReadProbeTool())
+    context = _tool_context(["itinvent.computers.search"])
+    parent_event = threading.Event()
+    context.cancellation_event = parent_event
+
+    result, _audit = registry.execute_bounded(
+        tool_id="itinvent.computers.search",
+        raw_args={},
+        context=context,
+    )
+
+    assert result.ok is False
+    assert result.data["diagnostic"]["error_code"] == "tool_timeout"
+    assert len(observed) == 1
+    linked_event = observed[0]
+    assert linked_event is not None
+    assert linked_event is not parent_event
+    assert linked_event.is_set()
+    assert not parent_event.is_set()
+    gate.set()
+
+
+def test_driver_error_after_cancellation_returns_controlled_cancelled_result():
+    class _DriverCancelledTool(AiTool):
+        tool_id = "a1.test.driver-cancelled"
+        input_model = _NoArgs
+
+        def execute(self, *, context, args) -> AiToolResult:
+            context.cancellation_event.set()
+            raise RuntimeError("driver operation cancelled")
+
+    registry = _make_registry(_DriverCancelledTool())
+    context = _tool_context(["a1.test.driver-cancelled"])
+    context.cancellation_event = threading.Event()
+    result, _audit = registry.execute_bounded(tool_id="a1.test.driver-cancelled", raw_args={}, context=context)
+
+    assert result.ok is False
+    assert result.data["diagnostic"]["error_code"] == "tool_cancelled"
+    assert "завершилось без нормального результата" in result.data["diagnostic"]["message"]
+
+
+def test_sql_connection_without_cancellation_event_is_not_proxied():
+    conn = _FakePooledConn()
+    pool = _StubPool(conn)
+    mgr = _manager_with_pool(pool)
+    with mgr.get_connection() as checked_out:
+        assert checked_out is conn
+    assert pool.released == [conn]
+    assert pool.discarded == []
 
 
 def test_timeout_restore_failure_discards_connection():
@@ -260,7 +632,7 @@ def test_next_request_gets_healthy_connection_after_discard():
             self.released = []
             self.discarded = []
 
-        def acquire(self, *, ping_timeout=None):
+        def acquire(self, *, ping_timeout=None, wait_timeout=None):
             return self.conns.pop(0)
 
     class _NoTimeout(_FakePooledConn):
@@ -362,12 +734,13 @@ def test_idle_ping_runs_under_ai_timeout():
     assert conn.timeout == 0  # restored before the conn is handed out
 
 
-def test_idle_ping_without_override_untouched():
+def test_idle_ping_without_override_is_bounded_and_restored():
     conn = _FakePyodbcConn()
     pool = _pool_with(conn)
-    pool.acquire()  # non-AI path: no timeout requested
+    pool.acquire()  # non-AI path: validation is still bounded independently of query timeout
     assert conn.cursor_calls == 1
-    assert conn.ping_timeout_seen == 0  # driver default — never touched
+    assert conn.ping_timeout_seen == 5
+    assert conn.timeout == 0  # caller-visible driver default is restored before handout
 
 
 def test_idle_ping_timeout_refusal_fails_closed():
@@ -409,7 +782,7 @@ def test_idle_ping_broken_conn_recovers_with_fresh_connection(monkeypatch):
     dead = _DeadConn()
     pool = _pool_with(dead)
     healthy = _FakePyodbcConn()
-    monkeypatch.setattr(pool, "_create_connection", lambda: healthy)
+    monkeypatch.setattr(pool, "_create_connection", lambda **kwargs: healthy)
     got = pool.acquire(ping_timeout=30)
     assert got is healthy  # ping failure dropped the conn; next request is fine
 
@@ -658,6 +1031,42 @@ def test_executor_saturation_rejects_and_recovers(monkeypatch):
     assert ok.ok is True and ok.data == {"answer": 42}
 
 
+def test_executor_counters_are_exact_when_blocked_calls_finish_concurrently(monkeypatch):
+    """All occupied slots finishing in the same scheduling window must release exactly once."""
+    monkeypatch.setenv("AI_TOOL_EXECUTOR_WORKERS", "2")
+    monkeypatch.setenv("AI_TOOL_EXECUTOR_MAX_PENDING", "4")
+    gate = threading.Event()
+    tool = _saturating_tool("a1.test.concurrent-finish", gate, timeout_sec=30.0)
+    registry = _make_registry(tool)
+    context = _tool_context(["a1.test.concurrent-finish"])
+    outcomes = []
+    errors = []
+
+    def call():
+        try:
+            outcomes.append(registry.execute_bounded(tool_id="a1.test.concurrent-finish", raw_args={}, context=context)[0])
+        except BaseException as exc:  # noqa: BLE001
+            errors.append(exc)
+
+    threads = [threading.Thread(target=call, daemon=True) for _ in range(6)]
+    for thread in threads:
+        thread.start()
+    assert _wait_for(lambda: ai_tool_executor_stats()["in_flight"] == 6)
+
+    gate.set()
+    for thread in threads:
+        thread.join(timeout=10)
+
+    assert not errors
+    assert len(outcomes) == 6
+    assert all(result.ok is True for result in outcomes)
+    assert _wait_for(lambda: ai_tool_executor_stats()["in_flight"] == 0)
+    stats = ai_tool_executor_stats()
+    assert stats["submitted_total"] == 6
+    assert stats["rejected_total"] == 0
+    assert stats["leaked_now"] == 0
+
+
 def test_leaked_gauge_returns_to_zero_when_abandoned_thread_finishes(monkeypatch):
     """P1-1: leaked_now is a GAUGE — it drops when the leaked thread really ends."""
     monkeypatch.setenv("AI_TOOL_EXECUTOR_WORKERS", "2")
@@ -706,6 +1115,282 @@ def test_queued_timeout_is_reported_as_never_started_not_unknown(monkeypatch):
     gate.set()
     holder.join(timeout=15)
     assert _wait_for(lambda: ai_tool_executor_stats()["in_flight"] == 0)
+
+
+def test_cancelled_queued_tool_is_rechecked_at_worker_start(monkeypatch):
+    """A cancellation already visible at worker start must prevent service execution."""
+    monkeypatch.setenv("AI_TOOL_EXECUTOR_WORKERS", "1")
+    monkeypatch.setenv("AI_TOOL_EXECUTOR_MAX_PENDING", "8")
+    gate = threading.Event()
+    blocker = _saturating_tool("a1.test.blocker", gate)
+    queued = _saturating_tool("a1.test.prestart-cancel", gate, timeout_sec=5.0)
+    registry = _make_registry(blocker, queued)
+    context = _tool_context(["a1.test.blocker", "a1.test.prestart-cancel"])
+    parent_cancellation = threading.Event()
+    context.cancellation_event = parent_cancellation
+
+    blocker_holder = threading.Thread(
+        target=lambda: registry.execute_bounded(tool_id="a1.test.blocker", raw_args={}, context=context),
+        daemon=True,
+    )
+    blocker_holder.start()
+    assert blocker.started.wait(2.0)
+
+    queued_holder = {}
+
+    def run_queued() -> None:
+        queued_holder["result"] = registry.execute_bounded(
+            tool_id="a1.test.prestart-cancel", raw_args={}, context=context
+        )
+
+    queued_thread = threading.Thread(target=run_queued, daemon=True)
+    queued_thread.start()
+    assert _wait_for(lambda: ai_tool_executor_stats()["in_flight"] == 2)
+    parent_cancellation.set()
+    gate.set()
+    queued_thread.join(timeout=3.0)
+    blocker_holder.join(timeout=3.0)
+
+    assert not queued_thread.is_alive()
+    result, _audit = queued_holder["result"]
+    assert result.ok is False
+    assert result.data["diagnostic"]["error_code"] == "tool_cancelled"
+    assert "не выполнялась" in result.data["diagnostic"]["message"]
+    assert not queued.started.is_set()
+    assert _wait_for(lambda: ai_tool_executor_stats()["in_flight"] == 0)
+
+
+async def test_execute_bounded_async_keeps_event_loop_responsive():
+    """Async waiter must await the existing ai-tool future without blocking the loop."""
+    slow = _HangingTool(delay=0.15)
+    slow.timeout_sec = 2.0
+    registry = _make_registry(slow)
+    context = _tool_context(["a1.test.hang"])
+
+    heartbeats = 0
+
+    async def heartbeat() -> None:
+        nonlocal heartbeats
+        while not task.done():
+            heartbeats += 1
+            await asyncio.sleep(0.02)
+
+    task = asyncio.create_task(
+        registry.execute_bounded_async(tool_id="a1.test.hang", raw_args={}, context=context)
+    )
+    beat = asyncio.create_task(heartbeat())
+    result, _audit = await task
+    await beat
+    assert result.ok is True and result.data == {"done": True}
+    assert heartbeats >= 2  # a blocked loop would not run the heartbeat at all
+
+
+async def test_execute_bounded_async_queued_timeout_preserves_never_started_contract(monkeypatch):
+    """The async waiter must share the same queued-cancellation accounting."""
+    monkeypatch.setenv("AI_TOOL_EXECUTOR_WORKERS", "1")
+    monkeypatch.setenv("AI_TOOL_EXECUTOR_MAX_PENDING", "8")
+    gate = threading.Event()
+    blocker = _saturating_tool("a1.test.blocker", gate)
+    queued = _saturating_tool("a1.test.queued", gate, timeout_sec=0.05)
+    registry = _make_registry(blocker, queued)
+    context = _tool_context(["a1.test.blocker", "a1.test.queued"])
+
+    blocker_task = asyncio.create_task(
+        registry.execute_bounded_async(tool_id="a1.test.blocker", raw_args={}, context=context)
+    )
+    while not blocker.started.is_set():
+        await asyncio.sleep(0.01)
+
+    result, _audit = await registry.execute_bounded_async(
+        tool_id="a1.test.queued", raw_args={}, context=context
+    )
+    assert result.ok is False
+    assert result.data["diagnostic"]["error_code"] == "tool_queue_timeout"
+    assert not queued.started.is_set()
+    assert ai_tool_executor_stats()["queue_timeout_total"] == 1
+
+    gate.set()
+    blocker_result, _ = await blocker_task
+    assert blocker_result.ok is True
+    assert ai_tool_executor_stats()["in_flight"] == 0
+
+
+def test_timeout_finish_race_does_not_count_abandoned_leak(monkeypatch):
+    """A natural finish during timeout reclassification is not a leaked execution."""
+    monkeypatch.setenv("AI_TOOL_EXECUTOR_WORKERS", "1")
+    registry = _make_registry(_QuickTool())
+    context = _tool_context(["a1.test.quick"])
+    expected = (AiToolResult(tool_id="a1.test.quick", ok=True, data={"answer": 42}), {})
+
+    from concurrent.futures import Future
+
+    class _FinishDuringCancelFuture(Future):
+        def cancel(self):
+            self.set_result(expected)
+            return False
+
+    before = ai_tool_executor_stats()
+    result = registry._future_timeout_result(
+        future=_FinishDuringCancelFuture(),
+        state={"leaked": False, "gen": registry_module._generation},
+        timeout_sec=1.0,
+        normalized_tool_id="a1.test.quick",
+        context=context,
+    )
+
+    assert result == expected
+    after = ai_tool_executor_stats()
+    assert after["leaked_total"] == before["leaked_total"]
+
+
+def test_timeout_cancel_race_is_reported_as_never_started_queue_timeout(monkeypatch):
+    """An externally cancelled queued future must not surface as internal CancelledError."""
+    monkeypatch.setenv("AI_TOOL_EXECUTOR_WORKERS", "1")
+    registry = _make_registry(_QuickTool())
+    context = _tool_context(["a1.test.quick"])
+
+    from concurrent.futures import Future
+
+    future = Future()
+    assert future.cancel()
+    before = ai_tool_executor_stats()
+    result, _meta = registry._future_timeout_result(
+        future=future,
+        state={"leaked": False, "gen": registry_module._generation},
+        timeout_sec=1.0,
+        normalized_tool_id="a1.test.quick",
+        context=context,
+    )
+
+    assert result.ok is False
+    assert result.data["diagnostic"]["error_code"] == "tool_queue_timeout"
+    assert "не выполнялась" in result.data["diagnostic"]["message"]
+    after = ai_tool_executor_stats()
+    assert after["leaked_total"] == before["leaked_total"]
+
+
+async def test_execute_bounded_async_completion_callback_tracks_abandoned_future(monkeypatch):
+    """Timeout of the waiter must not be treated as completion of the worker."""
+    monkeypatch.setenv("AI_TOOL_EXECUTOR_WORKERS", "1")
+    gate = threading.Event()
+    tool = _saturating_tool("a1.test.completion", gate, timeout_sec=30.0)
+    registry = _make_registry(tool)
+    context = _tool_context(["a1.test.completion"])
+    completions: list[str] = []
+
+    result, _ = await registry.execute_bounded_async(
+        tool_id="a1.test.completion",
+        raw_args={},
+        context=context,
+        max_wait_sec=0.05,
+        completion_callback=lambda: completions.append("done"),
+    )
+
+    assert result.data["diagnostic"]["error_code"] == "tool_timeout"
+    assert completions == []  # the abandoned worker is still running
+    gate.set()
+    assert _wait_for(lambda: completions == ["done"])
+    assert _wait_for(lambda: ai_tool_executor_stats()["in_flight"] == 0)
+
+
+async def test_execute_bounded_async_caller_cancellation_cancels_queued_future(monkeypatch):
+    """Explicit cancellation prevents queued work from starting, without claiming a running task stopped."""
+    monkeypatch.setenv("AI_TOOL_EXECUTOR_WORKERS", "1")
+    monkeypatch.setenv("AI_TOOL_EXECUTOR_MAX_PENDING", "8")
+    gate = threading.Event()
+    blocker = _saturating_tool("a1.test.blocker", gate)
+    queued = _saturating_tool("a1.test.queued-cancel", gate)
+    registry = _make_registry(blocker, queued)
+    context = _tool_context(["a1.test.blocker", "a1.test.queued-cancel"])
+
+    blocker_task = asyncio.create_task(
+        registry.execute_bounded_async(tool_id="a1.test.blocker", raw_args={}, context=context)
+    )
+    while not blocker.started.is_set():
+        await asyncio.sleep(0.01)
+    queued_task = asyncio.create_task(
+        registry.execute_bounded_async(tool_id="a1.test.queued-cancel", raw_args={}, context=context)
+    )
+    await asyncio.sleep(0.03)
+    queued_task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await queued_task
+
+    gate.set()
+    blocker_result, _ = await blocker_task
+    assert blocker_result.ok is True
+    assert not queued.started.is_set()
+    assert _wait_for(lambda: ai_tool_executor_stats()["in_flight"] == 0)
+
+
+async def test_execute_bounded_async_bound_future_cancellation_returns_never_started(monkeypatch):
+    """A cancellation controller bound to the real future can free queued work promptly."""
+    monkeypatch.setenv("AI_TOOL_EXECUTOR_WORKERS", "1")
+    monkeypatch.setenv("AI_TOOL_EXECUTOR_MAX_PENDING", "8")
+    gate = threading.Event()
+    blocker = _saturating_tool("a1.test.blocker", gate)
+    queued = _saturating_tool("a1.test.bound-cancel", gate)
+    registry = _make_registry(blocker, queued)
+    context = _tool_context(["a1.test.blocker", "a1.test.bound-cancel"])
+
+    blocker_task = asyncio.create_task(
+        registry.execute_bounded_async(tool_id="a1.test.blocker", raw_args={}, context=context)
+    )
+    while not blocker.started.is_set():
+        await asyncio.sleep(0.01)
+    bound_futures = []
+    queued_task = asyncio.create_task(
+        registry.execute_bounded_async(
+            tool_id="a1.test.bound-cancel",
+            raw_args={},
+            context=context,
+            cancellation_handle_callback=bound_futures.append,
+        )
+    )
+    deadline = time.monotonic() + 2.0
+    while not bound_futures and time.monotonic() < deadline:
+        await asyncio.sleep(0.01)
+    assert bound_futures
+    assert bound_futures[0].cancel()
+
+    result, _audit = await asyncio.wait_for(queued_task, timeout=2.0)
+    assert result.ok is False
+    assert result.data["diagnostic"]["error_code"] == "tool_cancelled"
+    assert "не выполнялась" in result.data["diagnostic"]["message"]
+    assert not queued.started.is_set()
+
+    gate.set()
+    blocker_result, _ = await blocker_task
+    assert blocker_result.ok is True
+    assert _wait_for(lambda: ai_tool_executor_stats()["in_flight"] == 0)
+
+
+async def test_execute_bounded_async_completion_callback_fires_for_immediate_rejection(monkeypatch):
+    monkeypatch.setenv("AI_TOOL_EXECUTOR_WORKERS", "1")
+    monkeypatch.setenv("AI_TOOL_EXECUTOR_MAX_PENDING", "0")
+    gate = threading.Event()
+    blocker = _saturating_tool("a1.test.blocker", gate)
+    quick = _QuickTool()
+    registry = _make_registry(blocker, quick)
+    context = _tool_context(["a1.test.blocker", "a1.test.quick"])
+    blocker_task = asyncio.create_task(
+        registry.execute_bounded_async(tool_id="a1.test.blocker", raw_args={}, context=context)
+    )
+    while not blocker.started.is_set():
+        await asyncio.sleep(0.01)
+    completions: list[str] = []
+
+    result, _ = await registry.execute_bounded_async(
+        tool_id="a1.test.quick",
+        raw_args={},
+        context=context,
+        completion_callback=lambda: completions.append("done"),
+    )
+
+    assert result.data["diagnostic"]["error_code"] == "tool_capacity_exceeded"
+    assert completions == ["done"]
+    gate.set()
+    await blocker_task
 
 
 def test_rejected_calls_do_not_accumulate_under_repeated_saturation(monkeypatch):

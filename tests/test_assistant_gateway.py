@@ -29,6 +29,7 @@ import backend.api.deps as deps  # noqa: E402
 from backend.assistant_gateway.grants import issue_assistant_grant  # noqa: E402
 from backend.assistant_gateway.router import router as assistant_router  # noqa: E402
 import backend.assistant_gateway.router as assistant_gateway  # noqa: E402
+from backend.services.app_settings_service import app_settings_service  # noqa: E402
 from backend.services.auth_runtime_store_service import auth_runtime_store_service  # noqa: E402
 from backend.services.session_service import session_service  # noqa: E402
 from backend.services.trusted_device_service import trusted_device_service  # noqa: E402
@@ -50,7 +51,7 @@ def assistant_runtime(monkeypatch):
     }
     state = {"session_active": True}
     session_id = "assistant-auth-session"
-    access_token = create_access_token(
+    access_jwt = create_access_token(
         {"sub": raw_user["username"], "user_id": raw_user["id"], "session_id": session_id}
     )
 
@@ -68,9 +69,9 @@ def assistant_runtime(monkeypatch):
     monkeypatch.setattr(
         session_service,
         "is_session_active_for_user",
-        lambda sid, user_id: bool(state["session_active"]) and sid == session_id and int(user_id) == raw_user["id"],
+        lambda sid, user_id, **kwargs: bool(state["session_active"]) and sid == session_id and int(user_id) == raw_user["id"],
     )
-    monkeypatch.setattr(session_service, "is_session_active", lambda sid: bool(state["session_active"]))
+    monkeypatch.setattr(session_service, "is_session_active", lambda sid, **kwargs: bool(state["session_active"]))
     monkeypatch.setattr(session_service, "touch_session_nowait", lambda sid: None)
     monkeypatch.setattr(
         trusted_device_service,
@@ -87,15 +88,18 @@ def assistant_runtime(monkeypatch):
         raw_user=raw_user,
         state=state,
         session_id=session_id,
-        access_token=access_token,
+        access_jwt=access_jwt,
     )
 
 
 def _user_headers(runtime) -> dict[str, str]:
-    return {"Authorization": f"Bearer {runtime.access_token}"}
+    return {"Authorization": f"Bearer {runtime.access_jwt}"}
 
 
 def _grant_headers(runtime) -> dict[str, str]:
+    # Independent gateway cases share one synthetic user; do not let the
+    # intentional production grant minute budget leak across test boundaries.
+    auth_runtime_store_service.delete("rate_limit", f"assistant_grant:{int(runtime.raw_user['id'])}")
     response = runtime.client.post(
         "/api/v1/assistant/grant",
         json={"binding_id": "desktop-binding-1"},
@@ -115,6 +119,27 @@ def _chat_payload(**overrides):
     return payload
 
 
+def test_grant_issue_is_rate_limited_per_user(assistant_runtime, monkeypatch) -> None:
+    monkeypatch.setattr(assistant_gateway, "ASSISTANT_GRANTS_PER_MINUTE", 2)
+    assistant_runtime.raw_user["id"] = 420000001
+    access_jwt = create_access_token(
+        {
+            "sub": assistant_runtime.raw_user["username"],
+            "user_id": assistant_runtime.raw_user["id"],
+            "session_id": assistant_runtime.session_id,
+        }
+    )
+    headers = {"Authorization": f"Bearer {access_jwt}"}
+
+    first = assistant_runtime.client.post("/api/v1/assistant/grant", json={}, headers=headers)
+    second = assistant_runtime.client.post("/api/v1/assistant/grant", json={}, headers=headers)
+    third = assistant_runtime.client.post("/api/v1/assistant/grant", json={}, headers=headers)
+
+    assert first.status_code == 200
+    assert second.status_code == 200
+    assert third.status_code == 429
+
+
 def test_grant_issue_requires_sandbox_permission(assistant_runtime) -> None:
     assistant_runtime.raw_user["custom_permissions"] = []
 
@@ -125,6 +150,27 @@ def test_grant_issue_requires_sandbox_permission(assistant_runtime) -> None:
     )
 
     assert response.status_code == 403
+
+
+def test_admin_custom_permissions_control_grant_issue(assistant_runtime, monkeypatch) -> None:
+    monkeypatch.setattr(app_settings_service, "is_admin_login_ip_allowed", lambda ip: True)
+    assistant_runtime.raw_user["role"] = "admin"
+    assistant_runtime.raw_user["use_custom_permissions"] = True
+    assistant_runtime.raw_user["custom_permissions"] = ["chat.ai.use"]
+    denied = assistant_runtime.client.post(
+        "/api/v1/assistant/grant",
+        json={"binding_id": "desktop-binding-1"},
+        headers=_user_headers(assistant_runtime),
+    )
+    assert denied.status_code == 403
+
+    assistant_runtime.raw_user["custom_permissions"] = ["chat.ai.use", "chat.ai.sandbox"]
+    allowed = assistant_runtime.client.post(
+        "/api/v1/assistant/grant",
+        json={"binding_id": "desktop-binding-1"},
+        headers=_user_headers(assistant_runtime),
+    )
+    assert allowed.status_code == 200
 
 
 def test_grant_issue_roundtrip_contains_session_binding_and_profile(assistant_runtime) -> None:
@@ -164,6 +210,31 @@ def test_grant_binding_returns_verified_subject_and_rejects_invalid_token(assist
     assert assistant_runtime.client.get(path, headers={"Authorization": "Bearer invalid"}).status_code == 401
 
 
+def test_grant_revoke_invalidates_that_grant_without_revoking_session(assistant_runtime, monkeypatch) -> None:
+    revoked = []
+    monkeypatch.setattr(
+        auth_runtime_store_service,
+        "revoke_jti",
+        lambda jti, ttl_seconds: revoked.append((jti, ttl_seconds)),
+    )
+    monkeypatch.setattr(
+        auth_runtime_store_service,
+        "is_jti_revoked",
+        lambda jti: any(item[0] == jti for item in revoked),
+    )
+    headers = _grant_headers(assistant_runtime)
+    grant = headers["Authorization"].split(" ", 1)[1]
+    claims = assistant_gateway.verify_assistant_grant(grant)
+
+    response = assistant_runtime.client.post("/api/v1/assistant/grant/revoke", headers=headers)
+    assert response.status_code == 200
+    assert response.json()["revoked"] is True
+    assert revoked and revoked[0][0] == claims.jti
+
+    replay = assistant_runtime.client.get("/api/v1/assistant/grant/binding", headers=headers)
+    assert replay.status_code == 401
+
+
 def test_tampered_grant_signature_is_rejected(assistant_runtime) -> None:
     grant = _grant_headers(assistant_runtime)["Authorization"].split(" ", 1)[1]
     parts = grant.split(".")
@@ -192,6 +263,23 @@ def test_expired_grant_is_rejected(assistant_runtime) -> None:
     )
 
     assert response.status_code == 401
+
+
+def test_grant_auth_requires_fresh_session_check(assistant_runtime, monkeypatch) -> None:
+    """Assistant grants must not inherit the ordinary portal positive session cache."""
+    calls = []
+
+    def spy_session_active_for_user(sid, user_id, **kwargs):
+        calls.append(kwargs)
+        return sid == assistant_runtime.session_id and int(user_id) == assistant_runtime.raw_user["id"]
+
+    monkeypatch.setattr(session_service, "is_session_active_for_user", spy_session_active_for_user)
+    headers = _grant_headers(assistant_runtime)
+    calls.clear()  # grant issuance also exercises ordinary session auth; isolate grant use below
+    response = assistant_runtime.client.get("/api/v1/assistant/grant/binding", headers=headers)
+
+    assert response.status_code == 200
+    assert calls and all(call.get("use_cache") is False for call in calls)
 
 
 def test_revoked_auth_session_invalidates_grant(assistant_runtime) -> None:
@@ -415,10 +503,10 @@ def test_replayed_assistant_unknown_non_reasoning_extra_key_is_rejected(assistan
 
 async def test_streaming_response_headers_do_not_wait_for_first_model_token(assistant_runtime, monkeypatch) -> None:
     """B-09 regression: slow/reasoning TTFT must not look like a downstream header timeout."""
-    first_token = threading.Event()
+    first_chunk_event = threading.Event()
 
     def stream_chat_completion(**kwargs):
-        if not first_token.wait(10):
+        if not first_chunk_event.wait(10):
             raise TimeoutError("test token release did not happen")
         yield {
             "id": "chunk-1",
@@ -473,10 +561,10 @@ async def test_streaming_response_headers_do_not_wait_for_first_model_token(assi
     try:
         await asyncio.wait_for(response_started.wait(), timeout=1.0)
         opened_after = time.monotonic() - started
-        first_token.set()
+        first_chunk_event.set()
         await asyncio.wait_for(application, timeout=3.0)
     finally:
-        first_token.set()
+        first_chunk_event.set()
         if not application.done():
             application.cancel()
 
@@ -518,6 +606,74 @@ def test_non_streaming_completion_returns_json_with_bare_alias(assistant_runtime
     assert "provider/real-fast" not in response.text
     assert calls["model"] == "provider/real-fast"
     assert calls["purpose"] == "chat"
+
+
+def test_llm_completions_are_rate_limited_per_user_before_provider_call(assistant_runtime, monkeypatch) -> None:
+    monkeypatch.setattr(assistant_gateway, "ASSISTANT_LLM_COMPLETIONS_PER_MINUTE", 2)
+    user_id = int(assistant_runtime.raw_user["id"])
+    auth_runtime_store_service.delete("rate_limit", f"assistant_llm_completion:{user_id}")
+    provider_calls = []
+
+    def complete_chat_completion(**kwargs):
+        provider_calls.append(kwargs)
+        return {
+            "id": "completion-rate",
+            "model": "provider/real-fast",
+            "choices": [{"message": {"role": "assistant", "content": "ok"}, "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
+        }
+
+    monkeypatch.setenv("HUB_ASSISTANT_MODEL_FAST", "provider/real-fast")
+    monkeypatch.setattr(assistant_gateway.openrouter_client, "complete_chat_completion", complete_chat_completion)
+    headers = _grant_headers(assistant_runtime)
+    for _ in range(2):
+        response = assistant_runtime.client.post(
+            "/api/v1/assistant/llm/v1/chat/completions",
+            json=_chat_payload(model="fast", stream=False),
+            headers=headers,
+        )
+        assert response.status_code == 200
+    response = assistant_runtime.client.post(
+        "/api/v1/assistant/llm/v1/chat/completions",
+        json=_chat_payload(model="fast", stream=False),
+        headers=headers,
+    )
+    assert response.status_code == 429
+    assert len(provider_calls) == 2
+
+
+def test_llm_concurrent_upstream_slots_are_bounded_before_provider_call(assistant_runtime, monkeypatch) -> None:
+    user_id = int(assistant_runtime.raw_user["id"])
+    monkeypatch.setattr(assistant_gateway, "ASSISTANT_LLM_CONCURRENT_UPSTREAM_PER_USER", 2)
+    for index in range(2):
+        key = f"{user_id}:{index}"
+        auth_runtime_store_service.set_text(
+            assistant_gateway.ASSISTANT_LLM_UPSTREAM_SLOT_NAMESPACE,
+            key,
+            f"other-owner-{index}",
+            ttl_seconds=60,
+        )
+    provider_calls = []
+    monkeypatch.setenv("HUB_ASSISTANT_MODEL_FAST", "provider/real-fast")
+    monkeypatch.setattr(
+        assistant_gateway.openrouter_client,
+        "complete_chat_completion",
+        lambda **kwargs: provider_calls.append(kwargs) or {},
+    )
+    try:
+        response = assistant_runtime.client.post(
+            "/api/v1/assistant/llm/v1/chat/completions",
+            json=_chat_payload(model="fast", stream=False),
+            headers=_grant_headers(assistant_runtime),
+        )
+        assert response.status_code == 429
+        assert provider_calls == []
+    finally:
+        for index in range(2):
+            auth_runtime_store_service.delete(
+                assistant_gateway.ASSISTANT_LLM_UPSTREAM_SLOT_NAMESPACE,
+                f"{user_id}:{index}",
+            )
 
 
 def test_profile_exposes_only_bare_aliases_and_no_urls_or_real_model_ids(assistant_runtime, monkeypatch) -> None:

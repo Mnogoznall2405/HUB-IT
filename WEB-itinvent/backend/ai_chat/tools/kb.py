@@ -167,13 +167,17 @@ class KbArticlesSearchTool(AiTool):
                     "score": hit.get("score"),
                 }
             )
+        page = cards[:MAX_LIMIT]
         return AiToolResult(
             tool_id=self.tool_id,
             ok=True,
             data={
                 "total": result.get("total") if isinstance(result, dict) else len(items or []),
-                "count": len(cards),
-                "items": cards[: MAX_LIMIT],
+                "count": len(page),
+                "returned_count": len(page),
+                "candidates_count": len(cards),
+                "truncated": len(cards) > len(page) or int(result.get("total") or len(cards)) > len(page),
+                "items": page,
             },
         )
 

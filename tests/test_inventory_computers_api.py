@@ -860,7 +860,7 @@ def test_upsert_host_does_not_clear_soft_hide(monkeypatch):
     monkeypatch.setattr(
         store_module.AppInventoryStore,
         "_replace_search_indexes",
-        lambda self, session, host_key, payload, now: None,
+        lambda self, session, host_key, payload, now, **kwargs: None,
     )
 
     app_store = store_module.AppInventoryStore(database_url=None)
@@ -934,6 +934,44 @@ def test_inv_lookup_maps_inventory_numbers_to_live_hosts(monkeypatch):
     assert items["301"]["monitor_serial_number"] == "MON-001"
     # No agent host matches the fourth inventory number.
     assert "999999" not in items
+
+
+def test_inv_lookup_is_restricted_to_accessible_database(monkeypatch):
+    _patch_environment(monkeypatch, 1_710_003_000)
+    monkeypatch.setattr(inventory, "_get_accessible_db_ids", lambda current_user: ["DB1"])
+    limited_user = inventory.User(
+        id=2,
+        username="limited",
+        role="viewer",
+        permissions=["computers.read"],
+        assigned_database="DB1",
+    )
+
+    try:
+        inventory.lookup_computers_by_inv_nos(
+            current_user=limited_user,
+            inv_nos="101795",
+            db_id="DB2",
+        )
+    except inventory.HTTPException as exc:
+        assert exc.status_code == 403
+    else:
+        raise AssertionError("foreign database lookup must be rejected")
+
+    from backend.database import queries as queries_module
+
+    seen = {}
+    def fake_items(inv_nos, db_id=None):
+        seen["db_id"] = db_id
+        return []
+
+    monkeypatch.setattr(queries_module, "get_equipment_items_by_inv_nos", fake_items)
+    inventory.lookup_computers_by_inv_nos(
+        current_user=limited_user,
+        inv_nos="101795",
+        db_id=None,
+    )
+    assert seen["db_id"] == "DB1"
 
 
 def test_inv_lookup_returns_empty_map_without_inventory_numbers(monkeypatch):

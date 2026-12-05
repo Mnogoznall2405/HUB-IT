@@ -124,11 +124,11 @@ def _is_admin_user(user: User) -> bool:
 
 
 def _can_moderate_announcements(user: User) -> bool:
-    return _is_admin_user(user) or _has_permission(user, PERM_ANNOUNCEMENTS_MODERATE)
+    return _has_permission(user, PERM_ANNOUNCEMENTS_MODERATE)
 
 
 def _can_manage_all_tasks(user: User) -> bool:
-    return _is_admin_user(user) or _has_permission(user, PERM_TASKS_MANAGE_ALL)
+    return _has_permission(user, PERM_TASKS_MANAGE_ALL)
 
 
 def _require_announcement_manager(user: User) -> None:
@@ -1479,7 +1479,7 @@ async def get_tasks(
     top_level_only: bool = Query(False),
     current_user: User = Depends(require_permission(PERM_TASKS_READ)),
 ):
-    allow_all = str(getattr(current_user, "role", "") or "").lower() == "admin" or _has_permission(current_user, PERM_TASKS_MANAGE_ALL)
+    allow_all = _can_manage_all_tasks(current_user)
     if scope == "all" and not allow_all:
         raise HTTPException(status_code=403, detail="Insufficient permissions: tasks.all")
     payload = await run_in_threadpool(

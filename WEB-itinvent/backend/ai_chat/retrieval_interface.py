@@ -89,28 +89,51 @@ class PostgresFtsAiKbRetrievalAdapter:
         statement = self._build_postgres_fts_statement(query=query, allowed_scope=allowed_scope, limit=limit)
         if statement is None:
             return []
-        with app_session() as session:
-            rows = session.execute(statement).all()
+        max_items = max(1, int(limit or 5))
+        # ACL is intentionally not weakened to an approximate SQL predicate.
+        # Fetch ranked batches until enough visible rows are found or the FTS
+        # result is exhausted; applying LIMIT before ACL could hide valid
+        # lower-ranked documents behind inaccessible top-ranked ones.
+        batch_size = max_items if current_user is None else max(20, max_items * 4)
+        offset = 0
         payloads: list[dict[str, Any]] = []
-        for row, rank_value in rows:
-            metadata = _load_json_object(row.metadata_json)
-            if current_user is not None and not can_view_kb_item(current_user, metadata):
-                continue
-            payloads.append(
-                {
-                    "score": float(rank_value or 0.0),
-                    "article_id": row.kb_article_id,
-                    "title": _normalize_text(metadata.get("title") or row.title),
-                    "category": _normalize_text(metadata.get("category")),
-                    "content": _normalize_text(row.content),
-                    "article_type": _normalize_text(metadata.get("article_type")),
-                    "summary": _normalize_text(metadata.get("summary")),
-                    "tags": _normalize_tags(metadata.get("tags")),
-                    "primary_attachment_id": _normalize_text(metadata.get("primary_attachment_id")),
-                    "primary_attachment_name": _normalize_text(metadata.get("primary_attachment_name")),
-                    "primary_attachment_content_type": _normalize_text(metadata.get("primary_attachment_content_type")),
-                }
+        while len(payloads) < max_items:
+            batch_statement = self._build_postgres_fts_statement(
+                query=query,
+                allowed_scope=allowed_scope,
+                limit=batch_size,
+                offset=offset,
             )
+            if batch_statement is None:
+                return []
+            with app_session() as session:
+                rows = session.execute(batch_statement).all()
+            if not rows:
+                break
+            for row, rank_value in rows:
+                metadata = _load_json_object(row.metadata_json)
+                if current_user is not None and not can_view_kb_item(current_user, metadata):
+                    continue
+                payloads.append(
+                    {
+                        "score": float(rank_value or 0.0),
+                        "article_id": row.kb_article_id,
+                        "title": _normalize_text(metadata.get("title") or row.title),
+                        "category": _normalize_text(metadata.get("category")),
+                        "content": _normalize_text(row.content),
+                        "article_type": _normalize_text(metadata.get("article_type")),
+                        "summary": _normalize_text(metadata.get("summary")),
+                        "tags": _normalize_tags(metadata.get("tags")),
+                        "primary_attachment_id": _normalize_text(metadata.get("primary_attachment_id")),
+                        "primary_attachment_name": _normalize_text(metadata.get("primary_attachment_name")),
+                        "primary_attachment_content_type": _normalize_text(metadata.get("primary_attachment_content_type")),
+                    }
+                )
+                if len(payloads) >= max_items:
+                    break
+            if len(rows) < batch_size:
+                break
+            offset += batch_size
         return payloads
 
     def _build_postgres_fts_statement(
@@ -119,6 +142,7 @@ class PostgresFtsAiKbRetrievalAdapter:
         query: str,
         allowed_scope: list[str] | None = None,
         limit: int = 5,
+        offset: int = 0,
     ):
         normalized_query = _normalize_text(query)
         if not normalized_query:
@@ -138,8 +162,14 @@ class PostgresFtsAiKbRetrievalAdapter:
         statement = (
             select(AppAiKbChunk, rank)
             .where(document.op("@@")(ts_query))
-            .order_by(rank.desc(), AppAiKbChunk.updated_at.desc(), AppAiKbChunk.chunk_index.asc())
+            .order_by(
+                rank.desc(),
+                AppAiKbChunk.updated_at.desc(),
+                AppAiKbChunk.chunk_index.asc(),
+                AppAiKbChunk.id.asc(),
+            )
             .limit(max_items)
+            .offset(max(0, int(offset or 0)))
         )
         if allowed:
             category = func.lower(

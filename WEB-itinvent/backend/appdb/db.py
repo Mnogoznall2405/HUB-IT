@@ -129,6 +129,35 @@ def ensure_app_database_configured(database_url: str | None = None) -> str:
     return database_url
 
 
+def _register_app_engine_pool_metrics(engine) -> None:
+    """Track DBAPI connection lifecycle for pools without portable counters."""
+    counters = {"opened": 0, "checked_out": 0}
+    lock = threading.Lock()
+
+    def _adjust(key: str, delta: int) -> None:
+        with lock:
+            counters[key] = max(0, int(counters.get(key) or 0) + delta)
+
+    def _connected(*_args) -> None:
+        _adjust("opened", 1)
+
+    def _closed(*_args) -> None:
+        _adjust("opened", -1)
+
+    def _checked_out(*_args) -> None:
+        _adjust("checked_out", 1)
+
+    def _checked_in(*_args) -> None:
+        _adjust("checked_out", -1)
+
+    event.listen(engine, "connect", _connected)
+    event.listen(engine, "close", _closed)
+    event.listen(engine, "checkout", _checked_out)
+    event.listen(engine, "checkin", _checked_in)
+    engine._itinvent_app_pool_metrics = counters  # noqa: SLF001 - internal telemetry attachment
+    engine._itinvent_app_pool_metrics_lock = lock  # noqa: SLF001
+
+
 def _build_engine(database_url: str):
     engine_kwargs = {
         "pool_pre_ping": True,
@@ -139,13 +168,15 @@ def _build_engine(database_url: str):
         engine_kwargs["connect_args"] = {"check_same_thread": False}
         engine = create_engine(database_url, **engine_kwargs)
         attach_slow_sql_logging(engine, source="app")
-        return engine.execution_options(
+        engine = engine.execution_options(
             schema_translate_map={
                 APP_SCHEMA: None,
                 SYSTEM_SCHEMA: None,
                 "chat": None,
             }
         )
+        _register_app_engine_pool_metrics(engine)
+        return engine
 
     engine_kwargs["pool_size"] = max(1, int(config.app_db.pool_size))
     engine_kwargs["max_overflow"] = max(0, int(config.app_db.max_overflow))
@@ -165,7 +196,53 @@ def _build_engine(database_url: str):
         engine_kwargs["connect_args"]["options"] = "-c synchronous_commit=off"
     engine = create_engine(database_url, **engine_kwargs)
     attach_slow_sql_logging(engine, source="app")
+    _register_app_engine_pool_metrics(engine)
     return engine
+
+
+def app_database_pool_metrics() -> dict[str, int]:
+    """Aggregate SQLAlchemy app-db pool occupancy without exposing URLs."""
+    with _engine_cache_lock:
+        engines = list(_engines.values())
+    size = 0
+    checked_in = 0
+    checked_out = 0
+    overflow = 0
+    for engine in engines:
+        pool = getattr(engine, "pool", None)
+        if pool is None:
+            continue
+
+        def _value(name: str) -> int:
+            method = getattr(pool, name, None)
+            if not callable(method):
+                return 0
+            try:
+                return int(method())
+            except Exception:
+                return 0
+
+        tracked = getattr(engine, "_itinvent_app_pool_metrics", None)
+        tracked_lock = getattr(engine, "_itinvent_app_pool_metrics_lock", None)
+        if isinstance(tracked, dict) and tracked_lock is not None:
+            with tracked_lock:
+                opened = int(tracked.get("opened") or 0)
+                engine_checked_out = int(tracked.get("checked_out") or 0)
+            size += opened or _value("size")
+            checked_out += engine_checked_out
+            checked_in += max(0, opened - engine_checked_out)
+        else:
+            size += _value("size")
+            checked_in += _value("checkedin")
+            checked_out += _value("checkedout")
+        overflow += max(0, _value("overflow"))
+    return {
+        "engines": len(engines),
+        "size": size,
+        "checked_in": checked_in,
+        "checked_out": checked_out,
+        "overflow": overflow,
+    }
 
 
 def get_app_engine(database_url: str | None = None):
@@ -246,6 +323,10 @@ def _run_postgres_app_schema_maintenance(connection) -> None:
         'CREATE INDEX IF NOT EXISTS "ix_app_transfer_act_jobs_user_created_at" ON "app"."transfer_act_jobs" ("user_id", "created_at")',
         'ALTER TABLE IF EXISTS "app"."inventory_host_sql_contexts" ADD COLUMN IF NOT EXISTS "inventory_inv_no" VARCHAR(64)',
         'ALTER TABLE IF EXISTS "app"."inventory_host_sql_contexts" ADD COLUMN IF NOT EXISTS "inventory_model_name" VARCHAR(255)',
+        'ALTER TABLE IF EXISTS "app"."inventory_hosts" ADD COLUMN IF NOT EXISTS "software_indexed_at" TIMESTAMPTZ NULL',
+        'ALTER TABLE IF EXISTS "app"."inventory_hosts" ADD COLUMN IF NOT EXISTS "software_collected_at_json" TEXT NULL',
+        'ALTER TABLE IF EXISTS "app"."inventory_hosts" ADD COLUMN IF NOT EXISTS "software_item_count" INTEGER NULL',
+        'ALTER TABLE IF EXISTS "app"."inventory_hosts" ADD COLUMN IF NOT EXISTS "software_fingerprint" VARCHAR(64) NULL',
         'ALTER TABLE IF EXISTS "app"."browser_probe_media" ADD COLUMN IF NOT EXISTS "storage_path" VARCHAR(1024)',
         'ALTER TABLE IF EXISTS "app"."telegram_probe_media" ADD COLUMN IF NOT EXISTS "storage_path" VARCHAR(1024)',
         'ALTER TABLE IF EXISTS "app"."max_probe_media" ADD COLUMN IF NOT EXISTS "storage_path" VARCHAR(1024)',
@@ -397,6 +478,19 @@ def _initialize_app_schema_uncached(database_url: str | None = None) -> None:
                     connection.execute(text("ALTER TABLE inventory_host_sql_contexts ADD COLUMN inventory_inv_no VARCHAR(64)"))
                 if "inventory_model_name" not in inventory_context_columns:
                     connection.execute(text("ALTER TABLE inventory_host_sql_contexts ADD COLUMN inventory_model_name VARCHAR(255)"))
+            inventory_host_columns = {
+                str(row[1] or "").strip().lower()
+                for row in connection.execute(text("PRAGMA table_info('inventory_hosts')"))
+            }
+            if inventory_host_columns:
+                if "software_indexed_at" not in inventory_host_columns:
+                    connection.execute(text("ALTER TABLE inventory_hosts ADD COLUMN software_indexed_at DATETIME NULL"))
+                if "software_collected_at_json" not in inventory_host_columns:
+                    connection.execute(text("ALTER TABLE inventory_hosts ADD COLUMN software_collected_at_json TEXT NULL"))
+                if "software_item_count" not in inventory_host_columns:
+                    connection.execute(text("ALTER TABLE inventory_hosts ADD COLUMN software_item_count INTEGER NULL"))
+                if "software_fingerprint" not in inventory_host_columns:
+                    connection.execute(text("ALTER TABLE inventory_hosts ADD COLUMN software_fingerprint VARCHAR(64) NULL"))
 
 
 def initialize_app_schema(database_url: str | None = None, *, force: bool = False) -> None:

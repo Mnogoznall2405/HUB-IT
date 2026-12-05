@@ -99,6 +99,9 @@ def test_parallel_cache_misses_share_one_lookup_but_never_join_a_pre_revocation_
 
         release.set()
         assert [first.result(timeout=5), *(f.result(timeout=5) for f in joined)] == [False] * 5
+        # The pre-revocation lookup may truthfully return False for its own
+        # callers, but it must not re-cache that stale answer after revocation.
+        assert service.is_jti_revoked("jti-flight") is True
 
 
 def test_ttl_zero_disables_the_cache(monkeypatch):

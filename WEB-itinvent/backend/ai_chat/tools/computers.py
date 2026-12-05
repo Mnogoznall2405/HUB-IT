@@ -223,6 +223,7 @@ def search_computers(
         search_fields=fields,
         limit=max(1, min(int(limit or 10), MAX_SEARCH_LIMIT)),
         offset=0,
+        include_ops_health=True,
     )
 
 
@@ -287,8 +288,9 @@ class ComputersSearchTool(AiTool):
             if not isinstance(item, dict):
                 continue
             mac = _normalize_text(item.get("mac_address"))
-            raw = load_host(mac) if mac else None
-            items.append(build_computer_view(raw or item, detail=args.field in {"outlook", "profiles"}))
+            needs_detail_rows = args.field in {"outlook", "profiles"}
+            raw = load_host(mac) if mac and needs_detail_rows else None
+            items.append(build_computer_view(raw or item, detail=needs_detail_rows))
         total = _to_int(payload.get("total"), len(items))
         return AiToolResult(
             tool_id=self.tool_id,
