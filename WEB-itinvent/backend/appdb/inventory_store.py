@@ -350,18 +350,30 @@ class AppInventoryStore:
     ) -> list[dict[str, Any]]:
         with app_session(self._database_url) as session:
             # Core-выборка колонок без ORM-сущностей на строку (горячий путь списка).
-            stmt = select(*_HOST_PAYLOAD_COLUMNS).order_by(AppInventoryHost.mac_address.asc())
+            rows = []
+            key_chunks = [None]
             if host_keys is not None:
-                normalized_keys = [_normalize_mac(item) or str(item or "").strip().lower() for item in host_keys]
-                normalized_keys = [item for item in normalized_keys if item]
-                if not normalized_keys:
+                key_aliases: list[str] = []
+                seen_aliases: set[str] = set()
+                for item in host_keys:
+                    raw = str(item or "").strip()
+                    for alias in (raw, raw.lower(), _normalize_mac(item)):
+                        if alias and alias not in seen_aliases:
+                            seen_aliases.add(alias)
+                            key_aliases.append(alias)
+                if not key_aliases:
                     return []
-                stmt = stmt.where(AppInventoryHost.mac_address.in_(normalized_keys))
-            if hidden_only:
-                stmt = stmt.where(AppInventoryHost.hidden_at.is_not(None))
-            elif not include_hidden:
-                stmt = stmt.where(AppInventoryHost.hidden_at.is_(None))
-            rows = session.execute(stmt).all()
+                key_chunks = list(_chunks(key_aliases))
+            for key_chunk in key_chunks:
+                stmt = select(*_HOST_PAYLOAD_COLUMNS).order_by(AppInventoryHost.mac_address.asc())
+                if key_chunk is not None:
+                    stmt = stmt.where(AppInventoryHost.mac_address.in_(key_chunk))
+                if hidden_only:
+                    stmt = stmt.where(AppInventoryHost.hidden_at.is_not(None))
+                elif not include_hidden:
+                    stmt = stmt.where(AppInventoryHost.hidden_at.is_(None))
+                rows.extend(session.execute(stmt).all())
+            rows.sort(key=lambda row: str(row[0] or ""))
             return [self._payload_from_values(**dict(zip(_HOST_PAYLOAD_KEYS, row))) for row in rows]
 
     def software_projection(
@@ -1006,12 +1018,24 @@ class AppInventoryStore:
         return contexts
 
     def list_host_identity_rows(self) -> list[dict[str, Any]]:
-        """Все хосты: PK (mac_address или hostname для хостов без MAC) и hostname."""
+        """Лёгкие identity/metadata rows без payload_json для visibility resolution."""
         with app_session(self._database_url) as session:
-            rows = session.execute(select(AppInventoryHost.mac_address, AppInventoryHost.hostname)).all()
+            rows = session.execute(
+                select(
+                    AppInventoryHost.mac_address,
+                    AppInventoryHost.hostname,
+                    AppInventoryHost.last_seen_at,
+                    AppInventoryHost.hidden_at,
+                )
+            ).all()
         return [
-            {"mac_address": str(mac or "").strip(), "hostname": str(hostname or "").strip()}
-            for mac, hostname in rows
+            {
+                "mac_address": str(mac or "").strip(),
+                "hostname": str(hostname or "").strip(),
+                "last_seen_at": int(last_seen_at or 0),
+                "hidden_at": int(hidden_at or 0) if hidden_at is not None else None,
+            }
+            for mac, hostname, last_seen_at, hidden_at in rows
             if str(mac or "").strip()
         ]
 

@@ -3702,6 +3702,210 @@ def _visible_host_payloads(
     return hosts, visible
 
 
+def _host_key_mac_part(host_key: str) -> str:
+    """Return the MAC component only when an opaque host key is a canonical MAC."""
+    candidate = _normalize_mac(host_key)
+    return candidate if len(candidate) == 12 and candidate == str(host_key or "").strip().upper() else ""
+
+
+def _software_visibility_records(
+    *,
+    current_user: User,
+    db_id_selected: Optional[str],
+    scope: str,
+) -> Optional[Dict[str, Dict[str, Any]]]:
+    """Resolve software visibility without decoding payloads for SQL-bound hosts.
+
+    Returns ``None`` when exact legacy enrichment is required (notably duplicate
+    NIC/card merge candidates). Hosts whose network-scope visibility cannot be
+    decided from SQL context are the only ones whose payloads are loaded.
+    """
+    app_store = _get_inventory_app_store()
+    if app_store is None:
+        return None
+    requested_scope = _normalize_scope(scope)
+    can_read_all = _can_read_all_databases(current_user)
+    db_candidates = _resolve_computer_db_candidates(
+        current_user=current_user,
+        db_id_selected=db_id_selected,
+        scope=scope,
+    )
+    context_db_ids = list(db_candidates)
+    if requested_scope == "selected":
+        for database_id in _get_accessible_db_ids(current_user):
+            normalized_database_id = _normalize_text(database_id)
+            if normalized_database_id and normalized_database_id not in context_db_ids:
+                context_db_ids.append(normalized_database_id)
+
+    identity_rows = app_store.list_host_identity_rows()
+    if not identity_rows:
+        return {}
+    hosts: list[dict[str, str]] = []
+    context_hosts: list[dict[str, str]] = []
+    for row in identity_rows:
+        host_key = _normalize_text(row.get("mac_address"))  # opaque PK: canonical MAC or lowercase hostname
+        hostname = _normalize_text(row.get("hostname")).lower()
+        if not host_key or row.get("hidden_at") not in (None, "", 0):
+            continue
+        mac_part = _host_key_mac_part(host_key)
+        host_row = {
+            "host_key": host_key,
+            "hostname": hostname,
+            "mac_part": mac_part,
+            "last_seen_at": int(row.get("last_seen_at") or 0),
+        }
+        hosts.append(host_row)
+        context_hosts.append({"mac_address": mac_part, "hostname": hostname})
+
+    contexts = app_store.list_sql_contexts(hosts=context_hosts, db_ids=context_db_ids) if context_db_ids else {}
+    database_name_map = _get_database_name_map()
+
+    def lookup_context(mac_part: str, hostname: str, db_id: str) -> Optional[Dict[str, Any]]:
+        normalized_db_id = _normalize_text(db_id)
+        for key in (
+            (mac_part, hostname, normalized_db_id),
+            (mac_part, "", normalized_db_id),
+            ("", hostname, normalized_db_id),
+        ):
+            context = contexts.get(key)
+            if isinstance(context, dict):
+                return context
+        return None
+
+    visible: Dict[str, Dict[str, Any]] = {}
+    unresolved: list[dict[str, str]] = []
+    merge_groups: Dict[tuple[str, str, str], set[str]] = {}
+
+    for host in hosts:
+        selected_context: Optional[Dict[str, Any]] = None
+        any_context: Optional[Dict[str, Any]] = None
+        for candidate_db in context_db_ids:
+            context = lookup_context(host["mac_part"], host["hostname"], candidate_db)
+            if not isinstance(context, dict):
+                continue
+            enriched_context = dict(context)
+            enriched_context["database_id"] = candidate_db
+            enriched_context["database_name"] = database_name_map.get(candidate_db, candidate_db)
+            if any_context is None:
+                any_context = enriched_context
+            if candidate_db in db_candidates and selected_context is None:
+                selected_context = enriched_context
+
+        excluded = not can_read_all and selected_context is None and any_context is not None
+        resolved_context = selected_context if selected_context is not None else (any_context if can_read_all else None)
+        if excluded:
+            continue
+        if resolved_context is None:
+            unresolved.append(host)
+            continue
+
+        branch_name = _normalize_text(resolved_context.get("branch_name")) or EMPTY_BRANCH_LABEL
+        database_id = _normalize_text(resolved_context.get("database_id"))
+        record = {
+            "host_key": host["host_key"],
+            "mac_address": host["mac_part"],
+            "hostname": host["hostname"],
+            "branch_no": resolved_context.get("branch_no"),
+            "branch_name": branch_name,
+            "database_id": database_id,
+            "database_name": _normalize_text(resolved_context.get("database_name")) or database_id,
+            "user_full_name": _normalize_person_name(resolved_context.get("employee_name")),
+        }
+        visible[host["host_key"]] = record
+        inv_no = _normalize_text(resolved_context.get("inv_no"))
+        if inv_no and database_id and host["hostname"]:
+            merge_groups.setdefault((database_id, inv_no, host["hostname"]), set()).add(host["host_key"])
+
+    # Multi-NIC cards are represented by one row per MAC in the agent data but by
+    # one card in the UI. The current merge contract chooses the row with the newest
+    # last_seen_at (then preferring a real MAC) among non-hidden rows with the same
+    # database + inventory number + hostname. Identity rows carry exactly that
+    # metadata, so the keeper choice is reproduced here without payload decode.
+    host_by_key = {host["host_key"]: host for host in hosts}
+    for duplicate_keys in merge_groups.values():
+        if len(duplicate_keys) < 2:
+            continue
+        if any(int((host_by_key.get(key) or {}).get("last_seen_at") or 0) <= 0 for key in duplicate_keys):
+            return None  # legacy row without reliable metadata: exact enriched fallback
+        keeper_key = max(
+            duplicate_keys,
+            key=lambda key: (
+                int((host_by_key.get(key) or {}).get("last_seen_at") or 0),
+                bool((host_by_key.get(key) or {}).get("mac_part")),
+            ),
+        )
+        for dropped_key in duplicate_keys:
+            if dropped_key != keeper_key:
+                visible.pop(dropped_key, None)
+
+    if unresolved:
+        unresolved_snapshots = _load_inventory_snapshot(
+            host_keys={host["host_key"] for host in unresolved},
+            include_hidden=False,
+            hidden_only=False,
+        )
+        payload_by_key: Dict[str, Dict[str, Any]] = {}
+        for item in unresolved_snapshots.values():
+            if not isinstance(item, dict):
+                continue
+            key = (
+                _normalize_text(item.get("host_key"))
+                or _normalize_mac(item.get("mac_address"))
+                or _normalize_text(item.get("hostname")).lower()
+            )
+            if key:
+                payload_by_key[key] = item
+
+        for host in unresolved:
+            payload = payload_by_key.get(host["host_key"])
+            if payload is None:
+                continue  # hidden or disappeared since identity read
+            network_scope = _resolve_inventory_network_scope(payload)
+            excluded = False
+            resolved_context = None
+            if isinstance(network_scope, dict):
+                network_database_id = _normalize_text(network_scope.get("database_id"))
+                if requested_scope == "all" or network_database_id in db_candidates or can_read_all:
+                    resolved_context = {
+                        "branch_no": None,
+                        "branch_name": _normalize_text(network_scope.get("branch_name")) or EMPTY_BRANCH_LABEL,
+                        "database_id": network_database_id,
+                        "database_name": database_name_map.get(network_database_id, network_database_id),
+                        "employee_name": "",
+                    }
+                else:
+                    excluded = True
+            if excluded:
+                continue
+            if resolved_context is None:
+                resolved_context = {
+                    "branch_no": None,
+                    "branch_name": UNASSIGNED_BRANCH_LABEL,
+                    "database_id": "",
+                    "database_name": "Без привязки",
+                    "employee_name": "",
+                }
+            visible[host["host_key"]] = {
+                "host_key": host["host_key"],
+                "mac_address": host["mac_part"],
+                "hostname": host["hostname"],
+                "branch_no": resolved_context.get("branch_no"),
+                "branch_name": _normalize_text(resolved_context.get("branch_name")) or EMPTY_BRANCH_LABEL,
+                "database_id": _normalize_text(resolved_context.get("database_id")),
+                "database_name": _normalize_text(resolved_context.get("database_name")),
+                "user_full_name": _normalize_person_name(resolved_context.get("employee_name")),
+            }
+
+    owner_scope = it_object_branch_scope.computer_scope(current_user)
+    if owner_scope is not None:
+        visible = {
+            key: record
+            for key, record in visible.items()
+            if it_object_branch_scope.computer_allowed(record, owner_scope)
+        }
+    return visible
+
+
 def _visible_software_projection(
     *,
     current_user: User,
@@ -3713,24 +3917,30 @@ def _visible_software_projection(
     """Software rows for visible computers without decoding every indexed host payload."""
     if _normalize_scope(scope) == "all":
         ensure_user_permission(current_user, PERM_COMPUTERS_READ_ALL)
-    records = _collect_scoped_computer_records(
+    visible = _software_visibility_records(
         current_user=current_user,
         db_id_selected=db_id_selected,
         scope=scope,
-        branch=None,
-        status_filter=None,
-        outlook_status=None,
-        q=None,
     )
-    visible: Dict[str, Dict[str, Any]] = {}
-    for item in records:
-        host_key = (
-            _normalize_text(item.get("host_key"))
-            or _normalize_mac(item.get("mac_address"))
-            or _normalize_text(item.get("hostname")).lower()
+    if visible is None:
+        records = _collect_scoped_computer_records(
+            current_user=current_user,
+            db_id_selected=db_id_selected,
+            scope=scope,
+            branch=None,
+            status_filter=None,
+            outlook_status=None,
+            q=None,
         )
-        if host_key:
-            visible[host_key] = item
+        visible = {}
+        for item in records:
+            host_key = (
+                _normalize_text(item.get("host_key"))
+                or _normalize_mac(item.get("mac_address"))
+                or _normalize_text(item.get("hostname")).lower()
+            )
+            if host_key:
+                visible[host_key] = item
     app_store = _get_inventory_app_store()
     projection = (
         app_store.software_projection(set(visible), needle, exact=exact)

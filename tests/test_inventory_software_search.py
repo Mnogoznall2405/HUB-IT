@@ -164,6 +164,79 @@ def test_software_projection_supports_hostname_only_host_key(app_env):
     assert row["mac_address"] == "nomac-pc"
 
 
+def test_sql_bound_visibility_does_not_decode_host_payloads(app_env, monkeypatch):
+    _receive("AA-BB-CC-DD-EE-01", "PC-01", [("Adobe Reader", "23.8.1")])
+    _bind(app_env, "AA-BB-CC-DD-EE-01", "PC-01", "Tyumen")
+
+    calls = []
+    original_list_hosts = AppInventoryStore.list_hosts
+
+    def spy_list_hosts(self, *args, **kwargs):
+        calls.append((args, kwargs))
+        return original_list_hosts(self, *args, **kwargs)
+
+    monkeypatch.setattr(AppInventoryStore, "list_hosts", spy_list_hosts)
+    found = _search()
+
+    assert found["total"] == 1
+    assert calls == []
+
+
+def test_multi_nic_duplicate_merge_stays_lightweight_and_keeps_newest_host(app_env, monkeypatch):
+    store = AppInventoryStore(database_url=app_env["url"])
+    for mac, version, seen in (("AA-BB-CC-DD-EE-21", "23.8.1", T0 - 300), ("AA-BB-CC-DD-EE-22", "24.2.0", T0 - 30)):
+        assert store.upsert_host({
+            "hostname": "PC-MULTINIC",
+            "system_serial": "SYS-PC-MULTINIC",
+            "mac_address": mac,
+            "user_login": "CORP\\user",
+            "report_type": "full_snapshot",
+            "timestamp": seen,
+            "last_seen_at": seen,
+            "software_inventory": {"collected_at": seen, "items": [{"display_name": "Adobe Reader", "display_version": version}]},
+        })
+        assert store.bind_sql_context_row(
+            mac_address=mac,
+            hostname="PC-MULTINIC",
+            db_id="DB1",
+            context={"inv_no": "INV-MULTINIC", "branch_no": "101", "branch_name": "Tyumen", "model_name": "Dell"},
+        )
+    calls = []
+    original_list_hosts = AppInventoryStore.list_hosts
+
+    def spy_list_hosts(self, *args, **kwargs):
+        calls.append((args, kwargs))
+        return original_list_hosts(self, *args, **kwargs)
+
+    monkeypatch.setattr(AppInventoryStore, "list_hosts", spy_list_hosts)
+
+    found = _search()
+
+    assert [(row["mac_address"], row["version"]) for row in found["items"]] == [("AABBCCDDEE22", "24.2.0")]
+    assert found["computers_checked"] == 1
+    assert calls == []
+
+
+def test_software_visibility_hides_host_bound_only_to_another_accessible_database(app_env, monkeypatch):
+    _receive("AA-BB-CC-DD-EE-01", "PC-CURRENT", [("Adobe Reader", "23.8.1")])
+    _receive("AA-BB-CC-DD-EE-02", "PC-FOREIGN", [("Adobe Reader", "23.8.1")])
+    _bind(app_env, "AA-BB-CC-DD-EE-01", "PC-CURRENT", "Tyumen")
+    store = AppInventoryStore(database_url=app_env["url"])
+    assert store.bind_sql_context_row(
+        mac_address="AA-BB-CC-DD-EE-02",
+        hostname="PC-FOREIGN",
+        db_id="DB2",
+        context={"inv_no": "INV-FOREIGN", "branch_no": "202", "branch_name": "Foreign", "model_name": "Dell"},
+    )
+    monkeypatch.setattr(inventory, "_get_accessible_db_ids", lambda current_user: ["DB1", "DB2"])
+    monkeypatch.setattr(inventory, "_can_read_all_databases", lambda current_user: False)
+
+    found = _search()
+
+    assert [row["hostname"] for row in found["items"]] == ["PC-CURRENT"]
+    assert found["computers_checked"] == 1
+
+
 def test_presence_touch_does_not_invalidate_software_projection(app_env):
     _receive("AA-BB-CC-DD-EE-09", "PC-TOUCH", [("Adobe Reader", "24.2.0")])
     store = AppInventoryStore(database_url=app_env["url"])
