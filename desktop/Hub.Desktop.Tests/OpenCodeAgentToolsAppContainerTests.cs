@@ -1,6 +1,7 @@
 using System.Text;
 using System.Text.Json;
 using Hub.AgentIsolation;
+using Hub.Desktop.OpenCode;
 using Xunit;
 
 namespace Hub.Desktop.Tests;
@@ -195,22 +196,25 @@ public sealed class OpenCodeAgentToolsAppContainerTests
     }
 
     [Fact]
-    public async Task AgentToolsRecognizesScannedPdfWithRealOcrWorkerInsideStandardAppContainer()
+    public async Task BrokeredOcrRunsWorkerInSiblingContainerWhileMcpHostStaysInsideBrokerContainer()
     {
         if (!string.Equals(Environment.GetEnvironmentVariable("HUB_RUN_OPENCODE_SHIM_TESTS"), "1", StringComparison.Ordinal)) return;
         var artifacts = OpenCodeShimTestArtifacts.Resolve();
         var repositoryRoot = FindRepositoryRoot();
         var ocrRoot = Path.Combine(artifacts.RuntimeRoot, "ocr");
-        var worker = Path.Combine(ocrRoot, "worker", "Hub.Documents.Worker.exe");
         var scanFixture = Path.Combine(repositoryRoot, "desktop", "opencode-shim", "acceptance", "fixtures", "fixture-scanned.pdf");
-        if (!File.Exists(worker) || !File.Exists(scanFixture)) return;
+        if (!Directory.Exists(ocrRoot) || !File.Exists(scanFixture)) return;
+        var artifactManifest = OpenCodeShimTestArtifacts.ReadManifest(Path.Combine(repositoryRoot, "desktop", "opencode-shim", "artifact-manifest.json"));
+        var workerHash = artifactManifest["ocr/worker/Hub.Documents.Worker.exe"].Sha256;
+        var executor = OpenCodeBrokeredOcrExecutor.TryCreate(ocrRoot, workerHash);
+        Assert.NotNull(executor);
 
-        var fixture = Path.Combine(Path.GetTempPath(), "hub-agenttools-ocr-ac-" + Guid.NewGuid().ToString("N"));
+        var fixture = Path.Combine(Path.GetTempPath(), "hub-agenttools-ocr-varA-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(fixture);
         AppContainerSession? container = null;
         IsolatedProcessPipeSet? pipes = null;
         IsolatedProcess? process = null;
-        AppContainerReadOnlyGrant? ocrGrant = null;
+        BrokeredOcrPipeServer? ocrServer = null;
         try
         {
             var staging = Path.Combine(fixture, "runtime");
@@ -222,21 +226,14 @@ public sealed class OpenCodeAgentToolsAppContainerTests
             Directory.CreateDirectory(Path.Combine(project, "input"));
             File.Copy(scanFixture, Path.Combine(project, "input", "scan.pdf"));
 
+            // The trusted side of the test composition is exactly the production shape: the pipe
+            // server and executor run outside the container, while Hub.AgentTools runs inside it.
+            ocrServer = BrokeredOcrPipeServer.Create(container, executor.ExecuteAsync);
             var environment = container.CreateBaseEnvironment().ToDictionary(x => x.Key, x => x.Value, StringComparer.OrdinalIgnoreCase);
             environment["HOME"] = container.WorkspacePath;
             environment["USERPROFILE"] = container.WorkspacePath;
             environment["HUB_DOCUMENTS_OCR_ENABLED"] = "1";
-            environment["HUB_DOCUMENTS_OCR_WORKER"] = worker;
-            environment["HUB_DOCUMENTS_OCR_MODELS"] = Path.Combine(ocrRoot, "models", "ppocrv5-cyrillic");
-            environment["HUB_DOCUMENTS_OCR_STRUCTURE_MODELS"] = Path.Combine(ocrRoot, "models", "structure");
-            environment["HUB_DOCUMENTS_OCR_TESSDATA"] = Path.Combine(ocrRoot, "tessdata-fast");
-            environment["HUB_DOCUMENTS_OCR_TESSDATA_BEST"] = Path.Combine(ocrRoot, "tessdata-best");
-            environment["HUB_DOCUMENTS_OCR_WORDLISTS"] = Path.Combine(ocrRoot, "wordlists");
-            environment["HUB_DOCUMENTS_OCR_MANIFEST"] = Path.Combine(ocrRoot, "MANIFEST.json");
-            var artifactManifest = OpenCodeShimTestArtifacts.ReadManifest(Path.Combine(repositoryRoot, "desktop", "opencode-shim", "artifact-manifest.json"));
-            environment["HUB_DOCUMENTS_OCR_WORKER_SHA256"] = artifactManifest["ocr/worker/Hub.Documents.Worker.exe"].Sha256;
-            ocrGrant = AppContainerReadOnlyGrant.Grant(container, ocrRoot);
-
+            environment["HUB_DOCUMENTS_OCR_BROKER_PIPE"] = ocrServer.PipeName;
             pipes = new IsolatedProcessPipeSet();
             process = IsolatedProcess.Start(new IsolatedProcessLaunchOptions
             {
@@ -246,11 +243,11 @@ public sealed class OpenCodeAgentToolsAppContainerTests
                 EnvironmentVariables = environment,
                 Limits = new AgentIsolationLimits
                 {
-                    ActiveProcessLimit = 8,
-                    ProcessMemoryLimitBytes = 1536L * 1024 * 1024,
-                    JobMemoryLimitBytes = 2048L * 1024 * 1024,
-                    PerProcessUserTimeLimit = TimeSpan.FromHours(2),
-                    PerJobUserTimeLimit = TimeSpan.FromHours(2),
+                    ActiveProcessLimit = 4,
+                    ProcessMemoryLimitBytes = 1024L * 1024 * 1024,
+                    JobMemoryLimitBytes = 1024L * 1024 * 1024,
+                    PerProcessUserTimeLimit = TimeSpan.FromMinutes(10),
+                    PerJobUserTimeLimit = TimeSpan.FromMinutes(10),
                 },
                 AppContainer = container,
                 StandardPipes = pipes,
@@ -259,7 +256,7 @@ public sealed class OpenCodeAgentToolsAppContainerTests
 
             var writer = new StreamWriter(pipes.InputWriter, new UTF8Encoding(false), leaveOpen: true);
             var reader = new StreamReader(pipes.OutputReader, Encoding.UTF8, leaveOpen: true);
-            await WriteJsonLine(writer, new { jsonrpc = "2.0", id = 1, method = "initialize", @params = new { protocolVersion = "2025-03-26", capabilities = new { }, clientInfo = new { name = "ocr-appcontainer-test", version = "1.0" } } });
+            await WriteJsonLine(writer, new { jsonrpc = "2.0", id = 1, method = "initialize", @params = new { protocolVersion = "2025-03-26", capabilities = new { }, clientInfo = new { name = "ocr-variant-a-test", version = "1.0" } } });
             using var initialize = await ReadJsonLine(reader, 1);
             await WriteJsonLine(writer, new { jsonrpc = "2.0", method = "notifications/initialized", @params = new { } });
             await WriteJsonLine(writer, new
@@ -275,7 +272,7 @@ public sealed class OpenCodeAgentToolsAppContainerTests
             var structured = response.RootElement.GetProperty("result").GetProperty("structuredContent");
             var text = structured.GetProperty("pages")[0].GetProperty("text").GetString() ?? "";
             var warnings = string.Join("\n", structured.GetProperty("warnings").EnumerateArray().Select(x => x.GetString()));
-            Assert.True(text.Trim().Length > 20, "expected real OCR text inside the broker-like AppContainer. raw=" + raw + " stderr=" + pipes.GetErrorOutput());
+            Assert.True(text.Trim().Length > 20, "expected real brokered OCR text. raw=" + raw + " stderr=" + pipes.GetErrorOutput());
             Assert.Contains("ocr_applied:", warnings, StringComparison.Ordinal);
             Assert.DoesNotContain("ocr_failed", warnings, StringComparison.Ordinal);
 
@@ -284,14 +281,14 @@ public sealed class OpenCodeAgentToolsAppContainerTests
         }
         catch (Exception exception)
         {
-            throw new InvalidOperationException("AgentTools OCR AppContainer composition failed. stderr=" + pipes?.GetErrorOutput(), exception);
+            throw new InvalidOperationException("Variant A brokered OCR composition failed. stderr=" + pipes?.GetErrorOutput(), exception);
         }
         finally
         {
             try { if (process is not null && !process.HasExited) process.Terminate(); } catch { }
             try { process?.Dispose(); } catch { }
             try { pipes?.Dispose(); } catch { }
-            try { ocrGrant?.Dispose(); } catch { }
+            try { if (ocrServer is not null) await ocrServer.DisposeAsync(); } catch { }
             try { container?.Dispose(); } catch { }
             try { if (Directory.Exists(fixture)) Directory.Delete(fixture, recursive: true); } catch { }
         }

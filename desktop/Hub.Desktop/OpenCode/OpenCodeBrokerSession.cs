@@ -69,14 +69,14 @@ public sealed class OpenCodeBrokerSession : IOpenCodeBrokerSession
     ];
 
     private readonly OpenCodeBrokerRuntimeOptions _options;
-        private readonly AppContainerReadOnlyGrant? _ocrPayloadGrant;
-private readonly Func<HttpMessageHandler> _handlerFactory;
+    private readonly Func<HttpMessageHandler> _handlerFactory;
     private readonly AppContainerSession _container;
     private readonly IsolatedProcessPipeSet _pipes;
     private readonly IsolatedProcess _process;
     private readonly OpenCodePipeBroker _broker;
     private readonly HttpMessageHandler _handler;
     private readonly FileStream? _runtimeLock;
+    private readonly BrokeredOcrPipeServer? _ocrPipeServer;
     private readonly OpenCodeDocumentExport? _documentExport;
     private readonly CancellationTokenSource? _exportLifetime;
     private Task? _exportWorker;
@@ -92,11 +92,11 @@ private readonly Func<HttpMessageHandler> _handlerFactory;
         HttpMessageHandler handler,
         string workingDirectory,
         FileStream? runtimeLock,
-        AppContainerReadOnlyGrant? ocrPayloadGrant,
+        BrokeredOcrPipeServer? ocrPipeServer,
         OpenCodeDocumentExport? documentExport)
     {
         _options = options;
-        _ocrPayloadGrant = ocrPayloadGrant;
+        _ocrPipeServer = ocrPipeServer;
         _handlerFactory = handlerFactory;
         _container = container;
         _pipes = pipes;
@@ -134,7 +134,7 @@ private readonly Func<HttpMessageHandler> _handlerFactory;
         OpenCodePipeBroker? broker = null;
         HttpMessageHandler? handler = null;
         FileStream? runtimeLock = null;
-        AppContainerReadOnlyGrant? ocrPayloadGrant = null;
+        BrokeredOcrPipeServer? ocrPipeServer = null;
         string? persistentUserRoot = null;
         try
         {
@@ -148,11 +148,10 @@ private readonly Func<HttpMessageHandler> _handlerFactory;
 
             container = AppContainerSession.Create();
             // the OCR payload (466+ MiB of models/tessdata) is integrity-validated in place by
-            // the whole-tree manifest validation and reaches the container through a read-only
-            // ACL grant below — copying it into every session profile would multiply session
-            // startup cost and disk usage for zero isolation benefit: the container only ever
-            // reads those bytes, exactly as the grant permits. excluding it keeps per-session
-            // provisioning cost at the pre-OCR baseline whether the feature is enabled or not
+            // the whole-tree manifest validation and is consumed only by the trusted broker-side
+            // executor. It must not be copied into or ACL-granted to the outer assistant container:
+            // keeping it excluded preserves the pre-OCR provisioning cost and, more importantly,
+            // prevents the in-container document host from reaching worker/model bytes directly.
             var runtime = container.SealRuntimeCopyReadExecute(artifacts.RuntimeRoot, SessionCopyExcludedTopLevelDirectories);
             var executable = runtime.GetExecutable("bun.exe");
             var environment = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
@@ -168,63 +167,35 @@ private readonly Func<HttpMessageHandler> _handlerFactory;
             environment["XDG_DATA_HOME"] = Path.Combine(container.WorkspacePath, ".local", "share");
             environment["XDG_STATE_HOME"] = Path.Combine(container.WorkspacePath, ".local", "state");
 
-            // The kit carries the OCR payload under the same sealed, manifest-verified runtime root.
-            // Point the pinned document-MCP child at those bytes but do not enable OCR here: the
-            // existing HUB_DOCUMENTS_OCR_ENABLED host flag remains the explicit opt-in. Wordlists
-            // intentionally have no variable; the worker resolves ocr/wordlists from the models path.
+            // Variant A broker-mediated OCR: the in-container document host never receives worker,
+            // model, tessdata or manifest paths and never receives an ACL grant to that payload.
+            // When OCR is explicitly enabled, the trusted broker exposes exactly one fixed-shape
+            // invocation operation over a session ACL-restricted named pipe. The pipe carries input
+            // bytes and page/profile parameters only; this executor alone owns worker paths, model
+            // grants and argv construction, and launches every worker in a fresh sibling AppContainer.
+            // If the pinned broker-side payload is incomplete or fails validation there is no direct
+            // in-container fallback: OCR remains unavailable/fail-closed for this session.
             var ocrRoot = Path.Combine(artifacts.RuntimeRoot, "ocr");
-            var ocrWorker = Path.Combine(ocrRoot, "worker", "Hub.Documents.Worker.exe");
-            var ocrModels = Path.Combine(ocrRoot, "models", "ppocrv5-cyrillic");
-            var ocrStructureModels = Path.Combine(ocrRoot, "models", "structure");
-            var ocrTessdata = Path.Combine(ocrRoot, "tessdata-fast");
-            var ocrTessdataBest = Path.Combine(ocrRoot, "tessdata-best");
-            var ocrWordlists = Path.Combine(ocrRoot, "wordlists");
-            var ocrManifest = Path.Combine(ocrRoot, "MANIFEST.json");
-            if (File.Exists(ocrWorker)
-                && Directory.Exists(ocrModels)
-                && Directory.Exists(ocrStructureModels)
-                && Directory.Exists(ocrTessdata)
-                && Directory.Exists(ocrTessdataBest)
-                && File.Exists(ocrManifest))
+            var ocrEnabled = System.Environment.GetEnvironmentVariable("HUB_DOCUMENTS_OCR_ENABLED");
+            var ocrExplicitlyEnabled = string.Equals(ocrEnabled, "1", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(ocrEnabled, "true", StringComparison.OrdinalIgnoreCase);
+            if (ocrExplicitlyEnabled)
             {
-                environment["HUB_DOCUMENTS_OCR_WORKER"] = ocrWorker;
-                environment["HUB_DOCUMENTS_OCR_MODELS"] = ocrModels;
-                environment["HUB_DOCUMENTS_OCR_STRUCTURE_MODELS"] = ocrStructureModels;
-                environment["HUB_DOCUMENTS_OCR_TESSDATA"] = ocrTessdata;
-                environment["HUB_DOCUMENTS_OCR_TESSDATA_BEST"] = ocrTessdataBest;
-                if (Directory.Exists(ocrWordlists))
+                environment["HUB_DOCUMENTS_OCR_ENABLED"] = "1";
+                var ocrExecutor = OpenCodeBrokeredOcrExecutor.TryCreate(ocrRoot, artifacts.OcrWorkerSha256);
+                if (ocrExecutor is not null)
                 {
-                    environment["HUB_DOCUMENTS_OCR_WORDLISTS"] = ocrWordlists;
-                }
-                // the document-MCP child runs inside this session container and must read the
-                // payload in place; one read-only grant replaces the former 466 MiB private copy.
-                // the grant is session-scoped and disposed with the session
-                ocrPayloadGrant = AppContainerReadOnlyGrant.Grant(container, ocrRoot);
-                environment["HUB_DOCUMENTS_OCR_MANIFEST"] = ocrManifest;
-                if (!string.IsNullOrWhiteSpace(artifacts.OcrWorkerSha256))
-                {
-                    environment["HUB_DOCUMENTS_OCR_WORKER_SHA256"] = artifacts.OcrWorkerSha256;
-                }
-                var ocrEnabled = System.Environment.GetEnvironmentVariable("HUB_DOCUMENTS_OCR_ENABLED");
-                if (!string.IsNullOrWhiteSpace(ocrEnabled))
-                {
-                    environment["HUB_DOCUMENTS_OCR_ENABLED"] = ocrEnabled;
+                    ocrPipeServer = BrokeredOcrPipeServer.Create(container, ocrExecutor.ExecuteAsync);
+                    environment["HUB_DOCUMENTS_OCR_BROKER_PIPE"] = ocrPipeServer.PipeName;
                 }
             }
 
             var allowlist = BaseInitEnvironmentAllowlist.ToList();
-            if (environment.ContainsKey("HUB_DOCUMENTS_OCR_WORKER"))
+            if (environment.ContainsKey("HUB_DOCUMENTS_OCR_ENABLED"))
             {
                 allowlist.AddRange([
-                    "HUB_DOCUMENTS_OCR_WORKER",
-                    "HUB_DOCUMENTS_OCR_MODELS",
-                    "HUB_DOCUMENTS_OCR_STRUCTURE_MODELS",
-                    "HUB_DOCUMENTS_OCR_TESSDATA",
-                    "HUB_DOCUMENTS_OCR_TESSDATA_BEST",
-                    "HUB_DOCUMENTS_OCR_WORDLISTS",
-                    "HUB_DOCUMENTS_OCR_MANIFEST",
-                    "HUB_DOCUMENTS_OCR_WORKER_SHA256",
                     "HUB_DOCUMENTS_OCR_ENABLED",
+                    "HUB_DOCUMENTS_OCR_BROKER_PIPE",
                 ]);
             }
 
@@ -318,10 +289,10 @@ private readonly Func<HttpMessageHandler> _handlerFactory;
                 handler,
                 OpenCodeApiPolicy.NormalizeDirectory(workingDirectory),
                 runtimeLock,
-                ocrPayloadGrant,
+                ocrPipeServer,
                 export);
             runtimeLock = null;
-            ocrPayloadGrant = null;
+            ocrPipeServer = null;
             return session;
         }
         catch
@@ -331,7 +302,7 @@ private readonly Func<HttpMessageHandler> _handlerFactory;
             try { pipes?.Dispose(); } catch { }
             try { handler?.Dispose(); } catch { }
             try { runtimeLock?.Dispose(); } catch { }
-            try { ocrPayloadGrant?.Dispose(); } catch { }
+            try { ocrPipeServer?.DisposeAsync().AsTask().Wait(TimeSpan.FromSeconds(5)); } catch { }
             try { container?.Dispose(); } catch { }
             throw;
         }
@@ -406,6 +377,12 @@ private readonly Func<HttpMessageHandler> _handlerFactory;
         }
 
         var failures = new List<Exception>();
+        try
+        {
+            if (_ocrPipeServer is not null)
+                await _ocrPipeServer.DisposeAsync().AsTask().WaitAsync(_options.ShutdownTimeout).ConfigureAwait(false);
+        }
+        catch (Exception exception) { failures.Add(exception); }
         _documentExport?.Revoke();
         _exportLifetime?.Cancel();
         try
@@ -430,7 +407,6 @@ private readonly Func<HttpMessageHandler> _handlerFactory;
         try { _pipes.Dispose(); } catch (Exception exception) { failures.Add(exception); }
         try { _handler.Dispose(); } catch (Exception exception) { failures.Add(exception); }
         try { _runtimeLock?.Dispose(); } catch (Exception exception) { failures.Add(exception); }
-        try { _ocrPayloadGrant?.Dispose(); } catch (Exception exception) { failures.Add(exception); }
         try { _container.Dispose(); } catch (Exception exception) { failures.Add(exception); }
         State = OpenCodeBrokerSessionState.Disposed;
         if (failures.Count == 1)

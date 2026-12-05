@@ -519,6 +519,150 @@ public sealed partial class OpenCodePipeBrokerProcessTests
     }
 
     [Fact]
+    public async Task BrokeredOcrReachesPinnedDocsMcpThroughRealShimAndReturnsTextToModel()
+    {
+        if (!string.Equals(Environment.GetEnvironmentVariable("HUB_RUN_OPENCODE_SHIM_TESTS"), "1", StringComparison.Ordinal)) return;
+        var artifacts = OpenCodeShimTestArtifacts.Resolve();
+        var repositoryRoot = Path.GetFullPath(Path.Combine(artifacts.RuntimeRoot, "..", "..", ".."));
+        var scanFixture = Path.Combine(repositoryRoot, "desktop", "opencode-shim", "acceptance", "fixtures", "fixture-scanned.pdf");
+        Assert.True(File.Exists(scanFixture), "The scanned-PDF acceptance fixture is missing: " + scanFixture);
+        var manifest = OpenCodeShimTestArtifacts.ReadManifest(Path.Combine(repositoryRoot, "desktop", "opencode-shim", "artifact-manifest.json"));
+        var workerHash = manifest["ocr/worker/Hub.Documents.Worker.exe"].Sha256;
+        var ocrRoot = Path.Combine(artifacts.RuntimeRoot, "ocr");
+        Assert.NotNull(OpenCodeBrokeredOcrExecutor.TryCreate(ocrRoot, workerHash));
+
+        static string SseEvent(object value) => "data: " + JsonSerializer.Serialize(value) + "\n\n";
+        var toolArguments = JsonSerializer.Serialize(new { path = "input/scan.pdf", pages = "1", maxCharsPerPage = 8000 });
+        var toolCallSse = SseEvent(new
+        {
+            id = "chatcmpl-ocr-tool",
+            choices = new[] { new { index = 0, delta = new { tool_calls = new[] { new { index = 0, id = "call_ocr", function = new { name = "docs_read_pages", arguments = toolArguments } } } }, finish_reason = (string?)null } },
+            usage = (object?)null,
+        }) + SseEvent(new
+        {
+            id = "chatcmpl-ocr-tool",
+            choices = new[] { new { index = 0, delta = new { }, finish_reason = "tool_calls" } },
+            usage = new { prompt_tokens = 1, completion_tokens = 2, total_tokens = 3 },
+        }) + "data: [DONE]\n\n";
+        var finalSse = SseEvent(new
+        {
+            id = "chatcmpl-ocr-final",
+            choices = new[] { new { index = 0, delta = new { content = "mock-ocr-complete" }, finish_reason = (string?)null } },
+            usage = (object?)null,
+        }) + SseEvent(new
+        {
+            id = "chatcmpl-ocr-final",
+            choices = new[] { new { index = 0, delta = new { }, finish_reason = "stop" } },
+            usage = new { prompt_tokens = 1, completion_tokens = 2, total_tokens = 3 },
+        }) + "data: [DONE]\n\n";
+
+        using var server = new MockOpenAiServer();
+        var toolCallIssued = 0;
+        server.Responder = request =>
+        {
+            if (!request.Path.EndsWith("/v1/chat/completions", StringComparison.Ordinal))
+                return new MockOpenAiServer.MockHttpResponse("application/json", "{}");
+            var hasToolMessage = false;
+            var hasToolCatalog = false;
+            var containsOcrPrompt = request.Body.Contains("ocr-brokered-fixture", StringComparison.Ordinal);
+            try
+            {
+                using var body = JsonDocument.Parse(request.Body);
+                hasToolCatalog = body.RootElement.TryGetProperty("tools", out _);
+                if (body.RootElement.TryGetProperty("messages", out var messages))
+                    hasToolMessage = messages.EnumerateArray().Any(message => message.TryGetProperty("role", out var role) && role.GetString() == "tool");
+            }
+            catch (JsonException) { }
+            // Session-title generation repeats the user text but has no tool catalog. It must not
+            // consume the one scripted tool call before the real agent turn reaches the mock model.
+            var issueTool = containsOcrPrompt && hasToolCatalog && !hasToolMessage && Interlocked.CompareExchange(ref toolCallIssued, 1, 0) == 0;
+            return new MockOpenAiServer.MockHttpResponse("text/event-stream", issueTool ? toolCallSse : finalSse);
+        };
+
+        BrokeredOcrPipeServer? ocrServer = null;
+        using var harness = StartIsolatedShimHarness(
+            artifacts,
+            useProjectDirectory: true,
+            configureEnvironment: (environment, container) =>
+            {
+                var executor = OpenCodeBrokeredOcrExecutor.TryCreate(ocrRoot, workerHash)!;
+                ocrServer = BrokeredOcrPipeServer.Create(container, executor.ExecuteAsync);
+                environment["HUB_DOCUMENTS_OCR_ENABLED"] = "1";
+                environment["HUB_DOCUMENTS_OCR_BROKER_PIPE"] = ocrServer.PipeName;
+            },
+            excludeOcrPayload: true);
+        try
+        {
+            var inputDirectory = Path.Combine(harness.WorkingDirectory, "input");
+            Directory.CreateDirectory(inputDirectory);
+            File.Copy(scanFixture, Path.Combine(inputDirectory, "scan.pdf"));
+            var policy = new ExactUriEgressPolicy([
+                new OpenCodeEgressRule
+                {
+                    Scheme = "http", Host = "127.0.0.1", Port = server.Port,
+                    Methods = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "POST" },
+                    ExactPaths = new HashSet<string>(StringComparer.Ordinal) { "/v1/chat/completions" },
+                    ExactQuery = string.Empty,
+                    AllowedRequestHeaders = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "content-type", "accept", "user-agent" },
+                    NetworkScope = OpenCodeEgressNetworkScope.PrivateNetworkAllowed,
+                    MaxRequestBodyBytes = 1024 * 1024,
+                    MaxResponseBodyBytes = 1024 * 1024,
+                    TotalTimeout = TimeSpan.FromSeconds(30),
+                    InjectedHeaders = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase),
+                },
+            ]);
+            using var handler = new OpenCodeEgressHttpMessageHandler();
+            await using var broker = harness.CreateBroker(
+                policy,
+                handler,
+                CreateHubTestConfigJson(server.Port, includeDocsMcp: true),
+                ["HUB_DOCUMENTS_OCR_ENABLED", "HUB_DOCUMENTS_OCR_BROKER_PIPE"]);
+            await broker.StartAsync().WaitAsync(TimeSpan.FromSeconds(15));
+
+            await using var createStream = await broker.StartApiRequestAsync(new OpenCodeApiRequestMetadata(
+                "POST", "/api/session", [new KeyValuePair<string, string>("content-type", "application/json")], Encoding.UTF8.GetBytes("{}"))).AsTask().WaitAsync(TimeSpan.FromSeconds(10));
+            using var created = JsonDocument.Parse(await ReadResponseBody(createStream));
+            var sessionId = created.RootElement.GetProperty("data").GetProperty("id").GetString()!;
+
+            // The docs tool catalog is asynchronous. Prompting before it is connected produces a
+            // plausible but useless test: the model simply never sees docs_read_pages.
+            var catalogDeadline = DateTime.UtcNow.AddSeconds(30);
+            var docsConnected = false;
+            while (DateTime.UtcNow < catalogDeadline && !docsConnected)
+            {
+                await using var catalog = await broker.StartApiRequestAsync(new OpenCodeApiRequestMetadata(
+                    "GET", "/api/mcp", [])).AsTask().WaitAsync(TimeSpan.FromSeconds(10));
+                using var entries = JsonDocument.Parse(await ReadResponseBody(catalog));
+                docsConnected = entries.RootElement.GetProperty("data").EnumerateArray().Any(entry =>
+                    entry.GetProperty("name").GetString() == "docs"
+                    && entry.GetProperty("status").GetProperty("status").GetString() == "connected");
+                if (!docsConnected) await Task.Delay(200);
+            }
+            Assert.True(docsConnected, "The pinned docs MCP did not connect. stderr=" + harness.Pipes.GetErrorOutput());
+
+            await using var promptStream = await broker.StartApiRequestAsync(new OpenCodeApiRequestMetadata(
+                "POST", $"/api/session/{sessionId}/prompt", [new KeyValuePair<string, string>("content-type", "application/json")], Encoding.UTF8.GetBytes("{\"text\":\"ocr-brokered-fixture\"}"))).AsTask().WaitAsync(TimeSpan.FromSeconds(10));
+            _ = await ReadResponseBody(promptStream);
+
+            await using var waitStream = await broker.StartApiRequestAsync(new OpenCodeApiRequestMetadata(
+                "POST", $"/api/experimental/session/{sessionId}/wait", [])).AsTask().WaitAsync(TimeSpan.FromSeconds(45));
+            _ = await ReadResponseBody(waitStream);
+            Assert.Equal(204, (await waitStream.ResponseStart.WaitAsync(TimeSpan.FromSeconds(10))).Status);
+
+            var requests = server.ChatRequests.ToArray();
+            var sawOcrResult = requests.Any(body => body.Contains("ocr_applied", StringComparison.Ordinal) && body.Contains("docs_read_pages", StringComparison.Ordinal));
+            Assert.True(sawOcrResult, "The model did not receive brokered OCR output from docs_read_pages. requests=" + string.Join("\n---\n", requests) + " stderr=" + harness.Pipes.GetErrorOutput());
+            Assert.DoesNotContain("ocr_failed", string.Join('\n', requests), StringComparison.Ordinal);
+            Assert.NotNull(ocrServer);
+            await broker.ShutdownAsync().WaitAsync(TimeSpan.FromSeconds(10));
+        }
+        finally
+        {
+            if (ocrServer is not null) await ocrServer.DisposeAsync();
+        }
+    }
+
+    [Fact]
     public Task RealOpenCodeExecutesStockWebsearchThroughHubProxyInsideStandardAppContainer() =>
         ExerciseStockWebToolAsync("websearch", "once");
 
@@ -670,7 +814,7 @@ public sealed partial class OpenCodePipeBrokerProcessTests
                 BlockedHostSuffixes: []));
         using var harness = StartIsolatedShimHarness(
             OpenCodeShimTestArtifacts.Resolve(),
-            configureEnvironment: environment => environment["HUB_EXA_MCP_ENDPOINT"] = runtime.WebSearchEndpoint);
+            configureEnvironment: (environment, _) => environment["HUB_EXA_MCP_ENDPOINT"] = runtime.WebSearchEndpoint);
 
         try
         {
@@ -837,8 +981,9 @@ public sealed partial class OpenCodePipeBrokerProcessTests
     private static IsolatedShimHarness StartIsolatedShimHarness(
         OpenCodeShimArtifactSet artifacts,
         bool useProjectDirectory = false,
-        Action<Dictionary<string, string?>>? configureEnvironment = null,
-        string? persistentTestRoot = null)
+        Action<Dictionary<string, string?>, AppContainerSession>? configureEnvironment = null,
+        string? persistentTestRoot = null,
+        bool excludeOcrPayload = false)
     {
         var fixture = new ShimFixture();
         AppContainerSession? container = null;
@@ -846,7 +991,9 @@ public sealed partial class OpenCodePipeBrokerProcessTests
         try
         {
             container = AppContainerSession.Create();
-            var runtime = container.SealRuntimeCopyReadExecute(artifacts.RuntimeRoot);
+            var runtime = container.SealRuntimeCopyReadExecute(
+                artifacts.RuntimeRoot,
+                excludeOcrPayload ? new HashSet<string>(StringComparer.Ordinal) { "ocr" } : null);
             var executable = runtime.GetExecutable("bun.exe");
             var environment = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
             foreach (var variable in container.CreateBaseEnvironment())
@@ -860,7 +1007,7 @@ public sealed partial class OpenCodePipeBrokerProcessTests
             environment["XDG_CONFIG_HOME"] = Path.Combine(container.WorkspacePath, ".config");
             environment["XDG_DATA_HOME"] = Path.Combine(container.WorkspacePath, ".local", "share");
             environment["XDG_STATE_HOME"] = Path.Combine(container.WorkspacePath, ".local", "state");
-            configureEnvironment?.Invoke(environment);
+            configureEnvironment?.Invoke(environment, container);
 
             var workingDirectory = container.WorkspacePath;
             if (persistentTestRoot is not null)
@@ -1142,6 +1289,7 @@ public sealed partial class OpenCodePipeBrokerProcessTests
         public AgentIsolationLimits Limits { get; }
         public IsolatedProcessPipeSet Pipes => _pipes;
         public IsolatedProcess Process => _process;
+        public AppContainerSession Container => _container;
 
         public OpenCodePipeBroker CreateBroker(
             IOpenCodeEgressPolicy egressPolicy,

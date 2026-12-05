@@ -17,6 +17,7 @@ public sealed record DocumentOcrOptions
     public string WordlistsDir { get; init; } = "";
     public string ManifestPath { get; init; } = "";
     public string WorkerSha256 { get; init; } = "";
+    public string BrokerPipeName { get; init; } = "";
 
     // hard ceiling — caller configuration can only tighten, never loosen. a scanned page costs
     // ~20-30 s of CPU OCR on office hardware; the batch budget must stay bounded even when the
@@ -48,6 +49,7 @@ public sealed record DocumentOcrOptions
             WordlistsDir = Environment.GetEnvironmentVariable("HUB_DOCUMENTS_OCR_WORDLISTS") ?? "",
             ManifestPath = Environment.GetEnvironmentVariable("HUB_DOCUMENTS_OCR_MANIFEST") ?? "",
             WorkerSha256 = Environment.GetEnvironmentVariable("HUB_DOCUMENTS_OCR_WORKER_SHA256") ?? "",
+            BrokerPipeName = Environment.GetEnvironmentVariable("HUB_DOCUMENTS_OCR_BROKER_PIPE") ?? "",
             TimeoutMs = timeout,
         };
     }
@@ -63,6 +65,13 @@ public sealed record DocumentOcrOptions
         {
             reason = "disabled";
             return false;
+        }
+        // Broker-mediated mode needs only the session-scoped pipe name. Worker and model paths
+        // intentionally remain broker-owned and are not launch prerequisites inside the container.
+        if (BrokerPipeName.Length > 0)
+        {
+            reason = "";
+            return true;
         }
         if (WorkerPath.Length == 0 || !Path.IsPathFullyQualified(WorkerPath) || !File.Exists(WorkerPath))
         {

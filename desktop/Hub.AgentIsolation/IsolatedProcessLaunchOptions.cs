@@ -20,25 +20,6 @@ public sealed record IsolatedProcessLaunchOptions
     public AppContainerIsolationMode AppContainerMode { get; init; } = AppContainerIsolationMode.LessPrivilege;
 }
 
-/// <summary>
-/// Launch inside the AppContainer that the current process already runs in. This is not a
-/// general-purpose process launcher: the caller must execute inside the intended container,
-/// the executable must already be trusted by the host layout, and WritableRoot is the only
-/// tree in which the working directory is accepted. The child token is verified to carry the
-/// same package SID before its primary thread is resumed.
-/// </summary>
-public sealed record SameAppContainerProcessLaunchOptions
-{
-    public required string ExecutablePath { get; init; }
-    public IReadOnlyList<string> Arguments { get; init; } = [];
-    public required string WorkingDirectory { get; init; }
-    public required string WritableRoot { get; init; }
-    public IReadOnlyDictionary<string, string?> EnvironmentVariables { get; init; } =
-        new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
-    public required AgentIsolationLimits Limits { get; init; }
-    public IsolatedProcessPipeSet? StandardPipes { get; init; }
-}
-
 public enum AppContainerIsolationMode
 {
     LessPrivilege,

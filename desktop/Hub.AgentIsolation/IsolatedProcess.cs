@@ -16,11 +16,11 @@ public sealed class IsolatedProcess : IDisposable
 
     private readonly WindowsJobObject _job;
     private readonly SafeKernelHandle _processHandle;
-    private readonly AppContainerSession.LifetimeLease? _sessionLease;
+    private readonly AppContainerSession.LifetimeLease _sessionLease;
     private readonly Process _process;
     private int _disposed;
 
-    private IsolatedProcess(WindowsJobObject job, SafeKernelHandle processHandle, AppContainerSession.LifetimeLease? sessionLease, int processId)
+    private IsolatedProcess(WindowsJobObject job, SafeKernelHandle processHandle, AppContainerSession.LifetimeLease sessionLease, int processId)
     {
         _job = job;
         _processHandle = processHandle;
@@ -35,52 +35,12 @@ public sealed class IsolatedProcess : IDisposable
     {
         ArgumentNullException.ThrowIfNull(options);
         if (!OperatingSystem.IsWindows())
-            throw new PlatformNotSupportedException("Windows Job Object isolation is supported only on Windows.");
-        ValidateOptions(options);
-        var useLpacPolicy = options.AppContainerMode switch
         {
-            AppContainerIsolationMode.LessPrivilege => true,
-            AppContainerIsolationMode.Standard => false,
-            _ => throw new ArgumentException("Unhandled AppContainer isolation mode.", nameof(options)),
-        };
-        var lease = options.AppContainer.AcquireLifetimeLease();
-        return StartCore(options.Executable.FullPath!, options.Arguments, options.WorkingDirectory,
-            options.EnvironmentVariables, options.Limits, options.StandardPipes, options.AppContainer,
-            options.AppContainer.PackageSid, useLpacPolicy, lease);
-    }
-
-    /// <summary>
-    /// Starts a pinned child inside the AppContainer of the current process. The child inherits
-    /// the ambient container; before resume its token is verified to be a low-integrity
-    /// AppContainer token with exactly the same package SID. There is no uncontained fallback.
-    /// </summary>
-    public static IsolatedProcess StartSameAppContainer(SameAppContainerProcessLaunchOptions options)
-    {
-        ArgumentNullException.ThrowIfNull(options);
-        if (!OperatingSystem.IsWindows())
             throw new PlatformNotSupportedException("Windows Job Object isolation is supported only on Windows.");
-        ValidateSameAppContainerOptions(options);
-        if (!CurrentAppContainer.TryGetPackageSid(out var packageSid) || string.IsNullOrEmpty(packageSid))
-            throw new InvalidOperationException("Same-AppContainer launch requires the current process to run inside an AppContainer.");
-        return StartCore(options.ExecutablePath, options.Arguments, options.WorkingDirectory,
-            options.EnvironmentVariables, options.Limits, options.StandardPipes, null,
-            packageSid, useLpacPolicy: false, sessionLease: null);
-    }
+        }
 
-
-
-    private static IsolatedProcess StartCore(
-        string executablePath,
-        IReadOnlyList<string> arguments,
-        string? workingDirectory,
-        IReadOnlyDictionary<string, string?> environmentVariables,
-        AgentIsolationLimits limits,
-        IsolatedProcessPipeSet? standardPipes,
-        AppContainerSession? appContainer,
-        string expectedPackageSid,
-        bool useLpacPolicy,
-        AppContainerSession.LifetimeLease? sessionLease)
-    {
+        ValidateOptions(options);
+        var sessionLease = options.AppContainer.AcquireLifetimeLease();
         var leaseTransferred = false;
         WindowsJobObject? job = null;
         var environmentBlock = IntPtr.Zero;
@@ -94,11 +54,16 @@ public sealed class IsolatedProcess : IDisposable
         IsolatedProcessPipeSet.PipeInheritanceHandles? pipeHandles = null;
         try
         {
-            var usePipes = standardPipes is not null;
-            var useJobAttribute = appContainer is not null;
-            job = useJobAttribute ? WindowsJobObject.Create(limits) : null;
-            environmentBlock = BuildEnvironmentBlock(environmentVariables);
-            var attributeCount = (useJobAttribute ? 1u : 0u) + (appContainer is not null ? 1u : 0u) + (usePipes ? 1u : 0u) + (useLpacPolicy ? 1u : 0u);
+            job = WindowsJobObject.Create(options.Limits);
+            environmentBlock = BuildEnvironmentBlock(options.EnvironmentVariables);
+            var usePipes = options.StandardPipes is not null;
+            var useLpacPolicy = options.AppContainerMode switch
+            {
+                AppContainerIsolationMode.LessPrivilege => true,
+                AppContainerIsolationMode.Standard => false,
+                _ => throw new ArgumentException("Unhandled AppContainer isolation mode.", nameof(options)),
+            };
+            var attributeCount = 2u + (usePipes ? 1u : 0u) + (useLpacPolicy ? 1u : 0u);
             nuint attributeListSize = 0;
             NativeMethods.InitializeProcThreadAttributeList(IntPtr.Zero, attributeCount, 0, ref attributeListSize);
             if (attributeListSize == 0)
@@ -112,51 +77,44 @@ public sealed class IsolatedProcess : IDisposable
                 throw new Win32Exception(Marshal.GetLastWin32Error(), "InitializeProcThreadAttributeList failed.");
             }
 
-            if (useJobAttribute)
+            jobListMemory = Marshal.AllocHGlobal(IntPtr.Size);
+            Marshal.WriteIntPtr(jobListMemory, job.Handle.DangerousGetHandle());
+            if (!NativeMethods.UpdateProcThreadAttribute(
+                    attributeList,
+                    0,
+                    NativeMethods.ProcThreadAttributeJobList,
+                    jobListMemory,
+                    (nuint)IntPtr.Size,
+                    IntPtr.Zero,
+                    IntPtr.Zero))
             {
-                jobListMemory = Marshal.AllocHGlobal(IntPtr.Size);
-                Marshal.WriteIntPtr(jobListMemory, job!.Handle.DangerousGetHandle());
-                if (!NativeMethods.UpdateProcThreadAttribute(
-                        attributeList,
-                        0,
-                        NativeMethods.ProcThreadAttributeJobList,
-                        jobListMemory,
-                        (nuint)IntPtr.Size,
-                        IntPtr.Zero,
-                        IntPtr.Zero))
-                {
-                    throw new Win32Exception(Marshal.GetLastWin32Error(), "UpdateProcThreadAttribute failed for the job list.");
-                }
+                throw new Win32Exception(Marshal.GetLastWin32Error(), "UpdateProcThreadAttribute failed for the job list.");
             }
 
-            if (appContainer is not null)
+            securityCapabilitiesMemory = Marshal.AllocHGlobal(Marshal.SizeOf<SecurityCapabilities>());
+            var securityCapabilities = new SecurityCapabilities
             {
-                securityCapabilitiesMemory = Marshal.AllocHGlobal(Marshal.SizeOf<SecurityCapabilities>());
-                var securityCapabilities = new SecurityCapabilities
-                {
-                    AppContainerSid = appContainer!.PackageSidPointer,
-                    Capabilities = appContainer!.CapabilitiesPointer,
-                    CapabilityCount = appContainer!.CapabilityCount,
-                    Reserved = 0,
-                };
-                Marshal.StructureToPtr(securityCapabilities, securityCapabilitiesMemory, fDeleteOld: false);
-                if (!NativeMethods.UpdateProcThreadAttribute(
-                        attributeList,
-                        0,
-                        NativeMethods.ProcThreadAttributeSecurityCapabilities,
-                        securityCapabilitiesMemory,
-                        (nuint)Marshal.SizeOf<SecurityCapabilities>(),
-                        IntPtr.Zero,
-                        IntPtr.Zero))
-                {
-                    throw new Win32Exception(Marshal.GetLastWin32Error(), "UpdateProcThreadAttribute failed for AppContainer security capabilities.");
-                }
-
+                AppContainerSid = options.AppContainer.PackageSidPointer,
+                Capabilities = options.AppContainer.CapabilitiesPointer,
+                CapabilityCount = options.AppContainer.CapabilityCount,
+                Reserved = 0,
+            };
+            Marshal.StructureToPtr(securityCapabilities, securityCapabilitiesMemory, fDeleteOld: false);
+            if (!NativeMethods.UpdateProcThreadAttribute(
+                    attributeList,
+                    0,
+                    NativeMethods.ProcThreadAttributeSecurityCapabilities,
+                    securityCapabilitiesMemory,
+                    (nuint)Marshal.SizeOf<SecurityCapabilities>(),
+                    IntPtr.Zero,
+                    IntPtr.Zero))
+            {
+                throw new Win32Exception(Marshal.GetLastWin32Error(), "UpdateProcThreadAttribute failed for AppContainer security capabilities.");
             }
 
             if (usePipes)
             {
-                pipeHandles = standardPipes!.BeginOneShotInheritance();
+                pipeHandles = options.StandardPipes!.BeginOneShotInheritance();
                 handleListMemory = Marshal.AllocHGlobal(IntPtr.Size * 3);
                 Marshal.WriteIntPtr(handleListMemory, pipeHandles.Value.Input);
                 Marshal.WriteIntPtr(IntPtr.Add(handleListMemory, IntPtr.Size), pipeHandles.Value.Output);
@@ -195,7 +153,7 @@ public sealed class IsolatedProcess : IDisposable
             {
                 StartupInfo = new StartupInfo
                 {
-                    cb = attributeCount == 0 ? Marshal.SizeOf<StartupInfo>() : Marshal.SizeOf<StartupInfoEx>(),
+                    cb = Marshal.SizeOf<StartupInfoEx>(),
                     dwFlags = usePipes ? NativeMethods.StartfUseStdHandles : 0,
                     hStdInput = pipeHandles.HasValue ? pipeHandles.Value.Input : IntPtr.Zero,
                     hStdOutput = pipeHandles.HasValue ? pipeHandles.Value.Output : IntPtr.Zero,
@@ -203,63 +161,30 @@ public sealed class IsolatedProcess : IDisposable
                 },
                 lpAttributeList = attributeList,
             };
-            var commandLine = new StringBuilder(BuildCommandLine(executablePath, arguments));
-            var creationFlags = NativeMethods.CreateSuspended | NativeMethods.CreateUnicodeEnvironment | NativeMethods.CreateNoWindow | (attributeCount == 0 ? 0u : NativeMethods.ExtendedStartupInfoPresent);
-            if (limits.BelowNormalPriority)
+            var commandLine = new StringBuilder(BuildCommandLine(options.Executable.FullPath!, options.Arguments));
+            var creationFlags = NativeMethods.CreateSuspended | NativeMethods.CreateUnicodeEnvironment | NativeMethods.CreateNoWindow | NativeMethods.ExtendedStartupInfoPresent;
+            if (options.Limits.BelowNormalPriority)
             {
                 creationFlags |= NativeMethods.CreateBelowNormalPriorityClass;
             }
-            var processSecurityAttributes = new NativeMethods.SecurityAttributes { Length = (uint)Marshal.SizeOf<NativeMethods.SecurityAttributes>() };
-            var threadSecurityAttributes = new NativeMethods.SecurityAttributes { Length = (uint)Marshal.SizeOf<NativeMethods.SecurityAttributes>() };
-            ProcessInformation processInformation;
-            bool created;
-            if (attributeCount == 0)
-            {
-                var plainStartupInfo = startupInfo.StartupInfo;
-                created = NativeMethods.CreateProcessPlainW(
+            if (!NativeMethods.CreateProcessW(
                     null,
                     commandLine,
-                    ref processSecurityAttributes,
-                    ref threadSecurityAttributes,
+                    IntPtr.Zero,
+                    IntPtr.Zero,
                     bInheritHandles: usePipes,
                     creationFlags,
                     environmentBlock,
-                    workingDirectory,
-                    ref plainStartupInfo,
-                    out processInformation);
-            }
-            else
-            {
-                created = NativeMethods.CreateProcessW(
-                    null,
-                    commandLine,
-                    ref processSecurityAttributes,
-                    ref threadSecurityAttributes,
-                    bInheritHandles: usePipes,
-                    creationFlags,
-                    environmentBlock,
-                    workingDirectory,
+                    options.WorkingDirectory,
                     ref startupInfo,
-                    out processInformation);
-            }
-
-            if (!created)
+                    out var processInformation))
             {
                 throw new Win32Exception(Marshal.GetLastWin32Error(), "CreateProcess failed.");
             }
 
             processHandle = new SafeKernelHandle(processInformation.hProcess);
             threadHandle = new SafeKernelHandle(processInformation.hThread);
-            if (!useJobAttribute)
-            {
-                // The suspended child already inherited the ambient parent job. Assigning it to
-                // the empty child job here forms a valid nested hierarchy; a creation-time job
-                // list cannot express that hierarchy without the parent job handle.
-                job ??= WindowsJobObject.Create(limits);
-                job.Assign(processHandle);
-            }
-
-            if (!NativeMethods.IsProcessInJob(processHandle, job!.Handle, out var isInJob))
+            if (!NativeMethods.IsProcessInJob(processHandle, job.Handle, out var isInJob))
             {
                 throw new Win32Exception(Marshal.GetLastWin32Error(), "IsProcessInJob failed.");
             }
@@ -269,7 +194,7 @@ public sealed class IsolatedProcess : IDisposable
                 throw new InvalidOperationException("The new process was not associated with its isolation job before startup.");
             }
 
-            AppContainerTokenVerifier.VerifyBeforeResume(processHandle, expectedPackageSid);
+            AppContainerTokenVerifier.VerifyBeforeResume(processHandle, options.AppContainer);
             if (NativeMethods.ResumeThread(threadHandle) < 0)
             {
                 throw new Win32Exception(Marshal.GetLastWin32Error(), "ResumeThread failed.");
@@ -295,12 +220,12 @@ public sealed class IsolatedProcess : IDisposable
         {
             if (pipeHandles.HasValue)
             {
-                standardPipes!.MarkClientHandlesInherited();
+                options.StandardPipes!.MarkClientHandlesInherited();
             }
 
             if (!leaseTransferred)
             {
-                sessionLease?.Dispose();
+                sessionLease.Dispose();
             }
 
             threadHandle?.Dispose();
@@ -457,7 +382,7 @@ public sealed class IsolatedProcess : IDisposable
             _job.Dispose();
             _processHandle.Dispose();
             _process.Dispose();
-            _sessionLease?.Dispose();
+            _sessionLease.Dispose();
         }
 
         if (terminationFailure is not null)
@@ -505,69 +430,6 @@ public sealed class IsolatedProcess : IDisposable
     private void ThrowIfDisposed()
     {
         ObjectDisposedException.ThrowIf(_disposed != 0, this);
-    }
-
-    private static void ValidateSameAppContainerOptions(SameAppContainerProcessLaunchOptions options)
-    {
-        if (!Path.IsPathFullyQualified(options.ExecutablePath) || !File.Exists(options.ExecutablePath))
-        {
-            throw new ArgumentException("A fully qualified existing executable path is required.", nameof(options));
-        }
-
-        ValidateNoReparsePointChain(options.ExecutablePath);
-        if (!Path.IsPathFullyQualified(options.WritableRoot) || !Directory.Exists(options.WritableRoot))
-        {
-            throw new ArgumentException("The writable root must be a fully qualified existing directory.", nameof(options));
-        }
-
-        ValidateNoReparsePointChain(options.WritableRoot);
-        if (!Path.IsPathFullyQualified(options.WorkingDirectory) || !Directory.Exists(options.WorkingDirectory))
-        {
-            throw new ArgumentException("The working directory must be a fully qualified existing directory.", nameof(options));
-        }
-
-        ValidateNoReparsePointChain(options.WorkingDirectory);
-        if (!IsWithinDirectory(options.WorkingDirectory, options.WritableRoot))
-        {
-            throw new ArgumentException("The working directory must stay inside the declared writable root.", nameof(options));
-        }
-
-        foreach (var argument in options.Arguments)
-        {
-            if (argument.IndexOf('\0') >= 0)
-            {
-                throw new ArgumentException("Process arguments must not contain NUL characters.", nameof(options));
-            }
-        }
-    }
-
-    private static void ValidateNoReparsePointChain(string path)
-    {
-        var fullPath = Path.GetFullPath(path);
-        var root = Path.GetPathRoot(fullPath);
-        if (string.IsNullOrEmpty(root))
-        {
-            throw new ArgumentException("A rooted local path is required.", nameof(path));
-        }
-
-        var current = root;
-        var remainder = fullPath[root.Length..];
-        foreach (var segment in remainder.Split(Path.DirectorySeparatorChar, StringSplitOptions.RemoveEmptyEntries))
-        {
-            current = Path.Combine(current, segment);
-            if (!File.Exists(current) && !Directory.Exists(current))
-            {
-                // An AppContainer child commonly cannot even enumerate the profile's parent
-                // directories. ACLs outside the profile remain authoritative; validate every
-                // component that is visible and require the leaf itself below/in callers.
-                continue;
-            }
-
-            if ((File.GetAttributes(current) & FileAttributes.ReparsePoint) != 0)
-            {
-                throw new ArgumentException("Executable and workspace paths must not cross symlink, junction, or other reparse-point entries: " + current, nameof(path));
-            }
-        }
     }
 
     private static void ValidateOptions(IsolatedProcessLaunchOptions options)
