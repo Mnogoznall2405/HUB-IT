@@ -86,6 +86,14 @@ Resolution в `65db75b7c`:
 
 Независимый consolidated review: `documentation/technical/OPENCODE_NATIVE_VISION_PR129_REVIEW.md`.
 
+## Integration coordination
+
+Проверка git graph после final hardening:
+
+- `origin/feat/oc-opencode-desktop-integration` (`870d845a9`) полностью содержится в `feat/opencode-native-vision`; у base integration branch нет unmerged commits относительно PR #129.
+- PR #125/#126/#127 являются divergent integration-stack heads и затрагивают overlapping high-risk files, особенно `assistant_gateway/router.py`, `profile.py`, `opencodeFrameBridge.js`, broker/policy и opencode-gui patches. Их нельзя считать семантически согласованными только по успешному textual merge.
+- Поэтому безопасный порядок: сначала интегратор должен выбрать canonical stacking/merge order для #125/#126/#127, затем пересмотреть/перебазировать vision diff на итоговое состояние и повторить targeted backend/frontend/Desktop regressions. Это integration coordination constraint, а не недоказанность самой vision functionality.
+
 ## Git/PR state
 
-PR #129 остаётся draft. Merge и production deploy не выполнялись. Последний pushed code commit на момент обновления документа: `06fd993d9 fix(assistant): bound multimodal request lifecycles`.
+PR #129 остаётся draft. Merge и production deploy не выполнялись. Последний pushed code commit на момент обновления документа: `06fd993d9 fix(assistant): bound multimodal request lifecycles`; финальный documentation commit: `ae1832d87`.
