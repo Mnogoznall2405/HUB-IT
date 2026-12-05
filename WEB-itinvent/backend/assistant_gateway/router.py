@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import logging
 import time
+import uuid
 from typing import Any
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request, status
@@ -49,6 +50,9 @@ router = APIRouter()
 _assistant_permission = require_permission(PERM_CHAT_AI_SANDBOX)
 ASSISTANT_GRANTS_PER_MINUTE = 30
 ASSISTANT_LLM_COMPLETIONS_PER_MINUTE = 30
+ASSISTANT_LLM_CONCURRENT_UPSTREAM_PER_USER = 2
+ASSISTANT_LLM_UPSTREAM_SLOT_TTL_SEC = 960
+ASSISTANT_LLM_UPSTREAM_SLOT_NAMESPACE = "assistant-llm-upstream-slot"
 
 _MAX_REASONING_MODELS = frozenset({
     "deepseek-v4.1-flash",
@@ -65,6 +69,34 @@ class AssistantGrantRequest(BaseModel):
     @classmethod
     def _validate_binding_id(cls, value: str | None) -> str | None:
         return validate_binding_id(value)
+
+
+def _acquire_llm_upstream_slot(user_id: int) -> tuple[str, str] | None:
+    owner = uuid.uuid4().hex
+    for index in range(max(1, int(ASSISTANT_LLM_CONCURRENT_UPSTREAM_PER_USER))):
+        key = f"{int(user_id)}:{index}"
+        if auth_runtime_store_service.acquire_text_if_vacant(
+            ASSISTANT_LLM_UPSTREAM_SLOT_NAMESPACE,
+            key,
+            owner,
+            ttl_seconds=ASSISTANT_LLM_UPSTREAM_SLOT_TTL_SEC,
+        ):
+            return key, owner
+    return None
+
+
+def _release_llm_upstream_slot(slot: tuple[str, str] | None) -> None:
+    if slot is None:
+        return
+    key, owner = slot
+    try:
+        auth_runtime_store_service.compare_and_delete_text(
+            ASSISTANT_LLM_UPSTREAM_SLOT_NAMESPACE,
+            key,
+            owner,
+        )
+    except Exception:
+        logger.warning("assistant_llm_slot_release_failed", exc_info=True)
 
 
 def _unauthorized() -> HTTPException:
@@ -295,22 +327,32 @@ async def assistant_chat_completions(
     purpose = ASSISTANT_ALIAS_PURPOSES[alias]
     reasoning_effort = "max" if resolved_model in _MAX_REASONING_MODELS else None
     started_at = time.monotonic()
+    slot = await run_in_threadpool(_acquire_llm_upstream_slot, int(grant.user_id))
+    if slot is None:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many concurrent assistant model requests",
+            headers={"Retry-After": "5"},
+        )
     if not bool(normalized.get("stream", True)):
         try:
-            completion = await run_in_threadpool(
-                lambda: openrouter_client.complete_chat_completion(
-                    messages=normalized["messages"],
-                    model=normalized["model"],
-                    purpose=purpose,
-                    temperature=normalized["temperature"],
-                    max_tokens=normalized["max_tokens"],
-                    tools=normalized.get("tools"),
-                    tool_choice=normalized.get("tool_choice"),
-                    timeout=900.0,
-                    session_id=grant.jti,
-                    reasoning_effort=reasoning_effort,
+            try:
+                completion = await run_in_threadpool(
+                    lambda: openrouter_client.complete_chat_completion(
+                        messages=normalized["messages"],
+                        model=normalized["model"],
+                        purpose=purpose,
+                        temperature=normalized["temperature"],
+                        max_tokens=normalized["max_tokens"],
+                        tools=normalized.get("tools"),
+                        tool_choice=normalized.get("tool_choice"),
+                        timeout=900.0,
+                        session_id=grant.jti,
+                        reasoning_effort=reasoning_effort,
+                    )
                 )
-            )
+            finally:
+                _release_llm_upstream_slot(slot)
             response_payload = _completion_payload(completion)
         except OpenRouterClientError as exc:
             _audit_llm_call(
@@ -366,6 +408,7 @@ async def assistant_chat_completions(
     try:
         events = await run_in_threadpool(_open_stream)
     except OpenRouterClientError as exc:
+        _release_llm_upstream_slot(slot)
         _audit_llm_call(
             grant=grant,
             alias=alias,
@@ -388,6 +431,7 @@ async def assistant_chat_completions(
             yield b'data: [DONE]\n\n'
         finally:
             events.close()
+            _release_llm_upstream_slot(slot)
             _audit_llm_call(
                 grant=grant,
                 alias=alias,

@@ -642,6 +642,40 @@ def test_llm_completions_are_rate_limited_per_user_before_provider_call(assistan
     assert len(provider_calls) == 2
 
 
+def test_llm_concurrent_upstream_slots_are_bounded_before_provider_call(assistant_runtime, monkeypatch) -> None:
+    user_id = int(assistant_runtime.raw_user["id"])
+    monkeypatch.setattr(assistant_gateway, "ASSISTANT_LLM_CONCURRENT_UPSTREAM_PER_USER", 2)
+    for index in range(2):
+        key = f"{user_id}:{index}"
+        auth_runtime_store_service.set_text(
+            assistant_gateway.ASSISTANT_LLM_UPSTREAM_SLOT_NAMESPACE,
+            key,
+            f"other-owner-{index}",
+            ttl_seconds=60,
+        )
+    provider_calls = []
+    monkeypatch.setenv("HUB_ASSISTANT_MODEL_FAST", "provider/real-fast")
+    monkeypatch.setattr(
+        assistant_gateway.openrouter_client,
+        "complete_chat_completion",
+        lambda **kwargs: provider_calls.append(kwargs) or {},
+    )
+    try:
+        response = assistant_runtime.client.post(
+            "/api/v1/assistant/llm/v1/chat/completions",
+            json=_chat_payload(model="fast", stream=False),
+            headers=_grant_headers(assistant_runtime),
+        )
+        assert response.status_code == 429
+        assert provider_calls == []
+    finally:
+        for index in range(2):
+            auth_runtime_store_service.delete(
+                assistant_gateway.ASSISTANT_LLM_UPSTREAM_SLOT_NAMESPACE,
+                f"{user_id}:{index}",
+            )
+
+
 def test_profile_exposes_only_bare_aliases_and_no_urls_or_real_model_ids(assistant_runtime, monkeypatch) -> None:
     monkeypatch.setenv("HUB_ASSISTANT_MODEL_AUTO", "provider/real-auto")
     monkeypatch.setenv("HUB_ASSISTANT_MODEL_FAST", "provider/real-fast")
