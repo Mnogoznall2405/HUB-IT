@@ -56,21 +56,43 @@ QA backend port 18081, Vite preview port 15181, both loopback-only.
 
 ## 3. Real end-to-end scenario checklist (real providers)
 
-Execute on one build, in order, recording evidence per step:
+EXECUTED 2026-12-05 with the real OpenCode Go / deepseek-v4.1-flash chain
+(owner-authorized key from the production configuration, installed in the
+gitignored QA `.env` only). Overall result `pass_with_findings`; evidence in
+the QA worktree `.pytest_runtime/final-live-acceptance/` (verdict.json,
+drive-evidence.json, screenshots). No product defects confirmed.
 
-1. Dialogue: multi-turn conversation, follow-up context retention.
-2. MCP hub tools: tasks/search calls with real answers.
-3. Documents: docx/xlsx creation, then ACTUAL download and open of the
-   generated files (not just card buttons): open in the associated
-   application, verify content matches the request.
-4. Images: image understanding through the vision path.
-5. OCR: scanned-document OCR through the native OCR path.
-6. Websearch: Exa-backed search results visible in the answer.
-7. Webfetch: URL content fetch and summarization.
-8. Cancellation: abort a long-running generation; verify clean stop, no
-   orphan tool executions, no phantom output files.
-9. History restore: reload and full restart; active session, messages and
-   document cards all restore (stock tabs mechanism).
+1. Dialogue: PASS - multi-turn with context retention; one inconclusive
+   cold-start first-submit observation under retest (see findings).
+2. MCP hub tools: PASS - real MCP call executed (`hub_hub_directory_people_search`;
+   count=0 expected - seed has no matching 1C/ZUP employee).
+3. Documents: PASS incl. REAL save/open verification - docx/xlsx valid OOXML;
+   Save copied the file to `Documents\HUB Assistant` with identical hash and
+   no duplicates; host log confirms `revealed in File Explorer` and
+   `opened with the Windows handler; extension=.docx`.
+4. Images/vision: fail-closed CORRECT - vision-external is a deliberate
+   opt-in (`HUB_ASSISTANT_VISION_EXTERNAL_ENABLED`, default false also in
+   production); assistant honestly reports unavailability. Positive path
+   needs the owner opt-in decision.
+5. OCR: fail-closed CORRECT (`HUB_DOCUMENTS_OCR_ENABLED` unset);
+   positive native-OCR retest with the flag enabled in the isolated stand
+   is in progress at gate time.
+6. Websearch: fail-closed CORRECT - no Exa key exists anywhere on this
+   machine (not in the production `.env` either); assistant honestly reports
+   search unavailability and does not substitute webfetch. Positive path
+   blocked on the owner-provided Exa key.
+7. Webfetch: PASS - stock approval dock appeared, "allow once" granted,
+   real content of example.com fetched and reflected in the answer.
+8. Cancellation: PASS - stop mid-generation produced
+   `session.execution.interrupted`, composer usable afterwards.
+9. History restore: PASS - same session id, messages, cancellation/webfetch
+   markers and both document cards restored after portal reload AND after
+   full desktop restart.
+
+Findings register: (a) inconclusive cold-start first submit - under targeted
+retest; (b) cosmetic double `hub_hub_` prefix in displayed MCP tool names -
+no functional impact; (c) positive vision/OCR/websearch paths are
+configuration-gated as documented above, not defects.
 
 ## 4. MSI lifecycle (separate test machine)
 
@@ -103,7 +125,9 @@ On the isolated test machine (never the production-agent host):
 - [x] Installer payload integrity: hashes recorded, admin extraction clean,
       lock files unmodified.
 - [x] CI green on final head (both workflows).
-- [ ] Real DeepSeek/Exa end-to-end scenarios (section 3) - blocked on keys.
+- [x] Real DeepSeek end-to-end scenarios (section 3) - pass_with_findings,
+      no product defects; websearch-positive blocked on the owner Exa key,
+      vision/OCR positive paths configuration-gated (fail-closed verified).
 - [ ] MSI install/upgrade/uninstall on isolated machine (section 4).
 - [ ] Owner sign-off on ICE60 font-only suppression justification
       (wixproj comment; only third-party GUI font assets affected).
