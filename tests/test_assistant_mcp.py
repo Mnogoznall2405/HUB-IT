@@ -44,7 +44,7 @@ os.environ.setdefault("ENVIRONMENT", "development")
 
 import backend.api.deps as deps  # noqa: E402
 import backend.assistant_gateway.mcp as assistant_mcp  # noqa: E402
-from backend.assistant_gateway.grants import issue_assistant_grant  # noqa: E402
+from backend.assistant_gateway.grants import issue_assistant_grant, verify_assistant_grant  # noqa: E402
 from backend.assistant_gateway.mcp import MCP_EXPOSED_TOOL_IDS, mcp_tool_name  # noqa: E402
 from backend.ai_chat.tools.base import AiToolResult  # noqa: E402
 from backend.ai_chat.tools.registry import ai_tool_registry  # noqa: E402
@@ -1036,17 +1036,22 @@ def test_real_grant_revocation_cancels_in_flight_mcp_call(mcp_runtime, monkeypat
     from backend.ai_chat.tools.context import AiToolCancelledError
 
     grant = _grant(mcp_runtime)
-    revoked_jtis = set()
+    # The shared fixture stubs revocation away for ordinary grant tests. This
+    # boundary test deliberately restores the real implementation so /revoke
+    # must affect both in-flight work and later authentication.
     monkeypatch.setattr(
         auth_runtime_store_service,
         "is_jti_revoked",
-        lambda jti: str(jti) in revoked_jtis,
+        lambda jti: type(auth_runtime_store_service).is_jti_revoked(auth_runtime_store_service, jti),
     )
-    monkeypatch.setattr(
-        auth_runtime_store_service,
-        "revoke_jti",
-        lambda jti, ttl_seconds=None: revoked_jtis.add(str(jti)),
-    )
+    revoked_jtis = set()
+    original_revoke_jti = auth_runtime_store_service.revoke_jti
+
+    def recording_revoke_jti(jti, ttl_seconds=None):
+        revoked_jtis.add(str(jti))
+        return original_revoke_jti(jti, ttl_seconds or 3600)
+
+    monkeypatch.setattr(auth_runtime_store_service, "revoke_jti", recording_revoke_jti)
 
     tool = ai_tool_registry.get("office.tasks.search")
     assert tool is not None
@@ -1085,6 +1090,9 @@ def test_real_grant_revocation_cancels_in_flight_mcp_call(mcp_runtime, monkeypat
     )
     assert revoke.status_code == 200
     assert revoke.json() == {"revoked": True}
+    revoked_jti = verify_assistant_grant(grant).jti
+    assert auth_runtime_store_service.get_text("revoked_jti", revoked_jti) == "1"
+    assert auth_runtime_store_service.is_jti_revoked(revoked_jti) is True
 
     thread.join(6)
     assert not thread.is_alive(), "revoked in-flight MCP call did not finish"
@@ -1602,27 +1610,22 @@ async def test_disconnect_cancels_bound_queued_future(mcp_runtime) -> None:
         await assistant_mcp._delete_shared_cancellation(assistant_mcp._mcp_cancel_shared_key(key))
 
 
-async def test_grant_revocation_cancels_bound_queued_future(mcp_runtime, monkeypatch) -> None:
+async def test_grant_revocation_cancels_bound_queued_future(mcp_runtime) -> None:
     from concurrent.futures import Future
 
     grant = _grant(mcp_runtime)
     claims, _user = assistant_mcp._authenticate_grant_user(f"Bearer {grant}")
     key, _event = assistant_mcp._register_mcp_cancel_scope(claims, "revoked-queued-future")
     future = Future()
-    revoked = {"value": False}
-    monkeypatch.setattr(auth_runtime_store_service, "is_jti_revoked", lambda jti: bool(revoked["value"]))
+    jti = str(getattr(claims, "jti", "") or "")
     try:
         assistant_mcp._bind_mcp_cancel_future(key, future)
-        watcher = asyncio.create_task(
-            assistant_mcp._watch_grant_revocation(getattr(claims, "jti", None), _event, key)
-        )
-        revoked["value"] = True
-        deadline = time.monotonic() + 3.0
-        while not future.cancelled() and time.monotonic() < deadline:
-            await asyncio.sleep(0.01)
+        auth_runtime_store_service.set_text("revoked_jti", jti, "1", ttl_seconds=60)
+        assistant_mcp._refresh_grant_revocations()
         assert future.cancelled(), "grant revocation did not cancel the queued executor future"
-        await asyncio.wait_for(watcher, timeout=2.0)
+        assert _event.is_set()
     finally:
+        auth_runtime_store_service.delete("revoked_jti", jti)
         assistant_mcp._MCP_CANCEL_TOMBSTONES.pop(key, None)
         assistant_mcp._MCP_CANCEL_ACTIVE.pop(key, None)
         assistant_mcp._MCP_CANCEL_COMPLETED.pop(key, None)
@@ -1840,13 +1843,34 @@ async def test_disconnect_watcher_sets_cooperative_cancellation_event() -> None:
     assert event.is_set()
 
 
-async def test_grant_revocation_watcher_sets_cooperative_cancellation_event(monkeypatch) -> None:
-    import asyncio
+async def test_central_grant_revocation_refresh_batches_active_scopes(mcp_runtime, monkeypatch) -> None:
+    grant = _grant(mcp_runtime)
+    claims, _user = assistant_mcp._authenticate_grant_user(f"Bearer {grant}")
+    key1, event1 = assistant_mcp._register_mcp_cancel_scope(claims, "revocation-batch-1")
+    key2, event2 = assistant_mcp._register_mcp_cancel_scope(claims, "revocation-batch-2")
+    jti = str(getattr(claims, "jti", "") or "")
+    original_get_many = auth_runtime_store_service.get_many_text
+    calls = []
 
-    monkeypatch.setattr(assistant_mcp.auth_runtime_store_service, "is_jti_revoked", lambda _jti: True)
-    event = threading.Event()
-    await asyncio.wait_for(assistant_mcp._watch_grant_revocation("jti-1", event), timeout=1)
-    assert event.is_set()
+    def counting_get_many(namespace, keys):
+        if namespace == "revoked_jti":
+            calls.append(list(keys))
+        return original_get_many(namespace, keys)
+
+    monkeypatch.setattr(auth_runtime_store_service, "get_many_text", counting_get_many)
+    try:
+        auth_runtime_store_service.set_text("revoked_jti", jti, "1", ttl_seconds=60)
+        assistant_mcp._refresh_grant_revocations()
+        assert event1.is_set() and event2.is_set()
+        assert len(calls) == 1
+        assert calls[0].count(jti) >= 1
+    finally:
+        auth_runtime_store_service.delete("revoked_jti", jti)
+        for key in (key1, key2):
+            assistant_mcp._MCP_CANCEL_TOMBSTONES.pop(key, None)
+            assistant_mcp._MCP_CANCEL_ACTIVE.pop(key, None)
+            assistant_mcp._MCP_CANCEL_COMPLETED.pop(key, None)
+            await assistant_mcp._delete_shared_cancellation(assistant_mcp._mcp_cancel_shared_key(key))
 
 
 def test_batch_deadline_is_propagated_to_registry_wait_and_context(mcp_runtime, monkeypatch) -> None:

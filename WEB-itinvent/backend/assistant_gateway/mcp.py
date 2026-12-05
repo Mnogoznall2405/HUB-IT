@@ -105,6 +105,7 @@ MCP_USER_SLOT_NAMESPACE = "assistant-mcp-user-slot"
 MCP_INVOCATION_LEASE_TTL_SEC = 300
 MCP_INVOCATION_HEARTBEAT_SEC = 60.0
 MCP_CANCEL_SHARED_POLL_SEC = 0.5
+MCP_REVOCATION_SHARED_POLL_SEC = 2.0
 MCP_CANCEL_NOTIFICATIONS_PER_MINUTE = 120
 MCP_CANCEL_TRACKING_MAX_ENTRIES = 1024
 _MCP_INVOCATION_HEARTBEAT_LOCK = threading.Lock()
@@ -914,13 +915,14 @@ class _SharedCancellationEvent(threading.Event):
 class _McpCancelScope:
     """Execution-scoped cancellation state for one JSON-RPC invocation."""
 
-    __slots__ = ("event", "future", "watcher_tasks", "completion_observer_attached", "owner_loop")
+    __slots__ = ("event", "future", "watcher_tasks", "completion_observer_attached", "owner_loop", "jti")
 
-    def __init__(self, event: threading.Event, owner_loop=None) -> None:
+    def __init__(self, event: threading.Event, owner_loop=None, jti: str | None = None) -> None:
         self.event = event
         self.future = None
         self.watcher_tasks: list[asyncio.Task] = []
         self.completion_observer_attached = False
+        self.jti = str(jti or "").strip()
         if owner_loop is not None:
             self.owner_loop = owner_loop
         else:
@@ -992,7 +994,7 @@ def _register_mcp_cancel_scope(claims, request_id: Any, owner_loop=None) -> tupl
             _prune_mcp_cancel_tracking()
             if key in _MCP_CANCEL_ACTIVE:
                 raise _JsonRpcFailure(_JSONRPC_INVALID_REQUEST, "Duplicate concurrent JSON-RPC request id")
-            _MCP_CANCEL_ACTIVE[key] = _McpCancelScope(event, owner_loop=owner_loop)
+            _MCP_CANCEL_ACTIVE[key] = _McpCancelScope(event, owner_loop=owner_loop, jti=getattr(claims, "jti", None))
     except Exception:
         try:
             auth_runtime_store_service.compare_and_delete_text(
@@ -1101,11 +1103,61 @@ def _refresh_cross_worker_cancellations() -> None:
             future.cancel()
 
 
+def _refresh_grant_revocations() -> None:
+    """Apply grant revocation to active invocations with one batched store read.
+
+    The endpoint no longer starts one asyncio revocation watcher per call. All
+    active invocations in this worker are grouped by grant id here; a single
+    runtime-store query then cancels the exact local futures whose grants were
+    revoked. This preserves cooperative cancellation without O(N) per-call
+    polling tasks.
+    """
+    with _MCP_CANCEL_LOCK:
+        active = list(_MCP_CANCEL_ACTIVE.items())
+    pending: list[tuple[tuple[int, str, str], object, str]] = []
+    for key, scope in active:
+        jti = str(getattr(scope, "jti", "") or "").strip()
+        if not jti:
+            continue
+        event = scope.event
+        is_set_local = getattr(event, "is_set_local", event.is_set)
+        try:
+            if bool(is_set_local()):
+                continue
+        except Exception:
+            continue
+        pending.append((key, scope, jti))
+    if not pending:
+        return
+    try:
+        revoked_jtis = auth_runtime_store_service.get_many_text(
+            "revoked_jti",
+            [jti for _key, _scope, jti in pending],
+        )
+    except Exception:
+        logger.warning("assistant_mcp_revocation_batch_read_failed", exc_info=True)
+        return
+    for key, scope, jti in pending:
+        if jti not in revoked_jtis:
+            continue
+        scope.event.set()
+        with _MCP_CANCEL_LOCK:
+            current = _MCP_CANCEL_ACTIVE.get(key)
+            future = current.future if current is scope else None
+        if future is not None:
+            future.cancel()
+
+
 def _crossworker_cancel_watch_loop() -> None:
+    next_revocation_check = 0.0
     while True:
         time.sleep(max(0.1, float(MCP_CANCEL_SHARED_POLL_SEC)))
         try:
             _refresh_cross_worker_cancellations()
+            now = time.monotonic()
+            if now >= next_revocation_check:
+                next_revocation_check = now + max(0.1, float(MCP_REVOCATION_SHARED_POLL_SEC))
+                _refresh_grant_revocations()
         except Exception:
             logger.warning("assistant_mcp_crossworker_cancel_watch_failed", exc_info=True)
 
@@ -2083,31 +2135,6 @@ async def _watch_request_disconnect(request: Request, cancellation_event: thread
         await asyncio.sleep(0.25)
 
 
-async def _watch_grant_revocation(jti: str | None, cancellation_event: threading.Event, cancel_key: tuple[int, str, str] | None = None) -> None:
-    """Best-effort in-flight revocation hint using the shared auth runtime store.
-
-    New batch items are already re-authenticated synchronously. This watcher only
-    gives long-running cooperative tools a chance to stop after the grant is
-    revoked; non-cooperative driver calls still finish truthfully.
-    """
-    normalized = str(jti or "").strip()
-    if not normalized:
-        return
-    is_set_local = getattr(cancellation_event, "is_set_local", cancellation_event.is_set)
-    while not is_set_local():
-        try:
-            if await run_in_threadpool(auth_runtime_store_service.is_jti_revoked, normalized):
-                cancellation_event.set()
-                if cancel_key is not None:
-                    _cancel_bound_future_for_scope(cancel_key, cancellation_event)
-                return
-        except asyncio.CancelledError:
-            raise
-        except Exception:
-            logger.warning("assistant_mcp_revocation_watch_failed", exc_info=True)
-        await asyncio.sleep(2.0)
-
-
 async def _process_message_async(
     message: Any,
     *,
@@ -2146,7 +2173,6 @@ async def _process_message_async(
     result_bytes = None
     error_code = None
     disconnect_task = None
-    revocation_task = None
     try:
         if method == "tools/call":
             if cancel_registration is None:
@@ -2158,9 +2184,6 @@ async def _process_message_async(
             if request is not None and cancellation_event is not None:
                 disconnect_task = asyncio.create_task(_watch_request_disconnect(request, cancellation_event, cancel_key))
                 _attach_mcp_cancel_watcher(cancel_key, disconnect_task)
-            if cancellation_event is not None:
-                revocation_task = asyncio.create_task(_watch_grant_revocation(getattr(claims, "jti", None), cancellation_event, cancel_key))
-                _attach_mcp_cancel_watcher(cancel_key, revocation_task)
         result = await _dispatch_request_async(
             method=method,
             params=message.get("params"),
@@ -2225,8 +2248,6 @@ async def _process_message_async(
         else:
             if disconnect_task is not None:
                 disconnect_task.cancel()
-            if revocation_task is not None:
-                revocation_task.cancel()
         if method in {"tools/call", "tools/list"}:
             _audit_mcp_call(
                 claims=claims,
