@@ -179,6 +179,50 @@ def test_pool_wait_consumes_absolute_sql_deadline(monkeypatch):
         ai_sql_query_timeout.reset(timeout_context)
 
 
+def test_pool_acquire_validation_and_connect_share_one_budget(monkeypatch):
+    """Several stale idle connections must not multiply the acquisition deadline."""
+    import queue as queue_module
+
+    from backend.database.connection import _PyodbcConnectionPool
+
+    now = [1000.0]
+    monkeypatch.setattr(time, "monotonic", lambda: now[0])
+    pool = _PyodbcConnectionPool("DRIVER=unit", pool_size=3, idle_ping_sec=1)
+    pool._created = 3
+    for idx in range(3):
+        pool._pool.put_nowait((_FakePooledConn(), now[0] - 10.0))
+
+    ping_budgets = []
+
+    def slow_broken_ping(conn, *, ping_timeout=None):
+        ping_budgets.append(ping_timeout)
+        now[0] += 4.0
+        raise RuntimeError("blackholed socket")
+
+    monkeypatch.setattr(pool, "_ping", slow_broken_ping)
+    with pytest.raises(queue_module.Empty):
+        pool.acquire(wait_timeout=10)
+    assert ping_budgets == [5.0, 5.0, 2.0]
+
+
+def test_pool_connect_timeout_uses_remaining_acquisition_budget(monkeypatch):
+    from backend.database.connection import _PyodbcConnectionPool
+
+    now = [1000.0]
+    monkeypatch.setattr(time, "monotonic", lambda: now[0])
+    pool = _PyodbcConnectionPool("DRIVER=unit", pool_size=1, idle_ping_sec=0)
+    conn = _FakePooledConn()
+    connect_timeouts = []
+
+    def fake_create_connection(*, timeout=30):
+        connect_timeouts.append(timeout)
+        return conn
+
+    monkeypatch.setattr(pool, "_create_connection", fake_create_connection)
+    assert pool.acquire(wait_timeout=7) is conn
+    assert connect_timeouts == [7]
+
+
 def test_sql_deadline_expired_while_pool_wait_is_controlled_timeout(monkeypatch):
     """A deadline-capped pool wait must not escape as an internal queue.Empty."""
     import queue
@@ -694,7 +738,7 @@ def test_idle_ping_broken_conn_recovers_with_fresh_connection(monkeypatch):
     dead = _DeadConn()
     pool = _pool_with(dead)
     healthy = _FakePyodbcConn()
-    monkeypatch.setattr(pool, "_create_connection", lambda: healthy)
+    monkeypatch.setattr(pool, "_create_connection", lambda **kwargs: healthy)
     got = pool.acquire(ping_timeout=30)
     assert got is healthy  # ping failure dropped the conn; next request is fine
 

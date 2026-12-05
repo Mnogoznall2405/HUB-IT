@@ -277,8 +277,8 @@ class _PyodbcConnectionPool:
         self._created = 0
         self._lock = threading.Lock()
 
-    def _create_connection(self) -> pyodbc.Connection:
-        conn = pyodbc.connect(self._connection_string, timeout=30)
+    def _create_connection(self, *, timeout: int = 30) -> pyodbc.Connection:
+        conn = pyodbc.connect(self._connection_string, timeout=max(1, int(timeout)))
         conn.autocommit = False
         configure_pyodbc_encoding(conn)
         return conn
@@ -333,7 +333,7 @@ class _PyodbcConnectionPool:
         if time.monotonic() - released_at > self._idle_ping_sec:
             self._ping(conn, ping_timeout=ping_timeout)
 
-    def _try_create_connection(self) -> pyodbc.Connection | None:
+    def _try_create_connection(self, *, connect_timeout: int = 30) -> pyodbc.Connection | None:
         should_create = False
         with self._lock:
             if self._created < self._pool_size:
@@ -342,33 +342,59 @@ class _PyodbcConnectionPool:
         if not should_create:
             return None
         try:
-            return self._create_connection()
+            return self._create_connection(timeout=connect_timeout)
         except Exception:
             with self._lock:
                 self._created = max(0, self._created - 1)
             raise
 
+    @staticmethod
+    def _driver_budget_seconds(deadline: float) -> int:
+        """Whole driver seconds guaranteed not to exceed the remaining budget.
+
+        pyodbc statement/login timeouts are integer seconds. Starting another
+        non-interruptible driver operation with less than one second left would
+        already violate the acquisition budget, so fail the acquire instead.
+        """
+        remaining = deadline - time.monotonic()
+        whole_seconds = int(remaining)
+        if whole_seconds < 1:
+            raise queue.Empty
+        return whole_seconds
+
+    def _budgeted_ping_timeout(self, ping_timeout: Optional[float], deadline: float) -> float:
+        driver_budget = self._driver_budget_seconds(deadline)
+        base_timeout = 5.0 if ping_timeout is None else float(ping_timeout)
+        return min(base_timeout, float(driver_budget))
+
     def acquire(self, *, ping_timeout: Optional[float] = None, wait_timeout: Optional[float] = None) -> pyodbc.Connection:
+        # ``wait_timeout`` is the total acquisition budget, not merely queue wait:
+        # stale-idle validation, replacement connect and queue wait all share it.
         wait_budget = 30.0 if wait_timeout is None else max(0.0, min(30.0, float(wait_timeout)))
         deadline = time.monotonic() + wait_budget
         while True:
             # Drain all immediately available idle entries, not just the first.
             # A broken head-of-queue connection must not hide healthy entries or
-            # turn into a false 30-second pool wait.
+            # turn into a false pool wait. Every validation consumes the shared
+            # acquisition deadline instead of restarting a full ping budget.
             while True:
                 try:
                     conn, released_at = self._pool.get_nowait()
                 except queue.Empty:
                     break
                 try:
-                    self._validate_idle_connection(conn, released_at, ping_timeout=ping_timeout)
+                    self._validate_idle_connection(
+                        conn,
+                        released_at,
+                        ping_timeout=self._budgeted_ping_timeout(ping_timeout, deadline),
+                    )
                     return conn
                 except SqlStatementTimeoutUnsupportedError:
                     raise  # fail-closed: do NOT fall through to another connection
                 except Exception:
                     self._abandon(conn)
 
-            conn = self._try_create_connection()
+            conn = self._try_create_connection(connect_timeout=self._driver_budget_seconds(deadline))
             if conn is not None:
                 return conn
 
@@ -382,7 +408,11 @@ class _PyodbcConnectionPool:
             try:
                 # Connections obtained through the blocking path are idle pool
                 # entries too; validate them before use instead of trusting them blindly.
-                self._validate_idle_connection(conn, released_at, ping_timeout=ping_timeout)
+                self._validate_idle_connection(
+                    conn,
+                    released_at,
+                    ping_timeout=self._budgeted_ping_timeout(ping_timeout, deadline),
+                )
                 return conn
             except SqlStatementTimeoutUnsupportedError:
                 raise

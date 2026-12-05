@@ -43,7 +43,7 @@ class _FakeConn:
 def _manager(monkeypatch, connections):
     pool = sql_connection._PyodbcConnectionPool("cs", pool_size=2, idle_ping_sec=0.0)
     queue_of = list(connections)
-    monkeypatch.setattr(pool, "_create_connection", lambda: queue_of.pop(0))
+    monkeypatch.setattr(pool, "_create_connection", lambda **kwargs: queue_of.pop(0))
     manager = sql_connection.DatabaseConnectionManager.__new__(sql_connection.DatabaseConnectionManager)
     manager._pool = pool
     return manager, pool
