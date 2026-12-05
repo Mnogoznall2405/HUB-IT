@@ -178,14 +178,14 @@ def _scope_computer_name(x_api_key: Optional[str], computer_name: str) -> str:
     return requested or bound
 
 
-def _reject_probe_readback(x_api_key: Optional[str]) -> None:
+def _reject_probe_readback(api_key_candidate: Optional[str]) -> None:
     """Agent ingest keys are write-only for DLP/probe data.
 
     Probe readback is available through the authenticated portal API, where user
     permissions and audit apply. Shared fleet ingest keys must not become
     fleet-wide readers when one agent endpoint is compromised.
     """
-    _check_agent_key(x_api_key)
+    _check_agent_key(api_key_candidate)
     raise HTTPException(status_code=403, detail="Probe readback requires the authenticated portal API")
 
 
