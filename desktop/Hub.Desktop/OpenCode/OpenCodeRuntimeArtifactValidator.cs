@@ -1,6 +1,7 @@
 using System.IO;
 using System.Security.Cryptography;
 using System.Text.Json;
+using Hub.Desktop.Diagnostics;
 
 namespace Hub.Desktop.OpenCode;
 
@@ -21,6 +22,7 @@ public static class OpenCodeRuntimeArtifactValidator
 {
     public static OpenCodeRuntimeArtifactSet Validate(string runtimeRoot, string manifestPath)
     {
+        DesktopPerfBench.Mark("opencode_bind_validate_start");
         if (string.IsNullOrWhiteSpace(runtimeRoot) || !Path.IsPathFullyQualified(runtimeRoot))
         {
             throw new ArgumentException("A fully qualified OpenCode runtime root is required.", nameof(runtimeRoot));
@@ -53,7 +55,14 @@ public static class OpenCodeRuntimeArtifactValidator
         }
 
         expectedFiles.TryGetValue("ocr/worker/Hub.Documents.Worker.exe", out var ocrWorkerEntry);
-        return new OpenCodeRuntimeArtifactSet(fullRuntimeRoot, bunExe, pipeShim, ReadKitId(manifestPath), ocrWorkerEntry?.Sha256);
+        var kitId = ReadKitId(manifestPath);
+        DesktopPerfBench.RecordFields(
+            "opencode_bind_validate_end",
+            new Dictionary<string, long?>
+            {
+                ["file_count"] = expectedFiles.Count,
+            });
+        return new OpenCodeRuntimeArtifactSet(fullRuntimeRoot, bunExe, pipeShim, kitId, ocrWorkerEntry?.Sha256);
     }
 
     /// <summary>

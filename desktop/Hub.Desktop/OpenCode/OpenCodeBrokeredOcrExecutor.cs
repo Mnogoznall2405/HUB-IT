@@ -2,6 +2,7 @@ using System.IO;
 using System.Security.Cryptography;
 using System.Text.Json;
 using Hub.AgentIsolation;
+using Hub.Desktop.Diagnostics;
 
 namespace Hub.Desktop.OpenCode;
 
@@ -89,10 +90,19 @@ internal sealed class OpenCodeBrokeredOcrExecutor : IDisposable
         // reuse the existing AppContainer profile lifecycle and copy/seal helpers. The measured release
         // payload copied here is about 422 MiB (models 356 MiB, tessdata 37 MiB, wordlists 29 MiB);
         // doing this once per broker session avoids repeating it for every OCR invocation.
+        var phaseErrorMark = "opencode_bind_ocr_error";
+        DesktopPerfBench.Mark("opencode_bind_ocr_appcontainer_start");
+        phaseErrorMark = "opencode_bind_ocr_appcontainer_error";
         var scratchSession = AppContainerSession.Create();
+        DesktopPerfBench.Mark("opencode_bind_ocr_appcontainer_end");
+        phaseErrorMark = "opencode_bind_ocr_error";
         try
         {
+            phaseErrorMark = "opencode_bind_ocr_copy_seal_error";
+            DesktopPerfBench.Mark("opencode_bind_ocr_copy_seal_start");
             var scratchRuntime = scratchSession.SealRuntimeCopyReadExecute(ocrRoot, ScratchCopyExcludedTopLevelDirectories);
+            DesktopPerfBench.Mark("opencode_bind_ocr_copy_seal_end");
+            phaseErrorMark = "opencode_bind_ocr_error";
             var scratchRoot = scratchRuntime.RootPath;
             var copiedModels = Path.Combine(scratchRoot, "models", "ppocrv5-cyrillic");
             var copiedStructure = Path.Combine(scratchRoot, "models", "structure");
@@ -105,7 +115,9 @@ internal sealed class OpenCodeBrokeredOcrExecutor : IDisposable
                 throw new InvalidOperationException("The brokered OCR scratch payload copy is incomplete.");
             }
 
+            phaseErrorMark = "opencode_bind_ocr_rehash_error";
             VerifyCopiedPayloadAgainstManifest(manifest, scratchRoot);
+            phaseErrorMark = "opencode_bind_ocr_error";
             return new OpenCodeBrokeredOcrExecutor(
                 worker,
                 copiedModels,
@@ -120,6 +132,7 @@ internal sealed class OpenCodeBrokeredOcrExecutor : IDisposable
         }
         catch
         {
+            DesktopPerfBench.Mark(phaseErrorMark);
             try { scratchSession.Dispose(); } catch { }
             throw;
         }
@@ -388,6 +401,7 @@ internal sealed class OpenCodeBrokeredOcrExecutor : IDisposable
 
     private static void VerifyCopiedPayloadAgainstManifest(string sourceManifestPath, string copiedPayloadRoot)
     {
+        DesktopPerfBench.Mark("opencode_bind_ocr_rehash_start");
         var entries = ReadOcrManifest(sourceManifestPath);
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var entry in entries)
@@ -414,6 +428,13 @@ internal sealed class OpenCodeBrokeredOcrExecutor : IDisposable
             if (!string.Equals(hash, entry.Sha256, StringComparison.OrdinalIgnoreCase))
                 throw new InvalidOperationException("The copied OCR payload failed SHA256 verification.");
         }
+
+        DesktopPerfBench.RecordFields(
+            "opencode_bind_ocr_rehash_end",
+            new Dictionary<string, long?>
+            {
+                ["file_count"] = entries.Count,
+            });
     }
 
     private sealed record OcrManifestEntry(string Kind, string File, long SizeBytes, string Sha256);

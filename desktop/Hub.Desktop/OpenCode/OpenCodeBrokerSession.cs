@@ -141,23 +141,35 @@ public sealed class OpenCodeBrokerSession : IOpenCodeBrokerSession
         BrokeredOcrPipeServer? ocrPipeServer = null;
         OpenCodeBrokeredOcrExecutor? ocrExecutor = null;
         string? persistentUserRoot = null;
+        var phaseErrorMark = "opencode_bind_session_error";
         try
         {
             if (effectiveOptions.PersistentDataRoot is not null)
             {
+                phaseErrorMark = "opencode_bind_storage_error";
+                DesktopPerfBench.Mark("opencode_bind_storage_start");
                 persistentUserRoot = OpenCodePersistentStorage.PrepareUserRoot(effectiveOptions.PersistentDataRoot, binding);
                 // A contender must not touch the ACL while the active runtime holds this lock.
                 runtimeLock = OpenCodePersistentStorage.AcquireRuntimeLock(persistentUserRoot);
                 OpenCodePersistentStorage.VerifyOrInitializeBinding(persistentUserRoot, binding);
+                DesktopPerfBench.Mark("opencode_bind_storage_end");
+                phaseErrorMark = "opencode_bind_session_error";
             }
 
+            phaseErrorMark = "opencode_bind_appcontainer_error";
+            DesktopPerfBench.Mark("opencode_bind_appcontainer_start");
             container = AppContainerSession.Create();
+            DesktopPerfBench.Mark("opencode_bind_appcontainer_end");
             // the OCR payload (466+ MiB of models/tessdata) is integrity-validated in place by
             // the whole-tree manifest validation and is consumed only by the trusted broker-side
             // executor. It must not be copied into or ACL-granted to the outer assistant container:
             // keeping it excluded preserves the pre-OCR provisioning cost and, more importantly,
             // prevents the in-container document host from reaching worker/model bytes directly.
+            phaseErrorMark = "opencode_bind_copy_seal_error";
+            DesktopPerfBench.Mark("opencode_bind_copy_seal_start");
             var runtime = container.SealRuntimeCopyReadExecute(artifacts.RuntimeRoot, SessionCopyExcludedTopLevelDirectories);
+            DesktopPerfBench.Mark("opencode_bind_copy_seal_end");
+            phaseErrorMark = "opencode_bind_session_error";
             var executable = runtime.GetExecutable("bun.exe");
             var environment = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
             foreach (var variable in container.CreateBaseEnvironment())
@@ -187,12 +199,15 @@ public sealed class OpenCodeBrokerSession : IOpenCodeBrokerSession
             if (ocrExplicitlyEnabled)
             {
                 environment["HUB_DOCUMENTS_OCR_ENABLED"] = "1";
+                phaseErrorMark = "opencode_bind_ocr_error";
+                DesktopPerfBench.Mark("opencode_bind_ocr_start");
                 try
                 {
                     ocrExecutor = OpenCodeBrokeredOcrExecutor.TryCreate(ocrRoot, artifacts.OcrWorkerSha256);
                 }
                 catch (Exception exception)
                 {
+                    DesktopPerfBench.Mark("opencode_bind_ocr_error");
                     // OCR is optional session functionality: provisioning failure is fail-closed
                     // for OCR only, never a silent fallback to direct in-container execution.
                     DesktopLog.Warning($"Brokered OCR provisioning failed; error_type={exception.GetType().Name}");
@@ -204,6 +219,9 @@ public sealed class OpenCodeBrokerSession : IOpenCodeBrokerSession
                     ocrPipeServer = BrokeredOcrPipeServer.Create(container, ocrExecutor.ExecuteAsync);
                     environment["HUB_DOCUMENTS_OCR_BROKER_PIPE"] = ocrPipeServer.PipeName;
                 }
+
+                DesktopPerfBench.Mark("opencode_bind_ocr_end");
+                phaseErrorMark = "opencode_bind_session_error";
             }
 
             var allowlist = BaseInitEnvironmentAllowlist.ToList();
@@ -227,7 +245,11 @@ public sealed class OpenCodeBrokerSession : IOpenCodeBrokerSession
                 // The permanent tree lives outside the disposable profile: the SQLite database and the
                 // OpenCode project workspace survive restarts and crash recovery through the stock WAL
                 // mechanics, and only this exact container SID receives a data grant.
+                phaseErrorMark = "opencode_bind_storage_grant_error";
+                DesktopPerfBench.Mark("opencode_bind_storage_grant_start");
                 OpenCodePersistentStorage.GrantContainerAccess(persistentUserRoot, container.PackageSid);
+                DesktopPerfBench.Mark("opencode_bind_storage_grant_end");
+                phaseErrorMark = "opencode_bind_session_error";
                 environment["XDG_DATA_HOME"] = Path.Combine(persistentUserRoot, "data");
                 workingDirectory = Path.Combine(persistentUserRoot, "project");
             }
@@ -240,6 +262,8 @@ public sealed class OpenCodeBrokerSession : IOpenCodeBrokerSession
                 ? new[] { Path.Combine(runtime.RootPath, "pipe-shim.js") }
                 : new[] { Path.Combine(runtime.RootPath, "pipe-shim.js"), "--persistent-sqlite" };
             pipes = new IsolatedProcessPipeSet();
+            phaseErrorMark = "opencode_bind_process_error";
+            DesktopPerfBench.Mark("opencode_bind_process_start");
             process = IsolatedProcess.Start(new IsolatedProcessLaunchOptions
             {
                 Executable = executable,
@@ -263,6 +287,8 @@ public sealed class OpenCodeBrokerSession : IOpenCodeBrokerSession
                 StandardPipes = pipes,
                 AppContainerMode = AppContainerIsolationMode.Standard,
             });
+            DesktopPerfBench.Mark("opencode_bind_process_end");
+            phaseErrorMark = "opencode_bind_session_error";
             var allowExport = effectiveOptions.AllowDocumentExport;
             var allowAutomaticExport = effectiveOptions.AllowAutomaticDocumentExport;
             var export = persistentUserRoot is not null && effectiveOptions.AssistantRuntime is not null
@@ -315,6 +341,7 @@ public sealed class OpenCodeBrokerSession : IOpenCodeBrokerSession
         }
         catch
         {
+            DesktopPerfBench.Mark(phaseErrorMark);
             try { broker?.DisposeAsync().AsTask().Wait(TimeSpan.FromSeconds(3)); } catch { }
             try { process?.Dispose(); } catch { }
             try { pipes?.Dispose(); } catch { }
@@ -337,7 +364,9 @@ public sealed class OpenCodeBrokerSession : IOpenCodeBrokerSession
         State = OpenCodeBrokerSessionState.Starting;
         try
         {
+            DesktopPerfBench.Mark("opencode_bind_pipe_start");
             await _broker.StartAsync(cancellationToken).ConfigureAwait(false);
+            DesktopPerfBench.Mark("opencode_bind_pipe_ready");
             State = OpenCodeBrokerSessionState.Running;
             if (_documentExport is not null)
             {
@@ -347,6 +376,7 @@ public sealed class OpenCodeBrokerSession : IOpenCodeBrokerSession
         }
         catch (Exception exception)
         {
+            DesktopPerfBench.Mark("opencode_bind_pipe_error");
             State = OpenCodeBrokerSessionState.Faulted;
             FaultCode = exception is OpenCodePipeBrokerException brokerException ? brokerException.Code : "startup-failed";
             throw;
