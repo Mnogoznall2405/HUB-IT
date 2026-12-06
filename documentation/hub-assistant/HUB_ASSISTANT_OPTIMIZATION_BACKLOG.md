@@ -32,3 +32,58 @@
 | P2 | Photon работает внутри Bun; 2 одновременных OCR worker завершались, transient ресурсы не атрибутированы. | В VM сопоставить text/image/PDF/OCR; отдельно queue wait, worker staging, model load, inference, cancellation, exit и scratch cleanup. Возможный эффект — только на измеренном этапе; одновременные воркеры сами по себе не лишние. | Нет outstanding slots, worker processes/handles и scratch после completion/cancel; CPU/RAM и tail latency не деградируют. |
 
 Не переносить код на Rust по этим данным: пока нет CPU kernel с измеренным вкладом и выигрышем end-to-end. Не отключать проверку manifest/ACL в Release; не объявлять одну неудачную сверку ACL или один soak доказательством утечки.
+
+## Handoff 2026-12-07 (P1 в работе): parallel hashing подтверждён матрицей, lazy OCR в валидации
+
+Ветка `perf/assistant-startup-waterfall` (stacked на незамердженную readiness-ветку).
+
+### M1: parallel artifact hashing — A/B-доказательство собрано (commit 4c276a75e)
+
+Матрица 30 fresh + 30 resume, evidence `C:/Temp/perf-m1-parhash/readiness-e39b1ba6f3`:
+
+| метрика | baseline p50 | после p50 | Δ |
+|---|---|---|---|
+| openToReady fresh | 12504 мс | **9524 мс** | **−2980 мс (−24%)** |
+| openToReady resume | 12652 мс | **9736 мс** | **−2916 мс (−23%)** |
+| openToComposer fresh | 11756 мс | 8747 мс | −3009 мс |
+| validation-фаза | 4022 мс | ~989 мс (p50, n=57) | −3033 мс |
+
+Корректность: 59/60 ok, earlyBlocked 59/59, restored 29/29, ноль дублей session/prompt.
+Единственный сбой — один resume-прогон: timeout клика по old-conversation в sidebar (25 с),
+фаза ДО любой validation-нагрузки, к параллельному хешированию отношения не имеет; вероятный flake.
+При повторении — расследовать отдельно. p95 шумнее baseline (11,1 с vs 12,6 с): разброс от
+ocr_rehash (max 5422 мс) и состояния disk cache, не от validation (max 1405 мс).
+
+Оставшаяся декомпозиция bind после M1 (p50): ocr_rehash 2850 мс — главная цель,
+spawn+pipe 1558 мс, validation 989 мс, copy_seal 93 мс.
+
+### M2: lazy OCR provisioning — в валидации (commit 89430ff57)
+
+`LazyBrokeredOcrExecutor` выносит copy+seal 422 МиБ и rehash с bind на первое OCR-использование.
+Security-дизайн по анализу субагента c258c7bc (полный отчёт в истории сессии):
+- trust root закрыт pin'ом: SHA-256 `ocr/MANIFEST.json` извлекается whole-tree validation
+  (`OcrModelManifestSha256` в artifact set), bytes манифеста читаются и верифицируются на bind,
+  именно они управляют rehash и invocation-копиями — mutable source манифест больше не перечитывается;
+- single-flight provisioning, sticky failure (O(1) повторные отказы, нет copy-amplification);
+- caller cancellation отсоединяет вызывающего (WaitAsync), но не отменяет shared flight;
+- dispose mid-flight: созданный executor dispose'ится continuation'ом — утечки scratch-профиля нет;
+- pipe server остаётся eager (pipe name нужен в spawn environment);
+- preflight отсутствующего payload на bind — контракт «нет payload → нет pipe» сохранён.
+
+Цепочка валидации M2 запущена: smoke → 30+30 → faults, evidence `C:/Temp/perf-m2-{smoke,full,faults}`.
+Fault-матрица критична: slow-doc/slow-image реально проверяют OCR end-to-end через lazy path.
+
+Ожидаемый эффект M2: openToReady ≈ 6,6–6,9 с (−2,9 с ocr_rehash из bind) для не-OCR сессий.
+Известный trade-off: первый OCR в сессии дороже на одноразовую стоимость provisioning (~3 с
+в рамках 120-секундного MCP execution wall — edge case только для OCR-задач у самой границы).
+
+### Следующие шаги по приоритету (измеренному)
+
+1. Дождаться M2, сверить: correctness 60/60 + faults 7/7, openToReady p50 против M1 (9,5 с).
+2. Parallel OCR rehash — тот же паттерн, что и parallel validation; уменьшает штраф первого OCR.
+   Маркеры rehash уже на месте, эффект измерим без отдельной матрицы.
+3. `models.snapshot:false` — ~1,9 с activation + устранение блокировки event loop;
+   требует kit-пересборки (shim patch). Жизнеспособность верифицирована ранее.
+4. Validation cache — только с явной trust-моделью.
+5. PR-блокер не снят: нужен вход в GitHub, тело готово `C:/Temp/pr-body.md`.
+   Помнить о stacking: perf-ветка стоит на readiness-ветке.
