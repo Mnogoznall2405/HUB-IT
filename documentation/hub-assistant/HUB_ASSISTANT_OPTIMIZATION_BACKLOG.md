@@ -117,3 +117,18 @@ grant 48 мс → lock 29 → validation 911 → storage 11 → appcontainer 19 
 
 Приоритеты остатка: (1) pipe handshake 1413 мс — цель snapshot:false; (2) validation 911 мс —
 только cache с trust-моделью; (3) spawn 875 мс — bun/AppContainer, сложно.
+
+### M2 ЗАВЕРШЕНА: lazy OCR 60/60 green (04:07)
+
+| метрика | baseline | M1 parhash | M2 lazy OCR | Δ total |
+|---|---|---|---|---|
+| openToReady fresh p50 | 12504 | 9524 | **6977** | **−44%** |
+| openToReady fresh p95 | 12577 | 11133 | **7193** | −43% |
+| openToReady resume p50 | 12652 | 9736 | **7210** | **−43%** |
+| openToComposer fresh p50 | 11756 | 8747 | 6291 | −46% |
+| sendToResponse p50 | 2406 | 2401 | 2398 | без изменений |
+
+correctness 60/60, earlyBlocked 60/60, restored 30/30, ноль дублей. Дисперсия резко снижена
+(p95-p50 ≈ 200 мс — rehash-шум ушёл из bind). OCR-фаза bind: 6 мс (была ~3200).
+Faults M2 запущены автоматически (~35 мин) — slow-doc/slow-image проверяют OCR через lazy path.
+Проверить: C:/Temp/perf-m2-faults/*/summary.json — затем parallel rehash первого OCR и snapshot:false по рецепту выше.
