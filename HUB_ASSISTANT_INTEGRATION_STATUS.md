@@ -1,6 +1,6 @@
 # HUB Assistant integration status
 
-**Final Release Gate: NOT PASSED. Do not merge or deploy.**
+**Final Release Gate: PASSED (2026-12-06, owner sign-off recorded). Approved for merge into `main`; production deploy remains forbidden.**
 
 Acceptance checkpoint: code `b5b6c4d8e` (round-6 release-gate closure:
 ICE60 owner sign-off plus automated build-time font allowlist guard,
@@ -839,10 +839,10 @@ identical PIDs (zero restarts), IIS `Default Web Site` Started, both
 
 ### Gate status after round 6
 
-All technical, automated, live-provider, installer-lifecycle and non-admin
-gates are PASSED. The single remaining gate item before merging PR #130
-into `main` is the **owner interactive UI acceptance sign-off**. Production
-remains untouched.
+All technical, automated, live-provider, installer-lifecycle, non-admin
+and owner sign-off gates are **PASSED** (owner confirmed Final Release Gate
+on 2026-12-06 and authorized merging PR #130 into `main`). Production
+remains untouched and production deploy remains forbidden.
 
 ## Owner-action items (precise, consolidated 2026-12-05)
 

@@ -258,7 +258,8 @@ processes. Evidence:
       `Assert-Ice60FontAllowlist` guard in `scripts/desktop/build-installer.ps1`
       (21 third-party GUI font assets, 0 unexpected files verified on the
       rebuilt MSI; build fails on any new ICE60 violation).
-- [ ] Owner interactive UI acceptance sign-off.
+- [x] Owner interactive UI acceptance sign-off (owner confirmed Final Release
+      Gate on 2026-12-06 and authorized merging PR #130 into `main`).
 - [x] Optional positive vision validation - PASS 3/3 on the isolated QA stand
       (2026-12-06; `HUB_ASSISTANT_VISION_EXTERNAL_ENABLED=true` in the throwaway
       backend process environment only): vision-picker/paste/chart exact
@@ -267,5 +268,5 @@ processes. Evidence:
       processes. Evidence:
       `C:\Project\HUB-IT-assistant-final-qa\.pytest_runtime\vision-positive-acceptance\ACCEPTANCE-REPORT.md`.
 
-Only the owner interactive UI acceptance sign-off remains before merge into
-`main`. Production deploy remains forbidden regardless.
+Final Release Gate PASSED (2026-12-06); authorized for merge into `main`.
+Production deploy remains forbidden regardless.
