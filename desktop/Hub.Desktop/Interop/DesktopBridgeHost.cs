@@ -1,4 +1,4 @@
-﻿using System.IO;
+using System.IO;
 using System.Text.Json;
 using Microsoft.Web.WebView2.Core;
 using Hub.Desktop.Downloads;
@@ -1111,6 +1111,7 @@ internal sealed class OpenCodeInstanceCoordinator : IDisposable
 
     private async Task ExecuteOpenAsync(OpenCodeBindCommand command, DesktopInboundMessageType messageType)
     {
+        DesktopPerfBench.Mark("opencode_open_request_received");
         if (!_host.TryValidateBindingEvidence(
             new OpenCodeUserBindingEvidence(command.HubUserId, command.HubUsername, command.SessionGeneration),
             out var validatedBinding,
