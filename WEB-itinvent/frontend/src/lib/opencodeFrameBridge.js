@@ -18,6 +18,10 @@ export const OPENCODE_FRAME_LIMITS = Object.freeze({
   // Starting the isolated broker process can legitimately take most of its own 15 second
   // startup budget, so a browser-style one-second handshake would produce false negatives.
   handshakeTimeoutMs: 20_000,
+  // When the open is posted eagerly (before the frame finishes booting) the broker bind can
+  // complete while no frame listener exists yet. A frame that never says hello leaves a bound
+  // heavyweight broker with no consumer, so the lifecycle is revoked after this budget.
+  frameHelloTimeoutMs: 20_000,
 });
 
 export const OPENCODE_HOST_LIMITS = Object.freeze({
@@ -515,6 +519,7 @@ export const createOpencodeFrameBridgeController = ({
   onBridgeStatusChange,
   getAssistantGrant,
   handshakeTimeoutMs = OPENCODE_FRAME_LIMITS.handshakeTimeoutMs,
+  frameHelloTimeoutMs = OPENCODE_FRAME_LIMITS.frameHelloTimeoutMs,
   maxActiveRequests = OPENCODE_FRAME_LIMITS.activeRequests,
   maxRequestsPerMinute = OPENCODE_FRAME_LIMITS.requestsPerMinute,
   maxUploadChunkRequestsPerMinute = OPENCODE_FRAME_LIMITS.uploadChunkRequestsPerMinute,
@@ -549,6 +554,12 @@ export const createOpencodeFrameBridgeController = ({
   let hostReady = false;
   let handshakeTimer = null;
   let grantRefreshTimer = null;
+  // Eager-open state: the handshake may settle before the frame has booted far enough to post
+  // its hello, and postMessage never queues for future listeners. The terminal handshake state
+  // is latched so a late hello can be answered with an exact replay.
+  let frameHelloSeen = false;
+  let frameHelloTimer = null;
+  let latchedHandshakeFrameState = null;
   const activeRequests = new Map();
   let requestTimestamps = [];
   let uploadChunkRequestTimestamps = [];
@@ -638,18 +649,47 @@ export const createOpencodeFrameBridgeController = ({
     });
   };
 
-  const settleUnavailable = (reason) => {
-    if (disposed || handshakeSettled) return;
-    handshakeSettled = true;
+  const emitTerminalUnavailable = (reason) => {
     hostReady = false;
     clearHandshakeTimer();
-    status('unavailable', reason);
-    sendFrame({
+    latchedHandshakeFrameState = {
       version: OPENCODE_FRAME_PROTOCOL_VERSION,
       type: 'opencode.unavailable',
       token,
       reason,
-    });
+    };
+    status('unavailable', reason);
+    sendFrame(latchedHandshakeFrameState);
+  };
+
+  const settleUnavailable = (reason) => {
+    if (disposed || handshakeSettled) return;
+    handshakeSettled = true;
+    emitTerminalUnavailable(reason);
+  };
+
+  const clearFrameHelloTimer = () => {
+    if (frameHelloTimer !== null) clearTimeout(frameHelloTimer);
+    frameHelloTimer = null;
+  };
+
+  const noteFrameHello = () => {
+    frameHelloSeen = true;
+    clearFrameHelloTimer();
+    if (latchedHandshakeFrameState !== null) sendFrame({ ...latchedHandshakeFrameState });
+  };
+
+  const armFrameHelloWatchdog = () => {
+    if (frameHelloSeen || frameHelloTimer !== null) return;
+    frameHelloTimer = setTimeout(() => {
+      frameHelloTimer = null;
+      if (disposed || frameHelloSeen) return;
+      // The broker is bound but no frame ever arrived to consume it: leaving the lifecycle
+      // bound would run the heavyweight runtime for nobody, so it is revoked exactly once.
+      // The latched unavailable state still reaches a frame that boots after the revoke.
+      sendRevoke();
+      emitTerminalUnavailable('handshake-timeout');
+    }, frameHelloTimeoutMs);
   };
 
   const startHandshake = () => {
@@ -941,12 +981,14 @@ export const createOpencodeFrameBridgeController = ({
       handshakeSettled = true;
       hostReady = true;
       clearHandshakeTimer();
-      status('ready');
-      sendFrame({
+      latchedHandshakeFrameState = {
         version: OPENCODE_FRAME_PROTOCOL_VERSION,
         type: 'opencode.ready',
         token,
-      });
+      };
+      status('ready');
+      sendFrame(latchedHandshakeFrameState);
+      armFrameHelloWatchdog();
       return;
     }
 
@@ -985,6 +1027,10 @@ export const createOpencodeFrameBridgeController = ({
       if (!message) return;
 
       if (message.type === 'opencode.hello') {
+        noteFrameHello();
+        // A consumer that never calls start() keeps the historical hello-triggered open; with
+        // an eager start the handshake is already in flight or settled, and the latched state
+        // replay inside noteFrameHello is what the freshly booted frame actually needs.
         startHandshake();
         return;
       }
@@ -1029,10 +1075,19 @@ export const createOpencodeFrameBridgeController = ({
       handleResponseEnd(message);
     },
 
+    start() {
+      // Eager open: the grant fetch and native bind do not depend on anything the frame
+      // produces, so waiting for the frame hello only serializes multi-second iframe boot
+      // ahead of multi-second broker startup. Starting here overlaps the two; every frame
+      // directed state is latched and replayed when the hello eventually arrives.
+      startHandshake();
+    },
+
     dispose() {
       if (disposed) return;
       disposed = true;
       clearHandshakeTimer();
+      clearFrameHelloTimer();
       activeRequests.clear();
 
       sendRevoke();
