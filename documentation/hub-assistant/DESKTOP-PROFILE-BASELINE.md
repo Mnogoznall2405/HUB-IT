@@ -57,6 +57,26 @@
 
 Следствие для waterfall: при OCR-enabled сессии потенциально ~7,5 с одной только криптографии (validation 4,2 с + OCR rehash 3,3 с) на критическом пути до запуска `bun.exe` — сопоставимо со всем измеренным `openToComposerMs` ~11,7–12,2 с. **QA harness запускает desktop с `HUB_DOCUMENTS_OCR_ENABLED=1` (run_assistant_readiness.py:188), значит обе крипто-фазы входят в измеренные QA-замеры.** Подтверждено по коду: `OpenCodeRuntimeArtifactValidator.ValidateFile` хеширует файлы строго последовательно синхронным `SHA256.HashData(stream)` — ни параллелизма, ни кэша. Направления (не реализация): параллельное хеширование по файлам (16 logical cores при однопоточных ~172 МБ/с), перекрытие validation с независимыми фазами, ленивый OCR (убирает OCR-фазы с пути не-OCR сессий полностью), validation cache с явной trust-моделью — только после PerfBench-маркеров и A/B. Хеширование нужно для tamper-evidence; скорость не оправдывает ослабление.
 
+## Waterfall broker bind: ИЗМЕРЕНО PerfBench-маркерами (2026-12-07, commit 2e80317fe, kit-20261206-183448, OCR enabled)
+
+Первый полный замер слепой зоны; прогон `readiness-waterfall1` одновременно green по acceptance-probe (ok, openToComposer 11768 мс) — инструментация поведение не меняет. t_ms от старта desktop-процесса; bind начался после логина/клика, сам bind = 6898→15931 мс (**9033 мс**):
+
+| Фаза | Длительность | Доля bind | Комментарий |
+|---|---|---|---|
+| `grant_binding` + `grant_profile` fetch | 40 + 19 мс | ~1% | последовательны, но параллелить бессмысленно — шум |
+| lifecycle lock | ~1 мс | — | конкуренции нет |
+| **manifest validation, 286 файлов SHA-256** | **4022 мс** | **45%** | последовательное хеширование 769 МБ; совпадает с прямым замером (~4,2 с) |
+| storage prep + AppContainer + copy+seal runtime | 8+26+92 мс | 1% | копирование НЕ узкое место |
+| OCR AppContainer + copy+seal | 12+187 мс | 2% | то же |
+| **OCR payload rehash, 30 файлов** | **3000 мс** | **33%** | второй полный SHA-256 ~422+МиБ payload подряд |
+| spawn `bun.exe` | 799 мс | 9% | создание изолированного процесса |
+| pipe handshake → shim ready | 772 мс | 9% | server object сконструирован; activation/каталоги ещё идут после |
+| **Итого bind** | **9033 мс** | | крипто-фазы суммарно **7022 мс = 78%** |
+
+После `bind_end` (15,9 с) до composer-ready (~12,5 с от клика) остаются: shim activation (CPU decode models.dev), SSE connect, catalog round, GUI render — измеряются browser-side маркерами probe.
+
+Доказанные измерением выводы для оптимизации: (1) параллельное хеширование validation — главный рычаг (16 logical cores против однопоточных ~172 МБ/с); (2) lazy OCR снимает ~3,2 с (rehash+copy+appcontainer) с пути сессий без OCR-вызовов; (3) validation cache по manifest-hash устраняет 4 с на повторных bind при неизменном kit — требует явной trust-модели; (4) grant-фазы и копирование оптимизировать бессмысленно — измеренный шум. Всё — только через A/B 30+30 по методике runbook, без ослабления tamper-evidence/ACL/AppContainer.
+
 ## Waterfall запуска: статическая декомпозиция (доказано по коду, миллисекунды требуют маркеров)
 
 Источник — read-only анализ связки `DesktopBridgeHost` → `OpenCodeBrokerHost` → `OpenCodeBrokerSession` → `AppContainerSession` → pipe-shim → SSE → каталоги. Байты точные по `artifact-manifest.json`; время каждой фазы на этой машине пока не размечено — PerfBench покрывает только запуск shell (`app_onstartup` → `navigation_completed` ≈ 1,3 с, first paint 1,345 с в QA), дальше до `openResult bound` маркеров нет.
