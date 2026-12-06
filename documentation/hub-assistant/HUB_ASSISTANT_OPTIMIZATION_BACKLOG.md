@@ -87,3 +87,33 @@ Fault-матрица критична: slow-doc/slow-image реально про
 4. Validation cache — только с явной trust-моделью.
 5. PR-блокер не снят: нужен вход в GitHub, тело готово `C:/Temp/pr-body.md`.
    Помнить о stacking: perf-ветка стоит на readiness-ветке.
+### models.snapshot:false — точный рецепт (разведано по upstream v2.4.3, НЕ реализовано)
+
+Ключевые факты из `packages/core/src/models-dev.ts`:
+- строка 692: `Options` имеет `url/file/fetch/snapshot`; строка 750: `layer(options)`;
+- строка 863: `options?.snapshot === false` полностью пропускает decode multi-MB bundled snapshot;
+- ВАЖНО: populate при отключённом snapshot падает в **synchronous network fetch** если KV-cache пуст
+  (строки 856–875): file → cache → bundled → fetch. Поэтому нужна связка `{ snapshot: false, fetch: false }` —
+  тогда populate сразу возвращает `[]` без decode и без сети;
+- строка 928: `export const node = configured()` — дефолтный узел без опций; `configured(options)` существует;
+- composition root: `packages/core/src/plugin/internal.ts` строка 173 использует `ModelsDev.node`.
+
+Минимальный shim patch: изменить в models-dev.ts `export const node = configured()` на
+`export const node = configured({ snapshot: false, fetch: false })` — одна строка.
+Проверить при генерации patch, что refresh() не запускает фоновую сетевую активность независимо от fetch-флага
+(в v2.4.3 refresh не проверяет options.fetch — потенциальный остаточный network/decode в фоне;
+для hub это dead weight, но не blocker boot-path).
+
+Риски, закрываемые самой матрицей: hub-модели самодостаточны (openai-compatible Info из конфига),
+cost-фильтр касается только провайдера opencode. Матрица проверяет provider=1/model=4/agent=7
+и полный send/receive — эмпирическая верификация пустого каталога models.dev.
+Ожидаемый эффект: устранение ~1,9 с activation-декодирования внутри pipe-handshake фазы (1413 мс p50 в M2).
+
+### Оставшийся waterfall после M1+M2 (замер 01-fresh-normal матрицы M2, t от старта процесса)
+
+portal navigation_completed 1219 → bench_ready 1791 → [probe interaction ~3,9 с] →
+grant 48 мс → lock 29 → validation 911 → storage 11 → appcontainer 19 → copy_seal 95 →
+**ocr preflight 6 мс** (было ~3200!) → spawn 875 → pipe handshake 1413 → bind end 9113.
+
+Приоритеты остатка: (1) pipe handshake 1413 мс — цель snapshot:false; (2) validation 911 мс —
+только cache с trust-моделью; (3) spawn 875 мс — bun/AppContainer, сложно.
