@@ -202,7 +202,34 @@ public static class OpenCodeRuntimeArtifactValidator
             }
         }
 
-        ValidateFileContents(pendingValidation);
+        // The OCR payload tree (ocr/**, ~575 MiB of the ~769 MiB runtime) is consumed exclusively
+        // through the lazy brokered OCR executor, which verifies every consumed byte at the point
+        // of use: the payload manifest against its kit-pinned hash when the pipe is created, the
+        // provisioned copy against that pinned manifest before any worker launch, and the worker
+        // executable against its kit-pinned hash at every invocation. Hashing the same payload here
+        // would be a second full pass that detects tampering no earlier in any security-relevant
+        // sense — the tree is never copied into the outer assistant container and never read outside
+        // those verified paths. The structural validation above (exact file set, reparse-point
+        // rejection, regular-file checks) still covers the OCR tree at every bind, and cheap size
+        // equality is still enforced here so truncation is caught at bind time.
+        var immediate = new List<(string Path, OpenCodeRuntimeArtifactManifestEntry Expected)>(pendingValidation.Count);
+        foreach (var item in pendingValidation)
+        {
+            if (item.Expected.RelativePath.StartsWith("ocr/", StringComparison.Ordinal))
+            {
+                var info = new FileInfo(item.Path);
+                if (info.Length != item.Expected.SizeBytes)
+                {
+                    throw new InvalidOperationException($"OpenCode artifact size mismatch for {item.Path}: expected {item.Expected.SizeBytes}, got {info.Length}.");
+                }
+
+                continue;
+            }
+
+            immediate.Add(item);
+        }
+
+        ValidateFileContents(immediate);
     }
 
     /// <summary>

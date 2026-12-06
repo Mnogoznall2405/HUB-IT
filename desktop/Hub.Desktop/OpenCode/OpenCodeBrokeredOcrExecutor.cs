@@ -413,6 +413,7 @@ internal sealed class OpenCodeBrokeredOcrExecutor : IDisposable
         DesktopPerfBench.Mark("opencode_bind_ocr_rehash_start");
         var entries = ReadOcrManifest(manifestBytes);
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var resolved = new List<string>(entries.Count);
         foreach (var entry in entries)
         {
             if (!seen.Add(entry.Kind + "\n" + entry.File))
@@ -429,13 +430,49 @@ internal sealed class OpenCodeBrokeredOcrExecutor : IDisposable
             var copiedFile = ResolveInside(baseDirectory, entry.File);
             if (!File.Exists(copiedFile))
                 throw new InvalidOperationException("The copied OCR payload is missing a manifest-listed file.");
-            var info = new FileInfo(copiedFile);
-            if (info.Length != entry.SizeBytes)
-                throw new InvalidOperationException("The copied OCR payload has a manifest size mismatch.");
-            using var stream = File.OpenRead(copiedFile);
-            var hash = Convert.ToHexString(SHA256.HashData(stream));
-            if (!string.Equals(hash, entry.Sha256, StringComparison.OrdinalIgnoreCase))
-                throw new InvalidOperationException("The copied OCR payload failed SHA256 verification.");
+            resolved.Add(copiedFile);
+        }
+
+        // Per-file size+hash verification is order-independent and dominates provisioning cost on
+        // the first OCR invocation (~422 MiB), so it runs across all logical cores with the same
+        // fail-closed semantics as the artifact validator: the first mismatch stops the sweep and
+        // is rethrown. Manifest structural checks above stay sequential and deterministic.
+        if (resolved.Count < 4 || Environment.ProcessorCount < 2)
+        {
+            for (var index = 0; index < resolved.Count; index++)
+                VerifyCopiedFile(resolved[index], entries[index]);
+        }
+        else
+        {
+            Exception? firstFailure = null;
+            Parallel.ForEach(
+                Enumerable.Range(0, resolved.Count),
+                new ParallelOptions { MaxDegreeOfParallelism = Environment.ProcessorCount },
+                (index, state) =>
+                {
+                    if (Volatile.Read(ref firstFailure) is not null)
+                    {
+                        state.Stop();
+                        return;
+                    }
+
+                    try
+                    {
+                        VerifyCopiedFile(resolved[index], entries[index]);
+                    }
+                    catch (Exception error)
+                    {
+                        if (Interlocked.CompareExchange(ref firstFailure, error, null) is null)
+                        {
+                            state.Stop();
+                        }
+                    }
+                });
+
+            if (firstFailure is not null)
+            {
+                System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(firstFailure);
+            }
         }
 
         DesktopPerfBench.RecordFields(
@@ -444,6 +481,17 @@ internal sealed class OpenCodeBrokeredOcrExecutor : IDisposable
             {
                 ["file_count"] = entries.Count,
             });
+    }
+
+    private static void VerifyCopiedFile(string copiedFile, OcrManifestEntry entry)
+    {
+        var info = new FileInfo(copiedFile);
+        if (info.Length != entry.SizeBytes)
+            throw new InvalidOperationException("The copied OCR payload has a manifest size mismatch.");
+        using var stream = File.OpenRead(copiedFile);
+        var hash = Convert.ToHexString(SHA256.HashData(stream));
+        if (!string.Equals(hash, entry.Sha256, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("The copied OCR payload failed SHA256 verification.");
     }
 
     private sealed record OcrManifestEntry(string Kind, string File, long SizeBytes, string Sha256);
