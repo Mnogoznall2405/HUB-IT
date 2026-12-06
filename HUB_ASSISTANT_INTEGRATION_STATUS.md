@@ -2,8 +2,9 @@
 
 **Final Release Gate: NOT PASSED. Do not merge or deploy.**
 
-Acceptance checkpoint: code `4e972b837` (round-5 brokered-OCR resolution;
-pushed, CI confirmation pending at time of writing - see round 5 below).
+Acceptance checkpoint: code `4e972b837` / docs `018e27507` (round-5
+brokered-OCR resolution and positive Exa websearch acceptance; CI confirmed
+green 8/8 checks on both `4e972b837` and `018e27507`).
 Earlier checkpoint `3cbb7e1c6` in Draft PR #130 and before it `f76b25c1e`
 passed GitHub PR Gate and `research-native-ocr/build-test`. CI does not
 replace the full local regression, live OpenCode GUI, or installer
@@ -665,23 +666,57 @@ attribution, 2026-12-06. Evidence roots in the QA worktree
 
 ### CI state on round 5
 
-Green on the `ef7ba38e8` lineage; final confirmation on pushed `4e972b837`
-pending/in-progress at time of writing. The delta from `ef7ba38e8` to
-`4e972b837` is the artifact-manifest regeneration only.
+Confirmed green: 8/8 check runs succeeded on pushed `4e972b837` and on
+docs checkpoint `018e27507` (both GitHub workflows).
 
-### Gate status after round 5
+### Positive Exa websearch acceptance (2026-12-06)
 
-The nested-AppContainer OCR defect - the only confirmed product-defect
-candidate of live acceptance - is closed. Remaining owner items are
-unchanged and still block merge to `main` per the agreed gate:
+After the owner supplied `HUB_ASSISTANT_EXA_API_KEY` into gitignored
+`C:\Project\HUB-IT-assistant-final-qa\.env` (never printed or persisted to
+evidence), isolated QA backend restart verified
+`GET /api/v1/assistant/profile` -> `provider=exa`, `search_configured=true`,
+`websearch_enabled=true`, `webfetch_enabled=true`, `audit_enabled=true`, and
+live DeepSeek smoke HTTP 200. Full real-GUI acceptance (HUB Desktop ->
+OpenCode -> backend -> DeepSeek -> controlled Exa MCP proxy) **PASS**:
+
+1. Positive websearch (`ses_db54daa39ffeEzSEGLkQuw5E4V`): exact query
+   `latest stable Python version python.org`, approved via trusted top-level
+   HUB permission panel (`Разрешить один раз`), 1 `websearch` (`provider=exa`,
+   `completed`), 0 `webfetch`; real Python.org content returned (`3.15.2`)
+   and reflected in the answer (`succeeded`, 9.7 s).
+2. Negative websearch control (`ses_db54d7989ffe08lPMtb5Qdt8Mq`): exact query
+   `zzqqlnvexx-hubit-nonexistent-928371`, 1 `websearch` (`provider=exa`),
+   0 `webfetch`; assistant honestly reported no useful match without
+   fabricating facts (`succeeded`, 8.7 s).
+3. Webfetch regression (`ses_db54d4431ffeEMQD9nsMIPtpC8`):
+   `https://example.com/`, top-level approval `Разрешить один раз`,
+   1 `webfetch`, 0 `websearch`; `Example Domain` extracted and confirmed
+   (`succeeded`, 6.8 s).
+4. Usage accounting (`GET /api/v1/settings/app/assistant-web/usage`): HTTP
+   200, 5 succeeded operations (including initial harness-invalid pass;
+   clean PASS used 2 websearch + 1 webfetch), 0 provider errors/failures,
+   estimated cost USD 0.021, per-user hourly limit 30.
+5. Security/cleanup: redaction scan across 31 artifact/log files found 0
+   exact `.env` secret matches and 0 token-pattern matches; all exact QA
+   PIDs stopped, 0 listeners on 15181/18081/19427, worktrees clean.
+
+Evidence:
+`C:\Project\HUB-IT-assistant-final-qa\.pytest_runtime\exa-positive-acceptance\ACCEPTANCE-REPORT.md`
+(plus `exa-positive-evidence.json`, `backend-preparation.json`,
+`backend-postrun.json`, `shutdown-leak-check.json`, `redaction-scan.json`,
+and approval/final screenshots under `evidence/`).
+
+### Gate status after round 5 + Exa acceptance
+
+Both the nested-AppContainer OCR defect and positive Exa websearch
+validation are closed. Remaining owner items that still block merge to
+`main` per the agreed gate:
 
 1. MSI install/upgrade/uninstall lifecycle on an isolated test machine or
-   VM (never the production-agent host), now against the round-5 artifacts
+   VM (never the production-agent host), against the round-5 artifacts
    hashed above.
-2. Exa API key for positive websearch validation - no Exa key exists
-   anywhere on this machine; owner must supply one through the approved
-   secure path.
-3. ICE60 font-only suppression owner sign-off (risk dispositions below).
+2. ICE60 font-only suppression owner sign-off (risk dispositions below).
+3. Owner interactive UI acceptance sign-off.
 4. Optional positive vision validation (owner opt-in
    `HUB_ASSISTANT_VISION_EXTERNAL_ENABLED`; the fail-closed path is
    verified).

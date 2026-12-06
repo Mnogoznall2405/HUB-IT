@@ -77,10 +77,17 @@ drive-evidence.json, screenshots). No product defects confirmed.
 5. OCR: fail-closed CORRECT (`HUB_DOCUMENTS_OCR_ENABLED` unset). Positive
    path RESOLVED and PASS on 2026-12-06 - see finding (c) and the round-5
    OCR acceptance matrix below.
-6. Websearch: fail-closed CORRECT - no Exa key exists anywhere on this
-   machine (not in the production `.env` either); assistant honestly reports
-   search unavailability and does not substitute webfetch. Positive path
-   blocked on the owner-provided Exa key.
+6. Websearch: PASS (both fail-closed without key and positive Exa path on
+   2026-12-06). Positive run (`search_configured=true` via gitignored QA
+   `.env`): positive query (`ses_db54daa39ffeEzSEGLkQuw5E4V`) approved via
+   trusted top-level HUB permission panel (`Разрешить один раз`), 1
+   `websearch` (`provider=exa`), real Python.org content (`3.15.2`) returned
+   and cited; negative control (`ses_db54d7989ffe08lPMtb5Qdt8Mq`) honestly
+   reported no useful match without fabrication; webfetch regression
+   (`ses_db54d4431ffeEMQD9nsMIPtpC8`) PASS; usage endpoint HTTP 200 with 0
+   provider errors; redaction scan 0 secret findings; zero orphan processes.
+   Evidence:
+   `C:\Project\HUB-IT-assistant-final-qa\.pytest_runtime\exa-positive-acceptance\ACCEPTANCE-REPORT.md`.
 7. Webfetch: PASS - stock approval dock appeared, "allow once" granted,
    real content of example.com fetched and reflected in the answer.
 8. Cancellation: PASS - stop mid-generation produced
@@ -208,20 +215,20 @@ On the isolated test machine (never the production-agent host):
       lock files unmodified through the whole chain; administrative
       extraction was clean on the pre-round-5 build and packaged binaries
       are hash-matched to the validated runtime in round 5.
-- [x] CI green on the `ef7ba38e8` lineage (both workflows); final
-      confirmation on `4e972b837` pending/in-progress at time of writing -
-      the delta is the artifact-manifest regeneration only.
-- [x] Real DeepSeek end-to-end scenarios (section 3) - pass_with_findings,
-      no product defects; OCR positive path PASS on final hardened binaries
-      (round-5 matrix above); websearch-positive blocked on the owner Exa
-      key; vision positive path remains owner-opt-in (fail-closed
-      verified).
+- [x] CI green: 8/8 checks confirmed passing on `4e972b837` and docs
+      checkpoint `018e27507` (both GitHub workflows).
+- [x] Real DeepSeek end-to-end scenarios (section 3) - PASS, no product
+      defects; OCR positive path PASS on final hardened binaries (round-5
+      matrix above); Exa websearch positive + negative control + webfetch
+      regression PASS (2026-12-06); vision positive path remains
+      owner-opt-in (fail-closed verified).
+- [x] Owner-provided Exa API key configured in gitignored QA `.env` and
+      positive websearch acceptance PASS (2026-12-06; redaction scan clean,
+      no secret printed or committed).
 - [ ] MSI install/upgrade/uninstall on isolated machine (section 4).
 - [ ] Owner sign-off on ICE60 font-only suppression justification
       (wixproj comment; only third-party GUI font assets affected).
 - [ ] Owner interactive UI acceptance sign-off.
-- [ ] Owner-provided Exa API key for positive websearch validation - no Exa
-      key exists anywhere on this machine.
 - [ ] Optional positive vision validation (owner opt-in
       `HUB_ASSISTANT_VISION_EXTERNAL_ENABLED`).
 
