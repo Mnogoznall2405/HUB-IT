@@ -113,6 +113,24 @@ public sealed class OpenCodeBrokeredOcrTests
     }
 
     [Fact]
+    public async Task LazyRealBrokeredOcrExecutorProducesBoundedOutput()
+    {
+        var layout = RealOcrLayoutOrNull();
+        if (layout is null) return;
+        var manifestHash = HashFile(Path.Combine(layout.Value.OcrRoot, "MANIFEST.json"));
+        using var lazy = LazyBrokeredOcrExecutor.TryCreate(layout.Value.OcrRoot, layout.Value.WorkerHash, manifestHash);
+        Assert.NotNull(lazy);
+        var input = await File.ReadAllBytesAsync(layout.Value.ScanPdf);
+        var hash = Convert.ToHexString(SHA256.HashData(input)).ToLowerInvariant();
+        var execution = await lazy.ExecuteAsync(
+            new BrokeredOcrRequest(hash, "fast", [1], input.LongLength, 120_000),
+            input,
+            CancellationToken.None);
+        Assert.True(execution.OutputBytes.Length > 0, "lazy brokered OCR returned an empty bounded result");
+        Assert.Contains("\"page\":1", Encoding.UTF8.GetString(execution.OutputBytes), StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task RealBrokeredOcrExecutorProducesBoundedOutput()
     {
         var layout = RealOcrLayoutOrNull();
