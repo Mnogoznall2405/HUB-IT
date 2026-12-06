@@ -98,6 +98,16 @@
 
 Тёплый рестарт процесса не избегает decode/normalize — нормализованный каталог кэшируется только in-process; KV cache хранит raw JSON и в HUB (`fetch:false`) почти не relevant.
 
+## Ресурсы в acceptance-матрице (2026-12-07, kit-20261206-183448, 60/60 green прогонов)
+
+WebView2-сторона дерева Desktop, сэмплы на маркерах probe в каждом прогоне матрицы (p50/p95, МБ private). Не включает Bun/OpenCode и AgentTools — они отдельные процессы вне WebView2-дерева (их steady-state — в таблице «Компоненты» выше: OpenCode/Bun ~465 МиБ медиана).
+
+| Сэмпл | fresh p50/p95 | resume p50/p95 | Комментарий |
+|---|---|---|---|
+| renderer private @ открытие ассистента | 50,0 / 56,1 | **94,4 / 101,0** | resume удваивает renderer — стоимость восстановленной истории диалога |
+| renderer + host private @ открытие ассистента | 92,3 / 98,9 | 137,4 / 143,9 | сумма private host-процесса и renderer'ов |
+| renderer @ завершение навигации портала | 31,7 / 37,5 | 43,2 / 44,3 | до открытия ассистента |
+
 ## Upstream и пределы сравнения
 
 Pin OpenCode `4e517ca4987fd57daffef1b47dd16c31c165b114` (2.4.3), Bun 1.4.4. Upstream контракт позволяет reads во время plugin activation и публикует update events; это полезно при наличии модельного селектора. В HUB выбор скрыт, а брокер проецирует каталоги. Из текущих данных известно отличие **семантики** и наличие дополнительных стадий HUB (WPF/WebView2, pipe, pinning, AppContainer и OCR); сопоставимой пары RAM/CPU/startup с чистым upstream нет. Не вычитать desktop-tree из произвольного upstream CLI/TUI процесса. Протокол сравнения в runbook; кандидаты и критерии — в [backlog](HUB_ASSISTANT_OPTIMIZATION_BACKLOG.md).
