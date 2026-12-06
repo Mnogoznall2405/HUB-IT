@@ -1,0 +1,15 @@
+diff --git a/packages/core/src/models-dev.ts b/packages/core/src/models-dev.ts
+index 56e0d22555..8a01339a25 100644
+--- a/packages/core/src/models-dev.ts
++++ b/packages/core/src/models-dev.ts
+@@ -16,7 +16,9 @@ import { AISDKNative } from "./aisdk-native.js"
+ import { Provider } from "./provider.js"
+ import { Variant } from "./variant.js"
+ import { KV } from "./kv.js"
+-import snapshotText from "./models-dev/snapshot.txt" with { type: "text" }
++// snapshotText is never read: the default node is configured with snapshot:false, so the
++// multi-MB bundled catalog text is not embedded in the shim bundle.
++const snapshotText = "{}"
+ import { isV1, toV2 } from "./models-dev/v1.js"
+ 
+ // Only the fields opencode reads are decoded. Unknown keys are ignored, and a model that
