@@ -1,5 +1,5 @@
 diff --git a/packages/app/src/composer/editor/editor.tsx b/packages/app/src/composer/editor/editor.tsx
-index 06a553df..e4e94720 100644
+index 06a553df24..e4e94720a6 100644
 --- a/packages/app/src/composer/editor/editor.tsx
 +++ b/packages/app/src/composer/editor/editor.tsx
 @@ -586,6 +586,27 @@ export function ComposerEditor(props: ComposerEditorProps) {
@@ -31,7 +31,7 @@ index 06a553df..e4e94720 100644
          <Show when={dock()} fallback={<ComposerEditorTouchBar controller={props.controller} />}>
            {(mount) => (
 diff --git a/packages/app/src/composer/editor/interaction.ts b/packages/app/src/composer/editor/interaction.ts
-index 749720d9..933907eb 100644
+index 749720d945..933907eb6e 100644
 --- a/packages/app/src/composer/editor/interaction.ts
 +++ b/packages/app/src/composer/editor/interaction.ts
 @@ -62,6 +62,9 @@ export type ComposerEditorView = {
@@ -45,7 +45,7 @@ index 749720d9..933907eb 100644
      /** A send pressed while agents and models load, which goes through once they do. */
      held?: Accessor<boolean>
 diff --git a/packages/app/src/composer/model.ts b/packages/app/src/composer/model.ts
-index e5deaf3d..f6930f3d 100644
+index e5deaf3dc4..923ec97422 100644
 --- a/packages/app/src/composer/model.ts
 +++ b/packages/app/src/composer/model.ts
 @@ -54,7 +54,7 @@ export function createComposerModel(adapter: ComposerAdapter, options?: { queue?
@@ -57,7 +57,7 @@ index e5deaf3d..f6930f3d 100644
      server.conn.type !== "plugin" || !server.conn.managed || server.ctx.sdk.connection.status() === "connected"
  
    const files = useFile()
-@@ -353,6 +353,34 @@ export function createComposerModel(adapter: ComposerAdapter, options?: { queue?
+@@ -353,6 +353,36 @@ export function createComposerModel(adapter: ComposerAdapter, options?: { queue?
  
    const submitView = createMemo(() => composerSubmitView(submission.state()))
  
@@ -68,11 +68,13 @@ index e5deaf3d..f6930f3d 100644
 +    if (connection.status() !== "connected") return connection.attempt() > 0 || connection.error() ? "failed" : "connecting"
 +    const ref = catalogRef()
 +    const status = catalogResources.map((resource) => resource.status(ref))
-+    if (status.includes("pending")) return "connecting"
-+    if (status.includes("failed")) return "failed"
 +    const { model, agents } = adapter.controls()
++    const valid = agents.options.includes(agents.current) && model.selection.current()?.provider.id === "hub"
++    if (status.includes("failed")) return "failed"
++    if (valid) return "ready"
++    if (status.includes("pending")) return "connecting"
 +    if (model.loading) return "connecting"
-+    return agents.options.includes(agents.current) && model.selection.current()?.provider.id === "hub" ? "ready" : "unavailable"
++    return "unavailable"
 +  })
 +  const available = () => serverAvailable() && (!employeeLockdown() || readiness() === "ready")
 +  const retryCatalog = () => {
@@ -92,7 +94,7 @@ index e5deaf3d..f6930f3d 100644
    const commentSendable = () =>
      available() && !adapter.controls().model.loading && submitView().canSubmit && !options?.queue?.undoing()
  
-@@ -550,6 +578,8 @@ export function createComposerModel(adapter: ComposerAdapter, options?: { queue?
+@@ -550,6 +580,8 @@ export function createComposerModel(adapter: ComposerAdapter, options?: { queue?
        },
        submit: {
          available,
@@ -102,7 +104,7 @@ index e5deaf3d..f6930f3d 100644
          held: () => submitView().held,
          busy: () => submitView().busy,
 diff --git a/packages/client/src/solid/data.ts b/packages/client/src/solid/data.ts
-index 6200f7a4..e9802028 100644
+index 6200f7a482..e980202804 100644
 --- a/packages/client/src/solid/data.ts
 +++ b/packages/client/src/solid/data.ts
 @@ -438,6 +438,7 @@ export function createData(config: CreateDataInput) {
@@ -182,7 +184,7 @@ index 6200f7a4..e9802028 100644
        websearch: {
          list(location?: LocationRef) {
 diff --git a/packages/ui/src/i18n/en.ts b/packages/ui/src/i18n/en.ts
-index abf0b1ee..1164e9a9 100644
+index abf0b1eebc..1164e9a984 100644
 --- a/packages/ui/src/i18n/en.ts
 +++ b/packages/ui/src/i18n/en.ts
 @@ -418,6 +418,10 @@ const source = {
@@ -197,7 +199,7 @@ index abf0b1ee..1164e9a9 100644
  
  export type Key = keyof typeof source
 diff --git a/packages/ui/src/i18n/ru.ts b/packages/ui/src/i18n/ru.ts
-index 5a6b3475..c1dde396 100644
+index 5a6b3475d9..c1dde39636 100644
 --- a/packages/ui/src/i18n/ru.ts
 +++ b/packages/ui/src/i18n/ru.ts
 @@ -472,4 +472,8 @@ export const dict = {
