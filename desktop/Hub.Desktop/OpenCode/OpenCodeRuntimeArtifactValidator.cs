@@ -150,6 +150,7 @@ public static class OpenCodeRuntimeArtifactValidator
         }
 
         var actualFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var pendingValidation = new List<(string Path, OpenCodeRuntimeArtifactManifestEntry Expected)>();
         var pendingDirectories = new Stack<string>();
         pendingDirectories.Push(runtimeRoot);
         while (pendingDirectories.Count > 0)
@@ -187,7 +188,7 @@ public static class OpenCodeRuntimeArtifactValidator
                 }
 
                 actualFiles.Add(relativePath);
-                ValidateFile(entry, expected);
+                pendingValidation.Add((entry, expected));
             }
         }
 
@@ -197,6 +198,57 @@ public static class OpenCodeRuntimeArtifactValidator
             {
                 throw MissingArtifact(Path.Combine(runtimeRoot, expected.RelativePath.Replace('/', Path.DirectorySeparatorChar)));
             }
+        }
+
+        ValidateFileContents(pendingValidation);
+    }
+
+    /// <summary>
+    /// Hashes the collected files across all logical cores; every structural check above stays sequential,
+    /// so the parallel phase only reorders work that never depended on order. Validation remains fail-closed:
+    /// the first per-file failure (size or hash mismatch, unreadable file) is rethrown with its original type
+    /// and message, and no successful iteration can suppress it.
+    /// </summary>
+    private static void ValidateFileContents(List<(string Path, OpenCodeRuntimeArtifactManifestEntry Expected)> pendingValidation)
+    {
+        if (pendingValidation.Count < 8 || Environment.ProcessorCount < 2)
+        {
+            foreach (var (path, expected) in pendingValidation)
+            {
+                ValidateFile(path, expected);
+            }
+
+            return;
+        }
+
+        Exception? firstFailure = null;
+        Parallel.ForEach(
+            pendingValidation,
+            new ParallelOptions { MaxDegreeOfParallelism = Environment.ProcessorCount },
+            (item, state) =>
+            {
+                if (Volatile.Read(ref firstFailure) is not null)
+                {
+                    state.Stop();
+                    return;
+                }
+
+                try
+                {
+                    ValidateFile(item.Path, item.Expected);
+                }
+                catch (Exception error)
+                {
+                    if (Interlocked.CompareExchange(ref firstFailure, error, null) is null)
+                    {
+                        state.Stop();
+                    }
+                }
+            });
+
+        if (firstFailure is not null)
+        {
+            System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(firstFailure);
         }
     }
 
