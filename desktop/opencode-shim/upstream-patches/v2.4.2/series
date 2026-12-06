@@ -5,3 +5,4 @@
 0005-bind-web-permission-to-egress.patch
 0004-hub-image-history-budget.patch
 0005-hub-vision-egress-budget.patch
+0006-await-hub-catalog-activation.patch

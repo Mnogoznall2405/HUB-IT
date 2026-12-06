@@ -1,0 +1,211 @@
+diff --git a/packages/app/src/composer/editor/editor.tsx b/packages/app/src/composer/editor/editor.tsx
+index 06a553df..e4e94720 100644
+--- a/packages/app/src/composer/editor/editor.tsx
++++ b/packages/app/src/composer/editor/editor.tsx
+@@ -586,6 +586,27 @@ export function ComposerEditor(props: ComposerEditorProps) {
+           </Show>
+         </div>
+       </form>
++      <Show when={view.submit.readiness}>
++        <div class="flex items-center gap-2 px-4 text-xs text-v2-text-text-muted">
++          <span role="status" data-slot="hub-assistant-readiness">
++            {view.submit.readiness?.() === "connecting"
++              ? i18n.t("hub.assistant.connecting")
++              : view.submit.readiness?.() === "failed"
++                ? i18n.t("hub.assistant.connectionFailed")
++                : view.submit.readiness?.() === "unavailable"
++                  ? i18n.t("hub.assistant.modelUnavailable")
++                  : ""}
++          </span>
++          <Show when={view.submit.retryReadiness?.()}>
++            <Button type="button" variant="ghost-faint" size="small" onClick={() => {
++              props.controller.restoreFocus()
++              view.submit.retryReadiness?.()?.()
++            }}>
++              {i18n.t("common.retry")}
++            </Button>
++          </Show>
++        </div>
++      </Show>
+       <Show when={touch()}>
+         <Show when={dock()} fallback={<ComposerEditorTouchBar controller={props.controller} />}>
+           {(mount) => (
+diff --git a/packages/app/src/composer/editor/interaction.ts b/packages/app/src/composer/editor/interaction.ts
+index 749720d9..933907eb 100644
+--- a/packages/app/src/composer/editor/interaction.ts
++++ b/packages/app/src/composer/editor/interaction.ts
+@@ -62,6 +62,9 @@ export type ComposerEditorView = {
+   speed?: ComposerSelectControl
+   submit: {
+     available?: Accessor<boolean>
++    /** Hub catalog readiness for the lockdown composer, while the server connection and catalog settle. */
++    readiness?: Accessor<"connecting" | "failed" | "unavailable" | "ready">
++    retryReadiness?: Accessor<VoidFunction | undefined>
+     stopping: Accessor<boolean>
+     /** A send pressed while agents and models load, which goes through once they do. */
+     held?: Accessor<boolean>
+diff --git a/packages/app/src/composer/model.ts b/packages/app/src/composer/model.ts
+index e5deaf3d..f6930f3d 100644
+--- a/packages/app/src/composer/model.ts
++++ b/packages/app/src/composer/model.ts
+@@ -54,7 +54,7 @@ export function createComposerModel(adapter: ComposerAdapter, options?: { queue?
+   const data = useData()
+   const server = useServer()
+ 
+-  const available = () =>
++  const serverAvailable = () =>
+     server.conn.type !== "plugin" || !server.conn.managed || server.ctx.sdk.connection.status() === "connected"
+ 
+   const files = useFile()
+@@ -353,6 +353,34 @@ export function createComposerModel(adapter: ComposerAdapter, options?: { queue?
+ 
+   const submitView = createMemo(() => composerSubmitView(submission.state()))
+ 
++  const catalogResources = [data.location.agent, data.location.config, data.location.provider, data.location.model]
++  const catalogRef = () => ({ directory: sdk().directory })
++  const readiness = createMemo<"connecting" | "failed" | "unavailable" | "ready">(() => {
++    const connection = serverSDK.connection
++    if (connection.status() !== "connected") return connection.attempt() > 0 || connection.error() ? "failed" : "connecting"
++    const ref = catalogRef()
++    const status = catalogResources.map((resource) => resource.status(ref))
++    if (status.includes("pending")) return "connecting"
++    if (status.includes("failed")) return "failed"
++    const { model, agents } = adapter.controls()
++    if (model.loading) return "connecting"
++    return agents.options.includes(agents.current) && model.selection.current()?.provider.id === "hub" ? "ready" : "unavailable"
++  })
++  const available = () => serverAvailable() && (!employeeLockdown() || readiness() === "ready")
++  const retryCatalog = () => {
++    const ref = catalogRef()
++    for (const catalog of catalogResources) {
++      catalog.invalidate(ref)
++      void catalog.sync(ref).catch(() => undefined)
++    }
++  }
++  const retryReadiness = employeeLockdown()
++    ? (): VoidFunction | undefined =>
++        serverSDK.connection.status() === "connected" && (readiness() === "failed" || readiness() === "unavailable")
++          ? retryCatalog
++          : undefined
++    : undefined
++
+   const commentSendable = () =>
+     available() && !adapter.controls().model.loading && submitView().canSubmit && !options?.queue?.undoing()
+ 
+@@ -550,6 +578,8 @@ export function createComposerModel(adapter: ComposerAdapter, options?: { queue?
+       },
+       submit: {
+         available,
++        readiness: employeeLockdown() ? readiness : undefined,
++        retryReadiness,
+         stopping,
+         held: () => submitView().held,
+         busy: () => submitView().busy,
+diff --git a/packages/client/src/solid/data.ts b/packages/client/src/solid/data.ts
+index 6200f7a4..e9802028 100644
+--- a/packages/client/src/solid/data.ts
++++ b/packages/client/src/solid/data.ts
+@@ -438,6 +438,7 @@ export function createData(config: CreateDataInput) {
+     typeof config.omitToolFileData === "function" ? config.omitToolFileData() : config.omitToolFileData === true
+   const stored = (message: SessionMessageInfo) => (omitFiles() ? omitMessageFileData(message) : message)
+   const sync = createSync()
++  const [catalogStatus, setCatalogStatus] = createStore<Record<string, "pending" | "failed" | undefined>>({})
+   let activeUpdates: Map<string, DataSessionStatus | undefined> | undefined
+   // Job events that arrive while a tree's list is in flight, applied over its response: the latest info, or undefined
+   // once settled.
+@@ -1655,19 +1656,28 @@ export function createData(config: CreateDataInput) {
+   function locationResource<Field extends keyof LocationData>(
+     field: Field,
+     load: (location: ReturnType<typeof locationQuery>) => Promise<{ location: LocationRef; data: LocationData[Field] }>,
+-    options?: { alias?: boolean },
++    options?: { alias?: boolean; trackStatus?: boolean },
+   ) {
+     const publish = (key: string, value: LocationData[Field]) => setStore("location", key, { [field]: value })
+     return {
+       list: (ref?: LocationRef) => store.location[locationKey(ref ?? defaultLocation())]?.[field],
++      status: (ref?: LocationRef) => catalogStatus[`location.${field}:${locationKey(ref ?? defaultLocation())}`],
+       sync: (ref?: LocationRef) => {
+         const location = ref ?? defaultLocation()
+         const id = locationKey(location)
+-        return sync.run(`location.${field}:${id}`, async () => {
+-          const response = await load(locationQuery(location))
+-          const key = locationKey(response.location)
+-          publish(key, response.data)
+-          if (options?.alias && key !== id) publish(id, response.data)
++        const key = `location.${field}:${id}`
++        return sync.run(key, async () => {
++          if (options?.trackStatus) setCatalogStatus(key, "pending")
++          try {
++            const response = await load(locationQuery(location))
++            const canonical = locationKey(response.location)
++            publish(canonical, response.data)
++            if (options?.alias && canonical !== id) publish(id, response.data)
++            if (options?.trackStatus) setCatalogStatus(key, undefined)
++          } catch (error) {
++            if (options?.trackStatus) setCatalogStatus(key, "failed")
++            throw error
++          }
+         })
+       },
+       invalidate: (ref?: LocationRef) => sync.invalidate(`location.${field}:${locationKey(ref ?? defaultLocation())}`),
+@@ -2506,12 +2516,16 @@ export function createData(config: CreateDataInput) {
+       },
+       flags: { list: flags.list, sync: flags.sync, invalidate: flags.invalidate },
+       usage: { limits: usageLimits.list, sync: usageLimits.sync, invalidate: usageLimits.invalidate },
+-      agent: locationResource("agent", (location) => api().agent.list({ location })),
++      agent: locationResource("agent", (location) => api().agent.list({ location }), { trackStatus: true }),
+       command: locationResource("command", (location) => api().command.list({ location })),
+-      config: locationResource("config", async (location) => ({
+-        location: { directory: location.directory },
+-        data: await api().config.get({ location }),
+-      })),
++      config: locationResource(
++        "config",
++        async (location) => ({
++          location: { directory: location.directory },
++          data: await api().config.get({ location }),
++        }),
++        { trackStatus: true },
++      ),
+       integration: locationResource("integration", (location) => api().integration.list({ location })),
+       mcp: {
+         server: locationResource("mcpServer", (location) => api().mcp.list({ location })),
+@@ -2520,8 +2534,8 @@ export function createData(config: CreateDataInput) {
+           return { location: response.location, data: response.data.resources }
+         }),
+       },
+-      model: locationResource("model", (location) => api().model.list({ location }), { alias: true }),
+-      provider: locationResource("provider", (location) => api().provider.list({ location }), { alias: true }),
++      model: locationResource("model", (location) => api().model.list({ location }), { alias: true, trackStatus: true }),
++      provider: locationResource("provider", (location) => api().provider.list({ location }), { alias: true, trackStatus: true }),
+       reference: locationResource("reference", (location) => api().reference.list({ location })),
+       websearch: {
+         list(location?: LocationRef) {
+diff --git a/packages/ui/src/i18n/en.ts b/packages/ui/src/i18n/en.ts
+index abf0b1ee..1164e9a9 100644
+--- a/packages/ui/src/i18n/en.ts
++++ b/packages/ui/src/i18n/en.ts
+@@ -418,6 +418,10 @@ const source = {
+   "ui.question.classic.multiHint": "Select all answers that apply",
+   "ui.question.custom.placeholder": "Type your answer…",
+   "ui.question.custom.answerPlaceholder": "Type your own answer…",
++  "hub.assistant.connecting": "Connecting to the assistant…",
++  "hub.assistant.connectionFailed": "Could not connect to the assistant.",
++  "hub.assistant.modelUnavailable": "No approved assistant model is available.",
++  "common.retry": "Retry",
+ } satisfies Record<string, string>
+ 
+ export type Key = keyof typeof source
+diff --git a/packages/ui/src/i18n/ru.ts b/packages/ui/src/i18n/ru.ts
+index 5a6b3475..c1dde396 100644
+--- a/packages/ui/src/i18n/ru.ts
++++ b/packages/ui/src/i18n/ru.ts
+@@ -472,4 +472,8 @@ export const dict = {
+   "ui.question.singleHint": "Выберите один ответ",
+   "ui.question.classic.multiHint": "Выберите все подходящие ответы",
+   "ui.question.custom.answerPlaceholder": "Введите свой ответ…",
++  "hub.assistant.connecting": "Подключение ассистента…",
++  "hub.assistant.connectionFailed": "Не удалось подключиться к ассистенту.",
++  "hub.assistant.modelUnavailable": "Нет доступной разрешённой модели ассистента.",
++  "common.retry": "Повторить",
+ }

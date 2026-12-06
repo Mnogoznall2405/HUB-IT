@@ -1,0 +1,373 @@
+"""Run paired cold-profile and same-profile launches of the assistant on Windows."""
+
+import argparse
+from collections import Counter
+from contextlib import ExitStack
+import ctypes
+from ctypes import wintypes
+from hashlib import sha256
+import json
+import os
+from pathlib import Path
+import socket
+from statistics import median
+import subprocess
+import sys
+from threading import Event, Thread
+import time
+import urllib.request
+from uuid import uuid4
+
+import psutil
+
+
+HERE = Path(__file__).resolve().parent
+PORTS = (18081, 15181, 18199, 19447)
+ORIGINS = ("http://127.0.0.1:18081", "http://127.0.0.1:15181")
+SAFE_ENV = ("SystemRoot", "windir", "SystemDrive", "COMSPEC", "PATH", "TEMP", "TMP",
+            "USERPROFILE", "HOMEDRIVE", "HOMEPATH", "APPDATA", "LOCALAPPDATA", "PROGRAMDATA",
+            "PROCESSOR_ARCHITECTURE", "NUMBER_OF_PROCESSORS", "OS")
+
+
+def require_free(port):
+    with socket.socket() as probe:
+        probe.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        probe.bind(("127.0.0.1", port))
+
+
+def port_free(port):
+    try:
+        require_free(port)
+        return True
+    except OSError:
+        return False
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *_args, **_kwargs):
+        return None
+
+
+def get_json(url):
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
+    with opener.open(url, timeout=2) as response:
+        return json.load(response)
+
+
+def eventually(predicate, seconds, label):
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        try:
+            value = predicate()
+            if value:
+                return value
+        except (OSError, ValueError):
+            pass
+        time.sleep(0.15)
+    raise RuntimeError(f"Timed out: {label}")
+
+
+def start(args, cwd, env, log):
+    with log.open("xb") as fd:
+        return subprocess.Popen(args, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
+                                stdout=fd, stderr=subprocess.STDOUT)
+
+
+def descendants(proc):
+    try:
+        return psutil.Process(proc.pid).children(recursive=True) if proc.poll() is None else []
+    except psutil.NoSuchProcess:
+        return []
+
+
+def owns_cdp(proc):
+    for child in descendants(proc):
+        try:
+            if any(c.status == psutil.CONN_LISTEN and c.laddr == ("127.0.0.1", 19447)
+                   for c in child.net_connections(kind="tcp")):
+                return True
+        except (psutil.NoSuchProcess, psutil.AccessDenied):
+            pass
+    return False
+
+
+def stop(proc):
+    if proc.poll() is not None:
+        return
+    children = descendants(proc)
+    proc.terminate()
+    proc.wait(timeout=10)
+    for child in reversed(children):
+        try:
+            if child.is_running():
+                child.terminate()
+        except psutil.NoSuchProcess:
+            pass
+    _, alive = psutil.wait_procs(children, timeout=8)
+    if alive:
+        raise RuntimeError("Owned fixture descendants did not exit")
+
+
+def request_window_close(pid):
+    user32 = ctypes.windll.user32
+    callback = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    user32.GetWindowThreadProcessId.argtypes = (wintypes.HWND, ctypes.POINTER(wintypes.DWORD))
+    user32.PostMessageW.argtypes = (wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM)
+    windows = []
+
+    @callback
+    def visit(hwnd, _):
+        owner = wintypes.DWORD()
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(owner))
+        if owner.value == pid:
+            title = ctypes.create_unicode_buffer(256)
+            user32.GetWindowTextW(hwnd, title, len(title))
+            if title.value == "HUB Desktop":
+                windows.append(hwnd)
+        return True
+
+    user32.EnumWindows(visit, 0)
+    return len(windows) == 1 and user32.PostMessageW(windows[0], 0x0010, 0, 0)
+
+
+def sample_owned_tree(desktop, path, quit_sampling, interval):
+    root = psutil.Process(desktop.pid)
+    is_first = True
+    seen = {}
+    with path.open("x", encoding="ascii") as log:
+        while not quit_sampling.is_set():
+            if desktop.poll() is None:
+                for proc in [root, *descendants(desktop)]:
+                    try:
+                        seen[(proc.pid, proc.create_time())] = proc
+                    except (psutil.NoSuchProcess, psutil.AccessDenied):
+                        pass
+            sample = []
+            for identity, proc in tuple(seen.items()):
+                try:
+                    if not proc.is_running():
+                        del seen[identity]
+                        continue
+                    with proc.oneshot():
+                        name = proc.name().casefold()
+                        if name == "msedgewebview2.exe":
+                            args = proc.cmdline()
+                            name = next((arg[7:] for arg in args if arg in (
+                                "--type=renderer", "--type=gpu-process", "--type=utility", "--type=crashpad-handler"
+                            )), "browser")
+                        elif name not in {"hub.desktop.exe", "bun.exe", "hub.agenttools.exe", "hub.documents.worker.exe"}:
+                            name = "other"
+                        memory, cpu, io = proc.memory_info(), proc.cpu_times(), proc.io_counters()
+                        sample.append({"pid": identity[0], "born": identity[1], "role": name,
+                                       "private": memory.private, "rss": memory.rss, "cpu": cpu.user + cpu.system,
+                                       "read": io.read_bytes, "write": io.write_bytes, "handles": proc.num_handles()})
+                except (psutil.NoSuchProcess, psutil.AccessDenied):
+                    continue
+            log.write(json.dumps({"utcMs": time.time_ns() // 1_000_000, "processes": sample}) + "\n")
+            log.flush()
+            if not sample and desktop.poll() is not None and not is_first:
+                return
+            is_first = False
+            quit_sampling.wait(interval)
+
+
+def launch(args, env, root, profile, mode, scenario, action, index, previous_nonce=""):
+    require_free(19447)
+    attempt = root / f"{index:02d}-{mode}-{scenario}"
+    attempt.mkdir()
+    evidence = attempt / "browser.json"
+    run_env = dict(env, HUB_DESKTOP_PERF_BENCH="1", HUB_DESKTOP_BASE_URL=ORIGINS[1] + "/",
+                   HUB_DESKTOP_INSTANCE_ID=f"assistant-qa-{root.name.split('-')[-1]}",
+                   HUB_DESKTOP_WEBVIEW_CDP_PORT="19447", HUB_DESKTOP_ENABLE_OPENCODE_DEV="1",
+                   HUB_DESKTOP_ISOLATED_ROOT=str(profile / "desktop"),
+                   HUB_DESKTOP_USER_DATA_FOLDER=str(profile / "webview"),
+                   HUB_OPENCODE_DATA_ROOT=str(profile / "workspace"),
+                   HUB_OPENCODE_GUI_PUBLIC_ROOT=str(args.gui_public),
+                   HUB_OPENCODE_ARTIFACT_ROOT=str(args.artifact_root),
+                   HUB_DESKTOP_PERF_OUT=str(attempt / "desktop-timing.jsonl"),
+                   HUB_DOCUMENTS_OCR_ENABLED="1")
+    result = {"mode": mode, "scenario": scenario, "action": action, "index": index}
+    started = time.monotonic()
+    desktop = start([str(args.desktop)], args.desktop.parent, run_env, attempt / "desktop.log")
+    quit_sampling = Event()
+    sampler = None
+    if args.sample_interval:
+        sampler = Thread(target=sample_owned_tree, args=(desktop, attempt / "processes.jsonl",
+                                                        quit_sampling, args.sample_interval), daemon=True)
+        sampler.start()
+    try:
+        eventually(lambda: owns_cdp(desktop) and get_json("http://127.0.0.1:19447/json/version"),
+                   35, "owned WebView2 CDP listener")
+        result["cdpMs"] = round((time.monotonic() - started) * 1000)
+        node_env = dict(env, HUB_QA_PLAYWRIGHT=str(args.playwright_module),
+                        HUB_QA_MOCK_LOG=str(root / "mock.jsonl"),
+                        HUB_QA_SYNTHETIC_ADMIN_PASSWORD=os.environ["HUB_QA_SYNTHETIC_ADMIN_PASSWORD"])
+        if os.environ.get("HUB_QA_SYNTHETIC_OPERATOR_PASSWORD"):
+            node_env["HUB_QA_SYNTHETIC_OPERATOR_PASSWORD"] = os.environ["HUB_QA_SYNTHETIC_OPERATOR_PASSWORD"]
+        with (attempt / "browser.log").open("xb") as fd:
+            result["browserExit"] = subprocess.run(
+                [args.node, str(HERE / "assistant_readiness_probe.cjs"), mode, scenario, action,
+                 uuid4().hex[:12], str(evidence), previous_nonce], env=node_env, cwd=root, timeout=150,
+                stdin=subprocess.DEVNULL, stdout=fd, stderr=subprocess.STDOUT, check=False,
+            ).returncode
+        if evidence.is_file():
+            result["browser"] = json.loads(evidence.read_text(encoding="utf-8"))
+    except (RuntimeError, OSError, subprocess.TimeoutExpired) as error:
+        result["launchError"] = type(error).__name__
+    finally:
+        seen = descendants(desktop)
+        normal = desktop.poll() is None and request_window_close(desktop.pid)
+        result["windowCloseRequested"] = bool(normal)
+        try:
+            result["desktopExit"] = desktop.wait(timeout=20) if normal else desktop.poll()
+        except subprocess.TimeoutExpired:
+            result["desktopExit"] = None
+        finally:
+            stop(desktop)
+        _, alive = psutil.wait_procs(seen, timeout=8)
+        result["ownedDescendantsAfterExit"] = len(alive)
+        result["cdpPortFreeAfterExit"] = port_free(19447)
+        if sampler:
+            quit_sampling.set()
+            sampler.join(timeout=5)
+    result["ok"] = (result.get("browserExit") == 0 and result.get("browser", {}).get("ok") is True
+                    and result["windowCloseRequested"] and result["desktopExit"] == 0
+                    and not result["ownedDescendantsAfterExit"] and result["cdpPortFreeAfterExit"])
+    with (root / "runs.jsonl").open("a", encoding="utf-8") as log:
+        log.write(json.dumps(result) + "\n")
+    print(json.dumps({k: v for k, v in result.items() if k != "browser"}), flush=True)
+    return result
+
+
+def write_summary(root, results, requested_pairs, faults):
+    expected = Counter(fresh=requested_pairs, resume=requested_pairs, fault=len(faults))
+    report = {"requested": dict(expected), "phases": {}}
+    for phase, count in expected.items():
+        group = [r for r in results if (r["mode"] if r["scenario"] == "normal" else "fault") == phase]
+        passed = [r for r in group if r["ok"]]
+        values = {}
+        for key in ("openToComposerMs", "openToReadyMs", "sendToResponseMs", "sendToMockMs"):
+            samples = sorted(r["browser"][key] for r in passed if key in r["browser"])
+            if samples:
+                values[key] = {"n": len(samples), "p50": median(samples),
+                               "p95NearestRank": samples[(95 * len(samples) + 99) // 100 - 1]}
+        report["phases"][phase] = {"expected": count, "executed": len(group), "passed": len(passed), "timings": values}
+    report["ok"] = all(x["expected"] == x["executed"] == x["passed"] for x in report["phases"].values())
+    (root / "summary.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+    return report["ok"]
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--repo", required=True, type=Path)
+    for name in ("desktop", "artifact-root", "gui-public", "frontend-dist", "vite-entry", "playwright-module", "out"):
+        parser.add_argument(f"--{name}", required=True, type=Path)
+    parser.add_argument("--node", default="node")
+    parser.add_argument("--pairs", type=int, default=30)
+    parser.add_argument("--faults", action="store_true")
+    parser.add_argument("--stop-on-failure", action="store_true")
+    parser.add_argument("--sample-interval", type=float, default=0,
+                        help="optional PID-scoped resource sampling interval in seconds (0 disables)")
+    args = parser.parse_args()
+    if sys.platform != "win32" or not 0 <= args.pairs <= 60 or not (args.pairs or args.faults):
+        parser.error("Windows and 0-60 pairs (or explicit fault cases) required")
+    if args.sample_interval != 0 and not 0.25 <= args.sample_interval <= 10:
+        parser.error("Use a sample interval of 0 (off) or 0.25-10 seconds")
+    for key, path in vars(args).items():
+        if isinstance(path, Path):
+            setattr(args, key, path.resolve(strict=True))
+    if not os.environ.get("HUB_QA_SYNTHETIC_ADMIN_PASSWORD"):
+        parser.error("Set the documented local fixture password in HUB_QA_SYNTHETIC_ADMIN_PASSWORD")
+    if args.faults and not os.environ.get("HUB_QA_SYNTHETIC_OPERATOR_PASSWORD"):
+        parser.error("Fault matrix requires both local fixture users")
+    binary = args.desktop.with_name("HUB.Desktop.dll")
+    if args.desktop.name.casefold() != "hub.desktop.exe" or "HUB_DESKTOP_PERF_BENCH".encode("utf-16le") not in binary.read_bytes():
+        parser.error("Use a dedicated PerfBench build, never the installed Release client")
+    installed = Path(os.environ.get("ProgramFiles", r"C:\Program Files")).resolve()
+    if any(path == installed or installed in path.parents for path in (
+        args.desktop, args.artifact_root, args.gui_public, args.out,
+    )):
+        parser.error("Use a scratch client, runtime, GUI and output; never select Program Files")
+    frontend = args.repo / "WEB-itinvent" / "frontend"
+    if any((directory / ".env").is_file() and (directory / ".env").stat().st_size > 0 for directory in (
+        args.repo, frontend.parent, frontend, frontend.parent / "backend", frontend.parent / "backend" / "api",
+    )):
+        parser.error("Use a QA-only checkout with no non-empty local .env files")
+    manifest = args.repo / "desktop" / "opencode-shim" / "artifact-manifest.json"
+    for path in (frontend / "e2e" / "stack" / "local_backend.py", args.frontend_dist / "index.html",
+                 args.gui_public / "opencode-gui" / "index.html", args.artifact_root / "runtime" / "pipe-shim.js", manifest):
+        if not path.is_file():
+            parser.error(f"Missing required QA input: {path.name}")
+    if args.repo not in args.artifact_root.parents:
+        parser.error("Artifact root must be below the specified repo's manifest")
+    for port in PORTS:
+        if not port_free(port):
+            parser.error(f"QA port {port} is already owned; no process will be touched")
+    name = f"readiness-{uuid4().hex[:10]}"
+    root = args.out / name
+    root.mkdir()
+    print(f"QA evidence: {root}", flush=True)
+    profiles = root / "profiles"
+    profiles.mkdir()
+    staged = root / "backend-data"
+    staged.mkdir()
+    env = {key: os.environ[key] for key in SAFE_ENV if key in os.environ}
+    backend_env = dict(env, PYTHON_DOTENV_DISABLED="1", E2E_BACKEND_PORT="18081", E2E_FRONTEND_PORT="15181",
+                       E2E_STATE_NAME=f".state-{name}", E2E_HUB_DATA_DIR=str(staged),
+                       ROUTERAI_BASE_URL="http://127.0.0.1:18199", ROUTERAI_API_KEY="synthetic-qa-key",
+                       HUB_ASSISTANT_VISION_EXTERNAL_ENABLED="1", HUB_ASSISTANT_MODEL_AUTO="deepseek-v4.1-flash",
+                       HUB_ASSISTANT_MODEL_VISION="deepseek-v4.1-flash", PYTEST_USE_LIVE_APP_DATABASE="0",
+                       PYTHONUNBUFFERED="1")
+    config = root / "vite-qa.mjs"
+    config.write_text("export default {envDir:false,preview:{proxy:{'/api':{"
+                      "target:'http://127.0.0.1:18081',changeOrigin:true,ws:true}}}}\n", encoding="ascii")
+    files = {"shell": binary, "shim": args.artifact_root / "runtime" / "pipe-shim.js",
+             "manifest": manifest, "guiIndex": args.gui_public / "opencode-gui" / "index.html",
+             "portalIndex": args.frontend_dist / "index.html"}
+    (root / "input-hashes.json").write_text(json.dumps(
+        {name: sha256(path.read_bytes()).hexdigest() for name, path in files.items()}, indent=2) + "\n", encoding="ascii")
+    results = []
+    faults = ("slow-doc", "slow-image", "transient", "missing", "cancel", "backend-down", "switch") if args.faults else ()
+    with ExitStack() as cleanup:
+        for process_args, cwd, child_env, filename in (
+            ([sys.executable, "-u", str(HERE / "assistant_readiness_mock.py"), "--report", str(root / "mock.jsonl")],
+             root, env, "mock.log"),
+            ([sys.executable, "-u", "e2e/stack/local_backend.py"], frontend, backend_env, "backend.log"),
+            ([args.node, str(args.vite_entry), "preview", "--config", str(config), "--outDir", str(args.frontend_dist),
+              "--host", "127.0.0.1", "--port", "15181", "--strictPort"], root, env, "frontend.log"),
+        ):
+            cleanup.callback(stop, start(process_args, cwd, child_env, root / filename))
+        eventually(lambda: get_json("http://127.0.0.1:18199/health") == {"qa_mock": True}, 15, "local mock")
+        for endpoint in ORIGINS:
+            eventually(lambda: get_json(endpoint + "/api/v1/auth/login-mode").get("windows_sso_enabled") is False,
+                       60, "password-only loopback QA backend")
+        for index in range(1, args.pairs + 1):
+            profile = profiles / str(index)
+            profile.mkdir()
+            fresh = launch(args, env, root, profile, "fresh", "normal", ("enter" if index % 2 else "button"), index)
+            results.append(fresh)
+            if not fresh["ok"]:
+                if args.stop_on_failure:
+                    break
+                continue
+            resume = launch(args, env, root, profile, "resume", "normal", ("button" if index % 2 else "enter"),
+                            index, fresh["browser"]["nonce"])
+            results.append(resume)
+            if args.stop_on_failure and not resume["ok"]:
+                break
+        if not args.stop_on_failure or all(r["ok"] for r in results):
+            for index, scenario in enumerate(faults, 1):
+                profile = profiles / scenario
+                profile.mkdir()
+                result = launch(args, env, root, profile, "fresh", scenario, "enter", index)
+                results.append(result)
+                if args.stop_on_failure and not result["ok"]:
+                    break
+    clean = all(port_free(port) for port in PORTS)
+    if not clean:
+        print("QA listeners remain; no unowned process was terminated", file=sys.stderr)
+    return 0 if write_summary(root, results, args.pairs, faults) and clean else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1,0 +1,248 @@
+diff --git a/packages/protocol/src/groups/agent.ts b/packages/protocol/src/groups/agent.ts
+index 485d0ae3..eecf67af 100644
+--- a/packages/protocol/src/groups/agent.ts
++++ b/packages/protocol/src/groups/agent.ts
+@@ -3,13 +3,14 @@ import { Location } from "@opencode/schema/location"
+ import { Schema } from "effect"
+ import { HttpApiEndpoint, HttpApiGroup, OpenApi } from "effect/http-api"
+ import { LocationQuery, locationQueryOpenApi } from "./location.js"
+-import { AgentNotFoundError } from "../errors.js"
++import { AgentNotFoundError, ServiceUnavailableError } from "../errors.js"
+ 
+ export const AgentGroup = HttpApiGroup.make("server.agent")
+   .add(
+     HttpApiEndpoint.get("agent.list", "/api/agent", {
+       query: LocationQuery,
+       success: Location.response(Schema.Array(Agent.Info)),
++      error: ServiceUnavailableError,
+     })
+       .annotateMerge(locationQueryOpenApi)
+       .annotateMerge(
+diff --git a/packages/server/src/handlers/agent.ts b/packages/server/src/handlers/agent.ts
+index 91a3f101..13fc6571 100644
+--- a/packages/server/src/handlers/agent.ts
++++ b/packages/server/src/handlers/agent.ts
+@@ -3,11 +3,12 @@ import { Effect } from "effect"
+ import { HttpApiBuilder } from "effect/http-api"
+ import { Api } from "../api"
+ import { response } from "../location"
++import { awaitHubCatalog } from "./hub-catalog"
+ import { AgentNotFoundError } from "@opencode/protocol/errors"
+ 
+ export const AgentHandler = HttpApiBuilder.group(Api, "server.agent", (handlers) =>
+   handlers
+-    .handle("agent.list", () => response(Agent.Service.use((agent) => agent.list())))
++    .handle("agent.list", () => awaitHubCatalog.pipe(Effect.andThen(response(Agent.Service.use((agent) => agent.list())))))
+     .handle(
+       "agent.get",
+       Effect.fn(function* (ctx) {
+diff --git a/packages/server/src/handlers/hub-catalog.ts b/packages/server/src/handlers/hub-catalog.ts
+new file mode 100644
+index 00000000..c93002b9
+--- /dev/null
++++ b/packages/server/src/handlers/hub-catalog.ts
+@@ -0,0 +1,16 @@
++import { App } from "@opencode/core/app"
++import { Plugin } from "@opencode/core/plugin/service"
++import { ServiceUnavailableError } from "@opencode/protocol/errors"
++import { Effect } from "effect"
++
++// Unlike stock OpenCode, the corporate composer has no provider or model picker.
++export const awaitHubCatalog = App.Service.use((app) =>
++  app.name === "opencode-pipe-shim"
++    ? Plugin.awaitActivation.pipe(
++        Effect.timeoutOrElse({
++          duration: "10 seconds",
++          orElse: () => Effect.fail(new ServiceUnavailableError({ message: "Assistant catalog activation timed out", service: "catalog" })),
++        }),
++      )
++    : Effect.void,
++)
+\ No newline at end of file
+diff --git a/packages/server/src/handlers/model.ts b/packages/server/src/handlers/model.ts
+index af2bb0da..d56479f0 100644
+--- a/packages/server/src/handlers/model.ts
++++ b/packages/server/src/handlers/model.ts
+@@ -3,6 +3,7 @@ import { Effect } from "effect"
+ import { HttpApiBuilder } from "effect/http-api"
+ import { Api } from "../api"
+ import { response } from "../location"
++import { awaitHubCatalog } from "./hub-catalog"
+ 
+ export const ModelHandler = HttpApiBuilder.group(Api, "server.model", (handlers) =>
+   Effect.gen(function* () {
+@@ -10,6 +11,7 @@ export const ModelHandler = HttpApiBuilder.group(Api, "server.model", (handlers)
+       .handle(
+         "model.list",
+         Effect.fn(function* (ctx) {
++          yield* awaitHubCatalog
+           const models = yield* Model.Service
+           return yield* response(models.available(ctx.query.types))
+         }),
+diff --git a/packages/server/src/handlers/provider.ts b/packages/server/src/handlers/provider.ts
+index ab9c2201..b3ed3c26 100644
+--- a/packages/server/src/handlers/provider.ts
++++ b/packages/server/src/handlers/provider.ts
+@@ -4,6 +4,7 @@ import { Effect } from "effect"
+ import { HttpApiBuilder } from "effect/http-api"
+ import { Api } from "../api"
+ import { response } from "../location"
++import { awaitHubCatalog } from "./hub-catalog"
+ 
+ export const ProviderHandler = HttpApiBuilder.group(Api, "server.provider", (handlers) =>
+   Effect.gen(function* () {
+@@ -11,6 +12,7 @@ export const ProviderHandler = HttpApiBuilder.group(Api, "server.provider", (han
+       .handle(
+         "provider.list",
+         Effect.fn(function* () {
++          yield* awaitHubCatalog
+           const providers = yield* Provider.Service
+           return yield* response(providers.available())
+         }),
+diff --git a/packages/server/test/provider.test.ts b/packages/server/test/provider.test.ts
+index 037fc532..7b8a22b8 100644
+--- a/packages/server/test/provider.test.ts
++++ b/packages/server/test/provider.test.ts
+@@ -1,7 +1,7 @@
+ import { expect } from "bun:test"
+ import { SdkPlugins } from "@opencode/core/plugin/sdk"
+ import { Plugin } from "@opencode/plugin/effect"
+-import { Context, Deferred, Effect, Layer } from "effect"
++import { Context, Deferred, Effect, Exit, Fiber, Layer, Option } from "effect"
+ import { HttpEffect, HttpRouter, HttpServer } from "effect/http"
+ import { tmpdirScoped } from "../../core/test/fixture/tmpdir"
+ import { it } from "../../core/test/lib/effect"
+@@ -86,3 +86,133 @@ it.live(
+     }),
+   15_000,
+ )
++const pipeShimFixture = (
++  content: Record<string, unknown>,
++  started: Deferred.Deferred<void>,
++  release: Deferred.Deferred<void>,
++) =>
++  Effect.gen(function* () {
++    const tmp = yield* tmpdirScoped("opencode-pipe-shim-catalog-")
++    const context = yield* Layer.build(
++      createRoutes({
++        password: "secret",
++        database: { path: ":memory:" },
++        models: { fetch: false },
++        fs: { filewatcher: false },
++        app: { name: "opencode-pipe-shim" },
++        config: {
++          directory: tmp.path,
++          project: false,
++          content: JSON.stringify(content),
++        },
++      }).pipe(Layer.provide(HttpServer.layerServices)),
++    )
++    const sdk = Context.get(context, SdkPlugins.Service)
++    yield* sdk.register(
++      Plugin.define({
++        id: "slow-plugin",
++        effect: () =>
++          Effect.gen(function* () {
++            yield* Deferred.succeed(started, undefined)
++            yield* Deferred.await(release)
++          }),
++      }),
++    )
++    const handler = Context.get(context, HttpRouter.HttpRouter)
++      .asHttpEffect()
++      .pipe(HttpEffect.toWebHandlerWith(context))
++    const request = (method: "GET" | "POST", route: string) =>
++      Effect.promise((signal) => {
++        const url = new URL(route, "http://opencode.local")
++        url.searchParams.set("location[directory]", tmp.path)
++        return handler(
++          new Request(url, {
++            method,
++            headers: { authorization: `Basic ${btoa("opencode:secret")}` },
++            signal,
++          }),
++        )
++      })
++    return { tmp, request }
++  })
++
++it.live(
++  "pipe-shim catalog reads wait for activation, fail bounded, then settle",
++  () =>
++    Effect.gen(function* () {
++      const started = yield* Deferred.make<void>()
++      const release = yield* Deferred.make<void>()
++      const { request } = yield* pipeShimFixture(
++        {
++          providers: {
++            hub: {
++              package: "@opencode/ai/providers/openai-compatible",
++              settings: { apiKey: "secret" },
++              models: { chat: {} },
++            },
++          },
++          agents: { reviewer: { description: "Reviews changes" } },
++        },
++        started,
++        release,
++      )
++      // Held plugin activation gates every catalog read in the shim: no instant partial catalog.
++      const listing = yield* Effect.forkChild(request("GET", "/api/provider"))
++      yield* Deferred.await(started)
++      expect(Option.isNone(yield* Fiber.await(listing).pipe(Effect.timeoutOption("100 millis")))).toBe(true)
++      // A second held read must cancel cleanly with its request instead of leaking.
++      const second = yield* Effect.forkChild(request("GET", "/api/model"))
++      yield* Effect.sleep("200 millis")
++      yield* Fiber.interrupt(second)
++      expect(Exit.hasInterrupts(yield* Fiber.await(second))).toBe(true)
++      // The first read is still held: its own bounded wait expires into a tagged 503 instead of hanging.
++      const held = yield* Fiber.join(listing).pipe(Effect.timeout("13 seconds"))
++      expect(held.status).toBe(503)
++      expect(yield* Effect.promise(() => held.json())).toMatchObject({ _tag: "ServiceUnavailableError" })
++      // Once activation settles the real catalog answers.
++      yield* Deferred.succeed(release, undefined)
++      const providers = yield* request("GET", "/api/provider").pipe(Effect.timeout("5 seconds"))
++      expect(providers.status).toBe(200)
++      expect(yield* Effect.promise(() => providers.json())).toMatchObject({
++        data: expect.arrayContaining([expect.objectContaining({ id: "hub" })]),
++      })
++      const models = yield* request("GET", "/api/model").pipe(Effect.timeout("5 seconds"))
++      expect(models.status).toBe(200)
++      expect(yield* Effect.promise(() => models.json())).toMatchObject({
++        data: expect.arrayContaining([expect.objectContaining({ providerID: "hub", id: "chat" })]),
++      })
++      const agents = yield* request("GET", "/api/agent").pipe(Effect.timeout("5 seconds"))
++      expect(agents.status).toBe(200)
++      expect(yield* Effect.promise(() => agents.json())).toMatchObject({
++        data: expect.arrayContaining([expect.objectContaining({ id: "reviewer" })]),
++      })
++    }),
++  30_000,
++)
++
++it.live(
++  "pipe-shim catalog without configured providers settles empty",
++  () =>
++    Effect.gen(function* () {
++      const started = yield* Deferred.make<void>()
++      const release = yield* Deferred.make<void>()
++      const { request } = yield* pipeShimFixture(
++        {
++          policies: [{ action: "provider.use", resource: "opencode", effect: "deny" }],
++        },
++        started,
++        release,
++      )
++      const listing = yield* Effect.forkChild(request("GET", "/api/provider"))
++      yield* Deferred.await(started)
++      expect(Option.isNone(yield* Fiber.await(listing).pipe(Effect.timeoutOption("100 millis")))).toBe(true)
++      yield* Deferred.succeed(release, undefined)
++      const providers = yield* Fiber.join(listing).pipe(Effect.timeout("5 seconds"))
++      expect(providers.status).toBe(200)
++      expect(yield* Effect.promise(() => providers.json())).toMatchObject({ data: [] })
++      const models = yield* request("GET", "/api/model").pipe(Effect.timeout("5 seconds"))
++      expect(models.status).toBe(200)
++      expect(yield* Effect.promise(() => models.json())).toMatchObject({ data: [] })
++    }),
++  15_000,
++)
