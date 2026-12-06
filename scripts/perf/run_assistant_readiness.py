@@ -265,6 +265,8 @@ def main():
     parser.add_argument("--node", default="node")
     parser.add_argument("--pairs", type=int, default=30)
     parser.add_argument("--faults", action="store_true")
+    parser.add_argument("--fault-only", default="",
+                        help="comma-separated fault scenario subset (requires --faults); empty runs all seven")
     parser.add_argument("--stop-on-failure", action="store_true")
     parser.add_argument("--sample-interval", type=float, default=0,
                         help="optional PID-scoped resource sampling interval in seconds (0 disables)")
@@ -328,6 +330,12 @@ def main():
         {name: sha256(path.read_bytes()).hexdigest() for name, path in files.items()}, indent=2) + "\n", encoding="ascii")
     results = []
     faults = ("slow-doc", "slow-image", "transient", "missing", "cancel", "backend-down", "switch") if args.faults else ()
+    if args.fault_only:
+        selected = tuple(part.strip() for part in args.fault_only.split(",") if part.strip())
+        unknown = [part for part in selected if part not in faults]
+        if not args.faults or unknown or not selected:
+            parser.error("--fault-only requires --faults and names from: " + ",".join(faults))
+        faults = selected
     with ExitStack() as cleanup:
         for process_args, cwd, child_env, filename in (
             ([sys.executable, "-u", str(HERE / "assistant_readiness_mock.py"), "--report", str(root / "mock.jsonl")],

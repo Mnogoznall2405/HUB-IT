@@ -70,6 +70,16 @@ function controlModelReply(kind) {
   const completed = new Map();
   let release = false;
   const replay = (msg) => dispatchEvent(new MessageEvent('message', { source: parent, data: msg }));
+  // The bridge transport is raw UTF-8 bytes encoded as base64 (DesktopBridgeProtocol.cs:
+  // Convert.ToBase64String over the body bytes, decoded back to bytes in hub-bridge.ts). Plain btoa
+  // throws on non-Latin-1 input, and the QA working directory legitimately contains Unicode when the
+  // Windows username does (e.g. `wАдминистратор`), which silently aborted the injection mid-stream.
+  const utf8Base64 = (text) => {
+    const bytes = new TextEncoder().encode(text);
+    let binary = '';
+    for (let index = 0; index < bytes.length; index++) binary += String.fromCharCode(bytes[index]);
+    return btoa(binary);
+  };
   window.hubQaFault = {
     release() {
       release = true;
@@ -93,7 +103,7 @@ function controlModelReply(kind) {
         window.hubQaFault.seen++;
         replay({ ...msg, status: 503, statusText: 'Service Unavailable', headers: { 'content-type': 'application/json' } });
         replay({ type: 'opencode.responseData', version: msg.version, token: msg.token, requestId: msg.requestId,
-          dataBase64: btoa('{"_tag":"ServiceUnavailableError","message":"Synthetic QA service interruption"}') });
+          dataBase64: utf8Base64('{"_tag":"ServiceUnavailableError","message":"Synthetic QA service interruption"}') });
       }
       if (msg.type === 'opencode.responseEnd') replay(msg);
       return;
@@ -104,7 +114,7 @@ function controlModelReply(kind) {
         replay({ ...msg, headers: { 'content-type': 'application/json' } });
       } else if (msg.type === 'opencode.responseEnd') {
         replay({ type: 'opencode.responseData', version: msg.version, token: msg.token, requestId: msg.requestId,
-          dataBase64: btoa(JSON.stringify({ location: { directory: candidates.get(msg.requestId) }, data: [] })) });
+          dataBase64: utf8Base64(JSON.stringify({ location: { directory: candidates.get(msg.requestId) }, data: [] })) });
         replay(msg);
       }
       return;
