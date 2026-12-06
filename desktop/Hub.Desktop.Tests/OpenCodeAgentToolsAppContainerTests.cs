@@ -206,7 +206,7 @@ public sealed class OpenCodeAgentToolsAppContainerTests
         if (!Directory.Exists(ocrRoot) || !File.Exists(scanFixture)) return;
         var artifactManifest = OpenCodeShimTestArtifacts.ReadManifest(Path.Combine(repositoryRoot, "desktop", "opencode-shim", "artifact-manifest.json"));
         var workerHash = artifactManifest["ocr/worker/Hub.Documents.Worker.exe"].Sha256;
-        var executor = OpenCodeBrokeredOcrExecutor.TryCreate(ocrRoot, workerHash);
+        using var executor = OpenCodeBrokeredOcrExecutor.TryCreate(ocrRoot, workerHash);
         Assert.NotNull(executor);
 
         var fixture = Path.Combine(Path.GetTempPath(), "hub-agenttools-ocr-varA-" + Guid.NewGuid().ToString("N"));

@@ -529,7 +529,10 @@ public sealed partial class OpenCodePipeBrokerProcessTests
         var manifest = OpenCodeShimTestArtifacts.ReadManifest(Path.Combine(repositoryRoot, "desktop", "opencode-shim", "artifact-manifest.json"));
         var workerHash = manifest["ocr/worker/Hub.Documents.Worker.exe"].Sha256;
         var ocrRoot = Path.Combine(artifacts.RuntimeRoot, "ocr");
-        Assert.NotNull(OpenCodeBrokeredOcrExecutor.TryCreate(ocrRoot, workerHash));
+        using (var probeExecutor = OpenCodeBrokeredOcrExecutor.TryCreate(ocrRoot, workerHash))
+        {
+            Assert.NotNull(probeExecutor);
+        }
 
         static string SseEvent(object value) => "data: " + JsonSerializer.Serialize(value) + "\n\n";
         var toolArguments = JsonSerializer.Serialize(new { path = "input/scan.pdf", pages = "1", maxCharsPerPage = 8000 });
@@ -580,13 +583,14 @@ public sealed partial class OpenCodePipeBrokerProcessTests
         };
 
         BrokeredOcrPipeServer? ocrServer = null;
+        OpenCodeBrokeredOcrExecutor? ocrExecutor = null;
         using var harness = StartIsolatedShimHarness(
             artifacts,
             useProjectDirectory: true,
             configureEnvironment: (environment, container) =>
             {
-                var executor = OpenCodeBrokeredOcrExecutor.TryCreate(ocrRoot, workerHash)!;
-                ocrServer = BrokeredOcrPipeServer.Create(container, executor.ExecuteAsync);
+                ocrExecutor = OpenCodeBrokeredOcrExecutor.TryCreate(ocrRoot, workerHash)!;
+                ocrServer = BrokeredOcrPipeServer.Create(container, ocrExecutor.ExecuteAsync);
                 environment["HUB_DOCUMENTS_OCR_ENABLED"] = "1";
                 environment["HUB_DOCUMENTS_OCR_BROKER_PIPE"] = ocrServer.PipeName;
             },
@@ -659,6 +663,7 @@ public sealed partial class OpenCodePipeBrokerProcessTests
         finally
         {
             if (ocrServer is not null) await ocrServer.DisposeAsync();
+            ocrExecutor?.Dispose();
         }
     }
 

@@ -22,6 +22,31 @@ internal static class AppContainerTokenVerifier
         VerifyLowIntegrityLevel(token);
     }
 
+    public static void VerifyPipeClientProcess(uint processId, string expectedPackageSid)
+    {
+        if (processId == 0)
+        {
+            throw new InvalidOperationException("The named-pipe client process id is invalid.");
+        }
+
+        var rawProcess = NativeMethods.OpenProcess(NativeMethods.ProcessQueryLimitedInformation, false, processId);
+        if (rawProcess == IntPtr.Zero)
+        {
+            throw new Win32Exception(Marshal.GetLastWin32Error(), "OpenProcess failed for named-pipe client verification.");
+        }
+
+        using var process = new SafeKernelHandle(rawProcess);
+        if (!NativeMethods.OpenProcessToken(process, NativeMethods.TokenQuery, out var rawToken))
+        {
+            throw new Win32Exception(Marshal.GetLastWin32Error(), "OpenProcessToken failed for named-pipe client verification.");
+        }
+
+        using var token = new SafeKernelHandle(rawToken);
+        VerifyIsAppContainer(token);
+        VerifyPackageSid(token, expectedPackageSid);
+        VerifyLowIntegrityLevel(token);
+    }
+
     private static void VerifyIsAppContainer(SafeKernelHandle token)
     {
         var buffer = Marshal.AllocHGlobal(sizeof(uint));

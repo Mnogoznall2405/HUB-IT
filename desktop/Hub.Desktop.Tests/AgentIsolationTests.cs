@@ -828,7 +828,7 @@ public sealed class AgentIsolationTests
             "Hub.AgentIsolation.TestHost",
             "bin",
             configuration,
-            "net8.0",
+            "net8.0-windows10.0.17763.0",
             "win-x64",
             "Hub.AgentIsolation.TestHost.exe");
         Assert.True(File.Exists(path), $"Isolation test host was not built at {path}.");

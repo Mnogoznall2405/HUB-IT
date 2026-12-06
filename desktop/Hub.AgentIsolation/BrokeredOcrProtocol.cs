@@ -37,6 +37,8 @@ public static class BrokeredOcrWire
     public const long MaxOutputBytes = 8L * 1024 * 1024;
     public const int MaxPages = 20;
     public const int MinTimeoutMs = 5_000;
+    // The existing document-OCR workload contract is up to 20 scanned pages at roughly
+    // 20-30 seconds per page, so ten minutes remains the realistic hard ceiling.
     public const int MaxTimeoutMs = 600_000;
 
     internal static byte[] SerializeRequest(BrokeredOcrRequest request)

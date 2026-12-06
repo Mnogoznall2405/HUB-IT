@@ -17,8 +17,13 @@ public sealed record BrokeredOcrPipeExecution(byte[] OutputBytes, int WorkerExit
 public sealed class BrokeredOcrPipeServer : IAsyncDisposable
 {
     private const int MaxConcurrentConnections = 4;
+    // Exactly one spare listener instance: all four workers may be busy while one replacement
+    // instance is already listening. The bound remains tight; queued connects still time out below.
+    private const int MaxPipeInstances = MaxConcurrentConnections + 1;
     private static readonly TimeSpan InputTransferTimeout = TimeSpan.FromSeconds(30);
     private static readonly TimeSpan ResponseWriteTimeout = TimeSpan.FromSeconds(30);
+    private static readonly TimeSpan InstanceRetryInitialDelay = TimeSpan.FromMilliseconds(50);
+    private static readonly TimeSpan InstanceRetryMaximumDelay = TimeSpan.FromMilliseconds(500);
 
     private readonly Func<BrokeredOcrRequest, byte[], CancellationToken, Task<BrokeredOcrPipeExecution>> _executor;
     private readonly CancellationTokenSource _lifetime = new();
@@ -26,6 +31,7 @@ public sealed class BrokeredOcrPipeServer : IAsyncDisposable
     private readonly object _sync = new();
     private readonly List<Task> _connections = new();
     private readonly Task _acceptLoop;
+    private readonly string _packageSid;
     private int _disposeStarted;
 
     private BrokeredOcrPipeServer(
@@ -56,63 +62,79 @@ public sealed class BrokeredOcrPipeServer : IAsyncDisposable
 
     private async Task AcceptLoopAsync(NamedPipeServerStream firstPipe)
     {
-        var nextPipe = firstPipe;
-        try
+        NamedPipeServerStream? pipe = firstPipe;
+        while (!_lifetime.IsCancellationRequested)
         {
-            while (!_lifetime.IsCancellationRequested)
+            try
             {
-                var pipe = nextPipe;
-                nextPipe = null!;
-                await pipe.WaitForConnectionAsync(_lifetime.Token).ConfigureAwait(false);
-                TrackConnection(Task.Run(() => HandleConnectionAsync(pipe)));
-                if (_lifetime.IsCancellationRequested) break;
-                nextPipe = CreatePipeInstance(PipeName, CurrentPackageSid);
+                pipe ??= await CreateReplacementPipeInstanceAsync(_lifetime.Token).ConfigureAwait(false);
+                var listening = pipe;
+                await listening.WaitForConnectionAsync(_lifetime.Token).ConfigureAwait(false);
+                pipe = null;
+                TrackConnection(Task.Run(() => HandleConnectionAsync(listening)));
             }
-        }
-        catch (OperationCanceledException) when (_lifetime.IsCancellationRequested)
-        {
-            try { nextPipe?.Dispose(); } catch { }
-        }
-        catch
-        {
-            try { nextPipe?.Dispose(); } catch { }
-            // Listener failure is fail-closed: subsequent connects fail because the random pipe no longer exists.
+            catch (OperationCanceledException) when (_lifetime.IsCancellationRequested)
+            {
+                try { pipe?.Dispose(); } catch { }
+                break;
+            }
+            catch
+            {
+                // A broken or refused instance must never be the end of the session listener.
+                // Drop only that instance, back off briefly, and recreate the single replacement.
+                try { pipe?.Dispose(); } catch { }
+                pipe = null;
+                try { await Task.Delay(InstanceRetryInitialDelay, _lifetime.Token).ConfigureAwait(false); }
+                catch (OperationCanceledException) when (_lifetime.IsCancellationRequested) { }
+            }
         }
     }
 
-    // The package SID is immutable after construction; keeping it here avoids re-marshalling it
-    // through the mutable executor delegate for every replacement pipe instance.
-    private string CurrentPackageSid => _packageSid;
-    private readonly string _packageSid;
+    private async Task<NamedPipeServerStream> CreateReplacementPipeInstanceAsync(CancellationToken cancellationToken)
+    {
+        var delay = InstanceRetryInitialDelay;
+        for (;;)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            try
+            {
+                return CreatePipeInstance(PipeName, _packageSid);
+            }
+            catch
+            {
+                // Instance creation can transiently fail while all bounded instances are still
+                // tearing down. Keep the listener alive with capped backoff; never spin and never
+                // create more than MaxPipeInstances kernel instances.
+                await Task.Delay(delay, cancellationToken).ConfigureAwait(false);
+                delay = delay < InstanceRetryMaximumDelay ? delay + delay : InstanceRetryMaximumDelay;
+            }
+        }
+    }
 
     private async Task HandleConnectionAsync(NamedPipeServerStream pipe)
     {
-        await _connectionSlots.WaitAsync().ConfigureAwait(false);
+        var slotAcquired = false;
+        // The input deadline starts at accept time, not after a connection slot becomes free:
+        // otherwise clients queued behind four busy workers could hold spare instances forever.
+        using var inputTransferTimeout = new CancellationTokenSource(InputTransferTimeout);
+        using var inputReadCancellation = CancellationTokenSource.CreateLinkedTokenSource(
+            _lifetime.Token,
+            inputTransferTimeout.Token);
         try
         {
-            // The worker timeout cannot begin before the fixed input message has arrived, so the
-            // broker needs an independent transfer deadline. Without it four clients that connect
-            // and trickle or withhold bytes could occupy every connection slot indefinitely.
-            using var inputTransferTimeout = new CancellationTokenSource(InputTransferTimeout);
-            using var inputReadCancellation = CancellationTokenSource.CreateLinkedTokenSource(
-                _lifetime.Token,
-                inputTransferTimeout.Token);
+            VerifyConnectedClient(pipe);
+            await _connectionSlots.WaitAsync(inputReadCancellation.Token).ConfigureAwait(false);
+            slotAcquired = true;
+
             BrokeredOcrRequest request;
             byte[] input;
-            try
-            {
-                var headerLength = await BrokeredOcrWire.ReadLengthAsync(pipe, inputReadCancellation.Token).ConfigureAwait(false);
-                var header = await BrokeredOcrWire.ReadExactAsync(pipe, headerLength, inputReadCancellation.Token).ConfigureAwait(false);
-                request = BrokeredOcrWire.ParseRequest(header);
-                if (request.InputLength > int.MaxValue)
-                    throw new BrokeredOcrException("input-too-large", "The OCR input exceeds the fixed broker budget.");
+            var headerLength = await BrokeredOcrWire.ReadLengthAsync(pipe, inputReadCancellation.Token).ConfigureAwait(false);
+            var header = await BrokeredOcrWire.ReadExactAsync(pipe, headerLength, inputReadCancellation.Token).ConfigureAwait(false);
+            request = BrokeredOcrWire.ParseRequest(header);
+            if (request.InputLength > int.MaxValue)
+                throw new BrokeredOcrException("input-too-large", "The OCR input exceeds the fixed broker budget.");
 
-                input = await BrokeredOcrWire.ReadExactAsync(pipe, checked((int)request.InputLength), inputReadCancellation.Token).ConfigureAwait(false);
-            }
-            catch (OperationCanceledException) when (inputTransferTimeout.IsCancellationRequested && !_lifetime.IsCancellationRequested)
-            {
-                throw new BrokeredOcrException("input-transfer-timeout", "The brokered OCR input did not arrive within the fixed transfer budget.");
-            }
+            input = await BrokeredOcrWire.ReadExactAsync(pipe, checked((int)request.InputLength), inputReadCancellation.Token).ConfigureAwait(false);
 
             using var requestCancellation = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
             using var monitorCancellation = new CancellationTokenSource();
@@ -143,6 +165,10 @@ public sealed class BrokeredOcrPipeServer : IAsyncDisposable
             await pipe.WriteAsync(output, responseWriteCancellation.Token).ConfigureAwait(false);
             await pipe.FlushAsync(responseWriteCancellation.Token).ConfigureAwait(false);
         }
+        catch (OperationCanceledException) when (inputTransferTimeout.IsCancellationRequested && !_lifetime.IsCancellationRequested)
+        {
+            await TryWriteErrorAsync(pipe, new BrokeredOcrException("input-transfer-timeout", "The brokered OCR input did not arrive within the fixed transfer budget.")).ConfigureAwait(false);
+        }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
             await TryWriteErrorAsync(pipe, exception).ConfigureAwait(false);
@@ -153,7 +179,27 @@ public sealed class BrokeredOcrPipeServer : IAsyncDisposable
         finally
         {
             try { pipe.Dispose(); } catch { }
-            _connectionSlots.Release();
+            if (slotAcquired)
+            {
+                _connectionSlots.Release();
+            }
+        }
+    }
+
+    private void VerifyConnectedClient(NamedPipeServerStream pipe)
+    {
+        try
+        {
+            if (!NativeMethods.GetNamedPipeClientProcessId(pipe.SafePipeHandle, out var clientProcessId))
+            {
+                throw new Win32Exception(Marshal.GetLastWin32Error(), "GetNamedPipeClientProcessId failed.");
+            }
+
+            AppContainerTokenVerifier.VerifyPipeClientProcess(clientProcessId, _packageSid);
+        }
+        catch (Exception exception) when (exception is not BrokeredOcrException)
+        {
+            throw new BrokeredOcrException("client-container-mismatch", "The brokered OCR pipe client is not the exact session AppContainer.");
         }
     }
 
@@ -212,10 +258,11 @@ public sealed class BrokeredOcrPipeServer : IAsyncDisposable
         if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException("Brokered OCR named pipes require Windows.");
         var userSid = WindowsIdentity.GetCurrent().User?.Value
             ?? throw new InvalidOperationException("The broker Windows user SID is unavailable.");
-        // DACL: protected, full control only for SYSTEM and the broker user, generic read/write
-        // for exactly this session's AppContainer package SID. SACL: low mandatory label so the
-        // low-integrity container client is not blocked by no-write-up. No Everyone/Apps ACE.
-        var sddl = $"D:P(A;;FA;;;SY)(A;;FA;;;{userSid})(A;;GRGW;;;{packageSid})S:(ML;;NW;;;LW)";
+        // DACL: protected, full control only for SYSTEM and the broker user. The container package
+        // receives only FILE_GENERIC_READ|FILE_WRITE_DATA (0x12008b). FILE_GENERIC_WRITE is not
+        // granted: it includes FILE_APPEND_DATA, the same bit as FILE_CREATE_PIPE_INSTANCE, and would
+        // let the container inject rogue server instances. SACL: low mandatory label.
+        var sddl = $"D:P(A;;FA;;;SY)(A;;FA;;;{userSid})(A;;0x12008b;;;{packageSid})S:(ML;;NW;;;LW)";
         if (!NativeMethods.ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl, 1, out var securityDescriptor, out _))
         {
             throw new Win32Exception(Marshal.GetLastWin32Error(), "Could not create the brokered OCR pipe security descriptor.");
@@ -233,7 +280,7 @@ public sealed class BrokeredOcrPipeServer : IAsyncDisposable
                 @"\\.\pipe\" + pipeName,
                 NativeMethods.PipeAccessDuplex | NativeMethods.FileFlagOverlapped,
                 NativeMethods.PipeTypeByte | NativeMethods.PipeReadmodeByte | NativeMethods.PipeWait | NativeMethods.PipeRejectRemoteClients,
-                MaxConcurrentConnections,
+                MaxPipeInstances,
                 64 * 1024,
                 64 * 1024,
                 0,

@@ -722,8 +722,9 @@ public static class DocumentOcrPipeline
         }
         catch (JsonException)
         {
-            rejected++;
-            return;
+            // JSONL is the worker's fixed machine contract. A malformed line is not a partial
+            // page result and must not be laundered into a warning while adjacent bytes are trusted.
+            throw new DocumentToolException("OCR worker output contains malformed JSONL.");
         }
 
         using (json)
@@ -731,14 +732,12 @@ public static class DocumentOcrPipeline
             var root = json.RootElement;
             if (root.ValueKind != JsonValueKind.Object)
             {
-                rejected++;
-                return;
+                throw new DocumentToolException("OCR worker output contains malformed JSONL.");
             }
 
             if (!root.TryGetProperty("page", out var pageEl) || pageEl.ValueKind != JsonValueKind.Number || !pageEl.TryGetInt32(out var page) || page <= 0)
             {
-                rejected++;
-                return;
+                throw new DocumentToolException("OCR worker output contains malformed JSONL page metadata.");
             }
 
             if (!requestedPages.Contains(page) || !seenPages.Add(page))

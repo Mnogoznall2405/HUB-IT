@@ -2,7 +2,7 @@
 
   <PropertyGroup>
     <OutputType>Exe</OutputType>
-    <TargetFramework>net8.0</TargetFramework>
+    <TargetFramework>net8.0-windows10.0.17763.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
@@ -10,5 +10,9 @@
     <SelfContained>true</SelfContained>
     <AssemblyName>Hub.AgentIsolation.TestHost</AssemblyName>
   </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Hub.AgentIsolation\Hub.AgentIsolation.csproj" />
+  </ItemGroup>
 
 </Project>

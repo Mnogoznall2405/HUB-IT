@@ -1,6 +1,7 @@
 using System.IO;
 using System.Net.Http;
 using Hub.AgentIsolation;
+using Hub.Desktop.Diagnostics;
 
 namespace Hub.Desktop.OpenCode;
 
@@ -77,6 +78,7 @@ public sealed class OpenCodeBrokerSession : IOpenCodeBrokerSession
     private readonly HttpMessageHandler _handler;
     private readonly FileStream? _runtimeLock;
     private readonly BrokeredOcrPipeServer? _ocrPipeServer;
+    private readonly OpenCodeBrokeredOcrExecutor? _ocrExecutor;
     private readonly OpenCodeDocumentExport? _documentExport;
     private readonly CancellationTokenSource? _exportLifetime;
     private Task? _exportWorker;
@@ -93,10 +95,12 @@ public sealed class OpenCodeBrokerSession : IOpenCodeBrokerSession
         string workingDirectory,
         FileStream? runtimeLock,
         BrokeredOcrPipeServer? ocrPipeServer,
+        OpenCodeBrokeredOcrExecutor? ocrExecutor,
         OpenCodeDocumentExport? documentExport)
     {
         _options = options;
         _ocrPipeServer = ocrPipeServer;
+        _ocrExecutor = ocrExecutor;
         _handlerFactory = handlerFactory;
         _container = container;
         _pipes = pipes;
@@ -135,6 +139,7 @@ public sealed class OpenCodeBrokerSession : IOpenCodeBrokerSession
         HttpMessageHandler? handler = null;
         FileStream? runtimeLock = null;
         BrokeredOcrPipeServer? ocrPipeServer = null;
+        OpenCodeBrokeredOcrExecutor? ocrExecutor = null;
         string? persistentUserRoot = null;
         try
         {
@@ -182,7 +187,18 @@ public sealed class OpenCodeBrokerSession : IOpenCodeBrokerSession
             if (ocrExplicitlyEnabled)
             {
                 environment["HUB_DOCUMENTS_OCR_ENABLED"] = "1";
-                var ocrExecutor = OpenCodeBrokeredOcrExecutor.TryCreate(ocrRoot, artifacts.OcrWorkerSha256);
+                try
+                {
+                    ocrExecutor = OpenCodeBrokeredOcrExecutor.TryCreate(ocrRoot, artifacts.OcrWorkerSha256);
+                }
+                catch (Exception exception)
+                {
+                    // OCR is optional session functionality: provisioning failure is fail-closed
+                    // for OCR only, never a silent fallback to direct in-container execution.
+                    DesktopLog.Warning($"Brokered OCR provisioning failed; error_type={exception.GetType().Name}");
+                    ocrExecutor = null;
+                }
+
                 if (ocrExecutor is not null)
                 {
                     ocrPipeServer = BrokeredOcrPipeServer.Create(container, ocrExecutor.ExecuteAsync);
@@ -290,9 +306,11 @@ public sealed class OpenCodeBrokerSession : IOpenCodeBrokerSession
                 OpenCodeApiPolicy.NormalizeDirectory(workingDirectory),
                 runtimeLock,
                 ocrPipeServer,
+                ocrExecutor,
                 export);
             runtimeLock = null;
             ocrPipeServer = null;
+            ocrExecutor = null;
             return session;
         }
         catch
@@ -303,6 +321,7 @@ public sealed class OpenCodeBrokerSession : IOpenCodeBrokerSession
             try { handler?.Dispose(); } catch { }
             try { runtimeLock?.Dispose(); } catch { }
             try { ocrPipeServer?.DisposeAsync().AsTask().Wait(TimeSpan.FromSeconds(5)); } catch { }
+            try { ocrExecutor?.Dispose(); } catch { }
             try { container?.Dispose(); } catch { }
             throw;
         }
@@ -407,6 +426,7 @@ public sealed class OpenCodeBrokerSession : IOpenCodeBrokerSession
         try { _pipes.Dispose(); } catch (Exception exception) { failures.Add(exception); }
         try { _handler.Dispose(); } catch (Exception exception) { failures.Add(exception); }
         try { _runtimeLock?.Dispose(); } catch (Exception exception) { failures.Add(exception); }
+        try { _ocrExecutor?.Dispose(); } catch (Exception exception) { failures.Add(exception); }
         try { _container.Dispose(); } catch (Exception exception) { failures.Add(exception); }
         State = OpenCodeBrokerSessionState.Disposed;
         if (failures.Count == 1)

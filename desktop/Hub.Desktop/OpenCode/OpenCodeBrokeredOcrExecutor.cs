@@ -1,5 +1,6 @@
 using System.IO;
 using System.Security.Cryptography;
+using System.Text.Json;
 using Hub.AgentIsolation;
 
 namespace Hub.Desktop.OpenCode;
@@ -11,10 +12,17 @@ namespace Hub.Desktop.OpenCode;
 /// argv token below is broker-owned. The worker still runs in a fresh sibling AppContainer with
 /// the original strict per-invocation isolation shape.
 /// </summary>
-internal sealed class OpenCodeBrokeredOcrExecutor
+internal sealed class OpenCodeBrokeredOcrExecutor : IDisposable
 {
     private const int MaxConcurrentWorkersPerSessionUpperBound = 2;
     private const long JobMemoryLimitBytes = 2L * 1024 * 1024 * 1024;
+    // The worker contract needs input.pdf, manifest.json and result.jsonl. Rendering is in-memory;
+    // anything beyond this small overhead is treated as hostile scratch amplification when the
+    // quiesced workspace is inspected before output is read.
+    private const long ScratchOverheadAllowanceBytes = 16L * 1024 * 1024;
+    private static readonly IReadOnlySet<string> ScratchCopyExcludedTopLevelDirectories =
+        new HashSet<string>(StringComparer.Ordinal) { "worker" };
+
     private static int MaxConcurrentWorkersPerSession =>
         Environment.ProcessorCount >= 6 ? MaxConcurrentWorkersPerSessionUpperBound : 1;
 
@@ -26,6 +34,8 @@ internal sealed class OpenCodeBrokeredOcrExecutor
     private readonly string _wordlistsDir;
     private readonly string _manifestPath;
     private readonly string _workerSha256;
+    private readonly AppContainerSession _payloadScratchSession;
+    private int _disposed;
 
     private OpenCodeBrokeredOcrExecutor(
         string workerPath,
@@ -35,7 +45,8 @@ internal sealed class OpenCodeBrokeredOcrExecutor
         string tessdataBestDir,
         string wordlistsDir,
         string manifestPath,
-        string workerSha256)
+        string workerSha256,
+        AppContainerSession payloadScratchSession)
     {
         _workerPath = workerPath;
         _modelsDir = modelsDir;
@@ -45,6 +56,7 @@ internal sealed class OpenCodeBrokeredOcrExecutor
         _wordlistsDir = wordlistsDir;
         _manifestPath = manifestPath;
         _workerSha256 = workerSha256;
+        _payloadScratchSession = payloadScratchSession;
     }
 
     public static OpenCodeBrokeredOcrExecutor? TryCreate(string ocrRoot, string? workerSha256)
@@ -64,8 +76,52 @@ internal sealed class OpenCodeBrokeredOcrExecutor
             return null;
         }
 
-        return new OpenCodeBrokeredOcrExecutor(worker, models, structure, tessdata, tessdataBest,
-            Directory.Exists(wordlists) ? wordlists : "", manifest, workerSha256);
+        // Production installs the payload under Program Files, where the non-elevated broker cannot
+        // WRITE_DAC. Copy the large non-executable payload once into a session-scoped scratch profile
+        // owned by the user, exactly like the outer runtime copy pattern, then grant worker containers
+        // only the scratch copies. The scratch profile is never used to launch a process; it exists to
+        // reuse the existing AppContainer profile lifecycle and copy/seal helpers. The measured release
+        // payload copied here is about 422 MiB (models 356 MiB, tessdata 37 MiB, wordlists 29 MiB);
+        // doing this once per broker session avoids repeating it for every OCR invocation.
+        var scratchSession = AppContainerSession.Create();
+        try
+        {
+            var scratchRuntime = scratchSession.SealRuntimeCopyReadExecute(ocrRoot, ScratchCopyExcludedTopLevelDirectories);
+            var scratchRoot = scratchRuntime.RootPath;
+            var copiedModels = Path.Combine(scratchRoot, "models", "ppocrv5-cyrillic");
+            var copiedStructure = Path.Combine(scratchRoot, "models", "structure");
+            var copiedTessdata = Path.Combine(scratchRoot, "tessdata-fast");
+            var copiedTessdataBest = Path.Combine(scratchRoot, "tessdata-best");
+            var copiedWordlists = Path.Combine(scratchRoot, "wordlists");
+            if (!Directory.Exists(copiedModels) || !Directory.Exists(copiedStructure)
+                || !Directory.Exists(copiedTessdata) || !Directory.Exists(copiedTessdataBest))
+            {
+                throw new InvalidOperationException("The brokered OCR scratch payload copy is incomplete.");
+            }
+
+            VerifyCopiedPayloadAgainstManifest(manifest, scratchRoot);
+            return new OpenCodeBrokeredOcrExecutor(
+                worker,
+                copiedModels,
+                copiedStructure,
+                copiedTessdata,
+                copiedTessdataBest,
+                Directory.Exists(copiedWordlists) ? copiedWordlists : "",
+                manifest,
+                workerSha256,
+                scratchSession);
+        }
+        catch
+        {
+            try { scratchSession.Dispose(); } catch { }
+            throw;
+        }
+    }
+
+    public void Dispose()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+        _payloadScratchSession.Dispose();
     }
 
     public async Task<BrokeredOcrPipeExecution> ExecuteAsync(
@@ -73,6 +129,7 @@ internal sealed class OpenCodeBrokeredOcrExecutor
         byte[] inputBytes,
         CancellationToken cancellationToken)
     {
+        ObjectDisposedException.ThrowIf(_disposed != 0, this);
         BrokeredOcrWire.ValidateRequest(request);
         if (inputBytes.LongLength != request.InputLength)
             throw new BrokeredOcrException("input-length-mismatch", "The OCR input byte count does not match the fixed request header.");
@@ -92,6 +149,7 @@ internal sealed class OpenCodeBrokeredOcrExecutor
         var grants = new List<AppContainerReadOnlyGrant>();
         string? invocationDir = null;
         WorkerSlotLease? workerSlotLease = null;
+        var bodyExceptionSeen = false;
         try
         {
             workerSlotLease = WorkerSlotLease.Acquire(MaxConcurrentWorkersPerSession, lifecycle.Token);
@@ -112,8 +170,14 @@ internal sealed class OpenCodeBrokeredOcrExecutor
                 grants.Add(AppContainerReadOnlyGrant.Grant(container, grantDir));
             }
 
+            // The manifest is copied from the immutable production payload, not from the user-writable
+            // scratch tree. The worker re-hashes every load-bearing model file it is about to use against
+            // this trusted copy, so a duplicate broker-side hash pass per invocation would only multiply
+            // disk I/O without adding a trust boundary. The whole copied tree is hash-verified once when
+            // the session scratch is provisioned.
             var manifestCopy = Path.Combine(invocationDir, "manifest.json");
             File.Copy(_manifestPath, manifestCopy, overwrite: true);
+            File.SetAttributes(manifestCopy, FileAttributes.Normal);
             var environment = container.CreateBaseEnvironment().ToDictionary(x => x.Key, x => x.Value, StringComparer.OrdinalIgnoreCase);
             environment["HOME"] = container.WorkspacePath;
             environment["USERPROFILE"] = container.WorkspacePath;
@@ -159,7 +223,10 @@ internal sealed class OpenCodeBrokeredOcrExecutor
                 EnvironmentVariables = environment,
                 Limits = new AgentIsolationLimits
                 {
-                    ActiveProcessLimit = 8,
+                    // OCR inference (ONNX/Tesseract/PDF rendering) is in-process; source inspection found
+                    // no Process.Start/helper child in the worker path. One active process prevents a
+                    // compromised worker from multiplying disk-write amplification through children.
+                    ActiveProcessLimit = 1,
                     ProcessMemoryLimitBytes = JobMemoryLimitBytes,
                     JobMemoryLimitBytes = JobMemoryLimitBytes,
                     PerProcessUserTimeLimit = TimeSpan.FromMilliseconds(request.TimeoutMs + 30_000),
@@ -192,56 +259,201 @@ internal sealed class OpenCodeBrokeredOcrExecutor
                 throw new BrokeredOcrException("worker-timeout", "The OCR worker timed out.");
             }
 
+            // Capture the root exit code, then quiesce/terminate the whole job tree before touching
+            // worker output. A child that survived the root process cannot keep rewriting result.jsonl
+            // or the scratch while the broker validates and reads it. Dispose is idempotent and the
+            // final cleanup path can call it again safely.
+            var exitCode = process.ExitCode;
+            process.Dispose();
+
             try { await stdoutDrain.ConfigureAwait(false); }
             catch (OperationCanceledException) { }
 
-            var exitCode = process.ExitCode;
             if (exitCode is not (0 or 5))
                 throw new BrokeredOcrException("worker-exit-contract", "The OCR worker violated its fixed exit-code contract.");
 
+            var revocationFailed = false;
             foreach (var grant in grants)
             {
-                grant.Dispose();
-                if (!grant.VerifyRevoked())
-                    throw new BrokeredOcrException("grant-revocation-failed", "OCR isolation cleanup failed.");
+                try { grant.Dispose(); } catch { revocationFailed = true; }
+                try { if (!grant.VerifyRevoked()) revocationFailed = true; } catch { revocationFailed = true; }
             }
             grants.Clear();
+            if (revocationFailed)
+                throw new BrokeredOcrException("grant-revocation-failed", "OCR isolation cleanup failed.");
 
-            if (!File.Exists(outPath) || (File.GetAttributes(outPath) & FileAttributes.ReparsePoint) != 0)
+            AssertInvocationScratchBounded(invocationDir, request.InputLength);
+            byte[] output;
+            try
+            {
+                output = container.CreateOutputAccess().ReadAllBytes(
+                    Path.Combine("ocr-inv", "result.jsonl"),
+                    BrokeredOcrWire.MaxOutputBytes);
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException)
+            {
                 throw new BrokeredOcrException("output-missing", "The OCR worker produced no regular bounded result file.");
-            var outputInfo = new FileInfo(outPath);
-            if (outputInfo.Length == 0 || outputInfo.Length > BrokeredOcrWire.MaxOutputBytes)
+            }
+
+            if (output.Length == 0)
                 throw new BrokeredOcrException("output-invalid", "The OCR worker output is empty or exceeds the fixed budget.");
-            var output = await File.ReadAllBytesAsync(outPath, lifecycle.Token).ConfigureAwait(false);
             return new BrokeredOcrPipeExecution(output, exitCode);
         }
         catch (OperationCanceledException)
         {
+            bodyExceptionSeen = true;
             throw;
         }
         catch (BrokeredOcrException)
         {
+            bodyExceptionSeen = true;
             throw;
         }
         catch (Exception)
         {
+            bodyExceptionSeen = true;
             throw new BrokeredOcrException("worker-invocation-failed", "The brokered OCR worker invocation failed.");
         }
         finally
         {
-            if (process is not null && !process.HasExited)
-                TerminateQuietly(process);
-            process?.Dispose();
-            pipes?.Dispose();
+            // Every cleanup step is isolated: a failing process/job teardown must not prevent pipe
+            // closure, ACL revocation, profile deletion, or release of the cross-process worker slot.
+            var cleanupFailures = new List<Exception>();
+            CleanupStep(() =>
+            {
+                try
+                {
+                    if (process is not null && !process.HasExited)
+                        TerminateQuietly(process);
+                }
+                catch (ObjectDisposedException)
+                {
+                }
+                process?.Dispose();
+            }, cleanupFailures);
+            CleanupStep(() => pipes?.Dispose(), cleanupFailures);
             foreach (var grant in grants)
-                grant.Dispose();
+            {
+                var current = grant;
+                CleanupStep(() => current.Dispose(), cleanupFailures);
+            }
             if (invocationDir is not null)
             {
-                try { Directory.Delete(invocationDir, recursive: true); } catch { }
+                CleanupStep(() => Directory.Delete(invocationDir, recursive: true), cleanupFailures);
             }
-            container?.Dispose();
-            workerSlotLease?.Dispose();
+            CleanupStep(() => container?.Dispose(), cleanupFailures);
+            CleanupStep(() => workerSlotLease?.Dispose(), cleanupFailures);
+            if (cleanupFailures.Count > 0 && !bodyExceptionSeen)
+            {
+                throw new AggregateException("Brokered OCR cleanup failed.", cleanupFailures);
+            }
         }
+    }
+
+    private static void CleanupStep(Action action, List<Exception> failures)
+    {
+        try
+        {
+            action();
+        }
+        catch (Exception exception)
+        {
+            failures.Add(exception);
+        }
+    }
+
+    private static void AssertInvocationScratchBounded(string invocationDir, long inputLength)
+    {
+        var limit = inputLength + BrokeredOcrWire.MaxOutputBytes + ScratchOverheadAllowanceBytes;
+        long total = 0;
+        foreach (var file in Directory.EnumerateFiles(invocationDir, "*", SearchOption.AllDirectories))
+        {
+            total += new FileInfo(file).Length;
+            if (total > limit)
+            {
+                throw new BrokeredOcrException(
+                    "scratch-write-amplification",
+                    "The OCR worker wrote unexpected data beyond the bounded invocation scratch.");
+            }
+        }
+    }
+
+    private static void VerifyCopiedPayloadAgainstManifest(string sourceManifestPath, string copiedPayloadRoot)
+    {
+        var entries = ReadOcrManifest(sourceManifestPath);
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var entry in entries)
+        {
+            if (!seen.Add(entry.Kind + "\n" + entry.File))
+                throw new InvalidOperationException("The OCR manifest contains a duplicate file entry.");
+            var baseDirectory = entry.Kind switch
+            {
+                "model" => Path.Combine(copiedPayloadRoot, "models", "ppocrv5-cyrillic"),
+                "dictionary" => Path.Combine(copiedPayloadRoot, "wordlists"),
+                "structure" => Path.Combine(copiedPayloadRoot, "models", "structure"),
+                "tessdata" => Path.Combine(copiedPayloadRoot, "tessdata-fast"),
+                "tessdatabest" => Path.Combine(copiedPayloadRoot, "tessdata-best"),
+                _ => throw new InvalidOperationException("The OCR manifest contains an unknown file kind."),
+            };
+            var copiedFile = ResolveInside(baseDirectory, entry.File);
+            if (!File.Exists(copiedFile))
+                throw new InvalidOperationException("The copied OCR payload is missing a manifest-listed file.");
+            var info = new FileInfo(copiedFile);
+            if (info.Length != entry.SizeBytes)
+                throw new InvalidOperationException("The copied OCR payload has a manifest size mismatch.");
+            using var stream = File.OpenRead(copiedFile);
+            var hash = Convert.ToHexString(SHA256.HashData(stream));
+            if (!string.Equals(hash, entry.Sha256, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("The copied OCR payload failed SHA256 verification.");
+        }
+    }
+
+    private sealed record OcrManifestEntry(string Kind, string File, long SizeBytes, string Sha256);
+
+    private static IReadOnlyList<OcrManifestEntry> ReadOcrManifest(string manifestPath)
+    {
+        using var document = JsonDocument.Parse(File.ReadAllBytes(manifestPath), new JsonDocumentOptions { MaxDepth = 8 });
+        var files = document.RootElement.GetProperty("files");
+        if (files.ValueKind != JsonValueKind.Array)
+            throw new InvalidOperationException("The OCR manifest files collection is malformed.");
+        var result = new List<OcrManifestEntry>();
+        foreach (var item in files.EnumerateArray())
+        {
+            var kind = item.GetProperty("kind").GetString()?.Trim().ToLowerInvariant() ?? "";
+            var file = NormalizeManifestRelativePath(item.GetProperty("file").GetString() ?? "");
+            var size = item.GetProperty("bytes").GetInt64();
+            var sha256 = item.GetProperty("sha256").GetString() ?? "";
+            if (size < 0 || sha256.Length != 64 || !sha256.All(Uri.IsHexDigit))
+                throw new InvalidOperationException("The OCR manifest contains an invalid size or SHA256 entry.");
+            result.Add(new OcrManifestEntry(kind, file, size, sha256));
+        }
+
+        if (result.Count == 0)
+            throw new InvalidOperationException("The OCR manifest contains no file entries.");
+        return result;
+    }
+
+    private static string NormalizeManifestRelativePath(string value)
+    {
+        if (string.IsNullOrWhiteSpace(value) || value.IndexOf('\0') >= 0 || value.Contains(':', StringComparison.Ordinal)
+            || value.StartsWith('/') || value.StartsWith('\\'))
+        {
+            throw new InvalidOperationException("The OCR manifest contains an unsafe relative path.");
+        }
+
+        var segments = value.Split(['/', '\\'], StringSplitOptions.None);
+        if (segments.Any(segment => segment.Length == 0 || segment is "." or ".."))
+            throw new InvalidOperationException("The OCR manifest contains a traversal path.");
+        return string.Join('/', segments);
+    }
+
+    private static string ResolveInside(string baseDirectory, string relativeFile)
+    {
+        var baseFull = Path.GetFullPath(baseDirectory).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
+        var candidate = Path.GetFullPath(Path.Combine(baseFull, relativeFile.Replace('/', Path.DirectorySeparatorChar)));
+        if (!candidate.StartsWith(baseFull, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("The OCR manifest entry escapes its payload directory.");
+        return candidate;
     }
 
     private IEnumerable<string> GrantDirectories()

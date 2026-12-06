@@ -44,6 +44,13 @@ internal static class NativeMethods
     internal const uint PipeAccessDuplex = 0x00000003;
     internal const uint FileFlagOverlapped = 0x40000000;
     internal const uint PipeTypeByte = 0x00000000;
+    internal const uint FileReadData = 0x00000001;
+    internal const uint FileWriteData = 0x00000002;
+    internal const uint Synchronize = 0x00100000;
+    internal const uint OpenExisting = 3;
+    internal const uint SecurityIdentification = 0x00010000;
+    internal const uint SecuritySqosPresent = 0x00100000;
+    internal const uint ProcessQueryLimitedInformation = 0x00001000;
     internal const uint PipeReadmodeByte = 0x00000000;
     internal const uint PipeWait = 0x00000000;
     internal const uint PipeRejectRemoteClients = 0x00000008;
@@ -66,6 +73,23 @@ internal static class NativeMethods
         uint nInBufferSize,
         uint nDefaultTimeOut,
         ref SecurityAttributes lpSecurityAttributes);
+
+    [DllImport("kernel32.dll", ExactSpelling = true, SetLastError = true, CharSet = CharSet.Unicode)]
+    internal static extern SafeFileHandle CreateFileW(
+        string lpFileName,
+        uint dwDesiredAccess,
+        uint dwShareMode,
+        IntPtr lpSecurityAttributes,
+        uint dwCreationDisposition,
+        uint dwFlagsAndAttributes,
+        IntPtr hTemplateFile);
+
+    [DllImport("kernel32.dll", ExactSpelling = true, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    internal static extern bool GetNamedPipeClientProcessId(SafePipeHandle pipeHandle, out uint clientProcessId);
+
+    [DllImport("kernel32.dll", ExactSpelling = true, SetLastError = true)]
+    internal static extern IntPtr OpenProcess(uint dwDesiredAccess, [MarshalAs(UnmanagedType.Bool)] bool bInheritHandle, uint dwProcessId);
 
     [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
     internal static extern IntPtr CreateJobObjectW(IntPtr lpJobAttributes, string? lpName);

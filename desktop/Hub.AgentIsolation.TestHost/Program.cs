@@ -2,7 +2,10 @@ using System.Buffers.Binary;
 using System.Diagnostics;
 using System.Net.Sockets;
 using System.IO.Pipes;
+using System.ComponentModel;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using Hub.AgentIsolation;
 using Microsoft.Win32.SafeHandles;
 
 if (args.Length == 0)
@@ -271,6 +274,46 @@ try
             }
         }
 
+        case "probe-create-pipe-instance":
+        {
+            RequireArgs(3);
+            try
+            {
+                using var rogue = new NamedPipeServerStream(args[1], PipeDirection.InOut, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous);
+                File.WriteAllText(args[2], "created");
+                return 0;
+            }
+            catch (Exception exception)
+            {
+                File.WriteAllText(args[2], exception.GetType().Name + ":" + exception.HResult);
+                return 25;
+            }
+        }
+
+        case "brokered-ocr-invoke":
+        {
+            RequireArgs(5);
+            var outcome = InvokeBrokeredOcr(args[1], args[2], int.Parse(args[4]), args.Length > 5 ? args[5] : null);
+            File.WriteAllText(args[3], outcome);
+            return 0;
+        }
+
+        case "--pdf":
+        case "fake-ocr-worker":
+        {
+            var outPath = "";
+            var pages = "1";
+            for (var index = 1; index + 1 < args.Length; index++)
+            {
+                if (args[index] == "--out") outPath = args[index + 1];
+                if (args[index] == "--pages") pages = args[index + 1];
+            }
+            if (outPath.Length == 0) return 2;
+            var page = int.Parse(pages.Split(',')[0]);
+            File.WriteAllText(outPath, "{\"page\":" + page + ",\"method\":\"ocr\",\"partial\":false,\"text\":\"fake brokered ocr\",\"warnings\":[]}\n");
+            return 0;
+        }
+
         case "sleep-ms":
             RequireArgs(2);
             Thread.Sleep(int.Parse(args[1]));
@@ -306,6 +349,34 @@ static extern uint GetFileType(IntPtr hFile);
 
 [DllImport("kernel32.dll", SetLastError = true)]
 static extern bool GetFileInformationByHandle(IntPtr hFile, out ByHandleFileInformation lpFileInformation);
+
+string InvokeBrokeredOcr(string pipeName, string inputPath, int timeoutMs, string? expectedHash = null)
+{
+    try
+    {
+        var input = File.ReadAllBytes(inputPath);
+        var hash = expectedHash ?? Convert.ToHexString(SHA256.HashData(input)).ToLowerInvariant();
+        var result = BrokeredOcrPipeClient.InvokeAsync(
+            pipeName,
+            input,
+            hash,
+            [1],
+            "fast",
+            timeoutMs,
+            CancellationToken.None).GetAwaiter().GetResult();
+        return "ok:" + result.WorkerExitCode + ":" + result.OutputBytes.Length;
+    }
+    catch (BrokeredOcrException exception)
+    {
+        return "brokered:" + exception.Code;
+    }
+    catch (Exception exception)
+    {
+        var native = (exception as IOException)?.InnerException as Win32Exception;
+        return "error:" + exception.GetType().Name + ":" + exception.HResult +
+            (native is null ? "" : ":native" + native.NativeErrorCode);
+    }
+}
 
 void RequireArgs(int count)
 {
