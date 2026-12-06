@@ -63,6 +63,12 @@
       "appliesTo": "packages/protocol/src/groups/agent.ts, packages/server/src/handlers/agent.ts, packages/server/src/handlers/hub-catalog.ts, packages/server/src/handlers/model.ts, packages/server/src/handlers/provider.ts, packages/server/test/provider.test.ts",
       "sha256": "74E3A013DF126B17C29806161E2D814DF70AB407D3359108CF092C51B70AA0FD",
       "sizeBytes": 12682
+    },
+    {
+      "path": "upstream-patches/v2.4.2/0007-disable-models-dev-snapshot.patch",
+      "appliesTo": "packages/core/src/models-dev.ts",
+      "sha256": "7E3C03BB3418ECEF897CE486E869E29CDF4FA7AB3D4868A5E8F61265E20A5C32",
+      "sizeBytes": 419
     }
   ],
   "pty": {
