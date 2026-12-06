@@ -57,3 +57,36 @@ RC-line-added test itself, not a product defect.
 Neither category blocks the assistant release gate. Category A failures existed
 before the integration branch was created; category B requires a test-isolation
 fix (reset the clock patch boundary), not a product change.
+
+## Optional post-release hardening - brokered OCR (security re-review 2026-12-06)
+
+Separate category: these are NOT regression failures and NOT release
+blockers. They are the non-blocking hardening items from the focused
+security re-review of the brokered sibling-worker OCR design (verdict
+APPROVE WITH DOCUMENTED RESIDUALS, zero blocking must-fix; see the status
+document round-5 section). Accepted residuals documented there are
+deliberate owner-visible acceptances, not items in this list.
+
+1. Extend scratch-space accounting to the whole per-invocation workspace,
+   or downgrade the post-hoc scratch-size check to a partial diagnostic.
+2. Strict UTF-8 decoding in the worker JSONL parse, plus a malformed-JSONL
+   regression test (fail-closed behavior is implemented; the exact decoding
+   strictness and its regression coverage are not yet pinned by a test).
+3. Strengthen the rogue-pipe test: native probe client asserting
+   ERROR_ACCESS_DENIED on the object-specific DACL (current coverage is
+   managed-level).
+4. Deterministic fault-injection test for the pipe replacement retry path
+   in the broker accept loop.
+5. Integrate the concurrency regression tests
+   (`ConcurrentRealBrokeredExecutorInvocationsOverlapInSeparateWorkerProcesses`,
+   `ConcurrentRealBrokeredPipeInvocationsOverlapInSeparateWorkerProcesses`)
+   and the 3-page multipage fixture `fixture-scanned-3page.pdf`, currently
+   uncommitted in the scratch worktree `C:\Project\HUB-IT-ocr-hardening`
+   (branch `scratch/ocr-variant-a-hardening`). These tests already proved
+   their value: they are the instrumented evidence (10/10 trials, true
+   parallel overlap on slots slot0/slot1) that closed the parallel-OCR
+   investigation. Integration was deliberately deferred to post-release to
+   avoid another build/MSI cycle.
+6. Lazy/cached payload provisioning to reduce the one-time ~442 MiB
+   per-broker-session copy cost (measured first-copy span ~170 ms with copy
+   offload; correctness is unaffected, this is a startup-cost optimization).

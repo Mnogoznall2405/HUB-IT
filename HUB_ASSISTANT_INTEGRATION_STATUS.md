@@ -2,10 +2,12 @@
 
 **Final Release Gate: NOT PASSED. Do not merge or deploy.**
 
-Acceptance checkpoint: code `3cbb7e1c6` in Draft PR #130. The previous
-checkpoint `f76b25c1e` passed GitHub PR Gate and
-`research-native-ocr/build-test`. CI does not replace the full local
-regression, live OpenCode GUI, or installer lifecycle.
+Acceptance checkpoint: code `4e972b837` (round-5 brokered-OCR resolution;
+pushed, CI confirmation pending at time of writing - see round 5 below).
+Earlier checkpoint `3cbb7e1c6` in Draft PR #130 and before it `f76b25c1e`
+passed GitHub PR Gate and `research-native-ocr/build-test`. CI does not
+replace the full local regression, live OpenCode GUI, or installer
+lifecycle.
 
 Task: user-authorized integration of the OpenCode-first HUB Assistant on
 `integration/hub-assistant-release-candidate`. The release candidate starts at
@@ -207,7 +209,11 @@ hash-pinned offline build chains, no hardcoded secrets):
    RotateBgrDifferentialTests (196/196 green). Remaining gaps: rotated/mixed
    scan through the isolated path and the interactive UI flow (owner item C).
    In-sandbox activation through the broker env chain (F1 fix) still needs a
-   broker-level opt-in test.
+   broker-level opt-in test. UPDATE 2026-12-06: superseded by round 5 - the
+   per-invocation isolation design was replaced by brokered sibling workers;
+   in-broker OCR activation is proven end-to-end through the real shim
+   (composition 12/12) and rotated/mixed/multipage scans PASS in the live
+   GUI acceptance (round-5 section below).
 5. **Performance measurements: EXECUTED 2026-12-05 on `3cbb7e1c`.** Two
    independent layers, both synthetic-SQLite/loopback on a host concurrently
    running backend pytest - smoke evidence, not production capacity proof.
@@ -519,6 +525,168 @@ disabled for this run.
 Draft PR #130: seven green PR Gate checks (prepare, hygiene, alembic,
 frontend, backend, desktop agent-tools, aggregate gate) and green
 `research-native-ocr/build-test`, verified on the same commit in GitHub.
+
+## Round-5 brokered-OCR resolution (2026-12-06, HEAD `4e972b837`)
+
+### The defect, now RESOLVED
+
+Round-4 live acceptance (QA runbook finding c) confirmed exactly one
+product defect candidate: nested-AppContainer OCR. The document-MCP host
+itself runs inside the broker AppContainer, and a process inside an
+AppContainer cannot create a nested container - `CreateAppContainerProfile`
+fails with E_ACCESSDENIED (reproduced in a harness-only nested probe) - so
+`DocumentOcrPipeline` denied itself its per-invocation isolation container
+and every in-broker OCR attempt fail-closed with `ocr_failed`/chars=0, even
+though the payload, models and worker were proven good in the direct
+isolated test.
+
+Resolution commits on this branch:
+- `44019ce2d` - brokered sibling workers: OCR execution moved out of the
+  document-MCP container entirely (variant A, see review chain below).
+- `ef7ba38e8` - hardening of pipe isolation, payload provisioning and
+  lifecycle; fixes all three must-fix findings of the first variant-A
+  review.
+- `d1c2e16f0` + `4e972b837` - artifact-manifest regenerations matching the
+  final hardened binaries; no product-code content.
+
+### Final architecture
+
+- The in-container document-MCP host never launches OCR itself. It requests
+  OCR from the trusted broker over a fixed-shape hardened named pipe:
+  random pipe name per session; the wire carries only input SHA256 + size,
+  profile, bounded page set and timeout - no paths, no argv, no env.
+- The trusted broker validates the fixed request shape and launches the
+  pinned `Hub.Documents.Worker.exe` in a fresh sibling AppContainer per
+  invocation (sibling of the document-MCP container, not nested inside it).
+- The OCR payload (models/tessdata/wordlists/licenses) is copied once per
+  broker session into session scratch and verified there against the
+  trusted manifest. This solves the production Program Files ACL
+  incompatibility (the installed payload tree is not writable inside the
+  container) without any WRITE_DAC relaxation.
+- Post-connect AppContainer package-SID verification of the pipe client;
+  object-specific pipe DACL excluding FILE_CREATE_PIPE_INSTANCE (a client
+  cannot replace the pipe instance); bounded input/output/timeouts; job
+  object limits with ActiveProcessLimit=1; quiesce-before-read;
+  handle-based output transfer; exception-safe cleanup; malformed JSONL
+  fails closed.
+
+### Security review chain
+
+1. The independent reviewer rejected the intermediate same-container design
+   (`67b20cf7f` line): a worker sharing the document-MCP container shares
+   its package SID, which is no real security boundary.
+2. Variant A (brokered sibling workers) was implemented in `44019ce2d`.
+3. The first variant-A review found three must-fix items: production
+   Program Files ACL incompatibility of in-place payload verification;
+   permanent death of the pipe accept loop; pipe DACL shape
+   (GENERIC_READ/GENERIC_WRITE, create-instance not excluded) plus missing
+   post-connect client verification.
+4. Hardening in `ef7ba38e8` fixed all three: scratch copy+verify, resilient
+   accept loop, object-specific DACL plus post-connect package-SID
+   verification.
+5. Focused re-review verdict: **APPROVE WITH DOCUMENTED RESIDUALS**, zero
+   blocking must-fix findings.
+
+Documented accepted residuals (non-blocking, owner-visible):
+- Scratch-size enforcement is a post-hoc check rather than a kernel disk
+  quota: availability-only impact, bounded by one process per invocation
+  (ActiveProcessLimit=1) plus timeout plus exception-safe cleanup.
+- Small PID-reuse window in pipe client verification: fail-closed on
+  mismatch, not a bypass.
+- Same-user non-container attacker is outside the threat model, consistent
+  with the whole desktop architecture.
+- One-time ~442 MiB payload copy+verify per broker session startup
+  (measured below).
+
+### Implementer validation
+
+- Release build: 0 warnings / 0 errors.
+- Brokered OCR composition suite: 12/12, including the real-shim
+  end-to-end
+  `BrokeredOcrReachesPinnedDocsMcpThroughRealShimAndReturnsTextToModel`.
+- AgentIsolation suite: 31/31. AgentTools suite: 195/195.
+- Full desktop suite: 2614/2615 - the single failure is the known
+  pre-existing
+  `NativeChatViewModelTests.ScrollingNearTopLoadsOlderPageWithoutMovingVisibleMessage`,
+  reproduced on the merge-base with zero integration code present;
+  unrelated.
+
+### Live GUI acceptance on the final hardened binaries
+
+Real HUB Desktop + real pinned OpenCode GUI + real DeepSeek through the
+OpenCode Go deployment key (gitignored QA `.env` only), exact-session
+attribution, 2026-12-06. Evidence roots in the QA worktree
+(`C:\Project\HUB-IT-assistant-final-qa`):
+`.pytest_runtime/final-hardened-report.md`, `final-hardened-acceptance/`,
+`final-hardened-build/`; composer diagnosis
+`.pytest_runtime/composer-diagnosis/VERDICT.md`.
+
+| Scenario | Verdict |
+| --- | --- |
+| Ordinary scan OCR | PASS |
+| Electronic PDF direct (no OCR) | PASS - workerMax 0, OCR correctly not engaged |
+| Rotated scan | PASS |
+| Mixed electronic+scan | PASS - exact markers in both layers, OCR only where needed |
+| Multipage scan | PASS-with-note - all pages OCRed, page sequence/control values correct; exact synthetic Latin markers degraded by the engine (spacing, Cyrillic substitutions): OCR quality characteristic, not a pipeline defect |
+| Corrupted PDF | PASS - fail-closed with honest error, no invented content |
+| Cancellation | PASS - worker gone 1.166 s after cancel, no orphans |
+| Two parallel OCR sessions | PASS-with-explanation - both sessions complete correctly; the GUI-observed workerMax=1 was investigated: decisive instrumented composition trials 10/10 prove true parallel overlap ~10.7-11.2 s of ~11.9 s wall on slots slot0/slot1 with max-simultaneous-workers=2, so there is no serialization defect; the GUI-side observation is explained by request-arrival timing/sampling |
+| Restart: history + OCR | PASS - zero pre-existing sessions lost, post-restart OCR works |
+| OCR flag OFF | PASS - fail-closed `needs_ocr`, workerMax 0, honest answer |
+| User isolation | PASS - `e2e_user` cannot access admin workspace documents; the earlier "composer not ready" was diagnosed as the first-run mail opt-in modal harness artifact (composer-diagnosis VERDICT), not a product access defect |
+| Scan-to-Excel | PASS - validated XLSX, 6,495 bytes, SHA256 0e5d5415... |
+| End-state leak check | PASS - zero orphan desktop/bun/agent-tools/worker processes, zero leftover AppContainer profiles |
+
+### Performance and provisioning measurements
+
+- OCR payload provisioning: 442,938,862 bytes / 37 files copied once per
+  broker session; first-copy span ~170 ms (copy offload).
+- First `/ai-agent` composer-ready 13.1 s cold (includes non-OCR runtime
+  copy, verification, broker startup and GUI readiness); post-restart
+  composer-ready 11.6 s.
+- Cancellation-to-worker-exit latency 1.166 s.
+- End-to-end scenario wall times 11-21 s including real DeepSeek reasoning
+  latency.
+
+### Final artifacts at HEAD `4e972b837`
+
+- Kit `kit-20261206-003505-ef7ba38e`: runtime validation exact 286/286,
+  lockfiles clean before/after the whole chain.
+- MSI `HUB-Desktop-0.1.54-win-x64.msi`: 590,743,211 bytes, SHA256
+  `ABDEEE6317DA4621F79D6A1958475A18E5AC20560279B96E20A87C013DFE6954`.
+- Bundle `HUB-Desktop-Setup-0.1.54-win-x64.exe`: 724,080,794 bytes, SHA256
+  `4C46F3050560050D63756CDD38C218C746C6873A2B5616D88A0532EC39436A6A`.
+- NOTE: these MSI/bundle hashes correspond to binaries built at `ef7ba38e8`
+  code plus the regenerated manifest committed as `4e972b837`. If any
+  further code commit lands, the MSI/bundle must be rebuilt and re-hashed
+  before lifecycle testing. Every installer hash recorded before
+  2026-12-06 elsewhere in this document is superseded - those installers
+  do not contain the OCR fix.
+
+### CI state on round 5
+
+Green on the `ef7ba38e8` lineage; final confirmation on pushed `4e972b837`
+pending/in-progress at time of writing. The delta from `ef7ba38e8` to
+`4e972b837` is the artifact-manifest regeneration only.
+
+### Gate status after round 5
+
+The nested-AppContainer OCR defect - the only confirmed product-defect
+candidate of live acceptance - is closed. Remaining owner items are
+unchanged and still block merge to `main` per the agreed gate:
+
+1. MSI install/upgrade/uninstall lifecycle on an isolated test machine or
+   VM (never the production-agent host), now against the round-5 artifacts
+   hashed above.
+2. Exa API key for positive websearch validation - no Exa key exists
+   anywhere on this machine; owner must supply one through the approved
+   secure path.
+3. ICE60 font-only suppression owner sign-off (risk dispositions below).
+4. Optional positive vision validation (owner opt-in
+   `HUB_ASSISTANT_VISION_EXTERNAL_ENABLED`; the fail-closed path is
+   verified).
+
+Production remains untouched.
 
 ## Owner-action items (precise, consolidated 2026-12-05)
 
