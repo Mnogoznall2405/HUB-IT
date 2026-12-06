@@ -10,7 +10,8 @@ public sealed record OpenCodeRuntimeArtifactSet(
     string BunExe,
     string PipeShimJs,
     string? KitId = null,
-    string? OcrWorkerSha256 = null);
+    string? OcrWorkerSha256 = null,
+    string? OcrModelManifestSha256 = null);
 
 public sealed record OpenCodeRuntimeArtifactManifestEntry(string RelativePath, long SizeBytes, string Sha256);
 
@@ -55,6 +56,7 @@ public static class OpenCodeRuntimeArtifactValidator
         }
 
         expectedFiles.TryGetValue("ocr/worker/Hub.Documents.Worker.exe", out var ocrWorkerEntry);
+        expectedFiles.TryGetValue("ocr/MANIFEST.json", out var ocrModelManifestEntry);
         var kitId = ReadKitId(manifestPath);
         DesktopPerfBench.RecordFields(
             "opencode_bind_validate_end",
@@ -62,7 +64,7 @@ public static class OpenCodeRuntimeArtifactValidator
             {
                 ["file_count"] = expectedFiles.Count,
             });
-        return new OpenCodeRuntimeArtifactSet(fullRuntimeRoot, bunExe, pipeShim, kitId, ocrWorkerEntry?.Sha256);
+        return new OpenCodeRuntimeArtifactSet(fullRuntimeRoot, bunExe, pipeShim, kitId, ocrWorkerEntry?.Sha256, ocrModelManifestEntry?.Sha256);
     }
 
     /// <summary>

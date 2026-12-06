@@ -78,7 +78,7 @@ public sealed class OpenCodeBrokerSession : IOpenCodeBrokerSession
     private readonly HttpMessageHandler _handler;
     private readonly FileStream? _runtimeLock;
     private readonly BrokeredOcrPipeServer? _ocrPipeServer;
-    private readonly OpenCodeBrokeredOcrExecutor? _ocrExecutor;
+    private readonly IDisposable? _ocrExecutor;
     private readonly OpenCodeDocumentExport? _documentExport;
     private readonly CancellationTokenSource? _exportLifetime;
     private Task? _exportWorker;
@@ -95,7 +95,7 @@ public sealed class OpenCodeBrokerSession : IOpenCodeBrokerSession
         string workingDirectory,
         FileStream? runtimeLock,
         BrokeredOcrPipeServer? ocrPipeServer,
-        OpenCodeBrokeredOcrExecutor? ocrExecutor,
+        IDisposable? ocrExecutor,
         OpenCodeDocumentExport? documentExport)
     {
         _options = options;
@@ -139,7 +139,7 @@ public sealed class OpenCodeBrokerSession : IOpenCodeBrokerSession
         HttpMessageHandler? handler = null;
         FileStream? runtimeLock = null;
         BrokeredOcrPipeServer? ocrPipeServer = null;
-        OpenCodeBrokeredOcrExecutor? ocrExecutor = null;
+        IDisposable? ocrExecutor = null;
         string? persistentUserRoot = null;
         var phaseErrorMark = "opencode_bind_session_error";
         try
@@ -201,22 +201,17 @@ public sealed class OpenCodeBrokerSession : IOpenCodeBrokerSession
                 environment["HUB_DOCUMENTS_OCR_ENABLED"] = "1";
                 phaseErrorMark = "opencode_bind_ocr_error";
                 DesktopPerfBench.Mark("opencode_bind_ocr_start");
-                try
+                // Deferred provisioning: the payload is already integrity-validated in place by the
+                // whole-tree artifact validation above, so the ~422 MiB scratch copy and its
+                // manifest rehash move off the bind critical path to the first OCR invocation.
+                // Provisioning remains fail-closed for OCR only, with no direct in-container
+                // fallback; the copy is still re-verified against the pinned manifest whenever it
+                // runs. A structurally absent payload exposes no pipe at all, exactly as before.
+                var lazyOcrExecutor = LazyBrokeredOcrExecutor.TryCreate(ocrRoot, artifacts.OcrWorkerSha256, artifacts.OcrModelManifestSha256);
+                if (lazyOcrExecutor is not null)
                 {
-                    ocrExecutor = OpenCodeBrokeredOcrExecutor.TryCreate(ocrRoot, artifacts.OcrWorkerSha256);
-                }
-                catch (Exception exception)
-                {
-                    DesktopPerfBench.Mark("opencode_bind_ocr_error");
-                    // OCR is optional session functionality: provisioning failure is fail-closed
-                    // for OCR only, never a silent fallback to direct in-container execution.
-                    DesktopLog.Warning($"Brokered OCR provisioning failed; error_type={exception.GetType().Name}");
-                    ocrExecutor = null;
-                }
-
-                if (ocrExecutor is not null)
-                {
-                    ocrPipeServer = BrokeredOcrPipeServer.Create(container, ocrExecutor.ExecuteAsync);
+                    ocrExecutor = lazyOcrExecutor;
+                    ocrPipeServer = BrokeredOcrPipeServer.Create(container, lazyOcrExecutor.ExecuteAsync);
                     environment["HUB_DOCUMENTS_OCR_BROKER_PIPE"] = ocrPipeServer.PipeName;
                 }
 

@@ -33,7 +33,7 @@ internal sealed class OpenCodeBrokeredOcrExecutor : IDisposable
     private readonly string _tessdataDir;
     private readonly string _tessdataBestDir;
     private readonly string _wordlistsDir;
-    private readonly string _manifestPath;
+    private readonly byte[] _manifestBytes;
     private readonly string _workerSha256;
     private readonly AppContainerSession _payloadScratchSession;
     private readonly Action<int, DateTimeOffset>? _workerSlotAcquired;
@@ -46,7 +46,7 @@ internal sealed class OpenCodeBrokeredOcrExecutor : IDisposable
         string tessdataDir,
         string tessdataBestDir,
         string wordlistsDir,
-        string manifestPath,
+        byte[] manifestBytes,
         string workerSha256,
         AppContainerSession payloadScratchSession,
         Action<int, DateTimeOffset>? workerSlotAcquired)
@@ -57,7 +57,7 @@ internal sealed class OpenCodeBrokeredOcrExecutor : IDisposable
         _tessdataDir = tessdataDir;
         _tessdataBestDir = tessdataBestDir;
         _wordlistsDir = wordlistsDir;
-        _manifestPath = manifestPath;
+        _manifestBytes = manifestBytes;
         _workerSha256 = workerSha256;
         _payloadScratchSession = payloadScratchSession;
         _workerSlotAcquired = workerSlotAcquired;
@@ -66,7 +66,8 @@ internal sealed class OpenCodeBrokeredOcrExecutor : IDisposable
     public static OpenCodeBrokeredOcrExecutor? TryCreate(
         string ocrRoot,
         string? workerSha256,
-        Action<int, DateTimeOffset>? workerSlotAcquired = null)
+        Action<int, DateTimeOffset>? workerSlotAcquired = null,
+        byte[]? pinnedManifestBytes = null)
     {
         if (string.IsNullOrWhiteSpace(workerSha256) || workerSha256.Length != 64)
             return null;
@@ -82,6 +83,13 @@ internal sealed class OpenCodeBrokeredOcrExecutor : IDisposable
         {
             return null;
         }
+
+        // The manifest is the trust root for the copied-payload rehash below and for every worker
+        // invocation. When the caller pins its bytes (captured and hash-verified at bind time), those
+        // bytes are used verbatim; otherwise the source manifest is read once here, at provisioning
+        // time, and frozen for the lifetime of this executor. Either way the executor never re-reads
+        // the mutable source manifest afterwards.
+        var manifestBytes = pinnedManifestBytes ?? File.ReadAllBytes(manifest);
 
         // Production installs the payload under Program Files, where the non-elevated broker cannot
         // WRITE_DAC. Copy the large non-executable payload once into a session-scoped scratch profile
@@ -116,7 +124,7 @@ internal sealed class OpenCodeBrokeredOcrExecutor : IDisposable
             }
 
             phaseErrorMark = "opencode_bind_ocr_rehash_error";
-            VerifyCopiedPayloadAgainstManifest(manifest, scratchRoot);
+            VerifyCopiedPayloadAgainstManifest(manifestBytes, scratchRoot);
             phaseErrorMark = "opencode_bind_ocr_error";
             return new OpenCodeBrokeredOcrExecutor(
                 worker,
@@ -125,7 +133,7 @@ internal sealed class OpenCodeBrokeredOcrExecutor : IDisposable
                 copiedTessdata,
                 copiedTessdataBest,
                 Directory.Exists(copiedWordlists) ? copiedWordlists : "",
-                manifest,
+                manifestBytes,
                 workerSha256,
                 scratchSession,
                 workerSlotAcquired);
@@ -191,13 +199,14 @@ internal sealed class OpenCodeBrokeredOcrExecutor : IDisposable
                 grants.Add(AppContainerReadOnlyGrant.Grant(container, grantDir));
             }
 
-            // The manifest is copied from the immutable production payload, not from the user-writable
-            // scratch tree. The worker re-hashes every load-bearing model file it is about to use against
-            // this trusted copy, so a duplicate broker-side hash pass per invocation would only multiply
-            // disk I/O without adding a trust boundary. The whole copied tree is hash-verified once when
-            // the session scratch is provisioned.
+            // The manifest is written from the executor's frozen trusted bytes — captured at
+            // provisioning time and, in the production lazy path, hash-pinned at bind time — never
+            // re-read from the mutable source tree. The worker re-hashes every load-bearing model
+            // file it is about to use against this trusted copy, so a duplicate broker-side hash
+            // pass per invocation would only multiply disk I/O without adding a trust boundary.
+            // The whole copied tree is hash-verified once when the session scratch is provisioned.
             var manifestCopy = Path.Combine(invocationDir, "manifest.json");
-            File.Copy(_manifestPath, manifestCopy, overwrite: true);
+            await File.WriteAllBytesAsync(manifestCopy, _manifestBytes, lifecycle.Token).ConfigureAwait(false);
             File.SetAttributes(manifestCopy, FileAttributes.Normal);
             var environment = container.CreateBaseEnvironment().ToDictionary(x => x.Key, x => x.Value, StringComparer.OrdinalIgnoreCase);
             environment["HOME"] = container.WorkspacePath;
@@ -399,10 +408,10 @@ internal sealed class OpenCodeBrokeredOcrExecutor : IDisposable
         }
     }
 
-    private static void VerifyCopiedPayloadAgainstManifest(string sourceManifestPath, string copiedPayloadRoot)
+    private static void VerifyCopiedPayloadAgainstManifest(byte[] manifestBytes, string copiedPayloadRoot)
     {
         DesktopPerfBench.Mark("opencode_bind_ocr_rehash_start");
-        var entries = ReadOcrManifest(sourceManifestPath);
+        var entries = ReadOcrManifest(manifestBytes);
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var entry in entries)
         {
@@ -439,9 +448,9 @@ internal sealed class OpenCodeBrokeredOcrExecutor : IDisposable
 
     private sealed record OcrManifestEntry(string Kind, string File, long SizeBytes, string Sha256);
 
-    private static IReadOnlyList<OcrManifestEntry> ReadOcrManifest(string manifestPath)
+    private static IReadOnlyList<OcrManifestEntry> ReadOcrManifest(byte[] manifestBytes)
     {
-        using var document = JsonDocument.Parse(File.ReadAllBytes(manifestPath), new JsonDocumentOptions { MaxDepth = 8 });
+        using var document = JsonDocument.Parse(manifestBytes, new JsonDocumentOptions { MaxDepth = 8 });
         var files = document.RootElement.GetProperty("files");
         if (files.ValueKind != JsonValueKind.Array)
             throw new InvalidOperationException("The OCR manifest files collection is malformed.");

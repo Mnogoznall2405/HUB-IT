@@ -25,6 +25,53 @@ public sealed class OpenCodeBrokeredOcrTests
         Assert.Null(OpenCodeBrokeredOcrExecutor.TryCreate(layout.Value.OcrRoot, ""));
     }
 
+    private static string HashFile(string path) =>
+        Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(path))).ToLowerInvariant();
+
+    [Fact]
+    public void LazyPreflightMirrorsEagerNullContract()
+    {
+        var layout = RealOcrLayoutOrNull();
+        if (layout is null) return;
+        var manifestHash = HashFile(Path.Combine(layout.Value.OcrRoot, "MANIFEST.json"));
+        Assert.Null(LazyBrokeredOcrExecutor.TryCreate(layout.Value.OcrRoot, null, manifestHash));
+        Assert.Null(LazyBrokeredOcrExecutor.TryCreate(layout.Value.OcrRoot, "", manifestHash));
+        Assert.Null(LazyBrokeredOcrExecutor.TryCreate(layout.Value.OcrRoot, new string('0', 32), manifestHash));
+        // A missing/malformed manifest pin or a pin mismatch must disable OCR before any pipe exists.
+        Assert.Null(LazyBrokeredOcrExecutor.TryCreate(layout.Value.OcrRoot, layout.Value.WorkerHash, null));
+        Assert.Null(LazyBrokeredOcrExecutor.TryCreate(layout.Value.OcrRoot, layout.Value.WorkerHash, new string('0', 64)));
+        using var lazy = LazyBrokeredOcrExecutor.TryCreate(layout.Value.OcrRoot, layout.Value.WorkerHash, manifestHash);
+        Assert.NotNull(lazy);
+    }
+
+    [Fact]
+    public void LazyDisposeBeforeFirstUseIsSafeAndProvisionsNothing()
+    {
+        var layout = RealOcrLayoutOrNull();
+        if (layout is null) return;
+        var manifestHash = HashFile(Path.Combine(layout.Value.OcrRoot, "MANIFEST.json"));
+        var lazy = LazyBrokeredOcrExecutor.TryCreate(layout.Value.OcrRoot, layout.Value.WorkerHash, manifestHash);
+        Assert.NotNull(lazy);
+        lazy.Dispose();
+        lazy.Dispose();
+    }
+
+    [Fact]
+    public async Task LazyWrongWorkerPinFailsClosedOnFirstUse()
+    {
+        var layout = RealOcrLayoutOrNull();
+        if (layout is null) return;
+        var manifestHash = HashFile(Path.Combine(layout.Value.OcrRoot, "MANIFEST.json"));
+        using var lazy = LazyBrokeredOcrExecutor.TryCreate(layout.Value.OcrRoot, new string('0', 64), manifestHash);
+        Assert.NotNull(lazy);
+        var input = await File.ReadAllBytesAsync(layout.Value.ScanPdf);
+        var hash = Convert.ToHexString(SHA256.HashData(input)).ToLowerInvariant();
+        var request = new BrokeredOcrRequest(hash, "fast", [1], input.LongLength, 10_000);
+
+        var failure = await Assert.ThrowsAsync<BrokeredOcrException>(() => lazy.ExecuteAsync(request, input, CancellationToken.None));
+        Assert.Equal("worker-pin-mismatch", failure.Code);
+    }
+
     [Fact]
     public async Task WrongWorkerPinFailsClosedBeforeAnyWorkerLaunch()
     {
