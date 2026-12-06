@@ -2,7 +2,15 @@
 
 **Final Release Gate: NOT PASSED. Do not merge or deploy.**
 
-Acceptance checkpoint: code `4e972b837` / docs `018e27507` (round-5
+Acceptance checkpoint: code `b5b6c4d8e` (round-6 release-gate closure:
+ICE60 owner sign-off plus automated build-time font allowlist guard,
+brokered-OCR concurrency regression tests integrated in `d417afa34`,
+native Vision positive live acceptance PASS 3/3, full MSI lifecycle and
+non-admin verification PASS 8/8; `*.pdf binary` in `.gitattributes` at
+`b5b6c4d8e`). CI confirmed green 8/8 checks on `b5b6c4d8e` (`PR Gate`,
+`prepare`, `hygiene`, `alembic`, `frontend`, `backend`,
+`desktop agent-tools tests`, `build-test`).
+Earlier checkpoint: code `4e972b837` / docs `018e27507` (round-5
 brokered-OCR resolution and positive Exa websearch acceptance; CI confirmed
 green 8/8 checks on both `4e972b837` and `018e27507`).
 Earlier checkpoint `3cbb7e1c6` in Draft PR #130 and before it `f76b25c1e`
@@ -723,6 +731,119 @@ validation are closed. Remaining owner items that still block merge to
 
 Production remains untouched.
 
+## Round-6 release-gate closure (2026-12-06, HEAD `b5b6c4d8e`)
+
+Round-6 closes items 1, 2 and 4 of the round-5 gate list above. Code
+checkpoint `b5b6c4d8e` (following `d417afa34` ICE60 guard plus OCR
+concurrency tests and `b5b6c4d8e` `*.pdf binary` in `.gitattributes`).
+GitHub CI confirmed green: **8/8 checks passing** on `b5b6c4d8e`
+(`PR Gate`, `prepare`, `hygiene`, `alembic`, `frontend`, `backend`,
+`desktop agent-tools tests`, `build-test`).
+
+### Item 1 - ICE60 sign-off and automated guard: CLOSED
+
+Owner signed off (2026-12-06) on the 21 confirmed third-party GUI font
+assets (`Inter.ttf` + 20 `KaTeX_*.ttf`) as the only files affected by the
+ICE60 suppression; the wixproj comment records the sign-off.
+`scripts/desktop/build-installer.ps1` now enforces
+`Assert-Ice60FontAllowlist` against the built MSI `File` table
+(`Version IS NOT NULL AND Language IS NULL`) on every build (unless
+`-SuppressMsiValidation`), failing the build if any unexpected file appears
+or the count exceeds 21. Verified on the rebuilt MSI:
+`21 third-party GUI font assets, 0 unexpected files`.
+
+### Item 3 - Concurrency regression tests integrated: CLOSED
+
+Ported from `HUB-IT-ocr-hardening` in `d417afa34`:
+`ConcurrentRealBrokeredExecutorInvocationsOverlapInSeparateWorkerProcesses`
+and `ConcurrentRealBrokeredPipeInvocationsOverlapInSeparateWorkerProcesses`
+(with a `ProcessorCount < 6` guard), `fixture-scanned-3page.pdf` (SHA256
+`cde98731e7c844b814bfa7cafeb6afcf93855fb1527642459f04eaece72eedfd`),
+TestHost multipage support, optional internal `workerSlotAcquired`
+diagnostic callback. Focused tests passed **43/43** (executor overlap
+10,738 ms, pipe overlap 10,751 ms, max simultaneous workers = 2 on
+slot0/slot1); `Hub.AgentTools.Tests` **195/195**; Release + PerfBench
+builds 0 warnings / 0 errors.
+
+### Round-6 installer artifacts
+
+Built at `d417afa34`; the only later commit (`b5b6c4d8e`) changes
+`.gitattributes` only, so binaries are identical at `b5b6c4d8e`:
+
+- MSI `HUB-Desktop-0.1.54-win-x64.msi`: `590,735,019` bytes, SHA256
+  `04FA9554B3807801023A53B47CC86EDECD818695C5FD3D3B496A568F7BFC0CF5`
+  (ProductCode `{E871D4DE-39FC-4729-960D-67003D35FA90}` on the final build,
+  UpgradeCode `{E6CBB09A-A4C5-458B-995B-544B999F4A1F}`).
+- Bundle `HUB-Desktop-Setup-0.1.54-win-x64.exe`: `724,069,486` bytes,
+  SHA256 `4908D0B430A76242C39D94AD3BEBBAD4D2B97D3BE9F6C011B1B3011B3D25C803`.
+- Lockfiles and `artifact-manifest.json` unchanged through the chain.
+- These round-6 artifacts supersede the round-5 installer hashes recorded
+  above; they are the binaries the lifecycle below ran against.
+
+### Item 2 - Native Vision positive live acceptance: PASS 3/3
+
+Isolated QA stand with `HUB_ASSISTANT_VISION_EXTERNAL_ENABLED=true` passed
+strictly in the throwaway `local_backend.py` process environment only;
+production `.env` and QA `.env` verified untouched/false (boolean check
+only, contents never opened). Pre-flight proxy check through port `15181`
+confirmed `windows_sso_enabled=false`, `auto.attachment=true`,
+`vision.attachment=true`; clean first-try Desktop login. Each scenario
+persisted with `tools=[]` (no websearch/webfetch/OCR tools), proving pure
+native multimodal vision:
+
+| Scenario | Session | Transport | Recognized | Verdict |
+| --- | --- | --- | --- | --- |
+| vision-picker | `ses_db51726eaffecFhCrgsQsfw88w` | picker | `HUB-VISION-4812`, red triangle | PASS |
+| vision-paste | `ses_db5170443ffeChzYR5OO9U6zKp` | paste | `PASTE-CODE-9037`, green circle | PASS |
+| vision-chart | `ses_db516e541ffeZrl3bqLGDIC7dj` | drop | `VIS-CHART-5541`, Server-A 72% blue / Server-B 28% orange | PASS |
+
+Redaction scan: 412 files, 0 secret/token findings; 0 orphan
+processes/listeners after shutdown. Evidence:
+`C:\Project\HUB-IT-assistant-final-qa\.pytest_runtime\vision-positive-acceptance\ACCEPTANCE-REPORT.md`.
+
+### Items 4 and 5 - MSI safety audit + full 8-stage lifecycle + non-admin verification: PASS 8/8
+
+Safety audit verified zero conflicts with production `HUB-IT Agent` 1.4.26
+/ `HUB-IT Agent (C#)` 1.4.18 (disjoint UpgradeCode, ProductCode, install
+path, registry, zero services/tasks) and clean rollback, so the owner
+authorized the lifecycle on this host. Full lifecycle executed 2026-12-06
+against the round-6 artifacts above: clean install `0.1.54` (exit 0, all 5
+key runtime files SHA256-matched to the validated RC runtime) -> admin
+read-only launch smoke (WebView2 initialized for `https://hubit.zsgp.ru`,
+no production login submitted) -> first uninstall (exit 0, clean removal,
+`ProgramData\HUB-IT\OpenCode` preserved) -> genuine MajorUpgrade
+`0.1.53 -> 0.1.54` (exit 0, `FindRelatedProducts`/`RemoveExistingProducts`
+evidence, exactly one ARP entry `0.1.54`, old ProductCode removed) ->
+second uninstall (exit 0) -> final reinstall `0.1.54` (exit 0, left
+installed for the owner interactive acceptance).
+
+Non-admin verification with a temporary standard local account
+(`hub_qa_std`, Users-only, Medium integrity S-1-16-8192, random in-memory
+password never persisted): write/`SetAccessControl` on
+`Program Files\HUB-IT\HUB Desktop\opencode` denied
+(`UnauthorizedAccessException`); manifest read succeeded;
+`ProgramData\HUB-IT\OpenCode` per-user subdirectory create/write/delete
+succeeded (MSI `PermissionEx` SDDL proven for real non-admin users);
+installed `HUB.Desktop.exe` launched cleanly as non-admin (WebView2
+initialized, no login submitted); real brokered OCR
+(`RealBrokeredOcrExecutorProducesBoundedOutput`) succeeded against the real
+installed `Program Files\HUB-IT\HUB Desktop\opencode` tree in 11.997 s
+(total=1 executed=1 passed=1) with byte-identical `icacls /t` snapshots
+before/after (SHA256 `31B81BEB...`, zero Program Files ACL mutation).
+Temporary account and profile fully removed.
+
+Post-lifecycle production health: 22/22 PM2 applications online with
+identical PIDs (zero restarts), IIS `Default Web Site` Started, both
+`HUB-IT Agent` packages untouched, 0 orphan HUB processes. Evidence:
+`C:\Project\HUB-IT-assistant-final-qa\.pytest_runtime\msi-lifecycle\MSI-LIFECYCLE-REPORT.md`.
+
+### Gate status after round 6
+
+All technical, automated, live-provider, installer-lifecycle and non-admin
+gates are PASSED. The single remaining gate item before merging PR #130
+into `main` is the **owner interactive UI acceptance sign-off**. Production
+remains untouched.
+
 ## Owner-action items (precise, consolidated 2026-12-05)
 
 The isolated checkout runs a loopback-only SQLite E2E backend and built
@@ -881,6 +1002,8 @@ bounded terminal outcome recording can complete after revocation.
 ## Risk dispositions requiring explicit owner sign-off
 
 1. ICE60 suppression scoped to 21 third-party .ttf font assets (evidence in
-   wixproj comment). Owner sign-off requested.
+   wixproj comment). **Owner sign-off recorded 2026-12-06**; additionally
+   enforced on every build by `Assert-Ice60FontAllowlist` in
+   `scripts/desktop/build-installer.ps1` (see round-6 section).
 2. OCR feature enablement is host-env opt-in, not server-profile-driven.
    Owner decision for fleet control model.

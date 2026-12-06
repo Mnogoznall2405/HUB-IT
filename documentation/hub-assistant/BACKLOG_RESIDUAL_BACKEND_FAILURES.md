@@ -77,16 +77,22 @@ deliberate owner-visible acceptances, not items in this list.
    managed-level).
 4. Deterministic fault-injection test for the pipe replacement retry path
    in the broker accept loop.
-5. Integrate the concurrency regression tests
+5. **RESOLVED / INTEGRATED in `d417afa34` (2026-12-06).** The concurrency
+   regression tests
    (`ConcurrentRealBrokeredExecutorInvocationsOverlapInSeparateWorkerProcesses`,
-   `ConcurrentRealBrokeredPipeInvocationsOverlapInSeparateWorkerProcesses`)
-   and the 3-page multipage fixture `fixture-scanned-3page.pdf`, currently
-   uncommitted in the scratch worktree `C:\Project\HUB-IT-ocr-hardening`
-   (branch `scratch/ocr-variant-a-hardening`). These tests already proved
-   their value: they are the instrumented evidence (10/10 trials, true
-   parallel overlap on slots slot0/slot1) that closed the parallel-OCR
-   investigation. Integration was deliberately deferred to post-release to
-   avoid another build/MSI cycle.
+   `ConcurrentRealBrokeredPipeInvocationsOverlapInSeparateWorkerProcesses`,
+   with a `ProcessorCount < 6` guard so low-core machines skip cleanly), the
+   3-page multipage fixture `fixture-scanned-3page.pdf` (SHA256
+   `cde98731e7c844b814bfa7cafeb6afcf93855fb1527642459f04eaece72eedfd`),
+   TestHost multipage support and the optional internal `workerSlotAcquired`
+   diagnostic callback were ported from the scratch worktree
+   `C:\Project\HUB-IT-ocr-hardening` into this branch. Verified on the
+   integration host: focused Release suite 43/43 passed with real overlap
+   evidence (executor overlap 10,738 ms, pipe overlap 10,751 ms, maximum
+   simultaneous workers = 2 on slots slot0/slot1), `Hub.AgentTools.Tests`
+   195/195, Release and PerfBench builds 0 warnings / 0 errors. These tests
+   are the instrumented evidence (true parallel overlap on slots slot0/slot1)
+   that closed the parallel-OCR investigation.
 6. Lazy/cached payload provisioning to reduce the one-time ~442 MiB
    per-broker-session copy cost (measured first-copy span ~170 ms with copy
    offload; correctness is unaffected, this is a startup-cost optimization).

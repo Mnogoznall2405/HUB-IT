@@ -73,7 +73,8 @@ drive-evidence.json, screenshots). No product defects confirmed.
 4. Images/vision: fail-closed CORRECT - vision-external is a deliberate
    opt-in (`HUB_ASSISTANT_VISION_EXTERNAL_ENABLED`, default false also in
    production); assistant honestly reports unavailability. Positive path
-   needs the owner opt-in decision.
+   EXECUTED and PASS 3/3 on 2026-12-06 after the owner opt-in - see the
+   section 5 checklist and the vision acceptance report referenced there.
 5. OCR: fail-closed CORRECT (`HUB_DOCUMENTS_OCR_ENABLED` unset). Positive
    path RESOLVED and PASS on 2026-12-06 - see finding (c) and the round-5
    OCR acceptance matrix below.
@@ -176,16 +177,17 @@ reproduced on merge-base, unrelated.
 
 ## 4. MSI lifecycle (separate test machine)
 
-Artifacts (round-5 hardened build at HEAD `4e972b837`; older installers do
+Artifacts (round-6 build at `d417afa34`, binaries identical at `b5b6c4d8e` -
+the only later commit touches `.gitattributes` only; older installers do
 NOT contain the OCR fix and must not be used):
-`HUB-Desktop-0.1.54-win-x64.msi` 590,743,211 bytes SHA256
-`ABDEEE6317DA4621F79D6A1958475A18E5AC20560279B96E20A87C013DFE6954` and
-`HUB-Desktop-Setup-0.1.54-win-x64.exe` 724,080,794 bytes SHA256
-`4C46F3050560050D63756CDD38C218C746C6873A2B5616D88A0532EC39436A6A`
+`HUB-Desktop-0.1.54-win-x64.msi` 590,735,019 bytes SHA256
+`04FA9554B3807801023A53B47CC86EDECD818695C5FD3D3B496A568F7BFC0CF5` and
+`HUB-Desktop-Setup-0.1.54-win-x64.exe` 724,069,486 bytes SHA256
+`4908D0B430A76242C39D94AD3BEBBAD4D2B97D3BE9F6C011B1B3011B3D25C803`
 under `C:\Project\HUB-IT-assistant-rc\desktop\Hub.Desktop\bin\Release\net8.0-windows10.0.17763.0\win-x64\package\`.
-These hashes correspond to binaries built at `ef7ba38e8` code plus the
-regenerated manifest; if any further code commit lands, the MSI/bundle must
-be rebuilt and re-hashed before lifecycle testing.
+These round-6 hashes supersede the round-5 installer hashes. If any further
+code commit lands, the MSI/bundle must be rebuilt and re-hashed before any
+further lifecycle testing.
 
 On the isolated test machine (never the production-agent host):
 
@@ -196,6 +198,29 @@ On the isolated test machine (never the production-agent host):
    ACLs); confirm no machine-wide leftovers beyond documented locations.
 5. Record evidence per step; lock-file stability on the build host was
    already verified clean.
+
+EXECUTED 2026-12-06 against the round-6 artifacts above on this host after
+the safety audit proved zero conflicts with production `HUB-IT Agent` 1.4.26 /
+`HUB-IT Agent (C#)` 1.4.18 (disjoint UpgradeCode, ProductCode, install path,
+registry, zero services/tasks) and clean rollback - PASS 8/8 stages: clean
+install `0.1.54` (exit 0, all 5 key runtime files SHA256-matched) -> admin
+read-only launch smoke (WebView2 initialized, no production login) -> first
+uninstall (exit 0, `ProgramData\HUB-IT\OpenCode` preserved) -> genuine
+MajorUpgrade `0.1.53 -> 0.1.54` (exit 0, `FindRelatedProducts`/
+`RemoveExistingProducts` evidence, single ARP entry `0.1.54`) -> second
+uninstall (exit 0) -> final reinstall `0.1.54` (exit 0, left installed for
+owner interactive acceptance). Non-admin verification with a temporary
+standard local account (`hub_qa_std`, Users-only, Medium integrity
+S-1-16-8192): write/`SetAccessControl` on Program Files `opencode` denied,
+`ProgramData\HUB-IT\OpenCode` per-user subdir create/write/delete succeeded,
+installed `HUB.Desktop.exe` launched cleanly as non-admin, real brokered OCR
+(`RealBrokeredOcrExecutorProducesBoundedOutput`) passed against the real
+installed payload in 11.997 s with byte-identical `icacls /t` snapshots
+before/after (zero Program Files ACL mutation). Temporary account/profile
+removed. Post-lifecycle production health: 22/22 PM2 online with identical
+PIDs (zero restarts), IIS Started, both agents untouched, zero orphan HUB
+processes. Evidence:
+`C:\Project\HUB-IT-assistant-final-qa\.pytest_runtime\msi-lifecycle\MSI-LIFECYCLE-REPORT.md`.
 
 ## 5. Final Release Gate checklist
 
@@ -225,12 +250,22 @@ On the isolated test machine (never the production-agent host):
 - [x] Owner-provided Exa API key configured in gitignored QA `.env` and
       positive websearch acceptance PASS (2026-12-06; redaction scan clean,
       no secret printed or committed).
-- [ ] MSI install/upgrade/uninstall on isolated machine (section 4).
-- [ ] Owner sign-off on ICE60 font-only suppression justification
-      (wixproj comment; only third-party GUI font assets affected).
+- [x] MSI install/upgrade/uninstall lifecycle + non-admin verification -
+      PASS 8/8 against the round-6 artifacts (2026-12-06, section 4); zero
+      production impact (22/22 PM2 identical PIDs, IIS Started, both
+      `HUB-IT Agent` packages untouched).
+- [x] Owner sign-off on ICE60 font-only suppression (2026-12-06) + build-time
+      `Assert-Ice60FontAllowlist` guard in `scripts/desktop/build-installer.ps1`
+      (21 third-party GUI font assets, 0 unexpected files verified on the
+      rebuilt MSI; build fails on any new ICE60 violation).
 - [ ] Owner interactive UI acceptance sign-off.
-- [ ] Optional positive vision validation (owner opt-in
-      `HUB_ASSISTANT_VISION_EXTERNAL_ENABLED`).
+- [x] Optional positive vision validation - PASS 3/3 on the isolated QA stand
+      (2026-12-06; `HUB_ASSISTANT_VISION_EXTERNAL_ENABLED=true` in the throwaway
+      backend process environment only): vision-picker/paste/chart exact
+      markers recognized with empty persisted tool lists (pure native
+      multimodal vision); redaction scan 412 files, 0 findings; zero orphan
+      processes. Evidence:
+      `C:\Project\HUB-IT-assistant-final-qa\.pytest_runtime\vision-positive-acceptance\ACCEPTANCE-REPORT.md`.
 
-Merge into `main` only after every box is checked. Production deploy remains
-forbidden regardless.
+Only the owner interactive UI acceptance sign-off remains before merge into
+`main`. Production deploy remains forbidden regardless.
