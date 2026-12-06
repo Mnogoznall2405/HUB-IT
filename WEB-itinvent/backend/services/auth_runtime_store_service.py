@@ -8,7 +8,7 @@ import time
 from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 
-from sqlalchemy import delete, select, text
+from sqlalchemy import delete, or_, select, text, tuple_, update
 from sqlalchemy.exc import IntegrityError
 
 from backend.appdb.db import app_session, initialize_app_schema, is_app_database_configured
@@ -152,6 +152,16 @@ class AuthRuntimeStoreService:
                 return None
             return str(payload[1] or "")
 
+    def _get_many_text_memory(self, full_keys: dict[str, str]) -> set[str]:
+        """Return original keys whose normalized full keys exist in memory."""
+        found: set[str] = set()
+        with self._lock:
+            self._prune_memory_locked()
+            for original_key, full_key in full_keys.items():
+                if full_key in self._memory:
+                    found.add(original_key)
+        return found
+
     def _delete_text_memory(self, full_key: str) -> None:
         with self._lock:
             self._memory.pop(full_key, None)
@@ -204,9 +214,47 @@ class AuthRuntimeStoreService:
             if row is None:
                 return None
             if self._is_expired(row.expires_at):
-                session.delete(row)
+                # Never delete in a read path. A concurrent renewal can commit
+                # between SELECT and DELETE, and an unconditional PK delete would
+                # remove the renewed live lease. cleanup_expired() performs the
+                # atomic expires_at<=now cleanup instead.
                 return None
             return str(row.value_text or "")
+
+    def _get_many_text_db(self, namespace: str, keys: list[str]) -> set[str]:
+        """Return unexpired keys present in DB, using bounded IN batches."""
+        normalized_namespace = self._normalize_namespace(namespace)
+        normalized_to_original = {
+            self._normalize_key(key): str(key)
+            for key in keys
+        }
+        found: set[str] = set()
+        now = _utc_now()
+        normalized_keys = list(normalized_to_original)
+        with app_session(self._database_url) as session:
+            for start in range(0, len(normalized_keys), 500):
+                chunk = normalized_keys[start:start + 500]
+                if not chunk:
+                    continue
+                rows = session.execute(
+                    select(
+                        AppAuthRuntimeItem.item_key,
+                        AppAuthRuntimeItem.expires_at,
+                    ).where(
+                        AppAuthRuntimeItem.namespace == normalized_namespace,
+                        AppAuthRuntimeItem.item_key.in_(chunk),
+                    )
+                ).all()
+                for item_key, expires_at in rows:
+                    if self._is_expired(expires_at, now=now):
+                        # Same renewal race as get_text(): read paths must not
+                        # delete by PK. Expired rows are reclaimed only by the
+                        # atomic conditional cleanup_expired() statement.
+                        continue
+                    original = normalized_to_original.get(str(item_key))
+                    if original is not None:
+                        found.add(original)
+        return found
 
     def _delete_text_db(self, namespace: str, key: str) -> None:
         normalized_namespace = self._normalize_namespace(namespace)
@@ -240,6 +288,157 @@ class AuthRuntimeStoreService:
             session.delete(row)
             return value
 
+    def _acquire_text_if_vacant_db(self, namespace: str, key: str, value: str, ttl_seconds: Optional[int]) -> bool:
+        normalized_namespace = self._normalize_namespace(namespace)
+        normalized_key = self._normalize_key(key)
+        expires_at = self._expires_at(ttl_seconds)
+        serialized = str(value or "")
+        now = _utc_now()
+        for _attempt in range(3):
+            try:
+                with app_session(self._database_url) as session:
+                    row = session.scalars(
+                        select(AppAuthRuntimeItem)
+                        .where(
+                            AppAuthRuntimeItem.namespace == normalized_namespace,
+                            AppAuthRuntimeItem.item_key == normalized_key,
+                        )
+                        .with_for_update()
+                    ).first()
+                    if row is not None and not self._is_expired(row.expires_at, now=now):
+                        return False
+                    if row is not None:
+                        result = session.execute(
+                            update(AppAuthRuntimeItem)
+                            .where(
+                                AppAuthRuntimeItem.namespace == normalized_namespace,
+                                AppAuthRuntimeItem.item_key == normalized_key,
+                                AppAuthRuntimeItem.expires_at.is_not(None),
+                                AppAuthRuntimeItem.expires_at <= now,
+                            )
+                            .values(value_text=serialized, expires_at=expires_at, updated_at=now),
+                            execution_options={"synchronize_session": False},
+                        )
+                        return int(getattr(result, "rowcount", 0) or 0) == 1
+                    session.add(
+                        AppAuthRuntimeItem(
+                            namespace=normalized_namespace,
+                            item_key=normalized_key,
+                            value_text=serialized,
+                            expires_at=expires_at,
+                            created_at=now,
+                            updated_at=now,
+                        )
+                    )
+                    session.flush()
+                    return True
+            except IntegrityError:
+                # A concurrent insert won the unique-key race. Re-read in a new
+                # transaction so exactly one acquirer observes success.
+                continue
+        return False
+
+    def _compare_and_delete_text_db(self, namespace: str, key: str, expected_value: str) -> bool:
+        normalized_namespace = self._normalize_namespace(namespace)
+        normalized_key = self._normalize_key(key)
+        with app_session(self._database_url) as session:
+            result = session.execute(
+                delete(AppAuthRuntimeItem).where(
+                    AppAuthRuntimeItem.namespace == normalized_namespace,
+                    AppAuthRuntimeItem.item_key == normalized_key,
+                    AppAuthRuntimeItem.value_text == str(expected_value or ""),
+                )
+            )
+            return int(getattr(result, "rowcount", 0) or 0) == 1
+
+    def _compare_and_update_text_db(
+        self,
+        namespace: str,
+        key: str,
+        expected_value: str,
+        new_value: str,
+        ttl_seconds: Optional[int],
+    ) -> bool:
+        normalized_namespace = self._normalize_namespace(namespace)
+        normalized_key = self._normalize_key(key)
+        now = _utc_now()
+        with app_session(self._database_url) as session:
+            result = session.execute(
+                update(AppAuthRuntimeItem)
+                .where(
+                    AppAuthRuntimeItem.namespace == normalized_namespace,
+                    AppAuthRuntimeItem.item_key == normalized_key,
+                    AppAuthRuntimeItem.value_text == str(expected_value or ""),
+                    or_(
+                        AppAuthRuntimeItem.expires_at.is_(None),
+                        AppAuthRuntimeItem.expires_at > now,
+                    ),
+                )
+                .values(
+                    value_text=str(new_value or ""),
+                    expires_at=self._expires_at(ttl_seconds),
+                    updated_at=now,
+                )
+            )
+            return int(getattr(result, "rowcount", 0) or 0) == 1
+
+    def acquire_text_if_vacant(self, namespace: str, key: str, value: str, ttl_seconds: Optional[int]) -> bool:
+        """Atomically acquire a runtime item if it is absent or expired.
+
+        This is the lease primitive required for multi-worker MCP invocation and
+        concurrency ownership; unlike set_text it never overwrites a live owner.
+        """
+        if self._use_database_backend():
+            return self._acquire_text_if_vacant_db(namespace, key, value, ttl_seconds)
+        full_key = self._full_key(namespace, key)
+        expires_at = None
+        ttl = int(ttl_seconds or 0)
+        if ttl > 0:
+            expires_at = _utc_ts() + ttl
+        with self._lock:
+            self._prune_memory_locked()
+            if full_key in self._memory:
+                return False
+            self._memory[full_key] = (expires_at, str(value or ""))
+            return True
+
+    def compare_and_delete_text(self, namespace: str, key: str, expected_value: str) -> bool:
+        """Delete only if the current value exactly matches the caller's fencing token."""
+        if self._use_database_backend():
+            return self._compare_and_delete_text_db(namespace, key, expected_value)
+        full_key = self._full_key(namespace, key)
+        with self._lock:
+            self._prune_memory_locked()
+            payload = self._memory.get(full_key)
+            if not payload or str(payload[1] or "") != str(expected_value or ""):
+                return False
+            self._memory.pop(full_key, None)
+            return True
+
+    def compare_and_update_text(
+        self,
+        namespace: str,
+        key: str,
+        expected_value: str,
+        new_value: str,
+        ttl_seconds: Optional[int],
+    ) -> bool:
+        """Refresh/replace a live item only for the exact current fencing token."""
+        if self._use_database_backend():
+            return self._compare_and_update_text_db(namespace, key, expected_value, new_value, ttl_seconds)
+        full_key = self._full_key(namespace, key)
+        expires_at = None
+        ttl = int(ttl_seconds or 0)
+        if ttl > 0:
+            expires_at = _utc_ts() + ttl
+        with self._lock:
+            self._prune_memory_locked()
+            payload = self._memory.get(full_key)
+            if not payload or str(payload[1] or "") != str(expected_value or ""):
+                return False
+            self._memory[full_key] = (expires_at, str(new_value or ""))
+            return True
+
     def set_text(self, namespace: str, key: str, value: str, ttl_seconds: Optional[int] = None) -> None:
         if self._use_database_backend():
             self._set_text_db(namespace, key, value, ttl_seconds)
@@ -250,6 +449,25 @@ class AuthRuntimeStoreService:
         if self._use_database_backend():
             return self._get_text_db(namespace, key)
         return self._get_text_memory(self._full_key(namespace, key))
+
+    def get_many_text(self, namespace: str, keys: list[str]) -> set[str]:
+        """Return the input keys present and unexpired, batched for DB backends."""
+        unique_keys = []
+        seen = set()
+        for key in keys:
+            normalized = str(key or "")
+            if normalized and normalized not in seen:
+                seen.add(normalized)
+                unique_keys.append(normalized)
+        if not unique_keys:
+            return set()
+        if self._use_database_backend():
+            return self._get_many_text_db(namespace, unique_keys)
+        full_keys = {
+            key: self._full_key(namespace, key)
+            for key in unique_keys
+        }
+        return self._get_many_text_memory(full_keys)
 
     def delete(self, namespace: str, key: str) -> None:
         if self._use_database_backend():
@@ -468,16 +686,30 @@ class AuthRuntimeStoreService:
                     raise
         raise RuntimeError("Failed to increment auth runtime counter")
 
-    def cleanup_expired(self) -> int:
+    def cleanup_expired(self, batch_size: int | None = None) -> int:
         if self._use_database_backend():
             now = _utc_now()
             with app_session(self._database_url) as session:
-                result = session.execute(
-                    delete(AppAuthRuntimeItem).where(
-                        AppAuthRuntimeItem.expires_at.is_not(None),
-                        AppAuthRuntimeItem.expires_at <= now,
+                filters = [
+                    AppAuthRuntimeItem.expires_at.is_not(None),
+                    AppAuthRuntimeItem.expires_at <= now,
+                ]
+                if batch_size is not None:
+                    rows = session.execute(
+                        select(AppAuthRuntimeItem.namespace, AppAuthRuntimeItem.item_key)
+                        .where(*filters)
+                        .order_by(AppAuthRuntimeItem.expires_at)
+                        .limit(max(1, int(batch_size)))
+                    ).all()
+                    if not rows:
+                        return 0
+                    result = session.execute(
+                        delete(AppAuthRuntimeItem).where(
+                            tuple_(AppAuthRuntimeItem.namespace, AppAuthRuntimeItem.item_key).in_(rows)
+                        )
                     )
-                )
+                    return int(result.rowcount or 0)
+                result = session.execute(delete(AppAuthRuntimeItem).where(*filters))
                 return int(result.rowcount or 0)
         with self._lock:
             before = len(self._memory)
@@ -488,21 +720,29 @@ class AuthRuntimeStoreService:
         normalized = str(jti or "").strip()
         if not normalized:
             return
-        self._jti_not_revoked.forget(normalized)
+        # Write the tombstone before invalidating the local allow cache. In the
+        # reverse order a concurrent miss can observe the pre-revocation state
+        # in the gap and then re-cache "allowed" after forget() has run.
         self.set_text("revoked_jti", normalized, "1", ttl_seconds=max(1, int(ttl_seconds or 1)))
+        self._jti_not_revoked.forget(normalized)
 
-    def is_jti_revoked(self, jti: str | None) -> bool:
+    def is_jti_revoked(self, jti: str | None, *, use_cache: bool = True) -> bool:
         normalized = str(jti or "").strip()
         if not normalized:
             return False
         # Hot path of every authenticated request: only "not revoked" is remembered, briefly.
-        if self._jti_not_revoked.is_allowed(normalized):
+        # Long-running privileged flows (assistant LLM/MCP grants) pass use_cache=False:
+        # their per-request cost is dominated by upstream work measured in seconds, so a
+        # fresh store read is noise, and cross-process revocation must not lag behind the
+        # per-process positive allow-cache window.
+        if use_cache and self._jti_not_revoked.is_allowed(normalized):
             return False
+        generation = self._jti_not_revoked.generation
         revoked = self._jti_flight.do(
-            (normalized, self._jti_not_revoked.generation),
+            (normalized, generation),
             lambda: self.get_text("revoked_jti", normalized) is not None,
         )
-        if not revoked:
+        if not revoked and generation == self._jti_not_revoked.generation:
             self._jti_not_revoked.remember(normalized)
         return revoked
 

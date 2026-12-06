@@ -17,9 +17,9 @@ def _admin() -> User:
         username="mobile-db-admin",
         role="admin",
         is_active=True,
-        permissions=["database.read"],
+        permissions=["database.read", "database.write"],
         use_custom_permissions=True,
-        custom_permissions=["database.read"],
+        custom_permissions=["database.read", "database.write"],
     )
 
 

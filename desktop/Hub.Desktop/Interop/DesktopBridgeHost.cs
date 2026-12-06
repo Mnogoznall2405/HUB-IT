@@ -1,4 +1,5 @@
-﻿﻿﻿using System.IO;
+﻿using System.IO;
+using System.Text.Json;
 using Microsoft.Web.WebView2.Core;
 using Hub.Desktop.Downloads;
 using Hub.Desktop.Diagnostics;
@@ -10,11 +11,25 @@ using Hub.Desktop.Shell;
 using Hub.Desktop.Remote;
 using Hub.Desktop.Printing;
 using Hub.Desktop.Transfers;
+using Hub.Desktop.OpenCode;
+using Hub.AgentIsolation;
 
 namespace Hub.Desktop.Interop;
 
 public sealed class DesktopBridgeHost : IDisposable
 {
+    private static readonly TimeSpan OpenCodeDisposeWait = TimeSpan.FromSeconds(2);
+
+    internal static bool IsOpenCodeInstanceMessage(DesktopInboundMessageType type) =>
+        type is DesktopInboundMessageType.OpenCodeOpen
+            or DesktopInboundMessageType.OpenCodeBind
+            or DesktopInboundMessageType.OpenCodeClose
+            or DesktopInboundMessageType.OpenCodeRevoke
+            or DesktopInboundMessageType.OpenCodeApiRequest
+            or DesktopInboundMessageType.OpenCodeCancel
+            or DesktopInboundMessageType.OpenCodeGrant
+            or DesktopInboundMessageType.OpenCodePermissionReply;
+
     private readonly CoreWebView2 _core;
     private readonly IDesktopNotificationService _notifications;
     private readonly NavigationPolicy _navigationPolicy;
@@ -23,6 +38,9 @@ public sealed class DesktopBridgeHost : IDisposable
     private readonly DesktopSharedFileRegistry _sharedFiles;
     private readonly DesktopMicrophoneBridge _microphone;
     private readonly bool _workspaceChrome;
+    private readonly IOpenCodeBrokerHost? _openCodeHost;
+    private readonly OpenCodeInstanceCoordinator? _openCodeInstances;
+    private readonly SynchronizationContext? _uiContext;
     private bool _bridgeReady;
     private bool _disposed;
 
@@ -53,7 +71,9 @@ public sealed class DesktopBridgeHost : IDisposable
         string windowsUsername,
         DesktopVncHandlerProbe vncHandlerProbe,
         Uri trustedBaseUri,
-        bool workspaceChrome = false)
+        bool workspaceChrome = false,
+        IOpenCodeBrokerHost? openCodeBrokerHost = null,
+        OpenCodeApiPolicyOptions? openCodeValidation = null)
     {
         _core = core;
         _navigationPolicy = navigationPolicy;
@@ -61,8 +81,18 @@ public sealed class DesktopBridgeHost : IDisposable
         _windowsUsername = windowsUsername;
         _vncHandlerProbe = vncHandlerProbe ?? throw new ArgumentNullException(nameof(vncHandlerProbe));
         _workspaceChrome = workspaceChrome;
+        _uiContext = SynchronizationContext.Current;
+        _openCodeHost = openCodeBrokerHost;
+        _openCodeInstances = openCodeBrokerHost is null
+            ? null
+            : new OpenCodeInstanceCoordinator(
+                openCodeBrokerHost,
+                openCodeValidation ?? new OpenCodeApiPolicyOptions(),
+                PostOpenCodeMessage,
+                trustedBaseUri);
         _sharedFiles = new DesktopSharedFileRegistry(trustedBaseUri);
         _microphone = new DesktopMicrophoneBridge(navigationPolicy);
+        // This WebView2 event is top-level only. Do not attach the bridge to Frame.WebMessageReceived.
         _core.WebMessageReceived += Core_WebMessageReceived;
         _core.AddWebResourceRequestedFilter(
             _sharedFiles.ShareUrlFilter,
@@ -82,11 +112,34 @@ public sealed class DesktopBridgeHost : IDisposable
         _core.WebMessageReceived -= Core_WebMessageReceived;
         _core.WebResourceRequested -= Core_WebResourceRequested;
         _sharedFiles.Clear();
+        // Instance teardown is synchronous and cheap: it prevents newly queued native work and
+        // cancels every captured API stream before the heavier broker/process cleanup begins.
+        _openCodeInstances?.Dispose();
+        if (_openCodeHost is not null)
+        {
+            try
+            {
+                var disposal = _openCodeHost.DisposeAsync().AsTask();
+                if (!disposal.Wait(OpenCodeDisposeWait))
+                {
+                    // Shutdown must not freeze WebView recovery or window close for the full broker
+                    // shutdown budget. The detached disposal still completes against the already
+                    // cancelled broker ownership state; no new work can be accepted meanwhile.
+                    DesktopLog.Warning("OpenCode broker disposal exceeded the bounded desktop shutdown wait");
+                }
+            }
+            catch (Exception exception)
+            {
+                // Shutdown is best-effort and must never make WebView disposal or window close fail.
+                DesktopLog.Error("OpenCode broker disposal failed during desktop bridge cleanup", exception);
+            }
+        }
     }
 
     public void ResetDocumentReady()
     {
         _bridgeReady = false;
+        _ = _openCodeInstances?.ResetDocumentAsync();
     }
 
     public bool TryOpenInternalRoute(string? route)
@@ -317,6 +370,69 @@ public sealed class DesktopBridgeHost : IDisposable
         }
     }
 
+    private async Task HandleOpenCodeMessageAsync(DesktopInboundMessage message)
+    {
+        if (_openCodeHost is null || _openCodeInstances is null)
+        {
+            PostOpenCodeError(message.RequestId ?? "invalid", "relay-unavailable", "The OpenCode relay is not configured on this host.");
+            return;
+        }
+
+        try
+        {
+            await _openCodeInstances.DispatchAsync(message).ConfigureAwait(false);
+        }
+        catch (Exception exception)
+        {
+            DesktopLog.Error("OpenCode bridge message dispatch failed", exception);
+            PostOpenCodeError(message.RequestId ?? "invalid", "relay-error", "The OpenCode relay request failed.");
+        }
+    }
+    private void PostOpenCodeError(string requestId, string code, string message)
+    {
+        if (string.IsNullOrWhiteSpace(requestId) || requestId == "invalid")
+        {
+            return;
+        }
+
+        PostOpenCodeMessage(DesktopBridgeProtocol.CreateOpenCodeErrorMessage(requestId, code, message));
+    }
+
+    private void PostOpenCodeMessage(string json)
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        if (_uiContext is null)
+        {
+            PostOpenCodeMessageOnUiThread(json);
+            return;
+        }
+
+        // OpenCode response pumps run on broker/pipe threads. WebView2 COM members are UI-thread
+        // affine, so both the trusted-source check and the post itself must be marshalled back.
+        _uiContext.Post(_ => PostOpenCodeMessageOnUiThread(json), null);
+    }
+
+    private void PostOpenCodeMessageOnUiThread(string json)
+    {
+        if (_disposed || !IsTrustedDocument(_core.Source))
+        {
+            return;
+        }
+
+        try
+        {
+            _core.PostWebMessageAsJson(json);
+        }
+        catch (Exception exception)
+        {
+            DesktopLog.Error("OpenCode bridge response post failed", exception);
+        }
+    }
+
     private void Core_WebResourceRequested(
         object? sender,
         CoreWebView2WebResourceRequestedEventArgs e)
@@ -396,6 +512,18 @@ public sealed class DesktopBridgeHost : IDisposable
                 DesktopBridgeProtocol.CreateCapabilitiesMessage(notificationsAvailable, _workspaceChrome));
             DesktopLog.Info("Desktop bridge handshake completed");
             Ready?.Invoke(this, EventArgs.Empty);
+            return;
+        }
+
+        if (IsOpenCodeInstanceMessage(message.Type))
+        {
+            if (!_bridgeReady)
+            {
+                PostOpenCodeError(message.RequestId ?? "invalid", "bridge-not-ready", "The desktop bridge handshake is not complete.");
+                return;
+            }
+
+            await HandleOpenCodeMessageAsync(message);
             return;
         }
 
@@ -806,6 +934,933 @@ public sealed class DesktopBridgeHost : IDisposable
     }
 }
 
+internal sealed class OpenCodeInstanceCoordinator : IDisposable
+{
+    private static readonly TimeSpan ApiStartTimeout = TimeSpan.FromSeconds(15);
+    private readonly IOpenCodeBrokerHost _host;
+    private readonly OpenCodeApiPolicyOptions _validation;
+    private readonly Action<string> _postMessage;
+    private readonly Uri? _trustedBaseUri;
+    private readonly object _sync = new();
+    private readonly CancellationTokenSource _disposeCancellation = new();
+    private readonly Dictionary<OpenCodeRequestKey, ActiveOpenCodeRequest> _requests = new();
+    private readonly Dictionary<string, OpenCodeRequestKey> _webPermissionSnapshots = new(StringComparer.Ordinal);
+    private Task _tail = Task.CompletedTask;
+    private string? _activeInstanceId;
+    private OpenCodeUserBinding? _activeBinding;
+    private OpenCodeAssistantRuntime? _activeAssistantRuntime;
+    private long _stateVersion;
+    private bool _disposed;
+
+    public OpenCodeInstanceCoordinator(
+        IOpenCodeBrokerHost host,
+        OpenCodeApiPolicyOptions validation,
+        Action<string> postMessage,
+        Uri? trustedBaseUri = null)
+    {
+        _host = host ?? throw new ArgumentNullException(nameof(host));
+        _validation = validation ?? throw new ArgumentNullException(nameof(validation));
+        _postMessage = postMessage ?? throw new ArgumentNullException(nameof(postMessage));
+        _trustedBaseUri = trustedBaseUri;
+    }
+
+    public Task DispatchAsync(DesktopInboundMessage message)
+    {
+        ArgumentNullException.ThrowIfNull(message);
+        return Enqueue(() => ExecuteSafelyAsync(message));
+    }
+
+    public Task ResetDocumentAsync() => Enqueue(RevokeDocumentRuntimeAsync);
+
+    private Task Enqueue(Func<Task> operation)
+    {
+        lock (_sync)
+        {
+            if (_disposed)
+            {
+                return Task.CompletedTask;
+            }
+
+            // ContinueWith chaining is deliberate rather than a semaphore: enqueue order is fixed
+            // synchronously in WebMessageReceived order, so an overlapping async open cannot let a
+            // later stale close run before the replacement lifecycle operation that preceded it.
+            var current = _tail.ContinueWith(
+                (_, state) => ((Func<Task>)state!)(),
+                operation,
+                CancellationToken.None,
+                TaskContinuationOptions.None,
+                TaskScheduler.Default).Unwrap();
+            _tail = current;
+            return current;
+        }
+    }
+
+    private async Task RevokeDocumentRuntimeAsync()
+    {
+        IReadOnlyList<ActiveOpenCodeRequest> captured;
+        lock (_sync)
+        {
+            if (_disposed || (_activeInstanceId is null && _host.Binding is null))
+            {
+                return;
+            }
+
+            captured = InvalidateActiveInstanceLocked();
+        }
+
+        CancelRequests(captured);
+        try
+        {
+            await _host.RevokeAsync(_disposeCancellation.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (_disposeCancellation.IsCancellationRequested)
+        {
+        }
+        catch (Exception exception)
+        {
+            DesktopLog.Warning($"OpenCode document runtime cleanup failed; error={exception.GetType().Name}");
+        }
+    }
+
+    public void Dispose()
+    {
+        IReadOnlyList<ActiveOpenCodeRequest> captured;
+        lock (_sync)
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            _disposed = true;
+            captured = InvalidateActiveInstanceLocked();
+        }
+
+        try
+        {
+            _disposeCancellation.Cancel();
+        }
+        catch (ObjectDisposedException)
+        {
+            // Dispose is idempotent; a concurrent caller may already have completed cancellation.
+        }
+
+        CancelRequests(captured);
+        // The cancellation source intentionally remains undisposed: serialized lifecycle operations
+        // may still be awaiting broker work and must observe cancellation through their token.
+    }
+
+    private async Task ExecuteSafelyAsync(DesktopInboundMessage message)
+    {
+        try
+        {
+            await ExecuteAsync(message).ConfigureAwait(false);
+        }
+        catch (Exception exception)
+        {
+            DesktopLog.Error("OpenCode instance operation failed", exception);
+            PostOpenCodeError(message.RequestId ?? "invalid", "relay-error", "The OpenCode relay request failed.");
+        }
+    }
+
+    private async Task ExecuteAsync(DesktopInboundMessage message)
+    {
+        if (IsDisposed())
+        {
+            return;
+        }
+
+        if (message.Type is DesktopInboundMessageType.OpenCodeOpen or DesktopInboundMessageType.OpenCodeBind
+            && message.OpenCodeBind is { } bind)
+        {
+            await ExecuteOpenAsync(bind, message.Type).ConfigureAwait(false);
+            return;
+        }
+
+        if (message.Type is DesktopInboundMessageType.OpenCodeClose or DesktopInboundMessageType.OpenCodeRevoke
+            && message.OpenCodeLifecycle is { } lifecycle)
+        {
+            await ExecuteLifecycleEndAsync(lifecycle, message.Type == DesktopInboundMessageType.OpenCodeRevoke).ConfigureAwait(false);
+            return;
+        }
+
+        if (message.Type == DesktopInboundMessageType.OpenCodeCancel && message.OpenCodeCancel is { } cancel)
+        {
+            ExecuteCancel(cancel);
+            return;
+        }
+
+        if (message.Type == DesktopInboundMessageType.OpenCodeGrant && message.OpenCodeGrant is { } grantUpdate)
+        {
+            await ExecuteGrantUpdateAsync(grantUpdate).ConfigureAwait(false);
+            return;
+        }
+
+        if (message.Type == DesktopInboundMessageType.OpenCodeApiRequest && message.OpenCodeApi is { } api)
+        {
+            await ExecuteApiRequestAsync(api).ConfigureAwait(false);
+        }
+        else if (message.Type == DesktopInboundMessageType.OpenCodePermissionReply && message.OpenCodePermissionReply is { } reply)
+        {
+            await ExecuteApiRequestAsync(new(reply.RequestId, reply.InstanceId, "POST",
+                    $"/api/session/{reply.SessionId}/permission/{reply.PermissionRequestId}/reply",
+                    [new("content-type", "application/json")], JsonSerializer.SerializeToUtf8Bytes(new { decision = reply.Decision })),
+                new(reply.SessionId, reply.PermissionRequestId, reply.Action, reply.Target)).ConfigureAwait(false);
+        }
+    }
+
+    private async Task ExecuteOpenAsync(OpenCodeBindCommand command, DesktopInboundMessageType messageType)
+    {
+        if (!_host.TryValidateBindingEvidence(
+            new OpenCodeUserBindingEvidence(command.HubUserId, command.HubUsername, command.SessionGeneration),
+            out var validatedBinding,
+            out var evidenceError))
+        {
+            PostOpenCodeError(command.RequestId, evidenceError ?? "invalid-user-binding", "The OpenCode user binding evidence is invalid.");
+            return;
+        }
+
+        var binding = validatedBinding!;
+        OpenCodeAssistantRuntime? assistantRuntime = null;
+        if (command.AssistantGrant is not null)
+        {
+            if (_trustedBaseUri is null || _host is not IOpenCodeAssistantBrokerHost)
+            {
+                PostOpenCodeError(command.RequestId, "assistant-runtime-unavailable", "The OpenCode assistant runtime is not configured on this host.");
+                return;
+            }
+
+            if (!await OpenCodeGrantBindingVerifier.VerifyAsync(
+                _trustedBaseUri, binding, command.AssistantGrant.Grant, _disposeCancellation.Token).ConfigureAwait(false))
+            {
+                PostOpenCodeError(command.RequestId, "invalid-assistant-binding", "The HUB server did not confirm this assistant identity.");
+                return;
+            }
+
+            var webProfile = await OpenCodeAssistantProfileClient.GetWebProfileAsync(
+                _trustedBaseUri, command.AssistantGrant.Grant, _disposeCancellation.Token).ConfigureAwait(false);
+            try
+            {
+                assistantRuntime = OpenCodeAssistantRuntimeFactory.Create(_trustedBaseUri, command.AssistantGrant, webProfile);
+            }
+            catch (ArgumentException)
+            {
+                PostOpenCodeError(command.RequestId, "invalid-assistant-profile", "The assistant grant profile is invalid.");
+                return;
+            }
+        }
+        else if (_trustedBaseUri is not null)
+        {
+            PostOpenCodeError(command.RequestId, "invalid-assistant-binding", "A verified HUB assistant grant is required.");
+            return;
+        }
+
+        await CompleteOpenAsync(command, messageType, binding, null, assistantRuntime).ConfigureAwait(false);
+    }
+
+    private Task<OpenCodeBrokerBindResult> BindWithOptionalAssistantAsync(
+        OpenCodeUserBinding binding,
+        OpenCodeAssistantRuntime? assistantRuntime,
+        IOpenCodeAssistantBrokerHost? assistantHost)
+    {
+        return assistantRuntime is not null && assistantHost is not null
+            ? assistantHost.BindAsync(binding, assistantRuntime, _disposeCancellation.Token)
+            : _host.BindAsync(binding, _disposeCancellation.Token);
+    }
+
+    private async Task CompleteOpenAsync(
+        OpenCodeBindCommand command,
+        DesktopInboundMessageType messageType,
+        OpenCodeUserBinding binding,
+        OpenCodeBrokerBindResult? precomputedResult,
+        OpenCodeAssistantRuntime? assistantRuntime)
+    {
+        IReadOnlyList<ActiveOpenCodeRequest> staleRequests;
+        long version;
+        lock (_sync)
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            // Every open is a new lifecycle authority, even if the same user/runtime can be reused.
+            // Old API streams belong to the old frame instance and are cancelled before the bind.
+            staleRequests = InvalidateActiveInstanceLocked();
+            version = _stateVersion;
+        }
+
+        CancelRequests(staleRequests);
+        var result = precomputedResult ?? (assistantRuntime is not null
+            ? await ((IOpenCodeAssistantBrokerHost)_host).BindAsync(binding, assistantRuntime, _disposeCancellation.Token).ConfigureAwait(false)
+            : await _host.BindAsync(binding, _disposeCancellation.Token).ConfigureAwait(false));
+        lock (_sync)
+        {
+            if (_disposed || version != _stateVersion)
+            {
+                return;
+            }
+
+            if (result.IsSuccess)
+            {
+                _activeInstanceId = command.InstanceId;
+                _activeBinding = binding;
+                _activeAssistantRuntime = assistantRuntime;
+            }
+        }
+
+        if (!IsStateCurrent(version))
+        {
+            return;
+        }
+
+        if (result.IsSuccess)
+        {
+            var resultType = messageType == DesktopInboundMessageType.OpenCodeOpen ? "opencode.openResult" : "opencode.bindResult";
+            PostMessageIfAlive(DesktopBridgeProtocol.CreateOpenCodeResultMessage(
+                resultType,
+                command.RequestId,
+                "bound",
+                result.WorkingDirectory));
+        }
+        else
+        {
+            PostOpenCodeError(command.RequestId, result.ErrorCode ?? "relay-start-failed", result.ErrorMessage ?? "The OpenCode relay failed to bind.");
+        }
+    }
+
+    private async Task ExecuteLifecycleEndAsync(OpenCodeLifecycleCommand command, bool revoke)
+    {
+        var resultType = revoke ? "opencode.revokeResult" : "opencode.closeResult";
+        IReadOnlyList<ActiveOpenCodeRequest> captured;
+        long version;
+        lock (_sync)
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            if (_activeInstanceId != command.InstanceId)
+            {
+                // A close/revoke emitted by an older controller is explicitly acknowledged as a
+                // no-op and, most importantly, never reaches the currently bound runtime.
+                PostMessageIfAlive(DesktopBridgeProtocol.CreateOpenCodeResultMessage(
+                    resultType,
+                    command.RequestId,
+                    "stale"));
+                return;
+            }
+
+            captured = InvalidateActiveInstanceLocked();
+            version = _stateVersion;
+        }
+
+        CancelRequests(captured);
+        if (revoke)
+        {
+            await _host.RevokeAsync(_disposeCancellation.Token).ConfigureAwait(false);
+        }
+        else
+        {
+            await _host.CloseAsync(_disposeCancellation.Token).ConfigureAwait(false);
+        }
+
+        if (IsStateCurrent(version))
+        {
+            PostMessageIfAlive(DesktopBridgeProtocol.CreateOpenCodeResultMessage(
+                resultType,
+                command.RequestId,
+                revoke ? "revoked" : "closed"));
+        }
+    }
+
+    private async Task ExecuteGrantUpdateAsync(OpenCodeGrantCommand command)
+    {
+        OpenCodeUserBinding? binding;
+        OpenCodeAssistantRuntime? runtime;
+        lock (_sync)
+        {
+            if (_disposed || _activeInstanceId != command.InstanceId)
+            {
+                return;
+            }
+
+            runtime = _activeAssistantRuntime;
+            binding = _activeBinding;
+        }
+
+        if (_trustedBaseUri is null || binding is null || runtime is null
+            || !await OpenCodeGrantBindingVerifier.VerifyAsync(
+                _trustedBaseUri, binding, command.Grant, _disposeCancellation.Token).ConfigureAwait(false))
+        {
+            return;
+        }
+
+        lock (_sync)
+        {
+            if (!_disposed && _activeInstanceId == command.InstanceId && ReferenceEquals(_activeAssistantRuntime, runtime))
+            {
+                runtime.HeaderSource.UpdateGrant(command.Grant);
+            }
+        }
+    }
+
+    private void ExecuteCancel(OpenCodeCancelCommand command)
+    {
+        ActiveOpenCodeRequest? target = null;
+        bool currentInstance;
+        lock (_sync)
+        {
+            currentInstance = !_disposed && _activeInstanceId == command.InstanceId;
+            if (currentInstance)
+            {
+                _requests.TryGetValue(new OpenCodeRequestKey(command.InstanceId, command.TargetRequestId), out target);
+            }
+        }
+
+        if (!currentInstance)
+        {
+            PostOpenCodeError(command.RequestId, "stale-instance", "The OpenCode cancel belongs to a stale frame instance.");
+            return;
+        }
+
+        if (target is null)
+        {
+            PostOpenCodeError(command.RequestId, "request-not-found", "The target OpenCode relay request is not active.");
+            return;
+        }
+
+        CancelRequests(new[] { target });
+        PostMessageIfAlive(DesktopBridgeProtocol.CreateOpenCodeResultMessage(
+            "opencode.cancelResult",
+            command.RequestId,
+            "accepted"));
+    }
+
+    private async Task ExecuteApiRequestAsync(OpenCodeApiRequestCommand api, OpenCodeWebPermission? displayed = null)
+    {
+        long version = 0;
+        string? workingDirectory = null;
+        string? rejectionCode = null;
+        string? rejectionMessage = null;
+        IReadOnlyList<ActiveOpenCodeRequest> invalidated = Array.Empty<ActiveOpenCodeRequest>();
+        lock (_sync)
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            if (_activeInstanceId != api.InstanceId || _activeBinding is null)
+            {
+                rejectionCode = "stale-instance";
+                rejectionMessage = "The OpenCode API request belongs to a stale frame instance.";
+            }
+            else if (_host.Binding != _activeBinding)
+            {
+                // The broker identity/generation evidence no longer matches this instance. Invalidate
+                // it instead of letting old frames continue against a replacement user runtime.
+                invalidated = InvalidateActiveInstanceLocked();
+                rejectionCode = "stale-instance";
+                rejectionMessage = "The OpenCode API request belongs to an invalidated user generation.";
+            }
+            else if (_host.State != OpenCodeBrokerHostState.Running || string.IsNullOrWhiteSpace(_host.WorkingDirectory))
+            {
+                invalidated = InvalidateActiveInstanceLocked();
+                rejectionCode = "relay-not-ready";
+                rejectionMessage = "The OpenCode relay is not bound and running.";
+            }
+            else
+            {
+                version = _stateVersion;
+                workingDirectory = _host.WorkingDirectory;
+            }
+        }
+
+        CancelRequests(invalidated);
+        if (rejectionCode is not null)
+        {
+            PostOpenCodeError(api.RequestId, rejectionCode, rejectionMessage ?? "The OpenCode API request was rejected.");
+            return;
+        }
+
+        OpenCodeAssistantRuntime? assistantRuntime;
+        lock (_sync)
+        {
+            assistantRuntime = _activeAssistantRuntime;
+        }
+
+        var validation = assistantRuntime is null
+            ? _validation
+            : _validation with { ApprovedModels = assistantRuntime.ApprovedModels };
+        OpenCodeValidatedApiRequest? validated;
+        OpenCodeApiPolicyRejection? rejection;
+        var valid = displayed is not null
+            ? OpenCodeApiPolicy.TryValidateTrustedWebReply(
+                new(api.Method, api.Path, api.Headers, api.Body), workingDirectory!, out validated, out rejection)
+            : OpenCodeApiPolicy.TryValidate(
+            api.Method,
+            api.Path,
+            api.Headers,
+            api.Body,
+            workingDirectory!,
+            validation,
+            out validated,
+            out rejection);
+        if (!valid)
+        {
+            PostOpenCodeError(api.RequestId, rejection!.Code, rejection.Message);
+            return;
+        }
+        if (displayed is not null)
+            validated = validated! with { DisplayedWebPermission = displayed };
+
+        OpenCodeApiStream? stream;
+        string? errorCode;
+        string? errorMessage;
+        bool accepted;
+        try
+        {
+            using var timeout = new CancellationTokenSource(ApiStartTimeout);
+            using var linkedCancellation = CancellationTokenSource.CreateLinkedTokenSource(
+                timeout.Token,
+                _disposeCancellation.Token);
+            accepted = _host.TryStartApiRequest(
+                api.InstanceId,
+                validated!,
+                linkedCancellation.Token,
+                out stream,
+                out errorCode,
+                out errorMessage);
+        }
+        catch (ObjectDisposedException)
+        {
+            return;
+        }
+
+        if (!accepted || stream is null)
+        {
+            if (IsStateCurrent(version))
+            {
+                PostOpenCodeError(api.RequestId, errorCode ?? "relay-request-failed", errorMessage ?? "The OpenCode relay rejected the request.");
+            }
+            return;
+        }
+
+        var key = new OpenCodeRequestKey(api.InstanceId, api.RequestId);
+        var activeRequest = new ActiveOpenCodeRequest(stream);
+        var duplicate = false;
+        var currentAfterStart = false;
+        lock (_sync)
+        {
+            currentAfterStart = !_disposed
+                && version == _stateVersion
+                && _activeInstanceId == api.InstanceId
+                && _activeBinding is not null
+                && _host.Binding == _activeBinding;
+            if (currentAfterStart)
+            {
+                if (_requests.ContainsKey(key))
+                {
+                    duplicate = true;
+                }
+                else
+                {
+                    _requests.Add(key, activeRequest);
+                }
+            }
+        }
+
+        if (!currentAfterStart)
+        {
+            // Dispose may have won the narrow race while the broker was accepting the request. The
+            // stream is still owned by this operation and therefore is cancelled before returning.
+            await CancelAndDisposeStreamAsync(stream).ConfigureAwait(false);
+            return;
+        }
+
+        if (duplicate)
+        {
+            await CancelAndDisposeStreamAsync(stream).ConfigureAwait(false);
+            PostOpenCodeError(api.RequestId, "duplicate-request-id", "The OpenCode relay request id is already active.");
+            return;
+        }
+
+        _ = PumpOpenCodeResponseAsync(key, validated!, stream);
+    }
+
+    private async Task PumpOpenCodeResponseAsync(
+        OpenCodeRequestKey key,
+        OpenCodeValidatedApiRequest validated,
+        OpenCodeApiStream stream)
+    {
+        string? permissionSession = null;
+        try
+        {
+            if (validated.Request.Method == "GET" && OpenCodeApiPolicy.IsPermissionListPath(validated.Request.Path, out permissionSession))
+            {
+                lock (_sync)
+                {
+                    if (IsRequestCurrent(key))
+                        _webPermissionSnapshots[permissionSession!] = key;
+                }
+            }
+            var responseStart = await stream.ResponseStart.ConfigureAwait(false);
+            if (!IsRequestCurrent(key))
+            {
+                return;
+            }
+
+            if (validated.Kind == OpenCodeValidatedEndpointKind.CreateSession)
+            {
+                await PumpCreateSessionResponseAsync(key, responseStart, stream).ConfigureAwait(false);
+            }
+            else
+            {
+                const int maxPermissionSnapshotBytes = 128 * 1024;
+                var isEventStream = validated.Request is { Method: "GET", Path: "/api/event" };
+                using var permissions = responseStart.Status == 200 && permissionSession is not null ? new MemoryStream() : null;
+                PostMessageForRequest(key, DesktopBridgeProtocol.CreateOpenCodeResponseStartMessage(
+                    key.RequestId,
+                    responseStart.Status,
+                    responseStart.StatusText,
+                    responseStart.Headers));
+                await foreach (var chunk in stream.Body.ReadAllAsync().ConfigureAwait(false))
+                {
+                    if (!IsRequestCurrent(key))
+                    {
+                        stream.Cancel();
+                        return;
+                    }
+
+                    if (isEventStream)
+                        PostWebPermissionEvent(key, chunk);
+                    if (permissions is not null && permissions.Length <= maxPermissionSnapshotBytes)
+                    {
+                        if (permissions.Length + chunk.Length <= maxPermissionSnapshotBytes)
+                            permissions.Write(chunk);
+                        else
+                            permissions.SetLength(maxPermissionSnapshotBytes + 1);
+                    }
+                    PostOpenCodeDataChunks(key, chunk);
+                }
+
+                if (permissions is not null && permissions.Length is > 0 and <= maxPermissionSnapshotBytes)
+                {
+                    await stream.Completion.ConfigureAwait(false);
+                    PostWebPermissionSnapshot(key, permissionSession!, permissions.ToArray());
+                }
+            }
+
+            await stream.Completion.ConfigureAwait(false);
+            if (IsRequestCurrent(key))
+            {
+                PostMessageForRequest(key, DesktopBridgeProtocol.CreateOpenCodeResponseEndMessage(key.RequestId));
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            if (IsRequestCurrent(key))
+            {
+                PostOpenCodeError(key.RequestId, "request-cancelled", "The OpenCode relay request was cancelled.");
+            }
+        }
+        catch (Exception exception)
+        {
+            DesktopLog.Error("OpenCode relay response failed", exception);
+            if (IsRequestCurrent(key))
+            {
+                PostOpenCodeError(key.RequestId, "relay-response-failed", "The OpenCode relay response failed.");
+            }
+        }
+        finally
+        {
+            lock (_sync)
+            {
+                if (permissionSession is not null && _webPermissionSnapshots.TryGetValue(permissionSession, out var snapshot)
+                    && snapshot == key)
+                    _webPermissionSnapshots.Remove(permissionSession);
+                if (_requests.TryGetValue(key, out var current) && ReferenceEquals(current.Stream, stream))
+                {
+                    _requests.Remove(key);
+                }
+            }
+
+            try
+            {
+                await stream.DisposeAsync().ConfigureAwait(false);
+            }
+            catch (Exception exception)
+            {
+                DesktopLog.Warning($"OpenCode relay stream disposal failed; error={exception.GetType().Name}");
+            }
+        }
+    }
+
+    private void PostWebPermissionEvent(OpenCodeRequestKey key, byte[] block)
+    {
+        if (block.Length is < 8 or > 16 * 1024 || !block.AsSpan().StartsWith("data:"u8))
+            return;
+
+        // The SSE projector emits one allowlisted, owned-session block at a time.
+        try
+        {
+            using var json = JsonDocument.Parse(block.AsMemory(5), new JsonDocumentOptions { MaxDepth = 16 });
+            var root = json.RootElement;
+            if (root.ValueKind != JsonValueKind.Object || !root.TryGetProperty("data", out var data))
+                return;
+            var sessionId = OpenCodeWebPermission.Text(data, "sessionID");
+            if (!OpenCodeApiPolicy.IsValidSessionId(sessionId))
+                return;
+
+            var eventType = OpenCodeWebPermission.Text(root, "type");
+            var pending = eventType == "permission.asked" ? OpenCodeWebPermission.Read(data) : null;
+            var resolved = eventType == "permission.replied" ? OpenCodeWebPermission.Text(data, "requestID") : null;
+            var terminal = eventType is "session.execution.interrupted" or "session.execution.failed"
+                or "session.execution.succeeded" or "session.deleted";
+            if (pending is null && !OpenCodeApiPolicy.IsPermissionRequestId(resolved) && !terminal)
+                return;
+
+            lock (_sync)
+            {
+                if (!IsRequestCurrent(key))
+                    return;
+                _webPermissionSnapshots.Remove(sessionId!);
+                PostWebPermission(key, sessionId!, pending?.RequestId ?? resolved, pending);
+            }
+        }
+        catch (JsonException)
+        {
+            // An invalid event cannot be presented for approval.
+        }
+    }
+
+    private void PostWebPermissionSnapshot(OpenCodeRequestKey key, string sessionId, byte[] snapshot)
+    {
+        try
+        {
+            using var json = JsonDocument.Parse(snapshot, new JsonDocumentOptions { MaxDepth = 16 });
+            if (json.RootElement.ValueKind != JsonValueKind.Object
+                || !json.RootElement.TryGetProperty("data", out var data) || data.ValueKind != JsonValueKind.Array)
+                return;
+            var pending = data.EnumerateArray().Select(OpenCodeWebPermission.Read)
+                .Where(item => item is not null && item.SessionId == sessionId)
+                .Take(33).Select(item => new { permissionRequestId = item!.RequestId, action = item.Action, target = item.Target })
+                .ToArray();
+            lock (_sync)
+            {
+                // The list may have been read before a newer SSE event or before a concurrent list.
+                if (!_webPermissionSnapshots.TryGetValue(sessionId, out var current) || current != key || !IsRequestCurrent(key))
+                    return;
+                _webPermissionSnapshots.Remove(sessionId);
+                PostMessageForRequest(key, JsonSerializer.Serialize(new
+                {
+                    version = 1,
+                    type = "opencode.webPermissionSnapshot",
+                    instanceId = key.InstanceId,
+                    sessionId,
+                    pending = pending.Take(32),
+                    overflow = pending.Length > 32,
+                }));
+            }
+        }
+        catch (JsonException)
+        {
+            // The stock client receives the original response.
+        }
+    }
+
+    private void PostWebPermission(OpenCodeRequestKey key, string sessionId, string? permissionRequestId, OpenCodeWebPermission? pending) =>
+        PostMessageForRequest(key, JsonSerializer.Serialize(new
+        {
+            version = 1,
+            type = "opencode.webPermission",
+            instanceId = key.InstanceId,
+            sessionId,
+            permissionRequestId,
+            action = pending?.Action,
+            target = pending?.Target,
+        }));
+
+    private async Task PumpCreateSessionResponseAsync(
+        OpenCodeRequestKey key,
+        OpenCodeApiResponseMetadata responseStart,
+        OpenCodeApiStream stream)
+    {
+        using var buffered = new MemoryStream();
+        await foreach (var chunk in stream.Body.ReadAllAsync().ConfigureAwait(false))
+        {
+            if (!IsRequestCurrent(key))
+            {
+                stream.Cancel();
+                return;
+            }
+
+            if (buffered.Length + chunk.Length > 256 * 1024)
+            {
+                throw new InvalidOperationException("Create-session response exceeded the ownership validation limit.");
+            }
+
+            buffered.Write(chunk, 0, chunk.Length);
+        }
+
+        await stream.Completion.ConfigureAwait(false);
+        if (!IsRequestCurrent(key))
+        {
+            return;
+        }
+
+        if (responseStart.Status is >= 200 and < 300)
+        {
+            using var document = JsonDocument.Parse(buffered.ToArray(), new JsonDocumentOptions { MaxDepth = 16 });
+            if (!document.RootElement.TryGetProperty("data", out var data)
+                || data.ValueKind != JsonValueKind.Object
+                || !data.TryGetProperty("id", out var idElement)
+                || idElement.ValueKind != JsonValueKind.String
+                || !OpenCodeApiPolicy.IsValidSessionId(idElement.GetString()))
+            {
+                throw new InvalidOperationException("Create-session response did not contain a valid owned session id.");
+            }
+
+            if (!IsRequestCurrent(key))
+            {
+                return;
+            }
+
+            _host.RegisterCreatedSession(key.InstanceId, idElement.GetString()!);
+        }
+
+        PostMessageForRequest(key, DesktopBridgeProtocol.CreateOpenCodeResponseStartMessage(
+            key.RequestId,
+            responseStart.Status,
+            responseStart.StatusText,
+            responseStart.Headers));
+        PostOpenCodeDataChunks(key, buffered.ToArray());
+    }
+
+    private void PostOpenCodeDataChunks(OpenCodeRequestKey key, byte[] bytes)
+    {
+        for (var offset = 0; offset < bytes.Length; offset += DesktopBridgeProtocol.MaximumOpenCodeResponseChunkBytes)
+        {
+            var length = Math.Min(DesktopBridgeProtocol.MaximumOpenCodeResponseChunkBytes, bytes.Length - offset);
+            PostMessageForRequest(key, DesktopBridgeProtocol.CreateOpenCodeResponseDataMessage(
+                key.RequestId,
+                bytes.AsSpan(offset, length)));
+        }
+    }
+
+    private bool IsDisposed()
+    {
+        lock (_sync)
+        {
+            return _disposed;
+        }
+    }
+
+    private bool IsStateCurrent(long version)
+    {
+        lock (_sync)
+        {
+            return !_disposed && version == _stateVersion;
+        }
+    }
+
+    private bool IsRequestCurrent(OpenCodeRequestKey key)
+    {
+        lock (_sync)
+        {
+            return !_disposed
+                && _activeInstanceId == key.InstanceId
+                && _requests.ContainsKey(key);
+        }
+    }
+
+    private List<ActiveOpenCodeRequest> InvalidateActiveInstanceLocked()
+    {
+        _activeInstanceId = null;
+        _activeBinding = null;
+        _activeAssistantRuntime = null;
+        _stateVersion++;
+        var captured = _requests.Values.ToList();
+        _requests.Clear();
+        return captured;
+    }
+
+    private static void CancelRequests(IEnumerable<ActiveOpenCodeRequest> requests)
+    {
+        foreach (var request in requests)
+        {
+            try
+            {
+                request.Stream.Cancel();
+            }
+            catch (Exception exception)
+            {
+                DesktopLog.Warning($"OpenCode relay stream cancellation failed; error={exception.GetType().Name}");
+            }
+        }
+    }
+
+    private static async Task CancelAndDisposeStreamAsync(OpenCodeApiStream stream)
+    {
+        try
+        {
+            stream.Cancel();
+        }
+        catch (Exception exception)
+        {
+            DesktopLog.Warning($"OpenCode relay stream cancellation failed; error={exception.GetType().Name}");
+        }
+
+        try
+        {
+            await stream.DisposeAsync().ConfigureAwait(false);
+        }
+        catch (Exception exception)
+        {
+            DesktopLog.Warning($"OpenCode relay stream disposal failed; error={exception.GetType().Name}");
+        }
+    }
+
+    private void PostMessageForRequest(OpenCodeRequestKey key, string json)
+    {
+        if (IsRequestCurrent(key))
+        {
+            PostMessageIfAlive(json);
+        }
+    }
+
+    private void PostOpenCodeError(string requestId, string code, string message)
+    {
+        if (string.IsNullOrWhiteSpace(requestId) || requestId == "invalid")
+        {
+            return;
+        }
+
+        PostMessageIfAlive(DesktopBridgeProtocol.CreateOpenCodeErrorMessage(requestId, code, message));
+    }
+
+    private void PostMessageIfAlive(string json)
+    {
+        if (IsDisposed())
+        {
+            return;
+        }
+
+        try
+        {
+            _postMessage(json);
+        }
+        catch (Exception exception)
+        {
+            DesktopLog.Error("OpenCode instance response post failed", exception);
+        }
+    }
+
+    private sealed record OpenCodeRequestKey(string InstanceId, string RequestId);
+    private sealed record ActiveOpenCodeRequest(OpenCodeApiStream Stream);
+}
 public sealed class DesktopThemeChangedEventArgs(DesktopThemeMode mode) : EventArgs
 {
     public DesktopThemeMode Mode { get; } = mode;

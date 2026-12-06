@@ -1,0 +1,272 @@
+using System.Text.Json;
+using Hub.AgentIsolation;
+using Hub.Desktop.Interop;
+using Hub.Desktop.OpenCode;
+using Xunit;
+
+namespace Hub.Desktop.Tests;
+
+public sealed class OpenCodeAssistantRuntimeTests
+{
+    [Theory]
+    [InlineData("https://hub.corp.example")]
+    [InlineData("https://8.8.8.8")]
+    public async Task GatewayRuleAlwaysPermitsPrivateNetworkBecauseItIsPinnedToTrustedHub(string baseUri)
+    {
+        var runtime = OpenCodeAssistantRuntimeFactory.Create(
+            new Uri(baseUri),
+            new OpenCodeAssistantGrantEvidence(
+                "hubag1.test-only-claims.test-only-sig",
+                "2099-01-01T00:00:00Z",
+                "auto",
+                ["auto"]));
+        var uri = new Uri(baseUri.TrimEnd('/') + "/api/v1/assistant/llm/v1/chat/completions");
+
+        var decision = await runtime.EgressPolicy.EvaluateAsync(new OpenCodeEgressRequestMetadata(
+            "POST",
+            uri,
+            [new KeyValuePair<string, string>("content-type", "application/json")]));
+
+        Assert.True(decision.IsAllowed);
+        Assert.NotNull(decision.Permit);
+        Assert.Equal(OpenCodeEgressNetworkScope.PrivateNetworkAllowed, decision.Permit.NetworkScope);
+        Assert.Equal(TimeSpan.FromMinutes(15), decision.Permit.TotalTimeout);
+        Assert.Equal("Bearer hubag1.test-only-claims.test-only-sig", decision.Permit.InjectedHeaders["authorization"]);
+    }
+
+    [Fact]
+    public async Task McpRulePermitsConditionalProtocolAndSessionHeadersWithoutExposingTheGrant()
+    {
+        var runtime = OpenCodeAssistantRuntimeFactory.Create(
+            new Uri("https://hub.corp.example"),
+            new OpenCodeAssistantGrantEvidence(
+                "hubag1.test-only-claims.test-only-sig",
+                "2099-01-01T00:00:00Z",
+                "auto",
+                ["auto"]));
+        var uri = new Uri("https://hub.corp.example/api/v1/assistant/mcp");
+
+        var decision = await runtime.EgressPolicy.EvaluateAsync(new OpenCodeEgressRequestMetadata(
+            "POST",
+            uri,
+            [
+                new KeyValuePair<string, string>("content-type", "application/json"),
+                new KeyValuePair<string, string>("accept", "application/json, text/event-stream"),
+                new KeyValuePair<string, string>("mcp-protocol-version", "2025-06-18"),
+                new KeyValuePair<string, string>("mcp-session-id", "stateful-server-session"),
+            ]));
+
+        Assert.True(decision.IsAllowed);
+        Assert.NotNull(decision.Permit);
+        Assert.Equal(TimeSpan.FromMinutes(5), decision.Permit.TotalTimeout);
+        Assert.Equal("Bearer hubag1.test-only-claims.test-only-sig", decision.Permit.InjectedHeaders["authorization"]);
+        Assert.DoesNotContain(decision.Permit.InjectedHeaders, header => string.Equals(header.Key, "mcp-session-id", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
+    public void GeneratedConfigIsExplicitStockLockdownWithoutMergeDependentFields()
+    {
+        var runtime = OpenCodeAssistantRuntimeFactory.Create(
+            new Uri("https://hub.corp.example"),
+            new OpenCodeAssistantGrantEvidence(
+                "hubag1.test-only-claims.test-only-sig",
+                "2099-01-01T00:00:00Z",
+                "auto",
+                ["auto", "fast"]));
+
+        using var document = JsonDocument.Parse(runtime.ConfigJson);
+        var root = document.RootElement;
+        Assert.Equal("disable", root.GetProperty("update").GetString());
+        Assert.Equal("disabled", root.GetProperty("share").GetString());
+        Assert.False(root.GetProperty("automations").GetBoolean());
+        Assert.False(root.GetProperty("snapshots").GetBoolean());
+        Assert.Empty(root.GetProperty("plugins").EnumerateArray());
+        Assert.Equal("hub/auto", root.GetProperty("model").GetString());
+        Assert.Equal("build", root.GetProperty("default_agent").GetString());
+        Assert.Equal(1, root.GetProperty("experimental").GetProperty("subagent_depth").GetInt32());
+        Assert.Equal("subagent", root.GetProperty("agents").GetProperty("general").GetProperty("mode").GetString());
+        Assert.Equal("subagent", root.GetProperty("agents").GetProperty("explore").GetProperty("mode").GetString());
+
+        var providers = root.GetProperty("providers");
+        Assert.Single(providers.EnumerateObject());
+        var hub = providers.GetProperty("hub");
+        Assert.Equal("https://hub.corp.example/api/v1/assistant/llm/v1", hub.GetProperty("settings").GetProperty("baseURL").GetString());
+        Assert.Equal("broker-injected-placeholder", hub.GetProperty("settings").GetProperty("apiKey").GetString());
+        Assert.True(hub.GetProperty("models").TryGetProperty("auto", out _));
+        Assert.True(hub.GetProperty("models").TryGetProperty("fast", out _));
+        Assert.Equal("text", hub.GetProperty("models").GetProperty("auto").GetProperty("capabilities").GetProperty("input")[0].GetString());
+        Assert.Equal(1600, root.GetProperty("media").GetProperty("image").GetProperty("max_width").GetInt32());
+        Assert.Equal(1_700_000, root.GetProperty("media").GetProperty("image").GetProperty("max_base64_bytes").GetInt32());
+
+        var deniedPermissions = root.GetProperty("permissions").EnumerateArray()
+            .Where(rule => rule.GetProperty("effect").GetString() == "deny" && rule.GetProperty("resource").GetString() == "*")
+            .Select(rule => rule.GetProperty("action").GetString())
+            .ToHashSet(StringComparer.Ordinal);
+        foreach (var action in new[] { "shell", "edit", "webfetch", "websearch", "external_directory" })
+        {
+            Assert.Contains(action, deniedPermissions);
+        }
+
+        foreach (var action in new[] { "question", "subagent" })
+        {
+            Assert.Contains(root.GetProperty("permissions").EnumerateArray(), rule =>
+                rule.GetProperty("action").GetString() == action
+                && rule.GetProperty("resource").GetString() == "*"
+                && rule.GetProperty("effect").GetString() == "allow");
+        }
+
+        var policies = root.GetProperty("policies").EnumerateArray().ToArray();
+        foreach (var action in new[] { "plugin.use", "mcp.use", "skill.use", "websearch.use", "integration.connect" })
+        {
+            Assert.Contains(policies, rule =>
+                rule.GetProperty("action").GetString() == action
+                && rule.GetProperty("resource").GetString() == "*"
+                && rule.GetProperty("effect").GetString() == "deny");
+        }
+
+        Assert.Contains(policies, rule =>
+            rule.GetProperty("action").GetString() == "provider.use"
+            && rule.GetProperty("resource").GetString() == "opencode"
+            && rule.GetProperty("effect").GetString() == "deny");
+        Assert.Contains(policies, rule =>
+            rule.GetProperty("action").GetString() == "provider.use"
+            && rule.GetProperty("resource").GetString() == "hub"
+            && rule.GetProperty("effect").GetString() == "allow");
+    }
+
+    [Fact]
+    public async Task EnabledWebProfileAddsExaProxyRuleAndBoundedPublicFetchWithoutWeakeningLockdown()
+    {
+        var runtime = OpenCodeAssistantRuntimeFactory.Create(
+            new Uri("https://hub.corp.example"),
+            new OpenCodeAssistantGrantEvidence(
+                "hubag1.test-only-claims.test-only-sig",
+                "2099-01-01T00:00:00Z",
+                "auto",
+                ["auto"]),
+            new OpenCodeAssistantWebProfile(
+                Enabled: true,
+                WebsearchEnabled: true,
+                WebfetchEnabled: true,
+                AuditEnabled: true,
+                Provider: "exa",
+                SearchConfigured: true,
+                TimeoutSeconds: 25,
+                MaxResponseBytes: 256 * 1024,
+                PerUserHourlyLimit: 30,
+                BlockedHostSuffixes: ["example-corp.test"]));
+
+        using var document = JsonDocument.Parse(runtime.ConfigJson);
+        var root = document.RootElement;
+        Assert.Equal("exa", root.GetProperty("websearch").GetProperty("provider").GetString());
+        Assert.Contains(root.GetProperty("permissions").EnumerateArray(), rule =>
+            rule.GetProperty("action").GetString() == "websearch"
+            && rule.GetProperty("effect").GetString() == "ask");
+        Assert.Contains(root.GetProperty("permissions").EnumerateArray(), rule =>
+            rule.GetProperty("action").GetString() == "webfetch"
+            && rule.GetProperty("effect").GetString() == "ask");
+        var policies = root.GetProperty("policies").EnumerateArray().ToArray();
+        Assert.Contains(policies, rule =>
+            rule.GetProperty("action").GetString() == "websearch.use"
+            && rule.GetProperty("resource").GetString() == "exa"
+            && rule.GetProperty("effect").GetString() == "allow");
+        Assert.Contains(policies, rule =>
+            rule.GetProperty("action").GetString() == "websearch.use"
+            && rule.GetProperty("resource").GetString() == "*"
+            && rule.GetProperty("effect").GetString() == "deny");
+
+        var proxyDecision = await runtime.EgressPolicy.EvaluateAsync(new OpenCodeEgressRequestMetadata(
+            "POST",
+            new Uri("https://hub.corp.example/api/v1/assistant/websearch/exa/mcp"),
+            [
+                new KeyValuePair<string, string>("content-type", "application/json"),
+                new KeyValuePair<string, string>("accept", "application/json, text/event-stream"),
+            ]));
+        Assert.True(proxyDecision.IsAllowed);
+        Assert.Equal("Bearer " + "hubag1.test-only-claims.test-only-sig", proxyDecision.Permit!.InjectedHeaders["authorization"]);
+        Assert.Equal(16 * 1024, proxyDecision.Permit.MaxRequestBodyBytes);
+
+        var fetchDecision = await runtime.EgressPolicy.EvaluateAsync(new OpenCodeEgressRequestMetadata(
+            "GET",
+            new Uri("https://learn.microsoft.com/dotnet/"),
+            [new KeyValuePair<string, string>("accept", "text/html")]));
+        Assert.True(fetchDecision.IsAllowed);
+        Assert.Equal(OpenCodeEgressNetworkScope.PublicInternetOnly, fetchDecision.Permit!.NetworkScope);
+        Assert.Equal(256 * 1024, fetchDecision.Permit.MaxResponseBodyBytes);
+        Assert.Equal(TimeSpan.FromSeconds(25), fetchDecision.Permit.TotalTimeout);
+
+        var internalDecision = await runtime.EgressPolicy.EvaluateAsync(new OpenCodeEgressRequestMetadata(
+            "GET",
+            new Uri("https://portal.example-corp.test/"),
+            [new KeyValuePair<string, string>("accept", "text/html")]));
+        Assert.False(internalDecision.IsAllowed);
+        Assert.Equal("web-host-internal", internalDecision.DenyCode);
+        Assert.Equal("https://hub.corp.example/api/v1/assistant/websearch/exa/mcp", runtime.WebSearchEndpoint);
+    }
+
+    [Fact]
+    public async Task PartiallyConfiguredWebProfileFailsClosed()
+    {
+        var runtime = OpenCodeAssistantRuntimeFactory.Create(
+            new Uri("https://hub.corp.example"),
+            new OpenCodeAssistantGrantEvidence(
+                "hubag1.test-only-claims.test-only-sig",
+                "2099-01-01T00:00:00Z",
+                "auto",
+                ["auto"]),
+            new OpenCodeAssistantWebProfile(true, true, true, true, "exa", false, 25, 256 * 1024, 30, []));
+
+        using var document = JsonDocument.Parse(runtime.ConfigJson);
+        Assert.False(document.RootElement.GetProperty("websearch").GetBoolean());
+        Assert.Null(runtime.WebSearchEndpoint);
+        var denied = await runtime.EgressPolicy.EvaluateAsync(new OpenCodeEgressRequestMetadata(
+            "POST",
+            new Uri("https://hub.corp.example/api/v1/assistant/websearch/exa/mcp"),
+            [new KeyValuePair<string, string>("content-type", "application/json")]));
+        Assert.False(denied.IsAllowed);
+    }
+}
+
+
+public sealed class OpenCodeAssistantVisionRuntimeTests
+{
+    [Fact]
+    public async Task VisionCapabilityComesOnlyFromServerProfileAndRaisesOnlyGatewayBudget()
+    {
+        var runtime = OpenCodeAssistantRuntimeFactory.Create(
+            new Uri("https://hub.corp.example"),
+            new OpenCodeAssistantGrantEvidence(
+                "hubag1.test-only-claims.test-only-sig",
+                "2099-01-01T00:00:00Z",
+                "auto",
+                ["auto", "fast"])
+            {
+                ModelAttachments = new Dictionary<string, bool>
+                {
+                    ["auto"] = true,
+                    ["fast"] = false,
+                },
+            });
+
+        using var document = JsonDocument.Parse(runtime.ConfigJson);
+        var models = document.RootElement.GetProperty("providers").GetProperty("hub").GetProperty("models");
+        Assert.Equal(
+            ["text", "image"],
+            models.GetProperty("auto").GetProperty("capabilities").GetProperty("input").EnumerateArray().Select(item => item.GetString()!).ToArray());
+        Assert.Equal(
+            ["text"],
+            models.GetProperty("fast").GetProperty("capabilities").GetProperty("input").EnumerateArray().Select(item => item.GetString()!).ToArray());
+
+        var decision = await runtime.EgressPolicy.EvaluateAsync(new OpenCodeEgressRequestMetadata(
+            "POST",
+            new Uri("https://hub.corp.example/api/v1/assistant/llm/v1/chat/completions"),
+            [new KeyValuePair<string, string>("content-type", "application/json")]));
+        Assert.Equal(6 * 1024 * 1024, decision.Permit!.MaxRequestBodyBytes);
+
+        var mcpDecision = await runtime.EgressPolicy.EvaluateAsync(new OpenCodeEgressRequestMetadata(
+            "POST",
+            new Uri("https://hub.corp.example/api/v1/assistant/mcp"),
+            [new KeyValuePair<string, string>("content-type", "application/json")]));
+        Assert.Equal(256 * 1024, mcpDecision.Permit!.MaxRequestBodyBytes);
+    }
+}

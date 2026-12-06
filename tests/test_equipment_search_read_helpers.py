@@ -127,6 +127,83 @@ def test_universal_equipment_search_propagates_db_error(monkeypatch):
     ]
 
 
+def test_digit_serial_and_universal_searches_keep_inv_equality_with_full_partial_coverage(monkeypatch):
+    """The INV_NO equality seek is an addition, not a replacement: digit serials
+    and digit fragments in model names still require the full LIKE predicate set."""
+    from backend.database import equipment_search_reads
+
+    fake_db = FakeDB([[{"total": 1}], [], []])
+    monkeypatch.setattr(db_queries, "get_db", lambda db_id=None: fake_db)
+
+    db_queries.search_equipment_universal("3070", page=2, limit=5, db_id="main")
+    db_queries.search_equipment_by_serial("3718936461", db_id="main")
+
+    assert fake_db.calls[0] == (
+        db_queries.QUERY_COUNT_UNIVERSAL_BY_DIGIT,
+        (3070,) + ("%3070%",) * 16,
+    )
+    assert fake_db.calls[1] == (
+        db_queries.QUERY_SEARCH_UNIVERSAL_BY_DIGIT,
+        (3070,) + ("%3070%",) * 16 + (5, 5),
+    )
+    assert fake_db.calls[2] == (
+        equipment_search_reads.QUERY_SEARCH_BY_DIGIT.format(limit=200),
+        (3718936461,) + ("%3718936461%",) * 4,
+    )
+
+
+def test_universal_expansion_terms_are_one_set_based_query_and_keep_digit_fast_path():
+    from backend.database.equipment_search_reads import search_equipment_universal_terms
+
+    fake_db = FakeDB([[{"expansion_index": 0, "inv_no": "1001"}]])
+    db_ids = []
+
+    def fake_get_db(db_id=None):
+        db_ids.append(db_id)
+        return fake_db
+
+    rows = search_equipment_universal_terms(
+        ["монитор", "3070", "монитор", " "],
+        limit_per_term=250,
+        db_id="main",
+        get_db_fn=fake_get_db,
+    )
+
+    assert rows == [{"inv_no": "1001"}]
+    assert db_ids == ["main"]
+    assert len(fake_db.calls) == 1
+    query, params = fake_db.calls[0]
+    assert "COUNT(*)" not in query
+    assert "OFFSET ?" not in query
+    assert query.count("SELECT TOP 250") == 2
+    assert query.count("UNION ALL") == 1
+    assert query.count("i.INV_NO = ?") == 1
+    assert "ORDER BY expansion_index, inv_no" in query
+    assert params == ("%монитор%",) * 16 + (3070,) + ("%3070%",) * 16
+
+
+def test_universal_expansion_terms_repeat_branch_scope_for_every_term():
+    from backend.database.equipment_search_reads import search_equipment_universal_terms
+
+    fake_db = FakeDB([[]])
+
+    search_equipment_universal_terms(
+        ["ab", "cd"],
+        limit_per_term=25,
+        db_id="main",
+        branch_nos=[12, 14],
+        get_db_fn=lambda db_id=None: fake_db,
+    )
+
+    assert len(fake_db.calls) == 1
+    query, params = fake_db.calls[0]
+    assert query.count("i.BRANCH_NO IN (?, ?)") == 2
+    assert params == (
+        (12, 14) + ("%ab%",) * 16
+        + (12, 14) + ("%cd%",) * 16
+    )
+
+
 def test_get_equipment_items_by_inv_nos_single_full_card_query(monkeypatch):
     fake_db = FakeDB([[{"item_id": 7, "inv_no": "1"}]])
     db_ids = []
@@ -273,6 +350,7 @@ def test_pyodbc_pool_pings_only_idle_connections(monkeypatch):
     class FakeConn:
         def __init__(self):
             self.pings = []
+            self.timeout = 0
         def cursor(self):
             return FakeCursor(self.pings)
         def close(self):
@@ -299,7 +377,7 @@ def test_pyodbc_pool_failed_create_does_not_leak_created_slots(monkeypatch):
     pool = db_connection._PyodbcConnectionPool("DSN=test", pool_size=1)
     attempts = []
 
-    def failing_create():
+    def failing_create(**_kwargs):
         attempts.append(1)
         raise RuntimeError("connect failed")
 

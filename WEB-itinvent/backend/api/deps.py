@@ -362,8 +362,6 @@ async def get_current_admin_user(
 
 def ensure_user_permission(current_user: User, permission: str) -> None:
     """Raise HTTP 403 when user does not have the required permission."""
-    if str(getattr(current_user, "role", "") or "").strip().lower() == "admin":
-        return
     current_permissions = set(getattr(current_user, "permissions", []) or [])
     if permission in current_permissions:
         return
@@ -381,8 +379,6 @@ def ensure_user_permission(current_user: User, permission: str) -> None:
 
 def ensure_user_any_permission(current_user: User, permissions: list[str] | tuple[str, ...] | set[str]) -> None:
     """Raise HTTP 403 when user does not have any of the required permissions."""
-    if str(getattr(current_user, "role", "") or "").strip().lower() == "admin":
-        return
     normalized_permissions = [str(item or "").strip() for item in list(permissions or []) if str(item or "").strip()]
     if not normalized_permissions:
         raise HTTPException(

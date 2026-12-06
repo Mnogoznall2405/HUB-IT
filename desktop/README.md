@@ -106,7 +106,7 @@ desktop\Hub.Desktop\bin\Release\net8.0-windows10.0.17763.0\win-x64\publish\
 
 Для запуска нужна вся папка, а не только `HUB.Desktop.exe`.
 
-Скрипт `scripts/desktop/publish.ps1` дополнительно создаёт версионированный ZIP и файл SHA-256 в соседнем каталоге `package`. Без `-NoRestore` скрипт сначала выполняет штатный restore через `dotnet publish`.
+Скрипт `scripts/desktop/publish.ps1` дополнительно создаёт версионированный ZIP и файл SHA-256 в соседнем каталоге `package`. Без `-NoRestore` скрипт сначала выполняет штатный restore через `dotnet publish`. Перед сборкой release/installer payload нужен воспроизведённый `artifacts\opencode\runtime`, точно соответствующий `desktop\opencode-shim\artifact-manifest.json` (см. `desktop\opencode-shim\build-opencode-shim.ps1`); publish проверяет размеры и SHA-256 всего runtime дерева, копирует его в `opencode\` и создаёт `manifests\payload-manifest.json` с SHA-256/Authenticode-инвентаризацией payload.
 
 ## Установщик
 
@@ -127,6 +127,8 @@ Release gate также создаёт детерминированный Cyclon
 известные уязвимости через официальный NuGet audit source.
 
 Setup и MSI устанавливают клиент для всего компьютера в `C:\Program Files\HUB-IT\HUB Desktop\`, создают общий ярлык меню «Пуск», поддерживают обновление поверх предыдущей версии и закрывают запущенный клиент перед заменой файлов. WebView2-профиль и пользовательские настройки при обновлении и удалении не стираются.
+
+Диагностическая side-by-side сборка `HUB Assistant Diagnostic` собирается тем же WiX authoring через `scripts\desktop\build-installer.ps1 -InstallerFlavor Diagnostic`; состав payload, отличия политик, команды сборки и ограничения описаны в [Hub.Desktop.Installer/DIAGNOSTIC.md](Hub.Desktop.Installer/DIAGNOSTIC.md). Она не публикуется в stable update channel.
 
 Тихая установка и удаление:
 

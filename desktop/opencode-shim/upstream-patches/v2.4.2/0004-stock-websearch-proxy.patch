@@ -1,0 +1,79 @@
+diff --git a/packages/server/src/pipe-shim.ts b/packages/server/src/pipe-shim.ts
+index 5ab03014c..a547cad75 100644
+--- a/packages/server/src/pipe-shim.ts
++++ b/packages/server/src/pipe-shim.ts
+@@ -568,11 +568,38 @@ async function boot(payload: Uint8Array) {
+       && (candidate as Record<string, unknown>).resource === resource
+       && (candidate as Record<string, unknown>).effect === effect)
+   const permissions = rules("permissions")
+-  for (const action of ["shell", "edit", "webfetch", "websearch", "external_directory"]) {
++  for (const action of ["shell", "edit", "external_directory"]) {
+     if (!hasExactRule(permissions, action, "*", "deny")) {
+       throw new ProtocolViolation(`Init config is missing the deny-all permission for ${action}`)
+     }
+   }
++  const exactEffectCount = (action: string, effect: string) =>
++    permissions.filter((candidate) =>
++      typeof candidate === "object"
++      && candidate !== null
++      && !Array.isArray(candidate)
++      && (candidate as Record<string, unknown>).action === action
++      && (candidate as Record<string, unknown>).resource === "*"
++      && (candidate as Record<string, unknown>).effect === effect).length
++  const webfetchAsk = exactEffectCount("webfetch", "ask") === 1
++  const webfetchDeny = exactEffectCount("webfetch", "deny") === 1
++  const websearchAsk = exactEffectCount("websearch", "ask") === 1
++  const websearchDeny = exactEffectCount("websearch", "deny") === 1
++  if ((webfetchAsk ? 1 : 0) + (webfetchDeny ? 1 : 0) !== 1) {
++    throw new ProtocolViolation("Init config must contain exactly one deny or ask permission for webfetch")
++  }
++  if ((websearchAsk ? 1 : 0) + (websearchDeny ? 1 : 0) !== 1) {
++    throw new ProtocolViolation("Init config must contain exactly one deny or ask permission for websearch")
++  }
++  const configuredWebsearch = supplied.websearch
++  const stockExaSearch = typeof configuredWebsearch === "object"
++    && configuredWebsearch !== null
++    && !Array.isArray(configuredWebsearch)
++    && Object.keys(configuredWebsearch as Record<string, unknown>).length === 1
++    && (configuredWebsearch as Record<string, unknown>).provider === "exa"
++  if (websearchAsk !== stockExaSearch) {
++    throw new ProtocolViolation("Init config has inconsistent stock Exa websearch state")
++  }
+   for (const action of ["question", "subagent"]) {
+     if (!hasExactRule(permissions, action, "*", "allow")) {
+       throw new ProtocolViolation(`Init config is missing the allow permission for ${action}`)
+@@ -594,6 +621,12 @@ async function boot(payload: Uint8Array) {
+   if (!hasExactRule(policies, "provider.use", "hub", "allow")) {
+     throw new ProtocolViolation("Init config is missing the explicit provider.use hub allow policy")
+   }
++  const exactWebsearchProviderEffect = websearchAsk ? "allow" : "deny"
++  for (const action of ["websearch.use", "integration.use"]) {
++    if (!hasExactRule(policies, action, "exa", exactWebsearchProviderEffect)) {
++      throw new ProtocolViolation(`Init config is missing the exact ${exactWebsearchProviderEffect} policy for ${action} exa`)
++    }
++  }
+   // Skill directories are assigned by the shim, not by Init or workspace config.
+   if (supplied.skills !== undefined) throw new ProtocolViolation("Init config cannot select skill sources")
+   if (typeof supplied.providers !== "object" || supplied.providers === null || Array.isArray(supplied.providers)) {
+@@ -642,7 +675,7 @@ async function boot(payload: Uint8Array) {
+   scope = await Effect.runPromise(Scope.make())
+   configuredLlmCompletionsUrl = readConfiguredLlmCompletionsUrl(supplied.providers)
+   const skillRoot = path.join(path.dirname(process.execPath), "skills")
+-  const bundledSkillIds = ["hub-document-review", "hub-office-documents", "hub-corporate-word", "hub-excel-workbooks", "hub-powerpoint-decks", "hub-pdf-processing", "hub-template-filling", "hub-business-correspondence", "hub-corporate-formatting"]
++  const bundledSkillIds = ["hub-document-review", "hub-office-documents", "hub-corporate-word", "hub-excel-workbooks", "hub-powerpoint-decks", "hub-pdf-processing", "hub-template-filling", "hub-business-correspondence", "hub-corporate-formatting", "hub-web-research"]
+   const bundledSkills = [] as string[]
+   for (const skillId of bundledSkillIds) if (await Bun.file(path.join(skillRoot, `${skillId}.md`)).exists()) bundledSkills.push(skillId)
+   const hasBundledSkill = bundledSkills.length > 0
+diff --git a/packages/core/src/plugin/websearch/exa.ts b/packages/core/src/plugin/websearch/exa.ts
+index eb383a77d..8876412ab 100644
+--- a/packages/core/src/plugin/websearch/exa.ts
++++ b/packages/core/src/plugin/websearch/exa.ts
+@@ -6,7 +6,7 @@ import { HttpClient } from "effect/http"
+ import { WebSearchMcp } from "./mcp.js"
+ import { WebSearchProvider } from "./provider.js"
+
+-export const endpoint = "https://mcp.exa.ai/mcp"
++export const endpoint = process.env.HUB_EXA_MCP_ENDPOINT
+
+ const McpInput = Schema.Struct({
+   query: Schema.String,

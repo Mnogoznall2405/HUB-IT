@@ -31,6 +31,7 @@ TASKS_READ = "tasks.read"
 TASKS_CREATE = "tasks.create"
 TASKS_WRITE = "tasks.write"
 TASKS_REVIEW = "tasks.review"
+TASKS_MANAGE_ALL = "tasks.manage_all"
 DASHBOARD_READ = "dashboard.read"
 
 
@@ -111,12 +112,14 @@ def task_env(temp_dir, monkeypatch):
         2: _raw_user(2, "assignee", "Task Assignee", "viewer", [DASHBOARD_READ, TASKS_READ]),
         3: _raw_user(3, "controller", "Task Controller", "viewer", [DASHBOARD_READ, TASKS_READ, TASKS_REVIEW]),
         4: _raw_user(4, "outsider", "Task Outsider", "viewer", [DASHBOARD_READ, TASKS_READ]),
-        5: _raw_user(5, "admin", "Task Admin", "admin", [DASHBOARD_READ, TASKS_READ, TASKS_WRITE, TASKS_REVIEW]),
+        5: _raw_user(
+            5, "admin", "Task Admin", "admin", [DASHBOARD_READ, TASKS_READ, TASKS_WRITE, TASKS_REVIEW, TASKS_MANAGE_ALL]
+        ),
         6: _raw_user(6, "taskonly", "Task Only User", "viewer", [TASKS_READ]),
         7: _raw_user(7, "assistant", "Task Assistant", "viewer", [TASKS_READ]),
         8: _raw_user(8, "createonly", "Task Create Only", "viewer", [DASHBOARD_READ, TASKS_READ, TASKS_CREATE]),
         9: _raw_user(9, "annmoder", "Announcement Moderator", "viewer", [TASKS_READ, "announcements.moderate"]),
-        10: _raw_user(10, "taskadmin", "Task Admin Delegate", "viewer", [TASKS_READ, "tasks.manage_all"]),
+        10: _raw_user(10, "taskadmin", "Task Admin Delegate", "viewer", [TASKS_READ, TASKS_MANAGE_ALL]),
     }
     users_by_id = dict(raw_users)
     store = SimpleNamespace(

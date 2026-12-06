@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Description>Reusable Tesseract OCR backend (native in-process API via TesseractOCR wrapper). Apache-2.0 engine, offline.</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="TesseractOCR" Version="5.5.5" />
+  </ItemGroup>
+
+</Project>

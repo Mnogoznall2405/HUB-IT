@@ -1,0 +1,359 @@
+using System.Net;
+using System.Text.Json;
+using Hub.AgentIsolation;
+using Hub.Desktop.Interop;
+
+namespace Hub.Desktop.OpenCode;
+
+public sealed class OpenCodeAssistantGrantHeaderSource : IOpenCodeInjectedHeaderSource
+{
+    private readonly object _sync = new();
+    private string? _authorization;
+
+    public OpenCodeAssistantGrantHeaderSource(string grant)
+    {
+        UpdateGrant(grant);
+    }
+
+    public void UpdateGrant(string grant)
+    {
+        if (string.IsNullOrWhiteSpace(grant) || grant.Length > 2048 || grant.Any(char.IsControl))
+        {
+            throw new ArgumentException("A bounded assistant grant is required.", nameof(grant));
+        }
+
+        lock (_sync)
+        {
+            _authorization = "Bearer " + grant;
+        }
+    }
+
+    public IReadOnlyList<KeyValuePair<string, string>> GetHeaders()
+    {
+        lock (_sync)
+        {
+            return _authorization is null
+                ? []
+                : [new KeyValuePair<string, string>("authorization", _authorization)];
+        }
+    }
+}
+
+public sealed record OpenCodeAssistantRuntime(
+    string ConfigJson,
+    IOpenCodeEgressPolicy EgressPolicy,
+    OpenCodeAssistantGrantHeaderSource HeaderSource,
+    IReadOnlySet<string> ApprovedModels,
+    string? WebSearchEndpoint,
+    OpenCodeAssistantWebProfile WebProfile,
+    Uri TrustedBaseUri);
+
+public static class OpenCodeAssistantRuntimeFactory
+{
+    private const string GatewayPath = "/api/v1/assistant/llm/v1/chat/completions";
+    private const string GatewayBasePath = "/api/v1/assistant/llm/v1";
+    private const string McpPath = "/api/v1/assistant/mcp";
+
+    /// <summary>
+    /// Command tokens of the pinned local document-MCP server. The pipe shim re-derives its
+    /// allowlist from the embedded configuration and resolves the executable name against the
+    /// sealed runtime directory, so the configuration carries no absolute host paths.
+    /// </summary>
+    private static readonly string[] DocumentServerCommand = ["Hub.AgentTools.exe", "--workspace", "."];
+
+    public static OpenCodeAssistantRuntime Create(
+        Uri trustedBaseUri,
+        OpenCodeAssistantGrantEvidence grant,
+        OpenCodeAssistantWebProfile? webProfile = null)
+    {
+        ArgumentNullException.ThrowIfNull(trustedBaseUri);
+        ArgumentNullException.ThrowIfNull(grant);
+        if (!trustedBaseUri.IsAbsoluteUri
+            || trustedBaseUri.Scheme is not ("http" or "https")
+            || !string.IsNullOrEmpty(trustedBaseUri.UserInfo)
+            || !string.IsNullOrEmpty(trustedBaseUri.Query)
+            || !string.IsNullOrEmpty(trustedBaseUri.Fragment))
+        {
+            throw new ArgumentException("The trusted HUB base URI must be an absolute HTTP(S) origin/path without credentials, query or fragment.", nameof(trustedBaseUri));
+        }
+
+        var headerSource = new OpenCodeAssistantGrantHeaderSource(grant.Grant);
+        var visionEnabled = grant.ModelAttachments.Values.Any(static enabled => enabled);
+        var basePath = trustedBaseUri.AbsolutePath.TrimEnd('/');
+        var gatewayPath = basePath + GatewayPath;
+        var gatewayBaseUrl = trustedBaseUri.AbsoluteUri.TrimEnd('/') + GatewayBasePath;
+        var mcpPath = basePath + McpPath;
+        var mcpUrl = trustedBaseUri.AbsoluteUri.TrimEnd('/') + McpPath;
+        var web = webProfile ?? OpenCodeAssistantWebProfile.Disabled;
+        var webSearchEnabled = web.Enabled && web.WebsearchEnabled && web.SearchConfigured && web.Provider == "exa";
+        var webFetchEnabled = web.Enabled && web.WebfetchEnabled;
+        var webSearchPath = basePath + "/api/v1/assistant/websearch/exa/mcp";
+        var webSearchUrl = trustedBaseUri.AbsoluteUri.TrimEnd('/') + "/api/v1/assistant/websearch/exa/mcp";
+        var egressRule = new OpenCodeEgressRule
+        {
+            Scheme = trustedBaseUri.Scheme,
+            Host = trustedBaseUri.Host,
+            Port = trustedBaseUri.Port,
+            Methods = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "POST" },
+            ExactPaths = new HashSet<string>(StringComparer.Ordinal) { gatewayPath },
+            ExactQuery = string.Empty,
+            AllowedRequestHeaders = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "content-type", "accept", "user-agent" },
+            NetworkScope = OpenCodeEgressNetworkScope.PrivateNetworkAllowed,
+            MaxRequestBodyBytes = visionEnabled ? 6 * 1024 * 1024 : 160_000,
+            MaxResponseBodyBytes = 32L * 1024 * 1024,
+            TotalTimeout = TimeSpan.FromMinutes(15),
+            InjectedHeaders = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase),
+            InjectedHeaderSource = headerSource,
+        };
+        // The corporate MCP endpoint is a second exact-URI egress rule. The streamable-HTTP transport
+        // sends accept/content-type plus MCP protocol headers. mcp-session-id is conditional in the
+        // client (only after a stateful server mints it); our endpoint is stateless today, but allowing
+        // the header keeps the exact egress contract aligned with the pinned SDK without weakening URI,
+        // method, body or credential injection restrictions. The grant bearer is injected host-side
+        // exactly as for the LLM gateway, so the sandbox never possesses a credential.
+        var mcpEgressRule = new OpenCodeEgressRule
+        {
+            Scheme = trustedBaseUri.Scheme,
+            Host = trustedBaseUri.Host,
+            Port = trustedBaseUri.Port,
+            Methods = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "POST" },
+            ExactPaths = new HashSet<string>(StringComparer.Ordinal) { mcpPath },
+            ExactQuery = string.Empty,
+            AllowedRequestHeaders = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "content-type", "accept", "user-agent", "mcp-protocol-version", "mcp-session-id" },
+            NetworkScope = OpenCodeEgressNetworkScope.PrivateNetworkAllowed,
+            MaxRequestBodyBytes = 256 * 1024,
+            MaxResponseBodyBytes = 32L * 1024 * 1024,
+            TotalTimeout = TimeSpan.FromMinutes(5),
+            InjectedHeaders = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase),
+            InjectedHeaderSource = headerSource,
+        };
+
+        var webSearchEgressRule = new OpenCodeEgressRule
+        {
+            Scheme = trustedBaseUri.Scheme,
+            Host = trustedBaseUri.Host,
+            Port = trustedBaseUri.Port,
+            Methods = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "POST" },
+            ExactPaths = new HashSet<string>(StringComparer.Ordinal) { webSearchPath },
+            ExactQuery = string.Empty,
+            AllowedRequestHeaders = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "content-type", "accept", "user-agent" },
+            NetworkScope = OpenCodeEgressNetworkScope.PrivateNetworkAllowed,
+            MaxRequestBodyBytes = 16 * 1024,
+            MaxResponseBodyBytes = web.MaxResponseBytes,
+            TotalTimeout = TimeSpan.FromSeconds(web.TimeoutSeconds),
+            InjectedHeaders = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase),
+            InjectedHeaderSource = headerSource,
+        };
+
+        // The server profile is authoritative for the pinned provider/model capabilities. Only
+        // aliases explicitly marked as attachment-capable advertise image input to stock OpenCode;
+        // everything else remains text-only. Tool calling stays enabled — the corporate and document
+        // MCPs depend on it.
+        var models = grant.ModelIds.ToDictionary(
+            alias => alias,
+            alias =>
+            {
+                var attachment = grant.ModelAttachments.TryGetValue(alias, out var enabled) && enabled;
+                return (object)new
+                {
+                    capabilities = new
+                    {
+                        tools = true,
+                        input = attachment ? new[] { "text", "image" } : new[] { "text" },
+                        output = new[] { "text" },
+                    },
+                };
+            },
+            StringComparer.Ordinal);
+        var config = new
+        {
+            update = "disable",
+            share = "disabled",
+            automations = false,
+            snapshots = false,
+            plugins = Array.Empty<string>(),
+            websearch = webSearchEnabled ? (object)new { provider = "exa" } : false,
+            mcp = new
+            {
+                timeout = new
+                {
+                    startup = 20_000,
+                    catalog = 10_000,
+                    execution = 120_000,
+                },
+                servers = new
+                {
+                    // Corporate tools: tasks, projects and the remaining read-only office tools.
+                    // codemode:false is load-bearing twice over: it keeps tool calls direct (no Code
+                    // Mode wrapper) and it stops the client appending ?codemode=false to the URL,
+                    // which the exact-URI egress rule would reject. The grant is injected by the broker.
+                    hub = new
+                    {
+                        type = "remote",
+                        url = mcpUrl,
+                        oauth = false,
+                        protocol = "legacy",
+                        codemode = false,
+                    },
+                    // Document tools: read/create docx/xlsx inside the workspace. type:local is
+                    // spawned through the shim's restricted spawner; the command tokens here are
+                    // the allowlist the shim derives from this very configuration, and the
+                    // executable name resolves against the sealed runtime directory.
+                    docs = new
+                    {
+                        type = "local",
+                        command = DocumentServerCommand,
+                        cwd = ".",
+                        codemode = false,
+                        protocol = "legacy",
+                    },
+                },
+            },
+            model = "hub/" + grant.DefaultModel,
+            default_agent = "build",
+            experimental = new
+            {
+                subagent_depth = 1,
+            },
+            // DeepSeek rescales large images provider-side, but the sandbox must not move
+            // unbounded base64 through the broker. Photon normalizes once inside OpenCode,
+            // preserving PNG transparency and falling back to JPEG only when needed.
+            media = new
+            {
+                image = new
+                {
+                    auto_resize = true,
+                    max_width = 1_600,
+                    max_height = 1_600,
+                    max_base64_bytes = 1_700_000,
+                },
+            },
+            agents = new
+            {
+                build = new
+                {
+                    mode = "primary",
+                    description = "HUB assistant with corporate and workspace document tools.",
+                    prompt = "Use docs tools to read every user attachment under input/, including text files and PDF files with a text layer. For generated Word and Excel documents use output/<filename>, with ASCII letters, digits, hyphens or underscores in the filename stem and a lowercase .docx or .xlsx extension. Validate the document. The interface renders generated files as download cards automatically; do not add manual download links. Never include an absolute file path.",
+                },
+                plan = new
+                {
+                    mode = "primary",
+                    description = "HUB planning assistant. Uses only the broker-mediated corporate model and cannot edit files.",
+                },
+                general = new
+                {
+                    mode = "subagent",
+                },
+                explore = new
+                {
+                    mode = "subagent",
+                },
+            },
+            providers = new
+            {
+                hub = new
+                {
+                    package = "@opencode/ai/providers/openai-compatible",
+                    settings = new
+                    {
+                        baseURL = gatewayBaseUrl,
+                        apiKey = "broker-injected-placeholder",
+                        headerTimeout = 30_000,
+                        chunkTimeout = 120_000,
+                    },
+                    models,
+                },
+            },
+            permissions = new object[]
+            {
+                new { action = "shell", resource = "*", effect = "deny" },
+                new { action = "edit", resource = "*", effect = "deny" },
+                new { action = "webfetch", resource = "*", effect = webFetchEnabled ? "ask" : "deny" },
+                new { action = "websearch", resource = "*", effect = webSearchEnabled ? "ask" : "deny" },
+                new { action = "external_directory", resource = "*", effect = "deny" },
+                new { action = "subagent", resource = "*", effect = "allow" },
+                new { action = "question", resource = "*", effect = "allow" },
+            },
+            policies = new object[]
+            {
+                new { action = "plugin.use", resource = "*", effect = "deny" },
+                new { action = "mcp.use", resource = "*", effect = "deny" },
+                new { action = "skill.use", resource = "*", effect = "deny" },
+                new { action = "websearch.use", resource = "*", effect = "deny" },
+                new { action = "integration.connect", resource = "*", effect = "deny" },
+                new { action = "integration.use", resource = "*", effect = "deny" },
+                new { action = "integration.use", resource = "hub", effect = "allow" },
+                new { action = "integration.use", resource = "exa", effect = webSearchEnabled ? "allow" : "deny" },
+                new { action = "websearch.use", resource = "exa", effect = webSearchEnabled ? "allow" : "deny" },
+                new { action = "provider.use", resource = "opencode", effect = "deny" },
+                new { action = "provider.use", resource = "hub", effect = "allow" },
+                // Policy evaluation is last-match-wins, so the targeted MCP allows must sit after
+                // the deny-all mcp.use rule: the two pinned corporate servers load, nothing else can.
+                new { action = "mcp.use", resource = "hub", effect = "allow" },
+                new { action = "mcp.use", resource = "docs", effect = "allow" },
+            },
+        };
+        var configJson = JsonSerializer.Serialize(config);
+        if (System.Text.Encoding.UTF8.GetByteCount(configJson) > 64 * 1024)
+        {
+            throw new ArgumentException("The compiled OpenCode assistant configuration exceeds the shim limit.", nameof(grant));
+        }
+
+        var egressRules = new List<OpenCodeEgressRule> { egressRule, mcpEgressRule };
+        if (webSearchEnabled)
+        {
+            egressRules.Add(webSearchEgressRule);
+        }
+
+        return new OpenCodeAssistantRuntime(
+            configJson,
+            new ExactUriEgressPolicy(
+                egressRules,
+                allowPublicWebGet: webFetchEnabled,
+                blockedWebHostSuffixes: web.BlockedHostSuffixes,
+                maxPublicWebResponseBytes: web.MaxResponseBytes,
+                publicWebTimeout: TimeSpan.FromSeconds(web.TimeoutSeconds)),
+            headerSource,
+            new HashSet<string>(grant.ModelIds.Select(alias => "hub/" + alias), StringComparer.Ordinal),
+            webSearchEnabled ? webSearchUrl : null,
+            web,
+            trustedBaseUri);
+    }
+
+    private static bool IsLoopbackOrPrivateHost(Uri uri)
+    {
+        if (string.Equals(uri.Host, "localhost", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        if (!IPAddress.TryParse(uri.Host, out var address))
+        {
+            return false;
+        }
+
+        if (IPAddress.IsLoopback(address))
+        {
+            return true;
+        }
+
+        if (address.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork)
+        {
+            var bytes = address.GetAddressBytes();
+            return bytes[0] == 10
+                || (bytes[0] == 172 && bytes[1] >= 16 && bytes[1] <= 31)
+                || (bytes[0] == 192 && bytes[1] == 168)
+                || (bytes[0] == 169 && bytes[1] == 254);
+        }
+
+        if (address.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6)
+        {
+            var bytes = address.GetAddressBytes();
+            return (bytes[0] & 0xfe) == 0xfc
+                || (bytes[0] == 0xfe && (bytes[1] & 0xc0) == 0x80);
+        }
+
+        return false;
+    }
+}

@@ -348,6 +348,46 @@ def _retry_delay_seconds(attempt_index: int) -> float:
     return capped + jitter
 
 
+class _CloseableStreamIterator:
+    """Iterator wrapper whose close() can be called while another thread is blocked in next()."""
+
+    def __init__(self, stream: Any, *, model: str) -> None:
+        self._stream = stream
+        self._iterator = iter(stream)
+        self._model = model
+        self._closed = False
+        self._close_lock = threading.Lock()
+
+    def __iter__(self) -> "_CloseableStreamIterator":
+        return self
+
+    def __next__(self) -> Any:
+        if self._closed:
+            raise StopIteration
+        try:
+            item = next(self._iterator)
+            if self._closed:
+                raise StopIteration
+            return item
+        except StopIteration:
+            raise
+        except Exception as exc:
+            logger.warning("RouterAI streaming response interrupted: model=%s error=%s", self._model, exc)
+            raise _wrap_openrouter_error(exc) from exc
+
+    def close(self) -> None:
+        with self._close_lock:
+            if self._closed:
+                return
+            self._closed = True
+        close = getattr(self._stream, "close", None)
+        if callable(close):
+            try:
+                close()
+            except Exception as exc:
+                logger.warning("RouterAI streaming response close failed: model=%s error=%s", self._model, exc)
+
+
 def _build_response_format(
     *,
     response_schema: dict[str, Any] | None,
@@ -476,6 +516,13 @@ class OpenRouterClient:
         return payload if isinstance(payload, dict) else {"data": payload}
 
     def _resolve_api_key(self) -> str:
+        # OpenCode Go uses a deployment-specific key that never belongs to the shared RouterAI
+        # chain; it is read from the process environment only (injected by the service host from
+        # the deployment secret store) and takes effect solely when the gateway targets opencode.ai.
+        if urlparse(self._resolve_base_url()).hostname == "opencode.ai":
+            opencode_key = str(read_env("OPENCODE_GO_API_KEY") or "").strip()
+            if opencode_key:
+                return opencode_key
         return str(
             read_env("ROUTERAI_API_KEY")
             or read_env("OPENROUTER_API_KEY")
@@ -617,6 +664,7 @@ class OpenRouterClient:
         tool_choice: str | dict[str, Any] | None = None,
         timeout: float | None = None,
         session_id: str = "",
+        reasoning_effort: str | None = None,
     ) -> Iterator[Any]:
         """Stream a validated OpenAI-compatible chat request through RouterAI.
 
@@ -640,6 +688,8 @@ class OpenRouterClient:
             request_kwargs["tools"] = [dict(item) for item in tools if isinstance(item, dict)]
         if tool_choice is not None:
             request_kwargs["tool_choice"] = tool_choice
+        if reasoning_effort is not None:
+            request_kwargs["extra_body"] = {"reasoning_effort": reasoning_effort}
         if urlparse(self._resolve_base_url()).hostname == "opencode.ai":
             if not session_id or len(session_id) > 200 or any(c in session_id for c in '\r\n\x00'):
                 raise OpenRouterClientError("OpenCode Go requires a stable session id")
@@ -657,14 +707,59 @@ class OpenRouterClient:
             logger.warning("RouterAI streaming completion failed: model=%s error=%s", resolved_model, exc)
             raise _wrap_openrouter_error(exc)
 
-        def _iterate() -> Iterator[Any]:
-            try:
-                yield from stream
-            except Exception as exc:
-                logger.warning("RouterAI streaming response interrupted: model=%s error=%s", resolved_model, exc)
-                raise _wrap_openrouter_error(exc) from exc
+        return _CloseableStreamIterator(stream, model=resolved_model)
 
-        return _iterate()
+    def complete_chat_completion(
+        self,
+        *,
+        messages: list[dict[str, Any]],
+        model: str = "",
+        purpose: str = "chat",
+        temperature: float = 0.2,
+        max_tokens: int = 4000,
+        tools: list[dict[str, Any]] | None = None,
+        tool_choice: str | dict[str, Any] | None = None,
+        timeout: float | None = None,
+        session_id: str = "",
+        reasoning_effort: str | None = None,
+    ) -> Any:
+        """Run one validated OpenAI-compatible non-streaming chat request."""
+        resolved_model = str(model or "").strip() or resolve_model(purpose)
+        request_messages = [dict(item) for item in list(messages or []) if isinstance(item, dict)]
+        if not request_messages:
+            raise OpenRouterClientError("At least one chat message is required.")
+        client = self._build_client(timeout=timeout)
+        request_kwargs: dict[str, Any] = {
+            "model": resolved_model,
+            "temperature": float(temperature),
+            "max_tokens": max(1, int(max_tokens)),
+            "messages": request_messages,
+        }
+        if tools:
+            request_kwargs["tools"] = [dict(item) for item in tools if isinstance(item, dict)]
+        if tool_choice is not None:
+            request_kwargs["tool_choice"] = tool_choice
+        if reasoning_effort is not None:
+            request_kwargs["extra_body"] = {"reasoning_effort": reasoning_effort}
+        if urlparse(self._resolve_base_url()).hostname == "opencode.ai":
+            if not session_id or len(session_id) > 200 or any(c in session_id for c in '\r\n\x00'):
+                raise OpenRouterClientError("OpenCode Go requires a stable session id")
+            request_kwargs['extra_headers'] = {
+                'User-Agent': 'hub-opencode-gateway/1.0',
+                'x-opencode-session': session_id,
+            }
+
+        try:
+            completion = self._with_transient_retry(
+                model=resolved_model,
+                call=lambda: client.chat.completions.create(**request_kwargs),
+            )
+        except Exception as exc:
+            logger.warning("RouterAI chat completion failed: model=%s error=%s", resolved_model, exc)
+            raise _wrap_openrouter_error(exc)
+        if completion is None:
+            raise OpenRouterClientError("Failed to call RouterAI: empty response.")
+        return completion
 
     def _complete_json_streaming(
         self,

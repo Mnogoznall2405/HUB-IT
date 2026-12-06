@@ -2222,6 +2222,29 @@ describe('MainLayout hub Windows notifications', () => {
     expect(mockNavigate).toHaveBeenCalledWith('/mail?folder=inbox&message=mail-1');
   });
 
+  it('fits the embedded OpenCode agent page below the header so its docked composer stays on screen', async () => {
+    // B-09: a viewport-tall /ai-agent page under the header spacer pushed the composer's send button below the
+    // fold, so a second prompt could be typed but never submitted.
+    mockLocation.pathname = '/ai-agent';
+    render(
+      <MainLayout>
+        <div>Child content</div>
+      </MainLayout>,
+    );
+
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(screen.getByTestId('main-layout-shell')).toHaveStyle({ height: '100dvh', overflow: 'hidden' });
+    expect(screen.getByTestId('main-layout-content')).toHaveStyle({
+      display: 'flex',
+      flexDirection: 'column',
+      overflow: 'hidden',
+    });
+  });
+
   it('creates a measured top spacer for the fixed header', async () => {
     render(
       <MainLayout>

@@ -233,6 +233,110 @@ def _get_db(db_id: Optional[str], get_db_fn: Optional[Callable[[Optional[str]], 
     return (get_db_fn or _default_get_db)(db_id)
 
 
+_UNIVERSAL_PAGE_TAIL = "    OFFSET ? ROWS FETCH NEXT ? ROWS ONLY\n"
+_UNIVERSAL_SELECT_HEAD = "    SELECT\n"
+
+
+def _universal_term_select_parts(term: str) -> tuple[str, tuple]:
+    """Return the same SELECT/params shape as a page-1 universal term search.
+
+    Digit terms deliberately keep the complete LIKE predicate set in addition to
+    the indexed ``i.INV_NO = ?`` probe: all-digit serials and digits inside model
+    names are valid legacy matches, so the exact probe must not narrow results.
+    """
+    pattern = f"%{term}%"
+    like_params = (pattern,) * _UNIVERSAL_LIKE_BLOCK.count("?")
+    if term.isdigit():
+        return QUERY_SEARCH_UNIVERSAL_BY_DIGIT, (int(term),) + like_params
+    return QUERY_SEARCH_UNIVERSAL, like_params
+
+
+def _universal_expansion_top_query(base_query: str, *, expansion_index: int, limit: int) -> str:
+    """Turn a paged universal SELECT into the equivalent first-page TOP query.
+
+    The expansion totals are never consumed by callers: they need only the row
+    union. ``TOP`` inside a derived table keeps the same first-page semantics as
+    ``OFFSET 0 FETCH NEXT limit`` while allowing one set-based UNION batch.
+    """
+    if not base_query.endswith(_UNIVERSAL_PAGE_TAIL):
+        raise ValueError("Universal search pagination tail not found")
+    query = base_query[: -len(_UNIVERSAL_PAGE_TAIL)]
+    if _UNIVERSAL_SELECT_HEAD not in query:
+        raise ValueError("Universal search SELECT head not found")
+    return query.replace(
+        _UNIVERSAL_SELECT_HEAD,
+        f"    SELECT TOP {int(limit)}\n        {int(expansion_index)} as expansion_index,\n",
+        1,
+    )
+
+
+def search_equipment_universal_terms(
+    search_terms: Sequence[str],
+    *,
+    limit_per_term: int = 250,
+    db_id: Optional[str] = None,
+    type_no: Optional[int] = None,
+    branch_nos: Optional[Sequence[int]] = None,
+    get_db_fn: Optional[Callable[[Optional[str]], Any]] = None,
+) -> List[dict]:
+    """Fetch first-page universal matches for several independent terms in one SQL round trip.
+
+    This is a rows-only expansion primitive for compound AI queries. It preserves
+    the legacy expansion completeness contract exactly: every distinct term still
+    contributes up to ``limit_per_term`` rows ordered as its own universal search
+    would have returned them. Rows are ordered by term index then INV_NO; a row
+    matching several expansion terms can therefore appear once per term and is
+    deduplicated by the caller. No COUNT is run because expansion totals are not
+    part of the tool contract.
+
+    ``db_id``, optional type scope and branch scope are applied inside every
+    UNION arm; parameters are repeated per arm in the same order as the SQL.
+    """
+    terms: list[str] = []
+    for raw_term in search_terms or []:
+        term = str(raw_term or "").strip()
+        if term and term not in terms:
+            terms.append(term)
+    if not terms:
+        return []
+
+    limit = max(1, int(limit_per_term or 1))
+    type_no_int = None
+    if type_no is not None and str(type_no).strip() != "":
+        type_no_int = int(type_no)
+
+    query_parts: list[str] = []
+    params: tuple = ()
+    for expansion_index, term in enumerate(terms):
+        part_query, part_params = _universal_term_select_parts(term)
+        if type_no_int is not None:
+            part_query = _apply_type_filter(part_query)
+            part_params = (type_no_int,) + part_params
+        if branch_nos is not None:
+            part_query, part_branch_params = _apply_branch_filter(part_query, branch_nos)
+            part_params = part_branch_params + part_params
+        top_query = _universal_expansion_top_query(
+            part_query,
+            expansion_index=expansion_index,
+            limit=limit,
+        )
+        query_parts.append(f"SELECT * FROM (\n{top_query}) AS expansion_part")
+        params += part_params
+
+    query = "\nUNION ALL\n".join(query_parts) + "\nORDER BY expansion_index, inv_no\n"
+    rows = _get_db(db_id, get_db_fn).execute_query(query, params)
+    cleaned_rows: list[dict] = []
+    for row in rows or []:
+        if not isinstance(row, dict):
+            cleaned_rows.append(row)
+            continue
+        cleaned = dict(row)
+        cleaned.pop("expansion_index", None)
+        cleaned.pop("EXPANSION_INDEX", None)
+        cleaned_rows.append(cleaned)
+    return cleaned_rows
+
+
 def search_equipment_by_serial(
     search_term: str,
     db_id: Optional[str] = None,

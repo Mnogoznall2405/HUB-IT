@@ -1,4 +1,4 @@
-﻿﻿﻿using System.ComponentModel;
+﻿using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
 using System.Threading;
@@ -11,6 +11,7 @@ using System.Windows.Shell;
 using System.Windows.Threading;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.Wpf;
+using Hub.AgentIsolation;
 using Hub.Desktop.Autostart;
 using Hub.Desktop.Configuration;
 using Hub.Desktop.Diagnostics;
@@ -20,6 +21,7 @@ using Hub.Desktop.Interop;
 using Hub.Desktop.Lifecycle;
 using Hub.Desktop.Native.Api;
 using Hub.Desktop.Notifications;
+using Hub.Desktop.OpenCode;
 using Hub.Desktop.Printing;
 using Hub.Desktop.Remote;
 using Hub.Desktop.Security;
@@ -1130,21 +1132,60 @@ public partial class MainWindow : Window, IDesktopHubWindow, IDesktopGlobalActio
 
         try
         {
-            await Task.Delay(800);
-            DesktopPerfBench.MarkOnce("login_password_submit");
-            _ = await core.ExecuteScriptAsync(passwordScript);
-            await Task.Delay(2500);
-            var totpScript = DesktopPerfBench.CreateTotpLoginScript();
-            if (totpScript is not null)
+            var submitted = false;
+            for (var attempt = 0; attempt < 30 && !submitted; attempt += 1)
             {
-                DesktopPerfBench.MarkOnce("login_totp_submit");
-                _ = await core.ExecuteScriptAsync(totpScript);
-                await Task.Delay(4500);
+                await Task.Delay(500);
+                var passwordResultJson = await core.ExecuteScriptAsync(passwordScript);
+                var passwordResult = System.Text.Json.JsonSerializer.Deserialize<string>(passwordResultJson);
+                submitted = string.Equals(passwordResult, "submitted", StringComparison.Ordinal);
             }
 
-            var encoded = await core.ExecuteScriptAsync(DesktopPerfBench.CreateAuthStateScript());
-            var state = System.Text.Json.JsonSerializer.Deserialize<string>(encoded);
-            if (string.Equals(state, "app", StringComparison.Ordinal))
+            if (!submitted)
+            {
+                DesktopPerfBench.MarkOnce("login_form_missing");
+                return;
+            }
+
+            DesktopPerfBench.MarkOnce("login_password_submit");
+            var totpScript = DesktopPerfBench.CreateTotpLoginScript();
+            var totpSubmitted = false;
+            var authenticated = false;
+            for (var attempt = 0; attempt < 70 && !authenticated; attempt += 1)
+            {
+                await Task.Delay(1000);
+                var encoded = await core.ExecuteScriptAsync(DesktopPerfBench.CreateAuthStateScript());
+                var state = System.Text.Json.JsonSerializer.Deserialize<string>(encoded);
+                if (string.Equals(state, "app", StringComparison.Ordinal))
+                {
+                    authenticated = true;
+                    break;
+                }
+
+                if (string.Equals(state, "login", StringComparison.Ordinal) && attempt % 5 == 4)
+                {
+                    var retryJson = await core.ExecuteScriptAsync(passwordScript);
+                    if (string.Equals(System.Text.Json.JsonSerializer.Deserialize<string>(retryJson), "submitted", StringComparison.Ordinal))
+                    {
+                        DesktopPerfBench.MarkOnce("login_password_retry");
+                    }
+                }
+
+                if (!totpSubmitted
+                    && totpScript is not null
+                    && string.Equals(state, "totp", StringComparison.Ordinal))
+                {
+                    var totpResultJson = await core.ExecuteScriptAsync(totpScript);
+                    var totpResult = System.Text.Json.JsonSerializer.Deserialize<string>(totpResultJson);
+                    totpSubmitted = string.Equals(totpResult, "submitted", StringComparison.Ordinal);
+                    if (totpSubmitted)
+                    {
+                        DesktopPerfBench.MarkOnce("login_totp_submit");
+                    }
+                }
+            }
+
+            if (authenticated)
             {
                 DesktopPerfBench.MarkOnce("authenticated_ready");
                 await NavigateBenchRouteAsync(core);
@@ -1346,6 +1387,7 @@ public partial class MainWindow : Window, IDesktopHubWindow, IDesktopGlobalActio
         core.Settings.IsBuiltInErrorPageEnabled = false;
         core.Settings.IsStatusBarEnabled = false;
         core.Settings.IsWebMessageEnabled = true;
+        OpenCodeGuiVirtualHost.Attach(core);
 
 #if DEBUG
         core.Settings.AreDevToolsEnabled = true;
@@ -1371,7 +1413,10 @@ public partial class MainWindow : Window, IDesktopHubWindow, IDesktopGlobalActio
             _notifications,
             Environment.UserName,
             new DesktopVncHandlerProbe(),
-            _options.BaseUri);
+            _options.BaseUri,
+            workspaceChrome: false,
+            openCodeBrokerHost: CreateOpenCodeBrokerHost(),
+            openCodeValidation: CreateOpenCodeApiPolicyOptions());
         _desktopBridge.Ready += DesktopBridge_Ready;
         _desktopBridge.ThemeChanged += DesktopBridge_ThemeChanged;
         _desktopBridge.OpenDownloadedFileRequested += DesktopBridge_OpenDownloadedFileRequested;
@@ -1817,6 +1862,39 @@ public partial class MainWindow : Window, IDesktopHubWindow, IDesktopGlobalActio
     private void WindowManager_MailComposeSent(object? sender, EventArgs e)
     {
         _desktopBridge?.TryPostMailComposeWindowCompleted();
+    }
+
+    private static IOpenCodeBrokerHost CreateOpenCodeBrokerHost()
+    {
+        var developmentEnabled = DesktopPerfBench.IsEnabled && string.Equals(
+            Environment.GetEnvironmentVariable("HUB_DESKTOP_ENABLE_OPENCODE_DEV"),
+            "1",
+            StringComparison.Ordinal);
+        var artifactProvider = developmentEnabled
+            ? OpenCodeRuntimeArtifactProvider.TryCreateDevelopmentFromEnvironment()
+                ?? OpenCodeRuntimeArtifactProvider.ForProductionLayout(AppContext.BaseDirectory)
+            : OpenCodeRuntimeArtifactProvider.ForProductionLayout(AppContext.BaseDirectory);
+        return new OpenCodeBrokerHost(
+            artifactProvider,
+            new DefaultOpenCodeBrokerSessionFactory(new OpenCodeBrokerRuntimeOptions
+            {
+                PersistentDataRoot = OpenCodePersistentStorage.ResolveDataRoot(developmentEnabled),
+                AllowDocumentExport = id => new RegistryDesktopPolicyProvider().AllowsAssistantDocumentExport(id)
+                    || DesktopPerfBench.AllowsDocumentExport(id),
+                AllowAutomaticDocumentExport = _ => new DesktopSettingsStore(DesktopPaths.SettingsFile).Load().AssistantDocumentAutoSaveEnabled,
+            }),
+            new StructuredOpenCodeUserBindingIssuer(),
+            Environment.UserName);
+    }
+
+    private static OpenCodeApiPolicyOptions CreateOpenCodeApiPolicyOptions()
+    {
+        return new OpenCodeApiPolicyOptions
+        {
+            ApprovedAgents = new HashSet<string>(StringComparer.Ordinal) { "build", "plan" },
+            ApprovedModels = new HashSet<string>(StringComparer.Ordinal),
+            EnableQuestionReplies = true,
+        };
     }
 
     private void Core_DownloadStarting(object? sender, CoreWebView2DownloadStartingEventArgs e)

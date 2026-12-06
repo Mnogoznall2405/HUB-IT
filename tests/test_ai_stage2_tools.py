@@ -201,6 +201,8 @@ def test_extract_my_file_deliveries():
 
 def _visible(monkeypatch, macs):
     monkeypatch.setattr(it_reports, "_visible_computer_records", lambda context: [{"mac_address": mac} for mac in macs])
+    monkeypatch.setattr(inventory_api, "_software_visibility_records", lambda **kwargs: None)
+    monkeypatch.setattr(inventory_read, "get_inventory_app_store", lambda: None)
 
 
 def test_computers_changes_filters_visible_and_summarizes(monkeypatch):
@@ -228,29 +230,87 @@ def test_computers_changes_filters_visible_and_summarizes(monkeypatch):
     assert item["changes"]["monitors"] == {"removed": ["p2419 dell sn1"], "added": ["24mk lg sn2"]}
 
 
-def test_software_search_respects_visibility_and_version(monkeypatch):
-    _visible(monkeypatch, ["AA0000000001"])
-    hosts = [
+def test_computers_changes_uses_light_index_and_bounded_hydration(monkeypatch):
+    now = int(time.time())
+    light_events = [
         {
+            "event_id": f"event-{idx}",
+            "detected_at": now - idx,
+            "mac_address": "AA:00:00:00:00:01",
             "hostname": "WS-01",
-            "user_login": "ivanov",
-            "software_inventory": {
-                "collected_at": int(time.time()),
-                "items": [
-                    {"display_name": "7-Zip 19.00", "display_version": "19.00"},
-                    {"display_name": "7-Zip 23.01", "display_version": "23.01"},
-                    {"display_name": "AnyDesk", "display_version": "8.0"},
-                ],
-            },
+            "change_types": ["monitors"],
         }
+        for idx in range(3)
     ]
+    calls = {}
+
+    class FakeStore:
+        def list_change_event_index_rows(self, since_ts=None):
+            calls["light"] = since_ts
+            return light_events
+
+        def list_change_events(self, since_ts=None, event_ids=None):
+            calls["hydrated_ids"] = list(event_ids or [])
+            return [
+                {
+                    **row,
+                    "diff": {"monitors": {"before": ["old"], "after": ["new"]}},
+                }
+                for row in light_events
+                if row["event_id"] in set(event_ids or [])
+            ]
+
+    monkeypatch.setattr(inventory_read, "get_inventory_app_store", lambda: FakeStore())
+    monkeypatch.setattr(
+        inventory_api,
+        "_software_visibility_records",
+        lambda **kwargs: {"AA0000000001": {"mac_address": "AA0000000001"}},
+    )
+
+    result = it_reports.ComputersChangesTool().execute(
+        context=_ctx(), args=it_reports.ComputersChangesArgs(days=7, limit=2)
+    )
+
+    assert calls["light"] is not None
+    assert calls["hydrated_ids"] == ["event-0", "event-1"]
+    assert result.data["total"] == 3
+    assert result.data["count"] == 2
+    assert result.data["items"][0]["changes"]["monitors"] == {"removed": ["old"], "added": ["new"]}
+
+
+def test_software_search_respects_visibility_and_version(monkeypatch):
+    collected_at = int(time.time())
     requested = {}
-    store = SimpleNamespace(list_hosts=lambda keys: requested.setdefault("keys", set(keys)) and hosts)
-    monkeypatch.setattr(inventory_read, "get_inventory_app_store", lambda: store)
+
+    def fake_visible_software_projection(**kwargs):
+        requested.update(kwargs)
+        return (
+            [{"hostname": "WS-01", "user_login": "ivanov", "has_software_inventory": True}],
+            [
+                {
+                    "display_name": "7-Zip 19.00",
+                    "display_version": "19.00",
+                    "hostname": "WS-01",
+                    "user_login": "ivanov",
+                    "collected_at": collected_at,
+                },
+                {
+                    "display_name": "7-Zip 23.01",
+                    "display_version": "23.01",
+                    "hostname": "WS-01",
+                    "user_login": "ivanov",
+                    "collected_at": collected_at,
+                },
+            ],
+            {"AA0000000001": {"mac_address": "AA0000000001"}},
+        )
+
+    monkeypatch.setattr(inventory_api, "_visible_software_projection", fake_visible_software_projection)
     result = it_reports.SoftwareSearchTool().execute(
         context=_ctx(), args=it_reports.SoftwareSearchArgs(query="7-zip", version_below="22")
     )
-    assert requested["keys"] == {"AA0000000001"}
+    assert requested["needle"] == "7-zip"
+    assert requested["scope"] == "selected"
     assert [item["version"] for item in result.data["items"]] == ["19.00"]
     assert result.data["items"][0]["hostname"] == "WS-01"
 

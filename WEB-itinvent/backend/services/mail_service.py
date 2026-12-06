@@ -7,13 +7,14 @@ import base64
 import hashlib
 import logging
 import os
+import queue
 import re
 import sqlite3
 import time
 import warnings
 from collections.abc import Collection
 from contextlib import contextmanager
-from contextvars import ContextVar
+from contextvars import ContextVar, copy_context
 from datetime import date, datetime, timezone
 from pathlib import Path
 from threading import RLock, Thread
@@ -367,6 +368,9 @@ class MailService:
     _MAIL_CACHE_TTL_SEC_DEFAULT = 90
     _MAIL_DETAIL_CACHE_TTL_SEC_DEFAULT = 600
     _MAIL_BOOTSTRAP_DEFAULT_LIMIT = 20
+    _MAILBOX_FANOUT_WORKERS_DEFAULT = 3
+    _MAILBOX_FANOUT_WALL_TIMEOUT_SEC_DEFAULT = 12.0
+    _MAILBOX_FANOUT_MAILBOX_TIMEOUT_SEC_DEFAULT = 6.0
     _MESSAGE_DETAIL_FIELDS = (
         "subject",
         "body",
@@ -682,6 +686,39 @@ class MailService:
         except Exception:
             return self._MAIL_BOOTSTRAP_DEFAULT_LIMIT
 
+    @property
+    def mailbox_fanout_workers(self) -> int:
+        raw = _normalize_text(
+            os.getenv("MAIL_MAILBOX_FANOUT_WORKERS"),
+            str(self._MAILBOX_FANOUT_WORKERS_DEFAULT),
+        )
+        try:
+            return max(1, min(6, int(raw)))
+        except Exception:
+            return self._MAILBOX_FANOUT_WORKERS_DEFAULT
+
+    @property
+    def mailbox_fanout_wall_timeout_sec(self) -> float:
+        raw = _normalize_text(
+            os.getenv("MAIL_MAILBOX_FANOUT_WALL_TIMEOUT_SEC"),
+            str(self._MAILBOX_FANOUT_WALL_TIMEOUT_SEC_DEFAULT),
+        )
+        try:
+            return max(1.0, min(60.0, float(raw)))
+        except Exception:
+            return self._MAILBOX_FANOUT_WALL_TIMEOUT_SEC_DEFAULT
+
+    @property
+    def mailbox_fanout_mailbox_timeout_sec(self) -> float:
+        raw = _normalize_text(
+            os.getenv("MAIL_MAILBOX_FANOUT_MAILBOX_TIMEOUT_SEC"),
+            str(self._MAILBOX_FANOUT_MAILBOX_TIMEOUT_SEC_DEFAULT),
+        )
+        try:
+            return max(0.25, min(30.0, float(raw)))
+        except Exception:
+            return self._MAILBOX_FANOUT_MAILBOX_TIMEOUT_SEC_DEFAULT
+
     def _cache_policy(self, bucket: str) -> RuntimeCachePolicy:
         normalized_bucket = _normalize_text(bucket)
         if normalized_bucket == "message_detail":
@@ -904,6 +941,133 @@ class MailService:
             producer=producer,
             on_hit=lambda hit: self._set_request_metric("singleflight_hit", hit),
         )
+
+    def _run_mailbox_fanout(
+        self,
+        *,
+        jobs: list[tuple[str, Any]],
+        wall_timeout_sec: float,
+        per_mailbox_timeout_sec: float,
+        max_workers: int,
+        deadline_monotonic: float | None = None,
+    ) -> tuple[dict[str, Any], dict[str, BaseException], frozenset[str], bool]:
+        """Run independent per-mailbox reads with bounded concurrency and deadlines.
+
+        EWS calls are synchronous and cannot be killed once the driver blocks.
+        The deadline therefore means "stop waiting and mark the mailbox partial";
+        daemon worker threads may finish in the background. Queued work is never
+        started after the shared wall deadline, and the number of started,
+        not-yet-finished mailboxes stays bounded by ``max_workers``.
+        """
+        if not jobs:
+            return {}, {}, frozenset(), False
+
+        worker_cap = max(1, min(int(max_workers or 1), len(jobs)))
+        wall_timeout = max(0.05, float(wall_timeout_sec or 0.05))
+        mailbox_timeout = max(0.05, float(per_mailbox_timeout_sec or 0.05))
+        wall_deadline = time.monotonic() + wall_timeout
+        if deadline_monotonic is not None:
+            try:
+                wall_deadline = min(wall_deadline, float(deadline_monotonic))
+            except Exception:
+                pass
+
+        completed: queue.Queue[tuple[int, Any, BaseException | None]] = queue.Queue()
+        running: dict[int, dict[str, Any]] = {}
+        results: dict[str, Any] = {}
+        errors: dict[str, BaseException] = {}
+        timed_out: set[str] = set()
+        next_index = 0
+        wall_deadline_exceeded = False
+
+        def _start_job(index: int) -> None:
+            key, fn = jobs[index]
+            parent_context = copy_context()
+
+            def _invoke():
+                # A copied ContextVar still points at the same mutable mail request
+                # dict. Isolate it so two mailboxes cannot evict/reuse each other's
+                # account; authentication context itself remains copied and read-only.
+                _MAIL_REQUEST_CONTEXT.set(None)
+                _MAIL_REQUEST_METRICS.set({})
+                return fn()
+
+            def _run() -> None:
+                try:
+                    value = parent_context.run(_invoke)
+                    completed.put((index, value, None))
+                except BaseException as exc:
+                    completed.put((index, None, exc))
+
+            thread = Thread(target=_run, name=f"mail-fanout-{key}", daemon=True)
+            running[index] = {"key": key, "started_at": time.monotonic(), "thread": thread}
+            try:
+                thread.start()
+            except BaseException as exc:
+                running.pop(index, None)
+                completed.put((index, None, exc))
+
+        def _drain_completed(*, block: bool = False, timeout: float = 0.0) -> None:
+            entries: list[tuple[int, Any, BaseException | None]] = []
+            if block:
+                try:
+                    entries.append(completed.get(timeout=max(0.0, timeout)))
+                except queue.Empty:
+                    pass
+            while True:
+                try:
+                    entries.append(completed.get_nowait())
+                except queue.Empty:
+                    break
+            for index, value, error in entries:
+                state = running.pop(index, None)
+                if state is None:
+                    continue
+                key = state["key"]
+                if key in timed_out:
+                    # Late completion of an abandoned non-cooperative EWS call.
+                    continue
+                if error is not None:
+                    errors[key] = error
+                else:
+                    results[key] = value
+
+        while next_index < len(jobs) or running:
+            now = time.monotonic()
+            if now >= wall_deadline:
+                wall_deadline_exceeded = True
+                break
+            while (
+                next_index < len(jobs)
+                and len(running) < worker_cap
+                and time.monotonic() < wall_deadline
+            ):
+                _start_job(next_index)
+                next_index += 1
+            if running:
+                _drain_completed(
+                    block=True,
+                    timeout=min(0.05, max(0.0, wall_deadline - time.monotonic())),
+                )
+            _drain_completed()
+            now = time.monotonic()
+            for state in list(running.values()):
+                if now - float(state["started_at"]) >= mailbox_timeout:
+                    timed_out.add(state["key"])
+            accounted = len(results) + len(errors) + len(timed_out)
+            if next_index >= len(jobs) and accounted >= len(jobs):
+                break
+
+        if wall_deadline_exceeded:
+            _drain_completed()
+            for index in range(next_index, len(jobs)):
+                timed_out.add(jobs[index][0])
+            for state in list(running.values()):
+                key = state["key"]
+                if key not in results and key not in errors:
+                    timed_out.add(key)
+
+        return results, errors, frozenset(timed_out), bool(wall_deadline_exceeded)
 
     def _resolve_account_context(self, *, user_id: int, mailbox_id: str | None = None, require_password: bool) -> dict[str, Any]:
         normalized_user_id = int(user_id)
@@ -2930,17 +3094,26 @@ class MailService:
         body_filter: str = "",
         importance_filter: str = "",
     ) -> bool:
+        # Sender/recipient serialization includes avatar resolution. Compute it
+        # once per scanned item and derive every filter haystack from the same
+        # person objects; the filtered values remain identical.
+        sender_person = self._item_sender_person(item)
+        recipient_people = self._item_recipient_people(item)
+        sender_email = _normalize_text(sender_person.get("email")).lower()
+        recipient_emails = [
+            _normalize_text(person.get("email")).lower()
+            for person in recipient_people
+            if _normalize_text(person.get("email"))
+        ]
         return message_matches_filters(
             item,
-            item_sender=self._item_sender,
-            item_recipients=self._item_recipients,
+            item_sender=lambda _candidate: sender_email,
+            item_recipients=lambda _candidate: recipient_emails,
             item_importance=self._item_importance,
-            item_sender_display=lambda candidate: _normalize_text(
-                self._item_sender_person(candidate).get("display")
-            ),
-            item_recipient_displays=lambda candidate: [
+            item_sender_display=lambda _candidate: _normalize_text(sender_person.get("display")),
+            item_recipient_displays=lambda _candidate: [
                 _normalize_text(person.get("display"))
-                for person in self._item_recipient_people(candidate)
+                for person in recipient_people
                 if _normalize_text(person.get("display"))
             ],
             query_text=query_text,
@@ -4289,11 +4462,13 @@ class MailService:
         current_mailbox_id: str | None = None,
         current_inbox_unread: int | None = None,
         skip_mailbox_ids: Collection[str] | None = None,
+        deadline_monotonic: float | None = None,
+        timed_out_mailbox_ids: set[str] | None = None,
     ) -> tuple[int, frozenset[str]]:
         total = 0
-        failed_mailbox_ids: list[str] = []
         current_id = _normalize_text(current_mailbox_id)
         skipped = {_normalize_text(item) for item in (skip_mailbox_ids or ())}
+        jobs: list[tuple[str, Any]] = []
         for row in self._list_user_mailboxes_rows(user_id=int(user_id), include_inactive=False):
             row_id = _normalize_text(row.get("id"))
             if not row_id or row_id in skipped:
@@ -4301,10 +4476,26 @@ class MailService:
             if current_id and row_id == current_id and current_inbox_unread is not None:
                 total += max(0, int(current_inbox_unread))
                 continue
-            try:
-                total += self._get_mailbox_unread_count(user_id=int(user_id), mailbox_id=row_id)
-            except Exception:
-                failed_mailbox_ids.append(row_id)
+            jobs.append(
+                (
+                    row_id,
+                    lambda row_id=row_id: int(
+                        self._get_mailbox_unread_count(user_id=int(user_id), mailbox_id=row_id)
+                    ),
+                )
+            )
+        results, errors, timed_out, _wall_exceeded = self._run_mailbox_fanout(
+            jobs=jobs,
+            wall_timeout_sec=self.mailbox_fanout_wall_timeout_sec,
+            per_mailbox_timeout_sec=self.mailbox_fanout_mailbox_timeout_sec,
+            max_workers=self.mailbox_fanout_workers,
+            deadline_monotonic=deadline_monotonic,
+        )
+        for count in results.values():
+            total += max(0, int(count))
+        failed_mailbox_ids = set(errors) | set(timed_out)
+        if timed_out_mailbox_ids is not None:
+            timed_out_mailbox_ids.update(timed_out)
         return int(total), frozenset(failed_mailbox_ids)
 
     def list_notification_feed(
@@ -4315,6 +4506,7 @@ class MailService:
         unread_only: bool = True,
         skip_mailbox_ids: Collection[str] | None = None,
         auth_failed_mailbox_ids: list[str] | None = None,
+        deadline_monotonic: float | None = None,
     ) -> dict[str, Any]:
         """Aggregate recent inbox items across the user's active mailboxes.
 
@@ -4340,15 +4532,25 @@ class MailService:
         )
         if cached is not None:
             return cached
+
+        wall_deadline = time.monotonic() + self.mailbox_fanout_wall_timeout_sec
+        if deadline_monotonic is not None:
+            try:
+                wall_deadline = min(wall_deadline, float(deadline_monotonic))
+            except Exception:
+                pass
+
         user = user_service.get_by_id(int(user_id))
-        items: list[dict[str, Any]] = []
-        blocked = set(skipped)
+        rows: list[tuple[str, dict[str, Any]]] = []
         for row in self._list_user_mailboxes_rows(user_id=int(user_id), include_inactive=False):
             row_id = _normalize_text(row.get("id"))
-            if not row_id or row_id in skipped:
-                continue
-            try:
-                listing = self.list_messages(
+            if row_id and row_id not in skipped:
+                rows.append((row_id, row))
+
+        listing_jobs = [
+            (
+                row_id,
+                lambda row_id=row_id: self.list_messages(
                     user_id=int(user_id),
                     mailbox_id=row_id,
                     folder="inbox",
@@ -4356,18 +4558,39 @@ class MailService:
                     unread_only=bool(unread_only),
                     limit=safe_limit,
                     offset=0,
-                )
-            except Exception as exc:
-                resolved_code = (
-                    self.classify_mail_error_code(str(exc))
-                    or self.classify_mail_error_code(getattr(exc, "__cause__", None))
-                    or str(getattr(exc, "code", "") or "").strip()
-                )
-                # Any mailbox we could not read makes the feed incomplete:
-                # exclude it from unread aggregation and from the shared cache.
+                ),
+            )
+            for row_id, _row in rows
+        ]
+        listing_results, listing_errors, listing_timed_out, wall_deadline_exceeded = self._run_mailbox_fanout(
+            jobs=listing_jobs,
+            wall_timeout_sec=self.mailbox_fanout_wall_timeout_sec,
+            per_mailbox_timeout_sec=self.mailbox_fanout_mailbox_timeout_sec,
+            max_workers=self.mailbox_fanout_workers,
+            deadline_monotonic=wall_deadline,
+        )
+
+        items: list[dict[str, Any]] = []
+        blocked = set(skipped)
+        listing_failed_ids = set(listing_errors) | set(listing_timed_out)
+        for row_id, row in rows:
+            if row_id in listing_failed_ids:
                 blocked.add(row_id)
-                if resolved_code == "MAIL_AUTH_INVALID" and auth_failed_mailbox_ids is not None:
-                    auth_failed_mailbox_ids.append(row_id)
+                exc = listing_errors.get(row_id)
+                if exc is not None:
+                    resolved_code = (
+                        self.classify_mail_error_code(str(exc))
+                        or self.classify_mail_error_code(getattr(exc, "__cause__", None))
+                        or str(getattr(exc, "code", "") or "").strip()
+                    )
+                    if resolved_code == "MAIL_AUTH_INVALID" and auth_failed_mailbox_ids is not None:
+                        auth_failed_mailbox_ids.append(row_id)
+                continue
+            listing = listing_results.get(row_id)
+            if listing is None:
+                # Defensive truthfulness: a missing worker result is incomplete,
+                # never an empty mailbox.
+                blocked.add(row_id)
                 continue
             mailbox_entry = self._serialize_mailbox_entry(
                 user=user or {},
@@ -4399,16 +4622,49 @@ class MailService:
             reverse=True,
         )
         items = items[:safe_limit]
+
+        unread_timed_out: set[str] = set()
+        unread_failed: frozenset[str] = frozenset()
+        cached_unread = (
+            self._cached_unread_count(user_id=int(user_id), mailbox_scope="aggregate")
+            if not blocked
+            else None
+        )
+        if cached_unread is not None:
+            total_unread = int(cached_unread)
+        else:
+            total_unread, unread_failed = self._aggregate_unread_count_tracked(
+                user_id=int(user_id),
+                skip_mailbox_ids=blocked,
+                deadline_monotonic=wall_deadline,
+                timed_out_mailbox_ids=unread_timed_out,
+            )
+            if use_cache and not blocked and not unread_failed:
+                self._cache_set(
+                    user_id=int(user_id),
+                    bucket="unread_count",
+                    mailbox_scope="aggregate",
+                    value=int(total_unread),
+                )
+
+        incomplete_mailbox_ids = set(blocked) | set(unread_failed)
+        deadline_exceeded = bool(wall_deadline_exceeded or listing_timed_out or unread_timed_out)
         payload = {
             "items": items,
-            "total_unread": (
-                self._aggregate_unread_count(user_id=int(user_id), skip_mailbox_ids=blocked)
-                if blocked
-                else self._best_effort_unread_count(user_id=int(user_id))
-            ),
+            "total_unread": int(total_unread),
             "limit": safe_limit,
         }
-        if not use_cache or blocked:
+        if incomplete_mailbox_ids or deadline_exceeded:
+            # Truthfulness metadata is additive only for incomplete responses;
+            # a complete feed keeps the exact pre-existing payload shape.
+            payload.update(
+                {
+                    "partial": True,
+                    "incomplete_mailboxes": sorted(incomplete_mailbox_ids),
+                    "deadline_exceeded": deadline_exceeded,
+                }
+            )
+        if not use_cache or incomplete_mailbox_ids:
             return payload
         return self._cache_set(
             user_id=int(user_id),

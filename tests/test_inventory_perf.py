@@ -1,4 +1,4 @@
-﻿"""Перф-тесты индексного пути AppInventoryStore на синтетике (~5k хостов).
+"""Перф-тесты индексного пути AppInventoryStore на синтетике (~5k хостов).
 
 Проверяют поведение, а не wall-clock: узость кандидатов, число SQL-запросов,
 мультитокенный AND, MAC без разделителей. Временные рамки — мягкие (секунды),
@@ -149,6 +149,14 @@ def test_indexed_search_mac_without_separators(store):
     keys = store.search_host_keys(token, {"identity"}, include_payload=True)
     assert keys is not None
     assert _mac(42) in keys
+
+
+def test_scoped_search_without_profile_outlook_matches_payload_fallback(store):
+    fields = {"identity", "user", "location", "database"}
+    narrowed = store.search_host_keys("ws-00042", fields, include_payload=True)
+    legacy = store.search_host_keys("ws-00042", fields, include_payload=False)
+    assert narrowed is not None and legacy is not None
+    assert narrowed == legacy
 
 
 def test_non_ascii_token_falls_back_on_sqlite(store):

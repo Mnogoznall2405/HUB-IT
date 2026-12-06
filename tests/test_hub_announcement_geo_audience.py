@@ -26,6 +26,7 @@ address_book_module = importlib.import_module("backend.services.address_book_ser
 
 DASHBOARD_READ = "dashboard.read"
 ANNOUNCEMENTS_WRITE = "announcements.write"
+ANNOUNCEMENTS_MODERATE = "announcements.moderate"
 
 FAKE_BOOK_ITEMS = [
     {"department": "Отдел логистики", "department_code": "D100", "department_location": "Москва"},
@@ -105,7 +106,10 @@ def geo_announcement_env(temp_dir, monkeypatch):
         3: _raw_user(3, "kzn_logistics", "Казань Логистика", "operator", [DASHBOARD_READ]),
         4: _raw_user(4, "msk_sales", "Москва Продажи", "operator", [DASHBOARD_READ]),
         5: _raw_user(5, "no_profile", "Без Профиля", "operator", [DASHBOARD_READ]),
-        6: _raw_user(6, "geo_admin", "Geo Admin", "admin", [DASHBOARD_READ, ANNOUNCEMENTS_WRITE]),
+        6: _raw_user(
+            6, "geo_admin", "Geo Admin", "admin", [DASHBOARD_READ, ANNOUNCEMENTS_WRITE, ANNOUNCEMENTS_MODERATE]
+        ),
+        7: _raw_user(7, "geo_restricted_admin", "Restricted Admin", "admin", [DASHBOARD_READ, ANNOUNCEMENTS_WRITE]),
     }
     users_by_id = dict(raw_users)
     store = SimpleNamespace(
@@ -192,7 +196,7 @@ def test_departments_scope_visibility_matrix(geo_announcement_env):
     for user_id in (1, 2, 3):
         assert post["id"] in _feed_post_ids(client, set_user, user_id), user_id
 
-    for user_id in (4, 5):
+    for user_id in (4, 5, 7):
         assert post["id"] not in _feed_post_ids(client, set_user, user_id), user_id
         set_user(user_id)
         assert client.get(f"/hub/announcements/{post['id']}").status_code == 403

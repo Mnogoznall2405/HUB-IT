@@ -1,3 +1,4 @@
+using System.Security.Principal;
 using Hub.Desktop.Configuration;
 using Xunit;
 
@@ -90,13 +91,43 @@ public sealed class RegistryDesktopPolicyProviderTests
         Assert.Equal(expected, new RegistryDesktopPolicyProvider(registry).Load().AutostartMode);
     }
 
+    [Fact]
+    public void AssistantDocumentExportRequiresCurrentWindowsProfileOwnerAndFailsClosedOnRevocation()
+    {
+        using var identity = WindowsIdentity.GetCurrent();
+        var key = "AssistantDocumentOwner-" + identity.User!.Value;
+        var values = new Dictionary<string, object?>
+        {
+            [key] = "9145",
+        };
+        var registry = new FakeDesktopPolicyRegistry(values);
+        var provider = new RegistryDesktopPolicyProvider(registry);
+
+        Assert.True(provider.AllowsAssistantDocumentExport(9145));
+        Assert.False(provider.AllowsAssistantDocumentExport(9144));
+        Assert.False(provider.AllowsAssistantDocumentExport(0));
+
+        registry.Remove(key);
+        Assert.False(provider.AllowsAssistantDocumentExport(9145));
+
+        registry.SetValue(key, "9144");
+        Assert.False(provider.AllowsAssistantDocumentExport(9145));
+
+        registry.SetValue(key, 9145);
+        Assert.False(provider.AllowsAssistantDocumentExport(9145));
+    }
+
     private sealed class FakeDesktopPolicyRegistry(
         IReadOnlyDictionary<string, object?>? values = null) : IDesktopPolicyRegistry
     {
-        private readonly IReadOnlyDictionary<string, object?> _values =
-            values ?? new Dictionary<string, object?>();
+        private readonly Dictionary<string, object?> _values =
+            values is null ? [] : new Dictionary<string, object?>(values);
 
         public List<string> ReadNames { get; } = [];
+
+        public void Remove(string valueName) => _values.Remove(valueName);
+
+        public void SetValue(string valueName, object? value) => _values[valueName] = value;
 
         public object? Read(string valueName)
         {

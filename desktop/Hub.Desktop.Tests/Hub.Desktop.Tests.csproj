@@ -32,6 +32,8 @@
   </ItemGroup>
 
   <ItemGroup>
+    <ProjectReference Include="..\Hub.AgentIsolation\Hub.AgentIsolation.csproj" />
+    <ProjectReference Include="..\Hub.AgentIsolation.TestHost\Hub.AgentIsolation.TestHost.csproj" ReferenceOutputAssembly="false" />
     <ProjectReference Include="..\Hub.Desktop\Hub.Desktop.csproj" />
     <ProjectReference Include="..\Hub.Desktop.UpdateCore\Hub.Desktop.UpdateCore.csproj" />
     <ProjectReference Include="..\Hub.Desktop.UpdateRunner\Hub.Desktop.UpdateRunner.csproj" />

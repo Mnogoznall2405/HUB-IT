@@ -113,6 +113,8 @@ WEB-itinvent/.tmp_*/
 WEB-itinvent/backend/.tmp_test_chat_uploads/
 WEB-itinvent/frontend/*_output.txt
 WEB-itinvent/frontend/vitest-*.txt
+# Generated OpenCode GUI prototype assets (built by desktop/opencode-gui/build-opencode-gui.ps1)
+WEB-itinvent/frontend/public/opencode-gui/
 C*CHAT_IMAGE_FIX.md
 
 # Documentation build
@@ -229,6 +231,7 @@ quick_test.py
 temp_test_*.py
 !tests/test_*.py
 !tests/**/*_test.py
+!scripts/ci/test_*.py
 !WEB-itinvent/backend/tests/test_*.py
 !WEB-itinvent/backend/tests/**/test_*.py
 !WEB-itinvent/frontend/e2e/stack/tests/test_*.py

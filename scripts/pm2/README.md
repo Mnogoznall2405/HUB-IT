@@ -304,6 +304,19 @@ schema_migration_check stage=schema_migration_check scope=<app|chat> status=<beh
 
 Откат: `python -m alembic -c backend/alembic.ini downgrade <предыдущая версия>` — только после проверки, что `downgrade` миграции безопасен для данных. Миграция `20261002_0125` создаёт `chat_scheduled_messages`, если её нет (версия `0124` могла быть записана без таблицы); её `downgrade` ничего не удаляет. Миграция `20261020_0139` создаёт, если их нет, восемь таблиц app-схемы (`employee_absences`, `ai_bots`, `ai_bot_conversations`, `ai_bot_runs`, `ai_pending_actions`, `ai_kb_documents`, `ai_kb_chunks`, `transfer_act_jobs`) и недостающие индексы; существующие таблицы и данные не трогает, `downgrade` — намеренно no-op. Миграция `20261020_0140` добавляет недостающие в боевой БД индексы (`chat_members`, `chat_messages`, `ai_bots`) и unique на `chat_message_reactions`/`ai_user_memories` (unique — только если нет дубликатов). `APP_SCHEMA_DEV_AUTO_CREATE` по умолчанию `0`: без явной `1` старт не выполняет DDL.
 
+## Inventory software projection (`20261128_0187`)
+
+Миграция создаёт `app.inventory_software_items`, metadata columns в `app.inventory_hosts`, индексы и выполняет batched backfill из существующих `payload_json`. Это не idle-safe DDL: вся миграция выполняется одной Alembic transaction, а backfill может занять заметное время и создать WAL/lock pressure. Перед production применением обязательны rehearsal на восстановленной production-like копии и фиксация duration, locks, WAL/disk growth, наличия `pg_trgm` privilege и `EXPLAIN` планов software search.
+
+Порядок релиза:
+
+1. Восстановить production-like копию, применить туда `upgrade head`, замерить duration/locks/WAL/disk и проверить query plans. Проверить, что роль миграции может выполнить `CREATE EXTENSION IF NOT EXISTS pg_trgm`; если нет, extension должен заранее создать владелец БД.
+2. Оценить объём до миграции на копии/только чтением: число `app.inventory_hosts`, суммарный размер `payload_json`, число хостов с непустым `software_inventory`, свободное место и текущие blocking locks.
+3. Запланировать writer drain. Корректность не ломается при mixed-version writers: новая read-side logic обнаруживает `updated_at > software_indexed_at` и временно использует payload fallback. Но без drain старые writers не заполняют projection, поэтому миграция не даст полного выигрыша до следующего нового ingest каждого хоста. Для полного immediate coverage выключить agent-facing write path в maintenance window (обычно остановка `itinvent-backend` по штатному runbook) или сначала добавить отдельный feature flag ingest drain; одновременно нельзя останавливать production без согласованного окна.
+4. Применить migration явной Alembic командой вне стартующих процессов, затем включить writers новой версии. Не запускать новый runtime до успешного завершения migration: код ожидает projection table/columns.
+5. Post-check: `system.alembic_version` равен head; count rows в `inventory_software_items` соответствует rehearsal expectation; `pg_indexes` содержит composite/trgm indexes; sample host имеет `software_indexed_at >= updated_at`; software search/presence smoke возвращает те же результаты, что payload baseline; в логах нет `schema_migration_check`.
+6. Rollback/repair: не удалять projection таблицу при частичном backfill без анализа. Безопасный repair — повторный ingest затронутых hosts новой версией (write-through восстановит rows) либо повторная rehearsal migration на копии. `downgrade` удаляет projection и индексы, но не восстанавливает потерянное время/locks уже выполненного backfill.
+
 ## Hub notifications index (`20260804_0078`)
 
 `idx_hub_notifications_entity` создаётся через `CREATE INDEX CONCURRENTLY` и обязателен для PostgreSQL Hub (`HubService` fail-fast). Порядок деплоя:

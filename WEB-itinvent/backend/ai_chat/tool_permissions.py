@@ -143,16 +143,20 @@ def _payload_custom_permissions(payload: dict[str, Any]) -> list[str]:
 
 def user_can_use_tool(tool_id: object, user_payload: dict[str, Any] | None) -> bool:
     payload = user_payload if isinstance(user_payload, dict) else {}
-    if _normalize_text(payload.get("role")).lower() == "admin":
-        return True
     normalized = _normalize_text(tool_id)
-    if not normalized or tool_requires_admin(normalized):
+    if not normalized:
+        return False
+    is_admin = _normalize_text(payload.get("role")).lower() == "admin"
+    if tool_requires_admin(normalized) and not is_admin:
         return False
     required = tool_required_permissions(normalized)
     if not required:
         return True
     custom_permissions = _payload_custom_permissions(payload)
     use_custom = bool(payload.get("use_custom_permissions", False))
+    # Admin without custom permissions still receives the full admin role set.
+    # When custom permissions are explicitly enabled, authorization_service
+    # applies the documented replacement+viewer-baseline contract to admins too.
     return all(
         authorization_service.has_permission(
             payload.get("role"),

@@ -50,6 +50,22 @@ def _is_mfu_row(row: dict[str, Any]) -> bool:
     return any(kw in combined for kw in _MFU_KEYWORDS)
 
 
+
+
+def _sanitize_mfu_runtime(runtime: Any) -> dict[str, Any]:
+    """Public runtime projection: SNMP community is operational secret material."""
+    if not isinstance(runtime, dict):
+        return {}
+    sanitized = dict(runtime)
+    snmp = sanitized.get("snmp")
+    if isinstance(snmp, dict):
+        snmp = dict(snmp)
+        snmp.pop("used_community", None)
+        sanitized["snmp"] = snmp
+    sanitized.pop("used_community", None)
+    return sanitized
+
+
 def _persisted_ping_states() -> dict[str, dict[str, Any]]:
     """Ping state of every monitored device, read from the persisted runtime table.
 
@@ -314,7 +330,7 @@ class MfuDeviceStatusTool(AiTool):
                 "ip_address": ip_address or None,
                 "device_key": device_key,
                 "device_info": device_info or None,
-                "runtime": runtime,
+                "runtime": _sanitize_mfu_runtime(runtime),
             },
         )
 

@@ -367,7 +367,7 @@ powershell -ExecutionPolicy Bypass -File scripts\pm2\restart-backend.ps1
 | Android / проверка подключения без USB | `mobile-hub/connection-diagnostics/`, `scripts/mobile/build-connection-diagnostics.ps1`; отдельный APK, системные DNS/TCP/TLS/HTTP без авторизации и без изменений IIS |
 | Android / ERR_NETWORK после замены HTTPS-сертификата IIS | [MOBILE_TLS_COMPATIBILITY.md](MOBILE_TLS_COMPATIBILITY.md), `scripts/iis/check-mobile-tls.py`; проверка реальной цепочки старым и современным trust-профилем |
 | Деплой / PM2 | `scripts/pm2/` |
-| Метрики и performance | `documentation/technical/REQUEST_METRICS.md`, `documentation/technical/CHAT_PERF_OBSERVABILITY.md`, `documentation/technical/HUB_CHAT_LOAD_TEST.md` |
+| Метрики и performance | `documentation/technical/REQUEST_METRICS.md`, `documentation/technical/CHAT_PERF_OBSERVABILITY.md`, `documentation/technical/HUB_CHAT_LOAD_TEST.md`, `documentation/technical/HUB_ASSISTANT_MCP_LOAD_TEST.md` |
 | Безопасность auth | `documentation/technical/AUTH_SECURITY_STACK.md` |
 | Пользовательская инструкция | `documentation/user-guides/` |
 | Windows Desktop shell | `desktop/Hub.Desktop/`, `desktop/Hub.Desktop.Tests/`, `desktop/README.md` |

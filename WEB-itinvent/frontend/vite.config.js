@@ -55,6 +55,7 @@ const NODE_TEST_FILES = [
   'src/lib/hubTaskIntegrations.test.js',
   'src/lib/mobileNavigationPreferences.test.js',
   'src/lib/myFilesFolderZip.test.js',
+  'src/lib/opencodeFrameBridge.test.js',
   'src/lib/ruPlural.test.js',
   'src/lib/scanIncidentInbox.test.js',
   'src/lib/swrCache.test.js',
@@ -169,6 +170,30 @@ const pdfjsStaticAssets = (currentDir) => {
   };
 };
 
+const opencodeGuiStaticCors = () => {
+  const addHeaders = (request, response, next) => {
+    const url = new URL(request.url || '/', 'http://localhost');
+    const pathname = decodeURIComponent(url.pathname);
+    if (pathname === '/opencode-gui' || pathname.startsWith('/opencode-gui/')) {
+      response.setHeader('Access-Control-Allow-Origin', '*');
+      response.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+      if (pathname === '/opencode-gui' || pathname === '/opencode-gui/') {
+        request.url = `/opencode-gui/index.html${url.search}`;
+      }
+    }
+    next();
+  };
+
+  return {
+    name: 'hub-opencode-gui-static-cors',
+    configureServer(server) {
+      server.middlewares.use(addHeaders);
+    },
+    configurePreviewServer(server) {
+      server.middlewares.use(addHeaders);
+    },
+  };
+};
 // https://vitejs.dev/config/
 export default defineConfig(({ mode }) => {
   const currentDir = dirname(fileURLToPath(import.meta.url));
@@ -202,6 +227,7 @@ export default defineConfig(({ mode }) => {
         : [],
     },
     plugins: [
+      opencodeGuiStaticCors(),
       react(),
       tailwindcss(),
       pdfjsStaticAssets(currentDir),

@@ -1,0 +1,25 @@
+diff --git a/packages/session-ui/src/components/markdown-worker.ts b/packages/session-ui/src/components/markdown-worker.ts
+--- a/packages/session-ui/src/components/markdown-worker.ts
++++ b/packages/session-ui/src/components/markdown-worker.ts
+@@ -1,3 +1,4 @@
++import markdownWorkerUrl from "./markdown.worker?worker&url"
+ import type { Projection } from "./markdown-stream"
+ import {
+   INITIAL_MARKDOWN_WORKER_STATE,
+@@ -231,9 +232,13 @@ function rejection(reason: WorkerRejectReason) {
+   return new Error(reason.message)
+ }
+ 
+-const client = createMarkdownWorkerClient(
+-  () => new Worker(new URL("./markdown.worker.ts", import.meta.url), { type: "module" }),
+-)
++const client = createMarkdownWorkerClient(() => {
++  // An opaque iframe cannot start a worker from the asset URL directly. Load the pinned
++  // worker as a CORS module from a self-contained bootstrap instead.
++  const entry = new URL(markdownWorkerUrl, location.href).href
++  const bootstrap = `import ${JSON.stringify(entry)}`
++  return new Worker(`data:text/javascript,${encodeURIComponent(bootstrap)}`, { type: "module" })
++})
+ 
+ export const parseMarkdown = client.parseMarkdown
+ 

@@ -269,6 +269,22 @@ def _collect_device_maintenance(
     }
 
 
+def _mfu_devices_cache_key(
+    db_id: Optional[str],
+    period_days: int,
+    recent_limit: int,
+    limit: int,
+    scope: object,
+) -> tuple[str, int, int, int, str]:
+    if scope is None:
+        scope_tag = "scope:all"
+    elif not scope:
+        scope_tag = "scope:empty"
+    else:
+        scope_tag = "scope:set:" + ",".join(str(number) for number in sorted(scope))
+    return (db_id or "", int(period_days), int(recent_limit), int(limit), scope_tag)
+
+
 @router.get("/devices")
 async def get_mfu_devices(
     period_days: int = Query(365, ge=1, le=3650),
@@ -282,8 +298,7 @@ async def get_mfu_devices(
     """
     # An IT owner sees only the devices of his branches; the scope is part of the cache key.
     scope = await run_in_threadpool(it_object_branch_scope.branch_scope, current_user, db_id)
-    scope_tag = "" if scope is None else ",".join(str(number) for number in sorted(scope))
-    cache_key = f"{db_id or ''}|{int(period_days)}|{int(recent_limit)}|{int(limit)}|{scope_tag}"
+    cache_key = _mfu_devices_cache_key(db_id, period_days, recent_limit, limit, scope)
     cached_payload = _get_cached_mfu_devices_payload(cache_key)
     if cached_payload is not None:
         return cached_payload

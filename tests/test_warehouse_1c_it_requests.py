@@ -556,7 +556,7 @@ def _api_client(*, role="operator", permissions=None):
         full_name="IT Request User",
         role=role,
         permissions=permissions or [],
-        use_custom_permissions=True,
+        use_custom_permissions=False,
         custom_permissions=permissions or [],
         is_active=True,
     )

@@ -635,32 +635,42 @@ def test_rejected_mailbox_is_suspended_until_cooldown_or_credentials_change(monk
 def test_notification_feed_does_not_touch_skipped_mailboxes_and_reports_auth_failures(monkeypatch):
     mail_module = importlib.import_module("backend.services.mail_service")
     listed: list[str] = []
-    unread_args: list[set] = []
+    unread_calls: list[str] = []
 
-    def _list_messages(*, mailbox_id, **_kwargs):
-        listed.append(mailbox_id)
-        if mailbox_id == "bad":
-            raise mail_module.MailServiceError("Invalid credentials", code="MAIL_AUTH_INVALID")
-        return {"items": [{"id": "m1", "received_at": "2026-10-13T10:00:00Z"}]}
+    class _FakeMailService(mail_module.MailService):
+        def __init__(self):
+            pass
 
-    fake = SimpleNamespace(
-        _cache_get=lambda **_k: None,
-        _cache_set=lambda **_k: pytest.fail("incomplete payload must not be cached"),
-        _list_user_mailboxes_rows=lambda **_k: [{"id": "ok"}, {"id": "bad"}, {"id": "skipped"}],
-        list_messages=_list_messages,
-        _serialize_mailbox_entry=lambda **_k: {"label": "L", "mailbox_email": "e@x"},
-        classify_mail_error_code=mail_module.MailService.classify_mail_error_code,
-        _aggregate_unread_count=lambda *, user_id, skip_mailbox_ids: unread_args.append(
-            set(skip_mailbox_ids)
-        )
-        or 4,
-        get_unread_count=lambda **_k: pytest.fail("aggregate must honour skipped mailboxes"),
-    )
+        def _cache_get(self, **_kwargs):
+            return None
+
+        def _cache_set(self, **_kwargs):
+            pytest.fail("incomplete payload must not be cached")
+
+        def _cached_unread_count(self, **_kwargs):
+            return None
+
+        def _list_user_mailboxes_rows(self, **_kwargs):
+            return [{"id": "ok"}, {"id": "bad"}, {"id": "skipped"}]
+
+        def list_messages(self, *, mailbox_id, **_kwargs):
+            listed.append(mailbox_id)
+            if mailbox_id == "bad":
+                raise mail_module.MailServiceError("Invalid credentials", code="MAIL_AUTH_INVALID")
+            return {"items": [{"id": "m1", "received_at": "2026-10-13T10:00:00Z"}]}
+
+        def _get_mailbox_unread_count(self, *, user_id: int, mailbox_id: str) -> int:
+            unread_calls.append(mailbox_id)
+            return 4
+
+        def _serialize_mailbox_entry(self, **_kwargs):
+            return {"label": "L", "mailbox_email": "e@x"}
+
     monkeypatch.setattr(mail_module.user_service, "get_by_id", lambda _uid: {})
     failed: list[str] = []
 
     payload = mail_module.MailService.list_notification_feed(
-        fake,
+        _FakeMailService(),
         user_id=5,
         limit=5,
         unread_only=False,
@@ -668,8 +678,273 @@ def test_notification_feed_does_not_touch_skipped_mailboxes_and_reports_auth_fai
         auth_failed_mailbox_ids=failed,
     )
 
-    assert listed == ["ok", "bad"]
+    assert set(listed) == {"ok", "bad"}
+    assert "skipped" not in listed
     assert failed == ["bad"]
-    assert unread_args == [{"skipped", "bad"}]
+    # The explicit skip and the mailbox whose listing failed are both excluded
+    # before unread counting; only the readable mailbox is queried.
+    assert unread_calls == ["ok"]
     assert payload["total_unread"] == 4
     assert [item["mailbox_id"] for item in payload["items"]] == ["ok"]
+    assert payload["partial"] is True
+    assert set(payload["incomplete_mailboxes"]) == {"skipped", "bad"}
+
+
+class _FanoutProbeMailService:
+    """Small MailService double for fan-out races/deadlines.
+
+    These are concurrency properties of the concrete service orchestration; an
+    HTTP boundary test cannot deterministically observe them without a live
+    multi-mailbox Exchange fixture.
+    """
+
+    def __init__(self, *, rows, list_delay=0.0, unread_delay=0.0, slow_listing=None, slow_unread=None):
+        import threading
+
+        self._rows = list(rows)
+        self._list_delay = float(list_delay)
+        self._unread_delay = float(unread_delay)
+        self._slow_listing = dict(slow_listing or {})
+        self._slow_unread = dict(slow_unread or {})
+        self.active = 0
+        self.max_active = 0
+        self.listed: list[str] = []
+        self.unread_calls: list[str] = []
+        self.session_ids: list[str | None] = []
+        self.cache_writes: list[str] = []
+        self._lock = threading.Lock()
+
+    def _set_request_metric(self, *_args, **_kwargs):
+        return None
+
+    def _cache_get(self, **_kwargs):
+        return None
+
+    def _cache_set(self, *, bucket, value, **_kwargs):
+        self.cache_writes.append(bucket)
+        return value
+
+    def _cached_unread_count(self, **_kwargs):
+        return None
+
+    def _list_user_mailboxes_rows(self, **_kwargs):
+        return list(self._rows)
+
+    def _serialize_mailbox_entry(self, *, mailbox_row, **_kwargs):
+        return {"label": mailbox_row["id"], "mailbox_email": f"{mailbox_row['id']}@example.test"}
+
+    def _enter_io(self):
+        with self._lock:
+            self.active += 1
+            self.max_active = max(self.max_active, self.active)
+
+    def _leave_io(self):
+        with self._lock:
+            self.active -= 1
+
+    def list_messages(self, *, mailbox_id, **_kwargs):
+        import time
+
+        from backend.services.request_auth_context_service import get_request_session_id
+
+        self._enter_io()
+        try:
+            with self._lock:
+                self.listed.append(mailbox_id)
+                self.session_ids.append(get_request_session_id())
+            time.sleep(self._slow_listing.get(mailbox_id, self._list_delay))
+            return {
+                "items": [
+                    {
+                        "id": f"msg-{mailbox_id}",
+                        "received_at": "2026-10-13T10:00:00Z",
+                        "subject": mailbox_id,
+                    }
+                ]
+            }
+        finally:
+            self._leave_io()
+
+    def _get_mailbox_unread_count(self, *, user_id: int, mailbox_id: str) -> int:
+        import time
+
+        self._enter_io()
+        try:
+            with self._lock:
+                self.unread_calls.append(mailbox_id)
+            time.sleep(self._slow_unread.get(mailbox_id, self._unread_delay))
+            return 1
+        finally:
+            self._leave_io()
+
+
+def _probe_mail_service(mail_module, probe, *, wall_timeout=1.0, mailbox_timeout=0.5):
+    class _ProbeService(mail_module.MailService):
+        def __init__(self):
+            pass
+
+        @property
+        def mailbox_fanout_workers(self):
+            return 3
+
+        @property
+        def mailbox_fanout_wall_timeout_sec(self):
+            return wall_timeout
+
+        @property
+        def mailbox_fanout_mailbox_timeout_sec(self):
+            return mailbox_timeout
+
+        def _set_request_metric(self, *args, **kwargs):
+            return probe._set_request_metric(*args, **kwargs)
+
+        def _cache_get(self, **kwargs):
+            return probe._cache_get(**kwargs)
+
+        def _cache_set(self, **kwargs):
+            return probe._cache_set(**kwargs)
+
+        def _cached_unread_count(self, **kwargs):
+            return probe._cached_unread_count(**kwargs)
+
+        def _list_user_mailboxes_rows(self, **kwargs):
+            return probe._list_user_mailboxes_rows(**kwargs)
+
+        def _serialize_mailbox_entry(self, **kwargs):
+            return probe._serialize_mailbox_entry(**kwargs)
+
+        def list_messages(self, **kwargs):
+            return probe.list_messages(**kwargs)
+
+        def _get_mailbox_unread_count(self, **kwargs):
+            return probe._get_mailbox_unread_count(**kwargs)
+
+    return _ProbeService()
+
+
+def test_notification_feed_fans_out_mailboxes_bounded_and_copies_auth_context(monkeypatch):
+    mail_module = importlib.import_module("backend.services.mail_service")
+    from backend.services.request_auth_context_service import pop_request_session_id, push_request_session_id
+
+    rows = [{"id": f"mbox-{index}"} for index in range(4)]
+    probe = _FanoutProbeMailService(rows=rows, list_delay=0.04, unread_delay=0.02)
+    service = _probe_mail_service(mail_module, probe)
+    monkeypatch.setattr(mail_module.user_service, "get_by_id", lambda _uid: {})
+    session_marker = push_request_session_id("sess-fanout")
+    try:
+        payload = mail_module.MailService.list_notification_feed(
+            service,
+            user_id=7,
+            limit=10,
+            unread_only=True,
+        )
+    finally:
+        pop_request_session_id(session_marker)
+
+    assert len(payload["items"]) == 4
+    assert payload["total_unread"] == 4
+    assert set(payload) == {"items", "total_unread", "limit"}
+    assert probe.max_active > 1, "mailboxes did not overlap"
+    assert probe.max_active <= 3, "mailbox fan-out exceeded its bound"
+    assert probe.session_ids == ["sess-fanout"] * 4
+
+
+def test_notification_feed_per_mailbox_deadline_returns_truthful_partial(monkeypatch):
+    import time
+
+    mail_module = importlib.import_module("backend.services.mail_service")
+
+    rows = [{"id": "fast"}, {"id": "slow"}]
+    probe = _FanoutProbeMailService(
+        rows=rows,
+        list_delay=0.005,
+        unread_delay=0.001,
+        slow_listing={"slow": 0.25},
+    )
+    service = _probe_mail_service(mail_module, probe, wall_timeout=0.30, mailbox_timeout=0.06)
+    monkeypatch.setattr(mail_module.user_service, "get_by_id", lambda _uid: {})
+
+    started = time.perf_counter()
+    payload = mail_module.MailService.list_notification_feed(
+        service,
+        user_id=7,
+        limit=10,
+        unread_only=True,
+    )
+    duration = time.perf_counter() - started
+
+    assert duration < 0.20
+    assert [item["mailbox_id"] for item in payload["items"]] == ["fast"]
+    assert payload["total_unread"] == 1
+    assert payload["partial"] is True
+    assert payload["deadline_exceeded"] is True
+    assert payload["incomplete_mailboxes"] == ["slow"]
+    assert probe.unread_calls == ["fast"]
+    assert "notification_feed" not in probe.cache_writes
+
+
+def test_notification_feed_wall_deadline_does_not_start_queued_mailboxes(monkeypatch):
+    import time
+
+    mail_module = importlib.import_module("backend.services.mail_service")
+    rows = [{"id": f"queued-{index}"} for index in range(4)]
+    probe = _FanoutProbeMailService(
+        rows=rows,
+        list_delay=0.001,
+        unread_delay=0.001,
+        slow_listing={"queued-0": 0.25, "queued-1": 0.25, "queued-2": 0.25},
+    )
+    service = _probe_mail_service(mail_module, probe, wall_timeout=0.12, mailbox_timeout=0.08)
+    monkeypatch.setattr(mail_module.user_service, "get_by_id", lambda _uid: {})
+
+    started = time.perf_counter()
+    payload = mail_module.MailService.list_notification_feed(
+        service,
+        user_id=7,
+        limit=10,
+        unread_only=True,
+    )
+    duration = time.perf_counter() - started
+
+    assert duration < 0.24
+    assert payload["items"] == []
+    assert payload["partial"] is True
+    assert payload["deadline_exceeded"] is True
+    assert payload["incomplete_mailboxes"] == [f"queued-{index}" for index in range(4)]
+    # The first three occupy the bounded worker slots; the fourth must not be
+    # started after the wall deadline just because a worker later unblocks.
+    assert set(probe.listed) == {"queued-0", "queued-1", "queued-2"}
+    assert probe.unread_calls == []
+
+
+def test_notification_feed_unread_deadline_is_partial_and_not_cached(monkeypatch):
+    import time
+
+    mail_module = importlib.import_module("backend.services.mail_service")
+
+    rows = [{"id": "count-fast"}, {"id": "count-slow"}]
+    probe = _FanoutProbeMailService(
+        rows=rows,
+        list_delay=0.002,
+        unread_delay=0.001,
+        slow_unread={"count-slow": 0.20},
+    )
+    service = _probe_mail_service(mail_module, probe, wall_timeout=0.30, mailbox_timeout=0.05)
+    monkeypatch.setattr(mail_module.user_service, "get_by_id", lambda _uid: {})
+
+    started = time.perf_counter()
+    payload = mail_module.MailService.list_notification_feed(
+        service,
+        user_id=7,
+        limit=10,
+        unread_only=True,
+    )
+    duration = time.perf_counter() - started
+
+    assert duration < 0.18
+    assert len(payload["items"]) == 2
+    assert payload["total_unread"] == 1
+    assert payload["partial"] is True
+    assert payload["deadline_exceeded"] is True
+    assert payload["incomplete_mailboxes"] == ["count-slow"]
+    assert "notification_feed" not in probe.cache_writes

@@ -48,6 +48,7 @@ export { ChatNotificationsSettingsCard } from './settings/notifications/ChatNoti
 export { BrowserNotificationsSettingsCard } from './settings/notifications/BrowserNotificationsSettingsCard';
 
 export { AdminLoginAllowlistSettingsCard } from './admin/AdminLoginAllowlistSettingsCard';
+export { AssistantWebSettingsCard } from './admin/AssistantWebSettingsCard';
 export { TransferActReminderSettingsCard } from './admin/TransferActReminderSettingsCard';
 export { PasswordVaultGroupsSettingsCard } from './admin/PasswordVaultGroupsSettingsCard';
 export { AiBotsAdminSection } from './admin/AiBotsAdminSection';

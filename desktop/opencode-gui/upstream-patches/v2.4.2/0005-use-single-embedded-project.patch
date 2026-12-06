@@ -1,0 +1,17 @@
+--- a/packages/app/src/runtime/server/runtime.tsx
++++ b/packages/app/src/runtime/server/runtime.tsx
+@@ -302,8 +302,12 @@
+   const used = createMemo(() => {
+     const ids = new Set(projects.used())
+     const paths = new Set(list().flatMap((project) => (ids.has(project.id) ? [pathKey(project.worktree)] : [])))
+-
+-    return unique().filter((project) => paths.has(pathKey(project.worktree)))
++    const selected = unique().filter((project) => paths.has(pathKey(project.worktree)))
++
++    if (selected.length > 0) return selected
++    // The embedded HUB runtime exposes one controlled isolated workspace rather than letting the user
++    // browse arbitrary project directories. Treat exactly one server project as the implicit workspace.
++    return unique().length === 1 ? unique() : []
+   })
+ 
+   const forDirectory = (directory: string): Project | undefined => {

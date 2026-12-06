@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import sys
 import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -42,7 +43,7 @@ class _FakeConn:
 def _manager(monkeypatch, connections):
     pool = sql_connection._PyodbcConnectionPool("cs", pool_size=2, idle_ping_sec=0.0)
     queue_of = list(connections)
-    monkeypatch.setattr(pool, "_create_connection", lambda: queue_of.pop(0))
+    monkeypatch.setattr(pool, "_create_connection", lambda **kwargs: queue_of.pop(0))
     manager = sql_connection.DatabaseConnectionManager.__new__(sql_connection.DatabaseConnectionManager)
     manager._pool = pool
     return manager, pool
@@ -112,3 +113,64 @@ def test_failed_engine_build_leaves_no_cache_entry(monkeypatch):
         appdb.get_app_engine(url)
 
     assert appdb._engines == {}
+
+def test_broken_head_idle_connection_does_not_hide_healthy_idle_connection(monkeypatch):
+    pool = sql_connection._PyodbcConnectionPool("cs", pool_size=2, idle_ping_sec=0.0)
+    broken, healthy = _FakeConn(), _FakeConn()
+    pool._created = 2
+    pool._pool.put_nowait((broken, time.monotonic() - 1.0))
+    pool._pool.put_nowait((healthy, time.monotonic() - 1.0))
+
+    def fake_ping(conn, *, ping_timeout=None):
+        if conn is broken:
+            raise RuntimeError("stale connection")
+
+    monkeypatch.setattr(pool, "_ping", fake_ping)
+
+    assert pool.acquire() is healthy
+    assert broken.closed is True
+    assert pool._created == 1
+
+
+def test_blocking_acquire_validates_released_idle_connection(monkeypatch):
+    pool = sql_connection._PyodbcConnectionPool("cs", pool_size=1, idle_ping_sec=0.0)
+    pool._idle_ping_sec = -1.0  # force validation of the release-path connection deterministically
+    conn = _FakeConn()
+    pool._created = 1
+    pings = []
+
+    def fake_ping(value, *, ping_timeout=None):
+        pings.append((value, ping_timeout))
+
+    monkeypatch.setattr(pool, "_ping", fake_ping)
+
+    def release_later():
+        time.sleep(0.05)
+        pool.release(conn)
+
+    thread = threading.Thread(target=release_later, daemon=True)
+    thread.start()
+
+    assert pool.acquire(ping_timeout=7) is conn
+    thread.join(timeout=1)
+    assert pings == [(conn, 7)]
+
+def test_idle_ping_is_bounded_even_without_ai_timeout(monkeypatch):
+    """Pool validation must not issue an unbounded SELECT 1 outside the AI path."""
+    pool = sql_connection._PyodbcConnectionPool("cs", pool_size=1, idle_ping_sec=0.0)
+
+    class TimeoutProbeConn(_FakeConn):
+        def __init__(self):
+            super().__init__()
+            self.timeout = 0
+            self.execute_timeouts = []
+
+        def execute(self, *args):
+            self.execute_timeouts.append(self.timeout)
+            return self
+
+    conn = TimeoutProbeConn()
+    pool._ping(conn, ping_timeout=None)
+
+    assert conn.execute_timeouts == [5]
+    assert conn.timeout == 0  # caller-visible driver timeout is restored
