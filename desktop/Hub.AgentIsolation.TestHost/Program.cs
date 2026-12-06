@@ -293,7 +293,12 @@ try
         case "brokered-ocr-invoke":
         {
             RequireArgs(5);
-            var outcome = InvokeBrokeredOcr(args[1], args[2], int.Parse(args[4]), args.Length > 5 ? args[5] : null);
+            var outcome = InvokeBrokeredOcr(
+                args[1],
+                args[2],
+                int.Parse(args[4]),
+                args.Length > 5 ? args[5] : null,
+                args.Length > 6 ? args[6] : null);
             File.WriteAllText(args[3], outcome);
             return 0;
         }
@@ -350,17 +355,21 @@ static extern uint GetFileType(IntPtr hFile);
 [DllImport("kernel32.dll", SetLastError = true)]
 static extern bool GetFileInformationByHandle(IntPtr hFile, out ByHandleFileInformation lpFileInformation);
 
-string InvokeBrokeredOcr(string pipeName, string inputPath, int timeoutMs, string? expectedHash = null)
+string InvokeBrokeredOcr(string pipeName, string inputPath, int timeoutMs, string? expectedHash = null, string? pagesSpec = null)
 {
     try
     {
         var input = File.ReadAllBytes(inputPath);
-        var hash = expectedHash ?? Convert.ToHexString(SHA256.HashData(input)).ToLowerInvariant();
+        var hash = string.IsNullOrEmpty(expectedHash) ? Convert.ToHexString(SHA256.HashData(input)).ToLowerInvariant() : expectedHash;
+        var pages = (pagesSpec ?? "1")
+            .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Select(int.Parse)
+            .ToArray();
         var result = BrokeredOcrPipeClient.InvokeAsync(
             pipeName,
             input,
             hash,
-            [1],
+            pages,
             "fast",
             timeoutMs,
             CancellationToken.None).GetAwaiter().GetResult();

@@ -35,6 +35,7 @@ internal sealed class OpenCodeBrokeredOcrExecutor : IDisposable
     private readonly string _manifestPath;
     private readonly string _workerSha256;
     private readonly AppContainerSession _payloadScratchSession;
+    private readonly Action<int, DateTimeOffset>? _workerSlotAcquired;
     private int _disposed;
 
     private OpenCodeBrokeredOcrExecutor(
@@ -46,7 +47,8 @@ internal sealed class OpenCodeBrokeredOcrExecutor : IDisposable
         string wordlistsDir,
         string manifestPath,
         string workerSha256,
-        AppContainerSession payloadScratchSession)
+        AppContainerSession payloadScratchSession,
+        Action<int, DateTimeOffset>? workerSlotAcquired)
     {
         _workerPath = workerPath;
         _modelsDir = modelsDir;
@@ -57,9 +59,13 @@ internal sealed class OpenCodeBrokeredOcrExecutor : IDisposable
         _manifestPath = manifestPath;
         _workerSha256 = workerSha256;
         _payloadScratchSession = payloadScratchSession;
+        _workerSlotAcquired = workerSlotAcquired;
     }
 
-    public static OpenCodeBrokeredOcrExecutor? TryCreate(string ocrRoot, string? workerSha256)
+    public static OpenCodeBrokeredOcrExecutor? TryCreate(
+        string ocrRoot,
+        string? workerSha256,
+        Action<int, DateTimeOffset>? workerSlotAcquired = null)
     {
         if (string.IsNullOrWhiteSpace(workerSha256) || workerSha256.Length != 64)
             return null;
@@ -109,7 +115,8 @@ internal sealed class OpenCodeBrokeredOcrExecutor : IDisposable
                 Directory.Exists(copiedWordlists) ? copiedWordlists : "",
                 manifest,
                 workerSha256,
-                scratchSession);
+                scratchSession,
+                workerSlotAcquired);
         }
         catch
         {
@@ -153,6 +160,7 @@ internal sealed class OpenCodeBrokeredOcrExecutor : IDisposable
         try
         {
             workerSlotLease = WorkerSlotLease.Acquire(MaxConcurrentWorkersPerSession, lifecycle.Token);
+            _workerSlotAcquired?.Invoke(workerSlotLease.SlotIndex, workerSlotLease.AcquiredUtc);
             lifecycle.Token.ThrowIfCancellationRequested();
             container = AppContainerSession.Create();
             invocationDir = Path.Combine(container.WorkspacePath, "ocr-inv");
@@ -506,6 +514,8 @@ internal sealed class OpenCodeBrokeredOcrExecutor : IDisposable
         }
 
         private int SlotCount { get; }
+        public int SlotIndex { get; private set; } = -1;
+        public DateTimeOffset AcquiredUtc { get; private set; }
 
         public static WorkerSlotLease Acquire(int slotCount, CancellationToken cancellationToken)
         {
@@ -534,6 +544,7 @@ internal sealed class OpenCodeBrokeredOcrExecutor : IDisposable
         {
             var slots = new Mutex[SlotCount];
             Mutex? owned = null;
+            var ownedIndex = -1;
             try
             {
                 for (var i = 0; i < slots.Length; i++)
@@ -545,11 +556,15 @@ internal sealed class OpenCodeBrokeredOcrExecutor : IDisposable
                         try
                         {
                             if (slots[i].WaitOne(0))
+                            {
                                 owned = slots[i];
+                                ownedIndex = i;
+                            }
                         }
                         catch (AbandonedMutexException)
                         {
                             owned = slots[i];
+                            ownedIndex = i;
                         }
                     }
                     if (owned is null)
@@ -557,6 +572,8 @@ internal sealed class OpenCodeBrokeredOcrExecutor : IDisposable
                 }
                 if (owned is not null)
                 {
+                    SlotIndex = ownedIndex;
+                    AcquiredUtc = DateTimeOffset.UtcNow;
                     _acquiredSignal.Set();
                     _releaseSignal.Wait();
                     try { owned.ReleaseMutex(); } catch (ApplicationException) { }

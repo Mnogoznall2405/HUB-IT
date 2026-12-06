@@ -11,7 +11,7 @@
     <DebugType>none</DebugType>
     <DefaultCompressionLevel>high</DefaultCompressionLevel>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
-    <!-- ICE60 evidence (verified against the built MSI File table, 2026-12-05): exactly 21 files trigger it and all 21 are third-party GUI font assets (KaTeX_*.ttf, Inter.ttf) whose font version resources carry no language entry. Fonts are not registered in the MSI Font table by design (they are web assets, not installed system fonts), they bear no Authenticode signature to preserve, they are replaced wholesale per upgrade so per-file language merging is meaningless, and no HUB-owned binary is affected (HUB.Desktop.dll is properly language-tagged). All other ICE validation remains enabled. -->
+    <!-- ICE60 suppression is owner-signed-off (2026-12-06) only for the 21 confirmed third-party GUI font assets (KaTeX_*.ttf, Inter.ttf) whose font version resources carry no language entry. scripts/desktop/build-installer.ps1 enforces this allowlist against any new ICE60 violations; all other ICE validation remains enabled. -->
     <SuppressIces>ICE60</SuppressIces>
   </PropertyGroup>
 

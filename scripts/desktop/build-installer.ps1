@@ -79,6 +79,57 @@ function Test-MicrosoftSignature([string]$Path) {
         -and $signature.SignerCertificate.Subject -match '(^|, )CN=Microsoft Corporation(,|$)'
 }
 
+function Assert-Ice60FontAllowlist([string]$MsiPath) {
+    $installer = $null
+    $db = $null
+    $view = $null
+    try {
+        $installer = New-Object -ComObject WindowsInstaller.Installer
+        $db = $installer.OpenDatabase($MsiPath, 0)
+        $view = $db.OpenView('SELECT FileName, Version FROM File WHERE Version IS NOT NULL AND Language IS NULL')
+        $view.Execute()
+        $unexpected = @()
+        $total = 0
+        while ($true) {
+            $record = $null
+            try {
+                $record = $view.Fetch()
+                if ($null -eq $record) { break }
+                $total++
+                $fileName = [string]$record.StringData(1)
+                $longName = $fileName
+                if ($fileName.Contains('|')) {
+                    $longName = $fileName.Substring($fileName.LastIndexOf('|') + 1)
+                }
+                if (-not ($longName -eq 'Inter.ttf' -or $longName -match '^KaTeX_[A-Za-z0-9_-]+\.ttf$')) {
+                    $unexpected += $longName
+                }
+            } finally {
+                if ($null -ne $record) {
+                    [void][System.Runtime.InteropServices.Marshal]::FinalReleaseComObject($record)
+                }
+            }
+        }
+        if ($unexpected.Count -gt 0 -or $total -gt 21) {
+            $unexpectedList = if ($unexpected.Count -gt 0) { $unexpected -join ', ' } else { 'none' }
+            throw "ICE60 font allowlist violation: $total versioned files without language; expected at most 21 approved GUI font assets. Unexpected files: $unexpectedList"
+        }
+        Write-Host "ICE60 font allowlist verified: $total third-party GUI font assets, 0 unexpected files."
+    } finally {
+        if ($null -ne $view) {
+            [void][System.Runtime.InteropServices.Marshal]::FinalReleaseComObject($view)
+        }
+        if ($null -ne $db) {
+            [void][System.Runtime.InteropServices.Marshal]::FinalReleaseComObject($db)
+        }
+        if ($null -ne $installer) {
+            [void][System.Runtime.InteropServices.Marshal]::FinalReleaseComObject($installer)
+        }
+        [GC]::Collect()
+        [GC]::WaitForPendingFinalizers()
+    }
+}
+
 function Get-MicrosoftPrerequisite(
     [string]$Uri,
     [string]$Destination
@@ -205,6 +256,9 @@ if ($msiFiles.Count -ne 1) {
     throw "Expected exactly one MSI output, found $($msiFiles.Count)"
 }
 $msi = $msiFiles[0]
+if (-not $SuppressMsiValidation) {
+    Assert-Ice60FontAllowlist $msi.FullName
+}
 
 $bundle = $null
 $prerequisiteInventory = @()
