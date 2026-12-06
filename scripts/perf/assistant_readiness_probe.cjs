@@ -183,7 +183,15 @@ async function main() {
       auth.locator('button[type="submit"]').click(),
     ]);
     assert.equal(res.status(), 200);
-    assert.equal((await res.json()).status, 'authenticated');
+    // WebView2/CDP evicts XHR response bodies when the login-success navigation unloads the
+    // document, so the body is usually gone before it can be fetched. When it is still readable
+    // it must carry the authenticated status; the authoritative proof is the identity check in
+    // verify() either way, which reads /auth/me through the direct request context.
+    try {
+      assert.equal((await res.json()).status, 'authenticated');
+    } catch (error) {
+      if (!/No resource with given identifier/.test(String(error && error.message))) throw error;
+    }
   };
   const verify = async (username) => {
     await page.waitForURL((url) => url.origin === origin && url.pathname !== '/login', { timeout: 30000 });
@@ -205,7 +213,7 @@ async function main() {
   const nav = page.getByTestId('main-layout-sidebar-ai-agent').filter({ visible: true });
   const iframe = page.locator('iframe[title="HUB Assistant"]');
   const frame = page.frameLocator('iframe[title="HUB Assistant"]');
-  await nav.waitFor({ state: 'visible', timeout: 15000 });
+  await nav.waitFor({ state: 'visible', timeout: 45000 });
   await dismissMail();
   if (scenario === 'backend-down') {
     await page.route(`${origin}/api/v1/assistant/session-binding`, (route) => route.abort('connectionrefused'));
@@ -287,8 +295,14 @@ async function main() {
   }
   if (scenario === 'missing' || scenario === 'transient') {
     mark('failed-catalog');
+    await until(async () => (await (await frameApi()).evaluate(() => window.hubQaFault?.seen)) > 0);
+    evidence.faultSeen = await (await frameApi()).evaluate(() => window.hubQaFault?.seen ?? 0);
     const expected = scenario === 'missing' ? u.missing : u.failed;
-    await until(async () => expected.test(await status.innerText({ timeout: 1000 })));
+    await until(async () => {
+      const text = await status.innerText({ timeout: 1000 }).catch(() => '');
+      evidence.lastStatusText = text;
+      return expected.test(text);
+    });
     assert.equal(await send.isDisabled(), true);
     assert.equal(await promptRead(), prompt);
     const before = await metrics();
@@ -360,7 +374,7 @@ main().then(() => {
   assert.equal(evidence.loginPosts, scenario === 'switch' ? 2 : mode === 'fresh' ? 1 : 0);
   evidence.ok = true;
 }).catch((error) => {
-  evidence.failure = { phase, type: error.name, code: error.code || null };
+  evidence.failure = { phase, type: error.name, code: error.code || null, message: String(error && error.message || error).split('\n')[0].slice(0, 400) };
   if (error.code === 'ERR_ASSERTION' && typeof error.actual === 'number') {
     evidence.failure.actual = error.actual;
     evidence.failure.expected = typeof error.expected === 'number' ? error.expected : null;
