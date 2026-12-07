@@ -373,6 +373,11 @@ do not assume. heap-vs-native time series at milestones: see memstats artifacts 
 - Era preopt worktree: C:\Project\HUB-IT-preopt @7840f3eb8 (PerfBench built, frontend dist built)
 
 ## Harness hard-won facts
+- artifact-root for memsoak = <kitroot>/kit WITHOUT trailing /runtime: the provider appends
+  runtime/ itself (OpenCodeRuntimeArtifactProvider.ResolveAndValidate). Passing .../kit/runtime
+  validates .../runtime/runtime -> validate_error in ~1 ms -> UI runtime-not-ready, zero bun spawn.
+  Kit manifest walk-up finds <root>/desktop/opencode-shim/artifact-manifest.json from <root>/kit.
+
 - Fixture credentials are the public test values documented in local_backend.py header
   (e2e_admin/e2e_user + their fixture passwords) — the probe reads them from
   HUB_QA_SYNTHETIC_ADMIN_PASSWORD/HUB_QA_SYNTHETIC_OPERATOR_PASSWORD env; values must match the
