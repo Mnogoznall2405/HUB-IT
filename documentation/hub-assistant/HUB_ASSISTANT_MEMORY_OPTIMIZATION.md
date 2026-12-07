@@ -175,6 +175,29 @@ Correction to candidate ordering above — measured BEFORE building variants, pe
 
 Next measurement step (unblocked, does not depend on pending reviews): V2-variant build with built-in plugin allowlist patch restricted to the HUB-required set, measuring private bytes at spawn/ready/idle + bundle bytes vs unmodified v2.4.5 chain, n>=5 paired boots, using the existing handshake harness (C:/Temp/handshake_245.py) for controlled boot termination.
 
+### Verification addendum 2026-12-08 (2): variant-ladder EMPIRICAL results — shim code pruning rejected as standing-memory lever
+
+Paired boot measurements completed (n=5 alternating, same runtime dir, pinned bun 1.4.4, full HUB security-config init handshake, private bytes at spawn/ready/idle+10/idle+30). Harness: C:/Temp/variant_bench.py — reusable. Experiment log: C:/Temp/variant_experiments_log.md.
+
+**Experiment A — tool-plugin physical removal** (PatchTool, EditTool, WriteTool, ShellTool, CdTool, MachineTools, AutomationTools, ImageGenerateTool, VideoGenerateTool, CodeModeAgentsPlugin removed from plugin/internal.ts with imports — physical exclusion, compiled clean first try):
+
+- bundle 8.94 -> 8.89 MB (-59 KB)
+- idle+30 median: stock 210.3 vs experiment 210.5 MiB — **delta -0.2 MiB = noise. REJECTED.**
+- spawn transient -8.9 MiB consistent in 4/5 iters (parse-time only, helps startup peak marginally)
+- interpretation: plugin activation allocates transient garbage, GC-evicted within 30 s; dead plugins hold no standing memory
+
+**Experiment B — + provider builtins pruning** (provider.ts builtins Map 98 static-import entries -> only the 2 openai-compatible ones the hub provider actually resolves; mechanism discovery: this static-import map, not the provider plugin files, is what drags all provider adapters into the bundle):
+
+- additional bundle -102 KB (total -161 KB, -1.8%)
+- idle+30: **delta +1.0 MiB = noise. REJECTED.**
+
+**Runtime floor measurement**: empty bun.exe (setTimeout only) = **76.6 MiB private** (RSS only 17 — most is JSC-arena reservation, committed but untouched). shim idle ~210 = bun floor 77 + opencode core machinery ~133. The floor is structural (115 MB statically-linked binary, JSC heap arenas, thread pools).
+
+**--smol probe**: empty bun -2.5 MiB (marginal), but shim booted with --smol idles at 222-229 vs 209-211 normal — **+12-18 MiB WORSE, REJECTED** (heap compression causes GC churn/fragmentation, not savings).
+
+**Program-direction consequence (decision-critical)**: the owner's 350-550 MiB target CANNOT be reached by pruning OpenCode code — the shim's standing memory is core agent machinery (effect runtime, schemas, services, database) plus the irreducible bun floor. The shim can perhaps reach ~200-250 in production workload via workload-memory work, but the 350-550 total-tree target must come from: (1) lifecycle levers — Stage 3 MCP idle shutdown (-30 standing, proven direction), dormant/standby renderer modes; (2) workload memory — MCP catalog copies (~1.5-2.5 MB x multiple), document/OCR copy chains (P0 items, peak reduction); (3) renderers 152-168 MiB and WebView2 tuning; (4) Stage 5 heap-snapshot attribution of the remaining 133 MiB app portion before any further shim-side attempts. Variant ladder V3/V4 should NOT be built without new evidence that control-plane services hold standing memory — current evidence says they do not.
+
+
 
 ## FINDINGS: MCP catalog memory/tokens (agent 94c8476d, verified)
 
