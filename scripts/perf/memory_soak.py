@@ -103,6 +103,32 @@ def eventually(predicate, timeout, label):
     raise RuntimeError(f"timed out waiting for {label}")
 
 
+
+_WMI = None
+
+
+def private_working_sets(pids):
+    """Map pid -> private working set bytes via WMI perf counters (locale-independent).
+
+    One batch query for all processes; the caller passes the tree pids and we filter.
+    Empty dict off-Windows or on any failure — sampling is best-effort enrichment.
+    """
+    global _WMI
+    try:
+        if _WMI is None:
+            import win32com.client
+            _WMI = win32com.client.GetObject("winmgmts:")
+        wanted = set(pids)
+        out = {}
+        rows = _WMI.ExecQuery("SELECT IDProcess, WorkingSetPrivate FROM Win32_PerfFormattedData_PerfProc_Process")
+        for row in rows:
+            pid = int(row.IDProcess)
+            if pid in wanted:
+                out[pid] = int(row.WorkingSetPrivate or 0)
+        return out
+    except Exception:
+        return {}
+
 def sample_owned_tree(desktop, path, quit_sampling, interval, marks):
     """Sample the desktop process tree. Identical role decomposition to the readiness harness."""
     root = psutil.Process(desktop.pid)
@@ -117,6 +143,7 @@ def sample_owned_tree(desktop, path, quit_sampling, interval, marks):
                     except (psutil.NoSuchProcess, psutil.AccessDenied):
                         pass
             sample = []
+            pws = private_working_sets([proc.pid for proc in seen.values()])
             for identity, proc in tuple(seen.items()):
                 try:
                     if not proc.is_running():
@@ -133,7 +160,7 @@ def sample_owned_tree(desktop, path, quit_sampling, interval, marks):
                             name = "other"
                         memory, cpu, io = proc.memory_info(), proc.cpu_times(), proc.io_counters()
                         sample.append({"pid": identity[0], "born": identity[1], "role": name,
-                                       "private": memory.private, "rss": memory.rss, "cpu": cpu.user + cpu.system,
+                                       "private": memory.private, "rss": memory.rss, "pws": pws.get(identity[0], 0), "cpu": cpu.user + cpu.system,
                                        "read": io.read_bytes, "write": io.write_bytes, "handles": proc.num_handles()})
                 except (psutil.NoSuchProcess, psutil.AccessDenied):
                     del seen[identity]
@@ -192,7 +219,7 @@ def main():
     timeline = {"label": args.label, "startedUtc": time.time(), "marks": {}}
     procs = []
     try:
-        procs.append(start([sys.executable, "-u", str(SCRIPTS / "assistant_readiness_mock.py"),
+        procs.append(start([sys.executable, "-u", str(os.environ.get("HUB_MEMSOAK_MOCK") or (SCRIPTS / "assistant_readiness_mock.py")),
                             "--report", str(root / "mock.jsonl")], root, env, root / "mock.log"))
         procs.append(start([sys.executable, "-u", "e2e/stack/local_backend.py"], frontend, backend_env, root / "backend.log"))
         procs.append(start([args.node, str(args.vite_entry), "preview", "--config", str(config),
