@@ -103,8 +103,8 @@
     {
       "path": "upstream-patches/v2.4.2/0015-hub-composer-readiness.patch",
       "appliesTo": "packages/app/src/composer/editor/editor.tsx, packages/app/src/composer/editor/interaction.ts, packages/app/src/composer/model.ts, packages/client/src/solid/data.ts, packages/ui/src/i18n/en.ts, packages/ui/src/i18n/ru.ts",
-      "sha256": "C704CDDE8802C0C2C3BBEF890582F58B6BDAFC628AD347D2FEDE4BF83BA129EF",
-      "sizeBytes": 14335
+      "sha256": "31CEDCFD6450AE02F50C2DD5705A8CC6B4FD692175EFAC3B424D6CCEE992D251",
+      "sizeBytes": 15524
     },
     {
       "path": "upstream-patches/v2.4.2/0016-hub-tab-persistence-flush.patch",
