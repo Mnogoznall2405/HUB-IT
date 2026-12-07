@@ -121,7 +121,7 @@ research agent's no-exec assumption). Direct verification of the must-verify ite
    so the nvironment.rg branch is taken and yields the sealed-kit pinned rg.exe in both
    versions. #66856 reworked only inary.filepath — a branch the shim never takes. Item closed.
 2. **Environment construction API — INTACT in v2.4.5:** Environment.make(id, driver, options?)
-   same signature; localID exists; 
+   same signature; localID exists;
 g?: Effect.Effect<string,unknown> option unchanged.
    environment.ts/environments.ts were deleted but index.ts (+202) re-exports the same surface.
 3. environment/local.ts reworked +235 lines (driver.ts, exec-defaults.ts, host.ts, path.ts) and
