@@ -71,6 +71,60 @@ public sealed class OpenCodeRuntimeArtifactValidatorTests
         Assert.Contains("not listed in the manifest", exception.Message, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public void ValidationExtractsCompleteOcrTreePins()
+    {
+        // Standalone minimal tree: the shared fixture intentionally has no ocr/** entries.
+        var root = Path.Combine(Path.GetTempPath(), "ocr-pin-extract-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            var entries = new List<object>();
+            void Write(string relative, byte[] bytes)
+            {
+                var full = Path.Combine(root, relative.Replace('/', Path.DirectorySeparatorChar));
+                Directory.CreateDirectory(Path.GetDirectoryName(full)!);
+                File.WriteAllBytes(full, bytes);
+                entries.Add(new
+                {
+                    path = relative,
+                    sizeBytes = (long)bytes.Length,
+                    sha256 = Convert.ToHexString(SHA256.HashData(bytes)),
+                });
+            }
+
+            Write("bun.exe", Encoding.UTF8.GetBytes("bun-binary"));
+            Write("pipe-shim.js", Encoding.UTF8.GetBytes("shim-source"));
+            Write("ocr/worker/Hub.Documents.Worker.exe", Encoding.UTF8.GetBytes("worker-binary"));
+            Write("ocr/worker/coreclr.dll", Encoding.UTF8.GetBytes("coreclr-binary"));
+            Write("ocr/MANIFEST.json", Encoding.UTF8.GetBytes("{}"));
+            Write("ocr/models/ppocrv5-cyrillic/model.onnx", Encoding.UTF8.GetBytes("model-bytes"));
+            // production layout: the manifest is a sibling of the runtime tree, never inside it
+            var manifestPath = Path.Combine(Path.GetTempPath(), "ocr-pin-manifest-" + Guid.NewGuid().ToString("N") + ".json");
+            File.WriteAllText(manifestPath, JsonSerializer.Serialize(new { runtimeFiles = entries }));
+
+            var set = OpenCodeRuntimeArtifactValidator.Validate(root, manifestPath);
+            Assert.NotNull(set.OcrTreePins);
+            Assert.Equal(4, set.OcrTreePins!.Count);
+            Assert.True(set.OcrTreePins.ContainsKey("ocr/worker/Hub.Documents.Worker.exe"));
+            Assert.True(set.OcrTreePins.ContainsKey("ocr/worker/coreclr.dll"));
+            Assert.True(set.OcrTreePins.ContainsKey("ocr/MANIFEST.json"));
+            Assert.True(set.OcrTreePins.ContainsKey("ocr/models/ppocrv5-cyrillic/model.onnx"));
+            var pin = set.OcrTreePins["ocr/worker/coreclr.dll"];
+            Assert.Equal(Encoding.UTF8.GetBytes("coreclr-binary").LongLength, pin.SizeBytes);
+            Assert.Equal(
+                Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes("coreclr-binary"))),
+                pin.Sha256,
+                ignoreCase: true);
+            // genuine immutability: casting back to a mutable dictionary must not be possible
+            Assert.IsNotType<Dictionary<string, OpenCodeRuntimeArtifactManifestEntry>>(set.OcrTreePins);
+        }
+        finally
+        {
+            try { Directory.Delete(root, recursive: true); } catch { }
+        }
+    }
+
     private sealed class RuntimeTreeFixture : IDisposable
     {
         public RuntimeTreeFixture()

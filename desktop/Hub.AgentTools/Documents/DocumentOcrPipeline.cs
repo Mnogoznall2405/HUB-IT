@@ -111,8 +111,16 @@ public static class DocumentOcrPipeline
             throw new DocumentToolException("Unknown OCR profile requested.");
         if (!options.IsLaunchable(out var notLaunchable))
             throw new DocumentToolException($"OCR worker is not launchable: {notLaunchable}");
-        if (options.BrokerPipeName.Length == 0 && options.WorkerSha256.Length > 0)
+        if (options.BrokerPipeName.Length == 0)
         {
+            // Legacy direct mode is not part of the brokered production surface: the broker
+            // composition never exports direct worker configuration, so reachability here means
+            // a development/test composition. Even there the worker pin is mandatory — an
+            // unpinned direct worker is never launchable. NOTE: direct mode verifies only the
+            // worker executable, not the dependency tree; the fully verified surface is the
+            // brokered executor. Direct mode remains documented as a non-production residual.
+            if (options.WorkerSha256.Length == 0)
+                throw new DocumentToolException("OCR direct mode requires the worker integrity pin; brokered OCR is the supported surface.");
             var workerHash = Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(options.WorkerPath))).ToLowerInvariant();
             if (!string.Equals(workerHash, options.WorkerSha256, StringComparison.OrdinalIgnoreCase))
                 throw new DocumentToolException("OCR worker executable failed integrity validation.");

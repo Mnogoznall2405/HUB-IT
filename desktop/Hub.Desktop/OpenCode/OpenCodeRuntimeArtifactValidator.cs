@@ -10,7 +10,6 @@ public sealed record OpenCodeRuntimeArtifactSet(
     string BunExe,
     string PipeShimJs,
     string? KitId = null,
-    string? OcrWorkerSha256 = null,
     string? OcrModelManifestSha256 = null,
     IReadOnlyDictionary<string, OpenCodeRuntimeArtifactManifestEntry>? OcrTreePins = null);
 
@@ -82,7 +81,13 @@ public static class OpenCodeRuntimeArtifactValidator
             }
         }
 
-        return new OpenCodeRuntimeArtifactSet(fullRuntimeRoot, bunExe, pipeShim, kitId, ocrWorkerEntry?.Sha256, ocrModelManifestEntry?.Sha256, ocrTreePins);
+        // Freeze the pins behind a read-only wrapper over an independent copy: the record must
+        // be genuinely immutable for the rest of the process lifetime, not merely unmutated.
+        IReadOnlyDictionary<string, OpenCodeRuntimeArtifactManifestEntry>? frozenPins = ocrTreePins is null
+            ? null
+            : new System.Collections.ObjectModel.ReadOnlyDictionary<string, OpenCodeRuntimeArtifactManifestEntry>(
+                new Dictionary<string, OpenCodeRuntimeArtifactManifestEntry>(ocrTreePins, StringComparer.OrdinalIgnoreCase));
+        return new OpenCodeRuntimeArtifactSet(fullRuntimeRoot, bunExe, pipeShim, kitId, ocrModelManifestEntry?.Sha256, frozenPins);
     }
 
     /// <summary>

@@ -34,14 +34,23 @@ internal sealed class LazyBrokeredOcrExecutor : IDisposable
     private OpenCodeBrokeredOcrExecutor? _resolved;
     private bool _disposed;
 
+    private readonly Action<int, DateTimeOffset>? _workerSlotAcquired;
+
     private LazyBrokeredOcrExecutor(
         string ocrRoot,
         byte[] pinnedManifestBytes,
-        IReadOnlyDictionary<string, OpenCodeRuntimeArtifactManifestEntry>? ocrTreePins)
+        IReadOnlyDictionary<string, OpenCodeRuntimeArtifactManifestEntry>? ocrTreePins,
+        Action<int, DateTimeOffset>? workerSlotAcquired)
     {
         _ocrRoot = ocrRoot;
         _pinnedManifestBytes = pinnedManifestBytes;
-        _ocrTreePins = ocrTreePins;
+        // Defensive copy: the verification trust root must be immutable for the session lifetime
+        // even if a caller ever hands in a mutable dictionary it keeps writing to.
+        _ocrTreePins = ocrTreePins is null
+            ? null
+            : new System.Collections.ObjectModel.ReadOnlyDictionary<string, OpenCodeRuntimeArtifactManifestEntry>(
+                new Dictionary<string, OpenCodeRuntimeArtifactManifestEntry>(ocrTreePins, StringComparer.OrdinalIgnoreCase));
+        _workerSlotAcquired = workerSlotAcquired;
     }
 
     /// <summary>
@@ -57,7 +66,8 @@ internal sealed class LazyBrokeredOcrExecutor : IDisposable
     public static LazyBrokeredOcrExecutor? TryCreate(
         string ocrRoot,
         string? modelManifestSha256,
-        IReadOnlyDictionary<string, OpenCodeRuntimeArtifactManifestEntry>? ocrTreePins)
+        IReadOnlyDictionary<string, OpenCodeRuntimeArtifactManifestEntry>? ocrTreePins,
+        Action<int, DateTimeOffset>? workerSlotAcquired = null)
     {
         if (string.IsNullOrWhiteSpace(modelManifestSha256) || modelManifestSha256.Length != 64)
             return null;
@@ -97,7 +107,7 @@ internal sealed class LazyBrokeredOcrExecutor : IDisposable
             return null;
         }
 
-        return new LazyBrokeredOcrExecutor(ocrRoot, manifestBytes, ocrTreePins);
+        return new LazyBrokeredOcrExecutor(ocrRoot, manifestBytes, ocrTreePins, workerSlotAcquired);
     }
 
     public async Task<BrokeredOcrPipeExecution> ExecuteAsync(
@@ -122,7 +132,17 @@ internal sealed class LazyBrokeredOcrExecutor : IDisposable
             throw new BrokeredOcrException("provisioning-failed", "Brokered OCR provisioning failed; OCR is unavailable for this session.");
         }
 
-        return await executor.ExecuteAsync(request, inputBytes, cancellationToken).ConfigureAwait(false);
+        try
+        {
+            return await executor.ExecuteAsync(request, inputBytes, cancellationToken).ConfigureAwait(false);
+        }
+        catch (ObjectDisposedException)
+        {
+            // The session can be torn down after provisioning handed out the executor but before
+            // this caller entered it; surface the stable brokered error contract instead of a
+            // raw framework exception.
+            throw new BrokeredOcrException("provisioning-disposed", "The brokered OCR session is already torn down.");
+        }
     }
 
     private Task<OpenCodeBrokeredOcrExecutor?> ProvisionOnceAsync()
@@ -148,6 +168,7 @@ internal sealed class LazyBrokeredOcrExecutor : IDisposable
             created = OpenCodeBrokeredOcrExecutor.TryCreate(
                 _ocrRoot,
                 _ocrTreePins,
+                _workerSlotAcquired,
                 pinnedManifestBytes: _pinnedManifestBytes);
         }
         catch (Exception exception)

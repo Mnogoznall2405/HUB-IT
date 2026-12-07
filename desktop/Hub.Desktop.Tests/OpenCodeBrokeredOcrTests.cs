@@ -428,7 +428,11 @@ public sealed class OpenCodeBrokeredOcrTests
             // must surface only provisioning-failed and must never acquire a worker slot.
             var slotAcquired = false;
             var manifestHash = HashFile(Path.Combine(ocrRoot, "MANIFEST.json"));
-            using var lazy = LazyBrokeredOcrExecutor.TryCreate(ocrRoot, manifestHash, pins);
+            using var lazy = LazyBrokeredOcrExecutor.TryCreate(
+                ocrRoot,
+                manifestHash,
+                pins,
+                (slot, acquiredUtc) => slotAcquired = true);
             Assert.NotNull(lazy);
             var input = Encoding.UTF8.GetBytes("%PDF-1.4 fake fixture");
             var hash = Convert.ToHexString(SHA256.HashData(input)).ToLowerInvariant();
