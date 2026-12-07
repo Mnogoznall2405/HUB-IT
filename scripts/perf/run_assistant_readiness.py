@@ -226,6 +226,14 @@ def launch(args, env, root, profile, mode, scenario, action, index, previous_non
             stop(desktop)
         _, alive = psutil.wait_procs(seen, timeout=8)
         result["ownedDescendantsAfterExit"] = len(alive)
+        if alive:
+            names = []
+            for proc in alive:
+                try:
+                    names.append("{}:{}".format(proc.name(), proc.pid))
+                except (psutil.Error, OSError):
+                    names.append("unknown")
+            result["ownedDescendantNames"] = names
         result["cdpPortFreeAfterExit"] = port_free(19447)
         if sampler:
             quit_sampling.set()

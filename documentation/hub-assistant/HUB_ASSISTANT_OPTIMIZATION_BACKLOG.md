@@ -68,7 +68,19 @@ M5 — полная матрица: fresh n=30 p50=3708 p95=3823; resume n=27 p5
 
 Диагностический инструментарий оставлен в дереве (bounded, без сетевой активности): probe traffic capture + hubCatalogDebug events — постоянная диагностируемость catalog chain.
 
-M9 pipeline: transient-focused + smoke + faults + sample8: `C:/Temp/perf-m9-*`, вывод `C:/Temp/perf-m9.out`. Критерий: transient PASS впервые с M4.
+M9 pipeline — **ПОЛНАЯ ПРИЁМКА ПРОЙДЕНА** (`C:/Temp/perf-m9-*`):
+- transient PASS впервые с M4 (exit 0, canonical model-only fault semantics — probe separation `c6646a2eb`)
+- smoke 2/2, faults **7/7** (slow-doc, slow-image, transient, missing, cancel, backend-down, switch)
+- sample exit 0: 16/16 прогонов, fresh 8/8 + resume 8/8 — прежняя аномалия недостающих прогонов resolved (probe restore-hardening `bf7bb753d`)
+- fresh openToReady p50 3712.5 / p95 3822 — консистентно с M5-матрицей (3708), нормальный путь не затронут latch-логикой
+
+### Инструментация удалена перед shipping (25e6e140a)
+
+`hubCatalogDebug` — write-only диагностическое зеркало без консьюмеров в продукте — удалено из патча 0015 после закрытия расследования. Harness-side traffic capture в probe остаётся постоянным инструментом. End-to-end верификация strip: серия применяется чисто в порядке манифеста, patched data.ts/model.ts байт-идентичны verified pre-strip состоянию минус инструментация, esbuild syntax чист. Финальная валидация M10 на точном shipping-артефакте: `C:/Temp/perf-m10-*` — smoke + faults 7 + sample 10+10.
+
+### Нормальный путь не затронут — обоснование отсутствия полной re-матрицы
+
+Latch/retry/floor логика исполняется только на failure/retry путях; на success-path — несколько property writes. M9/M10 sample p50 ≈ 3712 мс статистически совпадает с M5-матрицей 3708 (n=30). Полная 30+30 re-матрица не требуется: performance claim опирается на M5/M6, чей normal-path код идентичен финальному.
 
 ### Probe hardening (harness-side, закоммичено)
 
