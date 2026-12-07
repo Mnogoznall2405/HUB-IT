@@ -488,3 +488,55 @@ scripts/perf/MEMORY_BASELINE_LEDGER.md. Program synthesis: BOTH bun and renderer
 native/runtime-dominated with small flat JS heaps — the floor is runtime baselines, so the
 remaining levers are structural (process count/lifecycle, commit reservations, IPC copies),
 not object retention and not leaf-module pruning.
+
+
+## Endgame state (post Stage 3-6 execution) and owner decision framework
+
+### Where the floor stands
+
+Post-merge baseline: **639.6 MiB** total tree private bytes (idle assistant open, 15 min steady state).
+With the conhost family merged (PR #135 + #136, proven −12.4): **~627 MiB**.
+
+### Lever accounting — complete and evidence-backed
+
+| lever | MiB | verdict | evidence |
+|---|---:|---|---|
+| PR #131 shim memory hygiene | −134 bun | MERGED | baseline matrix |
+| conhost family (PR #135+136) | −12.4 | PRs open, proven | mechanism + A/B soak |
+| pruning V1/V2 (providers/plugins) | ~0 | FALSIFIED | module-graph mechanism, twice replicated |
+| audio utility removal | 0 | REJECTED | real voice features in use (LiveKit, mic, sounds) |
+| agenttools idle shutdown | −30.8 | BLOCKED | upstream MCP no-reconnect-on-demand |
+| .NET GC tuning | −5..15 | unproven | low confidence |
+| IPC copy reduction | peaks only | — | not floor |
+| **same-origin renderer collapse** | **~−90** | **OWNER DECISION** | discriminator experiment |
+
+### The one decision that determines target achievability
+
+Gap to the 550 MiB upper bound after all proven levers: **~77 MiB**. Only the same-origin
+collapse (~90 MiB, assistant OOPIF elimination) closes it. Everything else combined cannot.
+
+**Option A — keep cross-origin isolation**: accept ~625-630 MiB floor. The 350-550 target is
+structurally unreachable without the forbidden agent-architecture fork. Honest outcome:
+program delivers −12.4 MiB + tooling + the falsification evidence base.
+
+**Option B — collapse to same-origin with compensating controls**: −90 MiB → ~537 MiB, inside
+the target band. Requires: strict CSP on the assistant origin path, HTML sanitization audit of
+LLM-rendered content, owner sign-off on the weakened isolation boundary.
+
+**Option C — hybrid**: investigate chromium site-isolation exceptions or process-sharing
+configurations that preserve some isolation at reduced cost. Unproven, research-grade.
+
+### Second-order question: metric interpretation
+
+Private Bytes counts ~117 MiB of bun committed-never-resident memory. RSS (physical pressure)
+is materially lower (~545-595 total). If the target is about physical RAM, first-class RSS
+reporting changes the picture without any optimization. Owner decision on interpretation —
+no measurement manipulation implied.
+
+### Token/cost axis (Stage 5) — separate from memory floor
+
+- tools/list schema cache: PR #134 open (CPU/alloc churn elimination)
+- 85% of every agent-step request body is tool schemas; 87% of those are HUB corporate MCP —
+  schema size reduction is HUB-controlled, needs tool-selection quality validation
+- compaction first-attempt carries full schemas (structural, compaction.ts exact call graph) —
+  upstream patch candidate, owner decision
