@@ -496,3 +496,18 @@ feature cost; disabling it breaks product functionality. Lever rejected — no f
 
 Floor composition remainder: bun ~277 (runtime-dominated, pruning-proof), portal renderer
 ~82, assistant OOPIF ~90 (collapse decision), webview infra ~110, agenttools ~31.
+
+
+## Compaction tools — structural resolution (compaction.ts exact call graph)
+
+Deliver loop (line 648+) sends either prepared.request AS IS when the estimate fits the
+budget, or the flattened/shrunk variant. prepared.request carries tools: context.tools
+(lines 895/1055) — so the FIRST compaction attempt goes out WITH the full schema surface
+(~70 KiB / ~18k tokens in the HUB configuration). The estimate itself counts tool schemas
+(line 1284), inflating the size and making shrink more likely; the flattening path strips
+tools explicitly (line 818: tools: []). Design consideration for the owner/upstream: a
+summary grounded in knowledge of available tools is the only arguable benefit of sending
+them — marginal versus guaranteed dead weight, since the model summarizes text and never
+invokes tools during compaction. Empirical confirmation (instrumented mock payload on a
+forced compaction) remains pending; harness support for scripted multi-turn + filler
+responses is the prerequisite.
