@@ -378,3 +378,65 @@ and remain a constant tax on every step as history grows. Per-tool size breakdow
 follows (which server/tool families cost what) — input data for deciding the cache/compaction
 work precisely. Note: byte measurements are exact; token figures are estimates (~4 chars/token)
 until a tokenizer-accurate pass for DeepSeek is added.
+
+
+## Единый сравнительный отчёт оптимизаций (running optimization log, owner-required)
+
+| # | change | metric | before | after | evidence | status |
+|---|---|---|---|---|---|---|
+| 1 | PR #131 startup opt | total private +15m | 770.5 (preopt) | 639.6 | memsoak A vs B | merged |
+| 2 | PR #131 startup opt | bun private +15m | 426.6 | 292.7 | memsoak A vs B | merged |
+| 3 | V1 provider pruning | bun +15m / bundle | 292.7 / 8.82 MiB | 290.3 / 6.76 | memsoak V1 | REJECTED (within noise) |
+| 4 | V2 plugin pruning | bun +15m / native | 277.3 / 223.1 | 275.9 / 222.7 | memsoak V2 vs v0instr | REJECTED (no durable win) |
+| 5 | MCP schema cache (PR #134) | strip invocations per tools/list | 1563 | 0 | test red/green | PR open |
+| 6 | token wire baseline (informational) | schema bytes per agent step | 70.1 KiB (85%) | — | memsoak T1/T2 | measured |
+
+Session state: T2 per-tool breakdown complete (hub corporate 66 tools = 62.7 KiB = 87%,
+builtin 7 = 9 KiB, docs MCP tools absent from this scenario's catalog — verify whether docs
+tools appear only after document-capable sessions, worth one check when docs scenario runs).
+
+
+## Listener leak — multi-realm attribution (L1/L2 runs, probe ok:True)
+
+Method: mid-flight monkeypatch of EventTarget.prototype.addEventListener via CDP in EVERY
+realm (main page, assistant OOPIF iframe, portal service worker), 75-90s collection windows.
+
+RESULTS:
+- main page: 0 new registrations in 90s
+- portal service worker (sw.js): 0 new — and static audit confirms only 7 fixed top-level
+  registrations (install/activate/fetch/push/pushsubscriptionchange/message/notificationclick)
+- assistant iframe (https://hub-opencode.local OOPIF): 9 in 90s (~6/min) — ALL "abort" listeners
+  on AbortSignal — the fetch/streaming machinery of the assistant GUI networking layer
+  (reconnect/poll cycles chaining signal listeners). NOT harness-specific: same shim+GUI in
+  production; the pattern is reconnect-driven.
+- Residual gap: metric grows ~17/min while attributed ~6/min — workers (markdown worker!)
+  are invisible to realm patching (no CDP target) and are the suspected remainder.
+
+REVISED interpretation: the only positively attributed source is the assistant GUI network layer. HONEST OPEN
+QUESTION: /database growth in the discrim run is NOT explained by the iframe (renderers dropped
+x2 -> x1 there, proving the OOPIF died) — candidate remainder: portal workers / page-specific
+polling hooks on that page, never patched in that experiment. Attribution incomplete by design
+of mid-flight patching; a pre-load (addInitScript) full-coverage run is the correct follow-up.
+Memory impact remains small (heap flat). Severity: correctness/hygiene issue, NOT a memory lever.
+Follow-up for a fix-oriented pass: instrument worker realms + capture listener function source;
+check assistant GUI fetch wrapper for chained abort signals that never release (retry/timeout
+compositors are the classic source).
+
+## Compaction tool schemas — upstream evaluation (owner Stage 5 item 2)
+
+packages/core/src/session/compaction.ts: the main compaction request construction passes
+`tools: context.tools` (lines ~895, ~1055 transcript path) — full 70 KiB schema payload rides
+every compaction request although compaction generates a summary and never invokes tools.
+Some sub-paths already strip (line ~818 `tools: []` in the size-estimation/lead selection).
+A minimal upstream patch stripping tools from compaction REQUESTS is well-bounded BUT touches
+summary-generation behavior — needs validation that summary quality doesn't regress (the model
+arguably benefits from knowing tool context when summarizing tool-heavy sessions). Frequency:
+compaction fires only when context fills — per long session, not per message. Priority:
+moderate token savings, upstream patch risk, owner decision flagged. NOT implemented.
+
+## docs MCP tools absent from measured catalog
+
+The 73-tool breakdown shows zero docs_* tools: builtin (execute/glob/grep/subagent/question...)
++ 66 hub corporate. The docs MCP server tools don't appear in the agent's tool surface in this
+scenario — possibly session/workspace-conditional registration. Worth verifying in a
+document-active scenario before relying on per-family percentages.
