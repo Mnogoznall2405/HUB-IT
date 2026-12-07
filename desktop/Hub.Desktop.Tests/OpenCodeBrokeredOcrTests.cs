@@ -94,6 +94,98 @@ public sealed class OpenCodeBrokeredOcrTests
     //      acquire a slot, and every scenario asserts the flag stays unset.
 
     [Fact]
+    public async Task DisposeDuringLazyProvisioningNeverDeadlocksAndStaysFailClosed()
+    {
+        // The provisioning race window is made deterministic by payload weight: a ~192 MiB model
+        // file makes the scratch copy+verify take long enough that Dispose reliably lands
+        // mid-flight. Regardless of which side wins each iteration, the observable contract is:
+        // no deadlock, no unhandled exception type, no retry storm, and the disposed executor
+        // stays fail-closed afterwards.
+        var fixture = Path.Combine(Path.GetTempPath(), "ocr-dispose-race-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(fixture);
+        try
+        {
+            var ocrRoot = CreateTamperOcrPayload(fixture);
+            var bigModel = Path.Combine(ocrRoot, "models", "ppocrv5-cyrillic", "model.onnx");
+            var chunk = new byte[1024 * 1024];
+            new Random(42).NextBytes(chunk);
+            using (var stream = new FileStream(bigModel, FileMode.Create, FileAccess.Write))
+            {
+                for (var index = 0; index < 192; index++)
+                {
+                    stream.Write(chunk, 0, chunk.Length);
+                }
+            }
+
+            // Regenerate the payload manifest and pins over the final weighted tree.
+            var entries = new List<string>();
+            foreach (var (kind, dir, file) in new[]
+            {
+                ("model", "models/ppocrv5-cyrillic", "model.onnx"),
+                ("structure", "models/structure", "structure.onnx"),
+                ("tessdata", "tessdata-fast", "eng.traineddata"),
+                ("tessdatabest", "tessdata-best", "eng.traineddata"),
+                ("dictionary", "wordlists", "ru.txt"),
+            })
+            {
+                var path = Path.Combine(ocrRoot, dir.Replace('/', Path.DirectorySeparatorChar), file);
+                var bytes = File.ReadAllBytes(path);
+                entries.Add("{\"kind\":\"" + kind + "\",\"file\":\"" + file + "\",\"bytes\":" + bytes.LongLength
+                    + ",\"sha256\":\"" + Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant() + "\"}");
+            }
+
+            File.WriteAllText(Path.Combine(ocrRoot, "MANIFEST.json"), "{\"files\":[" + string.Join(",", entries) + "]}");
+            var pins = BuildOcrTreePins(ocrRoot);
+            var manifestHash = HashFile(Path.Combine(ocrRoot, "MANIFEST.json"));
+
+            var unexpectedExceptionTypes = new ConcurrentBag<string>();
+            for (var iteration = 0; iteration < 6; iteration++)
+            {
+                var lazy = LazyBrokeredOcrExecutor.TryCreate(ocrRoot, manifestHash, pins);
+                Assert.NotNull(lazy);
+                var input = Encoding.UTF8.GetBytes("%PDF-1.4 fake fixture");
+                var hash = Convert.ToHexString(SHA256.HashData(input)).ToLowerInvariant();
+                using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+                var execution = lazy.ExecuteAsync(
+                    new BrokeredOcrRequest(hash, "fast", [1], input.LongLength, 20_000),
+                    input,
+                    cancellation.Token);
+                // Dispose immediately — the weighted copy guarantees the flight is still running.
+                lazy.Dispose();
+                try
+                {
+                    await execution.WaitAsync(TimeSpan.FromSeconds(60));
+                }
+                catch (BrokeredOcrException)
+                {
+                }
+                catch (OperationCanceledException)
+                {
+                }
+                catch (Exception exception)
+                {
+                    unexpectedExceptionTypes.Add(exception.GetType().FullName ?? exception.GetType().Name);
+                }
+
+                // After dispose the executor must stay fail-closed: no retry, no resurrection.
+                var postDispose = await Assert.ThrowsAsync<BrokeredOcrException>(() => lazy.ExecuteAsync(
+                    new BrokeredOcrRequest(hash, "fast", [1], input.LongLength, 20_000),
+                    input,
+                    cancellation.Token));
+                Assert.True(
+                    postDispose.Code is "provisioning-disposed" or "provisioning-failed",
+                    "Unexpected post-dispose error code: " + postDispose.Code);
+            }
+
+            Assert.Empty(unexpectedExceptionTypes);
+        }
+        finally
+        {
+            try { Directory.Delete(fixture, recursive: true); } catch { }
+        }
+    }
+
+    [Fact]
     public void GenuineTreeProvisionsSuccessfullyWithoutLaunchingAnyWorker()
     {
         var fixture = Path.Combine(Path.GetTempPath(), "ocr-genuine-" + Guid.NewGuid().ToString("N"));
