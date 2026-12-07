@@ -254,7 +254,11 @@ async function main() {
     mark('old-conversation');
     assert.match(previousNonce, /^[a-f0-9]{12}$/);
     const previousReply = frame.locator('[data-component="text-part"]').filter({ hasText: `HUBQA-ACK-${previousNonce}` });
-    if (!await previousReply.first().isVisible()) {
+    // Tab-persistence restore is asynchronous: the GUI must boot, read storage and re-sync the
+    // session before the previous reply renders. An instantaneous visibility check falls into the
+    // sidebar fallback even on healthy slow boots, so give the direct restore a bounded wait first.
+    const restoredDirectly = await previousReply.first().waitFor({ state: 'visible', timeout: 15000 }).then(() => true).catch(() => false);
+    if (!restoredDirectly) {
       const link = frame.locator('a[href*="/session/ses_"]:visible').first();
       try {
         await link.click({ timeout: 20000 });
