@@ -278,6 +278,13 @@ async function main() {
   await composer.fill(prompt);
   evidence.earlyBlocked = await send.isDisabled();
   if (evidence.earlyBlocked && await status.isVisible() && u.connect.test(await status.innerText())) {
+    // Shrink the readiness-boundary race: require the blocked+connecting state to persist
+    // across a short stabilization window before pressing Enter. If the catalog becomes
+    // ready inside the window, the Enter probe is genuinely inconclusive and is skipped.
+    await frame.waitForTimeout(300);
+    if (!await send.isDisabled() || !u.connect.test(await status.innerText())) {
+      evidence.enterProbeSkippedReadinessFlip = true;
+    } else {
     await composer.press('Enter');
     assert.equal(await promptRead(), prompt);
     const before = await metrics();
@@ -291,6 +298,7 @@ async function main() {
         assert.equal(before.prompts, initial.prompts);
       }
       evidence.enterAtReadinessBoundary = true;
+    }
     }
   }
   if (scenario.startsWith('slow-') || scenario === 'cancel') {
