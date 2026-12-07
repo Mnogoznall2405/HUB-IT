@@ -563,3 +563,22 @@ reservation overhead, not working data. Windows trims idle working sets further
 case: physical-pressure-wise the tree is already in the target band across all
 observed phases; a true multi-turn long-session measurement remains the final
 confirmation item.
+
+
+## Markdown worker lifecycle — measured verdict: NOT a floor lever
+
+Worker visibility measurement (D4-workers soak, post-scenario state):
+- browser-level CDP Target.getTargets + flatten auto-attach: only page/iframe/service_worker
+  exposed — no dedicated worker targets
+- decisive resource-timing probe inside the assistant iframe: 90 resources loaded,
+  ZERO worker bundle fetches (markdown.worker 650 KiB never requested), Worker
+  constructor present and available
+
+Conclusion: the markdown worker machine is truly lazy — in the readiness scenario state
+it never spawned at all. Worker memory is conditional on rich-session content, not part
+of the idle floor the program targets. Idle-terminate/state-machine patches are irrelevant
+to the floor (nothing to terminate); they remain valid only for heavy-session peaks.
+Deprioritized for the memory-floor program with evidence. The iframe renderer floor
+(~80-90 MiB) is chromium-native dominated: page JS heap measured flat 10-11 MiB including
+the full eager module graph, so JS-side reductions (bundle split, cache tightening) are
+capped at low single-digit MiB against that floor.
