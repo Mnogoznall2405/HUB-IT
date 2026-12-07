@@ -543,3 +543,23 @@ Decision-relevant findings:
    replacement target definition. Probe failure in this run was the known enter-submit
    harness flakiness, unrelated to memory data. Tree includes PR #135 detached binary
    (other x1). pws sampling is now part of memory_soak.py (PR #133 branch).
+
+
+## Private WS under load — active-phase time series (D3-pws)
+
+| phase | t | total pws MiB | bun pws MiB | total private bytes MiB |
+|---|---:|---:|---:|---:|
+| boot+scenario active | 46 | 403 | 135 | 637 |
+| settling | 92 | 386 | 135 | 603 |
+| idle steady | 182 | 376 | 125 | 584 |
+| idle OS-trimmed | 303 | 251 | 125 | 578 |
+
+First-order answer to the loaded-steady-state caveat: even at PEAK observed activity
+(boot + full scenario) the tree physical private footprint is ~403 MiB — inside the
+350-550 band. bun physical grows only ~10 MiB under activity (125 -> 135): the
+never-resident committed memory stays never-resident even when working — it is
+reservation overhead, not working data. Windows trims idle working sets further
+(376 -> 251) without any functional impact. Strengthens the metric-interpretation
+case: physical-pressure-wise the tree is already in the target band across all
+observed phases; a true multi-turn long-session measurement remains the final
+confirmation item.
