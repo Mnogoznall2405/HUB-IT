@@ -111,3 +111,37 @@ WebView2-сторона дерева Desktop, сэмплы на маркерах
 ## Upstream и пределы сравнения
 
 Pin OpenCode `4e517ca4987fd57daffef1b47dd16c31c165b114` (2.4.3), Bun 1.4.4. Upstream контракт позволяет reads во время plugin activation и публикует update events; это полезно при наличии модельного селектора. В HUB выбор скрыт, а брокер проецирует каталоги. Из текущих данных известно отличие **семантики** и наличие дополнительных стадий HUB (WPF/WebView2, pipe, pinning, AppContainer и OCR); сопоставимой пары RAM/CPU/startup с чистым upstream нет. Не вычитать desktop-tree из произвольного upstream CLI/TUI процесса. Протокол сравнения в runbook; кандидаты и критерии — в [backlog](HUB_ASSISTANT_OPTIMIZATION_BACKLOG.md).
+
+## Post-optimization waterfall (2026-12-07, ветка perf/assistant-startup-waterfall, kit kit-20261206-233109-5d0f1900 + overlap frontend)
+
+Измерено теми же PerfBench-маркерами на матрицах M4/M5 (30+30 прогонов каждая). Декомпозиция broker bind p50, мс:
+
+| Фаза bind | baseline (kit-183448) | M4 final | Изменение | Рычаг |
+|---|---|---|---|---|
+| grant binding+profile | 59 | ~60 | 0 | — |
+| validate manifest | 4022 | **627** | −3395 | parallel hashing (M1), затем deferred OCR payload hashing (M4): 269 файлов OCR не хешируются на bind; copied-tree rehash при provisioning сохранён — это другой объект проверки |
+| copyseal runtime | ~90-290 | 93 | ~0 | — |
+| OCR preflight | 3237 (copy+rehash) | **3-6** | −3230 | lazy OCR provisioning на первое использование; bind-time pin MANIFEST.json по SHA-256 — TOCTOU строже исходного |
+| spawn broker | 799 | 883 | ~0 | плато — bun.exe process creation |
+| pipe handshake | 772 | 1187 | смещение | models.dev snapshot strip убрал ~213 мс parse из handshake; baseline цифра 772 мс замерена при несопоставимом контексте, прямое сравнение в M2: 1400→1187 |
+| **bind total** | **9033** | **2841** | **−6192** | |
+
+Prebind-gap (bench_ready → opencode_open_request_received) составлял 3538 мс p50 и полностью принадлежал GUI boot (openreq→grant = 1 мс). Overlap bind с iframe boot (commit 53dbfd477) выполняет bind параллельно с загрузкой GUI; security-инвариант сохранён: stale-generation grant никогда не открывает broker, защита в dispose/verify цепочке, а не в timing.
+
+### openToReady p50 по полным матрицам (30+30), мс
+
+| baseline | M1 | M2 | M4 | M5 final |
+|---|---|---|---|---|
+| 12504 / 12652 | 9524 / 9736 | 6977 / 7210 | 5986 / 6169 | **3708 / 3812** |
+
+### Ресурсные дельты оптимизаций (все net-positive или neutral)
+
+- lazy OCR: не-OCR сессии больше не создают scratch-копию 422 МиБ вообще — устранены copy+rehash диска и IO на каждую сессию; OCR-сессии платят provisioning один раз на первом вызове
+- snapshot strip: pipe-shim bundle 19,53→8,82 МБ — минус 10,7 МиБ parse+heap на broker-процесс, минус 10,7 МиБ на kit и на каждую session copy
+- parallel hashing: суммарный CPU работы тот же, compressed в ~4x меньшее время; transient CPU peak выше на ~1 с — честный tradeoff
+- deferred hashing: validation не читает 269 файлов payload на bind
+- постоянное потребление RAM/CPU/handles не выросло ни в одном изменении; новых фоновых процессов не добавлено
+
+### Остаток критического пути (floor)
+
+pipe handshake 1187 + spawn 883 ≈ 2,1 с внутри bind; validate 627 мс — остаток bun.exe/agent-tools хеширования. Дальнейшее сокращение требует prewarming broker-процесса — конфликтует с ресурсным ограничением цели (постоянный тяжёлый процесс в фоне) и не делалось. GUI boot ~3 с остаётся параллельным bind и частично скрыт; его оптимизация (bundle splitting ~3 МБ uncompressed JS) — отдельная независимая возможность за пределами этой ветки.
