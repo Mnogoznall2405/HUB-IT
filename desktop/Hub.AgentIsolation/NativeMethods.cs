@@ -10,6 +10,7 @@ internal static class NativeMethods
         internal const uint CreateBelowNormalPriorityClass = 0x00004000;
     internal const uint CreateUnicodeEnvironment = 0x00000400;
     internal const uint CreateNoWindow = 0x08000000;
+    internal const uint DetachedProcess = 0x00000008;
     internal const uint ExtendedStartupInfoPresent = 0x00080000;
     internal const int StartfUseStdHandles = 0x00000100;
 

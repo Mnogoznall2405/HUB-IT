@@ -162,7 +162,10 @@ public sealed class IsolatedProcess : IDisposable
                 lpAttributeList = attributeList,
             };
             var commandLine = new StringBuilder(BuildCommandLine(options.Executable.FullPath!, options.Arguments));
-            var creationFlags = NativeMethods.CreateSuspended | NativeMethods.CreateUnicodeEnvironment | NativeMethods.CreateNoWindow | NativeMethods.ExtendedStartupInfoPresent;
+            // DETACHED_PROCESS instead of CREATE_NO_WINDOW: the brokered children are pure pipe
+            // workers whose stdio is always redirected, so they need no console at all. A hidden
+            // console still allocates a conhost.exe (~6 MiB private) per process; detached does not.
+            var creationFlags = NativeMethods.CreateSuspended | NativeMethods.CreateUnicodeEnvironment | NativeMethods.DetachedProcess | NativeMethods.ExtendedStartupInfoPresent;
             if (options.Limits.BelowNormalPriority)
             {
                 creationFlags |= NativeMethods.CreateBelowNormalPriorityClass;
