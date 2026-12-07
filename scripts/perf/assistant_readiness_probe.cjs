@@ -255,7 +255,14 @@ async function main() {
     assert.match(previousNonce, /^[a-f0-9]{12}$/);
     const previousReply = frame.locator('[data-component="text-part"]').filter({ hasText: `HUBQA-ACK-${previousNonce}` });
     if (!await previousReply.first().isVisible()) {
-      await frame.locator('a[href*="/session/ses_"]:visible').first().click({ timeout: 25000 });
+      const link = frame.locator('a[href*="/session/ses_"]:visible').first();
+      try {
+        await link.click({ timeout: 20000 });
+      } catch {
+        await frame.locator('a[href*="/session/ses_"]').first().waitFor({ state: 'visible', timeout: 20000 });
+        await frame.waitForTimeout(500);
+        await link.click({ timeout: 20000 });
+      }
     }
     await previousReply.first().waitFor({ state: 'visible', timeout: 25000 });
     assert.equal(await frame.locator('[data-component="user-message"]').filter({ hasText: `HUBQA-ASK-${previousNonce}` }).count(), 1);
