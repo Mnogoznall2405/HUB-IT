@@ -119,8 +119,8 @@
     },
     {
       "path": "pipe-shim.js",
-      "sha256": "15C380A4C40F238CB39C28ECCE4B86195080E961687B11D26E1DC01FDBBACFF9",
-      "sizeBytes": 9202648
+      "sha256": "3F0CF8F9FDC4C85ECCB3D82FF8E45757C0E59ED45B102E44FDA096511BCC2C3F",
+      "sizeBytes": 9379488
     },
     {
       "path": "photon_rs_bg-bq08arze.wasm",
@@ -134,8 +134,8 @@
     },
     {
       "path": "agent-tools/Hub.AgentTools.exe",
-      "sha256": "EA4FFF25C53DE56B1A33134FF071F11E16DAA1648F812ED36016ABDCE0DABA1A",
-      "sizeBytes": 52439473
+      "sha256": "29FE078EE04EF5C45D518F8D3905EBA3D11020C12FB2FB13ABD65A3B0E1261CA",
+      "sizeBytes": 52439474
     },
     {
       "path": "agent-tools/rg.exe",
