@@ -11,7 +11,8 @@ public sealed record OpenCodeRuntimeArtifactSet(
     string PipeShimJs,
     string? KitId = null,
     string? OcrWorkerSha256 = null,
-    string? OcrModelManifestSha256 = null);
+    string? OcrModelManifestSha256 = null,
+    IReadOnlyDictionary<string, OpenCodeRuntimeArtifactManifestEntry>? OcrTreePins = null);
 
 public sealed record OpenCodeRuntimeArtifactManifestEntry(string RelativePath, long SizeBytes, string Sha256);
 
@@ -64,7 +65,24 @@ public static class OpenCodeRuntimeArtifactValidator
             {
                 ["file_count"] = expectedFiles.Count,
             });
-        return new OpenCodeRuntimeArtifactSet(fullRuntimeRoot, bunExe, pipeShim, kitId, ocrWorkerEntry?.Sha256, ocrModelManifestEntry?.Sha256);
+        // Every ocr/** entry is pinned here so the deferred OCR provisioning can verify the copied
+        // tree — including the whole worker dependency tree — against immutable bind-time metadata
+        // rather than ever trusting the mutable install tree again.
+        var ocrTreePins = expectedFiles.Count == 0
+            ? null
+            : new Dictionary<string, OpenCodeRuntimeArtifactManifestEntry>(StringComparer.OrdinalIgnoreCase);
+        if (ocrTreePins is not null)
+        {
+            foreach (var pair in expectedFiles)
+            {
+                if (pair.Key.StartsWith("ocr/", StringComparison.Ordinal))
+                {
+                    ocrTreePins[pair.Key] = pair.Value;
+                }
+            }
+        }
+
+        return new OpenCodeRuntimeArtifactSet(fullRuntimeRoot, bunExe, pipeShim, kitId, ocrWorkerEntry?.Sha256, ocrModelManifestEntry?.Sha256, ocrTreePins);
     }
 
     /// <summary>

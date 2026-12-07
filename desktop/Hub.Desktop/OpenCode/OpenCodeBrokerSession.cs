@@ -207,7 +207,7 @@ public sealed class OpenCodeBrokerSession : IOpenCodeBrokerSession
                 // Provisioning remains fail-closed for OCR only, with no direct in-container
                 // fallback; the copy is still re-verified against the pinned manifest whenever it
                 // runs. A structurally absent payload exposes no pipe at all, exactly as before.
-                var lazyOcrExecutor = LazyBrokeredOcrExecutor.TryCreate(ocrRoot, artifacts.OcrWorkerSha256, artifacts.OcrModelManifestSha256);
+                var lazyOcrExecutor = LazyBrokeredOcrExecutor.TryCreate(ocrRoot, artifacts.OcrModelManifestSha256, artifacts.OcrTreePins);
                 if (lazyOcrExecutor is not null)
                 {
                     ocrExecutor = lazyOcrExecutor;

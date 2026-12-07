@@ -206,7 +206,7 @@ public sealed class OpenCodeAgentToolsAppContainerTests
         if (!Directory.Exists(ocrRoot) || !File.Exists(scanFixture)) return;
         var artifactManifest = OpenCodeShimTestArtifacts.ReadManifest(Path.Combine(repositoryRoot, "desktop", "opencode-shim", "artifact-manifest.json"));
         var workerHash = artifactManifest["ocr/worker/Hub.Documents.Worker.exe"].Sha256;
-        using var executor = OpenCodeBrokeredOcrExecutor.TryCreate(ocrRoot, workerHash);
+        using var executor = OpenCodeBrokeredOcrExecutor.TryCreate(ocrRoot, OcrTreePinsOnly(artifactManifest));
         Assert.NotNull(executor);
 
         var fixture = Path.Combine(Path.GetTempPath(), "hub-agenttools-ocr-varA-" + Guid.NewGuid().ToString("N"));
@@ -292,6 +292,21 @@ public sealed class OpenCodeAgentToolsAppContainerTests
             try { container?.Dispose(); } catch { }
             try { if (Directory.Exists(fixture)) Directory.Delete(fixture, recursive: true); } catch { }
         }
+    }
+
+    private static IReadOnlyDictionary<string, OpenCodeRuntimeArtifactManifestEntry> OcrTreePinsOnly(
+        IReadOnlyDictionary<string, OpenCodeShimTestArtifacts.ManifestRuntimeFile> manifest)
+    {
+        var pins = new Dictionary<string, OpenCodeRuntimeArtifactManifestEntry>(StringComparer.OrdinalIgnoreCase);
+        foreach (var pair in manifest)
+        {
+            if (pair.Key.StartsWith("ocr/", StringComparison.Ordinal))
+            {
+                pins[pair.Key] = new OpenCodeRuntimeArtifactManifestEntry(pair.Key, pair.Value.SizeBytes, pair.Value.Sha256);
+            }
+        }
+
+        return pins;
     }
 
     private static string FindRepositoryRoot()

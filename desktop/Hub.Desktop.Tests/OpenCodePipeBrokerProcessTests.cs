@@ -529,7 +529,7 @@ public sealed partial class OpenCodePipeBrokerProcessTests
         var manifest = OpenCodeShimTestArtifacts.ReadManifest(Path.Combine(repositoryRoot, "desktop", "opencode-shim", "artifact-manifest.json"));
         var workerHash = manifest["ocr/worker/Hub.Documents.Worker.exe"].Sha256;
         var ocrRoot = Path.Combine(artifacts.RuntimeRoot, "ocr");
-        using (var probeExecutor = OpenCodeBrokeredOcrExecutor.TryCreate(ocrRoot, workerHash))
+        using (var probeExecutor = OpenCodeBrokeredOcrExecutor.TryCreate(ocrRoot, OcrTreePinsOnly(manifest)))
         {
             Assert.NotNull(probeExecutor);
         }
@@ -589,7 +589,7 @@ public sealed partial class OpenCodePipeBrokerProcessTests
             useProjectDirectory: true,
             configureEnvironment: (environment, container) =>
             {
-                ocrExecutor = OpenCodeBrokeredOcrExecutor.TryCreate(ocrRoot, workerHash)!;
+                ocrExecutor = OpenCodeBrokeredOcrExecutor.TryCreate(ocrRoot, OcrTreePinsOnly(manifest))!;
                 ocrServer = BrokeredOcrPipeServer.Create(container, ocrExecutor.ExecuteAsync);
                 environment["HUB_DOCUMENTS_OCR_ENABLED"] = "1";
                 environment["HUB_DOCUMENTS_OCR_BROKER_PIPE"] = ocrServer.PipeName;
@@ -678,6 +678,21 @@ public sealed partial class OpenCodePipeBrokerProcessTests
     [InlineData("redirect")]
     public Task RealOpenCodeExecutesStockWebfetchInsideStandardAppContainer(string decision) =>
         ExerciseStockWebToolAsync("webfetch", decision);
+
+    private static IReadOnlyDictionary<string, OpenCodeRuntimeArtifactManifestEntry> OcrTreePinsOnly(
+        IReadOnlyDictionary<string, OpenCodeShimTestArtifacts.ManifestRuntimeFile> manifest)
+    {
+        var pins = new Dictionary<string, OpenCodeRuntimeArtifactManifestEntry>(StringComparer.OrdinalIgnoreCase);
+        foreach (var pair in manifest)
+        {
+            if (pair.Key.StartsWith("ocr/", StringComparison.Ordinal))
+            {
+                pins[pair.Key] = new OpenCodeRuntimeArtifactManifestEntry(pair.Key, pair.Value.SizeBytes, pair.Value.Sha256);
+            }
+        }
+
+        return pins;
+    }
 
     private static async Task ExerciseStockWebToolAsync(string tool, string decision)
     {

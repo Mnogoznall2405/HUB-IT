@@ -27,18 +27,21 @@ internal sealed class LazyBrokeredOcrExecutor : IDisposable
     private const long MaxManifestBytes = 1024 * 1024;
 
     private readonly string _ocrRoot;
-    private readonly string? _workerSha256;
     private readonly byte[] _pinnedManifestBytes;
+    private readonly IReadOnlyDictionary<string, OpenCodeRuntimeArtifactManifestEntry>? _ocrTreePins;
     private readonly object _gate = new();
     private Task<OpenCodeBrokeredOcrExecutor?>? _provisioning;
     private OpenCodeBrokeredOcrExecutor? _resolved;
     private bool _disposed;
 
-    private LazyBrokeredOcrExecutor(string ocrRoot, string? workerSha256, byte[] pinnedManifestBytes)
+    private LazyBrokeredOcrExecutor(
+        string ocrRoot,
+        byte[] pinnedManifestBytes,
+        IReadOnlyDictionary<string, OpenCodeRuntimeArtifactManifestEntry>? ocrTreePins)
     {
         _ocrRoot = ocrRoot;
-        _workerSha256 = workerSha256;
         _pinnedManifestBytes = pinnedManifestBytes;
+        _ocrTreePins = ocrTreePins;
     }
 
     /// <summary>
@@ -51,11 +54,16 @@ internal sealed class LazyBrokeredOcrExecutor : IDisposable
     /// tree mutated after validation can no longer redirect the trust root, because the pinned
     /// bytes — not the mutable source manifest — drive verification and every worker invocation.
     /// </summary>
-    public static LazyBrokeredOcrExecutor? TryCreate(string ocrRoot, string? workerSha256, string? modelManifestSha256)
+    public static LazyBrokeredOcrExecutor? TryCreate(
+        string ocrRoot,
+        string? modelManifestSha256,
+        IReadOnlyDictionary<string, OpenCodeRuntimeArtifactManifestEntry>? ocrTreePins)
     {
-        if (string.IsNullOrWhiteSpace(workerSha256) || workerSha256.Length != 64)
-            return null;
         if (string.IsNullOrWhiteSpace(modelManifestSha256) || modelManifestSha256.Length != 64)
+            return null;
+        // Without immutable pins for the complete ocr/** tree the deferred provisioning cannot
+        // verify the executed worker dependency tree; OCR stays disabled (fail-closed).
+        if (ocrTreePins is null || ocrTreePins.Count == 0)
             return null;
         var worker = Path.Combine(ocrRoot, "worker", "Hub.Documents.Worker.exe");
         var models = Path.Combine(ocrRoot, "models", "ppocrv5-cyrillic");
@@ -89,7 +97,7 @@ internal sealed class LazyBrokeredOcrExecutor : IDisposable
             return null;
         }
 
-        return new LazyBrokeredOcrExecutor(ocrRoot, workerSha256, manifestBytes);
+        return new LazyBrokeredOcrExecutor(ocrRoot, manifestBytes, ocrTreePins);
     }
 
     public async Task<BrokeredOcrPipeExecution> ExecuteAsync(
@@ -139,7 +147,7 @@ internal sealed class LazyBrokeredOcrExecutor : IDisposable
         {
             created = OpenCodeBrokeredOcrExecutor.TryCreate(
                 _ocrRoot,
-                _workerSha256,
+                _ocrTreePins,
                 pinnedManifestBytes: _pinnedManifestBytes);
         }
         catch (Exception exception)

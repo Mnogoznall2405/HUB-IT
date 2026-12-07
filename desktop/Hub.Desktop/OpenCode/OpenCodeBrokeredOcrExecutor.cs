@@ -21,55 +21,53 @@ internal sealed class OpenCodeBrokeredOcrExecutor : IDisposable
     // anything beyond this small overhead is treated as hostile scratch amplification when the
     // quiesced workspace is inspected before output is read.
     private const long ScratchOverheadAllowanceBytes = 16L * 1024 * 1024;
-    private static readonly IReadOnlySet<string> ScratchCopyExcludedTopLevelDirectories =
-        new HashSet<string>(StringComparer.Ordinal) { "worker" };
-
     private static int MaxConcurrentWorkersPerSession =>
         Environment.ProcessorCount >= 6 ? MaxConcurrentWorkersPerSessionUpperBound : 1;
 
-    private readonly string _workerPath;
+    private readonly string _verifiedWorkerDir;
     private readonly string _modelsDir;
     private readonly string _structureModelsDir;
     private readonly string _tessdataDir;
     private readonly string _tessdataBestDir;
     private readonly string _wordlistsDir;
     private readonly byte[] _manifestBytes;
-    private readonly string _workerSha256;
     private readonly AppContainerSession _payloadScratchSession;
     private readonly Action<int, DateTimeOffset>? _workerSlotAcquired;
     private int _disposed;
 
     private OpenCodeBrokeredOcrExecutor(
-        string workerPath,
+        string verifiedWorkerDir,
         string modelsDir,
         string structureModelsDir,
         string tessdataDir,
         string tessdataBestDir,
         string wordlistsDir,
         byte[] manifestBytes,
-        string workerSha256,
         AppContainerSession payloadScratchSession,
         Action<int, DateTimeOffset>? workerSlotAcquired)
     {
-        _workerPath = workerPath;
+        _verifiedWorkerDir = verifiedWorkerDir;
         _modelsDir = modelsDir;
         _structureModelsDir = structureModelsDir;
         _tessdataDir = tessdataDir;
         _tessdataBestDir = tessdataBestDir;
         _wordlistsDir = wordlistsDir;
         _manifestBytes = manifestBytes;
-        _workerSha256 = workerSha256;
         _payloadScratchSession = payloadScratchSession;
         _workerSlotAcquired = workerSlotAcquired;
     }
 
     public static OpenCodeBrokeredOcrExecutor? TryCreate(
         string ocrRoot,
-        string? workerSha256,
+        IReadOnlyDictionary<string, OpenCodeRuntimeArtifactManifestEntry>? ocrTreePins,
         Action<int, DateTimeOffset>? workerSlotAcquired = null,
         byte[]? pinnedManifestBytes = null)
     {
-        if (string.IsNullOrWhiteSpace(workerSha256) || workerSha256.Length != 64)
+        // The immutable bind-time pins for the complete ocr/** tree are the trust root for the
+        // copied-tree verification below. Without them the executor cannot prove the executed
+        // bytes match the shipped kit, so OCR stays disabled (fail-closed) rather than falling
+        // back to unverified execution.
+        if (ocrTreePins is null || ocrTreePins.Count == 0)
             return null;
         var worker = Path.Combine(ocrRoot, "worker", "Hub.Documents.Worker.exe");
         var models = Path.Combine(ocrRoot, "models", "ppocrv5-cyrillic");
@@ -108,7 +106,10 @@ internal sealed class OpenCodeBrokeredOcrExecutor : IDisposable
         {
             phaseErrorMark = "opencode_bind_ocr_copy_seal_error";
             DesktopPerfBench.Mark("opencode_bind_ocr_copy_seal_start");
-            var scratchRuntime = scratchSession.SealRuntimeCopyReadExecute(ocrRoot, ScratchCopyExcludedTopLevelDirectories);
+            // The whole tree — payload AND the worker dependency tree — is copied into the
+            // session scratch. The copy is what gets verified and what every invocation executes
+            // from; the mutable install tree is never read again after this point.
+            var scratchRuntime = scratchSession.SealRuntimeCopyReadExecute(ocrRoot);
             DesktopPerfBench.Mark("opencode_bind_ocr_copy_seal_end");
             phaseErrorMark = "opencode_bind_ocr_error";
             var scratchRoot = scratchRuntime.RootPath;
@@ -124,17 +125,18 @@ internal sealed class OpenCodeBrokeredOcrExecutor : IDisposable
             }
 
             phaseErrorMark = "opencode_bind_ocr_rehash_error";
-            VerifyCopiedPayloadAgainstManifest(manifestBytes, scratchRoot);
+            VerifyCopiedTreeAgainstArtifactPins(scratchRoot, ocrTreePins);
+            AssertPayloadManifestConsistentWithPins(manifestBytes, ocrTreePins);
             phaseErrorMark = "opencode_bind_ocr_error";
+            var verifiedWorkerDir = Path.Combine(scratchRoot, "worker");
             return new OpenCodeBrokeredOcrExecutor(
-                worker,
+                verifiedWorkerDir,
                 copiedModels,
                 copiedStructure,
                 copiedTessdata,
                 copiedTessdataBest,
                 Directory.Exists(copiedWordlists) ? copiedWordlists : "",
                 manifestBytes,
-                workerSha256,
                 scratchSession,
                 workerSlotAcquired);
         }
@@ -165,10 +167,11 @@ internal sealed class OpenCodeBrokeredOcrExecutor : IDisposable
         if (!string.Equals(actualInputHash, request.ExpectedSha256, StringComparison.OrdinalIgnoreCase))
             throw new BrokeredOcrException("input-hash-mismatch", "The OCR input bytes do not match the verified document hash.");
 
-        var actualWorkerHash = Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(_workerPath))).ToLowerInvariant();
-        if (!string.Equals(actualWorkerHash, _workerSha256, StringComparison.OrdinalIgnoreCase))
-            throw new BrokeredOcrException("worker-pin-mismatch", "The pinned OCR worker executable failed integrity validation.");
-
+        // No per-invocation rehash of the mutable install tree: the worker executed below is
+        // copied exclusively from the session scratch tree whose exact file set, sizes and
+        // SHA-256 were verified against the immutable bind-time artifact pins at provisioning.
+        // Rehashing the source EXE here would be a hash-to-copy TOCTOU shim over a tree this
+        // method never uses.
         using var timeout = new CancellationTokenSource(request.TimeoutMs);
         using var lifecycle = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeout.Token);
         AppContainerSession? container = null;
@@ -190,9 +193,7 @@ internal sealed class OpenCodeBrokeredOcrExecutor : IDisposable
             await File.WriteAllBytesAsync(inputPath, inputBytes, lifecycle.Token).ConfigureAwait(false);
             var outPath = Path.Combine(invocationDir, "result.jsonl");
 
-            var workerDir = Path.GetDirectoryName(Path.GetFullPath(_workerPath))
-                ?? throw new InvalidOperationException("OCR worker path has no parent directory.");
-            var runtime = container.SealRuntimeCopyReadExecute(workerDir);
+            var runtime = container.SealRuntimeCopyReadExecute(_verifiedWorkerDir);
             foreach (var grantDir in GrantDirectories())
             {
                 lifecycle.Token.ThrowIfCancellationRequested();
@@ -247,7 +248,7 @@ internal sealed class OpenCodeBrokeredOcrExecutor : IDisposable
             pipes = new IsolatedProcessPipeSet();
             process = IsolatedProcess.Start(new IsolatedProcessLaunchOptions
             {
-                Executable = runtime.GetExecutable(Path.GetFileName(_workerPath)),
+                Executable = runtime.GetExecutable("Hub.Documents.Worker.exe"),
                 Arguments = args,
                 WorkingDirectory = invocationDir,
                 EnvironmentVariables = environment,
@@ -408,47 +409,53 @@ internal sealed class OpenCodeBrokeredOcrExecutor : IDisposable
         }
     }
 
-    private static void VerifyCopiedPayloadAgainstManifest(byte[] manifestBytes, string copiedPayloadRoot)
+    /// <summary>
+    /// Verifies the freshly copied scratch tree — every payload byte AND the complete worker
+    /// dependency tree — against the immutable bind-time artifact pins. Exact file set both
+    /// ways (no missing pinned file, no extra copied file), then size+SHA256 per file with the
+    /// same parallel fail-closed semantics as the artifact validator. Verification runs on the
+    /// copied bytes, which are the only bytes any invocation will ever execute or grant: the
+    /// install tree is never consulted again after the copy, so no hash-to-copy TOCTOU exists.
+    /// </summary>
+    private static void VerifyCopiedTreeAgainstArtifactPins(
+        string copiedTreeRoot,
+        IReadOnlyDictionary<string, OpenCodeRuntimeArtifactManifestEntry> ocrTreePins)
     {
         DesktopPerfBench.Mark("opencode_bind_ocr_rehash_start");
-        var entries = ReadOcrManifest(manifestBytes);
+        var fullRoot = Path.GetFullPath(copiedTreeRoot).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
+        var pendingValidation = new List<(string Path, OpenCodeRuntimeArtifactManifestEntry Expected)>();
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var resolved = new List<string>(entries.Count);
-        foreach (var entry in entries)
+        foreach (var file in Directory.EnumerateFiles(fullRoot, "*", SearchOption.AllDirectories))
         {
-            if (!seen.Add(entry.Kind + "\n" + entry.File))
-                throw new InvalidOperationException("The OCR manifest contains a duplicate file entry.");
-            var baseDirectory = entry.Kind switch
-            {
-                "model" => Path.Combine(copiedPayloadRoot, "models", "ppocrv5-cyrillic"),
-                "dictionary" => Path.Combine(copiedPayloadRoot, "wordlists"),
-                "structure" => Path.Combine(copiedPayloadRoot, "models", "structure"),
-                "tessdata" => Path.Combine(copiedPayloadRoot, "tessdata-fast"),
-                "tessdatabest" => Path.Combine(copiedPayloadRoot, "tessdata-best"),
-                _ => throw new InvalidOperationException("The OCR manifest contains an unknown file kind."),
-            };
-            var copiedFile = ResolveInside(baseDirectory, entry.File);
-            if (!File.Exists(copiedFile))
-                throw new InvalidOperationException("The copied OCR payload is missing a manifest-listed file.");
-            resolved.Add(copiedFile);
+            if ((File.GetAttributes(file) & FileAttributes.ReparsePoint) != 0)
+                throw new InvalidOperationException("The copied OCR tree contains a reparse point.");
+            var relative = file[fullRoot.Length..].Replace(Path.DirectorySeparatorChar, '/').Replace(Path.AltDirectorySeparatorChar, '/');
+            var pinKey = "ocr/" + relative;
+            if (!ocrTreePins.TryGetValue(pinKey, out var expected))
+                throw new InvalidOperationException("The copied OCR tree contains a file that is not listed in the artifact pins: " + relative);
+            if (!seen.Add(pinKey))
+                throw new InvalidOperationException("The copied OCR tree contains a duplicate path: " + relative);
+            pendingValidation.Add((file, expected));
         }
 
-        // Per-file size+hash verification is order-independent and dominates provisioning cost on
-        // the first OCR invocation (~422 MiB), so it runs across all logical cores with the same
-        // fail-closed semantics as the artifact validator: the first mismatch stops the sweep and
-        // is rethrown. Manifest structural checks above stay sequential and deterministic.
-        if (resolved.Count < 4 || Environment.ProcessorCount < 2)
+        foreach (var pin in ocrTreePins)
         {
-            for (var index = 0; index < resolved.Count; index++)
-                VerifyCopiedFile(resolved[index], entries[index]);
+            if (!seen.Contains(pin.Key))
+                throw new InvalidOperationException("The copied OCR tree is missing a pinned file: " + pin.Key);
+        }
+
+        if (pendingValidation.Count < 4 || Environment.ProcessorCount < 2)
+        {
+            foreach (var item in pendingValidation)
+                VerifyCopiedPinnedFile(item.Path, item.Expected);
         }
         else
         {
             Exception? firstFailure = null;
             Parallel.ForEach(
-                Enumerable.Range(0, resolved.Count),
+                pendingValidation,
                 new ParallelOptions { MaxDegreeOfParallelism = Environment.ProcessorCount },
-                (index, state) =>
+                (item, state) =>
                 {
                     if (Volatile.Read(ref firstFailure) is not null)
                     {
@@ -458,7 +465,7 @@ internal sealed class OpenCodeBrokeredOcrExecutor : IDisposable
 
                     try
                     {
-                        VerifyCopiedFile(resolved[index], entries[index]);
+                        VerifyCopiedPinnedFile(item.Path, item.Expected);
                     }
                     catch (Exception error)
                     {
@@ -479,19 +486,54 @@ internal sealed class OpenCodeBrokeredOcrExecutor : IDisposable
             "opencode_bind_ocr_rehash_end",
             new Dictionary<string, long?>
             {
-                ["file_count"] = entries.Count,
+                ["file_count"] = pendingValidation.Count,
             });
     }
 
-    private static void VerifyCopiedFile(string copiedFile, OcrManifestEntry entry)
+    private static void VerifyCopiedPinnedFile(string copiedFile, OpenCodeRuntimeArtifactManifestEntry expected)
     {
         var info = new FileInfo(copiedFile);
-        if (info.Length != entry.SizeBytes)
-            throw new InvalidOperationException("The copied OCR payload has a manifest size mismatch.");
+        if (info.Length != expected.SizeBytes)
+            throw new InvalidOperationException("The copied OCR tree has a size mismatch: " + expected.RelativePath);
         using var stream = File.OpenRead(copiedFile);
         var hash = Convert.ToHexString(SHA256.HashData(stream));
-        if (!string.Equals(hash, entry.Sha256, StringComparison.OrdinalIgnoreCase))
-            throw new InvalidOperationException("The copied OCR payload failed SHA256 verification.");
+        if (!string.Equals(hash, expected.Sha256, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("The copied OCR tree failed SHA256 verification: " + expected.RelativePath);
+    }
+
+    /// <summary>
+    /// Metadata-only consistency proof between the OCR payload manifest (the worker-side trust
+    /// root, frozen and hash-pinned at bind) and the artifact pins that just verified the copied
+    /// bytes: every manifest-listed file must resolve to an artifact pin with identical size and
+    /// SHA256. Since the copy already matches the pins byte-for-byte, agreement of the two roots
+    /// proves the copy matches the payload manifest as well — without a redundant ~422 MiB
+    /// second hashing pass. Any disagreement is a kit build defect and fails closed.
+    /// </summary>
+    private static void AssertPayloadManifestConsistentWithPins(
+        byte[] manifestBytes,
+        IReadOnlyDictionary<string, OpenCodeRuntimeArtifactManifestEntry> ocrTreePins)
+    {
+        var entries = ReadOcrManifest(manifestBytes);
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var entry in entries)
+        {
+            if (!seen.Add(entry.Kind + "\n" + entry.File))
+                throw new InvalidOperationException("The OCR manifest contains a duplicate file entry.");
+            var baseDirectory = entry.Kind switch
+            {
+                "model" => "models/ppocrv5-cyrillic",
+                "dictionary" => "wordlists",
+                "structure" => "models/structure",
+                "tessdata" => "tessdata-fast",
+                "tessdatabest" => "tessdata-best",
+                _ => throw new InvalidOperationException("The OCR manifest contains an unknown file kind."),
+            };
+            var pinKey = "ocr/" + baseDirectory + "/" + entry.File;
+            if (!ocrTreePins.TryGetValue(pinKey, out var pin))
+                throw new InvalidOperationException("The OCR manifest lists a file that is missing from the artifact pins: " + pinKey);
+            if (pin.SizeBytes != entry.SizeBytes || !string.Equals(pin.Sha256, entry.Sha256, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("The OCR payload manifest disagrees with the artifact pins: " + pinKey);
+        }
     }
 
     private sealed record OcrManifestEntry(string Kind, string File, long SizeBytes, string Sha256);
@@ -531,15 +573,6 @@ internal sealed class OpenCodeBrokeredOcrExecutor : IDisposable
         if (segments.Any(segment => segment.Length == 0 || segment is "." or ".."))
             throw new InvalidOperationException("The OCR manifest contains a traversal path.");
         return string.Join('/', segments);
-    }
-
-    private static string ResolveInside(string baseDirectory, string relativeFile)
-    {
-        var baseFull = Path.GetFullPath(baseDirectory).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
-        var candidate = Path.GetFullPath(Path.Combine(baseFull, relativeFile.Replace('/', Path.DirectorySeparatorChar)));
-        if (!candidate.StartsWith(baseFull, StringComparison.OrdinalIgnoreCase))
-            throw new InvalidOperationException("The OCR manifest entry escapes its payload directory.");
-        return candidate;
     }
 
     private IEnumerable<string> GrantDirectories()
