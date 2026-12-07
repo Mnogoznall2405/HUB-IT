@@ -164,6 +164,18 @@ Top elimination candidates (small upstream patches, accepted mechanism):
 
 Measurement methodology required: variant builds differing in ONE pruning dimension each, n>=10 paired samples; separate bundle parse/eval from service activation (private bytes at spawn/after ready/after catalog/after first prompt + peak + bundle size).
 
+### Verification addendum 2026-12-08: variant-ladder static composition evidence (measured on v2.4.5 chain tree, oc-build245)
+
+Correction to candidate ordering above — measured BEFORE building variants, per owner methodology (reject variants without proven wins):
+
+1. **models-dev/ is 10,045 KB = 68.4% of the 14.34 MB packages/core/src tree** (3 files) — already eliminated from the shipped bundle by patch 0008 (bundle total is only 8.94 MB including all node_modules deps, so the payload cannot be inside). Confirms the biggest single pruning win is LANDED, not pending.
+2. **Provider plugins are a weak parse-cost lever, contradicting the agent guess above**: all 31-35 provider plugin files total only 349.9 KB (2.4% of core source) and statically import almost nothing outside @opencode internal packages + effect/http — the ai-sdk provider adapters are NOT statically bundled per-plugin (core depends only on the tiny @ai-sdk/provider interface; adapters are runtime-imported). Physical removal saves at most low-single-digit MiB of parse/compile; activation-cost saving unproven. Reprioritize V1 expectations accordingly; measure before adopting.
+3. Remaining core tree is diffuse — plugin/ 824.9 KB (5.6%, 161 files), session/ 748.0 KB (5.1%), tool/ 383.0 KB (2.6%), mcp/ 246.8 KB (1.7%), database/ 239.9 KB (1.6%), codemode/ 183.1 KB, machine/ 166.5 KB, shell/ 151.4 KB — no other single block exceeds 6%. Implication: after models-dev, bundle-size-driven pruning yields diminishing returns; the ~287 MiB bun private residency is dominated by runtime instantiation (effect layers/fibers/schemas per activated plugin+service), not parse of any one feature block. Variant measurements must therefore compare ACTIVATED-footprint deltas (private bytes after ready), not just bundle bytes.
+4. Tool/plugin surface inventory for V2-V3 confirmed in plugin/internal.ts:210-281: pre-list includes ImageGenerateTool, VideoGenerateTool, MachineTools, AutomationTools, ShellTool, CdTool, WriteTool/EditTool/PatchTool, browser/git plugins, 31-entry ProviderPlugins array, WebSearchPlugins — removable candidate set matches the agent list; VideoGeneration polls every 5 s (video-generation.ts:311-315) making it a runtime-fiber cost even when idle.
+
+Next measurement step (unblocked, does not depend on pending reviews): V2-variant build with built-in plugin allowlist patch restricted to the HUB-required set, measuring private bytes at spawn/ready/idle + bundle bytes vs unmodified v2.4.5 chain, n>=5 paired boots, using the existing handshake harness (C:/Temp/handshake_245.py) for controlled boot termination.
+
+
 ## FINDINGS: MCP catalog memory/tokens (agent 94c8476d, verified)
 
 Config confirmed: codemode:false + protocol legacy for both servers (OpenCodeAssistantRuntime.cs:176-211) — deliberate decision: direct tool exposure for DeepSeek quality. Catalog fixed by policy (mcp.use * deny + allow hub/docs only).
