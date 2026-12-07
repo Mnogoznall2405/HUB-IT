@@ -162,3 +162,18 @@ Opportunities prioritized:
 5. Reduce/disable localStorage mirror in canonical build — 0.5-2 MiB typical, low-medium risk
 
 Validation order: measure 4 states first (empty composer/restored plain/code-heavy/after-diff+navigate-away), bundle-visualizer report, per-process attribution portal vs iframe renderer, then low-risk caches, then worker lifetime, then invasive bundle split last.
+
+
+## FINDINGS: Vision/Photon (agent 404a3659, verified)
+
+VERIFIED POSITIVE: Photon/WASM already lazy — separate photon-worker.js entrypoint, WASM instantiates only on first image normalization (image.ts:171-182 cached dynamic import, photon.ts:97-113 spawn on demand), worker force-terminated after 10s idle returning heap to OS (photon.ts:103-108, tested image-photon.test.ts:145-167). Text-only sessions cost ZERO photon memory. .free() called on decoded/resized objects.
+
+Real risks/actions:
+1. P0 verify sealed v2.4.3 bundle facts: photon-worker.js exists next to pipe-shim.js in kit runtime, main bundle never calls PhotonNormalize.load() at module eval, idle terminate actually happens — artifacts absent in checkout, needs kit inspection
+2. P1 in-process fallback hazard: if worker unavailable, photon loads in main shim process and WASM heap retained for PROCESS LIFETIME (photon.ts:114-118) — telemetry/guard needed, treat fallback event as memory regression; consider fail-closed (product decision: large images would error instead)
+3. P2 streaming upload confirms IPC findings (Buffer.concat double-copy)
+4. P3 base64 roundtrip before Photon: file read as bytes then base64 then decoded again in worker (prompt.ts:138, photon-normalize.ts:65) — transferable Uint8Array would cut 1-2 full-size string copies; medium-high risk upstream interface change
+5. P4 path-image preview object URLs revoked only at composer model cleanup, not per-attachment removal/send (composer/model.ts:81-86, 439-446) — bounded LRU or revoke-on-remove; real retention opportunity
+6. P5 media_blob experimental flag decision: default off means base64 inline in message rows duplicating storage — investigate whether HUB config should enable (needs compat verification, do not enable blindly)
+
+Pixel math for validation planning: RGBA decode of 24MP image = 96 MiB; worker peak for 8 MiB/24MP image easily 110-140+ MiB transient — returns to OS only at worker terminate; continuous image flow keeps heap alive indefinitely.
