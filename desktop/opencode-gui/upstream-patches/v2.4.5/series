@@ -1,0 +1,16 @@
+0001-use-platform-storage-on-web.patch
+0002-tolerate-opaque-origin-storage.patch
+0003-tolerate-opaque-origin-web-locks.patch
+0005-use-single-embedded-project.patch
+0006-employee-lockdown-ui.patch
+0007-brand-new-session.patch
+0008-broker-document-uploads.patch
+0009-chat-first-experience.patch
+0010-opaque-origin-markdown-worker.patch
+0011-user-scoped-client-persistence.patch
+0012-hub-document-download-cards.patch
+0013-hub-saved-document-actions.patch
+0014-host-web-permission-actions.patch
+0014-hub-image-prompt-files.patch
+0015-hub-composer-readiness.patch
+0016-hub-tab-persistence-flush.patch

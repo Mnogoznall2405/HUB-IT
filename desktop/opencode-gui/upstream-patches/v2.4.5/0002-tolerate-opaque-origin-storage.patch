@@ -1,0 +1,72 @@
+From ecaa1d662d517fe85ae5377d5b4ec7ff8f3364f0 Mon Sep 17 00:00:00 2001
+From: devin <devin@local>
+Date: Mon, 7 Dec 2026 23:03:29 +0500
+Subject: [PATCH 02/16] 0002-tolerate-opaque-origin-storage.patch
+
+---
+ packages/app/src/runtime/i18n/language.tsx          | 12 ++++++++----
+ packages/app/src/shell/notifications/coordinator.ts |  9 +++++----
+ 2 files changed, 13 insertions(+), 8 deletions(-)
+
+diff --git a/packages/app/src/runtime/i18n/language.tsx b/packages/app/src/runtime/i18n/language.tsx
+index ba9acef8..4f772cff 100644
+--- a/packages/app/src/runtime/i18n/language.tsx
++++ b/packages/app/src/runtime/i18n/language.tsx
+@@ -213,10 +213,10 @@ export const languageSchema = Persistence.struct({
+ })
+ 
+ function readStoredLocale() {
+-  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- probing for a browser global
+-  if (typeof localStorage !== "object") return
+-
+   try {
++    // Even `typeof localStorage` throws in an opaque-origin sandbox on Chromium.
++    if (typeof localStorage !== "object") return
++
+     const raw = localStorage.getItem("opencode.global.dat:language")
+ 
+     if (!raw) return
+@@ -400,7 +400,11 @@ export const { use: useLanguage, provider: LanguageProvider } = createSimpleCont
+       const value = locale()
+       document.documentElement.lang = intl()
+       document.documentElement.dir = direction()
+-      document.cookie = cookie(value)
++      try {
++        document.cookie = cookie(value)
++      } catch {
++        // Opaque-origin sandboxed embeds cannot write cookies; locale still works through memory storage.
++      }
+     })
+ 
+     createEffect(() => {
+diff --git a/packages/app/src/shell/notifications/coordinator.ts b/packages/app/src/shell/notifications/coordinator.ts
+index a0960d56..899774aa 100644
+--- a/packages/app/src/shell/notifications/coordinator.ts
++++ b/packages/app/src/shell/notifications/coordinator.ts
+@@ -136,8 +136,9 @@ export function createNotificationCoordinator() {
+ function claim(kind: "sound" | "system", eventID: string, claimed: Set<string>) {
+   if (claimed.has(eventID)) return false
+ 
+-  if (typeof localStorage !== "undefined") {
+-    try {
++  try {
++    // Even `typeof localStorage` throws in an opaque-origin sandbox on Chromium.
++    if (typeof localStorage !== "undefined") {
+       const storageKey = `opencode:notification-${kind}`
+       const value: unknown = JSON.parse(localStorage.getItem(storageKey) ?? "[]")
+       const events = Array.isArray(value) ? value.filter(Predicate.isString) : []
+@@ -149,9 +150,9 @@ function claim(kind: "sound" | "system", eventID: string, claimed: Set<string>)
+       }
+ 
+       localStorage.setItem(storageKey, JSON.stringify([...events, eventID].slice(-MAX_CLAIMED)))
+-    } catch {
+-      // The in-memory claim still prevents duplicates in this renderer when storage is unavailable.
+     }
++  } catch {
++    // The in-memory claim still prevents duplicates in this renderer when storage is unavailable.
+   }
+ 
+   claimed.add(eventID)
+-- 
+2.56.0.windows.4
+
