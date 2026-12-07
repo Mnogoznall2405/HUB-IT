@@ -75,3 +75,33 @@ Next actions in priority order:
 5. Live acceptance re-run: OCR, Vision, MCP, documents, websearch/webfetch (PR gate)
 6. Full cold/warm matrix on final artifacts (PR gate)
 7. Then execute memory optimizations as small separate PRs per the fleet findings
+
+
+## FINDINGS: Broker/IPC copy chain (agent 0b372719, verified file:line evidence)
+
+Main conclusion: cost is not postMessage itself but multiple full materializations of the same payload across processes. Protocol change NOT required — biggest wins are implementation discipline: streaming spools, bounded backpressure, ownership-safe buffers.
+
+Key structural facts:
+- Upload path: 64 KiB chunks, 8 MiB file limit. shim hub-documents accumulates chunks[] + final Buffer.concat = 2 full copies in Bun heap (16 MiB for 8 MiB file). Evidence: 0003-hub-document-transfer.patch:54-85
+- One 64 KiB chunk = 9 materialization points before broker pipe (slice/arrayBuffer/binary string/base64/structured clone/WebView2 JSON/.NET string/JsonElement string/decoded byte[])
+- OCR input PDF: minimum 3 full managed copies (LoadedDocument.Bytes + second File.ReadAllBytes + pipe server input) — DocumentToolService.cs:1157-1175, DocumentOcrPipeline.cs:121-127, BrokeredOcrPipeServer.cs:129-138
+- OCR output: minimum 2 full managed copies before parse, despite wire format already being length+raw-bytes — OpenCodeBrokeredOcrExecutor.cs:315-330, BrokeredOcrPipeClient.cs:42-48
+- LLM egress: broker fully buffers body + ToArray copy = up to 12 MiB per 6 MiB multimodal body — OpenCodePipeBroker.Egress.cs:157-170,233-235
+- SSE: pipe-shim does NOT whole-buffer responses (good), but one SSE event block can be up to 8 MiB atomic unit in projector; WebView2 host posting has NO backpressure — can queue nearly whole response as base64 JSON strings in UI queue (~21 MiB UTF-16 for 8 MiB response) — DesktopBridgeHost.cs:401-428,1748-1756
+- MCP/tool results multiplier: .NET result + MCP JSON + opencode object + model stringify + SQLite + hydrated base64 + SSE + GUI state — publish-llm-event.ts:88-91, session/blob.ts:106-116
+
+### Prioritized opportunities (P0 first)
+
+1. P0 incremental upload spool in hub-documents.ts (write chunks to temp file incrementally, hash incrementally, rename on last) — saves ~8-16 MiB retained per large upload; low/medium risk; keep atomic visibility+cleanup+limits
+2. P0 bounded backpressure Desktop pump to WebView2 posting (bounded outbound queue/window per request) — converts potential ~20+ MiB queued base64 into bounded few hundred KiB; must not deadlock UI
+3. P0 OCR input streaming: reuse verified bytes, streaming write with incremental SHA256 to invocation file — saves 16-24 MiB managed peak per 8 MiB PDF; hash valid only at EOF, worker starts after full verify
+4. P0 OCR output streaming broker to client direct to temp jsonl (same length+raw-bytes contract) — saves up to 16 MiB per 8 MiB result
+5. P1 remove duplicate .NET copies in pipe write path (ToArray in validation, write-pump defensive copy, immutable ReadOnlyMemory ownership) — allocation churn x128 chunks
+6. P1 JsonElement.GetBytesFromBase64 instead of GetString+Convert.FromBase64String — saves ~170 KiB UTF-16 per 64 KiB chunk; low risk
+7. P1 SSE block coalescing up to 16 KiB per responseData — fewer postMessages/clones; keep ordering, never mix partial blocks
+8. P1 egress body spool to temp file or StreamContent — saves 6-12 MiB per multimodal request; keep byte cap+cancellation+host-side auth injection
+9. P2 DocumentToolService stream-once with incremental hash into parsers (seekable stream where required)
+10. P2 MCP media refs without eager base64 hydration; bounded projection of bulky tool outputs (keep ownership/session checks)
+11. P2 release attachment ArrayBuffers after postMessage in composer
+
+Verification method needed before optimization: baseline capture for upload-8MiB/OCR-20pg/multimodal-6MiB/MCP-large-output/long-SSE scenarios with memory-sampler; compare peak/private per process.
