@@ -266,3 +266,115 @@ assistant CLOSED vs OPEN (needs two short soaks) — isolates portal-global vs a
 Also check assistant session-ui internals (readiness-public bundle) for heartbeat re-subscriptions.
 NOTE: memory cost currently small (heap flat) — this is correctness/hygiene, not the memory lever
 itself; do not overweight in the memory program priorities.
+
+
+## Renderer structural decomposition — DISCRIMINATOR EXPERIMENT (memsoak-V0-discrim, probe rc=0 ok:True)
+
+Method: standard soak; after probe completion the portal was navigated away from /ai-agent to
+/database (assistant iframe destroyed) while CDP sidecar + process sampling continued.
+
+RESULTS:
+1. renderers x2 -> x1 after navigation. Assistant GUI runs in its OWN OOPIF renderer process
+   (cross-origin site isolation: portal http://127.0.0.1:15181 vs assistant virtual host origin).
+2. renderer private: 174.8 (assistant open) -> 82.5 stable (portal alone). => assistant OOPIF
+   renderer costs ~90 MiB private; portal renderer baseline ~82 MiB. JS heap is only ~13 of it —
+   the cost is chromium process/compositor baseline, NOT application JS.
+3. Listener leak attribution: growth CONTINUES on plain /database page (17.7/min, linear, nodes
+   flat, heap flat) => PORTAL-GLOBAL, assistant-independent. Listeners drop on navigation
+   (1254 -> 386 observed across the navigation overlap) — accumulation is per-page-lifetime,
+   not cross-navigation. Harness-vs-production caution: reconnect-churn hypothesis (4 listeners
+   per websocket x ~4.4 reconnects/min ≈ 17/min arithmetic fit) NOT yet excluded — the loopback
+   backend may not serve the realtime websocket, which production does. Attribution requires
+   pre-load instrumentation (init script) — next session.
+
+STRUCTURAL MEMORY MAP (assistant open, idle, MiB private):
+  bun 277-292 | assistant renderer ~90 | portal renderer ~82 | hub.desktop ~54 | browser ~40
+  agenttools ~31 | utility x3 ~28-30 | gpu ~20-29 | crashpad ~3 | other ~12
+  total ~630-640. Target 350-550 => need -80 to -280.
+  Even zeroing ALL of bun leaves ~350-370 => the target range REQUIRES the non-bun parts
+  to shrink too; conversely hitting 550 needs only -80: candidates ranked by size/evidence:
+  (1) assistant renderer ~90 — reducible only by same-origin collapse = SECURITY TRADE-OFF,
+      owner decision required (LLM-rendered content isolation is the current posture);
+  (2) portal renderer ~82 — chromium baseline, limited;
+  (3) utility x3 ~28-30 — WebView2 service processes, some maybe disableable;
+  (4) agenttools ~31 — eager-spawned local MCP, idle-shutdown blocked on upstream respawn
+      semantics research;
+  (5) bun native residual ~150-160 — mechanism unknown, pruning falsified.
+
+
+## agenttools idle-shutdown — RESEARCH RESULT: dead end under constraints
+
+Hub.AgentTools.exe is a type:local MCP server spawned by the shim restricted spawner
+(OpenCodeAssistantRuntime.cs DocumentServerCommand) — eager spawn at shim startup confirmed
+(runs from t=0 in every soak though the scenario never touches docs tools). Idle-self-exit
+REJECTED: upstream mcp/connection.ts line ~107 — a dead connection is NOT respawned on next
+tool use; tools fail permanently with "Reconnect it from /mcps" for the rest of the session.
+Killing the idle server would break docs tools — functionality loss prohibited by owner.
+Remaining theoretical path: upstream patch adding reconnect-on-demand for local servers —
+touches MCP connection lifecycle core machinery, moderate risk, saves ~31 MiB. Deferred
+pending owner prioritization; documented here so the research is not repeated.
+
+## WebView2 flags audit
+
+DesktopWebViewEnvironmentProvider.cs: production passes NO AdditionalBrowserArguments at all
+(only PerfBench CDP port in test builds). Chromium defaults everywhere. Feature-disable flags
+are undocumented sharp edges in WebView2 (support policy discourages); potential utility-process
+savings small (~10-20 MiB across x3 utility processes) — parked as low-priority.
+
+
+## bun memory-region decomposition — DECISIVE (VirtualQueryEx scan, live bun pid, V0scan run)
+
+Region classification of the idle bun process:
+- PRIVATE commit RW: 286.0 MiB across 107 regions — the private-bytes floor is anonymous
+  DATA memory, allocated in arena/zone chunks (top region only 31.5, long tail 5-20 MiB,
+  "part" regions = interior commits inside large reservations — classic JSC/WTF zone allocator).
+- PRIVATE commit RWX (JIT machine code): ONLY 7.9 MiB — the floor is NOT JIT code.
+- IMAGE RX 91.5 + R 30.6: bun.exe/dll images — shareable, not in private bytes.
+- MAPPED: trivial (1.4).
+- PRIVATE reserve: ~10 GiB VA in 99 regions — normal allocator VA reservations, uncommitted.
+
+Combined with in-process memstats (JS heapTotal ~54, external ~12): ~220 MiB of the idle floor
+is zone-allocated runtime + module-graph metadata spread across hundreds of arenas. No single
+dominant region, no big switch. CORRECTION to the V1/V2 falsification framing: pruning effect
+sizes (V1 removed 2 MiB of 8.8 bundle => expected ~5-7 MiB bytecode/metadata win) were WITHIN
+the ±15 MiB run noise — pruning is not falsified, it is WEAK PER MEGABYTE. Meaningful reduction
+via this path would require removing a large fraction of the core module graph = the prohibited
+architecture fork. Practical conclusion unchanged: no big win in bun space within constraints.
+
+## Process inventory detail (live command lines, V0scan)
+
+- utility network service 13.1 | storage service 7.8 | audio service 7.5 (audio — does the
+  portal need it? notification sounds; small/risky lever)
+- gpu-process 27.1 (hardware accel; --disable-gpu trades to CPU/renderers — questionable)
+- browser (main) 36.5 | crashpad 2.8
+- conhost.exe x2 at 6.2 each = 12.4 MiB — console hosts for bun.exe/agenttools spawn.
+  Console-subsystem executables get a conhost even when hidden unless spawned with
+  CREATE_NO_WINDOW/DETACHED_PROCESS. Pipes don't need a console. MICRO-LEVER ~12 MiB,
+  investigate broker spawn flags — product PR candidate if absent.
+
+## Realistic lever inventory vs target (honest accounting, idle assistant-open)
+
+target -80 (to 550) / -180 (to 450). Available without security/functionality loss:
+conhost ~12 (if spawn flags missing) | audio ~7.5 (if unused) | utility tuning ~small |
+desktop .NET GC tuning ~5-15 unproven | IPC/base64 copies — PEAK not floor. Total realistic
+~25-40 => even the 550 edge is not guaranteed. Big levers all blocked: assistant renderer ~90
+= same-origin collapse security trade-off (OWNER DECISION — formally raise); bun floor
+structural; agenttools upstream-blocked. Alternative interpretation to raise with owner:
+RSS-based accounting tells a gentler story (total rss ~545-595 in soaks) — committed-never-
+resident commit inflates private bytes beyond actual RAM pressure.
+
+
+## Stage 5 token baseline — MEASURED (memsoak-T1-tokens, instrumented mock, probe ok:True)
+
+Real scenario request decomposition (bytes on the wire, utf-8 JSON):
+- full request body: 82.3 KiB per agent step
+- tool schemas: 70.1 KiB = 85% of the body — 73 tools, CONSTANT per-request overhead
+- messages (system+user for a fresh single-prompt session): 12.0 KiB, 2 messages
+- prewarm request (tools:0): 2.2 KiB
+
+~70 KiB schema JSON ~= 17-20K input tokens PER REQUEST before any conversation content.
+Owner Stage 5 premise confirmed quantitatively: schemas dominate input cost at session start
+and remain a constant tax on every step as history grows. Per-tool size breakdown measurement
+follows (which server/tool families cost what) — input data for deciding the cache/compaction
+work precisely. Note: byte measurements are exact; token figures are estimates (~4 chars/token)
+until a tokenizer-accurate pass for DeepSeek is added.
