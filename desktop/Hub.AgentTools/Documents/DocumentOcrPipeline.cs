@@ -126,11 +126,32 @@ public static class DocumentOcrPipeline
                 throw new DocumentToolException("OCR worker executable failed integrity validation.");
         }
 
-        // the input document travels as a hash-verified private copy inside the container
-        // workspace: even if the original workspace file is swapped after verification, the
-        // worker reads exactly the bytes the host validated
-        var inputBytes = await File.ReadAllBytesAsync(pdfFullPath, cancellationToken).ConfigureAwait(false);
-        var actualHash = Convert.ToHexString(SHA256.HashData(inputBytes)).ToLowerInvariant();
+        // the input document is hash-verified in a streaming pass without materializing it in
+        // this process: the brokered worker only ever launches on bytes the broker re-verified
+        // against this hash, and the direct-mode private copy is re-hashed in memory before use,
+        // so a swapped workspace file still never reaches recognition
+        string actualHash;
+        long inputLength = 0;
+        await using (var verifyStream = new FileStream(
+                         pdfFullPath,
+                         FileMode.Open,
+                         FileAccess.Read,
+                         FileShare.Read,
+                         64 * 1024,
+                         FileOptions.Asynchronous | FileOptions.SequentialScan))
+        {
+            using var hasher = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+            var verifyBuffer = new byte[64 * 1024];
+            int verifyRead;
+            while ((verifyRead = await verifyStream.ReadAsync(verifyBuffer.AsMemory(), cancellationToken).ConfigureAwait(false)) > 0)
+            {
+                hasher.AppendData(verifyBuffer, 0, verifyRead);
+                inputLength += verifyRead;
+            }
+
+            actualHash = Convert.ToHexString(hasher.GetHashAndReset()).ToLowerInvariant();
+        }
+
         if (!string.Equals(actualHash, expectedSha256, StringComparison.OrdinalIgnoreCase))
             throw new DocumentToolException("Document changed between verification and OCR processing.");
 
@@ -142,7 +163,8 @@ public static class DocumentOcrPipeline
         if (options.BrokerPipeName.Length > 0)
         {
             return await RecognizePagesBrokeredAsync(
-                inputBytes,
+                pdfFullPath,
+                inputLength,
                 expectedSha256,
                 pageNumbers,
                 profile,
@@ -179,7 +201,14 @@ public static class DocumentOcrPipeline
             invocationDir = Path.Combine(container.WorkspacePath, "ocr-inv");
             Directory.CreateDirectory(invocationDir);
             var inputPath = Path.Combine(invocationDir, "input.pdf");
-            await File.WriteAllBytesAsync(inputPath, inputBytes, lifecycle.Token).ConfigureAwait(false);
+            // Direct mode is a non-production residual without broker re-verification, so it keeps
+            // the original frozen-in-memory semantics: the bytes are materialized once, re-hashed
+            // in memory, and only exactly those validated bytes reach the private copy.
+            var directInputBytes = await File.ReadAllBytesAsync(pdfFullPath, lifecycle.Token).ConfigureAwait(false);
+            var directInputHash = Convert.ToHexString(SHA256.HashData(directInputBytes)).ToLowerInvariant();
+            if (!string.Equals(directInputHash, expectedSha256, StringComparison.OrdinalIgnoreCase))
+                throw new DocumentToolException("Document changed between verification and OCR processing.");
+            await File.WriteAllBytesAsync(inputPath, directInputBytes, lifecycle.Token).ConfigureAwait(false);
             var outPath = Path.Combine(invocationDir, "result.jsonl");
 
             var workerDir = Path.GetDirectoryName(Path.GetFullPath(options.WorkerPath))
@@ -403,7 +432,8 @@ public static class DocumentOcrPipeline
     }
 
     private static async Task<OcrInvocationResult> RecognizePagesBrokeredAsync(
-        byte[] inputBytes,
+        string pdfFullPath,
+        long inputLength,
         string expectedSha256,
         IReadOnlyCollection<int> pageNumbers,
         string profile,
@@ -415,9 +445,23 @@ public static class DocumentOcrPipeline
         {
             using var timeout = new CancellationTokenSource(options.TimeoutMs);
             using var lifecycle = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeout.Token);
+            // Second streaming pass: the verified bytes flow straight through the pipe in bounded
+            // chunks instead of a full in-memory copy. The broker independently re-hashes what it
+            // receives against expectedSha256 before any launch, so a mid-transfer file swap is
+            // still rejected end-to-end exactly as with the previous materialized copy.
+            await using var inputStream = new FileStream(
+                pdfFullPath,
+                FileMode.Open,
+                FileAccess.Read,
+                FileShare.Read,
+                64 * 1024,
+                FileOptions.Asynchronous | FileOptions.SequentialScan);
+            if (inputStream.Length != inputLength)
+                throw new DocumentToolException("Document changed between verification and OCR processing.");
             var response = await BrokeredOcrPipeClient.InvokeAsync(
                 options.BrokerPipeName,
-                inputBytes,
+                inputStream,
+                inputLength,
                 expectedSha256,
                 pageNumbers.OrderBy(page => page).ToArray(),
                 profile,
