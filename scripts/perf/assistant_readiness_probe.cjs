@@ -87,6 +87,11 @@ function controlModelReply(kind) {
       completed.clear();
     },
     seen: 0,
+    traffic: [],
+  };
+  const record = (type, requestId, extra) => {
+    const traffic = window.hubQaFault.traffic;
+    if (traffic.length < 400) traffic.push({ t: Math.round(performance.now()), type, requestId, ...extra });
   };
   // Parent observer correlates the real request IDs, kept only in the two QA documents.
   addEventListener('message', (event) => {
@@ -94,9 +99,11 @@ function controlModelReply(kind) {
     const msg = event.data;
     if (msg?.type === 'hub.qa.catalog') {
       candidates.set(msg.requestId, msg.directory);
+      record('catalog-request', msg.requestId, { released: release });
       return;
     }
     if (!candidates.has(msg?.requestId) || !/^opencode\.response(Start|Data|End)$/.test(msg.type)) return;
+    record(msg.type, msg.requestId, { status: msg.status, released: release });
     event.stopImmediatePropagation();
     if (kind === 'transient') {
       if (msg.type === 'opencode.responseStart') {
@@ -350,7 +357,15 @@ async function main() {
     await frame.getByRole('button', { name: /^(Повторить|Retry|Try again)$/ }).click();
   }
   mark('ready');
-  await until(() => send.isEnabled(), 30000);
+  try {
+    await until(() => send.isEnabled(), 30000);
+  } catch (error) {
+    if (['missing', 'transient'].includes(scenario)) {
+      evidence.catalogTraffic = await (await frameApi()).evaluate(() => window.hubQaFault?.traffic ?? []).catch(() => 'capture-failed');
+      evidence.retryStillVisible = await frame.getByRole('button', { name: /^(Повторить|Retry|Try again)$/ }).isVisible().catch(() => 'unknown');
+    }
+    throw error;
+  }
   evidence.openToReadyMs = Math.round(performance.now() - t0);
   assert.equal(await promptRead(), prompt);
   assert.equal(await frame.getByText(u.picker).count(), 0);
