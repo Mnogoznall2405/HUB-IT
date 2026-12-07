@@ -403,6 +403,35 @@ def test_tools_list_filtering_follows_permissions(mcp_runtime, monkeypatch) -> N
     assert "hub_office_announcements_list" in names
 
 
+def test_tools_list_reuses_cached_schema_artifacts_across_calls(mcp_runtime, monkeypatch) -> None:
+    """Static per-tool schema artifacts are rendered once per tool object, not per request.
+
+    RBAC filtering must still evaluate per call (covered by the permission tests);
+    only the pure rendering pipeline (to_prompt_spec + enrich + strip) is cached.
+    """
+    monkeypatch.setattr(assistant_mcp, "MCP_TOOLS_LIST_RATE_LIMIT_PER_MINUTE", 1000)
+    _grant_all_mcp_read_permissions(mcp_runtime)
+    real_strip = assistant_mcp._strip_schema_titles
+    builds = {"count": 0}
+
+    def counting_strip(value):
+        builds["count"] += 1
+        return real_strip(value)
+
+    monkeypatch.setattr(assistant_mcp, "_strip_schema_titles", counting_strip)
+    grant = _grant(mcp_runtime)
+
+    first = _call(mcp_runtime, grant, _jsonrpc("tools/list", msg_id=101))
+    assert first.status_code == 200
+    after_first = builds["count"]
+
+    second = _call(mcp_runtime, grant, _jsonrpc("tools/list", msg_id=102))
+    assert second.status_code == 200
+    assert second.json()["result"]["tools"] == first.json()["result"]["tools"]
+    rebuilt = builds["count"] - after_first
+    assert rebuilt == 0, f"second tools/list rebuilt {rebuilt} schema artifacts"
+
+
 def test_tools_list_expansion_permission_matrix(mcp_runtime) -> None:
     """Each expanded module is hidden until its portal permission is granted."""
     cases = [
