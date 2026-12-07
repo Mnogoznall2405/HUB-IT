@@ -45,10 +45,9 @@ index 749720d945..933907eb6e 100644
      /** A send pressed while agents and models load, which goes through once they do. */
      held?: Accessor<boolean>
 diff --git a/packages/app/src/composer/model.ts b/packages/app/src/composer/model.ts
-index b69453058a..f57b6b088d 100644
 --- a/packages/app/src/composer/model.ts
 +++ b/packages/app/src/composer/model.ts
-@@ -53,7 +53,7 @@ export function createComposerModel(adapter: ComposerAdapter, options?: { queue?
+@@ -54,7 +54,7 @@ export function createComposerModel(adapter: ComposerAdapter, options?: { queue?
    const data = useData()
    const server = useServer()
  
@@ -57,7 +56,7 @@ index b69453058a..f57b6b088d 100644
      server.conn.type !== "plugin" || !server.conn.managed || server.ctx.sdk.connection.status() === "connected"
  
    const files = useFile()
-@@ -352,6 +352,56 @@ export function createComposerModel(adapter: ComposerAdapter, options?: { queue?
+@@ -353,6 +353,56 @@ export function createComposerModel(adapter: ComposerAdapter, options?: { queue?
  
    const submitView = createMemo(() => composerSubmitView(submission.state()))
  
@@ -100,7 +99,7 @@ index b69453058a..f57b6b088d 100644
 +    const key = catalogKey()
 +    setFailedCatalog((current) => (current === key ? undefined : current))
 +    for (const catalog of catalogResources) {
-+      catalog.invalidate(ref)
++      catalog.retry(ref)
 +      void catalog.sync(ref).catch(() => undefined)
 +    }
 +  }
@@ -114,7 +113,7 @@ index b69453058a..f57b6b088d 100644
    const commentSendable = () =>
      available() && !adapter.controls().model.loading && submitView().canSubmit && !options?.queue?.undoing()
  
-@@ -549,6 +599,8 @@ export function createComposerModel(adapter: ComposerAdapter, options?: { queue?
+@@ -550,6 +600,8 @@ export function createComposerModel(adapter: ComposerAdapter, options?: { queue?
        },
        submit: {
          available,
@@ -124,10 +123,9 @@ index b69453058a..f57b6b088d 100644
          held: () => submitView().held,
          busy: () => submitView().busy,
 diff --git a/packages/client/src/solid/data.ts b/packages/client/src/solid/data.ts
-index 6200f7a482..b76ee557b0 100644
 --- a/packages/client/src/solid/data.ts
 +++ b/packages/client/src/solid/data.ts
-@@ -438,6 +438,14 @@ export function createData(config: CreateDataInput) {
+@@ -438,6 +438,18 @@ export function createData(config: CreateDataInput) {
      typeof config.omitToolFileData === "function" ? config.omitToolFileData() : config.omitToolFileData === true
    const stored = (message: SessionMessageInfo) => (omitFiles() ? omitMessageFileData(message) : message)
    const sync = createSync()
@@ -138,11 +136,15 @@ index 6200f7a482..b76ee557b0 100644
 +  // was corrupted before an explicit retry) must never overwrite the retry epoch, or the latched
 +  // failure state would re-arm behind a successful retry and wedge the composer until re-clicked.
 +  const catalogAttempts: Record<string, number> = {}
++  // Explicit-retry floor per catalog key: failures of executions stamped at or before the
++  // floor belong to the pre-retry epoch (their requests typically started before the fault was
++  // even released) and must never re-arm the latch behind the retry the user already clicked.
++  const catalogRetryFloor: Record<string, number> = {}
 +  let catalogAttemptSeq = 0
    let activeUpdates: Map<string, DataSessionStatus | undefined> | undefined
    // Job events that arrive while a tree's list is in flight, applied over its response: the latest info, or undefined
    // once settled.
-@@ -1655,19 +1663,37 @@ export function createData(config: CreateDataInput) {
+@@ -1655,22 +1667,47 @@ export function createData(config: CreateDataInput) {
    function locationResource<Field extends keyof LocationData>(
      field: Field,
      load: (location: ReturnType<typeof locationQuery>) => Promise<{ location: LocationRef; data: LocationData[Field] }>,
@@ -180,13 +182,23 @@ index 6200f7a482..b76ee557b0 100644
 +              setCatalogEmpty(key, Array.isArray(response.data) && response.data.length === 0)
 +            }
 +          } catch (error) {
-+            if (options?.trackStatus && catalogAttempts[key] === attempt) setCatalogStatus(key, "failed")
++            if (options?.trackStatus && catalogAttempts[key] === attempt && attempt > (catalogRetryFloor[key] ?? 0)) setCatalogStatus(key, "failed")
 +            throw error
 +          }
          })
        },
        invalidate: (ref?: LocationRef) => sync.invalidate(`location.${field}:${locationKey(ref ?? defaultLocation())}`),
-@@ -2506,12 +2532,16 @@ export function createData(config: CreateDataInput) {
++      // Explicit user retry: raise the failure-suppression floor before invalidating, so the
++      // retry epoch owns the failure state and in-flight pre-retry rejections cannot re-latch.
++      retry: (ref?: LocationRef) => {
++        const key = `location.${field}:${locationKey(ref ?? defaultLocation())}`
++        if (options?.trackStatus) catalogRetryFloor[key] = catalogAttemptSeq
++        sync.invalidate(key)
++      },
+     }
+   }
+ 
+@@ -2506,12 +2543,16 @@ export function createData(config: CreateDataInput) {
        },
        flags: { list: flags.list, sync: flags.sync, invalidate: flags.invalidate },
        usage: { limits: usageLimits.list, sync: usageLimits.sync, invalidate: usageLimits.invalidate },
@@ -208,7 +220,7 @@ index 6200f7a482..b76ee557b0 100644
        integration: locationResource("integration", (location) => api().integration.list({ location })),
        mcp: {
          server: locationResource("mcpServer", (location) => api().mcp.list({ location })),
-@@ -2520,8 +2550,8 @@ export function createData(config: CreateDataInput) {
+@@ -2520,8 +2561,8 @@ export function createData(config: CreateDataInput) {
            return { location: response.location, data: response.data.resources }
          }),
        },
