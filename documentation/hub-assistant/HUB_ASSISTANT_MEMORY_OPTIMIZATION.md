@@ -1,3 +1,27 @@
+## Security gate status update (2026-12-07, post-review-fixes)
+
+PR #131 tip `5b0adac08`. Independent review residual findings CLOSED:
+- genuine pin immutability (read-only wrapper + defensive copies)
+- no-launch proof wired through lazy executor (no longer vacuous)
+- disposed-executor error contract translated to provisioning-disposed
+- direct OCR mode hardened: worker pin mandatory; brokered OCR is the only production surface (direct mode documented non-production residual)
+- dead OcrWorkerSha256 slot removed from artifact set record
+- validator pin-extraction test coverage added (standalone fixture, exact paths/sizes/hashes)
+
+Evidence on final state: tamper matrix 21/21 green (incl. dispose race, validator extraction);
+full regression 2644/2644 green pre-strip + compile-verified post-strip; real-artifact OCR 8/8 green;
+publish artifacts rebuilt post-fixes; 30 cold + 30 warm readiness matrix launched against final artifacts.
+
+Harness reconstruction (final, validated): seed credentials e2e-admin-pass family from local_backend.py fixture;
+gui-public=artifacts/readiness-public, frontend-dist=artifacts/readiness-gui,
+vite/playwright from WEB-itinvent/frontend/node_modules, artifact-root=artifacts/opencode,
+desktop=publish output dir; env HUB_QA_SYNTHETIC_ADMIN_PASSWORD=e2e-local-admin-pass,
+HUB_QA_SYNTHETIC_OPERATOR_PASSWORD=e2e-local-user-pass. --out dir must pre-exist.
+
+Residual accepted risks (documented, non-blocking): same-user scratch writability (outside declared threat model),
+direct-mode dependency-tree verification (production-unreachable, pin now mandatory), NTFS ADS theoretical vector,
+stale-profile janitor absent (disk hygiene only).
+
 # HUB Assistant: memory & resource optimization program
 
 Status: IN PROGRESS. Baseline measurement infrastructure validated; research fleet findings being integrated.
