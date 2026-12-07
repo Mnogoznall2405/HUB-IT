@@ -103,7 +103,7 @@
     {
       "path": "upstream-patches/v2.4.2/0015-hub-composer-readiness.patch",
       "appliesTo": "packages/app/src/composer/editor/editor.tsx, packages/app/src/composer/editor/interaction.ts, packages/app/src/composer/model.ts, packages/client/src/solid/data.ts, packages/ui/src/i18n/en.ts, packages/ui/src/i18n/ru.ts",
-      "sha256": "89113F9143FCDFC15A506AA683A477598BECD780964EA0482B6768685E48B4C1",
+      "sha256": "84B4ED0CD82E840EC0EB06F6DD8AF05D7F29DACA3F6024B8316E46AD7568665C",
       "sizeBytes": 13583
     },
     {

@@ -163,9 +163,9 @@ index 6200f7a482..b76ee557b0 100644
 -          publish(key, response.data)
 -          if (options?.alias && key !== id) publish(id, response.data)
 +        const key = `location.${field}:${id}`
++        return sync.run(key, async () => {
 +        const attempt = options?.trackStatus ? ++catalogAttemptSeq : 0
 +        if (options?.trackStatus) catalogAttempts[key] = attempt
-+        return sync.run(key, async () => {
 +          if (options?.trackStatus) {
 +            setCatalogStatus(key, "pending")
 +            setCatalogEmpty(key, undefined)
