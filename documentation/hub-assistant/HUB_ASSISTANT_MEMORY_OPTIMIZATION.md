@@ -177,3 +177,23 @@ Real risks/actions:
 6. P5 media_blob experimental flag decision: default off means base64 inline in message rows duplicating storage — investigate whether HUB config should enable (needs compat verification, do not enable blindly)
 
 Pixel math for validation planning: RGBA decode of 24MP image = 96 MiB; worker peak for 8 MiB/24MP image easily 110-140+ MiB transient — returns to OS only at worker terminate; continuous image flow keeps heap alive indefinitely.
+
+
+## OCR SECURITY GATE VERDICT (agent 924ca283) — PR #131 GATE BLOCKED on D1
+
+D1 HIGH gate-blocking: M4 validator change made all ocr/** files structural+size-only at bind (OpenCodeRuntimeArtifactValidator.cs:205-232). Worker dir EXCLUDED from verified scratch copy (OpenCodeBrokeredOcrExecutor.cs:24-25); per-invocation hash covers ONLY Hub.Documents.Worker.exe (:168-170) while the WHOLE unverified worker directory is copied and executed (:193-195). 231/232 worker files — coreclr.dll, clrjit.dll, hostfxr/hostpolicy, onnxruntime.dll, libSkiaSharp.dll, managed DLLs, .deps.json, .runtimeconfig.json — never content-verified at any point. Pins exist in artifact-manifest.json but are unused. Contradicts the validators own "every consumed byte" comment. Mitigations (Program Files ACL, AppContainer+Job sandbox) reduce impact but do not restore tamper-evidence regression vs pre-M4 whole-tree bind hashing.
+
+D2 MEDIUM: EXE hash-to-copy TOCTOU — hash checked on mutable source, execution uses the copy (:168-170 vs :193-195).
+D3 MEDIUM conditional: legacy direct pipeline allows pinless worker + unpinned manifest (DocumentOcrPipeline.cs:114-119, DocumentOcrOptions.cs:86-90) — not production-reachable in broker composition but supported code violating invariant if direct mode is a product surface.
+D4 LOW: copied payload rehash does not enforce exact file set (extras not rejected).
+D5 LOW: app-close 2s wait vs uncancellable 422 MiB provisioning copy can orphan scratch profiles (no trust hole — fresh GUID per session — but resource litter; 42 stale/6.9 GB precedent documented). No janitor exists.
+D6 test gap: validator fixtures lack ocr entries; real OCR tests opt-in gated; no tamper-matrix tests.
+D-SECURE: isolation itself verified SECURE — per-invocation fresh AppContainer+Job, created suspended into job, KillOnJobClose, limits, ACL pipe, bounded output. No regression there.
+
+CORRECT design verified working (keep): pinned manifest bytes frozen at bind (LazyBrokeredOcrExecutor.cs:72-92); model/tessdata payload copied+rehashed at first use vs frozen pins; worker-internal ModelIntegrity second layer; single-flight provisioning fail-closed; dispose-during-provisioning handled.
+
+REQUIRED FIX preserving perf win (agent-recommended, sound): (1) at bind load immutable pins for all ocr/worker/** entries from artifact-manifest.json (232 small metadata entries, cheap); (2) at first-use provisioning copy worker dir into session scratch like model payload, verify exact file set + size + SHA256 per file vs frozen pins; (3) invoke only the verified scratch worker copy for all invocations; (4) per-invocation EXE rehash then redundant — remove or verify copied bytes. Cost stays off non-OCR sessions; first-OCR cost grows by worker-tree copy+hash (~100+ MiB self-contained runtime) — acceptable one-time per session, measure it.
+
+Tests required for re-gate: validator fixture with ocr entries; dependency tamper matrix (Worker.dll/coreclr/onnxruntime/deps/runtimeconfig must fail-closed before launch); proof verified copy is launch source; dispose-during-provisioning race; direct-mode negative test.
+
+STATUS: PR #131 must not merge until D1 fixed + re-gated. Full agent report in session history; this summary is the actionable core.
