@@ -12,11 +12,14 @@ Evidence on final state: tamper matrix 21/21 green (incl. dispose race, validato
 full regression 2644/2644 green pre-strip + compile-verified post-strip; real-artifact OCR 8/8 green;
 publish artifacts rebuilt post-fixes; 30 cold + 30 warm readiness matrix launched against final artifacts.
 
-Harness reconstruction (final, validated): seed credentials e2e-admin-pass family from local_backend.py fixture;
-gui-public=artifacts/readiness-public, frontend-dist=artifacts/readiness-gui,
+Harness reconstruction (final, validated): seed credentials are the documented test-only fixture
+values from WEB-itinvent/frontend/e2e/stack/local_backend.py (read them there, never copy into docs);
+gui-public=artifacts/readiness-public, frontend-dist=fresh `npm run build` output of WEB-itinvent/frontend
+(WARNING: artifacts/readiness-gui is NOT the portal - it is a byte-identical copy of the assistant GUI
+index, passing it as frontend-dist makes the portal never reach /login; build the real portal),
 vite/playwright from WEB-itinvent/frontend/node_modules, artifact-root=artifacts/opencode,
-desktop=publish output dir; env HUB_QA_SYNTHETIC_ADMIN_PASSWORD=e2e-local-admin-pass,
-HUB_QA_SYNTHETIC_OPERATOR_PASSWORD=e2e-local-user-pass. --out dir must pre-exist.
+desktop=PerfBench exe path (not publish dir; must embed HUB_DESKTOP_PERF_BENCH marker).
+--out dir must pre-exist.
 
 Residual accepted risks (documented, non-blocking): same-user scratch writability (outside declared threat model),
 direct-mode dependency-tree verification (production-unreachable, pin now mandatory), NTFS ADS theoretical vector,
