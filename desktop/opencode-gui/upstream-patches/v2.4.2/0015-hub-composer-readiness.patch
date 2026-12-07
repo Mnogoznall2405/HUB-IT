@@ -56,7 +56,7 @@ diff --git a/packages/app/src/composer/model.ts b/packages/app/src/composer/mode
      server.conn.type !== "plugin" || !server.conn.managed || server.ctx.sdk.connection.status() === "connected"
  
    const files = useFile()
-@@ -353,6 +353,58 @@ export function createComposerModel(adapter: ComposerAdapter, options?: { queue?
+@@ -353,6 +353,66 @@ export function createComposerModel(adapter: ComposerAdapter, options?: { queue?
  
    const submitView = createMemo(() => composerSubmitView(submission.state()))
  
@@ -66,9 +66,17 @@ diff --git a/packages/app/src/composer/model.ts b/packages/app/src/composer/mode
 +  // A failed first catalog is terminal for the user until the explicit retry, even when stock
 +  // event-driven invalidation has already queued or completed a background reload.
 +  const [failedCatalog, setFailedCatalog] = createSignal<string>()
++  // Arm only on a transition into the failed state. A catalog whose retried sync is chained
++  // behind an in-flight entry keeps its failed status until the chained closure starts; arming
++  // on the persisting state would re-latch behind the user's explicit retry in the same tick
++  // the neighboring catalogs flip to pending, permanently wedging the composer.
++  let previousCatalogStatuses: ("pending" | "failed" | "ready" | undefined)[] = []
 +  createEffect(() => {
 +    const ref = catalogRef()
-+    if (!catalogResources.some((resource) => resource.status(ref) === "failed")) return
++    const now = catalogResources.map((resource) => resource.status(ref))
++    const newlyFailed = now.some((state, index) => state === "failed" && previousCatalogStatuses[index] !== "failed")
++    previousCatalogStatuses = now
++    if (!newlyFailed) return
 +    const key = catalogKey()
 +    setFailedCatalog((current) => (current === key ? current : key))
 +  })
@@ -115,7 +123,7 @@ diff --git a/packages/app/src/composer/model.ts b/packages/app/src/composer/mode
    const commentSendable = () =>
      available() && !adapter.controls().model.loading && submitView().canSubmit && !options?.queue?.undoing()
  
-@@ -550,6 +602,8 @@ export function createComposerModel(adapter: ComposerAdapter, options?: { queue?
+@@ -550,6 +610,8 @@ export function createComposerModel(adapter: ComposerAdapter, options?: { queue?
        },
        submit: {
          available,
