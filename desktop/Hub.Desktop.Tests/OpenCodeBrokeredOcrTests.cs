@@ -186,6 +186,91 @@ public sealed class OpenCodeBrokeredOcrTests
     }
 
     [Fact]
+    public void MeasureFirstOcrProvisioningCostAfterD1Fix()
+    {
+        // Opt-in measurement: real artifacts only. Times the full post-D1 provisioning (copy+verify
+        // of payload AND worker tree) against a manual replication of the pre-D1 cost (copy of the
+        // tree excluding worker + hash of only the manifest-listed payload files), alternating the
+        // order across iterations so disk-cache warmth cannot favor either side. Results are
+        // appended to %TEMP%\ocr-provisioning-cost.csv for the final report.
+        var layout = RealOcrLayoutOrNull();
+        if (layout is null) return;
+        var pins = BuildOcrTreePins(layout.Value.OcrRoot);
+        var rows = new List<string>();
+        for (var iteration = 0; iteration < 3; iteration++)
+        {
+            TimeSpan postD1;
+            TimeSpan preD1;
+            if (iteration % 2 == 0)
+            {
+                postD1 = MeasurePostD1(layout.Value.OcrRoot, pins);
+                preD1 = MeasurePreD1ProvisioningCost(layout.Value.OcrRoot);
+            }
+            else
+            {
+                preD1 = MeasurePreD1ProvisioningCost(layout.Value.OcrRoot);
+                postD1 = MeasurePostD1(layout.Value.OcrRoot, pins);
+            }
+
+            rows.Add(iteration + ";" + postD1.TotalMilliseconds.ToString("F0") + ";" + preD1.TotalMilliseconds.ToString("F0")
+                + ";" + (postD1 - preD1).TotalMilliseconds.ToString("F0"));
+        }
+
+        var reportPath = Path.Combine(Path.GetTempPath(), "ocr-provisioning-cost.csv");
+        File.AppendAllLines(reportPath, rows);
+    }
+
+    private static TimeSpan MeasurePostD1(
+        string ocrRoot,
+        IReadOnlyDictionary<string, OpenCodeRuntimeArtifactManifestEntry> pins)
+    {
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        using var executor = OpenCodeBrokeredOcrExecutor.TryCreate(ocrRoot, pins);
+        watch.Stop();
+        Assert.NotNull(executor);
+        return watch.Elapsed;
+    }
+
+    private static TimeSpan MeasurePreD1ProvisioningCost(string ocrRoot)
+    {
+        // Manual replication of the pre-D1 lazy provisioning cost model: copy the payload tree
+        // without the worker directory, then hash only the manifest-listed payload files.
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        var scratch = Path.Combine(Path.GetTempPath(), "ocr-pred1-measure-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            foreach (var topLevel in Directory.EnumerateDirectories(ocrRoot))
+            {
+                if (string.Equals(Path.GetFileName(topLevel), "worker", StringComparison.OrdinalIgnoreCase))
+                    continue;
+                foreach (var file in Directory.EnumerateFiles(topLevel, "*", SearchOption.AllDirectories))
+                {
+                    var relative = Path.GetRelativePath(ocrRoot, file);
+                    var target = Path.Combine(scratch, relative);
+                    Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+                    File.Copy(file, target);
+                }
+            }
+
+            Parallel.ForEach(
+                Directory.EnumerateFiles(scratch, "*", SearchOption.AllDirectories),
+                new ParallelOptions { MaxDegreeOfParallelism = Environment.ProcessorCount },
+                file =>
+                {
+                    using var stream = File.OpenRead(file);
+                    SHA256.HashData(stream);
+                });
+
+            watch.Stop();
+            return watch.Elapsed;
+        }
+        finally
+        {
+            try { Directory.Delete(scratch, recursive: true); } catch { }
+        }
+    }
+
+    [Fact]
     public void GenuineTreeProvisionsSuccessfullyWithoutLaunchingAnyWorker()
     {
         var fixture = Path.Combine(Path.GetTempPath(), "ocr-genuine-" + Guid.NewGuid().ToString("N"));
