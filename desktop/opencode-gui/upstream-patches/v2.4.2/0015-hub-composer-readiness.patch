@@ -1,8 +1,8 @@
 diff --git a/packages/app/src/composer/editor/editor.tsx b/packages/app/src/composer/editor/editor.tsx
-index 06a553df..e4e94720 100644
+index 45fc69a2cb..69844dac31 100644
 --- a/packages/app/src/composer/editor/editor.tsx
 +++ b/packages/app/src/composer/editor/editor.tsx
-@@ -586,6 +586,27 @@ export function ComposerEditor(props: ComposerEditorProps) {
+@@ -583,6 +583,27 @@ export function ComposerEditor(props: ComposerEditorProps) {
            </Show>
          </div>
        </form>
@@ -31,7 +31,7 @@ index 06a553df..e4e94720 100644
          <Show when={dock()} fallback={<ComposerEditorTouchBar controller={props.controller} />}>
            {(mount) => (
 diff --git a/packages/app/src/composer/editor/interaction.ts b/packages/app/src/composer/editor/interaction.ts
-index 749720d9..933907eb 100644
+index 749720d945..933907eb6e 100644
 --- a/packages/app/src/composer/editor/interaction.ts
 +++ b/packages/app/src/composer/editor/interaction.ts
 @@ -62,6 +62,9 @@ export type ComposerEditorView = {
@@ -45,10 +45,10 @@ index 749720d9..933907eb 100644
      /** A send pressed while agents and models load, which goes through once they do. */
      held?: Accessor<boolean>
 diff --git a/packages/app/src/composer/model.ts b/packages/app/src/composer/model.ts
-index e5deaf3d..b3b21cc7 100644
+index b69453058a..f57b6b088d 100644
 --- a/packages/app/src/composer/model.ts
 +++ b/packages/app/src/composer/model.ts
-@@ -54,7 +54,7 @@ export function createComposerModel(adapter: ComposerAdapter, options?: { queue?
+@@ -53,7 +53,7 @@ export function createComposerModel(adapter: ComposerAdapter, options?: { queue?
    const data = useData()
    const server = useServer()
  
@@ -57,7 +57,7 @@ index e5deaf3d..b3b21cc7 100644
      server.conn.type !== "plugin" || !server.conn.managed || server.ctx.sdk.connection.status() === "connected"
  
    const files = useFile()
-@@ -353,6 +353,56 @@ export function createComposerModel(adapter: ComposerAdapter, options?: { queue?
+@@ -352,6 +352,56 @@ export function createComposerModel(adapter: ComposerAdapter, options?: { queue?
  
    const submitView = createMemo(() => composerSubmitView(submission.state()))
  
@@ -114,7 +114,7 @@ index e5deaf3d..b3b21cc7 100644
    const commentSendable = () =>
      available() && !adapter.controls().model.loading && submitView().canSubmit && !options?.queue?.undoing()
  
-@@ -550,6 +600,8 @@ export function createComposerModel(adapter: ComposerAdapter, options?: { queue?
+@@ -549,6 +599,8 @@ export function createComposerModel(adapter: ComposerAdapter, options?: { queue?
        },
        submit: {
          available,
@@ -124,19 +124,25 @@ index e5deaf3d..b3b21cc7 100644
          held: () => submitView().held,
          busy: () => submitView().busy,
 diff --git a/packages/client/src/solid/data.ts b/packages/client/src/solid/data.ts
-index 6200f7a4..e6510839 100644
+index 6200f7a482..b76ee557b0 100644
 --- a/packages/client/src/solid/data.ts
 +++ b/packages/client/src/solid/data.ts
-@@ -438,6 +438,8 @@ export function createData(config: CreateDataInput) {
+@@ -438,6 +438,14 @@ export function createData(config: CreateDataInput) {
      typeof config.omitToolFileData === "function" ? config.omitToolFileData() : config.omitToolFileData === true
    const stored = (message: SessionMessageInfo) => (omitFiles() ? omitMessageFileData(message) : message)
    const sync = createSync()
 +  const [catalogStatus, setCatalogStatus] = createStore<Record<string, "pending" | "failed" | "ready" | undefined>>({})
 +  const [catalogEmpty, setCatalogEmpty] = createStore<Record<string, boolean | undefined>>({})
++  // Latest-sync sequencing for tracked catalogs: a failure is only authoritative for the most
++  // recently initiated sync of its key. A stale rejection (for example a background resync that
++  // was corrupted before an explicit retry) must never overwrite the retry epoch, or the latched
++  // failure state would re-arm behind a successful retry and wedge the composer until re-clicked.
++  const catalogAttempts: Record<string, number> = {}
++  let catalogAttemptSeq = 0
    let activeUpdates: Map<string, DataSessionStatus | undefined> | undefined
    // Job events that arrive while a tree's list is in flight, applied over its response: the latest info, or undefined
    // once settled.
-@@ -1655,19 +1657,35 @@ export function createData(config: CreateDataInput) {
+@@ -1655,19 +1663,37 @@ export function createData(config: CreateDataInput) {
    function locationResource<Field extends keyof LocationData>(
      field: Field,
      load: (location: ReturnType<typeof locationQuery>) => Promise<{ location: LocationRef; data: LocationData[Field] }>,
@@ -157,6 +163,8 @@ index 6200f7a4..e6510839 100644
 -          publish(key, response.data)
 -          if (options?.alias && key !== id) publish(id, response.data)
 +        const key = `location.${field}:${id}`
++        const attempt = options?.trackStatus ? ++catalogAttemptSeq : 0
++        if (options?.trackStatus) catalogAttempts[key] = attempt
 +        return sync.run(key, async () => {
 +          if (options?.trackStatus) {
 +            setCatalogStatus(key, "pending")
@@ -172,13 +180,13 @@ index 6200f7a4..e6510839 100644
 +              setCatalogEmpty(key, Array.isArray(response.data) && response.data.length === 0)
 +            }
 +          } catch (error) {
-+            if (options?.trackStatus) setCatalogStatus(key, "failed")
++            if (options?.trackStatus && catalogAttempts[key] === attempt) setCatalogStatus(key, "failed")
 +            throw error
 +          }
          })
        },
        invalidate: (ref?: LocationRef) => sync.invalidate(`location.${field}:${locationKey(ref ?? defaultLocation())}`),
-@@ -2506,12 +2524,16 @@ export function createData(config: CreateDataInput) {
+@@ -2506,12 +2532,16 @@ export function createData(config: CreateDataInput) {
        },
        flags: { list: flags.list, sync: flags.sync, invalidate: flags.invalidate },
        usage: { limits: usageLimits.list, sync: usageLimits.sync, invalidate: usageLimits.invalidate },
@@ -200,7 +208,7 @@ index 6200f7a4..e6510839 100644
        integration: locationResource("integration", (location) => api().integration.list({ location })),
        mcp: {
          server: locationResource("mcpServer", (location) => api().mcp.list({ location })),
-@@ -2520,8 +2542,8 @@ export function createData(config: CreateDataInput) {
+@@ -2520,8 +2550,8 @@ export function createData(config: CreateDataInput) {
            return { location: response.location, data: response.data.resources }
          }),
        },
@@ -212,7 +220,7 @@ index 6200f7a4..e6510839 100644
        websearch: {
          list(location?: LocationRef) {
 diff --git a/packages/ui/src/i18n/en.ts b/packages/ui/src/i18n/en.ts
-index abf0b1ee..1164e9a9 100644
+index abf0b1eebc..1164e9a984 100644
 --- a/packages/ui/src/i18n/en.ts
 +++ b/packages/ui/src/i18n/en.ts
 @@ -418,6 +418,10 @@ const source = {
@@ -227,7 +235,7 @@ index abf0b1ee..1164e9a9 100644
  
  export type Key = keyof typeof source
 diff --git a/packages/ui/src/i18n/ru.ts b/packages/ui/src/i18n/ru.ts
-index 5a6b3475..c1dde396 100644
+index 5a6b3475d9..c1dde39636 100644
 --- a/packages/ui/src/i18n/ru.ts
 +++ b/packages/ui/src/i18n/ru.ts
 @@ -472,4 +472,8 @@ export const dict = {
