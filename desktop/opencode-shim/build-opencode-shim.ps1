@@ -214,11 +214,9 @@ function Install-OcrRuntimePayload([string]$SourceRoot) {
 
     $targetRoot = Join-Path $runtimeRoot "ocr"
     New-Item -ItemType Directory -Force -Path $targetRoot | Out-Null
-    # The orchestrator stages this payload on the same volume inside artifacts/opencode/build.
-    # Moving avoids a transient second 460+ MiB copy of the model set; the staged input is a
-    # single-use build artifact and is rebuilt from verified sources on every orchestrator run.
+    # The input may be caller-owned, so stage a copy rather than moving it away.
     foreach ($child in Get-ChildItem -LiteralPath $fullSource -Force) {
-        Move-Item -LiteralPath $child.FullName -Destination $targetRoot -Force
+        Copy-Item -LiteralPath $child.FullName -Destination $targetRoot -Force -Recurse
     }
     Assert-NoReparsePointsBelow $targetRoot
 

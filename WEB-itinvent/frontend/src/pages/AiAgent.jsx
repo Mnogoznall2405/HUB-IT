@@ -262,6 +262,11 @@ function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated }) {
       removeHostListener = () => webview.removeEventListener('message', hostListener);
     }
 
+    // Eager open: the grant fetch and native broker bind are overlapped with the multi-second
+    // iframe boot instead of waiting for its hello. Listeners are already wired, so no host
+    // result can be missed, and latched states reach the frame when its hello eventually arrives.
+    controller.start();
+
     return () => {
       grantRequest.abort();
       window.removeEventListener('message', frameListener);

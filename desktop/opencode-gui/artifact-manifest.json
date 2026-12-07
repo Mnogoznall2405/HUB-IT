@@ -99,6 +99,18 @@
       "appliesTo": "packages/app/src/composer/request.ts",
       "sha256": "95B449632A3ABAFA4A3BB2757B9CCB98B954ECD1207FDECF0416E056940F6A8D",
       "sizeBytes": 1878
+    },
+    {
+      "path": "upstream-patches/v2.4.2/0015-hub-composer-readiness.patch",
+      "appliesTo": "packages/app/src/composer/editor/editor.tsx, packages/app/src/composer/editor/interaction.ts, packages/app/src/composer/model.ts, packages/client/src/solid/data.ts, packages/ui/src/i18n/en.ts, packages/ui/src/i18n/ru.ts",
+      "sha256": "5F9C1FC2AE211205687C21DB4B30311B2EB9C225C7C37E84F55BE969AE2ABA9D",
+      "sizeBytes": 14984
+    },
+    {
+      "path": "upstream-patches/v2.4.2/0016-hub-tab-persistence-flush.patch",
+      "appliesTo": "packages/app/src/shell/tabs/tabs.tsx",
+      "sha256": "64043A923FA4E7A624BE704F4213DED447E63BFEBACD29C4D9BF088E2908E133",
+      "sizeBytes": 2683
     }
   ],
   "packageOverlay": "upstream-package/v2.4.2",

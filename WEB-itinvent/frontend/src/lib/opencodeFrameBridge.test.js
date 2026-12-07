@@ -872,3 +872,117 @@ describe('assistant grant mediation', () => {
     ]);
   });
 });
+
+
+describe('eager overlap handshake', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('start() posts the instance-scoped opencode.open before any frame hello', () => {
+    const { controller, postToHost } = createHarness();
+
+    controller.start();
+
+    expect(hostMessages(postToHost, 'opencode.open')).toEqual([
+      expect.objectContaining({
+        version: 1,
+        type: 'opencode.open',
+        requestId: lifecycleRequestIdMatcher('open'),
+        instanceId: TOKEN,
+      }),
+    ]);
+    expect(hostMessages(postToHost, 'opencode.open')[0].assistantGrant).toBeTruthy();
+  });
+
+  it('replays opencode.ready when the frame hello arrives after the bind completed', () => {
+    const { controller, frameWindow, postToHost } = createHarness();
+
+    controller.start();
+    completeNativeBind(controller, 'opencode.openResult', postToHost);
+    expect(framePosts(frameWindow, 'opencode.ready')).toHaveLength(1);
+
+    controller.handleFrameMessage({ source: frameWindow, data: helloMessage() });
+
+    expect(framePosts(frameWindow, 'opencode.ready')).toHaveLength(2);
+    expect(controller.isHostReady()).toBe(true);
+  });
+
+  it('replays the latched opencode.unavailable when hello arrives after a rejected bind', () => {
+    const { controller, frameWindow, postToHost } = createHarness();
+    const openRequestId = () => hostMessages(postToHost, 'opencode.open').at(-1)?.requestId;
+
+    controller.start();
+    controller.handleHostMessage({
+      version: 1,
+      type: 'opencode.error',
+      requestId: openRequestId(),
+      code: 'assistant-grant-invalid',
+      message: 'rejected',
+    });
+    expect(framePosts(frameWindow, 'opencode.unavailable')).toHaveLength(1);
+
+    controller.handleFrameMessage({ source: frameWindow, data: helloMessage() });
+
+    expect(framePosts(frameWindow, 'opencode.unavailable')).toHaveLength(2);
+    expect(framePosts(frameWindow, 'opencode.unavailable').at(-1)).toEqual(
+      expect.objectContaining({ reason: 'assistant-grant-invalid' }),
+    );
+  });
+
+  it('revokes the bound lifecycle once when the frame never says hello', () => {
+    const { controller, frameWindow, postToHost } = createHarness({ frameHelloTimeoutMs: 60 });
+
+    controller.start();
+    completeNativeBind(controller, 'opencode.openResult', postToHost);
+    expect(hostMessages(postToHost, 'opencode.revoke')).toHaveLength(0);
+
+    vi.advanceTimersByTime(61);
+
+    expect(hostMessages(postToHost, 'opencode.revoke')).toEqual([
+      {
+        version: 1,
+        type: 'opencode.revoke',
+        requestId: lifecycleRequestIdMatcher('revoke'),
+        instanceId: TOKEN,
+      },
+    ]);
+    expect(framePosts(frameWindow, 'opencode.unavailable').at(-1)).toEqual(
+      expect.objectContaining({ reason: 'handshake-timeout' }),
+    );
+    expect(controller.isHostReady()).toBe(false);
+
+    postToHost.mockClear();
+    controller.dispose();
+    expect(postToHost).not.toHaveBeenCalled();
+  });
+
+  it('keeps the bound lifecycle when the frame hello arrives before the watchdog', () => {
+    const { controller, frameWindow, postToHost } = createHarness({ frameHelloTimeoutMs: 60 });
+
+    controller.start();
+    completeNativeBind(controller, 'opencode.openResult', postToHost);
+    controller.handleFrameMessage({ source: frameWindow, data: helloMessage() });
+
+    vi.advanceTimersByTime(600);
+
+    expect(hostMessages(postToHost, 'opencode.revoke')).toHaveLength(0);
+    expect(controller.isHostReady()).toBe(true);
+  });
+
+  it('a repeated hello after settle does not restart or duplicate the lifecycle', () => {
+    const { controller, frameWindow, postToHost } = createHarness();
+
+    controller.start();
+    completeNativeBind(controller, 'opencode.openResult', postToHost);
+    controller.handleFrameMessage({ source: frameWindow, data: helloMessage() });
+    controller.handleFrameMessage({ source: frameWindow, data: helloMessage() });
+
+    expect(hostMessages(postToHost, 'opencode.open')).toHaveLength(1);
+    expect(framePosts(frameWindow, 'opencode.ready')).toHaveLength(3);
+  });
+});

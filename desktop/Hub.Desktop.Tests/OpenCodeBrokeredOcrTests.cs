@@ -21,23 +21,494 @@ public sealed class OpenCodeBrokeredOcrTests
     {
         var layout = RealOcrLayoutOrNull();
         if (layout is null) return;
+        // Fail-closed pin contract: without immutable pins for the complete ocr/** tree the
+        // executor cannot prove executed bytes match the shipped kit, so creation yields null.
         Assert.Null(OpenCodeBrokeredOcrExecutor.TryCreate(layout.Value.OcrRoot, null));
-        Assert.Null(OpenCodeBrokeredOcrExecutor.TryCreate(layout.Value.OcrRoot, ""));
+        Assert.Null(OpenCodeBrokeredOcrExecutor.TryCreate(
+            layout.Value.OcrRoot,
+            new Dictionary<string, OpenCodeRuntimeArtifactManifestEntry>(StringComparer.OrdinalIgnoreCase)));
+        Assert.Null(LazyBrokeredOcrExecutor.TryCreate(layout.Value.OcrRoot, new string('0', 64), null));
     }
 
     [Fact]
-    public async Task WrongWorkerPinFailsClosedBeforeAnyWorkerLaunch()
+    public void LazyPreflightMirrorsEagerNullContract()
     {
         var layout = RealOcrLayoutOrNull();
         if (layout is null) return;
-        using var executor = OpenCodeBrokeredOcrExecutor.TryCreate(layout.Value.OcrRoot, new string('0', 64));
+        var manifestHash = HashFile(Path.Combine(layout.Value.OcrRoot, "MANIFEST.json"));
+        var pins = BuildOcrTreePins(layout.Value.OcrRoot);
+        Assert.Null(LazyBrokeredOcrExecutor.TryCreate(layout.Value.OcrRoot, null, pins));
+        Assert.Null(LazyBrokeredOcrExecutor.TryCreate(layout.Value.OcrRoot, "", pins));
+        Assert.Null(LazyBrokeredOcrExecutor.TryCreate(layout.Value.OcrRoot, new string('0', 32), pins));
+        // A missing/malformed manifest pin or a pin mismatch must disable OCR before any pipe exists.
+        Assert.Null(LazyBrokeredOcrExecutor.TryCreate(layout.Value.OcrRoot, null, pins));
+        Assert.Null(LazyBrokeredOcrExecutor.TryCreate(layout.Value.OcrRoot, new string('0', 64), pins));
+        using var lazy = LazyBrokeredOcrExecutor.TryCreate(layout.Value.OcrRoot, manifestHash, pins);
+        Assert.NotNull(lazy);
+    }
+
+    [Fact]
+    public void LazyDisposeBeforeFirstUseIsSafeAndProvisionsNothing()
+    {
+        var layout = RealOcrLayoutOrNull();
+        if (layout is null) return;
+        var pins = BuildOcrTreePins(layout.Value.OcrRoot);
+        var manifestHash = HashFile(Path.Combine(layout.Value.OcrRoot, "MANIFEST.json"));
+        var lazy = LazyBrokeredOcrExecutor.TryCreate(layout.Value.OcrRoot, manifestHash, pins);
+        Assert.NotNull(lazy);
+        lazy.Dispose();
+        lazy.Dispose();
+    }
+
+    [Fact]
+    public async Task TamperedInputHashStillRejectedBeforeAnyWorkerLaunch()
+    {
+        var layout = RealOcrLayoutOrNull();
+        if (layout is null) return;
+        var pins = BuildOcrTreePins(layout.Value.OcrRoot);
+        using var executor = OpenCodeBrokeredOcrExecutor.TryCreate(layout.Value.OcrRoot, pins);
         Assert.NotNull(executor);
         var input = await File.ReadAllBytesAsync(layout.Value.ScanPdf);
-        var hash = Convert.ToHexString(SHA256.HashData(input)).ToLowerInvariant();
-        var request = new BrokeredOcrRequest(hash, "fast", [1], input.LongLength, 10_000);
+        var request = new BrokeredOcrRequest(new string('0', 64), "fast", [1], input.LongLength, 10_000);
 
         var failure = await Assert.ThrowsAsync<BrokeredOcrException>(() => executor.ExecuteAsync(request, input, CancellationToken.None));
-        Assert.Equal("worker-pin-mismatch", failure.Code);
+        Assert.Equal("input-hash-mismatch", failure.Code);
+    }
+
+    // === Tamper matrix over a deterministic synthetic worker dependency tree ===
+    //
+    // CreateTamperOcrPayload deliberately does NOT copy the test-host tree into the worker
+    // directory: the worker directory contains only the fake executable plus deterministic
+    // stand-ins for every production dependency class the security audit proved must be
+    // content-verified (coreclr, clrjit, onnxruntime, libSkiaSharp, the managed worker
+    // assembly, deps.json and runtimeconfig.json). Stand-in names match the production names
+    // exactly; no conflict with test-host runtime files can exist because the test-host tree
+    // is absent. Pins are built once over the complete finished tree, before any tampering.
+    //
+    // Every negative scenario proves three things:
+    //   1. the exact failure stage — the direct executor creation throws InvalidOperationException
+    //      whose message names the specific violated invariant (not merely "some exception");
+    //   2. fail-closed end to end — the lazy executor surfaces only provisioning-failed;
+    //   3. no worker launch — the worker-slot acquisition hook is wired through the lazy
+    //      executor's provisioning path; a tamper scenario that reaches a worker launch would
+    //      acquire a slot, and every scenario asserts the flag stays unset.
+
+    [Fact]
+    public async Task DisposeDuringLazyProvisioningNeverDeadlocksAndStaysFailClosed()
+    {
+        // The provisioning race window is made deterministic by payload weight: a ~192 MiB model
+        // file makes the scratch copy+verify take long enough that Dispose reliably lands
+        // mid-flight. Regardless of which side wins each iteration, the observable contract is:
+        // no deadlock, no unhandled exception type, no retry storm, and the disposed executor
+        // stays fail-closed afterwards.
+        var fixture = Path.Combine(Path.GetTempPath(), "ocr-dispose-race-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(fixture);
+        try
+        {
+            var ocrRoot = CreateTamperOcrPayload(fixture);
+            var bigModel = Path.Combine(ocrRoot, "models", "ppocrv5-cyrillic", "model.onnx");
+            var chunk = new byte[1024 * 1024];
+            new Random(42).NextBytes(chunk);
+            using (var stream = new FileStream(bigModel, FileMode.Create, FileAccess.Write))
+            {
+                for (var index = 0; index < 192; index++)
+                {
+                    stream.Write(chunk, 0, chunk.Length);
+                }
+            }
+
+            // Regenerate the payload manifest and pins over the final weighted tree.
+            var entries = new List<string>();
+            foreach (var (kind, dir, file) in new[]
+            {
+                ("model", "models/ppocrv5-cyrillic", "model.onnx"),
+                ("structure", "models/structure", "structure.onnx"),
+                ("tessdata", "tessdata-fast", "eng.traineddata"),
+                ("tessdatabest", "tessdata-best", "eng.traineddata"),
+                ("dictionary", "wordlists", "ru.txt"),
+            })
+            {
+                var path = Path.Combine(ocrRoot, dir.Replace('/', Path.DirectorySeparatorChar), file);
+                var bytes = File.ReadAllBytes(path);
+                entries.Add("{\"kind\":\"" + kind + "\",\"file\":\"" + file + "\",\"bytes\":" + bytes.LongLength
+                    + ",\"sha256\":\"" + Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant() + "\"}");
+            }
+
+            File.WriteAllText(Path.Combine(ocrRoot, "MANIFEST.json"), "{\"files\":[" + string.Join(",", entries) + "]}");
+            var pins = BuildOcrTreePins(ocrRoot);
+            var manifestHash = HashFile(Path.Combine(ocrRoot, "MANIFEST.json"));
+
+            var unexpectedExceptionTypes = new ConcurrentBag<string>();
+            for (var iteration = 0; iteration < 6; iteration++)
+            {
+                var lazy = LazyBrokeredOcrExecutor.TryCreate(ocrRoot, manifestHash, pins);
+                Assert.NotNull(lazy);
+                var input = Encoding.UTF8.GetBytes("%PDF-1.4 fake fixture");
+                var hash = Convert.ToHexString(SHA256.HashData(input)).ToLowerInvariant();
+                using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+                var execution = lazy.ExecuteAsync(
+                    new BrokeredOcrRequest(hash, "fast", [1], input.LongLength, 20_000),
+                    input,
+                    cancellation.Token);
+                // Dispose immediately — the weighted copy guarantees the flight is still running.
+                lazy.Dispose();
+                try
+                {
+                    await execution.WaitAsync(TimeSpan.FromSeconds(60));
+                }
+                catch (BrokeredOcrException)
+                {
+                }
+                catch (OperationCanceledException)
+                {
+                }
+                catch (Exception exception)
+                {
+                    unexpectedExceptionTypes.Add(exception.GetType().FullName ?? exception.GetType().Name);
+                }
+
+                // After dispose the executor must stay fail-closed: no retry, no resurrection.
+                var postDispose = await Assert.ThrowsAsync<BrokeredOcrException>(() => lazy.ExecuteAsync(
+                    new BrokeredOcrRequest(hash, "fast", [1], input.LongLength, 20_000),
+                    input,
+                    cancellation.Token));
+                Assert.True(
+                    postDispose.Code is "provisioning-disposed" or "provisioning-failed",
+                    "Unexpected post-dispose error code: " + postDispose.Code);
+            }
+
+            Assert.Empty(unexpectedExceptionTypes);
+        }
+        finally
+        {
+            try { Directory.Delete(fixture, recursive: true); } catch { }
+        }
+    }
+
+    [Fact]
+    public void MeasureFirstOcrProvisioningCostAfterD1Fix()
+    {
+        // Opt-in measurement: real artifacts only. Times the full post-D1 provisioning (copy+verify
+        // of payload AND worker tree) against a manual replication of the pre-D1 cost (copy of the
+        // tree excluding worker + hash of only the manifest-listed payload files), alternating the
+        // order across iterations so disk-cache warmth cannot favor either side. Results are
+        // appended to %TEMP%\ocr-provisioning-cost.csv for the final report.
+        var layout = RealOcrLayoutOrNull();
+        if (layout is null) return;
+        var pins = BuildOcrTreePins(layout.Value.OcrRoot);
+        var rows = new List<string>();
+        for (var iteration = 0; iteration < 3; iteration++)
+        {
+            TimeSpan postD1;
+            TimeSpan preD1;
+            if (iteration % 2 == 0)
+            {
+                postD1 = MeasurePostD1(layout.Value.OcrRoot, pins);
+                preD1 = MeasurePreD1ProvisioningCost(layout.Value.OcrRoot);
+            }
+            else
+            {
+                preD1 = MeasurePreD1ProvisioningCost(layout.Value.OcrRoot);
+                postD1 = MeasurePostD1(layout.Value.OcrRoot, pins);
+            }
+
+            rows.Add(iteration + ";" + postD1.TotalMilliseconds.ToString("F0") + ";" + preD1.TotalMilliseconds.ToString("F0")
+                + ";" + (postD1 - preD1).TotalMilliseconds.ToString("F0"));
+        }
+
+        var reportPath = Path.Combine(Path.GetTempPath(), "ocr-provisioning-cost.csv");
+        File.AppendAllLines(reportPath, rows);
+    }
+
+    private static TimeSpan MeasurePostD1(
+        string ocrRoot,
+        IReadOnlyDictionary<string, OpenCodeRuntimeArtifactManifestEntry> pins)
+    {
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        using var executor = OpenCodeBrokeredOcrExecutor.TryCreate(ocrRoot, pins);
+        watch.Stop();
+        Assert.NotNull(executor);
+        return watch.Elapsed;
+    }
+
+    private static TimeSpan MeasurePreD1ProvisioningCost(string ocrRoot)
+    {
+        // Manual replication of the pre-D1 lazy provisioning cost model: copy the payload tree
+        // without the worker directory, then hash only the manifest-listed payload files.
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        var scratch = Path.Combine(Path.GetTempPath(), "ocr-pred1-measure-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            foreach (var topLevel in Directory.EnumerateDirectories(ocrRoot))
+            {
+                if (string.Equals(Path.GetFileName(topLevel), "worker", StringComparison.OrdinalIgnoreCase))
+                    continue;
+                foreach (var file in Directory.EnumerateFiles(topLevel, "*", SearchOption.AllDirectories))
+                {
+                    var relative = Path.GetRelativePath(ocrRoot, file);
+                    var target = Path.Combine(scratch, relative);
+                    Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+                    File.Copy(file, target);
+                }
+            }
+
+            Parallel.ForEach(
+                Directory.EnumerateFiles(scratch, "*", SearchOption.AllDirectories),
+                new ParallelOptions { MaxDegreeOfParallelism = Environment.ProcessorCount },
+                file =>
+                {
+                    using var stream = File.OpenRead(file);
+                    SHA256.HashData(stream);
+                });
+
+            watch.Stop();
+            return watch.Elapsed;
+        }
+        finally
+        {
+            try { Directory.Delete(scratch, recursive: true); } catch { }
+        }
+    }
+
+    [Fact]
+    public void GenuineTreeProvisionsSuccessfullyWithoutLaunchingAnyWorker()
+    {
+        var fixture = Path.Combine(Path.GetTempPath(), "ocr-genuine-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(fixture);
+        try
+        {
+            var ocrRoot = CreateTamperOcrPayload(fixture);
+            var pins = BuildOcrTreePins(ocrRoot);
+            var slotAcquired = false;
+            using var executor = OpenCodeBrokeredOcrExecutor.TryCreate(
+                ocrRoot,
+                pins,
+                (slot, acquiredUtc) => slotAcquired = true);
+            Assert.NotNull(executor);
+            Assert.False(slotAcquired, "Provisioning alone must never launch an OCR worker.");
+        }
+        finally
+        {
+            try { Directory.Delete(fixture, recursive: true); } catch { }
+        }
+    }
+
+    [Fact]
+    public Task TamperedCoreclrDependencyFailsClosedAtProvisioning() =>
+        AssertProvisioningFailsClosed(
+            (root, pins) => FlipFirstByte(RequirePinnedFile(pins, root, "worker/coreclr.dll")),
+            "SHA256 verification");
+
+    [Fact]
+    public Task TamperedClrjitDependencyFailsClosedAtProvisioning() =>
+        AssertProvisioningFailsClosed(
+            (root, pins) => FlipFirstByte(RequirePinnedFile(pins, root, "worker/clrjit.dll")),
+            "SHA256 verification");
+
+    [Fact]
+    public Task TamperedOnnxRuntimeDependencyFailsClosedAtProvisioning() =>
+        AssertProvisioningFailsClosed(
+            (root, pins) => FlipFirstByte(RequirePinnedFile(pins, root, "worker/onnxruntime.dll")),
+            "SHA256 verification");
+
+    [Fact]
+    public Task TamperedSkiaSharpDependencyFailsClosedAtProvisioning() =>
+        AssertProvisioningFailsClosed(
+            (root, pins) => FlipFirstByte(RequirePinnedFile(pins, root, "worker/libSkiaSharp.dll")),
+            "SHA256 verification");
+
+    [Fact]
+    public Task TamperedManagedWorkerAssemblyFailsClosedAtProvisioning() =>
+        AssertProvisioningFailsClosed(
+            (root, pins) => FlipFirstByte(RequirePinnedFile(pins, root, "worker/Hub.Documents.Worker.dll")),
+            "SHA256 verification");
+
+    [Fact]
+    public Task TamperedDepsJsonFailsClosedAtProvisioning() =>
+        AssertProvisioningFailsClosed(
+            (root, pins) => FlipFirstByte(RequirePinnedFile(pins, root, "worker/Hub.Documents.Worker.deps.json")),
+            "SHA256 verification");
+
+    [Fact]
+    public Task TamperedRuntimeConfigFailsClosedAtProvisioning() =>
+        AssertProvisioningFailsClosed(
+            (root, pins) => FlipFirstByte(RequirePinnedFile(pins, root, "worker/Hub.Documents.Worker.runtimeconfig.json")),
+            "SHA256 verification");
+
+    [Fact]
+    public Task TruncatedWorkerDependencyFailsClosedAtProvisioning() =>
+        AssertProvisioningFailsClosed(
+            (root, pins) =>
+            {
+                var path = RequirePinnedFile(pins, root, "worker/onnxruntime.dll");
+                using var stream = new FileStream(path, FileMode.Open, FileAccess.Write);
+                stream.SetLength(stream.Length - 1);
+            },
+            "size mismatch");
+
+    [Fact]
+    public Task ExtraFileInWorkerTreeFailsClosedAtProvisioning() =>
+        AssertProvisioningFailsClosed(
+            (root, pins) => File.WriteAllText(Path.Combine(root, "worker", "rogue-injected.dll"), "rogue"),
+            "not listed in the artifact pins");
+
+    [Fact]
+    public Task MissingPinnedWorkerFileFailsClosedAtProvisioning() =>
+        AssertProvisioningFailsClosed(
+            (root, pins) => File.Delete(RequirePinnedFile(pins, root, "worker/coreclr.dll")),
+            "missing a pinned file");
+
+    [Fact]
+    public Task ExtraPayloadFileFailsClosedAtProvisioning() =>
+        AssertProvisioningFailsClosed(
+            (root, pins) => File.WriteAllText(Path.Combine(root, "models", "ppocrv5-cyrillic", "rogue.onnx"), "rogue"),
+            "not listed in the artifact pins");
+
+    [Fact]
+    public Task TamperedPayloadModelFailsClosedAtProvisioning() =>
+        AssertProvisioningFailsClosed(
+            (root, pins) => FlipFirstByte(RequirePinnedFile(pins, root, "models/ppocrv5-cyrillic/model.onnx")),
+            "SHA256 verification");
+
+    [Fact]
+    public void ManifestPinsDisagreementFailsClosedAtProvisioning()
+    {
+        // The copied tree matches the pins, but the worker-side payload manifest disagrees with
+        // them — a kit build defect that must fail closed at the consistency check.
+        var fixture = Path.Combine(Path.GetTempPath(), "ocr-manifest-drift-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(fixture);
+        try
+        {
+            var ocrRoot = CreateTamperOcrPayload(fixture);
+            var pins = BuildOcrTreePins(ocrRoot);
+            var manifestPath = Path.Combine(ocrRoot, "MANIFEST.json");
+            var manifest = File.ReadAllText(manifestPath);
+            var idx = manifest.IndexOf("\"sha256\":\"", StringComparison.Ordinal) + "\"sha256\":\"".Length;
+            Assert.True(idx > "\"sha256\":\"".Length - 1, "The fixture manifest must contain a sha256 entry.");
+            var chars = manifest.ToCharArray();
+            chars[idx] = chars[idx] == '0' ? '1' : '0';
+            File.WriteAllText(manifestPath, new string(chars));
+            // Repin only MANIFEST.json so tree verification passes and the consistency check is
+            // the invariant under test.
+            var mutatedBytes = File.ReadAllBytes(manifestPath);
+            var key = "ocr/MANIFEST.json";
+            Assert.True(pins.ContainsKey(key), "The pins must cover MANIFEST.json.");
+            pins[key] = new OpenCodeRuntimeArtifactManifestEntry(
+                key,
+                mutatedBytes.LongLength,
+                Convert.ToHexString(SHA256.HashData(mutatedBytes)).ToLowerInvariant());
+            var failure = Assert.Throws<InvalidOperationException>(() => OpenCodeBrokeredOcrExecutor.TryCreate(ocrRoot, pins));
+            Assert.Contains("disagrees with the artifact pins", failure.Message);
+        }
+        finally
+        {
+            try { Directory.Delete(fixture, recursive: true); } catch { }
+        }
+    }
+
+    private static async Task AssertProvisioningFailsClosed(
+        Action<string, IReadOnlyDictionary<string, OpenCodeRuntimeArtifactManifestEntry>> tamper,
+        string expectedMessageFragment)
+    {
+        var fixture = Path.Combine(Path.GetTempPath(), "ocr-tamper-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(fixture);
+        try
+        {
+            var ocrRoot = CreateTamperOcrPayload(fixture);
+            var pins = BuildOcrTreePins(ocrRoot);
+            tamper(ocrRoot, pins);
+
+            // Proof 1 — exact failure stage: the direct executor construction throws with a
+            // message naming the specific violated invariant.
+            var failure = Assert.Throws<InvalidOperationException>(() => OpenCodeBrokeredOcrExecutor.TryCreate(ocrRoot, pins));
+            Assert.Contains(expectedMessageFragment, failure.Message);
+
+            // Proof 2+3 — end-to-end fail-closed with no worker launch: the lazy executor wires
+            // the worker-slot acquisition hook through the real provisioning path; the scenario
+            // must surface only provisioning-failed and must never acquire a worker slot.
+            var slotAcquired = false;
+            var manifestHash = HashFile(Path.Combine(ocrRoot, "MANIFEST.json"));
+            using var lazy = LazyBrokeredOcrExecutor.TryCreate(
+                ocrRoot,
+                manifestHash,
+                pins,
+                (slot, acquiredUtc) => slotAcquired = true);
+            Assert.NotNull(lazy);
+            var input = Encoding.UTF8.GetBytes("%PDF-1.4 fake fixture");
+            var hash = Convert.ToHexString(SHA256.HashData(input)).ToLowerInvariant();
+            var lazyFailure = await Assert.ThrowsAsync<BrokeredOcrException>(() => lazy.ExecuteAsync(
+                new BrokeredOcrRequest(hash, "fast", [1], input.LongLength, 10_000),
+                input,
+                CancellationToken.None));
+            Assert.Equal("provisioning-failed", lazyFailure.Code);
+            Assert.False(slotAcquired, "A tampered OCR tree must never reach an OCR worker launch.");
+        }
+        finally
+        {
+            try { Directory.Delete(fixture, recursive: true); } catch { }
+        }
+    }
+
+    private static string RequirePinnedFile(
+        IReadOnlyDictionary<string, OpenCodeRuntimeArtifactManifestEntry> pins,
+        string ocrRoot,
+        string relativePath)
+    {
+        var path = Path.Combine(ocrRoot, relativePath.Replace('/', Path.DirectorySeparatorChar));
+        Assert.True(File.Exists(path), "The tamper fixture is missing the expected file: " + relativePath);
+        Assert.True(pins.ContainsKey("ocr/" + relativePath), "The pins are missing the expected entry: ocr/" + relativePath);
+        return path;
+    }
+
+    private static void FlipFirstByte(string path)
+    {
+        Assert.True(File.Exists(path), "FlipFirstByte requires an existing file: " + path);
+        var bytes = File.ReadAllBytes(path);
+        Assert.True(bytes.Length > 0, "FlipFirstByte requires a non-empty file: " + path);
+        bytes[0] = (byte)(bytes[0] ^ 0xFF);
+        File.WriteAllBytes(path, bytes);
+    }
+
+    private static string CreateTamperOcrPayload(string fixture)
+    {
+        var root = Path.Combine(fixture, "ocr");
+        var workerTarget = Path.Combine(root, "worker");
+        Directory.CreateDirectory(workerTarget);
+        File.Copy(TestHostPath(), Path.Combine(workerTarget, "Hub.Documents.Worker.exe"), overwrite: true);
+        // Deterministic stand-ins for the production worker dependency classes. Content is
+        // fixed text so pin generation is reproducible; only structure matters here because
+        // tamper scenarios must fail before any worker execution.
+        File.WriteAllText(Path.Combine(workerTarget, "coreclr.dll"), "standin coreclr runtime");
+        File.WriteAllText(Path.Combine(workerTarget, "clrjit.dll"), "standin clrjit compiler");
+        File.WriteAllText(Path.Combine(workerTarget, "onnxruntime.dll"), "standin onnxruntime native");
+        File.WriteAllText(Path.Combine(workerTarget, "libSkiaSharp.dll"), "standin skia native");
+        File.WriteAllText(Path.Combine(workerTarget, "Hub.Documents.Worker.dll"), "standin managed worker assembly");
+        File.WriteAllText(Path.Combine(workerTarget, "Hub.Documents.Worker.deps.json"), "{}");
+        File.WriteAllText(Path.Combine(workerTarget, "Hub.Documents.Worker.runtimeconfig.json"), "{}");
+        WritePayloadFilesAndManifest(root);
+        return root;
+    }
+
+    private static string HashFile(string path)
+    {
+        return Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(path))).ToLowerInvariant();
+    }
+
+    private static Dictionary<string, OpenCodeRuntimeArtifactManifestEntry> BuildOcrTreePins(string ocrRoot)
+    {
+        var fullRoot = Path.GetFullPath(ocrRoot).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
+        var pins = new Dictionary<string, OpenCodeRuntimeArtifactManifestEntry>(StringComparer.OrdinalIgnoreCase);
+        foreach (var file in Directory.EnumerateFiles(fullRoot, "*", SearchOption.AllDirectories))
+        {
+            var relative = file[fullRoot.Length..].Replace(Path.DirectorySeparatorChar, '/');
+            var key = "ocr/" + relative;
+            pins[key] = new OpenCodeRuntimeArtifactManifestEntry(
+                key,
+                new FileInfo(file).Length,
+                Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(file))).ToLowerInvariant());
+        }
+
+        return pins;
     }
 
     [Fact]
@@ -45,7 +516,8 @@ public sealed class OpenCodeBrokeredOcrTests
     {
         var layout = RealOcrLayoutOrNull();
         if (layout is null) return;
-        using var executor = OpenCodeBrokeredOcrExecutor.TryCreate(layout.Value.OcrRoot, layout.Value.WorkerHash);
+        var pins = BuildOcrTreePins(layout.Value.OcrRoot);
+        using var executor = OpenCodeBrokeredOcrExecutor.TryCreate(layout.Value.OcrRoot, pins);
         Assert.NotNull(executor);
         using var container = AppContainerSession.Create();
         await using var server = BrokeredOcrPipeServer.Create(container, executor.ExecuteAsync);
@@ -66,11 +538,41 @@ public sealed class OpenCodeBrokeredOcrTests
     }
 
     [Fact]
+    public async Task LazyRealBrokeredOcrExecutorProducesBoundedOutput()
+    {
+        var layout = RealOcrLayoutOrNull();
+        if (layout is null) return;
+        var pins = BuildOcrTreePins(layout.Value.OcrRoot);
+        var manifestHash = HashFile(Path.Combine(layout.Value.OcrRoot, "MANIFEST.json"));
+        // Positive control for the tamper matrix: the worker-slot hook MUST fire through the
+        // lazy provisioning path when a real invocation happens. If the plumbing is ever broken,
+        // the negative no-launch assertions would silently become vacuous again — this test fails
+        // instead.
+        var slotAcquired = false;
+        using var lazy = LazyBrokeredOcrExecutor.TryCreate(
+            layout.Value.OcrRoot,
+            manifestHash,
+            pins,
+            (slot, acquiredUtc) => slotAcquired = true);
+        Assert.NotNull(lazy);
+        var input = await File.ReadAllBytesAsync(layout.Value.ScanPdf);
+        var hash = Convert.ToHexString(SHA256.HashData(input)).ToLowerInvariant();
+        var execution = await lazy.ExecuteAsync(
+            new BrokeredOcrRequest(hash, "fast", [1], input.LongLength, 120_000),
+            input,
+            CancellationToken.None);
+        Assert.True(execution.OutputBytes.Length > 0, "lazy brokered OCR returned an empty bounded result");
+        Assert.Contains("\"page\":1", Encoding.UTF8.GetString(execution.OutputBytes), StringComparison.Ordinal);
+        Assert.True(slotAcquired, "worker slot hook never fired through the lazy path — tamper matrix no-launch assertions would be vacuous");
+    }
+
+    [Fact]
     public async Task RealBrokeredOcrExecutorProducesBoundedOutput()
     {
         var layout = RealOcrLayoutOrNull();
         if (layout is null) return;
-        using var executor = OpenCodeBrokeredOcrExecutor.TryCreate(layout.Value.OcrRoot, layout.Value.WorkerHash);
+        var pins = BuildOcrTreePins(layout.Value.OcrRoot);
+        using var executor = OpenCodeBrokeredOcrExecutor.TryCreate(layout.Value.OcrRoot, pins);
         Assert.NotNull(executor);
         var input = await File.ReadAllBytesAsync(layout.Value.ScanPdf);
         var hash = Convert.ToHexString(SHA256.HashData(input)).ToLowerInvariant();
@@ -98,13 +600,14 @@ public sealed class OpenCodeBrokeredOcrTests
         // coordination point. The input is three OCR pages, measured at roughly ten seconds per worker
         // on the reference host, so even ordinary provisioning jitter cannot masquerade as overlap.
         var slotAcquisitions = new ConcurrentBag<(string Label, int Slot, DateTimeOffset AcquiredUtc)>();
+        var pins = BuildOcrTreePins(layout.Value.OcrRoot);
         using var executorA = OpenCodeBrokeredOcrExecutor.TryCreate(
             layout.Value.OcrRoot,
-            layout.Value.WorkerHash,
+            pins,
             (slot, acquiredUtc) => slotAcquisitions.Add(("A", slot, acquiredUtc)));
         using var executorB = OpenCodeBrokeredOcrExecutor.TryCreate(
             layout.Value.OcrRoot,
-            layout.Value.WorkerHash,
+            pins,
             (slot, acquiredUtc) => slotAcquisitions.Add(("B", slot, acquiredUtc)));
         Assert.NotNull(executorA);
         Assert.NotNull(executorB);
@@ -195,13 +698,14 @@ public sealed class OpenCodeBrokeredOcrTests
         // is pinned inside the matching container, so the only possible cross-session serialization
         // is production shared state below the pipe boundary (or the intentional worker-slot cap).
         var slotAcquisitions = new ConcurrentBag<(string Label, int Slot, DateTimeOffset AcquiredUtc)>();
+        var pins = BuildOcrTreePins(layout.Value.OcrRoot);
         using var executorA = OpenCodeBrokeredOcrExecutor.TryCreate(
             layout.Value.OcrRoot,
-            layout.Value.WorkerHash,
+            pins,
             (slot, acquiredUtc) => slotAcquisitions.Add(("A", slot, acquiredUtc)));
         using var executorB = OpenCodeBrokeredOcrExecutor.TryCreate(
             layout.Value.OcrRoot,
-            layout.Value.WorkerHash,
+            pins,
             (slot, acquiredUtc) => slotAcquisitions.Add(("B", slot, acquiredUtc)));
         Assert.NotNull(executorA);
         Assert.NotNull(executorB);
@@ -307,7 +811,8 @@ public sealed class OpenCodeBrokeredOcrTests
     {
         var layout = RealOcrLayoutOrNull();
         if (layout is null) return;
-        using var executor = OpenCodeBrokeredOcrExecutor.TryCreate(layout.Value.OcrRoot, layout.Value.WorkerHash);
+        var pins = BuildOcrTreePins(layout.Value.OcrRoot);
+        using var executor = OpenCodeBrokeredOcrExecutor.TryCreate(layout.Value.OcrRoot, pins);
         Assert.NotNull(executor);
         var input = await File.ReadAllBytesAsync(layout.Value.ScanPdf);
         var hash = Convert.ToHexString(SHA256.HashData(input)).ToLowerInvariant();
@@ -432,9 +937,8 @@ public sealed class OpenCodeBrokeredOcrTests
             var ocrRoot = CreateFakeOcrPayload(fixture);
             SetReadOnlyRecursive(ocrRoot);
             var aclsBefore = CaptureAclSnapshot(ocrRoot);
-            var workerPath = Path.Combine(ocrRoot, "worker", "Hub.Documents.Worker.exe");
-            var workerHash = Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(workerPath))).ToLowerInvariant();
-            executor = OpenCodeBrokeredOcrExecutor.TryCreate(ocrRoot, workerHash);
+            var pins = BuildOcrTreePins(ocrRoot);
+            executor = OpenCodeBrokeredOcrExecutor.TryCreate(ocrRoot, pins);
             Assert.NotNull(executor);
             var input = Encoding.UTF8.GetBytes("%PDF-1.4 fake fixture");
             var hash = Convert.ToHexString(SHA256.HashData(input)).ToLowerInvariant();
@@ -858,6 +1362,12 @@ public sealed class OpenCodeBrokeredOcrTests
         var workerTarget = Path.Combine(root, "worker");
         CopyDirectory(TestHostDirectory(), workerTarget);
         File.Copy(TestHostPath(), Path.Combine(workerTarget, "Hub.Documents.Worker.exe"), overwrite: true);
+        WritePayloadFilesAndManifest(root);
+        return root;
+    }
+
+    private static void WritePayloadFilesAndManifest(string root)
+    {
         var entries = new List<(string Kind, string Relative, string Path)>
         {
             ("model", "model.onnx", WritePayloadFile(root, "models/ppocrv5-cyrillic/model.onnx", "model")),
@@ -878,7 +1388,6 @@ public sealed class OpenCodeBrokeredOcrTests
         }
         manifest.Append("]}");
         File.WriteAllText(Path.Combine(root, "MANIFEST.json"), manifest.ToString());
-        return root;
     }
 
     private static string WritePayloadFile(string root, string relative, string content)

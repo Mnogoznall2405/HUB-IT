@@ -1,6 +1,7 @@
 using System.IO;
 using System.Security.Cryptography;
 using System.Text.Json;
+using Hub.Desktop.Diagnostics;
 
 namespace Hub.Desktop.OpenCode;
 
@@ -9,7 +10,8 @@ public sealed record OpenCodeRuntimeArtifactSet(
     string BunExe,
     string PipeShimJs,
     string? KitId = null,
-    string? OcrWorkerSha256 = null);
+    string? OcrModelManifestSha256 = null,
+    IReadOnlyDictionary<string, OpenCodeRuntimeArtifactManifestEntry>? OcrTreePins = null);
 
 public sealed record OpenCodeRuntimeArtifactManifestEntry(string RelativePath, long SizeBytes, string Sha256);
 
@@ -21,6 +23,7 @@ public static class OpenCodeRuntimeArtifactValidator
 {
     public static OpenCodeRuntimeArtifactSet Validate(string runtimeRoot, string manifestPath)
     {
+        DesktopPerfBench.Mark("opencode_bind_validate_start");
         if (string.IsNullOrWhiteSpace(runtimeRoot) || !Path.IsPathFullyQualified(runtimeRoot))
         {
             throw new ArgumentException("A fully qualified OpenCode runtime root is required.", nameof(runtimeRoot));
@@ -53,7 +56,38 @@ public static class OpenCodeRuntimeArtifactValidator
         }
 
         expectedFiles.TryGetValue("ocr/worker/Hub.Documents.Worker.exe", out var ocrWorkerEntry);
-        return new OpenCodeRuntimeArtifactSet(fullRuntimeRoot, bunExe, pipeShim, ReadKitId(manifestPath), ocrWorkerEntry?.Sha256);
+        expectedFiles.TryGetValue("ocr/MANIFEST.json", out var ocrModelManifestEntry);
+        var kitId = ReadKitId(manifestPath);
+        DesktopPerfBench.RecordFields(
+            "opencode_bind_validate_end",
+            new Dictionary<string, long?>
+            {
+                ["file_count"] = expectedFiles.Count,
+            });
+        // Every ocr/** entry is pinned here so the deferred OCR provisioning can verify the copied
+        // tree — including the whole worker dependency tree — against immutable bind-time metadata
+        // rather than ever trusting the mutable install tree again.
+        var ocrTreePins = expectedFiles.Count == 0
+            ? null
+            : new Dictionary<string, OpenCodeRuntimeArtifactManifestEntry>(StringComparer.OrdinalIgnoreCase);
+        if (ocrTreePins is not null)
+        {
+            foreach (var pair in expectedFiles)
+            {
+                if (pair.Key.StartsWith("ocr/", StringComparison.Ordinal))
+                {
+                    ocrTreePins[pair.Key] = pair.Value;
+                }
+            }
+        }
+
+        // Freeze the pins behind a read-only wrapper over an independent copy: the record must
+        // be genuinely immutable for the rest of the process lifetime, not merely unmutated.
+        IReadOnlyDictionary<string, OpenCodeRuntimeArtifactManifestEntry>? frozenPins = ocrTreePins is null
+            ? null
+            : new System.Collections.ObjectModel.ReadOnlyDictionary<string, OpenCodeRuntimeArtifactManifestEntry>(
+                new Dictionary<string, OpenCodeRuntimeArtifactManifestEntry>(ocrTreePins, StringComparer.OrdinalIgnoreCase));
+        return new OpenCodeRuntimeArtifactSet(fullRuntimeRoot, bunExe, pipeShim, kitId, ocrModelManifestEntry?.Sha256, frozenPins);
     }
 
     /// <summary>
@@ -141,6 +175,7 @@ public static class OpenCodeRuntimeArtifactValidator
         }
 
         var actualFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var pendingValidation = new List<(string Path, OpenCodeRuntimeArtifactManifestEntry Expected)>();
         var pendingDirectories = new Stack<string>();
         pendingDirectories.Push(runtimeRoot);
         while (pendingDirectories.Count > 0)
@@ -178,7 +213,7 @@ public static class OpenCodeRuntimeArtifactValidator
                 }
 
                 actualFiles.Add(relativePath);
-                ValidateFile(entry, expected);
+                pendingValidation.Add((entry, expected));
             }
         }
 
@@ -188,6 +223,84 @@ public static class OpenCodeRuntimeArtifactValidator
             {
                 throw MissingArtifact(Path.Combine(runtimeRoot, expected.RelativePath.Replace('/', Path.DirectorySeparatorChar)));
             }
+        }
+
+        // The OCR payload tree (ocr/**, ~575 MiB of the ~769 MiB runtime) is consumed exclusively
+        // through the lazy brokered OCR executor, which verifies every consumed byte at the point
+        // of use: the payload manifest against its kit-pinned hash when the pipe is created, the
+        // provisioned copy against that pinned manifest before any worker launch, and the worker
+        // executable against its kit-pinned hash at every invocation. Hashing the same payload here
+        // would be a second full pass that detects tampering no earlier in any security-relevant
+        // sense — the tree is never copied into the outer assistant container and never read outside
+        // those verified paths. The structural validation above (exact file set, reparse-point
+        // rejection, regular-file checks) still covers the OCR tree at every bind, and cheap size
+        // equality is still enforced here so truncation is caught at bind time.
+        var immediate = new List<(string Path, OpenCodeRuntimeArtifactManifestEntry Expected)>(pendingValidation.Count);
+        foreach (var item in pendingValidation)
+        {
+            if (item.Expected.RelativePath.StartsWith("ocr/", StringComparison.Ordinal))
+            {
+                var info = new FileInfo(item.Path);
+                if (info.Length != item.Expected.SizeBytes)
+                {
+                    throw new InvalidOperationException($"OpenCode artifact size mismatch for {item.Path}: expected {item.Expected.SizeBytes}, got {info.Length}.");
+                }
+
+                continue;
+            }
+
+            immediate.Add(item);
+        }
+
+        ValidateFileContents(immediate);
+    }
+
+    /// <summary>
+    /// Hashes the collected files across all logical cores; every structural check above stays sequential,
+    /// so the parallel phase only reorders work that never depended on order. Validation remains fail-closed:
+    /// the first per-file failure (size or hash mismatch, unreadable file) is rethrown with its original type
+    /// and message, and no successful iteration can suppress it.
+    /// </summary>
+    private static void ValidateFileContents(List<(string Path, OpenCodeRuntimeArtifactManifestEntry Expected)> pendingValidation)
+    {
+        if (pendingValidation.Count < 8 || Environment.ProcessorCount < 2)
+        {
+            foreach (var (path, expected) in pendingValidation)
+            {
+                ValidateFile(path, expected);
+            }
+
+            return;
+        }
+
+        Exception? firstFailure = null;
+        Parallel.ForEach(
+            pendingValidation,
+            new ParallelOptions { MaxDegreeOfParallelism = Environment.ProcessorCount },
+            (item, state) =>
+            {
+                if (Volatile.Read(ref firstFailure) is not null)
+                {
+                    state.Stop();
+                    return;
+                }
+
+                try
+                {
+                    ValidateFile(item.Path, item.Expected);
+                }
+                catch (Exception error)
+                {
+                    if (Interlocked.CompareExchange(ref firstFailure, error, null) is null)
+                    {
+                        state.Stop();
+                    }
+                }
+            });
+
+        if (firstFailure is not null)
+        {
+            System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(firstFailure);
         }
     }
 

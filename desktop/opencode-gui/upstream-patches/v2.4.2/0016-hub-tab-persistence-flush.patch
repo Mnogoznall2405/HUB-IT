@@ -1,0 +1,74 @@
+diff --git a/packages/app/src/shell/tabs/tabs.tsx b/packages/app/src/shell/tabs/tabs.tsx
+index 254d036f..dacb5057 100644
+--- a/packages/app/src/shell/tabs/tabs.tsx
++++ b/packages/app/src/shell/tabs/tabs.tsx
+@@ -112,6 +112,9 @@ export const { use: useTabs, provider: TabsProvider } = createSimpleContext({
+     const settings = useSettings()
+     const [store, setStore, _, ready] = persisted(Persist.window("tabs"), TabStorage.Tabs, [])
+ 
++    // Solid commits transitions without calling the persisted setter.
++    const markTabsEdited = () => setStore((tabs) => tabs)
++
+     const [recent, setRecent, , recentReady] = persisted(Persist.window("tabs.recent"), TabStorage.Recent, {
+       key: undefined,
+     })
+@@ -188,7 +191,7 @@ export const { use: useTabs, provider: TabsProvider } = createSimpleContext({
+           }),
+         )
+         navigateTab(entry.tab)
+-      })
++      }).then(markTabsEdited)
+     }
+ 
+     const removeDraftPersisted = (draftID: string) => {
+@@ -249,6 +252,7 @@ export const { use: useTabs, provider: TabsProvider } = createSimpleContext({
+           runPromotionEffect(effect)
+         })
+       })
++      markTabsEdited()
+       after.forEach(runPromotionEffect)
+     }
+ 
+@@ -528,7 +532,7 @@ export const { use: useTabs, provider: TabsProvider } = createSimpleContext({
+               tabs.push(next)
+             }),
+           )
+-        })
++        }).then(markTabsEdited)
+ 
+         return next
+       },
+@@ -568,6 +572,7 @@ export const { use: useTabs, provider: TabsProvider } = createSimpleContext({
+           )
+           navigate(draftHref(draftID))
+         })
++        markTabsEdited()
+ 
+         return tab
+       },
+@@ -577,7 +582,7 @@ export const { use: useTabs, provider: TabsProvider } = createSimpleContext({
+             (tab) => tab.type === "draft" && tab.draftID === draftID,
+             produce((tab) => Object.assign(tab, draft)),
+           )
+-        })
++        }).then(markTabsEdited)
+       },
+       initializeDraftWorktrees(server: ServerConnection.Key, directory: string, worktree: string) {
+         setStore(
+@@ -625,6 +630,7 @@ export const { use: useTabs, provider: TabsProvider } = createSimpleContext({
+ 
+           if (active) navigateTab(next)
+         })
++        void ready.then(markTabsEdited)
+ 
+         return {
+           ready,
+@@ -686,7 +692,7 @@ export const { use: useTabs, provider: TabsProvider } = createSimpleContext({
+           }
+ 
+           if (remembered && removed.has(remembered)) setRecentKey(tabKey(keep))
+-        })
++        }).then(markTabsEdited)
+         entries.forEach((entry) => disposeTab(entry.tab))
+       },
+       lastClosedTime: () => latestClosedTime(closed, store),

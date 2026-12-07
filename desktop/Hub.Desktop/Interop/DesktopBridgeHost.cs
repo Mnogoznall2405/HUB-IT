@@ -1,4 +1,4 @@
-﻿using System.IO;
+using System.IO;
 using System.Text.Json;
 using Microsoft.Web.WebView2.Core;
 using Hub.Desktop.Downloads;
@@ -1111,6 +1111,7 @@ internal sealed class OpenCodeInstanceCoordinator : IDisposable
 
     private async Task ExecuteOpenAsync(OpenCodeBindCommand command, DesktopInboundMessageType messageType)
     {
+        DesktopPerfBench.Mark("opencode_open_request_received");
         if (!_host.TryValidateBindingEvidence(
             new OpenCodeUserBindingEvidence(command.HubUserId, command.HubUsername, command.SessionGeneration),
             out var validatedBinding,
@@ -1130,15 +1131,20 @@ internal sealed class OpenCodeInstanceCoordinator : IDisposable
                 return;
             }
 
-            if (!await OpenCodeGrantBindingVerifier.VerifyAsync(
-                _trustedBaseUri, binding, command.AssistantGrant.Grant, _disposeCancellation.Token).ConfigureAwait(false))
+            DesktopPerfBench.Mark("opencode_bind_grant_binding_start");
+            var bindingVerified = await OpenCodeGrantBindingVerifier.VerifyAsync(
+                _trustedBaseUri, binding, command.AssistantGrant.Grant, _disposeCancellation.Token).ConfigureAwait(false);
+            DesktopPerfBench.Mark("opencode_bind_grant_binding_end");
+            if (!bindingVerified)
             {
                 PostOpenCodeError(command.RequestId, "invalid-assistant-binding", "The HUB server did not confirm this assistant identity.");
                 return;
             }
 
+            DesktopPerfBench.Mark("opencode_bind_grant_profile_start");
             var webProfile = await OpenCodeAssistantProfileClient.GetWebProfileAsync(
                 _trustedBaseUri, command.AssistantGrant.Grant, _disposeCancellation.Token).ConfigureAwait(false);
+            DesktopPerfBench.Mark("opencode_bind_grant_profile_end");
             try
             {
                 assistantRuntime = OpenCodeAssistantRuntimeFactory.Create(_trustedBaseUri, command.AssistantGrant, webProfile);

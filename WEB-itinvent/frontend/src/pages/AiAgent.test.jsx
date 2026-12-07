@@ -381,21 +381,24 @@ describe('HUB Assistant host', () => {
 
   it('does not open the old frame with a grant if the session changes between attestation and issuance', async () => {
     const host = installWebViewHost();
+    let rejectGrant;
+    assistantApi.post.mockImplementationOnce(() => new Promise((resolve, reject) => { rejectGrant = reject; }));
     await renderSettledPage();
     const frame = screen.getByTitle('HUB Assistant');
     const instanceId = frameUrl(frame).searchParams.get('hubBridgeToken');
+    // The grant issuance for the attested generation is still in flight when the server-side
+    // session rotates; the stale-generation request is what the 409 rejection answers.
     bindingState.sessionGeneration = 5;
-    assistantApi.post.mockRejectedValueOnce({ response: { status: 409 } });
 
     act(() => {
-      window.dispatchEvent(new MessageEvent('message', {
-        source: frame.contentWindow,
-        data: { version: 1, type: 'opencode.hello', token: instanceId, transport: 'bridge' },
-      }));
+      rejectGrant({ response: { status: 409 } });
     });
     await flushAssistantGrant();
 
-    expect(host.postMessage).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'opencode.open' }));
+    const staleOpens = host.postMessage.mock.calls
+      .map(([message]) => message)
+      .filter((message) => message.type === 'opencode.open' && message.instanceId === instanceId);
+    expect(staleOpens).toHaveLength(0);
     expect(frameUrl(screen.getByTitle('HUB Assistant')).searchParams.get('hubBridgeToken')).not.toBe(instanceId);
   });
 

@@ -1,6 +1,7 @@
 using System.IO;
 using System.Text.Json;
 using Hub.AgentIsolation;
+using Hub.Desktop.Diagnostics;
 
 namespace Hub.Desktop.OpenCode;
 
@@ -128,7 +129,9 @@ public sealed class OpenCodeBrokerHost : IOpenCodeAssistantBrokerHost
             return OpenCodeBrokerBindResult.Failure(OpenCodeBrokerHostState.Disposed, "relay-disposed", "The OpenCode relay is disposed.");
         }
 
+        DesktopPerfBench.Mark("opencode_bind_lock_enter");
         await _lifecycleLock.WaitAsync(cancellationToken).ConfigureAwait(false);
+        DesktopPerfBench.Mark("opencode_bind_lock_acquired");
         try
         {
             if (assistantRuntime is null && Binding == binding && _session?.State == OpenCodeBrokerSessionState.Running)
@@ -142,13 +145,27 @@ public sealed class OpenCodeBrokerHost : IOpenCodeAssistantBrokerHost
                 _bindingIssuer.Revoke(Binding);
             }
 
+            var artifactValidationInProgress = false;
+            var hadPreviousSession = _session is not null;
+            if (hadPreviousSession)
+            {
+                DesktopPerfBench.Mark("opencode_bind_dispose_previous_start");
+            }
+
             await DisposeCurrentSessionLocked().ConfigureAwait(false);
+            if (hadPreviousSession)
+            {
+                DesktopPerfBench.Mark("opencode_bind_dispose_previous_end");
+            }
+
             Binding = binding;
             State = OpenCodeBrokerHostState.Starting;
             IOpenCodeBrokerSession? session = null;
             try
             {
+                artifactValidationInProgress = true;
                 var artifacts = _artifactProvider.ResolveAndValidate();
+                artifactValidationInProgress = false;
                 if (assistantRuntime is not null && _sessionFactory is not IOpenCodeAssistantBrokerSessionFactory)
                 {
                     throw new InvalidOperationException("The OpenCode session factory does not support assistant runtime configuration.");
@@ -182,6 +199,11 @@ public sealed class OpenCodeBrokerHost : IOpenCodeAssistantBrokerHost
             }
             catch (InvalidOperationException exception) when (exception.Message.Contains("artifact", StringComparison.OrdinalIgnoreCase))
             {
+                if (artifactValidationInProgress)
+                {
+                    DesktopPerfBench.Mark("opencode_bind_validate_error");
+                }
+
                 State = OpenCodeBrokerHostState.Unavailable;
                 Binding = null;
                 if (session is not null)
@@ -193,6 +215,11 @@ public sealed class OpenCodeBrokerHost : IOpenCodeAssistantBrokerHost
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
+                if (artifactValidationInProgress)
+                {
+                    DesktopPerfBench.Mark("opencode_bind_validate_error");
+                }
+
                 State = OpenCodeBrokerHostState.Unbound;
                 Binding = null;
                 if (session is not null)
@@ -204,6 +231,11 @@ public sealed class OpenCodeBrokerHost : IOpenCodeAssistantBrokerHost
             }
             catch
             {
+                if (artifactValidationInProgress)
+                {
+                    DesktopPerfBench.Mark("opencode_bind_validate_error");
+                }
+
                 State = OpenCodeBrokerHostState.Faulted;
                 Binding = null;
                 if (session is not null)
@@ -216,6 +248,7 @@ public sealed class OpenCodeBrokerHost : IOpenCodeAssistantBrokerHost
         }
         finally
         {
+            DesktopPerfBench.Mark("opencode_bind_end");
             _lifecycleLock.Release();
         }
     }
