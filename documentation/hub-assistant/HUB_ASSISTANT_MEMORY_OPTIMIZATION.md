@@ -87,6 +87,21 @@ startup; steady-state needs timed soak extension (backlog item).
 
 Caution: not apples-to-apples — baseline was measured on the installed app in real usage, harness is cold-profile first-message. Bun −107 MiB vs baseline MAY partly reflect the models.dev snapshot strip (−10.7 MiB parse+heap expected only) plus measurement conditions — DO NOT claim yet. Required: measure the pre-optimization build in the same harness for honest A/B. Renderer 218 > baseline 163 needs explanation (QA page content? first-run JIT? measurement timing?).
 
+## Handoff state (2026-12-07 ~15:40, post-merge)
+
+**PR #131 MERGED to main. Final merge SHA: `df3b5f047211c76d0607ea7c6f16654477c16c9e`** (merge commit; branch tip was `9b4f95bff`).
+
+Stage-1 closure evidence: targeted re-verification of the three single-send timeouts under documented host load (RAM 81%, CPU ~16%): all required scenarios green — fresh 7 enter, fresh 13 enter, resume 7 button, resume 13 button. No lost/duplicated messages in any run (promptPosts==1, sessionPosts correct, userMessage==1 assertions; all 20 successful-run nonces present in mock.jsonl). Root-cause finding on original timeouts: failed nonces NEVER reached the mock shim (0 entries vs 2 for successful) — submit-path failure, not slow rendering; enter-action correlation observed (4/4 historical fails on action=enter, button 58/58 clean) but not reproduced in 23 instrumented targeted launches at same load — zero single-send timeouts. Instrumented probe diagnostics now available in C:/Temp/instr_probe.cjs (sendTimeoutDiag capture) for future harness hardening; not committed pre-merge to keep the branch frozen.
+
+**MEMORY PROGRAM — next concrete steps (owner stage order):**
+1. Stage 3 baseline FIRST: comparable A/B measurement harness — (a) original main pre-startup-optimization, (b) new main post-#131 (df3b5f04), (c) clean upstream OpenCode same version, (d) lean variant builds. Same conditions/history/models/tools/scenarios. Steady-state at 30s/1m/5m/15m. Split JS heap / native / Private Bytes / Private Working Set / CPU / peak.
+2. Stage 4 variant ladder V0..V5 per owner spec — physical import/dependency exclusion, not config flags. Preserve agent loop, MCP, docs, OCR, Vision, websearch, webfetch, history, streaming, approval, cancellation. Minimal upstream patches, no agent-architecture fork.
+3. Stage 5 backend schema cache + compaction tool-schema exclusion with token measurements.
+4. Stage 6 IPC/WebView2 items only after OpenCode pruning.
+5. Every change: separate small PR from current main, A/B measured, merge only after review. Single comparative report with actual before/after numbers.
+
+Key measurement prerequisites already in tree: PerfBench harness (`scripts/desktop/run-performance-benchmark.ps1`), PID-scoped sampling support in readiness harness (`--sample-interval`), research findings sections below (agents 0b372719 broker/IPC, 983bab10 OpenCode/Bun subsystems, 94c8476d MCP catalog, 0666507e WebView2, 404a3659 Vision/Photon). Baseline numbers section at top of file.
+
 ## Handoff state (2026-12-07 ~09:30)
 
 Completed this session:
