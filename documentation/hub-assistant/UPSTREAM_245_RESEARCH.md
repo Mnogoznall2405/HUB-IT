@@ -108,3 +108,23 @@ backporting resilience by hand (+1149/−141 + 5 follow-ups).
 | ripgrep 16 bundling #66856 | NEUTRAL-VERIFY — environment.rg precedence is must-verify item #1 |
 | permission.save/tool.auto policies | compatible, no action |
 | media_blob flag | evaluate separately — orthogonal |
+
+
+## Verification addendum (2026-12-07, direct git diff on real clone — supersedes inference)
+
+Tags v2.4.4/v2.4.5 fetched into C:/Project/opencode-v2 (it IS a real clone, contrary to the
+research agent's no-exec assumption). Direct verification of the must-verify items:
+
+1. **rg override contract — SAFE.** ripgrep.ts resolution logic is byte-identical in v2.4.3
+   and v2.4.5: !environment.rg ? fail : environment.local ? binary.filepath : environment.rg.
+   The shim deliberately constructs the environment WITHOUT local:true (patch 0002 Model B),
+   so the nvironment.rg branch is taken and yields the sealed-kit pinned rg.exe in both
+   versions. #66856 reworked only inary.filepath — a branch the shim never takes. Item closed.
+2. **Environment construction API — INTACT in v2.4.5:** Environment.make(id, driver, options?)
+   same signature; localID exists; 
+g?: Effect.Effect<string,unknown> option unchanged.
+   environment.ts/environments.ts were deleted but index.ts (+202) re-exports the same surface.
+3. environment/local.ts reworked +235 lines (driver.ts, exec-defaults.ts, host.ts, path.ts) and
+   models-dev.ts heavily reworked (444 lines) — the remaining migration work: re-apply patches,
+   verify makeTolerantLocalDriver against the new driver seam, verify configured({snapshot,fetch})
+   in reworked models-dev, security review of #67211 Pty gating location (moved out of index.ts).
