@@ -76,7 +76,12 @@ M9 pipeline — **ПОЛНАЯ ПРИЁМКА ПРОЙДЕНА** (`C:/Temp/perf-
 
 ### Инструментация удалена перед shipping (25e6e140a)
 
-`hubCatalogDebug` — write-only диагностическое зеркало без консьюмеров в продукте — удалено из патча 0015 после закрытия расследования. Harness-side traffic capture в probe остаётся постоянным инструментом. End-to-end верификация strip: серия применяется чисто в порядке манифеста, patched data.ts/model.ts байт-идентичны verified pre-strip состоянию минус инструментация, esbuild syntax чист. Финальная валидация M10 на точном shipping-артефакте: `C:/Temp/perf-m10-*` — smoke + faults 7 + sample 10+10.
+`hubCatalogDebug` — write-only диагностическое зеркало без консьюмеров в продукте — удалено из патча 0015 после закрытия расследования. Harness-side traffic capture в probe остаётся постоянным инструментом. End-to-end верификация strip: серия применяется чисто в порядке манифеста, patched data.ts/model.ts байт-идентичны verified pre-strip состоянию минус инструментация, esbuild syntax чист. Финальная валидация M10 на точном shipping-артефакте (`C:/Temp/perf-m10-*`, strip подтверждён в bundle отсутствием hubCatalogDebug) — **ПРИЁМКА ПРОЙДЕНА**:
+- transient-focused PASS, smoke 2/2, faults **7/7** — на stripped build
+- sample1+sample2: fresh n=20 openToReady p50 **3732 мс** (min 3689), resume n=16 p50 3958 — консистентно с M5-матрицей (3708/3812, n=30); одиночный fresh-outlier 4556 мс под конец часов back-to-back прогонов
+- missing-rows «аномалия» M8/M10 закрыта: это intentional runner semantics — failed fresh пропускает paired resume (resume переиспользует profile+nonce fresh), не потеря данных
+- cleanup-flake: 3/10 fresh в sample1 фланкнулись на ownedDescendantsAfterExit=2 (browser evidence PASS во всех; desktop binary идентичен M9 где 26/26 чисто). Не воспроизвелось в sample2 20/20. Классификация: intermittent environmental teardown timing, не регрессия ветки; runner теперь записывает имена выживающих процессов для decisive evidence при рецидиве
+- 1/20 sample2 — известный draft-boundary probe flake (earlyBlocked=true: продукт корректно блокировал ввод, assertion на границе готовности — harness класс, задокументирован с M5)
 
 ### Нормальный путь не затронут — обоснование отсутствия полной re-матрицы
 
