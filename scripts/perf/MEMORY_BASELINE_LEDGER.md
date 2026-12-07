@@ -511,3 +511,35 @@ them — marginal versus guaranteed dead weight, since the model summarizes text
 invokes tools during compaction. Empirical confirmation (instrumented mock payload on a
 forced compaction) remains pending; harness support for scripted multi-turn + filler
 responses is the prerequisite.
+
+
+## Private working set measurement (D3-pws, first physical-memory numbers)
+
+Per-process private WS via WMI perf counters (locale-independent), idle steady state:
+
+| role | private bytes MiB | private WS MiB | share resident |
+|---|---:|---:|---:|
+| bun.exe | 273.0 | 125.0 | 46% |
+| renderer x2 | 134.3 | 109.2 | 81% |
+| hub.desktop.exe | 56.6 | 50.0 | 88% |
+| browser | 36.0 | 28.3 | 79% |
+| hub.agenttools.exe | 29.9 | 27.4 | 92% |
+| gpu-process | 24.9 | 17.4 | 70% |
+| utility x2 | 20.6 | 11.2 | 54% |
+| other (conhost x1) | 6.2 | 5.7 | 92% |
+| crashpad-handler | 2.8 | 1.6 | 57% |
+| **TOTAL** | **584.4** | **375.7** | **64%** |
+
+Decision-relevant findings:
+1. Tree physical private footprint at idle is **~376 MiB private WS — already inside the
+   350-550 target band** if the target means physical RAM pressure. Private Bytes overstates
+   physical reality ~1.6x because ~208 MiB tree-wide is committed but never touched.
+2. bun is the extreme case: 273 committed vs 125 physically resident — 148 MiB (54%) is
+   never-resident reservation, consistent with the region scan (zone arenas committed ahead).
+3. Raw rss sums (924 MiB here) massively overcount via shared pages — NOT a valid metric.
+   Private WS is the honest physical measure.
+4. Caveats: idle measurement — never-touched pages may fault in under real workload, so
+   loaded steady-state private WS will be higher; measurement is decision-support, not a
+   replacement target definition. Probe failure in this run was the known enter-submit
+   harness flakiness, unrelated to memory data. Tree includes PR #135 detached binary
+   (other x1). pws sampling is now part of memory_soak.py (PR #133 branch).
