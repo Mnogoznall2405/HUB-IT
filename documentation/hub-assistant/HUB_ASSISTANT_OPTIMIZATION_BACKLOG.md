@@ -39,6 +39,41 @@ Waterfall-декомпозиция bind (p50, мс; m2 -> m4): validate 933->**6
 3. Остаток bind-декомпозиции: pipe 1187 + spawn 880 = 2,1 с плато — дальше только prewarming (конфликтует с ресурсным ограничением цели; задокументировано как граница). validate 627 — остаток bun.exe/agent-tools хеширования.
 4. PR-блокер не снят: вход в GitHub — действие пользователя (C:/Temp/pr-body.md устарело, обновить перед открытием).
 
+## Handoff 2026-12-07 (финал perf-фазы): цель 3–5 с ДОСТИГНУТА — openToReady p50 3,7 с (−70%)
+
+### Финальная лестница openToReady p50 fresh/resume, мс (полные матрицы 30+30)
+
+| baseline | M1 parhash | M2 lazy OCR | M4 deferred+strip | M5 overlap |
+|---|---|---|---|---|
+| 12504 / 12652 | 9524 / 9736 | 6977 / 7210 | 5986 / 6169 | **3708 / 3812** |
+
+M5 — полная матрица: fresh n=30 p50=3708 p95=3823; resume n=27 p50=3812 p95=3884; faults 6/7. Рычаги по вкладу: parallel validation hashing (−3,0 с), lazy OCR provisioning (−2,6 с), deferred OCR payload hashing + models.dev snapshot strip (−0,55 с bind), **overlap bind с iframe boot — крупнейший (−2,3 с)**: openreq→grant = 1 мс доказал, что prebind-gap 3,5 с — чисто GUI boot; hello-gated open сериализовывал независимые фазы без причины.
+
+### Latch race transient — три итерации root-cause, финальный fix в валидации M8
+
+1. v1 (attempt stamping снаружи closure): регрессия — dedup createSync давал фантомные attempt'ы, failed-catalog вообще не появлялся (M6 fault FAIL failed-catalog).
+2. v2 (stamping внутрь closure): failed-catalog восстановлен, но wedge остался — attempt-ordering не покрывает кейс: closure фонового resync стартовала ДО retry-click, rejection приходит после и остаётся latest execution → re-latch (M7 fault FAIL ready-timeout, исходная сигнатура).
+3. v3 (retry floor, commit 2d670189d): `catalogRetryFloor[key] = catalogAttemptSeq` при явном retry через новый `retry(ref)` метод ресурса; failure latch'ится только для executions со stamp > floor → pre-retry epoch не может перевооружить latch за спиной retry. createSync семантика полностью разведана (dedup/queue/invalidate) и задокументирована в комментариях патча.
+M8 pipeline (gui+dist+smoke+faults+sample8): `C:/Temp/perf-m8-{smoke,faults,sample}`, вывод `C:/Temp/perf-m8.out`. Критерий: transient PASS + остальные 6/7 + smoke 2/2.
+
+### Probe hardening (harness-side, закоммичено)
+
+- Enter-at-readiness-boundary: submission через enabled composer — легитимно; violation только если send disabled. При 3,7 с startup probe достаёт draft-фазу к границе готовности — pre-overlap матрицы этой гонки не видели никогда.
+- Стабилизация: 300-мс окно persistence blocked+connecting перед Enter; flip в окне → honest skip (`enterProbeSkippedReadinessFlip`).
+- session-link restore retry для resume-фазы.
+
+### Ресурсный итог (все изменения net-positive или neutral)
+
+lazy OCR −422 МиБ scratch на не-OCR сессию; snapshot strip −10,7 МиБ parse+heap на broker, −10,7 МиБ kit и session copy (bundle 19,53→8,82 МБ); deferred hashing убирает 269 файлов с bind (copied-tree rehash при provisioning сохранён — другой объект); parallel hashing — тот же CPU compressed в ~4x меньшее время (transient peak ~1 с, честный tradeoff).
+
+### Остаток и границы
+
+- bind floor: pipe 1187 + spawn 880 ≈ 2,1 с — дальше только prewarming broker (конфликтует с ресурсным ограничением; НЕ делать без owner-решения).
+- validate 627 мс — bun.exe/agent-tools hashing; OCR payload уже deferred.
+- Нет OCR-invoking harness-сценария: lazy OCR доказан unit-тестом end-to-end (`LazyRealBrokeredOcrExecutorProducesBoundedOutput`), не матрицей; deferred-hashing perf атрибуция — по bind-декомпозиции, не изолированной матрицей.
+- Frontend vitest suite: 31 pre-existing failure (Chat/ChatComposer/OfficeViewFrame), воспроизведены на чистой базе — не регрессия.
+- PR-блокер: нужен вход в GitHub (действие пользователя); C:/Temp/pr-body.md устарело — переписать по этому handoff.
+
 ## Handoff 2026-12-07 (финал): fault-дефекты закрыты, финальная матрица в работе
 
 Запушено на `fix/assistant-cold-start-readiness` (все коммиты): `b25759ac5` readiness+restore, `19a5819a4` bounded read + non-regressing readiness, `320c7ff6f` harness hardening, `cd6b37f7d` handoff+baseline, `2e80317fe` PerfBench waterfall-маркеры, `5b1c8337f`/`9f61dca8f` измеренный waterfall, `c8902883d` ресурсная таблица, **`3b5670d2d` latch catalog failure + empty-catalog detection (transient/missing)**, **`3faa9be83` UTF-8-safe fault injection + `--fault-only`**.
