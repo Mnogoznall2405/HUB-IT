@@ -41,6 +41,7 @@ public sealed class DesktopBridgeHost : IDisposable
     private readonly IOpenCodeBrokerHost? _openCodeHost;
     private readonly OpenCodeInstanceCoordinator? _openCodeInstances;
     private readonly SynchronizationContext? _uiContext;
+    private readonly BoundedUiPostGate _openCodePostGate;
     private bool _bridgeReady;
     private bool _disposed;
 
@@ -82,6 +83,10 @@ public sealed class DesktopBridgeHost : IDisposable
         _vncHandlerProbe = vncHandlerProbe ?? throw new ArgumentNullException(nameof(vncHandlerProbe));
         _workspaceChrome = workspaceChrome;
         _uiContext = SynchronizationContext.Current;
+        // Eight outstanding posts cap the queued-but-undrained base64 UTF-16 payload at roughly
+        // 350 KiB for maximum-size 16 KiB response chunks (plus small control frames), versus a
+        // previously unbounded queue that could hold nearly a whole response (~21 MiB per 8 MiB).
+        _openCodePostGate = new BoundedUiPostGate(_uiContext, maxOutstandingPosts: 8);
         _openCodeHost = openCodeBrokerHost;
         _openCodeInstances = openCodeBrokerHost is null
             ? null
@@ -109,6 +114,10 @@ public sealed class DesktopBridgeHost : IDisposable
 
         _disposed = true;
         _bridgeReady = false;
+        // Release gate-blocked producers before any teardown waits: a pump thread parked inside the
+        // backpressure window must wake up and drop its post rather than hold a stream open while
+        // the instance coordinator cancels and the broker disposal budget ticks.
+        _openCodePostGate.Dispose();
         _core.WebMessageReceived -= Core_WebMessageReceived;
         _core.WebResourceRequested -= Core_WebResourceRequested;
         _sharedFiles.Clear();
@@ -405,15 +414,13 @@ public sealed class DesktopBridgeHost : IDisposable
             return;
         }
 
-        if (_uiContext is null)
-        {
-            PostOpenCodeMessageOnUiThread(json);
-            return;
-        }
-
         // OpenCode response pumps run on broker/pipe threads. WebView2 COM members are UI-thread
         // affine, so both the trusted-source check and the post itself must be marshalled back.
-        _uiContext.Post(_ => PostOpenCodeMessageOnUiThread(json), null);
+        // The gate bounds how far ahead of the UI thread those pumps may queue: once the window is
+        // full the producing pump simply waits, which is exactly the backpressure the unbounded
+        // fire-and-forget post used to miss. The draining UI thread itself always bypasses the
+        // gate, so it can never deadlock against its own queue.
+        _openCodePostGate.Post(() => PostOpenCodeMessageOnUiThread(json));
     }
 
     private void PostOpenCodeMessageOnUiThread(string json)
