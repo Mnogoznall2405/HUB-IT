@@ -1,9 +1,9 @@
 diff --git a/packages/server/src/hub-documents.ts b/packages/server/src/hub-documents.ts
 new file mode 100644
-index 0000000000..ada2accf2e
+index 0000000000..082a889424
 --- /dev/null
 +++ b/packages/server/src/hub-documents.ts
-@@ -0,0 +1,98 @@
+@@ -0,0 +1,153 @@
 +import fs from "node:fs/promises"
 +import path from "node:path"
 +
@@ -13,7 +13,10 @@ index 0000000000..ada2accf2e
 +const pdfExtensions = new Set(["pdf"])
 +const imageExtensions = new Set(["png", "jpg", "jpeg", "webp", "gif"])
 +const textExtensions = new Set(["txt", "md", "markdown", "csv", "tsv", "log", "json", "xml", "yaml", "yml", "eml"])
-+const uploads = new Map<string, { chunks: Uint8Array[]; size: number; touched: number }>()
++// Uploads spool incrementally to disk: a chunk is appended on arrival and at most one
++// 64 KiB chunk per request is transient in the heap, instead of the whole file plus a
++// concatenation copy (up to 16 MiB per 8 MiB upload before this change).
++const uploads = new Map<string, { handle: fs.FileHandle; file: string; size: number; touched: number }>()
 +let remainingUploadBytes = 64 * 1024 * 1024
 +const failure = (status: number) => new Response(null, { status })
 +
@@ -26,11 +29,35 @@ index 0000000000..ada2accf2e
 +  return false
 +}
 +
-+// A canceled upload may never make another request. Expire its buffers without waiting for new traffic.
++async function dropUpload(filename: string, upload: { handle: fs.FileHandle; file: string }) {
++  uploads.delete(filename)
++  await upload.handle.close().catch(() => {})
++  await fs.unlink(upload.file).catch(() => {})
++}
++
++// A canceled upload may never make another request. Expire its spool without waiting for new traffic.
 +setInterval(() => {
 +  const now = Date.now()
-+  for (const [key, value] of uploads) if (now - value.touched >= expiryMs) uploads.delete(key)
++  for (const [key, value] of uploads) if (now - value.touched >= expiryMs) void dropUpload(key, value)
 +}, expiryMs).unref()
++
++// A shim restart can orphan spool files of interrupted uploads. Sweep them once at module
++// load; completed uploads are untouched because only dot-prefixed random spool names match.
++void (async () => {
++  try {
++    const folder = path.join(process.cwd(), "input")
++    const now = Date.now()
++    for (const name of await fs.readdir(folder).catch(() => [] as string[])) {
++      if (!name.startsWith(".spool-")) continue
++      const file = path.join(folder, name)
++      const stat = await fs.lstat(file).catch(() => undefined)
++      if (!stat?.isFile()) continue
++      if (now - stat.mtimeMs >= expiryMs) await fs.unlink(file).catch(() => {})
++    }
++  } catch {
++    // startup hygiene is best-effort; the upload path revalidates everything it uses
++  }
++})()
 +
 +async function workspaceFolder(name: "input" | "output") {
 +  const root = process.cwd()
@@ -54,34 +81,62 @@ index 0000000000..ada2accf2e
 +      if (!input.body?.length || input.body.length > 64 * 1024) return failure(400)
 +      const filename = `${id}.${ext}`
 +      const now = Date.now()
-+      for (const [key, value] of uploads) if (now - value.touched >= expiryMs) uploads.delete(key)
-+      const upload = uploads.get(filename) ?? { chunks: [], size: 0, touched: now }
-+      if (!uploads.has(filename) && uploads.size >= 4) return failure(429)
++      for (const [key, value] of uploads) if (now - value.touched >= expiryMs) await dropUpload(key, value)
++      let upload = uploads.get(filename)
++      if (!upload) {
++        if (uploads.size >= 4) return failure(429)
++        const folder = await workspaceFolder("input")
++        // The spool name is random and dot-prefixed; it never becomes visible under the
++        // deterministic final name until the upload completes and validates.
++        const spool = path.join(folder, `.spool-${id}-${Math.random().toString(36).slice(2)}.part`)
++        const handle = await fs.open(spool, "wx+")
++        upload = { handle, file: spool, size: 0, touched: now }
++        uploads.set(filename, upload)
++      }
 +      upload.size += input.body.length
 +      if (upload.size > maxBytes) {
-+        uploads.delete(filename)
++        await dropUpload(filename, upload)
 +        return failure(413)
 +      }
 +      upload.touched = now
-+      upload.chunks.push(Uint8Array.from(input.body))
-+      if (last === "0") {
-+        uploads.set(filename, upload)
-+        return new Response(null, { status: 204 })
-+      }
++      await upload.handle.write(input.body, 0, input.body.length)
++      if (last === "0") return new Response(null, { status: 204 })
++      // Validation needs only the signature head: read back the first bytes, never the file.
++      const size = upload.size
++      const head = Buffer.alloc(Math.min(12, size))
++      if (size > 0) await upload.handle.read(head, 0, head.length, 0)
 +      uploads.delete(filename)
-+      const bytes = Buffer.concat(upload.chunks)
-+      if (officePackages.has(ext) && (bytes.length < 4 || bytes.readUInt32LE(0) !== 0x04034b50)) return failure(415)
-+      if (pdfExtensions.has(ext) && (bytes.length < 5 || bytes.subarray(0, 5).toString("latin1") !== "%PDF-")) return failure(415)
-+      if (imageExtensions.has(ext) && !imageSignature(bytes, ext)) return failure(415)
++      await upload.handle.close().catch(() => {})
++      if (officePackages.has(ext) && (size < 4 || head.readUInt32LE(0) !== 0x04034b50)) {
++        await fs.unlink(upload.file).catch(() => {})
++        return failure(415)
++      }
++      if (pdfExtensions.has(ext) && (size < 5 || head.subarray(0, 5).toString("latin1") !== "%PDF-")) {
++        await fs.unlink(upload.file).catch(() => {})
++        return failure(415)
++      }
++      if (imageExtensions.has(ext) && !imageSignature(head, ext)) {
++        await fs.unlink(upload.file).catch(() => {})
++        return failure(415)
++      }
 +      // The worker validates encoding before exposing contents; no text is interpreted by the shim.
-+      if (bytes.length > remainingUploadBytes) return failure(413)
-+      remainingUploadBytes -= bytes.length
++      if (size > remainingUploadBytes) {
++        await fs.unlink(upload.file).catch(() => {})
++        return failure(413)
++      }
++      remainingUploadBytes -= size
++      // Atomic visibility without clobbering: a hardlink at the deterministic name fails if it
++      // already exists (same volume as the spool), then the random spool name is dropped. The
++      // bytes are never re-read or rewritten, so completion cost stays O(signature) in memory.
++      const target = path.join(await workspaceFolder("input"), filename)
 +      try {
-+        await fs.writeFile(path.join(await workspaceFolder("input"), filename), bytes, { flag: "wx" })
++        await fs.link(upload.file, target)
 +      } catch (error) {
-+        remainingUploadBytes += bytes.length
++        remainingUploadBytes += size
++        await fs.unlink(upload.file).catch(() => {})
 +        throw error
 +      }
++      await fs.unlink(upload.file).catch(() => {})
 +      return Response.json({ path: `input/${filename}` })
 +    }
 +

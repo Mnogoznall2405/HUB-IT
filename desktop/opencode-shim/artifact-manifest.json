@@ -31,8 +31,8 @@
     {
       "path": "upstream-patches/v2.4.2/0003-hub-document-transfer.patch",
       "appliesTo": "packages/server/src/pipe-shim.ts",
-      "sha256": "58FC122B3E5FFD5E1E772376574448D75DBF5ADFE18778B1BA700E7862F152D9",
-      "sizeBytes": 6696
+      "sha256": "5E98DE7D5C024573F8E8BFBDC489263D0CCBA1A4E693CBC5DDF79ECD190FF9E2",
+      "sizeBytes": 9298
     },
     {
       "path": "upstream-patches/v2.4.2/0004-stock-websearch-proxy.patch",
@@ -113,8 +113,8 @@
     },
     {
       "path": "pipe-shim.js",
-      "sha256": "B20D762B9D00FC648D22D3523FF38333A493F415E7179E67EDB49D5D69E1204B",
-      "sizeBytes": 9247631
+      "sha256": "30D890D0BCDF93FA179493A576AB062DBD6F27E870E8C53EF17D54D51ED679D1",
+      "sizeBytes": 9248456
     },
     {
       "path": "photon_rs_bg-bq08arze.wasm",
@@ -128,8 +128,8 @@
     },
     {
       "path": "agent-tools/Hub.AgentTools.exe",
-      "sha256": "29D3711B91E26D46ACC8001A695847541AA3D4D861BD63ABCA2E350C487FD622",
-      "sizeBytes": 52438886
+      "sha256": "2434DFECEA7263CD037730D906472688B6214D008E1E2398B65F0F635DD1F3DF",
+      "sizeBytes": 52439459
     },
     {
       "path": "agent-tools/rg.exe",
