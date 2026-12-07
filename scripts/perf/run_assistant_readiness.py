@@ -324,7 +324,7 @@ def main():
     env = {key: os.environ[key] for key in SAFE_ENV if key in os.environ}
     backend_env = dict(env, PYTHON_DOTENV_DISABLED="1", E2E_BACKEND_PORT="18081", E2E_FRONTEND_PORT="15181",
                        E2E_STATE_NAME=f".state-{name}", E2E_HUB_DATA_DIR=str(staged),
-                       ROUTERAI_BASE_URL="http://127.0.0.1:18199", ROUTERAI_API_KEY="synthetic-qa-key",
+                       ROUTERAI_BASE_URL="http://127.0.0.1:18199", ROUTERAI_API_KEY="test-only-synthetic-qa-key",
                        HUB_ASSISTANT_VISION_EXTERNAL_ENABLED="1", HUB_ASSISTANT_MODEL_AUTO="deepseek-v4.1-flash",
                        HUB_ASSISTANT_MODEL_VISION="deepseek-v4.1-flash", PYTEST_USE_LIVE_APP_DATABASE="0",
                        PYTHONUNBUFFERED="1")
