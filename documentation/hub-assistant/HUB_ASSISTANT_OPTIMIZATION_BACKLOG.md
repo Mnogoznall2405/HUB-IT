@@ -54,7 +54,21 @@ M5 — полная матрица: fresh n=30 p50=3708 p95=3823; resume n=27 p5
 1. v1 (attempt stamping снаружи closure): регрессия — dedup createSync давал фантомные attempt'ы, failed-catalog вообще не появлялся (M6 fault FAIL failed-catalog).
 2. v2 (stamping внутрь closure): failed-catalog восстановлен, но wedge остался — attempt-ordering не покрывает кейс: closure фонового resync стартовала ДО retry-click, rejection приходит после и остаётся latest execution → re-latch (M7 fault FAIL ready-timeout, исходная сигнатура).
 3. v3 (retry floor, commit 2d670189d): `catalogRetryFloor[key] = catalogAttemptSeq` при явном retry через новый `retry(ref)` метод ресурса; failure latch'ится только для executions со stamp > floor → pre-retry epoch не может перевооружить latch за спиной retry. createSync семантика полностью разведана (dedup/queue/invalidate) и задокументирована в комментариях патча.
-M8 pipeline (gui+dist+smoke+faults+sample8): `C:/Temp/perf-m8-{smoke,faults,sample}`, вывод `C:/Temp/perf-m8.out`. Критерий: transient PASS + остальные 6/7 + smoke 2/2.
+### Latch race transient — FINAL ROOT CAUSE (instrumented, commit 47421762d)
+
+Первая тройка итераций (v1 вне-closure stamping, v2 in-closure, v3 retry floor) лечила symptom-слой записи статуса; wedge оставался. Решающая инструментация: (а) bridge traffic capture в probe — доказал ноль post-retry запросов на первый взгляд; (б) bounded in-product debug events (`window.hubCatalogDebug`) в патче 0015 — показали правду: **retry chain работает end-to-end** — retrycatalog-enter есть, все 4 каталога перезагружаются и resolve'ятся (traffic capture был слеп post-release из-за early-return в listener). Wedge находился downstream — в latch-effect:
+
+- createSync chaining: retried sync для части ресурсов chain'ится за in-flight entry — closure не исполняется синхронно, статус остаётся pre-retry «failed» (в evidence: agent/model closure-start с задержкой 1,4 с против config/provider)
+- latch-effect армился на **persisting** failed-статусе: когда unchained соседи flip'нулись в pending, effect перезапустился, увидел ещё-failed chained ресурсы и перевооружил latch **в том же reactive-тике** — за спиной уже нажатого retry
+- recovered каталоги (все ready) shadow'ились latch'ем навечно — readiness не покидала failed
+
+**Fix (47421762d)**: transition-only arming — latch только на переходе в failed (`previousCatalogStatuses` diff). Семантика сохранена: первый failure latch'ит; фоновое восстановление не очищает — только explicit retry; genuine post-retry failures re-arm'ятся своими переходами. Floor-suppression (v3) тоже необходим и остаётся: он защищает от записи failed stale-rejection'ами pre-retry epoch — без него они создавали бы pending→failed переход и re-arm'или latch уже корректного transition-типа.
+
+Проверка state machine: createSync в изоляции refire'ит корректно (node simulation) — defect был не в нём. missing-сценарий всегда работал, потому что его load RESOLVE'ится (empty 200) — нет failed-статусов вообще.
+
+Диагностический инструментарий оставлен в дереве (bounded, без сетевой активности): probe traffic capture + hubCatalogDebug events — постоянная диагностируемость catalog chain.
+
+M9 pipeline: transient-focused + smoke + faults + sample8: `C:/Temp/perf-m9-*`, вывод `C:/Temp/perf-m9.out`. Критерий: transient PASS впервые с M4.
 
 ### Probe hardening (harness-side, закоммичено)
 
