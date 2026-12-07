@@ -65,7 +65,7 @@ Caution: not apples-to-apples — baseline was measured on the installed app in 
 Completed this session:
 - PR #131 verified: head a4caeeff2 (QA credential rename incorporated), CI all green, mergeable
 - Memory measurement path validated end-to-end (--sample-interval works, role decomposition correct)
-- Research fleet launched (6 background explore agents): OCR security+lifecycle, OpenCode subsystems, MCP memory, Vision/Photon, WebView2 memory, IPC copy chain — findings pending integration below
+- Research fleet launched (6 background explore agents): OCR security+lifecycle, OpenCode subsystems, MCP memory, Vision/Photon, WebView2 memory, IPC copy chain — findings pending integration below. Agent IDs for read_subagent in continued session: OCR-security=924ca283, opencode-subsystems=983bab10, mcp-memory=94c8476d, vision-photon=404a3659, webview2=0666507e, ipc-copies=0b372719
 
 Next actions in priority order:
 1. Integrate fleet findings into this document; verify agent claims against evidence
