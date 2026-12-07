@@ -1,5 +1,44 @@
 # HUB Assistant: backlog после baseline
 
+## Handoff 2026-12-07 (P1 поздняя фаза): M3/M4 завершены, overlap-bind в валидации M5, latch race закрыт
+
+### openToReady p50 по матрицам (fresh / resume, мс)
+
+| baseline | M1 parhash | M2 lazy OCR | M4 deferred+strip | M5 overlap (smoke) |
+|---|---|---|---|---|
+| 12504 / 12652 | 9524 / 9736 | 6977 / 7210 | 5986 / 6169 | **3691 / 3789** |
+
+### M3 (models.dev decode-disable, patch 0007) — null result, прервана по evidence
+
+Decode-disable не дал measurable эффекта (pipe p50 1410 мс = M2) — ожидаемо в ретроспективе: 10-МБ строка оставалась в bundle, parse/instantiate продолжался. Матрица остановлена на 20/60 green (корректность empty-catalog подтверждена), superseded патчем 0008. Checkout upstream ревертирован, ничего не потеряно.
+
+### M4 (patch 0008 strip payload + deferred OCR hashing + parallel rehash) — 60/60 green, faults 6/7
+
+Waterfall-декомпозиция bind (p50, мс; m2 -> m4): validate 933->**627** (deferred OCR payload hashing), pipe 1400->**1187** (snapshot strip −213 мс; bundle 19,53->8,82 МБ), spawn 880->883 (плато), copyseal 93, ocr_preflight 3-6, **bind_total 3397->2841**. Kit `kit-20261206-233109-5d0f1900`. Pipe-shim halving снимает 10,7 МиБ с kit и с каждой session copy. Единственный fault-fail: `transient` — «Observation timed out in ready» после успешного retry-click.
+
+### Latch race — root cause найден, fix закоммичен (0015 rev, sha256 89113F91...)
+
+Сценарий: SSE-driven background resync in-flight на момент release+retry-click завершается с failure (он скорректирован до release) ПОСЛЕ очистки latch — unconditional latch-effect перевооружает failedCatalog поверх успешного retry -> readiness навечно «failed», retry-кнопка возвращается, probe уже исчерпал клик. Race timing-dependent (M2 pass / M4 fail — удача раскладки). Fix: sequence-stamp при инициации sync, rejection пишет «failed» только если принадлежит latest sync ключа; failure текущего retry latch'ит корректно. **Требует GUI-rebuild + fault-валидации (M6); evidence пока логическое, не статистическое.**
+
+### Overlap bind с iframe boot (commit 53dbfd477) — smoke −2,3 с, матрица M5 в работе
+
+Ключевая разведка: маркер `opencode_open_request_received` доказал prebind_gap 3538 мс p50 = ПОЛНОСТЬЮ GUI-side (openreq->grant = 1 мс). Hello-gated open сериализовывал iframe boot (~3 с, ~3 МБ uncompressed JS parse) перед bind (~2,8-3,5 с) без причины: grant fetch и bind ни от чего в frame не зависят. Реализация: `controller.start()` на mount страницы; terminal handshake states latch+replay на hello (postMessage не queue'ит для future listeners); watchdog — bound broker без hello за 20 с revoke'ится один раз (иначе тяжёлый runtime течёт); back-compat — hello-triggered open для потребителей без start(). Security-инвариант переписан и зелёный: stale-generation grant никогда не открывает broker (защита в dispose/verify цепочке, не в timing). 39/39 bridge + 18/18 page tests green; 31 unrelated vitest failures подтверждены pre-existing (failing без изменений).
+
+### Ресурсный итог оптимизаций (для финальной таблицы)
+
+- lazy OCR: не-OCR сессии больше НЕ создают scratch-копию 422 МиБ вообще — минус диск/IO на сессию; OCR сессии платят provisioning один раз на первом вызове.
+- deferred hashing: validation не хеширует 269 ocr payload файлов на bind (structure checks сохранены, copied-tree rehash при provisioning сохранён — он проверяет другой объект).
+- snapshot strip: −10,7 МиБ parse+heap на broker-процесс, −10,7 МиБ на kit и на каждую session copy.
+- parallel hashing: суммарный CPU тот же, compressed в ~4x меньшее время — transient peak выше на ~1 с, честный tradeoff.
+- постоянное потребление не выросло ни в одном изменении; маркеры подтверждают.
+
+### Следующие шаги
+
+1. Сверка M5 (60+7) по завершении — ожидание openToReady p50 ~3,7-4,5 с; затем финальная таблица в этот файл + push.
+2. M6: GUI-rebuild с latch-fix + новый frontend dist + fault-валидация transient xN (статистика race).
+3. Остаток bind-декомпозиции: pipe 1187 + spawn 880 = 2,1 с плато — дальше только prewarming (конфликтует с ресурсным ограничением цели; задокументировано как граница). validate 627 — остаток bun.exe/agent-tools хеширования.
+4. PR-блокер не снят: вход в GitHub — действие пользователя (C:/Temp/pr-body.md устарело, обновить перед открытием).
+
 ## Handoff 2026-12-07 (финал): fault-дефекты закрыты, финальная матрица в работе
 
 Запушено на `fix/assistant-cold-start-readiness` (все коммиты): `b25759ac5` readiness+restore, `19a5819a4` bounded read + non-regressing readiness, `320c7ff6f` harness hardening, `cd6b37f7d` handoff+baseline, `2e80317fe` PerfBench waterfall-маркеры, `5b1c8337f`/`9f61dca8f` измеренный waterfall, `c8902883d` ресурсная таблица, **`3b5670d2d` latch catalog failure + empty-catalog detection (transient/missing)**, **`3faa9be83` UTF-8-safe fault injection + `--fault-only`**.
@@ -132,3 +171,19 @@ correctness 60/60, earlyBlocked 60/60, restored 30/30, ноль дублей. Д
 (p95-p50 ≈ 200 мс — rehash-шум ушёл из bind). OCR-фаза bind: 6 мс (была ~3200).
 Faults M2 запущены автоматически (~35 мин) — slow-doc/slow-image проверяют OCR через lazy path.
 Проверить: C:/Temp/perf-m2-faults/*/summary.json — затем parallel rehash первого OCR и snapshot:false по рецепту выше.
+
+### Следующий рычаг после snapshot:false — deferred OCR payload hashing (дизайн-разведка, НЕ реализовано)
+
+Ключевой инсайт: bind-time validation хеширует 269 OCR-файлов (~575 МиБ из 769 МиБ runtime) — но с lazy OCR
+каждый потребляемый байт уже верифицируется в точке использования:
+- манифест: lazy preflight читает bytes и сверяет SHA-256 с kit-pinned `OcrModelManifestSha256` (уже реализовано);
+- payload copy: provisioning rehash против pinned manifest;
+- worker exe: per-invocation pin rehash против kit-пинованного `OcrWorkerSha256`;
+- load-bearing файлы внутри worker: ModelIntegrity.Verify перед загрузкой.
+Pin-значения происходят из kit artifact-manifest.json и trusted независимо от bind-hashing.
+Следовательно bind-time SHA-256 OCR payload — чистое дублирование: при tampering provisioning rehash
+fail-closed ДО любого использования, результат тот же, что и при bind-time detection.
+Дизайн: structural validation (reparse-запрет, exact file set, включая ocr-дерево) остаётся полностью;
+skip только per-file hashing `ocr/**` — validation упадёт с 911 мс до ~300 мс (17 файлов, ~194 МиБ).
+Требует отдельной A/B-матрицы и fault-прогона. Риск для анализа: нет — detection timing смещается
+с bind на первое OCR-использование, что для optional-функциональности соответствует fail-closed модели.
