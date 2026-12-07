@@ -56,7 +56,7 @@ diff --git a/packages/app/src/composer/model.ts b/packages/app/src/composer/mode
      server.conn.type !== "plugin" || !server.conn.managed || server.ctx.sdk.connection.status() === "connected"
  
    const files = useFile()
-@@ -353,6 +353,66 @@ export function createComposerModel(adapter: ComposerAdapter, options?: { queue?
+@@ -353,6 +353,64 @@ export function createComposerModel(adapter: ComposerAdapter, options?: { queue?
  
    const submitView = createMemo(() => composerSubmitView(submission.state()))
  
@@ -103,8 +103,6 @@ diff --git a/packages/app/src/composer/model.ts b/packages/app/src/composer/mode
 +  })
 +  const available = () => serverAvailable() && (!employeeLockdown() || readiness() === "ready")
 +  const retryCatalog = () => {
-+    const debug = (globalThis as { hubCatalogDebug?: { events: object[] } }).hubCatalogDebug
-+    if (debug && debug.events.length < 300) debug.events.push({ t: Math.round(performance.now()), type: "retrycatalog-enter", key: catalogKey() })
 +    const ref = catalogRef()
 +    const key = catalogKey()
 +    setFailedCatalog((current) => (current === key ? undefined : current))
@@ -123,7 +121,7 @@ diff --git a/packages/app/src/composer/model.ts b/packages/app/src/composer/mode
    const commentSendable = () =>
      available() && !adapter.controls().model.loading && submitView().canSubmit && !options?.queue?.undoing()
  
-@@ -550,6 +610,8 @@ export function createComposerModel(adapter: ComposerAdapter, options?: { queue?
+@@ -550,6 +608,8 @@ export function createComposerModel(adapter: ComposerAdapter, options?: { queue?
        },
        submit: {
          available,
@@ -135,7 +133,7 @@ diff --git a/packages/app/src/composer/model.ts b/packages/app/src/composer/mode
 diff --git a/packages/client/src/solid/data.ts b/packages/client/src/solid/data.ts
 --- a/packages/client/src/solid/data.ts
 +++ b/packages/client/src/solid/data.ts
-@@ -438,6 +438,24 @@ export function createData(config: CreateDataInput) {
+@@ -438,6 +438,18 @@ export function createData(config: CreateDataInput) {
      typeof config.omitToolFileData === "function" ? config.omitToolFileData() : config.omitToolFileData === true
    const stored = (message: SessionMessageInfo) => (omitFiles() ? omitMessageFileData(message) : message)
    const sync = createSync()
@@ -150,17 +148,11 @@ diff --git a/packages/client/src/solid/data.ts b/packages/client/src/solid/data.
 +  // floor belong to the pre-retry epoch (their requests typically started before the fault was
 +  // even released) and must never re-arm the latch behind the retry the user already clicked.
 +  const catalogRetryFloor: Record<string, number> = {}
-+  // QA diagnostics mirror (bounded): the readiness wedge investigation needs direct evidence
-+  // of which stage of the retry chain executes inside the real application, not a simulation.
-+  const catalogDebug = ((globalThis as { hubCatalogDebug?: { events: object[] } }).hubCatalogDebug ??= { events: [] })
-+  const catalogDebugLog = (type: string, key: string, extra?: Record<string, unknown>) => {
-+    if (catalogDebug.events.length < 300) catalogDebug.events.push({ t: Math.round(performance.now()), type, key, ...extra })
-+  }
 +  let catalogAttemptSeq = 0
    let activeUpdates: Map<string, DataSessionStatus | undefined> | undefined
    // Job events that arrive while a tree's list is in flight, applied over its response: the latest info, or undefined
    // once settled.
-@@ -1655,22 +1673,53 @@ export function createData(config: CreateDataInput) {
+@@ -1655,22 +1667,49 @@ export function createData(config: CreateDataInput) {
    function locationResource<Field extends keyof LocationData>(
      field: Field,
      load: (location: ReturnType<typeof locationQuery>) => Promise<{ location: LocationRef; data: LocationData[Field] }>,
@@ -184,7 +176,6 @@ diff --git a/packages/client/src/solid/data.ts b/packages/client/src/solid/data.
 +        return sync.run(key, async () => {
 +          const attempt = options?.trackStatus ? ++catalogAttemptSeq : 0
 +          if (options?.trackStatus) catalogAttempts[key] = attempt
-+          if (options?.trackStatus) catalogDebugLog("closure-start", key, { attempt })
 +          if (options?.trackStatus) {
 +            setCatalogStatus(key, "pending")
 +            setCatalogEmpty(key, undefined)
@@ -195,12 +186,10 @@ diff --git a/packages/client/src/solid/data.ts b/packages/client/src/solid/data.
 +            publish(canonical, response.data)
 +            if (options?.alias && canonical !== id) publish(id, response.data)
 +            if (options?.trackStatus) {
-+              catalogDebugLog("load-resolve", key, { attempt })
 +              setCatalogStatus(key, "ready")
 +              setCatalogEmpty(key, Array.isArray(response.data) && response.data.length === 0)
 +            }
 +          } catch (error) {
-+            if (options?.trackStatus) catalogDebugLog("load-reject", key, { attempt, latest: catalogAttempts[key], floor: catalogRetryFloor[key] ?? 0 })
 +            if (options?.trackStatus && catalogAttempts[key] === attempt && attempt > (catalogRetryFloor[key] ?? 0)) setCatalogStatus(key, "failed")
 +            throw error
 +          }
@@ -213,14 +202,13 @@ diff --git a/packages/client/src/solid/data.ts b/packages/client/src/solid/data.
 +        const key = `location.${field}:${locationKey(ref ?? defaultLocation())}`
 +        if (options?.trackStatus) {
 +          catalogRetryFloor[key] = catalogAttemptSeq
-+          catalogDebugLog("retry-mark", key, { floor: catalogAttemptSeq })
 +        }
 +        sync.invalidate(key)
 +      },
      }
    }
  
-@@ -2506,12 +2555,16 @@ export function createData(config: CreateDataInput) {
+@@ -2506,12 +2545,16 @@ export function createData(config: CreateDataInput) {
        },
        flags: { list: flags.list, sync: flags.sync, invalidate: flags.invalidate },
        usage: { limits: usageLimits.list, sync: usageLimits.sync, invalidate: usageLimits.invalidate },
@@ -242,7 +230,7 @@ diff --git a/packages/client/src/solid/data.ts b/packages/client/src/solid/data.
        integration: locationResource("integration", (location) => api().integration.list({ location })),
        mcp: {
          server: locationResource("mcpServer", (location) => api().mcp.list({ location })),
-@@ -2520,8 +2573,8 @@ export function createData(config: CreateDataInput) {
+@@ -2520,8 +2563,8 @@ export function createData(config: CreateDataInput) {
            return { location: response.location, data: response.data.resources }
          }),
        },
