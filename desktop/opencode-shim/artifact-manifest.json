@@ -113,8 +113,8 @@
     },
     {
       "path": "pipe-shim.js",
-      "sha256": "30D890D0BCDF93FA179493A576AB062DBD6F27E870E8C53EF17D54D51ED679D1",
-      "sizeBytes": 9248456
+      "sha256": "15C380A4C40F238CB39C28ECCE4B86195080E961687B11D26E1DC01FDBBACFF9",
+      "sizeBytes": 9202648
     },
     {
       "path": "photon_rs_bg-bq08arze.wasm",
@@ -128,8 +128,8 @@
     },
     {
       "path": "agent-tools/Hub.AgentTools.exe",
-      "sha256": "2434DFECEA7263CD037730D906472688B6214D008E1E2398B65F0F635DD1F3DF",
-      "sizeBytes": 52439459
+      "sha256": "EA4FFF25C53DE56B1A33134FF071F11E16DAA1648F812ED36016ABDCE0DABA1A",
+      "sizeBytes": 52439473
     },
     {
       "path": "agent-tools/rg.exe",
@@ -297,14 +297,14 @@
       "sizeBytes": 716
     },
     {
-      "path": "ocr/models/structure/PP-DocLayoutV3_labels.txt",
-      "sha256": "A04C55C3BB398FE7C5ECE52D279EB26A905F9645CD58C0C812FB9DE3C4790F46",
-      "sizeBytes": 265
-    },
-    {
       "path": "ocr/models/structure/PP-DocLayoutV3.onnx",
       "sha256": "DC5670EBBB42E2BA4E41395FC55E8217B007134E8B9E35023D592A8FE040A288",
       "sizeBytes": 129920689
+    },
+    {
+      "path": "ocr/models/structure/PP-DocLayoutV3_labels.txt",
+      "sha256": "A04C55C3BB398FE7C5ECE52D279EB26A905F9645CD58C0C812FB9DE3C4790F46",
+      "sizeBytes": 265
     },
     {
       "path": "ocr/models/structure/PP-LCNet_x1_0_doc_ori.onnx",
@@ -317,16 +317,6 @@
       "sizeBytes": 6705060
     },
     {
-      "path": "ocr/models/structure/PP-OCRv5_mobile_det.onnx",
-      "sha256": "A431985659DC921974177A95ADCFBB90FD9E51989A5E04D70D0B75F597B6E61D",
-      "sizeBytes": 4826518
-    },
-    {
-      "path": "ocr/models/structure/PP-OCRv5_mobile_rec.onnx",
-      "sha256": "D253C3CBEE6E507828A5271A30AB0EC8AE7C2A99D0CC8E6F844FE380809D22B3",
-      "sizeBytes": 16559278
-    },
-    {
       "path": "ocr/models/structure/ppocrv5_dict.txt",
       "sha256": "9DFC80C50B6CB07399A47A7CF25D11DB475FB4AD0E1FC96B2EFF6467C8166FF3",
       "sizeBytes": 74014
@@ -335,6 +325,16 @@
       "path": "ocr/models/structure/ppocrv5_eslav_dict.txt",
       "sha256": "1BBD3D43860503821DEBCBBA74FE9BF3F9E42CAF50DCF6D2F5365D7F75769C91",
       "sizeBytes": 1664
+    },
+    {
+      "path": "ocr/models/structure/PP-OCRv5_mobile_det.onnx",
+      "sha256": "A431985659DC921974177A95ADCFBB90FD9E51989A5E04D70D0B75F597B6E61D",
+      "sizeBytes": 4826518
+    },
+    {
+      "path": "ocr/models/structure/PP-OCRv5_mobile_rec.onnx",
+      "sha256": "D253C3CBEE6E507828A5271A30AB0EC8AE7C2A99D0CC8E6F844FE380809D22B3",
+      "sizeBytes": 16559278
     },
     {
       "path": "ocr/models/structure/SLANet_plus.onnx",
@@ -418,7 +418,7 @@
     },
     {
       "path": "ocr/worker/EasyOcrSharp.dll",
-      "sha256": "12269D325EC973894CC407507BF4E8735A53BD1C567CE36BDEA45FA71ACD6062",
+      "sha256": "515325B53635FE373A2C197D0CB7BF03015330C600F3EBD10ED7F849074F4EA6",
       "sizeBytes": 1509888
     },
     {
@@ -438,22 +438,22 @@
     },
     {
       "path": "ocr/worker/Hub.Documents.Ocr.dll",
-      "sha256": "557A3EEAF34220A4C10CDF587705C44AC646349AFE8AC8AE8C1FEE8C6AA6EFC2",
+      "sha256": "506DAEEEBA6B6C330202C400812811FCF318157BCF82CCD7D42DB49DAB373E52",
       "sizeBytes": 89088
     },
     {
       "path": "ocr/worker/Hub.Documents.Ocr.Tesseract.dll",
-      "sha256": "81A1C46BE55969C4D3BF36080704BC05853D64BAFB628A53BFDAF38F8F8AA1A0",
+      "sha256": "5C50C2F8D95ADD46324D2C69C7BEDB71ED107CC1D0E747AD89513AE6D2B05164",
       "sizeBytes": 11264
     },
     {
       "path": "ocr/worker/Hub.Documents.Pdf.dll",
-      "sha256": "BFD76F0A60AE3AEC352B204263BDCE7318954EE9664D0A97E78A18525953DC0D",
+      "sha256": "2C5D3FE01A298CE52E7558084AE24CC73137B44FB4F0E2E9FC061C33AADF1F17",
       "sizeBytes": 71168
     },
     {
       "path": "ocr/worker/Hub.Documents.Structure.dll",
-      "sha256": "EE365768009967245772C7AADC2308F35922531FD34548200C786DE0236CE23E",
+      "sha256": "126E3236656B15023EE863F7BA848117038699964B198B736573F5E792152B99",
       "sizeBytes": 42496
     },
     {
@@ -463,12 +463,12 @@
     },
     {
       "path": "ocr/worker/Hub.Documents.Worker.dll",
-      "sha256": "7AEBB7D6C2CDD843489DB7032C374CD24258995A62F53CAA96CE5AA61E133862",
+      "sha256": "2D139EB961F5F6CBF7A97B3B005F9CEB0A0840B18EAAFBDE9868F842BE588FB8",
       "sizeBytes": 77312
     },
     {
       "path": "ocr/worker/Hub.Documents.Worker.exe",
-      "sha256": "8D914C3B30944897D4A50CB5E4B8536588D8D8EF6920E8AF8C75D49E0FE3B121",
+      "sha256": "D8DFD3081764AF355298736C884F32E7656CD4FD3F602DED2F8DDD1AA480A33D",
       "sizeBytes": 152064
     },
     {
@@ -592,12 +592,12 @@
       "sizeBytes": 58632
     },
     {
-      "path": "ocr/worker/mscordaccore_amd64_amd64_8.0.3326.52219.dll",
+      "path": "ocr/worker/mscordaccore.dll",
       "sha256": "40E1279137CE03ACF937D8F18F587CB1AA08AA1482D8E4098DCE72554E44EF22",
       "sizeBytes": 1348952
     },
     {
-      "path": "ocr/worker/mscordaccore.dll",
+      "path": "ocr/worker/mscordaccore_amd64_amd64_8.0.3326.52219.dll",
       "sha256": "40E1279137CE03ACF937D8F18F587CB1AA08AA1482D8E4098DCE72554E44EF22",
       "sizeBytes": 1348952
     },
@@ -627,16 +627,6 @@
       "sizeBytes": 100688
     },
     {
-      "path": "ocr/worker/onnxruntime_providers_shared.dll",
-      "sha256": "8CEA20BE64259950CDA8643AF0ED42C2A424400FC3BB9BB29F9A35CEE6B3419F",
-      "sizeBytes": 21816
-    },
-    {
-      "path": "ocr/worker/onnxruntime_providers_shared.lib",
-      "sha256": "04E1EE653CBEFA7ED5DD342747484D20422463710577BDC597D2B323D332BCEE",
-      "sizeBytes": 2314
-    },
-    {
       "path": "ocr/worker/onnxruntime.dll",
       "sha256": "CB2FA518B18356617F6F9F460C012501DA2819EC7E5C1D80BD8F5DE20492DB0C",
       "sizeBytes": 17253728
@@ -645,6 +635,16 @@
       "path": "ocr/worker/onnxruntime.lib",
       "sha256": "8022D994B1ABB84D4B8B25E37937DFA921EF1E2A2EBBA66F5A9AF1F8433FA05C",
       "sizeBytes": 2124
+    },
+    {
+      "path": "ocr/worker/onnxruntime_providers_shared.dll",
+      "sha256": "8CEA20BE64259950CDA8643AF0ED42C2A424400FC3BB9BB29F9A35CEE6B3419F",
+      "sizeBytes": 21816
+    },
+    {
+      "path": "ocr/worker/onnxruntime_providers_shared.lib",
+      "sha256": "04E1EE653CBEFA7ED5DD342747484D20422463710577BDC597D2B323D332BCEE",
+      "sizeBytes": 2314
     },
     {
       "path": "ocr/worker/pdfium.dll",

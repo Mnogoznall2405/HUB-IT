@@ -721,32 +721,51 @@ _MCP_DESCRIPTION_OVERRIDES = {
 }
 
 
+# Static schema artifact cache. The rendering pipeline (to_prompt_spec -> enrich ->
+# strip titles) is a pure function of the registered tool object: input pydantic models
+# are frozen at import time and the description overrides are static. The registry object
+# identity is the validity token, so a re-registered tool (tests, dynamic registrations)
+# rebuilds naturally without any explicit invalidation. Entries are shared read-only:
+# nothing downstream of tools/list may mutate them.
+_MCP_TOOL_ENTRY_CACHE: dict[str, tuple[Any, dict[str, Any]]] = {}
+_MCP_TOOL_ENTRY_CACHE_LOCK = threading.Lock()
+
+
+def _mcp_tool_list_entry(tool_id: str, tool: Any) -> dict[str, Any]:
+    with _MCP_TOOL_ENTRY_CACHE_LOCK:
+        cached = _MCP_TOOL_ENTRY_CACHE.get(tool_id)
+        if cached is not None and cached[0] is tool:
+            return cached[1]
+    spec = tool.to_prompt_spec()
+    schema = spec.get("input_schema") if isinstance(spec.get("input_schema"), dict) else {}
+    # MCP requires an object-typed input schema; pydantic models always are.
+    schema = {**schema, "type": "object"}
+    if "additionalProperties" not in schema:
+        schema["additionalProperties"] = False
+    schema = _strip_schema_titles(_enrich_mcp_input_schema(schema))
+    entry = {
+        "name": mcp_tool_name(tool_id),
+        "description": _MCP_DESCRIPTION_OVERRIDES.get(tool_id, str(spec.get("description") or "")),
+        "inputSchema": schema,
+        "annotations": {
+            "readOnlyHint": True,
+            "destructiveHint": False,
+            "idempotentHint": True,
+            "openWorldHint": False,
+        },
+    }
+    with _MCP_TOOL_ENTRY_CACHE_LOCK:
+        _MCP_TOOL_ENTRY_CACHE[tool_id] = (tool, entry)
+    return entry
+
+
 def _handle_tools_list(user_payload: dict[str, Any]) -> dict[str, Any]:
     tools: list[dict[str, Any]] = []
     for tool_id in _exposed_tool_ids_for_user(user_payload):
         tool = ai_tool_registry.get(tool_id)
         if tool is None:
             continue
-        spec = tool.to_prompt_spec()
-        schema = spec.get("input_schema") if isinstance(spec.get("input_schema"), dict) else {}
-        # MCP requires an object-typed input schema; pydantic models always are.
-        schema = {**schema, "type": "object"}
-        if "additionalProperties" not in schema:
-            schema["additionalProperties"] = False
-        schema = _strip_schema_titles(_enrich_mcp_input_schema(schema))
-        tools.append(
-            {
-                "name": mcp_tool_name(tool_id),
-                "description": _MCP_DESCRIPTION_OVERRIDES.get(tool_id, str(spec.get("description") or "")),
-                "inputSchema": schema,
-                "annotations": {
-                    "readOnlyHint": True,
-                    "destructiveHint": False,
-                    "idempotentHint": True,
-                    "openWorldHint": False,
-                },
-            }
-        )
+        tools.append(_mcp_tool_list_entry(tool_id, tool))
     return {"tools": tools}
 
 
