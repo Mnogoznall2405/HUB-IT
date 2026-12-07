@@ -105,3 +105,39 @@ Key structural facts:
 11. P2 release attachment ArrayBuffers after postMessage in composer
 
 Verification method needed before optimization: baseline capture for upload-8MiB/OCR-20pg/multimodal-6MiB/MCP-large-output/long-SSE scenarios with memory-sampler; compare peak/private per process.
+
+
+## FINDINGS: OpenCode/Bun subsystems (agent 983bab10, verified)
+
+CRITICAL GAP: `plugins: []` disables only external package plugins — built-in plugins still ALL activate on first Location boot. Hardcoded lists plugin/internal.ts:210-281 include ~30 provider plugins, browser integration, video/machine/codemode tools, git plugins. Smoke timeline: bun 4.8 MiB at spawn, 106.6 after bundle read, 333.7 one second later — bundle compile + service/plugin activation dominate.
+
+Already disabled/eliminated: models.dev payload (0008, major win done), filewatchers/fff (config), LSP (absent in v2), CLI/TUI/desktop (not entrypoints), external plugins, Photon (already lazy), auto-update. Shim enforces exactly-one-provider, update disable, automations/snapshots off (patch 0001:371-463).
+
+Top elimination candidates (small upstream patches, accepted mechanism):
+1. HUB built-in plugin allowlist + PHYSICAL import pruning (activation-skip alone does not reduce parse/compile memory) — highest-confidence large win; validate catalog/session/MCP/documents/permissions. Risk medium-high: ordering/hidden deps.
+2. Provider plugin+package pruning: 30 provider plugins for exactly 1 used provider (openai-compatible); builtins map provider.ts:31-194 reduce to openai-compatible only. Shim already rejects non-hub provider configs — unusually safe. Most plausible remaining fixed-cost lever.
+3. Editor/execution tool surface removal: shell/PTY/edit/write/patch/machine/codemode/video/automation/browser/git tools (services still instantiate: routes.ts:81-83, instance.ts:89-98) — keep minimal workspace filesystem for document transfer.
+4. Stub global control planes: VideoGeneration (polls every 5s! video-generation.ts:311-315), Push* (fibers+subscriptions), BrowserTunnel, Machines/Identity, V1Migration — routes.ts:71-121.
+5. Finish models.dev dead-code elimination (caveat: patch 0007 was ineffective server-side — routes.ts:187 replaces the node; 0008 did the real work).
+
+Measurement methodology required: variant builds differing in ONE pruning dimension each, n>=10 paired samples; separate bundle parse/eval from service activation (private bytes at spawn/after ready/after catalog/after first prompt + peak + bundle size).
+
+## FINDINGS: MCP catalog memory/tokens (agent 94c8476d, verified)
+
+Config confirmed: codemode:false + protocol legacy for both servers (OpenCodeAssistantRuntime.cs:176-211) — deliberate decision: direct tool exposure for DeepSeek quality. Catalog fixed by policy (mcp.use * deny + allow hub/docs only).
+
+TOKEN cost dominant: all ~84 tools (66 hub + 18 docs) serialize into EVERY model request at EVERY agent step (~20-30k tokens/request). Document scenario 8-12 steps = 160-350k tokens just repeating schemas. Compaction requests also carry full catalog (compaction.ts:891-898) despite no-tool-use instruction. Per-step schema re-serialization+deep-copy sanitization = ~75-95 KiB garbage per step (tool-schema.ts:103-109, compaction.ts:1289).
+
+MEMORY: 4+ simultaneous copies of each server catalog (raw/sanitize/connected/server-tagged/registry) ~1.5-2.5 MB heap held for process lifetime (idleTimeToLive infinity, location-services.ts:165). Hub.AgentTools.exe separate .NET process 30-60 MB resident — biggest single MCP-tract item, not catalog-related. Docs server duplicates every result: structuredContent + JSON text in content[0] (UseStructuredContent=true, HubDocumentToolsMcpTests.cs:59-64) — 2x wire+parse per call.
+
+Backend: full pydantic schema rebuild per tools/list per client connect (~60 KiB JSON, mcp.py:724, base.py:51-57) — cacheable nearly to zero (schemas static per class; RBAC filter per-user preserved).
+
+Verified negatives: title generation carries no catalog; session switch does not recreate MCP connections (per-Location not per-session); no re-listing storms; websearch is call-proxy without listing.
+
+Priorities:
+1. P0 cache pydantic schemas backend (cheap, safe)
+2. P0/P1 strip tools from compaction requests (upstream patch, pure saving, low risk)
+3. P1 merge 6 itinvent.directory.* into one kind-param tool + similar pairs; compress verbose Russian descriptions 30-40% — needs DeepSeek tool-selection A/B quality check
+4. P2 upstream memoization of schema sanitization (CPU/GC)
+5. P2 strip docs outputSchema at registration + evaluate UseStructuredContent=false (verify result.structured path first)
+6. P3 lazy/deferred exposure NOT worth it — snapshot must exist before first request; invest in catalog reduction instead. Hub.AgentTools.exe footprint as separate backlog line.
