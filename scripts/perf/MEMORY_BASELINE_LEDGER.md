@@ -460,3 +460,17 @@ Hub.AgentTools.exe — follow-up candidate in the restricted spawner patch surfa
 - PR #133 measurement infrastructure + evidence ledger (CI green)
 - PR #134 MCP schema cache, 96/96 tests (CI green)
 - PR #135 detached spawn, 28/28 isolation tests + A/B proof (CI pending at creation)
+
+
+## Optimization log update — PR #136 agenttools WinExe
+
+| # | change | metric | before | after | evidence | status |
+|---|---|---|---|---|---|---|
+| 10 | PR #136 agenttools WinExe | agenttools conhost | 1 | 0 | direct spawn test both modes | PR open |
+| 11 | PR #136 + PR #135 combined | tree conhost private MiB | 12.4 | 0 | mechanism-level both levers | PRs open |
+
+Verification chain: published artifact subsystem byte 2 (GUI), MCP initialize handshake OK
+through pipes under default and CREATE_NO_WINDOW spawning, 0 conhost children both modes,
+125/125 AgentTools/OCR/document tests green. Harness note: hand-staged kit correctly rejected
+by the signed artifact manifest validator — integrity control working as designed; e2e soak
+follows the official kit rebuild.
