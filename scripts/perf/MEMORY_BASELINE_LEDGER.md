@@ -251,3 +251,18 @@ Per-renderer CDP Performance metrics sampled 5s for the full soak (146 samples, 
   ~30-70 MiB, investigate WebView2 renderer management in Stage 6.
 - agenttools.exe constant 30.8 MiB all 15 min despite zero OCR activity after boot — idle-timeout
   shutdown candidate (aligns with lazy-start design; verify broker contract first).
+
+
+## Listener-leak investigation state (handoff for next session)
+
+Rate ~+1 listener / 3.6s sustained linear at idle on the /ai-agent page (458->658 / 12min).
+Eliminated: opencodeFrameBridge.js (setTimeout-only, no addEventListener), AiAgent.jsx listeners
+mostly paired with cleanup. Open candidates: portal polling hooks (useChatActiveThreadPolling,
+ChatCallsProvider, AuthenticatedBootstraps, MainLayout — all have setInterval+addEventListener),
+plus AiAgent.jsx effects at lines 177/261/313/326/434/545 not yet fully audited (line 261 webview
+host listener — verify cleanup on re-renders; effect re-runs re-registering without cleanup is the
+classic pattern). Discriminator experiment for next session: compare listener growth rate with
+assistant CLOSED vs OPEN (needs two short soaks) — isolates portal-global vs assistant-scoped.
+Also check assistant session-ui internals (readiness-public bundle) for heartbeat re-subscriptions.
+NOTE: memory cost currently small (heap flat) — this is correctness/hygiene, not the memory lever
+itself; do not overweight in the memory program priorities.
