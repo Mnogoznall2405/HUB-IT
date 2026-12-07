@@ -1,0 +1,282 @@
+From 4bdaf1241a0087718912d874655ba1c814634aa3 Mon Sep 17 00:00:00 2001
+From: migration <migration@local>
+Date: Mon, 7 Dec 2026 22:23:37 +0500
+Subject: [PATCH 02/10] 0002-restricted-mcp-spawner.patch
+
+
+diff --git a/packages/server/src/pipe-shim.ts b/packages/server/src/pipe-shim.ts
+index 9b3f3e62..e5e79dd2 100644
+--- a/packages/server/src/pipe-shim.ts
++++ b/packages/server/src/pipe-shim.ts
+@@ -1,10 +1,15 @@
+-import { Effect, Exit, Layer, Scope } from "effect"
++import { Effect, Exit, Layer, PlatformError, Scope, Stream } from "effect"
++import { ChildProcess } from "effect/process"
++import { make as makeChildProcessSpawner } from "effect/process/ChildProcessSpawner"
+ import { randomBytes } from "node:crypto"
+ import fs from "node:fs/promises"
+ import path from "node:path"
++import * as NodeFileSystem from "@effect/platform-node/NodeFileSystem"
++import * as NodePath from "@effect/platform-node/NodePath"
+ import { Global } from "@opencode/util/global"
++import { Environment } from "@opencode/core/environment/index"
+ import { EnvironmentUnavailable } from "@opencode/core/environment/unavailable"
+-import { CrossSpawnSpawner } from "@opencode/util/cross-spawn-spawner"
++import { CrossSpawnSpawner, makeCrossSpawnSpawner } from "@opencode/util/cross-spawn-spawner"
+ import { ServerFetch } from "./fetch"
+ 
+ const protocolWrite = process.stdout.write.bind(process.stdout)
+@@ -294,6 +299,183 @@ function firstNonEmpty(...values: Array<string | undefined>) {
+   return values.find((value) => value !== undefined && value.length > 0)
+ }
+ 
++// ---------------------------------------------------------------------------
++// Restricted local-MCP spawner
++//
++// The stock OpenCode runtime owns process launch internally through the
++// Environment service. In this shim the ambient ChildProcessSpawner remains
++// the unavailable one, so every unrelated consumer keeps the workerd-shaped
++// no-local-execution plane. The Environment service below receives exactly one
++// narrow exception: argv vectors declared as type:local MCP servers in the
++// host-supplied embedded configuration. The executable name is then rewritten
++// to the sealed runtime's agent-tools directory before the real spawner sees it.
++// ---------------------------------------------------------------------------
++
++type PinnedLocalMcpCommand = {
++  readonly server: string
++  readonly executableName: string
++  readonly executablePath: string
++  readonly args: readonly string[]
++  readonly display: string
++}
++
++function isLexicallyWithinWindows(root: string, candidate: string) {
++  const resolvedRoot = path.win32.resolve(root)
++  const resolvedCandidate = path.win32.resolve(candidate)
++  const relative = path.win32.relative(resolvedRoot, resolvedCandidate)
++  return relative === "" || (relative !== ".." && !relative.startsWith(".." + path.win32.sep) && !path.win32.isAbsolute(relative))
++}
++
++function pinnedLocalMcpCommands(config: Record<string, unknown>, runtimeDir: string) {
++  const mcp = config.mcp as { servers?: unknown } | undefined
++  if (mcp === undefined) return [] as PinnedLocalMcpCommand[]
++  if (typeof mcp !== "object" || mcp === null || Array.isArray(mcp)) {
++    throw new ProtocolViolation("Init config mcp must be an object when present")
++  }
++  const servers = mcp.servers
++  if (servers === undefined) return [] as PinnedLocalMcpCommand[]
++  if (typeof servers !== "object" || servers === null || Array.isArray(servers)) {
++    throw new ProtocolViolation("Init config mcp.servers must be an object when present")
++  }
++
++  const agentToolsRoot = path.win32.resolve(runtimeDir, "agent-tools")
++  const pinned: PinnedLocalMcpCommand[] = []
++  for (const [serverName, serverValue] of Object.entries(servers)) {
++    const server = serverValue as { type?: unknown; command?: unknown }
++    if (server?.type !== "local") continue
++    if (!Array.isArray(server.command) || server.command.length === 0) continue
++    if (!server.command.every((token) => typeof token === "string" && !token.includes("\0"))) continue
++
++    const argv = [...(server.command as string[])]
++    const executableName = argv[0]
++    // Only a bare executable name is pinable. Absolute/relative path forms are
++    // deliberately not resolved against ambient state; they can never spawn here.
++    if (
++      executableName.length === 0
++      || executableName === "."
++      || executableName === ".."
++      || executableName.includes("/")
++      || executableName.includes("\\")
++      || executableName.endsWith(" ")
++      || executableName.endsWith(".")
++    ) {
++      continue
++    }
++
++    const executablePath = path.win32.resolve(agentToolsRoot, executableName)
++    if (!isLexicallyWithinWindows(agentToolsRoot, executablePath)) continue
++    const args = argv.slice(1)
++    const display = boundedText(`mcp-server(${serverName}): ${executablePath} ${args.join(" ")}`, 1024, "mcp-server")
++    pinned.push({ server: serverName, executableName, executablePath, args, display })
++  }
++  return pinned
++}
++
++function verifySpawnCommand(
++  command: ChildProcess.Command,
++  pinned: readonly PinnedLocalMcpCommand[],
++  launchCwd: string,
++  rgPinnedPath: string,
++): Effect.Effect<ChildProcess.StandardCommand, PlatformError.PlatformError> {
++  const denied = (reason: string) => {
++    stderrWrite("mcp-spawn deny: " + boundedText(reason, 1024, "unpinned command") + "\n")
++    return Effect.fail(
++      PlatformError.systemError({
++        _tag: "PermissionDenied",
++        module: "Environment",
++        method: "spawn",
++        description: "Spawn denied by the pipe-shim restricted MCP spawner: " + reason,
++      }),
++    )
++  }
++
++  if (command._tag !== "StandardCommand") {
++    return denied(`only plain commands are permitted (got ${command._tag})`)
++  }
++  const standard = command as ChildProcess.StandardCommand
++  if (standard.options.shell) return denied("shell interpolation is not permitted")
++  if (standard.options.detached === true) return denied("detached processes are not permitted")
++  if (standard.options.additionalFds !== undefined && Object.keys(standard.options.additionalFds).length !== 0) {
++    return denied("additional file descriptors are not permitted")
++  }
++  if (!standard.args.every((arg) => typeof arg === "string")) return denied("redacted or non-string argv tokens are not permitted")
++
++  // Pinned ripgrep: stock glob/grep spawn the environment-resolved absolute rg path
++  // with upstream-constructed argv. The binary is hash-pinned inside the sealed runtime,
++  // executes inside the same AppContainer, and upstream never emits execution-altering
++  // flags, so --pre/--hostname-bin forms are rejected here as defense in depth. The ACL
++  // stays the filesystem boundary regardless of the paths rg is asked to scan.
++  if (path.win32.resolve(standard.command).toLowerCase() === path.win32.resolve(rgPinnedPath).toLowerCase()) {
++    const forbidden = standard.args.find((arg) =>
++      arg === "--pre"
++      || arg.startsWith("--pre=")
++      || arg === "--hostname-bin"
++      || arg.startsWith("--hostname-bin="))
++    if (forbidden) return denied(`ripgrep execution-altering flag is not permitted: ${forbidden}`)
++    const rgCwd = standard.options.cwd ?? launchCwd
++    if (rgCwd.includes("\0")) return denied("cwd contains a NUL character")
++    if (!isLexicallyWithinWindows(launchCwd, rgCwd)) {
++      return denied(`ripgrep cwd escapes the launch directory: ${rgCwd}`)
++    }
++    stderrWrite("rg-spawn allow: " + boundedText(standard.command, 240, "path") + "\n")
++    // Bun's Windows spawn cannot use ignored stdin inside this AppContainer.
++    // An empty stream uses the existing pipe transport and closes stdin at EOF.
++    if (standard.options.stdin === "ignore") {
++      return Effect.succeed(ChildProcess.make(rgPinnedPath, standard.args, { ...standard.options, stdin: Stream.empty }))
++    }
++    return Effect.succeed(standard)
++  }
++
++  const match = pinned.find(
++    (candidate) =>
++      candidate.executableName === standard.command
++      && candidate.args.length === standard.args.length
++      && candidate.args.every((arg, index) => arg === standard.args[index]),
++  )
++  if (!match) {
++    return denied(`argv not on the pinned MCP allowlist: ${standard.command} ${standard.args.join(" ")}`)
++  }
++
++  const effectiveCwd = standard.options.cwd ?? launchCwd
++  if (effectiveCwd.includes("\0")) return denied("cwd contains a NUL character")
++  if (!isLexicallyWithinWindows(launchCwd, effectiveCwd)) {
++    return denied(`cwd escapes the launch directory: ${effectiveCwd}`)
++  }
++
++  // The MCP client launches the bare configured name. Only after the exact argv
++  // match do we resolve that name to the broker-sealed executable copy; PATH and
++  // the workspace are never consulted for the executable.
++  const verified = ChildProcess.make(match.executablePath, standard.args, { ...standard.options })
++  stderrWrite("mcp-spawn allow: " + match.display + "\n")
++  return Effect.succeed(verified)
++}
++
++// The stock local driver with a tolerant realpath: inside the AppContainer the
++// realpath syscall is denied even for readable paths, so containment resolution
++// degrades to lexical normalization instead of failing every file operation.
++function makeTolerantLocalDriver(spawner: ChildProcessSpawner["Service"]) {
++  const base = Environment.makeLocalDriver(spawner)
++  const upstreamRealpath = base.overrides.realpath
++  return {
++    spawner: base.spawner,
++    overrides: {
++      ...base.overrides,
++      realpath: (value: string) =>
++        upstreamRealpath(value).pipe(Effect.catchAll(() => Effect.succeed(path.win32.resolve(value)))),
++    },
++  }
++}
++
++async function makeRestrictedMcpSpawner(pinned: readonly PinnedLocalMcpCommand[], launchCwd: string, rgPinnedPath: string) {
++  const realSpawner = await Effect.runPromise(
++    makeCrossSpawnSpawner.pipe(
++      Effect.provide(Layer.merge(NodeFileSystem.layer, NodePath.layer)),
++    ),
++  )
++  return makeChildProcessSpawner((command: ChildProcess.Command) =>
++    Effect.flatMap(verifySpawnCommand(command, pinned, launchCwd, rgPinnedPath), (verified) => realSpawner.spawn(verified)))
++}
++
+ let handler: ((request: Request) => Promise<Response>) | undefined
+ let scope: Scope.Closeable | undefined
+ let initialized = false
+@@ -420,6 +602,40 @@ async function boot(payload: Uint8Array) {
+   if (providers.length !== 1 || providers[0] !== "hub") {
+     throw new ProtocolViolation("Init config must define exactly one provider named hub")
+   }
++
++  // bun.exe is the runtime-root executable used to launch this shim, so its
++  // directory is also the sealed runtime root in both production and test copies.
++  const runtimeDir = path.dirname(process.execPath)
++  const launchCwd = process.cwd()
++  const pinnedSpawnCommands = pinnedLocalMcpCommands(supplied, runtimeDir)
++  const rgPinnedPath = path.win32.resolve(runtimeDir, "agent-tools", "rg.exe")
++  const restrictedSpawner = await makeRestrictedMcpSpawner(pinnedSpawnCommands, launchCwd, rgPinnedPath)
++  const restrictedEnvironmentLayer = Layer.succeed(
++    Environment.Service,
++    // Model B: the stock local driver inside the AppContainer, with exactly one
++    // platform workaround at the driver seam. realpath() is impossible inside the
++    // Windows AppContainer (EPERM even for the writable workspace), so realpath
++    // falls back to the lexically resolved absolute path; containment stays lexical
++    // while the AppContainer ACL remains the enforced filesystem boundary.
++    // The full local filesystem driver WITHOUT local:true. Boot canonicalization and
++    // symlink realpath containment are keyed on local:true upstream, and realpath is
++    // impossible inside the AppContainer; upstream deliberately uses lexical containment
++    // for non-local placements because isolation belongs to the sandbox boundary, which
++    // is exactly the AppContainer/ACL model here. File operations themselves do not
++    // consult the local flag, so stock read/write/edit tooling works through the driver.
++    //
++    // home is deliberately unresolved: inside the AppContainer the real user profile is
++    // ACL-inaccessible, and bisect evidence (artifacts/shim-harness/bisect-*.log) shows
++    // home resolution breaks MCP tool discovery. The shim is the only configuration
++    // source, so nothing may read user-level ~/.opencode state anyway.
++    Environment.make(Environment.localID, makeTolerantLocalDriver(restrictedSpawner), {
++      // Stock ripgrep restoration: with local:false upstream resolves the command straight
++      // from environment.rg and spawns it through this environment's spawner, so the pinned
++      // sealed-kit binary above is the only rg the model can reach. PATH is never consulted.
++      rg: Effect.succeed(rgPinnedPath),
++    }),
++  )
++
+   const password = randomBytes(32).toString("base64url")
+   authorization = `Basic ${Buffer.from(`opencode:${password}`).toString("base64")}`
+   scope = await Effect.runPromise(Scope.make())
+@@ -449,10 +665,12 @@ async function boot(payload: Uint8Array) {
+       overrides: [
+         Global.node.replace(globalLayer),
+         // The Windows AppContainer/Bun combination cannot complete realpath() even for an
+-        // otherwise writable workspace. Treat the server location as having no local execution
+-        // plane, matching the workerd profile: shell/PTY are already denied, while model traffic
+-        // remains brokered. File access then uses lexical containment instead of boot-time realpath.
++        // otherwise writable workspace. The raw spawner service therefore stays hard-fail for
++        // every unrelated consumer; only the Environment service receives the restricted
++        // wrapper above. Its driver is the stock local driver, so file access uses the
++        // upstream containment semantics; AppContainer ACLs remain the filesystem boundary.
+         CrossSpawnSpawner.node.replace(EnvironmentUnavailable.layer),
++        Environment.node.replace(restrictedEnvironmentLayer),
+       ],
+     }).pipe(Effect.provideService(Scope.Scope, scope)),
+   )
+diff --git a/packages/util/src/cross-spawn-spawner.ts b/packages/util/src/cross-spawn-spawner.ts
+index d9e20ca3..06c47052 100644
+--- a/packages/util/src/cross-spawn-spawner.ts
++++ b/packages/util/src/cross-spawn-spawner.ts
+@@ -156,7 +156,7 @@ type Spawned = readonly [
+   settle: () => void,
+ ]
+ 
+-const makeCrossSpawnSpawner = Effect.gen(function* () {
++export const makeCrossSpawnSpawner = Effect.gen(function* () {
+   const fs = yield* FileSystem.FileSystem
+   const path = yield* Path.Path
+ 

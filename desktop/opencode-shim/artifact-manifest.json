@@ -3,10 +3,10 @@
   "artifactSet": "hub-opencode-pipe-shim",
   "platform": "win-x64",
   "opencode": {
-    "version": "2.4.3",
+    "version": "2.4.5",
     "repository": "https://github.com/anomalyco/opencode.git",
-    "tag": "v2.4.3",
-    "commit": "4e517ca4987fd57daffef1b47dd16c31c165b114",
+    "tag": "v2.4.5",
+    "commit": "891bb1ba27226896e237752663fa4d9e5067ed1d",
     "license": "MIT"
   },
   "bun": {
@@ -17,64 +17,70 @@
   },
   "patches": [
     {
-      "path": "upstream-patches/v2.4.2/0001-add-protocol-v2-pipe-shim.patch",
+      "path": "upstream-patches/v2.4.5/0001-add-protocol-v2-pipe-shim.patch",
       "appliesTo": "packages/server/src/pipe-shim.ts",
-      "sha256": "B56DB4DD71D942CF1595BD8735985A8EAC213341BE550F0138FCB805327A5519",
-      "sizeBytes": 50038
+      "sha256": "5214D6C6AAE8C4B1D3B241F00C765DC181FFDE0EF8D952DA134895BB2DD3A932",
+      "sizeBytes": 50242
     },
     {
-      "path": "upstream-patches/v2.4.2/0002-restricted-mcp-spawner.patch",
+      "path": "upstream-patches/v2.4.5/0002-restricted-mcp-spawner.patch",
       "appliesTo": "packages/server/src/pipe-shim.ts",
-      "sha256": "CEEAE28A8F918B311B72E16C27903FAB777C568D90083D4A73928225D1700405",
-      "sizeBytes": 14387
+      "sha256": "95F8EA22627D98FF19F3A21ABAB1EB9F6C64931DC7054BAFEAE068099F80E61B",
+      "sizeBytes": 14592
     },
     {
-      "path": "upstream-patches/v2.4.2/0003-hub-document-transfer.patch",
+      "path": "upstream-patches/v2.4.5/0003-hub-document-transfer.patch",
       "appliesTo": "packages/server/src/pipe-shim.ts",
-      "sha256": "58FC122B3E5FFD5E1E772376574448D75DBF5ADFE18778B1BA700E7862F152D9",
-      "sizeBytes": 6696
+      "sha256": "A68809E655416E672A826073C398EA3EB65CAB9CD65240A990FB525CF8C0142D",
+      "sizeBytes": 6888
     },
     {
-      "path": "upstream-patches/v2.4.2/0004-stock-websearch-proxy.patch",
+      "path": "upstream-patches/v2.4.5/0004-stock-websearch-proxy.patch",
       "appliesTo": "packages/server/src/pipe-shim.ts;packages/core/src/plugin/websearch/exa.ts",
-      "sha256": "AA7DE9AEA0519CD050AAE4BB13192BDBB88F2893CB5AEFB838C4DC0DFE6E7EB8",
-      "sizeBytes": 4978
+      "sha256": "6C62A88A8D5090B0A762EF12EC575379C5CF12654C2A29D1CB96D9779873A5C2",
+      "sizeBytes": 5176
     },
     {
-      "path": "upstream-patches/v2.4.2/0005-bind-web-permission-to-egress.patch",
+      "path": "upstream-patches/v2.4.5/0005-bind-web-permission-to-egress.patch",
       "appliesTo": "packages/core/src/tool/plugin/websearch.ts;packages/core/src/plugin/websearch/mcp.ts;packages/core/src/plugin/websearch/exa.ts;packages/core/src/tool/plugin/webfetch.ts",
-      "sha256": "EDE1850FCEDDF3E7DF9474269BE76ECB229C5DFCFC1CD93B5E77DBF2586FBFC8",
-      "sizeBytes": 9772
+      "sha256": "B462DCD76797A4B469159C2776E1F9122916A1B51E28C559FC2BF6E64B54947E",
+      "sizeBytes": 10891
     },
     {
-      "path": "upstream-patches/v2.4.2/0004-hub-image-history-budget.patch",
+      "path": "upstream-patches/v2.4.5/0004-hub-image-history-budget.patch",
       "appliesTo": "packages/core/src/session/model-request.ts",
-      "sha256": "10017C4720A9A3DEEE8BEA85BB6EAFC3E99A31C1ED5A8BAA0215A8CA28928C87",
-      "sizeBytes": 5262
+      "sha256": "B54B15DEE2BF0212C7F379E96F23FCDEE0828E0F047C22A78AE60C80BC6FC33C",
+      "sizeBytes": 5762
     },
     {
-      "path": "upstream-patches/v2.4.2/0005-hub-vision-egress-budget.patch",
+      "path": "upstream-patches/v2.4.5/0005-hub-vision-egress-budget.patch",
       "appliesTo": "packages/server/src/pipe-shim.ts",
-      "sha256": "0F38F3CAFDF159E796783C05E7F68842826F89EFAF75085836EB1950D29EB2B7",
-      "sizeBytes": 3276
+      "sha256": "A30EB0EEE55034CBA9D0F6FF9C0F2841F85B6800B624D7CA11CFDBD35355C300",
+      "sizeBytes": 3842
     },
     {
-      "path": "upstream-patches/v2.4.2/0006-await-hub-catalog-activation.patch",
+      "path": "upstream-patches/v2.4.5/0006-await-hub-catalog-activation.patch",
       "appliesTo": "packages/protocol/src/groups/agent.ts, packages/server/src/handlers/agent.ts, packages/server/src/handlers/hub-catalog.ts, packages/server/src/handlers/model.ts, packages/server/src/handlers/provider.ts, packages/server/test/provider.test.ts",
-      "sha256": "74E3A013DF126B17C29806161E2D814DF70AB407D3359108CF092C51B70AA0FD",
-      "sizeBytes": 12682
+      "sha256": "966D2C1A8C8ABBA7C551F4FF3F48E14C1FE7F7804CFFA559530EABBF1C19B2E0",
+      "sizeBytes": 12889
     },
     {
-      "path": "upstream-patches/v2.4.2/0007-disable-models-dev-snapshot.patch",
+      "path": "upstream-patches/v2.4.5/0007-disable-models-dev-snapshot.patch",
       "appliesTo": "packages/core/src/models-dev.ts",
-      "sha256": "7E3C03BB3418ECEF897CE486E869E29CDF4FA7AB3D4868A5E8F61265E20A5C32",
-      "sizeBytes": 419
+      "sha256": "5479E6AFFBA4D9D10F1FBF541FBBF93509A0B1CD4D83D2F0083E70637A6D2B5A",
+      "sizeBytes": 623
     },
     {
-      "path": "upstream-patches/v2.4.2/0008-strip-models-dev-snapshot-payload.patch",
+      "path": "upstream-patches/v2.4.5/0008-strip-models-dev-snapshot-payload.patch",
       "appliesTo": "packages/core/src/models-dev.ts",
-      "sha256": "7786E5E0C876F9E7E4765A565F0D3911843DB5C5CB32AF63A89B691F5CABFD9B",
-      "sizeBytes": 775
+      "sha256": "E2350D24D76C44397F5E1FB71D2B4DCE70538B622A67652CCF89155A0AA6F2B2",
+      "sizeBytes": 1059
+    },
+    {
+      "path": "upstream-patches/v2.4.5/0009-adapt-environment-host-v245.patch",
+      "appliesTo": "packages/server/src/pipe-shim.ts",
+      "sha256": "9B1C25F25C3C803DF3539B5D6292031844AFF1C0363232DB862F61C3EE303F03",
+      "sizeBytes": 1716
     }
   ],
   "pty": {
