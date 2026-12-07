@@ -474,3 +474,25 @@ through pipes under default and CREATE_NO_WINDOW spawning, 0 conhost children bo
 125/125 AgentTools/OCR/document tests green. Harness note: hand-staged kit correctly rejected
 by the signed artifact manifest validator — integrity control working as designed; e2e soak
 follows the official kit rebuild.
+
+
+## Lever review — audio utility REJECTED with evidence
+
+Frontend static scan shows real audio/voice features in active use: voice meetings via
+LiveKit (livekitSession.js, VoiceMeetingDrawer.jsx, VoiceAssignmentsTab.jsx), mic probe,
+camera dialog, chat message sounds. The audio utility process (~7.5 MiB) is a legitimate
+feature cost; disabling it breaks product functionality. Lever rejected — no further work.
+
+## Endgame leverage accounting (post-merge 639.6 baseline)
+
+| lever | MiB | status |
+|---|---:|---|
+| conhost family (PR #135+#136) | -12.4 | PRs open, proven |
+| audio utility | 0 | REJECTED — real feature cost |
+| same-origin renderer collapse | ~-90 | owner security decision |
+| .NET GC tuning | -5..15 | unproven, low confidence |
+| IPC copy reduction | peaks only | not floor |
+| agenttools idle shutdown | -30.8 | blocked: upstream reconnect-on-demand needed |
+
+Floor composition remainder: bun ~277 (runtime-dominated, pruning-proof), portal renderer
+~82, assistant OOPIF ~90 (collapse decision), webview infra ~110, agenttools ~31.
