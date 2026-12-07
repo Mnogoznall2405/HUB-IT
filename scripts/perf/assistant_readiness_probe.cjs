@@ -98,12 +98,15 @@ function controlModelReply(kind) {
     if (event.source !== parent || !event.isTrusted || release) return;
     const msg = event.data;
     if (msg?.type === 'hub.qa.catalog') {
-      candidates.set(msg.requestId, msg.directory);
-      record('catalog-request', msg.requestId, { released: release });
+      candidates.set(msg.requestId, { directory: msg.directory, path: msg.path });
+      record('catalog-request', msg.requestId, { released: release, path: msg.path });
       return;
     }
     if (!candidates.has(msg?.requestId) || !/^opencode\.response(Start|Data|End)$/.test(msg.type)) return;
     record(msg.type, msg.requestId, { status: msg.status, released: release });
+    // Traffic recording covers every correlated catalog, but the canonical fault scenarios
+    // intercept only /api/model, matching the original injection design.
+    if (candidates.get(msg.requestId)?.path !== '/api/model') return;
     event.stopImmediatePropagation();
     if (kind === 'transient') {
       if (msg.type === 'opencode.responseStart') {
@@ -121,7 +124,7 @@ function controlModelReply(kind) {
         replay({ ...msg, headers: { 'content-type': 'application/json' } });
       } else if (msg.type === 'opencode.responseEnd') {
         replay({ type: 'opencode.responseData', version: msg.version, token: msg.token, requestId: msg.requestId,
-          dataBase64: utf8Base64(JSON.stringify({ location: { directory: candidates.get(msg.requestId) }, data: [] })) });
+          dataBase64: utf8Base64(JSON.stringify({ location: { directory: candidates.get(msg.requestId)?.directory }, data: [] })) });
         replay(msg);
       }
       return;
@@ -142,10 +145,10 @@ function markModelOnPortal() {
     const msg = event.data;
     if (frame && new URL(element.src).origin === 'https://hub-opencode.local'
         && event.source === frame && msg?.type === 'opencode.request' && msg.method === 'GET'
-        && msg.path?.split('?')[0] === '/api/model') {
+        && ['/api/model', '/api/provider', '/api/agent', '/api/config'].includes(msg.path?.split('?')[0])) {
       const directory = new URL(msg.path, 'https://hub-opencode.local').searchParams.get('location[directory]') || '';
       // The embed deliberately has an opaque origin. Target only this exact frame object.
-      frame.postMessage({ type: 'hub.qa.catalog', requestId: msg.requestId, directory }, '*');
+      frame.postMessage({ type: 'hub.qa.catalog', requestId: msg.requestId, directory, path: msg.path.split('?')[0] }, '*');
     }
   }, true);
 }
@@ -362,6 +365,7 @@ async function main() {
   } catch (error) {
     if (['missing', 'transient'].includes(scenario)) {
       evidence.catalogTraffic = await (await frameApi()).evaluate(() => window.hubQaFault?.traffic ?? []).catch(() => 'capture-failed');
+      evidence.catalogDebug = await (await frameApi()).evaluate(() => window.hubCatalogDebug?.events ?? 'absent').catch(() => 'capture-failed');
       evidence.retryStillVisible = await frame.getByRole('button', { name: /^(Повторить|Retry|Try again)$/ }).isVisible().catch(() => 'unknown');
     }
     throw error;
