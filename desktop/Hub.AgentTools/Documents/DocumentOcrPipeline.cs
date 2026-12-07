@@ -458,25 +458,37 @@ public static class DocumentOcrPipeline
                 FileOptions.Asynchronous | FileOptions.SequentialScan);
             if (inputStream.Length != inputLength)
                 throw new DocumentToolException("Document changed between verification and OCR processing.");
-            var response = await BrokeredOcrPipeClient.InvokeAsync(
-                options.BrokerPipeName,
-                inputStream,
-                inputLength,
-                expectedSha256,
-                pageNumbers.OrderBy(page => page).ToArray(),
-                profile,
-                options.TimeoutMs,
-                lifecycle.Token).ConfigureAwait(false);
-
             // The broker deliberately does not parse untrusted worker output. It returns the
             // bounded result.jsonl bytes and the worker exit code; this document host applies the
-            // existing strict output parser unchanged inside the assistant container.
+            // existing strict output parser unchanged inside the assistant container. The output
+            // streams straight into the private copy file in bounded chunks instead of a full
+            // in-memory byte[] detour — the parser reads exactly the same bytes either way.
             outputCopy = Path.Combine(Path.GetTempPath(), "hub-ocr-result-" + Guid.NewGuid().ToString("N") + ".jsonl");
-            await File.WriteAllBytesAsync(outputCopy, response.OutputBytes, lifecycle.Token).ConfigureAwait(false);
+            int workerExitCode;
+            await using (var outputStream = new FileStream(
+                             outputCopy,
+                             FileMode.Create,
+                             FileAccess.Write,
+                             FileShare.None,
+                             64 * 1024,
+                             FileOptions.Asynchronous | FileOptions.SequentialScan))
+            {
+                workerExitCode = await BrokeredOcrPipeClient.InvokeAsync(
+                    options.BrokerPipeName,
+                    inputStream,
+                    inputLength,
+                    expectedSha256,
+                    pageNumbers.OrderBy(page => page).ToArray(),
+                    profile,
+                    options.TimeoutMs,
+                    outputStream,
+                    lifecycle.Token).ConfigureAwait(false);
+            }
+
             var parsed = await ParseOutputAsync(outputCopy, pageNumbers, lifecycle.Token).ConfigureAwait(false);
-            if (response.WorkerExitCode == 0 && parsed.Pages.Count < pageNumbers.Count)
+            if (workerExitCode == 0 && parsed.Pages.Count < pageNumbers.Count)
                 throw new DocumentToolException("OCR worker violated the output contract: clean exit with missing pages.");
-            if (response.WorkerExitCode == 5 && !parsed.WorkerReportedPartial)
+            if (workerExitCode == 5 && !parsed.WorkerReportedPartial)
                 parsed = parsed with { WorkerReportedPartial = true };
             return parsed;
         }
