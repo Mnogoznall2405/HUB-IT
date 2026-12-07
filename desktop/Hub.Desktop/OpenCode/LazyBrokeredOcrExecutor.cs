@@ -136,11 +136,12 @@ internal sealed class LazyBrokeredOcrExecutor : IDisposable
         {
             return await executor.ExecuteAsync(request, inputBytes, cancellationToken).ConfigureAwait(false);
         }
-        catch (ObjectDisposedException)
+        catch (ObjectDisposedException) when (_disposed)
         {
             // The session can be torn down after provisioning handed out the executor but before
             // this caller entered it; surface the stable brokered error contract instead of a
-            // raw framework exception.
+            // raw framework exception. The filter keeps unrelated disposed-object defects visible
+            // instead of misclassifying them.
             throw new BrokeredOcrException("provisioning-disposed", "The brokered OCR session is already torn down.");
         }
     }

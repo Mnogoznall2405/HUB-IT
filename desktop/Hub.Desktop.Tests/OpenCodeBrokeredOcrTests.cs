@@ -544,7 +544,16 @@ public sealed class OpenCodeBrokeredOcrTests
         if (layout is null) return;
         var pins = BuildOcrTreePins(layout.Value.OcrRoot);
         var manifestHash = HashFile(Path.Combine(layout.Value.OcrRoot, "MANIFEST.json"));
-        using var lazy = LazyBrokeredOcrExecutor.TryCreate(layout.Value.OcrRoot, manifestHash, pins);
+        // Positive control for the tamper matrix: the worker-slot hook MUST fire through the
+        // lazy provisioning path when a real invocation happens. If the plumbing is ever broken,
+        // the negative no-launch assertions would silently become vacuous again — this test fails
+        // instead.
+        var slotAcquired = false;
+        using var lazy = LazyBrokeredOcrExecutor.TryCreate(
+            layout.Value.OcrRoot,
+            manifestHash,
+            pins,
+            (slot, acquiredUtc) => slotAcquired = true);
         Assert.NotNull(lazy);
         var input = await File.ReadAllBytesAsync(layout.Value.ScanPdf);
         var hash = Convert.ToHexString(SHA256.HashData(input)).ToLowerInvariant();
@@ -554,6 +563,7 @@ public sealed class OpenCodeBrokeredOcrTests
             CancellationToken.None);
         Assert.True(execution.OutputBytes.Length > 0, "lazy brokered OCR returned an empty bounded result");
         Assert.Contains("\"page\":1", Encoding.UTF8.GetString(execution.OutputBytes), StringComparison.Ordinal);
+        Assert.True(slotAcquired, "worker slot hook never fired through the lazy path — tamper matrix no-launch assertions would be vacuous");
     }
 
     [Fact]

@@ -54,8 +54,11 @@ public sealed class OpenCodeBrokerSession : IOpenCodeBrokerSession
 {
     // top-level runtime directories validated in place and granted read-only instead of being
     // copied into every session profile — see the seal call in Create
+    // OrdinalIgnoreCase: artifact validation accepts the tree case-insensitively (Windows
+    // semantics), so the exclusion must match case-insensitively too. A case-only rename of the
+    // ocr directory must never cause the payload to be copied into the outer assistant container.
     private static readonly IReadOnlySet<string> SessionCopyExcludedTopLevelDirectories =
-        new HashSet<string>(StringComparer.Ordinal) { "ocr" };
+        new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "ocr" };
 
     private static readonly string[] BaseInitEnvironmentAllowlist =
     [
