@@ -141,3 +141,24 @@ Priorities:
 4. P2 upstream memoization of schema sanitization (CPU/GC)
 5. P2 strip docs outputSchema at registration + evaluate UseStructuredContent=false (verify result.structured path first)
 6. P3 lazy/deferred exposure NOT worth it — snapshot must exist before first request; invest in catalog reduction instead. Hub.AgentTools.exe footprint as separate backlog line.
+
+
+## FINDINGS: WebView2/frontend memory (agent 0666507e, verified)
+
+Positive surprises (verified, no action): real timeline virtualization exists (@tanstack/solid-virtual, overscan 2, offscreen unmounted); portal does NOT retain conversation copy (bounded metadata only, opencodeFrameBridge.js:877-881); iframe DESTROYED on navigation away + broker revoked (AiAgent.jsx:270-278); detached-DOM risk low (WeakMaps, cleanup in markdown.tsx:1317-1342); IndexedDB drafts already lazy/chunked.
+
+Real costs:
+1. Eager GUI module graph: index.html preloads 39 modules + main hub chunk (5-15 MiB est). Employee lockdown HIDES settings/automation/routes but they still load — patch 0009 vs GUI-BUILD/index.html:18-57.
+2. Markdown worker: lazy START but never idles out (markdown-worker-machine.ts:65-68 — no idle transition). Once any markdown renders: full pipeline loads — @pierre/highlights WASM (80 languages, wasm init at import) + KaTeX static (marked-parser.tsx:1-2). Worker asset ~0.6-0.8 MiB minified. Restored session preloads immediately (message-timeline.tsx:136-140).
+3. Pierre/diff worker pools: poolSize 2 x potentially 2 pools = 4 workers, each with duplicated highlighter state; permanent singletons (pierre/worker.ts:5-45). 3-8 MiB after diffs.
+4. Layered transcript/render caches: Solid store + worker projections + main-thread mirror + 200-entry markdown LRU (raw+src+html each, markdown-cache.tsx:17-20,397,540) + 200 highlight streams + 64 fragment cache. 1-10+ MiB content-dependent.
+5. localStorage in-memory mirror bounded 8 MiB duplicating strings already in storage (storage.ts:72-80) — redundant given user-scoped canonical WebView2 storage.
+
+Opportunities prioritized:
+1. Employee/HUB lean bundle: remove/lazy settings, automations, project management, review panels, plugin surfaces — est 5-15 MiB, HIGH risk/effort, needs bundle-visualizer first
+2. Pierre pools: poolSize 2 to 1, idle-terminate, share highlighter with markdown worker — 3-8 MiB, medium risk
+3. Split markdown plain-text from KaTeX/highlighting (dynamic import on first code/math block) + idle-terminate worker 30-120s — 2-5 MiB text-only sessions, medium-high risk (parser currently sync protocol)
+4. Cache tightening: markdown LRU 200 to 50-100, highlight cap 200 down, fragments 64 to 16, transcript retention 3 to 1 non-tab — 2-10+ MiB, medium risk (scroll jank tradeoff)
+5. Reduce/disable localStorage mirror in canonical build — 0.5-2 MiB typical, low-medium risk
+
+Validation order: measure 4 states first (empty composer/restored plain/code-heavy/after-diff+navigate-away), bundle-visualizer report, per-process attribution portal vs iframe renderer, then low-risk caches, then worker lifetime, then invasive bundle split last.
