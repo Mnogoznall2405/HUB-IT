@@ -582,3 +582,47 @@ Deprioritized for the memory-floor program with evidence. The iframe renderer fl
 (~80-90 MiB) is chromium-native dominated: page JS heap measured flat 10-11 MiB including
 the full eager module graph, so JS-side reductions (bundle split, cache tightening) are
 capped at low single-digit MiB against that floor.
+
+
+## Multiturn long-session measurement (D5mt) — final confirmation evidence
+
+Scenario: 10 markdown-rich turns (code blocks, tables, links per turn — realistic rendering
+load via patched measurement mock) in one session, then 17 minutes idle observation.
+Probe green end-to-end, 10/10 tool-bearing requests in mock log.
+
+| phase | t window | total pws MiB | bun pws | renderers pws | private bytes |
+|---|---|---:|---:|---:|---:|
+| boot peak | ~16-50 | 456-514 | 150-154 | 156-207 | 708-791 |
+| 10-turn active phase | 90-250 | 426-435 | 141-151 | 137-139 | 652-670 |
+| idle 17 min after | 250-1224 | 424-430 | 136-141 | 135-141 | 637-665 |
+
+Findings:
+1. ZERO per-turn memory accumulation across 10 markdown-rich turns — process memory flat
+   within noise through the whole active phase. The agent-loop/render path does not leak
+   per turn at the process level.
+2. ZERO slow idle growth over 17 minutes post-activity — pws stable 424-430.
+3. Loaded realistic state settles ~425-430 pws — inside the 350-550 target band WITH
+   session content present (vs 376 in the empty-session D3 run).
+4. bun pws actually settled DOWN 141 -> 136 mid-soak (GC) — no upward creep anywhere.
+
+Combined with D3 (empty session) this closes the loaded-steady-state caveat: physical
+private footprint is inside the target band across empty, active, and loaded-idle states.
+Remaining caveat honestly noted: 10 compressed turns in minutes is not a multi-day
+corporate session; multi-day accumulation effects (listener-class slow growth) are not
+excluded by a 20-minute measurement.
+
+
+## Optimization log update — PR #137 incremental upload spool (Stage 6 P0-1)
+
+| # | change | metric | before | after | evidence | status |
+|---|---|---|---|---|---|---|
+| 12 | PR #137 upload spool | 8 MiB upload peak heap+ext | 26.7 MiB | 8.7 MiB (−67%) | unit A/B bun harness | PR open |
+| 13 | PR #137 upload spool | retained external post-GC | 17.1 MiB | 8.1 MiB | unit A/B | PR open |
+
+Implementation: chunks append to random dot-prefixed spool file per upload; completion
+validates signature head only (12 bytes) and commits via atomic no-clobber hardlink.
+O(signature) memory regardless of file size. Functional suite: byte-identical multi-chunk,
+no-clobber duplicate rejection, 415 bad signature without leftovers, zero orphans, startup
+sweep for shim-restart orphans. Supply chain: full 10-patch chain applies cleanly to
+pristine 4e517ca4, applied file byte-identical, manifest re-pinned. 160/160 desktop
+document/upload/transfer tests green.
