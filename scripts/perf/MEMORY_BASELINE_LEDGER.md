@@ -1,0 +1,253 @@
+# Memory Baseline Ledger — HUB Assistant Memory Optimization Program
+
+Measurement driver: `C:\Temp\memory_soak.py` (full QA stack: mock LLM 18199, loopback backend 18081,
+vite preview 15181, scratch desktop + REAL bun/opencode shim, CDP 19447).
+Scenario: readiness probe `fresh/normal/enter` (login, open assistant, one message to mock LLM,
+ack received), then idle soak with assistant open. Sampling: whole desktop process tree, 1s interval,
+psutil private/rss/cpu/io/handles. Analysis: `memsoak_deep.py` — milestone = single nearest tick
+anchored to probeEnd. No fitting to targets: numbers are recorded as measured.
+
+Machine load during measurement matters and is recorded per run.
+
+## Config (b) — post-merge main @ df3b5f047 (PR #131 merged), current kit (pipe-shim 8.8 MiB, v2.4.3+10 patches)
+
+Run: memsoak-B-post131-f47e6dea (2026-12-07 14:31-14:47), probe rc=0, probe duration 8.6s,
+no early death, 898 samples. Frontend: post-merge dist. Machine: parallel dev sessions present but
+no active builds during the soak.
+
+Private Bytes per role (MiB), xN = process count:
+
+| role          | +30s  | +1m   | +5m   | +15m  | peak  |
+|---------------|-------|-------|-------|-------|-------|
+| bun.exe       | 352.3 | 332.0 | 302.3 | 292.7 | 365.8 |
+| renderer x2   | 169.5 | 153.8 | 153.2 | 158.7 | 220.6 |
+| hub.desktop   |  54.1 |  54.7 |  56.8 |  53.5 |  60.4 |
+| browser       |  39.8 |  37.5 |  38.8 |  39.9 |  45.8 |
+| agenttools    |  30.9 |  30.8 |  30.9 |  30.8 |  31.2 |
+| utility x3    |  29.3 |  28.2 |  28.5 |  28.4 |  29.3 |
+| gpu-process   |  28.2 |  27.1 |  27.1 |  20.5 |  28.2 |
+| other+crashpad|  15.5 |  15.2 |  15.2 |  15.1 |   —   |
+| **total**     |**719.6**|**679.3**|**652.9**|**639.6**|**783.2**|
+
+RSS total at +15m: 545.7 MiB (bun rss 163.0 vs private 292.7 — large committed-not-resident share).
+CPU cumulative at +15m (whole run, mostly startup): hub.desktop 8.6s, gpu 7.3s, renderer 5.2s, bun 3.7s.
+Bun private drains ~60 MiB over 15 idle minutes (352.3→292.7) — slow GC/release slope, still dominant
+at 46% of total private.
+
+Reference: owner manual baseline (real usage, different scenario) was 824.65 total / 465.04 bun /
+162.97 renderers / 57.12 WPF / 31.20 AgentTools. Scenario differences documented, no fitting.
+
+## Config (a) — pre-optimization main @ 7840f3eb8 (merge of #130), era kit (pipe-shim 18.6 MiB,
+v2.4.3+7 patches, pre models.dev strip, cryptographically verified 286/286 vs preopt manifest)
+
+Run: memsoak-A-preopt-1e319fa1 (2026-12-07 15:36+). Measurement notes:
+- Two harness defects found and fixed before this run: (1) dev-layout artifact validation walks up
+  from the artifact root for `desktop/opencode-shim/artifact-manifest.json`; staging the era kit
+  inside the readiness repo resolved the POST-merge manifest -> hash mismatch -> bun never spawned.
+  Fixed by staging each config kit in an isolated tree with its own era-correct trust anchor.
+  (2) The strict readiness probe asserts first-non-empty provider/model catalogs, a guarantee
+  introduced by post-merge patch 0006 (await-hub-catalog-activation). Pre-merge catalogs legitimately
+  race (upstream async plugin activation). Probe variant `memsoak_probe.cjs` records
+  catalogFirstCounts as evidence instead of asserting; action sequence identical. Evidence on (a):
+  catalogFirstCounts provider=0 model=0 — direct confirmation of the era behavioral difference.
+- Probe completed full scenario on preopt: ok=True, sendToResponseMs 911.
+- Boot-phase observation: bun peak 461.9 MiB in aborted-probe run; confirmed 489.0 in the valid run
+  (vs 365.8 post-merge) — consistent with owner's manual baseline (465.04) and pre-strip compile cost.
+
+Milestones (private MiB), probe rc=0, no early death:
+
+| role          | +30s  | +1m   | +5m   | +15m  | peak  |
+|---------------|-------|-------|-------|-------|-------|
+| bun.exe       | 476.5 | 460.0 | 426.9 | 426.6 | 489.0 |
+| renderer x2   | 162.4 | 150.7 | 147.4 | 150.1 | 204.2 |
+| hub.desktop   |  55.2 |  54.4 |  51.1 |  54.1 |  59.6 |
+| browser       |  39.1 |  38.2 |  38.2 |  37.8 |  43.4 |
+| agenttools    |  30.9 |  30.8 |  30.9 |  31.8 |  31.9 |
+| utility x3    |  29.0 |  28.1 |  28.3 |  28.0 |  29.0 |
+| gpu-process   |  28.2 |  27.1 |  27.1 |  27.1 |  42.3 |
+| other+crashpad|  15.4 |  15.2 |  15.2 |  15.1 |   —   |
+| **total**     |**836.7**|**804.6**|**765.2**|**770.5**|**891.9**|
+
+CPU cumulative at +15m: hub.desktop 14.3s (vs 8.6s post-merge — heavier startup work), gpu 8.1s,
+bun 5.0s. Desktop IO read 1769.7 MiB in (a) vs 356.5 MiB in (b) — the waterfall optimization
+eliminated ~1.4 GiB of startup reads.
+
+## A/B comparison — the merged era effect (private MiB, B minus A)
+
+| milestone | total A | total B | delta  | bun A | bun B | delta bun |
+|-----------|---------|---------|--------|-------|-------|-----------|
+| +30s      | 836.7   | 719.6   | -117.1 | 476.5 | 352.3 | -124.2    |
+| +1m       | 804.6   | 679.3   | -125.3 | 460.0 | 332.0 | -128.0    |
+| +5m       | 765.2   | 652.9   | -112.3 | 426.9 | 302.3 | -124.6    |
+| +15m      | 770.5   | 639.6   | -130.9 | 426.6 | 292.7 | -133.9    |
+| peak      | 891.9   | 783.2   | -108.7 | 489.0 | 365.8 | -123.2    |
+
+Reading: the merged optimization era (PR #131 + models.dev strip lineage) cut ~124-134 MiB of bun
+memory and ~110-131 MiB total across every milestone. Preopt bun plateaus at ~427 idle; post-merge
+bun keeps draining to ~293 at +15m. The delta is persistent, not a transient. Decomposition between
+models.dev strip vs other causes comes from config (c). Renderer/desktop/browser/agenttools are
+era-invariant within noise — the optimization effect is concentrated in bun exactly as predicted.
+
+## Config (c) — clean upstream opencode v2.4.3 (commit 4e517ca4) + pipe-shim transport patch 0001 only
+
+Run: memsoak-C-clean-d768a336 (2026-12-07 ~15:54-16:12), probe rc=0 full scenario completed.
+Kit: pipe-shim.js 18.60 MiB (vs 18.62 preopt / 8.82 current — proving the entire bundle size
+reduction came from patches 0007/0008 models.dev strip). Measured with post-merge desktop+frontend
+to isolate the shim variable. NOTE: hub.agenttools.exe never spawned in this config (it is triggered
+through HUB-patched document pathways absent in clean upstream) — totals therefore miss the ~31 MiB
+agenttools constant present in (a)/(b); bun-to-bun comparison is unaffected.
+
+Milestones (private MiB):
+
+| role          | +30s  | +1m   | +5m   | +15m  | peak  |
+|---------------|-------|-------|-------|-------|-------|
+| bun.exe       | 438.4 | 418.3 | 396.4 | 397.9 | 454.0 |
+| renderer x2   | 161.8 | 151.0 | 147.6 | 148.2 | 213.7 |
+| hub.desktop   |  58.1 |  55.9 |  57.0 |  53.9 |  65.7 |
+| browser       |  40.1 |  38.0 |  37.5 |  38.3 |  41.1 |
+| utility x3    |  28.8 |  28.0 |  28.2 |  27.9 |  28.8 |
+| gpu-process   |  28.3 |  27.2 |  27.2 |  27.1 |  42.4 |
+| other+crashpad|   9.3 |   9.1 |   9.0 |   9.0 |   —   |
+| **total**     |**764.8**|**727.5**|**703.0**|**702.3**|**830.0**|
+
+## Three-way bun.exe decomposition (private MiB) — the core baseline finding
+
+| milestone | (a) preopt 7-patch | (c) clean+transport | (b) post-merge 10-patch |
+|-----------|--------------------|---------------------|-------------------------|
+| +30s      | 476.5              | 438.4               | 352.3                   |
+| +1m       | 460.0              | 418.3               | 332.0                   |
+| +5m       | 426.9              | 396.4               | 302.3                   |
+| +15m      | 426.6              | 397.9               | 292.7                   |
+| peak      | 489.0              | 454.0               | 365.8                   |
+
+Reading:
+1. Clean upstream is NOT a low floor: ~398-438 MiB bun idle. Upstream itself is the biggest lever.
+2. Preopt HUB patches cost +30-38 MiB over clean upstream (476.5 vs 438.4) — hub-documents, catalog
+   machinery, MCP mediation, websearch proxy are real memory, not free.
+3. Post-merge is 105-126 MiB BELOW clean upstream (397.9 -> 292.7 at +15m). models.dev strip is the
+   largest single suspect; exact attribution requires a strip-only variant measurement in Stage 4.
+4. Drain behavior: (a) and (c) plateau after ~5m (bun retains ~400-427); (b) keeps draining
+   (352 -> 293, still falling at +15m) — smaller heap changes GC steady state.
+5. Renderer/hub.desktop/browser/utility are invariant across configs within noise — all leverage
+   is inside bun.exe and (separately) the WebView2 renderer population.
+
+## Methodology gaps documented honestly
+- JS heap vs native split inside bun: not yet instrumented. Pipe protocol has no memory endpoint;
+  extending it requires desktop+shim changes. Planned as measurement-only patch during variant work.
+- Sampling tick rate degrades under parallel machine load (1s nominal -> up to ~5s effective);
+  milestone extraction uses nearest tick, worst-case +-3s placement error. Memory values themselves
+  (private bytes) are immune to external pressure; rss may show trim noise under load.
+
+
+## V1 — provider plugin pruning (28 of 30 dropped) vs V0 — measured 2026-12-07
+
+Run: memsoak-V1-providers-431c4bd5, probe rc=0 full scenario, no early death.
+Bundle: 6.76 MiB vs 8.82 (-23%). Patch: memsoak-kits/v1-provider-pruning.patch (69 lines).
+
+| milestone | V0 bun | V1 bun | delta | V0 total | V1 total | delta |
+|---|---|---|---|---|---|---|
+| +30s  | 352.3 | 340.0 | -12.3 | 719.6 | 712.2 |  -7.4 |
+| +1m   | 332.0 | 308.8 | -23.2 | 679.3 | 666.2 | -13.1 |
+| +5m   | 302.3 | 282.8 | -19.5 | 652.9 | 639.9 | -13.0 |
+| +15m  | 292.7 | 290.3 |  -2.4 | 639.6 | 649.3 |  +9.7 |
+| peak  | 365.8 | 347.4 | -18.4 | 783.2 | 765.0 | -18.2 |
+
+VERDICT: real but SMALL win. Boot/transient phase lighter (-18 MiB peak, -23 MiB at +1m),
+bundle -2.06 MiB (compile cost, startup latency). BUT steady-state bun converges to ~290 in
+BOTH — retained idle memory is NOT provider-driven. +15m total delta +9.7 is noise-level
+(hub.desktop +5.6, agenttools variance). Provider pruning is not the big lever for idle RAM;
+it is a boot-cost lever only. Program implication: the ~290 MiB retained bun idle floor must be
+attacked where it actually lives — activation of core services/effect runtime/JSC heap behavior.
+The v0instr heap split measurement decides between V2-style activation pruning vs runtime-level
+memory management as the primary direction.
+
+
+## JS heap vs native decomposition (v0instr instrumented run, memsoak-V0-instr-099aa052)
+
+In-process memoryUsage sampled 1s for the whole soak (902 rows); joined to external sampler by
+wall clock. probe rc=0. Milestone split (MiB):
+
+| milestone | bun private | heapTotal | heapUsed | external+arrBuf | native~ (priv-heapTot) | heap share |
+|---|---|---|---|---|---|---|
+| +30s  | 316.4 | 54.7 | 61.9 | 25.1 | 261.7 | 17% |
+| +60s  | 300.9 | 54.7 | 61.9 | 25.1 | 246.1 | 18% |
+| +5m   | 275.4 | 54.3 | 46.0 | 11.8 | 221.0 | 20% |
+| +15m  | 277.3 | 54.3 | 46.0 | 12.0 | 223.1 | 20% |
+
+Time-series: heapUsed peaks 62.0 at ~105s (prompt/catalog transient), settles to EXACTLY stable
+46.0 from t~137s onward — zero idle churn, GC fully settled. external drains 25.1 -> 11.8.
+rss ~160 vs private ~277: ~117 MiB of bun commit is committed-never-resident.
+
+bun runtime floor references (same bun 1.4.4 binary): trivial idle script private 55.7 rss 16.0;
+trivial serve 56.9; --smol flag makes zero difference at baseline.
+
+DECOMPOSITION of the ~277-292 MiB idle bun floor:
+- ~54 MiB JS heap arena (heapTotal), only ~46 used
+- ~12 MiB external/arrayBuffers
+- ~56 MiB bun runtime baseline (irreducible for the runtime itself)
+- ~150-160 MiB native residual: compiled bytecode/JIT products of the loaded module graph,
+  sqlite, zones/arenas, thread stacks, ICU data. THIS is the pruning-addressable-but-unproven part.
+
+Program implications:
+1. JS-object-level optimizations (cache sizes, retention) attack at most the ~46-54 MiB heap
+   portion — small. The floor is native-dominated.
+2. Module-graph pruning CAN reduce native residual only if JSC retains less bytecode for
+   physically-absent modules. V1 evidence: providers contributed little retained native (~0-15).
+   The core agent-loop module graph is the bulk — lazy-loading it would be an upstream
+   architecture change (out of scope per owner constraint).
+3. bun private includes ~117 MiB committed-never-resident. If owner target is about ACTUAL RAM
+   pressure, working-set-based numbers tell a gentler story (rss total ~545-594 vs private 630-640);
+   reported honestly both ways, no metric swapping.
+4. Realistic path to owner target 350-550 total: bun floor ~277-292 (maybe -20-40 with proven
+   pruning), renderers ~148-158 (WebView2/front cache work is a separate significant lever),
+   desktop+webview infra ~190 mostly fixed. Midpoint ~500-560 achievable only with renderer-side
+   wins included; bun alone cannot reach it.
+
+
+## V2 built-in plugin pruning — MEASURED (memsoak-V2-plugins-2365ed71, probe rc=0)
+
+Pruned: ImageGenerateTool, MachineTools, AutomationTools, BrowserPlugin, CodeModeAgentsPlugin,
+ForkNoticePlugin, HomeMemoryPlugin, WarmingPlugin, VcsHgPlugin, McpCodeModeDefaultsPlugin.
+Bundle 8.78 MiB (vs 8.82 V0 — thin wrappers). memstats instrumented.
+
+| milestone | bunPriv | heapTot | heapUsed | native~ | total priv |
+|---|---|---|---|---|---|
+| +30s  | 325.3 | 54.9 | 61.0 | 270.3 | 692.3 |
+| +60s  | 309.7 | 55.0 | 61.0 | 254.7 | 658.8 |
+| +5m   | 302.6 | 54.6 | 45.4 | 248.0 | 647.7 |
+| +15m  | 275.9 | 53.1 | 43.0 | 222.7 | 643.6 |
+
+peak bun 336.5 (vs 327.6 v0instr same-instrumentation control, 365.8 original V0).
+total peak ~740-760 range.
+
+VERDICT: NO durable private-bytes win. +15m bun 275.9 vs control 277.3 (noise).
+native residual IDENTICAL to control (222.7 vs 223.1). Marginal consistent small reductions:
+heapTotal -1.2, heapUsed -3.0, rss -6.7 — within single-run noise, direction positive but unproven.
+
+CROSS-VARIANT SYNTHESIS (V1+V2 evidence): physical import pruning of leaf plugins does NOT move
+the steady-state private floor. The floor = core agent-loop module graph + runtime reservations.
+The mechanism is confirmed twice with independent prune sets. V3 developer services expect the
+same outcome by the same mechanism (they are never activated in steady state anyway).
+Implication for program: pivot weight to (1) renderer/WebView2 front (150-175 MiB, noisy),
+(2) commit-reservation behavior, (3) V5 combo only if individual pieces prove out elsewhere.
+V4 control-plane evaluation still open: VideoGeneration/polling loops DO run at steady state
+(unlike leaf plugins) — mechanism differs, so V4 remains a live hypothesis.
+
+
+## Renderer decomposition — CDP sidecar (memsoak-V0-renderer-534a2560, probe rc=0)
+
+Per-renderer CDP Performance metrics sampled 5s for the full soak (146 samples, 12+ min span):
+
+- JS heap FLAT: ~10.5 used / 11-12 total MiB, DOM nodes constant 467, docs 2 (portal + assistant
+  iframe - assistant GUI in-process in this renderer, and LIGHT in JS terms).
+- renderer private bytes x2 processes: 175.7 (+30s) -> 161.8 idle — JS heap explains only ~12.
+  Renderer memory is chromium-native: V8 isolate, blink, compositing, font/raster caches.
+- *** DEFECT-CLASS FINDING: JSEventListeners grows monotonically and linearly at idle:
+  458 -> 658 over 12 min (~+1 per 3.6s, never plateaus). Memory cost small so far (heap flat)
+  but UNBOUNDED — multi-day corporate sessions accumulate indefinitely. Suspect: timer-driven
+  subscription re-registering per tick in portal or assistant GUI. Stage 6 must locate and fix. ***
+- Second renderer process: docs=2 in ONE renderer means the other renderer process hosts no page
+  documents visible here — candidate spare/prewarmed renderer or OOPIF. If spare: candidate waste
+  ~30-70 MiB, investigate WebView2 renderer management in Stage 6.
+- agenttools.exe constant 30.8 MiB all 15 min despite zero OCR activity after boot — idle-timeout
+  shutdown candidate (aligns with lazy-start design; verify broker contract first).
