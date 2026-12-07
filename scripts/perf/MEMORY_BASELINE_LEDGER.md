@@ -440,3 +440,23 @@ The 73-tool breakdown shows zero docs_* tools: builtin (execute/glob/grep/subage
 + 66 hub corporate. The docs MCP server tools don't appear in the agent's tool surface in this
 scenario — possibly session/workspace-conditional registration. Worth verifying in a
 document-active scenario before relying on per-family percentages.
+
+
+## Optimization log update — PR #135 detached spawn
+
+| # | change | metric | before | after | evidence | status |
+|---|---|---|---|---|---|---|
+| 7 | PR #135 detached spawn | conhost count in tree | x2 | x1 | memsoak-D1 vs control | PR open |
+| 8 | PR #135 detached spawn | other-role private MiB | 12.4 | 6.2 | memsoak-D1 +30s..+5m | PR open |
+| 9 | PR #135 detached spawn | total tree +5m | 624.7 | 619.9 | memsoak-D1 vs v0instr | PR open (−5..6 consistent) |
+
+Verification chain: standalone mechanism test (CREATE_NO_WINDOW -> 1 conhost child, DETACHED
+-> 0), pipe echo probe with bun under DETACHED (stdio works), 28/28 isolation tests,
+full-scenario probe rc=0 in the A/B soak. Second conhost belongs to bun-internal spawn of
+Hub.AgentTools.exe — follow-up candidate in the restricted spawner patch surface.
+
+## Open PRs pending owner review
+
+- PR #133 measurement infrastructure + evidence ledger (CI green)
+- PR #134 MCP schema cache, 96/96 tests (CI green)
+- PR #135 detached spawn, 28/28 isolation tests + A/B proof (CI pending at creation)
