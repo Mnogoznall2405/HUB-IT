@@ -78,14 +78,19 @@ const DEFAULT_TABLE_SETTINGS = {
 
 function readTableSettings() {
   try {
-    const parsed = JSON.parse(window.localStorage.getItem(TABLE_SETTINGS_KEY) || 'null');
+    const parsed = JSON.parse(window.localStorage.getItem(TABLE_SETTINGS_KEY) || 'null') || {};
+    const visibleColumns = Object.fromEntries(
+      DATA_COLUMN_KEYS.map((key) => [key, parsed.visibleColumns?.[key] !== false]),
+    );
+    if (!Object.values(visibleColumns).some(Boolean)) {
+      Object.assign(visibleColumns, DEFAULT_TABLE_SETTINGS.visibleColumns);
+    }
     return {
-      ...DEFAULT_TABLE_SETTINGS,
-      ...(parsed || {}),
-      visibleColumns: {
-        ...DEFAULT_TABLE_SETTINGS.visibleColumns,
-        ...(parsed?.visibleColumns || {}),
-      },
+      occupancy: ['all', 'occupied', 'free'].includes(parsed.occupancy) ? parsed.occupancy : 'all',
+      sortKey: DATA_COLUMN_KEYS.includes(parsed.sortKey) ? parsed.sortKey : null,
+      sortDirection: parsed.sortDirection === 'desc' ? 'desc' : 'asc',
+      density: parsed.density === 'compact' ? 'compact' : 'comfortable',
+      visibleColumns,
     };
   } catch {
     return DEFAULT_TABLE_SETTINGS;
@@ -152,10 +157,12 @@ function densityMetrics(density) {
 
 function calcRowHeight(port, columnWidths, density = 'comfortable') {
   const metrics = densityMetrics(density);
-  const ipLines = estimateVisualLines(splitBySpace(port.endpoint_ip_raw), resolveColumnWidth(columnWidths, 'ip'), MONO_CHAR_W);
-  const macLines = estimateVisualLines(splitBySpace(port.endpoint_mac_raw), resolveColumnWidth(columnWidths, 'mac'), MONO_CHAR_W);
-  const nameLines = estimateVisualLines(splitBySpace(port.endpoint_name_raw), resolveColumnWidth(columnWidths, 'name'), TEXT_CHAR_W);
-  const fioLines = estimateVisualLines(splitValues(port.fio), resolveColumnWidth(columnWidths, 'fio'), TEXT_CHAR_W);
+  const copyReserve = density === 'compact' ? 30 : 34;
+  const copyableWidth = (key) => Math.max(40, resolveColumnWidth(columnWidths, key) - copyReserve);
+  const ipLines = estimateVisualLines(splitBySpace(port.endpoint_ip_raw), copyableWidth('ip'), MONO_CHAR_W);
+  const macLines = estimateVisualLines(splitBySpace(port.endpoint_mac_raw), copyableWidth('mac'), MONO_CHAR_W);
+  const nameLines = estimateVisualLines(splitBySpace(port.endpoint_name_raw), copyableWidth('name'), TEXT_CHAR_W);
+  const fioLines = estimateVisualLines(splitValues(port.fio), copyableWidth('fio'), TEXT_CHAR_W);
   return Math.max(metrics.minRowH, Math.max(ipLines, macLines, nameLines, fioLines, 1) * metrics.lineH + metrics.rowPad);
 }
 
@@ -406,7 +413,7 @@ export default function EquipmentTab({
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
-    window.URL.revokeObjectURL(blobUrl);
+    window.setTimeout(() => window.URL.revokeObjectURL(blobUrl), 60_000);
   }, [processedPorts, selectedDevice]);
 
   const rowHeights = useMemo(
@@ -550,7 +557,7 @@ export default function EquipmentTab({
                 <ToggleButton value="compact">Компактная</ToggleButton>
               </ToggleButtonGroup>
               <Tooltip title="Видимость столбцов">
-                <IconButton size="small" onClick={(event) => setColumnsMenuAnchor(event.currentTarget)}>
+                <IconButton size="small" aria-label="Настроить видимость столбцов" onClick={(event) => setColumnsMenuAnchor(event.currentTarget)}>
                   <ViewColumnIcon fontSize="small" />
                 </IconButton>
               </Tooltip>

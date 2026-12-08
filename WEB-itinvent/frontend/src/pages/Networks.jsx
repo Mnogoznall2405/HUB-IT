@@ -335,6 +335,13 @@ function Networks() {
     setSelectedSocketId(null);
     setPointDetailsOpen(false);
     setPointEditMode(false);
+    setFocusMapPointId(null);
+    setCreatePointHint(null);
+    setPlacingMarker(false);
+    setAddPointPanelOpen(false);
+    setMobileMapPanelOpen(false);
+    setMobileMapEditMode(false);
+    setSelectedPointSocketInput('');
     clearPendingPointDraft();
   }, [branchIdNum, clearPendingPointDraft]);
 
@@ -2072,8 +2079,6 @@ function Networks() {
       return;
     }
     if (deviceDeleting) return;
-    const confirmed = window.confirm(`Удалить устройство "${deviceCode || deviceEditId}"? Это действие нельзя отменить.`);
-    if (!confirmed) return;
     try {
       setDeviceDeleting(true);
       await networksAPI.deleteDevice(deviceEditId);

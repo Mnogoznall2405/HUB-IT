@@ -59,7 +59,6 @@ export const isPortOccupied = (port) => Boolean(
   || String(port?.endpoint_name_raw || '').trim()
   || String(port?.endpoint_ip_raw || '').trim()
   || String(port?.endpoint_mac_raw || '').trim()
-  || String(port?.fio || '').trim()
 );
 
 export const filterPortsByOccupancy = (portList, occupancyFilter = 'all') => {
