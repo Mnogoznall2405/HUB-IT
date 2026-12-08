@@ -232,6 +232,7 @@ temp_test_*.py
 !tests/test_*.py
 !tests/**/*_test.py
 !scripts/ci/test_*.py
+!scripts/perf/test_*.py
 !WEB-itinvent/backend/tests/test_*.py
 !WEB-itinvent/backend/tests/**/test_*.py
 !WEB-itinvent/frontend/e2e/stack/tests/test_*.py
