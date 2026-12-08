@@ -1,3 +1,16 @@
+## Measurement coverage note: heavy-scenario coverage gap (documented, not time-sensitive)
+
+The consolidated baseline matrix is light-conversation only: the standardized soak scenario
+(fresh/normal/enter) produces no document-upload traffic (mock.jsonl shows tools:0/images:0
+auxiliary requests only; neither readiness nor memsoak probe attaches documents in the happy
+path). The copy-chain PRs (#137/#142/#143/#146/#150) optimize document/upload/OCR/response
+paths whose heavy-scenario memory profile is therefore not yet baselined. This is NOT urgent:
+frozen soak kits preserve every pre-merge state, so the heavy "до" column can be measured
+retroactively at validation time — exactly as A-preopt was. Required when post-merge validation
+becomes imminent: a probe variant that drives a real document upload through the UI (the fault
+scenarios slow-doc/slow-image control model timing but need verification of actual attach
+behaviour) plus one 18-minute soak per frozen kit.
+
 ## Copy-chain backlog item 5 shipped (PR #150)
 
 The last measured pipe-copy is eliminated. Root cause refinement vs the original deferral
