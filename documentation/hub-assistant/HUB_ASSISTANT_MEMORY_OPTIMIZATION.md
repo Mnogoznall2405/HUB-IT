@@ -1212,6 +1212,12 @@ post-idle tool call pays only the process spawn + initialize cost (~2.1 s measur
 zero backoff penalty. The remaining post-#140 checklist item shrinks to a single
 end-to-end confirmation run; the design risk is retired by source.
 
-
-
+HARNESS FACTS (hard-won, migration verification 2026-12-08):
+- \--artifact-root\ for memory_soak takes the kit root WITHOUT the /runtime suffix; the desktop
+  provider appends runtime/ itself. Passing .../kit/runtime makes validation fail in ~1 ms.
+- \--gui-public\ must point at the PARENT directory containing the opencode-gui/ subdirectory,
+  not at the artifact directory itself: OpenCodeGuiVirtualHost.ResolvePublicRoot requires
+  <root>/opencode-gui to exist, else the virtual host never attaches and the assistant iframe
+  fails navigation with chrome-error://chromewebdata/ (probe fails open-assistant 45 s timeout).
+- Probe evidence lands in <run>/browser.json (not stdout); browser.log stays empty by design.
 

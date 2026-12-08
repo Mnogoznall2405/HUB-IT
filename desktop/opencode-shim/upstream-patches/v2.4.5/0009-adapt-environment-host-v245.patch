@@ -1,0 +1,34 @@
+From 3be87523e7d80fa64ba5f9d6d3656b4bf7a9b405 Mon Sep 17 00:00:00 2001
+From: devin <devin@local>
+Date: Mon, 7 Dec 2026 22:41:52 +0500
+Subject: [PATCH] 0009-adapt-environment-host-v245.patch
+
+---
+ packages/server/src/pipe-shim.ts | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/packages/server/src/pipe-shim.ts b/packages/server/src/pipe-shim.ts
+index f95d4632..44411906 100644
+--- a/packages/server/src/pipe-shim.ts
++++ b/packages/server/src/pipe-shim.ts
+@@ -8,7 +8,7 @@ import * as NodeFileSystem from "@effect/platform-node/NodeFileSystem"
+ import * as NodePath from "@effect/platform-node/NodePath"
+ import { Global } from "@opencode/util/global"
+ import { Environment } from "@opencode/core/environment/index"
+-import { EnvironmentUnavailable } from "@opencode/core/environment/unavailable"
++import { EnvironmentHost } from "@opencode/core/environment/host"
+ import { CrossSpawnSpawner, makeCrossSpawnSpawner } from "@opencode/util/cross-spawn-spawner"
+ import { ServerFetch } from "./fetch"
+ import { hubDocumentRequest } from "./hub-documents"
+@@ -704,7 +704,7 @@ async function boot(payload: Uint8Array) {
+         // every unrelated consumer; only the Environment service receives the restricted
+         // wrapper above. Its driver is the stock local driver, so file access uses the
+         // upstream containment semantics; AppContainer ACLs remain the filesystem boundary.
+-        CrossSpawnSpawner.node.replace(EnvironmentUnavailable.layer),
++        CrossSpawnSpawner.node.replace(EnvironmentHost.unavailableSpawnerLayer),
+         Environment.node.replace(restrictedEnvironmentLayer),
+       ],
+     }).pipe(Effect.provideService(Scope.Scope, scope)),
+-- 
+2.56.0.windows.4
+

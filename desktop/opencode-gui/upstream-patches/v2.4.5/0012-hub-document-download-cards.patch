@@ -1,0 +1,188 @@
+From b80d637b2c7c9e549b3a168a322e7b1baa354c0f Mon Sep 17 00:00:00 2001
+From: devin <devin@local>
+Date: Mon, 7 Dec 2026 23:10:17 +0500
+Subject: [PATCH 11/16] 0012-hub-document-download-cards.patch
+
+---
+ .../session-ui/src/tools/tool-renderer.tsx    |   8 ++
+ .../src/tools/tool-result-files.css           |  12 ++
+ .../src/tools/tool-result-files.tsx           | 115 ++++++++++++++++++
+ 3 files changed, 135 insertions(+)
+ create mode 100644 packages/session-ui/src/tools/tool-result-files.css
+ create mode 100644 packages/session-ui/src/tools/tool-result-files.tsx
+
+diff --git a/packages/session-ui/src/tools/tool-renderer.tsx b/packages/session-ui/src/tools/tool-renderer.tsx
+index 6bd68527..7e0d2d8b 100644
+--- a/packages/session-ui/src/tools/tool-renderer.tsx
++++ b/packages/session-ui/src/tools/tool-renderer.tsx
+@@ -93,6 +93,7 @@ import {
+ } from "./run-machine"
+ import { LinkedText } from "../components/linked-text"
+ import { ToolResultImages, type ToolImage } from "./tool-result-images"
++import { ToolResultFiles, toolResultFiles } from "./tool-result-files"
+ 
+ export function ShellSubmessage(props: { text: string; animate?: boolean }) {
+   let widthRef: HTMLSpanElement | undefined
+@@ -807,6 +808,10 @@ export function CurrentContextToolGroup(props: {
+         </div>
+       </BasicTool>
+       <ToolResultImages images={tools().flatMap(currentToolImages)} onContentRendered={props.onSizeChange} />
++      <ToolResultFiles
++        files={tools().flatMap((tool) => toolResultFiles(tool.name, currentToolOutput(tool)))}
++        onContentRendered={props.onSizeChange}
++      />
+     </div>
+   )
+ }
+@@ -1691,6 +1696,9 @@ export function ToolDisplay(
+           </Match>
+         </Switch>
+         <ToolResultImages images={props.images ?? []} onContentRendered={props.onContentRendered} />
++        <Show when={props.images !== undefined}>
++          <ToolResultFiles files={toolResultFiles(props.tool, props.output)} onContentRendered={props.onContentRendered} />
++        </Show>
+       </div>
+     </Show>
+   )
+diff --git a/packages/session-ui/src/tools/tool-result-files.css b/packages/session-ui/src/tools/tool-result-files.css
+new file mode 100644
+index 00000000..7b690d1b
+--- /dev/null
++++ b/packages/session-ui/src/tools/tool-result-files.css
+@@ -0,0 +1,12 @@
++[data-component="tool-result-files"] {
++  display: flex;
++  flex-wrap: wrap;
++  gap: 8px;
++  margin-block: 8px;
++}
++
++[data-slot="tool-result-file-card"] {
++  display: block;
++  border-radius: 6px;
++  color: inherit;
++}
+diff --git a/packages/session-ui/src/tools/tool-result-files.tsx b/packages/session-ui/src/tools/tool-result-files.tsx
+new file mode 100644
+index 00000000..d6c5a1ef
+--- /dev/null
++++ b/packages/session-ui/src/tools/tool-result-files.tsx
+@@ -0,0 +1,115 @@
++import { Index, Show } from "solid-js"
++import { useI18n } from "@opencode/ui/context/i18n"
++import { AttachmentCard } from "../message/attachment-card"
++import { typeLabel } from "../components/message-file"
++import "./tool-result-files.css"
++
++export type ToolResultFile = {
++  type: "file"
++  uri: string
++  mime: string
++  name: string
++  sizeBytes?: number
++}
++
++const downloadName = /^[A-Za-z0-9][A-Za-z0-9_-]{0,94}\.(docx|xlsx|pptx|pdf|txt|csv|tsv|eml)$/
++const artifactTools = new Set([
++  "docs_create_docx",
++  "docs_edit_docx",
++  "docs_create_xlsx",
++  "docs_edit_xlsx",
++  "docs_create_pptx",
++  "docs_edit_pptx",
++  "docs_create_pdf",
++  "docs_edit_pdf",
++  "docs_create_eml",
++  "docs_fill_template",
++  "docs_convert_document",
++])
++const mimeTypes: Record<string, string> = {
++  ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
++  ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
++  ".pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
++  ".pdf": "application/pdf",
++  ".txt": "text/plain; charset=utf-8",
++  ".csv": "text/csv; charset=utf-8",
++  ".tsv": "text/tab-separated-values; charset=utf-8",
++  ".eml": "message/rfc822",
++}
++const mimeFor = (name: string) => mimeTypes[name.slice(name.lastIndexOf("."))]
++
++/** Document files a HUB document tool declares in its structured output. */
++export function toolResultFiles(tool: string, output: string | undefined): ToolResultFile[] {
++  if (!artifactTools.has(tool) || !output) return []
++
++  try {
++    const root: unknown = JSON.parse(output)
++    if (!root || typeof root !== "object") return []
++    const nested = "artifact" in root ? (root as { artifact?: unknown; committed?: unknown }) : undefined
++    if (nested && nested.committed !== true) return []
++    const artifact = nested?.artifact ?? root
++    if (!artifact || typeof artifact !== "object" || !("download" in artifact)) return []
++    if ((root as { valid?: unknown }).valid !== true) return []
++    if ((artifact as { valid?: unknown; reopenedOk?: unknown }).valid !== true) return []
++    if ((artifact as { valid?: unknown; reopenedOk?: unknown }).reopenedOk !== true) return []
++
++    const download = artifact.download
++    if (!download || typeof download !== "object") return []
++    const candidate = download as Partial<ToolResultFile>
++    if (
++      candidate.type !== "file" ||
++      typeof candidate.uri !== "string" ||
++      typeof candidate.mime !== "string" ||
++      typeof candidate.name !== "string" ||
++      (candidate.sizeBytes !== undefined &&
++        (!Number.isSafeInteger(candidate.sizeBytes) || candidate.sizeBytes <= 0 || candidate.sizeBytes > 8 * 1024 * 1024))
++    )
++      return []
++
++    const mime = mimeFor(candidate.name)
++    const uri = `https://hub-opencode.local/api/hub-documents/download?name=${candidate.name}`
++    if (!mime || !downloadName.test(candidate.name) || candidate.mime !== mime || candidate.uri !== uri) return []
++
++    return [
++      {
++        type: "file",
++        uri: candidate.uri,
++        mime: candidate.mime,
++        name: candidate.name,
++        ...(candidate.sizeBytes === undefined ? {} : { sizeBytes: candidate.sizeBytes }),
++      },
++    ]
++  } catch {
++    return []
++  }
++}
++
++function formatSize(bytes: number) {
++  if (bytes < 1024) return `${bytes} B`
++  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KiB`
++  return `${(bytes / (1024 * 1024)).toFixed(1)} MiB`
++}
++
++/** Cards for generated documents. Raw sandbox bytes are never turned into a browser download here. */
++export function ToolResultFiles(props: { files: readonly ToolResultFile[]; onContentRendered?: () => void }) {
++  const i18n = useI18n()
++
++  return (
++    <Show when={props.files.length > 0}>
++      <div data-component="tool-result-files" data-focus-scope>
++        <Index each={props.files}>
++          {(file) => (
++            <div data-slot="tool-result-file-card" aria-label={file().name}>
++              <AttachmentCard title={file().name} hover={file().name}>
++                <span data-slot="attachment-card-label">
++                  {typeLabel(file().name, file().mime, i18n.t("ui.common.file"))}
++                  <Show when={file().sizeBytes}>{(size) => ` · ${formatSize(size())}`}</Show>
++                </span>
++              </AttachmentCard>
++            </div>
++          )}
++        </Index>
++      </div>
++    </Show>
++  )
++}
+-- 
+2.56.0.windows.4
+

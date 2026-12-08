@@ -1,0 +1,94 @@
+0009-effect4-runtime-api-completion — corrections to the v2.4.5 adaptation hunks
+
+The v2.4.5 restructure of the environment/spawner subsystems and the effect@4 API
+renames leave the original port type-broken (and partly runtime-broken: Effect.catchAll
+does not exist in effect@4.1.0). This patch carries the completion delta, verified by a
+zero-error `bun check` over the fully patched tree:
+- ChildProcessSpawner type import; tolerant realpath rewritten against the concrete
+  localFiles contract with honest optional handling; Effect.catchAll -> Effect.catch
+- boot config: the stock junction drops `global`, so the restrictive config layer is
+  installed directly through the embedded overrides slot instead; `system: false` is
+  passed explicitly so the v2.4.5 system-level source (%ProgramData%\opencode on
+  Windows) is suppressed by construction rather than by incidental coupling to `global`
+- HubApproval reference adapted to the effect@4 single-type-parameter Reference idiom
+
+diff --git a/packages/core/src/plugin/websearch/mcp.ts b/packages/core/src/plugin/websearch/mcp.ts
+index 5fdc8d08..fea24cef 100644
+--- a/packages/core/src/plugin/websearch/mcp.ts
++++ b/packages/core/src/plugin/websearch/mcp.ts
+@@ -5,9 +5,9 @@ import { Context, Duration, Effect, Option, Schema } from "effect"
+ import { HttpClient, HttpClientRequest } from "effect/http"
+ import { collectBoundedResponseBody } from "../../tool/http-body.js"
+ 
+-export class HubApproval extends Context.Reference<HubApproval, string | undefined>("@hub/WebSearchApproval", {
++export const HubApproval = Context.Reference<string | undefined>("@hub/WebSearchApproval", {
+   defaultValue: () => undefined,
+-}) {}
++})
+ 
+ export const MAX_RESPONSE_BYTES = 256 * 1024
+ 
+diff --git a/packages/server/src/pipe-shim.ts b/packages/server/src/pipe-shim.ts
+index 44411906..bbd846f5 100644
+--- a/packages/server/src/pipe-shim.ts
++++ b/packages/server/src/pipe-shim.ts
+@@ -1,6 +1,6 @@
+ import { Effect, Exit, Layer, PlatformError, Scope, Stream } from "effect"
+ import { ChildProcess } from "effect/process"
+-import { make as makeChildProcessSpawner } from "effect/process/ChildProcessSpawner"
++import { make as makeChildProcessSpawner, type ChildProcessSpawner } from "effect/process/ChildProcessSpawner"
+ import { randomBytes } from "node:crypto"
+ import fs from "node:fs/promises"
+ import path from "node:path"
+@@ -10,6 +10,7 @@ import { Global } from "@opencode/util/global"
+ import { Environment } from "@opencode/core/environment/index"
+ import { EnvironmentHost } from "@opencode/core/environment/host"
+ import { CrossSpawnSpawner, makeCrossSpawnSpawner } from "@opencode/util/cross-spawn-spawner"
++import { Config } from "@opencode/core/config"
+ import { ServerFetch } from "./fetch"
+ import { hubDocumentRequest } from "./hub-documents"
+ 
+@@ -457,13 +458,18 @@ function verifySpawnCommand(
+ // degrades to lexical normalization instead of failing every file operation.
+ function makeTolerantLocalDriver(spawner: ChildProcessSpawner["Service"]) {
+   const base = Environment.makeLocalDriver(spawner)
+-  const upstreamRealpath = base.overrides.realpath
++  // localFiles is the concrete overrides object makeLocalDriver returns in this runtime —
++  // reading realpath off it directly keeps the wrapper honest against the optional-typed
++  // Driver contract instead of asserting the type away.
++  const upstreamRealpath = Environment.localFiles.realpath
+   return {
+     spawner: base.spawner,
+     overrides: {
+-      ...base.overrides,
+-      realpath: (value: string) =>
+-        upstreamRealpath(value).pipe(Effect.catchAll(() => Effect.succeed(path.win32.resolve(value)))),
++      ...Environment.localFiles,
++      realpath: (value: string) => {
++        const lexical = () => Effect.succeed(path.win32.resolve(value))
++        return upstreamRealpath === undefined ? lexical() : upstreamRealpath(value).pipe(Effect.catch(lexical))
++      },
+     },
+   }
+ }
+@@ -694,7 +700,7 @@ async function boot(payload: Uint8Array) {
+       database: { path: process.argv.includes("--persistent-sqlite", 2) ? path.join(data, "opencode.sqlite") : ":memory:" },
+       models: { fetch: false },
+       fetch: brokeredFetch,
+-      config: { project: false, global: false, claude: false, content: runtimeConfig },
++      config: { project: false, claude: false, content: runtimeConfig },
+       fs: { filewatcher: false, fff: false },
+     }, {
+       overrides: [
+@@ -706,6 +712,11 @@ async function boot(payload: Uint8Array) {
+         // upstream containment semantics; AppContainer ACLs remain the filesystem boundary.
+         CrossSpawnSpawner.node.replace(EnvironmentHost.unavailableSpawnerLayer),
+         Environment.node.replace(restrictedEnvironmentLayer),
++        // The stock boot junction forwards only project/claude/file/content into the config
++        // service — `global` cannot reach it that way. Replace the layer outright: embedded
++        // content is authoritative and neither the global overlay nor project fallback may
++        // layer machine- or user-level configuration over the broker-pinned policy.
++        Config.node.replace(Config.configured({ project: false, claude: false, content: runtimeConfig, global: false, system: false })),
+       ],
+     }).pipe(Effect.provideService(Scope.Scope, scope)),
+   )

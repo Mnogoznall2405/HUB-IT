@@ -1,0 +1,12 @@
+0001-add-protocol-v2-pipe-shim.patch
+0002-restricted-mcp-spawner.patch
+0003-hub-document-transfer.patch
+0004-stock-websearch-proxy.patch
+0005-bind-web-permission-to-egress.patch
+0004-hub-image-history-budget.patch
+0005-hub-vision-egress-budget.patch
+0006-await-hub-catalog-activation.patch
+0007-disable-models-dev-snapshot.patch
+0008-strip-models-dev-snapshot-payload.patch
+0009-adapt-environment-host-v245.patch
+0010-effect4-runtime-api-completion.patch

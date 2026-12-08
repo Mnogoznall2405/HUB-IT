@@ -1,0 +1,104 @@
+From 297359185c0117f2d4b0945f2e24621c3f73df1b Mon Sep 17 00:00:00 2001
+From: migration <migration@local>
+Date: Mon, 7 Dec 2026 22:23:39 +0500
+Subject: [PATCH 04/10] 0004-hub-image-history-budget.patch
+
+
+diff --git a/packages/core/src/session/model-request.ts b/packages/core/src/session/model-request.ts
+index 64ffcb8a..0cd80b16 100644
+--- a/packages/core/src/session/model-request.ts
++++ b/packages/core/src/session/model-request.ts
+@@ -48,10 +48,16 @@ import { SessionSystemPrompt } from "./system-prompt.js"
+ import { toLLMMessages } from "./runner/to-llm-message.js"
+ import type { SessionMessage } from "./message.js"
+ 
+-const IMAGE_BYTES_TRIGGER = 25 * 1024 * 1024 // 25 MiB
+-const IMAGE_BYTES_TARGET = 15 * 1024 * 1024 // 15 MiB
++// HUB's assistant gateway has a stricter multimodal budget than upstream. Run the stock
++// oldest-image compaction before that budget is reached so long image conversations remain usable.
++const IMAGE_BYTES_TRIGGER = 5 * 1024 * 1024 // 5 MiB of inline base64
++const IMAGE_BYTES_TARGET = 4 * 1024 * 1024 // 4 MiB of inline base64
++// The gateway accepts at most six current image parts. Compact older images in batches so a
++// long conversation remains valid without moving the provider prompt-cache boundary every turn.
++const IMAGE_COUNT_TRIGGER = 6
++const IMAGE_COUNT_TARGET = 4
+ const IMAGE_REMOVED =
+-  "[This image was removed to reduce the request size and is no longer visible. Do not make claims about its contents from memory. If needed, retrieve it again with an available tool or ask the user to attach it again.]"
++  "[This image was removed to reduce the request size and is no longer visible. Tell the user clearly that this older image is no longer available to you in the current model context. Do not make claims about its contents from memory. If needed, retrieve it again with an available tool or ask the user to attach it again.]"
+ // Used when the catalog has no output limit for the model.
+ const OUTPUT_TOKEN_FALLBACK = 32_000
+ // No reply needs more, however much the model allows.
+@@ -237,10 +243,15 @@ export const boundImages = (messages: LLMRequest["messages"]) => {
+   // prefix, and with it the provider's prompt cache, stays the same between cuts.
+   let cut = 0
+   let kept = 0
++  let count = 0
+   for (const size of sizes) {
+     kept += size
+-    if (kept <= IMAGE_BYTES_TRIGGER) continue
+-    while (kept > IMAGE_BYTES_TARGET) kept -= sizes[cut++]!
++    count += 1
++    if (kept <= IMAGE_BYTES_TRIGGER && count <= IMAGE_COUNT_TRIGGER) continue
++    while (kept > IMAGE_BYTES_TARGET || count > IMAGE_COUNT_TARGET) {
++      kept -= sizes[cut++]!
++      count -= 1
++    }
+   }
+   if (cut === 0) return messages
+ 
+diff --git a/packages/core/test/session-model-request.test.ts b/packages/core/test/session-model-request.test.ts
+index c98b4ba3..de539df1 100644
+--- a/packages/core/test/session-model-request.test.ts
++++ b/packages/core/test/session-model-request.test.ts
+@@ -180,7 +180,7 @@ describe("SessionModelRequest.boundImages", () => {
+   })
+ 
+   test("replaces oldest images until the retained payload reaches the target", () => {
+-    const image = "a".repeat(9 * 1024 * 1024)
++    const image = "a".repeat(3 * 1024 * 1024)
+     const text = Message.user("plain")
+     const third = Message.user({ type: "media", media: Media.base64(image, "image/png"), filename: "third.png" })
+     const messages = [
+@@ -201,21 +201,34 @@ describe("SessionModelRequest.boundImages", () => {
+ 
+   test("keeps the replaced prefix stable as new images arrive, so the prompt cache survives", () => {
+     const image = (name: string) =>
+-      Message.user({ type: "media", media: Media.base64("a".repeat(3 * 1024 * 1024), "image/png"), filename: name })
++      Message.user({ type: "media", media: Media.base64("aGVsbG8=", "image/png"), filename: name })
+     const removed = (messages: ReturnType<typeof boundImages>) =>
+       messages.filter((message) => message.content[0]?.type === "text").length
+     const history = Array.from({ length: 9 }, (_, i) => image(`${i}.png`))
+ 
+-    // 27 MiB passes the 25 MiB trigger: the oldest four go, leaving 15 MiB.
+-    expect(removed(boundImages(history))).toBe(4)
+-    // Each later image used to move the cut by one; now the cut holds until the kept payload passes the trigger again.
+-    expect(removed(boundImages([...history, image("9.png")]))).toBe(4)
+-    expect(removed(boundImages([...history, image("9.png"), image("10.png"), image("11.png")]))).toBe(4)
+-    expect(removed(boundImages([...history, ...Array.from({ length: 4 }, (_, i) => image(`${9 + i}.png`))]))).toBe(8)
++    // The image-count budget is stricter here: the first batch of three goes once a seventh image arrives.
++    expect(removed(boundImages(history.slice(0, 6)))).toBe(0)
++    expect(removed(boundImages(history.slice(0, 7)))).toBe(3)
++    expect(removed(boundImages(history.slice(0, 8)))).toBe(3)
++    expect(removed(boundImages(history))).toBe(3)
++  })
++
++  test("keeps only the bounded recent image batch in long small-image conversations", () => {
++    const image = (name: string) =>
++      Message.user({ type: "media", media: Media.base64("aGVsbG8=", "image/png"), filename: name })
++    const removed = (count: number) =>
++      boundImages(Array.from({ length: count }, (_, i) => image(`${i}.png`))).filter(
++        (message) => message.content[0]?.type === "text",
++      ).length
++
++    expect(removed(6)).toBe(0)
++    expect(removed(7)).toBe(3)
++    expect(removed(20)).toBe(15)
++    expect(removed(50)).toBe(45)
+   })
+ 
+   test("replaces images nested in tool results", () => {
+-    const image = "a".repeat(13 * 1024 * 1024)
++    const image = "a".repeat(3 * 1024 * 1024)
+     const result = boundImages([
+       Message.tool(
+         ToolResultPart.make({
