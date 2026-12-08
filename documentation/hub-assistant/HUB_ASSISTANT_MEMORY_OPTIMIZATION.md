@@ -799,4 +799,19 @@ Findings:
    schema exclusion before any merge decision (owner instruction: do not degrade DeepSeek
    tool selection quality).
 
+## Private Working Set and idle CPU dimensions (completing the Этап 3 measurement matrix)
+
+PWS collection was added mid-program (D3 experiment), so only the two newest runs carry it —
+they agree tightly: **PWS ~405-407 MiB against private bytes ~520-524 MiB at the 15-minute
+idle milestone**. Roughly 115 MiB of private memory is outside the working set at idle
+(paged-out or never-touched commit) — private bytes overstate the physical RAM pressure of
+the idle assistant by ~22%, though private remains the correct capacity-planning metric
+since any touch can re-fault it.
+
+Idle CPU (whole tree, user+kernel, averaged over the last minute of each 15-minute soak):
+all measured configs sit at **~0.5-1.7% of one core** — there is no idle busy-loop or
+runaway background timer in any variant; CPU is not a memory-program concern. Small
+differences between configs at this scale are within sampling noise and are not claimed
+as optimization effects.
+
 
