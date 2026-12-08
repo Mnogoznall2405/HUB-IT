@@ -41,6 +41,7 @@ public sealed class DesktopBridgeHost : IDisposable
     private readonly IOpenCodeBrokerHost? _openCodeHost;
     private readonly OpenCodeInstanceCoordinator? _openCodeInstances;
     private readonly SynchronizationContext? _uiContext;
+    private readonly BoundedUiPostGate _openCodePostGate;
     private bool _bridgeReady;
     private bool _disposed;
 
@@ -82,6 +83,10 @@ public sealed class DesktopBridgeHost : IDisposable
         _vncHandlerProbe = vncHandlerProbe ?? throw new ArgumentNullException(nameof(vncHandlerProbe));
         _workspaceChrome = workspaceChrome;
         _uiContext = SynchronizationContext.Current;
+        // Eight outstanding posts cap the queued-but-undrained base64 UTF-16 payload at roughly
+        // 350 KiB for maximum-size 16 KiB response chunks (plus small control frames), versus a
+        // previously unbounded queue that could hold nearly a whole response (~21 MiB per 8 MiB).
+        _openCodePostGate = new BoundedUiPostGate(_uiContext, maxOutstandingPosts: 8);
         _openCodeHost = openCodeBrokerHost;
         _openCodeInstances = openCodeBrokerHost is null
             ? null
@@ -109,6 +114,10 @@ public sealed class DesktopBridgeHost : IDisposable
 
         _disposed = true;
         _bridgeReady = false;
+        // Release gate-blocked producers before any teardown waits: a pump thread parked inside the
+        // backpressure window must wake up and drop its post rather than hold a stream open while
+        // the instance coordinator cancels and the broker disposal budget ticks.
+        _openCodePostGate.Dispose();
         _core.WebMessageReceived -= Core_WebMessageReceived;
         _core.WebResourceRequested -= Core_WebResourceRequested;
         _sharedFiles.Clear();
@@ -398,27 +407,28 @@ public sealed class DesktopBridgeHost : IDisposable
         PostOpenCodeMessage(DesktopBridgeProtocol.CreateOpenCodeErrorMessage(requestId, code, message));
     }
 
-    private void PostOpenCodeMessage(string json)
+    private void PostOpenCodeMessage(string json, Func<bool>? currencyProbe = null)
     {
         if (_disposed)
         {
             return;
         }
 
-        if (_uiContext is null)
-        {
-            PostOpenCodeMessageOnUiThread(json);
-            return;
-        }
-
         // OpenCode response pumps run on broker/pipe threads. WebView2 COM members are UI-thread
         // affine, so both the trusted-source check and the post itself must be marshalled back.
-        _uiContext.Post(_ => PostOpenCodeMessageOnUiThread(json), null);
+        // The gate bounds how far ahead of the UI thread those pumps may queue: once the window is
+        // full the producing pump simply waits, which is exactly the backpressure the unbounded
+        // fire-and-forget post used to miss. The draining UI thread itself always bypasses the
+        // gate, so it can never deadlock against its own queue.
+        _openCodePostGate.Post(() => PostOpenCodeMessageOnUiThread(json, currencyProbe));
     }
 
-    private void PostOpenCodeMessageOnUiThread(string json)
+    private void PostOpenCodeMessageOnUiThread(string json, Func<bool>? currencyProbe = null)
     {
-        if (_disposed || !IsTrustedDocument(_core.Source))
+        // Currency is re-evaluated here — at callback execution time on the UI thread —
+        // because the producing pump may have been parked inside the gate while the
+        // request was cancelled or the instance invalidated.
+        if (_disposed || !IsTrustedDocument(_core.Source) || currencyProbe?.Invoke() == false)
         {
             return;
         }
@@ -939,7 +949,7 @@ internal sealed class OpenCodeInstanceCoordinator : IDisposable
     private static readonly TimeSpan ApiStartTimeout = TimeSpan.FromSeconds(15);
     private readonly IOpenCodeBrokerHost _host;
     private readonly OpenCodeApiPolicyOptions _validation;
-    private readonly Action<string> _postMessage;
+    private readonly Action<string, Func<bool>?> _postMessage;
     private readonly Uri? _trustedBaseUri;
     private readonly object _sync = new();
     private readonly CancellationTokenSource _disposeCancellation = new();
@@ -955,7 +965,7 @@ internal sealed class OpenCodeInstanceCoordinator : IDisposable
     public OpenCodeInstanceCoordinator(
         IOpenCodeBrokerHost host,
         OpenCodeApiPolicyOptions validation,
-        Action<string> postMessage,
+        Action<string, Func<bool>?> postMessage,
         Uri? trustedBaseUri = null)
     {
         _host = host ?? throw new ArgumentNullException(nameof(host));
@@ -1833,7 +1843,11 @@ internal sealed class OpenCodeInstanceCoordinator : IDisposable
     {
         if (IsRequestCurrent(key))
         {
-            PostMessageIfAlive(json);
+            // The pre-post currency check above cannot cover the gate window: a producer
+            // blocked inside the backpressure gate is not woken by request cancellation,
+            // so the probe travels with the post and is re-evaluated on the UI thread at
+            // the moment the callback actually executes.
+            PostMessageIfAlive(json, () => IsRequestCurrent(key));
         }
     }
 
@@ -1847,7 +1861,7 @@ internal sealed class OpenCodeInstanceCoordinator : IDisposable
         PostMessageIfAlive(DesktopBridgeProtocol.CreateOpenCodeErrorMessage(requestId, code, message));
     }
 
-    private void PostMessageIfAlive(string json)
+    private void PostMessageIfAlive(string json, Func<bool>? currencyProbe = null)
     {
         if (IsDisposed())
         {
@@ -1856,7 +1870,7 @@ internal sealed class OpenCodeInstanceCoordinator : IDisposable
 
         try
         {
-            _postMessage(json);
+            _postMessage(json, currencyProbe);
         }
         catch (Exception exception)
         {
