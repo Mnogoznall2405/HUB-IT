@@ -3,7 +3,7 @@ new file mode 100644
 index 0000000000..082a889424
 --- /dev/null
 +++ b/packages/server/src/hub-documents.ts
-@@ -0,0 +1,153 @@
+@@ -0,0 +1,177 @@
 +import fs from "node:fs/promises"
 +import path from "node:path"
 +
@@ -46,13 +46,15 @@ index 0000000000..082a889424
 +void (async () => {
 +  try {
 +    const folder = path.join(process.cwd(), "input")
-+    const now = Date.now()
 +    for (const name of await fs.readdir(folder).catch(() => [] as string[])) {
 +      if (!name.startsWith(".spool-")) continue
 +      const file = path.join(folder, name)
 +      const stat = await fs.lstat(file).catch(() => undefined)
 +      if (!stat?.isFile()) continue
-+      if (now - stat.mtimeMs >= expiryMs) await fs.unlink(file).catch(() => {})
++      // No age check: at process start no upload can be in flight in this process, and the
++      // periodic expiry sweep only scans the in-memory map — an orphan skipped here for
++      // being younger than the expiry window would never be swept at all.
++      await fs.unlink(file).catch(() => {})
 +    }
 +  } catch {
 +    // startup hygiene is best-effort; the upload path revalidates everything it uses
@@ -99,7 +101,15 @@ index 0000000000..082a889424
 +        return failure(413)
 +      }
 +      upload.touched = now
-+      await upload.handle.write(input.body, 0, input.body.length)
++      // FileHandle.write() may complete short of the requested length; a partial write
++      // would silently truncate the spool while the byte accounting already counted the
++      // whole chunk. Loop until the chunk is fully on disk; zero progress is an I/O error.
++      let written = 0
++      while (written < input.body.length) {
++        const { bytesWritten } = await upload.handle.write(input.body, written, input.body.length - written)
++        if (bytesWritten === 0) throw new Error("spool write stalled")
++        written += bytesWritten
++      }
 +      if (last === "0") return new Response(null, { status: 204 })
 +      // Validation needs only the signature head: read back the first bytes, never the file.
 +      const size = upload.size
@@ -136,7 +146,21 @@ index 0000000000..082a889424
 +        await fs.unlink(upload.file).catch(() => {})
 +        throw error
 +      }
-+      await fs.unlink(upload.file).catch(() => {})
++      // If the spool name cannot be dropped, the leftover hardlink keeps nlink at 2, which
++      // the download path rejects — the file would be present but permanently undownloadable.
++      // Retry briefly (transient Windows locking), then fail the upload and clean both names:
++      // visible failure beats a silent undownloadable success.
++      let unlinked = false
++      for (let attempt = 0; attempt < 3 && !unlinked; attempt++) {
++        unlinked = await fs.unlink(upload.file).then(() => true, () => false)
++        if (!unlinked && attempt < 2) await new Promise((resolve) => setTimeout(resolve, 100))
++      }
++      if (!unlinked) {
++        remainingUploadBytes += size
++        await fs.unlink(target).catch(() => {})
++        await fs.unlink(upload.file).catch(() => {})
++        throw new Error("spool finalize failed")
++      }
 +      return Response.json({ path: `input/${filename}` })
 +    }
 +
