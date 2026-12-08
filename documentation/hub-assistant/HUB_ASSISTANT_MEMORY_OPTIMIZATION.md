@@ -770,3 +770,33 @@ nor hurts the memory posture, so the owner decision can rest purely on resilienc
 merits — and it carries no memory-regression risk while unblocking the MCP idle-shutdown
 path (PR #149 enablement).
 
+## Token payload measurement (Этап 5 evidence, mock-LLM captured request bodies)
+
+Source: memsoak-T1-tokens / T2-pertool runs (2026-12-07), mock LLM logging exact request
+sizes on the wire — convergent across both runs.
+
+| request kind | bodyBytes | toolsBytes | messagesBytes | tools | messages |
+|---|---|---|---|---|---|
+| main agent loop call | 84,250 | **71,827 (85.2%)** | 12,240 | 73 | 2 |
+| auxiliary tools=0 call (title/compaction-class) | 2,220 | 0 | 2,048 | 0 | 2 |
+
+Findings:
+1. **Tool schemas dominate every agent-loop request: 71.8 KB of 84.3 KB (85%)** with only
+   2 messages in context. At ~3.5-4 bytes/token for JSON, that is roughly **18-20k tokens
+   of tool schema per request** before any conversation content — 73 tools averaging ~984
+   bytes of schema each.
+2. The constant cost scales badly in the *cost* dimension but is fixed in the *context*
+   dimension: messagesBytes grows with the conversation while toolsBytes stays pinned at
+   71.8 KB on every single call, cached or not (DeepSeek prompt caching reduces the *price*
+   of the repeated prefix; the tokens still occupy the context window on every request).
+3. **Upstream already issues some calls with tools=0** (2.2 KB total — a 38x size
+   difference): the tools=0 request shape exists in the runtime, so excluding tool schemas
+   from compaction-class requests — where tool selection is impossible by construction —
+   is aligned with an existing upstream pattern rather than a foreign architecture.
+4. Schema-cache status: backend schema cache already landed (merged PR #134); the remaining
+   Этап 5 question is purely the compaction-exclusion measurement and the DeepSeek
+   tool-choice quality guardrail — measurement must compare identical tasks with/without
+   schema exclusion before any merge decision (owner instruction: do not degrade DeepSeek
+   tool selection quality).
+
+
