@@ -684,11 +684,15 @@ Design — self-terminating AgentTools (hub-owned .NET, no upstream change):
 - Measured standing saving: ~30 MiB private whenever the assistant is open but documents/MCP go
   unused for the window — the single biggest standby lever after the shim itself.
 
-Implementation checklist when unblocked (post-#140 merge):
-1. AgentTools: idle watchdog + activity accounting including brokered OCR pipe connections.
-2. Tests: watchdog unit tests (clock-injected), plus integration proof that the v2.4.5 shim
-   revives a killed server with retained tools and the replayed call succeeds — the upstream
-   contract is verified in source but needs one end-to-end confirmation on our harness.
+Implementation status (2026-12-08): steps 1+2a **DONE in PR #149 (perf/agenttools-idle-watchdog)** —
+opt-in watchdog (HUB_AGENTTOOLS_IDLE_SHUTDOWN_MINUTES, disabled by default pre-v2.4.5),
+stdin-bytes + in-flight-call accounting (in-flight is the load-bearing signal; brokered OCR
+runs inside in-flight calls so it needs no separate accounting), graceful host-stop shutdown,
+14 new clock-injected tests, 209/209 green. Remaining when unblocked (post-#140 merge):
+1. Integration proof that the v2.4.5 shim revives a killed server with retained tools and the
+   replayed call succeeds — the upstream contract is verified in source but needs one
+   end-to-end confirmation on our harness.
+2. Enablement flip (shim-side env wiring for the spawned server) — deliberate separate step.
 3. A/B measurement: assistant open + idle 15 min, AgentTools absent vs present, harness soak.
 4. Watch for the edge: sessions where the model is mid-conversation with document context —
    revive latency lands inside a tool call the user is waiting on; 2.14 s initialize is the
