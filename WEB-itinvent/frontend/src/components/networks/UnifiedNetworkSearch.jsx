@@ -146,6 +146,9 @@ export default function UnifiedNetworkSearch({
       noOptionsText={normalize(inputValue).length < MIN_QUERY_LENGTH ? 'Введите минимум 2 символа' : 'Ничего не найдено'}
       clearOnBlur
       blurOnSelect
+      // No popup chevron: this is a search field, not a select — the
+      // arrow made users expect a fixed dropdown list.
+      popupIcon={null}
       sx={{ minWidth: 220, maxWidth: 380, flex: '0 1 300px', ...sx }}
       renderInput={(params) => (
         <TextField

@@ -3151,10 +3151,10 @@ function Networks() {
                   <Tab value="history" label="История" />
                 </Tabs>
                 <Stack direction="row" spacing={1} alignItems="center" sx={{ flexShrink: 0 }}>
-                  <Typography variant="body2" color="text.secondary" sx={{ whiteSpace: 'nowrap', fontWeight: 500, display: { md: 'none', lg: 'block' } }}>
+                  <Typography variant="body2" color="text.secondary" sx={{ whiteSpace: 'nowrap', fontWeight: 500, display: { md: 'none', xl: 'block' } }}>
                     {overview?.metrics?.devices_count || 0} устройств · {overview?.metrics?.ports_count || 0} портов · {overview?.metrics?.sockets_count || 0} розеток · занято {overview?.metrics?.occupied_ports || 0} · карт {overview?.metrics?.maps_count || 0}
                   </Typography>
-                  <Typography variant="body2" color="text.secondary" sx={{ whiteSpace: 'nowrap', fontWeight: 500, display: { md: 'block', lg: 'none' } }}>
+                  <Typography variant="body2" color="text.secondary" sx={{ whiteSpace: 'nowrap', fontWeight: 500, display: { md: 'block', xl: 'none' } }}>
                     {overview?.metrics?.ports_count || 0} портов · занято {overview?.metrics?.occupied_ports || 0}
                   </Typography>
                   {canEdit && (
@@ -3187,11 +3187,10 @@ function Networks() {
                   '& .MuiTab-root': { minHeight: 40, py: 0.5 },
                 }}
                 variant="scrollable"
-                allowScrollButtonsMobile
               >
-                <Tab value="maps" label="Карта" />
                 <Tab value="equipment" label="Оборудование" />
                 <Tab value="sockets" label="Розетки" />
+                <Tab value="maps" label="Карта" />
                 <Tab value="history" label="История" />
               </Tabs>
             )}

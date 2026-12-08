@@ -219,7 +219,7 @@ export default function SocketsTab({
           <TextField
             fullWidth
             size="small"
-            placeholder={isMobile ? 'Поиск розеток...' : 'Поиск: розетка / ASW / PORT / IP / MAC / ФИО'}
+            placeholder={isMobile ? 'Фильтр таблицы…' : 'Фильтр таблицы: розетка / порт / IP / ФИО'}
             value={socketSearch}
             onChange={(event) => setSocketSearch(event.target.value)}
           />

@@ -346,8 +346,10 @@ export default function EquipmentTab({
     [tableSettings.visibleColumns],
   );
   const dataColumnsWidth = activeDataColumnKeys.reduce((sum, key) => sum + COL[key].w, 0);
-  const tableMinWidth = dataColumnsWidth + (canEdit ? COL.actions.w : 0);
-  const visibleColumnCount = activeDataColumnKeys.length + (canEdit ? 1 : 0);
+  // The actions column renders for read-only users too: «show on map» is
+  // a read operation; only the edit button stays behind canEdit.
+  const tableMinWidth = dataColumnsWidth + COL.actions.w;
+  const visibleColumnCount = activeDataColumnKeys.length + 1;
   const density = densityMetrics(tableSettings.density);
   const processedPorts = useMemo(
     () => sortPortsByColumn(
@@ -570,7 +572,7 @@ export default function EquipmentTab({
               )}
               <TextField
                 size="small"
-                placeholder={isMobile ? 'Поиск портов...' : 'Поиск: ASW / PORT / розетка / IP / MAC / Имя / ФИО'}
+                placeholder={isMobile ? 'Фильтр таблицы…' : 'Фильтр таблицы: порт / розетка / IP / MAC / ФИО'}
                 value={portSearch}
                 onChange={(event) => setPortSearch(event.target.value)}
                 sx={{ bgcolor: ui.actionBg, flex: '1 1 320px', minWidth: { xs: '100%', sm: 260 } }}
@@ -730,12 +732,15 @@ export default function EquipmentTab({
                             <Box sx={{ minWidth: 0 }}>
                               <Stack direction="row" spacing={1} alignItems="center" sx={{ mb: 0.3 }}>
                                 <Typography variant="body2" sx={{ fontWeight: 700, color: 'primary.main', fontFamily: 'monospace', fontSize: '0.9rem' }}>
-                                  {port.patch_panel_port || '—'}
+                                  {port.patch_panel_port
+                                    || `${port.device_code || selectedDevice?.device_code || '—'}${port.port_name ? ` · ${port.port_name}` : ''}`}
                                 </Typography>
-                                <Typography variant="caption" color="text.secondary" sx={{ fontFamily: 'monospace' }}>
-                                  {port.device_code || selectedDevice?.device_code || ''}
-                                  {port.port_name ? ` · ${port.port_name}` : ''}
-                                </Typography>
+                                {port.patch_panel_port ? (
+                                  <Typography variant="caption" color="text.secondary" sx={{ fontFamily: 'monospace' }}>
+                                    {port.device_code || selectedDevice?.device_code || ''}
+                                    {port.port_name ? ` · ${port.port_name}` : ''}
+                                  </Typography>
+                                ) : null}
                               </Stack>
                               {port.location_code && (
                                 <Typography variant="caption" color="text.secondary" sx={{ display: 'block' }}>
@@ -820,7 +825,7 @@ export default function EquipmentTab({
                           </TableSortLabel>
                         </TableCell>
                       ))}
-                      {canEdit && <TableCell sx={{ ...baseHeadCellSx, width: COL.actions.w }} />}
+                      <TableCell sx={{ ...baseHeadCellSx, width: COL.actions.w }} />
                     </TableRow>
                   </TableHead>
                   <TableBody>
@@ -858,7 +863,7 @@ export default function EquipmentTab({
                               />
                             </TableCell>
                           ))}
-                          {canEdit && (
+                          {(
                             <TableCell align="center" sx={{ ...baseBodyCellSx, width: COL.actions.w, whiteSpace: 'nowrap' }}>
                               <Tooltip title="Показать на карте">
                                 <IconButton
@@ -872,18 +877,20 @@ export default function EquipmentTab({
                                   <LocationOnIcon sx={{ fontSize: 18 }} />
                                 </IconButton>
                               </Tooltip>
-                              <Tooltip title="Изменить порт">
-                                <IconButton
-                                  size="small"
-                                  color="primary"
-                                  onClick={(event) => {
-                                    event.stopPropagation();
-                                    startEditPort(port, event);
-                                  }}
-                                >
-                                  <EditIcon sx={{ fontSize: 18 }} />
-                                </IconButton>
-                              </Tooltip>
+                              {canEdit && (
+                                <Tooltip title="Изменить порт">
+                                  <IconButton
+                                    size="small"
+                                    color="primary"
+                                    onClick={(event) => {
+                                      event.stopPropagation();
+                                      startEditPort(port, event);
+                                    }}
+                                  >
+                                    <EditIcon sx={{ fontSize: 18 }} />
+                                  </IconButton>
+                                </Tooltip>
+                              )}
                             </TableCell>
                           )}
                         </TableRow>
