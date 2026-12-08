@@ -161,7 +161,15 @@
 
 - `npm run test:run -- src/pages/networks/networkResolution.test.js src/lib/networksBranchContext.test.js src/components/networks/csvExport.test.jsx src/components/networks/networksA11y.test.jsx` — 4 файла, 20 тестов, passed;
 - `npx vite build --outDir ..\.codex_tmp\vite-build-network-map-safety-final --emptyOutDir` — успешно, `dist/` не затронут; chunk Networks ≈137.7 kB;
-- Playwright runtime-сценарий `verify_network_map_safety.mjs` на 1920×1080 — passed: drag в режиме просмотра не отправляет PATCH, drag в режиме редактирования отправляет ровно один PATCH, drag кластера не отправляет PATCH, второй результат поиска остаётся выбранным, клик вне изображения не создаёт mutation/pending point, page errors отсутствуют кроме двух ожидаемых 401 до входа.
+- Playwright runtime-сценарий `verify_network_map_safety.mjs` на 1920×1080 — passed: drag в режиме просмотра не отправляет PATCH, drag в режиме редактирования отправляет ровно один PATCH, drag кластера не отправляет PATCH, второй результат поиска остаётся выбранным и после загрузки карты центрируется около центра viewport, клик вне изображения не создаёт mutation/pending point, pending point виден только как non-interactive overlay и не появляется в таблице поиска, blank click откатывает dirty draft, page errors отсутствуют кроме двух ожидаемых 401 до входа.
+
+Независимый diff-review итерации 1.1 нашёл три блокера, которые исправлены follow-up правкой:
+
+- one-shot focus мог consum’иться до загрузки текущего изображения и до пересчёта реального aspect ratio. Теперь размеры хранятся вместе с URL загруженной карты, `baseSize` помечается соответствующим URL, а focus считается выполненным только после готовности именно текущего изображения;
+- временная pending-точка больше не добавляется в реальные `pointsForMap`, поиск, таблицу, auto-select или clustering. Она рендерится отдельным non-interactive overlay `data-map-pending-point`;
+- прямые обходы selection (`auto-select`, blank click, переходы из портов/розеток) переведены на общий `selectPoint` с откатом dirty draft. Auto-select поиска не переключает объект, пока открыт режим редактирования точки; явный клик по другой строке/точке по-прежнему откатывает несохранённый draft через общий lifecycle.
+
+Дополнительно исправлено: long-drag маркера в режиме просмотра больше не завершается click-select; mobile drag wiring использует тот же `canEdit && mapEditMode`, что и desktop; snapshot редактирования очищается при смене филиала; focus одиночного результата поиска зависит от стабильного id, а не от identity всего массива.
 
 Оставшиеся ограничения: мобильные hit-targets маркеров, индивидуальное разнесение точек кластера, полноценный draft-объект вместо редактирования копии в `mapPoints`, visual fullscreen и server-side RBAC boundary E2E остаются в следующих итерациях.
 

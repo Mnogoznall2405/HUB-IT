@@ -335,6 +335,7 @@ function Networks() {
     setSelectedSocketId(null);
     setPointDetailsOpen(false);
     setPointEditMode(false);
+    pointEditSnapshotRef.current = null;
     setFocusMapPointId(null);
     setCreatePointHint(null);
     setPlacingMarker(false);
@@ -530,6 +531,15 @@ function Networks() {
     setPointEditMode(false);
   }, []);
 
+  const selectPoint = useCallback((point) => {
+    cancelPointEdit();
+    setSelectedPointId(point?.id || null);
+    setCreatePointHint(null);
+    if (point?.device_id) {
+      setSelectedDeviceId(point.device_id);
+    }
+  }, [cancelPointEdit]);
+
   const closePointDetails = useCallback(() => {
     setPointDetailsOpen(false);
     cancelPointEdit();
@@ -607,22 +617,10 @@ function Networks() {
     [displayedPorts, isBranchWidePortSearch]
   );
 
-  const pointsForMap = useMemo(() => {
-    const resolvedPoints = selectPointsForMap(mapPoints, selectedMapId);
-    if (!placingMarker || !pendingPoint || !selectedMapId) return resolvedPoints;
-    return [
-      ...resolvedPoints,
-      {
-        id: -1,
-        map_id: selectedMapId,
-        x_ratio: pendingPoint.xRatio,
-        y_ratio: pendingPoint.yRatio,
-        label: 'Новая точка',
-        color: '#ed6c02',
-        isPending: true,
-      },
-    ];
-  }, [mapPoints, pendingPoint, placingMarker, selectedMapId]);
+  const pointsForMap = useMemo(
+    () => selectPointsForMap(mapPoints, selectedMapId),
+    [mapPoints, selectedMapId]
+  );
 
   const availableSites = useMemo(
     () => collectAvailableSites(branches, branchIdNum, devices),
@@ -633,6 +631,10 @@ function Networks() {
     () => filterPointsForMap(pointsForMap, mapPointSearch),
     [mapPointSearch, pointsForMap]
   );
+  const filteredMapPointCount = filteredPointsForMap.length;
+  const singleFilteredMapPointId = filteredMapPointCount === 1
+    ? Number(filteredPointsForMap[0]?.id || 0) || null
+    : null;
 
   // All ports with patch_panel_port filled (for backward compatibility)
   const allPortsWithSocket = useMemo(
@@ -1281,25 +1283,26 @@ function Networks() {
 
   useEffect(() => {
     if (!String(mapPointSearch || '').trim()) return;
+    if (pointEditMode) return;
     if (filteredPointsForMap.length === 0) return;
     if (filteredPointsForMap.some((point) => Number(point.id) === Number(selectedPointId))) return;
-    const nextId = Number(filteredPointsForMap[0]?.id || 0) || null;
-    if (nextId) {
-      setSelectedPointId(nextId);
+    const nextPoint = filteredPointsForMap[0] || null;
+    if (nextPoint) {
+      selectPoint(nextPoint);
     }
-  }, [filteredPointsForMap, mapPointSearch, selectedPointId]);
+  }, [filteredPointsForMap, mapPointSearch, pointEditMode, selectPoint, selectedPointId]);
 
   useEffect(() => {
     if (!mapPointSearch) {
       setFocusMapPointId(null);
       return;
     }
-    if (filteredPointsForMap.length === 1) {
-      focusPointOnMap(filteredPointsForMap[0].id);
-    } else if (filteredPointsForMap.length > 1) {
+    if (singleFilteredMapPointId) {
+      focusPointOnMap(singleFilteredMapPointId);
+    } else if (filteredMapPointCount > 1) {
       setFocusMapPointId(null);
     }
-  }, [filteredPointsForMap, focusPointOnMap, mapPointSearch]);
+  }, [filteredMapPointCount, focusPointOnMap, mapPointSearch, singleFilteredMapPointId]);
 
   const openMapDialogCreate = () => {
     setMapEditId(null);
@@ -1406,7 +1409,7 @@ function Networks() {
 
   const onMapClickAddPoint = ({ xRatio, yRatio }) => {
     if (!placingMarker || !selectedMapId || !branchIdNum) {
-      setSelectedPointId(null);
+      selectPoint(null);
       setFocusMapPointId(null);
       return;
     }
@@ -1495,15 +1498,6 @@ function Networks() {
       notifyError(requestError?.response?.data?.detail || 'Ошибка привязки розетки.');
     } finally {
       setPointBusy(false);
-    }
-  };
-
-  const selectPoint = (point) => {
-    setSelectedPointId(point.id);
-    cancelPointEdit();
-    setCreatePointHint(null);
-    if (point.device_id) {
-      setSelectedDeviceId(point.device_id);
     }
   };
 
@@ -1607,7 +1601,10 @@ function Networks() {
     setTab('maps');
     if (socketItem?.map_id) setSelectedMapId(Number(socketItem.map_id));
     if (socketItem?.device_id) setSelectedDeviceId(Number(socketItem.device_id));
-    setSelectedPointId(Number(socketItem.map_point_id));
+    selectPoint(
+      mapPoints.find((point) => Number(point.id) === Number(socketItem.map_point_id))
+      || { id: socketItem.map_point_id, device_id: socketItem.device_id }
+    );
     focusPointOnMap(socketItem.map_point_id);
     setPointDetailsOpen(false);
   };
@@ -2255,7 +2252,7 @@ function Networks() {
     setTab('maps');
     if (linkedPoint.map_id) setSelectedMapId(Number(linkedPoint.map_id));
     if (linkedPoint.device_id) setSelectedDeviceId(Number(linkedPoint.device_id));
-    setSelectedPointId(Number(linkedPoint.id));
+    selectPoint(linkedPoint);
     focusPointOnMap(linkedPoint.id);
     setPointDetailsOpen(false);
   };
@@ -3024,8 +3021,9 @@ function Networks() {
                               points={pointsForMap}
                               selectedPointId={selectedPointId}
                               focusPointId={focusMapPointId}
+                              pendingPoint={placingMarker ? pendingPoint : null}
                               onPointSelect={onMapPointSelect}
-                              onPointDrop={mapEditMode ? onMapPointDrop : undefined}
+                              onPointDrop={canEdit && mapEditMode ? onMapPointDrop : undefined}
                               onCanvasClick={mapEditMode || placingMarker ? onMapClickAddPoint : undefined}
                               disabled={!selectedMapId}
                               mobile={true}
@@ -3052,6 +3050,7 @@ function Networks() {
                               points={pointsForMap}
                               selectedPointId={selectedPointId}
                               focusPointId={focusMapPointId}
+                              pendingPoint={placingMarker ? pendingPoint : null}
                               onPointSelect={onMapPointSelect}
                               onPointDrop={canEdit && mapEditMode ? onMapPointDrop : undefined}
                               onCanvasClick={onMapClickAddPoint}

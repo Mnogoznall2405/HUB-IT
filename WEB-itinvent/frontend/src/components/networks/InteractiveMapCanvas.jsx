@@ -15,6 +15,7 @@ function InteractiveMapCanvas({
   points,
   selectedPointId,
   focusPointId,
+  pendingPoint = null,
   onPointSelect,
   onPointDrop,
   onCanvasClick,
@@ -25,7 +26,7 @@ function InteractiveMapCanvas({
   const theme = useTheme();
   const ui = useMemo(() => buildOfficeUiTokens(theme), [theme]);
   const containerRef = useRef(null);
-  const [naturalSize, setNaturalSize] = useState({ width: 0, height: 0 });
+  const [naturalSize, setNaturalSize] = useState({ url: '', width: 0, height: 0 });
   const [baseSize, setBaseSize] = useState({ width: 0, height: 0 });
   const [scale, setScale] = useState(1);
   const [offset, setOffset] = useState({ x: 0, y: 0 });
@@ -45,12 +46,18 @@ function InteractiveMapCanvas({
     worldY: 0,
   });
 
+  const imageReady = Boolean(
+    imageUrl &&
+    naturalSize.url === imageUrl &&
+    naturalSize.width &&
+    naturalSize.height
+  );
   const ratio = useMemo(() => {
-    if (!naturalSize.width || !naturalSize.height) {
+    if (!imageReady) {
       return 1;
     }
     return naturalSize.height / naturalSize.width;
-  }, [naturalSize.height, naturalSize.width]);
+  }, [imageReady, naturalSize.height, naturalSize.width]);
 
   // Группировка точек, находящихся близко друг к другу
   const CLUSTER_THRESHOLD = 0.015; // порог срабатывания (примерно 1.5% размера карты)
@@ -114,8 +121,9 @@ function InteractiveMapCanvas({
     setBaseSize({
       width,
       height: Math.max(240, Math.round(width * ratio)),
+      url: imageReady ? imageUrl : '',
     });
-  }, [ratio]);
+  }, [imageReady, imageUrl, ratio]);
 
   useEffect(() => {
     recalcBaseSize();
@@ -132,6 +140,7 @@ function InteractiveMapCanvas({
   useEffect(() => {
     setScale(1);
     setOffset({ x: 0, y: 0 });
+    setNaturalSize({ url: '', width: 0, height: 0 });
     activePointersRef.current.clear();
     pinchRef.current.active = false;
   }, [imageUrl]);
@@ -157,7 +166,7 @@ function InteractiveMapCanvas({
       if (!pointId) return false;
       const point = (points || []).find((item) => Number(item.id) === Number(pointId));
       const container = containerRef.current;
-      if (!point || !container || !baseSize.width || !baseSize.height) return false;
+      if (!point || !container || !imageReady || baseSize.url !== imageUrl || !baseSize.width || !baseSize.height) return false;
       const targetX = Number(point.x_ratio || 0) * baseSize.width;
       const targetY = Number(point.y_ratio || 0) * baseSize.height;
       const cx = container.clientWidth / 2;
@@ -165,7 +174,7 @@ function InteractiveMapCanvas({
       setOffset(clampOffset(cx - targetX * scale, cy - targetY * scale));
       return true;
     },
-    [baseSize.height, baseSize.width, clampOffset, points, scale]
+    [baseSize.height, baseSize.url, baseSize.width, clampOffset, imageReady, imageUrl, points, scale]
   );
 
   const focusPointValue = typeof focusPointId === 'object' && focusPointId !== null
@@ -460,18 +469,17 @@ function InteractiveMapCanvas({
                         data-map-point="1"
                         role="button"
                         tabIndex={0}
-                        aria-label={point.isPending ? 'Новая точка на карте' : `Точка ${point.patch_panel_port || point.device_code || point.port_name || pointId}`}
+                        aria-label={`Точка ${point.patch_panel_port || point.device_code || point.port_name || pointId}`}
                         onKeyDown={(event) => {
                           if (event.key === 'Enter' || event.key === ' ') {
                             event.preventDefault();
-                            if (!point.isPending) onPointSelect?.(point);
+                            onPointSelect?.(point);
                           }
                         }}
                         onPointerDown={(event) => {
                           isPointPointerDownRef.current = true;
                           if (disabled) return;
                           event.stopPropagation();
-                          if (point.isPending) return;
                           pointDragRef.current = {
                             active: true,
                             pointId: pointId,
@@ -484,11 +492,11 @@ function InteractiveMapCanvas({
                         }}
                         onPointerMove={(event) => {
                           if (!pointDragRef.current.active || pointDragRef.current.pointerId !== event.pointerId) return;
-                          if (!onPointDrop) return;
                           const deltaX = event.clientX - Number(pointDragRef.current.startClientX || event.clientX);
                           const deltaY = event.clientY - Number(pointDragRef.current.startClientY || event.clientY);
                           if (!pointDragRef.current.moved && Math.hypot(deltaX, deltaY) < 4) return;
                           pointDragRef.current.moved = true;
+                          if (!onPointDrop) return;
                           const container = containerRef.current;
                           const view = viewRef.current;
                           if (!container || !view?.baseSize.width || !view?.baseSize.height) return;
@@ -523,7 +531,7 @@ function InteractiveMapCanvas({
                         }}
                         onClick={(event) => {
                           event.stopPropagation();
-                          if (!pointDragRef.current.moved && !point.isPending) {
+                          if (!pointDragRef.current.moved) {
                             onPointSelect?.(point);
                           }
                           pointDragRef.current.moved = false;
@@ -778,12 +786,49 @@ function InteractiveMapCanvas({
               draggable={false}
               onLoad={(event) => {
                 const target = event.currentTarget;
-                setNaturalSize({ width: target.naturalWidth, height: target.naturalHeight });
+                setNaturalSize({ url: imageUrl, width: target.naturalWidth, height: target.naturalHeight });
               }}
               style={{ width: '100%', height: '100%', objectFit: 'contain', display: 'block', pointerEvents: 'none' }}
             />
 
             {markersLayer}
+            {pendingPoint && (
+              <Box
+                data-map-pending-point="1"
+                sx={{
+                  position: 'absolute',
+                  left: `${Number(pendingPoint.xRatio || 0) * 100}%`,
+                  top: `${Number(pendingPoint.yRatio || 0) * 100}%`,
+                  transform: 'translate(-50%, -100%)',
+                  zIndex: 7,
+                  pointerEvents: 'none',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  alignItems: 'center',
+                }}
+              >
+                <PinMarker color="#ed6c02" size={mobile ? 8 : 24} selected focused={false} />
+                {!mobile && (
+                  <Typography
+                    variant="caption"
+                    sx={{
+                      mt: '-2px',
+                      px: 0.5,
+                      fontSize: '0.62rem',
+                      fontWeight: 700,
+                      bgcolor: ui.isDark ? 'rgba(23,26,31,0.88)' : 'rgba(255,255,255,0.94)',
+                      color: theme.palette.text.primary,
+                      border: '1px solid',
+                      borderColor: ui.borderSoft,
+                      borderRadius: 0.5,
+                      lineHeight: 1.3,
+                    }}
+                  >
+                    Новая точка
+                  </Typography>
+                )}
+              </Box>
+            )}
           </Box>
         ) : (
           <Box sx={{ p: 2 }}>
