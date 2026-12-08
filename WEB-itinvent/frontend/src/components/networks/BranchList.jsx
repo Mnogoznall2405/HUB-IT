@@ -101,6 +101,10 @@ export default function BranchList({
                 onClick={() => onBranchClick(branch)}
                 tabIndex={0}
                 onKeyDown={(event) => {
+                  // Nested edit/delete buttons bubble their keydown: without
+                  // this guard the row would swallow Enter/Space meant for
+                  // them and open the branch instead of the editor dialog.
+                  if (event.target !== event.currentTarget) return;
                   if (event.key === 'Enter' || event.key === ' ') {
                     event.preventDefault();
                     onBranchClick(branch);
