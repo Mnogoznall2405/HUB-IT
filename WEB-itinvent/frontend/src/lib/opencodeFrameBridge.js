@@ -84,6 +84,17 @@ export const isValidOpencodeFrameToken = (value) => typeof value === 'string' &&
 
 export const isValidOpencodeRequestId = (value) => typeof value === 'string' && REQUEST_ID_PATTERN.test(value);
 
+// Startup milestones the embedded GUI reports itself: `booting` (the startup channel exists, so the
+// frame can take over a startup draft), `shell` (the first stock composer is painted) and `composer`
+// (sending is possible). They drive only host presentation, never authorization.
+const OPENCODE_STARTUP_PHASES = new Set(['booting', 'shell', 'composer']);
+const STARTUP_HANDOFF_ID_PATTERN = /^hnd_[0-9a-f]{32}$/;
+export const OPENCODE_STARTUP_DRAFT_CHARS = 32 * 1024;
+
+export const isValidStartupHandoffId = (value) => typeof value === 'string' && STARTUP_HANDOFF_ID_PATTERN.test(value);
+
+export const createStartupHandoffId = () => `hnd_${generateOpencodeFrameToken()}`;
+
 const isValidDesktopRequestId = (value) => typeof value === 'string' && DESKTOP_REQUEST_ID_PATTERN.test(value);
 
 export const isValidAssistantGrantToken = (value) => (
@@ -376,6 +387,22 @@ export const validateOpencodeFrameMessage = (value, expectedToken) => {
   }
 
   if (
+    value.type === 'opencode.startup'
+    && hasExactKeys(value, ['type', 'version', 'token', 'phase'])
+    && OPENCODE_STARTUP_PHASES.has(value.phase)
+  ) {
+    return value;
+  }
+
+  if (
+    value.type === 'opencode.startupHandoffApplied'
+    && hasExactKeys(value, ['type', 'version', 'token', 'handoffId'])
+    && isValidStartupHandoffId(value.handoffId)
+  ) {
+    return value;
+  }
+
+  if (
     value.type === 'opencode.abort'
     && hasExactKeys(value, ['type', 'version', 'token', 'requestId'])
     && isValidOpencodeRequestId(value.requestId)
@@ -517,6 +544,7 @@ export const createOpencodeFrameBridgeController = ({
   getFrameWindow,
   postToHost,
   onBridgeStatusChange,
+  onFrameStartup,
   getAssistantGrant,
   handshakeTimeoutMs = OPENCODE_FRAME_LIMITS.handshakeTimeoutMs,
   frameHelloTimeoutMs = OPENCODE_FRAME_LIMITS.frameHelloTimeoutMs,
@@ -701,7 +729,7 @@ export const createOpencodeFrameBridgeController = ({
       return;
     }
 
-    status('connecting');
+    status('connecting', 'grant');
     const user = {
       hubUserId: normalizedUserBinding.hubUserId,
       hubUsername: normalizedUserBinding.hubUsername,
@@ -737,6 +765,7 @@ export const createOpencodeFrameBridgeController = ({
       }
 
       hostContacted = true;
+      status('connecting', 'runtime');
       startOpenTimeout();
       if (assistantGrant) scheduleAssistantGrantRefresh(assistantGrant);
     };
@@ -1035,6 +1064,11 @@ export const createOpencodeFrameBridgeController = ({
         return;
       }
 
+      if (message.type === 'opencode.startup' || message.type === 'opencode.startupHandoffApplied') {
+        if (typeof onFrameStartup === 'function') onFrameStartup(message);
+        return;
+      }
+
       if (message.type === 'opencode.abort') {
         handleFrameAbort(message);
         return;
@@ -1091,6 +1125,20 @@ export const createOpencodeFrameBridgeController = ({
       activeRequests.clear();
 
       sendRevoke();
+    },
+
+    // The draft typed into the host startup surface, handed to the stock composer once it is painted.
+    sendStartupHandoff({ handoffId, text, focus }) {
+      if (disposed || !isValidStartupHandoffId(handoffId) || typeof text !== 'string'
+        || text.length > OPENCODE_STARTUP_DRAFT_CHARS || typeof focus !== 'boolean') return false;
+      return sendFrame({
+        version: OPENCODE_FRAME_PROTOCOL_VERSION,
+        type: 'opencode.startupHandoff',
+        token,
+        handoffId,
+        text,
+        focus,
+      });
     },
 
     activeRequestCount: () => activeRequests.size,

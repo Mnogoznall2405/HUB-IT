@@ -1,0 +1,86 @@
+From 5609bfc9bfb20f426617b13bcccbb51be6d8f45d Mon Sep 17 00:00:00 2001
+From: devin <devin@local>
+Date: Mon, 7 Dec 2026 23:10:20 +0500
+Subject: [PATCH 16/16] 0016-hub-tab-persistence-flush.patch
+
+---
+ packages/app/src/shell/tabs/tabs.tsx | 14 ++++++++++----
+ 1 file changed, 10 insertions(+), 4 deletions(-)
+
+diff --git a/packages/app/src/shell/tabs/tabs.tsx b/packages/app/src/shell/tabs/tabs.tsx
+index cdfa4fb2..9d787cf4 100644
+--- a/packages/app/src/shell/tabs/tabs.tsx
++++ b/packages/app/src/shell/tabs/tabs.tsx
+@@ -121,6 +121,9 @@ export const { use: useTabs, provider: TabsProvider } = createSimpleContext({
+     const settings = useSettings()
+     const [store, setStore, _, ready] = persisted(Persist.window("tabs"), TabStorage.Tabs, [])
+ 
++    // Solid commits transitions without calling the persisted setter.
++    const markTabsEdited = () => setStore((tabs) => tabs)
++
+     const [recent, setRecent, , recentReady] = persisted(Persist.window("tabs.recent"), TabStorage.Recent, {
+       key: undefined,
+     })
+@@ -201,7 +204,7 @@ export const { use: useTabs, provider: TabsProvider } = createSimpleContext({
+           }),
+         )
+         navigateTab(entry.tab)
+-      })
++      }).then(markTabsEdited)
+     }
+ 
+     const removeDraftPersisted = (draftID: string) => {
+@@ -262,6 +265,7 @@ export const { use: useTabs, provider: TabsProvider } = createSimpleContext({
+           runPromotionEffect(effect)
+         })
+       })
++      markTabsEdited()
+       after.forEach(runPromotionEffect)
+     }
+ 
+@@ -575,7 +579,7 @@ export const { use: useTabs, provider: TabsProvider } = createSimpleContext({
+               tabs.push(next)
+             }),
+           )
+-        })
++        }).then(markTabsEdited)
+ 
+         return next
+       },
+@@ -642,6 +646,7 @@ export const { use: useTabs, provider: TabsProvider } = createSimpleContext({
+           )
+           navigate(draftHref(draftID))
+         })
++        markTabsEdited()
+ 
+         return tab
+       },
+@@ -651,7 +656,7 @@ export const { use: useTabs, provider: TabsProvider } = createSimpleContext({
+             (tab) => tab.type === "draft" && tab.draftID === draftID,
+             produce((tab) => Object.assign(tab, draft)),
+           )
+-        })
++        }).then(markTabsEdited)
+       },
+       initializeDraftWorktrees(server: ServerConnection.Key, directory: string, worktree: string) {
+         setStore(
+@@ -699,6 +704,7 @@ export const { use: useTabs, provider: TabsProvider } = createSimpleContext({
+ 
+           if (active) navigateTab(next)
+         })
++        void ready.then(markTabsEdited)
+ 
+         return {
+           ready,
+@@ -760,7 +766,7 @@ export const { use: useTabs, provider: TabsProvider } = createSimpleContext({
+           }
+ 
+           if (remembered && removed.has(remembered)) setRecentKey(tabKey(keep))
+-        })
++        }).then(markTabsEdited)
+         entries.forEach((entry) => disposeTab(entry.tab))
+       },
+       lastClosedTime: () => latestClosedTime(closed, store, isHiddenClosedTab),
+-- 
+2.56.0.windows.4
+

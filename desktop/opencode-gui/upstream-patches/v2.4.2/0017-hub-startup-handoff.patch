@@ -1,0 +1,44 @@
+diff --git a/packages/app/src/composer/model.ts b/packages/app/src/composer/model.ts
+index 7b57a3f..16d65f3 100644
+--- a/packages/app/src/composer/model.ts
++++ b/packages/app/src/composer/model.ts
+@@ -29,7 +29,8 @@ import { rankSessionTitle } from "./session-match"
+ import { useTabs } from "@/shell/tabs/tabs"
+ import type { ComposerAdapter, ComposerControls, ComposerQueue } from "./adapter"
+ import { employeeLockdown } from "@/runtime/employee-lockdown"
+-import { isAttachment } from "./prompt-parts"
++import { appendPrompt, isAttachment, promptLength } from "./prompt-parts"
++import { hubStartupComposerReady, hubStartupPhase } from "@/runtime/hub-startup"
+ import { isCommentItem } from "./state"
+ import type { PromptHistoryComment } from "./history/entry"
+ import { createComposerHistory } from "./history/store"
+@@ -713,6 +714,29 @@ export function createComposerModel(adapter: ComposerAdapter, options?: { queue?
+     // Employee lockdown drops every prompt.mode.* command, shell mode included; file.attach and prompt.stop stay.
+   ].filter((item) => !employeeLockdown() || !item.id.startsWith("prompt.mode.")))
+ 
++  if (employeeLockdown()) {
++    // The HUB host keeps its startup surface up until the first stock composer is editable. That
++    // composer takes over the host's startup draft exactly once and focuses itself on request;
++    // later composers find the handoff already consumed.
++    createEffect(
++      on(adapter.ready, (ready) => {
++        if (!ready) return
++        hubStartupComposerReady((text, focus) => {
++          const current = prompt.current()
++          if (text) {
++            const typed = [{ type: "text" as const, content: text, start: 0, end: text.length }]
++            const next = promptLength(current) === 0 && !current.some(isAttachment) ? typed : appendPrompt(current, typed)
++            prompt.set(next, promptLength(next))
++          }
++          if (focus) controller.restoreFocus(promptLength(prompt.current()))
++        })
++      }),
++    )
++    createEffect(() => {
++      if (readiness() === "ready") hubStartupPhase("composer")
++    })
++  }
++
+   // SAFETY: the `model` getter defined on the controller above completes `ComposerModel`.
+   return controller as ComposerModel
+ }

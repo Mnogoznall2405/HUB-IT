@@ -1,0 +1,30 @@
+From d118f4850b118e39482431f07e696794e715ac19 Mon Sep 17 00:00:00 2001
+From: devin <devin@local>
+Date: Mon, 7 Dec 2026 23:03:31 +0500
+Subject: [PATCH 04/16] 0005-use-single-embedded-project.patch
+
+---
+ packages/app/src/runtime/server/runtime.tsx | 6 +++++-
+ 1 file changed, 5 insertions(+), 1 deletion(-)
+
+diff --git a/packages/app/src/runtime/server/runtime.tsx b/packages/app/src/runtime/server/runtime.tsx
+index 86cc5c34..7f04c0fc 100644
+--- a/packages/app/src/runtime/server/runtime.tsx
++++ b/packages/app/src/runtime/server/runtime.tsx
+@@ -304,8 +304,12 @@ function createServerController(
+   const used = createMemo(() => {
+     const ids = new Set(projects.used())
+     const paths = new Set(list().flatMap((project) => (ids.has(project.id) ? [pathKey(project.worktree)] : [])))
++    const selected = unique().filter((project) => paths.has(pathKey(project.worktree)))
+ 
+-    return unique().filter((project) => paths.has(pathKey(project.worktree)))
++    if (selected.length > 0) return selected
++    // The embedded HUB runtime exposes one controlled isolated workspace rather than letting the user
++    // browse arbitrary project directories. Treat exactly one server project as the implicit workspace.
++    return unique().length === 1 ? unique() : []
+   })
+ 
+   const forDirectory = (directory: string): Project | undefined => {
+-- 
+2.56.0.windows.4
+

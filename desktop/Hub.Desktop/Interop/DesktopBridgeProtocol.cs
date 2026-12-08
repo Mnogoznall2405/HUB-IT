@@ -1701,10 +1701,9 @@ public static class DesktopBridgeProtocol
                 return false;
             }
 
-            var encoded = bodyElement.GetString() ?? string.Empty;
             try
             {
-                body = Convert.FromBase64String(encoded);
+                body = bodyElement.GetBytesFromBase64();
             }
             catch (FormatException)
             {

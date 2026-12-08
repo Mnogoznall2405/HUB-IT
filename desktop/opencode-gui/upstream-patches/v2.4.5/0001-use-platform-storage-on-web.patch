@@ -1,0 +1,25 @@
+From 16ba8ab6143df4e38d1504db5ec16f76c5e41d0a Mon Sep 17 00:00:00 2001
+From: devin <devin@local>
+Date: Mon, 7 Dec 2026 23:03:28 +0500
+Subject: [PATCH 01/16] 0001-use-platform-storage-on-web.patch
+
+---
+ packages/app/src/runtime/persistence/storage.ts | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/packages/app/src/runtime/persistence/storage.ts b/packages/app/src/runtime/persistence/storage.ts
+index 76d056c0..6dd2359c 100644
+--- a/packages/app/src/runtime/persistence/storage.ts
++++ b/packages/app/src/runtime/persistence/storage.ts
+@@ -553,7 +553,7 @@ export function persisted<S extends Schema.ConstraintCodec<object, unknown>>(
+   }
+ 
+   const store = createStore<S["Type"]>(Schema.decodeUnknownSync(Schema.toType(initialized))(initial))
+-  const isDesktop = platform.platform === "desktop" && !!platform.storage
++  const isDesktop = !!platform.storage
+   const draft = config.draft ? platform.draftStore : undefined
+   const prefix = `${config.storage ?? "default"}:`
+   // Only read after the first await of an async load, when `persist` below exists.
+-- 
+2.56.0.windows.4
+

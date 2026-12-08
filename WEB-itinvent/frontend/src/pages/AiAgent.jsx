@@ -5,9 +5,17 @@ import { apiClient } from '../api/http';
 import {
   createOpencodeFrameBridgeController,
   createOpencodeUserBinding,
+  createStartupHandoffId,
   generateOpencodeFrameToken,
   isWebView2OpenCodeHostAvailable,
 } from '../lib/opencodeFrameBridge';
+import {
+  clearAssistantStartupDraft,
+  readAssistantStartupDraft,
+  resetAssistantStartupDraft,
+  useAssistantStartupDraft,
+} from '../lib/assistantStartupDraft';
+import AssistantStartupSurface, { STARTUP_FADE_MS } from '../components/aiAgent/AssistantStartupSurface';
 
 const OPENCODE_GUI_URL = '/opencode-gui/';
 const OPENCODE_GUI_CANONICAL_URL = 'https://hub-opencode.local/opencode-gui/';
@@ -26,6 +34,10 @@ const createFrameSession = (instance) => {
     return { instance, token: null };
   }
 };
+
+const createStartupState = () => ({
+  frameLoaded: false, booting: false, shell: false, composer: false, reveal: 'covered',
+});
 
 const postOpenCodeHostMessage = (message) => {
   try {
@@ -84,6 +96,74 @@ function AiAgentShell({ presentation, children, permission, onRetry }) {
       {permission}
     </Box>
   );
+}
+
+// Product timing marks for the split startup metrics (no content, only milestone names).
+const markStartup = (name) => {
+  try {
+    performance.mark(`hub-assistant:${name}`);
+  } catch {
+    // Timing is diagnostics only.
+  }
+};
+
+// The GUI reveals as soon as its first composer is painted. These bounds only cover a frame that
+// cannot report it: an older embedded GUI without the startup channel, or one stuck after the
+// runtime is ready (upstream OpenCode Desktop shows the app anyway after its hydration timeout).
+const LEGACY_REVEAL_MS = 4000;
+const HYDRATION_REVEAL_MS = 30_000;
+const HANDOFF_ACK_MS = 3000;
+
+const DRAFT_HINT_TYPING = 'Можно начинать печатать: текст перейдёт в чат, когда он откроется. Отправка станет доступна после подключения.';
+
+const runtimeStep = (bridgeStatus, detail) => {
+  if (bridgeStatus === 'ready') return { id: 'runtime', state: 'done', label: 'Защищённая среда готова' };
+  if (bridgeStatus === 'unavailable') return { id: 'runtime', state: 'error', label: 'Защищённая среда недоступна' };
+  if (detail === 'runtime') return { id: 'runtime', state: 'active', label: 'Запускаем защищённую среду' };
+  return { id: 'runtime', state: 'active', label: 'Проверяем доступ ассистента' };
+};
+
+const interfaceStep = (frameLoaded, booting, shell) => {
+  if (shell) return { id: 'interface', state: 'done', label: 'Интерфейс готов' };
+  if (frameLoaded || booting) return { id: 'interface', state: 'active', label: 'Открываем чат' };
+  return { id: 'interface', state: 'active', label: 'Загружаем интерфейс' };
+};
+
+const statusSentence = (steps, error) => (error
+  ? `${error.title}. ${error.description}`
+  : steps.filter((step) => step.state === 'active').map((step) => step.label).join('. '));
+
+function AiAgentStartupStage({ userId, steps, error = null, actions = null }) {
+  const [draft, setDraft] = useAssistantStartupDraft(userId);
+  return (
+    <AiAgentShell presentation={null}>
+      <Box sx={{ position: 'relative', height: '100%' }}>
+        <AssistantStartupSurface
+          steps={steps}
+          statusText={statusSentence(steps, error)}
+          draft={draft}
+          onDraftChange={setDraft}
+          draftReadOnly={!userId}
+          draftHint={error ? 'Текст сохранится до повторного подключения.' : DRAFT_HINT_TYPING}
+          error={error}
+          actions={actions}
+        />
+      </Box>
+    </AiAgentShell>
+  );
+}
+
+function useFirstPaintMark() {
+  useEffect(() => {
+    let second = 0;
+    const first = requestAnimationFrame(() => {
+      second = requestAnimationFrame(() => markStartup('first-paint'));
+    });
+    return () => {
+      cancelAnimationFrame(first);
+      cancelAnimationFrame(second);
+    };
+  }, []);
 }
 
 function AiAgentMessage({ presentation, title, detail }) {
@@ -161,21 +241,50 @@ function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated }) {
   const [bridgeStatus, setBridgeStatus] = useState(hostAvailable ? 'connecting' : 'unavailable');
   const [bridgeStatusDetail, setBridgeStatusDetail] = useState(null);
   const [permissionState, setPermissionState] = useState(emptyPermissionState);
+  const userId = userBinding.hubUserId;
+  const [draft, setDraft] = useAssistantStartupDraft(userId);
+  // Startup presentation for the current frame instance only: every reload starts covered again.
+  // reveal: covered -> handoff (draft frozen, sent to the stock composer) -> leaving (fade) -> revealed.
+  const [startup, setStartup] = useState(createStartupState);
+  const [cancelled, setCancelled] = useState(false);
+  const [orphanDraft, setOrphanDraft] = useState('');
+  const controllerRef = useRef(null);
+  const handoffRef = useRef(null);
+  const draftRef = useRef(null);
+  const [composing, setComposing] = useState(false);
   const handleBridgeStatusChange = useCallback((value, detail) => {
+    if (value === 'ready') markStartup('runtime-ready');
     setBridgeStatus(value);
     setBridgeStatusDetail(typeof detail === 'string' ? detail : null);
   }, []);
+  const handleFrameStartup = useCallback((message) => {
+    if (message.type === 'opencode.startup') {
+      setStartup((current) => {
+        if (current[message.phase]) return current;
+        markStartup(`gui-${message.phase}`);
+        return { ...current, [message.phase]: true };
+      });
+      return;
+    }
+    const handoff = handoffRef.current;
+    if (!handoff || handoff.id !== message.handoffId || handoff.settled) return;
+    handoff.settled = true;
+    clearAssistantStartupDraft(userId, handoff.text);
+    setStartup((current) => (current.reveal === 'handoff' ? { ...current, reveal: 'leaving' } : current));
+  }, [userId]);
 
   const reloadFrame = useCallback(() => {
     frameLoadCountsRef.current.clear();
+    handoffRef.current = null;
     setBridgeStatus(hostAvailable ? 'connecting' : 'unavailable');
     setBridgeStatusDetail(null);
     setPermissionState(emptyPermissionState());
+    setStartup(createStartupState());
     setFrameSession((current) => createFrameSession(current.instance + 1));
   }, [hostAvailable]);
 
   useEffect(() => {
-    if (!frameSession.token) return undefined;
+    if (!frameSession.token || cancelled) return undefined;
 
     const grantRequest = new AbortController();
     const controller = createOpencodeFrameBridgeController({
@@ -184,6 +293,7 @@ function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated }) {
       getFrameWindow: () => iframeRef.current?.contentWindow ?? null,
       postToHost: postOpenCodeHostMessage,
       onBridgeStatusChange: handleBridgeStatusChange,
+      onFrameStartup: handleFrameStartup,
       getAssistantGrant: async () => {
         try {
           const { data } = await apiClient.post('/assistant/grant', { binding_id: bindingId }, { signal: grantRequest.signal });
@@ -195,6 +305,7 @@ function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated }) {
       },
     });
 
+    controllerRef.current = controller;
     const frameListener = (event) => controller.handleFrameMessage(event);
     window.addEventListener('message', frameListener);
 
@@ -275,13 +386,18 @@ function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated }) {
       // iframe before the old native broker revocation has been posted. Controller internals make
       // this revoke idempotent, including React StrictMode cleanup/setup pairs.
       controller.dispose();
+      if (controllerRef.current === controller) controllerRef.current = null;
     };
-  }, [frameSession.token, userBinding, bindingId, onBindingInvalidated, handleBridgeStatusChange]);
+  }, [frameSession.token, cancelled, userBinding, bindingId, onBindingInvalidated, handleBridgeStatusChange, handleFrameStartup]);
 
   const handleFrameLoad = useCallback(() => {
     const counts = frameLoadCountsRef.current;
     const count = (counts.get(frameSession.instance) ?? 0) + 1;
     counts.set(frameSession.instance, count);
+    if (count === 1) {
+      markStartup('frame-load');
+      setStartup((current) => (current.frameLoaded ? current : { ...current, frameLoaded: true }));
+    }
     for (const key of Array.from(counts.keys())) {
       if (key !== frameSession.instance) counts.delete(key);
     }
@@ -308,6 +424,99 @@ function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated }) {
 
   const effectiveBridgeStatus = hostAvailable ? bridgeStatus : 'unavailable';
   const presentation = bridgeErrorPresentation(effectiveBridgeStatus, Boolean(frameSession.token), bridgeStatusDetail, hostAvailable);
+  // The startup surface exists only where a real runtime can start: inside HUB Desktop with a frame token.
+  const covering = hostAvailable && Boolean(frameSession.token) && startup.reveal !== 'revealed';
+  const reveal = startup.reveal;
+
+  const leaveWithOrphan = useCallback((text) => {
+    if (text) setOrphanDraft(text);
+    setStartup((current) => (current.reveal === 'covered' || current.reveal === 'handoff'
+      ? { ...current, reveal: 'leaving' } : current));
+  }, []);
+
+  // Handoff: once the stock composer is painted, freeze the startup draft (after any IME composition)
+  // and hand it over exactly once; the draft is cleared only on the frame's acknowledgement.
+  useEffect(() => {
+    if (!covering || reveal !== 'covered' || !startup.shell || cancelled || composing
+      || effectiveBridgeStatus === 'unavailable') return undefined;
+    const text = readAssistantStartupDraft(userId);
+    const active = document.activeElement;
+    const focus = !active || active === document.body || active === draftRef.current || active === iframeRef.current;
+    const handoff = { id: createStartupHandoffId(), text, focus, settled: false };
+    handoffRef.current = handoff;
+    setStartup((current) => ({ ...current, reveal: 'handoff' }));
+    if (!controllerRef.current?.sendStartupHandoff({ handoffId: handoff.id, text, focus })) {
+      handoff.settled = true;
+      leaveWithOrphan(text);
+    }
+    return undefined;
+  }, [covering, reveal, startup.shell, cancelled, composing, effectiveBridgeStatus, userId, leaveWithOrphan]);
+
+  useEffect(() => {
+    if (reveal !== 'handoff') return undefined;
+    const timer = window.setTimeout(() => {
+      const handoff = handoffRef.current;
+      if (!handoff || handoff.settled) return;
+      handoff.settled = true;
+      leaveWithOrphan(handoff.text);
+    }, HANDOFF_ACK_MS);
+    return () => window.clearTimeout(timer);
+  }, [reveal, leaveWithOrphan]);
+
+  // A frame that never reports its shell still gets revealed, keeping any startup draft visible to copy.
+  useEffect(() => {
+    if (!covering || reveal !== 'covered' || cancelled || effectiveBridgeStatus !== 'ready') return undefined;
+    const delay = !startup.booting && startup.frameLoaded ? LEGACY_REVEAL_MS : HYDRATION_REVEAL_MS;
+    const timer = window.setTimeout(() => leaveWithOrphan(readAssistantStartupDraft(userId)), delay);
+    return () => window.clearTimeout(timer);
+  }, [covering, reveal, cancelled, effectiveBridgeStatus, startup.booting, startup.frameLoaded, userId, leaveWithOrphan]);
+
+  const finishReveal = useCallback(() => {
+    setStartup((current) => {
+      if (current.reveal !== 'leaving') return current;
+      markStartup('revealed');
+      return { ...current, reveal: 'revealed' };
+    });
+    const handoff = handoffRef.current;
+    if ((!handoff || handoff.focus) && (document.activeElement === document.body || document.activeElement === draftRef.current)) {
+      iframeRef.current?.focus();
+    }
+  }, []);
+
+  useEffect(() => {
+    if (reveal !== 'leaving') return undefined;
+    // transitionend can be skipped (hidden tab, interrupted style); never leave the surface stuck.
+    const timer = window.setTimeout(finishReveal, STARTUP_FADE_MS + 50);
+    return () => window.clearTimeout(timer);
+  }, [reveal, finishReveal]);
+
+  const cancelStartup = useCallback(() => {
+    handoffRef.current = null;
+    setCancelled(true);
+    setBridgeStatus('connecting');
+    setBridgeStatusDetail(null);
+  }, []);
+
+  const restartStartup = useCallback(() => {
+    setCancelled(false);
+    reloadFrame();
+  }, [reloadFrame]);
+
+  const copyOrphanDraft = useCallback(async () => {
+    try {
+      await navigator.clipboard.writeText(orphanDraft);
+      clearAssistantStartupDraft(userId, orphanDraft);
+      setOrphanDraft('');
+    } catch {
+      // Keep the notice: the text is still selectable in place.
+    }
+  }, [orphanDraft, userId]);
+
+  const dismissOrphanDraft = useCallback(() => {
+    clearAssistantStartupDraft(userId, orphanDraft);
+    setOrphanDraft('');
+  }, [orphanDraft, userId]);
+
   const pending = effectiveBridgeStatus === 'ready' ? permissionState.pending[0] : null;
   const pendingId = pending?.permissionRequestId;
   useEffect(() => {
@@ -381,10 +590,27 @@ function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated }) {
           : permissionState.notice || (permissionState.overflow ? 'Показаны не все запросы. Список обновится автоматически; если задача зависла, прервите её.' : '')
   ) : '';
 
+  const retryable = presentation && RETRYABLE_BRIDGE_FAILURES.has(bridgeStatusDetail);
+  const startupError = cancelled
+    ? { tone: 'info', title: 'Запуск остановлен', description: 'Изолированная среда ассистента не запущена. Текст сообщения сохранён.' }
+    : effectiveBridgeStatus === 'unavailable' && presentation
+      ? { title: presentation.chip, description: presentation.description }
+      : null;
+  const startupSteps = [
+    { id: 'account', state: 'done', label: 'Учётная запись подтверждена' },
+    cancelled ? { id: 'runtime', state: 'pending', label: 'Защищённая среда не запущена' } : runtimeStep(effectiveBridgeStatus, bridgeStatusDetail),
+    cancelled ? { id: 'interface', state: 'pending', label: 'Интерфейс не загружен' } : interfaceStep(startup.frameLoaded, startup.booting, startup.shell),
+  ];
+  const startupActions = cancelled
+    ? <Button variant="contained" size="small" onClick={restartStartup}>Запустить снова</Button>
+    : startupError
+      ? (retryable ? <Button variant="contained" size="small" onClick={reloadFrame}>Повторить подключение</Button> : null)
+      : <Button size="small" color="inherit" onClick={cancelStartup}>Остановить запуск</Button>;
+
   return (
     <AiAgentShell
-      presentation={presentation}
-      onRetry={presentation && RETRYABLE_BRIDGE_FAILURES.has(bridgeStatusDetail) ? reloadFrame : undefined}
+      presentation={covering ? null : presentation}
+      onRetry={retryable ? reloadFrame : undefined}
       permission={(
         <>
           {permission}
@@ -396,16 +622,57 @@ function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated }) {
       )}
     >
       {frameSrc ? (
-        <iframe
-          key={frameSession.instance}
-          ref={iframeRef}
-          title="HUB Assistant"
-          src={frameSrc}
-          sandbox={hostAvailable ? 'allow-scripts allow-same-origin' : 'allow-scripts'}
-          referrerPolicy="no-referrer"
-          onLoad={handleFrameLoad}
-          style={{ display: 'block', width: '100%', height: '100%', border: 0 }}
-        />
+        <Box sx={{ position: 'relative', height: '100%', display: 'flex', flexDirection: 'column' }}>
+          {orphanDraft && !covering ? (
+            <Box role="status" data-testid="assistant-startup-orphan"
+              sx={{ flex: '0 0 auto', display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 1, px: 2, py: 0.75, borderBottom: 1, borderColor: 'divider', bgcolor: 'background.paper', color: 'text.primary' }}>
+              <Typography component="span" variant="body2" sx={{ flex: '1 1 260px', minWidth: 0 }}>
+                Текст, набранный во время запуска, не удалось перенести в чат автоматически.
+              </Typography>
+              <Button size="small" onClick={copyOrphanDraft}>Скопировать текст</Button>
+              <Button size="small" color="inherit" onClick={dismissOrphanDraft}>Скрыть</Button>
+              <Box component="pre" tabIndex={0} aria-label="Текст, набранный во время запуска"
+                sx={{ flexBasis: '100%', m: 0, maxHeight: '6.5em', overflow: 'auto', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', font: 'inherit', fontSize: 13, color: 'text.secondary' }}>
+                {orphanDraft}
+              </Box>
+            </Box>
+          ) : null}
+          <Box sx={{ position: 'relative', flex: 1, minHeight: 0 }}>
+            {cancelled ? null : (
+              <iframe
+                key={frameSession.instance}
+                ref={iframeRef}
+                title="HUB Assistant"
+                src={frameSrc}
+                sandbox={hostAvailable ? 'allow-scripts allow-same-origin' : 'allow-scripts'}
+                referrerPolicy="no-referrer"
+                onLoad={handleFrameLoad}
+                // While covered the frame keeps booting underneath but is inert: it cannot take focus or
+                // keystrokes from the startup draft. It becomes interactive when the handoff starts.
+                {...(covering && reveal === 'covered' ? { inert: '' } : {})}
+                style={{ display: 'block', width: '100%', height: '100%', border: 0 }}
+              />
+            )}
+            {covering ? (
+              <AssistantStartupSurface
+                steps={startupSteps}
+                statusText={statusSentence(startupSteps, startupError)}
+                draft={draft}
+                onDraftChange={setDraft}
+                draftReadOnly={reveal !== 'covered'}
+                draftRef={draftRef}
+                onCompositionChange={setComposing}
+                draftHint={reveal === 'covered'
+                  ? (startupError ? 'Текст сохранится до повторного подключения.' : DRAFT_HINT_TYPING)
+                  : 'Переносим текст в чат…'}
+                error={startupError}
+                actions={reveal === 'covered' ? startupActions : null}
+                leaving={reveal === 'leaving'}
+                onLeft={finishReveal}
+              />
+            ) : null}
+          </Box>
+        </Box>
       ) : (
         <Box
           sx={{
@@ -499,10 +766,23 @@ function AiAgentBoundSession({ userId, onBindingInvalidated }) {
     };
   }, [userId]);
 
-  if (evidence === undefined) return <AiAgentCheckingSession />;
+  if (evidence === undefined) return <AiAgentCheckingSession userId={userId} />;
 
   if (!evidence) {
     const temporary = sessionFailure === 'temporary';
+    if (temporary && isWebView2OpenCodeHostAvailable()) {
+      return (
+        <AiAgentStartupStage
+          userId={userId}
+          steps={[
+            { id: 'account', state: 'active', label: 'Восстанавливаем соединение с сервером' },
+            { id: 'runtime', state: 'pending', label: 'Защищённая среда' },
+            { id: 'interface', state: 'pending', label: 'Интерфейс' },
+          ]}
+          error={{ tone: 'info', title: 'Соединение с сервером прервано', description: 'Проверяем подключение автоматически; после восстановления ассистент запустится сам.' }}
+        />
+      );
+    }
     return (
       <AiAgentMessage
         presentation={{
@@ -526,7 +806,20 @@ function AiAgentBoundSession({ userId, onBindingInvalidated }) {
   );
 }
 
-function AiAgentCheckingSession() {
+function AiAgentCheckingSession({ userId = null }) {
+  // Inside HUB Desktop the startup surface paints with the route; a plain browser keeps the short message.
+  if (isWebView2OpenCodeHostAvailable()) {
+    return (
+      <AiAgentStartupStage
+        userId={userId}
+        steps={[
+          { id: 'account', state: 'active', label: 'Проверяем учётную запись' },
+          { id: 'runtime', state: 'pending', label: 'Защищённая среда' },
+          { id: 'interface', state: 'pending', label: 'Интерфейс' },
+        ]}
+      />
+    );
+  }
   return (
     <AiAgentMessage
       presentation={null}
@@ -546,6 +839,10 @@ export default function AiAgent() {
     window.addEventListener('auth-changed', invalidateBinding);
     return () => window.removeEventListener('auth-changed', invalidateBinding);
   }, [invalidateBinding]);
+  useFirstPaintMark();
+  useEffect(() => {
+    if (!loading && !userKey) resetAssistantStartupDraft();
+  }, [loading, userKey]);
 
   if (loading) return <AiAgentCheckingSession />;
 

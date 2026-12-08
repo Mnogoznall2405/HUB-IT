@@ -198,6 +198,20 @@ describe('opencode frame bridge validation', () => {
     }
   });
 
+  it('accepts only the closed startup milestone and handoff acknowledgement shapes from the frame', () => {
+    const handoffId = `hnd_${'c'.repeat(32)}`;
+    for (const phase of ['booting', 'shell', 'composer']) {
+      expect(validateOpencodeFrameMessage({ version: 1, type: 'opencode.startup', token: TOKEN, phase }, TOKEN)).not.toBeNull();
+    }
+    expect(validateOpencodeFrameMessage({ version: 1, type: 'opencode.startup', token: TOKEN, phase: 'ready' }, TOKEN)).toBeNull();
+    expect(validateOpencodeFrameMessage({ version: 1, type: 'opencode.startup', token: TOKEN, phase: 'shell', text: 'x' }, TOKEN)).toBeNull();
+    expect(validateOpencodeFrameMessage({ version: 1, type: 'opencode.startup', token: 'b'.repeat(32), phase: 'shell' }, TOKEN)).toBeNull();
+    const applied = { version: 1, type: 'opencode.startupHandoffApplied', token: TOKEN, handoffId };
+    expect(validateOpencodeFrameMessage(applied, TOKEN)).toEqual(applied);
+    expect(validateOpencodeFrameMessage({ ...applied, handoffId: 'hnd_short' }, TOKEN)).toBeNull();
+    expect(validateOpencodeFrameMessage({ ...applied, text: 'echo' }, TOKEN)).toBeNull();
+  });
+
   it('keeps the frame-side body schema limit while the desktop relay limit is enforced separately', () => {
     const tooLarge = Buffer.alloc(OPENCODE_FRAME_LIMITS.requestBodyBytes + 1).toString('base64');
     expect(validateOpencodeFrameMessage(requestMessage({ bodyBase64: tooLarge }), TOKEN)).toBeNull();

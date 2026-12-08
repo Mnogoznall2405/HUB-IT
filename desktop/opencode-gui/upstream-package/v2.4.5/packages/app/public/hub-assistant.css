@@ -1,0 +1,59 @@
+/* HUB Assistant employee lockdown overlay for stock OpenCode v2.4.2.
+   Visual-only complements to 0006-employee-lockdown-ui.patch; functional gates remain in the patch/config.
+   Hide rules are scoped to html[data-hub-assistant="employee"], which hub-entry.tsx sets before first render,
+   so this file ships inertly in any non-employee build. */
+
+/* Composer: hide agent/model/variant/speed controls as one strip. Attachments and submit stay outside it. */
+html[data-hub-assistant="employee"] [data-slot="composer-controls"] {
+  display: none !important;
+}
+
+/* The hidden controls strip used to supply the flexible space before Send and Stop. */
+html[data-hub-assistant="employee"] [data-slot="composer-actions"] {
+  margin-inline-start: auto;
+}
+
+html[data-hub-assistant="employee"] .session-header-location:not(:has([data-slot="session-title-ancestors"])),
+html[data-hub-assistant="employee"] .session-header-location > .session-location-tooltip,
+html[data-hub-assistant="employee"] .session-header-location > .session-header-separator {
+  display: none;
+}
+
+/* Settings rows that expose programmer/workspace mechanics even on the otherwise safe Preferences pages. */
+html[data-hub-assistant="employee"] [data-action="settings-workspace-destination"],
+html[data-hub-assistant="employee"] [data-action="settings-shared-side-panel"],
+html[data-hub-assistant="employee"] [data-action="settings-show-custom-agents"],
+html[data-hub-assistant="employee"] [data-action="settings-show-turn-diffs"],
+html[data-hub-assistant="employee"] [data-action="settings-wrap-code-blocks"],
+html[data-hub-assistant="employee"] [data-action="settings-terminal-font"] {
+  display: none !important;
+}
+
+/* File panel: keep the preview/document surface, collapse the IDE-style tree chrome where the plugin marks it. */
+html[data-hub-assistant="employee"] [data-component="file-tree"],
+html[data-hub-assistant="employee"] [data-component="file-browser-tree"],
+html[data-hub-assistant="employee"] [data-component="workspace-file-tree"] {
+  display: none !important;
+}
+
+/* New conversation heading. */
+.hub-assistant-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  font-size: clamp(24px, 4vw, 36px);
+  line-height: 1.2;
+  font-weight: 650;
+  letter-spacing: -0.02em;
+}
+
+.hub-assistant-brand img {
+  width: 1.15em;
+  height: 1.15em;
+  flex-shrink: 0;
+}
+
+/* Defensive hidden state for any surface explicitly annotated by a later host integration. */
+[data-hub-employee-hidden="true"] {
+  display: none !important;
+}

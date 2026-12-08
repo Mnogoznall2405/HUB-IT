@@ -38,3 +38,27 @@ python "$Repo/scripts/perf/run_assistant_readiness.py" `
 ## Что остаётся вне общей машины
 
 Exact Release minimize-to-taskbar/tray, сон/возобновление, GPU/VRAM attribution, физический диск, полный per-process network-byte budget, чистый upstream A/B и длинные активные диалоги. Для Release допускается только штатная QA сборка с разрешённым origin или иной утверждённый release validation surface; никаких переопределений production URL/egress. Текущие достоверные замеры и ограничения разнесены в [baseline](DESKTOP-PROFILE-BASELINE.md).
+
+## Startup UX: раздельные метрики и запись запуска
+
+`scripts/perf/run_assistant_startup_ux.py` поднимает тот же loopback-стенд, что и readiness-матрица (PerfBench, синтетические пользователи, mock-модель), и на каждую пару fresh/resume пишет `startup.json`, кадры CDP screencast (`frames/`) и, если импортируется `imageio-ffmpeg` (только dev-окружение, не зависимость репозитория), `startup.mp4`. Короткий `--out` обязателен: путь профиля AppContainer копирует runtime, и длинный путь ломает copy/seal (`opencode_bind_copy_seal_error`). Перед запуском нужно не меньше ~2 ГиБ свободного места на системном диске.
+
+```powershell
+$env:HUB_QA_SYNTHETIC_ADMIN_PASSWORD = '<fixture password из e2e/stack/local_backend.py>'
+python scripts/perf/run_assistant_startup_ux.py --repo $Repo --desktop $PerfBench --artifact-root $Runtime `
+  --gui-public $Gui --frontend-dist $Portal --vite-entry $Vite --playwright-module $Playwright `
+  --out C:\Temp\sux --label after --pairs 5 --video
+```
+
+Все значения в мс от клика по пункту «HUB Assistant»; часы общие (epoch ms документа портала, документа GUI и screencast).
+
+| Метрика | Поле | Что означает |
+|---|---|---|
+| time to first paint | `productMarksMs.first-paint` | первый кадр маршрута `/ai-agent` (два `requestAnimationFrame` после mount) |
+| time to visible assistant shell | `hostShell`; для stock GUI — `guiRendered`/`guiComposerMounted` | видна startup-поверхность HUB; затем отрисован первый stock composer (`gui-shell`) |
+| time to interactive composer | `hostComposer`; stock — `guiComposerEditable` | поле принимает ввод: черновик на поверхности, затем stock composer |
+| time to runtime ready | `runtimeBound` | native `opencode.openResult` со статусом `bound` |
+| time to send ready | `guiSendEnabled` | у stock composer есть текст, отправка разрешена (каталог готов) |
+| time to first response | `firstResponseMs` | от Enter до видимого ответа mock-модели |
+
+Probe печатает текст в первую доступную для ввода поверхность и проверяет, что в stock composer он оказался ровно один раз (`composerTextAfterHandoff: exact`). Для сравнения со штатным OpenCode Desktop той же версии нужен его packaged build с изолированным `OPENCODE_DESKTOP_TEST_ROOT`. CDP в release-канале выключен (`debuggingSwitches`), поэтому сравнивается запись окна и main-process marks из его лога (`visible`, `service.ready`), а не DOM-маркеры. Точки старта разные: у HUB это клик по разделу при уже запущенном Desktop, у upstream — запуск приложения.
