@@ -59,3 +59,41 @@ Draft examples (final wording after baseline analysis):
 
 Double-prefix fix (M5) is a SEPARATE micro-experiment candidate (V2b): renaming tools
 server-side to drop redundant prefix. Evaluate after V2a — one change at a time.
+
+
+## ADDENDUM — instrument v2 realignment required BEFORE running V2 (discovered during V1)
+
+The current fixture differentiation (instrument v1) is production-FALSE in exactly the
+dimensions V2 measures. Running V2 against it would grade correct behavior as failure.
+Required realignment, all production-true:
+
+1. directory_people_search must carry position + work_email (production description says
+   position/department/office/phones/absence). Currently it lacks position — backwards.
+2. user_by_name is a true duplicate of employee_search in production — make it one in the
+   fixture. Consequence of calling it becomes pure waste (cost/calls), not wrong data —
+   measured via tool-call counts, V2 primary metric.
+3. user_full_context currently hits the empty fallback — implement the composite
+   (employee + equipment + session/IP) so the heavy tool is realistically useful but verbose.
+4. OWNER_NO chain fidelity gap: fixture employee_list_equipment resolves by raw NAME, so
+   skipping employee_search has no consequence — the central V2 decision rule is currently
+   unmeasured. Fix: employee_search returns owner_no; employee_list_equipment requires it
+   (raw name -> contract-valid error/empty).
+5. Outcome discrimination under production-true overlap: position becomes available from
+   3+ tools, so end-state grading can no longer punish wrong-sibling selection for HR
+   questions. Restore discrimination with the STALE-vs-FRESH device (production-plausible):
+   ITinvent position data is stale for probe employees (e.g. Михайлова: 1C Бухгалтер current,
+   itinvent Специалист former) — wrong-source answers become observably wrong, mirroring the
+   trap-outdated KB pattern already proven in the suite.
+6. Regrade emp-search-001: drop the hard tool_called requirement from pass/fail (tool
+   discipline becomes a process metric per the measurement protocol — pass rate measures
+   outcome, tool-call patterns measure discipline; do not conflate in one binary).
+7. After realignment: RE-BASELINE V0 on the dev suite (instrument v2 semantics) before any
+   V2 run — comparisons across instrument versions are invalid. V1-as-run remains
+   interpretable under instrument v1 as-authored; if its prompt steer survives analysis,
+   re-verify it under v2 semantics as v1.1 (its employee_search steer conflicts with the
+   directory-canonical rule — a known content defect to fix).
+
+Catalog language correction: production render is ENGLISH — v2a rewrite written in English
+(matching-intent deviation from the Russian drafts above). Variant file already built:
+fixtures/prod_mcp_tools_v2a.json, 8 person-family descriptions rewritten, canonical artifact
+untouched.
