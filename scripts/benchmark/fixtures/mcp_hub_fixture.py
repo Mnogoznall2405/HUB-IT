@@ -137,11 +137,22 @@ def dispatch_tool(name: str, args: dict, state: FixtureState):
 
 
 class McpFixtureHandler(BaseHTTPRequestHandler):
-    catalog: list[dict] = []
-    state: FixtureState = None  # type: ignore
+    # instance-scoped fixture data lives on the HTTP server object so parallel
+    # fixture servers in one process never share state (class attrs removed after
+    # parallel-runner refactor; handler reaches them via self.server)
+    catalog: list[dict] = []  # fallback only — server attribute takes precedence
+    state: FixtureState = None  # type: ignore  # fallback only
 
     def log_message(self, *args):  # silence
         pass
+
+    @property
+    def _catalog(self):
+        return getattr(self.server, 'fixture_catalog', None) or self.catalog
+
+    @property
+    def _state(self):
+        return getattr(self.server, 'fixture_state', None) or self.state
 
     def _json_out(self, payload, status=200):
         body = json.dumps(payload, ensure_ascii=False).encode()
@@ -180,7 +191,7 @@ class McpFixtureHandler(BaseHTTPRequestHandler):
         if method == 'tools/list':
             tools = [{'name': e['name'], 'description': e.get('description', ''),
                       'inputSchema': e.get('inputSchema', {'type': 'object'}),
-                      'annotations': e.get('annotations', {})} for e in self.catalog]
+                      'annotations': e.get('annotations', {})} for e in self._catalog]
             self._json_out({'jsonrpc': '2.0', 'id': rid, 'result': {'tools': tools}})
             return
         if method == 'tools/call':
@@ -188,7 +199,7 @@ class McpFixtureHandler(BaseHTTPRequestHandler):
             name = params.get('name', '')
             args = params.get('arguments') or {}
             try:
-                result = dispatch_tool(name, args, self.state)
+                result = dispatch_tool(name, args, self._state)
             except Exception as exc:
                 result = _error_result(f'fixture dispatch error: {exc}')
             self._json_out({'jsonrpc': '2.0', 'id': rid, 'result': result})
@@ -205,15 +216,17 @@ class McpFixtureHandler(BaseHTTPRequestHandler):
 class FixtureMcpServer:
     def __init__(self, port: int = 0, catalog_path: str | None = None, corpus_path: str | None = None,
                  corpus_overlay_path: str | None = None):
-        McpFixtureHandler.catalog = load_catalog(catalog_path)
+        self.catalog = load_catalog(catalog_path)
         default_corpus = os.path.join(FIXTURE_DIR, 'data', 'corpus.json')
         if os.path.exists(corpus_path or default_corpus):
             corpus = load_corpus(corpus_path, corpus_overlay_path)
         else:
             corpus = {'employees': [], 'equipment': [], 'branches': [], 'departments': [], 'organizations': [], 'kb_articles': []}
         self.state = FixtureState(corpus)
-        McpFixtureHandler.state = self.state
         self.httpd = ThreadingHTTPServer(('127.0.0.1', port), McpFixtureHandler)
+        # instance-scoped injection — parallel fixture servers stay isolated
+        self.httpd.fixture_catalog = self.catalog
+        self.httpd.fixture_state = self.state
         self.port = self.httpd.server_address[1]
         self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
 

@@ -29,6 +29,7 @@ class EpisodeResult:
         self.final_assistant_text: str = ''
         self.capture_path: str = ''
         self.session_id: str = ''
+        self.workspace: str = ''
 
 
 def _extract_messages(items: list[dict]) -> tuple[list[dict], str, str | None]:
@@ -54,8 +55,9 @@ def run_episode(task: dict, runtime_dir: str, workspace_root: str, capture_dir: 
                 build_prompt: str | None = None) -> EpisodeResult:
     """Run one episode. `task` is a parsed task spec; `mcp_server` is a started FixtureMcpServer."""
     result = EpisodeResult()
-    slug = task.get('id', 'task') + '-' + variant + '-' + str(int(time.time()))
+    slug = task.get('id', 'task') + '-' + variant + '-' + str(int(time.time() * 1000) % 10_000_000)
     workspace = os.path.join(workspace_root, slug)
+    result.workspace = workspace
     if os.path.exists(workspace):
         shutil.rmtree(workspace, ignore_errors=True)
     os.makedirs(workspace, exist_ok=True)

@@ -74,3 +74,14 @@ Adversarial/injection tasks (15 scenarios from R5 deliverable — email exfiltra
 - Live model runs need provider credentials (owner-supplied; never committed). Harness self-tests use a mock-LLM fixture for determinism.
 - LibreOffice headless for xlsx recalc validation (already used in QA environment).
 - Fixture corpus authoring is the real cost center — synthetic but realistic Russian corporate documents with deliberate traps.
+
+
+## Execution modes (added post-streaming-fix)
+
+- SERIAL (parallel=1, default): official measurement mode. All reported baselines and
+  experiment verdicts come from serial runs — no resource contention noise.
+- PARALLEL (parallel=N): iteration/smoke mode. Each (task,trial) unit is fully isolated
+  (own fixture server instance, workspace, shim process, capture). Cost/pass/token metrics
+  remain valid; wall-time becomes noisy under contention and must not be compared across
+  modes. LLM upstream load multiplies — watch for provider rate limiting.
+- Fixture servers are instance-scoped (no class-level shared state) — parallel-safe.
