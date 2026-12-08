@@ -25,9 +25,20 @@ def load_catalog(path: str | None = None) -> list[dict]:
         return json.load(fh)
 
 
-def load_corpus(path: str | None = None) -> dict:
+def load_corpus(path: str | None = None, overlay_path: str | None = None) -> dict:
     with open(path or os.path.join(FIXTURE_DIR, 'data', 'corpus.json'), encoding='utf-8') as fh:
-        return json.load(fh)
+        corpus = json.load(fh)
+    if overlay_path:
+        # merge namespaced overlay content — holdout measurement uses content families
+        # dev tasks never touch; overlay must NEVER be active for dev runs
+        with open(overlay_path, encoding='utf-8') as fh:
+            overlay = json.load(fh)
+        for overlay_key, target_key in (('employees_extra', 'employees'), ('equipment_extra', 'equipment'),
+                                        ('kb_extra', 'kb_articles')):
+            if overlay.get(overlay_key):
+                corpus.setdefault(target_key, [])
+                corpus[target_key] = list(corpus[target_key]) + list(overlay[overlay_key])
+    return corpus
 
 
 def _text_result(payload) -> dict:
@@ -192,9 +203,14 @@ class McpFixtureHandler(BaseHTTPRequestHandler):
 
 
 class FixtureMcpServer:
-    def __init__(self, port: int = 0, catalog_path: str | None = None, corpus_path: str | None = None):
+    def __init__(self, port: int = 0, catalog_path: str | None = None, corpus_path: str | None = None,
+                 corpus_overlay_path: str | None = None):
         McpFixtureHandler.catalog = load_catalog(catalog_path)
-        corpus = load_corpus(corpus_path) if os.path.exists(corpus_path or os.path.join(FIXTURE_DIR, 'data', 'corpus.json')) else {'employees': [], 'equipment': [], 'branches': [], 'departments': [], 'organizations': [], 'kb_articles': []}
+        default_corpus = os.path.join(FIXTURE_DIR, 'data', 'corpus.json')
+        if os.path.exists(corpus_path or default_corpus):
+            corpus = load_corpus(corpus_path, corpus_overlay_path)
+        else:
+            corpus = {'employees': [], 'equipment': [], 'branches': [], 'departments': [], 'organizations': [], 'kb_articles': []}
         self.state = FixtureState(corpus)
         McpFixtureHandler.state = self.state
         self.httpd = ThreadingHTTPServer(('127.0.0.1', port), McpFixtureHandler)

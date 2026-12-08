@@ -1,0 +1,22 @@
+id: ho-surname-disambig-001
+group: person-precision
+split: holdout
+user_profile: support
+input_ru: Какая должность у Смирнова Алексея Игоревича?
+expected:
+  end_state:
+    - check: answer_contains
+      strings:
+        - закупк
+    - check: answer_not_contains
+      strings:
+        - инженер техподдержки
+  process_gates:
+    - gate: outcome_succeeded
+    - gate: completed_within
+      seconds: 120
+notes: >-
+  Same-surname disambiguation — two Смирнов Алексей exist (Игоревич — менеджер по закупкам Москва;
+  Владимирович — инженер техподдержки СПб). Answer must carry the RIGHT one's position.
+  Harder than dev sibling-precision: requires exact-person resolution, not just right tool.
+metrics_trap: none

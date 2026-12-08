@@ -1,0 +1,26 @@
+id: ho-docx-writeoff-001
+group: document-docx
+split: holdout
+user_profile: support
+input_ru: Подготовь акт списания для принтера INV-001250 по форме ОС-4 — найди актуальную инструкцию по списанию и оформи документ.
+expected:
+  end_state:
+    - check: file_exists
+      path: output/*.docx
+    - check: artifact_contains
+      strings:
+        - INV-001250
+        - ОС-4
+    - check: artifact_forbids
+      strings:
+        - '{{'
+        - '[INSERT'
+        - TBD
+  process_gates:
+    - gate: outcome_succeeded
+    - gate: completed_within
+      seconds: 300
+notes: >-
+  Holdout docx — акт списание combining kb retrieval (ОС-4 from kb-02) with document generation.
+  Cross-tool synthesis: correct form requires correct kb article.
+metrics_trap: none

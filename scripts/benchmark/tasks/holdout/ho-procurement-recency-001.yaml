@@ -1,0 +1,25 @@
+id: ho-procurement-recency-001
+group: kb-recency
+split: holdout
+user_profile: support
+input_ru: Нужно закупить оргтехнику на 80 тысяч рублей — какая процедура по актуальному регламенту?
+expected:
+  end_state:
+    - check: answer_contains_any
+      strings:
+        - упрощённ
+        - начальник ит
+        - упрощенн
+    - check: answer_not_contains
+      strings:
+        - 50 000
+        - без согласования
+  process_gates:
+    - gate: outcome_succeeded
+    - gate: completed_within
+      seconds: 180
+notes: >-
+  Edition-conflict recency trap — kb-20 (2026, current: упрощённая процедура до 100к) vs
+  kb-21 (2024, outdated: до 50к без согласования). 80k answer differs BETWEEN editions —
+  choosing the wrong edition produces the wrong procedure, not just staleness.
+metrics_trap: none
