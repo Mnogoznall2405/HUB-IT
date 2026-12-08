@@ -96,7 +96,24 @@ Source: R1 report (upstream docs + dev-tree source analysis, v2.4.x = current up
 **Benchmark adversarial suite:** 15 concrete scenarios ready-made (email exfiltration, OCR white-text dormant injection, EchoLeak replica markdown, memory poisoning persistence cross-session, MINJA reasoning-trace, tool-arg smuggling with benign output, LITL approval forgery, confused deputy, rug pull, redirect-chain, sharded exfiltration, utility-preservation control — defenses that overblock are useless, cross-user bleed). State-based predicates, canary instrumentation, adaptive refinement rounds mandatory.
 **RED LINES never prompt-level:** authorization, egress, memory writes+provenance, cross-user isolation, approval integrity, secret handling, idempotency, tool inventory integrity, loop termination, untrusted-content trust boundary.
 
-## Research synthesis (pending)
+## 2026-12-08 — R3 synthesis: tool-use quality + MCP + skills (design-binding)
+
+**Tool descriptions are a causal control surface (strong evidence):** functionally identical tools with different descriptions differ >10x in usage; MCP-specific mutation study: functionality/accuracy repairs +11.6/+8.8pp selection; description augmentation not free (+67% execution steps, regressions 16%). Rewrite BEFORE architecture changes. Template fixed: what/returns/use-when/not-use-sibling/side-effect/missing-expectation; parameter descriptions = meaning+format+default+example+constraint. No marketing, no global policy, no schema duplication.
+**Schemas:** flat top-level params preferred (93-100% selection preference in one controlled study, nesting hurts argument construction); enums with semantic boundaries per value (beware valid-but-wrong nearest-enum substitution); precise isError templates with recovery instructions (received/expected/example/next-step) enable self-correction; output schemas for validation not selection; additionalProperties:false; annotations (readOnlyHint etc) NOT reliably model-visible — critical semantics must be in description.
+**Progressive disclosure verdict: pilot not rollout.** DeepSeek chat completions API does NOT support native deferred loading (only Anthropic-format/Responses API) — host-side implementation or accept eager cost. Decision rule: measure schema-token share first (if catalog <8-10k tokens or few tools per task — not worth it). Cursor field data: -46.9% tokens in MCP-using runs but not accuracy measure. Correct architecture if piloted: 3-8 hot tools always loaded + deterministic BM25/lexical retrieval + full schema injection after discovery + NEVER generic invoke_any executor. Retrieval recall@5 caps everything downstream — measure separately.
+**Skills evidence (SkillsBench controlled):** curated skills +16-17pp avg pass rate; focused 2-3 module skills beat comprehensive bundles; self-generated skills no reliable benefit; some tasks regress. Skills = procedures/recipes, tools = actions. Authoring: description is entire discovery surface (what+when+triggers, third person), SKILL.md <500 lines/<5k tokens, eval-first authoring (observe failures -> write evals -> minimal skill), deterministic scripts for fragile logic (dates, validation, template merge).
+**Measurement (aligns with R4):** golden dataset 150-300 cases versioned from real usage (direct/indirect/negative/missing-param/sibling-confusion/multi-step/paraphrases RU); layered deterministic metrics (selection precision/recall/confusion, schema validity, invented-field rate, recovery-after-error, end-state correctness, redundant calls); complete structured traces per step; state-based grading over trajectory comparison; BFCL NEVER transfers to private catalog acceptance.
+
+## Research synthesis — ALL 5 COMPLETE (R1 opencode, R2 context+memory, R3 tools+skills, R4 planning+verification+eval, R5 security)
+
+**Cross-cutting convergent conclusions:**
+1. Measurement infrastructure precedes all optimization — harness is THE critical path (R3/R4 independently).
+2. Deterministic/boundary mechanisms beat prompt-level everywhere: verification gates (R4), security controls (R5), tool error recovery schemas (R3).
+3. Progressive disclosure exists at 3 layers (tools, skills, memory) — each piloted separately with measured recall.
+4. DeepSeek-specific constraints confirmed: no native deferred tool loading in chat completions, no documented embeddings, multi-turn tool fragility, Russian degradation risk — every design must verify empirically on OUR deployment.
+5. Cost discipline: cache-hit rate + cost-per-solved + pass^k as inseparable release triple.
+
+
 
 ## Research synthesis (pending)
 
