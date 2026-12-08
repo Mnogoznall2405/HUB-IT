@@ -163,7 +163,7 @@ export default function PortBindingForm({
             maxRows={6}
             value={portDraft?.endpoint_name_raw || ''}
             onChange={(event) => updatePortDraftField('endpoint_name_raw', event.target.value)}
-            placeholder={'TMN-FIN-0029\nTMN-FIN-0024'}
+            helperText="По одному имени на строку. Пример: TMN-FIN-0029"
             sx={{ '& .MuiInputBase-root': { fontFamily: 'monospace', fontSize: '0.85rem' } }}
           />
         </Box>
@@ -177,7 +177,7 @@ export default function PortBindingForm({
             maxRows={6}
             value={portDraft?.endpoint_ip_raw || ''}
             onChange={(event) => updatePortDraftField('endpoint_ip_raw', event.target.value)}
-            placeholder={'10.105.1.75\n10.105.1.74'}
+            helperText="По одному IP на строку. Пример: 10.105.1.75"
             sx={{ '& .MuiInputBase-root': { fontFamily: 'monospace', fontSize: '0.85rem' } }}
           />
         </Box>

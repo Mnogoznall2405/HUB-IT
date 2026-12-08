@@ -41,6 +41,7 @@ export const buildUnifiedSearchOptions = ({ query, allBranchPorts, sockets, devi
       socket: item,
       primary: item.socket_code || `Розетка ${item.id}`,
       secondary: [
+        item.location_code,
         item.fio,
         item.device_code && item.port_name ? `${item.device_code} · ${item.port_name}` : (item.device_code || item.port_name),
         item.endpoint_ip_raw,
@@ -65,6 +66,7 @@ export const buildUnifiedSearchOptions = ({ query, allBranchPorts, sockets, devi
       port: item,
       primary: `${item.device_code || '—'} · ${item.port_name || `порт ${item.id}`}`,
       secondary: [
+        item.location_code,
         item.patch_panel_port ? `розетка ${item.patch_panel_port}` : '',
         item.fio || item.endpoint_name_raw,
         item.endpoint_ip_raw,

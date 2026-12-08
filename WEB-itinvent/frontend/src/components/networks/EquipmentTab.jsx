@@ -55,7 +55,7 @@ const COL = {
   vlan: { w: 65, label: 'VLAN' },
   name: { w: 180, label: 'Имя устройства' },
   ip: { w: 135, label: 'IP-адрес' },
-  mac: { w: 150, label: 'MAC-адрес' },
+  mac: { w: 190, label: 'MAC-адрес' },
   fio: { w: 180, label: 'ФИО' },
   actions: { w: 80, label: '' },
 };
@@ -321,6 +321,7 @@ export default function EquipmentTab({
   showPortOnMap,
   selectedPortId = null,
   startEditPort,
+  scrollToPortTarget = null,
 }) {
   const theme = useTheme();
   const ui = useMemo(() => buildOfficeUiTokens(theme), [theme]);
@@ -414,6 +415,7 @@ export default function EquipmentTab({
   const {
     containerRef,
     handleScroll,
+    scrollToIndex,
     startIndex,
     endIndex,
     topSpacerHeight,
@@ -423,6 +425,21 @@ export default function EquipmentTab({
     enabled: useVirtualization,
     overscanPx: TABLE_OVERSCAN_PX,
   });
+
+  // External selection (unified search, deep link) must reveal the row —
+  // otherwise the object is shown in the details panel but the user never
+  // sees it in the table context of neighboring ports.
+  const lastScrolledTargetRef = useRef(null);
+  useEffect(() => {
+    if (!scrollToPortTarget?.id) return;
+    if (lastScrolledTargetRef.current === scrollToPortTarget) return;
+    const index = processedPorts.findIndex((port) => Number(port.id) === Number(scrollToPortTarget.id));
+    if (index < 0) return;
+    lastScrolledTargetRef.current = scrollToPortTarget;
+    // Defer until the virtual window has committed its current slice.
+    const timeoutId = window.setTimeout(() => scrollToIndex(index), 60);
+    return () => window.clearTimeout(timeoutId);
+  }, [processedPorts, scrollToIndex, scrollToPortTarget]);
 
   const visiblePorts = useMemo(
     () => (useVirtualization ? processedPorts.slice(startIndex, endIndex) : processedPorts),
@@ -519,6 +536,11 @@ export default function EquipmentTab({
                           bgcolor: ui.selectedBg,
                           borderColor: ui.selectedBorder,
                           fontWeight: 600,
+                          // The primary-color outlined label on the soft
+                          // selected fill was unreadable (solid blue pill) —
+                          // pin the label to the theme text color instead.
+                          color: 'text.primary',
+                          '& .MuiChip-label': { color: 'text.primary' },
                         } : {}),
                       }}
                     />

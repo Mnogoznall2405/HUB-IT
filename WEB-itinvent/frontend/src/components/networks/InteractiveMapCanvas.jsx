@@ -172,10 +172,15 @@ function InteractiveMapCanvas({
       const targetY = Number(point.y_ratio || 0) * baseSize.height;
       const cx = container.clientWidth / 2;
       const cy = container.clientHeight / 2;
-      setOffset(clampOffset(cx - targetX * scale, cy - targetY * scale));
+      // External focus navigation must answer "where is it physically" — at
+      // the default fit scale the whole plan is tiny and the target pin is
+      // indistinguishable, so zoom to a label-readable scale first.
+      const effectiveScale = Math.max(scale, mobile ? 1.4 : 1.6);
+      if (effectiveScale !== scale) setScale(effectiveScale);
+      setOffset(clampOffset(cx - targetX * effectiveScale, cy - targetY * effectiveScale, effectiveScale));
       return true;
     },
-    [baseSize.height, baseSize.url, baseSize.width, clampOffset, imageReady, imageUrl, points, scale]
+    [baseSize.height, baseSize.url, baseSize.width, clampOffset, imageReady, imageUrl, mobile, points, scale]
   );
 
   const focusPointValue = typeof focusPointId === 'object' && focusPointId !== null
@@ -414,9 +419,12 @@ function InteractiveMapCanvas({
       <path
         d="M12 0C5.373 0 0 5.373 0 12c0 8.25 10.5 19.5 11.25 20.25.375.375 1.125.375 1.5 0C13.5 31.5 24 20.25 24 12c0-6.627-5.373-12-12-12z"
         fill={`url(#pin-grad-${color.replace('#', '')})`}
-        stroke="white"
-        strokeWidth={selected ? 2.5 : 1.5}
+        stroke={selected ? '#102a43' : 'white'}
+        strokeWidth={selected ? 3 : 1.5}
       />
+      {selected && (
+        <circle cx="12" cy="12" r="9.2" fill="none" stroke="#102a43" strokeWidth="2.2" opacity="0.9" />
+      )}
       <circle cx="12" cy="12" r="5" fill="white" fillOpacity="0.9" />
       {(selected || focused) && (
         <circle cx="12" cy="12" r="5" fill="none" stroke="white" strokeWidth="1.5" opacity="0.6">

@@ -365,6 +365,20 @@ function Networks() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [networkSelection]);
 
+  // Stable scroll targets for the tables: memoized on the selection
+  // primitives so re-renders do not retrigger scrolling, while a genuinely
+  // new selection (search, deep link) scrolls the row into view.
+  const portScrollTarget = useMemo(
+    () => (networkSelection?.type === 'port' && networkSelection?.id ? { id: networkSelection.id } : null),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [networkSelection?.type, networkSelection?.id],
+  );
+  const socketScrollTarget = useMemo(
+    () => (networkSelection?.type === 'socket' && networkSelection?.id ? { id: networkSelection.id } : null),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [networkSelection?.type, networkSelection?.id],
+  );
+
   // Deep-link / Back-forward: restore object selection from the URL.
   useEffect(() => {
     const portId = Number(searchParams.get('port') || 0);
@@ -3214,6 +3228,7 @@ function Networks() {
                   handlePortRowClick={handlePortRowClick}
                   showPortOnMap={showPortOnMap}
                   selectedPortId={networkSelection?.type === 'port' ? networkSelection.id : null}
+                  scrollToPortTarget={portScrollTarget}
                   startEditPort={startEditPort}
                   cancelEditPort={cancelEditPort}
                   updatePortDraftField={updatePortDraftField}
@@ -3235,6 +3250,7 @@ function Networks() {
                   filteredSockets={filteredSockets}
                   handleSocketRowClick={handleSocketRowClick}
                   selectedSocketObjectId={networkSelection?.type === 'socket' ? networkSelection.id : null}
+                  scrollToSocketTarget={socketScrollTarget}
                   onCreateSocket={openCreateSocketDialog}
                   onDeleteSocket={requestDeleteSocket}
                   deletingSocketId={socketDeleteSaving ? Number(socketDeleteTarget?.id || 0) : null}
@@ -3260,13 +3276,38 @@ function Networks() {
                     borderTopRightRadius: 20,
                     maxHeight: '82vh',
                     p: 0,
+                    // Bounded flex column: without it the sheet content keeps
+                    // its natural height and the form footer (Сохранить) is
+                    // clipped below the 82vh cap instead of the fields area
+                    // scrolling inside the sheet.
+                    display: 'flex',
+                    flexDirection: 'column',
+                    overflow: 'hidden',
                   }),
                 }}
               >
                 <Box sx={{ display: 'flex', justifyContent: 'center', pt: 1, flexShrink: 0 }}>
                   <Box sx={{ width: 36, height: 4, borderRadius: 2, bgcolor: 'divider' }} />
                 </Box>
-                {networkObjectDetailsPanel}
+                <Box sx={{
+                  flex: 1,
+                  minHeight: 0,
+                  display: 'flex',
+                  flexDirection: 'column',
+                  overflow: 'hidden',
+                  // The panel root is flexShrink: 0 for the desktop sidebar —
+                  // inside the bounded bottom sheet it must shrink instead,
+                  // otherwise the form footer (Сохранить) overflows below the
+                  // 82vh cap instead of the fields area scrolling.
+                  '& [data-testid="network-object-details-panel"]': {
+                    flex: '1 1 auto',
+                    minHeight: 0,
+                    maxHeight: 'none',
+                  },
+                }}
+                >
+                  {networkObjectDetailsPanel}
+                </Box>
               </Drawer>
             )}
 

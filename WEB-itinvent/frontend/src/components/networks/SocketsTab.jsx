@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState, useRef } from 'react';
 import {
   Box,
   Button,
@@ -132,6 +132,7 @@ export default function SocketsTab({
   filteredSockets,
   handleSocketRowClick,
   selectedSocketObjectId = null,
+  scrollToSocketTarget = null,
   onCreateSocket,
   onDeleteSocket,
   deletingSocketId,
@@ -147,6 +148,7 @@ export default function SocketsTab({
   const {
     containerRef,
     handleScroll,
+    scrollToIndex,
     startIndex,
     endIndex,
     topSpacerHeight,
@@ -156,6 +158,17 @@ export default function SocketsTab({
     enabled: useVirtualization,
     overscanPx: TABLE_OVERSCAN_PX,
   });
+
+  const lastScrolledTargetRef = useRef(null);
+  useEffect(() => {
+    if (!scrollToSocketTarget?.id) return;
+    if (lastScrolledTargetRef.current === scrollToSocketTarget) return;
+    const index = filteredSockets.findIndex((item) => Number(item.id) === Number(scrollToSocketTarget.id));
+    if (index < 0) return;
+    lastScrolledTargetRef.current = scrollToSocketTarget;
+    const timeoutId = window.setTimeout(() => scrollToIndex(index), 60);
+    return () => window.clearTimeout(timeoutId);
+  }, [filteredSockets, scrollToIndex, scrollToSocketTarget]);
 
   const visibleSockets = useMemo(
     () => (useVirtualization ? filteredSockets.slice(startIndex, endIndex) : filteredSockets),
