@@ -600,6 +600,16 @@ session re-derives them.
    is a dormant-state regression — memory returning without user action. Investigate FIRST in the
    lifecycle epic: find the respawn trigger (keep-alive timer? retry path? binding recreation on
    portal focus?) before designing standby states on top of it.
+   **Static-analysis verdict (2026-12-08)**: no autonomous respawn path found in code — desktop
+   broker host/bridge contain zero watchdog/restart/reconnect/timer logic (bind happens ONLY on
+   an inbound frontend open command), AiAgent mount/unmount lifecycle is clean (unmount ->
+   controller.dispose -> revoke, effect re-runs only while mounted), the route is lazy and
+   mounted exclusively at /ai-agent. Remaining hypotheses: (a) external interaction in the
+   original installed-app soak (no route tracking there), (b) observation artifact. Verdict:
+   insufficient evidence of a defect — MONITOR, do not block lifecycle work. Reproduction
+   protocol for the live phase: installed-app soak with route tracking AND broker-session
+   creation logging correlated by timestamp; if Bun spawns without an open command, capture the
+   bridge host message log before treating it as real.
 4. **Restart cost is high**: cold bind+spawn-to-composer ~10-13 s fresh / ~2.9-9.7 s warm-profile;
    dominated by manifest crypto (~4.3 s) + OCR tree rehash (~3.3 s, now lazy post-#131) + spawn.
    A standby-resume that pays full bind cost is a user-visible regression — design must either
