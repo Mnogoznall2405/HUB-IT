@@ -1,3 +1,80 @@
+## METHODOLOGY CORRECTION v2 (2026-12-09, owner-ordered after architecture audit PR #152) — supersedes all analyzer-derived numbers below
+
+The v1 analyzer (`memsoak_analyze.py`) averaged per-process observations of each role
+instead of summing all processes per tick: renderer runs as 2 processes and utility as 3,
+so every whole-tree total in this ledger recorded before this correction is understated
+by ~90-130 MiB (single-process roles — bun.exe, agenttools — were always correct, as were
+peaks and within-run deltas at constant process count). The analyzer is fixed in PR #154
+with regression tests; every number below has been recomputed from raw `processes.jsonl`
+with the corrected methodology (same milestone anchoring: probeEnd + offset, ±10 s window).
+
+**Metric definitions (binding from this point, owner directive):**
+
+| metric | meaning | role |
+|---|---|---|
+| Private Working Set (PWS) | physical private RAM of the whole tree | **PRIMARY** — the 350-550 MiB target applies to PWS at typical employee work |
+| Private Bytes | committed private memory (commit charge) | controlled separately; never mixed with PWS |
+| peak | max instantaneous whole-tree sum | peak pressure / capacity |
+| JS heap / native / churn | memstats-instrumented decomposition | separate series, never blended into tree totals |
+| CPU | whole-tree utilization in cores | noise-floor check |
+| startup / resume latency | launch-to-probe-end, restore time | lifecycle tradeoff input |
+
+Never fit measurements to targets; report what the raw data says.
+
+**Corrected consolidated matrix** (private bytes unless marked; "n/c" = pws not captured
+in that era's sampler):
+
+| config | peak | +30s | +1m | +5m | +15m | PWS@15m | bun@15m | renderer@15m |
+|---|---|---|---|---|---|---|---|---|
+| A-preopt | 892 | 838 | 806 | 770 | 769 | n/c | 425 | 150 |
+| B-post131 original (f47e6dea, pre-conhost kit) | 783 | 728 | 681 | 657 | 638 | n/c | 291 | 159 |
+| B replication (41d3ab1d, post-#135/#136 kit) | 734 | 693 | 649 | 622 | 619 | 407 | 274 | 160 |
+| C-clean upstream | 830 | 775 | 733 | 709 | 705 | n/c | 401 | 148 |
+| D5-multiturn | 825 | 706 | 681 | 663 | 639 | 426 | 278 | 171 |
+| V0-discrim teardown experiment | 762 | 718 | 670 | 293 | 219 | n/c | absent | 88 |
+| B245 v2.4.5 preview | 731 | 686 | 641 | 619 | 620 | 404 | 279 | 156 |
+| CLOSE state (assistant closed) | 667 | 225 | 217 | 216 | 216 | 166 | absent | 74 |
+| V1-providers (both runs) | 740-765 | — | — | — | 640-649 | 405 | 290 | 156-158 |
+
+**Corrected headline findings:**
+
+1. PR #131 cut steady-state idle private bytes by **131 MiB** (769 -> 638, was misrecorded
+   as 136) and peak by 109 (peaks were unaffected by the defect). bun.exe 425 -> 291
+   unchanged (single-process role).
+2. **On the primary metric the light-open state is already inside the target band**:
+   PWS 404-426 MiB across light configurations vs the 350-550 target. In private bytes
+   the same states read 619-639 — above the band, controlled separately as commit.
+3. Optimized HUB is lighter than clean upstream by **67 MiB** (638 vs 705; was misrecorded
+   as 79). Direction unchanged.
+4. Multi-turn no-leak holds: 639 vs 638 at 15m.
+5. The V0 teardown floor corrects to **219 MiB private** (was 210) — the standby prize
+   vs B is ~400 MiB private / ~240 MiB PWS. CLOSE-state floor verified correct as-recorded
+   (216 private / 166 PWS — post-close the tree collapses to a single renderer, so the
+   averaging defect barely applied).
+6. The original B matrix row and its replication were **not same-binary replications**:
+   the replication ran with the post-#135/#136 merged kit, so ~12-13 MiB of the recorded
+   533->520 "spread" is the conhost-elimination saving itself, not noise.
+7. Heavy/upload arms corrected: UPL10MB @15m 657/665 private but **PWS 260-268** — lower
+   than the light control's 348 — because post-transient released memory trims out of the
+   working set; the control arm itself was still decaying at 15m (691->623->563), so
+   cross-arm standing-cost comparisons are unreliable as run and the earlier "+28/+37 MiB
+   standing document cost" claim is withdrawn pending a corrected same-pair re-measurement.
+   The transient finding is unaffected (within-run constant-process-count delta):
+   **+181/+189 MiB renderer-dominated per 7.7 MiB upload, dissipating in ~60 s, replicated**.
+8. The "PWS ~405-407 vs private ~520-524, gap ~115 MiB" note corrects to: PWS 404-407 vs
+   private 619-620, gap **~215 MiB** — at idle roughly a third of committed memory is
+   nonresident. Interpretation unchanged: private bytes is commit/capacity, PWS is the
+   physical-pressure metric.
+9. v2.4.5 migration memory-neutrality holds after correction: 620 vs the 619 replication
+   (PWS 404 vs 407).
+10. V1-providers pruning rejection holds: corrected 640-649 vs B band 619-638 — no benefit.
+
+Everything below this section is the historical record as-written; where it conflicts
+with the corrected numbers above, the correction wins. Sections deriving from the v1
+analyzer are marked where they were load-bearing.
+
+---
+
 ## PR #151 perf/compaction-tools-strip — Stage 5 compaction tool-schema exclusion shipped
 
 Research priority P0/P1 from the MCP/token research synthesis, the last unimplemented
@@ -123,6 +200,8 @@ scenario on merged main and compare the t=20s renderer delta — it is the direc
 of #137 (spool), #141/#146 (base64/copy chain) and #144/#145 (backpressure/coalescing).
 
 ## Heavy-scenario baseline: document sessions cost +28 MiB standing memory (UPLB-post131)
+
+> STANDING-COST CLAIM WITHDRAWN — v1 analyzer defect plus non-settled control arm; see METHODOLOGY CORRECTION v2 item 7 (top). The transient measurements in this section remain valid (within-run constant-process-count deltas).
 
 First heavy measurement with the validated upload-driving probe (fixture-act.docx 36 KiB,
 real docx through the genuine pipeline — upload confirmed in shim workspace input/).
@@ -493,6 +572,8 @@ STATUS: PR #131 must not merge until D1 fixed + re-gated. Full agent report in s
 
 # STAGE 3 — COMPARABLE A/B/C MEMORY BASELINE (measured 2026-12-07)
 
+> Note: v1 analyzer numbers — see METHODOLOGY CORRECTION v2 (top) for corrected values.
+
 Measurement infrastructure (to be committed with the first memory PR; currently staged in C:\Temp):
 `memory_soak.py` driver replicates the readiness harness orchestration (mock LLM :18199, loopback
 backend :18081, vite preview :15181, scratch PerfBench desktop + REAL bun/opencode shim, CDP :19447),
@@ -747,8 +828,9 @@ not object retention and not leaf-module pruning.
 
 ### Where the floor stands
 
-Post-merge baseline: **639.6 MiB** total tree private bytes (idle assistant open, 15 min steady state).
-With the conhost family merged (PR #135 + #136, proven −12.4): **~627 MiB**.
+Post-merge baseline (corrected, methodology v2): **619-638 MiB** total tree private bytes /
+**~407 MiB PWS** (idle assistant open, 15 min steady state, post-#135/#136 kit). The 639.6/627
+figures previously here were inconsistent intermediate computations — superseded.
 
 ### Lever accounting — complete and evidence-backed
 
@@ -914,6 +996,9 @@ runs inside in-flight calls so it needs no separate accounting), graceful host-s
 ---
 
 ## Consolidated baseline comparison matrix (2026-12-08, harness: scripts/perf/memory_soak.py)
+
+> SUPERSEDED — v1 analyzer defect: multi-process roles undercounted ~2-3x. Corrected matrix and findings are in the METHODOLOGY CORRECTION v2 section at the top of this file. The tables below are the historical v1 record.
+
 
 Owner-ordered A/B/C measurement, one standardized probe scenario per config (fresh profile,
 normal mode, mock LLM), full process tree sampled at 1 Hz, milestones anchored to probe end.
