@@ -580,3 +580,66 @@ no measurement manipulation implied.
   schema size reduction is HUB-controlled, needs tool-selection quality validation
 - compaction first-attempt carries full schemas (structural, compaction.ts exact call graph) —
   upstream patch candidate, owner decision
+
+## STAGE 4 DESIGN FOUNDATION: adaptive lifecycle (2026-12-08, evidence-assembled, not yet implemented)
+
+Program-direction consequence said pruning cannot reach 350-550 — lifecycle levers must carry it.
+This section assembles the verified facts that shape the design BEFORE implementation, so no
+session re-derives them.
+
+### Verified facts (sources: DESKTOP-PROFILE-BASELINE.md, first decomposition, ledger sections above)
+
+1. **Dormant teardown already works**: navigating away from /ai-agent destroys the iframe, revokes
+   the broker binding and disposes the session (RevokeAsync -> DisposeCurrentSessionLocked);
+   Bun+AgentTools exit within 1.15-1.48 s; ~555-602 MiB private released. Portal-only tree ~210 MiB.
+2. **Idle memory does NOT decay**: 40-minute installed soak — median 693.72 -> 681.96 MiB over the
+   visible idle window (noise-level flat); JS heap separately measured stable at 46.0 MiB heapUsed
+   from t~137s with zero idle churn. Whatever the assistant touches while open stays resident.
+3. **UNRESOLVED ANOMALY**: in one soak, NEW Bun/AgentTools PIDs appeared ~6 min 50 s AFTER the
+   assistant was closed; a 600 s control run with route tracking did not reproduce. If real, this
+   is a dormant-state regression — memory returning without user action. Investigate FIRST in the
+   lifecycle epic: find the respawn trigger (keep-alive timer? retry path? binding recreation on
+   portal focus?) before designing standby states on top of it.
+4. **Restart cost is high**: cold bind+spawn-to-composer ~10-13 s fresh / ~2.9-9.7 s warm-profile;
+   dominated by manifest crypto (~4.3 s) + OCR tree rehash (~3.3 s, now lazy post-#131) + spawn.
+   A standby-resume that pays full bind cost is a user-visible regression — design must either
+   cache/reuse validation trust or accept the latency only after long idle.
+5. MCP initialize is cheap (2.14 s) and AgentTools is only 30-31 MiB — small lever, do after shim.
+6. Shim standing ~358-465 MiB is the dominant component and empirically irreducible by pruning;
+   renderer 163-218 MiB second.
+
+### State model to implement
+
+- **Active**: assistant open + interaction within the window — everything hot (today's behavior).
+- **Standby**: assistant open but idle — the 350-550 target is measured HERE (assistant open).
+  Levers in order of value/risk:
+  a. MCP idle shutdown (AgentTools exit after N minutes without tool traffic; shim drops the
+     connection; re-spawn on next tool need — initialize 2.14 s, per-tool-call latency amortized).
+     ~30 MiB standing. BLOCKED on #140 merge (patch-chain touch) — implement immediately after.
+  b. Renderer standby trim: markdown worker idle-out (never idles today — markdown-worker-machine.ts:65-68),
+     layered cache reduction, image buffer release, WebView2 MemoryUsageTargetLevel=low when hidden/idle.
+     Target significant part of 163-218 MiB. Upstream-patch surface — sequence with #140 chain.
+  c. Shim hibernation (the big one, hardest): state IS persisted (SQLite sessions), so a stop+restart
+     cycle is transparent EXCEPT latency. Needs: validation-trust reuse to cut resume cost below ~2-3 s,
+     in-flight protection (never hibernate mid-request), exact resume triggers. Design separately
+     after a+b measured — do not bundle.
+- **Dormant**: closed — already works (fact 1); the anomaly (fact 3) is the only open correctness question.
+
+### Measurement gate (prerequisite, owner stage order)
+
+Baseline matrix BEFORE any lifecycle claims, all in one harness with --soak-seconds (PR #148):
+30s/1m/5m/15m steady-state per configuration: (a) current main, (b) upstream same-version,
+(c) each lifecycle lever as it lands. Split per-role private/RSS/CPU; RSS reported first-class
+(owner's interpretation question documented above — private bytes counts ~117 MiB of bun
+committed-never-resident memory; physical pressure is materially lower).
+
+### Sequencing (dependency-ordered)
+
+1. Investigate dormant-respawn anomaly (fact 3) — correctness before optimization.
+2. Baseline soak matrix on current main (machine time, harness ready post-#148).
+3. MCP idle shutdown after #140 merges (or rebase-based implementation if review stalls —
+   owner decision, do not stack uninvited).
+4. Renderer standby trim items as separate small PRs.
+5. Shim hibernation design review with owner before implementation — UX latency tradeoff is a
+   product decision, not purely technical.
+
