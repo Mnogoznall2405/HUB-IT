@@ -465,6 +465,8 @@ function InteractiveMapCanvas({
                             active: true,
                             pointId: pointId,
                             pointerId: event.pointerId,
+                            startClientX: event.clientX,
+                            startClientY: event.clientY,
                             moved: false,
                           };
                           event.currentTarget.setPointerCapture(event.pointerId);
@@ -472,6 +474,9 @@ function InteractiveMapCanvas({
                         onPointerMove={(event) => {
                           if (!pointDragRef.current.active || pointDragRef.current.pointerId !== event.pointerId) return;
                           if (!onPointDrop) return;
+                          const deltaX = event.clientX - Number(pointDragRef.current.startClientX || event.clientX);
+                          const deltaY = event.clientY - Number(pointDragRef.current.startClientY || event.clientY);
+                          if (!pointDragRef.current.moved && Math.hypot(deltaX, deltaY) < 4) return;
                           pointDragRef.current.moved = true;
                           const container = containerRef.current;
                           const view = viewRef.current;
@@ -610,6 +615,8 @@ function InteractiveMapCanvas({
                             clusterId: cluster.id,
                             ids: cluster.points.map(p => p.id), // сохраняем все ID кластера
                             pointerId: event.pointerId,
+                            startClientX: event.clientX,
+                            startClientY: event.clientY,
                             moved: false,
                           };
                           event.currentTarget.setPointerCapture(event.pointerId);
@@ -617,6 +624,9 @@ function InteractiveMapCanvas({
                         onPointerMove={(event) => {
                           if (!pointDragRef.current.active || pointDragRef.current.pointerId !== event.pointerId) return;
                           if (!onPointDrop) return;
+                          const deltaX = event.clientX - Number(pointDragRef.current.startClientX || event.clientX);
+                          const deltaY = event.clientY - Number(pointDragRef.current.startClientY || event.clientY);
+                          if (!pointDragRef.current.moved && Math.hypot(deltaX, deltaY) < 4) return;
                           pointDragRef.current.moved = true;
                           const container = containerRef.current;
                           const view = viewRef.current;
@@ -755,6 +765,7 @@ function InteractiveMapCanvas({
 
       <Box
         ref={containerRef}
+        data-network-map-canvas="1"
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}

@@ -1,14 +1,19 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Autocomplete,
   Box,
   Button,
   Card,
   CardActionArea,
+  Checkbox,
   Chip,
+  CircularProgress,
   Divider,
   Drawer,
   IconButton,
+  ListItemText,
+  Menu,
+  MenuItem,
   Paper,
   Stack,
   Table,
@@ -17,18 +22,25 @@ import {
   TableContainer,
   TableHead,
   TableRow,
+  TableSortLabel,
   TextField,
+  ToggleButton,
+  ToggleButtonGroup,
   Tooltip,
   Typography,
 } from '@mui/material';
 import { useTheme } from '@mui/material/styles';
 import AddIcon from '@mui/icons-material/Add';
+import CheckIcon from '@mui/icons-material/Check';
 import CloseIcon from '@mui/icons-material/Close';
+import ContentCopyIcon from '@mui/icons-material/ContentCopy';
 import DownloadIcon from '@mui/icons-material/Download';
 import EditIcon from '@mui/icons-material/Edit';
 import LocationOnIcon from '@mui/icons-material/LocationOn';
 import SaveIcon from '@mui/icons-material/Save';
+import ViewColumnIcon from '@mui/icons-material/ViewColumn';
 import WebAssetIcon from '@mui/icons-material/WebAsset';
+import { filterPortsByOccupancy, sortPortsByColumn } from '../../pages/networks/networkResolution';
 import {
   buildOfficeUiTokens,
   getOfficeActionTraySx,
@@ -54,7 +66,32 @@ const COL = {
   actions: { w: 80, label: '' },
 };
 
-const TOTAL_W = Object.values(COL).reduce((sum, col) => sum + col.w, 0);
+const TABLE_SETTINGS_KEY = 'hubit.networks.equipment-table.v1';
+const DATA_COLUMN_KEYS = Object.keys(COL).filter((key) => key !== 'actions');
+const DEFAULT_TABLE_SETTINGS = {
+  occupancy: 'all',
+  sortKey: null,
+  sortDirection: 'asc',
+  density: 'comfortable',
+  visibleColumns: Object.fromEntries(DATA_COLUMN_KEYS.map((key) => [key, true])),
+};
+
+function readTableSettings() {
+  try {
+    const parsed = JSON.parse(window.localStorage.getItem(TABLE_SETTINGS_KEY) || 'null');
+    return {
+      ...DEFAULT_TABLE_SETTINGS,
+      ...(parsed || {}),
+      visibleColumns: {
+        ...DEFAULT_TABLE_SETTINGS.visibleColumns,
+        ...(parsed?.visibleColumns || {}),
+      },
+    };
+  } catch {
+    return DEFAULT_TABLE_SETTINGS;
+  }
+}
+
 const TABLE_VIRTUALIZE_THRESHOLD = 120;
 const TABLE_OVERSCAN_PX = 360;
 // Mobile cards are much heavier than table rows; render them in chunks with a
@@ -107,15 +144,22 @@ function resolveColumnWidth(columnWidths, key) {
   return Number(value?.w || value || 0);
 }
 
-function calcRowHeight(port, columnWidths) {
+function densityMetrics(density) {
+  return density === 'compact'
+    ? { lineH: 19, rowPad: 10, minRowH: 34, cellPy: 0.35 }
+    : { lineH: LINE_H, rowPad: ROW_PAD, minRowH: MIN_ROW_H, cellPy: 0.75 };
+}
+
+function calcRowHeight(port, columnWidths, density = 'comfortable') {
+  const metrics = densityMetrics(density);
   const ipLines = estimateVisualLines(splitBySpace(port.endpoint_ip_raw), resolveColumnWidth(columnWidths, 'ip'), MONO_CHAR_W);
   const macLines = estimateVisualLines(splitBySpace(port.endpoint_mac_raw), resolveColumnWidth(columnWidths, 'mac'), MONO_CHAR_W);
   const nameLines = estimateVisualLines(splitBySpace(port.endpoint_name_raw), resolveColumnWidth(columnWidths, 'name'), TEXT_CHAR_W);
   const fioLines = estimateVisualLines(splitValues(port.fio), resolveColumnWidth(columnWidths, 'fio'), TEXT_CHAR_W);
-  return Math.max(MIN_ROW_H, Math.max(ipLines, macLines, nameLines, fioLines, 1) * LINE_H + ROW_PAD);
+  return Math.max(metrics.minRowH, Math.max(ipLines, macLines, nameLines, fioLines, 1) * metrics.lineH + metrics.rowPad);
 }
 
-function MonoLine({ value }) {
+function MonoLine({ value, dense = false }) {
   if (!value) return null;
   return (
     <Typography
@@ -123,7 +167,7 @@ function MonoLine({ value }) {
       sx={{
         fontFamily: 'monospace',
         fontSize: '0.78rem',
-        lineHeight: `${LINE_H}px`,
+        lineHeight: `${dense ? 19 : LINE_H}px`,
         wordBreak: 'break-all',
       }}
     >
@@ -132,7 +176,7 @@ function MonoLine({ value }) {
   );
 }
 
-function TextLine({ value, bold = false, color }) {
+function TextLine({ value, bold = false, color, dense = false }) {
   if (!value) return null;
   return (
     <Typography
@@ -140,13 +184,111 @@ function TextLine({ value, bold = false, color }) {
       sx={{
         fontWeight: bold ? 600 : 400,
         fontSize: '0.875rem',
-        lineHeight: `${LINE_H}px`,
+        lineHeight: `${dense ? 19 : LINE_H}px`,
         color,
         wordBreak: 'break-word',
       }}
     >
       {value}
     </Typography>
+  );
+}
+
+function CopyValueButton({ value, dense = false }) {
+  const [copied, setCopied] = useState(false);
+  const timerRef = useRef(null);
+
+  useEffect(() => () => {
+    if (timerRef.current) window.clearTimeout(timerRef.current);
+  }, []);
+
+  if (!String(value || '').trim()) return null;
+
+  const handleCopy = async (event) => {
+    event.stopPropagation();
+    try {
+      await navigator.clipboard.writeText(String(value));
+      setCopied(true);
+      if (timerRef.current) window.clearTimeout(timerRef.current);
+      timerRef.current = window.setTimeout(() => setCopied(false), 1200);
+    } catch {
+      // Clipboard may be unavailable in insecure or locked-down browser contexts.
+    }
+  };
+
+  return (
+    <Tooltip title={copied ? 'Скопировано' : 'Копировать'}>
+      <IconButton
+        size="small"
+        aria-label="Копировать значение"
+        onClick={handleCopy}
+        sx={{
+          width: dense ? 22 : 26,
+          height: dense ? 22 : 26,
+          flexShrink: 0,
+          opacity: 0.28,
+          '.MuiTableRow-root:hover &': { opacity: 0.9 },
+        }}
+      >
+        {copied ? <CheckIcon sx={{ fontSize: dense ? 13 : 15, color: 'success.main' }} /> : <ContentCopyIcon sx={{ fontSize: dense ? 13 : 15 }} />}
+      </IconButton>
+    </Tooltip>
+  );
+}
+
+function CopyableCell({ value, dense, children }) {
+  return (
+    <Box sx={{ display: 'flex', alignItems: 'flex-start', gap: 0.25 }}>
+      <Box sx={{ flex: 1, minWidth: 0 }}>{children}</Box>
+      <CopyValueButton value={value} dense={dense} />
+    </Box>
+  );
+}
+
+function PortCellValue({ columnKey, port, selectedDevice, dense }) {
+  const ips = splitBySpace(port.endpoint_ip_raw);
+  const macs = splitBySpace(port.endpoint_mac_raw);
+  const names = splitBySpace(port.endpoint_name_raw);
+  const fios = splitValues(port.fio);
+
+  if (columnKey === 'asw') return <TextLine dense={dense} bold value={port.device_code || selectedDevice?.device_code || '-'} />;
+  if (columnKey === 'port') return <MonoLine dense={dense} value={port.port_name || '-'} />;
+  if (columnKey === 'pp') return <TextLine dense={dense} bold color="primary.main" value={port.patch_panel_port || '-'} />;
+  if (columnKey === 'location') return <TextLine dense={dense} value={port.location_code || '-'} />;
+  if (columnKey === 'vlan') return <TextLine dense={dense} color={port.vlan_raw ? 'text.secondary' : undefined} value={port.vlan_raw || '-'} />;
+  if (columnKey === 'name') {
+    return (
+      <CopyableCell value={port.endpoint_name_raw} dense={dense}>
+        {names.length > 0
+          ? names.map((name) => <TextLine dense={dense} key={`${port.id}-name-${name}`} value={name} />)
+          : <TextLine dense={dense} value="-" />}
+      </CopyableCell>
+    );
+  }
+  if (columnKey === 'ip') {
+    return (
+      <CopyableCell value={port.endpoint_ip_raw} dense={dense}>
+        {ips.length > 0
+          ? ips.map((ip) => <MonoLine dense={dense} key={`${port.id}-ip-${ip}`} value={ip} />)
+          : <MonoLine dense={dense} value="-" />}
+      </CopyableCell>
+    );
+  }
+  if (columnKey === 'mac') {
+    return (
+      <CopyableCell value={port.endpoint_mac_raw} dense={dense}>
+        {macs.length > 0
+          ? macs.map((mac) => <MonoLine dense={dense} key={`${port.id}-mac-${mac}`} value={mac} />)
+          : <MonoLine dense={dense} value="-" />}
+      </CopyableCell>
+    );
+  }
+  return (
+    <CopyableCell value={port.fio} dense={dense}>
+      {fios.length > 0
+        ? fios.map((fio) => <TextLine dense={dense} key={`${port.id}-fio-${fio}`} value={fio} />)
+        : <TextLine dense={dense} value="-" />}
+    </CopyableCell>
   );
 }
 
@@ -185,14 +327,67 @@ export default function EquipmentTab({
 }) {
   const theme = useTheme();
   const ui = useMemo(() => buildOfficeUiTokens(theme), [theme]);
-  const tableMinWidth = canEdit ? TOTAL_W : TOTAL_W - COL.actions.w;
-  const visibleColumnCount = canEdit ? Object.keys(COL).length : Object.keys(COL).length - 1;
-  const useVirtualization = displayedPorts.length >= TABLE_VIRTUALIZE_THRESHOLD;
+  const [tableSettings, setTableSettings] = useState(readTableSettings);
+  const [columnsMenuAnchor, setColumnsMenuAnchor] = useState(null);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(TABLE_SETTINGS_KEY, JSON.stringify(tableSettings));
+    } catch {
+      // Настройки таблицы не критичны для работы модуля.
+    }
+  }, [tableSettings]);
+
+  const updateTableSettings = useCallback((patch) => {
+    setTableSettings((previous) => ({ ...previous, ...patch }));
+  }, []);
+
+  const activeDataColumnKeys = useMemo(
+    () => DATA_COLUMN_KEYS.filter((key) => tableSettings.visibleColumns[key] !== false),
+    [tableSettings.visibleColumns],
+  );
+  const dataColumnsWidth = activeDataColumnKeys.reduce((sum, key) => sum + COL[key].w, 0);
+  const tableMinWidth = dataColumnsWidth + (canEdit ? COL.actions.w : 0);
+  const visibleColumnCount = activeDataColumnKeys.length + (canEdit ? 1 : 0);
+  const density = densityMetrics(tableSettings.density);
+  const processedPorts = useMemo(
+    () => sortPortsByColumn(
+      filterPortsByOccupancy(displayedPorts, tableSettings.occupancy),
+      tableSettings.sortKey,
+      tableSettings.sortDirection,
+    ),
+    [displayedPorts, tableSettings.occupancy, tableSettings.sortDirection, tableSettings.sortKey],
+  );
+  const useVirtualization = processedPorts.length >= TABLE_VIRTUALIZE_THRESHOLD;
+
+  const handleSortColumn = useCallback((key) => {
+    setTableSettings((previous) => {
+      if (previous.sortKey !== key) {
+        return { ...previous, sortKey: key, sortDirection: 'asc' };
+      }
+      if (previous.sortDirection === 'asc') {
+        return { ...previous, sortDirection: 'desc' };
+      }
+      return { ...previous, sortKey: null, sortDirection: 'asc' };
+    });
+  }, []);
+
+  const toggleColumn = useCallback((key) => {
+    setTableSettings((previous) => {
+      const currentlyVisible = previous.visibleColumns[key] !== false;
+      const visibleCount = DATA_COLUMN_KEYS.filter((columnKey) => previous.visibleColumns[columnKey] !== false).length;
+      if (currentlyVisible && visibleCount <= 1) return previous;
+      return {
+        ...previous,
+        visibleColumns: { ...previous.visibleColumns, [key]: !currentlyVisible },
+      };
+    });
+  }, []);
 
   const handleExportCSV = useCallback(() => {
-    if (!displayedPorts?.length) return;
+    if (!processedPorts?.length) return;
     const headers = ['ASW', 'PORT', 'PORT P/P', 'Помещение', 'VLAN', 'Имя устройства', 'IP', 'MAC', 'ФИО'];
-    const rows = displayedPorts.map((port) => [
+    const rows = processedPorts.map((port) => [
       port.device_code || selectedDevice?.device_code || '',
       port.port_name || '',
       port.patch_panel_port || '',
@@ -203,16 +398,21 @@ export default function EquipmentTab({
       port.endpoint_mac_raw || '',
       port.fio || '',
     ]);
-    const csv = `data:text/csv;charset=utf-8,\uFEFF${[headers, ...rows].map((row) => row.map(csvCell).join(';')).join('\n')}`;
+    const csv = `\uFEFF${[headers, ...rows].map((row) => row.map(csvCell).join(';')).join('\r\n')}`;
+    const blobUrl = window.URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
     const link = document.createElement('a');
-    link.setAttribute('href', encodeURI(csv));
+    link.setAttribute('href', blobUrl);
     link.setAttribute('download', `Порты_${new Date().toISOString().slice(0, 10)}.csv`);
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
-  }, [displayedPorts, selectedDevice]);
+    window.URL.revokeObjectURL(blobUrl);
+  }, [processedPorts, selectedDevice]);
 
-  const rowHeights = useMemo(() => displayedPorts.map((port) => calcRowHeight(port, COL)), [displayedPorts]);
+  const rowHeights = useMemo(
+    () => processedPorts.map((port) => calcRowHeight(port, COL, tableSettings.density)),
+    [processedPorts, tableSettings.density],
+  );
   const {
     containerRef,
     handleScroll,
@@ -227,15 +427,15 @@ export default function EquipmentTab({
   });
 
   const visiblePorts = useMemo(
-    () => (useVirtualization ? displayedPorts.slice(startIndex, endIndex) : displayedPorts),
-    [displayedPorts, endIndex, startIndex, useVirtualization],
+    () => (useVirtualization ? processedPorts.slice(startIndex, endIndex) : processedPorts),
+    [processedPorts, endIndex, startIndex, useVirtualization],
   );
 
   const [mobilePortLimit, setMobilePortLimit] = useState(MOBILE_CARD_RENDER_CHUNK);
-  useEffect(() => { setMobilePortLimit(MOBILE_CARD_RENDER_CHUNK); }, [displayedPorts]);
-  const mobilePorts = displayedPorts.length > mobilePortLimit
-    ? displayedPorts.slice(0, mobilePortLimit)
-    : displayedPorts;
+  useEffect(() => { setMobilePortLimit(MOBILE_CARD_RENDER_CHUNK); }, [processedPorts]);
+  const mobilePorts = processedPorts.length > mobilePortLimit
+    ? processedPorts.slice(0, mobilePortLimit)
+    : processedPorts;
 
   const baseHeadCellSx = {
     py: 1,
@@ -249,8 +449,8 @@ export default function EquipmentTab({
   };
 
   const baseBodyCellSx = {
-    px: 1.5,
-    py: 0.75,
+    px: tableSettings.density === 'compact' ? 1 : 1.5,
+    py: density.cellPy,
     verticalAlign: 'top',
     borderBottomColor: ui.borderSoft,
   };
@@ -312,34 +512,75 @@ export default function EquipmentTab({
         </Paper>
 
         <Box sx={{ flexGrow: 1, minWidth: 0, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
-          <Paper elevation={0} sx={getOfficeActionTraySx(ui, { p: isMobile ? 0.8 : 1.2, mb: 1, display: 'flex', alignItems: 'center', gap: 0.8 })}>
-            {!isMobile && (
-              <Typography variant="subtitle2" sx={{ whiteSpace: 'nowrap', minWidth: 100 }}>
-                {selectedDeviceId === null ? 'Все порты' : `Порты: ${selectedDevice?.device_code || ''}`}
-              </Typography>
-            )}
-            <TextField
-              size="small"
-              fullWidth
-              placeholder={isMobile ? 'Поиск портов...' : 'Поиск: ASW / PORT / розетка / IP / MAC / Имя / ФИО'}
-              value={portSearch}
-              onChange={(event) => setPortSearch(event.target.value)}
-              sx={{ bgcolor: ui.actionBg }}
-            />
-            <Tooltip title={`Скачать CSV (${displayedPorts?.length || 0})`}>
-              <span>
-                <IconButton size="small" onClick={handleExportCSV} disabled={!displayedPorts?.length}>
-                  <DownloadIcon fontSize="small" />
-                </IconButton>
-              </span>
-            </Tooltip>
-            {canEdit && selectedDeviceId !== null && (
-              <Tooltip title="Изменить устройство">
-                <IconButton size="small" color="primary" onClick={() => openEditDeviceDialog(selectedDevice)}>
-                  <EditIcon fontSize="small" />
+          <Paper elevation={0} sx={getOfficeActionTraySx(ui, { p: isMobile ? 0.8 : 1.2, mb: 1 })}>
+            <Stack direction="row" spacing={0.8} useFlexGap flexWrap="wrap" alignItems="center">
+              {!isMobile && (
+                <Typography variant="subtitle2" sx={{ whiteSpace: 'nowrap' }}>
+                  {selectedDeviceId === null ? 'Все порты' : `Порты: ${selectedDevice?.device_code || ''}`}
+                  {' · '}{processedPorts.length}/{displayedPorts.length}
+                </Typography>
+              )}
+              <TextField
+                size="small"
+                placeholder={isMobile ? 'Поиск портов...' : 'Поиск: ASW / PORT / розетка / IP / MAC / Имя / ФИО'}
+                value={portSearch}
+                onChange={(event) => setPortSearch(event.target.value)}
+                sx={{ bgcolor: ui.actionBg, flex: '1 1 320px', minWidth: { xs: '100%', sm: 260 } }}
+              />
+              {branchPortLoading && <CircularProgress size={18} aria-label="Загрузка портов" />}
+              <ToggleButtonGroup
+                size="small"
+                exclusive
+                value={tableSettings.occupancy}
+                onChange={(_, value) => value && updateTableSettings({ occupancy: value })}
+                aria-label="Фильтр занятости портов"
+              >
+                <ToggleButton value="all">Все</ToggleButton>
+                <ToggleButton value="occupied">Занятые</ToggleButton>
+                <ToggleButton value="free">Свободные</ToggleButton>
+              </ToggleButtonGroup>
+              <ToggleButtonGroup
+                size="small"
+                exclusive
+                value={tableSettings.density}
+                onChange={(_, value) => value && updateTableSettings({ density: value })}
+                aria-label="Плотность таблицы"
+              >
+                <ToggleButton value="comfortable">Обычная</ToggleButton>
+                <ToggleButton value="compact">Компактная</ToggleButton>
+              </ToggleButtonGroup>
+              <Tooltip title="Видимость столбцов">
+                <IconButton size="small" onClick={(event) => setColumnsMenuAnchor(event.currentTarget)}>
+                  <ViewColumnIcon fontSize="small" />
                 </IconButton>
               </Tooltip>
-            )}
+              <Menu anchorEl={columnsMenuAnchor} open={Boolean(columnsMenuAnchor)} onClose={() => setColumnsMenuAnchor(null)}>
+                {DATA_COLUMN_KEYS.map((key) => (
+                  <MenuItem key={key} dense onClick={() => toggleColumn(key)}>
+                    <Checkbox size="small" checked={tableSettings.visibleColumns[key] !== false} />
+                    <ListItemText primary={COL[key].label} />
+                  </MenuItem>
+                ))}
+                <Divider />
+                <MenuItem dense onClick={() => updateTableSettings({ visibleColumns: DEFAULT_TABLE_SETTINGS.visibleColumns })}>
+                  <ListItemText primary="Показать все столбцы" />
+                </MenuItem>
+              </Menu>
+              <Tooltip title={`Скачать CSV (${processedPorts?.length || 0})`}>
+                <span>
+                  <IconButton size="small" onClick={handleExportCSV} disabled={!processedPorts?.length}>
+                    <DownloadIcon fontSize="small" />
+                  </IconButton>
+                </span>
+              </Tooltip>
+              {canEdit && selectedDeviceId !== null && (
+                <Tooltip title="Изменить устройство">
+                  <IconButton size="small" color="primary" onClick={() => openEditDeviceDialog(selectedDevice)}>
+                    <EditIcon fontSize="small" />
+                  </IconButton>
+                </Tooltip>
+              )}
+            </Stack>
           </Paper>
 
           <Paper
@@ -354,13 +595,13 @@ export default function EquipmentTab({
               flexDirection: 'column',
             })}
           >
-            {branchPortLoading ? (
+            {branchPortLoading && processedPorts.length === 0 ? (
               <Box sx={{ p: 2 }}>
                 <Box sx={{ ...getOfficeEmptyStateSx(ui, { p: 2, textAlign: 'center' }) }}>
                   <Typography variant="body2" color="text.secondary">Загрузка портов...</Typography>
                 </Box>
               </Box>
-            ) : displayedPorts.length === 0 ? (
+            ) : processedPorts.length === 0 ? (
               <Box sx={{ p: 2 }}>
                 <Box sx={{ ...getOfficeEmptyStateSx(ui, { p: 2, textAlign: 'center' }) }}>
                   <Typography variant="body2" color="text.secondary">Порты не найдены.</Typography>
@@ -452,13 +693,13 @@ export default function EquipmentTab({
                     );
                   })}
                 </Stack>
-                {displayedPorts.length > mobilePorts.length ? (
+                {processedPorts.length > mobilePorts.length ? (
                   <Button
                     size="small"
                     onClick={() => setMobilePortLimit((limit) => limit + MOBILE_CARD_RENDER_CHUNK)}
                     sx={{ mt: 1, alignSelf: 'center', textTransform: 'none' }}
                   >
-                    {`Показать ещё ${Math.min(MOBILE_CARD_RENDER_CHUNK, displayedPorts.length - mobilePorts.length)} из ${displayedPorts.length - mobilePorts.length}`}
+                    {`Показать ещё ${Math.min(MOBILE_CARD_RENDER_CHUNK, processedPorts.length - mobilePorts.length)} из ${processedPorts.length - mobilePorts.length}`}
                   </Button>
                 ) : null}
               </Box>
@@ -479,15 +720,17 @@ export default function EquipmentTab({
                 <Table stickyHeader size="small" sx={{ minWidth: tableMinWidth, width: `max(100%, ${tableMinWidth}px)`, tableLayout: 'fixed' }}>
                   <TableHead>
                     <TableRow>
-                      <TableCell sx={{ ...baseHeadCellSx, width: COL.asw.w }}>ASW</TableCell>
-                      <TableCell sx={{ ...baseHeadCellSx, width: COL.port.w }}>PORT</TableCell>
-                      <TableCell sx={{ ...baseHeadCellSx, width: COL.pp.w }}>PORT P/P</TableCell>
-                      <TableCell sx={{ ...baseHeadCellSx, width: COL.location.w }}>Помещение</TableCell>
-                      <TableCell sx={{ ...baseHeadCellSx, width: COL.vlan.w }}>VLAN</TableCell>
-                      <TableCell sx={{ ...baseHeadCellSx, width: COL.name.w }}>Имя устройства</TableCell>
-                      <TableCell sx={{ ...baseHeadCellSx, width: COL.ip.w }}>IP-адрес</TableCell>
-                      <TableCell sx={{ ...baseHeadCellSx, width: COL.mac.w }}>MAC-адрес</TableCell>
-                      <TableCell sx={{ ...baseHeadCellSx, width: COL.fio.w }}>ФИО</TableCell>
+                      {activeDataColumnKeys.map((key) => (
+                        <TableCell key={key} sx={{ ...baseHeadCellSx, width: COL[key].w }}>
+                          <TableSortLabel
+                            active={tableSettings.sortKey === key}
+                            direction={tableSettings.sortKey === key ? tableSettings.sortDirection : 'asc'}
+                            onClick={() => handleSortColumn(key)}
+                          >
+                            {COL[key].label}
+                          </TableSortLabel>
+                        </TableCell>
+                      ))}
                       {canEdit && <TableCell sx={{ ...baseHeadCellSx, width: COL.actions.w }} />}
                     </TableRow>
                   </TableHead>
@@ -500,10 +743,6 @@ export default function EquipmentTab({
 
                     {visiblePorts.map((port) => {
                       const isEditing = Number(editingPortId) === Number(port.id);
-                      const ips = splitBySpace(port.endpoint_ip_raw);
-                      const macs = splitBySpace(port.endpoint_mac_raw);
-                      const names = splitBySpace(port.endpoint_name_raw);
-                      const fios = splitValues(port.fio);
 
                       return (
                         <TableRow
@@ -519,23 +758,16 @@ export default function EquipmentTab({
                             }),
                           }}
                         >
-                          <TableCell sx={baseBodyCellSx}><TextLine bold value={port.device_code || selectedDevice?.device_code || '-'} /></TableCell>
-                          <TableCell sx={baseBodyCellSx}><MonoLine value={port.port_name || '-'} /></TableCell>
-                          <TableCell sx={baseBodyCellSx}><TextLine bold color="primary.main" value={port.patch_panel_port || '-'} /></TableCell>
-                          <TableCell sx={baseBodyCellSx}><TextLine value={port.location_code || '-'} /></TableCell>
-                          <TableCell sx={baseBodyCellSx}><TextLine color={port.vlan_raw ? 'text.secondary' : undefined} value={port.vlan_raw || '-'} /></TableCell>
-                          <TableCell sx={baseBodyCellSx}>
-                            {names.length > 0 ? names.map((name) => <TextLine key={`${port.id}-name-${name}`} value={name} />) : <TextLine value="-" />}
-                          </TableCell>
-                          <TableCell sx={baseBodyCellSx}>
-                            {ips.length > 0 ? ips.map((ip) => <MonoLine key={`${port.id}-ip-${ip}`} value={ip} />) : <MonoLine value="-" />}
-                          </TableCell>
-                          <TableCell sx={baseBodyCellSx}>
-                            {macs.length > 0 ? macs.map((mac) => <MonoLine key={`${port.id}-mac-${mac}`} value={mac} />) : <MonoLine value="-" />}
-                          </TableCell>
-                          <TableCell sx={baseBodyCellSx}>
-                            {fios.length > 0 ? fios.map((fio) => <TextLine key={`${port.id}-fio-${fio}`} value={fio} />) : <TextLine value="-" />}
-                          </TableCell>
+                          {activeDataColumnKeys.map((columnKey) => (
+                            <TableCell key={columnKey} sx={{ ...baseBodyCellSx, width: COL[columnKey].w }}>
+                              <PortCellValue
+                                columnKey={columnKey}
+                                port={port}
+                                selectedDevice={selectedDevice}
+                                dense={tableSettings.density === 'compact'}
+                              />
+                            </TableCell>
+                          ))}
                           {canEdit && (
                             <TableCell align="center" sx={{ ...baseBodyCellSx, width: COL.actions.w }}>
                               <Tooltip title="Изменить порт">

@@ -323,6 +323,21 @@ function Networks() {
     setPendingManualOpen(false);
   }, []);
 
+  useEffect(() => {
+    setPortSearch('');
+    setBranchPortResults([]);
+    setBranchPortLoading(false);
+    setSocketSearch('');
+    setMapPointSearch('');
+    setSelectedPointId(null);
+    setEditingPortId(null);
+    setPortDraft(null);
+    setSelectedSocketId(null);
+    setPointDetailsOpen(false);
+    setPointEditMode(false);
+    clearPendingPointDraft();
+  }, [branchIdNum, clearPendingPointDraft]);
+
   const addPointDisabledReason = useMemo(() => {
     if (!canEdit) return 'Нет прав на редактирование сети.';
     if (!selectedMapId) return 'Выберите карту для размещения точки.';
@@ -2742,7 +2757,7 @@ function Networks() {
                     Создать филиал
                   </Button>
                 )}
-                {branchIdNum && <Button size="small" variant="contained" onClick={openMapDialogCreate}>Добавить карту</Button>}
+                {branchIdNum && tab === 'maps' && <Button size="small" variant="contained" onClick={openMapDialogCreate}>Добавить карту</Button>}
               </>
             ) : null}
           />
@@ -2754,7 +2769,7 @@ function Networks() {
             </Button>
           </Box>
         )}
-        {isMobile && canEdit && branchIdNum && (
+        {isMobile && canEdit && branchIdNum && tab === 'maps' && (
           <Box sx={{ mb: 1 }}>
             <Button fullWidth variant="outlined" size="small" onClick={openMapDialogCreate}>Добавить карту</Button>
           </Box>
@@ -2981,7 +2996,7 @@ function Networks() {
                             selectedPointId={selectedPointId}
                             focusPointId={focusMapPointId}
                             onPointSelect={onMapPointSelect}
-                            onPointDrop={onMapPointDrop}
+                            onPointDrop={canEdit ? onMapPointDrop : undefined}
                             onCanvasClick={onMapClickAddPoint}
                             disabled={!selectedMapId}
                             mobile={false}
