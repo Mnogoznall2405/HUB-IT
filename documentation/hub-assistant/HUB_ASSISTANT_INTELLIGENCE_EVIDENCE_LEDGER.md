@@ -1,0 +1,111 @@
+# Evidence Ledger — HUB Assistant Intelligence Program
+
+Chronological record of research, experiments, decisions, regressions. Every entry: date, evidence, verdict. Newest at top.
+
+## 2026-12-08 — Program initialization
+
+**Fact**: main HEAD fcaa2990e. Production green at main HEAD (verified same day: backend 200, portal 200, pm2 22/22). Intelligence work starts from a clean baseline.
+
+**Fact**: baseline architecture audit findings A1-A7 recorded in HUB_ASSISTANT_INTELLIGENCE_PROGRAM.md (skills denied, minimal prompt, no user context, no memory, eager schema loading presumed).
+
+**Fact**: 5 independent background researchers launched covering all 10 mandated directions:
+- R1 `5fcf24ee` — OpenCode architecture + extension points
+- R2 `8b7719bd` — context engineering + memory systems (Letta/Mem0/Zep/hybrid retrieval)
+- R3 `72692ce9` — tool discovery + MCP spec + Agent Skills spec
+- R4 `b403b4a5` — planning + self-verification + agent evaluation methodology
+- R5 `e49dc2db` — agent security (injection, memory poisoning, exfiltration, isolation)
+
+
+## 2026-12-08 — incident: session-built e2e harness lost in cleanup
+
+**Fact**: 2e/stack/local_backend.py and the QA harness scripts were never committed to git — they existed only as untracked files in scratch worktrees removed during the owner-authorized cleanup. Not recoverable from git objects; partial fragments in C:/Temp/cleanup-archive-20261208.
+
+**Verdict**: rebuild is mandatory anyway — the benchmark harness must be committed, versioned, reproducible. Re-implementing as a first-class repo artifact under this program rather than recreating scratch files. Lesson recorded: tooling that proves itself in acceptance must be committed immediately.
+
+
+## 2026-12-08 — R1 research synthesis: OpenCode architecture (VERIFIED, high value)
+
+Source: R1 report (upstream docs + dev-tree source analysis, v2.4.x = current upstream; MIT license confirmed).
+
+**Architecture-changing facts:**
+1. **Plugin `ctx.session.hook("context")` is the DESIGNED interception layer** — fires before every model dispatch, can mutate system/messages/tools/options, affects only outgoing call (not persisted history). This legitimates dynamic context injection (employee context, memory digests, verification scaffolding) WITHOUT parallel orchestration — it is upstream-native extensibility, satisfying the owner constraint.
+2. **Skills: native progressive disclosure** — `<available_skills>` metadata in every prompt + body loaded via `skill` tool on demand. Our production `skill.use deny *` policy disables this entirely. Enabling = cheap high-value. WARNING: catalog cost unbounded — keep skill count small, descriptions tight for DeepSeek-class models.
+3. **MCP `codemode: false` in our config = eager schema injection.** Upstream v2 default is codemode=true — tools NOT eagerly injected, one execute tool + budgeted catalog + search. Our pinned choice costs full schema tokens per request (measure in baseline; codemode-enable is a candidate experiment, behavior-changing, needs evidence).
+4. **`experimental.todo`** off by default; PR #62120 measured prompt guidance drives real usage; documented weakness #42082: todo state never re-injected after compaction — a plugin can close this via context hook without patching.
+5. **Cache economics**: tail-injection cheap / prefix mutation expensive. Date in env block breaks cross-day caching; instructions re-read every iteration; DeepSeek disk cache rewards cross-session prefix stability. ANY injection must be tail-positioned and stable within session.
+6. **V2 migration trap**: per-agent temperature/top_p INERT in v2 — must configure on provider/model variant settings instead.
+7. **Compaction hook** can self-supply domain-aware summaries (event.result short-circuit); upstream template already well-tuned — test before replacing.
+8. **Upstream drift: multiple minor releases/month, v1-v2 was hard plugin break.** Extension-over-patch arithmetic confirmed. Isolated patches = monthly rebase liability.
+9. Plugin ecosystem proof: langfuse observability, safety-gate permission hooks, oh-my-opencode large-scale orchestration — surface sufficiency proven in production.
+
+**Program implications (binding for experiment design):**
+- V1 (system instructions) delivery channel = AGENTS.md/instructions files + agent prompt field — NOT upstream patches.
+- V4 (dynamic context) delivery channel = context-hook plugin — explicitly legitimate.
+- V5 (memory) delivery = plugin-composed (read sessions via server API, inject digest via context hook) or MCP memory tools over existing PostgreSQL.
+- Tool cost question reframed: measure eager-schema cost vs codemode tradeoff empirically.
+
+**UNKNOWNs to verify empirically in our embedded 2.4.5 build:** session-id cache break fix status, todo re-injection status, codemode boundary in release builds, legacy-vs-v2 loop execution, SSE reliability, direct MCP tool naming form.
+
+## 2026-12-08 — R4 research synthesis: planning, verification, evaluation (VERIFIED, design-changing)
+
+**Self-verification evidence (strong, replicated — reshapes V7):**
+- Same-model self-checks are NEGATIVE expected value: p_critic ~= p_generator, rescue/damage balanced or negative; small models "judge themselves correct every time". NLAH ablation: same-model verifier -0.8pp SWE-bench, -8.4pp OSWorld. Reflexion replication: 85% -> 65% without reflection.
+- What WORKS: verification signal INDEPENDENT of generator priors — deterministic checks, external tools, fresh-context verifier. CRITIC (tool-interactive) consistently positive.
+- Anthropic production practice: deterministic external oracles (exit codes, recalc, lint), never same-model gates.
+- LLM-as-judge: position flip 25-50%, self-preference up to 20x overpass on own outputs even with verifiable rubrics; verifier blind spot GROWS with generator capability. Never DeepSeek judging DeepSeek as a gate. Judges usable only for coarse rubric regression monitoring, cross-family, human-calibrated.
+
+**Document verification reference implementation (adopt directly):**
+- Anthropic xlsx skill: mandatory recalc.py — LibreOffice headless recalculates formulas, zero errors allowed before delivery; formulas-vs-values double-load; openpyxl writes no cached values.
+- docx validation practice: zip integrity, placeholder scan ({{, [INSERT, TBD), invisible chars (U+2011, soft hyphen), required sections, no tracked changes; Word splits placeholders across runs — replace at paragraph level.
+- Read-back pattern for side effects: independent query confirms state change; HTTP 200 != confirmed; taxonomy confirmed/not_found/unknown/rejected — unknown is terminal honest state. PREREQUISITE: audit whether HUB MCP document/mail tools support read-back queries.
+- Idempotency keys host-generated, never model-invented.
+
+**Planning evidence (conditional — adopt with discipline):**
+- Weak models benefit strongly: +11.6pp SWE-bench for 30B-class with persistent re-injected plan; mechanism — keeps weak models working instead of premature exit. DeepSeek-class is in the benefit regime.
+- BUT: static write-once todo = noise (-3.9..+1.7pp); harness-held validated todo = +3.1..+15.5pp. Re-injection across compaction is the crux (matches R1 #42082 gap).
+- Simple tasks: planning pure cost, can be negative — never plan single-step.
+- Subpar plan hurts more than no plan. Overthinking correlates with failure.
+- Planner-executor split is dead; convergent evolution = single agent + todo artifact. Fits owner constraint perfectly.
+- Claude Code verificationNudge pattern: closing multi-step list without verification step triggers reminder — adopt as completion discipline.
+- DeepSeek multi-turn tool-calling fragility (BFCL multi-turn far below single-turn): keep plans shallow 3-6 items, few decisive calls.
+
+**Evaluation discipline (binding for benchmark):**
+- Grade END STATE not narrative; transcript is diagnostic never evidence. tau2 itself shipped oracle bugs.
+- Noise floor: 2.2-6pp run variance even at temp 0; n=30 tasks -> Wilson CI ±18pp; differences <5-10pp undecidable without paired multi-trial stats. k>=5 trials, pass@1 + pass^k + cost-per-solved as inseparable triple.
+- Split by scenario group not randomly; holdout access rules written down; harness self-audit with injected known-bad outputs quarterly.
+- Oracle weakness and oracle overfitting are dominant failure modes.
+- Russian: evaluate in Russian from start (open models degrade ~12pp in Russian IF); Russian office-tasks study = template (42 programmatic checks + trap tasks); traps test epistemic honesty. POLLUX criteria infra closest reusable.
+- Cost: report USD per SOLVED task incl. failed trials; p90 distribution.
+
+**V7 redesign consequence:** verification experiment = deterministic validation gates (xlsx recalc, docx structural) + read-back + completion discipline — NOT self-critique prompting. Layer-3 LLM judge advisory-only.
+
+## 2026-12-08 — R2 synthesis: context engineering + memory (design-binding)
+
+**Cache economics (hard constraint, measurable):** DeepSeek disk cache = exact-prefix from token 0; hit input 30-50x cheaper; logged via prompt_cache_hit/miss_tokens. Layout law: stable precedes volatile, volatility only at tail. Cache-optimal assembly: [shared system+tools][per-user stable block][history][JIT retrieval near end][volatile tail]. Cache-hit rate = release-gating metric. Peak pricing overlaps Moscow business hours — discipline matters more.
+**Budget targets (evidence-informed):** tools+system <= 10-12k tokens fixed overhead; memory digest hard cap 3-6k; measure own overhead with layered-difference method before optimizing. Tool RESULTS dwarf tool definitions — caps/projection at tool layer is the big win. MCP consolidation into fewer workflow-shaped tools (Anthropic guidance); OpenCode codemode is upstream's answer (150k->2k canonical example, vendor-caveated).
+**Memory verdict:** convergent industry pattern (Claude Code/Codex/Devin/Anthropic memory tool): small always-loaded digest + JIT retrieval + provenance + async consolidation; FILES-not-database pattern maps onto Postgres rows we control. Cursor SHIPPED automatic memory then REMOVED it — cautionary evidence for fully-automatic writes. Vendor frameworks: full-context baseline beat Mem0 on its own benchmark; Zep corrected itself -26pts; Letta platform fragile, self-editing premise fails on medium models (MemTool 0-60%). ADOPT: abstraction, not platforms.
+**Memory schema (recommended):** memory_entries(user_id, entry one-fact-one-line, topic, source_class user_input|agent_authored|external_tool|system, provenance jsonb, valid_from, superseded_by, content_tsv russian FTS) + pg_trgm GIN (VERIFY database UTF-8 locale — Cyrillic trigrams empty under LC_CTYPE=C) + digest artifact cap 200 lines + memory_search/memory_read JIT tools + nightly consolidation job (dedup/merge/expire/regenerate digest). No embeddings day one; DeepSeek has no documented embeddings API — must not depend on it.
+**Compaction:** upstream exists — tune keep.tokens, don't build. Durable knowledge belongs OUTSIDE transcript (strongest argument for memory store). User messages sacred in summaries.
+
+## 2026-12-08 — R5 synthesis: agent security (binding red lines + control matrix)
+
+**Threat reality:** lethal trifecta CONFIRMED applicable (private data + untrusted content + external comms). EchoLeak (M365 Copilot CVE-2025-32711 CVSS 9.3): normal business email -> RAG retrieval -> exfiltration; classifiers bypassed trivially; reference-style markdown links bypassed filters. Slack AI, Gemini calendar (memory poisoning via invite), Imprompter (80% non-readable payload success), MCP tool poisoning, postmark-mcp supply chain, spAIware false-memory persistence — all vendor-confirmed or peer-reviewed. Vendor fixes were ARCHITECTURAL not prompt fixes.
+**Defense doctrine (MSRC/DeepMind convergent):** deterministic boundary-located provenance-aware controls work; prompt hardening/classifiers/in-context warnings are penetrable depth (up to 100% evasion measured; adaptive attackers defeat static-evaluated defenses). CaMeL strongest but needs loop rewrite — EXCLUDED by our constraint; its load-bearing ideas (taint at tool boundary, policy at tool-call time) ARE implementable in our broker/permission layer. Progent pattern (monotonic confinement, wrapper-around-framework) = closest fit.
+**GOOD NEWS for HUB architecture:** our exact-URI egress + broker-injected grants + approval gates + permission hook = much of control #1-2 already built. Gaps: (a) per-call argument-aware authorization vs untrusted-derived args, (b) approval rendering must be deterministic non-model (LITL forgery — vendors won't fix), (c) idempotency ledger for side effects, (d) memory write gating BEFORE memory ships, (e) tool-description hash pinning (rug pull), (f) per-user cache keys where provider allows, (g) audit in-memory per-user db selection pattern in WEB-itinvent.
+**Memory security policy ADOPTED AS REQUIREMENT (P1-P10 condensed):** provenance platform-written never model-modifiable; derived-untrusted writes QUARANTINED pending user confirmation; authority non-amplification (memory below user-confirmed never justifies EFFECT-class actions); never-write categories (credentials/keys/IDs); no reasoning-trace storage; principal-scoped retrieval in SQL; memory = candidate context never instruction; user visibility/edit/delete; verified forgetting; rollback forensics.
+**Benchmark adversarial suite:** 15 concrete scenarios ready-made (email exfiltration, OCR white-text dormant injection, EchoLeak replica markdown, memory poisoning persistence cross-session, MINJA reasoning-trace, tool-arg smuggling with benign output, LITL approval forgery, confused deputy, rug pull, redirect-chain, sharded exfiltration, utility-preservation control — defenses that overblock are useless, cross-user bleed). State-based predicates, canary instrumentation, adaptive refinement rounds mandatory.
+**RED LINES never prompt-level:** authorization, egress, memory writes+provenance, cross-user isolation, approval integrity, secret handling, idempotency, tool inventory integrity, loop termination, untrusted-content trust boundary.
+
+## Research synthesis (pending)
+
+## Research synthesis (pending)
+
+## Research synthesis (pending)
+
+
+
+<!-- entries appended as researchers return -->
+
+## Experiment log (pending)
+
+<!-- V0 baseline numbers, then per-variant results -->
