@@ -6,10 +6,11 @@
 |---|---|
 | main baseline | `a82ae5b7d6ac6eb5bf6450d64cdf4e553af30110` |
 | integration branch | `integration/memory-release-245` |
-| integration HEAD | `c74088d52ddd833a70827824ce5e662c56f24b0a` |
+| integration HEAD | `d87016a458f2a95fa83122ff10c1c9f5ded88421` (PR #156 CI gate: all checks green) |
 | upstream opencode base | v2.4.5 (`891bb1ba`) |
 | pinned runtime | Bun 1.4.4 |
-| kit artifacts | shim runtime EXITCODE=0 (pipe-shim.js 6.86 MiB, runtime smoke PASS) + GUI assets EXITCODE=0 — both built from integration HEAD |
+| kit artifacts | shim runtime EXITCODE=0 + GUI assets EXITCODE=0 — both built from integration HEAD; runtime smoke PASS |
+| artifact sha256 | pipe-shim.js `E2C6B946504C8428DBD9…` (7 188 185 B); bun.exe `CB1D8E6564E655E49D30…` (115 281 496 B, pinned Bun 1.4.4); GUI assets 2109 files |
 
 ## Verification results (all evidence reproducible)
 
@@ -21,8 +22,8 @@
 - analyzer regression tests 12/12 PASS (methodology v2)
 
 ### Patch chain level — PASS
-- Shim chain (13 patches) and GUI chain (16 patches) both apply clean in series order onto pristine v2.4.5
-- Artifact manifest self-consistency: **12/12 shim + 16/16 GUI entries** hash/size verified
+- Shim chain (13 patches, incl. 0011 provider pruning) and GUI chain (16 patches) both apply clean in series order onto pristine v2.4.5
+- Artifact manifest self-consistency: **13/13 shim + 16/16 GUI entries** hash/size verified
 - Structural equivalence v2.4.2↔v2.4.5 verified for every ported patch
 
 ### Runtime level — PASS
