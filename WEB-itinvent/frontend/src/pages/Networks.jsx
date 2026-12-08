@@ -572,23 +572,30 @@ function Networks() {
     return sameCoords.length > 1 ? sameCoords : null;
   }, [selectedMapId, selectedPoint, mapPoints]);
 
-  const filteredBranches = useMemo(() => {
-    let result = branches;
-    if (activeDbId) {
-      result = result.filter((branch) => {
-        const branchDb = String(branch.db_id || '').trim();
-        return !branchDb || branchDb === activeDbId;
-      });
-    }
+  const branchesForActiveDb = useMemo(() => {
+    if (!activeDbId) return branches;
+    return branches.filter((branch) => {
+      const branchDb = String(branch.db_id || '').trim();
+      return !branchDb || branchDb === activeDbId;
+    });
+  }, [branches, activeDbId]);
 
+  const filteredBranches = useMemo(() => {
     const query = String(branchSearch || '').trim().toLowerCase();
-    if (!query) return result;
-    return result.filter((branch) =>
+    if (!query) return branchesForActiveDb;
+    return branchesForActiveDb.filter((branch) =>
       [branch.name, branch.branch_code, branch.city_code]
         .filter(Boolean)
         .some((value) => String(value).toLowerCase().includes(query))
     );
-  }, [branches, branchSearch, activeDbId]);
+  }, [branchesForActiveDb, branchSearch]);
+
+  const branchSelectorOptions = useMemo(() => {
+    if (selectedBranch && !branchesForActiveDb.some((branch) => Number(branch.id) === Number(selectedBranch.id))) {
+      return [selectedBranch, ...branchesForActiveDb];
+    }
+    return branchesForActiveDb;
+  }, [branchesForActiveDb, selectedBranch]);
 
   const isBranchWidePortSearch = useMemo(
     () => isBranchWidePortSearchFor(portSearch),
@@ -2848,8 +2855,8 @@ function Networks() {
           <Paper elevation={0} sx={getOfficePanelSx(ui, isMobile
             ? { p: 1 }
             : mapsPageScroll
-              ? { p: 2 }
-              : { p: 2, display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0 }
+              ? { p: 1.25, boxShadow: 'none' }
+              : { p: 1.25, boxShadow: 'none', display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0 }
           )}>
             {isMobile ? (
               <Box sx={{ mb: 1, flexShrink: 0 }}>
@@ -2899,31 +2906,55 @@ function Networks() {
                 </Collapse>
               </Box>
             ) : (
-              <Stack direction="row" justifyContent="space-between" spacing={1.2} sx={{ mb: 1.5, flexShrink: 0 }}>
-                <Stack direction="row" spacing={1} alignItems="center">
-                  <IconButton aria-label="К списку филиалов" onClick={() => navigate('/networks')}><ArrowBackIcon /></IconButton>
-                  <Box>
-                    <Typography variant="h6">{selectedBranch?.name || overview?.branch?.name || 'Филиал'}</Typography>
-                    <Typography variant="body2" color="text.secondary">{selectedBranch?.branch_code || overview?.branch?.branch_code || '-'}</Typography>
-                  </Box>
+              <Stack direction="row" justifyContent="space-between" spacing={1.2} useFlexGap flexWrap="wrap" sx={{ mb: 1, flexShrink: 0, rowGap: 0.5 }}>
+                <Stack direction="row" spacing={1} alignItems="center" sx={{ minWidth: 0 }}>
+                  <IconButton size="small" aria-label="К списку филиалов" onClick={() => navigate('/networks')}><ArrowBackIcon fontSize="small" /></IconButton>
+                  <TextField
+                    select
+                    size="small"
+                    value={branchIdNum || ''}
+                    onChange={(event) => navigate(`/networks/${event.target.value}`)}
+                    SelectProps={{ inputProps: { 'aria-label': 'Переключить филиал' } }}
+                    sx={{ minWidth: 200, maxWidth: 420, flex: '0 1 320px', bgcolor: ui.actionBg }}
+                  >
+                    {branchSelectorOptions.map((branch) => (
+                      <MenuItem key={branch.id} value={branch.id}>
+                        {branch.name} · {branch.branch_code}
+                      </MenuItem>
+                    ))}
+                  </TextField>
                 </Stack>
-                <Stack direction="row" spacing={0.8} useFlexGap flexWrap="wrap" alignItems="center">
-                  <Chip size="small" label={`Уст: ${overview?.metrics?.devices_count || 0}`} />
-                  <Chip size="small" label={`Порты: ${overview?.metrics?.ports_count || 0}`} />
-                  <Chip size="small" label={`Розетки: ${overview?.metrics?.sockets_count || 0}`} />
-                  <Chip size="small" label={`Занято: ${overview?.metrics?.occupied_ports || 0}`} />
-                  <Chip size="small" label={`Карты: ${overview?.metrics?.maps_count || 0}`} />
+                <Tabs
+                  value={tab}
+                  onChange={(_, value) => setTab(value)}
+                  sx={{
+                    flexShrink: 0,
+                    minHeight: 36,
+                    '& .MuiTab-root': { minHeight: 36, py: 0.25, px: 1.25 },
+                  }}
+                >
+                  <Tab value="equipment" label="Оборудование" />
+                  <Tab value="sockets" label="Розетки" />
+                  <Tab value="maps" label="Карта" />
+                  <Tab value="history" label="История" />
+                </Tabs>
+                <Stack direction="row" spacing={1} alignItems="center" sx={{ flexShrink: 0 }}>
+                  <Typography variant="body2" color="text.secondary" sx={{ whiteSpace: 'nowrap', fontWeight: 500, display: { md: 'none', lg: 'block' } }}>
+                    {overview?.metrics?.devices_count || 0} устройств · {overview?.metrics?.ports_count || 0} портов · {overview?.metrics?.sockets_count || 0} розеток · занято {overview?.metrics?.occupied_ports || 0} · карт {overview?.metrics?.maps_count || 0}
+                  </Typography>
+                  <Typography variant="body2" color="text.secondary" sx={{ whiteSpace: 'nowrap', fontWeight: 500, display: { md: 'block', lg: 'none' } }}>
+                    {overview?.metrics?.ports_count || 0} портов · занято {overview?.metrics?.occupied_ports || 0}
+                  </Typography>
                   {canEdit && (
                     <>
                       <input hidden type="file" accept=".xlsx,.xlsm" ref={equipImportRef} onChange={handleEquipImport} />
-                      <Tooltip title={equipImportLoading ? 'Импорт...' : 'Импорт xlsx'}>
+                      <Tooltip title={equipImportLoading ? 'Импорт xlsx выполняется' : 'Импорт xlsx'}>
                         <span>
-                          <Button size="small" variant="outlined" disabled={equipImportLoading}
+                          <Button size="small" variant="outlined" aria-label="Импортировать xlsx" disabled={equipImportLoading}
                             onClick={() => setTimeout(() => equipImportRef.current?.click(), 0)}
-                            startIcon={<ImportExportIcon />} sx={{ minWidth: { xs: 40, sm: 'auto' } }}>
-                            <Box component="span" sx={{ display: { xs: 'none', sm: 'inline' } }}>
-                              {equipImportLoading ? 'Импорт...' : 'xlsx'}
-                            </Box>
+                            startIcon={<ImportExportIcon fontSize="small" />}
+                            sx={{ minWidth: 0, px: 1, whiteSpace: 'nowrap' }}>
+                            xlsx
                           </Button>
                         </span>
                       </Tooltip>
@@ -2933,19 +2964,25 @@ function Networks() {
               </Stack>
             )}
 
-            <Tabs
-              value={tab}
-              onChange={(_, value) => setTab(value)}
-              sx={{ mb: 1.5, flexShrink: 0 }}
-              variant={isMobile ? 'scrollable' : 'standard'}
-              allowScrollButtonsMobile
-            >
-              {isMobile && <Tab value="maps" label="Карта" />}
-              <Tab value="equipment" label="Оборудование" />
-              <Tab value="sockets" label="Розетки" />
-              {!isMobile && <Tab value="maps" label="Карта" />}
-              <Tab value="history" label="История" />
-            </Tabs>
+            {isMobile && (
+              <Tabs
+                value={tab}
+                onChange={(_, value) => setTab(value)}
+                sx={{
+                  mb: 0.75,
+                  flexShrink: 0,
+                  minHeight: 40,
+                  '& .MuiTab-root': { minHeight: 40, py: 0.5 },
+                }}
+                variant="scrollable"
+                allowScrollButtonsMobile
+              >
+                <Tab value="maps" label="Карта" />
+                <Tab value="equipment" label="Оборудование" />
+                <Tab value="sockets" label="Розетки" />
+                <Tab value="history" label="История" />
+              </Tabs>
+            )}
 
             {tab === 'equipment' && (
               <Box sx={isMobile ? {} : { display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0 }}>
@@ -3058,7 +3095,7 @@ function Networks() {
                               onCanvasClick={onMapClickAddPoint}
                               disabled={!selectedMapId}
                               mobile={false}
-                              height={{ xs: 500, md: 780, lg: 860 }}
+                              height={{ xs: 500, md: 'clamp(460px, calc(100dvh - 245px), 820px)' }}
                             />
                           </>
                         )}

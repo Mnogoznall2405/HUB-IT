@@ -8,6 +8,7 @@ import {
   Checkbox,
   Chip,
   CircularProgress,
+  Collapse,
   Divider,
   Drawer,
   IconButton,
@@ -38,6 +39,7 @@ import DownloadIcon from '@mui/icons-material/Download';
 import EditIcon from '@mui/icons-material/Edit';
 import LocationOnIcon from '@mui/icons-material/LocationOn';
 import SaveIcon from '@mui/icons-material/Save';
+import TuneIcon from '@mui/icons-material/Tune';
 import ViewColumnIcon from '@mui/icons-material/ViewColumn';
 import WebAssetIcon from '@mui/icons-material/WebAsset';
 import { filterPortsByOccupancy, sortPortsByColumn } from '../../pages/networks/networkResolution';
@@ -57,12 +59,12 @@ const COL = {
   asw: { w: 120, label: 'ASW' },
   port: { w: 90, label: 'PORT' },
   pp: { w: 90, label: 'PORT P/P' },
-  location: { w: 160, label: 'Помещение' },
+  location: { w: 135, label: 'Помещение' },
   vlan: { w: 65, label: 'VLAN' },
-  name: { w: 200, label: 'Имя устройства' },
+  name: { w: 180, label: 'Имя устройства' },
   ip: { w: 135, label: 'IP-адрес' },
-  mac: { w: 160, label: 'MAC-адрес' },
-  fio: { w: 200, label: 'ФИО' },
+  mac: { w: 150, label: 'MAC-адрес' },
+  fio: { w: 180, label: 'ФИО' },
   actions: { w: 80, label: '' },
 };
 
@@ -235,8 +237,10 @@ function CopyValueButton({ value, dense = false }) {
           width: dense ? 22 : 26,
           height: dense ? 22 : 26,
           flexShrink: 0,
-          opacity: 0.28,
-          '.MuiTableRow-root:hover &': { opacity: 0.9 },
+          opacity: 0,
+          transition: 'opacity 120ms ease-out',
+          '.MuiTableRow-root:hover &, .MuiTableRow-root:focus-within &, &:focus-visible': { opacity: 0.9 },
+          '@media (hover: none)': { opacity: 0.55 },
         }}
       >
         {copied ? <CheckIcon sx={{ fontSize: dense ? 13 : 15, color: 'success.main' }} /> : <ContentCopyIcon sx={{ fontSize: dense ? 13 : 15 }} />}
@@ -338,6 +342,7 @@ export default function EquipmentTab({
   const ui = useMemo(() => buildOfficeUiTokens(theme), [theme]);
   const [tableSettings, setTableSettings] = useState(readTableSettings);
   const [columnsMenuAnchor, setColumnsMenuAnchor] = useState(null);
+  const [mobileTableControlsOpen, setMobileTableControlsOpen] = useState(false);
 
   useEffect(() => {
     try {
@@ -466,9 +471,22 @@ export default function EquipmentTab({
 
   return (
     <>
-      <Box sx={{ display: 'flex', flexDirection: 'column', gap: 2, height: '100%', minHeight: 0 }}>
-        <Paper elevation={0} sx={getOfficePanelSx(ui, { width: '100%', flexShrink: 0, p: isMobile ? 1 : 1.5, display: 'flex', flexDirection: 'column' })}>
-          <Stack direction="row" alignItems="center" justifyContent="space-between" mb={isMobile ? 0.8 : 1.5}>
+      <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1, height: '100%', minHeight: 0 }}>
+        <Paper elevation={0} sx={getOfficePanelSx(ui, {
+          width: '100%',
+          flexShrink: 0,
+          p: isMobile ? 0.8 : 1,
+          display: 'flex',
+          flexDirection: 'row',
+          alignItems: 'center',
+          bgcolor: 'transparent',
+          border: 'none',
+          borderBottom: '1px solid',
+          borderColor: ui.borderSoft,
+          borderRadius: 0,
+          boxShadow: 'none',
+        })}>
+          <Stack direction="row" alignItems="center" justifyContent="space-between" sx={{ mr: 0.8, flexShrink: 0 }}>
             <Typography variant={isMobile ? 'caption' : 'subtitle2'} color="text.secondary">
               Устройства: {devices.length}
             </Typography>
@@ -478,7 +496,7 @@ export default function EquipmentTab({
               </IconButton>
             )}
           </Stack>
-          <Box>
+          <Box sx={{ flex: 1, minWidth: 0 }}>
             {devices.length === 0 ? (
               <Box sx={getOfficeEmptyStateSx(ui, { p: 1.2 })}>
                 <Typography variant="body2" color="text.secondary">Нет устройств.</Typography>
@@ -507,11 +525,18 @@ export default function EquipmentTab({
                     <Chip
                       key={device.id}
                       label={isMatched && !isSelected ? `${label} [найдено: ${matchCount}]` : label}
-                      variant={isSelected ? 'filled' : 'outlined'}
+                      variant="outlined"
                       color={chipColor}
                       onClick={() => setSelectedDeviceId(device.id)}
                       ref={(node) => setDeviceChipRef?.(device.id, node)}
-                      sx={{ borderRadius: 1 }}
+                      sx={{
+                        borderRadius: 1,
+                        ...(isSelected ? {
+                          bgcolor: ui.selectedBg,
+                          borderColor: ui.selectedBorder,
+                          fontWeight: 600,
+                        } : {}),
+                      }}
                     />
                   );
                 })}
@@ -521,7 +546,15 @@ export default function EquipmentTab({
         </Paper>
 
         <Box sx={{ flexGrow: 1, minWidth: 0, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
-          <Paper elevation={0} sx={getOfficeActionTraySx(ui, { p: isMobile ? 0.8 : 1.2, mb: 1 })}>
+          <Paper elevation={0} sx={getOfficeActionTraySx(ui, {
+            p: isMobile ? 0.8 : 1,
+            mb: 0.5,
+            bgcolor: 'transparent',
+            border: 'none',
+            borderBottom: '1px solid',
+            borderColor: ui.borderSoft,
+            borderRadius: 0,
+          })}>
             <Stack direction="row" spacing={0.8} useFlexGap flexWrap="wrap" alignItems="center">
               {!isMobile && (
                 <Typography variant="subtitle2" sx={{ whiteSpace: 'nowrap' }}>
@@ -548,60 +581,100 @@ export default function EquipmentTab({
                 <ToggleButton value="occupied">Занятые</ToggleButton>
                 <ToggleButton value="free">Свободные</ToggleButton>
               </ToggleButtonGroup>
-              <ToggleButtonGroup
-                size="small"
-                exclusive
-                value={tableSettings.density}
-                onChange={(_, value) => value && updateTableSettings({ density: value })}
-                aria-label="Плотность таблицы"
-              >
-                <ToggleButton value="comfortable">Обычная</ToggleButton>
-                <ToggleButton value="compact">Компактная</ToggleButton>
-              </ToggleButtonGroup>
-              <Tooltip title="Видимость столбцов">
-                <IconButton size="small" aria-label="Настроить видимость столбцов" onClick={(event) => setColumnsMenuAnchor(event.currentTarget)}>
-                  <ViewColumnIcon fontSize="small" />
-                </IconButton>
-              </Tooltip>
-              <Menu anchorEl={columnsMenuAnchor} open={Boolean(columnsMenuAnchor)} onClose={() => setColumnsMenuAnchor(null)}>
-                {DATA_COLUMN_KEYS.map((key) => (
-                  <MenuItem key={key} dense onClick={() => toggleColumn(key)}>
-                    <Checkbox size="small" checked={tableSettings.visibleColumns[key] !== false} />
-                    <ListItemText primary={COL[key].label} />
-                  </MenuItem>
-                ))}
-                <Divider />
-                <MenuItem dense onClick={() => updateTableSettings({ visibleColumns: DEFAULT_TABLE_SETTINGS.visibleColumns })}>
-                  <ListItemText primary="Показать все столбцы" />
-                </MenuItem>
-              </Menu>
-              <Tooltip title={`Скачать CSV (${processedPorts?.length || 0})`}>
-                <span>
-                  <IconButton size="small" onClick={handleExportCSV} disabled={!processedPorts?.length}>
-                    <DownloadIcon fontSize="small" />
-                  </IconButton>
-                </span>
-              </Tooltip>
-              {canEdit && selectedDeviceId !== null && (
-                <Tooltip title="Изменить устройство">
-                  <IconButton size="small" color="primary" onClick={() => openEditDeviceDialog(selectedDevice)}>
-                    <EditIcon fontSize="small" />
+              {isMobile && (
+                <Tooltip title={mobileTableControlsOpen ? 'Скрыть настройки таблицы' : 'Настройки таблицы'}>
+                  <IconButton
+                    size="small"
+                    aria-label={mobileTableControlsOpen ? 'Скрыть настройки таблицы' : 'Показать настройки таблицы'}
+                    aria-expanded={mobileTableControlsOpen}
+                    onClick={() => setMobileTableControlsOpen((value) => !value)}
+                  >
+                    <TuneIcon fontSize="small" />
                   </IconButton>
                 </Tooltip>
               )}
+              {!isMobile && (
+                <ToggleButtonGroup
+                  size="small"
+                  exclusive
+                  value={tableSettings.density}
+                  onChange={(_, value) => value && updateTableSettings({ density: value })}
+                  aria-label="Плотность таблицы"
+                >
+                  <ToggleButton value="comfortable">Обычная</ToggleButton>
+                  <ToggleButton value="compact">Компактная</ToggleButton>
+                </ToggleButtonGroup>
+              )}
+              {!isMobile && (
+                <>
+                  <Tooltip title="Видимость столбцов">
+                    <IconButton size="small" aria-label="Настроить видимость столбцов" onClick={(event) => setColumnsMenuAnchor(event.currentTarget)}>
+                      <ViewColumnIcon fontSize="small" />
+                    </IconButton>
+                  </Tooltip>
+                  <Tooltip title={`Скачать CSV (${processedPorts?.length || 0})`}>
+                    <span>
+                      <IconButton size="small" aria-label="Скачать CSV" onClick={handleExportCSV} disabled={!processedPorts?.length}>
+                        <DownloadIcon fontSize="small" />
+                      </IconButton>
+                    </span>
+                  </Tooltip>
+                  {canEdit && selectedDeviceId !== null && (
+                    <Tooltip title="Изменить устройство">
+                      <IconButton size="small" color="primary" aria-label="Изменить устройство" onClick={() => openEditDeviceDialog(selectedDevice)}>
+                        <EditIcon fontSize="small" />
+                      </IconButton>
+                    </Tooltip>
+                  )}
+                </>
+              )}
             </Stack>
+            {isMobile && (
+              <Collapse in={mobileTableControlsOpen}>
+                <Stack direction="row" spacing={0.8} useFlexGap flexWrap="wrap" alignItems="center" sx={{ mt: 0.8 }}>
+                  <Tooltip title={`Скачать CSV (${processedPorts?.length || 0})`}>
+                    <span>
+                      <IconButton size="small" aria-label="Скачать CSV" onClick={handleExportCSV} disabled={!processedPorts?.length}>
+                        <DownloadIcon fontSize="small" />
+                      </IconButton>
+                    </span>
+                  </Tooltip>
+                  {canEdit && selectedDeviceId !== null && (
+                    <Tooltip title="Изменить устройство">
+                      <IconButton size="small" color="primary" aria-label="Изменить устройство" onClick={() => openEditDeviceDialog(selectedDevice)}>
+                        <EditIcon fontSize="small" />
+                      </IconButton>
+                    </Tooltip>
+                  )}
+                </Stack>
+              </Collapse>
+            )}
+            <Menu anchorEl={columnsMenuAnchor} open={Boolean(columnsMenuAnchor)} onClose={() => setColumnsMenuAnchor(null)}>
+              {DATA_COLUMN_KEYS.map((key) => (
+                <MenuItem key={key} dense onClick={() => toggleColumn(key)}>
+                  <Checkbox size="small" checked={tableSettings.visibleColumns[key] !== false} />
+                  <ListItemText primary={COL[key].label} />
+                </MenuItem>
+              ))}
+              <Divider />
+              <MenuItem dense onClick={() => updateTableSettings({ visibleColumns: DEFAULT_TABLE_SETTINGS.visibleColumns })}>
+                <ListItemText primary="Показать все столбцы" />
+              </MenuItem>
+            </Menu>
           </Paper>
 
           <Paper
             elevation={0}
             sx={getOfficePanelSx(ui, {
               flexGrow: 1,
-              mb: 1,
-              pb: 1,
+              mb: 0,
+              pb: 0,
               minHeight: 0,
               overflow: 'hidden',
               display: 'flex',
               flexDirection: 'column',
+              borderRadius: 0,
+              boxShadow: 'none',
             })}
           >
             {branchPortLoading && processedPorts.length === 0 ? (

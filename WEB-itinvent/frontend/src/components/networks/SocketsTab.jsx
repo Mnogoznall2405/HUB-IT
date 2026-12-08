@@ -34,12 +34,12 @@ const COL = {
   socket: { w: 90, label: 'Розетка' },
   asw: { w: 100, label: 'ASW' },
   port: { w: 110, label: 'PORT' },
-  location: { w: 155, label: 'Помещение' },
+  location: { w: 145, label: 'Помещение' },
   vlan: { w: 60, label: 'VLAN' },
-  ip: { w: 145, label: 'IP' },
-  mac: { w: 165, label: 'MAC' },
-  name: { w: 175, label: 'Имя устройства' },
-  fio: { w: 200, label: 'ФИО' },
+  ip: { w: 140, label: 'IP' },
+  mac: { w: 155, label: 'MAC' },
+  name: { w: 165, label: 'Имя устройства' },
+  fio: { w: 185, label: 'ФИО' },
   actions: { w: 64, label: '' },
 };
 
@@ -186,8 +186,16 @@ export default function SocketsTab({
   };
 
   return (
-    <Box sx={{ display: 'flex', flexDirection: 'column', height: '100%', minHeight: 400 }}>
-      <Paper elevation={0} sx={getOfficeActionTraySx(ui, { p: isMobile ? 0.8 : 1.2, mb: 1 })}>
+    <Box sx={{ display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 }}>
+      <Paper elevation={0} sx={getOfficeActionTraySx(ui, {
+        p: isMobile ? 0.8 : 1,
+        mb: 0.5,
+        bgcolor: 'transparent',
+        border: 'none',
+        borderBottom: '1px solid',
+        borderColor: ui.borderSoft,
+        borderRadius: 0,
+      })}>
         <Stack direction="row" spacing={0.8} alignItems="center">
           {!isMobile && (
             <Typography variant="subtitle2" sx={{ whiteSpace: 'nowrap', minWidth: 110 }}>
@@ -217,7 +225,11 @@ export default function SocketsTab({
         </Stack>
       </Paper>
 
-      <Paper elevation={0} sx={getOfficePanelSx(ui, isMobile ? {} : { flexGrow: 1, overflow: 'hidden', display: 'flex', flexDirection: 'column' })}>
+      <Paper elevation={0} sx={getOfficePanelSx(ui, {
+        borderRadius: 0,
+        boxShadow: 'none',
+        ...(isMobile ? {} : { flexGrow: 1, overflow: 'hidden', display: 'flex', flexDirection: 'column' }),
+      })}>
         {filteredSockets.length === 0 ? (
           <Box sx={{ px: 2, py: 3 }}>
             <Box sx={{ ...getOfficeEmptyStateSx(ui, { p: 2, textAlign: 'center' }) }}>
