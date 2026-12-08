@@ -839,4 +839,17 @@ Consequences:
 3. Compaction-exclusion remains orthogonal and strictly larger in scope: it removes all
    71.8 KB from compaction-class calls regardless of ownership.
 
+## Lean-build tree-level verdict (closing Этап 4 pruning line with full-soak evidence)
+
+V1-providers full 15-minute tree soak (memsoak-V1-providers-431c4bd5, probe rc=0, 898 samples):
+peak 765 MiB, +15m steady-state **545.7 MiB (bun 290.6)** — statistically indistinguishable from
+the B-post131 baseline band (520-533, bun 274-291) and if anything marginally worse. Combined with
+the heap/native attribution (native floor ~200 MiB dominates bun regardless of loaded JS), the
+provider/plugin pruning line is now rejected at every measurement level: micro (bun_floor),
+memstats, and full tree. Physical removal of unused packages cannot pay because unimported code
+never enters memory in the first place — bundle size is a disk/installer concern, not a RAM one.
+A second replication soak is archived in memsoak-out for completeness. Do not reopen without a
+mechanism hypothesis that addresses the native floor.
+
+
 
