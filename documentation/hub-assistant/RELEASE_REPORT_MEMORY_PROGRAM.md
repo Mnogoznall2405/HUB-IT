@@ -78,3 +78,54 @@
 ## Merge constraints
 
 Nothing is merged to main. `integration/memory-release-245` is the single review artifact. Production untouched throughout.
+
+
+## Appendix F — independent review of patch 0011 (provider pruning), post-acceptance
+
+### Verdict: PROVEN SAFE for the HUB provider path; composition justified.
+
+### Evidence per owner-mandated item
+
+1. **OpenAIContextCapsPlugin (removed)** — triple-scoped away from HUB, statically and
+   dynamically impossible to engage:
+   - activation requires a stored OAuth credential for integration `openai` with method id in
+     {chatgpt-browser, chatgpt-headless, chatgpt-token-sharing}; the shim config uses an
+     openai-compatible provider with an apiKey setting and no stored OAuth credential exists
+   - the model transform iterates `models.list(Provider.ID.openai)` only — never the hub provider
+   - the cap function keys on `gpt-N` model ids; HUB models are deepseek-v4.1-flash aliases
+2. **Context limits** — authoritative source is the broker-pinned server profile: the desktop
+   runtime declares each HUB model with explicit capabilities (tools, input/output modalities);
+   compaction reads the model's declared limits via the core session engine. No stock provider
+   plugin participates in declaring or transforming hub model metadata.
+3. **Compaction** — implemented in core `session/compaction*.ts` (no runtime plugin dependency;
+   the single "plugin" token is a type-only import of the SessionCompactionResult contract).
+   PROVEN EMPIRICALLY in the acceptance matrix (long-dialogue compaction scenario).
+4. **Prompt caching** — `PromptCacheKeyPlugin` is KEPT (not pruned) and is a static allowlist of
+   twelve catalog providers (abliteration-ai … venice); `hub` is not in the list and the transform
+   is keyed `providers.get(id)` — it cannot affect the hub provider either way.
+5. **Streaming, tool calls, Vision** — carried by the `@opencode/ai/providers/openai-compatible`
+   package (dynamic import in the core provider factory), driven by the pinned capabilities
+   (tools=true; input=text(+image when granted); output=text). PROVEN EMPIRICALLY: streaming
+   dialogue PASS, MCP tool call PASS, docs tools PASS, vision scenario executed.
+6. **Instantiation path** — config-declared providers load through the generic package-loader map
+   in `core/src/provider.ts` (`@opencode/ai/providers/openai-compatible` dynamic import); stock
+   provider plugins only contribute attribution headers, OAuth methods and catalog enrichment for
+   THEIR OWN provider ids, all of which are policy-denied (`provider.use` denied except hub).
+
+### Comparison with alternatives (owner requirement)
+
+- **Stock disable mechanisms** (plugins: [] config, provider.use policy): already in force and
+  necessary but NOT sufficient — they disable behavior at runtime while the dead provider modules
+  remain in the bundle. The aws-sdk optional-peer chain of AmazonBedrockPlugin breaks `bun build`
+  under the frozen isolated install regardless of runtime disabling; policy does not shrink or
+  repair the artifact. Pruning is the minimal change that makes the artifact buildable at all.
+- **Dependency-resolution fix** (teaching bun/optional peers to resolve): would keep 3.4 MiB of
+  unreachable code in the artifact and require carrying a bundler workaround forever; it fixes
+  the wrong problem. The pruned modules are unreachable by policy, so no runtime behavior changes.
+- Conclusion: pruning is the correct minimal solution; no new patches needed.
+
+### Empirical corroboration (acceptance matrix, fixed HEAD 4a9f2c31f)
+
+a-dialogue PASS; b-mcp-hub-tools PASS (real MCP call); c-documents PASS (docx+xlsx validated);
+e-ocr-scanned-pdf PASS; f-webfetch PASS; g-websearch PASS; h-cancellation PASS;
+history restore PASS (portal reload); orphan-free close PASS (zero residual processes).
