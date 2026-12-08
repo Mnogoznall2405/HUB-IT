@@ -106,6 +106,18 @@ React host создаёт токен ровно из 16 байт через `cry
 - `opencode.responseData`: `{version,type,token,requestId,dataBase64}`, не более 64 KiB binary за chunk;
 - `opencode.responseEnd`: `{version,type,token,requestId,error}`, где `error` — `null` или `{code,message}`.
 
+### Startup handoff (patch 0017, overlay `src/runtime/hub-startup.ts`)
+
+Пока iframe грузит bundle, а broker поднимает runtime, React host показывает собственную лёгкую startup-поверхность (`components/aiAgent/AssistantStartupSurface.jsx`) поверх inert iframe — второго WebView2 и копии GUI нет. Она показывает только реальные факты lifecycle (grant/запуск среды/`openResult bound`, загрузка iframe, milestones GUI), без процентов, и даёт печатать черновик.
+
+- iframe → React `opencode.startup`: `{version,type,token,phase}`, `phase` ∈ `booting` (канал есть, GUI умеет принять черновик; повтор 0/250/900 мс как у hello), `shell` (первый stock composer смонтирован и отрисован, два rAF), `composer` (каталог готов, отправка возможна).
+- React → iframe `opencode.startupHandoff`: `{version,type,token,handoffId,text,focus}`; `handoffId` — `hnd_` + 32 hex, `text` ≤ 32 768 символов (может быть пустым), `focus` — переводить ли фокус в composer. Отправляется ровно один раз на frame instance после `shell`; до этого черновик заморожен (после завершения IME-композиции).
+- iframe → React `opencode.startupHandoffApplied`: `{version,type,token,handoffId}` — только после записи текста в состояние composer. Повторная доставка того же `handoffId` не вставляет текст второй раз, но подтверждается снова. Текст вставляется в пустой composer или дописывается через stock `appendPrompt` к восстановленному черновику.
+
+Черновик хранится только в памяти документа портала для одного HUB user (уход со страницы, retry, переподключение его не теряют; другой аккаунт и reload его не видят) и очищается только по подтверждению. Без подтверждения за 3 с, у GUI без startup-канала (нет `booting` через 4 с после `load` и `bound`) или без `shell` через 30 с после `bound` (аналог upstream `HYDRATION_TIMEOUT_MS`) поверхность всё равно уходит, а текст остаётся в уведомлении «Скопировать текст». Переход — штатный upstream crossfade 300 мс `ease-out`, при `prefers-reduced-motion` мгновенный. «Остановить запуск» снимает iframe, и cleanup отправляет обычный `opencode.revoke`.
+
+Сообщения не дают iframe новых прав: всё проходит те же проверки `event.source`, token и exact keys, что и bridge, а авторизация остаётся у C# host/broker. Патч 0017 написан для активной цепочки `v2.4.2` (upstream 2.4.3). При миграции на 2.4.5 (PR #140) его нужно перенести вместе с остальными патчами: затронутый `composer/model.ts` в 2.4.5 изменился, `prompt-parts.appendPrompt` остался.
+
 ### React host ↔ WebView2 native host
 
 Native WebView2 envelope не содержит отдельного frame-token credential и canonical URL; доверие проверяет сам WebView2 host по trusted document origin. React использует unique per-frame lifecycle/request IDs для correlation и отправляет:
