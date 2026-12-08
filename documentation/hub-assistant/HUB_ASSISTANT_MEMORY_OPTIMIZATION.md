@@ -1,3 +1,28 @@
+## Close-state measurement: close-triggered teardown works, no dormant respawn, 216 MiB floor (CLOSE-post131)
+
+New close-scenario probe variant (memsoak-close-probe.cjs — standard flow then real user
+navigation away so the assistant iframe unmounts; assistantIframeGone evidence confirmed).
+Full 15-minute post-close soak, probe rc=0. Sample-level lifecycle reconstruction:
+
+- probe window t1.7-13.7s; shim+agenttools active during the agent loop (total peak 667);
+  close navigation ~t9.5; **bun.exe AND hub.agenttools.exe fully exited by t9.9 — teardown
+  completes within ~1-4 seconds of the close**
+- for the remaining **15 minutes** (t10-913): bun/agenttools NEVER reappear — the
+  dormant-respawn anomaly is NOT reproduced under the close-protocol; MONITOR verdict
+  strengthens toward non-issue
+- post-close tree settles at **213-218 MiB** total private bytes, flat for 15 minutes
+  (renderer 74-76, desktop 55, utility 28, browser 38, gpu 18) — replicates the V0
+  idle-teardown floor of 210 in a REAL user-close flow, not a harness kill
+
+Program implications, now evidence-backed:
+1. Close already reclaims ~300 MiB within seconds — the 350-550 target framing "assistant
+   OPEN" is correct: the optimization problem is the open-idle state, not close behavior.
+2. The shim teardown path is fast and complete — proves the lifecycle machinery works when
+   invoked; shim hibernation (owner design review) would reuse exactly this machinery for
+   the open-idle case, so the UX tradeoff is the only open question, not feasibility.
+3. AgentTools idle watchdog (#149) composes cleanly: close-teardown covers the close case,
+   the watchdog covers the open-idle case.
+
 ## Large-document ingress measurement: +180 MiB renderer-dominated transient per 7.7 MiB upload (UPL10MB-post131)
 
 Validated pipeline (7,718 KiB ZIP-valid docx confirmed in shim workspace input/; probe rc=0).
