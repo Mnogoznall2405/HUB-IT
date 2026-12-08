@@ -851,5 +851,30 @@ never enters memory in the first place — bundle size is a disk/installer conce
 A second replication soak is archived in memsoak-out for completeness. Do not reopen without a
 mechanism hypothesis that addresses the native floor.
 
+## MCP revival contract — classification question CLOSED by source verification (2026-12-08)
+
+The one remaining design risk for idle self-termination (PR #149) was whether a GRACEFUL
+exit of the MCP server process would classify differently from a crash — potentially
+landing in a terminal state without revival. Verified in v2.4.5 source
+(packages/core/src/mcp/index.ts):
+
+1. When the connection ends on its own — stdin/stdout close, which is exactly what a
+   graceful host stop produces, indistinguishable at transport level from a crash — the
+   `drop` handler fires: phase becomes `Failed` with `retained` tools preserved and
+   `retry: { failures: 0, retryAt: 0 }`.
+2. `retryAt: 0` means the revival predicate (`currentTime >= retryAt`) is immediately
+   satisfied — **no backoff delay on the first revival**.
+3. Upstream's own comment states the design intent verbatim: "A connection that ended on
+   its own keeps its last tools unless it needs auth. Only a request may revive it."
+4. `revive` runs only when a request needs the server, under the server lock; local server
+   start spawns a fresh child process.
+
+Conclusion: the graceful-shutdown path chosen in #149 (host stop rather than kill) is the
+correct one — clean exit is revival-compatible BY DESIGN, not by accident, and the first
+post-idle tool call pays only the process spawn + initialize cost (~2.1 s measured) with
+zero backoff penalty. The remaining post-#140 checklist item shrinks to a single
+end-to-end confirmation run; the design risk is retired by source.
+
+
 
 
