@@ -19,7 +19,7 @@ public sealed class OpenCodeInstanceCoordinatorTests
         var host = new FakeBrokerHost();
         var posts = new List<string>();
         using var coordinator = new OpenCodeInstanceCoordinator(
-            host, new OpenCodeApiPolicyOptions(), posts.Add, new Uri("https://hub.example"));
+            host, new OpenCodeApiPolicyOptions(), (json, _) => posts.Add(json), new Uri("https://hub.example"));
 
         await coordinator.DispatchAsync(Open(InstanceA));
 
@@ -192,7 +192,7 @@ public sealed class OpenCodeInstanceCoordinatorTests
         const string target = "https://docs.example.test/reference";
         var host = new FakeBrokerHost();
         var received = Channel.CreateUnbounded<JsonElement>();
-        using var coordinator = new OpenCodeInstanceCoordinator(host, new OpenCodeApiPolicyOptions(), json =>
+        using var coordinator = new OpenCodeInstanceCoordinator(host, new OpenCodeApiPolicyOptions(), (json, _) =>
         {
             using var message = JsonDocument.Parse(json);
             Assert.True(received.Writer.TryWrite(message.RootElement.Clone()));
