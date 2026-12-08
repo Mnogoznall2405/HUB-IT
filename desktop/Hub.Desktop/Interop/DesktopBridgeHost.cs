@@ -1329,9 +1329,10 @@ internal sealed class OpenCodeInstanceCoordinator : IDisposable
         lock (_sync)
         {
             currentInstance = !_disposed && _activeInstanceId == command.InstanceId;
-            if (currentInstance)
+            if (currentInstance
+                && _requests.TryGetValue(new OpenCodeRequestKey(command.InstanceId, command.TargetRequestId), out target))
             {
-                _requests.TryGetValue(new OpenCodeRequestKey(command.InstanceId, command.TargetRequestId), out target);
+                target.Cancelled = true;
             }
         }
 
@@ -1821,6 +1822,11 @@ internal sealed class OpenCodeInstanceCoordinator : IDisposable
         _activeAssistantRuntime = null;
         _stateVersion++;
         var captured = _requests.Values.ToList();
+        foreach (var request in captured)
+        {
+            request.Cancelled = true;
+        }
+
         _requests.Clear();
         return captured;
     }
@@ -1863,13 +1869,38 @@ internal sealed class OpenCodeInstanceCoordinator : IDisposable
 
     private void PostMessageForRequest(OpenCodeRequestKey key, string json)
     {
-        if (IsRequestCurrent(key))
+        ActiveOpenCodeRequest? entry;
+        lock (_sync)
         {
-            // The pre-post currency check above cannot cover the gate window: a producer
-            // blocked inside the backpressure gate is not woken by request cancellation,
-            // so the probe travels with the post and is re-evaluated on the UI thread at
-            // the moment the callback actually executes.
-            PostMessageIfAlive(json, () => IsRequestCurrent(key));
+            entry = !_disposed
+                && _activeInstanceId == key.InstanceId
+                && _requests.TryGetValue(key, out var found)
+                ? found
+                : null;
+        }
+
+        if (entry is null)
+        {
+            return;
+        }
+
+        // The pre-post currency check above cannot cover the gate window: a producer
+        // blocked inside the backpressure gate is not woken by request cancellation,
+        // so the probe travels with the post and is re-evaluated on the UI thread at
+        // the moment the callback actually executes. The probe tracks explicit cancellation
+        // of the captured entry rather than _requests membership: a completed request leaves
+        // the map in the pump's finally, and membership-based probing discarded the terminal
+        // responseEnd (and trailing data) of every successful response as false-stale.
+        PostMessageIfAlive(json, () => IsRequestEntryCurrent(key, entry));
+    }
+
+    private bool IsRequestEntryCurrent(OpenCodeRequestKey key, ActiveOpenCodeRequest entry)
+    {
+        lock (_sync)
+        {
+            return !_disposed
+                && _activeInstanceId == key.InstanceId
+                && !entry.Cancelled;
         }
     }
 
@@ -1901,7 +1932,16 @@ internal sealed class OpenCodeInstanceCoordinator : IDisposable
     }
 
     private sealed record OpenCodeRequestKey(string InstanceId, string RequestId);
-    private sealed record ActiveOpenCodeRequest(OpenCodeApiStream Stream);
+
+    private sealed class ActiveOpenCodeRequest(OpenCodeApiStream stream)
+    {
+        public OpenCodeApiStream Stream { get; } = stream;
+
+        // Set under _sync before the stream is cancelled. Completion removes the request from
+        // _requests for hygiene only — it must not look like cancellation to the deferred
+        // currency probe, or the terminal responseEnd of every successful request is dropped.
+        public bool Cancelled { get; set; }
+    }
 }
 public sealed class DesktopThemeChangedEventArgs(DesktopThemeMode mode) : EventArgs
 {
