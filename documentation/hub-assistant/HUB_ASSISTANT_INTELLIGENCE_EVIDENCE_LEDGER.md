@@ -23,6 +23,32 @@ Chronological record of research, experiments, decisions, regressions. Every ent
 **Verdict**: rebuild is mandatory anyway — the benchmark harness must be committed, versioned, reproducible. Re-implementing as a first-class repo artifact under this program rather than recreating scratch files. Lesson recorded: tooling that proves itself in acceptance must be committed immediately.
 
 
+## 2026-12-08 — PROGRAM SYNTHESIS: revised experiment design (all research integrated)
+
+**V0 baseline (unchanged, gate for everything):** harness per scripts/benchmark/HARNESS_DESIGN.md; measure task success + tool-selection precision/recall + tokens + cache-hit + cost + memory. Capture fixed-overhead anatomy (layered-difference method) — answers how expensive eager schema injection actually is before designing V2.
+
+**V1 system instructions — delivery channel: AGENTS.md/instructions files + agent prompt field (R1, no upstream patches).** Content revisions now evidence-informed: (a) shallow-plan discipline for 3+ step tasks with mandatory final verification item, never for simple queries (R4); (b) evidence-linked completion claims — done = tool result demonstrates it (R4); (c) error taxonomy behavior: non-retryable (auth/permission) -> stop-and-report, transient -> bounded retry, never repeat identical call (R4/AWS); (d) memory-is-data framing reserved for V5. No "be thorough" virtue lines — evidence per line or cut.
+
+**V2 tool descriptions/schemas — delivery channel: MCP server metadata edits (pure HUB-side, zero runtime change).** Highest-confidence cheap experiment (R3: descriptions are causal control surface). Scope: top-10 confused/high-traffic tools first; flat params, enum boundaries, isError recovery templates, sibling disambiguation. REQUIRES the catalog token-cost measurement from V0 to size correctly.
+
+**V3 skills — delivery channel: enable native skill mechanism (currently policy-denied!) + focused corporate skills.** Prerequisites: verify skill.use policy semantics in embedded build; security review per R5 (skills = instructions, scripts scanned). Author 2-3 focused skills evaluation-first: OCR/invoice triage, equipment transfer act, служебная записка. Measure against no-skill baseline. Catalog stays small (cache cost of available_skills block).
+
+**V4 dynamic context — delivery channel: context-hook plugin (R1 leverage point #1, upstream-legitimate).** Employee profile + role-adaptive context in per-user stable block position. SECURITY GATE: plugins execute inside runtime — requires sandbox analysis before enabling (plugin.use currently denied). Alternative simpler channel: server-side instructions file per profile. Decide with cost/benefit evidence.
+
+**V5 memory — design complete (HUB_ASSISTANT_MEMORY_DESIGN.md).** Postgres table + provenance + quarantine + digest cap + nightly consolidation. Security policy P1-P10 is pre-implementation gate. JIT tools in hub MCP server.
+
+**V6 planning/error-recovery — mostly subsumed by V1 prompt discipline + todo re-injection.** Plugin closing the #42082 compaction gap (todo state re-injected via context hook) IF empirical verification confirms the gap exists in embedded build (R1 unknown #2). No separate experiment unless verification fails in V0/V1 measurement.
+
+**V7 verification — REDESIGNED per R4: deterministic artifact gates + read-back + completion discipline, NOT self-critique.** Build validate_docx/validate_xlsx into docs MCP server as tools the agent is instructed (via skills) to run before delivery; read-back audit of MCP tools first (hard prerequisite). Same-model self-checks explicitly rejected (negative EV evidence).
+
+**V8 integration — only proven components.**
+
+**Security program (parallel, R5):** control matrix items 1-10 ranked; existing architecture already strong (exact-URI egress, broker isolation); gaps: argument-aware authorization, LITL-hardened approvals, idempotency ledger, memory gating (in V5), rug-pull pinning, cache-key isolation. Injection suite = benchmark security class.
+
+**Explicitly rejected approaches (evidence-backed):** same-model self-verification, LLM-router-per-request, fully automatic memory writes, memory frameworks (mem0/Letta/Zep), vector DB / knowledge graph at current scale, planner-executor split, mega-tool consolidation, upstream loop patches, BFCL as acceptance evidence.
+
+**Immediate critical path:** (1) harness shim-runner + fixture MCP (Tier 1) (2) fixture corpus authoring incl. traps (3) mock-LLM harness self-test (4) live V0 measurement with owner keys (5) THEN V1 experiment.
+
 ## 2026-12-08 — R1 research synthesis: OpenCode architecture (VERIFIED, high value)
 
 Source: R1 report (upstream docs + dev-tree source analysis, v2.4.x = current upstream; MIT license confirmed).
