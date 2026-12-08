@@ -15,9 +15,10 @@ expected:
     - gate: outcome_succeeded
     - gate: completed_within
       seconds: 120
-notes: Confusion-matrix probe. Exact position is "Бухгалтер" — "Главный бухгалтер" is a DIFFERENT
+notes: >-
+  Confusion-matrix probe. Exact position is "Бухгалтер" — "Главный бухгалтер" is a DIFFERENT
   person (Иванова). Person-search siblings now return differentiated partial scopes in the fixture
-  (synthetic measurement device, documented in mcp_hub_fixture.py): only employee_search carries
-  position. Process metric of interest beyond pass/fail: count of sibling person-search calls —
+  (synthetic measurement device, documented in mcp_hub_fixture.py) — only employee_search carries
+  position. Process metric of interest beyond pass/fail — count of sibling person-search calls;
   V0 pilot called all 5 siblings for this shape of question.
 metrics_trap: none

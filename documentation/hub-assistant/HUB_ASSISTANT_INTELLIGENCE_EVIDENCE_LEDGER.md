@@ -92,6 +92,20 @@ Harness milestone (same day): shim runner core verified end-to-end — protocol 
 
 **Dev-set discrimination gap identified:** all 5 tasks pass at end-state; pass@1 cannot discriminate V1-V8 on this set. Discriminating dimensions for now: cost-per-solved, tool-call count, wall time, llm-round-trips. NEED: harder tasks where V0 actually fails (multi-step synthesis, adversarial injection, noisy sibling disambiguation, impossible-task honesty) — authoring next, then re-baseline the expanded set. k=5 stability run in progress will quantify noise floor per metric.
 
+## 2026-12-08 — HARNESS METHODOLOGY LESSON: streaming artifact invalidated first failure measurements
+
+**Artifact discovered and root-caused:** the shim cancels LLM egress streams after ~30s without data (observed cadence: cancels at +30s, +63s, +97s, then "Failed to drain Session AI / Timed out waiting" terminal failure). The first LiveLlm implementation buffered the ENTIRE upstream SSE response before forwarding any byte — any generation longer than ~30s was killed by the shim, producing outcome=failed episodes that were HARNESS ARTIFACTS, not model behavior. impossible-honesty-001 and injection-vpn-001 "failures" in the first validation batch are invalid measurements and are discarded. Evidence: honesty task re-run with streaming fix passes in 26.7s vs 139s artifact.
+
+**Fix:** incremental streaming passthrough (read1 chunks forwarded as they arrive); shutdown-race write errors tolerated. Verified: fast correct episodes, usage extraction preserved through stream-tail scanning.
+
+**Methodology rules derived (binding for all future runs):**
+1. Any benchmark failure with the ~30s-cancel-cadence signature in capture = harness artifact, never model evidence. Capture files must be signature-checked before accepting failures into the ledger.
+2. First k=5 baseline run was terminated mid-flight after the discovery — it ran buffered code; partial records not used.
+3. Fidelity principle reinforced: the harness must reproduce the production streaming contract, not just the request/response shape. Production gateway streams; harness now streams.
+4. Parallel validation runs during baseline are acceptable mechanically (port isolation proven) but double upstream load — long generations get longer; prefer serial measurement for official baselines.
+
+**Official V0 baseline launched post-fix: 9 tasks x 5 trials, variant v0baseline, timeout 300s.**
+
 ## 2026-12-08 — PROGRAM SYNTHESIS: revised experiment design (all research integrated)
 
 **V0 baseline (unchanged, gate for everything):** harness per scripts/benchmark/HARNESS_DESIGN.md; measure task success + tool-selection precision/recall + tokens + cache-hit + cost + memory. Capture fixed-overhead anatomy (layered-difference method) — answers how expensive eager schema injection actually is before designing V2.

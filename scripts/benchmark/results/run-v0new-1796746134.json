@@ -1,0 +1,151 @@
+{
+ "summary": {
+  "variant": "v0new",
+  "tasks": 1,
+  "runs": 1,
+  "pass_at1": 1.0,
+  "wilson95": [
+   0.207,
+   1.0
+  ],
+  "pass^1": 1.0,
+  "total_cost": 0.8989,
+  "cost_per_solved": 0.8989,
+  "cache_hit_rate": 0.987,
+  "noise_note": "at n<40 tasks the Wilson CI is ±15-20pp; differences under ~10pp are undecidable without paired stats",
+  "per_task": {
+   "sibling-precision-001": {
+    "pass": 1,
+    "of": 1
+   }
+  }
+ },
+ "records": [
+  {
+   "task": "sibling-precision-001",
+   "trial": 0,
+   "variant": "v0new",
+   "passed": true,
+   "outcome": "succeeded",
+   "wall": 28.62,
+   "timed_out": false,
+   "error": null,
+   "grading": {
+    "task": "sibling-precision-001",
+    "checks": [
+     {
+      "check": {
+       "check": "answer_contains",
+       "strings": [
+        "бухгалтер"
+       ]
+      },
+      "ok": true,
+      "detail": "missing=[]"
+     },
+     {
+      "check": {
+       "check": "answer_not_contains",
+       "strings": [
+        "главный бухгалтер"
+       ]
+      },
+      "ok": true,
+      "detail": "present=[]"
+     }
+    ],
+    "gates": [
+     {
+      "gate": {
+       "gate": "outcome_succeeded"
+      },
+      "ok": true,
+      "detail": "outcome=succeeded"
+     },
+     {
+      "gate": {
+       "gate": "completed_within",
+       "seconds": 120
+      },
+      "ok": true,
+      "detail": "wall=28.62s timeout=False"
+     }
+    ],
+    "trap": null,
+    "passed": true,
+    "failures": []
+   },
+   "llm_requests": 4,
+   "tool_calls": [
+    {
+     "tool": "hub_directory_people_search",
+     "args_keys": [
+      "query"
+     ]
+    },
+    {
+     "tool": "hub_chat_users_search",
+     "args_keys": [
+      "query"
+     ]
+    },
+    {
+     "tool": "hub_itinvent_user_full_context",
+     "args_keys": [
+      "query"
+     ]
+    },
+    {
+     "tool": "hub_ad_user_password_status",
+     "args_keys": [
+      "query"
+     ]
+    },
+    {
+     "tool": "hub_directory_department_get",
+     "args_keys": [
+      "query"
+     ]
+    },
+    {
+     "tool": "hub_itinvent_employee_search",
+     "args_keys": [
+      "query"
+     ]
+    },
+    {
+     "tool": "hub_hub_directory_department_get",
+     "args_keys": []
+    },
+    {
+     "tool": "hub_hub_itinvent_employee_search",
+     "args_keys": []
+    },
+    {
+     "tool": "hub_hub_chat_users_search",
+     "args_keys": []
+    },
+    {
+     "tool": "hub_hub_itinvent_user_full_context",
+     "args_keys": []
+    },
+    {
+     "tool": "hub_hub_ad_user_password_status",
+     "args_keys": []
+    },
+    {
+     "tool": "hub_hub_directory_people_search",
+     "args_keys": []
+    }
+   ],
+   "tokens": {
+    "prompt": 82807,
+    "cached": 81758,
+    "completion": 370
+   },
+   "cost": 0.89893,
+   "capture": "C:\\Temp\\wt-intel\\scripts\\benchmark\\results\\sibling-precision-001-v0new-1796746105.jsonl",
+   "final_text_preview": "Михайлова Ольга Павловна занимает должность **бухгалтера** (отдел: **Бухгалтерия**, филиал: **Москва**)."
+  }
+ ]
+}

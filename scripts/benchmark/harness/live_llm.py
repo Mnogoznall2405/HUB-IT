@@ -62,25 +62,50 @@ class LiveLlm:
         self.requests.append(rec)
         try:
             resp = urllib.request.urlopen(req, timeout=300)
-            resp_body = resp.read()
             status = resp.status
             resp_headers = dict(resp.headers)
         except urllib.error.HTTPError as exc:
-            resp_body = exc.read()
-            status = exc.code
-            resp_headers = dict(exc.headers or {})
-            rec['error'] = resp_body[:300].decode('utf-8', errors='replace')
+            # error bodies are small — buffer them whole
+            err_body = exc.read()
+            rec['error'] = err_body[:300].decode('utf-8', errors='replace')
+            rec['status'] = exc.code
+            rec['response_bytes'] = len(err_body)
+            return exc.code, {'content-type': 'application/json'}, [err_body]
         rec['status'] = status
-        rec['response_bytes'] = len(resp_body)
-        # extract usage from sse tail for cache/tokens accounting
-        usage = _extract_usage(resp_body)
-        if usage:
-            rec['usage'] = usage
-            self.usage_log.append(usage)
         ctype = resp_headers.get('content-type') or resp_headers.get('Content-Type') or 'text/event-stream'
-        # chunk the body for streaming delivery back to the shim
-        chunks = [resp_body[i:i + 16384] for i in range(0, len(resp_body), 16384)] or [b'']
-        return status, {'content-type': ctype}, chunks
+        streaming = bool(payload.get('stream')) and 'event-stream' in ctype
+        if not streaming:
+            resp_body = resp.read()
+            rec['response_bytes'] = len(resp_body)
+            usage = _extract_usage(resp_body)
+            if usage:
+                rec['usage'] = usage
+                self.usage_log.append(usage)
+            return status, {'content-type': ctype}, [resp_body]
+
+        # streaming path: forward upstream bytes incrementally — the shim cancels
+        # egress streams after ~30s without data, so buffering the whole completion
+        # corrupts measurements for long generations (observed as EgressCancel + session failure)
+        def gen():
+            buf = bytearray()
+            try:
+                while True:
+                    chunk = resp.read1(8192)
+                    if not chunk:
+                        break
+                    buf.extend(chunk)
+                    yield bytes(chunk)
+            finally:
+                try:
+                    resp.close()
+                except Exception:
+                    pass
+                rec['response_bytes'] = len(buf)
+                usage = _extract_usage(bytes(buf))
+                if usage:
+                    rec['usage'] = usage
+                    self.usage_log.append(usage)
+        return status, {'content-type': ctype}, gen()
 
 
 def _extract_usage(body: bytes) -> dict | None:

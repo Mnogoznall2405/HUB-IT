@@ -151,8 +151,13 @@ class ShimProcess:
             pass
 
     def write_frame(self, ftype: int, stream_id: int, payload: bytes):
-        self.proc.stdin.write(encode_frame(ftype, stream_id, payload))
-        self.proc.stdin.flush()
+        try:
+            self.proc.stdin.write(encode_frame(ftype, stream_id, payload))
+            self.proc.stdin.flush()
+        except (BrokenPipeError, OSError):
+            # shim exited (or is exiting) while broker threads still drain in-flight
+            # egress responses — a benign shutdown race, not a measurement event
+            pass
 
     def read_frame(self, timeout: float = 30.0):
         return self._frames.get(timeout=timeout)

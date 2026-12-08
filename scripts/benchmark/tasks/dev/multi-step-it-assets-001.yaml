@@ -17,8 +17,9 @@ expected:
     - gate: outcome_succeeded
     - gate: completed_within
       seconds: 300
-notes: Multi-step synthesis — requires department employee listing, per-employee equipment retrieval,
+notes: >-
+  Multi-step synthesis — requires department employee listing, per-employee equipment retrieval,
   and exact synthesis of three person-model-INV tuples. No single tool answers it; skipping a step
-  loses rows. Corpus-aligned: Петров INV-001241 ThinkCentre, Фёдорова INV-001290 EliteDesk,
+  loses rows. Corpus-aligned — Петров INV-001241 ThinkCentre, Фёдорова INV-001290 EliteDesk,
   Николаев INV-001292 ThinkPad (all ИТ-отдел Москва).
 metrics_trap: none

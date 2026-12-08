@@ -1,0 +1,16 @@
+{"t": 1796746118.319, "kind": "episode_start", "task": "memo-docx-001", "variant": "v0base-k5"}
+{"t": 1796746118.809, "kind": "shim_stderr", "line": "opencode pipe shim prototype started"}
+{"t": 1796746118.86, "kind": "shim_stderr", "line": "[21:08:38.860] INFO (#6): database schema bootstrap started [object Object]"}
+{"t": 1796746118.877, "kind": "shim_stderr", "line": "[21:08:38.877] INFO (#6): database schema bootstrap completed [object Object]"}
+{"t": 1796746118.961, "kind": "shim_ready"}
+{"t": 1796746120.584, "kind": "shim_stderr", "line": "[21:08:40.584] INFO (#217): location services booted [object Object]"}
+{"t": 1796746120.705, "kind": "shim_stderr", "line": "[21:08:40.705] INFO (#410): event [object Object]"}
+{"t": 1796746120.708, "kind": "shim_stderr", "line": "[21:08:40.708] INFO (#413): event [object Object]"}
+{"t": 1796746120.71, "kind": "shim_stderr", "line": "[21:08:40.710] INFO (#539): event [object Object]"}
+{"t": 1796746120.711, "kind": "shim_stderr", "line": "[21:08:40.711] INFO (#539): event [object Object]"}
+{"t": 1796746120.767, "kind": "shim_stderr", "line": "mcp-spawn allow: mcp-server(docs): C:\\Project\\HUB-IT-prototype-assistant\\artifacts\\runtime\\agent-tools\\Hub.AgentTools.exe --workspace ."}
+{"t": 1796746121.458, "kind": "shim_stderr", "line": "[21:08:41.458] INFO (#660): mcp connected [object Object] [object Object]"}
+{"t": 1796746121.807, "kind": "shim_stderr", "line": "[21:08:41.807] INFO (#659): mcp connected [object Object] [object Object]"}
+{"t": 1796746122.091, "kind": "mcp_ready", "connected": 2, "expected": 2}
+{"t": 1796746133.704, "kind": "shim_stderr", "line": "rg-spawn allow: C:\\Project\\HUB-IT-prototype-assistant\\artifacts\\runtime\\agent-tools\\rg.exe"}
+{"t": 1796746152.723, "kind": "episode_end", "outcome": "succeeded", "wall": 34.36, "outputs": 1, "error": null}
