@@ -149,8 +149,6 @@ class LiveLlm:
                 # consumer (shim) stopped early — keep draining in background so usage
                 # extraction still completes; the daemon thread owns the socket now.
                 pass
-                _dbg('STREAM_END bytes=%s usage=%s tail=%r' % (
-                    len(buf), 'yes' if usage else 'NO', bytes(buf)[-160:]))
         return status, {'content-type': ctype}, gen()
 
 

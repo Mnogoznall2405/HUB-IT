@@ -83,3 +83,10 @@ Anti-gaming: holdout tasks are not in the repo-visible tuning loop; canary varia
 - Desktop broker config shape must be replicated exactly (proven feasible in memory program; config extraction script exists conceptually).
 - Vision/OCR tasks need the OCR pipeline in the shim environment — verify or drop those tasks to the desktop-level acceptance instead.
 - DeepSeek provider variance across days — log provider-side request ids where available; re-baseline V0 alongside each variant run, never compare across distant days.
+
+
+## Official V0 (2026-12-08): deepseek-v4.1-flash via opencode go, instrument v2
+
+pass@1 = 0.311 raw / 0.667 excluding harness-timeout-truncated episodes — see evidence ledger
+for mandatory interpretation. This is the reference baseline for all V1-V8 comparisons.
+Gemini numbers below are ARCHIVED approximations under the pre-realignment fixture.
