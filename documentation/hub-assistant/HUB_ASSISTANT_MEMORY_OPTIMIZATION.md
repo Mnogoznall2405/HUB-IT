@@ -1,3 +1,26 @@
+## Shim hibernation decision package — restore cost measured, tradeoff now exact (owner input)
+
+The remaining owner design decision (open-idle shim hibernation) is now fully quantified
+from existing probe evidence — no new experiments needed:
+
+- **restore cost: ~3.7-4.2 s** — openToComposerMs measured consistently across runs
+  (3706/3691/3768/4159/3700), i.e. cold shim spawn + GUI boot + session init to
+  composer-ready. Hibernation restore IS this same cold start, so reopening a hibernated
+  assistant costs exactly what opening it fresh already costs the user today.
+- **save: ~300 MiB standing** — close-state measurement proved the teardown machinery
+  reclaims bun+agenttools within 1-4 s and holds a 216 MiB floor with zero respawn over
+  15 min. Hibernation reuses that exact machinery for the open-idle case.
+- **tradeoff, sharpened**: memory-wise the open-idle shim is pure standing cost; UX-wise
+  the only price is a one-time ~3.7 s restore when the user returns to a hibernated
+  assistant — identical to the cost they already pay on every fresh open. The real design
+  question is therefore narrow: idle threshold choice and whether any background
+  functionality (session notifications, scheduled automation) must stay warm — in the HUB
+  corporate configuration automations/snapshots are already off, so nothing needs the
+  shim while the user is not interacting.
+- composition note: #149 (AgentTools idle watchdog) is independently valuable regardless
+  of the hibernation decision — it covers the case where the shim stays alive for other
+  reasons; hibernation covers the whole-shim case.
+
 ## Close-state measurement: close-triggered teardown works, no dormant respawn, 216 MiB floor (CLOSE-post131)
 
 New close-scenario probe variant (memsoak-close-probe.cjs — standard flow then real user
