@@ -356,7 +356,7 @@ export default function SocketsTab({
               <TableBody>
                 {useVirtualization && topSpacerHeight > 0 && (
                   <TableRow>
-                    <TableCell colSpan={visibleColumnCount} sx={{ p: 0, borderBottom: 'none', height: topSpacerHeight }} />
+                    <TableCell colSpan={visibleColumnCount} sx={{ p: 0, borderBottom: 'none', height: `${topSpacerHeight}px` }} />
                   </TableRow>
                 )}
 
@@ -419,7 +419,7 @@ export default function SocketsTab({
 
                 {useVirtualization && bottomSpacerHeight > 0 && (
                   <TableRow>
-                    <TableCell colSpan={visibleColumnCount} sx={{ p: 0, borderBottom: 'none', height: bottomSpacerHeight }} />
+                    <TableCell colSpan={visibleColumnCount} sx={{ p: 0, borderBottom: 'none', height: `${bottomSpacerHeight}px` }} />
                   </TableRow>
                 )}
               </TableBody>

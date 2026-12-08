@@ -37,6 +37,18 @@ describe('networkResolution', () => {
     expect(filterPortsByOccupancy(ports, 'all')).toEqual(ports);
   });
 
+  it('prefers the server is_occupied flag and uses endpoint fields only as fallback', () => {
+    const ports = [
+      { id: 1, is_occupied: false, endpoint_ip_raw: '10.0.0.1', endpoint_name_raw: 'HOST-1' },
+      { id: 2, is_occupied: 0, endpoint_mac_raw: 'AA:BB:CC:00:00:01' },
+      { id: 3, is_occupied: true },
+      { id: 4, is_occupied: null, endpoint_ip_raw: '10.0.0.4' },
+      { id: 5, endpoint_ip_raw: '' },
+    ];
+    expect(filterPortsByOccupancy(ports, 'occupied').map((p) => p.id)).toEqual([3, 4]);
+    expect(filterPortsByOccupancy(ports, 'free').map((p) => p.id)).toEqual([1, 2, 5]);
+  });
+
   it('sorts ports by selected column with numeric awareness and direction', () => {
     const ports = [
       { id: 2, port_name: 'Gi1/0/2', endpoint_ip_raw: '10.0.0.10' },

@@ -155,15 +155,17 @@ function densityMetrics(density) {
     : { lineH: LINE_H, rowPad: ROW_PAD, minRowH: MIN_ROW_H, cellPy: 0.75 };
 }
 
-function calcRowHeight(port, columnWidths, density = 'comfortable') {
+export function calcRowHeight(port, columnWidths, density = 'comfortable', visibleColumnKeys = null) {
   const metrics = densityMetrics(density);
   const copyReserve = density === 'compact' ? 30 : 34;
   const copyableWidth = (key) => Math.max(40, resolveColumnWidth(columnWidths, key) - copyReserve);
-  const ipLines = estimateVisualLines(splitBySpace(port.endpoint_ip_raw), copyableWidth('ip'), MONO_CHAR_W);
-  const macLines = estimateVisualLines(splitBySpace(port.endpoint_mac_raw), copyableWidth('mac'), MONO_CHAR_W);
-  const nameLines = estimateVisualLines(splitBySpace(port.endpoint_name_raw), copyableWidth('name'), TEXT_CHAR_W);
-  const fioLines = estimateVisualLines(splitValues(port.fio), copyableWidth('fio'), TEXT_CHAR_W);
-  return Math.max(metrics.minRowH, Math.max(ipLines, macLines, nameLines, fioLines, 1) * metrics.lineH + metrics.rowPad);
+  const isVisible = (key) => !visibleColumnKeys || visibleColumnKeys.includes(key);
+  const lineCounts = [];
+  if (isVisible('ip')) lineCounts.push(estimateVisualLines(splitBySpace(port.endpoint_ip_raw), copyableWidth('ip'), MONO_CHAR_W));
+  if (isVisible('mac')) lineCounts.push(estimateVisualLines(splitBySpace(port.endpoint_mac_raw), copyableWidth('mac'), MONO_CHAR_W));
+  if (isVisible('name')) lineCounts.push(estimateVisualLines(splitBySpace(port.endpoint_name_raw), copyableWidth('name'), TEXT_CHAR_W));
+  if (isVisible('fio')) lineCounts.push(estimateVisualLines(splitValues(port.fio), copyableWidth('fio'), TEXT_CHAR_W));
+  return Math.max(metrics.minRowH, Math.max(...lineCounts, 1) * metrics.lineH + metrics.rowPad);
 }
 
 function MonoLine({ value, dense = false }) {
@@ -417,8 +419,8 @@ export default function EquipmentTab({
   }, [processedPorts, selectedDevice]);
 
   const rowHeights = useMemo(
-    () => processedPorts.map((port) => calcRowHeight(port, COL, tableSettings.density)),
-    [processedPorts, tableSettings.density],
+    () => processedPorts.map((port) => calcRowHeight(port, COL, tableSettings.density, activeDataColumnKeys)),
+    [activeDataColumnKeys, processedPorts, tableSettings.density],
   );
   const {
     containerRef,
@@ -744,7 +746,7 @@ export default function EquipmentTab({
                   <TableBody>
                     {useVirtualization && topSpacerHeight > 0 && (
                       <TableRow>
-                        <TableCell colSpan={visibleColumnCount} sx={{ p: 0, borderBottom: 'none', height: topSpacerHeight }} />
+                        <TableCell colSpan={visibleColumnCount} sx={{ p: 0, borderBottom: 'none', height: `${topSpacerHeight}px` }} />
                       </TableRow>
                     )}
 
@@ -797,7 +799,7 @@ export default function EquipmentTab({
 
                     {useVirtualization && bottomSpacerHeight > 0 && (
                       <TableRow>
-                        <TableCell colSpan={visibleColumnCount} sx={{ p: 0, borderBottom: 'none', height: bottomSpacerHeight }} />
+                        <TableCell colSpan={visibleColumnCount} sx={{ p: 0, borderBottom: 'none', height: `${bottomSpacerHeight}px` }} />
                       </TableRow>
                     )}
                   </TableBody>

@@ -54,12 +54,16 @@ const portTableCollator = new Intl.Collator('ru', { numeric: true, sensitivity: 
 
 const firstToken = (value) => String(value || '').trim().split(/\s+/)[0] || '';
 
-export const isPortOccupied = (port) => Boolean(
-  port?.is_occupied
-  || String(port?.endpoint_name_raw || '').trim()
-  || String(port?.endpoint_ip_raw || '').trim()
-  || String(port?.endpoint_mac_raw || '').trim()
-);
+export const isPortOccupied = (port) => {
+  if (port?.is_occupied !== undefined && port?.is_occupied !== null) {
+    return Boolean(port.is_occupied);
+  }
+  return Boolean(
+    String(port?.endpoint_name_raw || '').trim()
+    || String(port?.endpoint_ip_raw || '').trim()
+    || String(port?.endpoint_mac_raw || '').trim()
+  );
+};
 
 export const filterPortsByOccupancy = (portList, occupancyFilter = 'all') => {
   if (occupancyFilter === 'occupied') return (portList || []).filter(isPortOccupied);
