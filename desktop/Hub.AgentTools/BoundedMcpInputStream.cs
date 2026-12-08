@@ -7,13 +7,15 @@ public sealed class BoundedMcpInputStream : Stream
     public const int MaxFramesPerSession = 1024;
 
     private readonly Stream inner;
+    private readonly AgentToolsActivityTracker? activity;
     private int currentFrameBytes;
     private long totalSessionBytes;
     private int totalFrames;
 
-    public BoundedMcpInputStream(Stream inner)
+    public BoundedMcpInputStream(Stream inner, AgentToolsActivityTracker? activity = null)
     {
         this.inner = inner ?? throw new ArgumentNullException(nameof(inner));
+        this.activity = activity;
     }
 
     public override bool CanRead => true;
@@ -59,6 +61,11 @@ public sealed class BoundedMcpInputStream : Stream
 
     private void AccountForBytes(ReadOnlySpan<byte> bytes)
     {
+        if (bytes.Length > 0)
+        {
+            activity?.RecordActivity();
+        }
+
         totalSessionBytes += bytes.Length;
         if (totalSessionBytes > MaxSessionBytes)
         {
