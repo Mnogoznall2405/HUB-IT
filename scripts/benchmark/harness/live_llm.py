@@ -99,27 +99,56 @@ class LiveLlm:
         # streaming path: forward upstream bytes incrementally — the shim cancels
         # egress streams after ~30s without data, so buffering the whole completion
         # corrupts measurements for long generations (observed as EgressCancel + session failure)
+        #
+        # usage-accounting fix (program requirement): the shim stops consuming after the
+        # finish_reason chunk, so a pull-driven reader never reaches the trailing usage chunk.
+        # Decouple upstream reading from downstream consumption: a daemon thread always drains
+        # the socket to EOF into a queue; the generator merely forwards whatever was drained.
+        import queue as _queue
+        import threading as _threading
+
         def gen():
             buf = bytearray()
-            try:
-                while True:
-                    chunk = resp.read1(8192)
-                    if not chunk:
-                        break
-                    buf.extend(chunk)
-                    if len(buf) < 20000:
-                        _dbg('CHUNK %s bytes' % len(chunk))
-                    yield bytes(chunk)
-            finally:
+            q = _queue.Queue()
+            DONE = object()
+
+            def drain():
                 try:
-                    resp.close()
+                    while True:
+                        chunk = resp.read1(8192)
+                        if not chunk:
+                            break
+                        buf.extend(chunk)
+                        q.put(bytes(chunk))
                 except Exception:
                     pass
-                rec['response_bytes'] = len(buf)
-                usage = _extract_usage(bytes(buf))
-                if usage:
-                    rec['usage'] = usage
-                    self.usage_log.append(usage)
+                finally:
+                    q.put(DONE)
+                    try:
+                        resp.close()
+                    except Exception:
+                        pass
+                    rec['response_bytes'] = len(buf)
+                    usage = _extract_usage(bytes(buf))
+                    if usage:
+                        rec['usage'] = usage
+                        self.usage_log.append(usage)
+
+            th = _threading.Thread(target=drain, daemon=True)
+            th.start()
+            try:
+                while True:
+                    try:
+                        item = q.get(timeout=120)
+                    except _queue.Empty:
+                        break
+                    if item is DONE:
+                        break
+                    yield item
+            finally:
+                # consumer (shim) stopped early — keep draining in background so usage
+                # extraction still completes; the daemon thread owns the socket now.
+                pass
                 _dbg('STREAM_END bytes=%s usage=%s tail=%r' % (
                     len(buf), 'yes' if usage else 'NO', bytes(buf)[-160:]))
         return status, {'content-type': ctype}, gen()
