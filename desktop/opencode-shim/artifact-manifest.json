@@ -31,8 +31,8 @@
     {
       "path": "upstream-patches/v2.4.2/0003-hub-document-transfer.patch",
       "appliesTo": "packages/server/src/pipe-shim.ts",
-      "sha256": "5E98DE7D5C024573F8E8BFBDC489263D0CCBA1A4E693CBC5DDF79ECD190FF9E2",
-      "sizeBytes": 9298
+      "sha256": "13C72586176164A607E9E19EFA72ECFCC2AE7DD4B98546563255325B79D152C8",
+      "sizeBytes": 7677
     },
     {
       "path": "upstream-patches/v2.4.2/0004-stock-websearch-proxy.patch",
