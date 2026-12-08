@@ -1,3 +1,34 @@
+## Heavy-scenario upload soak — execution playbook (pre-staged, not yet run)
+
+Goal: heavy "до" baseline for copy-chain post-merge validation (document upload ingress +
+shim document handling memory profile). All pieces pre-staged this session:
+
+1. Probe variant READY at `C:\Temp\memsoak-upload-probe.cjs` — byte-copy of
+   assistant_readiness_probe.cjs plus an env-gated attach block inserted immediately before
+   the `HUBQA-ASK` prompt fill: when `HUB_MEMSOAK_UPLOAD_FIXTURE` is set, it drives
+   `frame.locator('input[type=file]').first().setInputFiles(fixture)`, waits 5s, sets
+   evidence.uploadFixtureAttached. Prompt/scenario otherwise unchanged (mock echo contract
+   preserved). Attach mechanics verified against working acceptance code
+   (desktop/opencode-shim/acceptance/modelb-combined-attach.js — same GUI frame selectors).
+2. Fixture: `desktop/opencode-shim/acceptance/fixtures/fixture-act.docx` (36 KB, real docx)
+   or fixture-inventory.xlsx (5 KB). Copy to a stable Temp path before the run.
+3. Harness wiring: memory_soak.py copies parent env into the probe env, so exporting
+   `HUB_MEMSOAK_PROBE=C:\Temp\memsoak-upload-probe.cjs` and
+   `HUB_MEMSOAK_UPLOAD_FIXTURE=<fixture path>` is sufficient — no harness edits.
+4. Harness inputs (validated spec): --repo C:\Project\HUB-IT-assistant-readiness,
+   --desktop C:\Temp\perfbench-desktop\HUB.Desktop.exe, --artifact-root/--gui-public from
+   the kit `C:\Temp\memsoak-kits\main-merged` (layout: desktop/opencode-shim/
+   artifact-manifest.json + kit/runtime/{bun.exe,agent-tools,ocr}; exact mapping of
+   artifact-root vs gui-public still needs one look at artifact-manifest.json or the
+   validation codepath — the only remaining unknown), --frontend-dist/--vite-entry from the
+   repo frontend build used in prior runs, --playwright-module as before, node v26.13.0,
+   env HUB_QA_SYNTHETIC_ADMIN_PASSWORD=e2e-local-admin-pass, ports 18081/15181/18199/19447.
+5. Suggested sequence: short validation soak first (--soak-minutes 2) checking
+   probe rc=0 + evidence.uploadFixtureAttached + mock.jsonl showing document traffic; then
+   the full 15-minute baseline; replicate once. Compare bun.exe/agenttools private memory at
+   milestones vs the light B-post131 baseline — the delta is the document-path footprint the
+   copy-chain PRs attack.
+
 ## Measurement coverage note: heavy-scenario coverage gap (documented, not time-sensitive)
 
 The consolidated baseline matrix is light-conversation only: the standardized soak scenario
