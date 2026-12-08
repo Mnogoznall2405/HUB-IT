@@ -653,3 +653,44 @@ committed-never-resident memory; physical pressure is materially lower).
 5. Shim hibernation design review with owner before implementation — UX latency tradeoff is a
    product decision, not purely technical.
 
+## MCP IDLE SHUTDOWN — concrete implementation design (2026-12-08, v2.4.5 source-verified)
+
+Analysis of the v2.4.5 upstream MCP layer (packages/core/src/mcp/) shows the resilience contract
+already provides everything idle shutdown needs — the implementation can be almost entirely
+hub-side with **zero upstream patches**:
+
+Verified upstream facts (file:line in packages/core/src/mcp/index.ts):
+1. `revive` (index.ts:660-667): "Reconnect only when a request needs the server" — reconnection
+   is already lazy/on-demand under the server lock, with backoff preventing reconnect storms.
+2. Retained tools (lifecycle.ts phases + resilience.ts:730): when a server disconnects, its tool
+   catalog, instructions and skills are RETAINED and stay registered — the model still sees the
+   tools while the server is down; KV-persisted listing (`mcp/tools/` prefix, 30-day TTL) even
+   survives shim restarts.
+3. callTool (index.ts:1358+) routes through `connected(server)` which triggers `revive`; local
+   server start spawns the child process fresh, so a killed server transparently respawns on the
+   next tool call (initialize handshake measured at 2.14 s — acceptable amortized cost).
+4. ReplyLost semantics protect correctness: a call interrupted mid-flight by a reconnect is NOT
+   blindly retried (index.ts:1362-1373).
+
+Design — self-terminating AgentTools (hub-owned .NET, no upstream change):
+- Hub.AgentTools.exe implements its own idle watchdog: if no MCP request arrives for N minutes
+  (proposal: 10 min, owner-tunable), the process exits cleanly.
+- The shim observes the transport close and walks the standard disconnect path: tools retained,
+  no error surfacing to the user, next tool call revives a fresh process.
+- In-flight safety is structural: the watchdog only fires after N minutes of zero traffic, so no
+  request can be in flight when it triggers. OCR invocations run through AgentTools pipe
+  connections — the watchdog must count pipe activity too, not just MCP messages (verify during
+  implementation: brokered OCR pipes are separate connections into the same process).
+- Measured standing saving: ~30 MiB private whenever the assistant is open but documents/MCP go
+  unused for the window — the single biggest standby lever after the shim itself.
+
+Implementation checklist when unblocked (post-#140 merge):
+1. AgentTools: idle watchdog + activity accounting including brokered OCR pipe connections.
+2. Tests: watchdog unit tests (clock-injected), plus integration proof that the v2.4.5 shim
+   revives a killed server with retained tools and the replayed call succeeds — the upstream
+   contract is verified in source but needs one end-to-end confirmation on our harness.
+3. A/B measurement: assistant open + idle 15 min, AgentTools absent vs present, harness soak.
+4. Watch for the edge: sessions where the model is mid-conversation with document context —
+   revive latency lands inside a tool call the user is waiting on; 2.14 s initialize is the
+   worst-case addition, only on the first call after the window.
+
