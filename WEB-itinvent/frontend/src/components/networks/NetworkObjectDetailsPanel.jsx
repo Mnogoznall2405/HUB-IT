@@ -49,6 +49,7 @@ export default function NetworkObjectDetailsPanel({
   onClose,
   onShowMap,
   onEditPort,
+  onPlaceOnMap,
 }) {
   const theme = useTheme();
   const ui = useMemo(() => buildOfficeUiTokens(theme), [theme]);
@@ -122,7 +123,7 @@ export default function NetworkObjectDetailsPanel({
         <DetailRow label="Карта" value={mapItem ? `${mapItem.title || 'Карта'}${mapItem.floor ? ` · ${mapItem.floor}` : ''}` : ''} />
         {!mapPoint && (
           <Typography variant="body2" color="text.secondary" sx={{ pt: 0.5 }}>
-            Объект ещё не размещён на карте. Используйте явное действие размещения на вкладке «Карта».
+            Объект ещё не размещён на карте.
           </Typography>
         )}
       </Stack>
@@ -141,6 +142,11 @@ export default function NetworkObjectDetailsPanel({
             </Button>
           </span>
         </Tooltip>
+        {!mapPoint && canEdit && (
+          <Button size="small" variant="outlined" startIcon={<LocationOnIcon />} onClick={onPlaceOnMap}>
+            Разместить на карте
+          </Button>
+        )}
         {canEdit && port && (
           <Button size="small" variant="outlined" startIcon={<EditIcon />} onClick={() => onEditPort?.(port)}>
             Изменить привязку

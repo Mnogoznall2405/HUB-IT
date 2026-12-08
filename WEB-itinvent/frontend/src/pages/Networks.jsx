@@ -1652,7 +1652,8 @@ function Networks() {
 
   const showSocketOnMap = (socketItem) => {
     if (!socketItem?.map_point_id) {
-      startSocketPointCreation(socketItem);
+      if (socketItem?.id) setNetworkSelection({ type: 'socket', id: socketItem.id });
+      notifyInfo(`Розетка ${socketItem?.socket_code || ''} ещё не размещена на карте. Используйте действие «Разместить на карте» в панели деталей.`);
       return;
     }
     setTab('maps');
@@ -2291,24 +2292,25 @@ function Networks() {
     }
   }, []);
 
-  const showPortOnMap = (port) => {
-    if (!port?.id) return;
-    if (port.device_id) setSelectedDeviceId(Number(port.device_id));
-
-    const linkedPoint = (port.socket_id
+  const resolveLinkedPointForPort = useCallback((port) => {
+    if (!port?.id) return null;
+    return (port.socket_id
       ? mapPoints.find((point) => Number(point.socket_id) === Number(port.socket_id))
       : null)
-      || mapPoints.find((point) => Number(point.port_id) === Number(port.id));
+      || mapPoints.find((point) => Number(point.port_id) === Number(port.id))
+      || null;
+  }, [mapPoints]);
+
+  const showPortOnMap = (port) => {
+    if (!port?.id) return;
+    const linkedPoint = resolveLinkedPointForPort(port);
     if (!linkedPoint) {
-      startSocketPointCreation({
-        socket_id: port.socket_id,
-        socket_code: port.socket_code || port.patch_panel_port,
-        port_id: port.id,
-        map_id: selectedMapId,
-      });
+      setNetworkSelection({ type: 'port', id: port.id });
+      notifyInfo(`Порт ${port.port_name || port.id} ещё не размещён на карте. Используйте действие «Разместить на карте» в панели деталей.`);
       return;
     }
 
+    if (port.device_id) setSelectedDeviceId(Number(port.device_id));
     setTab('maps');
     if (linkedPoint.map_id) setSelectedMapId(Number(linkedPoint.map_id));
     if (linkedPoint.device_id) setSelectedDeviceId(Number(linkedPoint.device_id));
@@ -2316,6 +2318,16 @@ function Networks() {
     focusPointOnMap(linkedPoint.id);
     setPointDetailsOpen(false);
   };
+
+  const placePortOnMap = useCallback((port) => {
+    if (!port?.id || !canEdit) return;
+    startSocketPointCreation({
+      socket_id: port.socket_id,
+      socket_code: port.socket_code || port.patch_panel_port,
+      port_id: port.id,
+      map_id: selectedMapId,
+    });
+  }, [canEdit, selectedMapId, startSocketPointCreation]);
 
   const handlePortRowClick = (port, event) => {
     const target = event?.target;
@@ -2867,6 +2879,13 @@ function Networks() {
       onClose={() => setNetworkSelection(null)}
       onShowMap={showSelectedObjectOnMap}
       onEditPort={startEditPort}
+      onPlaceOnMap={() => {
+        if (selectedNetworkObject.port) {
+          placePortOnMap(selectedNetworkObject.port);
+        } else if (selectedNetworkObject.socket) {
+          startSocketPointCreation(selectedNetworkObject.socket);
+        }
+      }}
     />
   ) : null;
 
