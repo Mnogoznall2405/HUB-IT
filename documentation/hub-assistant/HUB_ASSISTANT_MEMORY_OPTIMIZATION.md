@@ -18,8 +18,14 @@ with per-hop buffering before the shim spool ever sees them. ~180 MiB transient 
 7.7 MiB payload is ~23x amplification. The transient dissipates by ~60s — this is peak
 pressure, not a leak. Standing effect confirms the 36 KiB run: +29 MiB total / +23 bun
 at 15m (document session state). Milestones: peak 932.9 (vs 733.9 light), +30s 621.0,
-+1m 554.4, +5m 543.7, +15m 548.6. Replication run UPL10MBrep launched; single-run caveats
-apply until it lands. Post-merge validation design is now concrete: re-run this exact
++1m 554.4, +5m 543.7, +15m 548.6. Replication UPL10MBrep2 CONFIRMS every finding (independent run, probe rc=0, 7,718 KiB
+upload verified in workspace): renderer transient delta at the upload window +181 vs
+**+189 MiB** (4% spread); peak 932.9 vs 966.3 — both far above the 733.9 light peak;
+standing +29 vs +37 MiB total at 15m; dissipation to +17/+23 by 60s in both. The
+renderer-dominated ingress amplification is now two-run verified at ~+185 MiB transient
+per 7.7 MiB upload (~24x payload). Note: the first replication attempt died at t=35s —
+the harness does not survive its launching shell being cleaned up; long soaks must be
+launched and awaited within one session turn. Post-merge validation design is now concrete: re-run this exact
 scenario on merged main and compare the t=20s renderer delta — it is the direct A/B probe
 of #137 (spool), #141/#146 (base64/copy chain) and #144/#145 (backpressure/coalescing).
 
