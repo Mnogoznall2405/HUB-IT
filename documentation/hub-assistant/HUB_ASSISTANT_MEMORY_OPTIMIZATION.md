@@ -714,6 +714,7 @@ Private bytes, whole tree totals unless noted.
 | C-clean (upstream OpenCode, same version) | 830 | 671 | 638 | 616 | 612 | 401 | 74 |
 | D5-multiturn (B + multi-turn conversation) | 825 | 593 | 576 | 559 | 535 | 278 | 85 |
 | V0-discrim (idle bun teardown experiment) | 762 | 600 | 562 | 274 | 210 | absent | 88 |
+| B245-post131 (B + v2.4.5 runtime, pre-merge preview of #140) | 731 | 578 | 542 | 523 | 524 | 279 | 78 |
 
 Per-role detail at +30s for B-post131 (private MiB): bun.exe 351.9, renderer 89.1,
 hub.desktop.exe 54.7, browser 39.8, hub.agenttools.exe 30.9, gpu-process 28.2, utility 9.8,
@@ -761,4 +762,11 @@ build + main-merged kit, probe rc=0, no early death): peak 734 MiB, +30s 584, +1
 +5m 524, +15m 520 (bun 274, renderer 80). vs the original B run (783/533): run-to-run
 spread is ~50 MiB at peak and ~13 MiB (2.4%) at the 15-minute steady-state milestone —
 the matrix ordering (A > C > B >> V0-idle-teardown) is stable far beyond noise.
+
+v2.4.5 migration posture (2026-12-08, memsoak-B245-post131-e620bc76, probe rc=0, no early
+death, identical scenario): peak 731 MiB, +15m steady-state 524 MiB (bun 279) — inside the
+B replication band (520-533). **The #140 migration is memory-neutral**: it neither helps
+nor hurts the memory posture, so the owner decision can rest purely on resilience/feature
+merits — and it carries no memory-regression risk while unblocking the MCP idle-shutdown
+path (PR #149 enablement).
 
