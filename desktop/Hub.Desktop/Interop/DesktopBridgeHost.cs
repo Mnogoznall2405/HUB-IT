@@ -1542,25 +1542,47 @@ internal sealed class OpenCodeInstanceCoordinator : IDisposable
                     responseStart.Status,
                     responseStart.StatusText,
                     responseStart.Headers));
-                await foreach (var chunk in stream.Body.ReadAllAsync().ConfigureAwait(false))
+                // Opportunistic coalescing: token-delta SSE often delivers many small chunks per
+                // network burst, and forwarding each one as its own WebView2 post multiplies
+                // structured clones, UTF-16 envelopes and UI-loop iterations by the chunk count.
+                // Only chunks already queued in the channel are merged; the buffered remainder is
+                // always flushed before the next asynchronous wait, so streaming latency is
+                // unchanged — a slow network never holds a partial frame hostage.
+                var coalescer = new OpenCodeResponseChunkCoalescer(DesktopBridgeProtocol.MaximumOpenCodeResponseChunkBytes);
+                void FlushCoalesced()
+                    => coalescer.Flush((array, offset, length) => PostMessageForRequest(
+                        key,
+                        DesktopBridgeProtocol.CreateOpenCodeResponseDataMessage(key.RequestId, array.AsSpan(offset, length))));
+                while (await stream.Body.WaitToReadAsync().ConfigureAwait(false))
                 {
-                    if (!IsRequestCurrent(key))
+                    while (stream.Body.TryRead(out var chunk))
                     {
-                        stream.Cancel();
-                        return;
+                        if (!IsRequestCurrent(key))
+                        {
+                            stream.Cancel();
+                            return;
+                        }
+
+                        if (isEventStream)
+                            PostWebPermissionEvent(key, chunk);
+                        if (permissions is not null && permissions.Length <= maxPermissionSnapshotBytes)
+                        {
+                            if (permissions.Length + chunk.Length <= maxPermissionSnapshotBytes)
+                                permissions.Write(chunk);
+                            else
+                                permissions.SetLength(maxPermissionSnapshotBytes + 1);
+                        }
+                        coalescer.Append(
+                            chunk,
+                            (array, offset, length) => PostMessageForRequest(
+                                key,
+                                DesktopBridgeProtocol.CreateOpenCodeResponseDataMessage(key.RequestId, array.AsSpan(offset, length))));
                     }
 
-                    if (isEventStream)
-                        PostWebPermissionEvent(key, chunk);
-                    if (permissions is not null && permissions.Length <= maxPermissionSnapshotBytes)
-                    {
-                        if (permissions.Length + chunk.Length <= maxPermissionSnapshotBytes)
-                            permissions.Write(chunk);
-                        else
-                            permissions.SetLength(maxPermissionSnapshotBytes + 1);
-                    }
-                    PostOpenCodeDataChunks(key, chunk);
+                    FlushCoalesced();
                 }
+
+                FlushCoalesced();
 
                 if (permissions is not null && permissions.Length is > 0 and <= maxPermissionSnapshotBytes)
                 {
