@@ -63,9 +63,19 @@ public sealed class AgentToolsIdleWatchdog
             return null;
         }
 
-        return double.TryParse(value, System.Globalization.NumberStyles.Float,
-            System.Globalization.CultureInfo.InvariantCulture, out var minutes) && minutes > 0
-            ? TimeSpan.FromMinutes(minutes)
-            : null;
+        // Reject non-finite and out-of-range input before touching TimeSpan: Infinity,
+        // 1e309 (parses as Infinity) and huge finite values all pass double.TryParse but
+        // throw or overflow in TimeSpan.FromMinutes — a malformed env var must disable the
+        // watchdog, never crash the server. One week covers every operational use.
+        if (!double.TryParse(value, System.Globalization.NumberStyles.Float,
+                System.Globalization.CultureInfo.InvariantCulture, out var minutes)
+            || !double.IsFinite(minutes)
+            || minutes <= 0
+            || minutes > 10080)
+        {
+            return null;
+        }
+
+        return TimeSpan.FromMinutes(minutes);
     }
 }
