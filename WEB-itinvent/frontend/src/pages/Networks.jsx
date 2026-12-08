@@ -520,6 +520,7 @@ function Networks() {
   const pointEditSnapshotRef = useRef(null);
   const startPointEdit = useCallback(() => {
     pointEditSnapshotRef.current = selectedPoint ? { ...selectedPoint } : null;
+    setSelectedPointSocketInput(String(selectedPoint?.patch_panel_port || ''));
     setPointEditMode(true);
   }, [selectedPoint]);
   const cancelPointEdit = useCallback(() => {
@@ -528,6 +529,7 @@ function Networks() {
       setMapPoints((prev) => prev.map((p) => (p.id === snapshot.id ? { ...p, ...snapshot } : p)));
       pointEditSnapshotRef.current = null;
     }
+    setSelectedPointSocketInput(String(snapshot?.patch_panel_port || ''));
     setPointEditMode(false);
   }, []);
 
@@ -1299,7 +1301,7 @@ function Networks() {
     }
     if (singleFilteredMapPointId) {
       focusPointOnMap(singleFilteredMapPointId);
-    } else if (filteredMapPointCount > 1) {
+    } else {
       setFocusMapPointId(null);
     }
   }, [filteredMapPointCount, focusPointOnMap, mapPointSearch, singleFilteredMapPointId]);

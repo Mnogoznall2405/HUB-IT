@@ -35,6 +35,7 @@ function InteractiveMapCanvas({
   const isPointPointerDownRef = useRef(false);
   const dragRef = useRef({ startX: 0, startY: 0, offsetX: 0, offsetY: 0, moved: false });
   const pointDragRef = useRef({ active: false, pointId: null, pointerId: null, moved: false });
+  const clusterPointerRef = useRef({ active: false, pointerId: null, startClientX: 0, startClientY: 0, moved: false });
   const activePointersRef = useRef(new Map());
   const viewRef = useRef(null);
   const consumedFocusRequestRef = useRef(null);
@@ -120,7 +121,7 @@ function InteractiveMapCanvas({
     if (!width) return;
     setBaseSize({
       width,
-      height: Math.max(240, Math.round(width * ratio)),
+      height: Math.max(1, Math.round(width * ratio)),
       url: imageReady ? imageUrl : '',
     });
   }, [imageReady, imageUrl, ratio]);
@@ -627,11 +628,36 @@ function InteractiveMapCanvas({
                           isPointPointerDownRef.current = true;
                           if (disabled) return;
                           event.stopPropagation();
+                          clusterPointerRef.current = {
+                            active: true,
+                            pointerId: event.pointerId,
+                            startClientX: event.clientX,
+                            startClientY: event.clientY,
+                            moved: false,
+                          };
+                        }}
+                        onPointerMove={(event) => {
+                          if (!clusterPointerRef.current.active || clusterPointerRef.current.pointerId !== event.pointerId) return;
+                          const deltaX = event.clientX - clusterPointerRef.current.startClientX;
+                          const deltaY = event.clientY - clusterPointerRef.current.startClientY;
+                          if (Math.hypot(deltaX, deltaY) >= 4) {
+                            clusterPointerRef.current.moved = true;
+                          }
+                        }}
+                        onPointerUp={() => {
+                          clusterPointerRef.current.active = false;
+                        }}
+                        onPointerCancel={() => {
+                          clusterPointerRef.current.active = false;
+                          clusterPointerRef.current.moved = false;
                         }}
                         onClick={(event) => {
                           event.stopPropagation();
                           isPointPointerDownRef.current = false;
-                          onPointSelect?.(lastPoint);
+                          if (!clusterPointerRef.current.moved) {
+                            onPointSelect?.(lastPoint);
+                          }
+                          clusterPointerRef.current.moved = false;
                         }}
                         sx={{
                           position: 'absolute',
