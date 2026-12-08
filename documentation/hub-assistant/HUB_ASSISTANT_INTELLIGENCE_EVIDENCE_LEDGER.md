@@ -51,6 +51,22 @@ Harness milestone (same day): shim runner core verified end-to-end — protocol 
 
 **Harness anatomy facts:** embedded opencode 2.4.3; system prompt is stock OpenCode harness text ("You are an AI agent running in OpenCode, a coding agent harness...") — the HUB build-agent prompt from config rides as agent-level instructions, visible in payload structure; docs MCP exposes 18 tools (create/edit/convert/extract/fill_template for docx/xlsx/pptx/pdf/eml).
 
+## 2026-12-08 — V0-FIRST: first live measurement (milestone) + provider truth correction
+
+**PROVIDER TRUTH (corrects program assumption):** production assistant chat does NOT resolve to DeepSeek — chain: ROUTERAI_MODEL_CHAT(unset) -> ROUTERAI_MODEL = **google/gemini-3.7-flash via routerai.ru** (verified live 200 OK; cost field in usage). OPENCODE_GO_API_KEY exists but opencode.ai/zen/go returns 403 error 1010 (Cloudflare) from this host. Owner goal text assumed DeepSeek — actual production chat model is gemini-3.7-flash. All V0 measurements are gemini-3.7-flash unless env resolution changes.
+
+**First live episode (emp-search-001, single trial):** outcome succeeded in 21.0s, factually correct final answer (correct department+position from fixture data).
+
+**Token/cache anatomy (real usage fields, 3 completions in one simple lookup episode):**
+- prompt_tokens per completion: 26,523 / 26,584 / 26,901 — confirms ~26.5k fixed overhead floor (125 tools)
+- cached_tokens: 0 / 26,508 / 26,537 — **prefix caching IS working**: virtually the entire fixed overhead hits cache from the second turn
+- cost per request: 2.296 / 0.302 / 0.265 — **cache-hit turn is ~8.6x cheaper than cold turn**; episode total ~2.86 routerai cost units for one simple lookup
+- reasoning_tokens visible (gemini): 327 reasoning for 25 output text tokens on cold turn — hidden cost multiplier in output budget
+
+**First real behavioral finding (exactly what the benchmark exists to catch):** for a simple employee lookup the model called FIVE tools, of which at most one was correct: hub_directory_people_search, hub_itinvent_user_by_name, hub_itinvent_employee_search, **hub_ad_user_password_status** (password expiry — clearly irrelevant), hub_chat_users_search. Pattern: redundant sibling calls + one plainly wrong tool + overlapping directory systems never disambiguated. This validates R3's confusion-matrix measurement plan and gives V2 (description/sibling-disambiguation rewrite) its first concrete target list.
+
+**Harness defects found and queued:** (1) result.tool_calls never populated — grading must read fixture state/mcp calls (fix next); (2) llm usage accounting works through LiveLlm.usage_log.
+
 ## 2026-12-08 — PROGRAM SYNTHESIS: revised experiment design (all research integrated)
 
 **V0 baseline (unchanged, gate for everything):** harness per scripts/benchmark/HARNESS_DESIGN.md; measure task success + tool-selection precision/recall + tokens + cache-hit + cost + memory. Capture fixed-overhead anatomy (layered-difference method) — answers how expensive eager schema injection actually is before designing V2.

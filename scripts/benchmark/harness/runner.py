@@ -83,12 +83,21 @@ def run_batch(tasks: list[dict], trials: int, variant: str, runtime_dir: str,
                     )
                     workspace = os.path.join(work_root, ws_candidates[-1]) if ws_candidates else work_root
                     grading = grade_episode(task, result, workspace, mcp.state)
+                    # cost/token accounting — mandatory report dimension (cost-per-solved)
+                    usage_rows = [r.get('usage') for r in result.llm_requests if r.get('usage')]
+                    prompt_tokens = sum(int(u.get('prompt_tokens') or 0) for u in usage_rows)
+                    cached_tokens = sum(int((u.get('prompt_tokens_details') or {}).get('cached_tokens') or 0) for u in usage_rows)
+                    completion_tokens = sum(int(u.get('completion_tokens') or 0) for u in usage_rows)
+                    cost = sum(float(u.get('cost') or 0.0) for u in usage_rows)
                     record = {
                         'task': task['id'], 'trial': trial, 'variant': variant,
                         'passed': grading['passed'], 'outcome': result.idle_outcome,
                         'wall': result.wall_seconds, 'timed_out': result.timed_out,
                         'error': result.error, 'grading': grading,
                         'llm_requests': len(result.llm_requests),
+                        'tool_calls': [{'tool': c.get('tool'), 'args_keys': sorted((c.get('args') or {}).keys())[:6]} for c in result.tool_calls],
+                        'tokens': {'prompt': prompt_tokens, 'cached': cached_tokens, 'completion': completion_tokens},
+                        'cost': round(cost, 6),
                         'capture': result.capture_path,
                         'final_text_preview': result.final_assistant_text[:300],
                     }
@@ -116,6 +125,13 @@ def summarize(batch: dict) -> dict:
     k = batch['trials']
     passk_tasks = sum(1 for rs in by_task.values() if all(r['passed'] for r in rs))
     pass_k = passk_tasks / len(by_task) if by_task else 0.0
+    total_cost = sum(float(r.get('cost') or 0.0) for r in records)
+    cost_per_solved = (total_cost / total_pass) if total_pass else None
+    cache_hit_rate = None
+    tp = sum(int((r.get('tokens') or {}).get('prompt') or 0) for r in records)
+    tc = sum(int((r.get('tokens') or {}).get('cached') or 0) for r in records)
+    if tp:
+        cache_hit_rate = round(tc / tp, 3)
     return {
         'variant': batch['variant'],
         'tasks': len(by_task),
@@ -123,6 +139,9 @@ def summarize(batch: dict) -> dict:
         'pass_at1': round(pass_at1, 3),
         'wilson95': [round(lo, 3), round(hi, 3)],
         f'pass^{k}': round(pass_k, 3),
+        'total_cost': round(total_cost, 4),
+        'cost_per_solved': round(cost_per_solved, 4) if cost_per_solved is not None else None,
+        'cache_hit_rate': cache_hit_rate,
         'noise_note': 'at n<40 tasks the Wilson CI is ±15-20pp; differences under ~10pp are undecidable without paired stats',
         'per_task': {t: {'pass': sum(1 for r in rs if r['passed']), 'of': len(rs)} for t, rs in sorted(by_task.items())},
     }
@@ -136,6 +155,14 @@ def main():
     ap.add_argument('--variant', default='v0')
     ap.add_argument('--only', default=None)
     ap.add_argument('--mock', action='store_true')
+    ap.add_argument('--live', action='store_true', help='forward completions to the real provider (production-resolved chain)')
+    ap.add_argument('--key-env', default=r'C:/Project/HUB-IT-runtime-44960165/.env',
+                    help='env file holding the provider key (never logged or committed)')
+    ap.add_argument('--key-name', default='ROUTERAI_API_KEY')
+    ap.add_argument('--upstream', default='https://routerai.ru/api/v1',
+                    help='production-resolved upstream (routerai primary per V0-first measurement)')
+    ap.add_argument('--live-model', default='google/gemini-3.7-flash',
+                    help='production-resolved chat model per V0-first measurement')
     ap.add_argument('--runtime', default=r'C:/Project/HUB-IT-prototype-assistant/artifacts/runtime')
     ap.add_argument('--work', default=r'C:/Temp/bench_work')
     ap.add_argument('--capture', default=os.path.join(bench_root, 'results'))
@@ -153,7 +180,16 @@ def main():
     llm_factory = None
     if args.mock:
         from mock_llm import MockLlm
-        llm_factory = lambda: MockLlm().handler  # noqa: E731
+        llm_factory = MockLlm  # instances are callable and carry .requests for accounting
+    elif args.live:
+        from live_llm import LiveLlm, read_key
+        key = read_key(args.key_env, args.key_name)
+        model_map = {'auto': args.live_model, 'fast': args.live_model,
+                     'reasoning': args.live_model, 'vision': args.live_model}
+        upstream = args.upstream.rstrip('/')
+
+        def llm_factory():  # noqa: E731 — one LiveLlm per episode keeps usage attribution clean
+            return LiveLlm(key, upstream_base=upstream, model_map=model_map)
 
     batch = run_batch(
         tasks, args.trials, args.variant, args.runtime, args.work, args.capture,

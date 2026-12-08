@@ -1,0 +1,33 @@
+{"t": 1796744623.703, "kind": "episode_start", "task": "emp-search-001", "variant": "v0live"}
+{"t": 1796744624.196, "kind": "shim_stderr", "line": "opencode pipe shim prototype started"}
+{"t": 1796744624.246, "kind": "shim_stderr", "line": "[20:43:44.246] INFO (#6): database schema bootstrap started [object Object]"}
+{"t": 1796744624.263, "kind": "shim_stderr", "line": "[20:43:44.263] INFO (#6): database schema bootstrap completed [object Object]"}
+{"t": 1796744624.348, "kind": "shim_ready"}
+{"t": 1796744625.963, "kind": "shim_stderr", "line": "[20:43:45.962] INFO (#217): location services booted [object Object]"}
+{"t": 1796744626.083, "kind": "shim_stderr", "line": "[20:43:46.082] INFO (#410): event [object Object]"}
+{"t": 1796744626.086, "kind": "shim_stderr", "line": "[20:43:46.085] INFO (#413): event [object Object]"}
+{"t": 1796744626.088, "kind": "shim_stderr", "line": "[20:43:46.088] INFO (#539): event [object Object]"}
+{"t": 1796744626.089, "kind": "shim_stderr", "line": "[20:43:46.088] INFO (#539): event [object Object]"}
+{"t": 1796744626.144, "kind": "shim_stderr", "line": "mcp-spawn allow: mcp-server(docs): C:\\Project\\HUB-IT-prototype-assistant\\artifacts\\runtime\\agent-tools\\Hub.AgentTools.exe --workspace ."}
+{"t": 1796744626.827, "kind": "shim_stderr", "line": "[20:43:46.827] INFO (#660): mcp connected [object Object] [object Object]"}
+{"t": 1796744627.203, "kind": "shim_stderr", "line": "[20:43:47.203] INFO (#659): mcp connected [object Object] [object Object]"}
+{"t": 1796744627.476, "kind": "mcp_ready", "connected": 2, "expected": 2}
+{"t": 1796744629.474, "kind": "shim_stderr", "line": "[20:43:49.473] ERROR (#706): Failed to drain Session AI.Error: Provider request failed with HTTP 403 (POST http://127.0.0.1:18401/api/v1/assistant/llm/v1/chat/completions)"}
+{"t": 1796744629.474, "kind": "shim_stderr", "line": "    at ict (C:\\Project\\HUB-IT-prototype-assistant\\artifacts\\runtime\\pipe-shim.js:127:7542)"}
+{"t": 1796744629.474, "kind": "shim_stderr", "line": "    at <anonymous> (C:\\Project\\HUB-IT-prototype-assistant\\artifacts\\runtime\\pipe-shim.js:127:7231)"}
+{"t": 1796744629.474, "kind": "shim_stderr", "line": "    at SessionStep.attempt (C:\\Project\\HUB-IT-prototype-assistant\\artifacts\\runtime\\pipe-shim.js:4976:4394)"}
+{"t": 1796744629.474, "kind": "shim_stderr", "line": "    at SessionStep.attempt (definition) (C:\\Project\\HUB-IT-prototype-assistant\\artifacts\\runtime\\pipe-shim.js:4961:299)"}
+{"t": 1796744629.474, "kind": "shim_stderr", "line": "    at SessionRunner.runStep (C:\\Project\\HUB-IT-prototype-assistant\\artifacts\\runtime\\pipe-shim.js:4976:3148)"}
+{"t": 1796744629.474, "kind": "shim_stderr", "line": "    at SessionRunner.runStep (definition) (C:\\Project\\HUB-IT-prototype-assistant\\artifacts\\runtime\\pipe-shim.js:4976:3396)"}
+{"t": 1796744629.474, "kind": "shim_stderr", "line": "    at SessionRunner.drain (C:\\Project\\HUB-IT-prototype-assistant\\artifacts\\runtime\\pipe-shim.js:4976:7288)"}
+{"t": 1796744629.474, "kind": "shim_stderr", "line": "    at SessionRunner.drain (definition) (C:\\Project\\HUB-IT-prototype-assistant\\artifacts\\runtime\\pipe-shim.js:4976:614)"}
+{"t": 1796744629.474, "kind": "shim_stderr", "line": "    at ServerFetch.makeWithContext (C:\\Project\\HUB-IT-prototype-assistant\\artifacts\\runtime\\pipe-shim.js:5094:71589)"}
+{"t": 1796744629.474, "kind": "shim_stderr", "line": "    at ServerFetch.makeWithContext (definition) (C:\\Project\\HUB-IT-prototype-assistant\\artifacts\\runtime\\pipe-shim.js:5094:71135)"}
+{"t": 1796744629.474, "kind": "shim_stderr", "line": "    at ServerFetch.make (C:\\Project\\HUB-IT-prototype-assistant\\artifacts\\runtime\\pipe-shim.js:5099:4939)"}
+{"t": 1796744629.474, "kind": "shim_stderr", "line": "    at ServerFetch.make (definition) (C:\\Project\\HUB-IT-prototype-assistant\\artifacts\\runtime\\pipe-shim.js:5094:71531) {"}
+{"t": 1796744629.474, "kind": "shim_stderr", "line": "  [cause]: AI.Error.Authentication: Provider request failed with HTTP 403 (POST http://127.0.0.1:18401/api/v1/assistant/llm/v1/chat/completions)"}
+{"t": 1796744629.475, "kind": "shim_stderr", "line": "      at zp (C:\\Project\\HUB-IT-prototype-assistant\\artifacts\\runtime\\pipe-shim.js:127:766)"}
+{"t": 1796744629.475, "kind": "shim_stderr", "line": "      at ict (C:\\Project\\HUB-IT-prototype-assistant\\artifacts\\runtime\\pipe-shim.js:127:7553)"}
+{"t": 1796744629.475, "kind": "shim_stderr", "line": "      at <anonymous> (C:\\Project\\HUB-IT-prototype-assistant\\artifacts\\runtime\\pipe-shim.js:127:7231)"}
+{"t": 1796744629.475, "kind": "shim_stderr", "line": "} [object Object]"}
+{"t": 1796744631.333, "kind": "episode_end", "outcome": "failed", "wall": 7.6, "outputs": 0, "error": null}

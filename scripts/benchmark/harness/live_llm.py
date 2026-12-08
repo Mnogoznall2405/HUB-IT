@@ -1,0 +1,107 @@
+"""live_llm.py — passthrough to the real provider for live benchmark measurement.
+
+V0 approximation (documented in evidence ledger): the harness broker forwards completion
+calls directly to the OpenCode Go endpoint with the provider key, rewriting the model
+alias to the production-resolved DeepSeek id. The production chain (backend gateway
+passthrough, grant auth) is bypassed — the LLM-facing payload is byte-identical to what
+the gateway would forward, minus any gateway-side transforms (none confirmed; fidelity
+audit item). Key is read from the local env file, never logged or committed.
+"""
+from __future__ import annotations
+
+import json
+import urllib.request
+import urllib.error
+
+
+def read_key(env_path: str, key_name: str = 'OPENCODE_GO_API_KEY') -> str:
+    for line in open(env_path, encoding='utf-8', errors='replace'):
+        line = line.strip()
+        if line.startswith('#') or '=' not in line:
+            continue
+        k, v = line.split('=', 1)
+        if k.strip() == key_name:
+            return v.strip().strip('"').strip("'")
+    raise KeyError(f'{key_name} not found in {env_path}')
+
+
+class LiveLlm:
+    """Forwarding handler: shim-shaped gateway URL -> real provider. Rewrites model alias,
+    records token usage incl. cache fields for cost/cache measurement."""
+
+    def __init__(self, api_key: str, upstream_base: str = 'https://opencode.ai/zen/go/v1',
+                 model_map: dict | None = None):
+        self.api_key = api_key
+        self.upstream_base = upstream_base.rstrip('/')
+        self.model_map = model_map or {'auto': 'deepseek-v4.1-flash', 'fast': 'deepseek-v4.1-flash',
+                                       'reasoning': 'deepseek-v4.1-flash', 'vision': 'deepseek-v4.1-flash'}
+        self.requests: list[dict] = []
+        self.usage_log: list[dict] = []
+
+    def __call__(self, method: str, url: str, headers: dict, body: bytes):
+        return self.handler(method, url, headers, body)
+
+    def handler(self, method: str, url: str, headers: dict, body: bytes):
+        try:
+            payload = json.loads(body.decode('utf-8')) if body else {}
+        except Exception:
+            payload = {}
+        orig_model = payload.get('model')
+        if orig_model in self.model_map:
+            payload['model'] = self.model_map[orig_model]
+        upstream_url = self.upstream_base + '/chat/completions'
+        data = json.dumps(payload).encode()
+        req = urllib.request.Request(upstream_url, data=data, method='POST')
+        req.add_header('content-type', 'application/json')
+        req.add_header('authorization', 'Bearer ' + self.api_key)
+        if payload.get('stream'):
+            req.add_header('accept', 'text/event-stream')
+        rec = {'model_sent': payload['model'], 'alias': orig_model, 'stream': bool(payload.get('stream')),
+               'messages': len(payload.get('messages', [])), 'tools': len(payload.get('tools') or []),
+               'request_bytes': len(data)}
+        self.requests.append(rec)
+        try:
+            resp = urllib.request.urlopen(req, timeout=300)
+            resp_body = resp.read()
+            status = resp.status
+            resp_headers = dict(resp.headers)
+        except urllib.error.HTTPError as exc:
+            resp_body = exc.read()
+            status = exc.code
+            resp_headers = dict(exc.headers or {})
+            rec['error'] = resp_body[:300].decode('utf-8', errors='replace')
+        rec['status'] = status
+        rec['response_bytes'] = len(resp_body)
+        # extract usage from sse tail for cache/tokens accounting
+        usage = _extract_usage(resp_body)
+        if usage:
+            rec['usage'] = usage
+            self.usage_log.append(usage)
+        ctype = resp_headers.get('content-type') or resp_headers.get('Content-Type') or 'text/event-stream'
+        # chunk the body for streaming delivery back to the shim
+        chunks = [resp_body[i:i + 16384] for i in range(0, len(resp_body), 16384)] or [b'']
+        return status, {'content-type': ctype}, chunks
+
+
+def _extract_usage(body: bytes) -> dict | None:
+    try:
+        text = body.decode('utf-8', errors='replace')
+        usage = None
+        for line in text.splitlines():
+            if not line.startswith('data: ') or line.strip() == 'data: [DONE]':
+                continue
+            try:
+                obj = json.loads(line[6:])
+            except Exception:
+                continue
+            if obj.get('usage'):
+                usage = obj['usage']
+            for ch in obj.get('choices') or []:
+                if isinstance(ch.get('usage'), dict):
+                    usage = ch['usage']
+        if usage is None and text.strip().startswith('{'):
+            obj = json.loads(text)
+            usage = obj.get('usage')
+        return usage
+    except Exception:
+        return None

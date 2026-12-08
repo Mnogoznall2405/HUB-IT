@@ -139,6 +139,33 @@ def run_episode(task: dict, runtime_dir: str, workspace_root: str, capture_dir: 
         result.egress_log = list(broker.egress_log)
         if hasattr(broker.llm_handler, 'requests'):
             result.llm_requests = list(broker.llm_handler.requests)
+        # tool calls: primary source is the fixture server's recorded invocation log;
+        # opencode-side message parts are the fallback for non-fixture tools (docs/builtin)
+        try:
+            for call in getattr(mcp_server.state, 'calls', []) or []:
+                result.tool_calls.append({'tool': call.get('tool'), 'args': call.get('args') or {},
+                                          'source': 'fixture'})
+        except Exception:
+            pass
+        seen_fixture = {(c['tool'], json.dumps(c['args'], sort_keys=True, default=str)) for c in result.tool_calls}
+        for it in result.messages:
+            if it.get('type') != 'assistant':
+                continue
+            for part in it.get('content') or []:
+                if not isinstance(part, dict):
+                    continue
+                ptype = part.get('type') or ''
+                if 'tool' not in ptype:
+                    continue
+                name = part.get('name') or part.get('toolName') or (part.get('tool') or {}).get('name')
+                args = part.get('input') or part.get('args') or part.get('arguments') or {}
+                if isinstance(args, str):
+                    try:
+                        args = json.loads(args)
+                    except Exception:
+                        args = {'_raw': args}
+                if name and (name, json.dumps(args, sort_keys=True, default=str)) not in seen_fixture:
+                    result.tool_calls.append({'tool': name, 'args': args, 'source': 'messages'})
         try:
             sess.shutdown()
         except Exception:

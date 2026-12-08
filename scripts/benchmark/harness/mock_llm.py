@@ -87,6 +87,9 @@ class MockLlm:
         self.script: list[str] = []
         self.tool_script: list[dict] = []
 
+    def __call__(self, method: str, url: str, headers: dict, body: bytes):
+        return self.handler(method, url, headers, body)
+
     def handler(self, method: str, url: str, headers: dict, body: bytes):
         try:
             payload = json.loads(body.decode('utf-8')) if body else {}
