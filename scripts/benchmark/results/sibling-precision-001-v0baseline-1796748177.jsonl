@@ -1,0 +1,21 @@
+{"t": 1796748177.728, "kind": "episode_start", "task": "sibling-precision-001", "variant": "v0baseline"}
+{"t": 1796748178.231, "kind": "shim_stderr", "line": "opencode pipe shim prototype started"}
+{"t": 1796748178.281, "kind": "shim_stderr", "line": "[21:42:58.281] INFO (#6): database schema bootstrap started [object Object]"}
+{"t": 1796748178.297, "kind": "shim_stderr", "line": "[21:42:58.297] INFO (#6): database schema bootstrap completed [object Object]"}
+{"t": 1796748178.383, "kind": "shim_ready"}
+{"t": 1796748180.028, "kind": "shim_stderr", "line": "[21:43:00.027] INFO (#217): location services booted [object Object]"}
+{"t": 1796748180.153, "kind": "shim_stderr", "line": "[21:43:00.153] INFO (#410): event [object Object]"}
+{"t": 1796748180.156, "kind": "shim_stderr", "line": "[21:43:00.156] INFO (#413): event [object Object]"}
+{"t": 1796748180.158, "kind": "shim_stderr", "line": "[21:43:00.158] INFO (#539): event [object Object]"}
+{"t": 1796748180.159, "kind": "shim_stderr", "line": "[21:43:00.159] INFO (#539): event [object Object]"}
+{"t": 1796748180.215, "kind": "shim_stderr", "line": "mcp-spawn allow: mcp-server(docs): C:\\Project\\HUB-IT-prototype-assistant\\artifacts\\runtime\\agent-tools\\Hub.AgentTools.exe --workspace ."}
+{"t": 1796748180.908, "kind": "shim_stderr", "line": "[21:43:00.908] INFO (#660): mcp connected [object Object] [object Object]"}
+{"t": 1796748181.249, "kind": "shim_stderr", "line": "[21:43:01.249] INFO (#659): mcp connected [object Object] [object Object]"}
+{"t": 1796748181.533, "kind": "mcp_ready", "connected": 2, "expected": 2}
+{"t": 1796748188.773, "kind": "shim_frame", "type": "EgressCancel", "stream": 5, "bytes": 0}
+{"t": 1796748194.511, "kind": "shim_frame", "type": "EgressCancel", "stream": 7, "bytes": 0}
+{"t": 1796748198.337, "kind": "shim_frame", "type": "EgressCancel", "stream": 11, "bytes": 0}
+{"t": 1796748202.197, "kind": "shim_frame", "type": "EgressCancel", "stream": 15, "bytes": 0}
+{"t": 1796748205.96, "kind": "shim_frame", "type": "EgressCancel", "stream": 19, "bytes": 0}
+{"t": 1796748209.771, "kind": "shim_frame", "type": "EgressCancel", "stream": 22, "bytes": 0}
+{"t": 1796748210.204, "kind": "episode_end", "outcome": "succeeded", "wall": 32.44, "outputs": 0, "error": null}

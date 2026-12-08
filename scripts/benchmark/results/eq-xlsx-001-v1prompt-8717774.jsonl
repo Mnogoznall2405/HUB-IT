@@ -1,0 +1,19 @@
+{"t": 1796748717.776, "kind": "episode_start", "task": "eq-xlsx-001", "variant": "v1prompt"}
+{"t": 1796748718.276, "kind": "shim_stderr", "line": "opencode pipe shim prototype started"}
+{"t": 1796748718.326, "kind": "shim_stderr", "line": "[21:51:58.326] INFO (#6): database schema bootstrap started [object Object]"}
+{"t": 1796748718.343, "kind": "shim_stderr", "line": "[21:51:58.343] INFO (#6): database schema bootstrap completed [object Object]"}
+{"t": 1796748718.429, "kind": "shim_ready"}
+{"t": 1796748720.063, "kind": "shim_stderr", "line": "[21:52:00.063] INFO (#217): location services booted [object Object]"}
+{"t": 1796748720.188, "kind": "shim_stderr", "line": "[21:52:00.188] INFO (#410): event [object Object]"}
+{"t": 1796748720.191, "kind": "shim_stderr", "line": "[21:52:00.191] INFO (#413): event [object Object]"}
+{"t": 1796748720.193, "kind": "shim_stderr", "line": "[21:52:00.193] INFO (#539): event [object Object]"}
+{"t": 1796748720.194, "kind": "shim_stderr", "line": "[21:52:00.194] INFO (#539): event [object Object]"}
+{"t": 1796748720.25, "kind": "shim_stderr", "line": "mcp-spawn allow: mcp-server(docs): C:\\Project\\HUB-IT-prototype-assistant\\artifacts\\runtime\\agent-tools\\Hub.AgentTools.exe --workspace ."}
+{"t": 1796748720.942, "kind": "shim_stderr", "line": "[21:52:00.942] INFO (#660): mcp connected [object Object] [object Object]"}
+{"t": 1796748721.284, "kind": "shim_stderr", "line": "[21:52:01.285] INFO (#659): mcp connected [object Object] [object Object]"}
+{"t": 1796748721.571, "kind": "mcp_ready", "connected": 2, "expected": 2}
+{"t": 1796748729.166, "kind": "shim_frame", "type": "EgressCancel", "stream": 5, "bytes": 0}
+{"t": 1796748742.213, "kind": "shim_frame", "type": "EgressCancel", "stream": 9, "bytes": 0}
+{"t": 1796748751.749, "kind": "shim_frame", "type": "EgressCancel", "stream": 10, "bytes": 0}
+{"t": 1796748759.378, "kind": "shim_frame", "type": "EgressCancel", "stream": 12, "bytes": 0}
+{"t": 1796748759.829, "kind": "episode_end", "outcome": "succeeded", "wall": 42.02, "outputs": 1, "error": null}

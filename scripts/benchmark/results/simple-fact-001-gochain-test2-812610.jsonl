@@ -1,0 +1,14 @@
+{"t": 1796750812.611, "kind": "episode_start", "task": "simple-fact-001", "variant": "gochain-test2"}
+{"t": 1796750813.102, "kind": "shim_stderr", "line": "opencode pipe shim prototype started"}
+{"t": 1796750813.152, "kind": "shim_stderr", "line": "[22:26:53.152] INFO (#6): database schema bootstrap started [object Object]"}
+{"t": 1796750813.169, "kind": "shim_stderr", "line": "[22:26:53.169] INFO (#6): database schema bootstrap completed [object Object]"}
+{"t": 1796750813.252, "kind": "shim_ready"}
+{"t": 1796750814.88, "kind": "shim_stderr", "line": "[22:26:54.880] INFO (#217): location services booted [object Object]"}
+{"t": 1796750814.975, "kind": "shim_stderr", "line": "[22:26:54.975] INFO (#410): event [object Object]"}
+{"t": 1796750814.978, "kind": "shim_stderr", "line": "[22:26:54.978] INFO (#413): event [object Object]"}
+{"t": 1796750814.98, "kind": "shim_stderr", "line": "[22:26:54.980] INFO (#539): event [object Object]"}
+{"t": 1796750814.981, "kind": "shim_stderr", "line": "[22:26:54.981] INFO (#539): event [object Object]"}
+{"t": 1796750816.128, "kind": "shim_stderr", "line": "[22:26:56.128] INFO (#658): mcp connected [object Object] [object Object]"}
+{"t": 1796750816.396, "kind": "mcp_ready", "connected": 1, "expected": 1}
+{"t": 1796750821.885, "kind": "shim_frame", "type": "EgressCancel", "stream": 5, "bytes": 0}
+{"t": 1796750822.159, "kind": "episode_end", "outcome": "succeeded", "wall": 9.51, "outputs": 0, "error": null}

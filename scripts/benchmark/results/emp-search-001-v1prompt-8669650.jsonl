@@ -1,0 +1,20 @@
+{"t": 1796748669.652, "kind": "episode_start", "task": "emp-search-001", "variant": "v1prompt"}
+{"t": 1796748670.165, "kind": "shim_stderr", "line": "opencode pipe shim prototype started"}
+{"t": 1796748670.218, "kind": "shim_stderr", "line": "[21:51:10.217] INFO (#6): database schema bootstrap started [object Object]"}
+{"t": 1796748670.234, "kind": "shim_stderr", "line": "[21:51:10.234] INFO (#6): database schema bootstrap completed [object Object]"}
+{"t": 1796748670.319, "kind": "shim_ready"}
+{"t": 1796748671.954, "kind": "shim_stderr", "line": "[21:51:11.955] INFO (#217): location services booted [object Object]"}
+{"t": 1796748672.082, "kind": "shim_stderr", "line": "[21:51:12.082] INFO (#410): event [object Object]"}
+{"t": 1796748672.085, "kind": "shim_stderr", "line": "[21:51:12.085] INFO (#413): event [object Object]"}
+{"t": 1796748672.087, "kind": "shim_stderr", "line": "[21:51:12.087] INFO (#539): event [object Object]"}
+{"t": 1796748672.088, "kind": "shim_stderr", "line": "[21:51:12.088] INFO (#539): event [object Object]"}
+{"t": 1796748672.15, "kind": "shim_stderr", "line": "mcp-spawn allow: mcp-server(docs): C:\\Project\\HUB-IT-prototype-assistant\\artifacts\\runtime\\agent-tools\\Hub.AgentTools.exe --workspace ."}
+{"t": 1796748672.845, "kind": "shim_stderr", "line": "[21:51:12.845] INFO (#660): mcp connected [object Object] [object Object]"}
+{"t": 1796748673.177, "kind": "shim_stderr", "line": "[21:51:13.177] INFO (#659): mcp connected [object Object] [object Object]"}
+{"t": 1796748673.461, "kind": "mcp_ready", "connected": 2, "expected": 2}
+{"t": 1796748686.452, "kind": "shim_frame", "type": "EgressCancel", "stream": 7, "bytes": 0}
+{"t": 1796748692.168, "kind": "shim_frame", "type": "EgressCancel", "stream": 10, "bytes": 0}
+{"t": 1796748699.794, "kind": "shim_frame", "type": "EgressCancel", "stream": 15, "bytes": 0}
+{"t": 1796748703.604, "kind": "shim_frame", "type": "EgressCancel", "stream": 17, "bytes": 0}
+{"t": 1796748707.414, "kind": "shim_frame", "type": "EgressCancel", "stream": 19, "bytes": 0}
+{"t": 1796748707.854, "kind": "episode_end", "outcome": "succeeded", "wall": 38.17, "outputs": 0, "error": null}

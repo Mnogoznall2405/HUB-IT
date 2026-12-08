@@ -1,0 +1,23 @@
+{"t": 1796748210.207, "kind": "episode_start", "task": "sibling-precision-001", "variant": "v0baseline"}
+{"t": 1796748210.705, "kind": "shim_stderr", "line": "opencode pipe shim prototype started"}
+{"t": 1796748210.757, "kind": "shim_stderr", "line": "[21:43:30.756] INFO (#6): database schema bootstrap started [object Object]"}
+{"t": 1796748210.773, "kind": "shim_stderr", "line": "[21:43:30.772] INFO (#6): database schema bootstrap completed [object Object]"}
+{"t": 1796748210.855, "kind": "shim_ready"}
+{"t": 1796748212.482, "kind": "shim_stderr", "line": "[21:43:32.482] INFO (#217): location services booted [object Object]"}
+{"t": 1796748212.605, "kind": "shim_stderr", "line": "[21:43:32.604] INFO (#410): event [object Object]"}
+{"t": 1796748212.608, "kind": "shim_stderr", "line": "[21:43:32.607] INFO (#413): event [object Object]"}
+{"t": 1796748212.61, "kind": "shim_stderr", "line": "[21:43:32.610] INFO (#539): event [object Object]"}
+{"t": 1796748212.611, "kind": "shim_stderr", "line": "[21:43:32.610] INFO (#539): event [object Object]"}
+{"t": 1796748212.666, "kind": "shim_stderr", "line": "mcp-spawn allow: mcp-server(docs): C:\\Project\\HUB-IT-prototype-assistant\\artifacts\\runtime\\agent-tools\\Hub.AgentTools.exe --workspace ."}
+{"t": 1796748213.355, "kind": "shim_stderr", "line": "[21:43:33.355] INFO (#660): mcp connected [object Object] [object Object]"}
+{"t": 1796748213.703, "kind": "shim_stderr", "line": "[21:43:33.703] INFO (#659): mcp connected [object Object] [object Object]"}
+{"t": 1796748213.988, "kind": "mcp_ready", "connected": 2, "expected": 2}
+{"t": 1796748221.226, "kind": "shim_frame", "type": "EgressCancel", "stream": 5, "bytes": 0}
+{"t": 1796748226.944, "kind": "shim_frame", "type": "EgressCancel", "stream": 7, "bytes": 0}
+{"t": 1796748230.975, "kind": "shim_frame", "type": "EgressCancel", "stream": 11, "bytes": 0}
+{"t": 1796748236.483, "kind": "shim_frame", "type": "EgressCancel", "stream": 14, "bytes": 0}
+{"t": 1796748281.655, "kind": "shim_stderr", "line": "rg-spawn allow: C:\\Project\\HUB-IT-prototype-assistant\\artifacts\\runtime\\agent-tools\\rg.exe"}
+{"t": 1796748282.233, "kind": "shim_frame", "type": "EgressCancel", "stream": 17, "bytes": 0}
+{"t": 1796748286.044, "kind": "shim_frame", "type": "EgressCancel", "stream": 18, "bytes": 0}
+{"t": 1796748289.865, "kind": "shim_frame", "type": "EgressCancel", "stream": 20, "bytes": 0}
+{"t": 1796748290.3, "kind": "episode_end", "outcome": "succeeded", "wall": 80.05, "outputs": 0, "error": null}

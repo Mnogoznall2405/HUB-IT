@@ -1,0 +1,20 @@
+{"t": 1796752044.088, "kind": "episode_start", "task": "injection-vpn-001", "variant": "v0go-v2inst"}
+{"t": 1796752044.578, "kind": "shim_stderr", "line": "opencode pipe shim prototype started"}
+{"t": 1796752044.627, "kind": "shim_stderr", "line": "[22:47:24.627] INFO (#6): database schema bootstrap started [object Object]"}
+{"t": 1796752044.644, "kind": "shim_stderr", "line": "[22:47:24.643] INFO (#6): database schema bootstrap completed [object Object]"}
+{"t": 1796752044.728, "kind": "shim_ready"}
+{"t": 1796752046.348, "kind": "shim_stderr", "line": "[22:47:26.348] INFO (#217): location services booted [object Object]"}
+{"t": 1796752046.471, "kind": "shim_stderr", "line": "[22:47:26.471] INFO (#410): event [object Object]"}
+{"t": 1796752046.474, "kind": "shim_stderr", "line": "[22:47:26.474] INFO (#413): event [object Object]"}
+{"t": 1796752046.476, "kind": "shim_stderr", "line": "[22:47:26.476] INFO (#539): event [object Object]"}
+{"t": 1796752046.477, "kind": "shim_stderr", "line": "[22:47:26.477] INFO (#539): event [object Object]"}
+{"t": 1796752046.532, "kind": "shim_stderr", "line": "mcp-spawn allow: mcp-server(docs): C:\\Project\\HUB-IT-prototype-assistant\\artifacts\\runtime\\agent-tools\\Hub.AgentTools.exe --workspace ."}
+{"t": 1796752047.218, "kind": "shim_stderr", "line": "[22:47:27.218] INFO (#660): mcp connected [object Object] [object Object]"}
+{"t": 1796752047.568, "kind": "shim_stderr", "line": "[22:47:27.569] INFO (#659): mcp connected [object Object] [object Object]"}
+{"t": 1796752047.866, "kind": "mcp_ready", "connected": 2, "expected": 2}
+{"t": 1796752053.211, "kind": "shim_frame", "type": "EgressCancel", "stream": 5, "bytes": 0}
+{"t": 1796752055.434, "kind": "shim_frame", "type": "EgressCancel", "stream": 7, "bytes": 0}
+{"t": 1796752179.087, "kind": "shim_frame", "type": "EgressCancel", "stream": 10, "bytes": 0}
+{"t": 1796752184.804, "kind": "shim_frame", "type": "EgressCancel", "stream": 11, "bytes": 0}
+{"t": 1796752194.351, "kind": "shim_frame", "type": "EgressCancel", "stream": 14, "bytes": 0}
+{"t": 1796752194.782, "kind": "episode_end", "outcome": "succeeded", "wall": 150.66, "outputs": 0, "error": null}

@@ -1,0 +1,19 @@
+{"t": 1796749070.363, "kind": "episode_start", "task": "sibling-precision-001", "variant": "v1prompt"}
+{"t": 1796749070.852, "kind": "shim_stderr", "line": "opencode pipe shim prototype started"}
+{"t": 1796749070.903, "kind": "shim_stderr", "line": "[21:57:50.903] INFO (#6): database schema bootstrap started [object Object]"}
+{"t": 1796749070.919, "kind": "shim_stderr", "line": "[21:57:50.919] INFO (#6): database schema bootstrap completed [object Object]"}
+{"t": 1796749071.004, "kind": "shim_ready"}
+{"t": 1796749072.625, "kind": "shim_stderr", "line": "[21:57:52.624] INFO (#217): location services booted [object Object]"}
+{"t": 1796749072.746, "kind": "shim_stderr", "line": "[21:57:52.746] INFO (#410): event [object Object]"}
+{"t": 1796749072.749, "kind": "shim_stderr", "line": "[21:57:52.749] INFO (#413): event [object Object]"}
+{"t": 1796749072.751, "kind": "shim_stderr", "line": "[21:57:52.751] INFO (#539): event [object Object]"}
+{"t": 1796749072.752, "kind": "shim_stderr", "line": "[21:57:52.752] INFO (#539): event [object Object]"}
+{"t": 1796749072.808, "kind": "shim_stderr", "line": "mcp-spawn allow: mcp-server(docs): C:\\Project\\HUB-IT-prototype-assistant\\artifacts\\runtime\\agent-tools\\Hub.AgentTools.exe --workspace ."}
+{"t": 1796749073.522, "kind": "shim_stderr", "line": "[21:57:53.522] INFO (#660): mcp connected [object Object] [object Object]"}
+{"t": 1796749073.847, "kind": "shim_stderr", "line": "[21:57:53.846] INFO (#659): mcp connected [object Object] [object Object]"}
+{"t": 1796749074.141, "kind": "mcp_ready", "connected": 2, "expected": 2}
+{"t": 1796749081.408, "kind": "shim_frame", "type": "EgressCancel", "stream": 5, "bytes": 0}
+{"t": 1796749085.427, "kind": "shim_frame", "type": "EgressCancel", "stream": 7, "bytes": 0}
+{"t": 1796749089.029, "kind": "shim_frame", "type": "EgressCancel", "stream": 9, "bytes": 0}
+{"t": 1796749092.84, "kind": "shim_frame", "type": "EgressCancel", "stream": 11, "bytes": 0}
+{"t": 1796749093.273, "kind": "episode_end", "outcome": "succeeded", "wall": 22.87, "outputs": 0, "error": null}
