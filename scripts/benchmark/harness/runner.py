@@ -52,10 +52,11 @@ def load_tasks(tasks_dir: str, only: str | None = None) -> list[dict]:
 def run_batch(tasks: list[dict], trials: int, variant: str, runtime_dir: str,
               work_root: str, capture_dir: str, gateway_base_url: str,
               llm_handler_factory=None, include_docs_mcp: bool = True,
-              timeout_seconds: int = 240, build_prompt: str | None = None) -> dict:
+              timeout_seconds: int = 240, build_prompt: str | None = None,
+              catalog_path: str | None = None) -> dict:
     os.makedirs(work_root, exist_ok=True)
     os.makedirs(capture_dir, exist_ok=True)
-    mcp = FixtureMcpServer().start()
+    mcp = FixtureMcpServer(catalog_path=catalog_path).start()
     run_records = []
     try:
         for task in tasks:
@@ -175,6 +176,8 @@ def main():
     ap.add_argument('--build-prompt-file', default=None,
                     help='text file replacing the production agents.build.prompt — experiment variants only; '
                          'absence means stock production prompt (V0)')
+    ap.add_argument('--catalog', default=None,
+                    help='tool catalog JSON overriding the canonical production render — V2 experiment channel')
     args = ap.parse_args()
 
     tasks = load_tasks(args.tasks, args.only)
@@ -206,7 +209,7 @@ def main():
         tasks, args.trials, args.variant, args.runtime, args.work, args.capture,
         args.gateway, llm_handler_factory=llm_factory,
         include_docs_mcp=not args.no_docs, timeout_seconds=args.timeout,
-        build_prompt=build_prompt,
+        build_prompt=build_prompt, catalog_path=args.catalog,
     )
     summary = summarize(batch)
     out = {'summary': summary, 'records': batch['records']}
