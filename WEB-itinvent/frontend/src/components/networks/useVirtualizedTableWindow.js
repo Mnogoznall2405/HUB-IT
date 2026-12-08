@@ -82,11 +82,27 @@ export function useVirtualizedTableWindow({
     return () => window.removeEventListener('resize', updateViewport);
   }, [containerNode, enabled, itemCount]);
 
+  // Scroll the container so the given row becomes visible. No-op when the
+  // row is already fully inside the viewport, so clicks on visible rows do
+  // not cause jumpy re-centering — the scroll only happens for rows selected
+  // externally (unified search, deep links).
+  const scrollToIndex = useCallback((index) => {
+    const node = containerNode;
+    if (!node || index < 0 || index >= itemCount) return;
+    const itemStart = offsets[index] || 0;
+    const itemEnd = offsets[index + 1] || itemStart;
+    const viewH = node.clientHeight || viewportFallback;
+    const current = node.scrollTop || 0;
+    if (itemStart >= current && itemEnd <= current + viewH) return;
+    node.scrollTop = Math.max(0, itemStart - (viewH - (itemEnd - itemStart)) / 2);
+  }, [containerNode, itemCount, offsets, viewportFallback]);
+
   return useMemo(() => {
     if (!enabled || itemCount === 0) {
       return {
         containerRef,
         handleScroll,
+        scrollToIndex,
         scrollTop,
         viewportHeight,
         containerWidth,
@@ -107,6 +123,7 @@ export function useVirtualizedTableWindow({
     return {
       containerRef,
       handleScroll,
+      scrollToIndex,
       scrollTop,
       viewportHeight,
       containerWidth,
@@ -119,6 +136,7 @@ export function useVirtualizedTableWindow({
   }, [
     enabled,
     handleScroll,
+    scrollToIndex,
     itemCount,
     offsets,
     overscanPx,

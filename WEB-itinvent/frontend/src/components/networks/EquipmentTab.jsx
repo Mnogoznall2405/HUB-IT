@@ -1,6 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Autocomplete,
   Box,
   Button,
   Card,
@@ -8,8 +7,8 @@ import {
   Checkbox,
   Chip,
   CircularProgress,
+  Collapse,
   Divider,
-  Drawer,
   IconButton,
   ListItemText,
   Menu,
@@ -32,24 +31,19 @@ import {
 import { useTheme } from '@mui/material/styles';
 import AddIcon from '@mui/icons-material/Add';
 import CheckIcon from '@mui/icons-material/Check';
-import CloseIcon from '@mui/icons-material/Close';
 import ContentCopyIcon from '@mui/icons-material/ContentCopy';
 import DownloadIcon from '@mui/icons-material/Download';
 import EditIcon from '@mui/icons-material/Edit';
 import LocationOnIcon from '@mui/icons-material/LocationOn';
-import SaveIcon from '@mui/icons-material/Save';
+import TuneIcon from '@mui/icons-material/Tune';
 import ViewColumnIcon from '@mui/icons-material/ViewColumn';
-import WebAssetIcon from '@mui/icons-material/WebAsset';
 import { filterPortsByOccupancy, sortPortsByColumn } from '../../pages/networks/networkResolution';
 import {
   buildOfficeUiTokens,
   getOfficeActionTraySx,
-  getOfficeDrawerPaperSx,
   getOfficeEmptyStateSx,
-  getOfficeHeaderBandSx,
   getOfficeListRowSx,
   getOfficePanelSx,
-  getOfficeQuietActionSx,
 } from '../../theme/officeUiTokens';
 import { useVirtualizedTableWindow } from './useVirtualizedTableWindow';
 
@@ -57,12 +51,12 @@ const COL = {
   asw: { w: 120, label: 'ASW' },
   port: { w: 90, label: 'PORT' },
   pp: { w: 90, label: 'PORT P/P' },
-  location: { w: 160, label: 'Помещение' },
+  location: { w: 135, label: 'Помещение' },
   vlan: { w: 65, label: 'VLAN' },
-  name: { w: 200, label: 'Имя устройства' },
+  name: { w: 180, label: 'Имя устройства' },
   ip: { w: 135, label: 'IP-адрес' },
-  mac: { w: 160, label: 'MAC-адрес' },
-  fio: { w: 200, label: 'ФИО' },
+  mac: { w: 190, label: 'MAC-адрес' },
+  fio: { w: 180, label: 'ФИО' },
   actions: { w: 80, label: '' },
 };
 
@@ -235,8 +229,10 @@ function CopyValueButton({ value, dense = false }) {
           width: dense ? 22 : 26,
           height: dense ? 22 : 26,
           flexShrink: 0,
-          opacity: 0.28,
-          '.MuiTableRow-root:hover &': { opacity: 0.9 },
+          opacity: 0,
+          transition: 'opacity 120ms ease-out',
+          '.MuiTableRow-root:hover &, .MuiTableRow-root:focus-within &, &:focus-visible': { opacity: 0.9 },
+          '@media (hover: none)': { opacity: 0.55 },
         }}
       >
         {copied ? <CheckIcon sx={{ fontSize: dense ? 13 : 15, color: 'success.main' }} /> : <ContentCopyIcon sx={{ fontSize: dense ? 13 : 15 }} />}
@@ -317,27 +313,21 @@ export default function EquipmentTab({
   displayedPorts,
   branchPortLoading,
   editingPortId,
-  portDraft,
-  portSaving,
-  socketAutocompleteOpen,
-  setSocketAutocompleteOpen,
-  socketAutocompleteOptions,
-  socketKey,
   openCreateDeviceDialog,
   openEditDeviceDialog,
   setSelectedDeviceId,
   setDeviceChipRef,
   handlePortRowClick,
+  showPortOnMap,
+  selectedPortId = null,
   startEditPort,
-  cancelEditPort,
-  updatePortDraftField,
-  savePortEdit,
-  setSelectedSocketId,
+  scrollToPortTarget = null,
 }) {
   const theme = useTheme();
   const ui = useMemo(() => buildOfficeUiTokens(theme), [theme]);
   const [tableSettings, setTableSettings] = useState(readTableSettings);
   const [columnsMenuAnchor, setColumnsMenuAnchor] = useState(null);
+  const [mobileTableControlsOpen, setMobileTableControlsOpen] = useState(false);
 
   useEffect(() => {
     try {
@@ -356,8 +346,10 @@ export default function EquipmentTab({
     [tableSettings.visibleColumns],
   );
   const dataColumnsWidth = activeDataColumnKeys.reduce((sum, key) => sum + COL[key].w, 0);
-  const tableMinWidth = dataColumnsWidth + (canEdit ? COL.actions.w : 0);
-  const visibleColumnCount = activeDataColumnKeys.length + (canEdit ? 1 : 0);
+  // The actions column renders for read-only users too: «show on map» is
+  // a read operation; only the edit button stays behind canEdit.
+  const tableMinWidth = dataColumnsWidth + COL.actions.w;
+  const visibleColumnCount = activeDataColumnKeys.length + 1;
   const density = densityMetrics(tableSettings.density);
   const processedPorts = useMemo(
     () => sortPortsByColumn(
@@ -425,6 +417,7 @@ export default function EquipmentTab({
   const {
     containerRef,
     handleScroll,
+    scrollToIndex,
     startIndex,
     endIndex,
     topSpacerHeight,
@@ -434,6 +427,21 @@ export default function EquipmentTab({
     enabled: useVirtualization,
     overscanPx: TABLE_OVERSCAN_PX,
   });
+
+  // External selection (unified search, deep link) must reveal the row —
+  // otherwise the object is shown in the details panel but the user never
+  // sees it in the table context of neighboring ports.
+  const lastScrolledTargetRef = useRef(null);
+  useEffect(() => {
+    if (!scrollToPortTarget?.id) return;
+    if (lastScrolledTargetRef.current === scrollToPortTarget) return;
+    const index = processedPorts.findIndex((port) => Number(port.id) === Number(scrollToPortTarget.id));
+    if (index < 0) return;
+    lastScrolledTargetRef.current = scrollToPortTarget;
+    // Defer until the virtual window has committed its current slice.
+    const timeoutId = window.setTimeout(() => scrollToIndex(index), 60);
+    return () => window.clearTimeout(timeoutId);
+  }, [processedPorts, scrollToIndex, scrollToPortTarget]);
 
   const visiblePorts = useMemo(
     () => (useVirtualization ? processedPorts.slice(startIndex, endIndex) : processedPorts),
@@ -466,9 +474,22 @@ export default function EquipmentTab({
 
   return (
     <>
-      <Box sx={{ display: 'flex', flexDirection: 'column', gap: 2, height: '100%', minHeight: 0 }}>
-        <Paper elevation={0} sx={getOfficePanelSx(ui, { width: '100%', flexShrink: 0, p: isMobile ? 1 : 1.5, display: 'flex', flexDirection: 'column' })}>
-          <Stack direction="row" alignItems="center" justifyContent="space-between" mb={isMobile ? 0.8 : 1.5}>
+      <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1, height: '100%', minHeight: 0 }}>
+        <Paper elevation={0} sx={getOfficePanelSx(ui, {
+          width: '100%',
+          flexShrink: 0,
+          p: isMobile ? 0.8 : 1,
+          display: 'flex',
+          flexDirection: 'row',
+          alignItems: 'center',
+          bgcolor: 'transparent',
+          border: 'none',
+          borderBottom: '1px solid',
+          borderColor: ui.borderSoft,
+          borderRadius: 0,
+          boxShadow: 'none',
+        })}>
+          <Stack direction="row" alignItems="center" justifyContent="space-between" sx={{ mr: 0.8, flexShrink: 0 }}>
             <Typography variant={isMobile ? 'caption' : 'subtitle2'} color="text.secondary">
               Устройства: {devices.length}
             </Typography>
@@ -478,7 +499,7 @@ export default function EquipmentTab({
               </IconButton>
             )}
           </Stack>
-          <Box>
+          <Box sx={{ flex: 1, minWidth: 0 }}>
             {devices.length === 0 ? (
               <Box sx={getOfficeEmptyStateSx(ui, { p: 1.2 })}>
                 <Typography variant="body2" color="text.secondary">Нет устройств.</Typography>
@@ -507,11 +528,23 @@ export default function EquipmentTab({
                     <Chip
                       key={device.id}
                       label={isMatched && !isSelected ? `${label} [найдено: ${matchCount}]` : label}
-                      variant={isSelected ? 'filled' : 'outlined'}
+                      variant="outlined"
                       color={chipColor}
                       onClick={() => setSelectedDeviceId(device.id)}
                       ref={(node) => setDeviceChipRef?.(device.id, node)}
-                      sx={{ borderRadius: 1 }}
+                      sx={{
+                        borderRadius: 1,
+                        ...(isSelected ? {
+                          bgcolor: ui.selectedBg,
+                          borderColor: ui.selectedBorder,
+                          fontWeight: 600,
+                          // The primary-color outlined label on the soft
+                          // selected fill was unreadable (solid blue pill) —
+                          // pin the label to the theme text color instead.
+                          color: 'text.primary',
+                          '& .MuiChip-label': { color: 'text.primary' },
+                        } : {}),
+                      }}
                     />
                   );
                 })}
@@ -521,7 +554,15 @@ export default function EquipmentTab({
         </Paper>
 
         <Box sx={{ flexGrow: 1, minWidth: 0, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
-          <Paper elevation={0} sx={getOfficeActionTraySx(ui, { p: isMobile ? 0.8 : 1.2, mb: 1 })}>
+          <Paper elevation={0} sx={getOfficeActionTraySx(ui, {
+            p: isMobile ? 0.8 : 1,
+            mb: 0.5,
+            bgcolor: 'transparent',
+            border: 'none',
+            borderBottom: '1px solid',
+            borderColor: ui.borderSoft,
+            borderRadius: 0,
+          })}>
             <Stack direction="row" spacing={0.8} useFlexGap flexWrap="wrap" alignItems="center">
               {!isMobile && (
                 <Typography variant="subtitle2" sx={{ whiteSpace: 'nowrap' }}>
@@ -531,7 +572,7 @@ export default function EquipmentTab({
               )}
               <TextField
                 size="small"
-                placeholder={isMobile ? 'Поиск портов...' : 'Поиск: ASW / PORT / розетка / IP / MAC / Имя / ФИО'}
+                placeholder={isMobile ? 'Фильтр таблицы…' : 'Фильтр таблицы: порт / розетка / IP / MAC / ФИО'}
                 value={portSearch}
                 onChange={(event) => setPortSearch(event.target.value)}
                 sx={{ bgcolor: ui.actionBg, flex: '1 1 320px', minWidth: { xs: '100%', sm: 260 } }}
@@ -548,60 +589,100 @@ export default function EquipmentTab({
                 <ToggleButton value="occupied">Занятые</ToggleButton>
                 <ToggleButton value="free">Свободные</ToggleButton>
               </ToggleButtonGroup>
-              <ToggleButtonGroup
-                size="small"
-                exclusive
-                value={tableSettings.density}
-                onChange={(_, value) => value && updateTableSettings({ density: value })}
-                aria-label="Плотность таблицы"
-              >
-                <ToggleButton value="comfortable">Обычная</ToggleButton>
-                <ToggleButton value="compact">Компактная</ToggleButton>
-              </ToggleButtonGroup>
-              <Tooltip title="Видимость столбцов">
-                <IconButton size="small" aria-label="Настроить видимость столбцов" onClick={(event) => setColumnsMenuAnchor(event.currentTarget)}>
-                  <ViewColumnIcon fontSize="small" />
-                </IconButton>
-              </Tooltip>
-              <Menu anchorEl={columnsMenuAnchor} open={Boolean(columnsMenuAnchor)} onClose={() => setColumnsMenuAnchor(null)}>
-                {DATA_COLUMN_KEYS.map((key) => (
-                  <MenuItem key={key} dense onClick={() => toggleColumn(key)}>
-                    <Checkbox size="small" checked={tableSettings.visibleColumns[key] !== false} />
-                    <ListItemText primary={COL[key].label} />
-                  </MenuItem>
-                ))}
-                <Divider />
-                <MenuItem dense onClick={() => updateTableSettings({ visibleColumns: DEFAULT_TABLE_SETTINGS.visibleColumns })}>
-                  <ListItemText primary="Показать все столбцы" />
-                </MenuItem>
-              </Menu>
-              <Tooltip title={`Скачать CSV (${processedPorts?.length || 0})`}>
-                <span>
-                  <IconButton size="small" onClick={handleExportCSV} disabled={!processedPorts?.length}>
-                    <DownloadIcon fontSize="small" />
-                  </IconButton>
-                </span>
-              </Tooltip>
-              {canEdit && selectedDeviceId !== null && (
-                <Tooltip title="Изменить устройство">
-                  <IconButton size="small" color="primary" onClick={() => openEditDeviceDialog(selectedDevice)}>
-                    <EditIcon fontSize="small" />
+              {isMobile && (
+                <Tooltip title={mobileTableControlsOpen ? 'Скрыть настройки таблицы' : 'Настройки таблицы'}>
+                  <IconButton
+                    size="small"
+                    aria-label={mobileTableControlsOpen ? 'Скрыть настройки таблицы' : 'Показать настройки таблицы'}
+                    aria-expanded={mobileTableControlsOpen}
+                    onClick={() => setMobileTableControlsOpen((value) => !value)}
+                  >
+                    <TuneIcon fontSize="small" />
                   </IconButton>
                 </Tooltip>
               )}
+              {!isMobile && (
+                <ToggleButtonGroup
+                  size="small"
+                  exclusive
+                  value={tableSettings.density}
+                  onChange={(_, value) => value && updateTableSettings({ density: value })}
+                  aria-label="Плотность таблицы"
+                >
+                  <ToggleButton value="comfortable">Обычная</ToggleButton>
+                  <ToggleButton value="compact">Компактная</ToggleButton>
+                </ToggleButtonGroup>
+              )}
+              {!isMobile && (
+                <>
+                  <Tooltip title="Видимость столбцов">
+                    <IconButton size="small" aria-label="Настроить видимость столбцов" onClick={(event) => setColumnsMenuAnchor(event.currentTarget)}>
+                      <ViewColumnIcon fontSize="small" />
+                    </IconButton>
+                  </Tooltip>
+                  <Tooltip title={`Скачать CSV (${processedPorts?.length || 0})`}>
+                    <span>
+                      <IconButton size="small" aria-label="Скачать CSV" onClick={handleExportCSV} disabled={!processedPorts?.length}>
+                        <DownloadIcon fontSize="small" />
+                      </IconButton>
+                    </span>
+                  </Tooltip>
+                  {canEdit && selectedDeviceId !== null && (
+                    <Tooltip title="Изменить устройство">
+                      <IconButton size="small" color="primary" aria-label="Изменить устройство" onClick={() => openEditDeviceDialog(selectedDevice)}>
+                        <EditIcon fontSize="small" />
+                      </IconButton>
+                    </Tooltip>
+                  )}
+                </>
+              )}
             </Stack>
+            {isMobile && (
+              <Collapse in={mobileTableControlsOpen}>
+                <Stack direction="row" spacing={0.8} useFlexGap flexWrap="wrap" alignItems="center" sx={{ mt: 0.8 }}>
+                  <Tooltip title={`Скачать CSV (${processedPorts?.length || 0})`}>
+                    <span>
+                      <IconButton size="small" aria-label="Скачать CSV" onClick={handleExportCSV} disabled={!processedPorts?.length}>
+                        <DownloadIcon fontSize="small" />
+                      </IconButton>
+                    </span>
+                  </Tooltip>
+                  {canEdit && selectedDeviceId !== null && (
+                    <Tooltip title="Изменить устройство">
+                      <IconButton size="small" color="primary" aria-label="Изменить устройство" onClick={() => openEditDeviceDialog(selectedDevice)}>
+                        <EditIcon fontSize="small" />
+                      </IconButton>
+                    </Tooltip>
+                  )}
+                </Stack>
+              </Collapse>
+            )}
+            <Menu anchorEl={columnsMenuAnchor} open={Boolean(columnsMenuAnchor)} onClose={() => setColumnsMenuAnchor(null)}>
+              {DATA_COLUMN_KEYS.map((key) => (
+                <MenuItem key={key} dense onClick={() => toggleColumn(key)}>
+                  <Checkbox size="small" checked={tableSettings.visibleColumns[key] !== false} />
+                  <ListItemText primary={COL[key].label} />
+                </MenuItem>
+              ))}
+              <Divider />
+              <MenuItem dense onClick={() => updateTableSettings({ visibleColumns: DEFAULT_TABLE_SETTINGS.visibleColumns })}>
+                <ListItemText primary="Показать все столбцы" />
+              </MenuItem>
+            </Menu>
           </Paper>
 
           <Paper
             elevation={0}
             sx={getOfficePanelSx(ui, {
               flexGrow: 1,
-              mb: 1,
-              pb: 1,
+              mb: 0,
+              pb: 0,
               minHeight: 0,
               overflow: 'hidden',
               display: 'flex',
               flexDirection: 'column',
+              borderRadius: 0,
+              boxShadow: 'none',
             })}
           >
             {branchPortLoading && processedPorts.length === 0 ? (
@@ -626,6 +707,7 @@ export default function EquipmentTab({
                 <Stack spacing={0.8}>
                   {mobilePorts.map((port) => {
                     const isEditing = Number(editingPortId) === Number(port.id);
+                    const isSelected = Number(selectedPortId) === Number(port.id);
                     const ips = splitBySpace(port.endpoint_ip_raw);
                     const macs = splitBySpace(port.endpoint_mac_raw);
                     const fios = splitValues(port.fio);
@@ -636,8 +718,8 @@ export default function EquipmentTab({
                         key={port.id}
                         variant="outlined"
                         sx={{
-                          borderColor: isEditing ? 'primary.main' : ui.borderSoft,
-                          bgcolor: isEditing ? ui.selectedBg : ui.panelSolid,
+                          borderColor: isEditing || isSelected ? 'primary.main' : ui.borderSoft,
+                          bgcolor: isEditing || isSelected ? ui.selectedBg : ui.panelSolid,
                           transition: 'border-color 0.15s',
                         }}
                       >
@@ -650,12 +732,15 @@ export default function EquipmentTab({
                             <Box sx={{ minWidth: 0 }}>
                               <Stack direction="row" spacing={1} alignItems="center" sx={{ mb: 0.3 }}>
                                 <Typography variant="body2" sx={{ fontWeight: 700, color: 'primary.main', fontFamily: 'monospace', fontSize: '0.9rem' }}>
-                                  {port.patch_panel_port || '—'}
+                                  {port.patch_panel_port
+                                    || `${port.device_code || selectedDevice?.device_code || '—'}${port.port_name ? ` · ${port.port_name}` : ''}`}
                                 </Typography>
-                                <Typography variant="caption" color="text.secondary" sx={{ fontFamily: 'monospace' }}>
-                                  {port.device_code || selectedDevice?.device_code || ''}
-                                  {port.port_name ? ` · ${port.port_name}` : ''}
-                                </Typography>
+                                {port.patch_panel_port ? (
+                                  <Typography variant="caption" color="text.secondary" sx={{ fontFamily: 'monospace' }}>
+                                    {port.device_code || selectedDevice?.device_code || ''}
+                                    {port.port_name ? ` · ${port.port_name}` : ''}
+                                  </Typography>
+                                ) : null}
                               </Stack>
                               {port.location_code && (
                                 <Typography variant="caption" color="text.secondary" sx={{ display: 'block' }}>
@@ -740,7 +825,7 @@ export default function EquipmentTab({
                           </TableSortLabel>
                         </TableCell>
                       ))}
-                      {canEdit && <TableCell sx={{ ...baseHeadCellSx, width: COL.actions.w }} />}
+                      <TableCell sx={{ ...baseHeadCellSx, width: COL.actions.w }} />
                     </TableRow>
                   </TableHead>
                   <TableBody>
@@ -752,17 +837,18 @@ export default function EquipmentTab({
 
                     {visiblePorts.map((port) => {
                       const isEditing = Number(editingPortId) === Number(port.id);
+                      const isSelected = Number(selectedPortId) === Number(port.id);
 
                       return (
                         <TableRow
                           key={port.id}
                           hover
-                          selected={isEditing}
+                          selected={isEditing || isSelected}
                           onClick={(event) => handlePortRowClick(port, event)}
                           sx={{
                             cursor: 'pointer',
                             ...getOfficeListRowSx(ui, theme, {
-                              selected: isEditing,
+                              selected: isEditing || isSelected,
                               accentColor: theme.palette.primary.main,
                             }),
                           }}
@@ -777,20 +863,34 @@ export default function EquipmentTab({
                               />
                             </TableCell>
                           ))}
-                          {canEdit && (
-                            <TableCell align="center" sx={{ ...baseBodyCellSx, width: COL.actions.w }}>
-                              <Tooltip title="Изменить порт">
+                          {(
+                            <TableCell align="center" sx={{ ...baseBodyCellSx, width: COL.actions.w, whiteSpace: 'nowrap' }}>
+                              <Tooltip title="Показать на карте">
                                 <IconButton
                                   size="small"
-                                  color="primary"
+                                  aria-label={`Показать порт ${port.port_name || port.patch_panel_port || port.id} на карте`}
                                   onClick={(event) => {
                                     event.stopPropagation();
-                                    startEditPort(port, event);
+                                    showPortOnMap?.(port);
                                   }}
                                 >
-                                  <EditIcon sx={{ fontSize: 18 }} />
+                                  <LocationOnIcon sx={{ fontSize: 18 }} />
                                 </IconButton>
                               </Tooltip>
+                              {canEdit && (
+                                <Tooltip title="Изменить порт">
+                                  <IconButton
+                                    size="small"
+                                    color="primary"
+                                    onClick={(event) => {
+                                      event.stopPropagation();
+                                      startEditPort(port, event);
+                                    }}
+                                  >
+                                    <EditIcon sx={{ fontSize: 18 }} />
+                                  </IconButton>
+                                </Tooltip>
+                              )}
                             </TableCell>
                           )}
                         </TableRow>
@@ -810,228 +910,6 @@ export default function EquipmentTab({
         </Box>
       </Box>
 
-      <Drawer
-        anchor="right"
-        open={Boolean(editingPortId) && Boolean(portDraft)}
-        onClose={cancelEditPort}
-        PaperProps={{
-          sx: getOfficeDrawerPaperSx(ui, {
-            width: { xs: '100%', sm: 420 },
-            p: 0,
-          }),
-        }}
-      >
-        {portDraft && (() => {
-          const editPort = displayedPorts.find((port) => Number(port.id) === Number(editingPortId));
-          if (!editPort) return null;
-
-          return (
-            <Box sx={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
-              <Box sx={getOfficeHeaderBandSx(ui, { px: 3, py: 2 })}>
-                <Stack direction="row" alignItems="center" justifyContent="space-between">
-                  <Box>
-                    <Typography variant="h6" fontWeight={700}>Редактирование порта</Typography>
-                    <Typography variant="body2" color="text.secondary">
-                      {editPort.device_code || selectedDevice?.device_code || '-'} · {editPort.port_name || '-'}
-                    </Typography>
-                  </Box>
-                  <IconButton onClick={cancelEditPort}>
-                    <CloseIcon />
-                  </IconButton>
-                </Stack>
-              </Box>
-
-              <Box sx={{ flex: 1, overflowY: 'auto', px: 3, py: 2.5, display: 'flex', flexDirection: 'column', gap: 2.5, bgcolor: ui.panelSolid }}>
-                <Box>
-                  <Typography variant="caption" fontWeight={600} color="text.secondary" sx={{ mb: 0.5, display: 'block', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
-                    Розетка (PORT P/P)
-                  </Typography>
-                  <Autocomplete
-                    size="small"
-                    fullWidth
-                    freeSolo
-                    open={socketAutocompleteOpen}
-                    onOpen={() => setSocketAutocompleteOpen(true)}
-                    onClose={() => setSocketAutocompleteOpen(false)}
-                    options={socketAutocompleteOptions}
-                    getOptionLabel={(option) => String(option?.socket_code || option || '')}
-                    groupBy={(option) => String(option?.location_code || 'Без помещения')}
-                    value={
-                      socketAutocompleteOptions.find(
-                        (option) => socketKey(option.socket_code) === socketKey(portDraft?.patch_panel_port || ''),
-                      ) || portDraft?.patch_panel_port || ''
-                    }
-                    onChange={(_, value) => {
-                      updatePortDraftField('patch_panel_port', String(value?.socket_code || value || ''));
-                      setSelectedSocketId(value?.id || null);
-                    }}
-                    renderInput={(params) => (
-                      <TextField {...params} placeholder="Например: 6/46" />
-                    )}
-                    renderOption={(props, option) => {
-                      const { key, ...otherProps } = props;
-                      const isPlaced = Number(option.map_id || 0) > 0;
-
-                      return (
-                        <Box
-                          key={key}
-                          component="li"
-                          {...otherProps}
-                          sx={{
-                            ...getOfficeListRowSx(ui, theme, { borderBottom: true, interactive: true }),
-                            display: 'flex',
-                            alignItems: 'center',
-                            py: 1,
-                            gap: 1.5,
-                            '&:last-child': { borderBottom: 'none' },
-                          }}
-                        >
-                          <Chip
-                            label={option.socket_code}
-                            size="small"
-                            color="primary"
-                            variant="outlined"
-                            sx={{ fontWeight: 700, minWidth: 60, fontFamily: 'monospace' }}
-                          />
-                          <Box sx={{ flex: 1, minWidth: 0 }}>
-                            <Typography variant="body2" sx={{ fontWeight: 600, display: 'flex', alignItems: 'center', gap: 0.5 }} noWrap>
-                              <LocationOnIcon sx={{ fontSize: 14, color: 'text.secondary' }} />
-                              {option.location_code || 'Без помещения'}
-                            </Typography>
-                            {(option.endpoint_name_raw || option.fio) && (
-                              <Typography variant="caption" color="text.secondary" sx={{ display: 'block' }} noWrap>
-                                {option.fio ? `ФИО: ${option.fio}` : option.endpoint_name_raw}
-                              </Typography>
-                            )}
-                          </Box>
-                          {isPlaced && (
-                            <Tooltip title="Размещена на карте">
-                              <WebAssetIcon sx={{ fontSize: 16, color: 'success.main', opacity: 0.8 }} />
-                            </Tooltip>
-                          )}
-                        </Box>
-                      );
-                    }}
-                    renderGroup={(params) => (
-                      <li key={params.key}>
-                        <Typography variant="overline" sx={{ px: 2, pt: 1, pb: 0.5, display: 'block', bgcolor: ui.headerBandBg, color: ui.mutedText, fontWeight: 700, lineHeight: 1.2 }}>
-                          {params.group}
-                        </Typography>
-                        <ul>{params.children}</ul>
-                      </li>
-                    )}
-                    ListboxProps={{ sx: { maxHeight: 320, p: 0 } }}
-                  />
-                </Box>
-
-                <Box>
-                  <Typography variant="caption" fontWeight={600} color="text.secondary" sx={{ mb: 0.5, display: 'block', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
-                    Помещение
-                  </Typography>
-                  <TextField
-                    size="small"
-                    fullWidth
-                    value={portDraft?.location_code || ''}
-                    onChange={(event) => updatePortDraftField('location_code', event.target.value)}
-                    placeholder="Номер помещения"
-                  />
-                </Box>
-
-                <Box>
-                  <Typography variant="caption" fontWeight={600} color="text.secondary" sx={{ mb: 0.5, display: 'block', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
-                    VLAN
-                  </Typography>
-                  <TextField
-                    size="small"
-                    fullWidth
-                    value={portDraft?.vlan_raw || ''}
-                    onChange={(event) => updatePortDraftField('vlan_raw', event.target.value)}
-                    placeholder="Номер VLAN"
-                  />
-                </Box>
-
-                <Divider />
-
-                <Box>
-                  <Typography variant="caption" fontWeight={600} color="text.secondary" sx={{ mb: 0.5, display: 'block', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
-                    Имя устройства (каждое имя с новой строки)
-                  </Typography>
-                  <TextField
-                    fullWidth
-                    multiline
-                    minRows={2}
-                    maxRows={6}
-                    value={portDraft?.endpoint_name_raw || ''}
-                    onChange={(event) => updatePortDraftField('endpoint_name_raw', event.target.value)}
-                    placeholder={'TMN-FIN-0029\nTMN-FIN-0024'}
-                    sx={{ '& .MuiInputBase-root': { fontFamily: 'monospace', fontSize: '0.85rem' } }}
-                  />
-                </Box>
-
-                <Box>
-                  <Typography variant="caption" fontWeight={600} color="text.secondary" sx={{ mb: 0.5, display: 'block', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
-                    IP-адрес (каждый IP с новой строки)
-                  </Typography>
-                  <TextField
-                    fullWidth
-                    multiline
-                    minRows={2}
-                    maxRows={6}
-                    value={portDraft?.endpoint_ip_raw || ''}
-                    onChange={(event) => updatePortDraftField('endpoint_ip_raw', event.target.value)}
-                    placeholder={'10.105.1.75\n10.105.1.74'}
-                    sx={{ '& .MuiInputBase-root': { fontFamily: 'monospace', fontSize: '0.85rem' } }}
-                  />
-                </Box>
-
-                <Box>
-                  <Typography variant="caption" fontWeight={600} color="text.secondary" sx={{ mb: 0.5, display: 'block', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
-                    MAC-адрес (каждый MAC с новой строки)
-                  </Typography>
-                  <TextField
-                    fullWidth
-                    multiline
-                    minRows={2}
-                    maxRows={6}
-                    value={portDraft?.endpoint_mac_raw || ''}
-                    onChange={(event) => updatePortDraftField('endpoint_mac_raw', event.target.value)}
-                    placeholder={'AA:BB:CC:DD:EE:FF\nAA-BB-CC-DD-EE-FF'}
-                    helperText="По одному MAC на строку. Допустимы ':' и '-'."
-                    sx={{ '& .MuiInputBase-root': { fontFamily: 'monospace', fontSize: '0.85rem' } }}
-                  />
-                </Box>
-
-                <Divider />
-              </Box>
-
-              <Box sx={getOfficeHeaderBandSx(ui, { px: 3, py: 2, borderTop: '1px solid', borderTopColor: ui.borderSoft, borderBottom: 'none' })}>
-                <Stack direction="row" spacing={1.5}>
-                  <Button
-                    variant="contained"
-                    fullWidth
-                    size="large"
-                    disabled={portSaving}
-                    onClick={(event) => savePortEdit(editPort, event)}
-                    startIcon={<SaveIcon />}
-                  >
-                    {portSaving ? 'Сохранение...' : 'Сохранить'}
-                  </Button>
-                  <Button
-                    variant="outlined"
-                    fullWidth
-                    size="large"
-                    onClick={cancelEditPort}
-                    startIcon={<CloseIcon />}
-                    sx={getOfficeQuietActionSx(ui, theme)}
-                  >
-                    Отмена
-                  </Button>
-                </Stack>
-              </Box>
-            </Box>
-          );
-        })()}
-      </Drawer>
     </>
   );
 }

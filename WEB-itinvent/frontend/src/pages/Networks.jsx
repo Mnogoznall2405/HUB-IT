@@ -1,6 +1,5 @@
-import useRequestGuard from '../lib/useRequestGuard';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useNavigate, useParams } from 'react-router-dom';
+import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import {
   Accordion,
   AccordionDetails,
@@ -61,6 +60,8 @@ import SocketsTab from '../components/networks/SocketsTab';
 import AuditTab from '../components/networks/AuditTab';
 import DeviceDialog from '../components/networks/DeviceDialog';
 import MapDialog from '../components/networks/MapDialog';
+import NetworkObjectDetailsPanel from '../components/networks/NetworkObjectDetailsPanel';
+import UnifiedNetworkSearch from '../components/networks/UnifiedNetworkSearch';
 import ImportExportIcon from '@mui/icons-material/ImportExport';
 
 import { CreateBranchDialog, EditBranchDialog, DeleteBranchDialog } from '../components/networks/BranchDialogs';
@@ -91,6 +92,8 @@ import {
   filterPointsForMap,
   filterSockets,
   findExactSocketMatches,
+  filterBranchPortsClientSide,
+  filterPortsByDevice,
   findEditingPort,
   findPortOptionsBySocketInput,
   findSocketOptionsByInput,
@@ -115,10 +118,12 @@ import {
 } from '../theme/officeUiTokens';
 
 const SWR_STALE_MS = 60_000;
+const NETWORK_TABS = new Set(['equipment', 'sockets', 'maps', 'history']);
 
 function Networks() {
   const navigate = useNavigate();
   const { branchId } = useParams();
+  const [searchParams, setSearchParams] = useSearchParams();
   const branchIdNum = Number(branchId || 0) || null;
   const theme = useTheme();
   const ui = useMemo(() => buildOfficeUiTokens(theme), [theme]);
@@ -156,7 +161,6 @@ function Networks() {
 
   const [overview, setOverview] = useState(null);
   const [devices, setDevices] = useState([]);
-  const [ports, setPorts] = useState([]);
   const [allBranchPorts, setAllBranchPorts] = useState([]);
   const [maps, setMaps] = useState([]);
   const [audit, setAudit] = useState([]);
@@ -171,13 +175,34 @@ function Networks() {
   const [socketDeleteSaving, setSocketDeleteSaving] = useState(false);
   const [socketDeleteTarget, setSocketDeleteTarget] = useState(null);
 
-  const [tab, setTab] = useState(isMobile ? 'maps' : 'equipment');
-  const [mapEditMode, setMapEditMode] = useState(false);
+  const [tab, setTabState] = useState(() => {
+    const urlTab = searchParams.get('tab');
+    return NETWORK_TABS.has(urlTab) ? urlTab : (isMobile ? 'maps' : 'equipment');
+  });
+  const setTab = useCallback((nextTab) => {
+    if (!NETWORK_TABS.has(nextTab)) return;
+    setTabState(nextTab);
+    setSearchParams((prev) => {
+      const next = new URLSearchParams(prev);
+      next.set('tab', nextTab);
+      return next;
+    });
+  }, [setSearchParams]);
+
+  // External URL changes (Back/forward/deep-link) update the active tab.
+  // A missing tab param means the default tab, so navigating back to a plain
+  // branch URL restores the initial workspace state.
+  useEffect(() => {
+    const urlTab = searchParams.get('tab');
+    const effectiveTab = NETWORK_TABS.has(urlTab) ? urlTab : (isMobile ? 'maps' : 'equipment');
+    if (effectiveTab !== tab) setTabState(effectiveTab);
+  }, [searchParams, tab, isMobile]);  const [mapEditMode, setMapEditMode] = useState(false);
   const [mobileHeaderCollapsed, setMobileHeaderCollapsed] = useState(true);
   const [branchSearch, setBranchSearch] = useState('');
   const [portSearch, setPortSearch] = useState('');
-  const [branchPortResults, setBranchPortResults] = useState([]);
-  const [branchPortLoading, setBranchPortLoading] = useState(false);
+  // Branch-wide port search is client-side over allBranchPorts (same rows the
+  // server search queries), so there is no async search loading state.
+  const branchPortLoading = false;
 
   const [selectedDeviceId, setSelectedDeviceId] = useState(null);
   const initialDeviceSelected = useRef(false); // tracks if first auto-select was done
@@ -304,6 +329,72 @@ function Networks() {
   const [socketAutocompleteOpen, setSocketAutocompleteOpen] = useState(false);
   const [socketAutocompleteOptions, setSocketAutocompleteOptions] = useState([]);
   const [selectedSocketId, setSelectedSocketId] = useState(null);
+  const [networkSelection, setNetworkSelection] = useState(() => {
+    const portId = Number(searchParams.get('port') || 0);
+    const socketId = Number(searchParams.get('socket') || 0);
+    if (portId) return { type: 'port', id: portId };
+    if (socketId) return { type: 'socket', id: socketId };
+    return null;
+  });
+  // Object selection is mirrored into the URL (replace, no history spam).
+  // Runs only when the selection itself changes, so Back/forward is never clobbered.
+  useEffect(() => {
+    const selType = networkSelection?.type || '';
+    const selId = networkSelection?.id ? String(networkSelection.id) : '';
+    // window.location is synchronous truth at effect time: pushState/replaceState
+    // complete before effects run, unlike searchParams-derived refs that only
+    // update once the navigation render commits. Reading a stale snapshot here
+    // used to drop ?tab=... written by setTab in the same user action.
+    const current = new URLSearchParams(window.location.search);
+    const currentPort = current.get('port') || '';
+    const currentSocket = current.get('socket') || '';
+    const matches = (selType === 'port' && currentPort === selId && !currentSocket)
+      || (selType === 'socket' && currentSocket === selId && !currentPort)
+      || (!selType && !currentPort && !currentSocket);
+    if (matches) return;
+    current.delete('port');
+    current.delete('socket');
+    if (selType && selId) current.set(selType, selId);
+    setSearchParams(current, { replace: true });
+    // setSearchParams changes identity on every navigation. This effect must
+    // fire only for user-driven selection changes and never re-run after
+    // Back/forward, otherwise it clobbers the foreign navigation with stale
+    // selection state. The read effect below re-applies URL state first, so
+    // when this effect does run after a foreign navigation, params already
+    // match and it exits without writing.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [networkSelection]);
+
+  // Stable scroll targets for the tables: memoized on the selection
+  // primitives so re-renders do not retrigger scrolling, while a genuinely
+  // new selection (search, deep link) scrolls the row into view.
+  const portScrollTarget = useMemo(
+    () => (networkSelection?.type === 'port' && networkSelection?.id ? { id: networkSelection.id } : null),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [networkSelection?.type, networkSelection?.id],
+  );
+  const socketScrollTarget = useMemo(
+    () => (networkSelection?.type === 'socket' && networkSelection?.id ? { id: networkSelection.id } : null),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [networkSelection?.type, networkSelection?.id],
+  );
+
+  // Deep-link / Back-forward: restore object selection from the URL.
+  useEffect(() => {
+    const portId = Number(searchParams.get('port') || 0);
+    const socketId = Number(searchParams.get('socket') || 0);
+    if (portId) {
+      if (networkSelection?.type !== 'port' || Number(networkSelection.id) !== portId) {
+        setNetworkSelection({ type: 'port', id: portId });
+      }
+    } else if (socketId) {
+      if (networkSelection?.type !== 'socket' || Number(networkSelection.id) !== socketId) {
+        setNetworkSelection({ type: 'socket', id: socketId });
+      }
+    } else if (networkSelection) {
+      setNetworkSelection(null);
+    }
+  }, [searchParams]);
   const deviceChipRefs = useRef(new Map());
   const branchContextRequestSeq = useRef(0);
   const branchPortsRequestSeq = useRef(0);
@@ -325,8 +416,6 @@ function Networks() {
 
   useEffect(() => {
     setPortSearch('');
-    setBranchPortResults([]);
-    setBranchPortLoading(false);
     setSocketSearch('');
     setMapPointSearch('');
     setSelectedPointId(null);
@@ -572,27 +661,48 @@ function Networks() {
     return sameCoords.length > 1 ? sameCoords : null;
   }, [selectedMapId, selectedPoint, mapPoints]);
 
-  const filteredBranches = useMemo(() => {
-    let result = branches;
-    if (activeDbId) {
-      result = result.filter((branch) => {
-        const branchDb = String(branch.db_id || '').trim();
-        return !branchDb || branchDb === activeDbId;
-      });
-    }
+  const branchesForActiveDb = useMemo(() => {
+    if (!activeDbId) return branches;
+    return branches.filter((branch) => {
+      const branchDb = String(branch.db_id || '').trim();
+      return !branchDb || branchDb === activeDbId;
+    });
+  }, [branches, activeDbId]);
 
+  const filteredBranches = useMemo(() => {
     const query = String(branchSearch || '').trim().toLowerCase();
-    if (!query) return result;
-    return result.filter((branch) =>
+    if (!query) return branchesForActiveDb;
+    return branchesForActiveDb.filter((branch) =>
       [branch.name, branch.branch_code, branch.city_code]
         .filter(Boolean)
         .some((value) => String(value).toLowerCase().includes(query))
     );
-  }, [branches, branchSearch, activeDbId]);
+  }, [branchesForActiveDb, branchSearch]);
+
+  const branchSelectorOptions = useMemo(() => {
+    if (selectedBranch && !branchesForActiveDb.some((branch) => Number(branch.id) === Number(selectedBranch.id))) {
+      return [selectedBranch, ...branchesForActiveDb];
+    }
+    return branchesForActiveDb;
+  }, [branchesForActiveDb, selectedBranch]);
 
   const isBranchWidePortSearch = useMemo(
     () => isBranchWidePortSearchFor(portSearch),
     [portSearch]
+  );
+
+  // Client-side branch-wide search results — equivalent to the server matcher
+  // (see filterBranchPortsClientSide) without a roundtrip per keystroke.
+  const branchPortResults = useMemo(
+    () => filterBranchPortsClientSide(allBranchPorts, portSearch),
+    [allBranchPorts, portSearch]
+  );
+
+  // Per-device port rows are the same join rows as the branch list filtered by
+  // device — no separate per-device fetch is needed.
+  const devicePorts = useMemo(
+    () => filterPortsByDevice(allBranchPorts, selectedDeviceId),
+    [allBranchPorts, selectedDeviceId]
   );
 
   const displayedPorts = useMemo(
@@ -600,10 +710,10 @@ function Networks() {
       branchWideSearch: isBranchWidePortSearch,
       branchPortResults,
       selectedDeviceId,
-      ports,
+      ports: devicePorts,
       allBranchPorts,
     }),
-    [isBranchWidePortSearch, branchPortResults, ports, selectedDeviceId, allBranchPorts]
+    [isBranchWidePortSearch, branchPortResults, selectedDeviceId, devicePorts, allBranchPorts]
   );
   const editingPort = useMemo(
     () => findEditingPort(displayedPorts, editingPortId),
@@ -653,6 +763,55 @@ function Networks() {
     () => filterSockets(sockets, socketSearch),
     [socketSearch, sockets]
   );
+
+  const selectedNetworkObject = useMemo(() => {
+    if (!networkSelection?.type || !networkSelection?.id) return null;
+    const selectionId = Number(networkSelection.id);
+    let port = null;
+    let socket = null;
+
+    if (networkSelection.type === 'port') {
+      port = allBranchPorts.find((item) => Number(item.id) === selectionId)
+        || displayedPorts.find((item) => Number(item.id) === selectionId)
+        || null;
+      if (!port) return null;
+      socket = sockets.find((item) => Number(item.id) === Number(port.socket_id || 0)) || null;
+    } else if (networkSelection.type === 'socket') {
+      socket = sockets.find((item) => Number(item.id) === selectionId) || null;
+      if (!socket) return null;
+      port = allBranchPorts.find((item) => Number(item.id) === Number(socket.port_id || 0))
+        || allBranchPorts.find((item) => Number(item.socket_id || 0) === Number(socket.id))
+        || null;
+    } else {
+      return null;
+    }
+
+    if (!socket && port?.socket_id) {
+      socket = sockets.find((item) => Number(item.id) === Number(port.socket_id)) || null;
+    }
+    if (!port && socket?.port_id) {
+      port = allBranchPorts.find((item) => Number(item.id) === Number(socket.port_id)) || null;
+    }
+
+    const socketId = Number(socket?.id || port?.socket_id || 0);
+    const portId = Number(port?.id || socket?.port_id || 0);
+    const mapPoint = (socketId ? mapPoints.find((point) => Number(point.socket_id) === socketId) : null)
+      || (portId ? mapPoints.find((point) => Number(point.port_id) === portId) : null)
+      || (socket?.map_point_id ? mapPoints.find((point) => Number(point.id) === Number(socket.map_point_id)) : null)
+      || null;
+    const device = devices.find((item) => Number(item.id) === Number(port?.device_id || socket?.device_id || 0)) || null;
+    const mapItem = mapPoint ? maps.find((item) => Number(item.id) === Number(mapPoint.map_id)) || null : null;
+
+    return {
+      type: networkSelection.type,
+      id: selectionId,
+      port,
+      socket,
+      device,
+      mapPoint,
+      mapItem,
+    };
+  }, [allBranchPorts, devices, displayedPorts, mapPoints, maps, networkSelection, sockets]);
 
   const pendingPortOptions = useMemo(
     () => findPortOptionsBySocketInput(allPortsWithSocket, pendingSocketInput),
@@ -913,29 +1072,6 @@ function Networks() {
     applyBranchContext(data);
   }, [applyBranchContext]);
 
-  const beginPorts = useRequestGuard(JSON.stringify([branchIdNum, selectedDeviceId]));
-
-  const loadPorts = useCallback(async (deviceId, force = false) => {
-    const isCurrent = beginPorts();
-    if (!deviceId) {
-      setPorts([]);
-      return;
-    }
-    const { data } = await getOrFetchSWR(
-      buildCacheKey('networks', 'ports', deviceId),
-      async () => (await networksAPI.getPorts(deviceId)).ports || [],
-      {
-        staleTimeMs: SWR_STALE_MS,
-        force,
-        onRevalidated: (fresh) => {
-          if (isCurrent()) setPorts(Array.isArray(fresh) ? fresh : []);
-        },
-      }
-    );
-    if (!isCurrent()) return;
-    setPorts(Array.isArray(data) ? data : []);
-  }, [beginPorts]);
-
   const loadAllBranchPorts = useCallback(async (id, force = false) => {
     if (!id) {
       setAllBranchPorts([]);
@@ -1106,14 +1242,6 @@ function Networks() {
   }, [branchIdNum, loadAllBranchPorts, notifyError, getErrorDetail]);
 
   useEffect(() => {
-    if (!selectedDeviceId || !branchIdNum) {
-      setPorts([]);
-      return;
-    }
-    void loadPorts(selectedDeviceId);
-  }, [branchIdNum, selectedDeviceId, loadPorts]);
-
-  useEffect(() => {
     if (!isBranchWidePortSearch || displayedPorts.length === 0) return;
     const currentId = Number(selectedDeviceId || 0);
     if (currentId && matchedDeviceIds.has(currentId)) return;
@@ -1132,56 +1260,40 @@ function Networks() {
     }
   }, [selectedDeviceId]);
 
-  useEffect(() => {
-    const branchId = Number(branchIdNum || 0);
-    const searchValue = String(portSearch || '').trim();
-    if (!branchId || !searchValue) {
-      setBranchPortResults([]);
-      setBranchPortLoading(false);
-      return undefined;
-    }
-
-    let active = true;
-    const timer = window.setTimeout(() => {
-      void (async () => {
-        try {
-          setBranchPortLoading(true);
-          const response = await networksAPI.getBranchPorts(branchId, { search: searchValue, limit: 5000 });
-          if (!active) return;
-          const foundPorts = Array.isArray(response?.ports) ? response.ports : [];
-          setBranchPortResults(foundPorts);
-          if (foundPorts.length >= 5000) {
-            pushWarningToast('Поиск портов достиг лимита 5000 — показаны не все результаты.');
-          }
-        } catch (requestError) {
-          if (!active) return;
-          console.error('Failed to search branch ports:', requestError);
-          setBranchPortResults([]);
-          notifyError(`Не удалось выполнить поиск портов: ${getErrorDetail(requestError)}`);
-        } finally {
-          if (active) setBranchPortLoading(false);
-        }
-      })();
-    }, 250);
-
-    return () => {
-      active = false;
-      window.clearTimeout(timer);
-    };
-  }, [branchIdNum, notifyError, portSearch, getErrorDetail, pushWarningToast]);
+  // Ownership of the committed blob URL lives in these refs so it survives
+  // tab switches: the download effect cleanup must not revoke a URL the
+  // canvas will reuse when the user returns to the maps tab.
+  const mapBlobRef = useRef({ mapId: null, url: '' });
+  useEffect(() => () => {
+    if (mapBlobRef.current.url) URL.revokeObjectURL(mapBlobRef.current.url);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   useEffect(() => {
-    let currentUrl = '';
     let aborted = false;
 
     if (!selectedMapId) {
+      if (mapBlobRef.current.url) URL.revokeObjectURL(mapBlobRef.current.url);
+      mapBlobRef.current = { mapId: null, url: '' };
       setMapBlobUrl('');
       setMapIsPdf(false);
       setMapRenderedFrom('');
       return undefined;
     }
+    // The map image is only rendered on the maps tab — do not download it
+    // (or render PDFs server-side) while the user works on other tabs.
+    if (tab !== 'maps') {
+      return undefined;
+    }
+    // Already downloaded for this map — the blob survives tab switches, so
+    // returning here must not trigger a second download.
+    if (mapBlobRef.current.mapId === Number(selectedMapId) && mapBlobRef.current.url) {
+      return undefined;
+    }
     // Drop the previous map image before the new download resolves so
     // stale tiles never sit under the newly selected map's points.
+    if (mapBlobRef.current.url) URL.revokeObjectURL(mapBlobRef.current.url);
+    mapBlobRef.current = { mapId: null, url: '' };
     setMapBlobUrl('');
     setMapIsPdf(false);
     setMapRenderedFrom('');
@@ -1193,7 +1305,7 @@ function Networks() {
         const contentType = response?.headers?.['content-type'] || 'application/octet-stream';
         const renderedFrom = String(response?.headers?.['x-map-rendered-from'] || '').toLowerCase();
         const url = URL.createObjectURL(new Blob([response.data], { type: contentType }));
-        currentUrl = url;
+        mapBlobRef.current = { mapId: Number(selectedMapId), url };
         setMapBlobUrl(url);
         setMapIsPdf(String(contentType).toLowerCase().includes('pdf'));
         setMapRenderedFrom(renderedFrom);
@@ -1206,9 +1318,8 @@ function Networks() {
     })();
     return () => {
       aborted = true;
-      if (currentUrl) URL.revokeObjectURL(currentUrl);
     };
-  }, [selectedMapId, notifyError, getErrorDetail]);
+  }, [selectedMapId, tab, notifyError, getErrorDetail]);
 
   useEffect(() => {
     clearPendingPointDraft();
@@ -1591,13 +1702,10 @@ function Networks() {
     );
   };
 
-  const handleSocketRowClick = (socketItem, event) => {
-    const target = event?.target;
-    if (target instanceof Element && target.closest('button, input, textarea, [role="button"], .MuiInputBase-root, .MuiIconButton-root, a, svg')) {
-      return;
-    }
+  const showSocketOnMap = (socketItem) => {
     if (!socketItem?.map_point_id) {
-      startSocketPointCreation(socketItem);
+      if (socketItem?.id) setNetworkSelection({ type: 'socket', id: socketItem.id });
+      notifyInfo(`Розетка ${socketItem?.socket_code || ''} ещё не размещена на карте. Используйте действие «Разместить на карте» в панели деталей.`);
       return;
     }
     setTab('maps');
@@ -1610,6 +1718,39 @@ function Networks() {
     focusPointOnMap(socketItem.map_point_id);
     setPointDetailsOpen(false);
   };
+
+  const isRowBodyClick = (event) => {
+    const target = event?.target;
+    if (!(target instanceof Element)) return true;
+    const interactive = target.closest('button, input, textarea, [role="button"], .MuiInputBase-root, .MuiIconButton-root, a, svg');
+    if (!interactive) return true;
+    return Boolean(interactive.closest('.MuiCardActionArea-root'));
+  };
+
+  const handleSocketRowClick = (socketItem, event) => {
+    if (!isRowBodyClick(event)) return;
+    if (!socketItem?.id) return;
+    setNetworkSelection({ type: 'socket', id: socketItem.id });
+  };
+
+  const handleUnifiedSelectSocket = useCallback((socketItem) => {
+    if (!socketItem?.id) return;
+    setTab('sockets');
+    setNetworkSelection({ type: 'socket', id: socketItem.id });
+  }, [setTab]);
+
+  const handleUnifiedSelectPort = useCallback((port) => {
+    if (!port?.id) return;
+    if (port.device_id) setSelectedDeviceId(Number(port.device_id));
+    setTab('equipment');
+    setNetworkSelection({ type: 'port', id: port.id });
+  }, [setTab]);
+
+  const handleUnifiedSelectDevice = useCallback((device) => {
+    if (!device?.id) return;
+    setTab('equipment');
+    setSelectedDeviceId(Number(device.id));
+  }, [setTab]);
 
   const openCreateSocketDialog = useCallback(() => {
     setSocketCreateCode('');
@@ -1731,10 +1872,6 @@ function Networks() {
       // Invalidate all caches so fresh data is loaded
       invalidateSWRCacheByPrefix('networks', 'branch-context', branchIdNum);
       invalidateSWRCacheByPrefix('networks', 'branch-ports-all', branchIdNum);
-      // Also invalidate per-device port caches (all devices in this branch)
-      invalidateSWRCacheByPrefix('networks', 'ports');
-      // Reset the current ports list so table shows correct state
-      setPorts([]);
       setSelectedDeviceId(null);
       // Reload branch context and all ports
       await Promise.all([loadBranchContext(branchIdNum, true), loadAllBranchPorts(branchIdNum, true)]);
@@ -1969,6 +2106,7 @@ function Networks() {
     setEditingPortId(port.id);
     setPortDraft(makePortDraft(port));
     setSelectedSocketId(null); // Reset selected socket
+    setNetworkSelection({ type: 'port', id: port.id });
 
     // Load FREE socket options for autocomplete when editing starts
     const currentSocketValue = String(port.patch_panel_port || '').trim();
@@ -2145,19 +2283,17 @@ function Networks() {
       }
 
       const updatedPort = await networksAPI.updatePort(port.id, payload);
-      if (selectedDeviceId) {
-        invalidateSWRCacheByPrefix('networks', 'ports', selectedDeviceId);
-        await loadPorts(selectedDeviceId, true);
+      // Targeted refresh: a port edit can only change the port rows themselves,
+      // the reciprocal socket rows, occupancy metrics and the audit log. The
+      // devices and maps lists cannot change, and the client-side search
+      // recomputes from the refreshed branch ports automatically.
+      if (branchIdNum) {
+        invalidateSWRCacheByPrefix('networks', 'branch-ports-all', branchIdNum);
+        await Promise.all([
+          loadAllBranchPorts(branchIdNum, true),
+          refreshBranchContextParts(['sockets', 'overview', 'audit', 'points']),
+        ]);
       }
-      if (isBranchWidePortSearch && branchIdNum) {
-        const response = await networksAPI.getBranchPorts(branchIdNum, { search: String(portSearch || '').trim(), limit: 5000 });
-        const foundPorts = Array.isArray(response?.ports) ? response.ports : [];
-        setBranchPortResults(foundPorts);
-        if (foundPorts.length >= 5000) {
-          pushWarningToast('Поиск портов достиг лимита 5000 — показаны не все результаты.');
-        }
-      }
-      await refreshBranchContext();
       notifySuccess(`Порт ${portDraft.port_name || port.port_name} обновлён.`);
       setEditingPortId(null);
       setPortDraft(null);
@@ -2227,36 +2363,56 @@ function Networks() {
     }
   }, []);
 
-  const handlePortRowClick = (port, event) => {
-    const target = event?.target;
-    if (target instanceof Element) {
-      if (target.closest('button, input, textarea, [role="button"], .MuiInputBase-root, .MuiIconButton-root, a, svg')) {
-        return;
-      }
-    }
-    if (!port?.id) return;
-    if (port.device_id) setSelectedDeviceId(Number(port.device_id));
-
-    const linkedPoint = (port.socket_id
+  const resolveLinkedPointForPort = useCallback((port) => {
+    if (!port?.id) return null;
+    return (port.socket_id
       ? mapPoints.find((point) => Number(point.socket_id) === Number(port.socket_id))
       : null)
-      || mapPoints.find((point) => Number(point.port_id) === Number(port.id));
+      || mapPoints.find((point) => Number(point.port_id) === Number(port.id))
+      || null;
+  }, [mapPoints]);
+
+  const showPortOnMap = (port) => {
+    if (!port?.id) return;
+    const linkedPoint = resolveLinkedPointForPort(port);
     if (!linkedPoint) {
-      startSocketPointCreation({
-        socket_id: port.socket_id,
-        socket_code: port.socket_code || port.patch_panel_port,
-        port_id: port.id,
-        map_id: selectedMapId,
-      });
+      setNetworkSelection({ type: 'port', id: port.id });
+      notifyInfo(`Порт ${port.port_name || port.id} ещё не размещён на карте. Используйте действие «Разместить на карте» в панели деталей.`);
       return;
     }
 
+    if (port.device_id) setSelectedDeviceId(Number(port.device_id));
     setTab('maps');
     if (linkedPoint.map_id) setSelectedMapId(Number(linkedPoint.map_id));
     if (linkedPoint.device_id) setSelectedDeviceId(Number(linkedPoint.device_id));
     selectPoint(linkedPoint);
     focusPointOnMap(linkedPoint.id);
     setPointDetailsOpen(false);
+  };
+
+  const placePortOnMap = useCallback((port) => {
+    if (!port?.id || !canEdit) return;
+    startSocketPointCreation({
+      socket_id: port.socket_id,
+      socket_code: port.socket_code || port.patch_panel_port,
+      port_id: port.id,
+      map_id: selectedMapId,
+    });
+  }, [canEdit, selectedMapId, startSocketPointCreation]);
+
+  const handlePortRowClick = (port, event) => {
+    if (!isRowBodyClick(event)) return;
+    if (!port?.id) return;
+    setNetworkSelection({ type: 'port', id: port.id });
+  };
+
+  const showSelectedObjectOnMap = () => {
+    if (!selectedNetworkObject) return;
+    if (selectedNetworkObject.port) {
+      showPortOnMap(selectedNetworkObject.port);
+      return;
+    }
+    if (selectedNetworkObject.socket) showSocketOnMap(selectedNetworkObject.socket);
   };
 
   const mapSidePanelContent = (
@@ -2777,6 +2933,52 @@ function Networks() {
   // Вкладка «Карта»: без fullHeight, иначе overflow:hidden обрезает панель и убирает scroll страницы.
   const mapsPageScroll = tab === 'maps';
 
+  const selectedPortEditing = Boolean(
+    selectedNetworkObject?.port
+    && editingPortId
+    && Number(selectedNetworkObject.port.id) === Number(editingPortId)
+    && portDraft
+  );
+
+  const networkObjectDetailsPanel = selectedNetworkObject ? (
+    <NetworkObjectDetailsPanel
+      selectionType={selectedNetworkObject.type}
+      port={selectedNetworkObject.port}
+      socket={selectedNetworkObject.socket}
+      device={selectedNetworkObject.device}
+      mapPoint={selectedNetworkObject.mapPoint}
+      mapItem={selectedNetworkObject.mapItem}
+      canEdit={canEdit}
+      editing={selectedPortEditing}
+      portBindingFormProps={selectedPortEditing ? {
+        editPort: selectedNetworkObject.port,
+        portDraft,
+        portSaving,
+        socketAutocompleteOpen,
+        setSocketAutocompleteOpen,
+        socketAutocompleteOptions,
+        socketKey,
+        updatePortDraftField,
+        setSelectedSocketId,
+        savePortEdit,
+        cancelEditPort,
+      } : null}
+      onClose={() => {
+        if (selectedPortEditing) cancelEditPort();
+        setNetworkSelection(null);
+      }}
+      onShowMap={showSelectedObjectOnMap}
+      onEditPort={startEditPort}
+      onPlaceOnMap={() => {
+        if (selectedNetworkObject.port) {
+          placePortOnMap(selectedNetworkObject.port);
+        } else if (selectedNetworkObject.socket) {
+          startSocketPointCreation(selectedNetworkObject.socket);
+        }
+      }}
+    />
+  ) : null;
+
   return (
     <MainLayout showDatabaseSelector headerMode="integrated">
       <PageShell
@@ -2848,8 +3050,8 @@ function Networks() {
           <Paper elevation={0} sx={getOfficePanelSx(ui, isMobile
             ? { p: 1 }
             : mapsPageScroll
-              ? { p: 2 }
-              : { p: 2, display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0 }
+              ? { p: 1.25, boxShadow: 'none' }
+              : { p: 1.25, boxShadow: 'none', display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0 }
           )}>
             {isMobile ? (
               <Box sx={{ mb: 1, flexShrink: 0 }}>
@@ -2873,6 +3075,15 @@ function Networks() {
                     <ExpandMoreIcon fontSize="small" />
                   </IconButton>
                 </Stack>
+                <UnifiedNetworkSearch
+                  allBranchPorts={allBranchPorts}
+                  sockets={sockets}
+                  devices={devices}
+                  onSelectSocket={handleUnifiedSelectSocket}
+                  onSelectPort={handleUnifiedSelectPort}
+                  onSelectDevice={handleUnifiedSelectDevice}
+                  sx={{ minWidth: 0, maxWidth: 'none', flex: '1 1 auto', width: '100%', mt: 0.75 }}
+                />
                 {/* Схлопываемый блок с метриками */}
                 <Collapse in={!mobileHeaderCollapsed}>
                   <Stack direction="row" spacing={0.6} useFlexGap flexWrap="wrap" alignItems="center" sx={{ mt: 0.8 }}>
@@ -2899,31 +3110,63 @@ function Networks() {
                 </Collapse>
               </Box>
             ) : (
-              <Stack direction="row" justifyContent="space-between" spacing={1.2} sx={{ mb: 1.5, flexShrink: 0 }}>
-                <Stack direction="row" spacing={1} alignItems="center">
-                  <IconButton aria-label="К списку филиалов" onClick={() => navigate('/networks')}><ArrowBackIcon /></IconButton>
-                  <Box>
-                    <Typography variant="h6">{selectedBranch?.name || overview?.branch?.name || 'Филиал'}</Typography>
-                    <Typography variant="body2" color="text.secondary">{selectedBranch?.branch_code || overview?.branch?.branch_code || '-'}</Typography>
-                  </Box>
+              <Stack direction="row" justifyContent="space-between" spacing={1.2} useFlexGap flexWrap="wrap" sx={{ mb: 1, flexShrink: 0, rowGap: 0.5 }}>
+                <Stack direction="row" spacing={1} alignItems="center" sx={{ minWidth: 0 }}>
+                  <IconButton size="small" aria-label="К списку филиалов" onClick={() => navigate('/networks')}><ArrowBackIcon fontSize="small" /></IconButton>
+                  <TextField
+                    select
+                    size="small"
+                    value={branchIdNum || ''}
+                    onChange={(event) => navigate(`/networks/${event.target.value}`)}
+                    SelectProps={{ inputProps: { 'aria-label': 'Переключить филиал' } }}
+                    sx={{ minWidth: 200, maxWidth: 420, flex: '0 1 320px', bgcolor: ui.actionBg }}
+                  >
+                    {branchSelectorOptions.map((branch) => (
+                      <MenuItem key={branch.id} value={branch.id}>
+                        {branch.name} · {branch.branch_code}
+                      </MenuItem>
+                    ))}
+                  </TextField>
                 </Stack>
-                <Stack direction="row" spacing={0.8} useFlexGap flexWrap="wrap" alignItems="center">
-                  <Chip size="small" label={`Уст: ${overview?.metrics?.devices_count || 0}`} />
-                  <Chip size="small" label={`Порты: ${overview?.metrics?.ports_count || 0}`} />
-                  <Chip size="small" label={`Розетки: ${overview?.metrics?.sockets_count || 0}`} />
-                  <Chip size="small" label={`Занято: ${overview?.metrics?.occupied_ports || 0}`} />
-                  <Chip size="small" label={`Карты: ${overview?.metrics?.maps_count || 0}`} />
+                <UnifiedNetworkSearch
+                  allBranchPorts={allBranchPorts}
+                  sockets={sockets}
+                  devices={devices}
+                  onSelectSocket={handleUnifiedSelectSocket}
+                  onSelectPort={handleUnifiedSelectPort}
+                  onSelectDevice={handleUnifiedSelectDevice}
+                />
+                <Tabs
+                  value={tab}
+                  onChange={(_, value) => setTab(value)}
+                  sx={{
+                    flexShrink: 0,
+                    minHeight: 36,
+                    '& .MuiTab-root': { minHeight: 36, py: 0.25, px: 1.25 },
+                  }}
+                >
+                  <Tab value="equipment" label="Оборудование" />
+                  <Tab value="sockets" label="Розетки" />
+                  <Tab value="maps" label="Карта" />
+                  <Tab value="history" label="История" />
+                </Tabs>
+                <Stack direction="row" spacing={1} alignItems="center" sx={{ flexShrink: 0 }}>
+                  <Typography variant="body2" color="text.secondary" sx={{ whiteSpace: 'nowrap', fontWeight: 500, display: { md: 'none', xl: 'block' } }}>
+                    {overview?.metrics?.devices_count || 0} устройств · {overview?.metrics?.ports_count || 0} портов · {overview?.metrics?.sockets_count || 0} розеток · занято {overview?.metrics?.occupied_ports || 0} · карт {overview?.metrics?.maps_count || 0}
+                  </Typography>
+                  <Typography variant="body2" color="text.secondary" sx={{ whiteSpace: 'nowrap', fontWeight: 500, display: { md: 'block', xl: 'none' } }}>
+                    {overview?.metrics?.ports_count || 0} портов · занято {overview?.metrics?.occupied_ports || 0}
+                  </Typography>
                   {canEdit && (
                     <>
                       <input hidden type="file" accept=".xlsx,.xlsm" ref={equipImportRef} onChange={handleEquipImport} />
-                      <Tooltip title={equipImportLoading ? 'Импорт...' : 'Импорт xlsx'}>
+                      <Tooltip title={equipImportLoading ? 'Импорт xlsx выполняется' : 'Импорт xlsx'}>
                         <span>
-                          <Button size="small" variant="outlined" disabled={equipImportLoading}
+                          <Button size="small" variant="outlined" aria-label="Импортировать xlsx" disabled={equipImportLoading}
                             onClick={() => setTimeout(() => equipImportRef.current?.click(), 0)}
-                            startIcon={<ImportExportIcon />} sx={{ minWidth: { xs: 40, sm: 'auto' } }}>
-                            <Box component="span" sx={{ display: { xs: 'none', sm: 'inline' } }}>
-                              {equipImportLoading ? 'Импорт...' : 'xlsx'}
-                            </Box>
+                            startIcon={<ImportExportIcon fontSize="small" />}
+                            sx={{ minWidth: 0, px: 1, whiteSpace: 'nowrap' }}>
+                            xlsx
                           </Button>
                         </span>
                       </Tooltip>
@@ -2933,23 +3176,29 @@ function Networks() {
               </Stack>
             )}
 
-            <Tabs
-              value={tab}
-              onChange={(_, value) => setTab(value)}
-              sx={{ mb: 1.5, flexShrink: 0 }}
-              variant={isMobile ? 'scrollable' : 'standard'}
-              allowScrollButtonsMobile
-            >
-              {isMobile && <Tab value="maps" label="Карта" />}
-              <Tab value="equipment" label="Оборудование" />
-              <Tab value="sockets" label="Розетки" />
-              {!isMobile && <Tab value="maps" label="Карта" />}
-              <Tab value="history" label="История" />
-            </Tabs>
+            {isMobile && (
+              <Tabs
+                value={tab}
+                onChange={(_, value) => setTab(value)}
+                sx={{
+                  mb: 0.75,
+                  flexShrink: 0,
+                  minHeight: 40,
+                  '& .MuiTab-root': { minHeight: 40, py: 0.5 },
+                }}
+                variant="scrollable"
+              >
+                <Tab value="equipment" label="Оборудование" />
+                <Tab value="sockets" label="Розетки" />
+                <Tab value="maps" label="Карта" />
+                <Tab value="history" label="История" />
+              </Tabs>
+            )}
 
             {tab === 'equipment' && (
-              <Box sx={isMobile ? {} : { display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0 }}>
-                <EquipmentTab
+              <Box sx={isMobile ? {} : { display: 'flex', flexDirection: 'row', flexGrow: 1, minHeight: 0 }}>
+                <Box sx={isMobile ? {} : { flex: 1, minWidth: 0, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
+                  <EquipmentTab
                   isMobile={isMobile}
                   canEdit={canEdit}
                   isBranchWidePortSearch={isBranchWidePortSearch}
@@ -2976,28 +3225,89 @@ function Networks() {
                   setSelectedDeviceId={setSelectedDeviceId}
                   setDeviceChipRef={setDeviceChipRef}
                   handlePortRowClick={handlePortRowClick}
+                  showPortOnMap={showPortOnMap}
+                  selectedPortId={networkSelection?.type === 'port' ? networkSelection.id : null}
+                  scrollToPortTarget={portScrollTarget}
                   startEditPort={startEditPort}
                   cancelEditPort={cancelEditPort}
                   updatePortDraftField={updatePortDraftField}
                   savePortEdit={savePortEdit}
                   setSelectedSocketId={setSelectedSocketId}
-                />
+                  />
+                </Box>
+                {!isMobile && networkSelection?.type === 'port' && networkObjectDetailsPanel}
               </Box>
             )}
 
             {tab === 'sockets' && (
-              <Box sx={isMobile ? {} : { display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0 }}>
-                <SocketsTab
+              <Box sx={isMobile ? {} : { display: 'flex', flexDirection: 'row', flexGrow: 1, minHeight: 0 }}>
+                <Box sx={isMobile ? {} : { flex: 1, minWidth: 0, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
+                  <SocketsTab
                   canEdit={canEdit}
                   socketSearch={socketSearch}
                   setSocketSearch={setSocketSearch}
                   filteredSockets={filteredSockets}
                   handleSocketRowClick={handleSocketRowClick}
+                  selectedSocketObjectId={networkSelection?.type === 'socket' ? networkSelection.id : null}
+                  scrollToSocketTarget={socketScrollTarget}
                   onCreateSocket={openCreateSocketDialog}
                   onDeleteSocket={requestDeleteSocket}
                   deletingSocketId={socketDeleteSaving ? Number(socketDeleteTarget?.id || 0) : null}
-                        />
+                  />
+                </Box>
+                {!isMobile && networkSelection?.type === 'socket' && networkObjectDetailsPanel}
               </Box>
+            )}
+
+            {isMobile && networkSelection && (
+              (tab === 'equipment' && networkSelection.type === 'port')
+              || (tab === 'sockets' && networkSelection.type === 'socket')
+            ) && (
+              <Drawer
+                anchor="bottom"
+                open
+                onClose={() => setNetworkSelection(null)}
+                PaperProps={{
+                  sx: getOfficeDrawerPaperSx(ui, {
+                    borderLeft: 'none',
+                    borderTop: '1px solid',
+                    borderTopLeftRadius: 20,
+                    borderTopRightRadius: 20,
+                    maxHeight: '82vh',
+                    p: 0,
+                    // Bounded flex column: without it the sheet content keeps
+                    // its natural height and the form footer (Сохранить) is
+                    // clipped below the 82vh cap instead of the fields area
+                    // scrolling inside the sheet.
+                    display: 'flex',
+                    flexDirection: 'column',
+                    overflow: 'hidden',
+                  }),
+                }}
+              >
+                <Box sx={{ display: 'flex', justifyContent: 'center', pt: 1, flexShrink: 0 }}>
+                  <Box sx={{ width: 36, height: 4, borderRadius: 2, bgcolor: 'divider' }} />
+                </Box>
+                <Box sx={{
+                  flex: 1,
+                  minHeight: 0,
+                  display: 'flex',
+                  flexDirection: 'column',
+                  overflow: 'hidden',
+                  // The panel root is flexShrink: 0 for the desktop sidebar —
+                  // inside the bounded bottom sheet it must shrink instead,
+                  // otherwise the form footer (Сохранить) overflows below the
+                  // 82vh cap instead of the fields area scrolling.
+                  '& [data-testid="network-object-details-panel"]': {
+                    flex: '1 1 auto',
+                    minHeight: 0,
+                    maxHeight: 'none',
+                  },
+                }}
+                >
+                  {networkObjectDetailsPanel}
+                </Box>
+              </Drawer>
             )}
 
             {tab === 'maps' && (
@@ -3058,7 +3368,7 @@ function Networks() {
                               onCanvasClick={onMapClickAddPoint}
                               disabled={!selectedMapId}
                               mobile={false}
-                              height={{ xs: 500, md: 780, lg: 860 }}
+                              height={{ xs: 500, md: 'clamp(460px, calc(100dvh - 245px), 820px)' }}
                             />
                           </>
                         )}

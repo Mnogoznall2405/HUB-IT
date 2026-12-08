@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState, useRef } from 'react';
 import {
   Box,
   Button,
@@ -34,12 +34,12 @@ const COL = {
   socket: { w: 90, label: 'Розетка' },
   asw: { w: 100, label: 'ASW' },
   port: { w: 110, label: 'PORT' },
-  location: { w: 155, label: 'Помещение' },
+  location: { w: 145, label: 'Помещение' },
   vlan: { w: 60, label: 'VLAN' },
-  ip: { w: 145, label: 'IP' },
-  mac: { w: 165, label: 'MAC' },
-  name: { w: 175, label: 'Имя устройства' },
-  fio: { w: 200, label: 'ФИО' },
+  ip: { w: 140, label: 'IP' },
+  mac: { w: 155, label: 'MAC' },
+  name: { w: 165, label: 'Имя устройства' },
+  fio: { w: 185, label: 'ФИО' },
   actions: { w: 64, label: '' },
 };
 
@@ -131,6 +131,8 @@ export default function SocketsTab({
   setSocketSearch,
   filteredSockets,
   handleSocketRowClick,
+  selectedSocketObjectId = null,
+  scrollToSocketTarget = null,
   onCreateSocket,
   onDeleteSocket,
   deletingSocketId,
@@ -146,6 +148,7 @@ export default function SocketsTab({
   const {
     containerRef,
     handleScroll,
+    scrollToIndex,
     startIndex,
     endIndex,
     topSpacerHeight,
@@ -155,6 +158,17 @@ export default function SocketsTab({
     enabled: useVirtualization,
     overscanPx: TABLE_OVERSCAN_PX,
   });
+
+  const lastScrolledTargetRef = useRef(null);
+  useEffect(() => {
+    if (!scrollToSocketTarget?.id) return;
+    if (lastScrolledTargetRef.current === scrollToSocketTarget) return;
+    const index = filteredSockets.findIndex((item) => Number(item.id) === Number(scrollToSocketTarget.id));
+    if (index < 0) return;
+    lastScrolledTargetRef.current = scrollToSocketTarget;
+    const timeoutId = window.setTimeout(() => scrollToIndex(index), 60);
+    return () => window.clearTimeout(timeoutId);
+  }, [filteredSockets, scrollToIndex, scrollToSocketTarget]);
 
   const visibleSockets = useMemo(
     () => (useVirtualization ? filteredSockets.slice(startIndex, endIndex) : filteredSockets),
@@ -186,8 +200,16 @@ export default function SocketsTab({
   };
 
   return (
-    <Box sx={{ display: 'flex', flexDirection: 'column', height: '100%', minHeight: 400 }}>
-      <Paper elevation={0} sx={getOfficeActionTraySx(ui, { p: isMobile ? 0.8 : 1.2, mb: 1 })}>
+    <Box sx={{ display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 }}>
+      <Paper elevation={0} sx={getOfficeActionTraySx(ui, {
+        p: isMobile ? 0.8 : 1,
+        mb: 0.5,
+        bgcolor: 'transparent',
+        border: 'none',
+        borderBottom: '1px solid',
+        borderColor: ui.borderSoft,
+        borderRadius: 0,
+      })}>
         <Stack direction="row" spacing={0.8} alignItems="center">
           {!isMobile && (
             <Typography variant="subtitle2" sx={{ whiteSpace: 'nowrap', minWidth: 110 }}>
@@ -197,7 +219,7 @@ export default function SocketsTab({
           <TextField
             fullWidth
             size="small"
-            placeholder={isMobile ? 'Поиск розеток...' : 'Поиск: розетка / ASW / PORT / IP / MAC / ФИО'}
+            placeholder={isMobile ? 'Фильтр таблицы…' : 'Фильтр таблицы: розетка / порт / IP / ФИО'}
             value={socketSearch}
             onChange={(event) => setSocketSearch(event.target.value)}
           />
@@ -217,7 +239,11 @@ export default function SocketsTab({
         </Stack>
       </Paper>
 
-      <Paper elevation={0} sx={getOfficePanelSx(ui, isMobile ? {} : { flexGrow: 1, overflow: 'hidden', display: 'flex', flexDirection: 'column' })}>
+      <Paper elevation={0} sx={getOfficePanelSx(ui, {
+        borderRadius: 0,
+        boxShadow: 'none',
+        ...(isMobile ? {} : { flexGrow: 1, overflow: 'hidden', display: 'flex', flexDirection: 'column' }),
+      })}>
         {filteredSockets.length === 0 ? (
           <Box sx={{ px: 2, py: 3 }}>
             <Box sx={{ ...getOfficeEmptyStateSx(ui, { p: 2, textAlign: 'center' }) }}>
@@ -231,6 +257,7 @@ export default function SocketsTab({
             <Stack spacing={0.8}>
               {mobileSockets.map((socket) => {
                 const isDeleting = Number(deletingSocketId || 0) === Number(socket.id);
+                const isSelected = Number(selectedSocketObjectId || 0) === Number(socket.id);
                 const ips = splitBySpace(socket.endpoint_ip_raw);
                 const macs = splitBySpace(socket.mac_address || socket.endpoint_mac_raw);
                 const fios = splitValues(socket.fio);
@@ -241,8 +268,8 @@ export default function SocketsTab({
                     key={socket.id}
                     variant="outlined"
                     sx={{
-                      borderColor: isDeleting ? 'error.main' : ui.borderSoft,
-                      bgcolor: ui.panelSolid,
+                      borderColor: isDeleting ? 'error.main' : isSelected ? 'primary.main' : ui.borderSoft,
+                      bgcolor: isSelected ? ui.selectedBg : ui.panelSolid,
                       opacity: isDeleting ? 0.6 : 1,
                       transition: 'opacity 0.15s',
                     }}
@@ -362,6 +389,7 @@ export default function SocketsTab({
 
                 {visibleSockets.map((socket) => {
                   const isDeleting = Number(deletingSocketId || 0) === Number(socket.id);
+                  const isSelected = Number(selectedSocketObjectId || 0) === Number(socket.id);
                   const ips = splitBySpace(socket.endpoint_ip_raw);
                   const macs = splitBySpace(socket.mac_address || socket.endpoint_mac_raw);
                   const names = splitBySpace(socket.endpoint_name_raw);
@@ -371,10 +399,11 @@ export default function SocketsTab({
                     <TableRow
                       key={socket.id}
                       hover
+                      selected={isSelected}
                       onClick={(event) => handleSocketRowClick(socket, event)}
                       sx={{
                         cursor: 'pointer',
-                        ...getOfficeListRowSx(ui, theme),
+                        ...getOfficeListRowSx(ui, theme, { selected: isSelected }),
                       }}
                     >
                       <TableCell sx={baseBodyCellSx}><TextLine bold color="primary.main" value={socket.socket_code || '-'} /></TableCell>
