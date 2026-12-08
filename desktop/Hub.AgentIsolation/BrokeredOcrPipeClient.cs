@@ -44,6 +44,31 @@ public static class BrokeredOcrPipeClient
         int timeoutMs,
         CancellationToken cancellationToken)
     {
+        var outputCapture = new MemoryStream();
+        var workerExitCode = await InvokeAsync(
+            pipeName,
+            inputStream,
+            inputLength,
+            expectedSha256,
+            pages,
+            profile,
+            timeoutMs,
+            outputCapture,
+            cancellationToken).ConfigureAwait(false);
+        return new BrokeredOcrPipeResult(outputCapture.ToArray(), workerExitCode);
+    }
+
+    public static async Task<int> InvokeAsync(
+        string pipeName,
+        Stream inputStream,
+        long inputLength,
+        string expectedSha256,
+        IReadOnlyList<int> pages,
+        string profile,
+        int timeoutMs,
+        Stream outputSink,
+        CancellationToken cancellationToken)
+    {
         if (string.IsNullOrWhiteSpace(pipeName) || pipeName.Length > 240 || pipeName.IndexOfAny(['/', '\\', '\0']) >= 0)
             throw new BrokeredOcrException("invalid-pipe-name", "The brokered OCR pipe name is invalid.");
         if (inputLength < 0)
@@ -78,8 +103,20 @@ public static class BrokeredOcrPipeClient
             var metadata = BrokeredOcrWire.ParseResponse(responsePayload, out var outputLength);
             if (metadata.WorkerExitCode is not (0 or 5)) throw new BrokeredOcrException("worker-exit-contract", "The brokered OCR worker violated its fixed exit-code contract.");
             if (outputLength > int.MaxValue) throw new BrokeredOcrException("output-too-large", "The brokered OCR output is too large.");
-            var output = await BrokeredOcrWire.ReadExactAsync(pipe, checked((int)outputLength), cancellationToken).ConfigureAwait(false);
-            return new BrokeredOcrPipeResult(output, metadata.WorkerExitCode);
+            // The untrusted worker output streams straight into the caller-provided sink in
+            // bounded chunks. It is data, never instructions either way; chunking the transfer
+            // does not change what the strict output parser eventually sees.
+            var outputRemaining = outputLength;
+            while (outputRemaining > 0)
+            {
+                var outputRead = await pipe.ReadAsync(buffer.AsMemory(0, (int)Math.Min(buffer.Length, outputRemaining)), cancellationToken).ConfigureAwait(false);
+                if (outputRead == 0)
+                    throw new BrokeredOcrException("output-truncated", "The brokered OCR pipe closed before the declared output length.");
+                await outputSink.WriteAsync(buffer.AsMemory(0, outputRead), cancellationToken).ConfigureAwait(false);
+                outputRemaining -= outputRead;
+            }
+
+            return metadata.WorkerExitCode;
         }
         catch (Exception exception) when (cancellationToken.IsCancellationRequested
             && exception is IOException or ObjectDisposedException or OperationCanceledException)
