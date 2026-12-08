@@ -44,9 +44,9 @@ public sealed partial class DocumentToolService
             throw new DocumentToolException("maximumCells must be between 1 and 10000.");
         }
 
-        var payload = await LoadOfficeDocumentAsync(path, cancellationToken);
+        using var payload = await LoadOfficeDocumentAsync(path, cancellationToken);
         var response = await SharedOfficeAgentTools.Value.Tools.InspectDocumentContent(
-            Convert.ToBase64String(payload.Bytes),
+            Convert.ToBase64String(payload.ReadAllBytes()),
             fidelity,
             paragraphOffset: 0,
             paragraphLimit: 200,
@@ -83,14 +83,14 @@ public sealed partial class DocumentToolService
         CancellationToken cancellationToken)
     {
         ValidateOfficePlan(planJson, requiredExtension);
-        var payload = await LoadOfficeDocumentAsync(path, cancellationToken);
+        using var payload = await LoadOfficeDocumentAsync(path, cancellationToken);
         if (!payload.Extension.Equals(requiredExtension, StringComparison.OrdinalIgnoreCase))
         {
             throw new DocumentToolException($"This tool requires a {requiredExtension} input document.");
         }
 
         var response = await SharedOfficeAgentTools.Value.Tools.EditDocumentContent(
-            Convert.ToBase64String(payload.Bytes), planJson, preview, cancellationToken);
+            Convert.ToBase64String(payload.ReadAllBytes()), planJson, preview, cancellationToken);
         return await MaterializeOfficeEditAsync(response, outputPath, preview, cancellationToken);
     }
 
@@ -150,14 +150,14 @@ public sealed partial class DocumentToolService
         }
         else
         {
-            var template = await LoadOfficeDocumentAsync(templatePath, cancellationToken);
+            using var template = await LoadOfficeDocumentAsync(templatePath, cancellationToken);
             if (!template.Extension.Equals(requiredExtension, StringComparison.OrdinalIgnoreCase))
             {
                 throw new DocumentToolException("Template format must match the requested output format.");
             }
 
             response = await SharedOfficeAgentTools.Value.Tools.EditDocumentContent(
-                Convert.ToBase64String(template.Bytes), planJson, preview: false, cancellationToken);
+                Convert.ToBase64String(template.ReadAllBytes()), planJson, preview: false, cancellationToken);
         }
 
         var transformOutput = string.IsNullOrWhiteSpace(templatePath) && requiredExtension.Equals(".pptx", StringComparison.OrdinalIgnoreCase)
@@ -173,7 +173,7 @@ public sealed partial class DocumentToolService
 
     private async Task<TemplateInspectResult> InspectTemplateCoreAsync(string path, CancellationToken cancellationToken)
     {
-        var payload = await LoadOfficeDocumentAsync(path, cancellationToken);
+        using var payload = await LoadOfficeDocumentAsync(path, cancellationToken);
         if (payload.Extension.Equals(".xlsx", StringComparison.OrdinalIgnoreCase))
         {
             return await InspectXlsxTemplateCoreAsync(payload, cancellationToken);
@@ -181,7 +181,7 @@ public sealed partial class DocumentToolService
 
         var runtime = SharedOfficeAgentTools.Value;
         var inputName = "inspect-template-" + Guid.NewGuid().ToString("N") + payload.Extension;
-        var reference = runtime.Memory.Add(inputName, payload.Bytes);
+        var reference = runtime.Memory.Add(inputName, payload.ReadAllBytes());
         try
         {
             var discovery = await runtime.Client.DiscoverTemplateAsync(reference, cancellationToken);
@@ -219,7 +219,7 @@ public sealed partial class DocumentToolService
         bool rejectUnknownValues,
         CancellationToken cancellationToken)
     {
-        var payload = await LoadOfficeDocumentAsync(path, cancellationToken);
+        using var payload = await LoadOfficeDocumentAsync(path, cancellationToken);
         var outputExtension = Path.GetExtension(outputPath);
         if (!payload.Extension.Equals(outputExtension, StringComparison.OrdinalIgnoreCase))
         {
@@ -240,7 +240,7 @@ public sealed partial class DocumentToolService
 
         var runtime = SharedOfficeAgentTools.Value;
         var inputName = "fill-template-" + Guid.NewGuid().ToString("N") + payload.Extension;
-        var reference = runtime.Memory.Add(inputName, payload.Bytes);
+        var reference = runtime.Memory.Add(inputName, payload.ReadAllBytes());
         var generated = new List<DocumentReference>();
         try
         {
@@ -559,18 +559,27 @@ public sealed partial class DocumentToolService
     private async Task<LoadedDocument> LoadOfficeDocumentAsync(string path, CancellationToken cancellationToken)
     {
         var payload = await LoadDocumentAsync(path, cancellationToken);
-        if (payload.Extension is not (".docx" or ".xlsx" or ".pptx"))
+        try
         {
-            throw new DocumentToolException("Expected a DOCX, XLSX, or PPTX document.");
-        }
+            if (payload.Extension is not (".docx" or ".xlsx" or ".pptx"))
+            {
+                throw new DocumentToolException("Expected a DOCX, XLSX, or PPTX document.");
+            }
 
-        if (payload.SizeBytes > MaxExportArtifactBytes)
+            if (payload.SizeBytes > MaxExportArtifactBytes)
+            {
+                throw new DocumentToolException($"Typed Office operations are limited to {MaxExportArtifactBytes} compressed bytes, matching the bounded artifact transfer envelope.");
+            }
+
+            using var signatureStream = payload.OpenBytes();
+            ValidateSignature(signatureStream, payload.Extension);
+            return payload;
+        }
+        catch
         {
-            throw new DocumentToolException($"Typed Office operations are limited to {MaxExportArtifactBytes} compressed bytes, matching the bounded artifact transfer envelope.");
+            payload.Dispose();
+            throw;
         }
-
-        ValidateSignature(new MemoryStream(payload.Bytes, writable: false), payload.Extension);
-        return payload;
     }
 
     private static void ValidateOfficePlan(string planJson, string extension)

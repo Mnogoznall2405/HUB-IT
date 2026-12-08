@@ -3,10 +3,10 @@
   "artifactSet": "hub-opencode-gui-prototype",
   "platform": "web-static-win-x64-build",
   "opencode": {
-    "version": "2.4.3",
+    "version": "2.4.5",
     "repository": "https://github.com/anomalyco/opencode.git",
-    "tag": "v2.4.3",
-    "commit": "4e517ca4987fd57daffef1b47dd16c31c165b114",
+    "tag": "v2.4.5",
+    "commit": "891bb1ba27226896e237752663fa4d9e5067ed1d",
     "license": "MIT"
   },
   "bun": {
@@ -17,109 +17,103 @@
   },
   "patches": [
     {
-      "path": "upstream-patches/v2.4.2/0001-use-platform-storage-on-web.patch",
+      "path": "upstream-patches/v2.4.5/0001-use-platform-storage-on-web.patch",
       "appliesTo": "packages/app/src/runtime/persistence/storage.ts",
-      "sha256": "F7E9174FDA671A3E1BC55A0CD2E1E6409D0B923F8F1BA4619DDA7B307D70A2FF",
-      "sizeBytes": 737
+      "sha256": "9DA5B6AB9A45673DEB46566C073CA5CB268CDB96D57307BE16347C686FD6CC27",
+      "sizeBytes": 1102
     },
     {
-      "path": "upstream-patches/v2.4.2/0002-tolerate-opaque-origin-storage.patch",
+      "path": "upstream-patches/v2.4.5/0002-tolerate-opaque-origin-storage.patch",
       "appliesTo": "packages/app/src/runtime/i18n/language.tsx, packages/app/src/shell/notifications/coordinator.ts",
-      "sha256": "E5CFB5FFF0C429C51DF9BC303C8C832F74EDB32D0D3D5F55744CE0D45D21EB1F",
-      "sizeBytes": 2569
+      "sha256": "50D66006B2709FCA9DB42DA0D1911237C298C064F5ECDEF8FF6268EC2087554C",
+      "sizeBytes": 2990
     },
     {
-      "path": "upstream-patches/v2.4.2/0003-tolerate-opaque-origin-web-locks.patch",
+      "path": "upstream-patches/v2.4.5/0003-tolerate-opaque-origin-web-locks.patch",
       "appliesTo": "packages/app/src/shell/notifications/coordinator.ts",
-      "sha256": "10D1EC6D1C50395302E6D4CF509EC6BB7B67DCD5CF0E55938CF249A86972DD72",
-      "sizeBytes": 972
+      "sha256": "00852290FC02AA20248378B3BCC2E949F4122FB51EDED6A1BD0FB8F2C09158E9",
+      "sizeBytes": 1324
     },
     {
-      "path": "upstream-patches/v2.4.2/0005-use-single-embedded-project.patch",
+      "path": "upstream-patches/v2.4.5/0005-use-single-embedded-project.patch",
       "appliesTo": "packages/app/src/runtime/server/runtime.tsx",
-      "sha256": "D9B45332A49585C90F9C401A6CDF1981BFD098F6E1F526E4BEEB00050FC0BFE8",
-      "sizeBytes": 868
+      "sha256": "3246A9F17AC058C96363AC1179525D36D27DD99C954B572CC1B7D9C563065334",
+      "sizeBytes": 1362
     },
     {
-      "path": "upstream-patches/v2.4.2/0006-employee-lockdown-ui.patch",
+      "path": "upstream-patches/v2.4.5/0006-employee-lockdown-ui.patch",
       "appliesTo": "packages/app/src/composer/commands.tsx, packages/app/src/composer/editor/editor.tsx, packages/app/src/composer/model.ts, packages/app/src/composer/suggestions/machine.ts, packages/app/src/providers/connect/dialog.tsx, packages/app/src/providers/connect/tip.tsx, packages/app/src/providers/models/select-dialog.tsx, packages/app/src/runtime/employee-lockdown.ts, packages/app/src/servers/connect/dialog.tsx, packages/app/src/servers/connect/screen.tsx, packages/app/src/settings/route.ts, packages/app/src/settings/search-index.ts, packages/app/src/settings/shell.tsx, packages/gui-plugins/src/renderer.ts",
-      "sha256": "3222606FF47D71E01F81F1F774519FC89A1219FB38F1C90E172CED838FB2B49E",
-      "sizeBytes": 27171
+      "sha256": "97908FB9AEDD3686219857964459813C2B74D76CAE93B382861D47B348099EFE",
+      "sizeBytes": 28590
     },
     {
-      "path": "upstream-patches/v2.4.2/0007-brand-new-session.patch",
+      "path": "upstream-patches/v2.4.5/0007-brand-new-session.patch",
       "appliesTo": "packages/app/src/new-session/view.tsx",
-      "sha256": "E4E4775051EA28B1B30D93796182B92B9F7FB3B6DBAFF734CDB30CD412DC4455",
-      "sizeBytes": 1812
+      "sha256": "AC6122F24185611D3F281AE3AB5910AAA4A3D224A015181C5318D61AE78EB98B",
+      "sizeBytes": 2493
     },
     {
-      "path": "upstream-patches/v2.4.2/0008-broker-document-uploads.patch",
+      "path": "upstream-patches/v2.4.5/0008-broker-document-uploads.patch",
       "appliesTo": "packages/app/src/composer/attachments/destination.ts",
-      "sha256": "4056976C2CF3F079F7A811352044B2EE26644E2D3C03B18028DFE91A189B605B",
-      "sizeBytes": 3366
+      "sha256": "5C327204E3622EDC2A804061CD7B0E37F2DFD875CB98844245C289F338A87C34",
+      "sizeBytes": 3704
     },
     {
-      "path": "upstream-patches/v2.4.2/0009-chat-first-experience.patch",
+      "path": "upstream-patches/v2.4.5/0009-chat-first-experience.patch",
       "appliesTo": "packages/app/src/home/route.tsx, packages/app/src/shell/routes/routes.tsx, packages/app/src/settings/command.tsx, packages/app/src/shell/titlebar/titlebar.tsx",
-      "sha256": "32B5B49180715D5250A382D25FA0BA17D6F1055A30687C57E77692BA9DD9346B",
-      "sizeBytes": 16078
+      "sha256": "917F92F45FCB6E24BA3DF3BA2CB7A0E5600F386A5CD98ECD3D57807152ABCF04",
+      "sizeBytes": 16709
     },
     {
-      "path": "upstream-patches/v2.4.2/0010-opaque-origin-markdown-worker.patch",
+      "path": "upstream-patches/v2.4.5/0010-opaque-origin-markdown-worker.patch",
       "appliesTo": "packages/session-ui/src/components/markdown-worker.ts",
-      "sha256": "4CC428DB1280D131C5FCE3346B67BF1D3B57D867A25A80526498CDF308A3504C",
-      "sizeBytes": 1155
+      "sha256": "64567C61CFB116B99787F0F57CBEC5CF078EEC1DD35F6B6F1571B7492457AA29",
+      "sizeBytes": 1534
     },
     {
-      "path": "upstream-patches/v2.4.2/0011-user-scoped-client-persistence.patch",
+      "path": "upstream-patches/v2.4.5/0011-user-scoped-client-persistence.patch",
       "appliesTo": "packages/app/src/runtime/persistence/drafts.ts, packages/app/src/runtime/persistence/storage.ts",
-      "sha256": "0BDB990A2899FF87E2BA2E47A64CAF513B028D2617254865038AD47E281DFCC5",
-      "sizeBytes": 1352
+      "sha256": "C5B395DB1AFE9F49F46CB1F85730802F3CEBB70EC7340136865CEC092FA6F69D",
+      "sizeBytes": 1873
     },
     {
-      "path": "upstream-patches/v2.4.2/0012-hub-document-download-cards.patch",
+      "path": "upstream-patches/v2.4.5/0012-hub-document-download-cards.patch",
       "appliesTo": "packages/session-ui/src/tools/tool-renderer.tsx, packages/session-ui/src/tools/tool-result-files.tsx, packages/session-ui/src/tools/tool-result-files.css",
-      "sha256": "13EA6DC8C05DFDBE9D7BC78AFDF13D4BC9B97E4AA46D1B2154229A43DFBB5B6E",
-      "sizeBytes": 6753
+      "sha256": "BF2A95C3D685A1A4BC98548D516BC2E7A4CC67B9D61AFF1F58CB2873BB8D0F0F",
+      "sizeBytes": 7237
     },
     {
-      "path": "upstream-patches/v2.4.2/0013-hub-saved-document-actions.patch",
+      "path": "upstream-patches/v2.4.5/0013-hub-saved-document-actions.patch",
       "appliesTo": "packages/session-ui/src/message/current-message.tsx, packages/session-ui/src/timeline/session-timeline-row.tsx, packages/session-ui/src/tools/tool-renderer.tsx, packages/session-ui/src/tools/tool-result-files.tsx, packages/session-ui/src/tools/tool-result-files.css, packages/app/src/runtime/i18n/en.ts",
-      "sha256": "4150307A699AD123A6849766878BF2BEC74DAB337D6D9C2BDB0C7435F8201BFE",
-      "sizeBytes": 15222
+      "sha256": "111664A979A375F72ADFB4E9972C857765E8A74063C54C6AE34A3D59A3905AB1",
+      "sizeBytes": 16166
     },
     {
-      "path": "upstream-patches/v2.4.2/0014-host-web-permission-actions.patch",
+      "path": "upstream-patches/v2.4.5/0014-host-web-permission-actions.patch",
       "appliesTo": "packages/app/src/session/requests/session-permission-dock.tsx, packages/app/src/session/requests/auto-approve.ts",
-      "sha256": "90AD53AB8D3D5EE290CCD8BB4067D6F8E83C96BD7B3371B5BB6A075F02732E89",
-      "sizeBytes": 2604
+      "sha256": "E5A494819A9E2332976980FA451DCB9B2C408A4DEB9EE9F6E2AECA5502D1A662",
+      "sizeBytes": 3350
     },
     {
-      "path": "upstream-patches/v2.4.2/0014-hub-image-prompt-files.patch",
+      "path": "upstream-patches/v2.4.5/0014-hub-image-prompt-files.patch",
       "appliesTo": "packages/app/src/composer/request.ts",
-      "sha256": "95B449632A3ABAFA4A3BB2757B9CCB98B954ECD1207FDECF0416E056940F6A8D",
-      "sizeBytes": 1878
+      "sha256": "4FC935D59DF95556786038E5A4E8389102E533DE27BA584846C7DD4265A06280",
+      "sizeBytes": 2401
     },
     {
-      "path": "upstream-patches/v2.4.2/0015-hub-composer-readiness.patch",
+      "path": "upstream-patches/v2.4.5/0015-hub-composer-readiness.patch",
       "appliesTo": "packages/app/src/composer/editor/editor.tsx, packages/app/src/composer/editor/interaction.ts, packages/app/src/composer/model.ts, packages/client/src/solid/data.ts, packages/ui/src/i18n/en.ts, packages/ui/src/i18n/ru.ts",
-      "sha256": "5F9C1FC2AE211205687C21DB4B30311B2EB9C225C7C37E84F55BE969AE2ABA9D",
-      "sizeBytes": 14984
+      "sha256": "FE314AA3A5BE7CBB15FB831C76D7444419C49A1D1AE0B802D7F96B7F548CA8D4",
+      "sizeBytes": 15669
     },
     {
-      "path": "upstream-patches/v2.4.2/0016-hub-tab-persistence-flush.patch",
+      "path": "upstream-patches/v2.4.5/0016-hub-tab-persistence-flush.patch",
       "appliesTo": "packages/app/src/shell/tabs/tabs.tsx",
-      "sha256": "64043A923FA4E7A624BE704F4213DED447E63BFEBACD29C4D9BF088E2908E133",
-      "sizeBytes": 2683
-    },
-    {
-      "path": "upstream-patches/v2.4.2/0017-hub-startup-handoff.patch",
-      "appliesTo": "packages/app/src/composer/model.ts",
-      "sha256": "BC8F5EF322B73C12574EEF66E1E007388ADE5B89A3E8160BF4461B79848882AA",
-      "sizeBytes": 2243
+      "sha256": "8B20812E34CE13297C576BF6B946723D4A4702C04BCFA563A4395B49BF1DFFBF",
+      "sizeBytes": 3032
     }
   ],
-  "packageOverlay": "upstream-package/v2.4.2",
+  "packageOverlay": "upstream-package/v2.4.5",
   "build": {
     "htmlEntry": "packages/app/hub.html",
     "appEntry": "packages/app/src/hub-entry.tsx",

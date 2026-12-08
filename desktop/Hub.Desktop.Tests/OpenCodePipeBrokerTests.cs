@@ -1,4 +1,4 @@
-using System.Buffers.Binary;
+﻿using System.Buffers.Binary;
 using System.Net;
 using System.Text;
 using System.Text.Json;
@@ -1353,6 +1353,178 @@ public sealed class OpenCodePipeBrokerTests
         await peer.WriteFrameAsync(PipeFrameType.Ready, 0, ReadyPayload());
         await startTask.WaitAsync(TestTimeout);
         return broker;
+    }
+
+    [Fact]
+    public async Task EgressEmptyAndSmallFragmentsReassembleByteExact()
+    {
+        using var duplex = new TestDuplex();
+        var peer = new FakeShimPeer(duplex);
+        var policy = new StaticEgressPolicy(OpenCodeEgressDecision.Allow(Permit()));
+        var handler = new ControlledHttpMessageHandler(_ => new HttpResponseMessage(HttpStatusCode.NoContent));
+        await using var broker = await StartBrokerAsync(duplex, peer, policy, handler);
+
+        await peer.WriteFrameAsync(PipeFrameType.EgressRequestStart, 45, EgressStartPayload(bodyMode: "buffered"));
+        var chunks = new[] { "alpha-", "", "beta-", "", "", "gamma" };
+        foreach (var chunk in chunks)
+        {
+            await peer.WriteFrameAsync(PipeFrameType.EgressRequestData, 45, Encoding.UTF8.GetBytes(chunk));
+        }
+
+        await peer.WriteFrameAsync(PipeFrameType.EgressRequestEnd, 45, ReadOnlyMemory<byte>.Empty);
+        var responseStart = await peer.ReadFrameAsync();
+        Assert.Equal(PipeFrameType.EgressResponseStart, responseStart.Type);
+        var responseEnd = await peer.ReadFrameAsync();
+        Assert.Equal(PipeFrameType.EgressResponseEnd, responseEnd.Type);
+        Assert.Equal("alpha-beta-gamma", handler.RequestBody);
+        Assert.Equal(16, handler.RequestBodyLength);
+    }
+
+    [Fact]
+    public async Task EgressLargeFragmentReassemblesToExactLength()
+    {
+        using var duplex = new TestDuplex();
+        var peer = new FakeShimPeer(duplex);
+        var policy = new StaticEgressPolicy(OpenCodeEgressDecision.Allow(Permit()));
+        var handler = new ControlledHttpMessageHandler(_ => new HttpResponseMessage(HttpStatusCode.NoContent));
+        await using var broker = await StartBrokerAsync(duplex, peer, policy, handler);
+
+        var large = new byte[48 * 1024];
+        for (var index = 0; index < large.Length; index++)
+        {
+            large[index] = (byte)(index % 251);
+        }
+
+        await peer.WriteFrameAsync(PipeFrameType.EgressRequestStart, 45, EgressStartPayload(bodyMode: "buffered"));
+        await peer.WriteFrameAsync(PipeFrameType.EgressRequestData, 45, large);
+        await peer.WriteFrameAsync(PipeFrameType.EgressRequestEnd, 45, ReadOnlyMemory<byte>.Empty);
+        var responseStart = await peer.ReadFrameAsync();
+        Assert.Equal(PipeFrameType.EgressResponseStart, responseStart.Type);
+        var responseEnd = await peer.ReadFrameAsync();
+        Assert.Equal(PipeFrameType.EgressResponseEnd, responseEnd.Type);
+        Assert.Equal(48 * 1024, handler.RequestBodyLength);
+    }
+
+    [Fact]
+    public async Task EgressParallelStreamsReassembleIndependentBodies()
+    {
+        using var duplex = new TestDuplex();
+        var peer = new FakeShimPeer(duplex);
+        var policy = new StaticEgressPolicy(OpenCodeEgressDecision.Allow(Permit()));
+        var bodies = new List<string?>();
+        var handler = new ControlledHttpMessageHandler(request =>
+        {
+            lock (bodies)
+            {
+                bodies.Add(request.Content?.ReadAsStringAsync().GetAwaiter().GetResult());
+            }
+
+            return new HttpResponseMessage(HttpStatusCode.NoContent);
+        });
+        await using var broker = await StartBrokerAsync(duplex, peer, policy, handler);
+
+        await peer.WriteFrameAsync(PipeFrameType.EgressRequestStart, 45, EgressStartPayload(bodyMode: "buffered"));
+        await peer.WriteFrameAsync(PipeFrameType.EgressRequestStart, 46, EgressStartPayload(bodyMode: "buffered"));
+        await peer.WriteFrameAsync(PipeFrameType.EgressRequestData, 45, "first-1-"u8.ToArray());
+        await peer.WriteFrameAsync(PipeFrameType.EgressRequestData, 46, "second-1-"u8.ToArray());
+        await peer.WriteFrameAsync(PipeFrameType.EgressRequestData, 45, "first-2"u8.ToArray());
+        await peer.WriteFrameAsync(PipeFrameType.EgressRequestData, 46, "second-2"u8.ToArray());
+        await peer.WriteFrameAsync(PipeFrameType.EgressRequestEnd, 45, ReadOnlyMemory<byte>.Empty);
+        await peer.WriteFrameAsync(PipeFrameType.EgressRequestEnd, 46, ReadOnlyMemory<byte>.Empty);
+
+        var started = new HashSet<uint>();
+        var ended = new HashSet<uint>();
+        while (ended.Count < 2)
+        {
+            var frame = await peer.ReadFrameAsync();
+            if (frame.Type == PipeFrameType.EgressResponseStart)
+            {
+                started.Add(frame.StreamId);
+            }
+            else if (frame.Type == PipeFrameType.EgressResponseEnd)
+            {
+                ended.Add(frame.StreamId);
+            }
+            else
+            {
+                Assert.Fail($"Unexpected frame type {frame.Type} on stream {frame.StreamId}.");
+            }
+        }
+
+        Assert.Equal([45u, 46u], started.OrderBy(id => id).ToArray());
+        Assert.Equal([45u, 46u], ended.OrderBy(id => id).ToArray());
+        Assert.Equal(2, handler.Calls);
+        lock (bodies)
+        {
+            Assert.Contains("first-1-first-2", bodies);
+            Assert.Contains("second-1-second-2", bodies);
+        }
+    }
+
+    [Fact]
+    public async Task EgressAggregateLimitAccountsAssemblyReservationAcrossParallelStreams()
+    {
+        using var duplex = new TestDuplex();
+        var peer = new FakeShimPeer(duplex);
+        var policy = new StaticEgressPolicy(OpenCodeEgressDecision.Allow(Permit()));
+        var handler = new ControlledHttpMessageHandler(_ => new HttpResponseMessage(HttpStatusCode.NoContent));
+        var options = new OpenCodePipeBrokerOptions { MaxTotalEgressBufferedBodyBytes = 8192 };
+        await using var broker = await StartBrokerAsync(duplex, peer, policy, handler, options: options);
+
+        var chunk = new byte[2000];
+        await peer.WriteFrameAsync(PipeFrameType.EgressRequestStart, 45, EgressStartPayload(bodyMode: "buffered"));
+        await peer.WriteFrameAsync(PipeFrameType.EgressRequestData, 45, chunk);
+        await peer.WriteFrameAsync(PipeFrameType.EgressRequestStart, 46, EgressStartPayload(bodyMode: "buffered"));
+        await peer.WriteFrameAsync(PipeFrameType.EgressRequestData, 46, chunk);
+
+        // Each 2000-byte segment reserves 2 * 2000 + 128 = 4128 bytes; two open streams would
+        // reach 8256 against the 8192 aggregate cap, so the second stream must be rejected while
+        // the first one still completes.
+        var error = await peer.ReadFrameAsync();
+        Assert.Equal(PipeFrameType.EgressError, error.Type);
+        Assert.Equal(46u, error.StreamId);
+        Assert.Contains("aggregate-body-limit", Encoding.UTF8.GetString(error.Payload.Span));
+
+        await peer.WriteFrameAsync(PipeFrameType.EgressRequestEnd, 45, ReadOnlyMemory<byte>.Empty);
+        var responseStart = await peer.ReadFrameAsync();
+        Assert.Equal(PipeFrameType.EgressResponseStart, responseStart.Type);
+        Assert.Equal(45u, responseStart.StreamId);
+        var responseEnd = await peer.ReadFrameAsync();
+        Assert.Equal(PipeFrameType.EgressResponseEnd, responseEnd.Type);
+        Assert.Equal(1, handler.Calls);
+        Assert.Equal(OpenCodePipeBrokerState.Running, broker.State);
+    }
+
+    [Fact]
+    public async Task EgressQuotaIsReleasedAfterCompletionAndReadmitsSameSizeStream()
+    {
+        using var duplex = new TestDuplex();
+        var peer = new FakeShimPeer(duplex);
+        var policy = new StaticEgressPolicy(OpenCodeEgressDecision.Allow(Permit()));
+        var handler = new ControlledHttpMessageHandler(_ => new HttpResponseMessage(HttpStatusCode.NoContent));
+        var options = new OpenCodePipeBrokerOptions { MaxTotalEgressBufferedBodyBytes = 8192 };
+        await using var broker = await StartBrokerAsync(duplex, peer, policy, handler);
+
+        var chunk = new byte[2000];
+        for (uint streamId = 45; streamId <= 46; streamId++)
+        {
+            await peer.WriteFrameAsync(PipeFrameType.EgressRequestStart, streamId, EgressStartPayload(bodyMode: "buffered"));
+            await peer.WriteFrameAsync(PipeFrameType.EgressRequestData, streamId, chunk);
+            await peer.WriteFrameAsync(PipeFrameType.EgressRequestEnd, streamId, ReadOnlyMemory<byte>.Empty);
+            var responseStart = await peer.ReadFrameAsync();
+            Assert.Equal(PipeFrameType.EgressResponseStart, responseStart.Type);
+            Assert.Equal(streamId, responseStart.StreamId);
+            var responseEnd = await peer.ReadFrameAsync();
+            Assert.Equal(PipeFrameType.EgressResponseEnd, responseEnd.Type);
+            // The aggregate quota is released in the execution task finally block, which races
+            // the response frame flush; give it a bounded moment before re-admission.
+            await Task.Delay(250);
+        }
+
+        // Under the 8192 aggregate cap a second concurrent stream would have been rejected, so two
+        // sequential admissions of the same 4128-byte reservation prove the quota was fully released.
+        Assert.Equal(2, handler.Calls);
+        Assert.Equal(OpenCodePipeBrokerState.Running, broker.State);
     }
 
     private static byte[] ReadyPayload()

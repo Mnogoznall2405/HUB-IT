@@ -1,0 +1,45 @@
+From 2ab35a074ae22a9861c3319a5cd35d7d7bfdb3a7 Mon Sep 17 00:00:00 2001
+From: devin <devin@local>
+Date: Mon, 7 Dec 2026 23:10:16 +0500
+Subject: [PATCH 10/16] 0011-user-scoped-client-persistence.patch
+
+---
+ packages/app/src/runtime/persistence/drafts.ts  | 4 ++--
+ packages/app/src/runtime/persistence/storage.ts | 4 ++--
+ 2 files changed, 4 insertions(+), 4 deletions(-)
+
+diff --git a/packages/app/src/runtime/persistence/drafts.ts b/packages/app/src/runtime/persistence/drafts.ts
+index b98acd5f..711a263c 100644
+--- a/packages/app/src/runtime/persistence/drafts.ts
++++ b/packages/app/src/runtime/persistence/drafts.ts
+@@ -531,8 +531,8 @@ function split(text: string) {
+   return pieces
+ }
+ 
+-export function createBrowserDraftStore(): DraftStore {
+-  const request = indexedDB.open("opencode-drafts", 1)
++export function createBrowserDraftStore(databaseName = "opencode-drafts"): DraftStore {
++  const request = indexedDB.open(databaseName, 1)
+   request.addEventListener("upgradeneeded", () => {
+     request.result.createObjectStore("documents")
+     request.result.createObjectStore("blobs")
+diff --git a/packages/app/src/runtime/persistence/storage.ts b/packages/app/src/runtime/persistence/storage.ts
+index 6dd2359c..cd496f63 100644
+--- a/packages/app/src/runtime/persistence/storage.ts
++++ b/packages/app/src/runtime/persistence/storage.ts
+@@ -510,10 +510,10 @@ export function removePersisted(
+     void platform.draftStore.removeItem(`${target.storage ?? "default"}:${target.key}`)
+   }
+ 
+-  const desktop = platform?.platform === "desktop" ? platform.storage : undefined
++  const platformStorage = platform?.storage
+ 
+   const open = (name: string | undefined): SyncStorage | AsyncStorage | undefined => {
+-    if (desktop) return desktop(name)
++    if (platformStorage) return platformStorage(name)
+ 
+     return localStorageView(name)
+   }
+-- 
+2.56.0.windows.4
+

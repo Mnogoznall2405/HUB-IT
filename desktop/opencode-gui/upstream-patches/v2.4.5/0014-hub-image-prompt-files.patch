@@ -1,0 +1,52 @@
+From 4a6b77b40bea557003751fc71e3fc9938a833ade Mon Sep 17 00:00:00 2001
+From: devin <devin@local>
+Date: Mon, 7 Dec 2026 23:10:19 +0500
+Subject: [PATCH 14/16] 0014-hub-image-prompt-files.patch
+
+---
+ packages/app/src/composer/request.ts | 14 ++++++++++++--
+ 1 file changed, 12 insertions(+), 2 deletions(-)
+
+diff --git a/packages/app/src/composer/request.ts b/packages/app/src/composer/request.ts
+index a4ec4761..e81e1d49 100644
+--- a/packages/app/src/composer/request.ts
++++ b/packages/app/src/composer/request.ts
+@@ -1,4 +1,5 @@
+ import { encodeFilePath, getFilename } from "@opencode/util/path"
++import { employeeLockdown } from "@/runtime/employee-lockdown"
+ import { parseSessionMention } from "@opencode/util/session-mention"
+ import { serializePrompt } from "./prompt-parts"
+ import type { FileSelection } from "@/workspaces/files/model"
+@@ -212,10 +213,19 @@ export function buildPromptRequest(input: BuildPromptRequestInput): PromptReques
+     name: attachment.sourcePath ?? attachment.filename,
+   }))
+ 
+-  // Like comments, path references reach the model as text and the message UI through metadata.
++  // Like comments, most path references reach the model as text and the message UI through metadata.
++  // In the HUB employee embedding broker-uploaded images are different: they were already admitted
++  // into the isolated workspace by the shim and must become native image input for the selected model.
+   const attachments = input.prompt
+     .filter(isPathAttachment)
+     .map((part) => ({ name: part.filename, mime: part.mime, path: part.path }))
++  const brokerImages = employeeLockdown()
++    ? input.prompt.filter(isPathAttachment).flatMap((part) => {
++        if (!["image/png", "image/jpeg", "image/webp", "image/gif"].includes(part.mime)) return []
++        const path = absolute(input.sessionDirectory, part.path)
++        return [{ uri: `file://${encodeFilePath(path)}`, mime: part.mime, name: part.filename }]
++      })
++    : []
+ 
+   return {
+     // Quotes lead, like an email reply, and the rest follows the user's own text.
+@@ -236,7 +246,7 @@ export function buildPromptRequest(input: BuildPromptRequestInput): PromptReques
+       .filter(Boolean)
+       .join("\n\n"),
+     displayText: text,
+-    files: [...files, ...context, ...inline],
++    files: [...files, ...context, ...inline, ...brokerImages],
+     agents,
+     skills,
+     comments,
+-- 
+2.56.0.windows.4
+

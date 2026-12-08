@@ -1,0 +1,37 @@
+From 9eed3ea1b409d432a884708f208ad949fb50179d Mon Sep 17 00:00:00 2001
+From: devin <devin@local>
+Date: Mon, 7 Dec 2026 23:03:30 +0500
+Subject: [PATCH 03/16] 0003-tolerate-opaque-origin-web-locks.patch
+
+---
+ packages/app/src/shell/notifications/coordinator.ts | 13 ++++++++++++-
+ 1 file changed, 12 insertions(+), 1 deletion(-)
+
+diff --git a/packages/app/src/shell/notifications/coordinator.ts b/packages/app/src/shell/notifications/coordinator.ts
+index 899774aa..6c176d1c 100644
+--- a/packages/app/src/shell/notifications/coordinator.ts
++++ b/packages/app/src/shell/notifications/coordinator.ts
+@@ -8,8 +8,19 @@ const DELIVERY_LOCK = "opencode:notification-delivery"
+ 
+ const MAX_CLAIMED = 500
+ 
++function webLocks() {
++  try {
++    // Web Locks exist but deny every request in an opaque-origin sandbox. Such frames keep
++    // their URL in `location.origin`, while cookie access is one of the APIs that still throws.
++    if (typeof document !== "undefined") void document.cookie
++    return typeof navigator === "undefined" ? undefined : navigator.locks
++  } catch {
++    return undefined
++  }
++}
++
+ export function createNotificationCoordinator() {
+-  const locks = typeof navigator === "undefined" ? undefined : navigator.locks
++  const locks = webLocks()
+ 
+   const claimed = new Set<string>()
+ 
+-- 
+2.56.0.windows.4
+

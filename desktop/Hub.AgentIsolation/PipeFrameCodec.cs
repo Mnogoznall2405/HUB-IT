@@ -73,16 +73,27 @@ internal static class PipeFrameCodec
             throw new InvalidDataException($"Invalid pipe frame length {frameBytes}.");
         }
 
-        var body = new byte[frameBytes];
-        await ReadExactlyAsync(stream, body, cancellationToken).ConfigureAwait(false);
-        var typeValue = body[0];
+        var headerBytes = new byte[HeaderBytes];
+        await ReadExactlyAsync(stream, headerBytes, cancellationToken).ConfigureAwait(false);
+        var typeValue = headerBytes[0];
         if (!Enum.IsDefined((PipeFrameType)typeValue))
         {
             throw new InvalidDataException($"Unknown pipe frame type {typeValue}.");
         }
 
-        var streamId = BinaryPrimitives.ReadUInt32LittleEndian(body.AsSpan(1, 4));
-        return new PipeFrame((PipeFrameType)typeValue, streamId, body.AsMemory(HeaderBytes));
+        var streamId = BinaryPrimitives.ReadUInt32LittleEndian(headerBytes.AsSpan(1, 4));
+        // The payload is allocated exact-size and read on its own rather than sliced out of a
+        // whole-frame buffer: frame payloads are never pooled or reused, so a consumer may take
+        // ownership of this array without copying (see PipeFramePayload.Materialize) — with a
+        // header-prefixed backing array that extraction was impossible and every consumer paid
+        // a full copy per chunk.
+        var payload = new byte[(int)frameBytes - HeaderBytes];
+        if (payload.Length > 0)
+        {
+            await ReadExactlyAsync(stream, payload, cancellationToken).ConfigureAwait(false);
+        }
+
+        return new PipeFrame((PipeFrameType)typeValue, streamId, payload);
     }
 
     private static async ValueTask<bool> TryReadExactlyAsync(Stream stream, Memory<byte> buffer, CancellationToken cancellationToken)
