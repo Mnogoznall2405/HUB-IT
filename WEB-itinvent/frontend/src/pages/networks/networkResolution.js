@@ -50,6 +50,56 @@ export const findEditingPort = (displayedPorts, editingPortId) => (
   (displayedPorts || []).find((item) => Number(item.id) === Number(editingPortId)) || null
 );
 
+const portTableCollator = new Intl.Collator('ru', { numeric: true, sensitivity: 'base' });
+
+const firstToken = (value) => String(value || '').trim().split(/\s+/)[0] || '';
+
+export const isPortOccupied = (port) => {
+  if (port?.is_occupied !== undefined && port?.is_occupied !== null) {
+    return Boolean(port.is_occupied);
+  }
+  return Boolean(
+    String(port?.endpoint_name_raw || '').trim()
+    || String(port?.endpoint_ip_raw || '').trim()
+    || String(port?.endpoint_mac_raw || '').trim()
+  );
+};
+
+export const filterPortsByOccupancy = (portList, occupancyFilter = 'all') => {
+  if (occupancyFilter === 'occupied') return (portList || []).filter(isPortOccupied);
+  if (occupancyFilter === 'free') return (portList || []).filter((port) => !isPortOccupied(port));
+  return portList || [];
+};
+
+const PORT_SORT_VALUES = {
+  asw: (port) => port?.device_code,
+  port: (port) => port?.port_name,
+  pp: (port) => port?.patch_panel_port,
+  location: (port) => port?.location_code,
+  vlan: (port) => port?.vlan_raw,
+  name: (port) => firstToken(port?.endpoint_name_raw),
+  ip: (port) => firstToken(port?.endpoint_ip_raw),
+  mac: (port) => firstToken(port?.endpoint_mac_raw),
+  fio: (port) => firstToken(port?.fio),
+};
+
+export const sortPortsByColumn = (portList, sortKey = null, direction = 'asc') => {
+  if (!sortKey || !PORT_SORT_VALUES[sortKey]) return [...(portList || [])];
+  const getValue = PORT_SORT_VALUES[sortKey];
+  const multiplier = direction === 'desc' ? -1 : 1;
+  return [...(portList || [])].sort((a, b) => {
+    const valueA = String(getValue(a) || '');
+    const valueB = String(getValue(b) || '');
+    if (!valueA && valueB) return 1;
+    if (valueA && !valueB) return -1;
+    const compared = portTableCollator.compare(valueA, valueB);
+    if (compared !== 0) return compared * multiplier;
+    const portCompared = portTableCollator.compare(String(a?.port_name || ''), String(b?.port_name || ''));
+    if (portCompared !== 0) return portCompared;
+    return Number(a?.id || 0) - Number(b?.id || 0);
+  });
+};
+
 export const collectMatchedDeviceIds = (displayedPorts, branchWideSearch) => {
   const ids = new Set();
   if (!branchWideSearch) return ids;

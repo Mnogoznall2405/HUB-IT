@@ -172,7 +172,7 @@ function Networks() {
   const [socketDeleteTarget, setSocketDeleteTarget] = useState(null);
 
   const [tab, setTab] = useState(isMobile ? 'maps' : 'equipment');
-  const [mobileMapEditMode, setMobileMapEditMode] = useState(false);
+  const [mapEditMode, setMapEditMode] = useState(false);
   const [mobileHeaderCollapsed, setMobileHeaderCollapsed] = useState(true);
   const [branchSearch, setBranchSearch] = useState('');
   const [portSearch, setPortSearch] = useState('');
@@ -323,6 +323,29 @@ function Networks() {
     setPendingManualOpen(false);
   }, []);
 
+  useEffect(() => {
+    setPortSearch('');
+    setBranchPortResults([]);
+    setBranchPortLoading(false);
+    setSocketSearch('');
+    setMapPointSearch('');
+    setSelectedPointId(null);
+    setEditingPortId(null);
+    setPortDraft(null);
+    setSelectedSocketId(null);
+    setPointDetailsOpen(false);
+    setPointEditMode(false);
+    pointEditSnapshotRef.current = null;
+    setFocusMapPointId(null);
+    setCreatePointHint(null);
+    setPlacingMarker(false);
+    setAddPointPanelOpen(false);
+    setMobileMapPanelOpen(false);
+    setMapEditMode(false);
+    setSelectedPointSocketInput('');
+    clearPendingPointDraft();
+  }, [branchIdNum, clearPendingPointDraft]);
+
   const addPointDisabledReason = useMemo(() => {
     if (!canEdit) return 'Нет прав на редактирование сети.';
     if (!selectedMapId) return 'Выберите карту для размещения точки.';
@@ -340,7 +363,10 @@ function Networks() {
     }
     clearPendingPointDraft();
     setPlacingMarker(true);
-  }, [addPointDisabledReason, clearPendingPointDraft, placingMarker]);
+    if (isMobile) {
+      setMobileMapPanelOpen(false);
+    }
+  }, [addPointDisabledReason, clearPendingPointDraft, isMobile, placingMarker]);
 
   useEffect(() => {
     if (isMobile || !(addPointPanelOpen || placingMarker)) return undefined;
@@ -494,6 +520,7 @@ function Networks() {
   const pointEditSnapshotRef = useRef(null);
   const startPointEdit = useCallback(() => {
     pointEditSnapshotRef.current = selectedPoint ? { ...selectedPoint } : null;
+    setSelectedPointSocketInput(String(selectedPoint?.patch_panel_port || ''));
     setPointEditMode(true);
   }, [selectedPoint]);
   const cancelPointEdit = useCallback(() => {
@@ -502,7 +529,33 @@ function Networks() {
       setMapPoints((prev) => prev.map((p) => (p.id === snapshot.id ? { ...p, ...snapshot } : p)));
       pointEditSnapshotRef.current = null;
     }
+    setSelectedPointSocketInput(String(snapshot?.patch_panel_port || ''));
     setPointEditMode(false);
+  }, []);
+
+  const selectPoint = useCallback((point) => {
+    cancelPointEdit();
+    setSelectedPointId(point?.id || null);
+    setCreatePointHint(null);
+    if (point?.device_id) {
+      setSelectedDeviceId(point.device_id);
+    }
+  }, [cancelPointEdit]);
+
+  const closePointDetails = useCallback(() => {
+    setPointDetailsOpen(false);
+    cancelPointEdit();
+  }, [cancelPointEdit]);
+
+  const focusMapPointNonceRef = useRef(0);
+  const focusPointOnMap = useCallback((pointId) => {
+    const id = Number(pointId || 0);
+    if (!id) {
+      setFocusMapPointId(null);
+      return;
+    }
+    focusMapPointNonceRef.current += 1;
+    setFocusMapPointId({ id, nonce: focusMapPointNonceRef.current });
   }, []);
 
   const selectedCluster = useMemo(() => {
@@ -580,6 +633,10 @@ function Networks() {
     () => filterPointsForMap(pointsForMap, mapPointSearch),
     [mapPointSearch, pointsForMap]
   );
+  const filteredMapPointCount = filteredPointsForMap.length;
+  const singleFilteredMapPointId = filteredMapPointCount === 1
+    ? Number(filteredPointsForMap[0]?.id || 0) || null
+    : null;
 
   // All ports with patch_panel_port filled (for backward compatibility)
   const allPortsWithSocket = useMemo(
@@ -1228,24 +1285,26 @@ function Networks() {
 
   useEffect(() => {
     if (!String(mapPointSearch || '').trim()) return;
+    if (pointEditMode) return;
     if (filteredPointsForMap.length === 0) return;
-    const nextId = Number(filteredPointsForMap[0]?.id || 0) || null;
-    if (nextId && Number(selectedPointId) !== nextId) {
-      setSelectedPointId(nextId);
+    if (filteredPointsForMap.some((point) => Number(point.id) === Number(selectedPointId))) return;
+    const nextPoint = filteredPointsForMap[0] || null;
+    if (nextPoint) {
+      selectPoint(nextPoint);
     }
-  }, [filteredPointsForMap, mapPointSearch, selectedPointId]);
+  }, [filteredPointsForMap, mapPointSearch, pointEditMode, selectPoint, selectedPointId]);
 
   useEffect(() => {
     if (!mapPointSearch) {
       setFocusMapPointId(null);
       return;
     }
-    if (filteredPointsForMap.length === 1) {
-      setFocusMapPointId(filteredPointsForMap[0].id);
-    } else if (filteredPointsForMap.length > 1) {
+    if (singleFilteredMapPointId) {
+      focusPointOnMap(singleFilteredMapPointId);
+    } else {
       setFocusMapPointId(null);
     }
-  }, [filteredPointsForMap, mapPointSearch]);
+  }, [filteredMapPointCount, focusPointOnMap, mapPointSearch, singleFilteredMapPointId]);
 
   const openMapDialogCreate = () => {
     setMapEditId(null);
@@ -1352,11 +1411,14 @@ function Networks() {
 
   const onMapClickAddPoint = ({ xRatio, yRatio }) => {
     if (!placingMarker || !selectedMapId || !branchIdNum) {
-      setSelectedPointId(null);
+      selectPoint(null);
       setFocusMapPointId(null);
       return;
     }
     setPendingPoint({ xRatio, yRatio });
+    if (isMobile) {
+      setMobileMapPanelOpen(true);
+    }
     notifyInfo('Позиция на карте выбрана. Выберите розетку или PORT P/P и сохраните.');
   };
 
@@ -1395,7 +1457,7 @@ function Networks() {
     setAddPointPanelOpen(true);
     setPointDetailsOpen(false);
     if (isMobile) {
-      setMobileMapPanelOpen(true);
+      setMobileMapPanelOpen(false);
     }
   }, [canEdit, clearPendingPointDraft, isMobile]);
 
@@ -1441,38 +1503,30 @@ function Networks() {
     }
   };
 
-  const selectPoint = (point) => {
-    setSelectedPointId(point.id);
-    cancelPointEdit();
-    setCreatePointHint(null);
-    if (point.device_id) {
-      setSelectedDeviceId(point.device_id);
-    }
-  };
-
   const onMapPointSelect = (point) => {
     selectPoint(point);
     if (isMobile) {
       setMobileMapPanelOpen(false);
+      setPointDetailsOpen(true);
     }
-    setPointDetailsOpen(true);
   };
 
   const onPointRowSelect = (point) => {
     selectPoint(point);
+    focusPointOnMap(point?.id);
   };
 
   const saveSelectedPoint = async () => {
     if (!selectedPoint || pointBusy) return;
     const nextPortId = Number(selectedPoint.port_id || 0);
-    if (!nextPortId) {
-      notifyError('Для точки необходимо выбрать порт с заполненным PORT P/P.');
+    if (!nextPortId && !Number(selectedPoint.socket_id || 0)) {
+      notifyError('Для точки необходимо выбрать порт или розетку.');
       return;
     }
     setPointBusy(true);
     try {
       await networksAPI.updateMapPoint(selectedPoint.id, {
-        port_id: nextPortId,
+        port_id: nextPortId || null,
         label: selectedPoint.label || null,
         note: selectedPoint.note || null,
         color: selectedPoint.color || null,
@@ -1549,8 +1603,11 @@ function Networks() {
     setTab('maps');
     if (socketItem?.map_id) setSelectedMapId(Number(socketItem.map_id));
     if (socketItem?.device_id) setSelectedDeviceId(Number(socketItem.device_id));
-    setSelectedPointId(Number(socketItem.map_point_id));
-    setFocusMapPointId(Number(socketItem.map_point_id));
+    selectPoint(
+      mapPoints.find((point) => Number(point.id) === Number(socketItem.map_point_id))
+      || { id: socketItem.map_point_id, device_id: socketItem.device_id }
+    );
+    focusPointOnMap(socketItem.map_point_id);
     setPointDetailsOpen(false);
   };
 
@@ -2057,8 +2114,6 @@ function Networks() {
       return;
     }
     if (deviceDeleting) return;
-    const confirmed = window.confirm(`Удалить устройство "${deviceCode || deviceEditId}"? Это действие нельзя отменить.`);
-    if (!confirmed) return;
     try {
       setDeviceDeleting(true);
       await networksAPI.deleteDevice(deviceEditId);
@@ -2182,7 +2237,9 @@ function Networks() {
     if (!port?.id) return;
     if (port.device_id) setSelectedDeviceId(Number(port.device_id));
 
-    const linkedPoint = mapPoints.find((point) => Number(point.socket_id) === Number(port.socket_id))
+    const linkedPoint = (port.socket_id
+      ? mapPoints.find((point) => Number(point.socket_id) === Number(port.socket_id))
+      : null)
       || mapPoints.find((point) => Number(point.port_id) === Number(port.id));
     if (!linkedPoint) {
       startSocketPointCreation({
@@ -2197,8 +2254,8 @@ function Networks() {
     setTab('maps');
     if (linkedPoint.map_id) setSelectedMapId(Number(linkedPoint.map_id));
     if (linkedPoint.device_id) setSelectedDeviceId(Number(linkedPoint.device_id));
-    setSelectedPointId(Number(linkedPoint.id));
-    setFocusMapPointId(Number(linkedPoint.id));
+    selectPoint(linkedPoint);
+    focusPointOnMap(linkedPoint.id);
     setPointDetailsOpen(false);
   };
 
@@ -2610,7 +2667,7 @@ function Networks() {
                         label={label}
                         size="small"
                         color={isSelf ? 'primary' : 'default'}
-                        onClick={() => setSelectedPointId(Number(p.id))}
+                        onClick={() => selectPoint(p)}
                         sx={{ cursor: 'pointer', height: 24, fontSize: '0.75rem' }}
                       />
                     );
@@ -2704,12 +2761,12 @@ function Networks() {
                     <Button size="small" color="error" onClick={() => void removeSelectedPoint()} disabled={pointBusy}>Удалить</Button>
                   </Stack>
                 </>
-              ) : (
+              ) : canEdit ? (
                 <Stack direction="row" spacing={1}>
                   <Button size="small" variant="outlined" startIcon={<EditIcon />} onClick={() => startPointEdit()}>Изменить</Button>
                   <Button size="small" color="error" startIcon={<DeleteIcon />} onClick={() => void removeSelectedPoint()} disabled={pointBusy}>Удалить</Button>
                 </Stack>
-              )}
+              ) : null}
             </Stack>
           </AccordionDetails>
         </Accordion>
@@ -2742,7 +2799,7 @@ function Networks() {
                     Создать филиал
                   </Button>
                 )}
-                {branchIdNum && <Button size="small" variant="contained" onClick={openMapDialogCreate}>Добавить карту</Button>}
+                {branchIdNum && tab === 'maps' && <Button size="small" variant="contained" onClick={openMapDialogCreate}>Добавить карту</Button>}
               </>
             ) : null}
           />
@@ -2754,7 +2811,7 @@ function Networks() {
             </Button>
           </Box>
         )}
-        {isMobile && canEdit && branchIdNum && (
+        {isMobile && canEdit && branchIdNum && tab === 'maps' && (
           <Box sx={{ mb: 1 }}>
             <Button fullWidth variant="outlined" size="small" onClick={openMapDialogCreate}>Добавить карту</Button>
           </Box>
@@ -2966,27 +3023,44 @@ function Networks() {
                               points={pointsForMap}
                               selectedPointId={selectedPointId}
                               focusPointId={focusMapPointId}
+                              pendingPoint={placingMarker ? pendingPoint : null}
                               onPointSelect={onMapPointSelect}
-                              onPointDrop={mobileMapEditMode ? onMapPointDrop : undefined}
-                              onCanvasClick={mobileMapEditMode || placingMarker ? onMapClickAddPoint : undefined}
+                              onPointDrop={canEdit && mapEditMode ? onMapPointDrop : undefined}
+                              onCanvasClick={mapEditMode || placingMarker ? onMapClickAddPoint : undefined}
                               disabled={!selectedMapId}
                               mobile={true}
                               height={{ xs: 'calc(100dvh - 148px)' }}
                             />
                           </Box>
                         ) : (
-                          <InteractiveMapCanvas
-                            imageUrl={mapBlobUrl}
-                            points={pointsForMap}
-                            selectedPointId={selectedPointId}
-                            focusPointId={focusMapPointId}
-                            onPointSelect={onMapPointSelect}
-                            onPointDrop={onMapPointDrop}
-                            onCanvasClick={onMapClickAddPoint}
-                            disabled={!selectedMapId}
-                            mobile={false}
-                            height={{ xs: 500, md: 780, lg: 860 }}
-                          />
+                          <>
+                            {canEdit && (
+                              <Stack direction="row" justifyContent="flex-end">
+                                <Button
+                                  size="small"
+                                  variant={mapEditMode ? 'contained' : 'outlined'}
+                                  color={mapEditMode ? 'warning' : 'inherit'}
+                                  startIcon={mapEditMode ? <LockOpenIcon /> : <LockIcon />}
+                                  onClick={() => setMapEditMode((value) => !value)}
+                                >
+                                  {mapEditMode ? 'Редактирование карты включено' : 'Включить редактирование карты'}
+                                </Button>
+                              </Stack>
+                            )}
+                            <InteractiveMapCanvas
+                              imageUrl={mapBlobUrl}
+                              points={pointsForMap}
+                              selectedPointId={selectedPointId}
+                              focusPointId={focusMapPointId}
+                              pendingPoint={placingMarker ? pendingPoint : null}
+                              onPointSelect={onMapPointSelect}
+                              onPointDrop={canEdit && mapEditMode ? onMapPointDrop : undefined}
+                              onCanvasClick={onMapClickAddPoint}
+                              disabled={!selectedMapId}
+                              mobile={false}
+                              height={{ xs: 500, md: 780, lg: 860 }}
+                            />
+                          </>
                         )}
                       </Stack>
                     )}
@@ -3010,14 +3084,14 @@ function Networks() {
                             : 'Точка'}
                         </Button>
                         {canEdit && (
-                          <Tooltip title={mobileMapEditMode ? 'Режим просмотра (редактирование вкл.)' : 'Включить редактирование карты'}>
+                          <Tooltip title={mapEditMode ? 'Режим просмотра (редактирование вкл.)' : 'Включить редактирование карты'}>
                             <Button
-                              variant={mobileMapEditMode ? 'contained' : 'outlined'}
-                              color={mobileMapEditMode ? 'warning' : 'inherit'}
-                              onClick={() => setMobileMapEditMode((v) => !v)}
+                              variant={mapEditMode ? 'contained' : 'outlined'}
+                              color={mapEditMode ? 'warning' : 'inherit'}
+                              onClick={() => setMapEditMode((v) => !v)}
                               sx={{ flex: 1, minHeight: 44, minWidth: 44, px: 1 }}
                             >
-                              {mobileMapEditMode ? <LockOpenIcon /> : <LockIcon />}
+                              {mapEditMode ? <LockOpenIcon /> : <LockIcon />}
                             </Button>
                           </Tooltip>
                         )}
@@ -3084,7 +3158,7 @@ function Networks() {
           <Drawer
             anchor="bottom"
             open={pointDetailsOpen}
-            onClose={() => { setPointDetailsOpen(false); cancelPointEdit(); }}
+            onClose={closePointDetails}
             PaperProps={{
               sx: getOfficeDrawerPaperSx(ui, {
                 borderLeft: 'none',
@@ -3101,7 +3175,7 @@ function Networks() {
             </Box>
             <Stack direction="row" alignItems="center" justifyContent="space-between" sx={{ px: 2, pb: 1, flexShrink: 0 }}>
               <Typography variant="subtitle1" fontWeight={700}>Детали точки</Typography>
-              <IconButton size="small" aria-label="Закрыть детали точки" onClick={() => { setPointDetailsOpen(false); cancelPointEdit(); }}>
+              <IconButton size="small" aria-label="Закрыть детали точки" onClick={closePointDetails}>
                 <CloseIcon fontSize="small" />
               </IconButton>
             </Stack>
@@ -3119,7 +3193,7 @@ function Networks() {
                             label={label}
                             size="small"
                             color={isSelf ? 'primary' : 'default'}
-                            onClick={() => setSelectedPointId(Number(p.id))}
+                            onClick={() => selectPoint(p)}
                             sx={{ cursor: 'pointer', height: 24, fontSize: '0.75rem' }}
                           />
                         );
@@ -3210,12 +3284,12 @@ function Networks() {
                       </Stack>
                       <Button size="large" color="error" variant="outlined" fullWidth onClick={() => void removeSelectedPoint()} disabled={pointBusy}>Удалить точку</Button>
                     </>
-                  ) : (
+                  ) : canEdit ? (
                     <Stack spacing={1} sx={{ mt: 0.5 }}>
                       <Button size="large" variant="outlined" fullWidth startIcon={<EditIcon />} onClick={() => startPointEdit()}>Изменить</Button>
                       <Button size="large" color="error" variant="outlined" fullWidth startIcon={<DeleteIcon />} onClick={() => void removeSelectedPoint()} disabled={pointBusy}>Удалить</Button>
                     </Stack>
-                  )}
+                  ) : null}
                 </Stack>
               ) : (
                 <Typography variant="body2" color="text.secondary" sx={{ mt: 0.5 }}>
@@ -3225,130 +3299,6 @@ function Networks() {
             </Box>
           </Drawer>
         )}
-        {!isMobile && (
-          <Dialog open={pointDetailsOpen} onClose={() => setPointDetailsOpen(false)} maxWidth="sm" fullWidth PaperProps={{ sx: getOfficeDialogPaperSx(ui) }}>
-          <DialogTitle>Детали точки карты</DialogTitle>
-          <DialogContent>
-            {selectedPoint ? (
-              <Stack spacing={1} sx={{ mt: 0.5 }}>
-                {selectedCluster && selectedCluster.length > 1 && (
-                  <Stack direction="row" spacing={0.5} sx={{ mb: 1, flexWrap: 'wrap', gap: 0.5 }}>
-                    {selectedCluster.map((p) => {
-                      const isSelf = Number(p.id) === Number(selectedPoint.id);
-                      const label = String(p.patch_panel_port || p.device_code || p.id);
-                      return (
-                        <Chip
-                          key={p.id}
-                          label={label}
-                          size="small"
-                          color={isSelf ? 'primary' : 'default'}
-                          onClick={() => setSelectedPointId(Number(p.id))}
-                          sx={{ cursor: 'pointer', height: 24, fontSize: '0.75rem' }}
-                        />
-                      );
-                    })}
-                  </Stack>
-                )}
-                <Typography variant="caption" color="text.secondary">
-                  {formatSocketPort(selectedPoint)}
-                </Typography>
-                <Typography variant="caption" color="text.secondary">
-                  📡 {selectedPoint.device_code || '-'}{selectedPoint.device_model ? ` · ${selectedPoint.device_model}` : ''}
-                </Typography>
-                <Typography variant="caption" color="text.secondary">
-                  📍 {selectedPoint.port_location_code || '-'} · 🌐 {selectedPoint.endpoint_ip_raw || '-'} · 💻 {selectedPoint.endpoint_mac_raw || '-'}
-                </Typography>
-                <Typography variant="caption" color="text.secondary" sx={{ fontSize: '0.65rem', lineHeight: 1.2 }}>
-                  👤 {(() => {
-                    const pId = Number(selectedPoint.port_id || 0);
-                    const sId = Number(selectedPoint.socket_id || 0);
-                    let foundFio = selectedPoint.fio;
-                    if (!foundFio && pId) { const port = allPortsWithSocket?.find(p => Number(p.id) === pId); if (port?.fio) foundFio = port.fio; }
-                    if (!foundFio && sId) { const sock = sockets?.find(s => Number(s.id) === sId); if (sock?.fio) foundFio = sock.fio; }
-                    return foundFio || '-';
-                  })()}
-                </Typography>
-
-                <Divider sx={{ my: 0.5 }} />
-
-                {pointEditMode ? (
-                  <>
-                    <TextField
-                      size="small"
-                      label="PORT P/P"
-                      placeholder="Введите розетку, чтобы найти PORT"
-                      value={selectedPointSocketInput}
-                      onChange={(event) => setSelectedPointSocketInput(event.target.value)}
-                      helperText={selectedPointSocketInput
-                        ? (selectedPointSocketMatches.length === 1
-                          ? 'Найден 1 PORT и подставлен автоматически'
-                          : selectedPointSocketMatches.length > 1
-                            ? `Найдено ${selectedPointSocketMatches.length} портов, выберите нужный PORT`
-                            : 'Совпадений не найдено')
-                        : 'Идентичность точки определяется PORT P/P'}
-                    />
-                    <TextField
-                      select
-                      size="small"
-                      label="PORT для точки"
-                      value={selectedPointPortValue}
-                      SelectProps={{ MenuProps: mapPanelSelectMenuProps }}
-                      onChange={(event) => {
-                        const nextPortId = Number(event.target.value) || null;
-                        const nextPort = selectedPointPortOptions.find((port) => Number(port.id) === Number(nextPortId)) || null;
-                        setMapPoints((prev) =>
-                          prev.map((p) => (p.id === selectedPoint.id
-                            ? {
-                              ...p,
-                              port_id: nextPortId,
-                              port_name: nextPort?.port_name || '',
-                              patch_panel_port: nextPort?.patch_panel_port || '',
-                              port_location_code: nextPort?.location_code || '',
-                              endpoint_ip_raw: nextPort?.endpoint_ip_raw || '',
-                              endpoint_mac_raw: nextPort?.endpoint_mac_raw || '',
-                            }
-                            : p))
-                        );
-                        if (nextPort?.patch_panel_port) {
-                          setSelectedPointSocketInput(String(nextPort.patch_panel_port));
-                        }
-                      }}
-                      helperText="Идентичность точки задается PORT P/P выбранного порта"
-                    >
-                      {selectedPointPortOptions.map((port) => (
-                        <MenuItem key={port.id} value={String(port.id)}>
-                          {formatSocketPort(port)}
-                        </MenuItem>
-                      ))}
-                    </TextField>
-                    <TextField size="small" label="Название точки" value={selectedPoint.label || ''} onChange={(event) => setMapPoints((prev) => prev.map((p) => (p.id === selectedPoint.id ? { ...p, label: event.target.value } : p)))} />
-                    <TextField size="small" label="Примечание" value={selectedPoint.note || ''} onChange={(event) => setMapPoints((prev) => prev.map((p) => (p.id === selectedPoint.id ? { ...p, note: event.target.value } : p)))} />
-                    <TextField size="small" type="color" label="Цвет" value={selectedPoint.color || '#1976d2'} onChange={(event) => setMapPoints((prev) => prev.map((p) => (p.id === selectedPoint.id ? { ...p, color: event.target.value } : p)))} sx={{ width: 140 }} />
-                    <Stack direction="row" spacing={1}>
-                      <Button size="small" variant="contained" onClick={() => void saveSelectedPoint()} disabled={pointBusy}>Сохранить</Button>
-                      <Button size="small" onClick={() => cancelPointEdit()}>Отмена</Button>
-                      <Button size="small" color="error" onClick={() => void removeSelectedPoint()} disabled={pointBusy}>Удалить</Button>
-                    </Stack>
-                  </>
-                ) : (
-                  <Stack direction="row" spacing={1}>
-                    <Button size="small" variant="outlined" startIcon={<EditIcon />} onClick={() => startPointEdit()}>Изменить</Button>
-                    <Button size="small" color="error" startIcon={<DeleteIcon />} onClick={() => void removeSelectedPoint()} disabled={pointBusy}>Удалить</Button>
-                  </Stack>
-                )}
-              </Stack>
-            ) : (
-              <Typography variant="body2" color="text.secondary" sx={{ mt: 0.5 }}>
-                Выберите точку на карте, чтобы увидеть информацию.
-              </Typography>
-            )}
-          </DialogContent>
-          <DialogActions>
-            <Button onClick={() => setPointDetailsOpen(false)}>Закрыть</Button>
-          </DialogActions>
-        </Dialog>
-        )}
-
         <Dialog open={socketCreateOpen} onClose={closeCreateSocketDialog} maxWidth="sm" fullWidth PaperProps={{ sx: getOfficeDialogPaperSx(ui) }}>
           <DialogTitle>Добавить розетку</DialogTitle>
           <DialogContent dividers>

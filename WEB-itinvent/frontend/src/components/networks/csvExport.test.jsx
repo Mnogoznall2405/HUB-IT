@@ -44,11 +44,17 @@ beforeEach(() => {
 });
 
 describe('CSV export sanitization', () => {
-  it('quotes fields and neutralizes spreadsheet formulas', () => {
+  it('quotes fields and neutralizes spreadsheet formulas', async () => {
     let href = '';
+    let csvBlob = null;
     vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function () {
       href = this.getAttribute('href');
     });
+    window.URL.createObjectURL = vi.fn((blob) => {
+      csvBlob = blob;
+      return 'blob:networks-csv';
+    });
+    window.URL.revokeObjectURL = vi.fn();
     render(
       <EquipmentTab
         {...props([
@@ -64,13 +70,25 @@ describe('CSV export sanitization', () => {
       />,
     );
 
+    vi.spyOn(window, 'setTimeout').mockImplementation((callback) => {
+      callback();
+      return 1;
+    });
     fireEvent.click(screen.getByTestId('DownloadIcon').closest('button'));
 
-    const csv = decodeURIComponent(href.replace(/^data:text\/csv;charset=utf-8,/, ''));
-    const dataRow = csv.split('\n')[1];
+    expect(href).toBe('blob:networks-csv');
+    expect(csvBlob).toBeTruthy();
+    const csv = await new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result || ''));
+      reader.onerror = () => reject(reader.error);
+      reader.readAsText(csvBlob);
+    });
+    const dataRow = csv.split('\r\n')[1];
     expect(dataRow).toContain(`"'=2+5"`);
     expect(dataRow).toContain(`"'+cmd"`);
     expect(dataRow).toContain('"PP-""1"";x"');
     expect(dataRow.startsWith('"SW-01";"\'=2+5";')).toBe(true);
+    vi.restoreAllMocks();
   });
 });

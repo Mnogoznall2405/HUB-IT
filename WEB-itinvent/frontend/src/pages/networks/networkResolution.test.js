@@ -5,12 +5,14 @@ import {
   buildSelectedPointPortOptions,
   countDevicePorts,
   filterPointsForMap,
+  filterPortsByOccupancy,
   findExactSocketMatches,
   resolveDisplayedPorts,
   resolveFocusPointId,
   resolveOptionValue,
   resolvePendingLookupStatus,
   selectFreeSockets,
+  sortPortsByColumn,
   sortPortsByName,
 } from './networkResolution';
 
@@ -22,6 +24,40 @@ describe('networkResolution', () => {
       { port_name: '1' },
     ]);
     expect(sorted.map((p) => p.port_name)).toEqual(['1', '2', '10']);
+  });
+
+  it('filters occupied and free ports by operational state', () => {
+    const ports = [
+      { id: 1, endpoint_ip_raw: '10.0.0.1' },
+      { id: 2, endpoint_ip_raw: '', endpoint_name_raw: '' },
+      { id: 3, is_occupied: true },
+    ];
+    expect(filterPortsByOccupancy(ports, 'occupied').map((p) => p.id)).toEqual([1, 3]);
+    expect(filterPortsByOccupancy(ports, 'free').map((p) => p.id)).toEqual([2]);
+    expect(filterPortsByOccupancy(ports, 'all')).toEqual(ports);
+  });
+
+  it('prefers the server is_occupied flag and uses endpoint fields only as fallback', () => {
+    const ports = [
+      { id: 1, is_occupied: false, endpoint_ip_raw: '10.0.0.1', endpoint_name_raw: 'HOST-1' },
+      { id: 2, is_occupied: 0, endpoint_mac_raw: 'AA:BB:CC:00:00:01' },
+      { id: 3, is_occupied: true },
+      { id: 4, is_occupied: null, endpoint_ip_raw: '10.0.0.4' },
+      { id: 5, endpoint_ip_raw: '' },
+    ];
+    expect(filterPortsByOccupancy(ports, 'occupied').map((p) => p.id)).toEqual([3, 4]);
+    expect(filterPortsByOccupancy(ports, 'free').map((p) => p.id)).toEqual([1, 2, 5]);
+  });
+
+  it('sorts ports by selected column with numeric awareness and direction', () => {
+    const ports = [
+      { id: 2, port_name: 'Gi1/0/2', endpoint_ip_raw: '10.0.0.10' },
+      { id: 1, port_name: 'Gi1/0/10', endpoint_ip_raw: '10.0.0.2' },
+      { id: 3, port_name: 'Gi1/0/1', endpoint_ip_raw: '' },
+    ];
+    expect(sortPortsByColumn(ports, 'ip', 'asc').map((p) => p.id)).toEqual([1, 2, 3]);
+    expect(sortPortsByColumn(ports, 'port', 'desc').map((p) => p.id)).toEqual([1, 2, 3]);
+    expect(sortPortsByColumn(ports, null, 'asc').map((p) => p.id)).toEqual([2, 1, 3]);
   });
 
   it('resolves displayed ports by search scope', () => {

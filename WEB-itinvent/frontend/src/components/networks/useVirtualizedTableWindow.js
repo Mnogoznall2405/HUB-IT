@@ -99,7 +99,8 @@ export function useVirtualizedTableWindow({
     }
 
     const viewport = viewportHeight > 0 ? viewportHeight : viewportFallback;
-    const startIndex = Math.min(itemCount, findIndexForOffset(offsets, Math.max(0, scrollTop - overscanPx)));
+    const lastIndex = Math.max(0, itemCount - 1);
+    const startIndex = Math.min(lastIndex, findIndexForOffset(offsets, Math.max(0, scrollTop - overscanPx)));
     const endBoundary = Math.min(totalHeight, scrollTop + viewport + overscanPx);
     const endIndex = Math.min(itemCount, findIndexForOffset(offsets, endBoundary) + 1);
 

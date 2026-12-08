@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import {
     Button,
     Dialog,
@@ -8,6 +8,7 @@ import {
     MenuItem,
     Stack,
     TextField,
+    Typography,
 } from '@mui/material';
 
 export default function DeviceDialog({
@@ -37,7 +38,10 @@ export default function DeviceDialog({
     deviceDeleting,
     deleteDevice,
 }) {
+    const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
+
     return (
+        <>
         <Dialog open={open} onClose={onClose} maxWidth="sm" fullWidth>
             <DialogTitle>
                 {deviceEditId ? 'Редактирование оборудования' : 'Добавление оборудования'}
@@ -137,7 +141,7 @@ export default function DeviceDialog({
                     <Button
                         color="error"
                         disabled={deviceDeleting}
-                        onClick={() => void deleteDevice()}
+                        onClick={() => setDeleteConfirmOpen(true)}
                     >
                         Удалить
                     </Button>
@@ -154,5 +158,28 @@ export default function DeviceDialog({
                 </Button>
             </DialogActions>
         </Dialog>
+        <Dialog open={deleteConfirmOpen} onClose={() => setDeleteConfirmOpen(false)} maxWidth="xs" fullWidth>
+            <DialogTitle>Удалить устройство?</DialogTitle>
+            <DialogContent>
+                <Typography variant="body2" color="text.secondary">
+                    Устройство {deviceCode || 'без имени'} будет удалено вместе со своими портами и связанными привязками. Действие нельзя отменить из интерфейса.
+                </Typography>
+            </DialogContent>
+            <DialogActions>
+                <Button onClick={() => setDeleteConfirmOpen(false)} disabled={deviceDeleting}>Отмена</Button>
+                <Button
+                    color="error"
+                    variant="contained"
+                    disabled={deviceDeleting}
+                    onClick={() => {
+                        setDeleteConfirmOpen(false);
+                        void deleteDevice();
+                    }}
+                >
+                    {deviceDeleting ? 'Удаление...' : 'Удалить'}
+                </Button>
+            </DialogActions>
+        </Dialog>
+        </>
     );
 }

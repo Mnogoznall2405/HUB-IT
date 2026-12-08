@@ -15,6 +15,7 @@ function InteractiveMapCanvas({
   points,
   selectedPointId,
   focusPointId,
+  pendingPoint = null,
   onPointSelect,
   onPointDrop,
   onCanvasClick,
@@ -25,7 +26,7 @@ function InteractiveMapCanvas({
   const theme = useTheme();
   const ui = useMemo(() => buildOfficeUiTokens(theme), [theme]);
   const containerRef = useRef(null);
-  const [naturalSize, setNaturalSize] = useState({ width: 0, height: 0 });
+  const [naturalSize, setNaturalSize] = useState({ url: '', width: 0, height: 0 });
   const [baseSize, setBaseSize] = useState({ width: 0, height: 0 });
   const [scale, setScale] = useState(1);
   const [offset, setOffset] = useState({ x: 0, y: 0 });
@@ -34,8 +35,10 @@ function InteractiveMapCanvas({
   const isPointPointerDownRef = useRef(false);
   const dragRef = useRef({ startX: 0, startY: 0, offsetX: 0, offsetY: 0, moved: false });
   const pointDragRef = useRef({ active: false, pointId: null, pointerId: null, moved: false });
+  const clusterPointerRef = useRef({ active: false, pointerId: null, startClientX: 0, startClientY: 0, moved: false });
   const activePointersRef = useRef(new Map());
   const viewRef = useRef(null);
+  const consumedFocusRequestRef = useRef(null);
   const pinchRef = useRef({
     active: false,
     startDistance: 0,
@@ -44,12 +47,18 @@ function InteractiveMapCanvas({
     worldY: 0,
   });
 
+  const imageReady = Boolean(
+    imageUrl &&
+    naturalSize.url === imageUrl &&
+    naturalSize.width &&
+    naturalSize.height
+  );
   const ratio = useMemo(() => {
-    if (!naturalSize.width || !naturalSize.height) {
+    if (!imageReady) {
       return 1;
     }
     return naturalSize.height / naturalSize.width;
-  }, [naturalSize.height, naturalSize.width]);
+  }, [imageReady, naturalSize.height, naturalSize.width]);
 
   // Группировка точек, находящихся близко друг к другу
   const CLUSTER_THRESHOLD = 0.015; // порог срабатывания (примерно 1.5% размера карты)
@@ -112,9 +121,10 @@ function InteractiveMapCanvas({
     if (!width) return;
     setBaseSize({
       width,
-      height: Math.max(240, Math.round(width * ratio)),
+      height: Math.max(1, Math.round(width * ratio)),
+      url: imageReady ? imageUrl : '',
     });
-  }, [ratio]);
+  }, [imageReady, imageUrl, ratio]);
 
   useEffect(() => {
     recalcBaseSize();
@@ -131,6 +141,7 @@ function InteractiveMapCanvas({
   useEffect(() => {
     setScale(1);
     setOffset({ x: 0, y: 0 });
+    setNaturalSize({ url: '', width: 0, height: 0 });
     activePointersRef.current.clear();
     pinchRef.current.active = false;
   }, [imageUrl]);
@@ -153,24 +164,34 @@ function InteractiveMapCanvas({
 
   const centerOnPoint = useCallback(
     (pointId) => {
-      if (!pointId) return;
+      if (!pointId) return false;
       const point = (points || []).find((item) => Number(item.id) === Number(pointId));
       const container = containerRef.current;
-      if (!point || !container || !baseSize.width || !baseSize.height) return;
+      if (!point || !container || !imageReady || baseSize.url !== imageUrl || !baseSize.width || !baseSize.height) return false;
       const targetX = Number(point.x_ratio || 0) * baseSize.width;
       const targetY = Number(point.y_ratio || 0) * baseSize.height;
       const cx = container.clientWidth / 2;
       const cy = container.clientHeight / 2;
       setOffset(clampOffset(cx - targetX * scale, cy - targetY * scale));
+      return true;
     },
-    [baseSize.height, baseSize.width, clampOffset, points, scale]
+    [baseSize.height, baseSize.url, baseSize.width, clampOffset, imageReady, imageUrl, points, scale]
   );
 
+  const focusPointValue = typeof focusPointId === 'object' && focusPointId !== null
+    ? focusPointId.id
+    : focusPointId;
+  const focusRequestKey = typeof focusPointId === 'object' && focusPointId !== null
+    ? `${focusPointId.id}:${focusPointId.nonce || focusPointId.id}`
+    : focusPointId ? `legacy:${focusPointId}` : null;
+
   useEffect(() => {
-    if (focusPointId) {
-      centerOnPoint(focusPointId);
+    if (!focusPointValue || !focusRequestKey) return;
+    if (consumedFocusRequestRef.current === focusRequestKey) return;
+    if (centerOnPoint(focusPointValue)) {
+      consumedFocusRequestRef.current = focusRequestKey;
     }
-  }, [centerOnPoint, focusPointId]);
+  }, [centerOnPoint, focusPointValue, focusRequestKey]);
 
   const zoomBy = useCallback((delta, origin = null) => {
     const container = containerRef.current;
@@ -344,9 +365,8 @@ function InteractiveMapCanvas({
     const rect = container.getBoundingClientRect();
     const x = (event.clientX - rect.left - offset.x) / scale;
     const y = (event.clientY - rect.top - offset.y) / scale;
-    const xRatio = clamp(x / baseSize.width, 0, 1);
-    const yRatio = clamp(y / baseSize.height, 0, 1);
-    onCanvasClick({ xRatio, yRatio });
+    if (x < 0 || y < 0 || x > baseSize.width || y > baseSize.height) return;
+    onCanvasClick({ xRatio: x / baseSize.width, yRatio: y / baseSize.height });
   };
 
   const buildPointTooltip = useCallback((point) => {
@@ -415,7 +435,7 @@ function InteractiveMapCanvas({
                 const point = cluster.points[0];
                 const pointId = Number(point.id || 0);
                 const isSelected = pointId === Number(selectedPointId);
-                const isFocused = pointId === Number(focusPointId);
+                const isFocused = pointId === Number(focusPointValue);
                 const isBeingDragged = point.isBeingDragged;
                 const displayXRatio = point.displayXRatio;
                 const displayYRatio = point.displayYRatio;
@@ -465,14 +485,19 @@ function InteractiveMapCanvas({
                             active: true,
                             pointId: pointId,
                             pointerId: event.pointerId,
+                            startClientX: event.clientX,
+                            startClientY: event.clientY,
                             moved: false,
                           };
                           event.currentTarget.setPointerCapture(event.pointerId);
                         }}
                         onPointerMove={(event) => {
                           if (!pointDragRef.current.active || pointDragRef.current.pointerId !== event.pointerId) return;
-                          if (!onPointDrop) return;
+                          const deltaX = event.clientX - Number(pointDragRef.current.startClientX || event.clientX);
+                          const deltaY = event.clientY - Number(pointDragRef.current.startClientY || event.clientY);
+                          if (!pointDragRef.current.moved && Math.hypot(deltaX, deltaY) < 4) return;
                           pointDragRef.current.moved = true;
+                          if (!onPointDrop) return;
                           const container = containerRef.current;
                           const view = viewRef.current;
                           if (!container || !view?.baseSize.width || !view?.baseSize.height) return;
@@ -511,6 +536,7 @@ function InteractiveMapCanvas({
                             onPointSelect?.(point);
                           }
                           pointDragRef.current.moved = false;
+                          isPointPointerDownRef.current = false;
                         }}
                         sx={{
                           position: 'absolute',
@@ -556,9 +582,7 @@ function InteractiveMapCanvas({
               } else {
                 // Если это кластер из нескольких точек
                 const isSelected = cluster.points.some(p => Number(p.id) === Number(selectedPointId));
-                const isFocused = cluster.points.some(p => Number(p.id) === Number(focusPointId));
-                const clusterBeingDragged = draggedPoint && draggedPoint.clusterId === cluster.id;
-
+                const isFocused = cluster.points.some(p => Number(p.id) === Number(focusPointValue));
                 // Текст кластера: разбиваем на массив строк для вывода в столбик
                 const clusterTextLines = cluster.points
                   .map(p => p.patch_panel_port ? p.patch_panel_port : (p.device_code || String(p.id)));
@@ -604,59 +628,36 @@ function InteractiveMapCanvas({
                           isPointPointerDownRef.current = true;
                           if (disabled) return;
                           event.stopPropagation();
-                          pointDragRef.current = {
+                          clusterPointerRef.current = {
                             active: true,
-                            pointId: null, // не одна точка
-                            clusterId: cluster.id,
-                            ids: cluster.points.map(p => p.id), // сохраняем все ID кластера
                             pointerId: event.pointerId,
+                            startClientX: event.clientX,
+                            startClientY: event.clientY,
                             moved: false,
                           };
-                          event.currentTarget.setPointerCapture(event.pointerId);
                         }}
                         onPointerMove={(event) => {
-                          if (!pointDragRef.current.active || pointDragRef.current.pointerId !== event.pointerId) return;
-                          if (!onPointDrop) return;
-                          pointDragRef.current.moved = true;
-                          const container = containerRef.current;
-                          const view = viewRef.current;
-                          if (!container || !view?.baseSize.width || !view?.baseSize.height) return;
-                          const rect = container.getBoundingClientRect();
-                          const x = (event.clientX - rect.left - view.offset.x) / view.scale;
-                          const y = (event.clientY - rect.top - view.offset.y) / view.scale;
-                          setDraggedPoint({
-                            clusterId: cluster.id,
-                            ids: cluster.points.map(p => p.id),
-                            xRatio: clamp(x / view.baseSize.width, 0, 1),
-                            yRatio: clamp(y / view.baseSize.height, 0, 1)
-                          });
+                          if (!clusterPointerRef.current.active || clusterPointerRef.current.pointerId !== event.pointerId) return;
+                          const deltaX = event.clientX - clusterPointerRef.current.startClientX;
+                          const deltaY = event.clientY - clusterPointerRef.current.startClientY;
+                          if (Math.hypot(deltaX, deltaY) >= 4) {
+                            clusterPointerRef.current.moved = true;
+                          }
                         }}
-                        onPointerUp={(event) => {
-                          if (!pointDragRef.current.active || pointDragRef.current.pointerId !== event.pointerId) return;
-                          event.stopPropagation();
-                          isPointPointerDownRef.current = false;
-                          pointDragRef.current.active = false;
-                          if (event.currentTarget.releasePointerCapture) {
-                            try { event.currentTarget.releasePointerCapture(event.pointerId); } catch (e) { }
-                          }
-
-                          if (pointDragRef.current.moved && draggedPoint && draggedPoint.clusterId === cluster.id && onPointDrop) {
-                            onPointDrop(draggedPoint.ids, draggedPoint.xRatio, draggedPoint.yRatio);
-                          }
-                          setDraggedPoint(null);
-                          pointDragRef.current.active = false;
+                        onPointerUp={() => {
+                          clusterPointerRef.current.active = false;
                         }}
                         onPointerCancel={() => {
-                          isPointPointerDownRef.current = false;
-                          pointDragRef.current.active = false;
-                          setDraggedPoint(null);
+                          clusterPointerRef.current.active = false;
+                          clusterPointerRef.current.moved = false;
                         }}
                         onClick={(event) => {
                           event.stopPropagation();
-                          if (!pointDragRef.current.moved) {
+                          isPointPointerDownRef.current = false;
+                          if (!clusterPointerRef.current.moved) {
                             onPointSelect?.(lastPoint);
                           }
-                          pointDragRef.current.moved = false;
+                          clusterPointerRef.current.moved = false;
                         }}
                         sx={{
                           position: 'absolute',
@@ -664,7 +665,7 @@ function InteractiveMapCanvas({
                           top: `${cluster.centerY * 100}%`,
                           transform: 'translate(-50%, -50%)', // Центруем кружок
                           zIndex: isSelected ? 5 : isFocused ? 4 : 3,
-                          cursor: clusterBeingDragged ? 'grabbing' : 'pointer',
+                          cursor: 'pointer',
                           display: 'flex',
                           flexDirection: 'column',
                           alignItems: 'center',
@@ -707,7 +708,7 @@ function InteractiveMapCanvas({
                 );
               }
             }),
-    [clusteredPoints, selectedPointId, focusPointId, draggedPoint, mobile, disabled, onPointDrop, onPointSelect, buildPointTooltip, getPointLabel, PinMarker, ui, theme],
+    [clusteredPoints, selectedPointId, focusPointValue, draggedPoint, mobile, disabled, onPointDrop, onPointSelect, buildPointTooltip, getPointLabel, PinMarker, ui, theme],
   );
 
   return (
@@ -730,12 +731,26 @@ function InteractiveMapCanvas({
         }}
       >
         <Tooltip title="Увеличить">
-          <IconButton size="small" sx={{ color: ui.iconPrimary }} onClick={() => zoomBy(0.1)}>
+          <IconButton
+            size="small"
+            sx={{ color: ui.iconPrimary }}
+            onClick={() => {
+              const rect = containerRef.current?.getBoundingClientRect();
+              zoomBy(0.1, rect ? { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 } : null);
+            }}
+          >
             <AddIcon fontSize="small" />
           </IconButton>
         </Tooltip>
         <Tooltip title="Уменьшить">
-          <IconButton size="small" sx={{ color: ui.iconPrimary }} onClick={() => zoomBy(-0.1)}>
+          <IconButton
+            size="small"
+            sx={{ color: ui.iconPrimary }}
+            onClick={() => {
+              const rect = containerRef.current?.getBoundingClientRect();
+              zoomBy(-0.1, rect ? { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 } : null);
+            }}
+          >
             <RemoveIcon fontSize="small" />
           </IconButton>
         </Tooltip>
@@ -755,9 +770,11 @@ function InteractiveMapCanvas({
 
       <Box
         ref={containerRef}
+        data-network-map-canvas="1"
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
+        onPointerCancel={handlePointerUp}
         onPointerLeave={handlePointerUp}
         onClick={handleCanvasClick}
         sx={{
@@ -786,7 +803,7 @@ function InteractiveMapCanvas({
               height: `${baseSize.height}px`,
               transform: `translate(${offset.x}px, ${offset.y}px) scale(${scale})`,
               transformOrigin: 'top left',
-              transition: isDragging ? 'none' : 'transform 0.35s cubic-bezier(0.2, 0, 0, 1)',
+              transition: 'none',
             }}
           >
             <img
@@ -795,12 +812,49 @@ function InteractiveMapCanvas({
               draggable={false}
               onLoad={(event) => {
                 const target = event.currentTarget;
-                setNaturalSize({ width: target.naturalWidth, height: target.naturalHeight });
+                setNaturalSize({ url: imageUrl, width: target.naturalWidth, height: target.naturalHeight });
               }}
               style={{ width: '100%', height: '100%', objectFit: 'contain', display: 'block', pointerEvents: 'none' }}
             />
 
             {markersLayer}
+            {pendingPoint && (
+              <Box
+                data-map-pending-point="1"
+                sx={{
+                  position: 'absolute',
+                  left: `${Number(pendingPoint.xRatio || 0) * 100}%`,
+                  top: `${Number(pendingPoint.yRatio || 0) * 100}%`,
+                  transform: 'translate(-50%, -100%)',
+                  zIndex: 7,
+                  pointerEvents: 'none',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  alignItems: 'center',
+                }}
+              >
+                <PinMarker color="#ed6c02" size={mobile ? 8 : 24} selected focused={false} />
+                {!mobile && (
+                  <Typography
+                    variant="caption"
+                    sx={{
+                      mt: '-2px',
+                      px: 0.5,
+                      fontSize: '0.62rem',
+                      fontWeight: 700,
+                      bgcolor: ui.isDark ? 'rgba(23,26,31,0.88)' : 'rgba(255,255,255,0.94)',
+                      color: theme.palette.text.primary,
+                      border: '1px solid',
+                      borderColor: ui.borderSoft,
+                      borderRadius: 0.5,
+                      lineHeight: 1.3,
+                    }}
+                  >
+                    Новая точка
+                  </Typography>
+                )}
+              </Box>
+            )}
           </Box>
         ) : (
           <Box sx={{ p: 2 }}>
