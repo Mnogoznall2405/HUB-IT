@@ -743,6 +743,9 @@ crashpad 3.1, other 6.2.
    not waited out.
 7. hub.agenttools.exe holds ~31 MiB private regardless of activity — the target of PR #149.
 
-Replication: a second B-post131 soak on a fresh machine-time run is in progress
-(memsoak-B-post131-41d3ab1d) to confirm run-to-run stability of the matrix.
+Replication CONFIRMED (2026-12-08, memsoak-B-post131-41d3ab1d, fresh PerfBench desktop
+build + main-merged kit, probe rc=0, no early death): peak 734 MiB, +30s 584, +1m 549,
++5m 524, +15m 520 (bun 274, renderer 80). vs the original B run (783/533): run-to-run
+spread is ~50 MiB at peak and ~13 MiB (2.4%) at the 15-minute steady-state milestone —
+the matrix ordering (A > C > B >> V0-idle-teardown) is stable far beyond noise.
 
