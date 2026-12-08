@@ -1,3 +1,38 @@
+## Methodology correction v2 (2026-12-12, supersedes earlier measurement framing)
+
+Owner-directed metric redefinition, binding for every number in this document:
+
+- **Private Working Set (PWS)** is the primary operational metric of resident private
+  physical memory. The 350-550 MiB target band applies to **PWS of the whole process tree
+  during typical employee use**.
+- **Private Bytes (PB)** remains an independent mandatory commit metric. It is tracked and
+  controlled separately; the original PB goal is **not** declared achieved by substituting
+  the metric.
+- Peak memory, JS heap, native memory, allocation churn, CPU, startup/resume latency are
+  tracked as separate non-interchangeable indicators.
+
+**Analyzer defect corrected.** The original memsoak analyzer averaged same-role processes
+instead of summing per tick: renderer figures were undercounted ~2x, utility processes ~3x.
+All historical raw measurements have been recomputed with analyzer v2 (12/12 regression
+tests; per-run `summary.json` regenerated; aggregate `recomputed-v2.json`). Corrected key
+values (PB / PWS at +15m idle, MiB):
+
+| state | PB | PWS | note |
+|---|---:|---:|---|
+| light-open, post-conhost kit | 619-639 | 404-426 | run-to-run band |
+| assistant closed | 216.5 | 165.5 | close path works |
+
+**Consequence for the target assessment below:** light-open PWS 404-426 MiB is already
+inside the 350-550 band on the primary metric. Earlier sections that conclude the target is
+"structurally unreachable" or quote a "~625-630 MiB floor" were written before metric
+separation and mix commit-side and resident-side figures; their PB-flavored totals remain
+valid as **commit** numbers, not as verdicts against the band. The honest split: the
+resident-side goal is met in the light-open state; the commit side (PB 619-639) stays an
+open, separately-controlled figure. Sections below are kept as historical record; where
+they conflict with this section, this section wins.
+
+---
+
 ## Security gate status update (2026-12-07, post-review-fixes)
 
 PR #131 tip `5b0adac08`. Independent review residual findings CLOSED:
