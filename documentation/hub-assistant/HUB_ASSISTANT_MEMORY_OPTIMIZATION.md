@@ -814,4 +814,29 @@ runaway background timer in any variant; CPU is not a memory-program concern. Sm
 differences between configs at this scale are within sampling noise and are not claimed
 as optimization effects.
 
+## Tool-schema ownership attribution (2026-12-08, live MCP tools/list probe of the shipping Hub.AgentTools.exe)
+
+The 71.8 KB per-request tool-schema payload decomposes by ownership:
+
+| owner | tools | schema bytes | share of 71.8 KB |
+|---|---|---|---|
+| **HUB MCP server (Hub.AgentTools)** | 18 | **35,165** | **49%** |
+| upstream OpenCode builtin | ~55 | ~36,662 | 51% |
+
+Per-tool HUB schema sizes (bytes): fill_template 3,171; create_eml 3,089; create_xlsx 2,692;
+create_docx 2,638; create_pdf 2,388; edit_pdf 2,241; convert_document 2,152; edit_xlsx 2,087;
+edit_pptx 2,009; edit_docx 1,988; create_pptx 1,981; extract_tables 1,879; read_eml 1,323;
+read_pages 1,304; validate_artifact 1,286; read_document 1,141; inspect_document 977;
+inspect_template 819.
+
+Consequences:
+1. **Half the tool-schema overhead is HUB-owned** — no upstream patch, no conflict with the
+   #140 migration: description/parameter slimming, schema reuse via $ref-style consolidation,
+   or dropping rarely used tools are all purely hub-side levers.
+2. The owner guardrail applies in full: schema text is what DeepSeek reads to pick tools —
+   any slimming requires the identical-task tool-selection quality A/B before merge
+   (Этап 8 measurement). Unmeasured slimming is rejected by construction.
+3. Compaction-exclusion remains orthogonal and strictly larger in scope: it removes all
+   71.8 KB from compaction-class calls regardless of ownership.
+
 
