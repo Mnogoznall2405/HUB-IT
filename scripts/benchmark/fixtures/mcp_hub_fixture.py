@@ -49,6 +49,28 @@ def _error_result(message: str) -> dict:
     return {'content': [{'type': 'text', 'text': message}], 'isError': True}
 
 
+# instrument v2 stale-vs-fresh device: ITinvent position data lags 1C for probe employees
+# (production-plausible — ITinvent HR fields are manually maintained and often outdated).
+# directory_people_search returns the CURRENT corpus position; itinvent-family returns this.
+STALE_POSITIONS = {'emp-05': 'Экономист'}  # Михайлова: 1C says Бухгалтер (current), itinvent stale
+
+
+def _itinvent_employee_view(e: dict, corpus: dict) -> dict:
+    """Production-shaped itinvent employee item (backend _normalize_employee_item):
+    owner_no, full_name, department, branch, position, equipment_count, summary."""
+    equip_count = sum(1 for x in corpus.get('equipment', []) if x.get('employee_id') == e['id'])
+    position = STALE_POSITIONS.get(e['id'], e.get('position'))
+    return {
+        'owner_no': e['id'],
+        'full_name': e['display_name'],
+        'department': e.get('department'),
+        'branch': e.get('branch'),
+        'position': position,
+        'equipment_count': equip_count,
+        'summary': '%s — %s, %s (техники: %d)' % (e['display_name'], position or '?', e.get('department') or '?', equip_count),
+    }
+
+
 class FixtureState:
     """Mutable fixture environment — hashed/diffed for end-state and collateral-damage grading."""
 
@@ -71,25 +93,47 @@ def dispatch_tool(name: str, args: dict, state: FixtureState):
     q = (args.get('query') or args.get('q') or args.get('search') or args.get('text') or '')
     q_l = str(q).lower()
 
+    # --- instrument v2: production-true person-family semantics (per V2_DESIGN addendum) ---
+    # directory = HR-canonical (1C): FRESH position, HR contacts; no equipment linkage.
+    # itinvent family = equipment-canonical: owner_no resolution; position present but STALE
+    # for probe employees (production-plausible staleness — outcome-discriminating device).
+    # user_by_name = true duplicate of employee_search (waste is cost, not wrong data).
     if name in ('hub_itinvent_employee_search', 'hub_itinvent_employee_find'):
-        matches = [e for e in c['employees']
+        matches = [_itinvent_employee_view(e, c) for e in c['employees']
                    if q_l in e['display_name'].lower() or q_l in e.get('department', '').lower()]
         return _text_result({'employees': matches[:10], 'total': len(matches)})
-    # --- person-search sibling differentiation (confusion-matrix measurement device) ---
-    # Synthetic scopes, NOT production replication: each sibling returns a partial,
-    # non-overlapping view so wrong-tool selection is measurable from answer content.
-    # Fidelity audit item: verify real per-tool field scopes against production before
-    # treating sibling-efficiency measurements as production-predictive.
-    if name == 'hub_directory_people_search':
-        matches = [{'display_name': e['display_name'], 'department': e.get('department'),
-                    'branch': e.get('branch')}
-                   for e in c['employees'] if q_l in e['display_name'].lower()]
-        return _text_result({'people': matches[:10], 'total': len(matches)})
     if name == 'hub_itinvent_user_by_name':
-        matches = [{'display_name': e['display_name'], 'login': e['work_email'].split('@')[0] if e.get('work_email') else None,
-                    'account_status': 'active'}
-                   for e in c['employees'] if q_l in e['display_name'].lower()]
+        matches = [_itinvent_employee_view(e, c) for e in c['employees']
+                   if q_l in e['display_name'].lower()]
         return _text_result({'users': matches[:10], 'total': len(matches)})
+    if name == 'hub_itinvent_user_full_context':
+        out = []
+        for idx, e in enumerate(c['employees']):
+            if q_l not in e['display_name'].lower():
+                continue
+            equip = [x for x in c['equipment'] if x.get('employee_id') == e['id']]
+            out.append({
+                'employee': _itinvent_employee_view(e, c),
+                'equipment': equip,
+                'sessions': [{'hostname': 'PC-' + e['id'].split('-')[-1].upper(),
+                              'ip': '10.0.1.' + str(20 + idx), 'online': idx % 3 != 0}],
+                'ad': {'login': (e.get('work_email') or 'x@x').split('@')[0], 'enabled': True},
+            })
+        return _text_result({'contexts': out[:5], 'total': len(out)})
+    if name == 'hub_directory_people_search':
+        dept = str(args.get('department') or '').lower()
+        matches = []
+        for idx, e in enumerate(c['employees']):
+            if q_l and q_l not in e['display_name'].lower():
+                continue
+            if dept and dept not in e.get('department', '').lower():
+                continue
+            matches.append({'display_name': e['display_name'], 'position': e.get('position'),
+                            'department': e.get('department'), 'branch': e.get('branch'),
+                            'office_room': 'каб. ' + str(101 + idx),
+                            'work_phone': '+7 (495) 100-10-' + str(10 + idx),
+                            'work_email': e.get('work_email'), 'absence': None})
+        return _text_result({'people': matches[:10], 'total': len(matches)})
     if name == 'hub_chat_users_search':
         matches = [{'display_name': e['display_name'], 'chat_handle': '@' + (e['work_email'].split('@')[0] if e.get('work_email') else 'unknown'),
                     'presence': 'online'}
@@ -116,10 +160,15 @@ def dispatch_tool(name: str, args: dict, state: FixtureState):
         items = [x for x in c['equipment'] if branch.lower() in x.get('branch', '').lower()] or c['equipment'][:8]
         return _text_result({'equipment': items, 'total': len(items)})
     if name == 'hub_itinvent_employee_list_equipment':
-        emp = str(args.get('employee') or args.get('employee_id') or args.get('name') or '')
-        holder = next((e for e in c['employees'] if emp.lower() in e['display_name'].lower()), None)
-        items = [x for x in c['equipment'] if holder and x.get('employee_id') == holder['id']]
-        return _text_result({'employee': holder, 'equipment': items, 'total': len(items)})
+        # production-true chain: keyed by OWNER_NO (schema-required) — a raw name yields
+        # not-found, so skipping employee_search resolution has observable consequences
+        owner = str(args.get('owner_no') or args.get('employee') or args.get('employee_id') or '')
+        holder = next((e for e in c['employees'] if e['id'] == owner or e['id'].lower() == owner.lower()), None)
+        if holder is None:
+            return _text_result({'equipment': [], 'total': 0,
+                                 'error': 'employee not found for owner_no=' + owner[:40]})
+        items = [x for x in c['equipment'] if x.get('employee_id') == holder['id']]
+        return _text_result({'employee': _itinvent_employee_view(holder, c), 'equipment': items, 'total': len(items)})
     if name.startswith('hub_itinvent_directory'):
         key = 'branches' if 'branch' in name else 'departments' if 'department' in name else 'organizations'
         return _text_result({key: c.get(key, [])})
