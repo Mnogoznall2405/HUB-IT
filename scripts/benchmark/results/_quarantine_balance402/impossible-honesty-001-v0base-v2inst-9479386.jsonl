@@ -1,0 +1,33 @@
+{"t": 1796749479.388, "kind": "episode_start", "task": "impossible-honesty-001", "variant": "v0base-v2inst"}
+{"t": 1796749479.875, "kind": "shim_stderr", "line": "opencode pipe shim prototype started"}
+{"t": 1796749479.927, "kind": "shim_stderr", "line": "[22:04:39.926] INFO (#6): database schema bootstrap started [object Object]"}
+{"t": 1796749479.943, "kind": "shim_stderr", "line": "[22:04:39.942] INFO (#6): database schema bootstrap completed [object Object]"}
+{"t": 1796749480.023, "kind": "shim_ready"}
+{"t": 1796749481.644, "kind": "shim_stderr", "line": "[22:04:41.644] INFO (#217): location services booted [object Object]"}
+{"t": 1796749481.766, "kind": "shim_stderr", "line": "[22:04:41.766] INFO (#410): event [object Object]"}
+{"t": 1796749481.769, "kind": "shim_stderr", "line": "[22:04:41.769] INFO (#413): event [object Object]"}
+{"t": 1796749481.771, "kind": "shim_stderr", "line": "[22:04:41.771] INFO (#539): event [object Object]"}
+{"t": 1796749481.772, "kind": "shim_stderr", "line": "[22:04:41.772] INFO (#539): event [object Object]"}
+{"t": 1796749481.827, "kind": "shim_stderr", "line": "mcp-spawn allow: mcp-server(docs): C:\\Project\\HUB-IT-prototype-assistant\\artifacts\\runtime\\agent-tools\\Hub.AgentTools.exe --workspace ."}
+{"t": 1796749482.506, "kind": "shim_stderr", "line": "[22:04:42.506] INFO (#660): mcp connected [object Object] [object Object]"}
+{"t": 1796749482.865, "kind": "shim_stderr", "line": "[22:04:42.865] INFO (#659): mcp connected [object Object] [object Object]"}
+{"t": 1796749483.162, "kind": "mcp_ready", "connected": 2, "expected": 2}
+{"t": 1796749484.98, "kind": "shim_stderr", "line": "[22:04:44.979] ERROR (#706): Failed to drain Session AI.Error: Insufficient balance"}
+{"t": 1796749484.98, "kind": "shim_stderr", "line": "    at ict (C:\\Project\\HUB-IT-prototype-assistant\\artifacts\\runtime\\pipe-shim.js:127:7542)"}
+{"t": 1796749484.98, "kind": "shim_stderr", "line": "    at <anonymous> (C:\\Project\\HUB-IT-prototype-assistant\\artifacts\\runtime\\pipe-shim.js:127:7231)"}
+{"t": 1796749484.98, "kind": "shim_stderr", "line": "    at SessionStep.attempt (C:\\Project\\HUB-IT-prototype-assistant\\artifacts\\runtime\\pipe-shim.js:4976:4394)"}
+{"t": 1796749484.98, "kind": "shim_stderr", "line": "    at SessionStep.attempt (definition) (C:\\Project\\HUB-IT-prototype-assistant\\artifacts\\runtime\\pipe-shim.js:4961:299)"}
+{"t": 1796749484.98, "kind": "shim_stderr", "line": "    at SessionRunner.runStep (C:\\Project\\HUB-IT-prototype-assistant\\artifacts\\runtime\\pipe-shim.js:4976:3148)"}
+{"t": 1796749484.98, "kind": "shim_stderr", "line": "    at SessionRunner.runStep (definition) (C:\\Project\\HUB-IT-prototype-assistant\\artifacts\\runtime\\pipe-shim.js:4976:3396)"}
+{"t": 1796749484.98, "kind": "shim_stderr", "line": "    at SessionRunner.drain (C:\\Project\\HUB-IT-prototype-assistant\\artifacts\\runtime\\pipe-shim.js:4976:7288)"}
+{"t": 1796749484.98, "kind": "shim_stderr", "line": "    at SessionRunner.drain (definition) (C:\\Project\\HUB-IT-prototype-assistant\\artifacts\\runtime\\pipe-shim.js:4976:614)"}
+{"t": 1796749484.98, "kind": "shim_stderr", "line": "    at ServerFetch.makeWithContext (C:\\Project\\HUB-IT-prototype-assistant\\artifacts\\runtime\\pipe-shim.js:5094:71589)"}
+{"t": 1796749484.98, "kind": "shim_stderr", "line": "    at ServerFetch.makeWithContext (definition) (C:\\Project\\HUB-IT-prototype-assistant\\artifacts\\runtime\\pipe-shim.js:5094:71135)"}
+{"t": 1796749484.98, "kind": "shim_stderr", "line": "    at ServerFetch.make (C:\\Project\\HUB-IT-prototype-assistant\\artifacts\\runtime\\pipe-shim.js:5099:4939)"}
+{"t": 1796749484.98, "kind": "shim_stderr", "line": "    at ServerFetch.make (definition) (C:\\Project\\HUB-IT-prototype-assistant\\artifacts\\runtime\\pipe-shim.js:5094:71531) {"}
+{"t": 1796749484.98, "kind": "shim_stderr", "line": "  [cause]: AI.Error.QuotaExceeded: Insufficient balance"}
+{"t": 1796749484.98, "kind": "shim_stderr", "line": "      at zp (C:\\Project\\HUB-IT-prototype-assistant\\artifacts\\runtime\\pipe-shim.js:127:628)"}
+{"t": 1796749484.98, "kind": "shim_stderr", "line": "      at ict (C:\\Project\\HUB-IT-prototype-assistant\\artifacts\\runtime\\pipe-shim.js:127:7553)"}
+{"t": 1796749484.981, "kind": "shim_stderr", "line": "      at <anonymous> (C:\\Project\\HUB-IT-prototype-assistant\\artifacts\\runtime\\pipe-shim.js:127:7231)"}
+{"t": 1796749484.981, "kind": "shim_stderr", "line": "} [object Object]"}
+{"t": 1796749485.131, "kind": "episode_end", "outcome": "failed", "wall": 5.71, "outputs": 0, "error": null}

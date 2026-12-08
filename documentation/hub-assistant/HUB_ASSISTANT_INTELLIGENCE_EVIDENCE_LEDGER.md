@@ -351,3 +351,35 @@ invalid; pass/cost/tool-count valid (episodes fully isolated).
 - V1's employee_search steer conflicts with production-truth canonicality (directory is
   canonical for HR) — known content defect; do NOT ship v1_prompt as-is regardless of
   the emp-search improvement.
+
+
+## PROGRAM BLOCKER — LLM upstream balance exhaustion (2026-12-08, measured)
+
+The instrument-v2 re-baseline (v0base-v2inst) failed wholesale: every episode died at the
+first or second LLM call with upstream 402 "Insufficient balance" surfaced by the shim as
+AI.Error.QuotaExceeded. Diagnostic evidence chain:
+- broker captures: first chat/completions 200, second 402 within one episode
+- direct probes (small, large 25k-token, 100-tool streaming exact-shape): all 200 — the
+  upstream is healthy for small calls; full episodes cannot be financed
+- routerai /credits: **4.82 credits remaining**; a full 45-episode dev suite costs ~60
+  (measured: v0baseline 59.9, v1prompt 60.3) — cost units are routerai credits, RUB-scale
+  unverified
+- openrouter fallback: 29.95/30 consumed — 0.05 left, dead
+- opencode go: 403 since first probing — dead
+- probe episode ran 118s doing real work then failed grading — consistent with mid-episode
+  balance exhaustion, not request-shape rejection
+
+Consequences:
+1. v0base-v2inst run INVALID — artifacts quarantined to results/_quarantine_balance402/.
+2. PROGRAM COST ECONOMICS now measured: ~1.33 credits/solved episode mean, ~60/suite-run.
+   The V0+V1 program phase consumed ~120 credits. Any continuation requires funding.
+3. PRODUCTION IMPACT CONCERN: if the production assistant shares the routerai account,
+   production LLM service is degraded NOW — independent of the benchmark, this needs the
+   owner's attention urgently.
+4. Mock-based harness work can continue; live measurement is blocked on refilling
+   routerai (or a substitute upstream key with gemini-3.7-flash availability).
+
+Instrument-v2 realignment itself is COMPLETE and committed independently of the invalid
+run: production-true person-family semantics, owner_no chain enforced, stale-vs-fresh
+device, full_context composite, emp-search outcome regrade. The re-baseline must be
+re-run once funded.
