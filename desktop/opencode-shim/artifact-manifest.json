@@ -87,6 +87,12 @@
       "appliesTo": "packages/core/src/plugin/websearch/mcp.ts;packages/server/src/pipe-shim.ts",
       "sha256": "A1F8FE96CE6EDADEA6DBE6BA95D276904BE2709F3A3B48BD5A2F36BF69711BD0",
       "sizeBytes": 5301
+    },
+    {
+      "path": "upstream-patches/v2.4.5/0011-prune-stock-provider-plugins.patch",
+      "appliesTo": "packages/core/src/plugin/provider.ts",
+      "sha256": "CE2B26F611FD56B7FF72F7B3E56A517AD75D77F8B864CCD9D6AA87D1392682D6",
+      "sizeBytes": 3989
     }
   ],
   "pty": {
