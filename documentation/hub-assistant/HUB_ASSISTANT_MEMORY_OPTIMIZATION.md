@@ -1,3 +1,28 @@
+## Large-document ingress measurement: +180 MiB renderer-dominated transient per 7.7 MiB upload (UPL10MB-post131)
+
+Validated pipeline (7,718 KiB ZIP-valid docx confirmed in shim workspace input/; probe rc=0).
+Sample-level reconstruction around the upload window, calibrated against the light baseline
+at identical wall times (critical: the renderer is intrinsically hot at startup in BOTH arms,
+so raw peaks overstate the upload effect — the deltas below are arm-to-arm at equal wall time):
+
+| wall time | light renderer | heavy renderer | delta |
+|---|---:|---:|---:|
+| t=20s (upload window) | 214 | 395 | **+181** |
+| t=60s | 172 | 189 | +17 |
+| t=120s | 155 | 169 | +14 |
+
+Bun stays 303-337 in both arms throughout the window — the ingress amplification is
+**renderer-dominated**, consistent with the copy-chain anatomy: file bytes are read into
+WebView memory, base64-inflated (x1.33) and chunked through the GUI->desktop->broker IPC
+with per-hop buffering before the shim spool ever sees them. ~180 MiB transient on a
+7.7 MiB payload is ~23x amplification. The transient dissipates by ~60s — this is peak
+pressure, not a leak. Standing effect confirms the 36 KiB run: +29 MiB total / +23 bun
+at 15m (document session state). Milestones: peak 932.9 (vs 733.9 light), +30s 621.0,
++1m 554.4, +5m 543.7, +15m 548.6. Replication run UPL10MBrep launched; single-run caveats
+apply until it lands. Post-merge validation design is now concrete: re-run this exact
+scenario on merged main and compare the t=20s renderer delta — it is the direct A/B probe
+of #137 (spool), #141/#146 (base64/copy chain) and #144/#145 (backpressure/coalescing).
+
 ## Heavy-scenario baseline: document sessions cost +28 MiB standing memory (UPLB-post131)
 
 First heavy measurement with the validated upload-driving probe (fixture-act.docx 36 KiB,
