@@ -1,3 +1,32 @@
+## PR #151 perf/compaction-tools-strip — Stage 5 compaction tool-schema exclusion shipped
+
+Research priority P0/P1 from the MCP/token research synthesis, the last unimplemented
+Stage 5 item. One-line upstream patch (0009 in the shim chain): stop passing
+context.tools into requests.compaction. Compaction prompts explicitly forbid tool use
+("Do not continue the task or call tools.", compaction.ts:222), upstream supports
+tool-less requests by design (SessionModelRequest.prepare optional-tools fallback), and
+the shrink path already sends tools: [] at request level (compaction.ts:818) — the patch
+selects a configuration upstream already treats as valid. Savings per compaction call:
+~20-30k input tokens of schema serialization (~84 tools, research-measured) plus ~75-95
+KiB deep-copy sanitization garbage. Transcript construction unchanged (baseTranscript
+consumes only tool names); estimatePrompt sizes the primary runner request and correctly
+keeps tools. Verification: git apply --check clean vs pinned v2.4.3 tree, TypeScript
+transpile 0 errors, no HUB compaction-hook consumers, .gitattributes eol=lf keeps the
+manifest hash stable. Merge-order: append-only manifest interaction with #137; if #140
+(upstream bump) lands first the hunk must be re-validated against the bumped tree.
+Post-merge validation follow-up (documented, non-blocking): capture a forced-compaction
+request against the real backend to confirm wire-format absence of tool schemas —
+compaction never triggers in short mock soaks, so harness A/B is not meaningful.
+
+Environment regression note: the machine .NET SDK is missing in this environment
+(earlier sessions ran 2649/2649 desktop tests). Desktop-local verification of
+patch-only changes is unaffected in substance (no desktop binaries touched), but any
+future desktop-code work needs the SDK restored first — check `dotnet --list-sdks`
+before planning local suite runs.
+
+Owner review queue is now 14 PRs: #137 #139 #140 #141 #142 #143 #144 #145 #146 #147
+#148 #149 #150 #151.
+
 ## OCR-path coverage gap (documented, affects #142 validation design)
 
 Process-role census of the heavy upload runs shows no OCR/photon worker ever spawned —
