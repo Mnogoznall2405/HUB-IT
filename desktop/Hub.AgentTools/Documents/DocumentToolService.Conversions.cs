@@ -45,7 +45,7 @@ public sealed partial class DocumentToolService
 
     private async Task<CreateArtifactResult> ConvertTextToDocxAsync(string path, string outputPath, bool markdown, CancellationToken cancellationToken)
     {
-        var payload = await LoadDocumentAsync(path, cancellationToken);
+        using var payload = await LoadDocumentAsync(path, cancellationToken);
         string[] expected = markdown ? [".md", ".markdown"] : [".txt"];
         if (!expected.Contains(payload.Extension, StringComparer.OrdinalIgnoreCase))
         {
@@ -74,7 +74,7 @@ public sealed partial class DocumentToolService
 
     private async Task<CreateArtifactResult> ConvertMarkdownToPdfAsync(string path, string outputPath, CancellationToken cancellationToken)
     {
-        var payload = await LoadDocumentAsync(path, cancellationToken);
+        using var payload = await LoadDocumentAsync(path, cancellationToken);
         if (payload.Extension is not (".md" or ".markdown"))
         {
             throw new DocumentToolException("markdown-to-pdf expects a .md or .markdown input.");
@@ -105,7 +105,7 @@ public sealed partial class DocumentToolService
         IReadOnlyList<int>? numericColumns,
         CancellationToken cancellationToken)
     {
-        var payload = await LoadDocumentAsync(path, cancellationToken);
+        using var payload = await LoadDocumentAsync(path, cancellationToken);
         var expected = separator == ',' ? ".csv" : ".tsv";
         if (!payload.Extension.Equals(expected, StringComparison.OrdinalIgnoreCase))
         {

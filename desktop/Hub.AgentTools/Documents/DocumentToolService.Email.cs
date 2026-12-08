@@ -27,7 +27,7 @@ public sealed partial class DocumentToolService
 
     private async Task<EmailReadResult> ReadEmailCoreAsync(string path, CancellationToken cancellationToken)
     {
-        var payload = await LoadDocumentAsync(path, cancellationToken);
+        using var payload = await LoadDocumentAsync(path, cancellationToken);
         if (!payload.Extension.Equals(".eml", StringComparison.OrdinalIgnoreCase))
         {
             throw new DocumentToolException("read_eml expects an .eml input.");
@@ -174,7 +174,7 @@ public sealed partial class DocumentToolService
                 throw new DocumentToolException($"EML attachments are limited to {MaxEmailAttachments} files.");
             }
 
-            var attachment = await LoadDocumentAsync(attachmentPath, cancellationToken);
+            using var attachment = await LoadDocumentAsync(attachmentPath, cancellationToken);
             if (!AllowedEmailAttachmentExtensions.Contains(attachment.Extension))
             {
                 throw new DocumentToolException($"Attachment type '{attachment.Extension}' is not allowed in locally generated EML files.");
@@ -192,7 +192,7 @@ public sealed partial class DocumentToolService
                 throw new DocumentToolException($"Attachment '{attachmentPath}' is not a validated document artifact.");
             }
 
-            body.Attachments.Add(Path.GetFileName(attachmentPath), attachment.Bytes, ContentTypeForEmailAttachment(attachment.Extension));
+            body.Attachments.Add(Path.GetFileName(attachmentPath), attachment.ReadAllBytes(), ContentTypeForEmailAttachment(attachment.Extension));
         }
 
         message.Body = body.ToMessageBody();
