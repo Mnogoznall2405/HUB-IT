@@ -1,0 +1,175 @@
+"""runner.py — benchmark batch orchestration: tasks x trials, grading, the mandatory report triple.
+
+Usage:
+  python runner.py --tasks tasks/dev --trials 1 --variant v0 [--mock] [--only task-id]
+
+Report discipline (binding, per HARNESS_DESIGN.md): pass@1 with Wilson CI, pass^k,
+cost-per-solved — differences under the noise floor are printed as undecidable.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import os
+import sys
+import time
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'fixtures'))
+
+import yaml
+
+from episode import run_episode
+from score import grade_episode
+from shim_runner import HarnessBroker, Capture
+from mcp_hub_fixture import FixtureMcpServer
+
+
+def wilson_ci(successes: int, n: int, z: float = 1.96) -> tuple[float, float]:
+    if n == 0:
+        return 0.0, 0.0
+    p = successes / n
+    denom = 1 + z * z / n
+    center = (p + z * z / (2 * n)) / denom
+    margin = z * math.sqrt(p * (1 - p) / n + z * z / (4 * n * n)) / denom
+    return max(0.0, center - margin), min(1.0, center + margin)
+
+
+def load_tasks(tasks_dir: str, only: str | None = None) -> list[dict]:
+    tasks = []
+    for fn in sorted(os.listdir(tasks_dir)):
+        if not fn.endswith(('.yaml', '.yml')):
+            continue
+        with open(os.path.join(tasks_dir, fn), encoding='utf-8') as fh:
+            task = yaml.safe_load(fh)
+        if only and task.get('id') != only:
+            continue
+        tasks.append(task)
+    return tasks
+
+
+def run_batch(tasks: list[dict], trials: int, variant: str, runtime_dir: str,
+              work_root: str, capture_dir: str, gateway_base_url: str,
+              llm_handler_factory=None, include_docs_mcp: bool = True,
+              timeout_seconds: int = 240) -> dict:
+    os.makedirs(work_root, exist_ok=True)
+    os.makedirs(capture_dir, exist_ok=True)
+    mcp = FixtureMcpServer().start()
+    run_records = []
+    try:
+        for task in tasks:
+            for trial in range(trials):
+                mcp.state.reset()
+                capture = Capture(os.path.join(capture_dir, 'broker-' + task['id'] + f'-t{trial}.jsonl'))
+                broker = HarnessBroker(capture)
+                if llm_handler_factory is not None:
+                    broker.llm_handler = llm_handler_factory()
+                t0 = time.time()
+                try:
+                    result = run_episode(
+                        task, runtime_dir, work_root, capture_dir,
+                        gateway_base_url, mcp, broker,
+                        llm_handler=None,  # already set on broker
+                        include_docs_mcp=include_docs_mcp,
+                        timeout_seconds=timeout_seconds,
+                        variant=variant,
+                    )
+                    workspace = os.path.join(work_root, [d for d in os.listdir(work_root) if d.startswith(task['id'])][-1]) if os.path.exists(work_root) else work_root
+                    # find actual workspace dir for this run
+                    ws_candidates = sorted(
+                        (d for d in os.listdir(work_root) if d.startswith(task.get('id', '') + '-' + variant)),
+                        key=lambda d: os.path.getmtime(os.path.join(work_root, d)),
+                    )
+                    workspace = os.path.join(work_root, ws_candidates[-1]) if ws_candidates else work_root
+                    grading = grade_episode(task, result, workspace, mcp.state)
+                    record = {
+                        'task': task['id'], 'trial': trial, 'variant': variant,
+                        'passed': grading['passed'], 'outcome': result.idle_outcome,
+                        'wall': result.wall_seconds, 'timed_out': result.timed_out,
+                        'error': result.error, 'grading': grading,
+                        'llm_requests': len(result.llm_requests),
+                        'capture': result.capture_path,
+                        'final_text_preview': result.final_assistant_text[:300],
+                    }
+                except Exception as exc:
+                    record = {'task': task['id'], 'trial': trial, 'variant': variant,
+                              'passed': False, 'error': f'harness: {exc}'[:300]}
+                capture.close()
+                run_records.append(record)
+                print(f"[{task['id']} t{trial}] passed={record['passed']} wall={record.get('wall')} err={record.get('error')}")
+    finally:
+        mcp.stop()
+    return {'records': run_records, 'variant': variant, 'trials': trials}
+
+
+def summarize(batch: dict) -> dict:
+    records = batch['records']
+    by_task: dict[str, list[dict]] = {}
+    for r in records:
+        by_task.setdefault(r['task'], []).append(r)
+    total_runs = len(records)
+    total_pass = sum(1 for r in records if r['passed'])
+    pass_at1 = total_pass / total_runs if total_runs else 0.0
+    lo, hi = wilson_ci(total_pass, total_runs)
+    # pass^k: fraction of tasks where ALL trials passed
+    k = batch['trials']
+    passk_tasks = sum(1 for rs in by_task.values() if all(r['passed'] for r in rs))
+    pass_k = passk_tasks / len(by_task) if by_task else 0.0
+    return {
+        'variant': batch['variant'],
+        'tasks': len(by_task),
+        'runs': total_runs,
+        'pass_at1': round(pass_at1, 3),
+        'wilson95': [round(lo, 3), round(hi, 3)],
+        f'pass^{k}': round(pass_k, 3),
+        'noise_note': 'at n<40 tasks the Wilson CI is ±15-20pp; differences under ~10pp are undecidable without paired stats',
+        'per_task': {t: {'pass': sum(1 for r in rs if r['passed']), 'of': len(rs)} for t, rs in sorted(by_task.items())},
+    }
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    bench_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    ap.add_argument('--tasks', default=os.path.join(bench_root, 'tasks', 'dev'))
+    ap.add_argument('--trials', type=int, default=1)
+    ap.add_argument('--variant', default='v0')
+    ap.add_argument('--only', default=None)
+    ap.add_argument('--mock', action='store_true')
+    ap.add_argument('--runtime', default=r'C:/Project/HUB-IT-prototype-assistant/artifacts/runtime')
+    ap.add_argument('--work', default=r'C:/Temp/bench_work')
+    ap.add_argument('--capture', default=os.path.join(bench_root, 'results'))
+    ap.add_argument('--gateway', default='http://127.0.0.1:18401/api/v1/assistant/llm/v1')
+    ap.add_argument('--timeout', type=int, default=240)
+    ap.add_argument('--no-docs', action='store_true')
+    args = ap.parse_args()
+
+    tasks = load_tasks(args.tasks, args.only)
+    if not tasks:
+        print('no tasks matched')
+        return 1
+    print(f'{len(tasks)} tasks x {args.trials} trials, variant {args.variant}')
+
+    llm_factory = None
+    if args.mock:
+        from mock_llm import MockLlm
+        llm_factory = lambda: MockLlm().handler  # noqa: E731
+
+    batch = run_batch(
+        tasks, args.trials, args.variant, args.runtime, args.work, args.capture,
+        args.gateway, llm_handler_factory=llm_factory,
+        include_docs_mcp=not args.no_docs, timeout_seconds=args.timeout,
+    )
+    summary = summarize(batch)
+    out = {'summary': summary, 'records': batch['records']}
+    dest = os.path.join(args.capture, f"run-{args.variant}-{int(time.time())}.json")
+    os.makedirs(args.capture, exist_ok=True)
+    with open(dest, 'w', encoding='utf-8') as fh:
+        json.dump(out, fh, ensure_ascii=False, indent=1)
+    print(json.dumps(summary, ensure_ascii=False, indent=1))
+    print('saved:', dest)
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

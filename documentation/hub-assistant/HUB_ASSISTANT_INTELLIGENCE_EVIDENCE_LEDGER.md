@@ -23,6 +23,34 @@ Chronological record of research, experiments, decisions, regressions. Every ent
 **Verdict**: rebuild is mandatory anyway — the benchmark harness must be committed, versioned, reproducible. Re-implementing as a first-class repo artifact under this program rather than recreating scratch files. Lesson recorded: tooling that proves itself in acceptance must be committed immediately.
 
 
+## 2026-12-08 — MEASUREMENT M1: MCP catalog raw cost (first hard number)
+
+The production tools/list rendering (exact pipeline: to_prompt_spec -> enrich -> strip-titles, 100 registered tools, zero render errors) serializes to **131,927 bytes ≈ ~37.7k tokens** (chars/3.5 mixed ru+en estimate). Extracted artifact: scripts/benchmark/fixtures/prod_mcp_tools.json.
+
+Context: R2 budget guidance says tools+system should total ≤10-12k tokens. The RAW catalog alone is 3x that budget before system prompt, memory, history or any retrieval. Caveats: (a) RBAC filtering (filter_tools_for_user) reduces per-user exposure — production users likely see a subset, the exact grant-dependent count is a V0 measurement target; (b) the model-facing cost depends on opencode's MCP-to-provider translation, measured empirically in V0 capture (the tools array of actual LLM requests). Even with both caveats this is a first-order context-economy finding: it quantitatively validates the schema-cost concern and sizes the V2/V-progressive-disclosure design space. Sample names confirm granularity: separate equipment_search / equipment_search_universal / equipment_get_card / list_by_branch / export — sibling-overlap candidates for the confusion matrix.
+
+Harness milestone (same day): shim runner core verified end-to-end — protocol v2 replication boots production pipe-shim, config accepted, session/prompt/idle-completion cycle works with mock LLM through full egress capture. Embedded opencode version: 2.4.3 (not 2.4.5 — fidelity note). Baseline anatomy fact: 7 builtin tools ship in every completion request even with zero MCP servers connected.
+
+## 2026-12-08 — MEASUREMENTS M2/M3: model-facing tool surface + fixed overhead (baseline-defining)
+
+**M2: 107 tools reach the model in every completion request** — 100 MCP catalog entries + 7 builtin (measured in the actual egress-intercepted payload keys: tools array length 107, in a session where fixture MCP connected successfully). This is with codemode:false eager injection, exactly as R1 predicted the cost mechanism. RBAC filtering may reduce this per-user in production — the fixture currently serves the full catalog; per-grant counts are a V0 measurement item.
+
+**M3: fixed overhead ≈ 102,529 bytes ≈ ~29.3k tokens per completion request** (chars/3.5 estimate) for a trivial one-word prompt with empty history. Composition: 107 tool schemas + system instructions + agent prompt + env block. Against R2's budget guidance (tools+system ≤10-12k) the overhead is ~2.5-3x the recommended TOTAL before any conversation content. At DeepSeek cache-miss pricing this is the per-turn cost floor; byte-stable prefix caching is therefore the difference between cheap and expensive operation — validating cache-hit-rate as a release-gating metric.
+
+**Program consequence:** the progressive-disclosure question (R3: "pilot, don't blindly roll out — measure first") now has its measurement: the answer is economically significant at this scale. V2 experiment design must include both description-quality rewrites AND a sized progressive-disclosure pilot. Caveat recorded: chars/3.5 is an approximation — exact token counts come from live-provider usage fields in V0.
+
+**Harness state:** fixture MCP serving the exact production catalog (100 tools, real rendering pipeline) connects and operates end-to-end; synthetic corpus with trap content seeded (outdated KB article kb-04, written-off equipment eq-013 — adversarial fixtures).
+
+## 2026-12-08 — MEASUREMENTS M4/M5: overhead decomposition + naming defect (decisive)
+
+**M4: with both MCP servers connected, completion payload = 121,313 bytes (~34.6k tokens) for a one-word prompt.** Decomposition: system prompt only 5,573 chars (~1.6k tokens) — **tool schemas are ~95% of fixed overhead** (115k of 121k bytes). 125 tools total: 100 hub + 18 docs + 7 builtin. The context-economy problem is almost purely a TOOL CATALOG problem, not a system-prompt problem. V1 (instructions) cannot materially affect cost; V2 (tool surface) is where the cost lives. This measurement settles the sizing question for the progressive-disclosure pilot (R3 precondition met).
+
+**M5 — naming defect discovered:** opencode prepends the server name to MCP tool names, so production fixture tools named `hub_itinvent_*`/`hub_ad_*` reach the model as `hub_hub_itinvent_*`/`hub_hub_ad_*` — double prefix in every name. Measured cost: ~7-9 chars x 100 tools x every request (~1k tokens of pure noise per request) plus selection clarity degradation (every name starts with the same 8 chars — zero discrimination signal at the prefix). V2 candidate fix: rename tools server-side to drop the redundant prefix (verify what production actually intends — the extraction used the real rendering pipeline, so production model-facing names carry the same defect).
+
+**Fixture fidelity note:** fixture serves the exact production rendering; model-facing prefixing is opencode-side, so the fixture reproduces production reality faithfully.
+
+**Harness anatomy facts:** embedded opencode 2.4.3; system prompt is stock OpenCode harness text ("You are an AI agent running in OpenCode, a coding agent harness...") — the HUB build-agent prompt from config rides as agent-level instructions, visible in payload structure; docs MCP exposes 18 tools (create/edit/convert/extract/fill_template for docx/xlsx/pptx/pdf/eml).
+
 ## 2026-12-08 — PROGRAM SYNTHESIS: revised experiment design (all research integrated)
 
 **V0 baseline (unchanged, gate for everything):** harness per scripts/benchmark/HARNESS_DESIGN.md; measure task success + tool-selection precision/recall + tokens + cache-hit + cost + memory. Capture fixed-overhead anatomy (layered-difference method) — answers how expensive eager schema injection actually is before designing V2.

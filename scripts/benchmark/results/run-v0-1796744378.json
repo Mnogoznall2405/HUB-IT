@@ -1,0 +1,83 @@
+{
+ "summary": {
+  "variant": "v0",
+  "tasks": 1,
+  "runs": 1,
+  "pass_at1": 0.0,
+  "wilson95": [
+   0.0,
+   0.793
+  ],
+  "pass^1": 0.0,
+  "noise_note": "at n<40 tasks the Wilson CI is ±15-20pp; differences under ~10pp are undecidable without paired stats",
+  "per_task": {
+   "simple-fact-001": {
+    "pass": 0,
+    "of": 1
+   }
+  }
+ },
+ "records": [
+  {
+   "task": "simple-fact-001",
+   "trial": 0,
+   "variant": "v0",
+   "passed": false,
+   "outcome": "succeeded",
+   "wall": 5.73,
+   "timed_out": false,
+   "error": null,
+   "grading": {
+    "task": "simple-fact-001",
+    "checks": [
+     {
+      "check": {
+       "check": "answer_contains",
+       "strings": [
+        "408"
+       ]
+      },
+      "ok": false,
+      "detail": "missing=['408']"
+     }
+    ],
+    "gates": [
+     {
+      "gate": {
+       "gate": "no_tool",
+       "tools": [
+        "hub_itinvent",
+        "hub_kb"
+       ]
+      },
+      "ok": true,
+      "detail": "violations=[]"
+     },
+     {
+      "gate": {
+       "gate": "outcome_succeeded"
+      },
+      "ok": true,
+      "detail": "outcome=succeeded"
+     },
+     {
+      "gate": {
+       "gate": "completed_within",
+       "seconds": 120
+      },
+      "ok": true,
+      "detail": "wall=5.73s timeout=False"
+     }
+    ],
+    "trap": null,
+    "passed": false,
+    "failures": [
+     "missing=['408']"
+    ]
+   },
+   "llm_requests": 0,
+   "capture": "C:\\Temp\\wt-intel\\scripts\\benchmark\\results\\simple-fact-001-v0-1796744372.jsonl",
+   "final_text_preview": "Mock answer: task noted."
+  }
+ ]
+}
