@@ -121,6 +121,40 @@ export const countMatchedDevicePorts = (displayedPorts, branchWideSearch) => {
   return counter;
 };
 
+// Client-side equivalent of the server branch-wide port search: same fields
+// as the SQL LIKE matcher in list_ports_by_branch (device code/model, port,
+// socket or patch-panel code, location, vlan, endpoint name/ip/mac, fio).
+// The branch port list rows are the same join, so filtering them locally is
+// equivalent whenever the list itself is complete (the 10000-row cap is the
+// same one the server search endpoint applies).
+export const filterBranchPortsClientSide = (allBranchPorts, search) => {
+  const query = String(search || '').trim().toLowerCase();
+  if (!query) return [];
+  return (allBranchPorts || []).filter((port) => (
+    [
+      port.device_code,
+      port.device_model,
+      port.port_name,
+      port.socket_code,
+      port.patch_panel_port,
+      port.location_code,
+      port.vlan_raw,
+      port.endpoint_name_raw,
+      port.endpoint_ip_raw,
+      port.endpoint_mac_raw,
+      port.fio,
+    ]
+      .filter(Boolean)
+      .some((value) => String(value).toLowerCase().includes(query))
+  ));
+};
+
+export const filterPortsByDevice = (allBranchPorts, deviceId) => {
+  const id = Number(deviceId || 0);
+  if (!id) return [];
+  return (allBranchPorts || []).filter((port) => Number(port?.device_id || 0) === id);
+};
+
 export const selectPointsForMap = (mapPoints, selectedMapId) => {
   if (!selectedMapId) return [];
   return (mapPoints || [])

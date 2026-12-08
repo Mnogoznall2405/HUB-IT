@@ -1,4 +1,3 @@
-import useRequestGuard from '../lib/useRequestGuard';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import {
@@ -93,6 +92,8 @@ import {
   filterPointsForMap,
   filterSockets,
   findExactSocketMatches,
+  filterBranchPortsClientSide,
+  filterPortsByDevice,
   findEditingPort,
   findPortOptionsBySocketInput,
   findSocketOptionsByInput,
@@ -160,7 +161,6 @@ function Networks() {
 
   const [overview, setOverview] = useState(null);
   const [devices, setDevices] = useState([]);
-  const [ports, setPorts] = useState([]);
   const [allBranchPorts, setAllBranchPorts] = useState([]);
   const [maps, setMaps] = useState([]);
   const [audit, setAudit] = useState([]);
@@ -200,8 +200,9 @@ function Networks() {
   const [mobileHeaderCollapsed, setMobileHeaderCollapsed] = useState(true);
   const [branchSearch, setBranchSearch] = useState('');
   const [portSearch, setPortSearch] = useState('');
-  const [branchPortResults, setBranchPortResults] = useState([]);
-  const [branchPortLoading, setBranchPortLoading] = useState(false);
+  // Branch-wide port search is client-side over allBranchPorts (same rows the
+  // server search queries), so there is no async search loading state.
+  const branchPortLoading = false;
 
   const [selectedDeviceId, setSelectedDeviceId] = useState(null);
   const initialDeviceSelected = useRef(false); // tracks if first auto-select was done
@@ -401,8 +402,6 @@ function Networks() {
 
   useEffect(() => {
     setPortSearch('');
-    setBranchPortResults([]);
-    setBranchPortLoading(false);
     setSocketSearch('');
     setMapPointSearch('');
     setSelectedPointId(null);
@@ -678,15 +677,29 @@ function Networks() {
     [portSearch]
   );
 
+  // Client-side branch-wide search results — equivalent to the server matcher
+  // (see filterBranchPortsClientSide) without a roundtrip per keystroke.
+  const branchPortResults = useMemo(
+    () => filterBranchPortsClientSide(allBranchPorts, portSearch),
+    [allBranchPorts, portSearch]
+  );
+
+  // Per-device port rows are the same join rows as the branch list filtered by
+  // device — no separate per-device fetch is needed.
+  const devicePorts = useMemo(
+    () => filterPortsByDevice(allBranchPorts, selectedDeviceId),
+    [allBranchPorts, selectedDeviceId]
+  );
+
   const displayedPorts = useMemo(
     () => resolveDisplayedPorts({
       branchWideSearch: isBranchWidePortSearch,
       branchPortResults,
       selectedDeviceId,
-      ports,
+      ports: devicePorts,
       allBranchPorts,
     }),
-    [isBranchWidePortSearch, branchPortResults, ports, selectedDeviceId, allBranchPorts]
+    [isBranchWidePortSearch, branchPortResults, selectedDeviceId, devicePorts, allBranchPorts]
   );
   const editingPort = useMemo(
     () => findEditingPort(displayedPorts, editingPortId),
@@ -1045,29 +1058,6 @@ function Networks() {
     applyBranchContext(data);
   }, [applyBranchContext]);
 
-  const beginPorts = useRequestGuard(JSON.stringify([branchIdNum, selectedDeviceId]));
-
-  const loadPorts = useCallback(async (deviceId, force = false) => {
-    const isCurrent = beginPorts();
-    if (!deviceId) {
-      setPorts([]);
-      return;
-    }
-    const { data } = await getOrFetchSWR(
-      buildCacheKey('networks', 'ports', deviceId),
-      async () => (await networksAPI.getPorts(deviceId)).ports || [],
-      {
-        staleTimeMs: SWR_STALE_MS,
-        force,
-        onRevalidated: (fresh) => {
-          if (isCurrent()) setPorts(Array.isArray(fresh) ? fresh : []);
-        },
-      }
-    );
-    if (!isCurrent()) return;
-    setPorts(Array.isArray(data) ? data : []);
-  }, [beginPorts]);
-
   const loadAllBranchPorts = useCallback(async (id, force = false) => {
     if (!id) {
       setAllBranchPorts([]);
@@ -1238,14 +1228,6 @@ function Networks() {
   }, [branchIdNum, loadAllBranchPorts, notifyError, getErrorDetail]);
 
   useEffect(() => {
-    if (!selectedDeviceId || !branchIdNum) {
-      setPorts([]);
-      return;
-    }
-    void loadPorts(selectedDeviceId);
-  }, [branchIdNum, selectedDeviceId, loadPorts]);
-
-  useEffect(() => {
     if (!isBranchWidePortSearch || displayedPorts.length === 0) return;
     const currentId = Number(selectedDeviceId || 0);
     if (currentId && matchedDeviceIds.has(currentId)) return;
@@ -1264,56 +1246,40 @@ function Networks() {
     }
   }, [selectedDeviceId]);
 
-  useEffect(() => {
-    const branchId = Number(branchIdNum || 0);
-    const searchValue = String(portSearch || '').trim();
-    if (!branchId || !searchValue) {
-      setBranchPortResults([]);
-      setBranchPortLoading(false);
-      return undefined;
-    }
-
-    let active = true;
-    const timer = window.setTimeout(() => {
-      void (async () => {
-        try {
-          setBranchPortLoading(true);
-          const response = await networksAPI.getBranchPorts(branchId, { search: searchValue, limit: 5000 });
-          if (!active) return;
-          const foundPorts = Array.isArray(response?.ports) ? response.ports : [];
-          setBranchPortResults(foundPorts);
-          if (foundPorts.length >= 5000) {
-            pushWarningToast('Поиск портов достиг лимита 5000 — показаны не все результаты.');
-          }
-        } catch (requestError) {
-          if (!active) return;
-          console.error('Failed to search branch ports:', requestError);
-          setBranchPortResults([]);
-          notifyError(`Не удалось выполнить поиск портов: ${getErrorDetail(requestError)}`);
-        } finally {
-          if (active) setBranchPortLoading(false);
-        }
-      })();
-    }, 250);
-
-    return () => {
-      active = false;
-      window.clearTimeout(timer);
-    };
-  }, [branchIdNum, notifyError, portSearch, getErrorDetail, pushWarningToast]);
+  // Ownership of the committed blob URL lives in these refs so it survives
+  // tab switches: the download effect cleanup must not revoke a URL the
+  // canvas will reuse when the user returns to the maps tab.
+  const mapBlobRef = useRef({ mapId: null, url: '' });
+  useEffect(() => () => {
+    if (mapBlobRef.current.url) URL.revokeObjectURL(mapBlobRef.current.url);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   useEffect(() => {
-    let currentUrl = '';
     let aborted = false;
 
     if (!selectedMapId) {
+      if (mapBlobRef.current.url) URL.revokeObjectURL(mapBlobRef.current.url);
+      mapBlobRef.current = { mapId: null, url: '' };
       setMapBlobUrl('');
       setMapIsPdf(false);
       setMapRenderedFrom('');
       return undefined;
     }
+    // The map image is only rendered on the maps tab — do not download it
+    // (or render PDFs server-side) while the user works on other tabs.
+    if (tab !== 'maps') {
+      return undefined;
+    }
+    // Already downloaded for this map — the blob survives tab switches, so
+    // returning here must not trigger a second download.
+    if (mapBlobRef.current.mapId === Number(selectedMapId) && mapBlobRef.current.url) {
+      return undefined;
+    }
     // Drop the previous map image before the new download resolves so
     // stale tiles never sit under the newly selected map's points.
+    if (mapBlobRef.current.url) URL.revokeObjectURL(mapBlobRef.current.url);
+    mapBlobRef.current = { mapId: null, url: '' };
     setMapBlobUrl('');
     setMapIsPdf(false);
     setMapRenderedFrom('');
@@ -1325,7 +1291,7 @@ function Networks() {
         const contentType = response?.headers?.['content-type'] || 'application/octet-stream';
         const renderedFrom = String(response?.headers?.['x-map-rendered-from'] || '').toLowerCase();
         const url = URL.createObjectURL(new Blob([response.data], { type: contentType }));
-        currentUrl = url;
+        mapBlobRef.current = { mapId: Number(selectedMapId), url };
         setMapBlobUrl(url);
         setMapIsPdf(String(contentType).toLowerCase().includes('pdf'));
         setMapRenderedFrom(renderedFrom);
@@ -1338,9 +1304,8 @@ function Networks() {
     })();
     return () => {
       aborted = true;
-      if (currentUrl) URL.revokeObjectURL(currentUrl);
     };
-  }, [selectedMapId, notifyError, getErrorDetail]);
+  }, [selectedMapId, tab, notifyError, getErrorDetail]);
 
   useEffect(() => {
     clearPendingPointDraft();
@@ -1893,10 +1858,6 @@ function Networks() {
       // Invalidate all caches so fresh data is loaded
       invalidateSWRCacheByPrefix('networks', 'branch-context', branchIdNum);
       invalidateSWRCacheByPrefix('networks', 'branch-ports-all', branchIdNum);
-      // Also invalidate per-device port caches (all devices in this branch)
-      invalidateSWRCacheByPrefix('networks', 'ports');
-      // Reset the current ports list so table shows correct state
-      setPorts([]);
       setSelectedDeviceId(null);
       // Reload branch context and all ports
       await Promise.all([loadBranchContext(branchIdNum, true), loadAllBranchPorts(branchIdNum, true)]);
@@ -2308,19 +2269,17 @@ function Networks() {
       }
 
       const updatedPort = await networksAPI.updatePort(port.id, payload);
-      if (selectedDeviceId) {
-        invalidateSWRCacheByPrefix('networks', 'ports', selectedDeviceId);
-        await loadPorts(selectedDeviceId, true);
+      // Targeted refresh: a port edit can only change the port rows themselves,
+      // the reciprocal socket rows, occupancy metrics and the audit log. The
+      // devices and maps lists cannot change, and the client-side search
+      // recomputes from the refreshed branch ports automatically.
+      if (branchIdNum) {
+        invalidateSWRCacheByPrefix('networks', 'branch-ports-all', branchIdNum);
+        await Promise.all([
+          loadAllBranchPorts(branchIdNum, true),
+          refreshBranchContextParts(['sockets', 'overview', 'audit', 'points']),
+        ]);
       }
-      if (isBranchWidePortSearch && branchIdNum) {
-        const response = await networksAPI.getBranchPorts(branchIdNum, { search: String(portSearch || '').trim(), limit: 5000 });
-        const foundPorts = Array.isArray(response?.ports) ? response.ports : [];
-        setBranchPortResults(foundPorts);
-        if (foundPorts.length >= 5000) {
-          pushWarningToast('Поиск портов достиг лимита 5000 — показаны не все результаты.');
-        }
-      }
-      await refreshBranchContext();
       notifySuccess(`Порт ${portDraft.port_name || port.port_name} обновлён.`);
       setEditingPortId(null);
       setPortDraft(null);
