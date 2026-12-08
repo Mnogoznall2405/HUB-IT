@@ -383,3 +383,13 @@ Instrument-v2 realignment itself is COMPLETE and committed independently of the 
 run: production-true person-family semantics, owner_no chain enforced, stale-vs-fresh
 device, full_context composite, emp-search outcome regrade. The re-baseline must be
 re-run once funded.
+
+
+## 2026-12-08 — chain-control audit + MCP inventory (static, evidence-complete)
+- R-reasoning: dormant reasoning/cache surfaces root-caused to config omission; gateway strict-whitelist
+  422 documented with file:line; DeepSeek official truth table (thinking default high, effort enum,
+  cache is automatic); V6 activation path defined (variants + gateway schema extension required first).
+  Full synthesis in DEEPSEEK_REASONING_RESEARCH.md.
+- R-inventory: 100/100 fixture-vs-main tool parity confirmed; 9 defect classes in MCP_TOOL_QUALITY_MATRIX.md.
+  Highest-severity: D1 status/location change drafts broken end-to-end (no dispatcher handler);
+  D2 RBAC composite leak in user_full_context. Both are fix candidates per program section 17.
