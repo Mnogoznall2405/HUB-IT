@@ -212,6 +212,15 @@ def launch(args, env, root, profile, mode, scenario, action, index, previous_non
             ).returncode
         if evidence.is_file():
             result["browser"] = json.loads(evidence.read_text(encoding="utf-8"))
+        if args.soak_seconds and result.get("browserExit") == 0 and desktop.poll() is None:
+            # steady-state observation window: the probe is done, the assistant stays open
+            # and idle, and the sampler keeps writing timestamped rows into processes.jsonl.
+            # probeEndUtcMs lets the analysis side anchor t=0 of the idle period.
+            result["probeEndUtcMs"] = time.time_ns() // 1_000_000
+            deadline = time.monotonic() + args.soak_seconds
+            while time.monotonic() < deadline and desktop.poll() is None:
+                time.sleep(min(1.0, max(0.05, deadline - time.monotonic())))
+            result["soakSeconds"] = round(args.soak_seconds - max(0.0, deadline - time.monotonic()), 1)
     except (RuntimeError, OSError, subprocess.TimeoutExpired) as error:
         result["launchError"] = type(error).__name__
     finally:
@@ -278,11 +287,18 @@ def main():
     parser.add_argument("--stop-on-failure", action="store_true")
     parser.add_argument("--sample-interval", type=float, default=0,
                         help="optional PID-scoped resource sampling interval in seconds (0 disables)")
+    parser.add_argument("--soak-seconds", type=float, default=0,
+                        help="keep the assistant open and idle this long after a successful probe, "
+                             "for steady-state memory sampling (0 disables; requires --sample-interval)")
     args = parser.parse_args()
     if sys.platform != "win32" or not 0 <= args.pairs <= 60 or not (args.pairs or args.faults):
         parser.error("Windows and 0-60 pairs (or explicit fault cases) required")
     if args.sample_interval != 0 and not 0.25 <= args.sample_interval <= 10:
         parser.error("Use a sample interval of 0 (off) or 0.25-10 seconds")
+    if args.soak_seconds != 0 and not 5 <= args.soak_seconds <= 900:
+        parser.error("Use a soak of 0 (off) or 5-900 seconds")
+    if args.soak_seconds and not args.sample_interval:
+        parser.error("--soak-seconds is meaningless without --sample-interval")
     for key, path in vars(args).items():
         if isinstance(path, Path):
             setattr(args, key, path.resolve(strict=True))
