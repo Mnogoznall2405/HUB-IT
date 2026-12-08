@@ -1,3 +1,19 @@
+## OCR-path coverage gap (documented, affects #142 validation design)
+
+Process-role census of the heavy upload runs shows no OCR/photon worker ever spawned —
+the upload ingress pipeline is exercised end-to-end, but optical character recognition
+never fires in the soak scenario. Two independent reasons: (1) the generated fixture is
+text-only docx (no images to OCR), (2) extraction/OCR in opencode is model-driven — the
+mock LLM never issues document-extraction tool calls. Consequence: the heavy baselines
+cover the upload/ingress/base64/copy-chain surface (#137/#141/#146/#144/#145 validation)
+but NOT the OCR output path that #142 (OCR output streaming) optimizes. Post-merge
+validation of #142 therefore needs an OCR-driving scenario: either an image-bearing
+document plus a scripted mock tool call chain (the controlModelReply mechanism exists for
+fault scenarios but does not script tool invocations today), or validation at the broker
+level with the OCR acceptance harness (desktop/opencode-shim/acceptance already exercises
+real OCR end-to-end — adapting it for memory measurement is likely cheaper than scripting
+the mock).
+
 ## Shim hibernation decision package — restore cost measured, tradeoff now exact (owner input)
 
 The remaining owner design decision (open-idle shim hibernation) is now fully quantified
