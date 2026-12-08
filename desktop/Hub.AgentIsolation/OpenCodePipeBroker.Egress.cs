@@ -1,4 +1,4 @@
-using System.Text;
+﻿using System.Text;
 
 namespace Hub.AgentIsolation;
 
@@ -156,7 +156,7 @@ public sealed partial class OpenCodePipeBroker
             }
             else if (streamState.BodySegments is not null)
             {
-                var accountingBytes = checked(frame.Payload.Length + SegmentAccountingOverheadBytes);
+                var accountingBytes = checked((frame.Payload.Length * 2) + SegmentAccountingOverheadBytes);
                 if (_bufferedEgressBodyBytes + accountingBytes > _options.MaxTotalEgressBufferedBodyBytes)
                 {
                     errorCode = "aggregate-body-limit";
@@ -768,10 +768,13 @@ public sealed partial class OpenCodePipeBroker
     }
 
     // Per-segment fixed accounting overhead: the byte[] object header (~24 bytes on x64),
-    // the 16-byte ReadOnlyMemory struct in the list slot, amortized List backing-array growth,
-    // and final-assembly transient headroom. Measured real cost of a small retained frame is
-    // 66-82 bytes; 128 is a conservative bound. Applied to every segment including empty ones,
-    // so zero-length frames can no longer grow the segment list unaccounted.
+    // the 16-byte ReadOnlyMemory struct in the list slot, and amortized List backing-array
+    // growth. Measured real cost of a small retained frame is 66-82 bytes; 128 is a
+    // conservative bound. Applied to every segment including empty ones, so zero-length
+    // frames can no longer grow the segment list unaccounted. The payload bytes themselves
+    // are accounted twice (2 * payload.Length): at final assembly the retained segments and
+    // the assembled body array coexist momentarily, so the aggregate reservation must cover
+    // both copies before the segments are dropped.
     private const long SegmentAccountingOverheadBytes = 128;
 
     private sealed class EgressStreamState
