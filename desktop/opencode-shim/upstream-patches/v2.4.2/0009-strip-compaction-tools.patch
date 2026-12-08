@@ -1,0 +1,11 @@
+diff --git a/packages/core/src/session/compaction.ts b/packages/core/src/session/compaction.ts
+--- a/packages/core/src/session/compaction.ts
++++ b/packages/core/src/session/compaction.ts
+@@ -892,7 +892,6 @@
+         session: context.session,
+         agent: context.agent.id,
+         model: context.model,
+-        tools: context.tools,
+         system: base.system,
+         messages: base.messages,
+         webSocket,

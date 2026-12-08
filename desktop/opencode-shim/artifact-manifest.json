@@ -75,6 +75,12 @@
       "appliesTo": "packages/core/src/models-dev.ts",
       "sha256": "7786E5E0C876F9E7E4765A565F0D3911843DB5C5CB32AF63A89B691F5CABFD9B",
       "sizeBytes": 775
+    },
+    {
+      "path": "upstream-patches/v2.4.2/0009-strip-compaction-tools.patch",
+      "appliesTo": "packages/core/src/session/compaction.ts",
+      "sha256": "A865345CDA15765DA377281874909666A6D9993F44F7B0587EF72D9E17BE3137",
+      "sizeBytes": 422
     }
   ],
   "pty": {
