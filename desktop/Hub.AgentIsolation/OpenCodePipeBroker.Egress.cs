@@ -1,4 +1,4 @@
-using System.Text;
+﻿using System.Text;
 
 namespace Hub.AgentIsolation;
 
@@ -154,9 +154,9 @@ public sealed partial class OpenCodePipeBroker
                 errorCode = "request-too-large";
                 errorMessage = "The egress request body exceeds the effective broker or permit byte limit.";
             }
-            else if (streamState.BodyBuffer is not null)
+            else if (streamState.BodySegments is not null)
             {
-                var accountingBytes = checked(frame.Payload.Length * 2L);
+                var accountingBytes = checked((frame.Payload.Length * 2) + SegmentAccountingOverheadBytes);
                 if (_bufferedEgressBodyBytes + accountingBytes > _options.MaxTotalEgressBufferedBodyBytes)
                 {
                     errorCode = "aggregate-body-limit";
@@ -164,7 +164,7 @@ public sealed partial class OpenCodePipeBroker
                 }
                 else
                 {
-                    streamState.BodyBuffer.Write(frame.Payload.Span);
+                    streamState.BodySegments.Add(frame.Payload);
                     streamState.BodyBytes += frame.Payload.Length;
                     streamState.AccountingBytes += accountingBytes;
                     _bufferedEgressBodyBytes += accountingBytes;
@@ -231,8 +231,8 @@ public sealed partial class OpenCodePipeBroker
                 }
 
                 streamState.ExecutionStarted = true;
-                streamState.FinalBody = streamState.BodyAllowed ? streamState.BodyBuffer?.ToArray() ?? [] : null;
-                streamState.BodyBuffer = null;
+                streamState.FinalBody = streamState.BodyAllowed ? streamState.AssembleFinalBody() : null;
+                streamState.BodySegments = null;
                 streamState.BodyBytes = 0;
                 executionState = streamState;
             }
@@ -767,6 +767,16 @@ public sealed partial class OpenCodePipeBroker
         Error = 3,
     }
 
+    // Per-segment fixed accounting overhead: the byte[] object header (~24 bytes on x64),
+    // the 16-byte ReadOnlyMemory struct in the list slot, and amortized List backing-array
+    // growth. Measured real cost of a small retained frame is 66-82 bytes; 128 is a
+    // conservative bound. Applied to every segment including empty ones, so zero-length
+    // frames can no longer grow the segment list unaccounted. The payload bytes themselves
+    // are accounted twice (2 * payload.Length): at final assembly the retained segments and
+    // the assembled body array coexist momentarily, so the aggregate reservation must cover
+    // both copies before the segments are dropped.
+    private const long SegmentAccountingOverheadBytes = 128;
+
     private sealed class EgressStreamState
     {
         public EgressStreamState(
@@ -785,9 +795,34 @@ public sealed partial class OpenCodePipeBroker
             InitialLifetime = initialLifetime;
             BodyAllowed = bodyAllowed;
             RequestBodyCapBytes = requestBodyCapBytes;
-            BodyBuffer = bodyAllowed ? new MemoryStream() : null;
+            BodySegments = bodyAllowed ? new List<ReadOnlyMemory<byte>>() : null;
             CreatedAt = DateTimeOffset.UtcNow;
             Deadline = CreatedAt + initialLifetime;
+        }
+
+        public byte[] AssembleFinalBody()
+        {
+            // Exactly one copy per byte, into an exact-size array: segments are the original pipe
+            // frame payloads retained zero-copy, so the only materialization is this final assembly.
+            if (BodySegments is null || BodySegments.Count == 0 || BodyBytes == 0)
+            {
+                return [];
+            }
+
+            var body = new byte[checked((int)BodyBytes)];
+            var offset = 0L;
+            foreach (var segment in BodySegments)
+            {
+                segment.Span.CopyTo(body.AsSpan((int)offset));
+                offset += segment.Length;
+            }
+
+            if (offset != BodyBytes)
+            {
+                throw new OpenCodePipeBrokerException("protocol-fatal", "The egress body segments diverged from the accounted byte count.");
+            }
+
+            return body;
         }
 
         public uint StreamId { get; }
@@ -798,7 +833,7 @@ public sealed partial class OpenCodePipeBroker
         public DateTimeOffset CreatedAt { get; }
         public DateTimeOffset Deadline { get; private set; }
         public bool BodyAllowed { get; }
-        public MemoryStream? BodyBuffer { get; set; }
+        public List<ReadOnlyMemory<byte>>? BodySegments { get; set; }
         public long BodyBytes { get; set; }
         public long AccountingBytes { get; set; }
         public long RequestBodyCapBytes { get; set; }
@@ -854,7 +889,7 @@ public sealed partial class OpenCodePipeBroker
         {
             Draining = true;
             var discarded = AccountingBytes;
-            BodyBuffer = null;
+            BodySegments = null;
             BodyBytes = 0;
             AccountingBytes = 0;
             return discarded;
