@@ -16,6 +16,7 @@ import EditIcon from '@mui/icons-material/Edit';
 import LocationOnIcon from '@mui/icons-material/LocationOn';
 import { buildOfficeUiTokens, getOfficePanelSx } from '../../theme/officeUiTokens';
 import { isPortOccupied } from '../../pages/networks/networkResolution';
+import PortBindingForm from './PortBindingForm';
 
 function DetailRow({ label, value, monospace = false }) {
   if (!String(value || '').trim()) return null;
@@ -50,6 +51,8 @@ export default function NetworkObjectDetailsPanel({
   onShowMap,
   onEditPort,
   onPlaceOnMap,
+  editing = false,
+  portBindingFormProps = null,
 }) {
   const theme = useTheme();
   const ui = useMemo(() => buildOfficeUiTokens(theme), [theme]);
@@ -100,6 +103,15 @@ export default function NetworkObjectDetailsPanel({
           <CloseIcon fontSize="small" />
         </IconButton>
       </Stack>
+      {editing && portBindingFormProps ? (
+        <>
+          <Divider sx={{ borderColor: ui.borderSoft }} />
+          <Box sx={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
+            <PortBindingForm {...portBindingFormProps} />
+          </Box>
+        </>
+      ) : (
+        <>
       <Stack direction="row" spacing={0.6} useFlexGap flexWrap="wrap" sx={{ px: 1.25, pb: 1 }}>
         <Chip size="small" color={occupied ? 'primary' : 'default'} variant="outlined" label={occupied ? 'Занято' : 'Свободно'} />
         <Chip
@@ -153,6 +165,8 @@ export default function NetworkObjectDetailsPanel({
           </Button>
         )}
       </Stack>
+        </>
+      )}
     </Paper>
   );
 }

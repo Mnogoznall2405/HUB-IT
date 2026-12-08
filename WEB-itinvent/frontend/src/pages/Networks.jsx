@@ -1667,11 +1667,16 @@ function Networks() {
     setPointDetailsOpen(false);
   };
 
-  const handleSocketRowClick = (socketItem, event) => {
+  const isRowBodyClick = (event) => {
     const target = event?.target;
-    if (target instanceof Element && target.closest('button, input, textarea, [role="button"], .MuiInputBase-root, .MuiIconButton-root, a, svg')) {
-      return;
-    }
+    if (!(target instanceof Element)) return true;
+    const interactive = target.closest('button, input, textarea, [role="button"], .MuiInputBase-root, .MuiIconButton-root, a, svg');
+    if (!interactive) return true;
+    return Boolean(interactive.closest('.MuiCardActionArea-root'));
+  };
+
+  const handleSocketRowClick = (socketItem, event) => {
+    if (!isRowBodyClick(event)) return;
     if (!socketItem?.id) return;
     setNetworkSelection({ type: 'socket', id: socketItem.id });
   };
@@ -2034,6 +2039,7 @@ function Networks() {
     setEditingPortId(port.id);
     setPortDraft(makePortDraft(port));
     setSelectedSocketId(null); // Reset selected socket
+    setNetworkSelection({ type: 'port', id: port.id });
 
     // Load FREE socket options for autocomplete when editing starts
     const currentSocketValue = String(port.patch_panel_port || '').trim();
@@ -2330,12 +2336,7 @@ function Networks() {
   }, [canEdit, selectedMapId, startSocketPointCreation]);
 
   const handlePortRowClick = (port, event) => {
-    const target = event?.target;
-    if (target instanceof Element) {
-      if (target.closest('button, input, textarea, [role="button"], .MuiInputBase-root, .MuiIconButton-root, a, svg')) {
-        return;
-      }
-    }
+    if (!isRowBodyClick(event)) return;
     if (!port?.id) return;
     setNetworkSelection({ type: 'port', id: port.id });
   };
@@ -2867,6 +2868,13 @@ function Networks() {
   // Вкладка «Карта»: без fullHeight, иначе overflow:hidden обрезает панель и убирает scroll страницы.
   const mapsPageScroll = tab === 'maps';
 
+  const selectedPortEditing = Boolean(
+    selectedNetworkObject?.port
+    && editingPortId
+    && Number(selectedNetworkObject.port.id) === Number(editingPortId)
+    && portDraft
+  );
+
   const networkObjectDetailsPanel = selectedNetworkObject ? (
     <NetworkObjectDetailsPanel
       selectionType={selectedNetworkObject.type}
@@ -2876,7 +2884,24 @@ function Networks() {
       mapPoint={selectedNetworkObject.mapPoint}
       mapItem={selectedNetworkObject.mapItem}
       canEdit={canEdit}
-      onClose={() => setNetworkSelection(null)}
+      editing={selectedPortEditing}
+      portBindingFormProps={selectedPortEditing ? {
+        editPort: selectedNetworkObject.port,
+        portDraft,
+        portSaving,
+        socketAutocompleteOpen,
+        setSocketAutocompleteOpen,
+        socketAutocompleteOptions,
+        socketKey,
+        updatePortDraftField,
+        setSelectedSocketId,
+        savePortEdit,
+        cancelEditPort,
+      } : null}
+      onClose={() => {
+        if (selectedPortEditing) cancelEditPort();
+        setNetworkSelection(null);
+      }}
       onShowMap={showSelectedObjectOnMap}
       onEditPort={startEditPort}
       onPlaceOnMap={() => {
