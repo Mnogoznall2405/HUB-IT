@@ -81,6 +81,12 @@
       "appliesTo": "packages/server/src/pipe-shim.ts",
       "sha256": "9B1C25F25C3C803DF3539B5D6292031844AFF1C0363232DB862F61C3EE303F03",
       "sizeBytes": 1716
+    },
+    {
+      "path": "upstream-patches/v2.4.5/0010-effect4-runtime-api-completion.patch",
+      "appliesTo": "packages/core/src/plugin/websearch/mcp.ts;packages/server/src/pipe-shim.ts",
+      "sha256": "1D23A6ADFD9D09BC29AA50472134767913A6060D0C8740D61799AE4BDAABB0A0",
+      "sizeBytes": 5097
     }
   ],
   "pty": {
