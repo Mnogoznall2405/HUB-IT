@@ -9,7 +9,7 @@
 | integration HEAD | `c74088d52ddd833a70827824ce5e662c56f24b0a` |
 | upstream opencode base | v2.4.5 (`891bb1ba`) |
 | pinned runtime | Bun 1.4.4 |
-| kit artifact | `artifacts/opencode/runtime` — pipe-shim.js 6.86 MiB, official build, EXITCODE=0 |
+| kit artifacts | shim runtime EXITCODE=0 (pipe-shim.js 6.86 MiB, runtime smoke PASS) + GUI assets EXITCODE=0 — both built from integration HEAD |
 
 ## Verification results (all evidence reproducible)
 
@@ -71,7 +71,7 @@
 
 1. **Interactive installed-application acceptance** (real providers, MCP+RBAC, documents/templates, OCR, Vision, websearch/webfetch, approval, cancellation, session history/restore, long compaction dialog, employee isolation, orphan-free close): requires the corporate desktop environment with real gateway credentials. The kit artifact is ready and runtime-smoke-proven; the acceptance session itself is the remaining owner-side gate. QA_ACCEPTANCE_RUNBOOK.md covers the procedure.
 2. **Final comparable memory benchmark** on the integrated kit: infrastructure ready (`scripts/perf/memory_soak.py` + corrected analyzer v2 + 12/12 regression tests); needs the same desktop harness session. Historical runs are recomputed and ledgered for comparison.
-3. GUI kit build (`desktop/opencode-gui/build-opencode-gui.ps1`) — same script pattern as shim build, not yet run in this session.
+3. ~~GUI kit build~~ — **DONE after report filing**: `build-opencode-gui.ps1` EXITCODE=0, assets staged into `WEB-itinvent/frontend/public/opencode-gui`. Both kit artifacts are now built from the integrated branch.
 4. Kit ceremony note: OCR payload is externally provisioned by design (no in-repo build); the rebuild reused the official payload from the production kit unchanged, which is correct because no merged PR touches OCR worker binaries.
 
 ## Merge constraints
