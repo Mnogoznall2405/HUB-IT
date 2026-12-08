@@ -1,3 +1,18 @@
+## Copy-chain backlog item 5 shipped (PR #150)
+
+The last measured pipe-copy is eliminated. Root cause refinement vs the original deferral
+analysis: the copy existed NOT because channels are byte[]-typed, but because frame payloads
+were slices of a header-prefixed backing array (body.AsMemory(HeaderBytes)) — extraction of
+an exact byte[] was structurally impossible regardless of channel types. PipeFrameCodec now
+reads header/payload separately (exact-size payload array, wire format unchanged), and
+PipeFramePayload.Materialize adopts the fresh-per-read backing array zero-copy via
+MemoryMarshal with copy fallback. Measured: 16408 -> 0 bytes allocated per 16 KiB response
+chunk (process-wide precise allocation counter; 8.2 MB per 500 chunks). No conflict with
+#144/#145/#146 — the byte[] channel contract is untouched. Request-side request.Body copy
+deliberately kept: caller-owned array, ownership boundary, once-per-request path. Suite
+2644/2644 green. The copy-chain backlog is hereby complete: every item either shipped with
+measured evidence or explicitly rejected with attribution evidence.
+
 ## Security gate status update (2026-12-07, post-review-fixes)
 
 PR #131 tip `5b0adac08`. Independent review residual findings CLOSED:
