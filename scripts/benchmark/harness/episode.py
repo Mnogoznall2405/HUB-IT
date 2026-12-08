@@ -50,7 +50,8 @@ def _extract_messages(items: list[dict]) -> tuple[list[dict], str, str | None]:
 def run_episode(task: dict, runtime_dir: str, workspace_root: str, capture_dir: str,
                 gateway_base_url: str, mcp_server, broker: HarnessBroker,
                 llm_handler=None, model_alias: str = 'auto', include_docs_mcp: bool = True,
-                timeout_seconds: int = 240, variant: str = 'v0') -> EpisodeResult:
+                timeout_seconds: int = 240, variant: str = 'v0',
+                build_prompt: str | None = None) -> EpisodeResult:
     """Run one episode. `task` is a parsed task spec; `mcp_server` is a started FixtureMcpServer."""
     result = EpisodeResult()
     slug = task.get('id', 'task') + '-' + variant + '-' + str(int(time.time()))
@@ -83,6 +84,7 @@ def run_episode(task: dict, runtime_dir: str, workspace_root: str, capture_dir: 
         broker=broker,
         model_alias=model_alias,
         include_docs_mcp=include_docs_mcp,
+        build_prompt=build_prompt,
     )
     started = time.time()
     try:

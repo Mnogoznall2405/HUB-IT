@@ -184,9 +184,20 @@ class ShimProcess:
                 pass
 
 
+PRODUCTION_BUILD_PROMPT = (
+    'Use docs tools to read every user attachment under input/, including text files and PDF files '
+    'with a text layer. For generated Word and Excel documents use output/<filename>, with ASCII letters, '
+    'digits, hyphens or underscores in the filename stem and a lowercase .docx or .xlsx extension. '
+    'Validate the document. The interface renders generated files as download cards automatically; '
+    'do not add manual download links. Never include an absolute file path.'
+)
+
+
 def build_config(gateway_base_url: str, mcp_url: str, model_alias: str = 'auto',
-                 include_docs_mcp: bool = True, extra_model_aliases: list[str] | None = None) -> str:
-    """Replicate OpenCodeAssistantRuntimeFactory config shape (desktop source of truth)."""
+                 include_docs_mcp: bool = True, extra_model_aliases: list[str] | None = None,
+                 build_prompt: str | None = None) -> str:
+    """Replicate OpenCodeAssistantRuntimeFactory config shape (desktop source of truth).
+    `build_prompt` overrides the production agents.build.prompt — the V1 experiment channel."""
     aliases = [model_alias] + [a for a in (extra_model_aliases or []) if a != model_alias]
     models = {
         a: {'capabilities': {'tools': True, 'input': ['text'], 'output': ['text']}}
@@ -228,11 +239,7 @@ def build_config(gateway_base_url: str, mcp_url: str, model_alias: str = 'auto',
             'build': {
                 'mode': 'primary',
                 'description': 'HUB assistant with corporate and workspace document tools.',
-                'prompt': ('Use docs tools to read every user attachment under input/, including text files and PDF files '
-                           'with a text layer. For generated Word and Excel documents use output/<filename>, with ASCII letters, '
-                           'digits, hyphens or underscores in the filename stem and a lowercase .docx or .xlsx extension. '
-                           'Validate the document. The interface renders generated files as download cards automatically; '
-                           'do not add manual download links. Never include an absolute file path.'),
+                'prompt': build_prompt or PRODUCTION_BUILD_PROMPT,
             },
             'plan': {'mode': 'primary', 'description': 'HUB planning assistant.'},
             'general': {'mode': 'subagent'},
@@ -335,11 +342,13 @@ class ShimSession:
 
     def __init__(self, runtime_dir: str, workspace: str, capture: Capture,
                  gateway_base_url: str, mcp_url: str, broker: HarnessBroker,
-                 model_alias: str = 'auto', include_docs_mcp: bool = True):
+                 model_alias: str = 'auto', include_docs_mcp: bool = True,
+                 build_prompt: str | None = None):
         self.capture = capture
         self.broker = broker
         self.shim = ShimProcess(runtime_dir, workspace, capture)
-        self.config_json = build_config(gateway_base_url, mcp_url, model_alias, include_docs_mcp)
+        self.config_json = build_config(gateway_base_url, mcp_url, model_alias, include_docs_mcp,
+                                        build_prompt=build_prompt)
         self._next_stream = 1
         self._api_responses: dict[int, dict] = {}
         self._egress_pending: dict[int, dict] = {}

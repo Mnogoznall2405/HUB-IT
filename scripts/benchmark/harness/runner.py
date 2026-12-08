@@ -52,7 +52,7 @@ def load_tasks(tasks_dir: str, only: str | None = None) -> list[dict]:
 def run_batch(tasks: list[dict], trials: int, variant: str, runtime_dir: str,
               work_root: str, capture_dir: str, gateway_base_url: str,
               llm_handler_factory=None, include_docs_mcp: bool = True,
-              timeout_seconds: int = 240) -> dict:
+              timeout_seconds: int = 240, build_prompt: str | None = None) -> dict:
     os.makedirs(work_root, exist_ok=True)
     os.makedirs(capture_dir, exist_ok=True)
     mcp = FixtureMcpServer().start()
@@ -74,6 +74,7 @@ def run_batch(tasks: list[dict], trials: int, variant: str, runtime_dir: str,
                         include_docs_mcp=include_docs_mcp,
                         timeout_seconds=timeout_seconds,
                         variant=variant,
+                        build_prompt=build_prompt,
                     )
                     workspace = os.path.join(work_root, [d for d in os.listdir(work_root) if d.startswith(task['id'])][-1]) if os.path.exists(work_root) else work_root
                     # find actual workspace dir for this run
@@ -169,6 +170,9 @@ def main():
     ap.add_argument('--gateway', default='http://127.0.0.1:18401/api/v1/assistant/llm/v1')
     ap.add_argument('--timeout', type=int, default=240)
     ap.add_argument('--no-docs', action='store_true')
+    ap.add_argument('--build-prompt-file', default=None,
+                    help='text file replacing the production agents.build.prompt — experiment variants only; '
+                         'absence means stock production prompt (V0)')
     args = ap.parse_args()
 
     tasks = load_tasks(args.tasks, args.only)
@@ -191,10 +195,16 @@ def main():
         def llm_factory():  # noqa: E731 — one LiveLlm per episode keeps usage attribution clean
             return LiveLlm(key, upstream_base=upstream, model_map=model_map)
 
+    build_prompt = None
+    if args.build_prompt_file:
+        with open(args.build_prompt_file, encoding='utf-8') as fh:
+            build_prompt = fh.read().strip()
+
     batch = run_batch(
         tasks, args.trials, args.variant, args.runtime, args.work, args.capture,
         args.gateway, llm_handler_factory=llm_factory,
         include_docs_mcp=not args.no_docs, timeout_seconds=args.timeout,
+        build_prompt=build_prompt,
     )
     summary = summarize(batch)
     out = {'summary': summary, 'records': batch['records']}
