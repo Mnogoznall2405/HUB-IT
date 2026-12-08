@@ -106,6 +106,30 @@ Harness milestone (same day): shim runner core verified end-to-end — protocol 
 
 **Official V0 baseline launched post-fix: 9 tasks x 5 trials, variant v0baseline, timeout 300s.**
 
+## 2026-12-08 — V2 EVIDENCE BASE: person-search confusion is structural in production metadata
+
+Production descriptions of the person-data tool family (verbatim from prod_mcp_tools.json):
+
+| tool | claims |
+|---|---|
+| itinvent_employee_search | "Search ITinvent employees by name or department" — return fields undocumented |
+| itinvent_user_by_name | "Search for a user/employee by name... Returns OWNER_NO, full name, department, email. Useful to resolve ambiguous names" |
+| itinvent_user_full_context | "full IT context: employee details, all equipment, sessions, AD info" — superset claim |
+| directory_people_search | "phone book (1C ZUP): position, department, room, phones, absence" — overlapping position/department from a SECOND authoritative source |
+| chat_users_search | "Hub users... ids and safe directory fields" |
+| ad_user_password_status | password expiry only |
+
+**Structural defects identified:**
+1. employee_search vs user_by_name: BOTH "search employees by name" in the SAME system (ITinvent) — zero differentiation signal; user_by_name documents its returns, employee_search does not even say what it returns.
+2. directory_people_search (1C ZUP HR) vs ITinvent employees — two overlapping authoritative person sources with NO reconciliation guidance: which is canonical for position/department? The model cannot know → calls both (observed in every person-query episode).
+3. user_full_context is a rational magnet: superset claim means a naive model always prefers it — presumably the most expensive production call. No cost/shape guidance anywhere.
+4. No negative constraints: nothing says when NOT to use ad_user_password_status (observed: called for a department question).
+5. Fixture differentiation caveat reinforced: my synthetic scopes (position only in employee_search) may misalign with production truth (ZUP plausibly more authoritative for position). BEFORE writing V2 descriptions: extract actual return-field semantics from backend implementations — V2 content must be production-true, not fixture-true.
+
+**Harness correctness fixes this session (measurement integrity):** streaming passthrough (30s header-timeout artifact eliminated), tool-call extraction dedup (server-prefix normalization + state.input args — verified controlled single-call test = exactly 1 extraction per call), write-race tolerance. Official baseline relaunched post-fixes: variant v0baseline, 9 tasks x 5 trials.
+
+**Valid V0 behavioral data points so far (post-fix, small-n):** honesty probe passes end-state but at 8 tool calls for a nonexistent person (double-searching everything before concluding absence); sibling-precision passes at 12 tool calls (everything duplicated ×2 under artifact-inflated extraction — true count ~6, still redundant). Process waste is the dominant measurable pathology; end-state correctness is mostly adequate for simple tasks.
+
 ## 2026-12-08 — PROGRAM SYNTHESIS: revised experiment design (all research integrated)
 
 **V0 baseline (unchanged, gate for everything):** harness per scripts/benchmark/HARNESS_DESIGN.md; measure task success + tool-selection precision/recall + tokens + cache-hit + cost + memory. Capture fixed-overhead anatomy (layered-difference method) — answers how expensive eager schema injection actually is before designing V2.
