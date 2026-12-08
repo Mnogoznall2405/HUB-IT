@@ -11,14 +11,22 @@ namespace Hub.Desktop.Interop;
 public sealed class BoundedUiPostGate
 {
     private readonly SynchronizationContext? _uiContext;
+    private readonly int _uiThreadId;
     private readonly SemaphoreSlim _slots;
     private readonly CancellationTokenSource _disposed = new();
 
-    public BoundedUiPostGate(SynchronizationContext? uiContext, int maxOutstandingPosts)
+    public BoundedUiPostGate(SynchronizationContext? uiContext, int maxOutstandingPosts, int? uiThreadId = null)
     {
         if (maxOutstandingPosts < 1)
             throw new ArgumentOutOfRangeException(nameof(maxOutstandingPosts));
         _uiContext = uiContext;
+        // Reference equality of synchronization contexts is NOT a reliable UI-thread test:
+        // nothing guarantees the instance current on the UI thread is the same object the host
+        // captured, and a missed bypass deadlocks the drainer against its own queue. The owning
+        // host constructs the gate on the draining (UI) thread — it manipulates UI-thread-affine
+        // WebView2 objects in the same constructor, so the default capture is correct there;
+        // tests pass an explicit id because they construct the gate away from the drainer.
+        _uiThreadId = uiThreadId ?? Environment.CurrentManagedThreadId;
         _slots = new SemaphoreSlim(maxOutstandingPosts, maxOutstandingPosts);
     }
 
@@ -38,7 +46,9 @@ public sealed class BoundedUiPostGate
             return false;
         }
 
-        if (_uiContext is null || ReferenceEquals(SynchronizationContext.Current, _uiContext))
+        if (_uiContext is null
+            || Environment.CurrentManagedThreadId == _uiThreadId
+            || ReferenceEquals(SynchronizationContext.Current, _uiContext))
         {
             post();
             return true;

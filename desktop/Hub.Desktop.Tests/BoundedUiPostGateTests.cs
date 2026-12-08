@@ -46,7 +46,7 @@ public sealed class BoundedUiPostGateTests
     public async Task ProducerBlocksOnceWindowIsFullAndResumesAfterDrain()
     {
         var context = new ManualSynchronizationContext();
-        var gate = new BoundedUiPostGate(context, maxOutstandingPosts: 4);
+        var gate = new BoundedUiPostGate(context, maxOutstandingPosts: 4, uiThreadId: 0);
         var executed = 0;
 
         // Fill the window from a background producer; the consumer never drains yet.
@@ -74,7 +74,7 @@ public sealed class BoundedUiPostGateTests
     public async Task DisposeReleasesWaitingProducersAndDropsNewPosts()
     {
         var context = new ManualSynchronizationContext();
-        var gate = new BoundedUiPostGate(context, maxOutstandingPosts: 1);
+        var gate = new BoundedUiPostGate(context, maxOutstandingPosts: 1, uiThreadId: 0);
         Assert.True(gate.Post(() => { }));
 
         var waitStarted = new ManualResetEventSlim();
@@ -97,7 +97,7 @@ public sealed class BoundedUiPostGateTests
     public async Task UiThreadCallerBypassesTheGateEvenWhenFull()
     {
         var context = new ManualSynchronizationContext();
-        var gate = new BoundedUiPostGate(context, maxOutstandingPosts: 1);
+        var gate = new BoundedUiPostGate(context, maxOutstandingPosts: 1, uiThreadId: 0);
         Assert.True(gate.Post(() => { })); // fills the only slot
 
         var executed = 0;
@@ -144,7 +144,7 @@ public sealed class BoundedUiPostGateTests
         // hard-capped by the window.
         var context = new ManualSynchronizationContext();
         const int window = 8;
-        var gate = new BoundedUiPostGate(context, maxOutstandingPosts: window);
+        var gate = new BoundedUiPostGate(context, maxOutstandingPosts: window, uiThreadId: 0);
         var payload = new string('x', 44 * 1024); // worst-case UTF-16 envelope per 16 KiB chunk
         var posted = 0;
         var producersDone = new ManualResetEventSlim();
