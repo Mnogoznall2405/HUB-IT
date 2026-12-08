@@ -7,7 +7,9 @@ zero-error `bun check` over the fully patched tree:
 - ChildProcessSpawner type import; tolerant realpath rewritten against the concrete
   localFiles contract with honest optional handling; Effect.catchAll -> Effect.catch
 - boot config: the stock junction drops `global`, so the restrictive config layer is
-  installed directly through the embedded overrides slot instead
+  installed directly through the embedded overrides slot instead; `system: false` is
+  passed explicitly so the v2.4.5 system-level source (%ProgramData%\opencode on
+  Windows) is suppressed by construction rather than by incidental coupling to `global`
 - HubApproval reference adapted to the effect@4 single-type-parameter Reference idiom
 
 diff --git a/packages/core/src/plugin/websearch/mcp.ts b/packages/core/src/plugin/websearch/mcp.ts
@@ -27,7 +29,7 @@ index 5fdc8d08..fea24cef 100644
  export const MAX_RESPONSE_BYTES = 256 * 1024
  
 diff --git a/packages/server/src/pipe-shim.ts b/packages/server/src/pipe-shim.ts
-index 44411906..14b84278 100644
+index 44411906..bbd846f5 100644
 --- a/packages/server/src/pipe-shim.ts
 +++ b/packages/server/src/pipe-shim.ts
 @@ -1,6 +1,6 @@
@@ -86,7 +88,7 @@ index 44411906..14b84278 100644
 +        // service — `global` cannot reach it that way. Replace the layer outright: embedded
 +        // content is authoritative and neither the global overlay nor project fallback may
 +        // layer machine- or user-level configuration over the broker-pinned policy.
-+        Config.node.replace(Config.configured({ project: false, claude: false, content: runtimeConfig, global: false })),
++        Config.node.replace(Config.configured({ project: false, claude: false, content: runtimeConfig, global: false, system: false })),
        ],
      }).pipe(Effect.provideService(Scope.Scope, scope)),
    )
