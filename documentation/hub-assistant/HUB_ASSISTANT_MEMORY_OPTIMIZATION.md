@@ -743,6 +743,19 @@ crashpad 3.1, other 6.2.
    not waited out.
 7. hub.agenttools.exe holds ~31 MiB private regardless of activity — the target of PR #149.
 
+8. **JS heap vs native split inside bun.exe (memstats-instrumented runs T1/T2, convergent
+   across both)**: at idle steady-state heapUsed stabilizes at ~46 MiB, heapTotal ~56 MiB,
+   external+arrayBuffers ~12 MiB — against bun.exe private bytes of ~274-291 MiB in the
+   matrix. Decomposition: the entire JavaScript heap is only ~16% of bun's idle footprint;
+   external/arrayBuffers add ~4%; the remaining **~200 MiB is native memory** — the Bun
+   runtime itself (compiler infrastructure, sqlite, native bindings, thread stacks).
+   Decisive consequence for sequencing: renderer/JS-level trims (caches, markdown worker,
+   image buffers) attack at most the ~58 MiB heap+external slice — even perfect elimination
+   of all of it saves <20% of bun. The native floor is irreducible while bun runs, which is
+   exactly why the lifecycle path (V0 experiment: 210 MiB whole-tree floor with bun absent)
+   outranks every in-process optimization. Shim hibernation/idle teardown is not one option
+   among many — it is the only mechanism that touches the dominant term.
+
 Replication CONFIRMED (2026-12-08, memsoak-B-post131-41d3ab1d, fresh PerfBench desktop
 build + main-merged kit, probe rc=0, no early death): peak 734 MiB, +30s 584, +1m 549,
 +5m 524, +15m 520 (bun 274, renderer 80). vs the original B run (783/533): run-to-run
