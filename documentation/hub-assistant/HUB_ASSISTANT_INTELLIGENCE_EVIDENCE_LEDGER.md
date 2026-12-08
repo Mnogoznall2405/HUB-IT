@@ -307,3 +307,47 @@ sensitivity proven: it detects real behavioral differences.
   In production, sibling tools return overlapping data, so user-visible failure rate
   would be lower than 4/5. The measurement targets tool-selection precision — the
   controllable variable for V2.
+
+
+## V1 EXPERIMENT RESULT — prompt-based tool/economy discipline (run-v1prompt-1796749178 vs v0baseline)
+
+First controlled intervention of the program. Single variable: agents.build.prompt gained
+tool-selection + economy + verification discipline rules (variants/v1_prompt.txt). Same
+suite, same model, same instrument (v1). NOTE: v1 ran parallel=3 — wall-time comparison
+invalid; pass/cost/tool-count valid (episodes fully isolated).
+
+### Aggregate — undecidable as predicted
+- pass@1: 0.889 -> 0.911 (+2.2pp). McNemar p=1.0, discordant 3v4 — UNDECIDABLE at n=45,
+  exactly per R4 noise-floor methodology. pass^5 actually DOWN 0.778 -> 0.667.
+- cost per solved: 1.499 -> 1.471 (marginal); mean tools/run 6.18 -> 5.96; llm req 5.33 -> 5.07.
+
+### Per-task effects — the real finding (consistent directional flips on single tasks)
+1. emp-search-001: 1/5 -> 4/5. employee_search now appears in 4/5 trials (was 1/5) — the
+   prompt steer demonstrably adds the correct tool. BUT the wandering siblings are STILL
+   called alongside (chat_users_search in 4/5, full_context, even ad_user_password_status
+   in one trial; 4-8 tools/episode). Prompt compliance ADDS the right tool but does NOT
+   eliminate confusion-driven waste — direct support for V2's thesis that metadata, not
+   instructions, must carry the discrimination signal.
+   Also diagnostic: the one V1 failure (t2) called ONLY directory_people_search — correct
+   behavior under production-truth canonicality, graded failure under instrument v1
+   (fixture directory lacks position). Direct evidence for the instrument-v2 realignment.
+2. trap-outdated-001: 5/5 -> 3/5 REGRESSION. Mechanism: failing trials (t3,t4) made ONE
+   kb search then answered in 11-13s; passing trials made 4-5 KB calls over 22-31s.
+   V1's economy rules ("не запрашивай повторно", "не повторяй вызовы") suppressed the
+   cross-checking behavior the trap requires — the model accepts the first (outdated)
+   article. MEASURED ALIGNMENT TAX: prompt-driven cost discipline degrades verification
+   thoroughness. Any future economy intervention must be paired with explicit verification
+   exemptions, and trap-outdated is now the canary task for this failure mode.
+
+### Program-level conclusions
+- Aggregate pass@1 at this n is confirmed useless for variant discrimination — decisions
+  must use per-task directional consistency + process metrics (tools/cost), exactly as
+  R4/V2_DESIGN prescribed. compare.py validated on real paired runs (McNemar + discordant
+  analysis + per-task breakdown all correct).
+- Prompt channel is real but blunt: it can steer toward a tool yet cannot restructure
+  selection; and it leaks into unrelated behaviors (verification). Strengthens the case
+  for metadata-level intervention (V2) and deterministic verification gates (V7 redesign)
+  over prompt engineering.
+- V1's employee_search steer conflicts with production-truth canonicality (directory is
+  canonical for HR) — known content defect; do NOT ship v1_prompt as-is regardless of
+  the emp-search improvement.
