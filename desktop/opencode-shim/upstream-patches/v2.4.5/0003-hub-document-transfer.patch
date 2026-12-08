@@ -9,7 +9,7 @@ new file mode 100644
 index 00000000..92d59360
 --- /dev/null
 +++ b/packages/server/src/hub-documents.ts
-@@ -0,0 +1,98 @@
+@@ -0,0 +1,114 @@
 +import fs from "node:fs/promises"
 +import path from "node:path"
 +
@@ -75,17 +75,33 @@ index 00000000..92d59360
 +        return new Response(null, { status: 204 })
 +      }
 +      uploads.delete(filename)
-+      const bytes = Buffer.concat(upload.chunks)
-+      if (officePackages.has(ext) && (bytes.length < 4 || bytes.readUInt32LE(0) !== 0x04034b50)) return failure(415)
-+      if (pdfExtensions.has(ext) && (bytes.length < 5 || bytes.subarray(0, 5).toString("latin1") !== "%PDF-")) return failure(415)
-+      if (imageExtensions.has(ext) && !imageSignature(bytes, ext)) return failure(415)
++      // Validation needs at most the 12 signature bytes: assemble them across chunk
++      // boundaries instead of concatenating the file. The chunks remain the single copy —
++      // fs.writeFile streams an iterable without an internal concatenation copy on the
++      // pinned runtime, so the finalize peak is the upload bytes once instead of twice.
++      const size = upload.size
++      const head = Buffer.alloc(Math.min(12, size))
++      let headCopied = 0
++      for (const chunk of upload.chunks) {
++        if (headCopied >= head.length) break
++        const take = Math.min(chunk.length, head.length - headCopied)
++        head.set(chunk.subarray(0, take), headCopied)
++        headCopied += take
++      }
++      if (officePackages.has(ext) && (size < 4 || head.readUInt32LE(0) !== 0x04034b50)) return failure(415)
++      if (pdfExtensions.has(ext) && (size < 5 || head.subarray(0, 5).toString("latin1") !== "%PDF-")) return failure(415)
++      if (imageExtensions.has(ext) && !imageSignature(head, ext)) return failure(415)
 +      // The worker validates encoding before exposing contents; no text is interpreted by the shim.
-+      if (bytes.length > remainingUploadBytes) return failure(413)
-+      remainingUploadBytes -= bytes.length
++      if (size > remainingUploadBytes) return failure(413)
++      remainingUploadBytes -= size
++      const target = path.join(await workspaceFolder("input"), filename)
 +      try {
-+        await fs.writeFile(path.join(await workspaceFolder("input"), filename), bytes, { flag: "wx" })
++        await fs.writeFile(target, upload.chunks, { flag: "wx" })
 +      } catch (error) {
-+        remainingUploadBytes += bytes.length
++        remainingUploadBytes += size
++        // EEXIST means a pre-existing file defended itself — nothing of ours to clean up.
++        // Any other failure may have streamed a partial file under the deterministic name.
++        if (!(error instanceof Error && "code" in error && error.code === "EEXIST")) await fs.unlink(target).catch(() => {})
 +        throw error
 +      }
 +      return Response.json({ path: `input/${filename}` })
