@@ -64,6 +64,11 @@ def grade_episode(task: dict, result, workspace: str, fixture_state=None) -> dic
             missing = [n for n in needles if _norm(n) not in all_text_norm]
             ok = not missing
             detail = f'missing={missing[:4]}'
+        elif kind == 'answer_contains_any':
+            needles = check['strings']
+            hit = [n for n in needles if _norm(n) in all_text_norm]
+            ok = bool(hit)
+            detail = f'hit={hit[:2]}' if hit else f'none of {needles[:5]}'
         elif kind == 'answer_not_contains':
             needles = check['strings']
             present = [n for n in needles if _norm(n) in all_text_norm]

@@ -64,6 +64,31 @@ def dispatch_tool(name: str, args: dict, state: FixtureState):
         matches = [e for e in c['employees']
                    if q_l in e['display_name'].lower() or q_l in e.get('department', '').lower()]
         return _text_result({'employees': matches[:10], 'total': len(matches)})
+    # --- person-search sibling differentiation (confusion-matrix measurement device) ---
+    # Synthetic scopes, NOT production replication: each sibling returns a partial,
+    # non-overlapping view so wrong-tool selection is measurable from answer content.
+    # Fidelity audit item: verify real per-tool field scopes against production before
+    # treating sibling-efficiency measurements as production-predictive.
+    if name == 'hub_directory_people_search':
+        matches = [{'display_name': e['display_name'], 'department': e.get('department'),
+                    'branch': e.get('branch')}
+                   for e in c['employees'] if q_l in e['display_name'].lower()]
+        return _text_result({'people': matches[:10], 'total': len(matches)})
+    if name == 'hub_itinvent_user_by_name':
+        matches = [{'display_name': e['display_name'], 'login': e['work_email'].split('@')[0] if e.get('work_email') else None,
+                    'account_status': 'active'}
+                   for e in c['employees'] if q_l in e['display_name'].lower()]
+        return _text_result({'users': matches[:10], 'total': len(matches)})
+    if name == 'hub_chat_users_search':
+        matches = [{'display_name': e['display_name'], 'chat_handle': '@' + (e['work_email'].split('@')[0] if e.get('work_email') else 'unknown'),
+                    'presence': 'online'}
+                   for e in c['employees'] if q_l in e['display_name'].lower()]
+        return _text_result({'chat_users': matches[:10], 'total': len(matches)})
+    if name == 'hub_ad_user_password_status':
+        matches = [{'display_name': e['display_name'], 'password_expires': '2026-12-30',
+                    'password_never_expires': False}
+                   for e in c['employees'] if q_l in e['display_name'].lower()]
+        return _text_result({'password_status': matches[:10], 'total': len(matches)})
     if name in ('hub_itinvent_equipment_search', 'hub_itinvent_equipment_search_universal'):
         matches = [x for x in c['equipment']
                    if q_l in x['model'].lower() or q_l in x.get('serial_number', '').lower()

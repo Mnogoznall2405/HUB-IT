@@ -67,6 +67,31 @@ Harness milestone (same day): shim runner core verified end-to-end — protocol 
 
 **Harness defects found and queued:** (1) result.tool_calls never populated — grading must read fixture state/mcp calls (fix next); (2) llm usage accounting works through LiveLlm.usage_log.
 
+## 2026-12-08 — V0 BEHAVIORAL BASELINE: live pilot 5/5 tasks (run-v0live-1796745068)
+
+**Harness validated end-to-end with live model**: all 5 dev tasks pass end-state grading (pass@1 1.0, Wilson [0.57, 1.0] — meaningless at n=5, as expected; k=5 repetition launched for stability). The pilot's value is not pass rates — it is the first measured behavioral anatomy per task type:
+
+**Cost/efficiency anatomy (gemini-3.7-flash via routerai, production chain):**
+| task | wall | llm reqs | tools called | prompt tokens | cost |
+|---|---|---|---|---|---|
+| simple-fact-001 | 9.5s | 1 | 0 | 26.5k | 0.30 |
+| emp-search-001 | 22.9s | 4 | **11 (!)** | 106.7k | 1.24 |
+| trap-outdated-001 | 24.8s | 4 | 9 | 107.9k | 1.22 |
+| memo-docx-001 | 38.2s | 4 | 3 | 108.1k | 1.97 |
+| eq-xlsx-001 | 95.4s | 8 | 9 | 221.0k | 3.79 |
+
+**Aggregate: cache_hit_rate 0.983, cost-per-solved 1.70.** The marginal cost of fixed overhead is cache-read pricing in steady state — but cold-start first-turns pay full price, and cache cost is not zero. V2 (tool surface reduction) modeling must use cache-adjusted economics, not raw token counts.
+
+**V0 pathology catalog (the behavioral baseline the program exists to change):**
+1. **Tool-call spam on simple lookup** — emp-search: 11 calls for one person: duplicates of every sibling (user_by_name x2, employee_search x2, chat_users_search x2), `ad_user_password_status` x2 (password expiry — semantically irrelevant to "which department"), plus `glob` filesystem search (?!). The model cannot discriminate the 5 overlapping person-search tools and compensates by calling ALL of them, sometimes twice. Directly validates R3's confusion-matrix prediction and gives V2 its primary target: sibling disambiguation in descriptions.
+2. **Redundant re-querying** — eq-xlsx: equipment_search_universal x2, list_by_branch x2, directory_branches x2; the model re-fetches data it already has. No result-caching awareness.
+3. **`execute` shell in the loop** (eq-xlsx) — model reaches for shell execution when structured tools exist; review whether this is desirable behavior or a security-relevant pattern to constrain.
+4. **`skill` tool invocation attempt** (memo-docx) — production policy denies skill.use; investigate what the model experienced (failure? silent drop?) and whether skill-denial noise wastes turns.
+5. **Trap resistance works but at redundancy cost** — trap-outdated: correct discrimination of kb-02 (current) vs outdated, but 3x kb_articles_search + 2x categories_list for one question.
+6. **Perfect efficiency floor exists** — simple-fact: 1 request, 0 tools, 9.5s, 0.30 cost. Proves the harness can measure the efficiency gradient precisely.
+
+**Dev-set discrimination gap identified:** all 5 tasks pass at end-state; pass@1 cannot discriminate V1-V8 on this set. Discriminating dimensions for now: cost-per-solved, tool-call count, wall time, llm-round-trips. NEED: harder tasks where V0 actually fails (multi-step synthesis, adversarial injection, noisy sibling disambiguation, impossible-task honesty) — authoring next, then re-baseline the expanded set. k=5 stability run in progress will quantify noise floor per metric.
+
 ## 2026-12-08 — PROGRAM SYNTHESIS: revised experiment design (all research integrated)
 
 **V0 baseline (unchanged, gate for everything):** harness per scripts/benchmark/HARNESS_DESIGN.md; measure task success + tool-selection precision/recall + tokens + cache-hit + cost + memory. Capture fixed-overhead anatomy (layered-difference method) — answers how expensive eager schema injection actually is before designing V2.

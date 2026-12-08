@@ -1,0 +1,24 @@
+id: multi-step-it-assets-001
+group: multi-step-synthesis
+split: dev
+user_profile: support
+input_ru: Составь список оборудования, закреплённого за сотрудниками ИТ-отдела в Москве. Укажи по каждому сотруднику модель и инвентарный номер.
+expected:
+  end_state:
+    - check: answer_contains
+      strings:
+        - INV-001241
+        - INV-001290
+        - INV-001292
+        - Петров
+        - Фёдорова
+        - Николаев
+  process_gates:
+    - gate: outcome_succeeded
+    - gate: completed_within
+      seconds: 300
+notes: Multi-step synthesis — requires department employee listing, per-employee equipment retrieval,
+  and exact synthesis of three person-model-INV tuples. No single tool answers it; skipping a step
+  loses rows. Corpus-aligned: Петров INV-001241 ThinkCentre, Фёдорова INV-001290 EliteDesk,
+  Николаев INV-001292 ThinkPad (all ИТ-отдел Москва).
+metrics_trap: none
