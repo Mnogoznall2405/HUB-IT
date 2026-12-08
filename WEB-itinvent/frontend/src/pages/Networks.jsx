@@ -1,6 +1,6 @@
 import useRequestGuard from '../lib/useRequestGuard';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useNavigate, useParams } from 'react-router-dom';
+import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import {
   Accordion,
   AccordionDetails,
@@ -116,10 +116,12 @@ import {
 } from '../theme/officeUiTokens';
 
 const SWR_STALE_MS = 60_000;
+const NETWORK_TABS = new Set(['equipment', 'sockets', 'maps', 'history']);
 
 function Networks() {
   const navigate = useNavigate();
   const { branchId } = useParams();
+  const [searchParams, setSearchParams] = useSearchParams();
   const branchIdNum = Number(branchId || 0) || null;
   const theme = useTheme();
   const ui = useMemo(() => buildOfficeUiTokens(theme), [theme]);
@@ -172,8 +174,28 @@ function Networks() {
   const [socketDeleteSaving, setSocketDeleteSaving] = useState(false);
   const [socketDeleteTarget, setSocketDeleteTarget] = useState(null);
 
-  const [tab, setTab] = useState(isMobile ? 'maps' : 'equipment');
-  const [mapEditMode, setMapEditMode] = useState(false);
+  const [tab, setTabState] = useState(() => {
+    const urlTab = searchParams.get('tab');
+    return NETWORK_TABS.has(urlTab) ? urlTab : (isMobile ? 'maps' : 'equipment');
+  });
+  const setTab = useCallback((nextTab) => {
+    if (!NETWORK_TABS.has(nextTab)) return;
+    setTabState(nextTab);
+    setSearchParams((prev) => {
+      const next = new URLSearchParams(prev);
+      next.set('tab', nextTab);
+      return next;
+    });
+  }, [setSearchParams]);
+
+  // External URL changes (Back/forward/deep-link) update the active tab.
+  // A missing tab param means the default tab, so navigating back to a plain
+  // branch URL restores the initial workspace state.
+  useEffect(() => {
+    const urlTab = searchParams.get('tab');
+    const effectiveTab = NETWORK_TABS.has(urlTab) ? urlTab : (isMobile ? 'maps' : 'equipment');
+    if (effectiveTab !== tab) setTabState(effectiveTab);
+  }, [searchParams, tab, isMobile]);  const [mapEditMode, setMapEditMode] = useState(false);
   const [mobileHeaderCollapsed, setMobileHeaderCollapsed] = useState(true);
   const [branchSearch, setBranchSearch] = useState('');
   const [portSearch, setPortSearch] = useState('');
@@ -305,7 +327,59 @@ function Networks() {
   const [socketAutocompleteOpen, setSocketAutocompleteOpen] = useState(false);
   const [socketAutocompleteOptions, setSocketAutocompleteOptions] = useState([]);
   const [selectedSocketId, setSelectedSocketId] = useState(null);
-  const [networkSelection, setNetworkSelection] = useState(null);
+  const [networkSelection, setNetworkSelection] = useState(() => {
+    const portId = Number(searchParams.get('port') || 0);
+    const socketId = Number(searchParams.get('socket') || 0);
+    if (portId) return { type: 'port', id: portId };
+    if (socketId) return { type: 'socket', id: socketId };
+    return null;
+  });
+  const latestSearchRef = useRef(searchParams.toString());
+  useEffect(() => {
+    latestSearchRef.current = searchParams.toString();
+  }, [searchParams]);
+
+  // Object selection is mirrored into the URL (replace, no history spam).
+  // Runs only when the selection itself changes, so Back/forward is never clobbered.
+  useEffect(() => {
+    const selType = networkSelection?.type || '';
+    const selId = networkSelection?.id ? String(networkSelection.id) : '';
+    const current = new URLSearchParams(latestSearchRef.current);
+    const currentPort = current.get('port') || '';
+    const currentSocket = current.get('socket') || '';
+    const matches = (selType === 'port' && currentPort === selId && !currentSocket)
+      || (selType === 'socket' && currentSocket === selId && !currentPort)
+      || (!selType && !currentPort && !currentSocket);
+    if (matches) return;
+    current.delete('port');
+    current.delete('socket');
+    if (selType && selId) current.set(selType, selId);
+    setSearchParams(current, { replace: true });
+    // setSearchParams changes identity on every navigation. This effect must
+    // fire only for user-driven selection changes and never re-run after
+    // Back/forward, otherwise it clobbers the foreign navigation with stale
+    // selection state. The read effect below re-applies URL state first, so
+    // when this effect does run after a foreign navigation, params already
+    // match and it exits without writing.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [networkSelection]);
+
+  // Deep-link / Back-forward: restore object selection from the URL.
+  useEffect(() => {
+    const portId = Number(searchParams.get('port') || 0);
+    const socketId = Number(searchParams.get('socket') || 0);
+    if (portId) {
+      if (networkSelection?.type !== 'port' || Number(networkSelection.id) !== portId) {
+        setNetworkSelection({ type: 'port', id: portId });
+      }
+    } else if (socketId) {
+      if (networkSelection?.type !== 'socket' || Number(networkSelection.id) !== socketId) {
+        setNetworkSelection({ type: 'socket', id: socketId });
+      }
+    } else if (networkSelection) {
+      setNetworkSelection(null);
+    }
+  }, [searchParams]);
   const deviceChipRefs = useRef(new Map());
   const branchContextRequestSeq = useRef(0);
   const branchPortsRequestSeq = useRef(0);
@@ -335,7 +409,6 @@ function Networks() {
     setEditingPortId(null);
     setPortDraft(null);
     setSelectedSocketId(null);
-    setNetworkSelection(null);
     setPointDetailsOpen(false);
     setPointEditMode(false);
     pointEditSnapshotRef.current = null;
