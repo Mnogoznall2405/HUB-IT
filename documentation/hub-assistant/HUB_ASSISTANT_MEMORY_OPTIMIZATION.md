@@ -15,14 +15,21 @@ shim document handling memory profile). All pieces pre-staged this session:
 3. Harness wiring: memory_soak.py copies parent env into the probe env, so exporting
    `HUB_MEMSOAK_PROBE=C:\Temp\memsoak-upload-probe.cjs` and
    `HUB_MEMSOAK_UPLOAD_FIXTURE=<fixture path>` is sufficient — no harness edits.
-4. Harness inputs (validated spec): --repo C:\Project\HUB-IT-assistant-readiness,
-   --desktop C:\Temp\perfbench-desktop\HUB.Desktop.exe, --artifact-root/--gui-public from
-   the kit `C:\Temp\memsoak-kits\main-merged` (layout: desktop/opencode-shim/
-   artifact-manifest.json + kit/runtime/{bun.exe,agent-tools,ocr}; exact mapping of
-   artifact-root vs gui-public still needs one look at artifact-manifest.json or the
-   validation codepath — the only remaining unknown), --frontend-dist/--vite-entry from the
-   repo frontend build used in prior runs, --playwright-module as before, node v26.13.0,
-   env HUB_QA_SYNTHETIC_ADMIN_PASSWORD=e2e-local-admin-pass, ports 18081/15181/18199/19447.
+4. Harness inputs VERIFIED end-to-end (validation runs UPLVAL2/UPLVAL4, probe rc=0,
+   uploadFixtureAttached evidence present, uploaded docx observed in shim workspace
+   `profile/workspace/.../project/input/<hash>.docx`):
+   `--artifact-root C:\Temp\memsoak-kits\main-merged\kit` — NOT kit\runtime: the validator
+   resolves `<root>\runtime` itself and walks ancestors for desktop/opencode-shim/
+   artifact-manifest.json; `--gui-public C:\Temp\portal-dist-readiness` (a dir containing
+   opencode-gui/ statics; v245-era alternative C:\Temp\gui245-public); frontend-dist/vite-entry/
+   playwright-module from the readiness repo checkout as before. TRAP: the harness sanitizes the
+   child env through a SAFE_ENV whitelist — HUB_MEMSOAK_UPLOAD_FIXTURE does NOT propagate to the
+   probe; the fixture path is therefore hardcoded as fallback default inside
+   C:\Temp\memsoak-upload-probe.cjs (env override still works when set). HUB_MEMSOAK_PROBE must
+   be exported in the SAME shell that launches the harness. `--out` must be an EXISTING parent
+   dir (C:\Temp\memsoak-out) — the harness creates the run subdir itself.
+   upload soak inputs VERIFIED — this paragraph supersedes the earlier uncertain spec.
+
 5. Suggested sequence: short validation soak first (--soak-minutes 2) checking
    probe rc=0 + evidence.uploadFixtureAttached + mock.jsonl showing document traffic; then
    the full 15-minute baseline; replicate once. Compare bun.exe/agenttools private memory at
