@@ -111,6 +111,12 @@
       "appliesTo": "packages/app/src/shell/tabs/tabs.tsx",
       "sha256": "64043A923FA4E7A624BE704F4213DED447E63BFEBACD29C4D9BF088E2908E133",
       "sizeBytes": 2683
+    },
+    {
+      "path": "upstream-patches/v2.4.2/0017-hub-startup-handoff.patch",
+      "appliesTo": "packages/app/src/composer/model.ts",
+      "sha256": "BC8F5EF322B73C12574EEF66E1E007388ADE5B89A3E8160BF4461B79848882AA",
+      "sizeBytes": 2243
     }
   ],
   "packageOverlay": "upstream-package/v2.4.2",

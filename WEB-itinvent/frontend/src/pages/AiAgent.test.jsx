@@ -1,8 +1,9 @@
-import { act, fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { Simulate } from 'react-dom/test-utils';
 import { MemoryRouter } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import AiAgent from './AiAgent';
+import { readAssistantStartupDraft, resetAssistantStartupDraft } from '../lib/assistantStartupDraft';
 
 const authState = vi.hoisted(() => ({
   user: { id: 7, username: 'admin' },
@@ -73,6 +74,32 @@ function frameUrl(frame) {
   return new URL(frame.getAttribute('src'), 'https://hub.test');
 }
 
+// The stock GUI reports its painted composer; the host hands over the (empty) startup draft and
+// fades its startup surface out. Returns the handoff the frame received.
+async function revealStockGui(frame, token, { text = '' } = {}) {
+  const sent = vi.spyOn(frame.contentWindow, 'postMessage');
+  try {
+    act(() => {
+      window.dispatchEvent(new MessageEvent('message', {
+        source: frame.contentWindow,
+        data: { version: 1, type: 'opencode.startup', token, phase: 'shell' },
+      }));
+    });
+    const handoff = sent.mock.calls.map(([message]) => message).find((message) => message.type === 'opencode.startupHandoff');
+    expect(handoff).toMatchObject({ token, text });
+    act(() => {
+      window.dispatchEvent(new MessageEvent('message', {
+        source: frame.contentWindow,
+        data: { version: 1, type: 'opencode.startupHandoffApplied', token, handoffId: handoff.handoffId },
+      }));
+    });
+    await act(() => new Promise((resolve) => { setTimeout(resolve, 400); }));
+    return handoff;
+  } finally {
+    sent.mockRestore();
+  }
+}
+
 function installWebViewHost() {
   const postMessage = vi.fn();
   const listeners = new Set();
@@ -110,6 +137,7 @@ describe('HUB Assistant host', () => {
     assistantApi.post.mockReset();
     assistantApi.post.mockResolvedValue({ data: assistantGrant });
     delete window.chrome;
+    resetAssistantStartupDraft();
   });
 
   it('embeds the GUI in a sandboxed iframe with a fresh 128-bit bridge token', async () => {
@@ -220,6 +248,7 @@ describe('HUB Assistant host', () => {
     await flushAssistantGrant();
     const [open] = host.postMessage.mock.calls.map(([message]) => message).filter((message) => message.type === 'opencode.open');
     native({ version: 1, type: 'opencode.openResult', requestId: open.requestId, status: 'bound', workingDirectory: null });
+    await revealStockGui(frame, instanceId);
 
     const first = {
       version: 1, type: 'opencode.webPermission', instanceId,
@@ -272,6 +301,7 @@ describe('HUB Assistant host', () => {
     const secondToken = frameUrl(screen.getByTitle('HUB Assistant')).searchParams.get('hubBridgeToken');
     expect(secondToken).toMatch(/^[0-9a-f]{32}$/);
     expect(secondToken).not.toBe(firstToken);
+    await flushAssistantGrant();
   });
 
   it('revokes the old native instance exactly once on reload before the replacement instance opens', async () => {
@@ -417,6 +447,7 @@ describe('HUB Assistant host', () => {
     await flushAssistantGrant();
     const [open] = host.postMessage.mock.calls.map(([message]) => message).filter((message) => message.type === 'opencode.open');
     native({ version: 1, type: 'opencode.openResult', requestId: open.requestId, status: 'bound', workingDirectory: null });
+    await revealStockGui(frame, instanceId);
     const first = {
       version: 1, type: 'opencode.webPermission', instanceId,
       sessionId: 'ses_0123456789abcdefghijklmnop', permissionRequestId: 'per_0123456789abcdefghijklmnop',
@@ -453,6 +484,7 @@ describe('HUB Assistant host', () => {
     await flushAssistantGrant();
     const [open] = host.postMessage.mock.calls.map(([message]) => message).filter((message) => message.type === 'opencode.open');
     native({ version: 1, type: 'opencode.openResult', requestId: open.requestId, status: 'bound', workingDirectory: null });
+    await revealStockGui(frame, instanceId);
     native({
       version: 1, type: 'opencode.webPermission', instanceId,
       sessionId: 'ses_0123456789abcdefghijklmnop', permissionRequestId: 'per_0123456789abcdefghijklmnop',
@@ -517,5 +549,143 @@ describe('HUB Assistant host', () => {
     expect(screen.queryByTitle('HUB Assistant')).not.toBeInTheDocument();
     expect(screen.getByText('HUB Assistant недоступен')).toBeInTheDocument();
     expect(screen.getByText(/Войдите повторно/i)).toBeInTheDocument();
+  });
+  describe('startup surface', () => {
+    const startFrame = async (host) => {
+      const frame = screen.getByTitle('HUB Assistant');
+      const token = frameUrl(frame).searchParams.get('hubBridgeToken');
+      const fromFrame = (data) => act(() => {
+        window.dispatchEvent(new MessageEvent('message', { source: frame.contentWindow, data: { version: 1, token, ...data } }));
+      });
+      const native = (data) => act(() => host.listeners.forEach((handler) => handler({ data })));
+      const open = host.postMessage.mock.calls.map(([message]) => message).filter((message) => message.type === 'opencode.open').at(-1);
+      return { frame, token, fromFrame, native, open };
+    };
+    const framePosts = (spy, type) => spy.mock.calls.map(([message]) => message).filter((message) => message.type === type);
+
+    it('lets the user type while the assistant starts and hands the draft to the stock composer exactly once', async () => {
+      const host = installWebViewHost();
+      await renderSettledPage();
+      const surface = screen.getByTestId('assistant-startup');
+      const { frame, token, fromFrame, native, open } = await startFrame(host);
+      const draft = within(surface).getByLabelText('Сообщение для HUB Assistant');
+
+      // Real lifecycle facts only: the grant was issued and the isolated runtime is being started.
+      expect(frame).toHaveAttribute('inert');
+      expect(draft).toHaveFocus();
+      expect(within(surface).getByText('Запускаем защищённую среду')).toBeInTheDocument();
+      expect(within(surface).getByText('Загружаем интерфейс')).toBeInTheDocument();
+      expect(within(surface).queryByText(/%/)).not.toBeInTheDocument();
+
+      fireEvent.change(draft, { target: { value: 'Сводка по заявкам' } });
+      expect(fireEvent.keyDown(draft, { key: 'Enter' })).toBe(false);
+      native({ version: 1, type: 'opencode.openResult', requestId: open.requestId, status: 'bound', workingDirectory: null });
+      expect(within(surface).getByText('Защищённая среда готова')).toBeInTheDocument();
+
+      const sent = vi.spyOn(frame.contentWindow, 'postMessage');
+      fromFrame({ type: 'opencode.startup', phase: 'booting' });
+      expect(framePosts(sent, 'opencode.startupHandoff')).toHaveLength(0);
+      fromFrame({ type: 'opencode.startup', phase: 'shell' });
+      fromFrame({ type: 'opencode.startup', phase: 'shell' });
+      const handoffs = framePosts(sent, 'opencode.startupHandoff');
+      expect(handoffs).toEqual([{
+        version: 1, type: 'opencode.startupHandoff', token, handoffId: expect.stringMatching(/^hnd_[0-9a-f]{32}$/),
+        text: 'Сводка по заявкам', focus: true,
+      }]);
+      expect(draft).toHaveAttribute('readonly');
+      expect(frame).not.toHaveAttribute('inert');
+
+      fromFrame({ type: 'opencode.startupHandoffApplied', handoffId: `hnd_${'0'.repeat(32)}` });
+      expect(readAssistantStartupDraft(7)).toBe('Сводка по заявкам');
+      fromFrame({ type: 'opencode.startupHandoffApplied', handoffId: handoffs[0].handoffId });
+      expect(readAssistantStartupDraft(7)).toBe('');
+      await act(() => new Promise((resolve) => { setTimeout(resolve, 400); }));
+      expect(screen.queryByTestId('assistant-startup')).not.toBeInTheDocument();
+      expect(framePosts(sent, 'opencode.startupHandoff')).toHaveLength(1);
+      expect(screen.queryByTestId('assistant-startup-orphan')).not.toBeInTheDocument();
+      sent.mockRestore();
+    });
+
+    it('reveals the GUI but keeps an unacknowledged draft available to copy', async () => {
+      const host = installWebViewHost();
+      await renderSettledPage();
+      const { frame, fromFrame, native, open } = await startFrame(host);
+      fireEvent.change(screen.getByLabelText('Сообщение для HUB Assistant'), { target: { value: 'черновик' } });
+      native({ version: 1, type: 'opencode.openResult', requestId: open.requestId, status: 'bound', workingDirectory: null });
+
+      vi.useFakeTimers();
+      try {
+        fromFrame({ type: 'opencode.startup', phase: 'shell' });
+        act(() => vi.advanceTimersByTime(3000));
+        act(() => vi.advanceTimersByTime(400));
+      } finally {
+        vi.useRealTimers();
+      }
+      expect(screen.queryByTestId('assistant-startup')).not.toBeInTheDocument();
+      expect(frame).not.toHaveAttribute('inert');
+      expect(screen.getByTestId('assistant-startup-orphan')).toHaveTextContent('не удалось перенести');
+      expect(readAssistantStartupDraft(7)).toBe('черновик');
+      fireEvent.click(screen.getByRole('button', { name: 'Скрыть' }));
+      expect(readAssistantStartupDraft(7)).toBe('');
+    });
+
+    it('keeps the draft through a runtime failure and hands it to the retried instance', async () => {
+      const host = installWebViewHost();
+      await renderSettledPage();
+      const first = await startFrame(host);
+      fireEvent.change(screen.getByLabelText('Сообщение для HUB Assistant'), { target: { value: 'не потерять' } });
+      first.native({ version: 1, type: 'opencode.error', requestId: first.open.requestId, code: 'relay-start-failed', message: 'start failed' });
+
+      const surface = screen.getByTestId('assistant-startup');
+      expect(within(surface).getByRole('alert')).toHaveTextContent('Не удалось запустить встроенный runtime агента');
+      expect(within(surface).getByText('Защищённая среда недоступна')).toBeInTheDocument();
+      // The failure is shown once, on the startup surface, not duplicated as top chrome.
+      expect(screen.getAllByRole('button', { name: 'Повторить подключение' })).toHaveLength(1);
+      fireEvent.click(within(surface).getByRole('button', { name: 'Повторить подключение' }));
+      await flushAssistantGrant();
+
+      const second = await startFrame(host);
+      expect(second.token).not.toBe(first.token);
+      expect(screen.getByLabelText('Сообщение для HUB Assistant')).toHaveValue('не потерять');
+      second.native({ version: 1, type: 'opencode.openResult', requestId: second.open.requestId, status: 'bound', workingDirectory: null });
+      const handoff = await revealStockGui(second.frame, second.token, { text: 'не потерять' });
+      expect(handoff.text).toBe('не потерять');
+    });
+
+    it('stops the runtime on cancel and starts a fresh instance on request', async () => {
+      const host = installWebViewHost();
+      await renderSettledPage();
+      const first = await startFrame(host);
+      fireEvent.change(screen.getByLabelText('Сообщение для HUB Assistant'), { target: { value: 'позже' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Остановить запуск' }));
+
+      expect(host.postMessage).toHaveBeenCalledWith({
+        version: 1, type: 'opencode.revoke', requestId: lifecycleRequestIdMatcher('revoke'), instanceId: first.token,
+      });
+      expect(screen.queryByTitle('HUB Assistant')).not.toBeInTheDocument();
+      expect(screen.getByText('Запуск остановлен')).toBeInTheDocument();
+      expect(screen.getByLabelText('Сообщение для HUB Assistant')).toHaveValue('позже');
+
+      fireEvent.click(screen.getByRole('button', { name: 'Запустить снова' }));
+      await flushAssistantGrant();
+      const second = await startFrame(host);
+      expect(second.token).not.toBe(first.token);
+      expect(second.open).toMatchObject({ type: 'opencode.open', instanceId: second.token });
+    });
+
+    it('keeps the draft when the user leaves and returns, but never shows it to another account', async () => {
+      installWebViewHost();
+      const view = await renderSettledPage();
+      fireEvent.change(screen.getByLabelText('Сообщение для HUB Assistant'), { target: { value: 'мой текст' } });
+      view.unmount();
+
+      const again = await renderSettledPage();
+      expect(screen.getByLabelText('Сообщение для HUB Assistant')).toHaveValue('мой текст');
+      again.unmount();
+
+      authState.user = { id: 8, username: 'another-employee' };
+      await renderSettledPage();
+      expect(screen.getByLabelText('Сообщение для HUB Assistant')).toHaveValue('');
+    });
   });
 });
