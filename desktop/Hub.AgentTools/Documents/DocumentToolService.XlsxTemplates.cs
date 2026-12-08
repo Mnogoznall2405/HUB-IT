@@ -14,7 +14,7 @@ public sealed partial class DocumentToolService
 
     private Task<TemplateInspectResult> InspectXlsxTemplateCoreAsync(LoadedDocument payload, CancellationToken cancellationToken)
     {
-        using var stream = new MemoryStream(payload.Bytes, writable: false);
+        using var stream = payload.OpenBytes();
         using var workbook = new XLWorkbook(stream);
         var slots = new List<object>();
         foreach (var name in workbook.DefinedNames.ValidNamedRanges().OrderBy(item => item.Name, StringComparer.Ordinal))
@@ -66,7 +66,7 @@ public sealed partial class DocumentToolService
         bool rejectUnknownValues,
         CancellationToken cancellationToken)
     {
-        using var input = new MemoryStream(payload.Bytes, writable: false);
+        using var input = payload.OpenBytes();
         using var workbook = new XLWorkbook(input);
         var namedCells = new Dictionary<string, IXLCell>(StringComparer.Ordinal);
         foreach (var name in workbook.DefinedNames.ValidNamedRanges())

@@ -1,0 +1,152 @@
+From 2c144195beb44cbe767109fe0ce550a888f62991 Mon Sep 17 00:00:00 2001
+From: migration <migration@local>
+Date: Mon, 7 Dec 2026 22:23:38 +0500
+Subject: [PATCH 03/10] 0003-hub-document-transfer.patch
+
+
+diff --git a/packages/server/src/hub-documents.ts b/packages/server/src/hub-documents.ts
+new file mode 100644
+index 00000000..92d59360
+--- /dev/null
++++ b/packages/server/src/hub-documents.ts
+@@ -0,0 +1,119 @@
++import fs from "node:fs/promises"
++import path from "node:path"
++
++const maxBytes = 8 * 1024 * 1024
++const expiryMs = 60_000
++const officePackages = new Set(["docx", "xlsx", "pptx"])
++const pdfExtensions = new Set(["pdf"])
++const imageExtensions = new Set(["png", "jpg", "jpeg", "webp", "gif"])
++const textExtensions = new Set(["txt", "md", "markdown", "csv", "tsv", "log", "json", "xml", "yaml", "yml", "eml"])
++const uploads = new Map<string, { chunks: Uint8Array[]; size: number; touched: number }>()
++let remainingUploadBytes = 64 * 1024 * 1024
++const failure = (status: number) => new Response(null, { status })
++
++function imageSignature(bytes: Buffer, ext: string) {
++  const at = (offset: number, values: number[]) => bytes.length >= offset + values.length && values.every((value, index) => bytes[offset + index] === value)
++  if (ext === "png") return at(0, [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
++  if (ext === "jpg" || ext === "jpeg") return at(0, [0xff, 0xd8, 0xff])
++  if (ext === "gif") { const signature = bytes.length >= 6 ? bytes.subarray(0, 6).toString("latin1") : ""; return signature === "GIF87a" || signature === "GIF89a" }
++  if (ext === "webp") return at(0, [0x52, 0x49, 0x46, 0x46]) && bytes.length >= 12 && bytes.subarray(8, 12).toString("latin1") === "WEBP"
++  return false
++}
++
++// A canceled upload may never make another request. Expire its buffers without waiting for new traffic.
++setInterval(() => {
++  const now = Date.now()
++  for (const [key, value] of uploads) if (now - value.touched >= expiryMs) uploads.delete(key)
++}, expiryMs).unref()
++
++async function workspaceFolder(name: "input" | "output") {
++  const root = process.cwd()
++  const folder = path.join(root, name)
++  if (name === "input") await fs.mkdir(folder, { recursive: true })
++  const stat = await fs.lstat(folder)
++  if (!stat.isDirectory() || stat.isSymbolicLink()) throw new Error("Invalid document folder")
++  return folder
++}
++
++export async function hubDocumentRequest(input: { path: string; method: string; body?: Uint8Array }) {
++  if (!input.path.startsWith("/api/hub-documents/")) return undefined
++  const url = new URL(input.path, "http://opencode.pipe")
++  try {
++    if (input.method === "POST" && url.pathname === "/api/hub-documents/upload") {
++      const id = url.searchParams.get("id") ?? ""
++      const ext = url.searchParams.get("ext") ?? ""
++      const last = url.searchParams.get("last")
++      if (!/^[a-f0-9]{32}$/.test(id) || (!officePackages.has(ext) && !pdfExtensions.has(ext) && !imageExtensions.has(ext) && !textExtensions.has(ext)) || (last !== "0" && last !== "1"))
++        return failure(400)
++      if (!input.body?.length || input.body.length > 64 * 1024) return failure(400)
++      const filename = `${id}.${ext}`
++      const now = Date.now()
++      for (const [key, value] of uploads) if (now - value.touched >= expiryMs) uploads.delete(key)
++      const upload = uploads.get(filename) ?? { chunks: [], size: 0, touched: now }
++      if (!uploads.has(filename) && uploads.size >= 4) return failure(429)
++      upload.size += input.body.length
++      if (upload.size > maxBytes) {
++        uploads.delete(filename)
++        return failure(413)
++      }
++      upload.touched = now
++      upload.chunks.push(Uint8Array.from(input.body))
++      if (last === "0") {
++        uploads.set(filename, upload)
++        return new Response(null, { status: 204 })
++      }
++      uploads.delete(filename)
++      // Validation needs at most the 12 signature bytes: assemble them across chunk
++      // boundaries instead of concatenating the file. The chunks remain the single copy —
++      // fs.writeFile streams an iterable without an internal concatenation copy on the
++      // pinned runtime, so the finalize peak is the upload bytes once instead of twice.
++      const size = upload.size
++      const head = Buffer.alloc(Math.min(12, size))
++      let headCopied = 0
++      for (const chunk of upload.chunks) {
++        if (headCopied >= head.length) break
++        const take = Math.min(chunk.length, head.length - headCopied)
++        head.set(chunk.subarray(0, take), headCopied)
++        headCopied += take
++      }
++      if (officePackages.has(ext) && (size < 4 || head.readUInt32LE(0) !== 0x04034b50)) return failure(415)
++      if (pdfExtensions.has(ext) && (size < 5 || head.subarray(0, 5).toString("latin1") !== "%PDF-")) return failure(415)
++      if (imageExtensions.has(ext) && !imageSignature(head, ext)) return failure(415)
++      // The worker validates encoding before exposing contents; no text is interpreted by the shim.
++      if (size > remainingUploadBytes) return failure(413)
++      remainingUploadBytes -= size
++      // The quota deduction must precede the first await to stay atomic against concurrent
++      // finalizes, so workspace resolution lives inside the try: a workspace failure must
++      // restore the quota exactly like a write failure.
++      let target
++      try {
++        target = path.join(await workspaceFolder("input"), filename)
++        await fs.writeFile(target, upload.chunks, { flag: "wx" })
++      } catch (error) {
++        remainingUploadBytes += size
++        // EEXIST means a pre-existing file defended itself — nothing of ours to clean up.
++        // Any other write failure may have streamed a partial file under the deterministic
++        // name. A workspace failure never created a file, so there is nothing to unlink.
++        if (target !== undefined && !(error instanceof Error && "code" in error && error.code === "EEXIST")) await fs.unlink(target).catch(() => {})
++        throw error
++      }
++      return Response.json({ path: `input/${filename}` })
++    }
++
++    if (input.method === "GET" && url.pathname === "/api/hub-documents/download") {
++      const name = url.searchParams.get("name") ?? ""
++      if (!/^[a-z0-9][a-z0-9_-]{0,94}\.(docx|xlsx|pptx|pdf|txt|csv|tsv|eml)$/i.test(name)) return failure(400)
++      const file = path.join(await workspaceFolder("output"), name)
++      const stat = await fs.lstat(file)
++      if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1) return failure(404)
++      if (stat.size === 0 || stat.size > maxBytes) return failure(413)
++      const bytes = await fs.readFile(file)
++      if (bytes.length > maxBytes) return failure(413)
++      return new Response(bytes, { headers: { "content-type": "application/octet-stream", "cache-control": "no-store" } })
++    }
++    return failure(404)
++  } catch (error) {
++    console.error("HUB document I/O:", error instanceof Error && "code" in error ? error.code : "invalid-workspace")
++    return failure(404)
++  }
++}
+diff --git a/packages/server/src/pipe-shim.ts b/packages/server/src/pipe-shim.ts
+index e5e79dd2..39c8b2d9 100644
+--- a/packages/server/src/pipe-shim.ts
++++ b/packages/server/src/pipe-shim.ts
+@@ -11,6 +11,7 @@ import { Environment } from "@opencode/core/environment/index"
+ import { EnvironmentUnavailable } from "@opencode/core/environment/unavailable"
+ import { CrossSpawnSpawner, makeCrossSpawnSpawner } from "@opencode/util/cross-spawn-spawner"
+ import { ServerFetch } from "./fetch"
++import { hubDocumentRequest } from "./hub-documents"
+ 
+ const protocolWrite = process.stdout.write.bind(process.stdout)
+ const stderrWrite = process.stderr.write.bind(process.stderr)
+@@ -1260,7 +1261,7 @@ function responseHeaderPairs(headers: Headers) {
+ async function serve(frameStream: number, input: ApiRequestInput, signal: AbortSignal) {
+   if (!handler) throw new Error("request before init")
+   if (signal.aborted) throw abortError(signal)
+-  const response = await handler(
++  const response = await hubDocumentRequest(input) ?? await handler(
+     new Request(`http://opencode.pipe${input.path}`, {
+       method: input.method,
+       headers: requestHeaders(input.headers, authorization),

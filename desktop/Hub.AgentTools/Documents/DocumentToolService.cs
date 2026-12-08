@@ -114,7 +114,7 @@ public sealed partial class DocumentToolService
     private async Task<DocumentReadResult> ReadDocumentCoreAsync(string path, int maxChars, CancellationToken cancellationToken)
     {
         maxChars = ValidateCharLimit(maxChars);
-        var payload = await LoadDocumentAsync(path, cancellationToken);
+        using var payload = await LoadDocumentAsync(path, cancellationToken);
         var warnings = new List<string>();
 
         string text;
@@ -187,7 +187,7 @@ public sealed partial class DocumentToolService
             throw new DocumentToolException($"pages range is limited to {MaxPageRangeInputLength} characters.");
         }
 
-        var payload = await LoadDocumentAsync(path, cancellationToken, pdfScope: true);
+        using var payload = await LoadDocumentAsync(path, cancellationToken, pdfScope: true);
         if (!payload.Extension.Equals(".pdf", StringComparison.OrdinalIgnoreCase))
         {
             throw new DocumentToolException("read_pages currently supports PDF documents only.");
@@ -338,7 +338,7 @@ public sealed partial class DocumentToolService
             throw new DocumentToolException($"sheet is limited to {MaxSheetInputLength} characters.");
         }
 
-        var payload = await LoadDocumentAsync(path, cancellationToken);
+        using var payload = await LoadDocumentAsync(path, cancellationToken);
         var warnings = new List<string>();
         var tables = new List<DocumentTableResult>();
         var budget = new TableExtractionBudget();
@@ -677,7 +677,7 @@ public sealed partial class DocumentToolService
         bool deep,
         CancellationToken cancellationToken)
     {
-        var payload = await LoadDocumentAsync(path, cancellationToken);
+        using var payload = await LoadDocumentAsync(path, cancellationToken);
         var errors = new List<ArtifactValidationError>();
         var warnings = new List<string>();
         var reopenedOk = false;
@@ -1159,26 +1159,91 @@ public sealed partial class DocumentToolService
         var file = pdfScope
             ? _workspace.ResolveExistingFile(path, PdfSupportedExtensions)
             : ResolveDocument(path);
-        await using var stream = _workspace.OpenRead(file);
-        var bytes = new byte[checked((int)file.LengthBytes)];
-        await stream.ReadExactlyAsync(bytes.AsMemory(), cancellationToken);
-        if (stream.ReadByte() != -1)
-        {
-            throw new WorkspaceAccessException("Document size changed while reading the staged file.");
-        }
 
-        return new LoadedDocument(
-            file.RelativePath,
-            file.Extension,
-            bytes,
-            Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant());
+        // The freeze-hold stream is opened with FileShare.Read, which denies write access to any
+        // other opener for as long as the handle lives, and workspace writes are write-once
+        // (CreateNew temp file + move without overwrite). While the hold is open the staged bytes
+        // are therefore frozen at the OS level, so the hash computed here, every parse pass and
+        // the independent OCR hash re-verify all observe exactly the same content without ever
+        // materializing a full in-memory copy of the document.
+        var hold = _workspace.OpenRead(file);
+        try
+        {
+            using var sha = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+            var buffer = new byte[81920];
+            long total = 0;
+            int read;
+            while ((read = await hold.ReadAsync(buffer.AsMemory(0, buffer.Length), cancellationToken)) > 0)
+            {
+                sha.AppendData(buffer, 0, read);
+                total += read;
+            }
+
+            if (total != file.LengthBytes)
+            {
+                throw new WorkspaceAccessException("Document size changed while reading the staged file.");
+            }
+
+            return new LoadedDocument(
+                file.RelativePath,
+                file.Extension,
+                total,
+                Convert.ToHexString(sha.GetHashAndReset()).ToLowerInvariant(),
+                hold,
+                () => _workspace.OpenRead(file));
+        }
+        catch
+        {
+            hold.Dispose();
+            throw;
+        }
     }
 
-    private sealed record LoadedDocument(string RelativePath, string Extension, byte[] Bytes, string Sha256)
+    private sealed class LoadedDocument : IDisposable
     {
-        public long SizeBytes => Bytes.LongLength;
+        private readonly FileStream _freezeHold;
+        private readonly Func<Stream> _openStream;
 
-        public MemoryStream OpenBytes() => new(Bytes, writable: false);
+        public LoadedDocument(
+            string relativePath,
+            string extension,
+            long sizeBytes,
+            string sha256,
+            FileStream freezeHold,
+            Func<Stream> openStream)
+        {
+            RelativePath = relativePath;
+            Extension = extension;
+            SizeBytes = sizeBytes;
+            Sha256 = sha256;
+            _freezeHold = freezeHold;
+            _openStream = openStream;
+        }
+
+        public string RelativePath { get; }
+
+        public string Extension { get; }
+
+        public long SizeBytes { get; }
+
+        public string Sha256 { get; }
+
+        public Stream OpenBytes() => _openStream();
+
+        public byte[] ReadAllBytes()
+        {
+            using var stream = _openStream();
+            var bytes = new byte[checked((int)SizeBytes)];
+            stream.ReadExactly(bytes, 0, bytes.Length);
+            if (stream.ReadByte() != -1)
+            {
+                throw new WorkspaceAccessException("Document size changed while reading the staged file.");
+            }
+
+            return bytes;
+        }
+
+        public void Dispose() => _freezeHold.Dispose();
     }
 
     private static PdfDocument OpenPdf(Stream stream, out BoundedPdfFilterProvider filterProvider)

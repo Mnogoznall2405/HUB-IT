@@ -1,0 +1,18 @@
+From 8e08927713233cb405d412d888219dfb9fe1af5e Mon Sep 17 00:00:00 2001
+From: migration <migration@local>
+Date: Mon, 7 Dec 2026 22:23:42 +0500
+Subject: [PATCH 09/10] 0007-disable-models-dev-snapshot.patch
+
+
+diff --git a/packages/core/src/models-dev.ts b/packages/core/src/models-dev.ts
+index 23b01b18..5b05ed29 100644
+--- a/packages/core/src/models-dev.ts
++++ b/packages/core/src/models-dev.ts
+@@ -1063,6 +1063,6 @@ export function configured(options?: Options) {
+   })
+ }
+ 
+-export const node = configured()
++export const node = configured({ snapshot: false, fetch: false })
+ 
+ export * as ModelsDev from "./models-dev.js"

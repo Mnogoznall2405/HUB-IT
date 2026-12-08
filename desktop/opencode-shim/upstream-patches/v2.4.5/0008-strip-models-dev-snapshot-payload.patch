@@ -1,0 +1,22 @@
+From bf87acb4766197c231e99aa94c6fe45b0d38ac69 Mon Sep 17 00:00:00 2001
+From: migration <migration@local>
+Date: Mon, 7 Dec 2026 22:23:43 +0500
+Subject: [PATCH 10/10] 0008-strip-models-dev-snapshot-payload.patch
+
+
+diff --git a/packages/core/src/models-dev.ts b/packages/core/src/models-dev.ts
+index 5b05ed29..c8f00e1d 100644
+--- a/packages/core/src/models-dev.ts
++++ b/packages/core/src/models-dev.ts
+@@ -16,7 +16,10 @@ import { AISDKNative } from "./aisdk-native.js"
+ import { Provider } from "./provider.js"
+ import { Variant } from "./variant.js"
+ import { KV } from "./kv.js"
+-import { bundled } from "./models-dev/bundled.js"
++// the bundled catalog module is never imported: the default node is configured with
++// snapshot:false (patch 0007), so the multi-MB pre-normalized catalog payload is not
++// embedded in the shim bundle. typeof-narrowed call sites treat this as the raw-text form.
++const bundled = "{}"
+ import { isV1, toV2 } from "./models-dev/v1.js"
+ 
+ // Only the fields opencode reads are decoded. Unknown keys are ignored, and a model that

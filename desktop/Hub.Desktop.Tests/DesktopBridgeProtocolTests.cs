@@ -967,4 +967,53 @@ public sealed class DesktopBridgeProtocolTests
             Assert.Equal(decision, parsed.OpenCodePermissionReply!.Decision);
         }
     }
+
+    [Fact]
+    public void OpenCodeApiRequestDecodesBase64BodyExactly()
+    {
+        var payload = new byte[] { 0, 1, 2, 250, 255, 17 };
+        var json = $$"""
+            {"type":"opencode.apiRequest","version":1,"requestId":"req_0123456789abcdef0123456789abcdef",
+            "instanceId":"0123456789abcdef0123456789abcdef","method":"POST","path":"/session",
+            "bodyBase64":"{{Convert.ToBase64String(payload)}}"}
+            """;
+
+        Assert.True(DesktopBridgeProtocol.TryParseInbound(json, out var parsed));
+        Assert.Equal(DesktopInboundMessageType.OpenCodeApiRequest, parsed.Type);
+        Assert.Equal(payload, parsed.OpenCodeApi!.Body);
+    }
+
+    [Fact]
+    public void OpenCodeApiRequestWithoutBodyHasNullBody()
+    {
+        const string json = """{"type":"opencode.apiRequest","version":1,"requestId":"req_0123456789abcdef0123456789abcdef","instanceId":"0123456789abcdef0123456789abcdef","method":"GET","path":"/session"}""";
+
+        Assert.True(DesktopBridgeProtocol.TryParseInbound(json, out var parsed));
+        Assert.Null(parsed.OpenCodeApi!.Body);
+    }
+
+    [Fact]
+    public void OpenCodeApiRequestToleratesWhitespaceInBase64Body()
+    {
+        // Producer output is canonical btoa/Buffer base64, but the decoder contract
+        // matches Convert.FromBase64String: embedded whitespace is ignored.
+        var json = """{"type":"opencode.apiRequest","version":1,"requestId":"req_0123456789abcdef0123456789abcdef","instanceId":"0123456789abcdef0123456789abcdef","method":"POST","path":"/session","bodyBase64":"A Q L 6"}""";
+
+        Assert.True(DesktopBridgeProtocol.TryParseInbound(json, out var parsed));
+        Assert.Equal(new byte[] { 1, 2, 250 }, parsed.OpenCodeApi!.Body);
+    }
+
+    [Theory]
+    [InlineData("!!!not-base64!!!")]
+    [InlineData("AQL")]
+    public void OpenCodeApiRequestRejectsMalformedBase64Body(string malformed)
+    {
+        var json = $$"""
+            {"type":"opencode.apiRequest","version":1,"requestId":"req_0123456789abcdef0123456789abcdef",
+            "instanceId":"0123456789abcdef0123456789abcdef","method":"POST","path":"/session",
+            "bodyBase64":"{{malformed}}"}
+            """;
+
+        Assert.False(DesktopBridgeProtocol.TryParseInbound(json, out _));
+    }
 }

@@ -1,0 +1,38 @@
+From afb1318c054d255a397a627011a042fd961b3257 Mon Sep 17 00:00:00 2001
+From: devin <devin@local>
+Date: Mon, 7 Dec 2026 23:10:15 +0500
+Subject: [PATCH 09/16] 0010-opaque-origin-markdown-worker.patch
+
+---
+ packages/session-ui/src/components/markdown-worker.ts | 11 ++++++++---
+ 1 file changed, 8 insertions(+), 3 deletions(-)
+
+diff --git a/packages/session-ui/src/components/markdown-worker.ts b/packages/session-ui/src/components/markdown-worker.ts
+index dc033b01..27ce0e56 100644
+--- a/packages/session-ui/src/components/markdown-worker.ts
++++ b/packages/session-ui/src/components/markdown-worker.ts
+@@ -1,3 +1,4 @@
++import markdownWorkerUrl from "./markdown.worker?worker&url"
+ import type { Projection } from "./markdown-stream"
+ import {
+   INITIAL_MARKDOWN_WORKER_STATE,
+@@ -231,9 +232,13 @@ function rejection(reason: WorkerRejectReason) {
+   return new Error(reason.message)
+ }
+ 
+-const client = createMarkdownWorkerClient(
+-  () => new Worker(new URL("./markdown.worker.ts", import.meta.url), { type: "module" }),
+-)
++const client = createMarkdownWorkerClient(() => {
++  // An opaque iframe cannot start a worker from the asset URL directly. Load the pinned
++  // worker as a CORS module from a self-contained bootstrap instead.
++  const entry = new URL(markdownWorkerUrl, location.href).href
++  const bootstrap = `import ${JSON.stringify(entry)}`
++  return new Worker(`data:text/javascript,${encodeURIComponent(bootstrap)}`, { type: "module" })
++})
+ 
+ export const parseMarkdown = client.parseMarkdown
+ 
+-- 
+2.56.0.windows.4
+

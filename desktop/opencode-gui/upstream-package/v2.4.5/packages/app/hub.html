@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en" style="background-color: var(--v2-background-bg-deep, #fafafa)">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1, interactive-widget=resizes-content, viewport-fit=cover"
+    />
+    <!-- data-sm lets the MetaProvider replace this pre-load title with the app's <Title> tags. -->
+    <title data-sm>HUB Assistant</title>
+    <link rel="icon" type="image/svg+xml" href="%BASE_URL%hub-assistant.svg" />
+    <!-- Corporate lockdown chrome: hides composer controls, updates and feedback surfaces; scoped to
+         html[data-hub-assistant="employee"] so it inertly ships in every build. -->
+    <link rel="stylesheet" href="%BASE_URL%hub-assistant.css" />
+    <meta name="theme-color" content="#fafafa" />
+    <!-- Classic, render-blocking by design: canonical storage isolation must exist before module chunks evaluate. -->
+    <script src="%BASE_URL%hub-storage-preload.js"></script>
+  </head>
+  <body
+    class="antialiased overscroll-none font-(family-name:--font-family-text) text-[13px] font-[440] overflow-hidden bg-v2-background-bg-deep"
+  >
+    <noscript>You need to enable JavaScript to run this app.</noscript>
+    <div id="root" class="flex flex-col h-dvh bg-v2-background-bg-deep p-px"></div>
+    <script src="/src/hub-entry.tsx" type="module"></script>
+  </body>
+</html>
