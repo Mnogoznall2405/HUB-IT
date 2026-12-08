@@ -1,3 +1,26 @@
+## Heavy-scenario baseline: document sessions cost +28 MiB standing memory (UPLB-post131)
+
+First heavy measurement with the validated upload-driving probe (fixture-act.docx 36 KiB,
+real docx through the genuine pipeline — upload confirmed in shim workspace input/).
+Probe-anchored milestones vs the light B-post131 replication run:
+
+| milestone | UPLB heavy | B light | delta |
+|---|---:|---:|---:|
+| peak | 759.3 | 733.9 | +25 (startup peak, pre-upload — not document-related) |
+| +30s | 587.7 | 583.5 | +4 |
+| +1m | 559.1 | 549.0 | +10 |
+| +5m | 530.5 | 524.0 | +7 |
+| +15m | **548.2** | **520.1** | **+28** |
+| bun@15m | 310.9 | 273.8 | **+37** |
+
+Interpretation caveats: single run per arm (not yet replicated); the 36 KiB document itself
+explains none of the delta — the +37 MiB bun growth is document-session STATE (extraction
+artifacts, session context, document catalog), not payload bytes. Odd +5m→+15m rise
+(530→548) needs replication before over-reading. Even taken at face value this is a standing
+memory effect, not the transient ingress pressure the copy-chain PRs attack — that transient
+scales with document SIZE, so a 7.7 MiB valid docx fixture (generated, ZIP-valid OOXML with
+high-entropy text) is being measured as UPL10MB-post131 for ingress discrimination.
+
 ## Heavy-scenario upload soak — execution playbook (pre-staged, not yet run)
 
 Goal: heavy "до" baseline for copy-chain post-merge validation (document upload ingress +
