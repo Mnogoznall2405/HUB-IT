@@ -332,6 +332,8 @@ export default function EquipmentTab({
   setSelectedDeviceId,
   setDeviceChipRef,
   handlePortRowClick,
+  showPortOnMap,
+  selectedPortId = null,
   startEditPort,
   cancelEditPort,
   updatePortDraftField,
@@ -699,6 +701,7 @@ export default function EquipmentTab({
                 <Stack spacing={0.8}>
                   {mobilePorts.map((port) => {
                     const isEditing = Number(editingPortId) === Number(port.id);
+                    const isSelected = Number(selectedPortId) === Number(port.id);
                     const ips = splitBySpace(port.endpoint_ip_raw);
                     const macs = splitBySpace(port.endpoint_mac_raw);
                     const fios = splitValues(port.fio);
@@ -709,8 +712,8 @@ export default function EquipmentTab({
                         key={port.id}
                         variant="outlined"
                         sx={{
-                          borderColor: isEditing ? 'primary.main' : ui.borderSoft,
-                          bgcolor: isEditing ? ui.selectedBg : ui.panelSolid,
+                          borderColor: isEditing || isSelected ? 'primary.main' : ui.borderSoft,
+                          bgcolor: isEditing || isSelected ? ui.selectedBg : ui.panelSolid,
                           transition: 'border-color 0.15s',
                         }}
                       >
@@ -825,17 +828,18 @@ export default function EquipmentTab({
 
                     {visiblePorts.map((port) => {
                       const isEditing = Number(editingPortId) === Number(port.id);
+                      const isSelected = Number(selectedPortId) === Number(port.id);
 
                       return (
                         <TableRow
                           key={port.id}
                           hover
-                          selected={isEditing}
+                          selected={isEditing || isSelected}
                           onClick={(event) => handlePortRowClick(port, event)}
                           sx={{
                             cursor: 'pointer',
                             ...getOfficeListRowSx(ui, theme, {
-                              selected: isEditing,
+                              selected: isEditing || isSelected,
                               accentColor: theme.palette.primary.main,
                             }),
                           }}
@@ -851,7 +855,19 @@ export default function EquipmentTab({
                             </TableCell>
                           ))}
                           {canEdit && (
-                            <TableCell align="center" sx={{ ...baseBodyCellSx, width: COL.actions.w }}>
+                            <TableCell align="center" sx={{ ...baseBodyCellSx, width: COL.actions.w, whiteSpace: 'nowrap' }}>
+                              <Tooltip title="Показать на карте">
+                                <IconButton
+                                  size="small"
+                                  aria-label={`Показать порт ${port.port_name || port.patch_panel_port || port.id} на карте`}
+                                  onClick={(event) => {
+                                    event.stopPropagation();
+                                    showPortOnMap?.(port);
+                                  }}
+                                >
+                                  <LocationOnIcon sx={{ fontSize: 18 }} />
+                                </IconButton>
+                              </Tooltip>
                               <Tooltip title="Изменить порт">
                                 <IconButton
                                   size="small"

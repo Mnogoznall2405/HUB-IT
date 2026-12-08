@@ -61,6 +61,7 @@ import SocketsTab from '../components/networks/SocketsTab';
 import AuditTab from '../components/networks/AuditTab';
 import DeviceDialog from '../components/networks/DeviceDialog';
 import MapDialog from '../components/networks/MapDialog';
+import NetworkObjectDetailsPanel from '../components/networks/NetworkObjectDetailsPanel';
 import ImportExportIcon from '@mui/icons-material/ImportExport';
 
 import { CreateBranchDialog, EditBranchDialog, DeleteBranchDialog } from '../components/networks/BranchDialogs';
@@ -304,6 +305,7 @@ function Networks() {
   const [socketAutocompleteOpen, setSocketAutocompleteOpen] = useState(false);
   const [socketAutocompleteOptions, setSocketAutocompleteOptions] = useState([]);
   const [selectedSocketId, setSelectedSocketId] = useState(null);
+  const [networkSelection, setNetworkSelection] = useState(null);
   const deviceChipRefs = useRef(new Map());
   const branchContextRequestSeq = useRef(0);
   const branchPortsRequestSeq = useRef(0);
@@ -333,6 +335,7 @@ function Networks() {
     setEditingPortId(null);
     setPortDraft(null);
     setSelectedSocketId(null);
+    setNetworkSelection(null);
     setPointDetailsOpen(false);
     setPointEditMode(false);
     pointEditSnapshotRef.current = null;
@@ -660,6 +663,55 @@ function Networks() {
     () => filterSockets(sockets, socketSearch),
     [socketSearch, sockets]
   );
+
+  const selectedNetworkObject = useMemo(() => {
+    if (!networkSelection?.type || !networkSelection?.id) return null;
+    const selectionId = Number(networkSelection.id);
+    let port = null;
+    let socket = null;
+
+    if (networkSelection.type === 'port') {
+      port = allBranchPorts.find((item) => Number(item.id) === selectionId)
+        || displayedPorts.find((item) => Number(item.id) === selectionId)
+        || null;
+      if (!port) return null;
+      socket = sockets.find((item) => Number(item.id) === Number(port.socket_id || 0)) || null;
+    } else if (networkSelection.type === 'socket') {
+      socket = sockets.find((item) => Number(item.id) === selectionId) || null;
+      if (!socket) return null;
+      port = allBranchPorts.find((item) => Number(item.id) === Number(socket.port_id || 0))
+        || allBranchPorts.find((item) => Number(item.socket_id || 0) === Number(socket.id))
+        || null;
+    } else {
+      return null;
+    }
+
+    if (!socket && port?.socket_id) {
+      socket = sockets.find((item) => Number(item.id) === Number(port.socket_id)) || null;
+    }
+    if (!port && socket?.port_id) {
+      port = allBranchPorts.find((item) => Number(item.id) === Number(socket.port_id)) || null;
+    }
+
+    const socketId = Number(socket?.id || port?.socket_id || 0);
+    const portId = Number(port?.id || socket?.port_id || 0);
+    const mapPoint = (socketId ? mapPoints.find((point) => Number(point.socket_id) === socketId) : null)
+      || (portId ? mapPoints.find((point) => Number(point.port_id) === portId) : null)
+      || (socket?.map_point_id ? mapPoints.find((point) => Number(point.id) === Number(socket.map_point_id)) : null)
+      || null;
+    const device = devices.find((item) => Number(item.id) === Number(port?.device_id || socket?.device_id || 0)) || null;
+    const mapItem = mapPoint ? maps.find((item) => Number(item.id) === Number(mapPoint.map_id)) || null : null;
+
+    return {
+      type: networkSelection.type,
+      id: selectionId,
+      port,
+      socket,
+      device,
+      mapPoint,
+      mapItem,
+    };
+  }, [allBranchPorts, devices, displayedPorts, mapPoints, maps, networkSelection, sockets]);
 
   const pendingPortOptions = useMemo(
     () => findPortOptionsBySocketInput(allPortsWithSocket, pendingSocketInput),
@@ -1598,11 +1650,7 @@ function Networks() {
     );
   };
 
-  const handleSocketRowClick = (socketItem, event) => {
-    const target = event?.target;
-    if (target instanceof Element && target.closest('button, input, textarea, [role="button"], .MuiInputBase-root, .MuiIconButton-root, a, svg')) {
-      return;
-    }
+  const showSocketOnMap = (socketItem) => {
     if (!socketItem?.map_point_id) {
       startSocketPointCreation(socketItem);
       return;
@@ -1616,6 +1664,15 @@ function Networks() {
     );
     focusPointOnMap(socketItem.map_point_id);
     setPointDetailsOpen(false);
+  };
+
+  const handleSocketRowClick = (socketItem, event) => {
+    const target = event?.target;
+    if (target instanceof Element && target.closest('button, input, textarea, [role="button"], .MuiInputBase-root, .MuiIconButton-root, a, svg')) {
+      return;
+    }
+    if (!socketItem?.id) return;
+    setNetworkSelection({ type: 'socket', id: socketItem.id });
   };
 
   const openCreateSocketDialog = useCallback(() => {
@@ -2234,13 +2291,7 @@ function Networks() {
     }
   }, []);
 
-  const handlePortRowClick = (port, event) => {
-    const target = event?.target;
-    if (target instanceof Element) {
-      if (target.closest('button, input, textarea, [role="button"], .MuiInputBase-root, .MuiIconButton-root, a, svg')) {
-        return;
-      }
-    }
+  const showPortOnMap = (port) => {
     if (!port?.id) return;
     if (port.device_id) setSelectedDeviceId(Number(port.device_id));
 
@@ -2264,6 +2315,26 @@ function Networks() {
     selectPoint(linkedPoint);
     focusPointOnMap(linkedPoint.id);
     setPointDetailsOpen(false);
+  };
+
+  const handlePortRowClick = (port, event) => {
+    const target = event?.target;
+    if (target instanceof Element) {
+      if (target.closest('button, input, textarea, [role="button"], .MuiInputBase-root, .MuiIconButton-root, a, svg')) {
+        return;
+      }
+    }
+    if (!port?.id) return;
+    setNetworkSelection({ type: 'port', id: port.id });
+  };
+
+  const showSelectedObjectOnMap = () => {
+    if (!selectedNetworkObject) return;
+    if (selectedNetworkObject.port) {
+      showPortOnMap(selectedNetworkObject.port);
+      return;
+    }
+    if (selectedNetworkObject.socket) showSocketOnMap(selectedNetworkObject.socket);
   };
 
   const mapSidePanelContent = (
@@ -2784,6 +2855,21 @@ function Networks() {
   // Вкладка «Карта»: без fullHeight, иначе overflow:hidden обрезает панель и убирает scroll страницы.
   const mapsPageScroll = tab === 'maps';
 
+  const networkObjectDetailsPanel = selectedNetworkObject ? (
+    <NetworkObjectDetailsPanel
+      selectionType={selectedNetworkObject.type}
+      port={selectedNetworkObject.port}
+      socket={selectedNetworkObject.socket}
+      device={selectedNetworkObject.device}
+      mapPoint={selectedNetworkObject.mapPoint}
+      mapItem={selectedNetworkObject.mapItem}
+      canEdit={canEdit}
+      onClose={() => setNetworkSelection(null)}
+      onShowMap={showSelectedObjectOnMap}
+      onEditPort={startEditPort}
+    />
+  ) : null;
+
   return (
     <MainLayout showDatabaseSelector headerMode="integrated">
       <PageShell
@@ -2985,8 +3071,9 @@ function Networks() {
             )}
 
             {tab === 'equipment' && (
-              <Box sx={isMobile ? {} : { display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0 }}>
-                <EquipmentTab
+              <Box sx={isMobile ? {} : { display: 'flex', flexDirection: 'row', flexGrow: 1, minHeight: 0 }}>
+                <Box sx={isMobile ? {} : { flex: 1, minWidth: 0, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
+                  <EquipmentTab
                   isMobile={isMobile}
                   canEdit={canEdit}
                   isBranchWidePortSearch={isBranchWidePortSearch}
@@ -3013,28 +3100,62 @@ function Networks() {
                   setSelectedDeviceId={setSelectedDeviceId}
                   setDeviceChipRef={setDeviceChipRef}
                   handlePortRowClick={handlePortRowClick}
+                  showPortOnMap={showPortOnMap}
+                  selectedPortId={networkSelection?.type === 'port' ? networkSelection.id : null}
                   startEditPort={startEditPort}
                   cancelEditPort={cancelEditPort}
                   updatePortDraftField={updatePortDraftField}
                   savePortEdit={savePortEdit}
                   setSelectedSocketId={setSelectedSocketId}
-                />
+                  />
+                </Box>
+                {!isMobile && networkSelection?.type === 'port' && networkObjectDetailsPanel}
               </Box>
             )}
 
             {tab === 'sockets' && (
-              <Box sx={isMobile ? {} : { display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0 }}>
-                <SocketsTab
+              <Box sx={isMobile ? {} : { display: 'flex', flexDirection: 'row', flexGrow: 1, minHeight: 0 }}>
+                <Box sx={isMobile ? {} : { flex: 1, minWidth: 0, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
+                  <SocketsTab
                   canEdit={canEdit}
                   socketSearch={socketSearch}
                   setSocketSearch={setSocketSearch}
                   filteredSockets={filteredSockets}
                   handleSocketRowClick={handleSocketRowClick}
+                  selectedSocketObjectId={networkSelection?.type === 'socket' ? networkSelection.id : null}
                   onCreateSocket={openCreateSocketDialog}
                   onDeleteSocket={requestDeleteSocket}
                   deletingSocketId={socketDeleteSaving ? Number(socketDeleteTarget?.id || 0) : null}
-                        />
+                  />
+                </Box>
+                {!isMobile && networkSelection?.type === 'socket' && networkObjectDetailsPanel}
               </Box>
+            )}
+
+            {isMobile && networkSelection && (
+              (tab === 'equipment' && networkSelection.type === 'port')
+              || (tab === 'sockets' && networkSelection.type === 'socket')
+            ) && (
+              <Drawer
+                anchor="bottom"
+                open
+                onClose={() => setNetworkSelection(null)}
+                PaperProps={{
+                  sx: getOfficeDrawerPaperSx(ui, {
+                    borderLeft: 'none',
+                    borderTop: '1px solid',
+                    borderTopLeftRadius: 20,
+                    borderTopRightRadius: 20,
+                    maxHeight: '82vh',
+                    p: 0,
+                  }),
+                }}
+              >
+                <Box sx={{ display: 'flex', justifyContent: 'center', pt: 1, flexShrink: 0 }}>
+                  <Box sx={{ width: 36, height: 4, borderRadius: 2, bgcolor: 'divider' }} />
+                </Box>
+                {networkObjectDetailsPanel}
+              </Drawer>
             )}
 
             {tab === 'maps' && (

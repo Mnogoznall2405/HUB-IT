@@ -131,6 +131,7 @@ export default function SocketsTab({
   setSocketSearch,
   filteredSockets,
   handleSocketRowClick,
+  selectedSocketObjectId = null,
   onCreateSocket,
   onDeleteSocket,
   deletingSocketId,
@@ -243,6 +244,7 @@ export default function SocketsTab({
             <Stack spacing={0.8}>
               {mobileSockets.map((socket) => {
                 const isDeleting = Number(deletingSocketId || 0) === Number(socket.id);
+                const isSelected = Number(selectedSocketObjectId || 0) === Number(socket.id);
                 const ips = splitBySpace(socket.endpoint_ip_raw);
                 const macs = splitBySpace(socket.mac_address || socket.endpoint_mac_raw);
                 const fios = splitValues(socket.fio);
@@ -253,8 +255,8 @@ export default function SocketsTab({
                     key={socket.id}
                     variant="outlined"
                     sx={{
-                      borderColor: isDeleting ? 'error.main' : ui.borderSoft,
-                      bgcolor: ui.panelSolid,
+                      borderColor: isDeleting ? 'error.main' : isSelected ? 'primary.main' : ui.borderSoft,
+                      bgcolor: isSelected ? ui.selectedBg : ui.panelSolid,
                       opacity: isDeleting ? 0.6 : 1,
                       transition: 'opacity 0.15s',
                     }}
@@ -374,6 +376,7 @@ export default function SocketsTab({
 
                 {visibleSockets.map((socket) => {
                   const isDeleting = Number(deletingSocketId || 0) === Number(socket.id);
+                  const isSelected = Number(selectedSocketObjectId || 0) === Number(socket.id);
                   const ips = splitBySpace(socket.endpoint_ip_raw);
                   const macs = splitBySpace(socket.mac_address || socket.endpoint_mac_raw);
                   const names = splitBySpace(socket.endpoint_name_raw);
@@ -383,10 +386,11 @@ export default function SocketsTab({
                     <TableRow
                       key={socket.id}
                       hover
+                      selected={isSelected}
                       onClick={(event) => handleSocketRowClick(socket, event)}
                       sx={{
                         cursor: 'pointer',
-                        ...getOfficeListRowSx(ui, theme),
+                        ...getOfficeListRowSx(ui, theme, { selected: isSelected }),
                       }}
                     >
                       <TableCell sx={baseBodyCellSx}><TextLine bold color="primary.main" value={socket.socket_code || '-'} /></TableCell>
