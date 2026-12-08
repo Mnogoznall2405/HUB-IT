@@ -146,9 +146,18 @@ public sealed class AgentToolsIdleWatchdogTests
     private sealed class ManualTimeProvider : TimeProvider
     {
         private DateTimeOffset _now = new(2026, 12, 8, 12, 0, 0, TimeSpan.Zero);
+        private long _timestamp;
 
         public override DateTimeOffset GetUtcNow() => _now;
 
-        public void Advance(TimeSpan delta) => _now += delta;
+        public override long GetTimestamp() => _timestamp;
+
+        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+
+        public void Advance(TimeSpan delta)
+        {
+            _now += delta;
+            _timestamp += delta.Ticks;
+        }
     }
 }

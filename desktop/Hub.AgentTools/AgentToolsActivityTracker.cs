@@ -10,18 +10,18 @@ namespace Hub.AgentTools;
 public sealed class AgentToolsActivityTracker
 {
     private readonly TimeProvider _timeProvider;
-    private long _lastActivityTicks;
+    private long _lastActivityTimestamp;
     private int _inFlightCalls;
 
     public AgentToolsActivityTracker(TimeProvider timeProvider)
     {
         _timeProvider = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
-        _lastActivityTicks = timeProvider.GetUtcNow().Ticks;
+        _lastActivityTimestamp = timeProvider.GetTimestamp();
     }
 
     public int InFlightCalls => Volatile.Read(ref _inFlightCalls);
 
-    public void RecordActivity() => Volatile.Write(ref _lastActivityTicks, _timeProvider.GetUtcNow().Ticks);
+    public void RecordActivity() => Volatile.Write(ref _lastActivityTimestamp, _timeProvider.GetTimestamp());
 
     public void EnterCall()
     {
@@ -42,6 +42,6 @@ public sealed class AgentToolsActivityTracker
             return false;
         }
 
-        return _timeProvider.GetUtcNow().Ticks - Volatile.Read(ref _lastActivityTicks) >= window.Ticks;
+        return _timeProvider.GetElapsedTime(Volatile.Read(ref _lastActivityTimestamp)) >= window;
     }
 }
