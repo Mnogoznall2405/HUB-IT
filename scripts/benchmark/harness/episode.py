@@ -142,14 +142,26 @@ def run_episode(task: dict, runtime_dir: str, workspace_root: str, capture_dir: 
         if hasattr(broker.llm_handler, 'requests'):
             result.llm_requests = list(broker.llm_handler.requests)
         # tool calls: primary source is the fixture server's recorded invocation log;
-        # opencode-side message parts are the fallback for non-fixture tools (docs/builtin)
+        # opencode-side message parts are the fallback for non-fixture tools (docs/builtin).
+        # message parts carry model-facing names with the server prefix prepended
+        # (hub_hub_itinvent_x for fixture tool hub_itinvent_x) and args under state.input —
+        # normalize before dedup or every fixture call double-counts (harness bug found
+        # in controlled single-call test).
+        def _norm_tool_name(n: str) -> str:
+            # opencode prepends the server name to every MCP tool: hub_ + hub_itinvent_x
+            # (double prefix defect M5) or docs_ + create_xlsx. Strip one server segment
+            # to recover the canonical fixture-side name. Builtin tools never carry it.
+            for server in ('hub_', 'docs_'):
+                if n.startswith(server):
+                    return n[len(server):]
+            return n
         try:
             for call in getattr(mcp_server.state, 'calls', []) or []:
                 result.tool_calls.append({'tool': call.get('tool'), 'args': call.get('args') or {},
-                                          'source': 'fixture'})
+                                          'source': 'fixture', 'status': 'completed'})
         except Exception:
             pass
-        seen_fixture = {(c['tool'], json.dumps(c['args'], sort_keys=True, default=str)) for c in result.tool_calls}
+        seen = {(c['tool'], json.dumps(c['args'], sort_keys=True, default=str)) for c in result.tool_calls}
         for it in result.messages:
             if it.get('type') != 'assistant':
                 continue
@@ -159,15 +171,22 @@ def run_episode(task: dict, runtime_dir: str, workspace_root: str, capture_dir: 
                 ptype = part.get('type') or ''
                 if 'tool' not in ptype:
                     continue
-                name = part.get('name') or part.get('toolName') or (part.get('tool') or {}).get('name')
-                args = part.get('input') or part.get('args') or part.get('arguments') or {}
+                raw_name = part.get('name') or part.get('toolName') or (part.get('tool') or {}).get('name')
+                if not raw_name:
+                    continue
+                name = _norm_tool_name(raw_name)
+                state = part.get('state') or {}
+                args = state.get('input') or part.get('input') or part.get('args') or part.get('arguments') or {}
                 if isinstance(args, str):
                     try:
                         args = json.loads(args)
                     except Exception:
                         args = {'_raw': args}
-                if name and (name, json.dumps(args, sort_keys=True, default=str)) not in seen_fixture:
-                    result.tool_calls.append({'tool': name, 'args': args, 'source': 'messages'})
+                key = (name, json.dumps(args, sort_keys=True, default=str))
+                if key not in seen:
+                    result.tool_calls.append({'tool': name, 'args': args, 'source': 'messages',
+                                              'status': state.get('status') or 'unknown'})
+                    seen.add(key)
         try:
             sess.shutdown()
         except Exception:
