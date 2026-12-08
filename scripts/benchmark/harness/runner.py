@@ -74,11 +74,17 @@ def _run_one_unit(task: dict, trial: int, variant: str, runtime_dir: str,
         workspace = result.workspace or work_root
         grading = grade_episode(task, result, workspace, mcp.state)
         # cost/token accounting — mandatory report dimension (cost-per-solved)
+        # program rule: absent usage is UNKNOWN, never zero consumption.
+        # streams cancelled by the shim after finish_reason lose the trailing usage chunk —
+        # coverage is reported honestly and cost aggregations exclude unknown episodes.
         usage_rows = [r.get('usage') for r in result.llm_requests if r.get('usage')]
-        prompt_tokens = sum(int(u.get('prompt_tokens') or 0) for u in usage_rows)
-        cached_tokens = sum(int((u.get('prompt_tokens_details') or {}).get('cached_tokens') or 0) for u in usage_rows)
-        completion_tokens = sum(int(u.get('completion_tokens') or 0) for u in usage_rows)
-        cost = sum(float(u.get('cost') or 0.0) for u in usage_rows)
+        n_req = len(result.llm_requests)
+        usage_coverage = (len(usage_rows) / n_req) if n_req else None
+        usage_known = bool(usage_rows)
+        prompt_tokens = sum(int(u.get('prompt_tokens') or 0) for u in usage_rows) if usage_known else None
+        cached_tokens = sum(int((u.get('prompt_tokens_details') or {}).get('cached_tokens') or 0) for u in usage_rows) if usage_known else None
+        completion_tokens = sum(int(u.get('completion_tokens') or 0) for u in usage_rows) if usage_known else None
+        cost = sum(float(u.get('cost') or 0.0) for u in usage_rows) if usage_known else None
         record = {
             'task': task['id'], 'trial': trial, 'variant': variant,
             'passed': grading['passed'], 'outcome': result.idle_outcome,
@@ -89,7 +95,8 @@ def _run_one_unit(task: dict, trial: int, variant: str, runtime_dir: str,
                             'source': c.get('source'), 'status': c.get('status'),
                             'args_preview': json.dumps(c.get('args') or {}, ensure_ascii=False)[:120]} for c in result.tool_calls],
             'tokens': {'prompt': prompt_tokens, 'cached': cached_tokens, 'completion': completion_tokens},
-            'cost': round(cost, 6),
+            'cost': round(cost, 6) if cost is not None else None,
+            'usage_coverage': usage_coverage,
             'capture': result.capture_path,
             'final_text_preview': result.final_assistant_text[:300],
         }
@@ -160,7 +167,8 @@ def summarize(batch: dict) -> dict:
     k = batch['trials']
     passk_tasks = sum(1 for rs in by_task.values() if all(r['passed'] for r in rs))
     pass_k = passk_tasks / len(by_task) if by_task else 0.0
-    total_cost = sum(float(r.get('cost') or 0.0) for r in records)
+    cost_rows = [float(r['cost']) for r in records if r.get('cost') is not None]
+    total_cost = sum(cost_rows) if cost_rows else 0.0
     cost_per_solved = (total_cost / total_pass) if total_pass else None
     cache_hit_rate = None
     tp = sum(int((r.get('tokens') or {}).get('prompt') or 0) for r in records)
@@ -193,10 +201,10 @@ def main():
     ap.add_argument('--live', action='store_true', help='forward completions to the real provider (production-resolved chain)')
     ap.add_argument('--key-env', default=r'C:/Project/HUB-IT-runtime-44960165/.env',
                     help='env file holding the provider key (never logged or committed)')
-    ap.add_argument('--key-name', default='ROUTERAI_API_KEY')
-    ap.add_argument('--upstream', default='https://routerai.ru/api/v1',
+    ap.add_argument('--key-name', default='OPENCODE_GO_API_KEY')
+    ap.add_argument('--upstream', default='https://opencode.ai/zen/go/v1',
                     help='production-resolved upstream (routerai primary per V0-first measurement)')
-    ap.add_argument('--live-model', default='google/gemini-3.7-flash',
+    ap.add_argument('--live-model', default='deepseek-v4.1-flash',
                     help='production-resolved chat model per V0-first measurement')
     ap.add_argument('--runtime', default=r'C:/Project/HUB-IT-prototype-assistant/artifacts/runtime')
     ap.add_argument('--work', default=r'C:/Temp/bench_work')

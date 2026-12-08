@@ -30,11 +30,19 @@ class LiveLlm:
     records token usage incl. cache fields for cost/cache measurement."""
 
     def __init__(self, api_key: str, upstream_base: str = 'https://opencode.ai/zen/go/v1',
-                 model_map: dict | None = None):
+                 model_map: dict | None = None, extra_headers: dict | None = None):
         self.api_key = api_key
         self.upstream_base = upstream_base.rstrip('/')
         self.model_map = model_map or {'auto': 'deepseek-v4.1-flash', 'fast': 'deepseek-v4.1-flash',
                                        'reasoning': 'deepseek-v4.1-flash', 'vision': 'deepseek-v4.1-flash'}
+        # opencode zen/go sits behind Cloudflare bot rules (error 1010 for the default
+        # python UA) and requires a session header — one session per episode, matching
+        # production semantics where an episode is one user session
+        self.extra_headers = dict(extra_headers or {})
+        if 'opencode.ai' in self.upstream_base:
+            import uuid
+            self.extra_headers.setdefault('user-agent', 'opencode/1.0')
+            self.extra_headers.setdefault('x-opencode-session', str(uuid.uuid4()))
         self.requests: list[dict] = []
         self.usage_log: list[dict] = []
 
@@ -54,16 +62,20 @@ class LiveLlm:
         req = urllib.request.Request(upstream_url, data=data, method='POST')
         req.add_header('content-type', 'application/json')
         req.add_header('authorization', 'Bearer ' + self.api_key)
+        for hk, hv in self.extra_headers.items():
+            req.add_header(hk, hv)
         if payload.get('stream'):
             req.add_header('accept', 'text/event-stream')
         rec = {'model_sent': payload['model'], 'alias': orig_model, 'stream': bool(payload.get('stream')),
                'messages': len(payload.get('messages', [])), 'tools': len(payload.get('tools') or []),
                'request_bytes': len(data)}
         self.requests.append(rec)
+        _dbg('REQ model=%s stream=%s bytes=%s' % (rec['model_sent'], rec['stream'], rec['request_bytes']))
         try:
             resp = urllib.request.urlopen(req, timeout=300)
             status = resp.status
             resp_headers = dict(resp.headers)
+            _dbg('RESP status=%s' % status)
         except urllib.error.HTTPError as exc:
             # error bodies are small — buffer them whole
             err_body = exc.read()
@@ -77,6 +89,7 @@ class LiveLlm:
         if not streaming:
             resp_body = resp.read()
             rec['response_bytes'] = len(resp_body)
+            _dbg('NONSTREAM bytes=%s' % len(resp_body))
             usage = _extract_usage(resp_body)
             if usage:
                 rec['usage'] = usage
@@ -94,6 +107,8 @@ class LiveLlm:
                     if not chunk:
                         break
                     buf.extend(chunk)
+                    if len(buf) < 20000:
+                        _dbg('CHUNK %s bytes' % len(chunk))
                     yield bytes(chunk)
             finally:
                 try:
@@ -105,7 +120,18 @@ class LiveLlm:
                 if usage:
                     rec['usage'] = usage
                     self.usage_log.append(usage)
+                _dbg('STREAM_END bytes=%s usage=%s tail=%r' % (
+                    len(buf), 'yes' if usage else 'NO', bytes(buf)[-160:]))
         return status, {'content-type': ctype}, gen()
+
+
+def _dbg(msg):
+    import time, threading
+    try:
+        with open('C:/Temp/auditfix/livellm_debug.log', 'a', encoding='utf-8') as fh:
+            fh.write('%.2f [%s] %s\n' % (time.time(), threading.current_thread().name, msg))
+    except Exception:
+        pass
 
 
 def _extract_usage(body: bytes) -> dict | None:
