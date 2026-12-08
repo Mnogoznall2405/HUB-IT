@@ -62,6 +62,7 @@ import AuditTab from '../components/networks/AuditTab';
 import DeviceDialog from '../components/networks/DeviceDialog';
 import MapDialog from '../components/networks/MapDialog';
 import NetworkObjectDetailsPanel from '../components/networks/NetworkObjectDetailsPanel';
+import UnifiedNetworkSearch from '../components/networks/UnifiedNetworkSearch';
 import ImportExportIcon from '@mui/icons-material/ImportExport';
 
 import { CreateBranchDialog, EditBranchDialog, DeleteBranchDialog } from '../components/networks/BranchDialogs';
@@ -334,17 +335,16 @@ function Networks() {
     if (socketId) return { type: 'socket', id: socketId };
     return null;
   });
-  const latestSearchRef = useRef(searchParams.toString());
-  useEffect(() => {
-    latestSearchRef.current = searchParams.toString();
-  }, [searchParams]);
-
   // Object selection is mirrored into the URL (replace, no history spam).
   // Runs only when the selection itself changes, so Back/forward is never clobbered.
   useEffect(() => {
     const selType = networkSelection?.type || '';
     const selId = networkSelection?.id ? String(networkSelection.id) : '';
-    const current = new URLSearchParams(latestSearchRef.current);
+    // window.location is synchronous truth at effect time: pushState/replaceState
+    // complete before effects run, unlike searchParams-derived refs that only
+    // update once the navigation render commits. Reading a stale snapshot here
+    // used to drop ?tab=... written by setTab in the same user action.
+    const current = new URLSearchParams(window.location.search);
     const currentPort = current.get('port') || '';
     const currentSocket = current.get('socket') || '';
     const matches = (selType === 'port' && currentPort === selId && !currentSocket)
@@ -1754,6 +1754,25 @@ function Networks() {
     setNetworkSelection({ type: 'socket', id: socketItem.id });
   };
 
+  const handleUnifiedSelectSocket = useCallback((socketItem) => {
+    if (!socketItem?.id) return;
+    setTab('sockets');
+    setNetworkSelection({ type: 'socket', id: socketItem.id });
+  }, [setTab]);
+
+  const handleUnifiedSelectPort = useCallback((port) => {
+    if (!port?.id) return;
+    if (port.device_id) setSelectedDeviceId(Number(port.device_id));
+    setTab('equipment');
+    setNetworkSelection({ type: 'port', id: port.id });
+  }, [setTab]);
+
+  const handleUnifiedSelectDevice = useCallback((device) => {
+    if (!device?.id) return;
+    setTab('equipment');
+    setSelectedDeviceId(Number(device.id));
+  }, [setTab]);
+
   const openCreateSocketDialog = useCallback(() => {
     setSocketCreateCode('');
     setSocketCreateMac('');
@@ -3083,6 +3102,15 @@ function Networks() {
                     <ExpandMoreIcon fontSize="small" />
                   </IconButton>
                 </Stack>
+                <UnifiedNetworkSearch
+                  allBranchPorts={allBranchPorts}
+                  sockets={sockets}
+                  devices={devices}
+                  onSelectSocket={handleUnifiedSelectSocket}
+                  onSelectPort={handleUnifiedSelectPort}
+                  onSelectDevice={handleUnifiedSelectDevice}
+                  sx={{ minWidth: 0, maxWidth: 'none', flex: '1 1 auto', width: '100%', mt: 0.75 }}
+                />
                 {/* Схлопываемый блок с метриками */}
                 <Collapse in={!mobileHeaderCollapsed}>
                   <Stack direction="row" spacing={0.6} useFlexGap flexWrap="wrap" alignItems="center" sx={{ mt: 0.8 }}>
@@ -3127,6 +3155,14 @@ function Networks() {
                     ))}
                   </TextField>
                 </Stack>
+                <UnifiedNetworkSearch
+                  allBranchPorts={allBranchPorts}
+                  sockets={sockets}
+                  devices={devices}
+                  onSelectSocket={handleUnifiedSelectSocket}
+                  onSelectPort={handleUnifiedSelectPort}
+                  onSelectDevice={handleUnifiedSelectDevice}
+                />
                 <Tabs
                   value={tab}
                   onChange={(_, value) => setTab(value)}
