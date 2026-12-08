@@ -698,3 +698,51 @@ runs inside in-flight calls so it needs no separate accounting), graceful host-s
    revive latency lands inside a tool call the user is waiting on; 2.14 s initialize is the
    worst-case addition, only on the first call after the window.
 
+---
+
+## Consolidated baseline comparison matrix (2026-12-08, harness: scripts/perf/memory_soak.py)
+
+Owner-ordered A/B/C measurement, one standardized probe scenario per config (fresh profile,
+normal mode, mock LLM), full process tree sampled at 1 Hz, milestones anchored to probe end.
+All runs: probe exit 0, no early desktop death, ~900 samples over the full 15-minute idle soak.
+Private bytes, whole tree totals unless noted.
+
+| config | peak MiB | +30s | +1m | +5m | +15m | bun@15m | renderer@15m |
+|---|---|---|---|---|---|---|---|
+| A-preopt (main before startup optimization) | 892 | 732 | 705 | 672 | 669 | 425 | 75 |
+| B-post131 (main after PR #131) | 783 | 614 | 578 | 555 | 533 | 291 | 79 |
+| C-clean (upstream OpenCode, same version) | 830 | 671 | 638 | 616 | 612 | 401 | 74 |
+| D5-multiturn (B + multi-turn conversation) | 825 | 593 | 576 | 559 | 535 | 278 | 85 |
+| V0-discrim (idle bun teardown experiment) | 762 | 600 | 562 | 274 | 210 | absent | 88 |
+
+Per-role detail at +30s for B-post131 (private MiB): bun.exe 351.9, renderer 89.1,
+hub.desktop.exe 54.7, browser 39.8, hub.agenttools.exe 30.9, gpu-process 28.2, utility 9.8,
+crashpad 3.1, other 6.2.
+
+### Findings
+
+1. **PR #131 cut steady-state idle by 136 MiB (669 -> 533) and peak by 109 MiB**, far beyond
+   a pure latency effect: deferred/lazy work during startup also means memory never touched
+   is memory never retained. bun.exe steady-state dropped 425 -> 291 MiB.
+2. **B-post131 already sits at the top edge of the 350-550 MiB target band** — before any of
+   the 12 queued optimization PRs merge. The copy-chain PRs mostly attack transient peaks;
+   the remaining steady-state levers are the lifecycle items below.
+3. **Optimized HUB is lighter than clean upstream** (533 vs 612 at 15m): upstream carries
+   ~79 MiB more standing weight in the identical scenario, so the corporate additions
+   (documents, OCR, MCP tools) are not the regression source — the startup optimization
+   more than compensates them.
+4. **Multi-turn conversation does not leak** (D5 vs B: 535 vs 533 at 15m, within noise) —
+   steady-state is conversation-length-independent in this window.
+5. **The lifecycle lever is the biggest single remaining prize**: in the V0 idle-teardown
+   experiment bun exits and the tree settles at **210 MiB** — a ~320 MiB standby saving
+   potential vs B. This is exactly what MCP idle shutdown (#149, ~30 MiB slice), renderer
+   standby trim and shim hibernation attack incrementally.
+6. Memory settles fast then goes flat: most decay happens in the first 5 minutes
+   (614 -> 555 in B), 5m -> 15m is only -22 MiB. Idle memory does not meaningfully
+   self-release beyond the settle — standing memory must be removed by lifecycle design,
+   not waited out.
+7. hub.agenttools.exe holds ~31 MiB private regardless of activity — the target of PR #149.
+
+Replication: a second B-post131 soak on a fresh machine-time run is in progress
+(memsoak-B-post131-41d3ab1d) to confirm run-to-run stability of the matrix.
+
