@@ -20,27 +20,45 @@ Verdicts: **APPROVE** / **FIX** / **REJECT** / **SUPERSEDED BY UPSTREAM**.
 
 ## 0. Cross-cutting finding — the measurement methodology itself is defective
 
-**Confirmed independently by the main reviewer.** The consolidated baseline matrix
-undercounts total private bytes by ~88–100 MiB: the analyzer averaged same-role
-processes instead of summing them. Raw `processes.jsonl` recomputation (B-post131,
-t=913s): renderer runs as **2 processes** (77.6+82.1 MiB), utility as **3**, giving a
-true total of **~621 MiB**, not the 533 MiB recorded in the ledger. Corrected matrix:
+**Confirmed independently by the main reviewer, corrected after owner review.**
+The analyzer (`scripts/perf/memsoak_analyze.py` `aggregate()`) collects every process
+observation of a role into one list across the window and reports the **mean per
+process**, then sums those means across roles. Roles with one process (bun.exe) are
+correct; renderer (2 processes) is undercounted ~2×, utility (3 processes) ~3×.
+Correct methodology: sum all processes per tick, then average the per-tick sums across
+the milestone window. Recomputed from raw `processes.jsonl` with the exact same
+milestone anchoring (probeEnd + offset, ±10 s window):
 
-| scenario | recorded | corrected |
-|---|---:|---:|
-| B-post131 light open-idle @15m | 533 | ~621 |
-| multi-turn @15m | 535 | ~638 |
-| close-state floor | 216 | ~216 (correct) |
+| scenario (run) | recorded @15m | corrected @15m private bytes | corrected PWS @15m |
+|---|---:|---:|---:|
+| A-preopt (memsoak-A-preopt-1e319fa1) | 669 | 769 | not captured |
+| **B-post131 original — the matrix row** (memsoak-B-post131-**f47e6dea**, pre-conhost kit) | 533 | **638** | not captured |
+| **B-post131 replication** (memsoak-B-post131-**41d3ab1d**, post-#135/#136 merged kit) | 520 | **619** | **407** |
+| C-clean upstream (memsoak-C-clean-d768a336) | 612 | 705 | not captured |
+| D5-multiturn (memsoak-D5mt-6baeeccc) | 535 | 639 | 426 |
+| V0-discrim teardown | 210 | 219 | not captured |
+| B245 v2.4.5 preview (memsoak-B245-post131-e620bc76) | 524 | 620 | 404 |
+| close-state floor (memsoak-CLOSE-post131-93e6e9a8) | 216 | 216.5 (correct — post-close the tree collapses to a single renderer, so the averaging defect mostly disappears) | 165.5 |
 
-Consequences: (1) the 350–550 MiB target was never as close as the matrix suggested —
-the current light-open state is ~70–90 MiB above the upper bound; (2) same-method A/B
-comparisons remain directionally valid, but any scenario where renderer/utility process
-COUNT differs between arms has distorted deltas; (3) all ledger numbers derived from the
-analyzer must be recomputed before use in acceptance decisions; (4) Private Bytes is
-commit, not physical memory — Private Working Set for the same runs is ~406–430 MiB, so
-if the owner's intent is physical RAM the target may already be met; the metric must be
-pinned down before further work. The upload-transient evidence (+181/+189 MiB renderer
-per 7.7 MiB upload, dissipating in ~60 s) was validated against raw data and stands.
+The first revision of this audit mixed the two B-post131 runs (it attached the
+replication's corrected value to the matrix row's recorded value); the table above
+separates them. The two runs are **not** same-binary replications of each other: the
+replication ran with the post-#135/#136 merged kit, so part of the recorded 533→520
+"replication spread" (~13 MiB) is actually the conhost-elimination saving (~12.4 MiB) —
+a consistency note the ledger correction must carry.
+
+Consequences: (1) measured in **private bytes**, the light-open steady state is
+~619–639 MiB, ~70–120 MiB above the 350–550 band; (2) measured in **private working
+set** — the metric the owner has since designated as primary — the same states read
+**404–426 MiB, inside the target band**, and the close-state floor reads ~166 MiB PWS;
+early runs did not capture PWS at all, which is itself a methodology gap the fixed
+analyzer must close; (3) same-method A/B comparisons remain directionally valid, but
+any scenario where renderer/utility process COUNT differs between arms has distorted
+deltas; (4) all ledger numbers derived from the analyzer must be recomputed before use
+in acceptance decisions; (5) Private Bytes (commit) and PWS (physical) must be reported
+as separate series, never mixed. The upload-transient evidence (+181/+189 MiB renderer
+per 7.7 MiB upload, dissipating in ~60 s) is a within-run delta at constant process
+count, so it is unaffected by the averaging defect and stands.
 
 ## 1. Cross-cutting finding — integration/merge-order hazard (owner's concern confirmed)
 
@@ -117,8 +135,12 @@ confirmed with reproductions, not just analysis.
   (reviewer-security.md).
 - Required fixes: per-upload serialization (single writer chain or keyed mutex),
   atomic admission accounting, close-fencing for drop/expiry, startup sweep sequenced
-  before acceptance, explicit partial-file lifetime policy. Merge-order note: content
-  must target the v2.4.5 chain after #140 sequencing is decided.
+  before acceptance, explicit partial-file lifetime policy. Additionally the owner
+  requires a complexity justification: compare the fixed spool against simpler bounded
+  streaming designs and keep the minimal one that is correct, safe and demonstrably
+  peak-reducing. Merge-order note corrected after owner review: fixes are written on
+  the v2.4.2 chain the patch targets; the v2.4.5 port happens once inside #140 (see
+  section 5).
 
 ### #144 perf(bridge): bound WebView2 post backpressure — **FIX**
 
@@ -138,10 +160,28 @@ confirmed with reproductions, not just analysis.
 
 ### #146 perf(broker): egress bodies as zero-copy segments — **FIX**
 
-- Copy reduction confirmed; interaction with #150 is compatible and necessary — segment
-  retention is only correct because #150 makes payloads exact-size fresh arrays
-  (security reviewer verified arrays are never pooled/reused). **Merge only after/with
-  #150.**
+**Relationship with #150 — re-verified after owner review; the first revision of this
+audit was wrong.** The original `PipeFrameCodec.ReadAsync` (main, pre-#150) already
+allocates `new byte[frameBytes]` — an exact-size, fresh, single-owner array per frame,
+never pooled, never reused, never mutated after handoff (`PipeFrameCodec.cs:76-85` on
+main). Retaining `frame.Payload` zero-copy is therefore **correct with or without
+#150**; the only standalone-#146 cost is pinning the 5 header bytes that share each
+backing array — negligible. Separately verified: #146's diff contains zero references
+to #150's `PipeFramePayload`/`Materialize`, so there is no compile-level dependency
+either. Correct classification, per owner's requirement:
+
+- **Correctness**: independent of #150. Retention is safe against both codec versions.
+  (What WOULD break it: a future codec that pools or oversized-rents buffers — worth a
+  one-line comment or assertion, not a merge dependency.)
+- **Compatibility**: the two PRs touch disjoint code paths (#146 egress segment
+  assembly, #150 frame reading + chunk materialization); they compose in any order.
+- **Optimization**: they attack different copies — #146 eliminates the per-chunk copy
+  into a growable MemoryStream (plus its up-to-2× over-allocation) in egress assembly;
+  #150 eliminates the per-chunk `ToArray()` in the chunk materialization path. Neither
+  requires the other; ordering between them is free.
+
+The genuine defects that keep #146 at FIX, all independent of #150:
+
 - Owner's accounting critique confirmed with an empirical allocation harness: ×2 is not
   a memory bound — tiny frames cost 66–82 bytes each in reality; empty frames are
   accounted as zero yet still grow the list. The mitigation ceiling is indirect
@@ -199,15 +239,18 @@ confirmed with reproductions, not just analysis.
   bun regression — that regression needs its own investigation note before acceptance.
 - Gate per cross-cutting finding 1: re-port the v2.4.5 chain from the accepted state of
   v2.4.2-chain patches (0003 spool if #137 fixed-and-accepted; drop 0009 since #151 is
-  rejected), rebuild the official kit, re-pin the manifest, then merge FIRST in the
-  sequence.
+  rejected), rebuild the official kit, re-pin the manifest. Sequencing corrected after
+  owner review: #140 goes **last** among the shim-chain work, not first — fixes are
+  written once on the v2.4.2 chain and ported in a single pass (see section 5).
 
 ### #150 perf(broker): exact-size frame payloads zero-copy — **APPROVE**
 
-- Correctness verified by two reviewers: exact-size fresh arrays per frame plus the
-  full-array ownership check make adoption safe; no recycled-buffer corruption or
-  cross-trust disclosure. Measured allocation elimination (16,408 → 0 bytes/chunk) is
-  real allocation-churn hygiene. It is also the correctness prerequisite for #146.
+- Correctness verified by two reviewers: exact-size fresh payload arrays at offset zero
+  plus the full-array ownership check make adoption safe; no recycled-buffer corruption
+  or cross-trust disclosure. Measured allocation elimination (16,408 → 0 bytes/chunk) is
+  real allocation-churn hygiene. Relationship with #146 corrected after owner review:
+  #150 is **not** a prerequisite for #146 — both are independent copy-eliminations that
+  compose in any order (see the #146 verdict for the full ownership analysis).
 - Scope honesty: this is transient allocation/CPU hygiene, not steady-state RAM.
 
 ### #145 perf(bridge): SSE chunk coalescing — **APPROVE**
@@ -257,6 +300,13 @@ add the Private-Bytes-vs-PWS metric definition.
 
 ## 3. Patch chain revision (simplification reviewer, verified)
 
+Scope note: this table covers the **shim/server chain** (`artifacts/opencode`
+upstream-patches). HUB also maintains a second, larger chain — the **GUI patch chain**
+(`desktop/opencode-gui/upstream-patches/`, 12+ patches including opaque-origin
+tolerances, employee lockdown UI, chat-first experience) — which is the bigger
+rebase surface at every upstream bump and was not in this audit's scope; it must be
+classified with the same rigor in the simplification stage before the v2.4.5 port.
+
 | patch | classification | action |
 |---|---|---|
 | 0001 pipe-shim | necessary integration | keep |
@@ -278,29 +328,51 @@ new files (which carry zero rebase cost), directly serving the maintenance-cost 
 
 Almost the entire copy-chain is allocation-churn/transient-peak hygiene, not
 steady-state RAM reduction. If everything approved here merges, light-open steady state
-stays ~621 MiB (corrected). The real steady-state levers are: #135/#136 (landed,
-~12.4 MiB), #149 (up to ~30 MiB but deployment-blocked and opt-in), close-path (already
-works, ~216 MiB floor) and shim hibernation (owner decision pending). This does not make
+stays ~619–639 MiB private bytes (corrected, depending on kit state) — but ~404–426 MiB
+private working set, i.e. **already inside the owner's 350–550 MiB band on the primary
+metric**, with private bytes remaining above it as a separately-controlled commit
+figure. The real steady-state levers are: #135/#136 (landed, ~12.4 MiB), #149 (up to
+~30 MiB but deployment-blocked and opt-in), close-path (already works, ~216 MiB private
+/ ~166 MiB PWS floor) and shim hibernation (owner decision pending). This does not make
 the copy-chain worthless — the measured +185 MiB upload transient is real peak pressure
 worth eliminating — but the program's framing must shift from "steady-state reduction"
 to "peak/transient bounds + the two or three genuine standing levers", and acceptance
-must be measured with correct process summation against whichever metric (Private Bytes
-vs Private Working Set) the owner pins.
+must be measured with correct process summation, with PWS and private bytes reported as
+separate series (the owner has since pinned PWS of the whole tree as the primary
+metric).
 
 ## 5. Required actions before any merge
 
-1. Correct the ledger matrix from raw data; pin the memory metric definition. (#139)
-2. #151: close unmerged (REJECT); drop patch 0009 from chains.
-3. #137: implement serialization/atomicity fixes, then re-port onto v2.4.5 chain.
+Merge-order verification was repeated after owner review with artificial dependencies
+removed. The only true ordering constraint in the whole queue: **#140 (the v2.4.5
+migration) must be re-ported from the final accepted state of the v2.4.2 patch chain,
+so it goes last among the shim-chain work.** Everything else is mutually independent.
+
+1. Correct the ledger matrix from raw data; report PWS and private bytes as separate
+   series. (#139)
+2. #151: close unmerged (REJECT); drop `0009-strip-compaction-tools` from chains.
+   Verified: no other open branch carries that patch's content (the similarly numbered
+   `0009-chat-first-experience.patch` in #140 belongs to the **separate GUI patch
+   chain** under `desktop/opencode-gui/upstream-patches/` — a different patch in a
+   different chain, unaffected).
+3. #137: implement serialization/atomicity fixes **on the v2.4.2 chain it was written
+   for** — no re-port needed by #137 itself; the v2.4.5 port happens once, in #140,
+   after the chain is final (owner-directed sequence; this replaces this audit's
+   original "#140 first" ordering, which would have forced every chain-affecting fix
+   to be written twice).
 4. #149: fix monotonic clock, env allowlist wiring, admission fencing; keep off default.
 5. #144: fix stale-post-after-cancel; document real coverage scope.
 6. #146: fix accounting (per-segment overhead, empty frames, segment cap); re-measure
-   with production-shaped 64 KiB frames; sequence after #150.
-7. #140: re-port chain post-decisions, rebuild kit, re-pin manifest, merge first.
-8. Remove patch 0007, replace 0008 with build-time substitution.
-9. #147 README correction (one line).
-10. Then merge in order: #140 → #150 → #146/#141/#142/#143/#145/#147/#148 → fixed
-    #137/#144/#149 → corrected #139.
+   with production-shaped 64 KiB frames. No ordering constraint vs #150 — independent.
+7. Remove patch 0007 after stock-equivalence verification; replace 0008 with the
+   build-time substitution after equivalence verification.
+8. #147 README correction (one line).
+9. #140 LAST: re-port the final chain (including fixed 0003, minus removed 0007/0009,
+   with 0008's substitution) onto v2.4.5, rebuild kit, re-pin manifest, verify no
+   silent inter-version regressions (the disjoint-directory hazard of finding 1).
+10. Mergeable in any order once individually fixed: #141, #142, #143, #145, #146,
+    #147, #148, #150 (.NET-side, disjoint files), then fixed #137/#144/#149, corrected
+    #139, and finally #140.
 
 Audit artifacts (reviewer reports with full file:line evidence, integration matrix,
 empirical reproduction harnesses) are preserved in `documentation/hub-assistant/audit/`.
