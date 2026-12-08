@@ -225,7 +225,7 @@ public sealed partial class OpenCodePipeBroker
                 }
                 else
                 {
-                    acceptedChunk = frame.Payload.ToArray();
+                    acceptedChunk = PipeFramePayload.Materialize(frame.Payload);
                     if (!streamState.Body.Writer.TryWrite(acceptedChunk))
                     {
                         acceptedChunk = null;
