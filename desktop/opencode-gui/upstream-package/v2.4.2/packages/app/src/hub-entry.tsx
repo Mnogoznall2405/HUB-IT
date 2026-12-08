@@ -13,7 +13,8 @@ import zh from "@/runtime/i18n/zh"
 import { ServerConnection } from "@/runtime/server/registry"
 import pkg from "../package.json"
 import { createBrowserDraftStore } from "@/runtime/persistence/drafts"
-import { createHubBridgeFetch, HUB_SERVER_URL } from "./hub-bridge"
+import { createHubBridgeFetch, HUB_SERVER_URL, isHubBridgeToken } from "./hub-bridge"
+import { installHubStartup } from "@/runtime/hub-startup"
 
 // HUB Assistant employee lockdown. Upstream patch 0006 gates model/provider selection, shell mode, dangerous
 // settings pages and the server picker on this flag. ES module imports above are hoisted, but every upstream
@@ -52,6 +53,7 @@ const hubBridgeToken = hubQuery.get("hubBridgeToken") ?? ""
 const hubUserKey = readHubUserKey(window.location.search)
 const canonicalOrigin = isHubCanonicalOrigin(window.origin)
 const bridgeFetch = createHubBridgeFetch({ token: hubBridgeToken })
+if (isHubBridgeToken(hubBridgeToken) && window.parent !== window) installHubStartup({ token: hubBridgeToken, parent: window.parent })
 
 if (canonicalOrigin && hubUserKey) {
   const host = globalThis as { __HUB_SAVED_DOCUMENT__?: (

@@ -1,0 +1,61 @@
+From df0b11d31845b565ffa090091d7f0252df979a08 Mon Sep 17 00:00:00 2001
+From: devin <devin@local>
+Date: Mon, 7 Dec 2026 23:05:18 +0500
+Subject: [PATCH 06/16] 0007-brand-new-session.patch
+
+---
+ packages/app/src/new-session/view.tsx | 26 ++++++++++++++++++--------
+ 1 file changed, 18 insertions(+), 8 deletions(-)
+
+diff --git a/packages/app/src/new-session/view.tsx b/packages/app/src/new-session/view.tsx
+index 11418fc2..d4235341 100644
+--- a/packages/app/src/new-session/view.tsx
++++ b/packages/app/src/new-session/view.tsx
+@@ -22,6 +22,7 @@ import {
+   type PromptProjectController,
+ } from "@/new-session/project/selector"
+ import type { useNewSessionLocationDialog } from "@/new-session/location/dialog"
++import { employeeLockdown } from "@/runtime/employee-lockdown"
+ import { useLanguage } from "@/runtime/i18n/language"
+ import { useWorkspaceLocation } from "@/workspaces/location"
+ import { createProviderTip, ProviderTip } from "@/providers/connect/tip"
+@@ -102,19 +103,28 @@ export function NewSessionView(props: {
+         />
+         <div class="absolute inset-x-0 top-[25.375%] flex justify-center px-6">
+           <div class={NEW_SESSION_CONTENT_WIDTH}>
+-            <NewSessionWordmark
+-              ref={setLogo}
+-              state={wordmark}
+-              onEvent={dispatchWordmark}
+-              play
+-              sound={settings.sounds.interfaceEnabled}
+-            />
++            <Show
++              when={employeeLockdown()}
++              fallback={
++                <NewSessionWordmark
++                  ref={setLogo}
++                  state={wordmark}
++                  onEvent={dispatchWordmark}
++                  play
++                  sound={settings.sounds.interfaceEnabled}
++                />
++              }
++            >
++              <h1 class="hub-assistant-brand">
++                <img src={`${import.meta.env.BASE_URL}hub-assistant.svg`} alt="" /> HUB Assistant
++              </h1>
++            </Show>
+             <div class="mt-8 flex flex-col gap-3">
+               <div data-slot="new-session-composer" class="flex flex-col gap-1">
+                 <div class="relative z-10">
+                   <Composer model={props.composer} />
+                 </div>
+-                <Show when={props.project.selected()}>
++                <Show when={!employeeLockdown() && props.project.selected()}>
+                   {(project) => (
+                     <NewSessionLocation
+                       project={project()}
+-- 
+2.56.0.windows.4
+

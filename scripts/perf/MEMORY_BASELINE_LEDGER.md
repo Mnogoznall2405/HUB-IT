@@ -626,3 +626,18 @@ no-clobber duplicate rejection, 415 bad signature without leftovers, zero orphan
 sweep for shim-restart orphans. Supply chain: full 10-patch chain applies cleanly to
 pristine 4e517ca4, applied file byte-identical, manifest re-pinned. 160/160 desktop
 document/upload/transfer tests green.
+
+
+## Integration verification — merged main (#133-136+#138), soak E1fix-047b3941, probe rc=0
+
+| metric | pre-merge main | merged main idle | delta |
+|---|---:|---:|---:|
+| total private bytes | 639.6 MiB | 616.5 MiB | −23.1 |
+| total private WS | — | 403.9 MiB | physical band confirmed |
+| conhost.exe count | 2 (12.4 MiB) | **0** | lever family closed |
+| bun private / pws | 292.7 / ~125 | 273.6 / 130.9 | −19.1 private |
+| probe end-to-end | rc=0 | rc=0 | no regression |
+
+Milestone trend: +30s 673.9 -> +300s 611.5 -> idle 616.5 private MiB. agenttools 30.7 private /
+28.4 pws steady. Desktop suite 2644/2644 green on merged main. Harness fix recorded:
+artifact-root must be <kit>/kit (provider appends runtime/ itself).

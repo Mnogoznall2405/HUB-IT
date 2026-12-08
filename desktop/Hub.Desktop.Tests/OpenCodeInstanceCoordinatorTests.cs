@@ -19,7 +19,7 @@ public sealed class OpenCodeInstanceCoordinatorTests
         var host = new FakeBrokerHost();
         var posts = new List<string>();
         using var coordinator = new OpenCodeInstanceCoordinator(
-            host, new OpenCodeApiPolicyOptions(), posts.Add, new Uri("https://hub.example"));
+            host, new OpenCodeApiPolicyOptions(), (json, _) => posts.Add(json), new Uri("https://hub.example"));
 
         await coordinator.DispatchAsync(Open(InstanceA));
 
@@ -185,6 +185,83 @@ public sealed class OpenCodeInstanceCoordinatorTests
     }
 
     [Fact]
+    public async Task CompletedResponseEndProbeSurvivesDeferredUiExecution()
+    {
+        // The pump enqueues response posts with deferred currency probes and then removes the
+        // completed request from the active map in its finally block — long before a real UI
+        // thread drains the queued callbacks. Evaluating the probes only after the pump has
+        // finished reproduces the production ordering exactly: a successful completion must
+        // still deliver its terminal responseEnd, otherwise the GUI promise never resolves.
+        var host = new FakeBrokerHost();
+        var captured = new List<(string Json, Func<bool>? Probe)>();
+        using var coordinator = new OpenCodeInstanceCoordinator(
+            host,
+            new OpenCodeApiPolicyOptions(),
+            (json, probe) =>
+            {
+                lock (captured)
+                {
+                    captured.Add((json, probe));
+                }
+            });
+
+        await coordinator.DispatchAsync(Open(InstanceA));
+        await coordinator.DispatchAsync(Api(InstanceA, "req-complete"));
+        var stream = Assert.Single(host.StartedStreams);
+
+        stream.Complete(new byte[] { 1, 2, 3 });
+        await Task.Delay(400);
+
+        (string Json, Func<bool>? Probe) endPost;
+        (string Json, Func<bool>? Probe) dataPost;
+        lock (captured)
+        {
+            endPost = captured.First(entry => entry.Json.Contains("opencode.responseEnd", StringComparison.Ordinal));
+            dataPost = captured.First(entry => entry.Json.Contains("opencode.responseData", StringComparison.Ordinal));
+        }
+
+        Assert.True(endPost.Probe is null || endPost.Probe());
+        Assert.True(dataPost.Probe is null || dataPost.Probe());
+    }
+
+    [Fact]
+    public async Task CancelledRequestProbesStillDropDeferredPosts()
+    {
+        // Cancellation is the legitimate reason the deferred probe exists: posts queued before
+        // the cancel must not execute afterwards. The completion fix must not weaken this.
+        var host = new FakeBrokerHost();
+        var captured = new List<(string Json, Func<bool>? Probe)>();
+        using var coordinator = new OpenCodeInstanceCoordinator(
+            host,
+            new OpenCodeApiPolicyOptions(),
+            (json, probe) =>
+            {
+                lock (captured)
+                {
+                    captured.Add((json, probe));
+                }
+            });
+
+        await coordinator.DispatchAsync(Open(InstanceA));
+        await coordinator.DispatchAsync(Api(InstanceA, "req-streaming"));
+        var stream = Assert.Single(host.StartedStreams);
+
+        stream.WriteChunk(new byte[] { 9, 9 });
+        await Task.Delay(300);
+
+        (string Json, Func<bool>? Probe) dataPost;
+        lock (captured)
+        {
+            dataPost = captured.First(entry => entry.Json.Contains("opencode.responseData", StringComparison.Ordinal));
+        }
+
+        await coordinator.DispatchAsync(Cancel(InstanceA, "cancel-now", "req-streaming"));
+        await Task.Delay(200);
+
+        Assert.False(dataPost.Probe is null || dataPost.Probe());
+    }
+
+    [Fact]
     public async Task NativePermissionCardRecoversFromTheStockSessionListWithoutAnAskedEvent()
     {
         const string sessionId = "ses_0123456789abcdefghijklmnop";
@@ -192,7 +269,7 @@ public sealed class OpenCodeInstanceCoordinatorTests
         const string target = "https://docs.example.test/reference";
         var host = new FakeBrokerHost();
         var received = Channel.CreateUnbounded<JsonElement>();
-        using var coordinator = new OpenCodeInstanceCoordinator(host, new OpenCodeApiPolicyOptions(), json =>
+        using var coordinator = new OpenCodeInstanceCoordinator(host, new OpenCodeApiPolicyOptions(), (json, _) =>
         {
             using var message = JsonDocument.Parse(json);
             Assert.True(received.Writer.TryWrite(message.RootElement.Clone()));
@@ -235,7 +312,7 @@ public sealed class OpenCodeInstanceCoordinatorTests
     }
 
     private static OpenCodeInstanceCoordinator CreateCoordinator(FakeBrokerHost host, List<string> posts) =>
-        new(host, new OpenCodeApiPolicyOptions(), posts.Add);
+        new(host, new OpenCodeApiPolicyOptions(), (json, _) => posts.Add(json));
 
     private static DesktopInboundMessage Open(string instanceId, string requestId = "open-a", long generation = 1) =>
         new(
@@ -416,6 +493,12 @@ public sealed class OpenCodeInstanceCoordinatorTests
             Assert.True(_body.Writer.TryWrite(data));
             _body.Writer.Complete();
             _completion.SetResult();
+        }
+
+        public void WriteChunk(byte[] data)
+        {
+            _responseStart.SetResult(new(200, "OK", []));
+            Assert.True(_body.Writer.TryWrite(data));
         }
     }
 }

@@ -41,6 +41,7 @@ public sealed class DesktopBridgeHost : IDisposable
     private readonly IOpenCodeBrokerHost? _openCodeHost;
     private readonly OpenCodeInstanceCoordinator? _openCodeInstances;
     private readonly SynchronizationContext? _uiContext;
+    private readonly BoundedUiPostGate _openCodePostGate;
     private bool _bridgeReady;
     private bool _disposed;
 
@@ -82,6 +83,10 @@ public sealed class DesktopBridgeHost : IDisposable
         _vncHandlerProbe = vncHandlerProbe ?? throw new ArgumentNullException(nameof(vncHandlerProbe));
         _workspaceChrome = workspaceChrome;
         _uiContext = SynchronizationContext.Current;
+        // Eight outstanding posts cap the queued-but-undrained base64 UTF-16 payload at roughly
+        // 350 KiB for maximum-size 16 KiB response chunks (plus small control frames), versus a
+        // previously unbounded queue that could hold nearly a whole response (~21 MiB per 8 MiB).
+        _openCodePostGate = new BoundedUiPostGate(_uiContext, maxOutstandingPosts: 8);
         _openCodeHost = openCodeBrokerHost;
         _openCodeInstances = openCodeBrokerHost is null
             ? null
@@ -109,6 +114,10 @@ public sealed class DesktopBridgeHost : IDisposable
 
         _disposed = true;
         _bridgeReady = false;
+        // Release gate-blocked producers before any teardown waits: a pump thread parked inside the
+        // backpressure window must wake up and drop its post rather than hold a stream open while
+        // the instance coordinator cancels and the broker disposal budget ticks.
+        _openCodePostGate.Dispose();
         _core.WebMessageReceived -= Core_WebMessageReceived;
         _core.WebResourceRequested -= Core_WebResourceRequested;
         _sharedFiles.Clear();
@@ -398,27 +407,28 @@ public sealed class DesktopBridgeHost : IDisposable
         PostOpenCodeMessage(DesktopBridgeProtocol.CreateOpenCodeErrorMessage(requestId, code, message));
     }
 
-    private void PostOpenCodeMessage(string json)
+    private void PostOpenCodeMessage(string json, Func<bool>? currencyProbe = null)
     {
         if (_disposed)
         {
             return;
         }
 
-        if (_uiContext is null)
-        {
-            PostOpenCodeMessageOnUiThread(json);
-            return;
-        }
-
         // OpenCode response pumps run on broker/pipe threads. WebView2 COM members are UI-thread
         // affine, so both the trusted-source check and the post itself must be marshalled back.
-        _uiContext.Post(_ => PostOpenCodeMessageOnUiThread(json), null);
+        // The gate bounds how far ahead of the UI thread those pumps may queue: once the window is
+        // full the producing pump simply waits, which is exactly the backpressure the unbounded
+        // fire-and-forget post used to miss. The draining UI thread itself always bypasses the
+        // gate, so it can never deadlock against its own queue.
+        _openCodePostGate.Post(() => PostOpenCodeMessageOnUiThread(json, currencyProbe));
     }
 
-    private void PostOpenCodeMessageOnUiThread(string json)
+    private void PostOpenCodeMessageOnUiThread(string json, Func<bool>? currencyProbe = null)
     {
-        if (_disposed || !IsTrustedDocument(_core.Source))
+        // Currency is re-evaluated here — at callback execution time on the UI thread —
+        // because the producing pump may have been parked inside the gate while the
+        // request was cancelled or the instance invalidated.
+        if (_disposed || !IsTrustedDocument(_core.Source) || currencyProbe?.Invoke() == false)
         {
             return;
         }
@@ -939,7 +949,7 @@ internal sealed class OpenCodeInstanceCoordinator : IDisposable
     private static readonly TimeSpan ApiStartTimeout = TimeSpan.FromSeconds(15);
     private readonly IOpenCodeBrokerHost _host;
     private readonly OpenCodeApiPolicyOptions _validation;
-    private readonly Action<string> _postMessage;
+    private readonly Action<string, Func<bool>?> _postMessage;
     private readonly Uri? _trustedBaseUri;
     private readonly object _sync = new();
     private readonly CancellationTokenSource _disposeCancellation = new();
@@ -955,7 +965,7 @@ internal sealed class OpenCodeInstanceCoordinator : IDisposable
     public OpenCodeInstanceCoordinator(
         IOpenCodeBrokerHost host,
         OpenCodeApiPolicyOptions validation,
-        Action<string> postMessage,
+        Action<string, Func<bool>?> postMessage,
         Uri? trustedBaseUri = null)
     {
         _host = host ?? throw new ArgumentNullException(nameof(host));
@@ -1319,9 +1329,10 @@ internal sealed class OpenCodeInstanceCoordinator : IDisposable
         lock (_sync)
         {
             currentInstance = !_disposed && _activeInstanceId == command.InstanceId;
-            if (currentInstance)
+            if (currentInstance
+                && _requests.TryGetValue(new OpenCodeRequestKey(command.InstanceId, command.TargetRequestId), out target))
             {
-                _requests.TryGetValue(new OpenCodeRequestKey(command.InstanceId, command.TargetRequestId), out target);
+                target.Cancelled = true;
             }
         }
 
@@ -1532,25 +1543,47 @@ internal sealed class OpenCodeInstanceCoordinator : IDisposable
                     responseStart.Status,
                     responseStart.StatusText,
                     responseStart.Headers));
-                await foreach (var chunk in stream.Body.ReadAllAsync().ConfigureAwait(false))
+                // Opportunistic coalescing: token-delta SSE often delivers many small chunks per
+                // network burst, and forwarding each one as its own WebView2 post multiplies
+                // structured clones, UTF-16 envelopes and UI-loop iterations by the chunk count.
+                // Only chunks already queued in the channel are merged; the buffered remainder is
+                // always flushed before the next asynchronous wait, so streaming latency is
+                // unchanged — a slow network never holds a partial frame hostage.
+                var coalescer = new OpenCodeResponseChunkCoalescer(DesktopBridgeProtocol.MaximumOpenCodeResponseChunkBytes);
+                void FlushCoalesced()
+                    => coalescer.Flush((array, offset, length) => PostMessageForRequest(
+                        key,
+                        DesktopBridgeProtocol.CreateOpenCodeResponseDataMessage(key.RequestId, array.AsSpan(offset, length))));
+                while (await stream.Body.WaitToReadAsync().ConfigureAwait(false))
                 {
-                    if (!IsRequestCurrent(key))
+                    while (stream.Body.TryRead(out var chunk))
                     {
-                        stream.Cancel();
-                        return;
+                        if (!IsRequestCurrent(key))
+                        {
+                            stream.Cancel();
+                            return;
+                        }
+
+                        if (isEventStream)
+                            PostWebPermissionEvent(key, chunk);
+                        if (permissions is not null && permissions.Length <= maxPermissionSnapshotBytes)
+                        {
+                            if (permissions.Length + chunk.Length <= maxPermissionSnapshotBytes)
+                                permissions.Write(chunk);
+                            else
+                                permissions.SetLength(maxPermissionSnapshotBytes + 1);
+                        }
+                        coalescer.Append(
+                            chunk,
+                            (array, offset, length) => PostMessageForRequest(
+                                key,
+                                DesktopBridgeProtocol.CreateOpenCodeResponseDataMessage(key.RequestId, array.AsSpan(offset, length))));
                     }
 
-                    if (isEventStream)
-                        PostWebPermissionEvent(key, chunk);
-                    if (permissions is not null && permissions.Length <= maxPermissionSnapshotBytes)
-                    {
-                        if (permissions.Length + chunk.Length <= maxPermissionSnapshotBytes)
-                            permissions.Write(chunk);
-                        else
-                            permissions.SetLength(maxPermissionSnapshotBytes + 1);
-                    }
-                    PostOpenCodeDataChunks(key, chunk);
+                    FlushCoalesced();
                 }
+
+                FlushCoalesced();
 
                 if (permissions is not null && permissions.Length is > 0 and <= maxPermissionSnapshotBytes)
                 {
@@ -1789,6 +1822,11 @@ internal sealed class OpenCodeInstanceCoordinator : IDisposable
         _activeAssistantRuntime = null;
         _stateVersion++;
         var captured = _requests.Values.ToList();
+        foreach (var request in captured)
+        {
+            request.Cancelled = true;
+        }
+
         _requests.Clear();
         return captured;
     }
@@ -1831,9 +1869,38 @@ internal sealed class OpenCodeInstanceCoordinator : IDisposable
 
     private void PostMessageForRequest(OpenCodeRequestKey key, string json)
     {
-        if (IsRequestCurrent(key))
+        ActiveOpenCodeRequest? entry;
+        lock (_sync)
         {
-            PostMessageIfAlive(json);
+            entry = !_disposed
+                && _activeInstanceId == key.InstanceId
+                && _requests.TryGetValue(key, out var found)
+                ? found
+                : null;
+        }
+
+        if (entry is null)
+        {
+            return;
+        }
+
+        // The pre-post currency check above cannot cover the gate window: a producer
+        // blocked inside the backpressure gate is not woken by request cancellation,
+        // so the probe travels with the post and is re-evaluated on the UI thread at
+        // the moment the callback actually executes. The probe tracks explicit cancellation
+        // of the captured entry rather than _requests membership: a completed request leaves
+        // the map in the pump's finally, and membership-based probing discarded the terminal
+        // responseEnd (and trailing data) of every successful response as false-stale.
+        PostMessageIfAlive(json, () => IsRequestEntryCurrent(key, entry));
+    }
+
+    private bool IsRequestEntryCurrent(OpenCodeRequestKey key, ActiveOpenCodeRequest entry)
+    {
+        lock (_sync)
+        {
+            return !_disposed
+                && _activeInstanceId == key.InstanceId
+                && !entry.Cancelled;
         }
     }
 
@@ -1847,7 +1914,7 @@ internal sealed class OpenCodeInstanceCoordinator : IDisposable
         PostMessageIfAlive(DesktopBridgeProtocol.CreateOpenCodeErrorMessage(requestId, code, message));
     }
 
-    private void PostMessageIfAlive(string json)
+    private void PostMessageIfAlive(string json, Func<bool>? currencyProbe = null)
     {
         if (IsDisposed())
         {
@@ -1856,7 +1923,7 @@ internal sealed class OpenCodeInstanceCoordinator : IDisposable
 
         try
         {
-            _postMessage(json);
+            _postMessage(json, currencyProbe);
         }
         catch (Exception exception)
         {
@@ -1865,7 +1932,16 @@ internal sealed class OpenCodeInstanceCoordinator : IDisposable
     }
 
     private sealed record OpenCodeRequestKey(string InstanceId, string RequestId);
-    private sealed record ActiveOpenCodeRequest(OpenCodeApiStream Stream);
+
+    private sealed class ActiveOpenCodeRequest(OpenCodeApiStream stream)
+    {
+        public OpenCodeApiStream Stream { get; } = stream;
+
+        // Set under _sync before the stream is cancelled. Completion removes the request from
+        // _requests for hygiene only — it must not look like cancellation to the deferred
+        // currency probe, or the terminal responseEnd of every successful request is dropped.
+        public bool Cancelled { get; set; }
+    }
 }
 public sealed class DesktopThemeChangedEventArgs(DesktopThemeMode mode) : EventArgs
 {

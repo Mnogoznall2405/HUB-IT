@@ -235,18 +235,22 @@ public sealed partial class DocumentToolService
 
     private async Task<PdfSharpDocument> LoadPdfForPassiveCopyAsync(string path, CancellationToken cancellationToken)
     {
-        var payload = await LoadDocumentAsync(path, cancellationToken);
+        using var payload = await LoadDocumentAsync(path, cancellationToken);
         if (!payload.Extension.Equals(".pdf", StringComparison.OrdinalIgnoreCase))
         {
             throw new DocumentToolException("Expected a PDF input document.");
         }
 
-        ValidateSignature(new MemoryStream(payload.Bytes, writable: false), payload.Extension);
-        AssertPassivePdf(payload.Bytes);
+        // PdfSharp import-mode documents read their backing stream lazily for the document's
+        // whole lifetime, so this bounded local-editing path deliberately keeps the exact
+        // materialized-copy ownership it had before: one array, GC-managed with the document.
+        var bytes = payload.ReadAllBytes();
+        ValidateSignature(new MemoryStream(bytes, writable: false), payload.Extension);
+        AssertPassivePdf(bytes);
         try
         {
             return PdfSharpReader.Open(
-                new MemoryStream(payload.Bytes, writable: false),
+                new MemoryStream(bytes, writable: false),
                 PdfDocumentOpenMode.Import);
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
