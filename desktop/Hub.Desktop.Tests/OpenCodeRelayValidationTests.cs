@@ -510,16 +510,24 @@ public sealed class OpenCodeRelayValidationTests
         foreach (var invalid in new[]
         {
             "{\"type\":\"opencode.open\",\"version\":1,\"requestId\":\"r3\",\"user\":{\"hubUserId\":7,\"hubUsername\":\"user\"}}",
-            "{\"type\":\"opencode.open\",\"version\":1,\"requestId\":\"r3\",\"instanceId\":\"" + InstanceId + "\",\"user\":{\"hubUserId\":7,\"hubUsername\":\"user\"},\"extra\":1}",
             "{\"type\":\"opencode.close\",\"version\":1,\"requestId\":\"r4\",\"instanceId\":\"" + InstanceId.ToUpperInvariant() + "\"}",
             "{\"type\":\"opencode.revoke\",\"version\":1,\"requestId\":\"r5\",\"instanceId\":\"0123456789abcdef\"}",
-            "{\"type\":\"opencode.cancel\",\"version\":1,\"requestId\":\"r6\",\"instanceId\":\"" + InstanceId + "\",\"targetRequestId\":\"r1\",\"extra\":1}",
             "{\"type\":\"opencode.apiRequest\",\"version\":1,\"requestId\":\"r7\",\"method\":\"GET\",\"path\":\"/api/info\"}",
             "{\"type\":\"opencode.apiRequest\",\"version\":1,\"requestId\":\"r8\",\"instanceId\":\"0123456789abcdef0123456789abcdeg\",\"method\":\"GET\",\"path\":\"/api/info\"}",
-            "{\"type\":\"opencode.apiRequest\",\"version\":1,\"requestId\":\"r9\",\"instanceId\":\"" + InstanceId + "\",\"method\":\"GET\",\"path\":\"/api/info\",\"unexpected\":true}",
         })
         {
             Assert.False(DesktopBridgeProtocol.TryParseInbound(invalid, out _), invalid);
+        }
+
+        // Неизвестные ключи — не ошибка: аддитивная толерантность протокола игнорирует их.
+        foreach (var tolerated in new[]
+        {
+            "{\"type\":\"opencode.open\",\"version\":1,\"requestId\":\"r3\",\"instanceId\":\"" + InstanceId + "\",\"user\":{\"hubUserId\":7,\"hubUsername\":\"user\"},\"extra\":1}",
+            "{\"type\":\"opencode.cancel\",\"version\":1,\"requestId\":\"r6\",\"instanceId\":\"" + InstanceId + "\",\"targetRequestId\":\"r1\",\"extra\":1}",
+            "{\"type\":\"opencode.apiRequest\",\"version\":1,\"requestId\":\"r9\",\"instanceId\":\"" + InstanceId + "\",\"method\":\"GET\",\"path\":\"/api/info\",\"unexpected\":true}",
+        })
+        {
+            Assert.True(DesktopBridgeProtocol.TryParseInbound(tolerated, out _), tolerated);
         }
 
         var legacyOversize = "{\"type\":\"desktop.ready\",\"version\":1,\"" + new string('x', 5000) + "\":\"x\"}";

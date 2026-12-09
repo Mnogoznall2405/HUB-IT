@@ -181,6 +181,8 @@ public static class DesktopBridgeProtocol
     public const int CurrentVersion = 1;
     public const int MaximumInboundMessageLength = 4096;
     public const int MaximumOpenCodeInboundMessageLength = 96 * 1024;
+    /// <summary>Upper bound for the best-effort identity scan of a rejected message.</summary>
+    public const int MaximumLenientIdentityScanLength = 256 * 1024;
     public const int MaximumOpenCodeApiBodyBytes = 64 * 1024;
     public const int MaximumOpenCodeResponseChunkBytes = 16 * 1024;
     public const int MaximumSystemLifecycleMessageLength = 512;
@@ -259,12 +261,31 @@ public static class DesktopBridgeProtocol
     private const string OpenCodeCancelMessageType = "opencode.cancel";
     private const string OpenCodeGrantMessageType = "opencode.grant";
 
-    public static bool TryParseInbound(string? json, out DesktopInboundMessage message)
+    public static bool TryParseInbound(string? json, out DesktopInboundMessage message) =>
+        TryParseInbound(json, out message, out _);
+
+    /// <summary>
+    /// Parses an inbound bridge message. Unknown keys are tolerated everywhere (additive
+    /// protocol evolution must not break cross-version desktop/frontend pairs); required keys
+    /// must still be present and typed exactly as before. On failure
+    /// <paramref name="rejectionReason"/> names the concrete key/type check that failed wherever
+    /// the parser can know it — the value is always a static diagnostic string, never
+    /// client-controlled content, so it is safe for logs and for the error response contract.
+    /// </summary>
+    public static bool TryParseInbound(string? json, out DesktopInboundMessage message, out string? rejectionReason)
     {
         message = default!;
+        rejectionReason = null;
 
-        if (string.IsNullOrWhiteSpace(json) || json.Length > MaximumOpenCodeInboundMessageLength)
+        if (string.IsNullOrWhiteSpace(json))
         {
+            rejectionReason = "message is empty";
+            return false;
+        }
+
+        if (json.Length > MaximumOpenCodeInboundMessageLength)
+        {
+            rejectionReason = "message exceeds the inbound size limit";
             return false;
         }
 
@@ -275,15 +296,18 @@ public static class DesktopBridgeProtocol
 
             if (root.ValueKind != JsonValueKind.Object || root.GetRawText().Length > MaximumOpenCodeInboundMessageLength)
             {
+                rejectionReason = "root is not a JSON object";
                 return false;
             }
 
             if (!root.TryGetProperty("type", out var typeElement)
                 || typeElement.ValueKind != JsonValueKind.String
                 || !root.TryGetProperty("version", out var versionElement)
+                || versionElement.ValueKind != JsonValueKind.Number
                 || !versionElement.TryGetInt32(out var version)
                 || version != CurrentVersion)
             {
+                rejectionReason = "type/version missing or protocol version unsupported";
                 return false;
             }
 
@@ -331,17 +355,94 @@ public static class DesktopBridgeProtocol
                     out message),
                 MicrophoneDiagnoseMessageType => TryParseMicrophoneDiagnose(root, out message),
                 OpenMediaSettingsMessageType => TryParseOpenMediaSettings(root, out message),
-                OpenCodeOpenMessageType => TryParseOpenCodeBind(root, DesktopInboundMessageType.OpenCodeOpen, out message),
-                OpenCodeBindMessageType => TryParseOpenCodeBind(root, DesktopInboundMessageType.OpenCodeBind, out message),
-                OpenCodeCloseMessageType => TryParseOpenCodeLifecycle(root, DesktopInboundMessageType.OpenCodeClose, out message),
-                OpenCodeRevokeMessageType => TryParseOpenCodeLifecycle(root, DesktopInboundMessageType.OpenCodeRevoke, out message),
-                OpenCodeApiRequestMessageType => TryParseOpenCodeApiRequest(root, out message),
-                OpenCodeCancelMessageType => TryParseOpenCodeCancel(root, out message),
-                "opencode.permissionReply" => TryParseOpenCodePermissionReply(root, out message),
-                OpenCodeGrantMessageType => TryParseOpenCodeGrant(root, out message),
-                _ => false,
+                OpenCodeOpenMessageType => TryParseOpenCodeBind(root, DesktopInboundMessageType.OpenCodeOpen, out message, out rejectionReason),
+                OpenCodeBindMessageType => TryParseOpenCodeBind(root, DesktopInboundMessageType.OpenCodeBind, out message, out rejectionReason),
+                OpenCodeCloseMessageType => TryParseOpenCodeLifecycle(root, DesktopInboundMessageType.OpenCodeClose, out message, out rejectionReason),
+                OpenCodeRevokeMessageType => TryParseOpenCodeLifecycle(root, DesktopInboundMessageType.OpenCodeRevoke, out message, out rejectionReason),
+                OpenCodeApiRequestMessageType => TryParseOpenCodeApiRequest(root, out message, out rejectionReason),
+                OpenCodeCancelMessageType => TryParseOpenCodeCancel(root, out message, out rejectionReason),
+                "opencode.permissionReply" => TryParseOpenCodePermissionReply(root, out message, out rejectionReason),
+                OpenCodeGrantMessageType => TryParseOpenCodeGrant(root, out message, out rejectionReason),
+                _ => RejectUnknownMessageType(out rejectionReason),
             };
-            return parsed && (json.Length <= MaximumInboundMessageLength || typeElement.GetString()!.StartsWith("opencode.", StringComparison.Ordinal));
+            if (!parsed)
+            {
+                return false;
+            }
+
+            if (json.Length > MaximumInboundMessageLength
+                && !typeElement.GetString()!.StartsWith("opencode.", StringComparison.Ordinal))
+            {
+                rejectionReason = "non-opencode message exceeds the inbound size limit";
+                return false;
+            }
+
+            return true;
+        }
+        catch (JsonException)
+        {
+            rejectionReason = "malformed JSON";
+            message = default!;
+            return false;
+        }
+    }
+
+    private static bool RejectUnknownMessageType(out string? rejectionReason)
+    {
+        rejectionReason = "unknown message type";
+        return false;
+    }
+
+    /// <summary>
+    /// Best-effort recovery of the message identity from a rejected payload. Used only to
+    /// terminate a waiting frontend request with a truthful error instead of a handshake
+    /// timeout: <paramref name="requestId"/> is reported solely when it passes the strict
+    /// request-id charset/length validation, so it is safe to echo into an error response;
+    /// <paramref name="messageType"/> is bounded and control-free, so it is safe for logs.
+    /// </summary>
+    public static bool TryExtractMessageIdentity(string? json, out string? messageType, out string? requestId)
+    {
+        messageType = null;
+        requestId = null;
+
+        if (string.IsNullOrWhiteSpace(json) || json.Length > MaximumLenientIdentityScanLength)
+        {
+            return false;
+        }
+
+        try
+        {
+            using var document = JsonDocument.Parse(json);
+            var root = document.RootElement;
+            if (root.ValueKind != JsonValueKind.Object)
+            {
+                return false;
+            }
+
+            var extracted = false;
+            if (root.TryGetProperty("type", out var typeElement)
+                && typeElement.ValueKind == JsonValueKind.String)
+            {
+                var candidate = typeElement.GetString() ?? string.Empty;
+                if (candidate.Length is > 0 and <= 128 && !candidate.Any(char.IsControl))
+                {
+                    messageType = candidate;
+                    extracted = true;
+                }
+            }
+
+            if (root.TryGetProperty("requestId", out var requestIdElement)
+                && requestIdElement.ValueKind == JsonValueKind.String)
+            {
+                var candidate = requestIdElement.GetString() ?? string.Empty;
+                if (IsValidRequestId(candidate))
+                {
+                    requestId = candidate;
+                    extracted = true;
+                }
+            }
+
+            return extracted;
         }
         catch (JsonException)
         {
@@ -841,7 +942,7 @@ public static class DesktopBridgeProtocol
     private static bool TryParseMicrophoneDiagnose(JsonElement root, out DesktopInboundMessage message)
     {
         message = default!;
-        if (!HasExactProperties(root, "type", "version", "requestId")
+        if (!HasRequiredProperties(root, "type", "version", "requestId")
             || !TryGetBoundedString(root, "requestId", 64, out var requestId)
             || !IsValidRequestId(requestId))
         {
@@ -857,7 +958,7 @@ public static class DesktopBridgeProtocol
     private static bool TryParseOpenMediaSettings(JsonElement root, out DesktopInboundMessage message)
     {
         message = default!;
-        if (!HasExactProperties(root, "type", "version", "kind")
+        if (!HasRequiredProperties(root, "type", "version", "kind")
             || !TryGetBoundedString(root, "kind", 32, out var rawKind)
             || !DesktopMediaSettings.TryParseKind(rawKind, out var kind))
         {
@@ -873,7 +974,7 @@ public static class DesktopBridgeProtocol
     private static bool TryParseReady(JsonElement root, out DesktopInboundMessage message)
     {
         message = default!;
-        if (!HasExactProperties(root, "type", "version"))
+        if (!HasRequiredProperties(root, "type", "version"))
         {
             return false;
         }
@@ -885,7 +986,7 @@ public static class DesktopBridgeProtocol
     private static bool TryParseWorkspaceWindowOpen(JsonElement root, out DesktopInboundMessage message)
     {
         message = default!;
-        if (!HasExactProperties(root, "type", "version", "requestId", "route")
+        if (!HasRequiredProperties(root, "type", "version", "requestId", "route")
             || !TryGetBoundedString(root, "requestId", 64, out var requestId)
             || !TryGetBoundedString(root, "route", MaximumRouteLength, out var route)
             || !IsValidRequestId(requestId)
@@ -902,9 +1003,10 @@ public static class DesktopBridgeProtocol
     private static bool TryParseWorkspaceChrome(JsonElement root, out DesktopInboundMessage message)
     {
         message = default!;
-        var hasLegacyShape = HasExactProperties(root, "type", "version", "documents", "activeId", "history");
-        var hasStatusShape = HasExactProperties(root, "type", "version", "documents", "activeId", "history", "status");
-        if ((!hasLegacyShape && !hasStatusShape)
+        // Необязательный блок status разбирается строго, когда присутствует; неизвестные
+        // ключи верхнего уровня игнорируются, как и везде во входящих сообщениях.
+        var hasStatusShape = root.TryGetProperty("status", out _);
+        if (!HasRequiredProperties(root, "type", "version", "documents", "activeId", "history")
             || !root.TryGetProperty("documents", out var documentsElement)
             || documentsElement.ValueKind != JsonValueKind.Array
             || documentsElement.GetArrayLength() > MaximumWorkspaceDocuments
@@ -927,7 +1029,7 @@ public static class DesktopBridgeProtocol
         foreach (var documentElement in documentsElement.EnumerateArray())
         {
             if (documentElement.ValueKind != JsonValueKind.Object
-                || !HasExactProperties(documentElement, "id", "title", "dirty")
+                || !HasRequiredProperties(documentElement, "id", "title", "dirty")
                 || !TryGetBoundedString(documentElement, "id", 64, out var id)
                 || !IsValidWorkspaceDocumentId(id)
                 || !TryGetWorkspaceDocumentTitle(documentElement, out var title)
@@ -963,7 +1065,7 @@ public static class DesktopBridgeProtocol
         status = null;
         if (!root.TryGetProperty("status", out var element)
             || element.ValueKind != JsonValueKind.Object
-            || !HasExactProperties(element, "save", "phase", "offline", "busy", "savedAt", "othersCount", "others", "docType", "message", "warning")
+            || !HasRequiredProperties(element, "save", "phase", "offline", "busy", "savedAt", "othersCount", "others", "docType", "message", "warning")
             || !TryGetOptionalString(element, "save", 16, out var save)
             || save is not ("clean" or "dirty" or "submitted")
             || !TryGetOptionalString(element, "phase", 32, out var phase)
@@ -971,9 +1073,11 @@ public static class DesktopBridgeProtocol
             || !TryGetBoolean(element, "offline", out var offline)
             || !TryGetBoolean(element, "busy", out var busy)
             || !element.TryGetProperty("savedAt", out var savedAtElement)
+            || savedAtElement.ValueKind != JsonValueKind.Number
             || !savedAtElement.TryGetInt64(out var savedAt)
             || savedAt < 0
             || !element.TryGetProperty("othersCount", out var othersCountElement)
+            || othersCountElement.ValueKind != JsonValueKind.Number
             || !othersCountElement.TryGetInt32(out var othersCount)
             || othersCount < 0
             || othersCount > 200
@@ -1028,7 +1132,7 @@ public static class DesktopBridgeProtocol
     private static bool TryParseMailComposeWindowOpen(JsonElement root, out DesktopInboundMessage message)
     {
         message = default!;
-        if (!HasExactProperties(root, "type", "version", "requestId", "route")
+        if (!HasRequiredProperties(root, "type", "version", "requestId", "route")
             || !TryGetBoundedString(root, "requestId", 64, out var requestId)
             || !TryGetBoundedString(root, "route", MaximumRouteLength, out var route)
             || !IsValidRequestId(requestId)
@@ -1045,7 +1149,7 @@ public static class DesktopBridgeProtocol
     private static bool TryParseMailComposeWindowCloseResult(JsonElement root, out DesktopInboundMessage message)
     {
         message = default!;
-        if (!HasExactProperties(root, "type", "version", "requestId", "status")
+        if (!HasRequiredProperties(root, "type", "version", "requestId", "status")
             || !TryGetBoundedString(root, "requestId", 64, out var requestId)
             || !TryGetBoundedString(root, "status", 8, out var status)
             || !IsValidRequestId(requestId)
@@ -1062,7 +1166,7 @@ public static class DesktopBridgeProtocol
     private static bool TryParseNotification(JsonElement root, out DesktopInboundMessage message)
     {
         message = default!;
-        if (!HasExactProperties(root, "type", "version", "id", "title", "body", "route")
+        if (!HasRequiredProperties(root, "type", "version", "id", "title", "body", "route")
             || !TryGetBoundedString(root, "id", MaximumNotificationIdLength, out var id)
             || !TryGetBoundedString(root, "title", MaximumNotificationTitleLength, out var title)
             || !TryGetBoundedString(root, "body", MaximumNotificationBodyLength, out var body)
@@ -1082,7 +1186,7 @@ public static class DesktopBridgeProtocol
     private static bool TryParseClearNotificationGroup(JsonElement root, out DesktopInboundMessage message)
     {
         message = default!;
-        if (!HasExactProperties(root, "type", "version", "group")
+        if (!HasRequiredProperties(root, "type", "version", "group")
             || !TryGetBoundedString(root, "group", MaximumNotificationGroupLength, out var group)
             || !IsValidNotificationGroup(group))
         {
@@ -1129,7 +1233,7 @@ public static class DesktopBridgeProtocol
     private static bool TryParseTheme(JsonElement root, out DesktopInboundMessage message)
     {
         message = default!;
-        if (!HasExactProperties(root, "type", "version", "mode")
+        if (!HasRequiredProperties(root, "type", "version", "mode")
             || !TryGetBoundedString(root, "mode", 15, out var mode))
         {
             return false;
@@ -1156,7 +1260,7 @@ public static class DesktopBridgeProtocol
     private static bool TryParseOpenDownloadedFile(JsonElement root, out DesktopInboundMessage message)
     {
         message = default!;
-        if (!HasExactProperties(root, "type", "version"))
+        if (!HasRequiredProperties(root, "type", "version"))
         {
             return false;
         }
@@ -1170,10 +1274,7 @@ public static class DesktopBridgeProtocol
         out DesktopInboundMessage message)
     {
         message = default!;
-        if ((!HasExactProperties(root, "type", "version", "action")
-                && !HasExactProperties(root, "type", "version", "action", "fileName")
-                && !HasExactProperties(root, "type", "version", "action", "fileName", "downloadRef")
-                && !HasExactProperties(root, "type", "version", "action", "downloadRef"))
+        if (!HasRequiredProperties(root, "type", "version", "action")
             || !TryGetBoundedString(root, "action", 8, out var actionText))
         {
             return false;
@@ -1245,7 +1346,7 @@ public static class DesktopBridgeProtocol
     private static bool TryParseShellStatus(JsonElement root, out DesktopInboundMessage message)
     {
         message = default!;
-        if (!HasExactProperties(
+        if (!HasRequiredProperties(
                 root,
                 "type",
                 "version",
@@ -1280,7 +1381,7 @@ public static class DesktopBridgeProtocol
     private static bool TryParseQuickRoutes(JsonElement root, out DesktopInboundMessage message)
     {
         message = default!;
-        if (!HasExactProperties(root, "type", "version", "routes")
+        if (!HasRequiredProperties(root, "type", "version", "routes")
             || !root.TryGetProperty("routes", out var routesElement)
             || routesElement.ValueKind != JsonValueKind.Array
             || routesElement.GetArrayLength() > MaximumQuickRoutes)
@@ -1293,7 +1394,7 @@ public static class DesktopBridgeProtocol
         foreach (var routeElement in routesElement.EnumerateArray())
         {
             if (routeElement.ValueKind != JsonValueKind.Object
-                || !HasExactProperties(routeElement, "id", "label", "route", "badge")
+                || !HasRequiredProperties(routeElement, "id", "label", "route", "badge")
                 || !TryGetBoundedString(routeElement, "id", MaximumQuickRouteIdLength, out var id)
                 || !TryGetBoundedString(routeElement, "label", MaximumQuickRouteLabelLength, out var label)
                 || !TryGetBoundedString(routeElement, "route", MaximumRouteLength, out var route)
@@ -1319,7 +1420,7 @@ public static class DesktopBridgeProtocol
         out DesktopInboundMessage message)
     {
         message = default!;
-        if (!HasExactProperties(root, "type", "version"))
+        if (!HasRequiredProperties(root, "type", "version"))
         {
             return false;
         }
@@ -1333,7 +1434,7 @@ public static class DesktopBridgeProtocol
         out DesktopInboundMessage message)
     {
         message = default!;
-        if (!HasExactProperties(root, "type", "version", "requestId", "mode")
+        if (!HasRequiredProperties(root, "type", "version", "requestId", "mode")
             || !TryGetBoundedString(root, "requestId", 64, out var requestId)
             || !IsValidRequestId(requestId)
             || !TryGetBoundedString(root, "mode", 16, out var rawMode))
@@ -1363,7 +1464,7 @@ public static class DesktopBridgeProtocol
         out DesktopInboundMessage message)
     {
         message = default!;
-        if (!HasExactProperties(root, "type", "version", "requestId", "kind", "url", "title")
+        if (!HasRequiredProperties(root, "type", "version", "requestId", "kind", "url", "title")
             || !TryGetBoundedString(root, "requestId", 64, out var requestId)
             || !IsValidRequestId(requestId)
             || !TryGetBoundedString(root, "kind", 8, out var kind)
@@ -1418,15 +1519,31 @@ public static class DesktopBridgeProtocol
         });
     }
 
-    private static bool TryParseOpenCodeLifecycle(JsonElement root, DesktopInboundMessageType type, out DesktopInboundMessage message)
+    private static bool TryParseOpenCodeLifecycle(
+        JsonElement root,
+        DesktopInboundMessageType type,
+        out DesktopInboundMessage message,
+        out string? rejectionReason)
     {
         message = default!;
-        if (!HasExactProperties(root, "type", "version", "requestId", "instanceId")
-            || !TryGetBoundedString(root, "requestId", 64, out var requestId)
-            || !TryGetBoundedString(root, "instanceId", 64, out var instanceId)
-            || !IsValidRequestId(requestId)
+        rejectionReason = null;
+        if (!HasRequiredProperties(root, "type", "version", "requestId", "instanceId"))
+        {
+            rejectionReason = "missing required key (type/version/requestId/instanceId)";
+            return false;
+        }
+
+        if (!TryGetBoundedString(root, "requestId", 64, out var requestId)
+            || !IsValidRequestId(requestId))
+        {
+            rejectionReason = "requestId is missing, oversized or has invalid characters";
+            return false;
+        }
+
+        if (!TryGetBoundedString(root, "instanceId", 64, out var instanceId)
             || !IsValidOpenCodeInstanceId(instanceId))
         {
+            rejectionReason = "instanceId is missing, oversized or has invalid characters";
             return false;
         }
 
@@ -1434,84 +1551,98 @@ public static class DesktopBridgeProtocol
         return true;
     }
 
-    private static bool TryParseOpenCodeBind(JsonElement root, DesktopInboundMessageType type, out DesktopInboundMessage message)
+    private static bool TryParseOpenCodeBind(
+        JsonElement root,
+        DesktopInboundMessageType type,
+        out DesktopInboundMessage message,
+        out string? rejectionReason)
     {
         message = default!;
-        var hasAssistantGrant = root.TryGetProperty("assistantGrant", out var assistantGrantElement);
-        var expectedRootCount = hasAssistantGrant ? 6 : 5;
-        var rootCount = 0;
-        foreach (var property in root.EnumerateObject())
+        rejectionReason = null;
+        // Неизвестные ключи верхнего уровня и внутри user игнорируются: именно аддитивные
+        // расширения этого сообщения (блок employee в assistantGrant) ломали кросс-версионные
+        // пары фронтенд/desktop при прежней точной проверке ключей.
+        if (!HasRequiredProperties(root, "type", "version", "requestId", "instanceId", "user"))
         {
-            rootCount++;
-            if (property.Name is not ("type" or "version" or "requestId" or "instanceId" or "user" or "assistantGrant"))
-            {
-                return false;
-            }
-        }
-
-        if (rootCount != expectedRootCount
-            || !TryGetBoundedString(root, "requestId", 64, out var requestId)
-            || !TryGetBoundedString(root, "instanceId", 64, out var instanceId)
-            || !IsValidRequestId(requestId)
-            || !IsValidOpenCodeInstanceId(instanceId)
-            || !root.TryGetProperty("user", out var user)
-            || user.ValueKind != JsonValueKind.Object)
-        {
+            rejectionReason = "missing required key (type/version/requestId/instanceId/user)";
             return false;
         }
 
-        var hasGeneration = user.TryGetProperty("sessionGeneration", out var generationElement);
-        var expectedCount = hasGeneration ? 3 : 2;
-        var count = 0;
-        foreach (var property in user.EnumerateObject())
+        if (!TryGetBoundedString(root, "requestId", 64, out var requestId)
+            || !IsValidRequestId(requestId))
         {
-            count++;
-            if (property.Name is not ("hubUserId" or "hubUsername" or "sessionGeneration"))
-            {
-                return false;
-            }
+            rejectionReason = "requestId is missing, oversized or has invalid characters";
+            return false;
         }
 
-        if (count != expectedCount
-            || !user.TryGetProperty("hubUserId", out var userIdElement)
+        if (!TryGetBoundedString(root, "instanceId", 64, out var instanceId)
+            || !IsValidOpenCodeInstanceId(instanceId))
+        {
+            rejectionReason = "instanceId is missing, oversized or has invalid characters";
+            return false;
+        }
+
+        if (!root.TryGetProperty("user", out var user)
+            || user.ValueKind != JsonValueKind.Object)
+        {
+            rejectionReason = "user is missing or is not an object";
+            return false;
+        }
+
+        if (!HasRequiredProperties(user, "hubUserId", "hubUsername"))
+        {
+            rejectionReason = "user is missing hubUserId or hubUsername";
+            return false;
+        }
+
+        if (!user.TryGetProperty("hubUserId", out var userIdElement)
+            || userIdElement.ValueKind != JsonValueKind.Number
             || !userIdElement.TryGetInt64(out var hubUserId)
-            || hubUserId <= 0
-            || !user.TryGetProperty("hubUsername", out var usernameElement)
+            || hubUserId <= 0)
+        {
+            rejectionReason = "user.hubUserId is not a positive integer";
+            return false;
+        }
+
+        if (!user.TryGetProperty("hubUsername", out var usernameElement)
             || usernameElement.ValueKind != JsonValueKind.String)
         {
+            rejectionReason = "user.hubUsername is not a string";
             return false;
         }
 
         var username = usernameElement.GetString() ?? string.Empty;
         long? generation = null;
-        if (hasGeneration)
+        if (user.TryGetProperty("sessionGeneration", out var generationElement))
         {
             if (generationElement.ValueKind == JsonValueKind.Null)
             {
                 generation = null;
             }
-            else if (generationElement.TryGetInt64(out var parsedGeneration) && parsedGeneration >= 0)
+            else if (generationElement.ValueKind == JsonValueKind.Number
+                && generationElement.TryGetInt64(out var parsedGeneration)
+                && parsedGeneration >= 0)
             {
                 generation = parsedGeneration;
             }
             else
             {
+                rejectionReason = "user.sessionGeneration is not null or a non-negative integer";
                 return false;
             }
         }
 
         if (username.Length is 0 or > 128 || username.Any(char.IsControl))
         {
+            rejectionReason = "user.hubUsername is empty, oversized or has control characters";
             return false;
         }
 
         OpenCodeAssistantGrantEvidence? assistantGrant = null;
-        if (hasAssistantGrant)
+        if (root.TryGetProperty("assistantGrant", out var assistantGrantElement)
+            && !TryParseAssistantGrantEvidence(assistantGrantElement, out assistantGrant, out rejectionReason))
         {
-            if (!TryParseAssistantGrantEvidence(assistantGrantElement, out assistantGrant))
-            {
-                return false;
-            }
+            return false;
         }
 
         message = new DesktopInboundMessage(
@@ -1521,45 +1652,105 @@ public static class DesktopBridgeProtocol
         return true;
     }
 
-    private static bool TryParseAssistantGrantEvidence(JsonElement element, out OpenCodeAssistantGrantEvidence? evidence)
+    private static bool TryParseAssistantGrantEvidence(
+        JsonElement element,
+        out OpenCodeAssistantGrantEvidence? evidence,
+        out string? rejectionReason)
     {
         evidence = null;
+        rejectionReason = null;
         if (element.ValueKind != JsonValueKind.Object)
         {
+            rejectionReason = "assistantGrant is not an object";
             return false;
         }
 
-        var hasEmployee = element.TryGetProperty("employee", out var employeeElement);
-        if ((hasEmployee
-                ? !HasExactProperties(element, "grant", "expiresAt", "profile", "employee")
-                : !HasExactProperties(element, "grant", "expiresAt", "profile"))
-            || !TryGetBoundedString(element, "grant", 2048, out var grant)
-            || !IsValidAssistantGrant(grant)
-            || !TryGetBoundedString(element, "expiresAt", 64, out var expiresAt)
-            || !DateTimeOffset.TryParse(expiresAt, CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.RoundtripKind, out _)
-            || !element.TryGetProperty("profile", out var profile)
-            || profile.ValueKind != JsonValueKind.Object
-            || !HasExactProperties(profile, "version", "provider_id", "default_model", "models", "limits"))
+        if (!HasRequiredProperties(element, "grant", "expiresAt", "profile"))
         {
+            rejectionReason = "assistantGrant is missing grant/expiresAt/profile";
+            return false;
+        }
+
+        if (!TryGetBoundedString(element, "grant", 2048, out var grant)
+            || !IsValidAssistantGrant(grant))
+        {
+            rejectionReason = "assistantGrant.grant is missing or has an invalid format";
+            return false;
+        }
+
+        if (!TryGetBoundedString(element, "expiresAt", 64, out var expiresAt)
+            || !DateTimeOffset.TryParse(expiresAt, CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.RoundtripKind, out _))
+        {
+            rejectionReason = "assistantGrant.expiresAt is missing or unparseable";
+            return false;
+        }
+
+        if (!element.TryGetProperty("profile", out var profile)
+            || profile.ValueKind != JsonValueKind.Object)
+        {
+            rejectionReason = "assistantGrant.profile is missing or is not an object";
+            return false;
+        }
+
+        if (!HasRequiredProperties(profile, "version", "provider_id", "default_model", "models", "limits"))
+        {
+            rejectionReason = "assistantGrant.profile is missing version/provider_id/default_model/models/limits";
             return false;
         }
 
         if (!profile.TryGetProperty("version", out var versionElement)
+            || versionElement.ValueKind != JsonValueKind.Number
             || !versionElement.TryGetInt32(out var profileVersion)
-            || profileVersion != 1
-            || !profile.TryGetProperty("provider_id", out var providerElement)
-            || providerElement.ValueKind != JsonValueKind.String
-            || providerElement.GetString() != "hub"
-            || !TryGetBoundedString(profile, "default_model", 32, out var defaultModel)
-            || !IsValidAssistantModelId(defaultModel)
-            || !profile.TryGetProperty("models", out var modelsElement)
-            || modelsElement.ValueKind != JsonValueKind.Array
-            || !profile.TryGetProperty("limits", out var limitsElement)
-            || limitsElement.ValueKind != JsonValueKind.Object
-            || !HasExactProperties(limitsElement, "max_request_bytes", "grant_ttl_seconds")
-            || !TryGetPositiveBoundedInt(limitsElement, "max_request_bytes", 32 * 1024 * 1024)
-            || !TryGetPositiveBoundedInt(limitsElement, "grant_ttl_seconds", 24 * 60 * 60))
+            || profileVersion != 1)
         {
+            rejectionReason = "assistantGrant.profile.version is missing or unsupported";
+            return false;
+        }
+
+        if (!profile.TryGetProperty("provider_id", out var providerElement)
+            || providerElement.ValueKind != JsonValueKind.String
+            || providerElement.GetString() != "hub")
+        {
+            rejectionReason = "assistantGrant.profile.provider_id is not \"hub\"";
+            return false;
+        }
+
+        if (!TryGetBoundedString(profile, "default_model", 32, out var defaultModel)
+            || !IsValidAssistantModelId(defaultModel))
+        {
+            rejectionReason = "assistantGrant.profile.default_model is missing or not an approved model alias";
+            return false;
+        }
+
+        if (!profile.TryGetProperty("models", out var modelsElement)
+            || modelsElement.ValueKind != JsonValueKind.Array)
+        {
+            rejectionReason = "assistantGrant.profile.models is missing or is not an array";
+            return false;
+        }
+
+        if (!profile.TryGetProperty("limits", out var limitsElement)
+            || limitsElement.ValueKind != JsonValueKind.Object)
+        {
+            rejectionReason = "assistantGrant.profile.limits is missing or is not an object";
+            return false;
+        }
+
+        if (!HasRequiredProperties(limitsElement, "max_request_bytes", "grant_ttl_seconds"))
+        {
+            rejectionReason = "assistantGrant.profile.limits is missing max_request_bytes or grant_ttl_seconds";
+            return false;
+        }
+
+        if (!TryGetPositiveBoundedInt(limitsElement, "max_request_bytes", 32 * 1024 * 1024))
+        {
+            rejectionReason = "assistantGrant.profile.limits.max_request_bytes is out of range";
+            return false;
+        }
+
+        if (!TryGetPositiveBoundedInt(limitsElement, "grant_ttl_seconds", 24 * 60 * 60))
+        {
+            rejectionReason = "assistantGrant.profile.limits.grant_ttl_seconds is out of range";
             return false;
         }
 
@@ -1571,22 +1762,37 @@ public static class DesktopBridgeProtocol
             modelCount++;
             if (modelCount > 4
                 || modelElement.ValueKind != JsonValueKind.Object
-                || !HasExactProperties(modelElement, "id", "name", "tool_call", "attachment", "context_window", "max_output_tokens")
-                || !TryGetBoundedString(modelElement, "id", 32, out var modelId)
+                || !HasRequiredProperties(modelElement, "id", "name", "tool_call", "attachment", "context_window", "max_output_tokens"))
+            {
+                rejectionReason = "assistantGrant.profile.models entry is not a complete model object";
+                return false;
+            }
+
+            if (!TryGetBoundedString(modelElement, "id", 32, out var modelId)
                 || !IsValidAssistantModelId(modelId)
-                || modelIds.Contains(modelId, StringComparer.Ordinal)
-                || !TryGetBoundedString(modelElement, "name", 128, out _)
+                || modelIds.Contains(modelId, StringComparer.Ordinal))
+            {
+                rejectionReason = "assistantGrant.profile.models entry id is missing, unknown or duplicated";
+                return false;
+            }
+
+            if (!TryGetBoundedString(modelElement, "name", 128, out _)
                 || !TryGetBoolean(modelElement, "tool_call", out _)
                 || !TryGetBoolean(modelElement, "attachment", out var attachment)
                 || !TryGetPositiveBoundedInt(modelElement, "max_output_tokens", 64_000))
             {
+                rejectionReason = "assistantGrant.profile.models entry has invalid name/tool_call/attachment/max_output_tokens";
                 return false;
             }
 
             if (!modelElement.TryGetProperty("context_window", out var contextWindow)
                 || (contextWindow.ValueKind != JsonValueKind.Null
-                    && (!contextWindow.TryGetInt32(out var contextSize) || contextSize <= 0 || contextSize > 4_000_000)))
+                    && (contextWindow.ValueKind != JsonValueKind.Number
+                        || !contextWindow.TryGetInt32(out var contextSize)
+                        || contextSize <= 0
+                        || contextSize > 4_000_000)))
             {
+                rejectionReason = "assistantGrant.profile.models entry context_window is out of range";
                 return false;
             }
 
@@ -1596,19 +1802,26 @@ public static class DesktopBridgeProtocol
 
         if (modelIds.Count == 0 || !modelIds.Contains(defaultModel, StringComparer.Ordinal))
         {
+            rejectionReason = "assistantGrant.profile.models is empty or does not contain default_model";
             return false;
         }
 
         OpenCodeAssistantEmployeeContext? employee = null;
-        if (hasEmployee)
+        if (element.TryGetProperty("employee", out var employeeElement))
         {
             if (employeeElement.ValueKind != JsonValueKind.Object
-                || !HasExactProperties(employeeElement, "username", "display_name", "position", "department")
-                || !TryGetBoundedString(employeeElement, "username", 128, out var employeeUsername)
+                || !HasRequiredProperties(employeeElement, "username", "display_name", "position", "department"))
+            {
+                rejectionReason = "assistantGrant.employee is not a complete employee object";
+                return false;
+            }
+
+            if (!TryGetBoundedString(employeeElement, "username", 128, out var employeeUsername)
                 || !TryGetBoundedString(employeeElement, "display_name", 256, out var employeeDisplayName)
                 || !TryGetOptionalString(employeeElement, "position", 256, out var employeePosition)
                 || !TryGetOptionalString(employeeElement, "department", 256, out var employeeDepartment))
             {
+                rejectionReason = "assistantGrant.employee has invalid username/display_name/position/department";
                 return false;
             }
 
@@ -1630,6 +1843,7 @@ public static class DesktopBridgeProtocol
     private static bool TryGetPositiveBoundedInt(JsonElement element, string propertyName, int maximum)
     {
         return element.TryGetProperty(propertyName, out var value)
+            && value.ValueKind == JsonValueKind.Number
             && value.TryGetInt32(out var number)
             && number > 0
             && number <= maximum;
@@ -1652,69 +1866,120 @@ public static class DesktopBridgeProtocol
             && parts.Skip(1).All(part => part.All(character => char.IsAsciiLetterOrDigit(character) || character is '-' or '_'));
     }
 
-    private static bool TryParseOpenCodePermissionReply(JsonElement root, out DesktopInboundMessage message)
+    private static bool TryParseOpenCodePermissionReply(
+        JsonElement root,
+        out DesktopInboundMessage message,
+        out string? rejectionReason)
     {
         message = default!;
-        if (root.GetRawText().Length > 14 * 1024
-            || !HasExactProperties(root, "type", "version", "requestId", "instanceId", "sessionId", "permissionRequestId", "action", "target", "decision")
-            || !TryGetBoundedString(root, "requestId", 64, out var requestId) || !IsValidRequestId(requestId)
-            || !TryGetBoundedString(root, "instanceId", 64, out var instanceId) || !IsValidOpenCodeInstanceId(instanceId)
-            || !TryGetBoundedString(root, "sessionId", 30, out var sessionId) || !OpenCodeApiPolicy.IsValidSessionId(sessionId)
-            || !TryGetBoundedString(root, "permissionRequestId", 30, out var permissionId) || !OpenCodeApiPolicy.IsPermissionRequestId(permissionId)
-            || !TryGetBoundedString(root, "action", 9, out var action)
-            || !TryGetBoundedString(root, "target", 2048, out var target) || !OpenCodeWebPermission.IsTarget(action, target)
-            || !TryGetBoundedString(root, "decision", 6, out var decision) || decision is not ("once" or "reject"))
+        rejectionReason = null;
+        // Это единственное сообщение моста, где точная форма ключей сохранена намеренно:
+        // решение о согласии пользователя не должно игнорировать неизвестные ключи — в
+        // кросс-версионной паре проигнорированное ограничение могло бы незаметно расширить
+        // выданное разрешение, а отказ fail-closed (решение не засчитано) безопаснее.
+        // Заодно точный подсчёт отклоняет дублирующиеся ключи ("decision" дважды).
+        if (root.GetRawText().Length > 14 * 1024)
+        {
+            rejectionReason = "permissionReply exceeds the size limit";
             return false;
+        }
+
+        if (!HasExactProperties(root, "type", "version", "requestId", "instanceId", "sessionId", "permissionRequestId", "action", "target", "decision"))
+        {
+            rejectionReason = "permissionReply shape is not the closed consent shape";
+            return false;
+        }
+
+        if (!TryGetBoundedString(root, "requestId", 64, out var requestId) || !IsValidRequestId(requestId))
+        {
+            rejectionReason = "permissionReply.requestId is missing, oversized or has invalid characters";
+            return false;
+        }
+
+        if (!TryGetBoundedString(root, "instanceId", 64, out var instanceId) || !IsValidOpenCodeInstanceId(instanceId))
+        {
+            rejectionReason = "permissionReply.instanceId is missing, oversized or has invalid characters";
+            return false;
+        }
+
+        if (!TryGetBoundedString(root, "sessionId", 30, out var sessionId) || !OpenCodeApiPolicy.IsValidSessionId(sessionId))
+        {
+            rejectionReason = "permissionReply.sessionId is missing or invalid";
+            return false;
+        }
+
+        if (!TryGetBoundedString(root, "permissionRequestId", 30, out var permissionId) || !OpenCodeApiPolicy.IsPermissionRequestId(permissionId))
+        {
+            rejectionReason = "permissionReply.permissionRequestId is missing or invalid";
+            return false;
+        }
+
+        if (!TryGetBoundedString(root, "action", 9, out var action))
+        {
+            rejectionReason = "permissionReply.action is missing or oversized";
+            return false;
+        }
+
+        if (!TryGetBoundedString(root, "target", 2048, out var target) || !OpenCodeWebPermission.IsTarget(action, target))
+        {
+            rejectionReason = "permissionReply.target is missing or not a valid target for the action";
+            return false;
+        }
+
+        if (!TryGetBoundedString(root, "decision", 6, out var decision) || decision is not ("once" or "reject"))
+        {
+            rejectionReason = "permissionReply.decision is missing or not once/reject";
+            return false;
+        }
 
         message = new(DesktopInboundMessageType.OpenCodePermissionReply, RequestId: requestId,
             OpenCodePermissionReply: new(requestId, instanceId, sessionId, permissionId, action, target, decision));
         return true;
     }
 
-    private static bool TryParseOpenCodeApiRequest(JsonElement root, out DesktopInboundMessage message)
+    private static bool TryParseOpenCodeApiRequest(
+        JsonElement root,
+        out DesktopInboundMessage message,
+        out string? rejectionReason)
     {
         message = default!;
-        if (!TryGetBoundedString(root, "requestId", 64, out var requestId) || !IsValidRequestId(requestId)
-            || !TryGetBoundedString(root, "instanceId", 64, out var instanceId) || !IsValidOpenCodeInstanceId(instanceId)
-            || !TryGetBoundedString(root, "method", 8, out var method)
-            || !TryGetBoundedString(root, "path", 2048, out var path))
+        rejectionReason = null;
+        if (!HasRequiredProperties(root, "type", "version", "requestId", "instanceId", "method", "path"))
         {
+            rejectionReason = "missing required key (type/version/requestId/instanceId/method/path)";
             return false;
         }
 
-        var expectedCount = 6;
-        var hasHeaders = root.TryGetProperty("headers", out var headersElement);
-        var hasBody = root.TryGetProperty("bodyBase64", out var bodyElement);
-        if (hasHeaders)
+        if (!TryGetBoundedString(root, "requestId", 64, out var requestId) || !IsValidRequestId(requestId))
         {
-            expectedCount++;
+            rejectionReason = "requestId is missing, oversized or has invalid characters";
+            return false;
         }
 
-        if (hasBody)
+        if (!TryGetBoundedString(root, "instanceId", 64, out var instanceId) || !IsValidOpenCodeInstanceId(instanceId))
         {
-            expectedCount++;
+            rejectionReason = "instanceId is missing, oversized or has invalid characters";
+            return false;
         }
 
-        var count = 0;
-        foreach (var property in root.EnumerateObject())
+        if (!TryGetBoundedString(root, "method", 8, out var method))
         {
-            count++;
-            if (property.Name is not ("type" or "version" or "requestId" or "instanceId" or "method" or "path" or "headers" or "bodyBase64"))
-            {
-                return false;
-            }
+            rejectionReason = "method is missing or oversized";
+            return false;
         }
 
-        if (count != expectedCount)
+        if (!TryGetBoundedString(root, "path", 2048, out var path))
         {
+            rejectionReason = "path is missing or oversized";
             return false;
         }
 
         var headers = new List<KeyValuePair<string, string>>();
-        if (hasHeaders)
+        if (root.TryGetProperty("headers", out var headersElement))
         {
             if (headersElement.ValueKind != JsonValueKind.Object)
             {
+                rejectionReason = "headers is not an object";
                 return false;
             }
 
@@ -1722,6 +1987,7 @@ public static class DesktopBridgeProtocol
             {
                 if (header.Value.ValueKind != JsonValueKind.String)
                 {
+                    rejectionReason = "headers entry value is not a string";
                     return false;
                 }
 
@@ -1730,10 +1996,11 @@ public static class DesktopBridgeProtocol
         }
 
         byte[]? body = null;
-        if (hasBody)
+        if (root.TryGetProperty("bodyBase64", out var bodyElement))
         {
             if (bodyElement.ValueKind != JsonValueKind.String)
             {
+                rejectionReason = "bodyBase64 is not a string";
                 return false;
             }
 
@@ -1743,11 +2010,13 @@ public static class DesktopBridgeProtocol
             }
             catch (FormatException)
             {
+                rejectionReason = "bodyBase64 is not valid base64";
                 return false;
             }
 
             if (body.Length > MaximumOpenCodeApiBodyBytes)
             {
+                rejectionReason = "bodyBase64 exceeds the body size limit";
                 return false;
             }
         }
@@ -1759,19 +2028,44 @@ public static class DesktopBridgeProtocol
         return true;
     }
 
-    private static bool TryParseOpenCodeGrant(JsonElement root, out DesktopInboundMessage message)
+    private static bool TryParseOpenCodeGrant(
+        JsonElement root,
+        out DesktopInboundMessage message,
+        out string? rejectionReason)
     {
         message = default!;
-        if (!HasExactProperties(root, "type", "version", "requestId", "instanceId", "grant", "expiresAt")
-            || !TryGetBoundedString(root, "requestId", 64, out var requestId)
-            || !TryGetBoundedString(root, "instanceId", 64, out var instanceId)
-            || !TryGetBoundedString(root, "grant", 2048, out var grant)
-            || !TryGetBoundedString(root, "expiresAt", 64, out var expiresAt)
-            || !IsValidRequestId(requestId)
-            || !IsValidOpenCodeInstanceId(instanceId)
-            || !IsValidAssistantGrant(grant)
+        rejectionReason = null;
+        if (!HasRequiredProperties(root, "type", "version", "requestId", "instanceId", "grant", "expiresAt"))
+        {
+            rejectionReason = "missing required key (type/version/requestId/instanceId/grant/expiresAt)";
+            return false;
+        }
+
+        if (!TryGetBoundedString(root, "requestId", 64, out var requestId)
+            || !IsValidRequestId(requestId))
+        {
+            rejectionReason = "requestId is missing, oversized or has invalid characters";
+            return false;
+        }
+
+        if (!TryGetBoundedString(root, "instanceId", 64, out var instanceId)
+            || !IsValidOpenCodeInstanceId(instanceId))
+        {
+            rejectionReason = "instanceId is missing, oversized or has invalid characters";
+            return false;
+        }
+
+        if (!TryGetBoundedString(root, "grant", 2048, out var grant)
+            || !IsValidAssistantGrant(grant))
+        {
+            rejectionReason = "grant is missing or has an invalid format";
+            return false;
+        }
+
+        if (!TryGetBoundedString(root, "expiresAt", 64, out var expiresAt)
             || !DateTimeOffset.TryParse(expiresAt, CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.RoundtripKind, out _))
         {
+            rejectionReason = "expiresAt is missing or unparseable";
             return false;
         }
 
@@ -1782,17 +2076,37 @@ public static class DesktopBridgeProtocol
         return true;
     }
 
-    private static bool TryParseOpenCodeCancel(JsonElement root, out DesktopInboundMessage message)
+    private static bool TryParseOpenCodeCancel(
+        JsonElement root,
+        out DesktopInboundMessage message,
+        out string? rejectionReason)
     {
         message = default!;
-        if (!HasExactProperties(root, "type", "version", "requestId", "instanceId", "targetRequestId")
-            || !TryGetBoundedString(root, "requestId", 64, out var requestId)
-            || !TryGetBoundedString(root, "instanceId", 64, out var instanceId)
-            || !TryGetBoundedString(root, "targetRequestId", 64, out var targetRequestId)
-            || !IsValidRequestId(requestId)
-            || !IsValidOpenCodeInstanceId(instanceId)
+        rejectionReason = null;
+        if (!HasRequiredProperties(root, "type", "version", "requestId", "instanceId", "targetRequestId"))
+        {
+            rejectionReason = "missing required key (type/version/requestId/instanceId/targetRequestId)";
+            return false;
+        }
+
+        if (!TryGetBoundedString(root, "requestId", 64, out var requestId)
+            || !IsValidRequestId(requestId))
+        {
+            rejectionReason = "requestId is missing, oversized or has invalid characters";
+            return false;
+        }
+
+        if (!TryGetBoundedString(root, "instanceId", 64, out var instanceId)
+            || !IsValidOpenCodeInstanceId(instanceId))
+        {
+            rejectionReason = "instanceId is missing, oversized or has invalid characters";
+            return false;
+        }
+
+        if (!TryGetBoundedString(root, "targetRequestId", 64, out var targetRequestId)
             || !IsValidRequestId(targetRequestId))
         {
+            rejectionReason = "targetRequestId is missing, oversized or has invalid characters";
             return false;
         }
 
@@ -1809,7 +2123,7 @@ public static class DesktopBridgeProtocol
         out DesktopInboundMessage message)
     {
         message = default!;
-        if (!HasExactProperties(root, "type", "version"))
+        if (!HasRequiredProperties(root, "type", "version"))
         {
             return false;
         }
@@ -1818,6 +2132,12 @@ public static class DesktopBridgeProtocol
         return true;
     }
 
+    /// <summary>
+    /// Strict closed-shape check: the object must carry exactly the expected keys, nothing
+    /// more and nothing less. Kept only for shapes whose closedness is a deliberate security
+    /// decision (currently <c>opencode.permissionReply</c>, where ignoring unknown keys could
+    /// silently weaken a user-consent decision and duplicate keys are treated as injection).
+    /// </summary>
     private static bool HasExactProperties(JsonElement root, params string[] expectedNames)
     {
         var expected = new HashSet<string>(expectedNames, StringComparer.Ordinal);
@@ -1833,6 +2153,25 @@ public static class DesktopBridgeProtocol
         }
 
         return propertyCount == expected.Count;
+    }
+
+    /// <summary>
+    /// Tolerant inbound shape check: every required key must be present, while unknown
+    /// additional keys are ignored. This is what makes the wire protocol additive-evolvable —
+    /// a newer frontend/backend may attach new context keys without breaking older runtimes.
+    /// Type and value validation of the required keys is unchanged and stays strict.
+    /// </summary>
+    private static bool HasRequiredProperties(JsonElement root, params string[] requiredNames)
+    {
+        foreach (var name in requiredNames)
+        {
+            if (!root.TryGetProperty(name, out _))
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     private static bool TryGetBoundedString(
@@ -1871,6 +2210,7 @@ public static class DesktopBridgeProtocol
     {
         value = 0;
         return root.TryGetProperty(propertyName, out var element)
+            && element.ValueKind == JsonValueKind.Number
             && element.TryGetInt32(out value)
             && value >= 0
             && value <= MaximumShellCounter;
