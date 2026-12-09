@@ -1557,7 +1557,7 @@ public static class DesktopBridgeProtocol
             || !profile.TryGetProperty("limits", out var limitsElement)
             || limitsElement.ValueKind != JsonValueKind.Object
             || !HasExactProperties(limitsElement, "max_request_bytes", "grant_ttl_seconds")
-            || !TryGetPositiveBoundedInt(limitsElement, "max_request_bytes", 6 * 1024 * 1024)
+            || !TryGetPositiveBoundedInt(limitsElement, "max_request_bytes", 32 * 1024 * 1024)
             || !TryGetPositiveBoundedInt(limitsElement, "grant_ttl_seconds", 24 * 60 * 60))
         {
             return false;

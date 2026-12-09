@@ -874,7 +874,7 @@ public sealed class DesktopBridgeProtocolTests
                             max_output_tokens = 8000,
                         },
                     },
-                    limits = new { max_request_bytes = 160000, grant_ttl_seconds = 3600 },
+                    limits = new { max_request_bytes = 32 * 1024 * 1024, grant_ttl_seconds = 3600 },
                 },
             },
         });
@@ -885,6 +885,9 @@ public sealed class DesktopBridgeProtocolTests
         Assert.Equal("auto", message.OpenCodeBind.AssistantGrant.DefaultModel);
         Assert.Equal(["auto"], message.OpenCodeBind.AssistantGrant.ModelIds);
         Assert.True(message.OpenCodeBind.AssistantGrant.ModelAttachments["auto"]);
+
+        var overBudget = json.Replace("33554432", "33554433", StringComparison.Ordinal);
+        Assert.False(DesktopBridgeProtocol.TryParseInbound(overBudget, out _));
     }
 
     [Fact]
