@@ -131,3 +131,52 @@ Probe bypassing ALL HUB layers (synthetic 105KB payload, 100-tool catalog, cold 
   stream to ERROR — mere slowness does not produce retries. Stock retry classifies header/chunk
   timeout aborts as retryable transport errors (aisdk.ts NETWORK_ERROR_CODES + ModelRetry).
   What errored the streams at ~127s with stock client timeouts remains the key open mechanism.
+
+
+## SUBAGENT SYNTHESIS — deviation audit + 30s/120s causal resolution (2026-12-09)
+
+### 30s abandonment — RESOLVED (f25ee4b9, file:line complete)
+- Actor: stock OpenCode header-timeout (native route/executor.ts:283-287) running HUB's 30s override.
+- Enabler: OLD harness LiveLlm buffered entire upstream responses before relaying, so response-start
+  never reached the shim within 30s. Already fixed via streaming+drain — measurement fidelity fixes,
+  correctly harness-local.
+- Production broker is INNOCENT: uses ResponseHeadersRead + immediate EgressResponseStart
+  (OpenCodeEgressExecutor.cs:115-122); shim resolves fetch at response-start (patch 0001:879-883).
+- 120s signature = chunkTimeout=120s override firing during genuine deepseek silence. Retry cadence
+  is stock ModelRetry (2s backoff, max 3 timeout retries, 10 total).
+- Resolution direction confirmed: remove HUB overrides -> stock 300s/900s. Category B.
+- Usage trailing-chunk loss in production is consumer-cancellation/EOF race: broker is byte-transparent,
+  stock openai-chat.ts parses trailing usage correctly (openai-chat.ts:1141-1146, 1379). No parser
+  duplication needed — this answers directive 4: stock mechanism exists and works; our chain loses data
+  only through early cancellation, which the timeout fix mitigates.
+
+### Deviation audit — critical new findings (5b93290d)
+1. **P1 DEFECT: agents.build.prompt never reaches the model.** Stock config field is `system`,
+   not `prompt` (schema/config/agent.ts; plugin/agent.ts:91-96 applies only item.system).
+   Production OpenCodeAssistantRuntime.cs:231-238 writes `prompt` — the document-handling instructions
+   likely absent from model context in production AND benchmark. Verify via /api/agent + outbound body
+   inspection (we HAVE the outbound body captured — check whether the instructions text is present).
+2. **0007/0008 models.dev removal degrades stock model intelligence**: no reasoning variants, context
+   limits fall back to synthetic 200k/32k defaults, costs/cache metadata absent. Root cause of the
+   dormant reasoning surfaces. Path back: fill stock model metadata in hub provider config — no need
+   for public models.dev.
+3. **0006 violates upstream plugin lifecycle** (server handlers must answer partial immediately —
+   opencode-v2/AGENTS.md:203-208). Should be client-side wait.
+4. Patch inventory complete: 12 files (two 0004/0005 pairs); major custom surfaces: pipe transport
+   with caps 6/16/8 MiB + 1 MiB backpressure, restricted MCP spawner (justified), web permission
+   binding (degrades stock saved approvals), image history budget tightening (justified by 6 MiB egress).
+5. opencode-v2 tree is NOT authoritative stock — partially patched, version mismatch 2.4.3 vs 2.4.5.
+   Pinned upstream commit per manifest: 891bb1ba27226896e237752663fa4d9e5067ed1d.
+6. Skills: hub-*.md use the STOCK skills mechanism with shim-injected source — correct direction,
+   formalize as host-controlled stock skills source.
+7. Compaction: not disabled, but runs on synthetic 200k/32k defaults — real context metadata needed.
+8. Permissions: stock mechanism used correctly for shell/edit/external_directory — legitimate
+   category-B usage. Subagent explore degraded to read/search — intentional or not, needs explicit matrix.
+
+### Immediate action queue (ordered by leverage)
+1. Verify build-prompt absence in the captured outbound body; if confirmed — document as P1 and
+   prepare category-C fix (system field) — NOTE: benchmark validity implication is large because
+   document-handling behavior was measured WITHOUT the production instructions.
+2. Resolve remaining 120s-with-stock-timeouts anomaly (cold replay probe in flight).
+3. Hub provider metadata equivalence block (directive 3) — draft using stock schema fields.
+4. Timeout override removal proposal (category B) with git-history check for original intent.

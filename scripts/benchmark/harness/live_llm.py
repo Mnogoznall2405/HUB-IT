@@ -70,6 +70,13 @@ class LiveLlm:
                'messages': len(payload.get('messages', [])), 'tools': len(payload.get('tools') or []),
                'request_bytes': len(data)}
         self.requests.append(rec)
+        if len(data) > 60000 and not getattr(self, '_body_dumped', False):
+            self._body_dumped = True
+            try:
+                with open('C:/Temp/auditfix/last_request_body.json', 'wb') as bf:
+                    bf.write(data)
+            except Exception:
+                pass
         _dbg('REQ model=%s stream=%s bytes=%s' % (rec['model_sent'], rec['stream'], rec['request_bytes']))
         try:
             resp = urllib.request.urlopen(req, timeout=300)
