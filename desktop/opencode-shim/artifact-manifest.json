@@ -146,8 +146,8 @@
     },
     {
       "path": "agent-tools/Hub.AgentTools.exe",
-      "sha256": "23FBAB9A18471A9316CA1AEF1914FC9C51E0CE53629CD232D80636637A57DF98",
-      "sizeBytes": 52441463
+      "sha256": "B5458509E9595420BCEDC0D345F80C69B8A20A86531B4EDA918885CADBCDD5B9",
+      "sizeBytes": 52442378
     },
     {
       "path": "agent-tools/rg.exe",

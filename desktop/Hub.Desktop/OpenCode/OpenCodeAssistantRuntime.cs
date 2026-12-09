@@ -404,9 +404,12 @@ public static class OpenCodeAssistantRuntimeFactory
         builder.AppendLine();
         builder.AppendLine("## Workspace document rules");
         builder.AppendLine();
-        // This is the previous build-agent guidance verbatim; it is now loaded through the stock
-        // top-level instructions mechanism rather than the inert agents.build.instructions key.
-        builder.AppendLine("Use docs tools to read every user attachment under input/, including text files and PDF files with a text layer. For generated Word and Excel documents use output/<filename>, with ASCII letters, digits, hyphens or underscores in the filename stem and a lowercase .docx or .xlsx extension. Validate the document. The interface renders generated files as download cards automatically; do not add manual download links. Never include an absolute file path.");
+        // This guidance is loaded through the stock top-level instructions mechanism rather
+        // than the inert agents.build.instructions key. The completion contract is deliberate:
+        // create-tools already deep-validate their artifact before returning success.
+        builder.AppendLine("Use docs tools to read every user attachment under input/, including text files and PDF files with a text layer. For generated Word and Excel documents use output/<filename>, with ASCII letters, digits, hyphens or underscores in the filename stem and a lowercase .docx or .xlsx extension. The interface renders generated files as download cards automatically; do not add manual download links. Never include an absolute file path.");
+        builder.AppendLine("Create the requested final document exactly once, with all rows or paragraphs batched in that single create call. A successful docs_create_* result with valid:true, reopenedOk:true, status:\"success\" and completion:\"artifact_ready_validated\" is already the structural validation. Then present the workspace-relative artifact path and finalize: do not validate, read back, extract, inspect, re-create, overwrite-probe or create schema-probe files merely to confirm or improve it. If the user asked to check or verify the document, these result fields are the completed check; a generic phrase such as \"and check it\" is not a request for a second validation pass. Use validation or read-back tools only for an explicitly requested independent re-check or after a create failure. Never repeat an identical failed tool call; correct the arguments or report the failure.");
+        builder.AppendLine("Use the authoritative business data already returned by corporate tools. Do not run repeated equivalent searches or exhaustive cross-checks merely to perfect a document dataset; when sufficient source data is available, create the document. For reports about the current user's own equipment, me.equipment is the authoritative dataset and additional ITINVENT equipment searches are not required.");
         builder.AppendLine();
 
         builder.AppendLine("## Правила работы с инструментами HUB");
