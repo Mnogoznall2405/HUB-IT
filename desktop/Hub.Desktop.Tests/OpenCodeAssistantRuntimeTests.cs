@@ -285,7 +285,7 @@ public sealed class OpenCodeAssistantRuntimeTests
 public sealed class OpenCodeAssistantVisionRuntimeTests
 {
     [Fact]
-    public async Task VisionCapabilityComesOnlyFromServerProfileAndRaisesOnlyGatewayBudget()
+    public async Task VisionCapabilityComesOnlyFromServerProfileAndGatewayPermitUsesAlignedBudget()
     {
         var runtime = OpenCodeAssistantRuntimeFactory.Create(
             new Uri("https://hub.corp.example"),
@@ -315,7 +315,7 @@ public sealed class OpenCodeAssistantVisionRuntimeTests
             "POST",
             new Uri("https://hub.corp.example/api/v1/assistant/llm/v1/chat/completions"),
             [new KeyValuePair<string, string>("content-type", "application/json")]));
-        Assert.Equal(6 * 1024 * 1024, decision.Permit!.MaxRequestBodyBytes);
+        Assert.Equal(32 * 1024 * 1024, decision.Permit!.MaxRequestBodyBytes);
 
         var mcpDecision = await runtime.EgressPolicy.EvaluateAsync(new OpenCodeEgressRequestMetadata(
             "POST",

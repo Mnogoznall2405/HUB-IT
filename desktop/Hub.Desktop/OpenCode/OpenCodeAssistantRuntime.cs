@@ -118,7 +118,6 @@ public static class OpenCodeAssistantRuntimeFactory
         }
 
         var headerSource = new OpenCodeAssistantGrantHeaderSource(grant.Grant);
-        var visionEnabled = grant.ModelAttachments.Values.Any(static enabled => enabled);
         var basePath = trustedBaseUri.AbsolutePath.TrimEnd('/');
         var gatewayPath = basePath + GatewayPath;
         var gatewayBaseUrl = trustedBaseUri.AbsoluteUri.TrimEnd('/') + GatewayBasePath;

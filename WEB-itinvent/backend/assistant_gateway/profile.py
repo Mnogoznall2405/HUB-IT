@@ -40,9 +40,9 @@ ASSISTANT_ALIAS_ENV: dict[str, str] = {
 # Assistant-scoped upstream: only the assistant gateway routes here; every other
 # shared/llm consumer (mail, OCR, docflow, scan review) stays on the global
 # RouterAI resolution. OpenCode Go is the default because the deployment key
-# (OPENCODE_GO_API_KEY) authorizes the Go subscription catalog there — verified
-# live: cost=0, billing_source=go; the plain zen endpoint bills a paid balance
-# (HTTP 402) for the same key, so /zen/go/v1 is the only correct default.
+# (OPENCODE_GO_API_KEY) authorizes the Go subscription catalog on the documented
+# stock OpenAI-compatible endpoint — verified live. The legacy /zen/go/v1 shape
+# remains an accepted operator override, but it is not the default.
 ASSISTANT_UPSTREAM_BASE_URL_ENV = "HUB_ASSISTANT_UPSTREAM_BASE_URL"
 DEFAULT_ASSISTANT_UPSTREAM_BASE_URL = "https://opencode.ai/inference/go/openai/v1"
 # deepseek-v4.1-flash is the Go catalog model every alias resolves to by default:
