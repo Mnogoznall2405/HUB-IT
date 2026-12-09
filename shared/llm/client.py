@@ -515,11 +515,11 @@ class OpenRouterClient:
             http_client.close()
         return payload if isinstance(payload, dict) else {"data": payload}
 
-    def _resolve_api_key(self) -> str:
+    def _resolve_api_key(self, base_url: str | None = None) -> str:
         # OpenCode Go uses a deployment-specific key that never belongs to the shared RouterAI
         # chain; it is read from the process environment only (injected by the service host from
         # the deployment secret store) and takes effect solely when the gateway targets opencode.ai.
-        if urlparse(self._resolve_base_url()).hostname == "opencode.ai":
+        if urlparse(self._effective_base_url(base_url)).hostname == "opencode.ai":
             opencode_key = str(read_env("OPENCODE_GO_API_KEY") or "").strip()
             if opencode_key:
                 return opencode_key
@@ -537,6 +537,13 @@ class OpenRouterClient:
             or DEFAULT_OPENROUTER_BASE_URL
         )
 
+    def _effective_base_url(self, base_url: str | None = None) -> str:
+        """Per-call upstream override; empty means the global RouterAI resolution."""
+        override = str(base_url or "").strip()
+        if override:
+            return normalize_openrouter_base_url(override)
+        return self._resolve_base_url()
+
     def _resolve_default_model(self) -> str:
         return resolve_model("chat", default=DEFAULT_AI_MODEL)
 
@@ -545,13 +552,13 @@ class OpenRouterClient:
             return float(self.request_timeout_sec)
         return float(timeout)
 
-    def _build_client(self, *, timeout: float | None = None):
+    def _build_client(self, *, timeout: float | None = None, base_url: str | None = None):
         if OpenAI is None:
             raise OpenRouterClientError("openai package is not installed.")
-        api_key = self._resolve_api_key()
+        base_url = self._effective_base_url(base_url)
+        api_key = self._resolve_api_key(base_url)
         if not api_key:
             raise OpenRouterClientError("ROUTERAI_API_KEY is not configured.")
-        base_url = self._resolve_base_url()
         resolved_timeout = self._resolve_timeout(timeout)
         cache_key = (api_key, base_url, resolved_timeout)
         cached_client = getattr(self._thread_local, "client", None)
@@ -665,17 +672,22 @@ class OpenRouterClient:
         timeout: float | None = None,
         session_id: str = "",
         reasoning_effort: str | None = None,
+        base_url: str | None = None,
     ) -> Iterator[Any]:
         """Stream a validated OpenAI-compatible chat request through RouterAI.
 
         Authentication and request-shape validation belong to the internal gateway;
-        this method deliberately exposes no provider URL, API key, or arbitrary body.
+        this method deliberately exposes no API key or arbitrary body. ``base_url``
+        is an operator-configured per-call upstream override for purpose-scoped
+        routing (e.g. the assistant gateway); it must never carry user-controlled
+        input, and keys are still resolved server-side from the upstream host.
         """
         resolved_model = str(model or "").strip() or resolve_model(purpose)
         request_messages = [dict(item) for item in list(messages or []) if isinstance(item, dict)]
         if not request_messages:
             raise OpenRouterClientError("At least one chat message is required.")
-        client = self._build_client(timeout=timeout)
+        effective_base_url = self._effective_base_url(base_url)
+        client = self._build_client(timeout=timeout, base_url=effective_base_url)
         request_kwargs: dict[str, Any] = {
             "model": resolved_model,
             "temperature": float(temperature),
@@ -690,7 +702,7 @@ class OpenRouterClient:
             request_kwargs["tool_choice"] = tool_choice
         if reasoning_effort is not None:
             request_kwargs["extra_body"] = {"reasoning_effort": reasoning_effort}
-        if urlparse(self._resolve_base_url()).hostname == "opencode.ai":
+        if urlparse(effective_base_url).hostname == "opencode.ai":
             if not session_id or len(session_id) > 200 or any(c in session_id for c in '\r\n\x00'):
                 raise OpenRouterClientError("OpenCode Go requires a stable session id")
             request_kwargs['extra_headers'] = {
@@ -722,13 +734,21 @@ class OpenRouterClient:
         timeout: float | None = None,
         session_id: str = "",
         reasoning_effort: str | None = None,
+        base_url: str | None = None,
     ) -> Any:
-        """Run one validated OpenAI-compatible non-streaming chat request."""
+        """Run one validated OpenAI-compatible non-streaming chat request.
+
+        ``base_url`` is an operator-configured per-call upstream override for
+        purpose-scoped routing (e.g. the assistant gateway); it must never carry
+        user-controlled input, and keys are still resolved server-side from the
+        upstream host.
+        """
         resolved_model = str(model or "").strip() or resolve_model(purpose)
         request_messages = [dict(item) for item in list(messages or []) if isinstance(item, dict)]
         if not request_messages:
             raise OpenRouterClientError("At least one chat message is required.")
-        client = self._build_client(timeout=timeout)
+        effective_base_url = self._effective_base_url(base_url)
+        client = self._build_client(timeout=timeout, base_url=effective_base_url)
         request_kwargs: dict[str, Any] = {
             "model": resolved_model,
             "temperature": float(temperature),
@@ -741,7 +761,7 @@ class OpenRouterClient:
             request_kwargs["tool_choice"] = tool_choice
         if reasoning_effort is not None:
             request_kwargs["extra_body"] = {"reasoning_effort": reasoning_effort}
-        if urlparse(self._resolve_base_url()).hostname == "opencode.ai":
+        if urlparse(effective_base_url).hostname == "opencode.ai":
             if not session_id or len(session_id) > 200 or any(c in session_id for c in '\r\n\x00'):
                 raise OpenRouterClientError("OpenCode Go requires a stable session id")
             request_kwargs['extra_headers'] = {

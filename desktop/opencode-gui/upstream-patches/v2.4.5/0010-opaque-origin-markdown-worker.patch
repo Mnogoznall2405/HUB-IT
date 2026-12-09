@@ -5,7 +5,7 @@ Subject: [PATCH 09/16] 0010-opaque-origin-markdown-worker.patch
 
 ---
  packages/session-ui/src/components/markdown-worker.ts | 11 ++++++++---
- 1 file changed, 8 insertions(+), 3 deletions(-)
+ 1 file changed, 9 insertions(+), 3 deletions(-)
 
 diff --git a/packages/session-ui/src/components/markdown-worker.ts b/packages/session-ui/src/components/markdown-worker.ts
 index dc033b01..27ce0e56 100644
@@ -16,7 +16,7 @@ index dc033b01..27ce0e56 100644
  import type { Projection } from "./markdown-stream"
  import {
    INITIAL_MARKDOWN_WORKER_STATE,
-@@ -231,9 +232,13 @@ function rejection(reason: WorkerRejectReason) {
+@@ -231,9 +232,14 @@ function rejection(reason: WorkerRejectReason) {
    return new Error(reason.message)
  }
  
@@ -28,7 +28,8 @@ index dc033b01..27ce0e56 100644
 +  // worker as a CORS module from a self-contained bootstrap instead.
 +  const entry = new URL(markdownWorkerUrl, location.href).href
 +  const bootstrap = `import ${JSON.stringify(entry)}`
-+  return new Worker(`data:text/javascript,${encodeURIComponent(bootstrap)}`, { type: "module" })
++  const blob = new Blob([bootstrap], { type: "text/javascript" })
++  return new Worker(URL.createObjectURL(blob), { type: "module" })
 +})
  
  export const parseMarkdown = client.parseMarkdown

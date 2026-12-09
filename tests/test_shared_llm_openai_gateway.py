@@ -78,7 +78,7 @@ def test_gateway_rejects_non_streaming_extra_fields_and_remote_content(payload):
 def test_gateway_rejects_oversized_input():
     with pytest.raises(OpenAiGatewayValidationError, match="input budget"):
         normalize_gateway_request(
-            {"messages": [{"role": "user", "content": "x" * 159_900}], "stream": True},
+            {"messages": [{"role": "user", "content": "x" * (33 * 1024 * 1024)}], "stream": True},
             forced_model="openai/gpt-approved",
         )
 

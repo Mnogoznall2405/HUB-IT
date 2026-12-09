@@ -4,7 +4,9 @@ from __future__ import annotations
 import os
 import unicodedata
 from typing import Mapping
+from urllib.parse import urlparse
 
+from shared.llm.env import normalize_openrouter_base_url
 from shared.llm.models import resolve_model
 from shared.llm.openai_gateway import (
     MAX_GATEWAY_IMAGE_BYTES,
@@ -35,6 +37,19 @@ ASSISTANT_ALIAS_ENV: dict[str, str] = {
     "reasoning": "HUB_ASSISTANT_MODEL_REASONING",
     "vision": "HUB_ASSISTANT_MODEL_VISION",
 }
+# Assistant-scoped upstream: only the assistant gateway routes here; every other
+# shared/llm consumer (mail, OCR, docflow, scan review) stays on the global
+# RouterAI resolution. OpenCode Go is the default because the deployment key
+# (OPENCODE_GO_API_KEY) authorizes the Go subscription catalog there — verified
+# live: cost=0, billing_source=go; the plain zen endpoint bills a paid balance
+# (HTTP 402) for the same key, so /zen/go/v1 is the only correct default.
+ASSISTANT_UPSTREAM_BASE_URL_ENV = "HUB_ASSISTANT_UPSTREAM_BASE_URL"
+DEFAULT_ASSISTANT_UPSTREAM_BASE_URL = "https://opencode.ai/inference/go/openai/v1"
+# deepseek-v4.1-flash is the Go catalog model every alias resolves to by default:
+# it is the reasoning-capable id already covered by the gateway max-effort set,
+# and the vision-positive acceptance passed with it on the real Go chain, so the
+# vision alias needs no separate legacy fallback.
+OPENCODE_GO_DEFAULT_MODEL = "deepseek-v4.1-flash"
 _DEFAULT_MAX_OUTPUT_TOKENS = 8000
 _VISION_CAPABLE_MODELS = frozenset({
     "deepseek-flash",
@@ -59,6 +74,10 @@ def _int_env(values: Mapping[str, str], name: str, default: int, minimum: int, m
 
 def assistant_vision_policy(environ: Mapping[str, str] | None = None) -> GatewayVisionPolicy:
     values = os.environ if environ is None else environ
+    # Historically multimodal requests had a larger ceiling than text-only ones,
+    # so the policy floor was text+1. With the aligned 32 MiB budgets that floor
+    # would exceed the ceiling; clamp it to the largest representable bound.
+    max_request_floor = min(MAX_GATEWAY_INPUT_BYTES + 1, MAX_GATEWAY_MULTIMODAL_INPUT_BYTES)
     return GatewayVisionPolicy(
         enabled=_bool_env(values, "HUB_ASSISTANT_VISION_EXTERNAL_ENABLED", False),
         max_images=_int_env(values, "HUB_ASSISTANT_VISION_MAX_IMAGES", MAX_GATEWAY_IMAGE_COUNT, 1, MAX_GATEWAY_IMAGE_COUNT),
@@ -66,7 +85,7 @@ def assistant_vision_policy(environ: Mapping[str, str] | None = None) -> Gateway
         max_total_image_bytes=_int_env(values, "HUB_ASSISTANT_VISION_MAX_TOTAL_IMAGE_BYTES", MAX_GATEWAY_TOTAL_IMAGE_BYTES, 32 * 1024, MAX_GATEWAY_TOTAL_IMAGE_BYTES),
         max_image_pixels=_int_env(values, "HUB_ASSISTANT_VISION_MAX_IMAGE_PIXELS", MAX_GATEWAY_IMAGE_PIXELS, 16 * 1024, MAX_GATEWAY_IMAGE_PIXELS),
         max_image_dimension=_int_env(values, "HUB_ASSISTANT_VISION_MAX_IMAGE_DIMENSION", MAX_GATEWAY_IMAGE_DIMENSION, 128, MAX_GATEWAY_IMAGE_DIMENSION),
-        max_request_bytes=_int_env(values, "HUB_ASSISTANT_VISION_MAX_REQUEST_BYTES", MAX_GATEWAY_MULTIMODAL_INPUT_BYTES, MAX_GATEWAY_INPUT_BYTES + 1, MAX_GATEWAY_MULTIMODAL_INPUT_BYTES),
+        max_request_bytes=_int_env(values, "HUB_ASSISTANT_VISION_MAX_REQUEST_BYTES", MAX_GATEWAY_MULTIMODAL_INPUT_BYTES, max_request_floor, MAX_GATEWAY_MULTIMODAL_INPUT_BYTES),
     )
 
 
@@ -97,12 +116,34 @@ def _valid_model_id(value: object) -> str:
     return normalized
 
 
+def assistant_upstream_base_url(environ: Mapping[str, str] | None = None) -> str:
+    """Assistant-scoped upstream base URL, normalized like every shared/llm base."""
+    values = os.environ if environ is None else environ
+    raw = str(values.get(ASSISTANT_UPSTREAM_BASE_URL_ENV, "") or "").strip()
+    if not raw:
+        return DEFAULT_ASSISTANT_UPSTREAM_BASE_URL
+    return normalize_openrouter_base_url(raw)
+
+
+def assistant_upstream_is_opencode(environ: Mapping[str, str] | None = None) -> bool:
+    return urlparse(assistant_upstream_base_url(environ)).hostname == "opencode.ai"
+
+
 def resolve_assistant_models(environ: Mapping[str, str] | None = None) -> dict[str, str]:
     values = os.environ if environ is None else environ
+    opencode_upstream = assistant_upstream_is_opencode(environ)
     resolved: dict[str, str] = {}
     for alias in ASSISTANT_MODEL_ALIASES:
         override = _valid_model_id(values.get(ASSISTANT_ALIAS_ENV[alias], ""))
-        model = override or _valid_model_id(resolve_model(ASSISTANT_ALIAS_PURPOSES[alias]))
+        if override:
+            model = override
+        elif opencode_upstream:
+            # On the OpenCode Go upstream the legacy RouterAI chain
+            # (resolve_model -> ROUTERAI_MODEL) is meaningless: those provider-prefixed
+            # ids do not exist in the Go catalog. Default every alias to the Go id.
+            model = OPENCODE_GO_DEFAULT_MODEL
+        else:
+            model = _valid_model_id(resolve_model(ASSISTANT_ALIAS_PURPOSES[alias]))
         if model:
             resolved[alias] = model
     return resolved

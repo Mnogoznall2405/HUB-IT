@@ -139,7 +139,7 @@ public static class OpenCodeAssistantRuntimeFactory
             ExactQuery = string.Empty,
             AllowedRequestHeaders = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "content-type", "accept", "user-agent" },
             NetworkScope = OpenCodeEgressNetworkScope.PrivateNetworkAllowed,
-            MaxRequestBodyBytes = visionEnabled ? 6 * 1024 * 1024 : 160_000,
+            MaxRequestBodyBytes = 32 * 1024 * 1024,
             MaxResponseBodyBytes = 32L * 1024 * 1024,
             TotalTimeout = TimeSpan.FromMinutes(15),
             InjectedHeaders = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase),
