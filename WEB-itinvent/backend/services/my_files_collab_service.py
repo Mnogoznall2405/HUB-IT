@@ -29,6 +29,7 @@ from backend.appdb.models import (
     AppUser,
 )
 from backend.services import onlyoffice_service as oo
+from backend.services.ooxml_validation import validate_or_raise
 from backend.services.my_files_history_service import attach_history_locked, prepare_history
 from backend.services.my_files_service import (
     STATUS_READY,
@@ -312,6 +313,33 @@ class MyFilesCollabService:
             cleanup_after=True,
         )
 
+    def note_save_error(self, *, file_id: str, document_key: str, event_status: int,
+                        editor_user_ids: list[int], meta: MyFilesRequestMeta | None = None) -> None:
+        """Journal a Document Server save failure (callback status 3/7).
+
+        These events are the earliest signal of a degraded converter or full cache disk;
+        during the 2026-12 incident they were silently swallowed. They belong in the file's
+        audit feed so administrators can see the failure without parsing backend logs.
+        """
+        with app_session(self.files._database_url_or_raise()) as session:
+            row = session.get(AppMyFile, _normalize_text(file_id))
+            if row is None:
+                return
+            editor_id, editor_name, _authorised = self._resolve_editor(session, row, editor_user_ids)
+            kind = "ошибка промежуточного сохранения" if event_status == oo.STATUS_FORCE_SAVE_ERROR else "ошибка сохранения"
+            self.files._write_audit(
+                session,
+                action="office_save_error",
+                row=row,
+                actor_user_id=editor_id,
+                actor_username=editor_name,
+                meta=meta,
+                details=(
+                    f"Document Server сообщил об {kind}: правки сессии не были записаны на сервере редактирования. "
+                    "Если ошибка повторяется, проверьте состояние Document Server."
+                ),
+            )
+
     def close_session(self, *, file_id: str, document_key: str) -> None:
         """Status 4: the session closed without saving; release the pinned key for the next editor."""
         database_url = self.files._database_url_or_raise()
@@ -516,6 +544,7 @@ class MyFilesCollabService:
             file_name = _normalize_text(row.original_file_name)
             mime_type = _normalize_text(row.mime_type) or "application/octet-stream"
             current_sha = _normalize_text(row.original_sha256).lower()
+            current_size_bytes = int(row.original_size_bytes or 0)
             editor_id, editor_name, authorised = self._resolve_editor(session, row, editor_user_ids)
         if not authorised:
             logger.warning("office.save_forbidden file_id=%s users=%s", normalized_id, editor_user_ids)
@@ -536,6 +565,15 @@ class MyFilesCollabService:
         new_sha, new_size = _sha256_file(spool_path)
         if new_sha == current_sha:
             return "unchanged"
+        # A starving converter emits structurally corrupt documents (truncated ZIP, missing
+        # relationships, zero sheets). They must never replace the current content: rejecting
+        # here propagates to the callback as {"error": 1} and Document Server keeps its copy.
+        validate_or_raise(spool_path, file_name=file_name, file_id=normalized_id)
+        if current_size_bytes > 102400 and new_size * 10 < current_size_bytes:
+            logger.warning(
+                "office.save_shrunk_drastically file_id=%s old_size=%s new_size=%s",
+                normalized_id, current_size_bytes, new_size,
+            )
         files._scan_spool_payload(normalized_id, spool_path, file_name)
 
         final_path: Path | None = None

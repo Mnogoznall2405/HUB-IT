@@ -152,16 +152,16 @@ class Env:
     def content(self, file_id: str) -> bytes:
         download = self.service.get_download(file_id=file_id, user_id=OWNER)
         if download.mode == STORAGE_ZSTD:
-            return b"".join(self.service.iter_zstd_download(download.path))
-        return download.path.read_bytes()
+            return _unwrap_office_container(b"".join(self.service.iter_zstd_download(download.path)))
+        return _unwrap_office_container(download.path.read_bytes())
 
     def editor_config(self, file_id: str) -> dict:
         response = self.client.get(f"/api/v1/my-files/{file_id}/office/config")
         assert response.status_code == 200, response.text
         return response.json()["config"]
 
-    def callback(self, config: dict, *, status_code: int, document: bytes, users: list[str], secret: str = SECRET, history=None, changes=None):
-        self.next_document = document
+    def callback(self, config: dict, *, status_code: int, document: bytes, users: list[str], secret: str = SECRET, history=None, changes=None, wrap: bool = True):
+        self.next_document = _office_container(document, config["document"].get("fileType", "")) if wrap else document
         event = {
             "status": status_code,
             "key": config["document"]["key"],
@@ -344,7 +344,8 @@ def test_collaborator_edits_are_saved_as_versions_and_can_be_restored(env):
     # A new editing session gets a new key; a callback of an unknown session never overwrites the file.
     assert env.editor_config(file_id)["document"]["key"] != config["document"]["key"]
     foreign = dict(config, document=dict(config["document"], key="f" * 40))
-    assert env.callback(foreign, status_code=2, document=b"foreign", users=[str(COLLAB)]).json() == {"error": 0}
+    # A rejected save is reported as a failure so Document Server keeps its recoverable copy.
+    assert env.callback(foreign, status_code=2, document=b"foreign", users=[str(COLLAB)]).json() == {"error": 1}
     assert env.content(file_id) == b"edit-2"
 
     env.as_user(OWNER)
@@ -374,13 +375,97 @@ def test_edits_of_a_removed_collaborator_are_rejected(env):
 
     env.as_user(OWNER)
     env.client.put(share, json={"user_ids": []})
-    assert env.callback(config, status_code=2, document=b"late edit", users=[str(COLLAB)]).json() == {"error": 0}
+    assert env.callback(config, status_code=2, document=b"late edit", users=[str(COLLAB)]).json() == {"error": 1}
 
     assert env.content(file_id) == b"original"
     assert env.client.get(f"/api/v1/my-files/{file_id}/office/versions").json()["items"] == []
     # A session whose last editor may still edit is saved as usual.
     assert env.callback(config, status_code=2, document=b"owner edit", users=[str(OWNER)]).json() == {"error": 0}
     assert env.content(file_id) == b"owner edit"
+
+
+def _corrupt_xlsx_variants() -> dict[str, bytes]:
+    valid = _office_container(b"healthy", "xlsx")
+    variants = {
+        # The converter starving on a full disk produced each of these shapes during the incident.
+        "truncated_zip": valid[: len(valid) // 2],
+        "not_a_zip_at_all": b"\x00" * 4096,
+        "tiny_empty_junk": b"PK" + b"\x00" * 8190,
+    }
+    output = io.BytesIO()
+    with zipfile.ZipFile(output, "w", zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("[Content_Types].xml", "<Types/>")
+        archive.writestr("xl/workbook.xml", "<workbook/>")
+    variants["missing_package_rels"] = output.getvalue()
+
+    valid = _office_container(b"healthy", "xlsx")
+
+    def _mutate(entries_drop=(), entries_zero=(), entries_replace=None):
+        buf = io.BytesIO()
+        with zipfile.ZipFile(io.BytesIO(valid)) as zin, zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zout:
+            for item in zin.infolist():
+                if item.filename in entries_drop:
+                    continue
+                data = zin.read(item.filename)
+                if item.filename in entries_zero:
+                    data = b""
+                if entries_replace and item.filename in entries_replace:
+                    data = entries_replace[item.filename]
+                zout.writestr(item, data)
+        return buf.getvalue()
+
+    # The incident's "empty bodies" mode: valid zip envelope, zero-length content parts.
+    variants["empty_main_part"] = _mutate(entries_zero=("xl/workbook.xml",))
+    variants["empty_worksheet"] = _mutate(entries_zero=("xl/worksheets/sheet1.xml",))
+    variants["malformed_content_types"] = _mutate(entries_replace={"[Content_Types].xml": b"not xml at all"})
+    variants["malformed_workbook_xml"] = _mutate(entries_replace={"xl/workbook.xml": b"<workbook><unclosed"})
+    # Root relationship present but not pointing at the main document part.
+    variants["wrong_root_relationship"] = _mutate(entries_replace={
+        "_rels/.rels": b'<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+        b'<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="marker.bin"/></Relationships>',
+    })
+
+    output = io.BytesIO()
+    with zipfile.ZipFile(output, "w", zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("[Content_Types].xml", '<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"/>')
+        archive.writestr("_rels/.rels", '<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"/>')
+        archive.writestr("xl/workbook.xml", '<?xml version="1.0"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheets/></workbook>')
+        archive.writestr("xl/_rels/workbook.xml.rels", '<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"/>')
+    variants["zero_sheet_workbook"] = output.getvalue()
+    return variants
+
+
+def test_corrupt_converter_output_never_replaces_the_last_good_content(env):
+    """Incident regression: a starving converter must not be able to destroy user content."""
+    file_id = env.upload("cells.xlsx", b"original")
+    config = env.editor_config(file_id)
+    assert env.callback(config, status_code=6, document=b"edit-1", users=[str(OWNER)]).json() == {"error": 0}
+    assert env.content(file_id) == b"edit-1"
+    versions_before = len(env.client.get(f"/api/v1/my-files/{file_id}/office/versions").json()["items"])
+
+    for label, payload in _corrupt_xlsx_variants().items():
+        response = env.callback(config, status_code=6, document=payload, users=[str(OWNER)], wrap=False)
+        assert response.json() == {"error": 1}, label
+        assert env.content(file_id) == b"edit-1", label
+        assert len(env.client.get(f"/api/v1/my-files/{file_id}/office/versions").json()["items"]) == versions_before, label
+
+    # The session is not poisoned: a healthy save afterwards is stored as usual.
+    assert env.callback(config, status_code=2, document=b"edit-2", users=[str(OWNER)]).json() == {"error": 0}
+    assert env.content(file_id) == b"edit-2"
+
+
+def test_save_error_statuses_are_confirmed_and_journaled(env):
+    file_id = env.upload("cells.xlsx", b"original")
+    config = env.editor_config(file_id)
+    for status_code in (3, 7):
+        response = env.callback(config, status_code=status_code, document=b"", users=[str(OWNER)])
+        assert response.json() == {"error": 0}
+    with app_session(env.database_url) as session:
+        rows = session.scalars(
+            sa.select(AppMyFileAudit).where(AppMyFileAudit.action == "office_save_error")
+        ).all()
+    assert len(rows) == 2
+    assert "не были записаны" in rows[0].details
 
 
 def test_retired_versions_can_be_downloaded_by_participants_only(env):
@@ -501,7 +586,7 @@ def test_interim_saves_become_versions_and_joiners_stay_on_the_live_session(env)
     assert [item["author"] for item in versions["items"]] == [f"user-{COLLAB}", f"user-{OWNER}", f"user-{OWNER}"]
     assert versions["current"]["author"] == f"user-{OWNER}"
     downloads = [
-        env.client.get(f"/api/v1/my-files/{file_id}/office/versions/{item['id']}/download").content
+        _unwrap_office_container(env.client.get(f"/api/v1/my-files/{file_id}/office/versions/{item['id']}/download").content)
         for item in versions["items"]
     ]
     assert downloads == [b"final", b"interim", b"base"]
@@ -780,7 +865,9 @@ def test_a_save_of_an_expired_file_is_recorded_as_lost(env):
         session.get(AppMyFile, file_id).expires_at = datetime.now(timezone.utc) - timedelta(seconds=1)
     assert env.service.cleanup_expired() == 1
 
-    assert env.callback(config, status_code=2, document=b"edited", users=[str(OWNER)]).json() == {"error": 0}
+    # The file is gone, so the edit cannot be stored — but confirming it would make Document
+    # Server drop the only surviving copy. error=1 keeps it recoverable in forgotten files.
+    assert env.callback(config, status_code=2, document=b"edited", users=[str(OWNER)]).json() == {"error": 1}
     with app_session(env.database_url) as session:
         lost = session.scalars(sa.select(AppMyFileAudit).where(AppMyFileAudit.action == "office_save_lost")).all()
         assert len(lost) == 1 and "сохран" in lost[0].details
@@ -793,7 +880,7 @@ def test_a_stale_session_save_is_recorded_in_the_journal(env):
     second = env.editor_config(file_id)
     env.callback(second, status_code=2, document=b"v2", users=[str(OWNER)])
 
-    assert env.callback(first, status_code=2, document=b"stale", users=[str(OWNER)]).json() == {"error": 0}
+    assert env.callback(first, status_code=2, document=b"stale", users=[str(OWNER)]).json() == {"error": 1}
     assert env.content(file_id) == b"v2"
     with app_session(env.database_url) as session:
         stale = session.scalars(sa.select(AppMyFileAudit).where(AppMyFileAudit.action == "office_save_stale")).all()
@@ -891,7 +978,7 @@ def test_history_counts_toward_the_owner_quota(env):
     before = env.service.quota(user_id=OWNER)["used_bytes"]
     config = env.editor_config(file_id)
     env.callback(config, status_code=2, document=b"b" * 1000, users=[str(OWNER)])
-    assert env.service.quota(user_id=OWNER)["used_bytes"] == before + 1000
+    assert env.service.quota(user_id=OWNER)["used_bytes"] == before + len(_office_container(b"b" * 1000, "docx"))
 
 
 def test_office_status_reports_disabled_when_not_configured(env, monkeypatch):
@@ -984,7 +1071,7 @@ def test_journal_says_who_changed_what(env):
     assert entries == [
         ("collaborators_changed", f"user-{OWNER}", f"Добавлены (правка): user-{COLLAB}, user-{STRANGER}."),
         ("collaborators_changed", f"user-{OWNER}", f"Убраны: user-{STRANGER}."),
-        ("office_saved", f"user-{COLLAB}", "Изменения сохранены, прежнее содержимое осталось как версия №1. Размер: 8 Б → 6 Б."),
+        ("office_saved", f"user-{COLLAB}", f"Изменения сохранены, прежнее содержимое осталось как версия №1. Размер: 8 Б → {len(_office_container(b'edit-1', 'docx'))} Б."),
         ("collaborators_changed", f"user-{OWNER}", f"Убраны: user-{COLLAB}."),
         ("office_save_denied", f"user-{COLLAB}", "Правки не сохранены: у автора больше нет доступа к файлу."),
         ("office_restored", f"user-{OWNER}", "Возвращена версия №1 (8 Б); текущее содержимое сохранено как версия №2."),
@@ -1114,7 +1201,7 @@ def test_roles_decide_who_may_edit_comment_or_only_read(env, invites):
     env.as_user(OWNER)
     config = env.editor_config(file_id)
     # A viewer's session can never write; a commenter's save (comments live inside the file) is stored.
-    assert env.callback(config, status_code=2, document=b"viewer hack", users=[str(STRANGER)]).json() == {"error": 0}
+    assert env.callback(config, status_code=2, document=b"viewer hack", users=[str(STRANGER)]).json() == {"error": 1}
     assert env.content(file_id) == b"original"
     assert env.callback(config, status_code=2, document=b"with comment", users=[str(COLLAB)]).json() == {"error": 0}
     assert env.content(file_id) == b"with comment"
@@ -1242,7 +1329,7 @@ def test_folder_grants_decide_who_may_save_and_the_best_role_wins(env):
     env.as_user(STRANGER)
     viewer = env.client.get(f"/api/v1/my-files/{file_id}/office/config").json()
     assert viewer["role"] == "view"
-    assert env.callback(viewer["config"], status_code=2, document=b"hack", users=[str(STRANGER)]).json() == {"error": 0}
+    assert env.callback(viewer["config"], status_code=2, document=b"hack", users=[str(STRANGER)]).json() == {"error": 1}
     assert env.content(file_id) == b"by editor"
 
     # A file-level role on top of the folder's raises the stranger's rights for that file only.
@@ -1575,7 +1662,7 @@ def test_library_documents_are_edited_by_role_and_stay_in_the_library_quota(env)
     assert permissions(STRANGER) == ("view", {"edit": False, "download": True, "print": True, "comment": False})
     env.as_user(OWNER)
     config = env.editor_config(file_id)
-    assert env.callback(config, status_code=2, document=b"viewer hack", users=[str(STRANGER)]).json() == {"error": 0}
+    assert env.callback(config, status_code=2, document=b"viewer hack", users=[str(STRANGER)]).json() == {"error": 1}
     assert env.content(file_id) == b"original"
     assert env.callback(config, status_code=2, document=b"edited by colleague", users=[str(COLLAB)]).json() == {"error": 0}
     assert env.content(file_id) == b"edited by colleague"
@@ -1791,7 +1878,10 @@ def test_move_to_library_keeps_office_history_and_charges_it_to_the_destination(
     assert moved.status_code == 200, moved.text
     assert env.service.quota(user_id=OWNER)["used_bytes"] == 0
     library_info = next(item for item in env.client.get("/api/v1/my-files/libraries").json()["items"] if item["id"] == library)
-    assert library_info["used_bytes"] == len(b"originalupdated")
+    # version 1 is the raw upload; version 2 is the validated OOXML package the
+    # callback harness wraps around b"updated" - quota accounting counts real bytes
+    expected_bytes = len(b"original") + len(_office_container(b"updated", "docx"))
+    assert library_info["used_bytes"] == expected_bytes
     env.as_user(COLLAB)
     result = env.client.get(f"/api/v1/my-files/{file_id}/office/history")
     assert result.status_code == 200, result.text
@@ -2044,7 +2134,7 @@ def test_library_file_invitation_does_not_grant_the_library_and_revocation_stops
     env.as_user(STRANGER)
     assert env.client.get("/api/v1" + grant["download_path"]).status_code == 404
     assert env.client.get(f"/api/v1/my-files/{file_id}/office/config").status_code == 404
-    assert env.callback(config, status_code=2, document=b"revoked edit", users=[str(STRANGER)]).json() == {"error": 0}
+    assert env.callback(config, status_code=2, document=b"revoked edit", users=[str(STRANGER)]).json() == {"error": 1}
     assert env.content(file_id) == b"invited edit"
 
 
@@ -2082,7 +2172,7 @@ def test_losing_admin_role_stops_foreign_access_and_pending_editor_saves(env):
     env.as_user(STRANGER)
     assert env.client.get("/api/v1/my-files/admin/files").status_code == 403
     assert env.client.get(f"/api/v1/my-files/{file_id}/office/config").status_code == 404
-    assert env.callback(config, status_code=2, document=b"old administrator", users=[str(STRANGER)]).json() == {"error": 0}
+    assert env.callback(config, status_code=2, document=b"old administrator", users=[str(STRANGER)]).json() == {"error": 1}
     assert env.content(file_id) == b"original"
 
 
@@ -2126,6 +2216,52 @@ def test_admin_browser_rechecks_database_role_and_active_state(env):
     assert env.client.get("/api/v1/my-files/admin/files").status_code == 404
 
 
+_MARKER_ENTRY = "marker.bin"
+
+# Saves are validated structurally (corrupt converter output must never overwrite content),
+# so the harness can no longer push opaque byte strings through the callback. The wrapper
+# embeds the marker bytes in a minimal valid OOXML container; ``Env.content`` unwraps them,
+# keeping every existing assertion byte-exact while exercising the real validation path.
+def _office_container(payload: bytes, file_type: str) -> bytes:
+    if payload.startswith(b"PK"):
+        return payload
+    ext = str(file_type or "").lower()
+    if ext in ("xlsx", "xlsm", "xltx", "xltm"):
+        main_part = "xl/workbook.xml"
+    elif ext in ("pptx", "pptm", "potx", "potm"):
+        main_part = "ppt/presentation.xml"
+    else:
+        main_part = "word/document.xml"
+    output = io.BytesIO()
+    with zipfile.ZipFile(output, "w", zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr(_MARKER_ENTRY, payload)
+        archive.writestr("[Content_Types].xml", '<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"/>')
+        archive.writestr("_rels/.rels", '<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+            '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="' + main_part + '"/></Relationships>')
+        if ext in ("xlsx", "xlsm", "xltx", "xltm"):
+            archive.writestr("xl/workbook.xml", '<?xml version="1.0"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="S" sheetId="1" r:id="rId1"/></sheets></workbook>')
+            archive.writestr("xl/_rels/workbook.xml.rels", '<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="t" Target="worksheets/sheet1.xml"/></Relationships>')
+            archive.writestr("xl/worksheets/sheet1.xml", '<?xml version="1.0"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"/>')
+        elif ext in ("pptx", "pptm", "potx", "potm"):
+            archive.writestr("ppt/presentation.xml", '<?xml version="1.0"?><p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"/>')
+            archive.writestr("ppt/_rels/presentation.xml.rels", '<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"/>')
+        else:
+            archive.writestr("word/document.xml", '<?xml version="1.0"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"/>')
+    return output.getvalue()
+
+
+def _unwrap_office_container(raw: bytes) -> bytes:
+    if not raw.startswith(b"PK"):
+        return raw
+    try:
+        with zipfile.ZipFile(io.BytesIO(raw)) as archive:
+            if _MARKER_ENTRY in archive.namelist():
+                return archive.read(_MARKER_ENTRY)
+    except zipfile.BadZipFile:
+        pass
+    return raw
+
+
 def _changes_archive(payload=b'{"changes":[]}'):
     output = io.BytesIO()
     with zipfile.ZipFile(output, "w", zipfile.ZIP_DEFLATED) as archive:
@@ -2163,7 +2299,7 @@ def test_native_history_preserves_authors_archives_and_signed_read_only_configur
     data = result["data"]
     signed = jwt.decode(data["token"], SECRET, algorithms=["HS256"])
     assert signed["changesUrl"] == data["changesUrl"] and signed["previous"] == data["previous"]
-    assert _get_asset(env, data["url"]).content == b"changed cells"
+    assert _unwrap_office_container(_get_asset(env, data["url"]).content) == b"changed cells"
     assert _get_asset(env, data["previous"]["url"]).content == b"original cells"
     downloaded = _get_asset(env, data["changesUrl"])
     assert downloaded.content == archive and downloaded.headers["cache-control"] == "private, no-store"
@@ -2176,7 +2312,7 @@ def test_native_history_preserves_authors_archives_and_signed_read_only_configur
     assert viewer["document"]["key"] != config["document"]["key"]
     assert jwt.decode(viewer["token"], SECRET, algorithms=["HS256"])["document"] == viewer["document"]
     assert jwt.decode(viewer["token"], SECRET, algorithms=["HS256"])["editorConfig"] == viewer["editorConfig"]
-    assert env.service.quota(user_id=OWNER)["used_bytes"] == len(b"original cells") + len(b"changed cells") + len(archive)
+    assert env.service.quota(user_id=OWNER)["used_bytes"] == len(b"original cells") + len(_office_container(b"changed cells", "xlsx")) + len(archive)
 
 
 def test_native_history_retries_archive_capture_without_creating_a_duplicate_version(env):
@@ -2203,7 +2339,7 @@ def test_native_history_keeps_a_retired_versions_own_changes_and_invalidates_sup
     second = env.editor_config(file_id)
     env.callback(second, status_code=2, document=b"C", users=[str(OWNER)], history=_editing_history(), changes=_changes_archive(b"C changes"))
     historical = env.client.get(f"/api/v1/my-files/{file_id}/office/history/2").json()["data"]
-    assert _get_asset(env, historical["url"]).content == b"B"
+    assert _unwrap_office_container(_get_asset(env, historical["url"]).content) == b"B"
     assert _get_asset(env, historical["previous"]["url"]).content == b"A"
     current = env.client.get(f"/api/v1/my-files/{file_id}/office/history/3").json()["data"]
     env.callback(second, status_code=6, document=b"C autosave", users=[str(OWNER)])
@@ -2339,10 +2475,16 @@ def test_native_history_parallel_duplicate_callbacks_keep_one_archive_and_versio
 def test_native_history_archive_quota_does_not_discard_the_saved_document(env, monkeypatch):
     file_id = env.upload("cells.xlsx", b"A")
     config = env.editor_config(file_id)
-    monkeypatch.setattr(env.service, "_user_quota_limit_locked", lambda *_args: 3)
-    assert env.callback(config, status_code=2, document=b"B", users=[str(OWNER)], history=_editing_history()).json() == {"error": 0}
+    # The documents themselves fit exactly; the history archive does not — already at capture
+    # time, when only the original upload counts towards the quota. The archive payload is
+    # incompressible on purpose: a compressible one would shrink under the container size.
+    import os
+    document_bytes = 1 + len(_office_container(b"B", "xlsx"))
+    monkeypatch.setattr(env.service, "_user_quota_limit_locked", lambda *_args: document_bytes + 1)
+    big_archive = _changes_archive(os.urandom(4096))
+    assert env.callback(config, status_code=2, document=b"B", users=[str(OWNER)], history=_editing_history(), changes=big_archive).json() == {"error": 0}
     assert env.content(file_id) == b"B"
-    assert env.service.quota(user_id=OWNER)["used_bytes"] == 2
+    assert env.service.quota(user_id=OWNER)["used_bytes"] == document_bytes
     assert env.client.get(f"/api/v1/my-files/{file_id}/office/history/2").json()["changes_available"] is False
     assert list(env.service.storage_root.rglob("*-history-*.zip")) == []
 

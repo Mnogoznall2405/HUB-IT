@@ -343,6 +343,32 @@ async def office_callback(request: Request, t: str = Query(..., min_length=10, m
             pass
         except Exception:
             logger.exception("office.callback_session_key_failed file_id=%s status=%s", file_id, event_status)
+    if event_status in (oo.STATUS_SAVE_ERROR, oo.STATUS_FORCE_SAVE_ERROR):
+        # Document Server itself failed to assemble the document — the earliest signal of a
+        # degraded converter/full cache disk. Confirm receipt (retrying changes nothing), but
+        # never silently: these events must be visible in logs, audit and monitoring.
+        logger.error(
+            "office.save_error_reported file_id=%s status=%s key=%s users=%s",
+            file_id, event_status, str(event.get("key") or ""), event.get("users"),
+        )
+        try:
+            error_user_ids = []
+            for raw in event.get("users") or []:
+                try:
+                    error_user_ids.append(int(raw))
+                except (TypeError, ValueError):
+                    continue
+            await run_in_threadpool(
+                my_files_collab_service.note_save_error,
+                file_id=file_id,
+                document_key=str(event.get("key") or ""),
+                event_status=event_status,
+                editor_user_ids=error_user_ids,
+                meta=_request_meta(request),
+            )
+        except Exception:
+            logger.exception("office.save_error_audit_failed file_id=%s", file_id)
+        return {"error": 0}
     if event_status not in oo.SAVE_STATUSES:
         return {"error": 0}
     user_ids = []
@@ -371,6 +397,11 @@ async def office_callback(request: Request, t: str = Query(..., min_length=10, m
         logger.exception("office.callback_failed file_id=%s status=%s", file_id, event_status)
         return {"error": 1}
     logger.info("office.callback file_id=%s status=%s result=%s", file_id, event_status, result)
+    if result in ("stale", "lost", "forbidden"):
+        # The content was rejected, so confirming it as stored would make Document Server drop
+        # its cache copy — the last recoverable instance of those edits. Reporting a failure
+        # keeps the document in the server's forgotten files where it can be restored from.
+        return {"error": 1}
     return {"error": 0}
 
 
