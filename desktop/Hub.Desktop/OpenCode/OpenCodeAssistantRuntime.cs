@@ -259,8 +259,11 @@ public static class OpenCodeAssistantRuntimeFactory
                     {
                         baseURL = gatewayBaseUrl,
                         apiKey = "broker-injected-placeholder",
-                        headerTimeout = 30_000,
-                        chunkTimeout = 120_000,
+                        // Timeouts intentionally not overridden: stock OpenCode defaults
+                        // (headerTimeout 300s, chunkTimeout 900s) tolerate upstream queue
+                        // waits measured at ~120s under key saturation. The previous
+                        // 30s/120s overrides killed queued requests before service and
+                        // caused retry storms. See documentation/hub-assistant/UPSTREAM_FIRST_AUDIT.md.
                     },
                     models,
                 },
