@@ -9,6 +9,13 @@
     // Sandboxed opaque-origin embedding intentionally has no persistent localStorage.
   }
 
+  try {
+    // The embedder's own theme arrives as a query parameter — the only channel that reaches a
+    // cross-origin isolated frame — and wins over the stored scheme just like at runtime boot.
+    var bootScheme = new URLSearchParams(window.location.search).get("color-scheme")
+    if (bootScheme === "dark" || bootScheme === "light") scheme = bootScheme
+  } catch {}
+
   var isDark = scheme === "dark" || (scheme === "system" && matchMedia("(prefers-color-scheme: dark)").matches)
   var mode = isDark ? "dark" : "light"
 

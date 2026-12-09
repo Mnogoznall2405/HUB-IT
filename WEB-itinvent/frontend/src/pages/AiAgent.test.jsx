@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { Simulate } from 'react-dom/test-utils';
 import { MemoryRouter } from 'react-router-dom';
+import { createTheme, ThemeProvider } from '@mui/material/styles';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import AiAgent from './AiAgent';
 import { readAssistantStartupDraft, resetAssistantStartupDraft } from '../lib/assistantStartupDraft';
@@ -67,6 +68,16 @@ function renderPage(entry = '/ai-agent') {
     <MemoryRouter initialEntries={[entry]}>
       <AiAgent />
     </MemoryRouter>,
+  );
+}
+
+function themedPage(mode, entry = '/ai-agent') {
+  return (
+    <MemoryRouter initialEntries={[entry]}>
+      <ThemeProvider theme={createTheme({ palette: { mode } })}>
+        <AiAgent />
+      </ThemeProvider>
+    </MemoryRouter>
   );
 }
 
@@ -172,6 +183,99 @@ describe('HUB Assistant host', () => {
     expect(url.searchParams.get('hubBridgeToken')).toMatch(/^[0-9a-f]{32}$/);
     expect(url.searchParams.get('hubUserKey')).toBe('u7');
     expect(url.searchParams.has('sessionGeneration')).toBe(false);
+  });
+
+  it('passes the light portal theme as the GUI boot color scheme in both embedding modes', async () => {
+    localStorage.removeItem('opencode-color-scheme');
+    const view = render(themedPage('light'));
+    await flushAssistantGrant();
+
+    const url = frameUrl(screen.getByTitle('HUB Assistant'));
+    expect(url.origin).toBe('https://hub.test');
+    expect(url.searchParams.get('color-scheme')).toBe('light');
+    // Same-origin browser embedding shares portal storage with the frame, so the scheme is
+    // written there as defense-in-depth for the query parameter.
+    expect(localStorage.getItem('opencode-color-scheme')).toBe('light');
+    view.unmount();
+
+    localStorage.removeItem('opencode-color-scheme');
+    installWebViewHost();
+    const canonical = render(themedPage('light'));
+    await flushAssistantGrant();
+
+    const canonicalUrl = frameUrl(screen.getByTitle('HUB Assistant'));
+    expect(canonicalUrl.origin).toBe('https://hub-opencode.local');
+    expect(canonicalUrl.searchParams.get('color-scheme')).toBe('light');
+    // The canonical frame is cross-origin: portal storage never reaches it, so nothing is written.
+    expect(localStorage.getItem('opencode-color-scheme')).toBeNull();
+    canonical.unmount();
+    localStorage.removeItem('opencode-color-scheme');
+  });
+
+  it('passes the dark portal theme as the GUI boot color scheme', async () => {
+    installWebViewHost();
+    const view = render(themedPage('dark'));
+    await flushAssistantGrant();
+
+    const url = frameUrl(screen.getByTitle('HUB Assistant'));
+    expect(url.origin).toBe('https://hub-opencode.local');
+    expect(url.searchParams.get('color-scheme')).toBe('dark');
+    view.unmount();
+
+    delete window.chrome;
+    const browser = render(themedPage('dark'));
+    await flushAssistantGrant();
+    expect(frameUrl(screen.getByTitle('HUB Assistant')).searchParams.get('color-scheme')).toBe('dark');
+    expect(localStorage.getItem('opencode-color-scheme')).toBe('dark');
+    browser.unmount();
+    localStorage.removeItem('opencode-color-scheme');
+  });
+
+  it('keeps the color scheme when a connection retry reloads the frame', async () => {
+    const host = installWebViewHost();
+    render(themedPage('dark'));
+    await flushAssistantGrant();
+
+    const firstToken = frameUrl(screen.getByTitle('HUB Assistant')).searchParams.get('hubBridgeToken');
+    const open = host.postMessage.mock.calls.map(([message]) => message).find((message) => message.type === 'opencode.open');
+    act(() => host.listeners.forEach((handler) => handler({
+      data: { version: 1, type: 'opencode.error', requestId: open.requestId, code: 'relay-start-failed', message: 'start failed' },
+    })));
+    fireEvent.click(screen.getByRole('button', { name: 'Повторить подключение' }));
+    await flushAssistantGrant();
+
+    const url = frameUrl(screen.getByTitle('HUB Assistant'));
+    expect(url.searchParams.get('hubBridgeToken')).not.toBe(firstToken);
+    expect(url.searchParams.get('color-scheme')).toBe('dark');
+  });
+
+  it('reloads the frame with a fresh token and the new scheme when the portal theme toggles', async () => {
+    const host = installWebViewHost();
+    const view = render(themedPage('light'));
+    await flushAssistantGrant();
+
+    const firstFrame = screen.getByTitle('HUB Assistant');
+    const firstUrl = frameUrl(firstFrame);
+    const firstToken = firstUrl.searchParams.get('hubBridgeToken');
+    expect(firstUrl.searchParams.get('color-scheme')).toBe('light');
+
+    view.rerender(themedPage('dark'));
+    await flushAssistantGrant();
+
+    const secondFrame = screen.getByTitle('HUB Assistant');
+    const secondUrl = frameUrl(secondFrame);
+    expect(secondFrame).not.toBe(firstFrame);
+    expect(secondUrl.searchParams.get('color-scheme')).toBe('dark');
+    expect(secondUrl.searchParams.get('hubBridgeToken')).toMatch(/^[0-9a-f]{32}$/);
+    expect(secondUrl.searchParams.get('hubBridgeToken')).not.toBe(firstToken);
+    expect(secondUrl.searchParams.get('hubUserKey')).toBe('u7');
+    // The reload keeps the exact single-revoke lifecycle of a manual retry.
+    const revokes = host.postMessage.mock.calls
+      .map(([message]) => message)
+      .filter((message) => message.type === 'opencode.revoke');
+    expect(revokes).toEqual([
+      expect.objectContaining({ type: 'opencode.revoke', instanceId: firstToken }),
+    ]);
   });
 
   it('reports bridge unavailability in a plain browser without any mock fallback or mock copy', async () => {
