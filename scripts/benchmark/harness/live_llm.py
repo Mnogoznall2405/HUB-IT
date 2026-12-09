@@ -64,6 +64,21 @@ class LiveLlm:
         req.add_header('authorization', 'Bearer ' + self.api_key)
         for hk, hv in self.extra_headers.items():
             req.add_header(hk, hv)
+        # forward the shim's genuine opencode client-identity headers, as the production
+        # broker does — without them upstream serves a degraded class (stall/403) and
+        # every measurement is contaminated by serving-class difference, not model behavior
+        inbound = {str(k).lower(): str(v) for k, v in (headers or {}).items()}
+        if not hasattr(self, '_logged_headers'):
+            self._logged_headers = True
+            _dbg('INBOUND-HEADERS %s' % sorted(inbound.keys()))
+        skip = {'content-type', 'content-length', 'authorization', 'host', 'connection',
+                'transfer-encoding', 'accept-encoding'}
+        for hk, hv in inbound.items():
+            if hk in skip:
+                continue
+            req.add_header(hk, hv)
+        if 'user-agent' not in inbound:
+            req.add_header('user-agent', 'opencode/1.0')
         if payload.get('stream'):
             req.add_header('accept', 'text/event-stream')
         rec = {'model_sent': payload['model'], 'alias': orig_model, 'stream': bool(payload.get('stream')),

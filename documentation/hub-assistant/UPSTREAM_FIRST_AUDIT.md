@@ -237,3 +237,21 @@ Decisive controlled test, same exact moment, same upstream, same key, same bytes
 - xray/v0s9i positive control: episodes CAN complete end-to-end now (emp-search succeeded, wall 253s,
   first DRAIN-EOF 3777B complete generation recorded). Even under degraded serving class, stock
   timeouts unblock completion — validating the category-B timeout restoration independently.
+
+
+## HARNESS HEADER-FORWARDING FIX — validated (2026-12-09)
+Root measurement-fidelity defect found and fixed: live_llm dropped ALL shim request headers,
+sending urllib identity upstream. The shim sends only content-type + user-agent (opencode native
+transport does not send x-opencode-session). Edge behavior observed: opencode-UA requests stream
+fully in 2.5-3.8s; non-opencode identity gets 403 or degraded stall-prone serving — making ALL
+prior harness measurements serving-class-contaminated. Fix: forward shim headers (minus hop-by-hop/
+auth), fallback user-agent opencode/1.0 — mirrors production broker behavior. Category C harness
+measurement fidelity, no production impact (production broker already forwards headers).
+Validation (hdrfix, emp-search, stock timeouts): outcome succeeded, wall 137.3s, 5 progressive
+LLM requests, no stalls — vs 253.6s for the same task under degraded serving in v0s9i.
+Corrected measurement v0hdr launched: 27 episodes (9 tasks x 3), stock timeouts, timeout 900,
+header forwarding, drain+EOF instrumentation. This is the first measurement of the program with
+all known measurement artifacts removed: no timeout overrides, production-aligned episode cap,
+production-faithful client identity, independent upstream drain.
+NOTE: DRAIN-EOF lines rarely appear because upstream keep-alive holds connections open after the
+terminal usage chunk — absence of EOF is not evidence of incompletion; progression of requests is.
