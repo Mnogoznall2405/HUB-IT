@@ -58,6 +58,7 @@ from .profile import (
     ASSISTANT_MODEL_ALIASES,
     assistant_max_output_tokens,
     assistant_model_supports_vision,
+    assistant_upstream_base_url,
     assistant_vision_policy,
     build_assistant_profile,
     resolve_assistant_models,
@@ -503,6 +504,9 @@ async def assistant_chat_completions(
             raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Invalid gateway request") from exc
 
         purpose = ASSISTANT_ALIAS_PURPOSES[alias]
+        # Assistant-scoped upstream: only these two calls leave the global RouterAI
+        # resolution; every other shared/llm consumer is untouched by construction.
+        upstream_base_url = assistant_upstream_base_url()
         reasoning_effort = "max" if resolved_model in _MAX_REASONING_MODELS else None
         started_at = time.monotonic()
         with anyio.CancelScope(shield=True):
@@ -527,6 +531,7 @@ async def assistant_chat_completions(
                         timeout=900.0,
                         session_id=grant.jti,
                         reasoning_effort=reasoning_effort,
+                        base_url=upstream_base_url,
                     )
                 )
                 response_payload = _completion_payload(completion)
@@ -573,6 +578,7 @@ async def assistant_chat_completions(
                 timeout=900.0,
                 session_id=grant.jti,
                 reasoning_effort=reasoning_effort,
+                base_url=upstream_base_url,
             )
             return iter_openai_sse(_tracked_chunks(chunks), model_override=alias, project=True), chunks
 

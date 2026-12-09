@@ -1081,3 +1081,160 @@ async def test_large_image_lifecycle_admission_is_bounded_and_released(assistant
 
         after_release = await post()
         assert after_release.status_code == 200
+
+
+_ASSISTANT_MODEL_ENV_VARS = (
+    "HUB_ASSISTANT_MODEL_AUTO",
+    "HUB_ASSISTANT_MODEL_FAST",
+    "HUB_ASSISTANT_MODEL_REASONING",
+    "HUB_ASSISTANT_MODEL_VISION",
+)
+
+
+def _clear_assistant_model_env(monkeypatch) -> None:
+    # The deployment .env may carry assistant model overrides; default-resolution
+    # tests must observe a genuinely unconfigured environment.
+    for name in (*_ASSISTANT_MODEL_ENV_VARS, "HUB_ASSISTANT_UPSTREAM_BASE_URL"):
+        monkeypatch.delenv(name, raising=False)
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_default_upstream_routing_targets_opencode_go_with_deepseek_defaults(assistant_runtime, monkeypatch, stream) -> None:
+    """Without any env vars the assistant gateway must route to OpenCode Go with the
+    Go catalog deepseek model — never to the legacy RouterAI resolution."""
+    _clear_assistant_model_env(monkeypatch)
+    calls: dict[str, object] = {}
+
+    def stream_chat_completion(**kwargs):
+        calls.update(kwargs)
+        yield {
+            "id": "chunk-1",
+            "model": "deepseek-v4.1-flash",
+            "choices": [{"delta": {"content": "ok"}, "finish_reason": "stop"}],
+        }
+
+    def complete_chat_completion(**kwargs):
+        calls.update(kwargs)
+        return {
+            "id": "completion-1",
+            "model": "deepseek-v4.1-flash",
+            "choices": [{"message": {"role": "assistant", "content": "ok"}, "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": 3, "completion_tokens": 1, "total_tokens": 4},
+        }
+
+    monkeypatch.setattr(assistant_gateway.openrouter_client, "stream_chat_completion", stream_chat_completion)
+    monkeypatch.setattr(assistant_gateway.openrouter_client, "complete_chat_completion", complete_chat_completion)
+
+    response = assistant_runtime.client.post(
+        "/api/v1/assistant/llm/v1/chat/completions",
+        json=_chat_payload(model="auto", stream=stream),
+        headers=_grant_headers(assistant_runtime),
+    )
+
+    assert response.status_code == 200
+    assert calls["base_url"] == "https://opencode.ai/zen/go/v1"
+    assert calls["model"] == "deepseek-v4.1-flash"
+    # deepseek-v4.1-flash is in the gateway max-effort set; the default model must
+    # keep max reasoning activation rather than silently losing it.
+    assert calls["reasoning_effort"] == "max"
+
+
+def test_assistant_model_env_override_wins_over_opencode_default(assistant_runtime, monkeypatch) -> None:
+    _clear_assistant_model_env(monkeypatch)
+    monkeypatch.setenv("HUB_ASSISTANT_MODEL_AUTO", "provider/custom-auto")
+    calls: dict[str, object] = {}
+
+    def stream_chat_completion(**kwargs):
+        calls.update(kwargs)
+        yield {"id": "chunk-1", "model": "provider/custom-auto", "choices": [{"delta": {"content": "ok"}, "finish_reason": "stop"}]}
+
+    monkeypatch.setattr(assistant_gateway.openrouter_client, "stream_chat_completion", stream_chat_completion)
+
+    response = assistant_runtime.client.post(
+        "/api/v1/assistant/llm/v1/chat/completions",
+        json=_chat_payload(model="auto"),
+        headers=_grant_headers(assistant_runtime),
+    )
+
+    assert response.status_code == 200
+    assert calls["model"] == "provider/custom-auto"
+    assert calls["base_url"] == "https://opencode.ai/zen/go/v1"
+    assert calls["reasoning_effort"] is None
+
+
+def test_assistant_upstream_env_override_reroutes_and_falls_back_to_legacy_models(assistant_runtime, monkeypatch) -> None:
+    """Pointing the assistant upstream away from opencode.ai restores the legacy
+    purpose-chain model resolution for that upstream."""
+    _clear_assistant_model_env(monkeypatch)
+    from shared.llm import env as env_mod
+
+    monkeypatch.setattr(env_mod, "ROOT_ENV", {})
+    monkeypatch.setenv("HUB_ASSISTANT_UPSTREAM_BASE_URL", "https://routerai.ru/api/v1")
+    monkeypatch.delenv("ROUTERAI_MODEL_CHAT", raising=False)
+    monkeypatch.setenv("ROUTERAI_MODEL", "provider/legacy-chat")
+    calls: dict[str, object] = {}
+
+    def stream_chat_completion(**kwargs):
+        calls.update(kwargs)
+        yield {"id": "chunk-1", "model": "provider/legacy-chat", "choices": [{"delta": {"content": "ok"}, "finish_reason": "stop"}]}
+
+    monkeypatch.setattr(assistant_gateway.openrouter_client, "stream_chat_completion", stream_chat_completion)
+
+    response = assistant_runtime.client.post(
+        "/api/v1/assistant/llm/v1/chat/completions",
+        json=_chat_payload(model="auto"),
+        headers=_grant_headers(assistant_runtime),
+    )
+
+    assert response.status_code == 200
+    assert calls["base_url"] == "https://routerai.ru/api/v1"
+    assert calls["model"] == "provider/legacy-chat"
+
+
+def test_resolve_assistant_models_matrix(monkeypatch) -> None:
+    from backend.assistant_gateway.profile import (
+        OPENCODE_GO_DEFAULT_MODEL,
+        assistant_upstream_base_url,
+        resolve_assistant_models,
+    )
+    from shared.llm import env as env_mod
+
+    monkeypatch.setattr(env_mod, "ROOT_ENV", {})
+
+    # Default upstream is the OpenCode Go endpoint, and every alias resolves to the
+    # Go catalog model without requiring any env var.
+    assert assistant_upstream_base_url({}) == "https://opencode.ai/zen/go/v1"
+    resolved = resolve_assistant_models({})
+    assert resolved == {alias: OPENCODE_GO_DEFAULT_MODEL for alias in ("auto", "fast", "reasoning", "vision")}
+    assert OPENCODE_GO_DEFAULT_MODEL == "deepseek-v4.1-flash"
+    assert OPENCODE_GO_DEFAULT_MODEL in assistant_gateway._MAX_REASONING_MODELS
+
+    # Per-alias env overrides win over the Go default; other aliases keep it.
+    overridden = resolve_assistant_models({"HUB_ASSISTANT_MODEL_FAST": "provider/custom-fast"})
+    assert overridden["fast"] == "provider/custom-fast"
+    assert overridden["auto"] == OPENCODE_GO_DEFAULT_MODEL
+    assert overridden["reasoning"] == OPENCODE_GO_DEFAULT_MODEL
+    assert overridden["vision"] == OPENCODE_GO_DEFAULT_MODEL
+
+    # Operator-supplied upstreams are normalized exactly like shared/llm base urls.
+    assert assistant_upstream_base_url(
+        {"HUB_ASSISTANT_UPSTREAM_BASE_URL": "https://opencode.ai/zen/go/v1/chat/completions"}
+    ) == "https://opencode.ai/zen/go/v1"
+
+    # A non-opencode assistant upstream restores legacy purpose-chain resolution.
+    for name in (
+        "ROUTERAI_MODEL_CHAT", "ROUTERAI_MODEL_ACT", "ROUTERAI_MODEL_OCR",
+        "OPENROUTER_MODEL_CHAT", "OPENROUTER_MODEL_MARKDOWN", "ACT_PARSE_MODEL", "OCR_MODEL",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("ROUTERAI_MODEL", "provider/legacy-chat")
+    legacy = resolve_assistant_models({"HUB_ASSISTANT_UPSTREAM_BASE_URL": "https://routerai.ru/api/v1"})
+    assert legacy == {alias: "provider/legacy-chat" for alias in ("auto", "fast", "reasoning", "vision")}
+
+    # Even on a non-opencode upstream, explicit alias overrides still win.
+    legacy_override = resolve_assistant_models({
+        "HUB_ASSISTANT_UPSTREAM_BASE_URL": "https://routerai.ru/api/v1",
+        "HUB_ASSISTANT_MODEL_VISION": "provider/custom-vision",
+    })
+    assert legacy_override["vision"] == "provider/custom-vision"
+    assert legacy_override["auto"] == "provider/legacy-chat"

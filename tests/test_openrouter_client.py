@@ -17,6 +17,29 @@ if str(WEB_ROOT) not in sys.path:
     sys.path.insert(0, str(WEB_ROOT))
 
 
+@pytest.fixture(autouse=True)
+def _isolated_llm_env(monkeypatch):
+    """Client behavior must depend on the test's own env, never the local .env.
+
+    The deployment .env is an operator artifact: when it points the global upstream
+    at opencode.ai, unisolated tests in this file observe provider-specific session
+    validation that belongs to a different scenario. Every env-sensitive test here
+    sets its own variables explicitly.
+    """
+    from shared.llm import env as env_mod
+
+    monkeypatch.setattr(env_mod, "ROOT_ENV", {})
+    for name in (
+        "ROUTERAI_BASE_URL",
+        "OPENROUTER_BASE_URL",
+        "ROUTERAI_API_KEY",
+        "OPENROUTER_API_KEY",
+        "OPENAI_API_KEY",
+        "OPENCODE_GO_API_KEY",
+    ):
+        monkeypatch.delenv(name, raising=False)
+
+
 def _completion(content: str):
     return SimpleNamespace(
         choices=[SimpleNamespace(message=SimpleNamespace(content=content))],
@@ -677,7 +700,7 @@ def test_sdk_retries_are_disabled_so_gateway_owns_the_retry_policy(monkeypatch):
 
     monkeypatch.setattr(llm_client, "OpenAI", _CapturingOpenAI)
     client = OpenRouterClient()
-    monkeypatch.setattr(client, "_resolve_api_key", lambda: "test-key")
+    monkeypatch.setattr(client, "_resolve_api_key", lambda *args, **kwargs: "test-key")
     client._build_client(timeout=7.0)
 
     assert seen["max_retries"] == 0

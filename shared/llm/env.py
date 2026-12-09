@@ -44,8 +44,9 @@ def normalize_openrouter_base_url(
     elif lower.endswith("/completions"):
         value = value[: -len("/completions")]
         lower = value.lower()
-    # OpenCode Go uses a provider-specific prefix, not RouterAI's /api/v1.
-    if urlsplit(value).hostname == "opencode.ai" and urlsplit(value).path == "/zen/go/v1":
+    # OpenCode endpoints (zen/go, zen, inference) are already fully-qualified
+    # OpenAI-compatible bases; RouterAI's /api/v1 rewriting never applies to them.
+    if urlsplit(value).hostname == "opencode.ai":
         return value
     if lower.endswith("/api"):
         value = f"{value}/v1"
