@@ -339,10 +339,23 @@ class HarnessBroker:
         hdr_list = [[k, v] for k, v in resp_headers.items()]
         start = json.dumps({'status': status, 'statusText': '', 'headers': hdr_list}).encode()
         shim.write_frame(EGRESS_RESPONSE_START, stream_id, start)
+        import time as _time
+        _wt = 0.0
+        _n = 0
+        _t_relay0 = _time.time()
         for chunk in resp_body:
             if chunk:
+                _tw = _time.time()
                 shim.write_frame(EGRESS_RESPONSE_DATA, stream_id, chunk)
+                _wt += _time.time() - _tw
+                _n += 1
         shim.write_frame(EGRESS_RESPONSE_END, stream_id, b'')
+        _relay = _time.time() - _t_relay0
+        try:
+            with open('C:/Temp/auditfix/relay_timing.log', 'a', encoding='utf-8') as rf:
+                rf.write('%.2f relay=%.1fs write_frame=%.1fs chunks=%d url=%s\n' % (_time.time(), _relay, _wt, _n, url[-40:]))
+        except Exception:
+            pass
         self.capture.event('egress_response', url=url, status=status)
 
     def _passthrough(self, method, url, headers, body):

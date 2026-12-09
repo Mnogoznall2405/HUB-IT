@@ -1,0 +1,41 @@
+{"t": 1796791345.643, "kind": "episode_start", "task": "emp-search-001", "variant": "v0stockto900"}
+{"t": 1796791345.643, "kind": "episode_start", "task": "emp-search-001", "variant": "v0stockto900"}
+{"t": 1796791346.155, "kind": "shim_stderr", "line": "opencode pipe shim prototype started"}
+{"t": 1796791346.155, "kind": "shim_stderr", "line": "opencode pipe shim prototype started"}
+{"t": 1796791346.167, "kind": "shim_stderr", "line": "opencode pipe shim prototype started"}
+{"t": 1796791346.212, "kind": "shim_stderr", "line": "[09:42:26.212] INFO (#6): database schema bootstrap started [object Object]"}
+{"t": 1796791346.213, "kind": "shim_stderr", "line": "[09:42:26.213] INFO (#6): database schema bootstrap started [object Object]"}
+{"t": 1796791346.221, "kind": "shim_stderr", "line": "[09:42:26.221] INFO (#6): database schema bootstrap started [object Object]"}
+{"t": 1796791346.229, "kind": "shim_stderr", "line": "[09:42:26.228] INFO (#6): database schema bootstrap completed [object Object]"}
+{"t": 1796791346.23, "kind": "shim_stderr", "line": "[09:42:26.230] INFO (#6): database schema bootstrap completed [object Object]"}
+{"t": 1796791346.238, "kind": "shim_stderr", "line": "[09:42:26.237] INFO (#6): database schema bootstrap completed [object Object]"}
+{"t": 1796791346.314, "kind": "shim_ready"}
+{"t": 1796791346.315, "kind": "shim_ready"}
+{"t": 1796791346.323, "kind": "shim_ready"}
+{"t": 1796791347.945, "kind": "shim_stderr", "line": "[09:42:27.945] INFO (#217): location services booted [object Object]"}
+{"t": 1796791347.946, "kind": "shim_stderr", "line": "[09:42:27.945] INFO (#217): location services booted [object Object]"}
+{"t": 1796791347.95, "kind": "shim_stderr", "line": "[09:42:27.949] INFO (#217): location services booted [object Object]"}
+{"t": 1796791348.072, "kind": "shim_stderr", "line": "[09:42:28.073] INFO (#410): event [object Object]"}
+{"t": 1796791348.074, "kind": "shim_stderr", "line": "[09:42:28.074] INFO (#410): event [object Object]"}
+{"t": 1796791348.075, "kind": "shim_stderr", "line": "[09:42:28.075] INFO (#410): event [object Object]"}
+{"t": 1796791348.075, "kind": "shim_stderr", "line": "[09:42:28.075] INFO (#413): event [object Object]"}
+{"t": 1796791348.077, "kind": "shim_stderr", "line": "[09:42:28.077] INFO (#413): event [object Object]"}
+{"t": 1796791348.077, "kind": "shim_stderr", "line": "[09:42:28.078] INFO (#539): event [object Object]"}
+{"t": 1796791348.078, "kind": "shim_stderr", "line": "[09:42:28.078] INFO (#413): event [object Object]"}
+{"t": 1796791348.078, "kind": "shim_stderr", "line": "[09:42:28.079] INFO (#539): event [object Object]"}
+{"t": 1796791348.079, "kind": "shim_stderr", "line": "[09:42:28.079] INFO (#539): event [object Object]"}
+{"t": 1796791348.08, "kind": "shim_stderr", "line": "[09:42:28.080] INFO (#539): event [object Object]"}
+{"t": 1796791348.08, "kind": "shim_stderr", "line": "[09:42:28.080] INFO (#539): event [object Object]"}
+{"t": 1796791348.081, "kind": "shim_stderr", "line": "[09:42:28.081] INFO (#539): event [object Object]"}
+{"t": 1796791348.133, "kind": "shim_stderr", "line": "mcp-spawn allow: mcp-server(docs): C:\\Project\\HUB-IT-prototype-assistant\\artifacts\\runtime\\agent-tools\\Hub.AgentTools.exe --workspace ."}
+{"t": 1796791348.136, "kind": "shim_stderr", "line": "mcp-spawn allow: mcp-server(docs): C:\\Project\\HUB-IT-prototype-assistant\\artifacts\\runtime\\agent-tools\\Hub.AgentTools.exe --workspace ."}
+{"t": 1796791348.136, "kind": "shim_stderr", "line": "mcp-spawn allow: mcp-server(docs): C:\\Project\\HUB-IT-prototype-assistant\\artifacts\\runtime\\agent-tools\\Hub.AgentTools.exe --workspace ."}
+{"t": 1796791348.346, "kind": "shim_stderr", "line": "[09:42:28.346] WARN (#687): mcp transport error [object Object] [object Object]"}
+{"t": 1796791348.347, "kind": "shim_stderr", "line": "[09:42:28.347] WARN (#687): mcp transport error [object Object] [object Object]"}
+{"t": 1796791348.353, "kind": "shim_stderr", "line": "[09:42:28.353] WARN (#660): mcp connect failed [object Object] [object Object]"}
+{"t": 1796791348.353, "kind": "shim_stderr", "line": "[09:42:28.353] WARN (#660): mcp connect failed [object Object] [object Object]"}
+{"t": 1796791348.818, "kind": "shim_stderr", "line": "[09:42:28.818] INFO (#660): mcp connected [object Object] [object Object]"}
+{"t": 1796791349.208, "kind": "shim_stderr", "line": "[09:42:29.207] INFO (#659): mcp connected [object Object] [object Object]"}
+{"t": 1796791349.216, "kind": "shim_stderr", "line": "[09:42:29.216] INFO (#659): mcp connected [object Object] [object Object]"}
+{"t": 1796791349.23, "kind": "shim_stderr", "line": "[09:42:29.230] INFO (#659): mcp connected [object Object] [object Object]"}
+{"t": 1796791349.451, "kind": "mcp_ready", "connected": 2, "expected": 2}

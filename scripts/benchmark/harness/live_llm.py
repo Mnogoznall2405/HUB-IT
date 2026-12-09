@@ -47,6 +47,12 @@ class LiveLlm:
         self.requests: list[dict] = []
         self.usage_log: list[dict] = []
 
+        # measurement-fidelity experiment channel: when HUB_LLM_SESSION_HEADER=1, inject the
+        # stock session-attribution headers the shim strips (patch 0001) — one id per harness
+        # process approximates stock per-conversation attribution for parallel=1 validation.
+        import uuid as _uuid
+        self._probe_session_id = 'harness-' + _uuid.uuid4().hex[:16]
+
     def __call__(self, method: str, url: str, headers: dict, body: bytes):
         return self.handler(method, url, headers, body)
 
@@ -74,12 +80,25 @@ class LiveLlm:
             _dbg('INBOUND-HEADERS %s' % sorted(inbound.keys()))
         skip = {'content-type', 'content-length', 'authorization', 'host', 'connection',
                 'transfer-encoding', 'accept-encoding'}
+        if not getattr(self, '_hdrs_logged', False):
+            self._hdrs_logged = True
+            try:
+                with open('C:/Temp/auditfix/inbound_headers_%d.json' % os.getpid(), 'w', encoding='utf-8') as hf:
+                    import json as _json
+                    hf.write(_json.dumps({'inbound': sorted(inbound.keys()), 'pid': os.getpid()}))
+            except Exception:
+                pass
         for hk, hv in inbound.items():
             if hk in skip:
                 continue
             req.add_header(hk, hv)
         if 'user-agent' not in inbound:
             req.add_header('user-agent', 'opencode/1.0')
+        if os.environ.get('HUB_LLM_SESSION_HEADER') == '1':
+            if 'x-opencode-session' not in inbound:
+                req.add_header('x-opencode-session', self._probe_session_id)
+            if 'x-opencode-session-id' not in inbound:
+                req.add_header('x-opencode-session-id', self._probe_session_id)
         if payload.get('stream'):
             req.add_header('accept', 'text/event-stream')
         rec = {'model_sent': payload['model'], 'alias': orig_model, 'stream': bool(payload.get('stream')),

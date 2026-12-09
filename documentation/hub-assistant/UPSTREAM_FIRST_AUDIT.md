@@ -504,3 +504,26 @@ CAUTION for measurement discipline: limit.output/cost metadata influences compac
 applying metadata equivalence mid-run would contaminate v0hdr. Apply after baseline completes.
 OPEN validation: does upstream accept effort values low/high (only none/max probe-validated)?
 Pass-through strings — upstream validates; test cheaply once key free.
+
+
+## STALL PATTERN CONFIRMED AT SCALE — the core anomaly is upstream mid-stream stall (2026-12-09)
+Per-thread drain analysis of 145 streams in livellm_debug.log (thread-correct pairing):
+- 89 streams: dense chunk burst for 0.7-3.8s then TOTAL SILENCE until socket timeout at ~300s
+  (read1 blocking; EOF is timeout termination, not natural completion). gap histogram: ALL
+  sub-1s during burst, zero trickle afterwards — hard stall, never resumes.
+- 56 streams: complete fully in 1.0-8.7s at 6.5-8.8 KB/s. Bimodal — nothing in between.
+- relay write_frame cost measured ~0.0s (pipe writes instant, no backpressure) — relay INNOCENT.
+- first chunks arrive 1.7-3.5s after request even for 150KB payloads — upstream prefill is fast.
+REVISED UNIFIED MODEL: upstream serving stalls mid-generation for a large fraction of requests
+under benchmark conditions. The original production signatures explained end-to-end:
+  * 30s headerTimeout — irrelevant to stalls post-headers; killed only pre-header queueing (rare)
+  * 120s chunkTimeout — fires during the silent stall window: the production-visible signature
+  * harness q.get(timeout=120) truncation: silently terminates stalled responses as CLEAN stream
+    ends — CORRUPTS quality measurement (truncated turns look complete to the core)
+OPEN decisive question: concurrency-induced preemption vs inherent upstream instability.
+longgen isolation probe (max_tokens=8000, key otherwise idle): streaming healthy so far —
+if completes stall-free, concurrency/preemption confirmed and both benchmark design
+(parallel/serialization) and production multi-user concurrency are implicated.
+NEXT regardless of outcome: (1) verify whether upstream stall correlates with concurrent load;
+(2) the harness must detect truncation (missing finish_reason/usage) and mark episodes
+suspect instead of silent acceptance — measurement integrity item, category C.
