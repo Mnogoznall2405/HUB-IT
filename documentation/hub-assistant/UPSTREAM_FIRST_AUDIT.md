@@ -43,3 +43,39 @@ Broker/shim source: C:/Temp/wt-intel/desktop/.
 
 Interim conclusion pending subagent confirmation: the deviation T1 is the leading root-cause candidate
 and its fix is category B (stock configuration) — exactly what UPSTREAM FIRST prefers.
+
+
+## PRODUCTION OVERRIDE CONFIRMED (2026-12-08)
+
+- OpenCodeAssistantRuntime.cs constructs the shim Init config with headerTimeout=30_000,
+  chunkTimeout=120_000 on the hub provider — these are PRODUCTION settings, faithfully replicated
+  by the harness. They appear NOWHERE else (not in shim build inputs, not in patches).
+- Stock defaults: 300_000 / 900_000 with explicit upstream design intent for reasoning-model silence.
+  Deviation severity: headerTimeout 10x stricter, chunkTimeout 7.5x stricter than upstream intent.
+- No documented reason for the overrides found yet — checking git history of OpenCodeAssistantRuntime.cs
+  is a follow-up. Decision ladder: if no load-bearing reason exists, reverting to stock defaults is
+  category B (pure configuration).
+
+## Timeout mechanics — open decisive detail
+
+Whether headerTimeout=30s can fire depends on WHEN response headers are committed through each layer:
+- stock semantics: header timer clears when the shim's fetch() promise resolves (headers received).
+- if any relay layer (harness server / gateway / uvicorn / broker) commits headers lazily with the
+  first body byte, the 30s timer fires exactly during deepseek cold-prefill silence — matching the
+  observed abandonment timing EXACTLY.
+- uvicorn/FastAPI StreamingResponse generally commits headers immediately — production may be less
+  affected than the harness if the harness server commits lazily. Subagent f25ee4b9 tracing.
+
+## Model metadata equivalence gap (owner directive 3)
+
+| metadata | stock opencode go advertises | hub alias registers |
+|---|---|---|
+| capabilities.reasoning.effort | [low, high, max] | absent |
+| compatibility.reasoning_field | reasoning_content | absent |
+| capabilities.effort_updates | false | absent |
+| recommended_api | chat-completions | n/a |
+| prompt cache hint | (session affinity via x-opencode-session header) | partial — gateway handles |
+
+Target: semantic equivalence of hub provider config with stock opencode go metadata while preserving
+broker-mediated access. Mechanism: stock provider/model config fields — category B. Blocked on:
+gateway schema extension for reasoning_effort passthrough (category C, prerequisite).
