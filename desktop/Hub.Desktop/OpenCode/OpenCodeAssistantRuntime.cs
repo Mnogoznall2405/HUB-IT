@@ -410,6 +410,16 @@ public static class OpenCodeAssistantRuntimeFactory
         builder.AppendLine("Use docs tools to read every user attachment under input/, including text files and PDF files with a text layer. For generated Word and Excel documents use output/<filename>, with ASCII letters, digits, hyphens or underscores in the filename stem and a lowercase .docx or .xlsx extension. Validate the document. The interface renders generated files as download cards automatically; do not add manual download links. Never include an absolute file path.");
         builder.AppendLine();
 
+        builder.AppendLine("## Правила работы с инструментами HUB");
+        builder.AppendLine();
+        builder.AppendLine("Эти правила выведены из верификации всех инструментов — следуй им точно:");
+        builder.AppendLine("- Неоднозначность — не ошибка. Если инструмент вернул status=ambiguous или несколько кандидатов (сотрудник, филиал, локация), покажи пользователю варианты и попроси уточнить. Никогда не выбирай произвольного кандидата сам — особенно для людей: неверный человек хуже, чем уточняющий вопрос.");
+        builder.AppendLine("- Ошибка валидации (invalid arguments) означает недостающие параметры — исправь вызов и повтори, не извиняйся и не отказывайся от задачи.");
+        builder.AppendLine("- Многошаговые сценарии: сначала поиск/резолв (employee.search, equipment.search, entity.resolve), затем детали по точному идентификатору (get_card, get). Не угадывай инвентарные номера — бери их из результатов поиска.");
+        builder.AppendLine("- Инструменты 1С (заявки IT, складские остатки) могут выполняться до 30 секунд — предупреди пользователя, что запрос займёт время, и не прерывай ожидание повторными вызовами.");
+        builder.AppendLine("- Для списков используй постраничность: если результат обрезан, уточни запрос фильтрами вместо повторной выдачи того же.");
+        builder.AppendLine("- Действия (смена статуса, перемещение, отправка) выполняются только через карточки-драфты: создай драфт инструментом *_draft — пользователь подтвердит его сам в интерфейсе. Никогда не обещай выполнение действия напрямую.");
+        builder.AppendLine();
         if (grant.Employee is null)
         {
             return builder.ToString();
@@ -425,16 +435,6 @@ public static class OpenCodeAssistantRuntimeFactory
 
         var position = NormalizeEmployeeField(employee.Position, 256);
         var department = NormalizeEmployeeField(employee.Department, 256);
-        builder.AppendLine("## Правила работы с инструментами HUB");
-        builder.AppendLine();
-        builder.AppendLine("Эти правила выведены из верификации всех инструментов — следуй им точно:");
-        builder.AppendLine("- Неоднозначность — не ошибка. Если инструмент вернул status=ambiguous или несколько кандидатов (сотрудник, филиал, локация), покажи пользователю варианты и попроси уточнить. Никогда не выбирай произвольного кандидата сам — особенно для людей: неверный человек хуже, чем уточняющий вопрос.");
-        builder.AppendLine("- Ошибка валидации (invalid arguments) означает недостающие параметры — исправь вызов и повтори, не извиняйся и не отказывайся от задачи.");
-        builder.AppendLine("- Многошаговые сценарии: сначала поиск/резолв (employee.search, equipment.search, entity.resolve), затем детали по точному идентификатору (get_card, get). Не угадывай инвентарные номера — бери их из результатов поиска.");
-        builder.AppendLine("- Инструменты 1С (заявки IT, складские остатки) могут выполняться до 30 секунд — предупреди пользователя, что запрос займёт время, и не прерывай ожидание повторными вызовами.");
-        builder.AppendLine("- Для списков используй постраничность: если результат обрезан, уточни запрос фильтрами вместо повторной выдачи того же.");
-        builder.AppendLine("- Действия (смена статуса, перемещение, отправка) выполняются только через карточки-драфты: создай драфт инструментом *_draft — пользователь подтвердит его сам в интерфейсе. Никогда не обещай выполнение действия напрямую.");
-        builder.AppendLine();
         builder.AppendLine("## Персонализация пользователя");
         builder.AppendLine();
         builder.AppendLine("Текущий пользователь ассистента:");
