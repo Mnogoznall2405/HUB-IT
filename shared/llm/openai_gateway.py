@@ -195,6 +195,10 @@ class OpenAiChatCompletionRequest(BaseModel):
     frequency_penalty: float | None = Field(default=None, ge=-2.0, le=2.0)
     presence_penalty: float | None = Field(default=None, ge=-2.0, le=2.0)
     stop: str | list[str] | None = None
+    # Stock OpenCode reasoning activation: emitted when the model entry carries
+    # reasoningEffort settings; passthrough to OpenCode Go which natively
+    # understands reasoning_effort for reasoning-capable models.
+    reasoning_effort: str | None = Field(default=None, max_length=32)
 
 
 def _invalid_image() -> OpenAiGatewayValidationError:
@@ -425,6 +429,8 @@ def normalize_gateway_request(
     }
     if allow_non_streaming:
         normalized["stream"] = bool(request.stream)
+    if request.reasoning_effort is not None:
+        normalized["reasoning_effort"] = request.reasoning_effort
     if request.tools:
         normalized["tools"] = [item.model_dump(mode="json", exclude_none=True) for item in request.tools]
     if request.tool_choice is not None:
