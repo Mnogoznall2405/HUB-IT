@@ -420,3 +420,36 @@ stock OpenCode configuration mechanism. Wire capture `last_request_body_89312.js
   via Variant.resolve (catalog feature; selection unavailable from config — not needed here).
 - ai/src/protocols/openai-chat.ts: `...(options.reasoningEffort ? { reasoning_effort: ... })`.
 - Commit 6ba537c6f: harness + desktop runtime aligned on the confirmed mechanism.
+
+
+## 2026-12-10 — P3 complete: all 100 MCP tools verified deterministically, defects FIXED
+
+Four parallel verification agents covered all 100 server-side MCP tools with deterministic
+direct-invocation harnesses (no LLM dependency). Reports:
+mcp-verification-equipment.md / mcp-verification-people-ad-mail.md /
+mcp-verification-infra-warehouse.md / mcp-verification-office-selfservice.md.
+Central commits: ad8b0816c (infra) + 9d69a30e8 (all other domains). Consolidated verification:
+179/179 cross-domain tests + 82/82 core suite + 60/60 warehouse green.
+
+### Confirmed defects fixed (owner P1 list)
+- D1 CRITICAL: status_change/location_change action cards had NO dispatcher handler —
+  cards created but confirmation impossible. Fixed end-to-end: builders, executors,
+  dispatcher branches, CI_HISTORY write path (previously nonexistent), legacy card compat.
+- D2 SECURITY: user_full_context RBAC composite leak — AD section now requires ad.users.read,
+  computer sessions require computers.read; live-verified on kozlovskii_me.
+- D3/D4/D5/D6/D8/D9: descriptions/schemas/disambiguation/policy-explicitness across domains.
+
+### Critical latent defects discovered by verification (were invisible before)
+- EQ-1 CRITICAL: consumable drafts by inv_no NEVER worked (float 157526.0 vs string mismatch)
+- EQ-3 CRITICAL: directory.locations returned 120 empty objects; location resolution dead
+- Employee identity ambiguity: fuzzy LIKE+TOP1 could silently pick the WRONG PERSON —
+  now exact-login/email resolution + controlled ambiguous status
+- MAC search broken for colon/hyphen formats; MFU IP lookup dead; branch ambiguity silent;
+  float inv_no "100047.0" leaking into all outputs; analytics vendor grouping all Unspecified
+
+### UX latency risks documented (not defects)
+- 1C-backed tools 25-30s (me.it_requests, warehouse.balances) — top latency risk
+- AD LDAP 2-3s per query
+
+### Production safety held
+No production writes anywhere: drafts verified via mocked executors; kozlovskii_me read-only.
