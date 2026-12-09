@@ -403,8 +403,14 @@ public sealed class OpenCodeDocumentExportTests
     [Theory]
     [InlineData("notes.txt", "plain text", true)]
     [InlineData("report.csv", "Name,Value\r\nAlpha,1\r\n", true)]
+    [InlineData("report.csv", "\uFEFFName,Value\r\nAlpha,1\r\n", true)]
     [InlineData("report.csv", "Name,Value\r\nAttack,=HYPERLINK(\"https://example.test\")\r\n", false)]
     [InlineData("report.tsv", "Name\tValue\r\nAttack\t=1+1\r\n", false)]
+    [InlineData("report.csv", "\uFEFF=WEBSERVICE(B1),safe\r\n", false)]
+    [InlineData("report.csv", "safe,\uFEFF@WEBSERVICE(B1)\r\n", false)]
+    [InlineData("report.csv", "safe,ok\r\n\u200B-WEBSERVICE(B1),x\r\n", false)]
+    [InlineData("report.tsv", "\u2060=WEBSERVICE(B1)\tsafe\r\n", false)]
+    [InlineData("report.csv", "\uFF1DWEBSERVICE(B1),safe\r\n", false)]
     public async Task CopyVerifiedAppliesPassiveTextRules(string name, string content, bool expected)
     {
         var bytes = Encoding.UTF8.GetBytes(content);

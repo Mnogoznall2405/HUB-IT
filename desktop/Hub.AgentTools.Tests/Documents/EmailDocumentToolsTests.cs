@@ -207,6 +207,26 @@ public sealed class EmailDocumentToolsTests
         Assert.Contains(validation.Errors, error => error.Code == "document_rejected" && error.Description.Contains("active or embedded content", StringComparison.OrdinalIgnoreCase));
     }
 
+    [Fact]
+    public async Task ValidateArtifact_RejectsBomMaskedCsvFormulaAttachmentInEml()
+    {
+        using var fixture = new TestWorkspace();
+        using var workspace = new AgentWorkspace(fixture.RootPath);
+        var service = new DocumentToolService(workspace);
+        var csvBytes = Encoding.UTF8.GetBytes("\uFEFF=WEBSERVICE(B1),safe\r\n");
+        var csv = Convert.ToBase64String(csvBytes, Base64FormattingOptions.InsertLineBreaks).Replace("\n", "\r\n");
+        var eml = "From: sender@example.test\r\nTo: recipient@example.test\r\nSubject: attachment\r\nContent-Type: multipart/mixed; boundary=hub-boundary\r\n\r\n"
+            + "--hub-boundary\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nbody\r\n"
+            + "--hub-boundary\r\nContent-Type: text/csv; name=attack.csv\r\nContent-Disposition: attachment; filename=attack.csv\r\nContent-Transfer-Encoding: base64\r\n\r\n"
+            + csv + "\r\n--hub-boundary--\r\n";
+        fixture.WriteFile("input/bom-csv-attachment.eml", Encoding.ASCII.GetBytes(eml));
+
+        var validation = await service.ValidateArtifactAsync("input/bom-csv-attachment.eml");
+
+        Assert.False(validation.Valid);
+        Assert.Contains(validation.Errors, error => error.Code == "document_rejected" && error.Description.Contains("spreadsheet formula trigger", StringComparison.OrdinalIgnoreCase));
+    }
+
     private static byte[] CreateMinimalPdfWithJavaScript()
     {
         var objects = new[]

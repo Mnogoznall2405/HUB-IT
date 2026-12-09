@@ -390,63 +390,10 @@ public sealed partial class DocumentToolService
             throw new DocumentToolException("EML text attachment contains unsupported control characters or exceeds the size limit.");
         }
 
-        if (extension is ".csv" or ".tsv" && HasCsvFormulaInjection(text, extension == ".csv" ? ',' : '\t'))
+        if (extension is ".csv" or ".tsv" && OpenCodePassiveArtifactValidation.HasCsvFormulaInjection(text, extension == ".csv" ? ',' : '\t'))
         {
             throw new DocumentToolException("EML tabular text attachment starts a cell with a spreadsheet formula trigger.");
         }
-    }
-
-    private static bool HasCsvFormulaInjection(string text, char delimiter)
-    {
-        var atCellStart = true;
-        var inQuotes = false;
-        var firstContent = '\0';
-        for (var index = 0; index < text.Length; index++)
-        {
-            var ch = text[index];
-            if (ch == '\r' || ch == '\n')
-            {
-                atCellStart = true;
-                inQuotes = false;
-                firstContent = '\0';
-                continue;
-            }
-
-            if (ch == delimiter && !inQuotes)
-            {
-                atCellStart = true;
-                firstContent = '\0';
-                continue;
-            }
-
-            if (ch == '"')
-            {
-                if (inQuotes && index + 1 < text.Length && text[index + 1] == '"')
-                {
-                    index++;
-                    continue;
-                }
-                inQuotes = !inQuotes;
-                continue;
-            }
-
-            if (!atCellStart || firstContent != '\0')
-            {
-                continue;
-            }
-            if (char.IsWhiteSpace(ch))
-            {
-                continue;
-            }
-            firstContent = ch;
-            if (firstContent is '=' or '+' or '-' or '@')
-            {
-                return true;
-            }
-            atCellStart = false;
-        }
-
-        return false;
     }
 
     private static MailboxAddress ParseMailbox(string value, string field)
