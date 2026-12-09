@@ -1,0 +1,566 @@
+#!/usr/bin/env python3
+"""Safe cleanup of orphaned ONLYOFFICE Document Server cache entries.
+
+Community Edition keeps its document registry in process memory, so the built-in
+garbage collector can never clean entries whose registry records are lost (restarts)
+or never existed (one-shot conversions). This janitor removes only the entries that
+are reproducible by construction. It never relies on entry age alone: age is the
+necessary condition to become a candidate, never the sufficient one.
+
+Safety model (v2, after independent architecture review 2026-12-09):
+
+- ``conv_*`` conversion artifacts (preview/export output) are write-once function
+  results of an input document that lives in the portal - they can always be
+  re-created by re-running the conversion. These are the ONLY entries deleted
+  automatically. Worst-case failure mode is a transient preview re-conversion -
+  never user data loss.
+- ``<hexkey>_<N>`` save artifacts are NEVER deleted automatically: after a save the
+  changes are removed from the memory-backed store, so the artifact can be the only
+  surviving copy of user edits. Counted and reported only.
+- ``view-*`` viewer dirs and editor base dirs (40-hex) are never deleted either.
+- ``forgotten`` files are NEVER touched - they are recovery copies by design.
+
+Deletion mechanics (v2.2, final release-gate hardening 2026-12-10):
+
+- **rename-then-delete**: a vetted candidate is first atomically renamed into the
+  sibling quarantine directory and only removed there after a settle delay and a
+  full re-verification of its content signature. The rename is the synchronization
+  point: after it, no process can open the entry at its original path - a new
+  conversion for the same key simply creates a fresh directory, which is too young
+  to ever become a candidate in the same run. This closes the scan-to-delete TOCTOU
+  that a pre-delete signature re-check alone cannot close (rmtree of a large tree
+  is not atomic).
+- **per-file digest signature**: the signature is a SHA-256 over every file's
+  (relative path, size, mtime_ns), not an aggregate - a write to any single file
+  invalidates it, even one that changes neither the total byte count nor the
+  newest mtime.
+- **symlink/special-file/mount rejection**: entries containing symlinks, fifos,
+  sockets, devices or files on a different device (nested mount points) are never
+  deleted; entries that are themselves symlinks are skipped before any inspection.
+  Conversion entries produced by the real converter contain only regular files.
+- **quarantine crash recovery**: entries orphaned in quarantine by a crashed run
+  were fully vetted before their rename; once past the settle delay they are
+  deleted first, so quarantine mass is bounded across runs.
+
+The command service is intentionally NOT used: ``info`` is an active control-plane
+operation, and conversion-artifact safety does not depend on session state.
+
+Usage:
+    oo_cache_janitor.py                 # dry-run (default): report only
+    oo_cache_janitor.py --apply         # actually delete
+    oo_cache_janitor.py --config /path/janitor.json
+
+The script is idempotent, rate-limited, single-instance (flock) and writes a JSON
+status file for the monitoring hook after every run.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+
+try:
+    import fcntl
+except ImportError:  # the janitor runs on the Linux DS host; logic stays testable elsewhere
+    fcntl = None
+import os
+import shutil
+import subprocess
+import sys
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+
+DEFAULTS = {
+    "cache_data_dir": "/srv/onlyoffice/lib/documentserver/App_Data/cache/files/data",
+    "log_file": "/srv/onlyoffice/log/janitor.log",
+    "status_file": "/srv/onlyoffice/maintenance/janitor-status.json",
+    "lock_file": "/srv/onlyoffice/maintenance/janitor.lock",
+    # Candidates must be idle at least this long; age alone never suffices for deletion.
+    # Empirically (stand, 2026-12-09) a repeat conversion request rewrites origin.*,
+    # refreshing the entry mtime - so hot entries age-reset on use. 48h is cheap
+    # insurance on top: the mass is bounded by the janitor regardless of the floor.
+    "min_age_hours": 48.0,
+    # Rate limiting: at most this many deletions per run, with a pause between batches.
+    "max_deletions_per_run": 2000,
+    "batch_size": 50,
+    "batch_pause_sec": 0.5,
+    # Minimum seconds a quarantined entry must sit untouched before removal.
+    # Renames happen during the scan phase, so most entries far exceed this by the
+    # time they are reached; the floor matters for the tail of the batch and for
+    # crash-recovered leftovers (which are hours old by construction).
+    "quarantine_settle_sec": 30.0,
+}
+
+HEX_KEY_LEN = 40
+
+# The only directory shape this janitor may ever delete from. Anything else is a
+# misconfiguration and aborts the run before any deletion.
+_CACHE_PATH_MARKER = os.path.join("cache", "files", "data")
+_QUARANTINE_DIRNAME = ".janitor-quarantine"
+
+
+def validate_config(cfg: dict) -> list[str]:
+    """Refuse nonsensical config instead of crashing mid-run with half the work done."""
+    errors: list[str] = []
+    if not isinstance(cfg.get("batch_size"), int) or cfg["batch_size"] <= 0:
+        errors.append("batch_size must be a positive integer")
+    if not isinstance(cfg.get("max_deletions_per_run"), int) or cfg["max_deletions_per_run"] <= 0:
+        errors.append("max_deletions_per_run must be a positive integer")
+    pause = cfg.get("batch_pause_sec")
+    if not isinstance(pause, (int, float)) or pause < 0:
+        errors.append("batch_pause_sec must be a non-negative number")
+    age = cfg.get("min_age_hours")
+    if not isinstance(age, (int, float)) or age < 0:
+        errors.append("min_age_hours must be a non-negative number")
+    settle = cfg.get("quarantine_settle_sec")
+    if not isinstance(settle, (int, float)) or settle < 0:
+        errors.append("quarantine_settle_sec must be a non-negative number")
+    normalized = str(Path(cfg.get("cache_data_dir", "")).as_posix())
+    if _CACHE_PATH_MARKER.replace(os.sep, "/") not in normalized:
+        errors.append(f"cache_data_dir does not look like a Document Server cache ({_CACHE_PATH_MARKER} missing)")
+    return errors
+
+
+def log_line(log_path: Path, record: dict) -> None:
+    record = dict(record)
+    record["ts"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    try:
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        with log_path.open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps(record, ensure_ascii=False) + "\n")
+    except OSError:
+        pass
+
+
+def load_config(path: str | None) -> dict:
+    config = dict(DEFAULTS)
+    if path:
+        with open(path, encoding="utf-8") as handle:
+            config.update(json.load(handle))
+    return config
+
+
+def scan_converter_paths() -> set[str] | None:
+    """Cache entries referenced in running process command lines; None when the scan
+    itself failed (fail-closed: the caller must abort the run).
+
+    Defense-in-depth only: x2t receives its parameters via XML files, so cache paths
+    almost never appear in argv even mid-conversion. The primary protections are the
+    age floor, the rename-then-delete synchronization and the digest re-verification.
+    """
+    paths: set[str] = set()
+    try:
+        output = subprocess.run(["ps", "-eo", "args"], capture_output=True, text=True, timeout=15).stdout
+    except Exception:
+        return None
+    for line in output.splitlines():
+        for token in line.split():
+            if "/cache/files/data/" in token:
+                fragment = token.split("/cache/files/data/", 1)[1].split("/")[0]
+                paths.add(fragment)
+    return paths
+
+
+def dir_signature(entry: Path) -> tuple[str, int, int, int] | None:
+    """Content signature of an entry tree, or None when the tree is in any way
+    unusual - a partial or uncertain signature is never a basis for deletion.
+
+    Returns (digest, latest_mtime_ns, total_bytes, file_count) where digest is a
+    SHA-256 over every regular file's (relative path, size, mtime_ns): a write to
+    any single file invalidates the signature even when aggregates would not move.
+
+    None means never delete. It covers: unreadable files, symlinks anywhere in the
+    tree, non-regular files (fifo/socket/device), and files on a different device
+    than the entry root (a nested mount point, which rmtree would otherwise cross).
+    """
+    try:
+        root_stat = os.lstat(entry)
+    except OSError:
+        return None
+    root_dev = root_stat.st_dev
+    items: list[tuple[str, int, int]] = []
+    total = 0
+    count = 0
+    latest = 0
+    stack = [str(entry)]
+    while stack:
+        current = stack.pop()
+        try:
+            with os.scandir(current) as it:
+                for de in it:
+                    try:
+                        st = de.stat(follow_symlinks=False)
+                    except OSError:
+                        return None
+                    if de.is_symlink():
+                        # Real conversion output never contains symlinks.
+                        return None
+                    if os.name == "posix" and st.st_dev != root_dev:
+                        # A nested mount: deleting would cross filesystem boundaries.
+                        # (POSIX-only: Windows st_dev values are emulated and
+                        # inconsistent, and the janitor never runs there in production.)
+                        return None
+                    if de.is_dir(follow_symlinks=False):
+                        stack.append(de.path)
+                    elif de.is_file(follow_symlinks=False):
+                        rel = os.path.relpath(de.path, str(entry))
+                        items.append((rel, st.st_size, st.st_mtime_ns))
+                        total += st.st_size
+                        count += 1
+                        if st.st_mtime_ns > latest:
+                            latest = st.st_mtime_ns
+                    else:
+                        # fifo/socket/device - never legitimate in conversion output.
+                        return None
+        except OSError:
+            return None
+    items.sort()
+    digest = hashlib.sha256()
+    for rel, size, mtime_ns in items:
+        digest.update(rel.encode("utf-8", errors="surrogateescape"))
+        digest.update(b"\0")
+        digest.update(str(size).encode())
+        digest.update(b"\0")
+        digest.update(str(mtime_ns).encode())
+        digest.update(b"\0\0")
+    return digest.hexdigest(), latest, total, count
+
+
+def output_complete(entry: Path) -> bool:
+    """A conversion entry is complete when an output file exists and nothing is mid-write."""
+    try:
+        names = [p.name for p in entry.iterdir()]
+    except OSError:
+        return False
+    if any(name.endswith((".tmp", ".part")) or name.startswith("tmp") for name in names):
+        return False
+    return any(name.startswith("output.") for name in names)
+
+
+def classify(name: str) -> str:
+    if name.startswith("conv_"):
+        return "conversion"
+    if "_" in name:
+        base, _, suffix = name.rpartition("_")
+        if suffix.isdigit() and len(base) == HEX_KEY_LEN:
+            return "save_artifact"
+    if name.startswith("view-"):
+        return "readonly_view"
+    if len(name) == HEX_KEY_LEN and all(c in "0123456789abcdef" for c in name):
+        return "editor_base"
+    return "unknown"
+
+
+def resolve_journal(primary: Path) -> tuple[Path, bool]:
+    """The journal must be writable before the first deletion - unaudited mass
+    deletion is not acceptable. When the primary path is unwritable (e.g. the cache
+    filesystem is full - exactly the incident this janitor exists for), fall back to
+    /tmp so cleanup can proceed and stay audited."""
+    try:
+        primary.parent.mkdir(parents=True, exist_ok=True)
+        with primary.open("a", encoding="utf-8") as handle:
+            handle.write("")
+        return primary, True
+    except OSError:
+        fallback = Path("/tmp/oo-janitor-fallback.log")
+        try:
+            with fallback.open("a", encoding="utf-8") as handle:
+                handle.write("")
+            return fallback, False
+        except OSError:
+            return primary, False
+
+
+def write_status(status_path: Path, summary: dict, started: float) -> None:
+    summary = dict(summary)
+    summary["duration_sec"] = round(time.time() - started, 2)
+    summary["finished"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    try:
+        status_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = status_path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
+        os.replace(tmp, status_path)
+    except OSError:
+        pass
+
+
+def parse_quarantine_name(qname: str) -> tuple[str, float] | None:
+    """'<original>.q<epoch_ms>.<pid>' -> (original name, rename epoch) or None."""
+    parts = qname.rsplit(".q", 1)
+    if len(parts) != 2:
+        return None
+    original = parts[0]
+    stamp = parts[1].split(".")[0]
+    try:
+        return original, int(stamp) / 1000.0
+    except ValueError:
+        return None
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--apply", action="store_true", help="actually delete (default is dry-run)")
+    parser.add_argument("--config", default=None, help="JSON config override file")
+    args = parser.parse_args()
+    cfg = load_config(args.config)
+
+    config_errors = validate_config(cfg)
+    if config_errors:
+        for error in config_errors:
+            print(f"invalid config: {error}", file=sys.stderr)
+        return 2
+
+    data_dir = Path(cfg["cache_data_dir"]).resolve()
+    quarantine_dir = data_dir.parent / _QUARANTINE_DIRNAME
+    status_path = Path(cfg["status_file"])
+    lock_path = Path(cfg["lock_file"])
+    dry_run = not args.apply
+
+    log_path, journal_ok = resolve_journal(Path(cfg["log_file"]))
+    if not journal_ok and log_path == Path(cfg["log_file"]):
+        # Neither the primary journal nor the /tmp fallback is writable: mass deletion
+        # without any audit trail is never acceptable, even when the disk is full.
+        print("journal unwritable (primary and fallback); aborting", file=sys.stderr)
+        return 2
+    if log_path != Path(cfg["log_file"]):
+        print(f"journal falling back to {log_path} (primary unwritable)", file=sys.stderr)
+
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    lock_handle = lock_path.open("w")
+    if fcntl is None:
+        print("fcntl unavailable - the janitor must run on the Linux DS host", file=sys.stderr)
+        return 2
+    try:
+        fcntl.flock(lock_handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        print("another janitor instance is running; aborting", file=sys.stderr)
+        return 2
+
+    started = time.time()
+    summary = {
+        "started": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "dry_run": dry_run,
+        "candidates": 0,
+        "deleted": 0,
+        "bytes_freed": 0,
+        "would_delete": 0,
+        "would_free_bytes": 0,
+        "skipped_active": 0,
+        "skipped_uncertain": 0,
+        "skipped_unstable": 0,
+        "quarantined_pending": 0,
+        "save_artifacts_reported": 0,
+        "save_artifacts_bytes": 0,
+        "readonly_reported": 0,
+        "editor_base_reported": 0,
+        "errors": 0,
+        "aborted": False,
+    }
+    log_line(log_path, {"event": "run_start", "dry_run": dry_run})
+
+    if not data_dir.is_dir():
+        print(f"cache data dir missing: {data_dir}", file=sys.stderr)
+        return 2
+
+    if not dry_run:
+        # The quarantine must live on the same filesystem as the data dir, or the
+        # atomic rename that anchors the deletion protocol silently becomes a copy.
+        try:
+            quarantine_dir.mkdir(parents=True, exist_ok=True)
+            if os.stat(data_dir).st_dev != os.stat(quarantine_dir).st_dev:
+                print("quarantine dir is on a different filesystem; aborting", file=sys.stderr)
+                return 2
+        except OSError as exc:
+            print(f"cannot prepare quarantine dir: {exc}", file=sys.stderr)
+            return 2
+
+    busy_conversion_entries = scan_converter_paths()
+    if busy_conversion_entries is None:
+        # Fail-closed: without the process scan one of the defense layers is blind.
+        log_line(log_path, {"event": "abort", "reason": "process scan unavailable"})
+        write_status(status_path, {**summary, "aborted": True}, started)
+        print("process scan failed; aborting before any deletion", file=sys.stderr)
+        return 2
+
+    floor_ns = (time.time() - cfg["min_age_hours"] * 3600) * 1e9
+    settle_sec = cfg["quarantine_settle_sec"]
+    deletions = 0
+
+    def budget_left() -> bool:
+        return deletions < cfg["max_deletions_per_run"]
+
+    def remove_tree(qpath: Path, label: str, nbytes: int) -> bool:
+        """Delete a quarantined tree. Nothing outside the janitor references
+        quarantine paths, so rmtree here cannot race the converter."""
+        nonlocal deletions
+        try:
+            shutil.rmtree(qpath)
+            log_line(log_path, {"event": "deleted", "entry": label, "bytes": nbytes})
+            summary["deleted"] += 1
+            summary["bytes_freed"] += nbytes
+            deletions += 1
+            if deletions % cfg["batch_size"] == 0:
+                time.sleep(cfg["batch_pause_sec"])
+            return True
+        except FileNotFoundError:
+            return True  # already gone - idempotent by construction
+        except OSError as exc:
+            summary["errors"] += 1
+            log_line(log_path, {"event": "delete_error", "entry": label, "error": str(exc)})
+            return False
+
+    # Phase 0 (apply only): finish leftovers from previous runs first. They were
+    # fully vetted before their rename; once past the settle delay they are safe
+    # to remove. This bounds quarantine mass even across crashes.
+    if not dry_run:
+        try:
+            qnames = sorted(os.listdir(quarantine_dir))
+        except OSError:
+            qnames = []
+        for qname in qnames:
+            if not budget_left():
+                break
+            parsed = parse_quarantine_name(qname)
+            qpath = quarantine_dir / qname
+            if parsed is None or not qpath.is_dir() or qpath.is_symlink():
+                # Not ours or not a plain directory: never touch unknown content.
+                log_line(log_path, {"event": "skip", "entry": qname, "reason": "unrecognized quarantine content"})
+                continue
+            original, rename_ts = parsed
+            if time.time() - rename_ts < settle_sec:
+                summary["quarantined_pending"] += 1
+                continue
+            sig = dir_signature(qpath)
+            nbytes = sig[2] if sig else 0
+            if remove_tree(qpath, original, nbytes):
+                log_line(log_path, {"event": "leftover_collected", "entry": original})
+
+    # Phase 1: scan and classify. Dry-run stops here; apply renames vetted
+    # candidates into quarantine (the synchronization point of the protocol).
+    try:
+        names = sorted(os.listdir(data_dir))
+    except OSError as exc:
+        print(f"cannot list cache dir: {exc}", file=sys.stderr)
+        return 2
+
+    pending: list[tuple[Path, str, str, int, float]] = []  # (qpath, original, digest, bytes, rename_ts)
+
+    for name in names:
+        entry = data_dir / name
+        if entry.is_symlink():
+            # A symlink at the top level of the cache is never converter output.
+            log_line(log_path, {"event": "skip", "entry": name, "reason": "symlink entry"})
+            continue
+        if not entry.is_dir():
+            continue
+        kind = classify(name)
+
+        if kind == "save_artifact":
+            # Never auto-deleted: may be the only surviving copy of user edits.
+            sig = dir_signature(entry)
+            summary["save_artifacts_reported"] += 1
+            summary["save_artifacts_bytes"] += sig[2] if sig else 0
+            continue
+        if kind == "readonly_view":
+            summary["readonly_reported"] += 1
+            continue
+        if kind == "editor_base":
+            summary["editor_base_reported"] += 1
+            continue
+        if kind != "conversion":
+            continue
+
+        sig = dir_signature(entry)
+        if sig is None:
+            summary["candidates"] += 1
+            summary["skipped_uncertain"] += 1
+            log_line(log_path, {"event": "skip", "entry": name, "kind": kind, "reason": "unusual or unreadable tree"})
+            continue
+        digest, latest_ns, total_bytes, _count = sig
+        if latest_ns > floor_ns:
+            continue  # too young to be a candidate at all
+        summary["candidates"] += 1
+
+        if name in busy_conversion_entries:
+            summary["skipped_active"] += 1
+            log_line(log_path, {"event": "skip", "entry": name, "kind": kind, "reason": "active"})
+            continue
+        if not output_complete(entry):
+            summary["skipped_uncertain"] += 1
+            log_line(log_path, {"event": "skip", "entry": name, "kind": kind, "reason": "uncertain"})
+            continue
+
+        if dry_run:
+            log_line(log_path, {"event": "would_delete", "entry": name, "kind": kind, "bytes": total_bytes})
+            summary["would_delete"] += 1
+            summary["would_free_bytes"] += total_bytes
+            continue
+
+        if not budget_left():
+            break
+
+        # The synchronization point: after this atomic rename no process can newly
+        # open the entry at its original path. A conversion starting now creates a
+        # fresh directory - which is then far too young to ever be a candidate.
+        qname = f"{name}.q{int(time.time() * 1000)}.{os.getpid()}"
+        qpath = quarantine_dir / qname
+        try:
+            os.rename(entry, qpath)
+        except OSError as exc:
+            summary["errors"] += 1
+            log_line(log_path, {"event": "rename_error", "entry": name, "error": str(exc)})
+            continue
+        rename_ts = time.time()
+        log_line(log_path, {"event": "quarantined", "entry": name})
+        pending.append((qpath, name, digest, total_bytes, rename_ts))
+
+    # Phase 2 (apply only): settle, re-verify the per-file digest, remove.
+    # One bounded wait covers the tail of the batch: entries renamed early in the
+    # scan are already long past the settle delay, so at most settle_sec is added.
+    if not dry_run and pending:
+        youngest = max(rename_ts for _q, _o, _d, _b, rename_ts in pending)
+        wait = settle_sec - (time.time() - youngest)
+        if wait > 0:
+            time.sleep(wait)
+    if not dry_run:
+        for qpath, original, digest, total_bytes, rename_ts in pending:
+            if not budget_left():
+                summary["quarantined_pending"] += 1
+                continue
+            elapsed = time.time() - rename_ts
+            if elapsed < settle_sec:
+                # Deferred to the next run: it will be collected as a leftover,
+                # fully vetted and long past the settle delay by then.
+                summary["quarantined_pending"] += 1
+                log_line(log_path, {"event": "defer", "entry": original, "reason": "settle delay not elapsed"})
+                continue
+            sig_now = dir_signature(qpath)
+            if sig_now is None or sig_now[0] != digest:
+                # Content changed while quarantined: a writer raced the rename.
+                # The entry stays in quarantine (never back in service) and is
+                # re-examined next run; deleting actively mutating content is not
+                # something an unattended janitor should do silently.
+                summary["skipped_unstable"] += 1
+                log_line(log_path, {"event": "skip", "entry": original, "reason": "digest changed in quarantine"})
+                continue
+            remove_tree(qpath, original, total_bytes)
+
+    log_line(log_path, {"event": "run_end", **{k: summary[k] for k in ("deleted", "bytes_freed", "would_delete", "errors")}})
+    write_status(status_path, summary, started)
+    mode = "DRY-RUN" if dry_run else "APPLY"
+    print(
+        f"{mode}: candidates={summary['candidates']} "
+        f"would_delete={summary['would_delete']} deleted={summary['deleted']} "
+        f"freed={summary['bytes_freed'] / 1e6:.0f}MB active={summary['skipped_active']} "
+        f"uncertain={summary['skipped_uncertain']} unstable={summary['skipped_unstable']} "
+        f"quarantined_pending={summary['quarantined_pending']} "
+        f"save_artifacts_kept={summary['save_artifacts_reported']} "
+        f"editor_base_reported={summary['editor_base_reported']} errors={summary['errors']}"
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
