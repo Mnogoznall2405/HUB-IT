@@ -121,7 +121,6 @@ NETWORK_TOOL_DNS_LOOKUP = "network.dns.lookup"
 NETWORK_TOOL_SSL_CHECK = "network.ssl.check"
 NETWORK_TOOL_ACTION_WOL_DRAFT = "network.action.wol_draft"
 NETWORK_TOOL_HOST_INFO = "network.host.info"
-
 # ── A5: server-side tool-effect classification ────────────────────────────
 # One place, one taxonomy. `execute_bounded`/`run_allowed_tools` must never
 # guess semantics from the tool_id string again.
@@ -143,6 +142,11 @@ _TOOL_EFFECT_OVERRIDES: dict[str, str] = {
     "itinvent.equipment.export": TOOL_EFFECT_ARTIFACT,
     "kb.attachments.send": TOOL_EFFECT_DELIVERY,
     "me.files.attach": TOOL_EFFECT_DELIVERY,
+    # Personal memory writes: owner-scoped notes in app.ai_user_memories.
+    # The assistant MCP gateway allow-lists exactly these two ids when it
+    # carves memory tools out of its read-only exposure gate.
+    "memory.save": TOOL_EFFECT_ACTION,
+    "memory.forget": TOOL_EFFECT_ACTION,
 }
 
 # P1-1 (cycle 3): exact audited allowlist — every registered read tool by id.
@@ -171,6 +175,7 @@ _TOOL_READ_TOOLS: frozenset[str] = frozenset({
     "kb.articles.get", "kb.articles.search", "kb.attachments.get_text",
     "kb.categories.list",
     "me.account.status", "me.computer.health", "me.equipment",
+    "memory.list", "memory.recall",
     "me.files.search", "me.it_requests", "me.mailbox.quota",
     "mfu.device.status", "mfu.devices.list", "mfu.devices.low_toner",
     "mfu.pages.monthly",

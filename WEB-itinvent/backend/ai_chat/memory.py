@@ -99,6 +99,47 @@ _PLANNER_OPTIMIZATION_ENABLED = _os.environ.get(
     "AI_MEMORY_PLANNER_OPTIMIZATION_ENABLED", "0",
 ).strip().lower() in {"1", "true", "yes", "on"}
 
+# ── Shared memory text primitives ─────────────────────────────────────────
+# Canonical home of the content normalization/safety contract for personal
+# memory. ai_chat.service imports them back under their legacy underscore
+# aliases; the assistant MCP tools and the gateway injection use them
+# directly so every surface accepts and renders exactly the same facts.
+AI_PERSONAL_MEMORY_ENABLED = _os.environ.get("AI_PERSONAL_MEMORY_ENABLED", "0").strip().lower() in {
+    "1", "true", "yes", "on",
+}
+MEMORY_CONTENT_MAX_CHARS = 1000
+MEMORY_SENSITIVE_RE = re.compile(
+    r"(?:парол|password|passwd|token|токен|api[_ -]?key|секрет|secret|cookie|authorization|bearer|private[_ -]?key|ssh-rsa)",
+    flags=re.IGNORECASE,
+)
+
+
+def normalize_memory_content(value: object) -> str:
+    return re.sub(r"\s+", " ", str(value or "")).strip(" \t\r\n-–—:;,.")[:MEMORY_CONTENT_MAX_CHARS]
+
+
+def memory_content_hash(value: object) -> str:
+    normalized = normalize_memory_content(value).casefold()
+    return hashlib.sha256(normalized.encode("utf-8")).hexdigest()
+
+
+def memory_query_tokens(value: object) -> set[str]:
+    return {
+        item.casefold()
+        for item in re.findall(r"[A-Za-zА-Яа-яЁё0-9_-]{3,}", str(value or ""))
+    }
+
+
+def is_safe_memory_content(value: object) -> bool:
+    text = normalize_memory_content(value)
+    if len(text) < 3 or len(text) > MEMORY_CONTENT_MAX_CHARS or MEMORY_SENSITIVE_RE.search(text):
+        return False
+    if "-----BEGIN" in text or re.search(r"\b[A-Za-z0-9_-]{32,}\b", text):
+        return False
+    if text.count("\n") > 1 or text.count("=") > 3:
+        return False
+    return True
+
 
 def _now():
     return datetime.now(timezone.utc)
