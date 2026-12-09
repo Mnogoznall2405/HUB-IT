@@ -16,7 +16,7 @@ using Hub.Shared.DocumentValidation;
 namespace Hub.Desktop.OpenCode;
 
 internal sealed class OpenCodeDocumentExport(
-    long userId, string desktopDataRoot, Func<string> documents, Func<bool> allowed, Func<bool> automaticAllowed, DesktopFileLauncher launcher)
+    long userId, string desktopDataRoot, Func<string> documents, Func<bool> automaticOwnerAllowed, Func<bool> automaticAllowed, DesktopFileLauncher launcher)
 {
     private const int MaxReceipts = 8192;
     private readonly Channel<(string SessionId, string IdleId)> _turns = Channel.CreateBounded<(string, string)>(16);
@@ -38,7 +38,7 @@ internal sealed class OpenCodeDocumentExport(
     {
         await foreach (var (sessionId, idleId) in _turns.Reader.ReadAllAsync(lifetime).ConfigureAwait(false))
         {
-            if (!allowed() || !automaticAllowed() || !broker.IsFamilySession(sessionId))
+            if (!automaticOwnerAllowed() || !automaticAllowed() || !broker.IsFamilySession(sessionId))
                 continue;
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(lifetime);
             deadline.CancelAfter(TimeSpan.FromSeconds(30));
@@ -51,7 +51,7 @@ internal sealed class OpenCodeDocumentExport(
                     deadline.Token.ThrowIfCancellationRequested();
                     try
                     {
-                        if (allowed() && automaticAllowed() && broker.IsFamilySession(sessionId))
+                        if (automaticOwnerAllowed() && automaticAllowed() && broker.IsFamilySession(sessionId))
                             await PublishAsync(broker, sessionId, result, deadline.Token).ConfigureAwait(false);
                     }
                     catch (Exception exception) when (exception is IOException or Win32Exception or COMException or UnauthorizedAccessException)
@@ -101,14 +101,14 @@ internal sealed class OpenCodeDocumentExport(
                 // Reserve durably before the document commit: a crash may leave a receipt without
                 // a file, but may never produce a second copy on replay. Open checks the file.
                 cancellationToken.ThrowIfCancellationRequested();
-                if (!allowed() || !automaticAllowed() || !broker.IsFamilySession(sessionId))
+                if (!automaticOwnerAllowed() || !automaticAllowed() || !broker.IsFamilySession(sessionId))
                     return;
                 if (!Reserve(receipts, key, $"{result.Size}\n{result.Sha256}\n{name}"))
                     return;
                 lock (_commitLock)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
-                    if (!_revoked && allowed() && automaticAllowed() && broker.IsFamilySession(sessionId))
+                    if (!_revoked && automaticOwnerAllowed() && automaticAllowed() && broker.IsFamilySession(sessionId))
                         published = destination.TryRenameNew(temporary, name);
                 }
                 // Another process claimed the destination after the existence check. Keep the
@@ -152,8 +152,9 @@ internal sealed class OpenCodeDocumentExport(
 
     internal async Task<int> RunAction(OpenCodePipeBroker broker, string sessionId, OpenCodeDocumentAction action, CancellationToken cancellationToken)
     {
-        if (!allowed())
-            return 404;
+        // Manual actions are explicit user gestures. The owner-policy gate is intentionally
+        // limited to unattended automatic export; manual save/open still revalidates the exact
+        // completed tool result and the transferred bytes before touching Documents.
         if (Interlocked.CompareExchange(ref _actionInProgress, 1, 0) != 0)
             return 409;
         try
@@ -179,7 +180,7 @@ internal sealed class OpenCodeDocumentExport(
             lock (_commitLock)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                if (_revoked || !allowed())
+                if (_revoked)
                     return 404;
                 var status = action.Action == "reveal" ? launcher.TryRevealInFolder(path) : launcher.TryOpen(path, preserveZone: true);
                 return status == DesktopFileActionResult.Succeeded ? 204 : 409;
@@ -291,7 +292,7 @@ internal sealed class OpenCodeDocumentExport(
                 lock (_commitLock)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
-                    if (!_revoked && allowed() && broker.IsFamilySession(sessionId))
+                    if (!_revoked && broker.IsFamilySession(sessionId))
                         published = destination.TryRenameNew(temporary, receiptFileName);
                 }
                 return published;
@@ -306,12 +307,12 @@ internal sealed class OpenCodeDocumentExport(
                     continue;
 
                 cancellationToken.ThrowIfCancellationRequested();
-                if (!allowed() || !broker.IsFamilySession(sessionId) || !Reserve(receipts, key, $"{result.Size}\n{result.Sha256}\n{name}"))
+                if (!broker.IsFamilySession(sessionId) || !Reserve(receipts, key, $"{result.Size}\n{result.Sha256}\n{name}"))
                     return false;
                 lock (_commitLock)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
-                    if (!_revoked && allowed() && broker.IsFamilySession(sessionId))
+                    if (!_revoked && broker.IsFamilySession(sessionId))
                         published = destination.TryRenameNew(temporary, name);
                 }
                 return published;
