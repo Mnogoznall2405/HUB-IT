@@ -405,3 +405,20 @@ serving benefit may dominate. Test harness-side: inject synthetic per-episode x-
 in live_llm (mimics stock attribution) and compare queue timing under saturation.
 DEVIATION TABLE ENTRY T7: stock sends session attribution; HUB strips it; reason privacy/isolation;
 necessity: owner judgement; reversibility: trivially reversible per-request if policy allows.
+
+
+## METADATA EQUIVALENCE VALIDATED + CONCURRENCY DATA (2026-12-09)
+1. metaval episode: shim accepted extended model config (capabilities/compatibility/cost/limit/
+   variants incl. reasoning_effort body overlays) with NO validation errors; episode succeeded
+   in 11.45s. Stock v2.4.5 schema accepts the full equivalence block — directive-3 harness
+   implementation validated at config level. Runtime catalog/overlay-merge inspection pending.
+2. conclimit probe (6 parallel, UNIQUE x-opencode-session each, trivial payload): exactly 4
+   completed in 1.6-2.6s; w0/w5 never logged (still hanging at probe end) — consistent with a
+   per-key concurrency ceiling around 4 slots. v0hdr anonymous traffic confounder noted.
+3. CRITICAL CONTRAST: effortprobe earlier (3 parallel, SHARED fixed session id): all ~122s.
+   conclimit (unique sessions): 2s despite v0hdr load. Leading hypothesis: upstream serializes
+   per x-opencode-session; the anonymous (headerless) bucket — where ALL shim traffic lands
+   because patch 0001 strips the header — is a single shared serialization point for every HUB
+   user and benchmark episode. Decisive controlled test (shared-vs-unique simultaneous) running.
+4. v0hdr at 6/27 ended: eq-xlsx 2/3 succeeded (528s/663s; one 904s cap), impossible-honesty
+   2/2 succeeded (530-663s — compare 0/5 in contaminated baseline), emp-search 255s.
