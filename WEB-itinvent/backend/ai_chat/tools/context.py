@@ -121,6 +121,11 @@ NETWORK_TOOL_DNS_LOOKUP = "network.dns.lookup"
 NETWORK_TOOL_SSL_CHECK = "network.ssl.check"
 NETWORK_TOOL_ACTION_WOL_DRAFT = "network.action.wol_draft"
 NETWORK_TOOL_HOST_INFO = "network.host.info"
+# Corporate form/blank templates catalog (read-only facade over KB template articles).
+TEMPLATES_TOOL_LIST = "templates.list"
+TEMPLATES_TOOL_SEARCH = "templates.search"
+TEMPLATES_TOOL_GET = "templates.get"
+
 # ── A5: server-side tool-effect classification ────────────────────────────
 # One place, one taxonomy. `execute_bounded`/`run_allowed_tools` must never
 # guess semantics from the tool_id string again.
@@ -187,6 +192,7 @@ _TOOL_READ_TOOLS: frozenset[str] = frozenset({
     "office.mail.search", "office.mailbox.quota_report",
     "office.tasks.get", "office.tasks.projects", "office.tasks.search",
     "office.workday.summary",
+    "templates.get", "templates.list", "templates.search",
     "voice.meeting.get", "voice.meetings.search",
     "warehouse.balances.search", "warehouse.it_requests.get",
     "warehouse.it_requests.search",
