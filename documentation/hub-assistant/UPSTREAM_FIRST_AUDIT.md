@@ -255,3 +255,17 @@ all known measurement artifacts removed: no timeout overrides, production-aligne
 production-faithful client identity, independent upstream drain.
 NOTE: DRAIN-EOF lines rarely appear because upstream keep-alive holds connections open after the
 terminal usage chunk — absence of EOF is not evidence of incompletion; progression of requests is.
+
+
+## INSTRUCTION-DISCOVERY DISABLING MECHANISM LOCATED (2026-12-09)
+- instance.ts composes InstructionDiscovery.configured({ project: false, global: false }) in stock
+  replacement templates; real enablement depends on composition overrides.
+- PATCH 0010-effect4-runtime-api-completion.patch touches the instruction project flag — the HUB shim
+  composition carries project:false/global:false forward, disabling ALL workspace instruction discovery
+  (AGENTS.md/CLAUDE.md) in the HUB runtime. Explains negative amval result exactly.
+- NOTE agent-instructions (AgentInstructions subsystem) register separately from file discovery — the
+  iv3 negative may have a distinct cause; both must be traced through the session-start composition.
+- NEXT EXACT STEP: extract the precise hunk of patch 0010 touching InstructionDiscovery; determine
+  whether project:false is a deliberate security decision (AppContainer workspace isolation) or a
+  side-effect of the effect4 migration; propose category-B/C restoration scoped to benchmark-controlled
+  workspaces first, then production decision for the owner.
