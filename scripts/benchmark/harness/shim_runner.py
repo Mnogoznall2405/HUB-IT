@@ -199,10 +199,21 @@ def build_config(gateway_base_url: str, mcp_url: str, model_alias: str = 'auto',
     """Replicate OpenCodeAssistantRuntimeFactory config shape (desktop source of truth).
     `build_prompt` overrides the production agents.build.prompt — the V1 experiment channel."""
     aliases = [model_alias] + [a for a in (extra_model_aliases or []) if a != model_alias]
-    models = {
-        a: {'capabilities': {'tools': True, 'input': ['text'], 'output': ['text']}}
-        for a in aliases
+    # metadata equivalence with canonical deepseek-v4.1-flash (models.dev) through stock
+    # v2.4.5 schema fields — restores limits/cost/modalities/reasoning variants that the
+    # models.dev-disabled chain lacks; variants carry reasoning effort as stock body overlays
+    canonical = {
+        'capabilities': {'tools': True, 'input': ['text', 'image'], 'output': ['text'], 'temperature': True},
+        'compatibility': {'reasoningField': 'reasoning_content'},
+        'limit': {'context': 1_000_000, 'output': 384_000},
+        'cost': [{'input': 0.5714, 'output': 2.2857, 'cache': {'read': 0.0114, 'write': 0}}],
+        'variants': [
+            {'id': 'low', 'body': {'reasoning_effort': 'low'}},
+            {'id': 'high', 'body': {'reasoning_effort': 'high'}},
+            {'id': 'max', 'body': {'reasoning_effort': 'max'}},
+        ],
     }
+    models = {a: dict(canonical) for a in aliases}
     servers = {
         'hub': {
             'type': 'remote',
