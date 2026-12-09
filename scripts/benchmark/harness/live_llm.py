@@ -119,6 +119,8 @@ class LiveLlm:
                         if not chunk:
                             break
                         buf.extend(chunk)
+                        if len(buf) < 20000:
+                            _dbg('CHUNK %s bytes' % len(chunk))
                         q.put(bytes(chunk))
                 except Exception:
                     pass

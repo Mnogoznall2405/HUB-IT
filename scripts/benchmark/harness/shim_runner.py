@@ -248,12 +248,16 @@ def build_config(gateway_base_url: str, mcp_url: str, model_alias: str = 'auto',
         'providers': {
             'hub': {
                 'package': '@opencode/ai/providers/openai-compatible',
-                'settings': {
-                    'baseURL': gateway_base_url,
-                    'apiKey': 'broker-injected-placeholder',
-                    'headerTimeout': 30_000,
-                    'chunkTimeout': 120_000,
-                },
+                'settings': dict(
+                    {
+                        'baseURL': gateway_base_url,
+                        'apiKey': 'broker-injected-placeholder',
+                    },
+                    **({} if os.environ.get('HUB_STOCK_TIMEOUTS') == '1' else {
+                        'headerTimeout': 30_000,
+                        'chunkTimeout': 120_000,
+                    }),
+                ),
                 'models': models,
             },
         },
