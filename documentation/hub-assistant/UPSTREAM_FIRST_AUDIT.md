@@ -591,3 +591,15 @@ raw HTTPS to opencode.ai/zen/go with byte-controlled payloads, zero HUB componen
 - the ORIGINAL 30s-abandonment cascade remains explained as before: headerTimeout override
   interacting with pre-header queueing under load + old-harness full-buffering artifact.
 DIRECTIVE-2 VERDICT: complete. First regression layer = layer 0 (upstream service itself).
+
+
+## STREAMING INVESTIGATION — FINAL, CHAPTER CLOSED BY OWNER DIRECTIVE (2026-12-09)
+Final data point: lenmatrix mod0 — even a MODERATE generation (max_tokens=1500) stalled in
+true isolation at 835 chunks after 441s. Seals the conclusion: stalls hit any length,
+inherent to upstream opencode-go serving of deepseek-v4.1-flash, not load- or size-dependent.
+CLOSED per owner directive — no further transport research. Retained production guidance:
+stock OpenCode retry + bounded timeouts are the correct and sufficient response; the harness
+replicates production faithfully; infrastructure failures must be scored separately from
+model errors in all future measurement (benchmark organization directive).
+Evidence base complete: UPSTREAM_FIRST_AUDIT.md sections — timeout cascade, serving class,
+session headers, key ceiling, stall-at-scale, isolation confirmation, reassessment.
