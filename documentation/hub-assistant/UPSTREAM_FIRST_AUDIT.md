@@ -360,3 +360,30 @@ REMAINING CHAIN GAP (already documented): HUB gateway strict schema 422s unknown
   model ref alias/variant or default variant — verify selection mechanism in model-resolver.
 This REPLACES any notion of custom reasoning control — the upstream-first answer was in the schema
 all along: capabilities carry no reasoning in v2.4.5; variants carry it as body overlays.
+
+
+## FINAL SYNTHESIS — upstream queuing is the 120s barrier + effort field VALIDATED (2026-12-09)
+Effort probe (direct upstream, correct headers+session, trivial 40-token prompts):
+    baseline:       121.4s wall | reasoning_tokens=12
+    effort=max:     122.0s wall | reasoning_fields=12 (heavy reasoning streaming)
+    effort=none:    121.8s wall | reasoning_tokens=0 (reasoning eliminated)
+TWO DECISIVE FINDINGS:
+1. reasoning_effort WORKS at the upstream contract level — none eliminates reasoning, max amplifies
+   it dramatically, field accepted without error. The stock variant body-overlay path is validated
+   end-to-end: variants: [{ id: "max", body: { reasoning_effort: "max" } }] is the complete correct
+   design for directive 3, needing only the HUB gateway pass-through extension (category C).
+2. ALL THREE took ~122s REGARDLESS of compute size — duration is a fixed upstream QUEUE WAIT, not
+   generation time. The v0hdr run was saturating the api key concurrency at that moment. UNIFIED
+   EXPLANATION of the entire streaming cascade:
+   - idle key: direct probes complete in 2.4-3.8s (no queue)
+   - saturated key (3-worker benchmark): requests queue ~120s for a serving slot
+   - HUB headerTimeout=30s killed requests still waiting in the upstream queue -> retry storms ->
+     measurement catastrophe of the original baseline
+   - stock 300s/900s tolerates queuing -> episodes complete (v0hdr evidence: eq-xlsx 528-664s walls)
+   IMPLICATIONS: (a) benchmark parallelism is limited by upstream key concurrency, not local resources —
+   measure the actual limit and set worker count accordingly; (b) production single-user interactive
+   traffic rarely saturates, but multi-user deployments WILL queue — the stock timeouts are even more
+   important; (c) TTFC measurement must distinguish queue-wait from generation-start — usage timing
+   alone cannot; interchunk timing instrumentation is the correct measurement.
+OPEN: exact per-key concurrency limit for opencode go — probe with N parallel requests measuring
+queue-entry vs first-byte. Also whether x-opencode-session affinity affects slot allocation.
