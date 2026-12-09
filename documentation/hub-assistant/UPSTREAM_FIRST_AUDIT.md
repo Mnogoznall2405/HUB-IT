@@ -269,3 +269,22 @@ terminal usage chunk — absence of EOF is not evidence of incompletion; progres
   whether project:false is a deliberate security decision (AppContainer workspace isolation) or a
   side-effect of the effect4 migration; propose category-B/C restoration scoped to benchmark-controlled
   workspaces first, then production decision for the owner.
+
+
+## SHIM BOOT FLAGS — exact deviation mechanism + stock-blessed path (2026-12-09)
+Patch 0001 boots embedded opencode with:
+    config: { project: false, global: false, claude: false, content: runtimeConfig }
+This disables project+global config loading AND workspace instruction discovery composition-wide.
+Rationale interpretation: config isolation — runtimeConfig as single source of truth, part of the
+non-overridable floor design. Side effect: workspace AGENTS.md never read — a SECURITY-RELEVANT
+property in production (user-controlled workspace documents cannot inject instructions), but also
+the reason the production document-handling instructions had no working stock channel at all.
+STOCK-BLESSED PATH FOUND: configured top-level `instructions` entries are explicit requests and
+activate even when discovery scopes are disabled (config/plugin/instruction.ts: "Activate even when
+both discovery scopes are disabled"). Harness now writes the instructions file per episode and
+references it via config instructions — category B (stock configuration), zero patches.
+PRODUCTION IMPLICATION for owner decision: same mechanism available in production — the desktop can
+write the instruction file into the controlled runtime dir and reference it in the pinned config,
+keeping workspace discovery disabled (preserving the security property) while restoring the
+instruction channel through stock means. This REPLACES the agents.build.prompt/instructions approach
+entirely — cleaner, stock-blessed, security-preserving.
