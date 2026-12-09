@@ -3972,10 +3972,17 @@ def _user_has_permission(user_payload: dict[str, Any] | None, permission: str) -
     )
 
 
-_MEMORY_SENSITIVE_RE = re.compile(
-    r"(?:парол|password|passwd|token|токен|api[_ -]?key|секрет|secret|cookie|authorization|bearer|private[_ -]?key|ssh-rsa)",
-    flags=re.IGNORECASE,
+# Canonical memory text primitives live in backend.ai_chat.memory so the
+# assistant MCP tools and the LLM-gateway injection share the exact same
+# normalization/safety contract without importing this service module.
+from backend.ai_chat.memory import (
+    MEMORY_SENSITIVE_RE as _MEMORY_SENSITIVE_RE,
+    memory_content_hash as _memory_hash_impl,
+    memory_query_tokens as _memory_query_tokens,
+    is_safe_memory_content as _is_safe_memory_content,
+    normalize_memory_content as _normalize_memory_content,
 )
+
 _MEMORY_PREFERENCE_RE = re.compile(
     r"(?:^|[.!?]\s+)(?:запомни(?:те)?[, :]*(?:что\s+)?|я\s+предпочитаю\s+|мне\s+удобнее\s+|"
     r"отвечай(?:те)?\s+мне\s+|обычно\s+я\s+|я\s+работаю\s+|мой\s+отдел\s+|моя\s+должность\s+|"
@@ -4229,31 +4236,8 @@ def _append_memory_mark(answer_markdown: str, *, hits: int) -> str:
     return f"{text.rstrip()}\n\n_{AI_MEMORY_MARK_PREFIX}: {count} {word}_"
 
 
-def _normalize_memory_content(value: object) -> str:
-    return re.sub(r"\s+", " ", str(value or "")).strip(" \t\r\n-–—:;,.")[:1000]
-
-
 def _memory_hash(value: object) -> str:
-    normalized = _normalize_memory_content(value).casefold()
-    return hashlib.sha256(normalized.encode("utf-8")).hexdigest()
-
-
-def _memory_query_tokens(value: object) -> set[str]:
-    return {
-        item.casefold()
-        for item in re.findall(r"[A-Za-zА-Яа-яЁё0-9_-]{3,}", str(value or ""))
-    }
-
-
-def _is_safe_memory_content(value: object) -> bool:
-    text = _normalize_memory_content(value)
-    if len(text) < 3 or len(text) > 1000 or _MEMORY_SENSITIVE_RE.search(text):
-        return False
-    if "-----BEGIN" in text or re.search(r"\b[A-Za-z0-9_-]{32,}\b", text):
-        return False
-    if text.count("\n") > 1 or text.count("=") > 3:
-        return False
-    return True
+    return _memory_hash_impl(value)
 
 
 def _extract_safe_memory_candidates(value: object) -> list[tuple[str, str]]:

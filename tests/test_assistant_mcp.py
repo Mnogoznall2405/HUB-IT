@@ -338,15 +338,22 @@ def test_tools_list_returns_full_exposed_read_set_for_authorized_user(mcp_runtim
     tools = response.json()["result"]["tools"]
     names = [tool["name"] for tool in tools]
     expected = [mcp_tool_name(tool_id) for tool_id in MCP_EXPOSED_TOOL_IDS]
-    assert len(expected) == 66
+    assert len(expected) == 70
     assert names == expected
+    # The personal-memory write pair is the single deliberate exception to the
+    # read-only tool contract (owner-scoped notes, exact-id carve-out).
+    memory_write_names = {"hub_memory_save", "hub_memory_forget"}
     for tool in tools:
         assert isinstance(tool["inputSchema"], dict)
         assert tool["inputSchema"]["type"] == "object"
         assert tool["inputSchema"]["additionalProperties"] is False
         assert tool["description"]
-        assert tool["annotations"]["readOnlyHint"] is True
-        assert tool["annotations"]["destructiveHint"] is False
+        if tool["name"] in memory_write_names:
+            assert tool["annotations"]["readOnlyHint"] is False
+            assert tool["annotations"]["destructiveHint"] is (tool["name"] == "hub_memory_forget")
+        else:
+            assert tool["annotations"]["readOnlyHint"] is True
+            assert tool["annotations"]["destructiveHint"] is False
         assert tool["annotations"]["idempotentHint"] is True
     search_tool = next(tool for tool in tools if tool["name"] == "hub_office_tasks_search")
     # The stock client relies on nested properties surviving as sent.

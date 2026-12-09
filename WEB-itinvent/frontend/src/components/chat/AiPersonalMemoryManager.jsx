@@ -51,7 +51,7 @@ export default function AiPersonalMemoryManager({ memory, available = true, unav
     <>
       <Stack spacing={1} sx={{ mt: 0.5, mb: 2 }}>
         <Typography variant="body2" color="text.secondary">
-          Сохранённые предпочтения используются между диалогами HUB Ассистента. Их видите только вы.
+          Сохранённые предпочтения используются между диалогами HUB Ассистента и десктопного ассистента OpenCode. Их видите только вы.
         </Typography>
         <FormControlLabel
           control={(
