@@ -44,7 +44,7 @@ ASSISTANT_ALIAS_ENV: dict[str, str] = {
 # live: cost=0, billing_source=go; the plain zen endpoint bills a paid balance
 # (HTTP 402) for the same key, so /zen/go/v1 is the only correct default.
 ASSISTANT_UPSTREAM_BASE_URL_ENV = "HUB_ASSISTANT_UPSTREAM_BASE_URL"
-DEFAULT_ASSISTANT_UPSTREAM_BASE_URL = "https://opencode.ai/zen/go/v1"
+DEFAULT_ASSISTANT_UPSTREAM_BASE_URL = "https://opencode.ai/inference/go/openai/v1"
 # deepseek-v4.1-flash is the Go catalog model every alias resolves to by default:
 # it is the reasoning-capable id already covered by the gateway max-effort set,
 # and the vision-positive acceptance passed with it on the real Go chain, so the
@@ -74,6 +74,10 @@ def _int_env(values: Mapping[str, str], name: str, default: int, minimum: int, m
 
 def assistant_vision_policy(environ: Mapping[str, str] | None = None) -> GatewayVisionPolicy:
     values = os.environ if environ is None else environ
+    # Historically multimodal requests had a larger ceiling than text-only ones,
+    # so the policy floor was text+1. With the aligned 32 MiB budgets that floor
+    # would exceed the ceiling; clamp it to the largest representable bound.
+    max_request_floor = min(MAX_GATEWAY_INPUT_BYTES + 1, MAX_GATEWAY_MULTIMODAL_INPUT_BYTES)
     return GatewayVisionPolicy(
         enabled=_bool_env(values, "HUB_ASSISTANT_VISION_EXTERNAL_ENABLED", False),
         max_images=_int_env(values, "HUB_ASSISTANT_VISION_MAX_IMAGES", MAX_GATEWAY_IMAGE_COUNT, 1, MAX_GATEWAY_IMAGE_COUNT),
@@ -81,7 +85,7 @@ def assistant_vision_policy(environ: Mapping[str, str] | None = None) -> Gateway
         max_total_image_bytes=_int_env(values, "HUB_ASSISTANT_VISION_MAX_TOTAL_IMAGE_BYTES", MAX_GATEWAY_TOTAL_IMAGE_BYTES, 32 * 1024, MAX_GATEWAY_TOTAL_IMAGE_BYTES),
         max_image_pixels=_int_env(values, "HUB_ASSISTANT_VISION_MAX_IMAGE_PIXELS", MAX_GATEWAY_IMAGE_PIXELS, 16 * 1024, MAX_GATEWAY_IMAGE_PIXELS),
         max_image_dimension=_int_env(values, "HUB_ASSISTANT_VISION_MAX_IMAGE_DIMENSION", MAX_GATEWAY_IMAGE_DIMENSION, 128, MAX_GATEWAY_IMAGE_DIMENSION),
-        max_request_bytes=_int_env(values, "HUB_ASSISTANT_VISION_MAX_REQUEST_BYTES", MAX_GATEWAY_MULTIMODAL_INPUT_BYTES, MAX_GATEWAY_INPUT_BYTES + 1, MAX_GATEWAY_MULTIMODAL_INPUT_BYTES),
+        max_request_bytes=_int_env(values, "HUB_ASSISTANT_VISION_MAX_REQUEST_BYTES", MAX_GATEWAY_MULTIMODAL_INPUT_BYTES, max_request_floor, MAX_GATEWAY_MULTIMODAL_INPUT_BYTES),
     )
 
 

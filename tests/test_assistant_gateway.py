@@ -37,7 +37,7 @@ from backend.services.session_service import session_service  # noqa: E402
 from backend.services.trusted_device_service import trusted_device_service  # noqa: E402
 from backend.services.user_service import user_service  # noqa: E402
 from backend.utils.security import create_access_token  # noqa: E402
-from shared.llm.openai_gateway import MAX_GATEWAY_INPUT_BYTES  # noqa: E402
+from shared.llm.openai_gateway import MAX_GATEWAY_MULTIMODAL_INPUT_BYTES  # noqa: E402
 
 
 @pytest.fixture
@@ -451,10 +451,14 @@ def test_unknown_or_prefixed_model_alias_is_rejected(assistant_runtime) -> None:
         assert response.status_code == 422
 
 
-def test_oversize_gateway_body_is_rejected(assistant_runtime) -> None:
+def test_oversize_gateway_body_is_rejected(assistant_runtime, monkeypatch) -> None:
+    # Keep the payload small while exercising the same budget comparison: with the
+    # production-scale 32 MiB constants this boundary otherwise requires a huge body.
+    monkeypatch.setattr(assistant_gateway, "MAX_GATEWAY_INPUT_BYTES", 1024)
+    monkeypatch.setattr(assistant_gateway, "MAX_GATEWAY_MULTIMODAL_INPUT_BYTES", 1024)
     response = assistant_runtime.client.post(
         "/api/v1/assistant/llm/v1/chat/completions",
-        content=b"x" * (MAX_GATEWAY_INPUT_BYTES + 1),
+        content=b"x" * 1025,
         headers={**_grant_headers(assistant_runtime), "Content-Type": "application/json"},
     )
 
@@ -933,7 +937,7 @@ def test_vision_profile_follows_policy_and_confirmed_model_capability(assistant_
 
     assert response.status_code == 200
     assert [item["attachment"] for item in response.json()["models"]] == [True, False, False, True]
-    assert response.json()["limits"]["max_request_bytes"] == 6 * 1024 * 1024
+    assert response.json()["limits"]["max_request_bytes"] == MAX_GATEWAY_MULTIMODAL_INPUT_BYTES
 
 
 def test_image_request_requires_policy_and_reaches_provider_only_when_enabled(assistant_runtime, monkeypatch) -> None:
@@ -1052,10 +1056,16 @@ async def test_large_image_lifecycle_admission_is_bounded_and_released(assistant
     monkeypatch.setenv("HUB_ASSISTANT_MODEL_AUTO", "deepseek-v4.1-flash")
     monkeypatch.setattr(assistant_gateway, "normalize_gateway_request", blocking_normalize)
     monkeypatch.setattr(assistant_gateway.openrouter_client, "stream_chat_completion", stream_chat_completion)
+    # The lifecycle lease is reserved for bodies above the text-only budget but still
+    # inside the multimodal transport budget. With both production budgets at 32 MiB
+    # that gap no longer exists, so scale the text-only budget down instead of
+    # allocating multi-megabyte payloads in the test.
+    text_only_budget = 4 * 1024
+    monkeypatch.setattr(assistant_gateway, "MAX_GATEWAY_INPUT_BYTES", text_only_budget)
     payload = _chat_payload(
         model="auto",
         messages=[{"role": "user", "content": [
-            {"type": "text", "text": "describe " + ("x" * (MAX_GATEWAY_INPUT_BYTES + 128))},
+            {"type": "text", "text": "describe " + ("x" * (text_only_budget + 128))},
             {"type": "image_url", "image_url": {"url": _TEST_PNG_DATA_URL}},
         ]}],
     )
@@ -1132,7 +1142,7 @@ def test_default_upstream_routing_targets_opencode_go_with_deepseek_defaults(ass
     )
 
     assert response.status_code == 200
-    assert calls["base_url"] == "https://opencode.ai/zen/go/v1"
+    assert calls["base_url"] == "https://opencode.ai/inference/go/openai/v1"
     assert calls["model"] == "deepseek-v4.1-flash"
     # deepseek-v4.1-flash is in the gateway max-effort set; the default model must
     # keep max reasoning activation rather than silently losing it.
@@ -1158,7 +1168,7 @@ def test_assistant_model_env_override_wins_over_opencode_default(assistant_runti
 
     assert response.status_code == 200
     assert calls["model"] == "provider/custom-auto"
-    assert calls["base_url"] == "https://opencode.ai/zen/go/v1"
+    assert calls["base_url"] == "https://opencode.ai/inference/go/openai/v1"
     assert calls["reasoning_effort"] is None
 
 
@@ -1203,7 +1213,7 @@ def test_resolve_assistant_models_matrix(monkeypatch) -> None:
 
     # Default upstream is the OpenCode Go endpoint, and every alias resolves to the
     # Go catalog model without requiring any env var.
-    assert assistant_upstream_base_url({}) == "https://opencode.ai/zen/go/v1"
+    assert assistant_upstream_base_url({}) == "https://opencode.ai/inference/go/openai/v1"
     resolved = resolve_assistant_models({})
     assert resolved == {alias: OPENCODE_GO_DEFAULT_MODEL for alias in ("auto", "fast", "reasoning", "vision")}
     assert OPENCODE_GO_DEFAULT_MODEL == "deepseek-v4.1-flash"
