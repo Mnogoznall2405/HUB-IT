@@ -180,3 +180,15 @@ Probe bypassing ALL HUB layers (synthetic 105KB payload, 100-tool catalog, cold 
 2. Resolve remaining 120s-with-stock-timeouts anomaly (cold replay probe in flight).
 3. Hub provider metadata equivalence block (directive 3) — draft using stock schema fields.
 4. Timeout override removal proposal (category B) with git-history check for original intent.
+
+
+## P1 CONFIRMED + UPSTREAM-SILENCE REFUTED IN-HARNESS (2026-12-09, direct evidence)
+1. build.prompt defect CONFIRMED with captured outbound body: system prompt (5663 chars) is stock
+   OpenCode harness text; document-handling instructions absent. Production config writes them to
+   agents.build.prompt which stock never reads (field is system). All document-task benchmark results
+   to date measured behavior WITHOUT the production document instructions — validity implications
+   for memo-docx/eq-xlsx scoring must be reassessed after fix.
+2. INSTRUMENTED harness episode (drain logging active): chunks stream immediately after headers
+   (RESP +0ms first chunk, dense flow). Upstream silence is ABSENT in-harness for warm-prefix payloads.
+   Combined with cold replay probe (3.4s TTFC cache-busted): the deepseek-cold-prefill-silence theory
+   is dead. Attention shifts fully to shim-side consumption/processing as the source of retry stalls.
