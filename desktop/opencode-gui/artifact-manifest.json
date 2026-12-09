@@ -111,6 +111,12 @@
       "appliesTo": "packages/app/src/shell/tabs/tabs.tsx",
       "sha256": "8B20812E34CE13297C576BF6B946723D4A4702C04BCFA563A4395B49BF1DFFBF",
       "sizeBytes": 3032
+    },
+    {
+      "path": "upstream-patches/v2.4.5/0017-boot-color-scheme-query-param.patch",
+      "appliesTo": "packages/ui/src/theme/context.tsx",
+      "sha256": "D867671362FF1622C39F84E95858E0D7B1CC8730DB9939F7325935F07AA8D33D",
+      "sizeBytes": 1909
     }
   ],
   "packageOverlay": "upstream-package/v2.4.5",

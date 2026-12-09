@@ -1,0 +1,43 @@
+From 9b8e518a0a03352df535d29dabef1e90f5e6d6f5 Mon Sep 17 00:00:00 2001
+From: devin <devin@local>
+Date: Wed, 9 Dec 2026 14:17:51 +0500
+Subject: [PATCH 17/17] 0017-boot-color-scheme-query-param.patch
+
+---
+ packages/ui/src/theme/context.tsx | 13 ++++++++++++-
+ 1 file changed, 12 insertions(+), 1 deletion(-)
+
+diff --git a/packages/ui/src/theme/context.tsx b/packages/ui/src/theme/context.tsx
+index c197b73..3729f7d 100644
+--- a/packages/ui/src/theme/context.tsx
++++ b/packages/ui/src/theme/context.tsx
+@@ -169,6 +169,17 @@ function getSystemMode(): "light" | "dark" {
+   return globalThis.matchMedia?.("(prefers-color-scheme: dark)").matches ? "dark" : "light"
+ }
+ 
++// An embedder passes its own theme as a `color-scheme` query parameter: it is the only channel
++// that reaches a cross-origin isolated frame, and it wins over the stored scheme at boot without
++// overwriting it. Anything but an explicit dark/light keeps the stock resolution.
++function readBootScheme(): ColorScheme {
++  try {
++    const scheme = new URLSearchParams(globalThis.location?.search).get("color-scheme")
++    if (scheme === "dark" || scheme === "light") return scheme
++  } catch {}
++  return parseColorScheme(read(STORAGE_KEYS.COLOR_SCHEME))
++}
++
+ function resolveRootHex(tokens: Record<string, string>, key: string, fallback: string): string {
+   let current = tokens[key]
+ 
+@@ -287,7 +298,7 @@ export const { use: useTheme, provider: ThemeProvider } = createSimpleContext({
+     // An id no theme has yet stays selected until `settle`: a registered theme can arrive after startup.
+     const initial = createThemeState({
+       themeId: read(STORAGE_KEYS.THEME_ID) || props.defaultTheme || DEFAULT_THEME_ID,
+-      scheme: parseColorScheme(read(STORAGE_KEYS.COLOR_SCHEME)),
++      scheme: readBootScheme(),
+       systemMode: getSystemMode(),
+       defaultTheme: oc2Theme,
+       bundled: knownThemes(),
+-- 
+2.56.1.windows.2
+

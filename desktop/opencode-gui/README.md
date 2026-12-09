@@ -81,6 +81,7 @@ React host находится в `WEB-itinvent/frontend/src/pages/AiAgent.jsx`:
 - menu item «AI-агент OpenCode» с той же permission;
 - WebView2 iframe использует canonical origin и `sandbox="allow-scripts allow-downloads allow-same-origin"`; browser fallback остаётся `sandbox="allow-scripts allow-downloads"` без `allow-same-origin`;
 - iframe query содержит per-load `hubBridgeToken`; canonical WebView2 URL дополнительно содержит stable `hubUserKey=u<hubUserId>` без volatile session generation;
+- iframe query всегда содержит `color-scheme=dark|light` — resolved тема портала. Patch `0017-boot-color-scheme-query-param.patch` делает этот параметр приоритетным над stored scheme при boot GUI (это единственный канал, достигающий cross-origin canonical frame), а overlay `oc-theme-preload.js` теперь подключён в `hub.html` и красит первый кадр тем же правилом. Переключение темы портала пересоздаёт frame с новым параметром; в same-origin browser embedding React дополнительно пишет `opencode-color-scheme` в portal storage как defense-in-depth;
 - in-frame mock backend и `hubTransport` удалены; видимая плашка показывает состояние реального bridge.
 
 ## Frame bridge protocol v1

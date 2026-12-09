@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { Box, Button, LinearProgress, Paper, Stack, Typography } from '@mui/material';
+import { useTheme } from '@mui/material/styles';
 import { useAuth } from '../contexts/AuthContext';
 import { apiClient } from '../api/http';
 import {
@@ -27,11 +28,11 @@ const userIdentityKey = (user) => {
   return username !== undefined && username !== null && String(username).trim() ? String(username) : '';
 };
 
-const createFrameSession = (instance) => {
+const createFrameSession = (instance, colorScheme) => {
   try {
-    return { instance, token: generateOpencodeFrameToken() };
+    return { instance, token: generateOpencodeFrameToken(), colorScheme };
   } catch {
-    return { instance, token: null };
+    return { instance, token: null, colorScheme };
   }
 };
 
@@ -237,7 +238,10 @@ function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated }) {
   const approvalId = useId();
   const frameLoadCountsRef = useRef(new Map());
   const hostAvailable = useMemo(() => isWebView2OpenCodeHostAvailable(), []);
-  const [frameSession, setFrameSession] = useState(() => createFrameSession(1));
+  // The portal palette mode is already the resolved one: a `system` preference follows the OS
+  // exactly the way the embedded GUI would resolve it itself.
+  const colorScheme = useTheme().palette.mode === 'dark' ? 'dark' : 'light';
+  const [frameSession, setFrameSession] = useState(() => createFrameSession(1, colorScheme));
   const [bridgeStatus, setBridgeStatus] = useState(hostAvailable ? 'connecting' : 'unavailable');
   const [bridgeStatusDetail, setBridgeStatusDetail] = useState(null);
   const [permissionState, setPermissionState] = useState(emptyPermissionState);
@@ -273,15 +277,38 @@ function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated }) {
     setStartup((current) => (current.reveal === 'handoff' ? { ...current, reveal: 'leaving' } : current));
   }, [userId]);
 
-  const reloadFrame = useCallback(() => {
+  const reloadFrame = useCallback((nextColorScheme) => {
     frameLoadCountsRef.current.clear();
     handoffRef.current = null;
     setBridgeStatus(hostAvailable ? 'connecting' : 'unavailable');
     setBridgeStatusDetail(null);
     setPermissionState(emptyPermissionState());
     setStartup(createStartupState());
-    setFrameSession((current) => createFrameSession(current.instance + 1));
+    // Click handlers pass their event instead of a scheme: only an explicit dark/light overrides.
+    const scheme = nextColorScheme === 'dark' || nextColorScheme === 'light' ? nextColorScheme : undefined;
+    setFrameSession((current) => createFrameSession(current.instance + 1, scheme ?? current.colorScheme));
   }, [hostAvailable]);
+
+  // A portal theme switch cannot reach the cross-origin isolated frame: scoped storage is sealed
+  // inside it and the frame bridge carries no live theme channel. The embedded GUI follows the
+  // portal through a full frame reload instead — v1 tradeoff: per-user drafts/tabs survive in
+  // canonical scoped storage, but a running turn's live view restarts. The frame session captures
+  // the scheme at creation, so the in-place iframe never navigates before this reload replaces it.
+  useEffect(() => {
+    if (frameSession.colorScheme === colorScheme) return;
+    reloadFrame(colorScheme);
+  }, [colorScheme, frameSession.colorScheme, reloadFrame]);
+
+  useEffect(() => {
+    // The browser fallback embeds the GUI from the portal origin, so the frame shares this storage
+    // once its sandbox allows same-origin access; the canonical WebView2 origin never reads it.
+    if (hostAvailable) return;
+    try {
+      localStorage.setItem('opencode-color-scheme', colorScheme);
+    } catch {
+      // Storage can be blocked; the frame query parameter still carries the scheme.
+    }
+  }, [colorScheme, hostAvailable]);
 
   useEffect(() => {
     if (!frameSession.token || cancelled) return undefined;
@@ -416,6 +443,9 @@ function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated }) {
     if (!frameSession.token) return null;
     const params = new URLSearchParams();
     params.set('hubBridgeToken', frameSession.token);
+    // The GUI pins its boot color scheme to this parameter (upstream patch 0017); it is the only
+    // channel that reaches the cross-origin canonical frame, so it rides in every frame URL.
+    params.set('color-scheme', frameSession.colorScheme);
     // In the WebView2 host the GUI runs on its canonical isolated origin so stock client
     // persistence works without exposing portal storage; the portal path is the browser fallback.
     const base = hostAvailable ? OPENCODE_GUI_CANONICAL_URL : OPENCODE_GUI_URL;
@@ -425,7 +455,7 @@ function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated }) {
       params.set('hubUserKey', `u${userBinding.hubUserId}`);
     }
     return `${base}?${params.toString()}`;
-  }, [frameSession.token, hostAvailable, userBinding]);
+  }, [frameSession.token, frameSession.colorScheme, hostAvailable, userBinding]);
 
   const effectiveBridgeStatus = hostAvailable ? bridgeStatus : 'unavailable';
   const presentation = bridgeErrorPresentation(effectiveBridgeStatus, Boolean(frameSession.token), bridgeStatusDetail, hostAvailable);

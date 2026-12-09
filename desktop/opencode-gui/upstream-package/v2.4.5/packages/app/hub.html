@@ -15,6 +15,9 @@
     <meta name="theme-color" content="#fafafa" />
     <!-- Classic, render-blocking by design: canonical storage isolation must exist before module chunks evaluate. -->
     <script src="%BASE_URL%hub-storage-preload.js"></script>
+    <!-- Classic as well and after the storage preload, so the first paint already follows the embedder
+         color scheme instead of flashing light before the bundle boots. -->
+    <script id="oc-theme-preload-script" src="%BASE_URL%oc-theme-preload.js"></script>
   </head>
   <body
     class="antialiased overscroll-none font-(family-name:--font-family-text) text-[13px] font-[440] overflow-hidden bg-v2-background-bg-deep"
