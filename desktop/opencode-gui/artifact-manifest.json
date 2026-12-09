@@ -67,8 +67,8 @@
     {
       "path": "upstream-patches/v2.4.5/0010-opaque-origin-markdown-worker.patch",
       "appliesTo": "packages/session-ui/src/components/markdown-worker.ts",
-      "sha256": "64567C61CFB116B99787F0F57CBEC5CF078EEC1DD35F6B6F1571B7492457AA29",
-      "sizeBytes": 1534
+      "sha256": "CC15EB45F15DC3B86255D93250E8D65D94DE879DAA36FA44B5654F57EE9D8A0E",
+      "sizeBytes": 1571
     },
     {
       "path": "upstream-patches/v2.4.5/0011-user-scoped-client-persistence.patch",
