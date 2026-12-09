@@ -203,15 +203,16 @@ def build_config(gateway_base_url: str, mcp_url: str, model_alias: str = 'auto',
     # v2.4.5 schema fields — restores limits/cost/modalities/reasoning variants that the
     # models.dev-disabled chain lacks; variants carry reasoning effort as stock body overlays
     canonical = {
-        'capabilities': {'tools': True, 'input': ['text', 'image'], 'output': ['text'], 'temperature': True},
+        'capabilities': {
+            'tools': True, 'input': ['text', 'image'], 'output': ['text'], 'temperature': True,
+            # stock path: configured reasoning replaces base variants via Variant.resolve;
+            # the openai-compatible protocol maps effort -> settings.reasoningEffort -> wire
+            # reasoning_effort. No explicit variants arrays needed (UPSTREAM_FIRST_AUDIT.md).
+            'reasoning': {'supported': True, 'effort': ['low', 'high', 'max']},
+        },
         'compatibility': {'reasoningField': 'reasoning_content'},
         'limit': {'context': 1_000_000, 'output': 384_000},
         'cost': [{'input': 0.5714, 'output': 2.2857, 'cache': {'read': 0.0114, 'write': 0}}],
-        'variants': [
-            {'id': 'low', 'body': {'reasoning_effort': 'low'}},
-            {'id': 'high', 'body': {'reasoning_effort': 'high'}},
-            {'id': 'max', 'body': {'reasoning_effort': 'max'}},
-        ],
     }
     models = {a: dict(canonical) for a in aliases}
     servers = {

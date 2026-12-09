@@ -161,6 +161,25 @@ public static class OpenCodeAssistantRuntimeFactory
                         tools = true,
                         input = attachment ? new[] { "text", "image" } : new[] { "text" },
                         output = new[] { "text" },
+                        temperature = true,
+                        // Stock v2.4.5 reasoning contract: Variant.resolve auto-generates effort
+                        // variants ({settings: {reasoningEffort}}) which the openai-compatible
+                        // provider translates to the wire field reasoning_effort. Selected via
+                        // model ref suffix "hub/<alias>#max". Evidence: UPSTREAM_FIRST_AUDIT.md.
+                        reasoning = new
+                        {
+                            supported = true,
+                            effort = new[] { "low", "high", "max" },
+                        },
+                    },
+                    compatibility = new
+                    {
+                        reasoningField = "reasoning_content",
+                    },
+                    limit = new
+                    {
+                        context = 1_000_000,
+                        output = 384_000,
                     },
                 };
             },
@@ -209,7 +228,7 @@ public static class OpenCodeAssistantRuntimeFactory
                     },
                 },
             },
-            model = "hub/" + grant.DefaultModel,
+            model = "hub/" + grant.DefaultModel + "#max",
             default_agent = "build",
             experimental = new
             {
