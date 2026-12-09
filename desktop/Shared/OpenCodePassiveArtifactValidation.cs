@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Globalization;
 using System.IO;
 using System.IO.Compression;
 using System.Text;
@@ -586,7 +587,7 @@ internal static class OpenCodePassiveArtifactValidation
         }
     }
 
-    private static bool HasCsvFormulaInjection(string text, char delimiter)
+    internal static bool HasCsvFormulaInjection(string text, char delimiter)
     {
         var atCellStart = true;
         var inQuotes = false;
@@ -622,14 +623,43 @@ internal static class OpenCodePassiveArtifactValidation
 
             if (!atCellStart || firstContent != '\0')
                 continue;
-            if (char.IsWhiteSpace(ch))
+            if (IsTransparentCsvCellPrefix(text, index, out var prefixLength))
+            {
+                index += prefixLength - 1;
                 continue;
+            }
             firstContent = ch;
-            if (firstContent is '=' or '+' or '-' or '@')
+            if (IsSpreadsheetFormulaTrigger(firstContent))
                 return true;
             atCellStart = false;
         }
 
         return false;
     }
+
+    private static bool IsTransparentCsvCellPrefix(string text, int index, out int prefixLength)
+    {
+        prefixLength = 1;
+        var character = text[index];
+        if (char.IsWhiteSpace(character))
+            return true;
+
+        if (char.IsHighSurrogate(character) && index + 1 < text.Length && char.IsLowSurrogate(text[index + 1]))
+        {
+            prefixLength = 2;
+            return char.GetUnicodeCategory(text, index) == UnicodeCategory.Format;
+        }
+
+        // UTF-8 BOM is decoded as U+FEFF and is consumed as encoding metadata by
+        // spreadsheet clients at file start. Other Unicode format characters are
+        // zero-width or bidi/invisible marks; none of them may make a following
+        // formula trigger look like benign cell content to this scanner.
+        return char.GetUnicodeCategory(character) == UnicodeCategory.Format;
+    }
+
+    private static bool IsSpreadsheetFormulaTrigger(char character) =>
+        character is '=' or '+' or '-' or '@'
+            // Full-width variants are locale/application dependent, but are treated
+            // conservatively as triggers at this security boundary.
+            or '\uFF1D' or '\uFF0B' or '\uFF0D' or '\uFF20';
 }

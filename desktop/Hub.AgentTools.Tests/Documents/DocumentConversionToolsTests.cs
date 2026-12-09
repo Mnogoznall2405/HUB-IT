@@ -43,6 +43,58 @@ public sealed class DocumentConversionToolsTests
     }
 
     [Fact]
+    public async Task ConvertXlsxToCsv_RejectsBomMaskedFormulaTriggerInTextCell()
+    {
+        using var fixture = new TestWorkspace();
+        using var workspace = new AgentWorkspace(fixture.RootPath);
+        var service = new DocumentToolService(workspace);
+        var created = await service.CreateXlsxAsync(
+            "output/source.xlsx",
+            "Данные",
+            [["\uFEFF=WEBSERVICE(B1)", "safe"]],
+            hasHeader: false);
+        Assert.True(created.Valid, string.Join(";", created.Errors.Select(e => e.Description)));
+        fixture.WriteFile("input/source.xlsx", await File.ReadAllBytesAsync(Path.Combine(fixture.RootPath, "output", "source.xlsx")));
+
+        var result = await service.ConvertDocumentAsync("input/source.xlsx", "output/source.csv", "xlsx-to-csv");
+
+        Assert.False(result.Valid);
+        Assert.Contains(result.Errors, error => error.Code == "passive_content_rejected");
+        var bytes = await File.ReadAllBytesAsync(Path.Combine(fixture.RootPath, "output", "source.csv"));
+        Assert.True(bytes.Length > 4 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF && bytes[3] == (byte)'=');
+        var validation = await service.ValidateArtifactAsync("output/source.csv");
+        Assert.False(validation.Valid);
+        Assert.Contains(validation.Errors, error => error.Code == "passive_content_rejected");
+    }
+
+    [Fact]
+    public async Task ConvertXlsxToCsv_RejectsInvisibleFormulaTriggersAfterDelimiterAndNewline()
+    {
+        using var fixture = new TestWorkspace();
+        using var workspace = new AgentWorkspace(fixture.RootPath);
+        var service = new DocumentToolService(workspace);
+        var created = await service.CreateXlsxAsync(
+            "output/positions.xlsx",
+            "Данные",
+            [
+                ["safe", "\uFEFF@WEBSERVICE(B1)"],
+                ["safe", "ok"],
+                ["\u200B-WEBSERVICE(B1)", "x"],
+            ],
+            hasHeader: false);
+        Assert.True(created.Valid, string.Join(";", created.Errors.Select(e => e.Description)));
+        fixture.WriteFile("input/positions.xlsx", await File.ReadAllBytesAsync(Path.Combine(fixture.RootPath, "output", "positions.xlsx")));
+
+        var result = await service.ConvertDocumentAsync("input/positions.xlsx", "output/positions.csv", "xlsx-to-csv");
+
+        Assert.False(result.Valid);
+        Assert.Contains(result.Errors, error => error.Code == "passive_content_rejected");
+        var csv = await File.ReadAllTextAsync(Path.Combine(fixture.RootPath, "output", "positions.csv"));
+        Assert.Contains(",\uFEFF@WEBSERVICE(B1)", csv);
+        Assert.Contains("\r\n\u200B-WEBSERVICE(B1)", csv);
+    }
+
+    [Fact]
     public async Task ConvertMarkdownToPdf_CreatesReadableCyrillicPdfWithLimitWarning()
     {
         using var fixture = new TestWorkspace();

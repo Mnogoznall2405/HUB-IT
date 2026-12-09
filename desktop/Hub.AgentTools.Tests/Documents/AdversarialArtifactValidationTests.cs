@@ -114,6 +114,44 @@ public sealed class AdversarialArtifactValidationTests
         Assert.Contains(result.Errors, error => error.Code == "passive_content_rejected");
     }
 
+    [Theory]
+    [InlineData("input/bom-equals.csv", "\uFEFF=WEBSERVICE(B1),safe\r\n")]
+    [InlineData("input/bom-at.csv", "\uFEFF@WEBSERVICE(B1),safe\r\n")]
+    [InlineData("input/bom-after-delimiter.csv", "safe,\uFEFF=WEBSERVICE(B1)\r\n")]
+    [InlineData("input/bom-after-newline.csv", "safe,ok\r\n\uFEFF-WEBSERVICE(B1),x\r\n")]
+    [InlineData("input/quoted-bom.csv", "\"\uFEFF=WEBSERVICE(B1)\",safe\r\n")]
+    [InlineData("input/bom-before-quoted-trigger.csv", "\uFEFF\"=WEBSERVICE(B1)\",safe\r\n")]
+    [InlineData("input/zero-width-space.csv", "\u200B+WEBSERVICE(B1),safe\r\n")]
+    [InlineData("input/zero-width-joiner.csv", "safe,\u200D=WEBSERVICE(B1)\r\n")]
+    [InlineData("input/word-joiner.csv", "safe,ok\r\n\u2060@WEBSERVICE(B1),x\r\n")]
+    [InlineData("input/tag-character.csv", "\U000E0020=WEBSERVICE(B1),safe\r\n")]
+    [InlineData("input/full-width-equals.csv", "\uFF1DWEBSERVICE(B1),safe\r\n")]
+    [InlineData("input/bom-equals.tsv", "\uFEFF=WEBSERVICE(B1)\tsafe\r\n")]
+    [InlineData("input/zero-width-after-delimiter.tsv", "safe\t\u200B=WEBSERVICE(B1)\r\n")]
+    public async Task ValidateArtifact_RejectsInvisibleOrFullWidthCsvFormulaTriggerAtWorkerBoundary(string path, string content)
+    {
+        using var fixture = new TestWorkspace();
+        fixture.WriteText(path, content);
+        var service = CreateService(fixture);
+
+        var result = await service.ValidateArtifactAsync(path);
+
+        Assert.False(result.Valid);
+        Assert.Contains(result.Errors, error => error.Code == "passive_content_rejected");
+    }
+
+    [Fact]
+    public async Task ValidateArtifact_AcceptsUtf8BomBeforeBenignCsvText()
+    {
+        using var fixture = new TestWorkspace();
+        fixture.WriteText("input/benign-bom.csv", "\uFEFFName,Value\r\n\u0410\u043B\u044C\u0444\u0430,1\r\n");
+        var service = CreateService(fixture);
+
+        var result = await service.ValidateArtifactAsync("input/benign-bom.csv");
+
+        Assert.True(result.Valid, string.Join(" | ", result.Errors.Select(error => error.Code + ":" + error.Description)));
+    }
+
     private static DocumentToolService CreateService(TestWorkspace fixture) =>
         new(new AgentWorkspace(fixture.RootPath));
 
