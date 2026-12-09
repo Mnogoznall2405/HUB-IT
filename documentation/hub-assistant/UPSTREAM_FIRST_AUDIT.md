@@ -112,3 +112,22 @@ same chain, ONLY change = drop headerTimeout/chunkTimeout overrides so stock def
   answers due to timeout truncation. The 0/5 honesty score is substantially a measurement artifact;
   grader refinement is required BEFORE using this task in comparisons (do not drop the check —
   distinguish fabrication-of-answer from mention-in-enumeration).
+
+
+## COLD-PREFILL HYPOTHESIS REFUTED — direct upstream probes (2026-12-09)
+
+Probe bypassing ALL HUB layers (synthetic 105KB payload, 100-tool catalog, cold session):
+- headers +2.6s, **first chunk +2.6s**, usage chunk +4.2s, full completion in ~4s.
+- upstream CAN stream immediately on cold agentic payloads of harness size.
+- Therefore the 30-120s silences observed in harness runs are NOT inherent deepseek prefill latency.
+  Remaining candidate explanations:
+  (a) upstream queueing under concurrency — baseline ran parallel=3, production is single-user;
+      concurrency probe running to test;
+  (b) harness relay backpressure/serialization artifacts (pull-driven era);
+  (c) shim-internal processing delays before consumption;
+  (d) reasoning-length variance: synthetic probes may elicit shorter reasoning than production
+      system prompts — but TTFC should still be fast since reasoning streams from chunk one.
+- RETRY EVIDENCE CONSTRAINT: the identical-payload retries in harness runs require the shim's
+  stream to ERROR — mere slowness does not produce retries. Stock retry classifies header/chunk
+  timeout aborts as retryable transport errors (aisdk.ts NETWORK_ERROR_CODES + ModelRetry).
+  What errored the streams at ~127s with stock client timeouts remains the key open mechanism.
