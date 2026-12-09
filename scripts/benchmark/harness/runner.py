@@ -100,9 +100,10 @@ def _run_one_unit(task: dict, trial: int, variant: str, runtime_dir: str,
             'capture': result.capture_path,
             'final_text_preview': result.final_assistant_text[:300],
         }
+        record['failure_class'] = classify_failure(record)
     except Exception as exc:
         record = {'task': task['id'], 'trial': trial, 'variant': variant,
-                  'passed': False, 'error': f'harness: {exc}'[:300]}
+                  'passed': False, 'error': f'harness: {exc}'[:300], 'failure_class': 'fail_harness'}
     finally:
         capture.close()
         try:
@@ -154,6 +155,66 @@ def run_batch(tasks: list[dict], trials: int, variant: str, runtime_dir: str,
     return {'records': run_records, 'variant': variant, 'trials': trials}
 
 
+
+
+def classify_failure(record: dict) -> str:
+    """Three-way failure attribution per program directive:
+    fail_infra (upstream stall/transport — not the model), fail_model (completed but wrong,
+    or active loop — the model), fail_harness (measurement pipeline itself).
+    Evidence base: streaming investigation — upstream stalls show burst-then-silence;
+    an episode that times out while chunks were still arriving shortly before the cutoff
+    was ACTIVE (model still generating/looping), one silent before the cutoff was STALLED."""
+    err = (record.get('error') or '').lower()
+    if err.startswith('harness:'):
+        return 'fail_harness'
+    infra_markers = ('socket', 'read-timeout', 'read timeout', 'connection', 'econnreset',
+                     '502', '503', '504', 'upstream', 'broken pipe', 'econnrefused')
+    if any(mk in err for mk in infra_markers):
+        return 'fail_infra'
+    if record.get('passed'):
+        return 'pass'
+    if record.get('timed_out'):
+        # capture inspection: was the stream silent before the cutoff (stall) or active?
+        silence = _terminal_silence_seconds(record.get('capture'))
+        if silence is not None and silence >= 30.0:
+            return 'fail_infra'
+        if silence is not None:
+            return 'fail_model'
+        return 'fail_infra'  # no capture evidence — timeout without completion is upstream-shaped; conservative
+    # completed episodes that failed grading are model failures
+    return 'fail_model'
+
+
+def _terminal_silence_seconds(capture_path):
+    """Seconds between the last llm chunk/stream activity and the episode end, from the capture.
+    None when the capture cannot be interpreted."""
+    import json as _json
+    import os as _os
+    if not capture_path or not _os.path.exists(capture_path):
+        return None
+    try:
+        last_chunk_t = None
+        last_event_t = None
+        with open(capture_path, encoding='utf-8', errors='replace') as fh:
+            for line in fh:
+                try:
+                    ev = _json.loads(line)
+                except Exception:
+                    continue
+                t = ev.get('t')
+                if not isinstance(t, (int, float)):
+                    continue
+                last_event_t = t
+                kind = str(ev.get('kind') or '')
+                if 'chunk' in kind or 'drain' in kind.lower():
+                    last_chunk_t = t
+        if last_chunk_t is None or last_event_t is None:
+            return None
+        return max(0.0, last_event_t - last_chunk_t)
+    except Exception:
+        return None
+
+
 def summarize(batch: dict) -> dict:
     records = batch['records']
     by_task: dict[str, list[dict]] = {}
@@ -175,6 +236,19 @@ def summarize(batch: dict) -> dict:
     tc = sum(int((r.get('tokens') or {}).get('cached') or 0) for r in records)
     if tp:
         cache_hit_rate = round(tc / tp, 3)
+    # failure attribution split — program directive: infra failures counted separately,
+    # never silently discarded, never inflating success. pass_at1 keeps ALL runs in the
+    # denominator (honest operational rate); model_pass_rate is a clearly-labelled
+    # diagnostic excluding only infrastructure-attributed failures.
+    cls_counts = {'pass': 0, 'fail_model': 0, 'fail_infra': 0, 'fail_harness': 0, 'unclassified': 0}
+    for r in records:
+        if r['passed']:
+            cls_counts['pass'] += 1
+            continue
+        cls = r.get('failure_class') or classify_failure(r)
+        cls_counts[cls if cls in cls_counts else 'unclassified'] += 1
+    model_scope = total_runs - cls_counts['fail_infra'] - cls_counts['fail_harness']
+    model_pass_rate = (total_pass / model_scope) if model_scope else None
     return {
         'variant': batch['variant'],
         'tasks': len(by_task),
@@ -182,6 +256,10 @@ def summarize(batch: dict) -> dict:
         'pass_at1': round(pass_at1, 3),
         'wilson95': [round(lo, 3), round(hi, 3)],
         f'pass^{k}': round(pass_k, 3),
+        'failure_split': cls_counts,
+        'model_pass_rate_excl_infra': round(model_pass_rate, 3) if model_pass_rate is not None else None,
+        'infra_failure_rate': round(cls_counts['fail_infra'] / total_runs, 3) if total_runs else None,
+        'attribution_note': 'pass_at1 denominator = ALL runs (honest). model_pass_rate_excl_infra is a diagnostic excluding infra/harness failures; both reported, nothing discarded.',
         'total_cost': round(total_cost, 4),
         'cost_per_solved': round(cost_per_solved, 4) if cost_per_solved is not None else None,
         'cache_hit_rate': cache_hit_rate,
