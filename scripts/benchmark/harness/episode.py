@@ -63,6 +63,12 @@ def run_episode(task: dict, runtime_dir: str, workspace_root: str, capture_dir: 
     os.makedirs(workspace, exist_ok=True)
     os.makedirs(os.path.join(workspace, 'input'), exist_ok=True)
     os.makedirs(os.path.join(workspace, 'output'), exist_ok=True)
+    # stock instruction-discovery: workspace AGENTS.md is the canonical OpenCode mechanism
+    # for project instructions — carries the production document-handling contract through
+    # the stock Instructions subsystem instead of non-existent config fields (category A)
+    if build_prompt:
+            with open(os.path.join(workspace, 'AGENTS.md'), 'w', encoding='utf-8') as _fh:
+                _fh.write(build_prompt + '\n')
 
     # stage fixture files declared by the task
     for rel, src in (task.get('fixture_files') or {}).items():
