@@ -213,3 +213,27 @@ Notably the same commit RAISED job CPU limits 2min -> 2h explicitly because long
 expected — making the tight stream timeouts inconsistent with the authors own intent. No measured
 platform constraint exists in history. Safe to treat as arbitrary conservative initial values and
 restore stock 300s/900s (category B).
+
+
+## CONTROLLED SIMULTANEOUS EXPERIMENT — harness stall is client-identity-dependent (2026-12-09)
+Decisive controlled test, same exact moment, same upstream, same key, same bytes:
+- Direct replay of the 114008B harness body WITH opencode client headers (User-Agent: opencode/1.0,
+  x-opencode-session): COMPLETE generation in 2.6s, dense streaming, biggest interchunk gap 0.1s.
+- Harness streams of the same body shape at the same moment: initial burst ~0.5s then silence 160+s,
+  stream open, no EOF, no completion.
+- live_llm does NOT forward the shim request headers: upstream sees only content-type/authorization/
+  accept with urllib client identity; the opencode headers OpenCode actually sends are dropped at
+  the harness relay. Production broker DOES forward headers (filtered) — harness-only deviation.
+- Negative control without ANY client identity: 403 Forbidden at edge — upstream/edge enforces
+  client-identity policy. Harness gets 200 because... (under investigation via bisect: harness-exact
+  vs harness+UA parallel probe, results pending).
+- Python queue in drain is UNBOUNDED — no backpressure blocking; drain thread alive (no EOF lines
+  means blocked in read1 = no bytes arriving from upstream).
+- Conclusion direction: the harness measurement environment has been measuring upstream behavior
+  for a NON-opencode client identity — service-class differentiation, not model behavior. If bisect
+  confirms, the correct harness fix is forwarding the shims genuine headers (what production does),
+  category C measurement-fidelity fix. ALL prior harness measurements including v0go-v2inst baseline
+  are potentially contaminated by serving-class difference, not just timeouts.
+- xray/v0s9i positive control: episodes CAN complete end-to-end now (emp-search succeeded, wall 253s,
+  first DRAIN-EOF 3777B complete generation recorded). Even under degraded serving class, stock
+  timeouts unblock completion — validating the category-B timeout restoration independently.
