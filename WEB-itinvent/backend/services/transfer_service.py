@@ -7,6 +7,7 @@ import asyncio
 import logging
 import os
 import re
+import shutil
 import subprocess
 import tempfile
 import threading
@@ -306,6 +307,48 @@ def _build_docx_act(
     return docx_path, "docx"
 
 
+def _quarantine_rejected_pdf(artifact: Path, *, docx_path: Path) -> Optional[Path]:
+    """Preserve a structurally rejected conversion artifact for post-mortem analysis.
+
+    The artifact starts with `%PDF` (the transport-level check passed) but fails
+    the strict parse, so byte-level evidence is the only way to tell transport
+    corruption from converter output defects.  Quarantine is best-effort: a
+    filesystem failure here must never mask the original conversion failure.
+    """
+    try:
+        quarantine_dir = docx_path.parent / ".pdf-quarantine"
+        quarantine_dir.mkdir(parents=True, exist_ok=True)
+        target = quarantine_dir / f"{docx_path.stem}-{time.time_ns()}.pdf"
+        shutil.copy2(artifact, target)
+        try:
+            size = artifact.stat().st_size
+            with artifact.open("rb") as stream:
+                head = stream.read(64).hex()
+                stream.seek(max(0, size - 64))
+                tail = stream.read(64).hex()
+            logger.warning(
+                "Transfer act PDF quarantined path=%s size=%d head=%s tail=%s",
+                target,
+                size,
+                head,
+                tail,
+            )
+        except Exception:
+            logger.warning("Transfer act PDF quarantined path=%s (hex capture failed)", target)
+        return target
+    except Exception:
+        logger.exception("Failed to quarantine rejected transfer act PDF")
+        return None
+
+
+def _conversion_attempts() -> int:
+    """Bounded retry count for transient conversion corruption."""
+    try:
+        return max(1, min(3, int(_read_env("TRANSFER_ACT_PDF_ATTEMPTS", "2") or "2")))
+    except (TypeError, ValueError):
+        return 2
+
+
 def _try_convert_to_pdf(docx_path: Path) -> tuple[Path, str]:
     """Publish a validated PDF atomically, keeping DOCX available for recovery."""
     pdf_path = docx_path.with_suffix(".pdf")
@@ -317,17 +360,27 @@ def _try_convert_to_pdf(docx_path: Path) -> tuple[Path, str]:
                 return pdf_path, "pdf"
             # The converter writes into a temporary directory: an unfinished
             # output cannot be mistaken for a completed act on retry.
-            with tempfile.TemporaryDirectory(
-                prefix=".act-pdf-", dir=docx_path.parent, ignore_cleanup_errors=True,
-            ) as temp_dir:
-                generated = _convert_act_source_to_pdf(
-                    source_path=docx_path.resolve(),
-                    output_dir=Path(temp_dir),
-                    timeout_sec=timeout_sec,
-                )
-                if not _is_valid_pdf(generated):
-                    raise TransferActGenerationError("Конвертер не создал корректный PDF акта.")
-                os.replace(generated, pdf_path)
+            attempts = _conversion_attempts()
+            for attempt in range(1, attempts + 1):
+                with tempfile.TemporaryDirectory(
+                    prefix=".act-pdf-", dir=docx_path.parent, ignore_cleanup_errors=True,
+                ) as temp_dir:
+                    generated = _convert_act_source_to_pdf(
+                        source_path=docx_path.resolve(),
+                        output_dir=Path(temp_dir),
+                        timeout_sec=timeout_sec,
+                    )
+                    if _is_valid_pdf(generated):
+                        os.replace(generated, pdf_path)
+                        break
+                    _quarantine_rejected_pdf(generated, docx_path=docx_path)
+                    logger.warning(
+                        "Transfer act PDF rejected by strict validation attempt=%d/%d",
+                        attempt,
+                        attempts,
+                    )
+            else:
+                raise TransferActGenerationError("Конвертер не создал корректный PDF акта.")
         logger.info("Transfer act PDF completed elapsed=%.2fs", time.monotonic() - started)
     except subprocess.TimeoutExpired:
         logger.warning("Transfer act PDF timeout after %ss", timeout_sec)
