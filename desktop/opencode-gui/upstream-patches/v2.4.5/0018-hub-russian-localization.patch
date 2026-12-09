@@ -1,0 +1,312 @@
+diff --git a/packages/app/src/runtime/i18n/language.tsx b/packages/app/src/runtime/i18n/language.tsx
+--- a/packages/app/src/runtime/i18n/language.tsx
++++ b/packages/app/src/runtime/i18n/language.tsx
+@@ -12,6 +12,7 @@
+   type UiI18nPluralKey,
+   type UiPluralCategory,
+ } from "@opencode/ui/context/i18n"
++import { employeeLockdown } from "@/runtime/employee-lockdown"
+ import { Persist, persisted } from "@/runtime/persistence/storage"
+ import { Persistence } from "@/runtime/persistence/schema"
+ import en from "@/runtime/i18n/en"
+@@ -198,6 +199,8 @@
+ }
+ 
+ function detectLocale(): Locale {
++  if (employeeLockdown()) return "ru"
++
+   // oxlint-disable-next-line anti-slop/no-runtime-typeof -- probing for a browser global
+   if (typeof navigator !== "object") return "en"
+ 
+@@ -213,6 +216,8 @@
+ })
+ 
+ function readStoredLocale() {
++  if (employeeLockdown()) return "ru"
++
+   try {
+     // Even `typeof localStorage` throws in an opaque-origin sandbox on Chromium.
+     if (typeof localStorage !== "object") return
+@@ -241,14 +246,19 @@
+       )
+ 
+ export function loadInitialLocale() {
+-  return initialLocale
++  if (!employeeLockdown()) return initialLocale
++
++  return loadDict("ru").then(
++    () => "ru" as const,
++    () => "en" as const,
++  )
+ }
+ 
+ export const { use: useLanguage, provider: LanguageProvider } = createSimpleContext({
+   name: "Language",
+   gate: false,
+   init: (props: { locale?: Locale; onNativeTranslations?: (bundle: DesktopNativeBundle) => void }) => {
+-    const initial = props.locale ?? readStoredLocale() ?? detectLocale()
++    const initial = employeeLockdown() ? "ru" : (props.locale ?? readStoredLocale() ?? detectLocale())
+ 
+     const [store, setStore, _, ready] = persisted({ ...Persist.global("language"), sync: true }, languageSchema, {
+       locale: initial,
+@@ -420,7 +430,10 @@
+     createEffect(
+       on(
+         () => store.locale,
+-        (next) => dispatch({ type: "locale.synced", locale: next, cached: dicts.get(next) }),
++        (next) => {
++          const locale = employeeLockdown() ? "ru" : next
++          dispatch({ type: "locale.synced", locale, cached: dicts.get(locale) })
++        },
+         { defer: true },
+       ),
+     )
+@@ -445,7 +458,7 @@
+       rich,
+       list,
+       setLocale(next: Locale) {
+-        const target = normalizeLocale(next)
++        const target = employeeLockdown() ? "ru" : normalizeLocale(next)
+         dispatch({ type: "locale.requested", locale: target, cached: dicts.get(target) })
+       },
+       setDirection(next: Direction) {
+diff --git a/packages/app/src/runtime/i18n/en.ts b/packages/app/src/runtime/i18n/en.ts
+--- a/packages/app/src/runtime/i18n/en.ts
++++ b/packages/app/src/runtime/i18n/en.ts
+@@ -443,11 +443,17 @@
+   "common.saving": "Saving…",
+   "common.default": "Default",
+   "common.attachment": "attachment",
+-  "hubDocuments.open": "Открыть файл",
+-  "hubDocuments.reveal": "Показать в папке",
+-  "hubDocuments.save": "Сохранить файл",
+-  "hubDocuments.error": "Локальная копия недоступна.",
+-  "hubDocuments.saved": "Файл сохранён.",
++  "hubDocuments.open": "Open file",
++  "hubDocuments.reveal": "Show in folder",
++  "hubDocuments.save": "Save file",
++  "hubDocuments.error": "No local copy available.",
++  "hubDocuments.saved": "File saved.",
++  "hubDocuments.upload.unsupportedType": "Supported attachments: PNG, JPEG, WebP, GIF, DOCX, XLSX, PPTX, PDF, EML, TXT, Markdown, CSV, TSV, LOG, JSON, XML, YAML.",
++  "hubDocuments.upload.sizeLimit": "Document size must be between 1 byte and 8 MB.",
++  "hubDocuments.upload.desktopUnavailable": "HUB Desktop is unavailable.",
++  "hubDocuments.upload.storeFailed": "HUB Desktop could not store the document.",
++  "hubDocuments.upload.invalidReference": "HUB Desktop returned an invalid document reference.",
++  "hubDocuments.upload.incomplete": "Document upload did not complete.",
+ 
+   "prompt.placeholder.shell": "Enter shell command… {{example}}",
+   "prompt.placeholder.normal": 'Ask anything… "{{example}}"',
+diff --git a/packages/app/src/runtime/i18n/ru.ts b/packages/app/src/runtime/i18n/ru.ts
+--- a/packages/app/src/runtime/i18n/ru.ts
++++ b/packages/app/src/runtime/i18n/ru.ts
+@@ -1588,4 +1588,119 @@
+   "usage.signedOut.body": "Подключите OpenCode Console, чтобы видеть бюджеты рабочего пространства и использование Go.",
+   "usage.error": "Не удалось загрузить лимиты использования.",
+   "usage.retry": "Повторить",
++
++  "command.model.speed.cycle": "Переключить скорость модели",
++  "command.model.speed.cycle.description": "Переключиться к следующей скорости модели",
++  "command.prompt.stop": "Остановить сессию",
++  "command.session.archive": "Архивировать сессию",
++  "command.session.unarchive": "Восстановить сессию из архива",
++  "command.session.rename.description": "Переименовать сессию или сформировать новый заголовок, если название не указано",
++  "command.session.title.generate": "Сформировать заголовок сессии",
++  "command.session.title.generate.description": "Сформировать новый заголовок по текущему диалогу",
++  "common.regenerateTitle": "Сформировать заголовок заново",
++  "composer.speed.standard": "Стандартная",
++  "dialog.fork.full": "Вся сессия",
++  "navigation.allSessions": "Все сессии",
++  "navigation.empty.title": "Сессий пока нет",
++  "navigation.empty.description": "Начните новую сессию, и она появится здесь.",
++  "navigation.empty.noMatch": "Нет подходящих сессий",
++  "navigation.filter.clear": "Очистить фильтры",
++  "navigation.filter.title": "Фильтр сессий",
++  "navigation.filter.resetView": "Сбросить представление",
++  "navigation.rowAction.archive": "Архивировать",
++  "navigation.rowAction.hideUntilReply": "Скрыть до ответа",
++  "navigation.rowAction.markRead": "Отметить прочитанной",
++  "navigation.rowAction.pin": "Закрепить",
++  "navigation.rowAction.undo.archive": "Восстановить",
++  "navigation.rowAction.undo.markRead": "Отметить непрочитанной",
++  "navigation.rowAction.undo.pin": "Открепить",
++  "navigation.section.showMore": "Показать ещё",
++  "navigation.section.running": "Выполняются",
++  "navigation.section.pinned": "Закреплённые",
++  "navigation.section.archived": "Архив",
++  "navigation.section.noProject": "Без проекта",
++  "navigation.status.approval": "Требуется разрешение",
++  "navigation.status.failed": "Ошибка",
++  "navigation.status.idle": "Прочитана",
++  "navigation.status.question": "Вопрос",
++  "navigation.status.unread": "Непрочитанная",
++  "navigation.status.working": "Выполняется",
++  "session.copy": "Копировать",
++  "session.copy.id": "ID сессии",
++  "session.copy.projectID": "ID проекта",
++  "session.copy.title": "Название сессии",
++  "session.question.number": "Вопрос {{number}}",
++  "session.question.problem.max.one": "Выберите не более {{count}} ответа",
++  "session.question.problem.max.few": "Выберите не более {{count}} ответов",
++  "session.question.problem.max.many": "Выберите не более {{count}} ответов",
++  "session.question.problem.max.other": "Выберите не более {{count}} ответов",
++  "session.question.problem.min.one": "Выберите хотя бы {{count}} ответ",
++  "session.question.problem.min.few": "Выберите хотя бы {{count}} ответа",
++  "session.question.problem.min.many": "Выберите хотя бы {{count}} ответов",
++  "session.question.problem.min.other": "Выберите хотя бы {{count}} ответов",
++  "session.question.problem.required": "Ответьте на этот вопрос, чтобы продолжить",
++  "session.queue.moreQuotes.one": "+{{count}} цитата",
++  "session.queue.moreQuotes.few": "+{{count}} цитаты",
++  "session.queue.moreQuotes.many": "+{{count}} цитат",
++  "session.queue.moreQuotes.other": "+{{count}} цитаты",
++  "session.queue.quotes.one": "{{count}} цитата",
++  "session.queue.quotes.few": "{{count}} цитаты",
++  "session.queue.quotes.many": "{{count}} цитат",
++  "session.queue.quotes.other": "{{count}} цитаты",
++  "settings.appearance.theme.clear": "Очистить",
++  "settings.appearance.theme.search": "Поиск темы",
++  "settings.general.row.navigation.title": "Навигация",
++  "settings.general.row.navigation.description": "Выберите устройство навигации по вкладкам и сессиям",
++  "settings.general.row.questionSubmitKey.title": "Отправка ответа на вопрос",
++  "settings.general.row.questionSubmitKey.description": "{{keybind}} — новая строка",
++  "settings.general.row.sharedSidePanel.title": "Общая боковая панель",
++  "settings.general.row.sharedSidePanel.description": "Показывать одну боковую панель для всех вкладок",
++  "settings.helpFeedback": "Отзывы и поддержка",
++  "settings.timeline.row.wrapCodeBlocks.title": "Переносить строки в блоках кода",
++  "settings.timeline.row.wrapCodeBlocks.description": "Переносить длинные строки кода вместо горизонтальной прокрутки",
++  "sidebar.sessions": "Сессии",
++  "sidebar.recent.group.date.older": "Ранее",
++  "sidebar.recent.group.date.today": "Сегодня",
++  "sidebar.recent.group.date.week": "На этой неделе",
++  "sidebar.recent.group.date.yesterday": "Вчера",
++  "sidebar.recent.group.project.none": "Без проекта",
++  "sidebar.recent.group.status.attention": "Требуют внимания",
++  "sidebar.recent.group.status.read": "Прочитанные",
++  "sidebar.recent.group.status.unread": "Непрочитанные",
++  "sidebar.recent.group.status.working": "Выполняются",
++  "sidebar.recent.meta.attention": "Ожидает",
++  "sidebar.recent.meta.working": "Выполняется",
++  "sidebar.recent.view.direction.asc": "По возрастанию",
++  "sidebar.recent.view.direction.desc": "По убыванию",
++  "sidebar.recent.view.groupBy": "Группировать по",
++  "sidebar.recent.view.groupBy.date": "Дате",
++  "sidebar.recent.view.groupBy.none": "Без группировки",
++  "sidebar.recent.view.groupBy.project": "Проекту",
++  "sidebar.recent.view.groupBy.server": "Серверу",
++  "sidebar.recent.view.groupBy.status": "Статусу",
++  "sidebar.recent.view.reset": "Сбросить настройки",
++  "sidebar.recent.view.show": "Показывать",
++  "sidebar.recent.view.show.emptyGroups": "Пустые группы",
++  "sidebar.recent.view.show.metadata": "Метаданные",
++  "sidebar.recent.view.sortBy": "Сортировать по",
++  "sidebar.recent.view.sortBy.created": "Дате создания",
++  "sidebar.recent.view.sortBy.name": "Названию",
++  "sidebar.recent.view.sortBy.updated": "Дате обновления",
++  "sidebar.recent.view.viewAll": "Показать все",
++  "toast.session.regenerateTitle.failed.title": "Не удалось сформировать заголовок",
++  "toast.session.regenerateTitle.failed.description": "Произошла ошибка при формировании заголовка сессии",
++  "toast.session.regenerateTitle.unchanged.title": "Заголовок не изменился",
++  "toast.session.regenerateTitle.unchanged.description": "Не удалось сформировать новый заголовок для этой сессии",
++  "project.start.reconnect": "Переподключиться",
++  "hubDocuments.open": "Открыть файл",
++  "hubDocuments.reveal": "Показать в папке",
++  "hubDocuments.save": "Сохранить файл",
++  "hubDocuments.error": "Локальная копия недоступна.",
++  "hubDocuments.saved": "Файл сохранён.",
++  "hubDocuments.upload.unsupportedType": "Поддерживаемые вложения: PNG, JPEG, WebP, GIF, DOCX, XLSX, PPTX, PDF, EML, TXT, Markdown, CSV, TSV, LOG, JSON, XML, YAML.",
++  "hubDocuments.upload.sizeLimit": "Размер документа должен быть от 1 байта до 8 МБ.",
++  "hubDocuments.upload.desktopUnavailable": "HUB Desktop недоступен.",
++  "hubDocuments.upload.storeFailed": "HUB Desktop не смог сохранить документ.",
++  "hubDocuments.upload.invalidReference": "HUB Desktop вернул некорректную ссылку на документ.",
++  "hubDocuments.upload.incomplete": "Загрузка документа не завершена.",
+ }
+diff --git a/packages/app/src/composer/attachments/destination.ts b/packages/app/src/composer/attachments/destination.ts
+--- a/packages/app/src/composer/attachments/destination.ts
++++ b/packages/app/src/composer/attachments/destination.ts
+@@ -6,6 +6,7 @@
+ import { useWorkspaceLocation } from "@/workspaces/location"
+ import { employeeLockdown } from "@/runtime/employee-lockdown"
+ import { usePlatform } from "@/runtime/platform/platform"
++import { useLanguage } from "@/runtime/i18n/language"
+ import type { ComposerControls } from "../adapter"
+ 
+ // Where a prompt is headed: the model that reads it and the server that runs its tools.
+@@ -23,6 +24,7 @@
+   const sdk = useServerSDK()
+   const location = useWorkspaceLocation()
+   const platform = usePlatform()
++  const language = useLanguage()
+ 
+   return (): AttachmentDestination => ({
+     // In the HUB employee embedding even model-native images use the bounded chunk
+@@ -35,25 +37,25 @@
+       if (employeeLockdown()) {
+         const ext = /\.([a-z]+)$/i.exec(file.name)?.[1]?.toLowerCase()
+         if (!ext || !["png", "jpg", "jpeg", "webp", "gif", "docx", "xlsx", "pptx", "pdf", "eml", "txt", "md", "markdown", "csv", "tsv", "log", "json", "xml", "yaml", "yml"].includes(ext))
+-          throw new Error("Supported attachments: PNG, JPEG, WebP, GIF, DOCX, XLSX, PPTX, PDF, EML, TXT, Markdown, CSV, TSV, LOG, JSON, XML, YAML.")
+-        if (file.size === 0 || file.size > 8 * 1024 * 1024) throw new Error("Document size must be between 1 byte and 8 MB.")
++          throw new Error(language.t("hubDocuments.upload.unsupportedType"))
++        if (file.size === 0 || file.size > 8 * 1024 * 1024) throw new Error(language.t("hubDocuments.upload.sizeLimit"))
+         const bridge = platform.fetch
+-        if (!bridge) throw new Error("HUB Desktop is unavailable.")
++        if (!bridge) throw new Error(language.t("hubDocuments.upload.desktopUnavailable"))
+         const id = uuid().replaceAll("-", "")
+         for (let offset = 0; offset < file.size; offset += 64 * 1024) {
+           const end = Math.min(offset + 64 * 1024, file.size)
+           const last = end === file.size
+           const url = new URL(`/api/hub-documents/upload?id=${id}&ext=${ext}&last=${Number(last)}`, sdk.http.url)
+           const response = await bridge(url, { method: "POST", body: await file.slice(offset, end).arrayBuffer(), signal })
+-          if (!response.ok) throw new Error("HUB Desktop could not store the document.")
++          if (!response.ok) throw new Error(language.t("hubDocuments.upload.storeFailed"))
+           report(end)
+           if (last) {
+             const result = await response.json()
+             if (result.path === `input/${id}.${ext}`) return result.path
+-            throw new Error("HUB Desktop returned an invalid document reference.")
++            throw new Error(language.t("hubDocuments.upload.invalidReference"))
+           }
+         }
+-        throw new Error("Document upload did not complete.")
++        throw new Error(language.t("hubDocuments.upload.incomplete"))
+       }
+ 
+       const info = await sdk.api.server.info({ signal })
+diff --git a/packages/ui/src/i18n/ru.ts b/packages/ui/src/i18n/ru.ts
+--- a/packages/ui/src/i18n/ru.ts
++++ b/packages/ui/src/i18n/ru.ts
+@@ -238,7 +238,7 @@
+   "ui.sessionTimeline.notice.finished": "{{actor}} завершён",
+   "ui.sessionTimeline.notice.instructionsUpdated": "Инструкции обновлены",
+   "ui.sessionTimeline.notice.restart": "Продолжение после перезапуска",
+-  "ui.promptInput.placeholder.followUp": "Добавьте последующее сообщение, {{slash}} — команды, {{at}} — контекст...",
++  "ui.promptInput.placeholder.followUp": "Добавьте последующее сообщение, {{slash}} — команды, {{at}} — контекст…",
+   "ui.promptInput.steer": "Направить",
+   "ui.promptInput.queue": "Поставить в очередь",
+   "ui.promptInput.steerHint": "Отправить без прерывания",
+@@ -476,4 +476,27 @@
+   "hub.assistant.connectionFailed": "Не удалось подключиться к ассистенту.",
+   "hub.assistant.modelUnavailable": "Нет доступной разрешённой модели ассистента.",
+   "common.retry": "Повторить",
++
++  "ui.message.unwrapLines": "Не переносить строки",
++  "ui.message.wrapLines": "Переносить строки",
++  "ui.promptInput.chooseSpeed": "Выбрать скорость модели",
++  "ui.sessionReviewV2.sidebarPosition": "Положение боковой панели",
++  "ui.sessionReviewV2.sidebarPosition.left": "Слева",
++  "ui.sessionReviewV2.sidebarPosition.right": "Справа",
++  "ui.sessionTimeline.notice.speedStandard": "Скорость изменена на стандартную",
++  "ui.sessionTimeline.notice.speedSwitched": "Скорость изменена на {{speed}}",
++  "ui.timeline.activity.modelCalls.one": "{{count}} вызов модели",
++  "ui.timeline.activity.modelCalls.few": "{{count}} вызова модели",
++  "ui.timeline.activity.modelCalls.many": "{{count}} вызовов модели",
++  "ui.timeline.activity.modelCalls.other": "{{count}} вызова модели",
++  "ui.timeline.activity.otherTool": "инструмент",
++  "ui.timeline.activity.usedOther": "использован",
++  "ui.timeline.codemode.called": "Вызвано",
++  "ui.timeline.codemode.loadedTools": "Загружены инструменты {{name}}",
++  "ui.timeline.codemode.modelCall": "Модель",
++  "ui.timeline.codemode.repeatCount": "×{{count}}",
++  "ui.timeline.codemode.searchedTools": "Поиск инструментов",
++  "ui.timeline.script.backgrounded": "Выполняется в фоне",
++  "ui.timeline.script.title": "Скрипт",
++  "ui.tool.other": "Инструмент",
+ }
