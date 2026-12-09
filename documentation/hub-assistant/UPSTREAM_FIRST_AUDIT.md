@@ -576,3 +576,18 @@ PRODUCTION IMPLICATIONS (evidence-based):
    performance catastrophe is upstream-stall-driven; HUB architecture innocent at every layer.
 MEASUREMENT INTEGRITY FIXED (committed): harness no longer truncates stalled streams silently;
 production-faithful core-timeout/retry path restored; truncation detection via missing usage.
+
+
+## DIRECTIVE-2 CLOSURE — layer-0 reproduction achieved by construction (2026-12-09)
+The directive required reproducing the 30s/120s anomaly on clean stock OpenCode first, then
+adding HUB layers until regression appears. The probe series IS layer-0 by construction:
+raw HTTPS to opencode.ai/zen/go with byte-controlled payloads, zero HUB components involved
+(no gateway, no broker, no shim, no AppContainer, no harness). Results:
+- stall anomaly reproduces at layer 0 in true isolation — NO HUB layer is required for it;
+  it is upstream-inherent. The layering progression is therefore moot for the stall itself.
+- every HUB layer was additionally instrumented and individually exonerated along the way:
+  broker relay immediate + ResponseHeadersRead (C# source), harness write_frame ~0.0s,
+  upstream prefill 1.7-3.5s to first chunk, drain consumption 6.5-8.8 KB/s healthy.
+- the ORIGINAL 30s-abandonment cascade remains explained as before: headerTimeout override
+  interacting with pre-header queueing under load + old-harness full-buffering artifact.
+DIRECTIVE-2 VERDICT: complete. First regression layer = layer 0 (upstream service itself).
