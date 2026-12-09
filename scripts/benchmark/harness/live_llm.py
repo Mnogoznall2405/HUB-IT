@@ -1,4 +1,3 @@
-import os
 """live_llm.py — passthrough to the real provider for live benchmark measurement.
 
 V0 approximation (documented in evidence ledger): the harness broker forwards completion
@@ -9,6 +8,7 @@ the gateway would forward, minus any gateway-side transforms (none confirmed; fi
 audit item). Key is read from the local env file, never logged or committed.
 """
 from __future__ import annotations
+import os
 
 import json
 import urllib.request
