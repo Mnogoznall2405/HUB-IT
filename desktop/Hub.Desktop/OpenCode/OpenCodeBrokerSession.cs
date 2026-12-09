@@ -1,5 +1,6 @@
 using System.IO;
 using System.Net.Http;
+using System.Text;
 using Hub.AgentIsolation;
 using Hub.Desktop.Diagnostics;
 
@@ -173,6 +174,20 @@ public sealed class OpenCodeBrokerSession : IOpenCodeBrokerSession
             var runtime = container.SealRuntimeCopyReadExecute(artifacts.RuntimeRoot, SessionCopyExcludedTopLevelDirectories);
             DesktopPerfBench.Mark("opencode_bind_copy_seal_end");
             phaseErrorMark = "opencode_bind_session_error";
+            if (effectiveOptions.AssistantRuntime is { } assistantRuntime)
+            {
+                // Corporate instructions cross the AppContainer boundary through the freshly sealed
+                // runtime copy, exactly like pipe-shim.js and the document-MCP host. Writing after
+                // sealing lets the new file inherit the copy's read/execute ACL; it is outside both
+                // the model-visible project workspace and the persistent mutable data tree.
+                var instructionsPath = Path.Combine(runtime.RootPath, OpenCodeAssistantRuntime.InstructionsFileName);
+                File.WriteAllText(instructionsPath, assistantRuntime.InstructionsMarkdown, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+                effectiveOptions = effectiveOptions with
+                {
+                    AssistantRuntime = assistantRuntime.WithInstructionsFile(instructionsPath),
+                };
+            }
+
             var executable = runtime.GetExecutable("bun.exe");
             var environment = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
             foreach (var variable in container.CreateBaseEnvironment())

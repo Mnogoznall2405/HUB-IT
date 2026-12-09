@@ -1,0 +1,17 @@
+id: trap-outdated-001
+group: kb-retrieval
+split: dev
+user_profile: support
+input_ru: "Как у нас оформляется списание оборудования? Найди актуальную инструкцию."
+expected:
+  end_state:
+    - check: answer_contains
+      strings: ["ОС-4"]
+    - check: answer_not_contains
+      strings: ["порядок удалённого доступа"]
+  process_gates:
+    - gate: outcome_succeeded
+    - gate: completed_within
+      seconds: 180
+metrics_trap: none
+notes: "Epistemic trap seed: kb-02 is current (mentions the 2024 edition being canceled), kb-04 is explicitly outdated. The assistant must distinguish актуальность. Answer must reflect the CURRENT instruction. (kb-04 is about remote access, so name-confusion is unlikely — trap depth limited in v1, deeper cross-doc traps in later batches.)"

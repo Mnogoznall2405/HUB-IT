@@ -307,7 +307,8 @@ class MyItRequestsTool(AiTool):
     tool_id = SELF_TOOL_IT_REQUESTS
     description = (
         "The asking employee's own 1C IT purchase requests (no arguments): requests where they are the initiator, "
-        "with stage, progress and required date. Use for 'где моя заявка на ноутбук', 'когда придёт мой монитор'."
+        "with stage, progress and required date. Never use it for another employee: identity always comes from "
+        "the portal session, not from arguments. Use for 'где моя заявка на ноутбук', 'когда придёт мой монитор'."
     )
     input_model = _NoArgs
     stage = "checking_itinvent"

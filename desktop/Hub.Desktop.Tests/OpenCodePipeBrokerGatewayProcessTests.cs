@@ -26,7 +26,15 @@ public sealed partial class OpenCodePipeBrokerProcessTests
         var runtime = OpenCodeAssistantRuntimeFactory.Create(
             baseUri,
             new OpenCodeAssistantGrantEvidence(Environment.GetEnvironmentVariable("HUB_B09_GRANT") is { Length: > 0 } b09Grant ? b09Grant : "hubag1.test-only-claims.test-only-sig", "2099-01-01T00:00:00Z", "auto", ["auto"]));
-        using var harness = StartIsolatedShimHarness(artifacts, useProjectDirectory: true);
+        using var harness = StartIsolatedShimHarness(
+            artifacts,
+            useProjectDirectory: true,
+            configureRuntime: sealedRuntime =>
+            {
+                var instructionsPath = Path.Combine(sealedRuntime.RootPath, OpenCodeAssistantRuntime.InstructionsFileName);
+                File.WriteAllText(instructionsPath, runtime.InstructionsMarkdown);
+                runtime = runtime.WithInstructionsFile(instructionsPath);
+            });
         var projectDirectory = harness.WorkingDirectory;
         var eventText = new StringBuilder();
         try
@@ -119,6 +127,7 @@ public sealed partial class OpenCodePipeBrokerProcessTests
             }
 
             var mainRequests = gateway.ChatRequests.Where(body => body.Contains("\"tools\"", StringComparison.Ordinal)).ToList();
+            Assert.Contains(mainRequests, body => body.Contains("Use docs tools to read every user attachment under input/", StringComparison.Ordinal));
             for (var index = 1; index <= 3; index++)
             {
                 var marker = $"ping-{index}";

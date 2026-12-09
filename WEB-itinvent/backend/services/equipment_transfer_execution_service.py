@@ -420,3 +420,75 @@ def execute_equipment_location_transfer(
         "acts": [],
         "one_c_sync_state": "not_requested",
     }
+
+
+def execute_equipment_status_change(
+    *,
+    payload: Any,
+    db_id: Optional[str],
+    current_user: Any,
+    operation_id: Optional[str] = None,
+) -> dict[str, Any]:
+    """Run a status-only change through the common per-item command contract.
+
+    Mirrors execute_equipment_location_transfer: the SQL adapter owns the
+    immutable ``ITEMS.ID`` replay marker, this layer validates the target
+    status and collects per-item results.
+    """
+    inv_nos = _normalize_inv_nos(_payload_value(payload, "inv_nos", []))
+    if not inv_nos:
+        raise EquipmentTransferExecutionError(400, "No inventory numbers provided")
+
+    target_status_no = _payload_value(payload, "new_status_no")
+    try:
+        target_status_no = int(target_status_no)
+    except (TypeError, ValueError):
+        raise EquipmentTransferExecutionError(400, "Invalid new_status_no")
+    if not queries.get_status_by_no(target_status_no, db_id):
+        raise EquipmentTransferExecutionError(400, "Invalid new_status_no")
+
+    changed_by = str(_user_attr(current_user, "username", "") or "").strip() or "IT-WEB"
+    normalized_operation_id = str(operation_id or _payload_value(payload, "operation_id", "") or "").strip()
+
+    def _execute_status_item(_raw_item: str, inv_no: str) -> dict[str, Any]:
+        try:
+            return queries.transfer_equipment_status_by_inv_with_history(
+                inv_no=inv_no,
+                new_status_no=target_status_no,
+                changed_by=changed_by,
+                comment=_payload_value(payload, "comment"),
+                operation_id=normalized_operation_id or None,
+                db_id=db_id,
+            )
+        except Exception as exc:
+            logger.exception("Status change failed inv_no=%s", inv_no)
+            # A timeout/error does not prove that SQL rolled the change back.
+            # Only a known adapter rejection is retryable.
+            return {
+                "success": False,
+                "message": str(exc) or "Status change failed",
+                "retryable": False,
+            }
+
+    command = run_transfer_command(
+        inv_nos,
+        item_id_getter=lambda inv_no: inv_no,
+        item_id_key="inv_no",
+        execute=_execute_status_item,
+        invalid_item_error="Inventory number is required",
+        duplicate_item_error="Duplicate inventory number in status change request",
+        unknown_result_error="Status change failed",
+    )
+    transferred = [entry.result for entry in command.successes]
+    if transferred:
+        invalidate_equipment_cache(db_id)
+
+    return {
+        "success_count": len(transferred),
+        "failed_count": len(command.failed),
+        "transferred": transferred,
+        "failed": command.failed,
+        "retry_inv_nos": command.retry_item_ids,
+        "acts": [],
+        "one_c_sync_state": "not_requested",
+    }

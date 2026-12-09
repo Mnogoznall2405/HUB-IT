@@ -331,7 +331,8 @@ class KbAttachmentSendTool(AiTool):
     description = (
         "Attach a file from a published knowledge base article (form, template, instruction, document) "
         "to your answer in this chat. Find it first with kb.articles.search / kb.articles.get and pass "
-        "article_id and attachment_id. The file is delivered right after your text answer; call this "
+        "article_id and attachment_id. This is a chat-delivery operation, not merely a read: the file is "
+        "delivered right after your text answer when the bot's KB-file delivery setting allows it. Call this "
         "only when the user asked for the file itself, and never claim delivery if this tool failed."
     )
     input_model = KbAttachmentGetTextArgs

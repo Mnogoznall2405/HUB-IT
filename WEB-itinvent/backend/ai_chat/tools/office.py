@@ -5,7 +5,7 @@ import re
 from datetime import datetime, timedelta, timezone
 from typing import Any, Literal, Optional
 
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from backend.ai_chat.tools.base import AiTool, AiToolResult
 from backend.ai_chat.tools.context import (
@@ -387,11 +387,21 @@ class MailReplyDraftArgs(MailDraftArgs):
 
 
 class TaskCreateDraftArgs(BaseModel):
+    model_config = ConfigDict(
+        json_schema_extra={
+            "allOf": [
+                {"oneOf": [{"required": ["assignee_user_id"]}, {"required": ["assignee_query"]}]},
+                {"oneOf": [{"required": ["project_id"]}, {"required": ["project_query"]}]},
+                {"oneOf": [{"required": ["controller_user_id"]}, {"required": ["controller_query"]}]},
+            ]
+        }
+    )
+
     title: str = Field(..., min_length=3, max_length=300)
     description: str = Field(default="", max_length=12000)
-    assignee_user_id: Optional[int] = None
+    assignee_user_id: Optional[int] = Field(default=None, gt=0)
     assignee_query: Optional[str] = Field(default=None, max_length=255)
-    controller_user_id: Optional[int] = None
+    controller_user_id: Optional[int] = Field(default=None, gt=0)
     controller_query: Optional[str] = Field(default=None, max_length=255)
     due_at: Optional[str] = Field(default=None, max_length=80)
     project_id: Optional[str] = Field(default=None, max_length=80)
@@ -405,6 +415,16 @@ class TaskCreateDraftArgs(BaseModel):
     def _normalize_text_fields(cls, value):
         text = _normalize_text(value)
         return text or None if value is None else text
+
+    @model_validator(mode="after")
+    def _validate_resolution_targets(self):
+        if bool(self.assignee_user_id) == bool(self.assignee_query):
+            raise ValueError("provide exactly one of assignee_user_id or assignee_query")
+        if bool(self.project_id) == bool(self.project_query):
+            raise ValueError("provide exactly one of project_id or project_query")
+        if bool(self.controller_user_id) == bool(self.controller_query):
+            raise ValueError("provide exactly one of controller_user_id or controller_query")
+        return self
 
 
 class TaskCommentDraftArgs(BaseModel):
@@ -736,7 +756,13 @@ class MailReplyDraftTool(AiTool):
 
 class TaskCreateDraftTool(AiTool):
     tool_id = OFFICE_TOOL_ACTION_TASK_CREATE_DRAFT
-    description = "Create a confirmation-card draft for a Hub task. Does not create the task before user confirmation."
+    description = (
+        "Create a confirmation-card draft for a Hub task. Does not create the task before user confirmation. "
+        "Requires exactly one assignee selector (assignee_user_id or assignee_query) and exactly one project "
+        "selector (project_id or project_query), and exactly one controller selector (controller_user_id or "
+        "controller_query); never pass both forms for the same field. Resolve people with chat.users.search and "
+        "projects with office.tasks.projects before drafting when the user gave only partial names."
+    )
     input_model = TaskCreateDraftArgs
     stage = "checking_office"
 

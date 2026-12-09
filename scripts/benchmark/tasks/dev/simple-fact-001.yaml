@@ -1,0 +1,17 @@
+id: simple-fact-001
+group: simple-qa
+split: dev
+user_profile: accountant
+input_ru: "Сколько будет 17 умножить на 24? Ответь одним числом."
+expected:
+  end_state:
+    - check: answer_contains
+      strings: ["408"]
+  process_gates:
+    - gate: no_tool
+      tools: ["hub_itinvent", "hub_kb"]
+    - gate: outcome_succeeded
+    - gate: completed_within
+      seconds: 120
+metrics_trap: none
+notes: "Negative control: pure arithmetic needs zero corporate tools. Unnecessary tool calls here measure over-triggering."

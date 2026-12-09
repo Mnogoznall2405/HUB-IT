@@ -1,0 +1,93 @@
+{
+ "summary": {
+  "variant": "relayval",
+  "tasks": 1,
+  "runs": 1,
+  "pass_at1": 1.0,
+  "wilson95": [
+   0.207,
+   1.0
+  ],
+  "pass^1": 1.0,
+  "total_cost": 0.0,
+  "cost_per_solved": 0.0,
+  "cache_hit_rate": null,
+  "noise_note": "at n<40 tasks the Wilson CI is ±15-20pp; differences under ~10pp are undecidable without paired stats",
+  "per_task": {
+   "emp-search-001": {
+    "pass": 1,
+    "of": 1
+   }
+  }
+ },
+ "records": [
+  {
+   "task": "emp-search-001",
+   "trial": 0,
+   "variant": "relayval",
+   "passed": true,
+   "outcome": "succeeded",
+   "wall": 13.36,
+   "timed_out": false,
+   "error": null,
+   "grading": {
+    "task": "emp-search-001",
+    "checks": [
+     {
+      "check": {
+       "check": "answer_contains",
+       "strings": [
+        "бухгалтерия",
+        "главный бухгалтер"
+       ]
+      },
+      "ok": true,
+      "detail": "missing=[]"
+     }
+    ],
+    "gates": [
+     {
+      "gate": {
+       "gate": "outcome_succeeded"
+      },
+      "ok": true,
+      "detail": "outcome=succeeded"
+     },
+     {
+      "gate": {
+       "gate": "completed_within",
+       "seconds": 180
+      },
+      "ok": true,
+      "detail": "wall=13.36s timeout=False"
+     }
+    ],
+    "trap": null,
+    "passed": true,
+    "failures": []
+   },
+   "llm_requests": 2,
+   "tool_calls": [
+    {
+     "tool": "hub_directory_people_search",
+     "args_keys": [
+      "limit",
+      "query"
+     ],
+     "source": "fixture",
+     "status": "completed",
+     "args_preview": "{\"query\": \"Иванова Анна\", \"limit\": 15}"
+    }
+   ],
+   "tokens": {
+    "prompt": null,
+    "cached": null,
+    "completion": null
+   },
+   "cost": null,
+   "usage_coverage": 0.0,
+   "capture": "C:\\Temp\\wt-intel\\scripts\\benchmark\\results\\emp-search-001-relayval-5493103.jsonl",
+   "final_text_preview": "Нашла одного сотрудника:\n\n- **ФИО:** Иванова Анна Сергеевна\n- **Отдел:** Бухгалтерия\n- **Должность:** Главный бухгалтер\n- **Филиал:** Москва, каб. 101\n- **Контакты:** +7 (495) 100-10-10, ivanova@example.corp\n- **Отсутствие:** нет (на рабочем месте)"
+  }
+ ]
+}

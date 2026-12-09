@@ -181,6 +181,8 @@ class FilesCreateTool(AiTool):
         "Create generated chat attachments requested by the user. Supports xlsx, csv, docx, pdf, txt, md and json. "
         "Omit format when the user did not choose one; HUB will show a format-choice card before creating the file. "
         "Use after gathering any required live ITinvent data or attachment context. "
+        "For a full equipment export do not gather rows yourself: use itinvent.equipment.export instead. "
+        "For a polished multi-section report prefer ai.files.report; use this tool for simple/generated files. "
         "Rows must be an array of row arrays or row objects, never a flat list of cells. "
         "Optional columns fixes order/labels for row objects. "
         "For inventory tables, keep the same columns and order shown to the user; include Serial number for equipment."
@@ -428,6 +430,8 @@ class FilesReportTool(AiTool):
         "Create a polished report file from structured title, summary, sections, sheets and tables. Supports xlsx, csv, docx, pdf, txt, md and json. "
         "Omit format when the user did not choose one; HUB will show a format-choice card. "
         "Prefer this over ai.files.create for reports, inventory summaries and user-facing documents. "
+        "For a complete equipment export matching one search phrase use itinvent.equipment.export instead: "
+        "the server pages ITinvent itself and avoids manual row transfer. "
         "Table rows must be row arrays or row objects, never a flat list of cells. Optional tables[].columns fixes order/labels. "
         "For inventory reports, pass the same table columns and order shown in markdown; include Serial number for equipment."
     )

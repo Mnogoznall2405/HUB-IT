@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Any, Optional
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from backend.ai_chat.tools.base import AiTool, AiToolResult
 from backend.ai_chat.tools.context import (
@@ -129,6 +129,12 @@ class MfuDeviceStatusArgs(BaseModel):
         text = _normalize_text(value)
         return text or None
 
+    @model_validator(mode="after")
+    def _require_device_identifier(self):
+        if not self.inv_no and not self.ip_address:
+            raise ValueError("Provide inv_no or ip_address.")
+        return self
+
 
 class MfuPagesMonthlyArgs(BaseModel):
     inv_no: Optional[str] = Field(default=None, max_length=120)
@@ -142,11 +148,81 @@ class MfuPagesMonthlyArgs(BaseModel):
         text = _normalize_text(value)
         return text or None
 
+    @model_validator(mode="after")
+    def _require_device_identifier(self):
+        if not self.inv_no and not self.ip_address:
+            raise ValueError("Provide inv_no or ip_address.")
+        return self
+
 
 def _resolve_db(context: AiToolExecutionContext, database_id: str | None) -> str | None:
     # Access-checked resolution (same as tools/itinvent.py): a model-supplied database_id
     # the user may not use resolves to None instead of being passed through.
     return context.resolve_tool_database_id(database_id) or None
+
+
+def _resolve_device_reference(
+    *,
+    inv_no: str,
+    ip_address: str,
+    database_id: str | None,
+) -> tuple[str | None, dict[str, Any], str | None]:
+    """Resolve inventory identity to the monitor device key.
+
+    Monitor rows are keyed by ``db_id|ITEMS.ID``.  Falling straight back to the
+    IP address made valid inventory devices look unmonitored when the model used
+    the documented ``ip_address`` argument.  The raw-IP fallback remains only as
+    a compatibility path for legacy/manual monitor keys.
+    """
+    device_key: str | None = None
+    device_info: dict[str, Any] = {}
+    try:
+        from backend.database import queries
+        from backend.services.mfu_device_rows import normalize_device_row as _normalize_device_row
+
+        if inv_no and database_id:
+            try:
+                row = queries.get_equipment_by_inv(inv_no, database_id)
+            except Exception:
+                row = None
+            if isinstance(row, dict):
+                device_info = _build_device_preview(row, database_id)
+                device_key = _normalize_device_row(row, database_id).get("key")
+
+        if not device_key and ip_address and database_id:
+            try:
+                payload = queries.search_equipment_universal(
+                    ip_address,
+                    page=1,
+                    limit=20,
+                    db_id=database_id,
+                    field="ip",
+                )
+                rows = list((payload or {}).get("equipment") or [])
+            except Exception:
+                rows = []
+            exact_rows = [
+                row
+                for row in rows
+                if isinstance(row, dict)
+                and _normalize_text(row.get("ip_address") or row.get("IP_ADDRESS")) == ip_address
+                and _is_mfu_row(row)
+            ]
+            if len(exact_rows) > 1:
+                return None, {}, "IP address matches multiple MFU/printer records; use inv_no."
+            if exact_rows:
+                row = exact_rows[0]
+                device_info = _build_device_preview(row, database_id)
+                device_key = _normalize_device_row(row, database_id).get("key")
+    except Exception:
+        # Keep the legacy raw-IP path available even if the inventory lookup is degraded.
+        pass
+
+    if not device_key and ip_address:
+        device_key = ip_address
+    if not device_key and inv_no and not ip_address:
+        return None, device_info, "MFU/printer was not found in inventory for the supplied inv_no."
+    return device_key, device_info, None
 
 
 def _has_permission(context: AiToolExecutionContext, permission: str) -> bool:
@@ -277,26 +353,13 @@ class MfuDeviceStatusTool(AiTool):
 
         database_id = _resolve_db(context, args.database_id)
 
-        device_key: str | None = None
-        device_info: dict[str, Any] = {}
-
-        if inv_no and database_id:
-            try:
-                from backend.database import queries
-                row = queries.get_equipment_by_inv(inv_no, database_id)
-                if isinstance(row, dict):
-                    device_info = _build_device_preview(row, database_id)
-                    resolved_ip = _normalize_text(row.get("ip_address") or row.get("IP_ADDRESS"))
-                    resolved_mac = _normalize_text(row.get("mac_address") or row.get("MAC_ADDRESS"))
-                    if resolved_ip or resolved_mac:
-                        from backend.services.mfu_device_rows import normalize_device_row as _normalize_device_row
-                        nd = _normalize_device_row(row, database_id)
-                        device_key = nd.get("key")
-            except Exception:
-                pass
-
-        if not device_key and ip_address:
-            device_key = ip_address
+        device_key, device_info, resolution_error = _resolve_device_reference(
+            inv_no=inv_no,
+            ip_address=ip_address,
+            database_id=database_id,
+        )
+        if resolution_error:
+            return AiToolResult(tool_id=self.tool_id, ok=False, error=resolution_error)
 
         runtime: dict[str, Any] = {}
         if device_key:
@@ -357,21 +420,13 @@ class MfuPagesMonthlyTool(AiTool):
             return AiToolResult(tool_id=self.tool_id, ok=False, error="Provide inv_no or ip_address.")
 
         database_id = _resolve_db(context, args.database_id)
-        device_key: str | None = None
-
-        if inv_no and database_id:
-            try:
-                from backend.database import queries
-                row = queries.get_equipment_by_inv(inv_no, database_id)
-                if isinstance(row, dict):
-                    from backend.services.mfu_device_rows import normalize_device_row as _normalize_device_row
-                    nd = _normalize_device_row(row, database_id)
-                    device_key = nd.get("key")
-            except Exception:
-                pass
-
-        if not device_key and ip_address:
-            device_key = ip_address
+        device_key, device_info, resolution_error = _resolve_device_reference(
+            inv_no=inv_no,
+            ip_address=ip_address,
+            database_id=database_id,
+        )
+        if resolution_error:
+            return AiToolResult(tool_id=self.tool_id, ok=False, error=resolution_error)
 
         if not device_key:
             return AiToolResult(tool_id=self.tool_id, ok=False, error="Could not resolve device key.")

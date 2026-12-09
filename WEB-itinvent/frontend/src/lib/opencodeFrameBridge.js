@@ -112,9 +112,33 @@ export const isValidAssistantGrantToken = (value) => (
  * server-side model addition would require a synchronized React change.
  */
 export const normalizeAssistantGrant = (value) => {
-  if (!isRecord(value) || !hasExactKeys(value, ['grant', 'expiresAt', 'profile'])) return null;
+  if (!isRecord(value)) return null;
+  const includeEmployee = hasOwn(value, 'employee');
+  const envelopeKeys = includeEmployee ? ['grant', 'expiresAt', 'profile', 'employee'] : ['grant', 'expiresAt', 'profile'];
+  if (!hasExactKeys(value, envelopeKeys)) return null;
   if (!isValidAssistantGrantToken(value.grant)) return null;
   if (!isValidBoundedText(value.expiresAt, 64) || Number.isNaN(Date.parse(value.expiresAt))) return null;
+
+  let employee;
+  if (includeEmployee) {
+    const candidate = value.employee;
+    if (
+      !isRecord(candidate)
+      || !hasExactKeys(candidate, ['username', 'display_name', 'position', 'department'])
+      || !isValidBoundedText(candidate.username, 128)
+      || !isValidBoundedText(candidate.display_name, 256)
+      || !(candidate.position === null || isValidBoundedText(candidate.position, 256, true))
+      || !(candidate.department === null || isValidBoundedText(candidate.department, 256, true))
+    ) {
+      return null;
+    }
+    employee = {
+      username: candidate.username,
+      display_name: candidate.display_name,
+      position: candidate.position,
+      department: candidate.department,
+    };
+  }
 
   const profile = value.profile;
   const requiredProfileKeys = ['version', 'provider_id', 'default_model', 'models', 'limits'];
@@ -157,6 +181,7 @@ export const normalizeAssistantGrant = (value) => {
       models: profile.models,
       limits: profile.limits,
     },
+    ...(includeEmployee ? { employee } : {}),
   };
 };
 

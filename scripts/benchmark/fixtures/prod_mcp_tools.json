@@ -1,0 +1,5019 @@
+[
+ {
+  "tool_id": "itinvent.database.current",
+  "name": "hub_itinvent_database_current",
+  "description": "Return the current ITinvent database and, for admin multi-db bots, available database targets.",
+  "inputSchema": {
+   "properties": {
+    "database_id": {
+     "anyOf": [
+      {
+       "maxLength": 128,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Optional ITinvent database id. It is server-checked and must match the database available to the calling employee."
+    }
+   },
+   "type": "object",
+   "additionalProperties": false
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false
+  }
+ },
+ {
+  "tool_id": "itinvent.equipment.search",
+  "name": "hub_itinvent_equipment_search",
+  "description": "Search ITinvent equipment by inventory number, serial number, or hardware serial.",
+  "inputSchema": {
+   "properties": {
+    "limit": {
+     "default": 250,
+     "maximum": 250,
+     "minimum": 1,
+     "type": "integer",
+     "description": "Maximum number of records to return in this page; prefer a small value and narrow the query instead of broad exports."
+    },
+    "database_id": {
+     "anyOf": [
+      {
+       "maxLength": 128,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Optional ITinvent database id. It is server-checked and must match the database available to the calling employee."
+    },
+    "query": {
+     "maxLength": 120,
+     "minLength": 1,
+     "type": "string",
+     "description": "Free-text search query; use the most specific name, number, serial, title or phrase known."
+    }
+   },
+   "required": [
+    "query"
+   ],
+   "type": "object",
+   "additionalProperties": false
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false
+  }
+ },
+ {
+  "tool_id": "itinvent.equipment.search_universal",
+  "name": "hub_itinvent_equipment_search_universal",
+  "description": "Search ITinvent equipment across type, model, vendor, owner, department, branch, location and network fields. Understands compound requests like equipment type plus branch, location or address.",
+  "inputSchema": {
+   "properties": {
+    "limit": {
+     "default": 250,
+     "maximum": 250,
+     "minimum": 1,
+     "type": "integer",
+     "description": "Maximum number of records to return in this page; prefer a small value and narrow the query instead of broad exports."
+    },
+    "database_id": {
+     "anyOf": [
+      {
+       "maxLength": 128,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Optional ITinvent database id. It is server-checked and must match the database available to the calling employee."
+    },
+    "query": {
+     "maxLength": 120,
+     "minLength": 1,
+     "type": "string",
+     "description": "Free-text search query; use the most specific name, number, serial, title or phrase known."
+    }
+   },
+   "required": [
+    "query"
+   ],
+   "type": "object",
+   "additionalProperties": false
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false
+  }
+ },
+ {
+  "tool_id": "itinvent.equipment.get_card",
+  "name": "hub_itinvent_equipment_get_card",
+  "description": "Open a full equipment card by inventory number.",
+  "inputSchema": {
+   "properties": {
+    "inv_no": {
+     "maxLength": 120,
+     "minLength": 1,
+     "type": "string",
+     "description": "ITinvent inventory number returned by a previous equipment search."
+    },
+    "database_id": {
+     "anyOf": [
+      {
+       "maxLength": 128,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Optional ITinvent database id. It is server-checked and must match the database available to the calling employee."
+    }
+   },
+   "required": [
+    "inv_no"
+   ],
+   "type": "object",
+   "additionalProperties": false
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false
+  }
+ },
+ {
+  "tool_id": "itinvent.equipment.list_by_branch",
+  "name": "hub_itinvent_equipment_list_by_branch",
+  "description": "List branch equipment by exact ITinvent branch name.",
+  "inputSchema": {
+   "properties": {
+    "limit": {
+     "default": 250,
+     "maximum": 250,
+     "minimum": 1,
+     "type": "integer",
+     "description": "Maximum number of records to return in this page; prefer a small value and narrow the query instead of broad exports."
+    },
+    "database_id": {
+     "anyOf": [
+      {
+       "maxLength": 128,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Optional ITinvent database id. It is server-checked and must match the database available to the calling employee."
+    },
+    "branch_name": {
+     "maxLength": 180,
+     "minLength": 1,
+     "type": "string"
+    }
+   },
+   "required": [
+    "branch_name"
+   ],
+   "type": "object",
+   "additionalProperties": false
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false
+  }
+ },
+ {
+  "tool_id": "itinvent.equipment.export",
+  "name": "hub_itinvent_equipment_export",
+  "description": "Build an Excel (xlsx) or CSV file with ALL equipment matching a search phrase. The server reads every page and writes the file itself, so use this INSTEAD of search + ai.files.report whenever the user asks for a file/Excel/table export of equipment (any number of rows). query is a universal search phrase like 'телефонный аппарат Panasonic' or 'монитор Первомайская 21'. columns: type, model, vendor, inv_no, serial_no, owner, department, status, branch, location, network_name, ip_address, mac_address, description (default: model, inv_no, serial_no, owner, status, branch, location). Returns only a short summary; the file is attached to the chat automatically.",
+  "inputSchema": {
+   "properties": {
+    "query": {
+     "maxLength": 120,
+     "minLength": 1,
+     "type": "string",
+     "description": "Free-text search query; use the most specific name, number, serial, title or phrase known."
+    },
+    "columns": {
+     "items": {
+      "enum": [
+       "type",
+       "model",
+       "vendor",
+       "inv_no",
+       "serial_no",
+       "owner",
+       "department",
+       "status",
+       "branch",
+       "location",
+       "network_name",
+       "ip_address",
+       "mac_address",
+       "description"
+      ],
+      "type": "string"
+     },
+     "maxItems": 14,
+     "type": "array"
+    },
+    "format": {
+     "default": "xlsx",
+     "enum": [
+      "xlsx",
+      "csv"
+     ],
+     "type": "string"
+    },
+    "file_name": {
+     "default": "equipment_export",
+     "maxLength": 120,
+     "type": "string"
+    },
+    "database_id": {
+     "anyOf": [
+      {
+       "maxLength": 128,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Optional ITinvent database id. It is server-checked and must match the database available to the calling employee."
+    }
+   },
+   "required": [
+    "query"
+   ],
+   "type": "object",
+   "additionalProperties": false
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false
+  }
+ },
+ {
+  "tool_id": "itinvent.employee.search",
+  "name": "hub_itinvent_employee_search",
+  "description": "Search ITinvent employees by name or department.",
+  "inputSchema": {
+   "properties": {
+    "limit": {
+     "default": 250,
+     "maximum": 250,
+     "minimum": 1,
+     "type": "integer",
+     "description": "Maximum number of records to return in this page; prefer a small value and narrow the query instead of broad exports."
+    },
+    "database_id": {
+     "anyOf": [
+      {
+       "maxLength": 128,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Optional ITinvent database id. It is server-checked and must match the database available to the calling employee."
+    },
+    "query": {
+     "maxLength": 120,
+     "minLength": 1,
+     "type": "string",
+     "description": "Free-text search query; use the most specific name, number, serial, title or phrase known."
+    }
+   },
+   "required": [
+    "query"
+   ],
+   "type": "object",
+   "additionalProperties": false
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false
+  }
+ },
+ {
+  "tool_id": "itinvent.employee.list_equipment",
+  "name": "hub_itinvent_employee_list_equipment",
+  "description": "List equipment assigned to an employee by OWNER_NO in the selected ITinvent database. For 'сравни технику сотрудника в ITinvent и 1С / покажи расхождения', set compare_1c=true: returns the same comparison summary used by portal highlighting (nomenclature code and quantity, not proof of a serial-number match). Ambiguous employees must be clarified first.",
+  "inputSchema": {
+   "properties": {
+    "limit": {
+     "default": 250,
+     "maximum": 250,
+     "minimum": 1,
+     "type": "integer",
+     "description": "Maximum number of records to return in this page; prefer a small value and narrow the query instead of broad exports."
+    },
+    "database_id": {
+     "anyOf": [
+      {
+       "maxLength": 128,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Optional ITinvent database id. It is server-checked and must match the database available to the calling employee."
+    },
+    "owner_no": {
+     "minimum": 1,
+     "type": "integer",
+     "description": "ITinvent employee OWNER_NO returned by itinvent.employee.search."
+    },
+    "compare_1c": {
+     "default": false,
+     "description": "For an explicit ITinvent vs connected 1C warehouse comparison, include the existing portal employee comparison/highlight summary. Resolve OWNER_NO with employee.search first.",
+     "type": "boolean"
+    }
+   },
+   "required": [
+    "owner_no"
+   ],
+   "type": "object",
+   "additionalProperties": false
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false
+  }
+ },
+ {
+  "tool_id": "itinvent.consumables.search",
+  "name": "hub_itinvent_consumables_search",
+  "description": "Search consumables, cartridges and components with quantity and branch/location metadata.",
+  "inputSchema": {
+   "properties": {
+    "limit": {
+     "default": 250,
+     "maximum": 250,
+     "minimum": 1,
+     "type": "integer",
+     "description": "Maximum number of records to return in this page; prefer a small value and narrow the query instead of broad exports."
+    },
+    "database_id": {
+     "anyOf": [
+      {
+       "maxLength": 128,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Optional ITinvent database id. It is server-checked and must match the database available to the calling employee."
+    },
+    "query": {
+     "anyOf": [
+      {
+       "maxLength": 120,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Free-text search query; use the most specific name, number, serial, title or phrase known."
+    },
+    "branch_no": {
+     "anyOf": [
+      {
+       "maxLength": 120,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "only_positive_qty": {
+     "default": true,
+     "type": "boolean"
+    }
+   },
+   "type": "object",
+   "additionalProperties": false
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false
+  }
+ },
+ {
+  "tool_id": "itinvent.directory.branches",
+  "name": "hub_itinvent_directory_branches",
+  "description": "List ITinvent branches in the current database.",
+  "inputSchema": {
+   "properties": {
+    "limit": {
+     "default": 250,
+     "maximum": 250,
+     "minimum": 1,
+     "type": "integer",
+     "description": "Maximum number of records to return in this page; prefer a small value and narrow the query instead of broad exports."
+    },
+    "database_id": {
+     "anyOf": [
+      {
+       "maxLength": 128,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Optional ITinvent database id. It is server-checked and must match the database available to the calling employee."
+    }
+   },
+   "type": "object",
+   "additionalProperties": false
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false
+  }
+ },
+ {
+  "tool_id": "itinvent.directory.equipment_types",
+  "name": "hub_itinvent_directory_equipment_types",
+  "description": "List ITinvent equipment types.",
+  "inputSchema": {
+   "properties": {
+    "limit": {
+     "default": 250,
+     "maximum": 250,
+     "minimum": 1,
+     "type": "integer",
+     "description": "Maximum number of records to return in this page; prefer a small value and narrow the query instead of broad exports."
+    },
+    "database_id": {
+     "anyOf": [
+      {
+       "maxLength": 128,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Optional ITinvent database id. It is server-checked and must match the database available to the calling employee."
+    },
+    "query": {
+     "anyOf": [
+      {
+       "maxLength": 120,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Free-text search query; use the most specific name, number, serial, title or phrase known."
+    }
+   },
+   "type": "object",
+   "additionalProperties": false
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false
+  }
+ },
+ {
+  "tool_id": "itinvent.directory.locations",
+  "name": "hub_itinvent_directory_locations",
+  "description": "List ITinvent locations in the current database, optionally filtered by branch.",
+  "inputSchema": {
+   "properties": {
+    "limit": {
+     "default": 250,
+     "maximum": 250,
+     "minimum": 1,
+     "type": "integer",
+     "description": "Maximum number of records to return in this page; prefer a small value and narrow the query instead of broad exports."
+    },
+    "database_id": {
+     "anyOf": [
+      {
+       "maxLength": 128,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Optional ITinvent database id. It is server-checked and must match the database available to the calling employee."
+    },
+    "branch_no": {
+     "anyOf": [
+      {
+       "maxLength": 120,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    }
+   },
+   "type": "object",
+   "additionalProperties": false
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false
+  }
+ },
+ {
+  "tool_id": "itinvent.directory.statuses",
+  "name": "hub_itinvent_directory_statuses",
+  "description": "List ITinvent equipment statuses.",
+  "inputSchema": {
+   "properties": {
+    "limit": {
+     "default": 250,
+     "maximum": 250,
+     "minimum": 1,
+     "type": "integer",
+     "description": "Maximum number of records to return in this page; prefer a small value and narrow the query instead of broad exports."
+    },
+    "database_id": {
+     "anyOf": [
+      {
+       "maxLength": 128,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Optional ITinvent database id. It is server-checked and must match the database available to the calling employee."
+    },
+    "query": {
+     "anyOf": [
+      {
+       "maxLength": 120,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Free-text search query; use the most specific name, number, serial, title or phrase known."
+    }
+   },
+   "type": "object",
+   "additionalProperties": false
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false
+  }
+ },
+ {
+  "tool_id": "itinvent.equipment.search_multi_db",
+  "name": "hub_itinvent_equipment_search_multi_db",
+  "description": "Search equipment across multiple allowed ITinvent databases. Admin only.",
+  "inputSchema": {
+   "properties": {
+    "limit": {
+     "default": 250,
+     "maximum": 250,
+     "minimum": 1,
+     "type": "integer",
+     "description": "Maximum number of records to return in this page; prefer a small value and narrow the query instead of broad exports."
+    },
+    "database_id": {
+     "anyOf": [
+      {
+       "maxLength": 128,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Optional ITinvent database id. It is server-checked and must match the database available to the calling employee."
+    },
+    "query": {
+     "maxLength": 120,
+     "minLength": 1,
+     "type": "string",
+     "description": "Free-text search query; use the most specific name, number, serial, title or phrase known."
+    }
+   },
+   "required": [
+    "query"
+   ],
+   "type": "object",
+   "additionalProperties": false
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false
+  }
+ },
+ {
+  "tool_id": "itinvent.analytics.summary",
+  "name": "hub_itinvent_analytics_summary",
+  "description": "Build read-only ITinvent inventory analytics grouped by branch, location, type, status, owner, model or vendor.",
+  "inputSchema": {
+   "properties": {
+    "limit": {
+     "default": 250,
+     "maximum": 250,
+     "minimum": 1,
+     "type": "integer",
+     "description": "Maximum number of records to return in this page; prefer a small value and narrow the query instead of broad exports."
+    },
+    "database_id": {
+     "anyOf": [
+      {
+       "maxLength": 128,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Optional ITinvent database id. It is server-checked and must match the database available to the calling employee."
+    },
+    "scope": {
+     "default": "equipment",
+     "enum": [
+      "equipment",
+      "consumables"
+     ],
+     "type": "string"
+    },
+    "group_by": {
+     "default": "branch",
+     "maxLength": 80,
+     "type": "string"
+    },
+    "query": {
+     "anyOf": [
+      {
+       "maxLength": 120,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Free-text search query; use the most specific name, number, serial, title or phrase known."
+    },
+    "only_positive_qty": {
+     "default": true,
+     "type": "boolean"
+    }
+   },
+   "type": "object",
+   "additionalProperties": false
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false
+  }
+ },
+ {
+  "tool_id": "itinvent.entity.resolve",
+  "name": "hub_itinvent_entity_resolve",
+  "description": "Resolve exact ITinvent entities before drafting actions: equipment, employee, branch, location, status or consumable.",
+  "inputSchema": {
+   "properties": {
+    "limit": {
+     "default": 250,
+     "maximum": 250,
+     "minimum": 1,
+     "type": "integer",
+     "description": "Maximum number of records to return in this page; prefer a small value and narrow the query instead of broad exports."
+    },
+    "database_id": {
+     "anyOf": [
+      {
+       "maxLength": 128,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Optional ITinvent database id. It is server-checked and must match the database available to the calling employee."
+    },
+    "entity": {
+     "default": "equipment",
+     "enum": [
+      "equipment",
+      "employee",
+      "branch",
+      "location",
+      "status",
+      "consumable"
+     ],
+     "type": "string"
+    },
+    "query": {
+     "maxLength": 120,
+     "minLength": 1,
+     "type": "string",
+     "description": "Free-text search query; use the most specific name, number, serial, title or phrase known."
+    }
+   },
+   "required": [
+    "query"
+   ],
+   "type": "object",
+   "additionalProperties": false
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false
+  }
+ },
+ {
+  "tool_id": "itinvent.action.transfer_draft",
+  "name": "hub_itinvent_action_transfer_draft",
+  "description": "Create a pending action card to transfer equipment. Does not modify ITinvent until a user confirms the card.",
+  "inputSchema": {
+   "properties": {
+    "inv_nos": {
+     "items": {
+      "type": "string"
+     },
+     "maxItems": 50,
+     "minItems": 1,
+     "type": "array"
+    },
+    "new_employee": {
+     "maxLength": 180,
+     "minLength": 2,
+     "type": "string"
+    },
+    "new_employee_no": {
+     "anyOf": [
+      {
+       "minimum": 1,
+       "type": "integer"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "new_employee_dept": {
+     "anyOf": [
+      {
+       "maxLength": 180,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "branch_no": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "integer"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "loc_no": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "integer"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "comment": {
+     "anyOf": [
+      {
+       "maxLength": 500,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "database_id": {
+     "anyOf": [
+      {
+       "maxLength": 128,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Optional ITinvent database id. It is server-checked and must match the database available to the calling employee."
+    }
+   },
+   "required": [
+    "inv_nos",
+    "new_employee"
+   ],
+   "type": "object",
+   "additionalProperties": false
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false
+  }
+ },
+ {
+  "tool_id": "itinvent.action.consumable_consume_draft",
+  "name": "hub_itinvent_action_consumable_consume_draft",
+  "description": "Create a pending action card to consume/decrease consumable stock. Does not modify ITinvent until confirmation.",
+  "inputSchema": {
+   "properties": {
+    "item_id": {
+     "anyOf": [
+      {
+       "minimum": 1,
+       "type": "integer"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "inv_no": {
+     "anyOf": [
+      {
+       "maxLength": 120,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "ITinvent inventory number returned by a previous equipment search."
+    },
+    "qty": {
+     "minimum": 0,
+     "type": "integer"
+    },
+    "reason": {
+     "anyOf": [
+      {
+       "maxLength": 500,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "database_id": {
+     "anyOf": [
+      {
+       "maxLength": 128,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Optional ITinvent database id. It is server-checked and must match the database available to the calling employee."
+    }
+   },
+   "required": [
+    "qty"
+   ],
+   "type": "object",
+   "additionalProperties": false
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false
+  }
+ },
+ {
+  "tool_id": "itinvent.action.consumable_qty_draft",
+  "name": "hub_itinvent_action_consumable_qty_draft",
+  "description": "Create a pending action card to set exact consumable stock quantity. Does not modify ITinvent until confirmation.",
+  "inputSchema": {
+   "properties": {
+    "item_id": {
+     "anyOf": [
+      {
+       "minimum": 1,
+       "type": "integer"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "inv_no": {
+     "anyOf": [
+      {
+       "maxLength": 120,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "ITinvent inventory number returned by a previous equipment search."
+    },
+    "qty": {
+     "minimum": 0,
+     "type": "integer"
+    },
+    "reason": {
+     "anyOf": [
+      {
+       "maxLength": 500,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "database_id": {
+     "anyOf": [
+      {
+       "maxLength": 128,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Optional ITinvent database id. It is server-checked and must match the database available to the calling employee."
+    }
+   },
+   "required": [
+    "qty"
+   ],
+   "type": "object",
+   "additionalProperties": false
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false
+  }
+ },
+ {
+  "tool_id": "itinvent.equipment.history",
+  "name": "hub_itinvent_equipment_history",
+  "description": "Get the transfer and change history for a specific equipment item by inventory number.",
+  "inputSchema": {
+   "properties": {
+    "inv_no": {
+     "maxLength": 120,
+     "minLength": 1,
+     "type": "string",
+     "description": "ITinvent inventory number returned by a previous equipment search."
+    },
+    "database_id": {
+     "anyOf": [
+      {
+       "maxLength": 128,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Optional ITinvent database id. It is server-checked and must match the database available to the calling employee."
+    }
+   },
+   "required": [
+    "inv_no"
+   ],
+   "type": "object",
+   "additionalProperties": false
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false
+  }
+ },
+ {
+  "tool_id": "itinvent.equipment.acts",
+  "name": "hub_itinvent_equipment_acts",
+  "description": "Get documents (transfer acts) linked to a specific equipment item by inventory number.",
+  "inputSchema": {
+   "properties": {
+    "inv_no": {
+     "maxLength": 120,
+     "minLength": 1,
+     "type": "string",
+     "description": "ITinvent inventory number returned by a previous equipment search."
+    },
+    "database_id": {
+     "anyOf": [
+      {
+       "maxLength": 128,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Optional ITinvent database id. It is server-checked and must match the database available to the calling employee."
+    }
+   },
+   "required": [
+    "inv_no"
+   ],
+   "type": "object",
+   "additionalProperties": false
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false
+  }
+ },
+ {
+  "tool_id": "itinvent.equipment.models_search",
+  "name": "hub_itinvent_equipment_models_search",
+  "description": "Search equipment models and vendors in the ITinvent directory by name or keyword.",
+  "inputSchema": {
+   "properties": {
+    "limit": {
+     "default": 250,
+     "maximum": 250,
+     "minimum": 1,
+     "type": "integer",
+     "description": "Maximum number of records to return in this page; prefer a small value and narrow the query instead of broad exports."
+    },
+    "database_id": {
+     "anyOf": [
+      {
+       "maxLength": 128,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Optional ITinvent database id. It is server-checked and must match the database available to the calling employee."
+    },
+    "query": {
+     "maxLength": 120,
+     "minLength": 1,
+     "type": "string",
+     "description": "Free-text search query; use the most specific name, number, serial, title or phrase known."
+    }
+   },
+   "required": [
+    "query"
+   ],
+   "type": "object",
+   "additionalProperties": false
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false
+  }
+ },
+ {
+  "tool_id": "itinvent.directory.vendors",
+  "name": "hub_itinvent_directory_vendors",
+  "description": "List all vendors (manufacturers) registered in the ITinvent directory.",
+  "inputSchema": {
+   "properties": {
+    "limit": {
+     "default": 250,
+     "maximum": 250,
+     "minimum": 1,
+     "type": "integer",
+     "description": "Maximum number of records to return in this page; prefer a small value and narrow the query instead of broad exports."
+    },
+    "database_id": {
+     "anyOf": [
+      {
+       "maxLength": 128,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Optional ITinvent database id. It is server-checked and must match the database available to the calling employee."
+    },
+    "query": {
+     "anyOf": [
+      {
+       "maxLength": 120,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Free-text search query; use the most specific name, number, serial, title or phrase known."
+    }
+   },
+   "type": "object",
+   "additionalProperties": false
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false
+  }
+ },
+ {
+  "tool_id": "itinvent.directory.departments",
+  "name": "hub_itinvent_directory_departments",
+  "description": "List all departments (owner departments) registered in ITinvent.",
+  "inputSchema": {
+   "properties": {
+    "limit": {
+     "default": 250,
+     "maximum": 250,
+     "minimum": 1,
+     "type": "integer",
+     "description": "Maximum number of records to return in this page; prefer a small value and narrow the query instead of broad exports."
+    },
+    "database_id": {
+     "anyOf": [
+      {
+       "maxLength": 128,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Optional ITinvent database id. It is server-checked and must match the database available to the calling employee."
+    },
+    "query": {
+     "anyOf": [
+      {
+       "maxLength": 120,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Free-text search query; use the most specific name, number, serial, title or phrase known."
+    }
+   },
+   "type": "object",
+   "additionalProperties": false
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false
+  }
+ },
+ {
+  "tool_id": "itinvent.action.status_change_draft",
+  "name": "hub_itinvent_action_status_change_draft",
+  "description": "Create a pending action card to change equipment status. Does not modify ITinvent until the user confirms the card.",
+  "inputSchema": {
+   "properties": {
+    "inv_nos": {
+     "items": {
+      "type": "string"
+     },
+     "maxItems": 50,
+     "minItems": 1,
+     "type": "array"
+    },
+    "new_status": {
+     "maxLength": 180,
+     "minLength": 1,
+     "type": "string"
+    },
+    "new_status_no": {
+     "anyOf": [
+      {
+       "minimum": 1,
+       "type": "integer"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "comment": {
+     "anyOf": [
+      {
+       "maxLength": 500,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "database_id": {
+     "anyOf": [
+      {
+       "maxLength": 128,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Optional ITinvent database id. It is server-checked and must match the database available to the calling employee."
+    }
+   },
+   "required": [
+    "inv_nos",
+    "new_status"
+   ],
+   "type": "object",
+   "additionalProperties": false
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false
+  }
+ },
+ {
+  "tool_id": "itinvent.action.location_change_draft",
+  "name": "hub_itinvent_action_location_change_draft",
+  "description": "Create a pending action card to change equipment location or branch. Does not modify ITinvent until the user confirms the card.",
+  "inputSchema": {
+   "properties": {
+    "inv_nos": {
+     "items": {
+      "type": "string"
+     },
+     "maxItems": 50,
+     "minItems": 1,
+     "type": "array"
+    },
+    "new_branch": {
+     "anyOf": [
+      {
+       "maxLength": 180,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "new_branch_no": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "integer"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "new_location": {
+     "anyOf": [
+      {
+       "maxLength": 180,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "new_location_no": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "integer"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "comment": {
+     "anyOf": [
+      {
+       "maxLength": 500,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "database_id": {
+     "anyOf": [
+      {
+       "maxLength": 128,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Optional ITinvent database id. It is server-checked and must match the database available to the calling employee."
+    }
+   },
+   "required": [
+    "inv_nos"
+   ],
+   "type": "object",
+   "additionalProperties": false
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false
+  }
+ },
+ {
+  "tool_id": "itinvent.user.by_name",
+  "name": "hub_itinvent_user_by_name",
+  "description": "Search for a user/employee by name, surname, or login. Returns employee details including OWNER_NO, full name, department, email. Useful to resolve ambiguous employee names before looking up their equipment.",
+  "inputSchema": {
+   "properties": {
+    "name": {
+     "maxLength": 120,
+     "minLength": 1,
+     "type": "string"
+    },
+    "database_id": {
+     "anyOf": [
+      {
+       "maxLength": 128,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Optional ITinvent database id. It is server-checked and must match the database available to the calling employee."
+    }
+   },
+   "required": [
+    "name"
+   ],
+   "type": "object",
+   "additionalProperties": false
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false
+  }
+ },
+ {
+  "tool_id": "itinvent.user.full_context",
+  "name": "hub_itinvent_user_full_context",
+  "description": "Get full IT context for an employee by name, surname, login, or email. Returns employee details, all assigned equipment, active computer sessions (hostname, IP, online/offline status from monitoring agent), and Active Directory info. Use this tool to check if an employee's computer is online.",
+  "inputSchema": {
+   "properties": {
+    "query": {
+     "description": "Фамилия, имя, логин или email сотрудника",
+     "maxLength": 160,
+     "minLength": 1,
+     "type": "string"
+    },
+    "database_id": {
+     "anyOf": [
+      {
+       "maxLength": 128,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Optional ITinvent database id. It is server-checked and must match the database available to the calling employee."
+    }
+   },
+   "required": [
+    "query"
+   ],
+   "type": "object",
+   "additionalProperties": false
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false
+  }
+ },
+ {
+  "tool_id": "itinvent.action.cartridge_replacement_draft",
+  "name": "hub_itinvent_action_cartridge_replacement_draft",
+  "description": "Create a pending action card to record a cartridge/toner replacement on a printer or MFU. Does not write anything until the user confirms the card.",
+  "inputSchema": {
+   "properties": {
+    "inv_no": {
+     "anyOf": [
+      {
+       "maxLength": 120,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "ITinvent inventory number returned by a previous equipment search."
+    },
+    "serial_number": {
+     "anyOf": [
+      {
+       "maxLength": 200,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "comment": {
+     "anyOf": [
+      {
+       "maxLength": 1000,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "database_id": {
+     "anyOf": [
+      {
+       "maxLength": 128,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Optional ITinvent database id. It is server-checked and must match the database available to the calling employee."
+    },
+    "cartridge_color": {
+     "anyOf": [
+      {
+       "maxLength": 60,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "component_type": {
+     "anyOf": [
+      {
+       "maxLength": 120,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "component_color": {
+     "anyOf": [
+      {
+       "maxLength": 60,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "cartridge_model": {
+     "anyOf": [
+      {
+       "maxLength": 200,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    }
+   },
+   "type": "object",
+   "additionalProperties": false
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false
+  }
+ },
+ {
+  "tool_id": "itinvent.action.battery_replacement_draft",
+  "name": "hub_itinvent_action_battery_replacement_draft",
+  "description": "Create a pending action card to record a motherboard battery replacement on equipment. Does not write anything until the user confirms the card.",
+  "inputSchema": {
+   "properties": {
+    "inv_no": {
+     "anyOf": [
+      {
+       "maxLength": 120,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "ITinvent inventory number returned by a previous equipment search."
+    },
+    "serial_number": {
+     "anyOf": [
+      {
+       "maxLength": 200,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "comment": {
+     "anyOf": [
+      {
+       "maxLength": 1000,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "database_id": {
+     "anyOf": [
+      {
+       "maxLength": 128,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Optional ITinvent database id. It is server-checked and must match the database available to the calling employee."
+    }
+   },
+   "type": "object",
+   "additionalProperties": false
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false
+  }
+ },
+ {
+  "tool_id": "itinvent.action.component_replacement_draft",
+  "name": "hub_itinvent_action_component_replacement_draft",
+  "description": "Create a pending action card to record a component replacement (fuser, drum, roller, PC part). Does not write anything until the user confirms the card.",
+  "inputSchema": {
+   "properties": {
+    "inv_no": {
+     "anyOf": [
+      {
+       "maxLength": 120,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "ITinvent inventory number returned by a previous equipment search."
+    },
+    "serial_number": {
+     "anyOf": [
+      {
+       "maxLength": 200,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "comment": {
+     "anyOf": [
+      {
+       "maxLength": 1000,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "database_id": {
+     "anyOf": [
+      {
+       "maxLength": 128,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Optional ITinvent database id. It is server-checked and must match the database available to the calling employee."
+    },
+    "component_type": {
+     "maxLength": 120,
+     "minLength": 1,
+     "type": "string"
+    },
+    "component_model": {
+     "anyOf": [
+      {
+       "maxLength": 200,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "component_name": {
+     "anyOf": [
+      {
+       "maxLength": 200,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    }
+   },
+   "required": [
+    "component_type"
+   ],
+   "type": "object",
+   "additionalProperties": false
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false
+  }
+ },
+ {
+  "tool_id": "itinvent.action.pc_cleaning_draft",
+  "name": "hub_itinvent_action_pc_cleaning_draft",
+  "description": "Create a pending action card to record a PC/workstation cleaning. Does not write anything until the user confirms the card.",
+  "inputSchema": {
+   "properties": {
+    "inv_no": {
+     "anyOf": [
+      {
+       "maxLength": 120,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "ITinvent inventory number returned by a previous equipment search."
+    },
+    "serial_number": {
+     "anyOf": [
+      {
+       "maxLength": 200,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "comment": {
+     "anyOf": [
+      {
+       "maxLength": 1000,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "database_id": {
+     "anyOf": [
+      {
+       "maxLength": 128,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Optional ITinvent database id. It is server-checked and must match the database available to the calling employee."
+    }
+   },
+   "type": "object",
+   "additionalProperties": false
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false
+  }
+ },
+ {
+  "tool_id": "ai.files.create",
+  "name": "hub_ai_files_create",
+  "description": "Create generated chat attachments requested by the user. Supports xlsx, csv, docx, pdf, txt, md and json. Omit format when the user did not choose one; HUB will show a format-choice card before creating the file. Use after gathering any required live ITinvent data or attachment context. Rows must be an array of row arrays or row objects, never a flat list of cells. Optional columns fixes order/labels for row objects. For inventory tables, keep the same columns and order shown to the user; include Serial number for equipment.",
+  "inputSchema": {
+   "$defs": {
+    "GeneratedFileArgs": {
+     "properties": {
+      "format": {
+       "anyOf": [
+        {
+         "enum": [
+          "xlsx",
+          "csv",
+          "docx",
+          "pdf",
+          "txt",
+          "md",
+          "json",
+          "excel"
+         ],
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null
+      },
+      "file_name": {
+       "default": "generated-file",
+       "maxLength": 180,
+       "minLength": 1,
+       "type": "string"
+      },
+      "content": {
+       "default": null
+      },
+      "rows": {
+       "anyOf": [
+        {
+         "items": {},
+         "maxItems": 50000,
+         "type": "array"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null
+      },
+      "columns": {
+       "anyOf": [
+        {
+         "items": {},
+         "maxItems": 100,
+         "type": "array"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null
+      },
+      "sheets": {
+       "anyOf": [
+        {
+         "items": {
+          "additionalProperties": true,
+          "type": "object"
+         },
+         "maxItems": 20,
+         "type": "array"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "default": null
+      },
+      "metadata": {
+       "additionalProperties": true,
+       "type": "object"
+      }
+     },
+     "type": "object"
+    }
+   },
+   "properties": {
+    "files": {
+     "items": {
+      "$ref": "#/$defs/GeneratedFileArgs"
+     },
+     "maxItems": 5,
+     "minItems": 1,
+     "type": "array"
+    }
+   },
+   "required": [
+    "files"
+   ],
+   "type": "object",
+   "additionalProperties": false
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false
+  }
+ },
+ {
+  "tool_id": "ai.files.report",
+  "name": "hub_ai_files_report",
+  "description": "Create a polished report file from structured title, summary, sections, sheets and tables. Supports xlsx, csv, docx, pdf, txt, md and json. Omit format when the user did not choose one; HUB will show a format-choice card. Prefer this over ai.files.create for reports, inventory summaries and user-facing documents. Table rows must be row arrays or row objects, never a flat list of cells. Optional tables[].columns fixes order/labels. For inventory reports, pass the same table columns and order shown in markdown; include Serial number for equipment.",
+  "inputSchema": {
+   "$defs": {
+    "ReportSectionArgs": {
+     "properties": {
+      "heading": {
+       "default": "Section",
+       "maxLength": 255,
+       "minLength": 1,
+       "type": "string"
+      },
+      "body": {
+       "default": "",
+       "maxLength": 12000,
+       "type": "string"
+      }
+     },
+     "type": "object"
+    },
+    "ReportTableArgs": {
+     "properties": {
+      "columns": {
+       "items": {},
+       "maxItems": 100,
+       "type": "array"
+      },
+      "rows": {
+       "items": {},
+       "maxItems": 50000,
+       "type": "array"
+      }
+     },
+     "type": "object"
+    }
+   },
+   "properties": {
+    "format": {
+     "anyOf": [
+      {
+       "enum": [
+        "xlsx",
+        "csv",
+        "docx",
+        "pdf",
+        "txt",
+        "md",
+        "json",
+        "excel"
+       ],
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "file_name": {
+     "default": "report",
+     "maxLength": 180,
+     "minLength": 1,
+     "type": "string"
+    },
+    "summary": {
+     "default": "",
+     "maxLength": 12000,
+     "type": "string"
+    },
+    "sections": {
+     "items": {
+      "$ref": "#/$defs/ReportSectionArgs"
+     },
+     "maxItems": 20,
+     "type": "array"
+    },
+    "tables": {
+     "items": {
+      "$ref": "#/$defs/ReportTableArgs"
+     },
+     "maxItems": 20,
+     "type": "array"
+    },
+    "sheets": {
+     "items": {
+      "additionalProperties": true,
+      "type": "object"
+     },
+     "maxItems": 20,
+     "type": "array"
+    },
+    "rows": {
+     "items": {},
+     "maxItems": 50000,
+     "type": "array"
+    },
+    "metadata": {
+     "additionalProperties": true,
+     "type": "object"
+    }
+   },
+   "type": "object",
+   "additionalProperties": false
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false
+  }
+ },
+ {
+  "tool_id": "ai.files.convert_document",
+  "name": "hub_ai_files_convert_document",
+  "description": "Convert attached scanned photos or PDF documents into Word/Text/Markdown/PDF/Excel while preserving structure via vision LLM. If format is omitted, recognition runs and the user should pick a format with buttons. Prefer this tool whenever the user asks to convert/digitize a scan or PDF attachment.",
+  "inputSchema": {
+   "properties": {
+    "format": {
+     "anyOf": [
+      {
+       "enum": [
+        "docx",
+        "txt",
+        "md",
+        "pdf",
+        "xlsx",
+        "word",
+        "excel",
+        "text",
+        "markdown"
+       ],
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "attachment_id": {
+     "anyOf": [
+      {
+       "maxLength": 64,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Knowledge base attachment id returned by kb.articles.get."
+    },
+    "file_name": {
+     "anyOf": [
+      {
+       "maxLength": 180,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    }
+   },
+   "type": "object",
+   "additionalProperties": false
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false
+  }
+ },
+ {
+  "tool_id": "office.mail.search",
+  "name": "hub_office_mail_search",
+  "description": "Search the current user's mailboxes. Use for finding messages by sender, recipient, subject, body, folder, unread state or attachments.",
+  "inputSchema": {
+   "properties": {
+    "q": {
+     "default": "",
+     "maxLength": 500,
+     "type": "string",
+     "description": "Free-text search query; narrow it before opening detail records."
+    },
+    "mailbox_id": {
+     "anyOf": [
+      {
+       "maxLength": 128,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "folder": {
+     "default": "inbox",
+     "maxLength": 80,
+     "type": "string"
+    },
+    "folder_scope": {
+     "default": "current",
+     "maxLength": 40,
+     "type": "string"
+    },
+    "unread_only": {
+     "default": false,
+     "type": "boolean"
+    },
+    "has_attachments": {
+     "default": false,
+     "type": "boolean"
+    },
+    "date_from": {
+     "default": "",
+     "maxLength": 40,
+     "type": "string",
+     "description": "Start date/datetime filter in ISO format when the tool supports it."
+    },
+    "date_to": {
+     "default": "",
+     "maxLength": 40,
+     "type": "string",
+     "description": "End date/datetime filter in ISO format when the tool supports it."
+    },
+    "from_filter": {
+     "default": "",
+     "maxLength": 255,
+     "type": "string",
+     "description": "Sender name or address filter."
+    },
+    "to_filter": {
+     "default": "",
+     "maxLength": 255,
+     "type": "string",
+     "description": "Recipient name or address filter."
+    },
+    "subject_filter": {
+     "default": "",
+     "maxLength": 255,
+     "type": "string",
+     "description": "Subject text filter."
+    },
+    "body_filter": {
+     "default": "",
+     "maxLength": 255,
+     "type": "string",
+     "description": "Body text filter; use only when narrower filters are insufficient."
+    },
+    "limit": {
+     "default": 20,
+     "maximum": 50,
+     "minimum": 1,
+     "type": "integer",
+     "description": "Maximum number of records to return in this page; prefer a small value and narrow the query instead of broad exports."
+    },
+    "offset": {
+     "default": 0,
+     "maximum": 1000,
+     "minimum": 0,
+     "type": "integer",
+     "description": "Zero-based row offset for tools with offset pagination; use next_offset from the previous result."
+    }
+   },
+   "type": "object",
+   "additionalProperties": false
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false
+  }
+ },
+ {
+  "tool_id": "office.mail.get_message",
+  "name": "hub_office_mail_get_message",
+  "description": "Open one mail message for the current user. Use after office.mail.search when the user needs full message details.",
+  "inputSchema": {
+   "properties": {
+    "message_id": {
+     "maxLength": 2048,
+     "minLength": 1,
+     "type": "string",
+     "description": "Mail message id returned by office.mail.search."
+    },
+    "mailbox_id": {
+     "anyOf": [
+      {
+       "maxLength": 128,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    }
+   },
+   "required": [
+    "message_id"
+   ],
+   "type": "object",
+   "additionalProperties": false
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false
+  }
+ },
+ {
+  "tool_id": "office.mail.contacts.resolve",
+  "name": "hub_office_mail_contacts_resolve",
+  "description": "Resolve recipient names or email fragments in the current user's address book/GAL before drafting email.",
+  "inputSchema": {
+   "properties": {
+    "q": {
+     "maxLength": 255,
+     "minLength": 2,
+     "type": "string",
+     "description": "Free-text search query; narrow it before opening detail records."
+    },
+    "mailbox_id": {
+     "anyOf": [
+      {
+       "maxLength": 128,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "limit": {
+     "default": 10,
+     "maximum": 25,
+     "minimum": 1,
+     "type": "integer",
+     "description": "Maximum number of records to return in this page; prefer a small value and narrow the query instead of broad exports."
+    }
+   },
+   "required": [
+    "q"
+   ],
+   "type": "object",
+   "additionalProperties": false
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false
+  }
+ },
+ {
+  "tool_id": "office.tasks.search",
+  "name": "hub_office_tasks_search",
+  "description": "Search Hub tasks visible to the current user by text, status, role, assignee and due state. Statuses: new, in_progress, review, done; status 'open' means all except done; empty status means any.",
+  "inputSchema": {
+   "properties": {
+    "q": {
+     "default": "",
+     "maxLength": 500,
+     "type": "string",
+     "description": "Free-text search query; narrow it before opening detail records."
+    },
+    "scope": {
+     "default": "my",
+     "enum": [
+      "my",
+      "all"
+     ],
+     "type": "string"
+    },
+    "role_scope": {
+     "default": "both",
+     "enum": [
+      "assignee",
+      "creator",
+      "controller",
+      "both"
+     ],
+     "type": "string"
+    },
+    "status": {
+     "default": "",
+     "maxLength": 40,
+     "type": "string"
+    },
+    "assignee_user_id": {
+     "anyOf": [
+      {
+       "type": "integer"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "assignee_query": {
+     "anyOf": [
+      {
+       "maxLength": 255,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "has_attachments": {
+     "default": false,
+     "type": "boolean"
+    },
+    "due_state": {
+     "default": "",
+     "enum": [
+      "",
+      "overdue",
+      "today",
+      "upcoming",
+      "none"
+     ],
+     "type": "string"
+    },
+    "sort_by": {
+     "default": "status",
+     "enum": [
+      "status",
+      "updated_at",
+      "due_at"
+     ],
+     "type": "string"
+    },
+    "sort_dir": {
+     "default": "asc",
+     "enum": [
+      "asc",
+      "desc"
+     ],
+     "type": "string"
+    },
+    "limit": {
+     "default": 20,
+     "maximum": 50,
+     "minimum": 1,
+     "type": "integer",
+     "description": "Maximum number of records to return in this page; prefer a small value and narrow the query instead of broad exports."
+    },
+    "offset": {
+     "default": 0,
+     "maximum": 200,
+     "minimum": 0,
+     "type": "integer",
+     "description": "Zero-based row offset for tools with offset pagination; use next_offset from the previous result."
+    }
+   },
+   "type": "object",
+   "additionalProperties": false
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false
+  }
+ },
+ {
+  "tool_id": "office.tasks.get",
+  "name": "hub_office_tasks_get",
+  "description": "Open one Hub task visible to the current user, including comments and status log.",
+  "inputSchema": {
+   "properties": {
+    "task_id": {
+     "maxLength": 80,
+     "minLength": 1,
+     "type": "string",
+     "description": "Hub task id returned by office.tasks.search."
+    }
+   },
+   "required": [
+    "task_id"
+   ],
+   "type": "object",
+   "additionalProperties": false
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false
+  }
+ },
+ {
+  "tool_id": "office.workday.summary",
+  "name": "hub_office_workday_summary",
+  "description": "Build a short workday summary from unread mail, urgent/overdue tasks and recent office notifications.",
+  "inputSchema": {
+   "properties": {
+    "mail_limit": {
+     "default": 10,
+     "maximum": 25,
+     "minimum": 1,
+     "type": "integer"
+    },
+    "task_limit": {
+     "default": 10,
+     "maximum": 25,
+     "minimum": 1,
+     "type": "integer"
+    }
+   },
+   "type": "object",
+   "additionalProperties": false
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false
+  }
+ },
+ {
+  "tool_id": "office.action.mail_send_draft",
+  "name": "hub_office_action_mail_send_draft",
+  "description": "Create a confirmation-card draft for sending a new email. Does not send mail before user confirmation. For a correction pass replace_action_id from the active draft context. Args: to (list of e-mail addresses, at least one), cc and bcc (lists of e-mail addresses, omit or [] if none), subject, body. Put every addressee in to; people the user asks to copy go in cc. Use e-mail addresses only: resolve names with office.mail.contacts.resolve first.",
+  "inputSchema": {
+   "properties": {
+    "replace_action_id": {
+     "anyOf": [
+      {
+       "maxLength": 64,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "to": {
+     "items": {
+      "type": "string"
+     },
+     "maxItems": 50,
+     "minItems": 1,
+     "type": "array"
+    },
+    "cc": {
+     "items": {
+      "type": "string"
+     },
+     "maxItems": 50,
+     "type": "array"
+    },
+    "bcc": {
+     "items": {
+      "type": "string"
+     },
+     "maxItems": 50,
+     "type": "array"
+    },
+    "subject": {
+     "maxLength": 500,
+     "minLength": 1,
+     "type": "string"
+    },
+    "body": {
+     "maxLength": 12000,
+     "minLength": 1,
+     "type": "string"
+    },
+    "mailbox_id": {
+     "anyOf": [
+      {
+       "maxLength": 128,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "is_html": {
+     "default": true,
+     "type": "boolean"
+    },
+    "attachment_refs": {
+     "items": {
+      "additionalProperties": {
+       "type": "string"
+      },
+      "type": "object"
+     },
+     "maxItems": 10,
+     "type": "array"
+    },
+    "generated_file_specs": {
+     "items": {
+      "additionalProperties": true,
+      "type": "object"
+     },
+     "maxItems": 5,
+     "type": "array"
+    }
+   },
+   "required": [
+    "to",
+    "subject",
+    "body"
+   ],
+   "type": "object",
+   "additionalProperties": false
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false
+  }
+ },
+ {
+  "tool_id": "office.action.mail_reply_draft",
+  "name": "hub_office_action_mail_reply_draft",
+  "description": "Create a confirmation-card draft for replying to an email. Does not send mail before user confirmation.",
+  "inputSchema": {
+   "properties": {
+    "replace_action_id": {
+     "anyOf": [
+      {
+       "maxLength": 64,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "to": {
+     "items": {
+      "type": "string"
+     },
+     "maxItems": 50,
+     "minItems": 1,
+     "type": "array"
+    },
+    "cc": {
+     "items": {
+      "type": "string"
+     },
+     "maxItems": 50,
+     "type": "array"
+    },
+    "bcc": {
+     "items": {
+      "type": "string"
+     },
+     "maxItems": 50,
+     "type": "array"
+    },
+    "subject": {
+     "maxLength": 500,
+     "minLength": 1,
+     "type": "string"
+    },
+    "body": {
+     "maxLength": 12000,
+     "minLength": 1,
+     "type": "string"
+    },
+    "mailbox_id": {
+     "anyOf": [
+      {
+       "maxLength": 128,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "is_html": {
+     "default": true,
+     "type": "boolean"
+    },
+    "attachment_refs": {
+     "items": {
+      "additionalProperties": {
+       "type": "string"
+      },
+      "type": "object"
+     },
+     "maxItems": 10,
+     "type": "array"
+    },
+    "generated_file_specs": {
+     "items": {
+      "additionalProperties": true,
+      "type": "object"
+     },
+     "maxItems": 5,
+     "type": "array"
+    },
+    "reply_to_message_id": {
+     "maxLength": 2048,
+     "minLength": 1,
+     "type": "string"
+    }
+   },
+   "required": [
+    "to",
+    "subject",
+    "body",
+    "reply_to_message_id"
+   ],
+   "type": "object",
+   "additionalProperties": false
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false
+  }
+ },
+ {
+  "tool_id": "office.action.task_create_draft",
+  "name": "hub_office_action_task_create_draft",
+  "description": "Create a confirmation-card draft for a Hub task. Does not create the task before user confirmation.",
+  "inputSchema": {
+   "properties": {
+    "description": {
+     "default": "",
+     "maxLength": 12000,
+     "type": "string"
+    },
+    "assignee_user_id": {
+     "anyOf": [
+      {
+       "type": "integer"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "assignee_query": {
+     "anyOf": [
+      {
+       "maxLength": 255,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "controller_user_id": {
+     "anyOf": [
+      {
+       "type": "integer"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "controller_query": {
+     "anyOf": [
+      {
+       "maxLength": 255,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "due_at": {
+     "anyOf": [
+      {
+       "maxLength": 80,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "project_id": {
+     "anyOf": [
+      {
+       "maxLength": 80,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "project_query": {
+     "anyOf": [
+      {
+       "maxLength": 255,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "object_id": {
+     "anyOf": [
+      {
+       "maxLength": 80,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "protocol_date": {
+     "anyOf": [
+      {
+       "maxLength": 80,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "priority": {
+     "default": "normal",
+     "enum": [
+      "low",
+      "normal",
+      "high",
+      "urgent"
+     ],
+     "type": "string"
+    }
+   },
+   "required": [
+    "title"
+   ],
+   "type": "object",
+   "additionalProperties": false
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false
+  }
+ },
+ {
+  "tool_id": "office.action.task_comment_draft",
+  "name": "hub_office_action_task_comment_draft",
+  "description": "Create a confirmation-card draft for adding a comment to a Hub task.",
+  "inputSchema": {
+   "properties": {
+    "task_id": {
+     "maxLength": 80,
+     "minLength": 1,
+     "type": "string",
+     "description": "Hub task id returned by office.tasks.search."
+    },
+    "body": {
+     "maxLength": 12000,
+     "minLength": 1,
+     "type": "string"
+    }
+   },
+   "required": [
+    "task_id",
+    "body"
+   ],
+   "type": "object",
+   "additionalProperties": false
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false
+  }
+ },
+ {
+  "tool_id": "office.action.task_status_draft",
+  "name": "hub_office_action_task_status_draft",
+  "description": "Create a confirmation-card draft for changing a Hub task status using existing Hub workflow rules.",
+  "inputSchema": {
+   "properties": {
+    "task_id": {
+     "maxLength": 80,
+     "minLength": 1,
+     "type": "string",
+     "description": "Hub task id returned by office.tasks.search."
+    },
+    "operation": {
+     "enum": [
+      "start",
+      "submit",
+      "approve",
+      "reject"
+     ],
+     "type": "string"
+    },
+    "comment": {
+     "default": "",
+     "maxLength": 12000,
+     "type": "string"
+    }
+   },
+   "required": [
+    "task_id",
+    "operation"
+   ],
+   "type": "object",
+   "additionalProperties": false
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false
+  }
+ },
+ {
+  "tool_id": "office.tasks.projects",
+  "name": "hub_office_tasks_projects",
+  "description": "List all active task projects (boards) available in Hub.",
+  "inputSchema": {
+   "properties": {
+    "include_inactive": {
+     "default": false,
+     "type": "boolean"
+    }
+   },
+   "type": "object",
+   "additionalProperties": false
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false
+  }
+ },
+ {
+  "tool_id": "office.announcements.list",
+  "name": "hub_office_announcements_list",
+  "description": "List Hub announcements visible to the current user, with optional search query and filters.",
+  "inputSchema": {
+   "properties": {
+    "q": {
+     "anyOf": [
+      {
+       "maxLength": 200,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Free-text search query; narrow it before opening detail records."
+    },
+    "priority": {
+     "anyOf": [
+      {
+       "maxLength": 40,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "unread_only": {
+     "default": false,
+     "type": "boolean"
+    },
+    "limit": {
+     "default": 20,
+     "maximum": 100,
+     "minimum": 1,
+     "type": "integer",
+     "description": "Maximum number of records to return in this page; prefer a small value and narrow the query instead of broad exports."
+    }
+   },
+   "type": "object",
+   "additionalProperties": false
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false
+  }
+ },
+ {
+  "tool_id": "office.announcements.get",
+  "name": "hub_office_announcements_get",
+  "description": "Open a Hub announcement by its ID and return full body and metadata.",
+  "inputSchema": {
+   "properties": {
+    "announcement_id": {
+     "maxLength": 128,
+     "minLength": 1,
+     "type": "string"
+    }
+   },
+   "required": [
+    "announcement_id"
+   ],
+   "type": "object",
+   "additionalProperties": false
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false
+  }
+ },
+ {
+  "tool_id": "mfu.devices.list",
+  "name": "hub_mfu_devices_list",
+  "description": "List MFU/printer devices from the ITinvent equipment database with their ping status (online/offline) from the monitoring. To count or list ALL printers/MFUs call it WITHOUT query; the result has the totals total, ping_online, ping_offline, ping_unknown. Use query only for a specific model, vendor, location or inventory number, and branch to limit to one branch.",
+  "inputSchema": {
+   "properties": {
+    "query": {
+     "anyOf": [
+      {
+       "maxLength": 120,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Free-text search query; use the most specific name, number, serial, title or phrase known."
+    },
+    "branch": {
+     "anyOf": [
+      {
+       "maxLength": 180,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Branch name or code used to narrow the search."
+    },
+    "limit": {
+     "default": 100,
+     "maximum": 500,
+     "minimum": 1,
+     "type": "integer",
+     "description": "Maximum number of records to return in this page; prefer a small value and narrow the query instead of broad exports."
+    },
+    "database_id": {
+     "anyOf": [
+      {
+       "maxLength": 128,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Optional ITinvent database id. It is server-checked and must match the database available to the calling employee."
+    }
+   },
+   "type": "object",
+   "additionalProperties": false
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false
+  }
+ },
+ {
+  "tool_id": "mfu.device.status",
+  "name": "hub_mfu_device_status",
+  "description": "Get runtime SNMP/ping status for a specific MFU/printer device. Provide inv_no or ip_address to identify the device. Returns ping status, supplies (toner/drum levels), page counter.",
+  "inputSchema": {
+   "properties": {
+    "inv_no": {
+     "anyOf": [
+      {
+       "maxLength": 120,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "ITinvent inventory number returned by a previous equipment search."
+    },
+    "ip_address": {
+     "anyOf": [
+      {
+       "maxLength": 80,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "database_id": {
+     "anyOf": [
+      {
+       "maxLength": 128,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Optional ITinvent database id. It is server-checked and must match the database available to the calling employee."
+    }
+   },
+   "type": "object",
+   "additionalProperties": false
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false
+  }
+ },
+ {
+  "tool_id": "mfu.pages.monthly",
+  "name": "hub_mfu_pages_monthly",
+  "description": "Get monthly page count history for a specific MFU/printer device. Requires inv_no or ip_address. Returns monthly totals for the last N months.",
+  "inputSchema": {
+   "properties": {
+    "inv_no": {
+     "anyOf": [
+      {
+       "maxLength": 120,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "ITinvent inventory number returned by a previous equipment search."
+    },
+    "ip_address": {
+     "anyOf": [
+      {
+       "maxLength": 80,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "months": {
+     "default": 6,
+     "maximum": 36,
+     "minimum": 1,
+     "type": "integer"
+    },
+    "database_id": {
+     "anyOf": [
+      {
+       "maxLength": 128,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Optional ITinvent database id. It is server-checked and must match the database available to the calling employee."
+    }
+   },
+   "type": "object",
+   "additionalProperties": false
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false
+  }
+ },
+ {
+  "tool_id": "mfu.devices.low_toner",
+  "name": "hub_mfu_devices_low_toner",
+  "description": "Printers/MFU whose toner, drum or other supplies are at or below a threshold (default 15%) by the last SNMP poll: device, location, IP and low supplies with percent. Use for 'где заканчивается тонер', 'какие картриджи скоро менять'; then itinvent.action.cartridge_replacement_draft for a replacement.",
+  "inputSchema": {
+   "properties": {
+    "threshold_percent": {
+     "default": 15,
+     "description": "Supply level at or below this percent is low",
+     "maximum": 60,
+     "minimum": 1,
+     "type": "integer"
+    },
+    "branch": {
+     "anyOf": [
+      {
+       "maxLength": 200,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Branch name or code used to narrow the search."
+    },
+    "database_id": {
+     "anyOf": [
+      {
+       "maxLength": 128,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Optional ITinvent database id. It is server-checked and must match the database available to the calling employee."
+    },
+    "limit": {
+     "default": 30,
+     "maximum": 100,
+     "minimum": 1,
+     "type": "integer",
+     "description": "Maximum number of records to return in this page; prefer a small value and narrow the query instead of broad exports."
+    }
+   },
+   "type": "object",
+   "additionalProperties": false
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false
+  }
+ },
+ {
+  "tool_id": "network.socket.search",
+  "name": "hub_network_socket_search",
+  "description": "Search network patch-panel sockets in a branch. Provide branch_id or branch_query (branch name/code) and optional search string (socket code, MAC, FIO, VLAN, IP, port). Returns matched sockets with patch panel info.",
+  "inputSchema": {
+   "properties": {
+    "branch_id": {
+     "anyOf": [
+      {
+       "minimum": 1,
+       "type": "integer"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Branch identifier returned by a previous search or directory call."
+    },
+    "branch_query": {
+     "anyOf": [
+      {
+       "maxLength": 180,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Branch name or code used to resolve the branch server-side."
+    },
+    "search": {
+     "anyOf": [
+      {
+       "maxLength": 120,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "limit": {
+     "default": 100,
+     "maximum": 500,
+     "minimum": 1,
+     "type": "integer",
+     "description": "Maximum number of records to return in this page; prefer a small value and narrow the query instead of broad exports."
+    }
+   },
+   "type": "object",
+   "additionalProperties": false
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false
+  }
+ },
+ {
+  "tool_id": "network.branch.overview",
+  "name": "hub_network_branch_overview",
+  "description": "Get an overview of a network branch: device count, port count, occupied ports, sockets count, sites. Provide branch_id or branch_query.",
+  "inputSchema": {
+   "properties": {
+    "branch_id": {
+     "anyOf": [
+      {
+       "minimum": 1,
+       "type": "integer"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Branch identifier returned by a previous search or directory call."
+    },
+    "branch_query": {
+     "anyOf": [
+      {
+       "maxLength": 180,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Branch name or code used to resolve the branch server-side."
+    }
+   },
+   "type": "object",
+   "additionalProperties": false
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false
+  }
+ },
+ {
+  "tool_id": "network.ports.search",
+  "name": "hub_network_ports_search",
+  "description": "Search network switch ports in a branch. Provide branch_id or branch_query, optional search string (device code, port name, endpoint IP/MAC, socket code, FIO), optional vlan filter, optional occupied filter. Returns matched ports.",
+  "inputSchema": {
+   "properties": {
+    "branch_id": {
+     "anyOf": [
+      {
+       "minimum": 1,
+       "type": "integer"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Branch identifier returned by a previous search or directory call."
+    },
+    "branch_query": {
+     "anyOf": [
+      {
+       "maxLength": 180,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Branch name or code used to resolve the branch server-side."
+    },
+    "search": {
+     "anyOf": [
+      {
+       "maxLength": 120,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "vlan": {
+     "anyOf": [
+      {
+       "maxLength": 80,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "occupied": {
+     "anyOf": [
+      {
+       "type": "boolean"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "limit": {
+     "default": 100,
+     "maximum": 500,
+     "minimum": 1,
+     "type": "integer",
+     "description": "Maximum number of records to return in this page; prefer a small value and narrow the query instead of broad exports."
+    }
+   },
+   "type": "object",
+   "additionalProperties": false
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false
+  }
+ },
+ {
+  "tool_id": "network.host.ping",
+  "name": "hub_network_host_ping",
+  "description": "Ping a network host by hostname or IP address to check availability. Returns reachable status, response time, packet loss percentage, and resolved IP. Use count parameter (1–10, default 4) to control number of ping packets. IMPORTANT: If the user asks to ping a person's computer (e.g. 'пингани комп Кошкиной'), first use itinvent.user.computer to find their computer — it returns network_name and ip_address. If network_name or ip_address is present in the result, use it directly as the host parameter. If neither is available, try itinvent.equipment.online_status with the hostname to get agent data. Do NOT ping by inventory number — use hostname or IP only.",
+  "inputSchema": {
+   "properties": {
+    "host": {
+     "maxLength": 253,
+     "minLength": 1,
+     "type": "string"
+    },
+    "count": {
+     "default": 4,
+     "maximum": 10,
+     "minimum": 1,
+     "type": "integer"
+    }
+   },
+   "required": [
+    "host"
+   ],
+   "type": "object",
+   "additionalProperties": false
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false
+  }
+ },
+ {
+  "tool_id": "network.dns.lookup",
+  "name": "hub_network_dns_lookup",
+  "description": "Perform a DNS lookup for a hostname or IP address. Supports record types: A, AAAA, MX, CNAME, PTR, TXT, NS. Returns resolved records, TTL, and resolution time.",
+  "inputSchema": {
+   "properties": {
+    "query": {
+     "maxLength": 253,
+     "minLength": 1,
+     "type": "string",
+     "description": "Free-text search query; use the most specific name, number, serial, title or phrase known."
+    },
+    "record_type": {
+     "default": "A",
+     "pattern": "^(A|AAAA|MX|CNAME|PTR|TXT|NS)$",
+     "type": "string"
+    }
+   },
+   "required": [
+    "query"
+   ],
+   "type": "object",
+   "additionalProperties": false
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false
+  }
+ },
+ {
+  "tool_id": "network.ssl.check",
+  "name": "hub_network_ssl_check",
+  "description": "Check SSL/TLS certificate status for a hostname. Returns certificate details: issuer, subject, validity dates, days until expiry, and whether the certificate is valid. Use to verify SSL certificates on internal and external services.",
+  "inputSchema": {
+   "properties": {
+    "hostname": {
+     "maxLength": 253,
+     "minLength": 1,
+     "type": "string",
+     "description": "Exact computer network hostname returned by inventory data."
+    },
+    "port": {
+     "default": 443,
+     "maximum": 65535,
+     "minimum": 1,
+     "type": "integer"
+    }
+   },
+   "required": [
+    "hostname"
+   ],
+   "type": "object",
+   "additionalProperties": false
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false
+  }
+ },
+ {
+  "tool_id": "network.action.wol_draft",
+  "name": "hub_network_action_wol_draft",
+  "description": "Create a pending action card to send a Wake-on-LAN magic packet to a device. Provide either a MAC address directly, or an identifier (hostname, inventory number) to resolve the MAC from ITinvent equipment data. Does not send the packet until the user confirms the action card.",
+  "inputSchema": {
+   "properties": {
+    "identifier": {
+     "anyOf": [
+      {
+       "maxLength": 200,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Hostname, inventory number, or network name of the device to wake. Used to resolve MAC address from ITinvent equipment data."
+    },
+    "mac_address": {
+     "anyOf": [
+      {
+       "pattern": "^([0-9A-Fa-f]{2}[:\\-]){5}[0-9A-Fa-f]{2}$",
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "MAC address in format XX:XX:XX:XX:XX:XX or XX-XX-XX-XX-XX-XX."
+    },
+    "broadcast_ip": {
+     "default": "255.255.255.255",
+     "description": "Broadcast IP address for the WOL magic packet (default 255.255.255.255).",
+     "type": "string"
+    }
+   },
+   "type": "object",
+   "additionalProperties": false
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false
+  }
+ },
+ {
+  "tool_id": "network.host.info",
+  "name": "hub_network_host_info",
+  "description": "Get remote Windows host information via WMI: OS version, uptime, CPU usage, RAM usage, and disk space. Provide the hostname or IP address of the target Windows machine.",
+  "inputSchema": {
+   "properties": {
+    "hostname": {
+     "maxLength": 253,
+     "minLength": 1,
+     "type": "string",
+     "description": "Exact computer network hostname returned by inventory data."
+    }
+   },
+   "required": [
+    "hostname"
+   ],
+   "type": "object",
+   "additionalProperties": false
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false
+  }
+ },
+ {
+  "tool_id": "ad.user.password_status",
+  "name": "hub_ad_user_password_status",
+  "description": "Find an Active Directory user by name, surname, login or email and return password expiry status. If several candidates match, ask the user for a more exact login or name.",
+  "inputSchema": {
+   "properties": {
+    "query": {
+     "description": "Employee display name (Russian or Latin), surname, login (e.g. kozlovskii_me), or email-like AD identifier (e.g. kozlovskii.me). Supports partial matches and transliteration.",
+     "maxLength": 160,
+     "minLength": 1,
+     "type": "string"
+    },
+    "limit": {
+     "default": 5,
+     "description": "Maximum candidates to return when the match is ambiguous.",
+     "maximum": 10,
+     "minimum": 1,
+     "type": "integer"
+    }
+   },
+   "required": [
+    "query"
+   ],
+   "type": "object",
+   "additionalProperties": false
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false
+  }
+ },
+ {
+  "tool_id": "ad.users.expiring_soon",
+  "name": "hub_ad_users_expiring_soon",
+  "description": "List Active Directory users whose password expires within N days (default 3). Returns users sorted by urgency: already expired first, then by days remaining. Use when the user asks 'у кого скоро закончится пароль', 'список истекающих паролей', 'who needs to change password soon', or similar bulk expiry questions.",
+  "inputSchema": {
+   "properties": {
+    "days_threshold": {
+     "default": 3,
+     "description": "Show users whose password expires within this many days (default 3).",
+     "maximum": 30,
+     "minimum": 1,
+     "type": "integer"
+    },
+    "limit": {
+     "default": 50,
+     "description": "Maximum users to return.",
+     "maximum": 200,
+     "minimum": 1,
+     "type": "integer"
+    }
+   },
+   "type": "object",
+   "additionalProperties": false
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false
+  }
+ },
+ {
+  "tool_id": "ad.mailbox.password_status",
+  "name": "hub_ad_mailbox_password_status",
+  "description": "Find an Active Directory mailbox account (Exchange shared/personal mailbox with dot-separated login like kozlovskii.me) and return password expiry status. Use for questions about mailbox password expiration, rotation, or when a mailbox password was last changed. The query can be a dot-separated login, display name in Russian (Козловский Максим), or email. If status=ambiguous, ask the user to choose one candidate.",
+  "inputSchema": {
+   "properties": {
+    "query": {
+     "description": "Mailbox identifier: dot-separated login (e.g. kozlovskii.me), display name, or email address. Supports partial matches.",
+     "maxLength": 160,
+     "minLength": 1,
+     "type": "string"
+    },
+    "limit": {
+     "default": 5,
+     "description": "Maximum candidates to return when the match is ambiguous.",
+     "maximum": 10,
+     "minimum": 1,
+     "type": "integer"
+    }
+   },
+   "required": [
+    "query"
+   ],
+   "type": "object",
+   "additionalProperties": false
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false
+  }
+ },
+ {
+  "tool_id": "ad.mailboxes.expiring_soon",
+  "name": "hub_ad_mailboxes_expiring_soon",
+  "description": "List Active Directory mailbox accounts (Exchange mailboxes with dot-separated logins) whose password expires within N days (default 3). Returns mailboxes sorted by urgency: already expired first, then by days remaining. Use when the user asks about expiring mailbox passwords, 'у каких ящиков скоро закончится пароль', 'список ящиков с истекающими паролями', or similar bulk mailbox expiry questions.",
+  "inputSchema": {
+   "properties": {
+    "days_threshold": {
+     "default": 3,
+     "description": "Show mailboxes whose password expires within this many days (default 3).",
+     "maximum": 30,
+     "minimum": 1,
+     "type": "integer"
+    },
+    "limit": {
+     "default": 50,
+     "description": "Maximum mailboxes to return.",
+     "maximum": 200,
+     "minimum": 1,
+     "type": "integer"
+    }
+   },
+   "type": "object",
+   "additionalProperties": false
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false
+  }
+ },
+ {
+  "tool_id": "ad.user.lockout_status",
+  "name": "hub_ad_user_lockout_status",
+  "description": "Check Active Directory account lockout status for a user. Returns whether the account is locked, when it was locked, how long it has been locked, and the number of bad password attempts. The query can be a surname (Пахотин), full name (Пахотин Алексей), login (pahotin_aa), or email. If this tool returns status='not_found', try using ad.user.password_status first to find the user's exact login, then retry with that login. Use when the user asks 'заблокирован ли аккаунт', 'статус блокировки', 'is the account locked', 'lockout status', or similar lockout questions.",
+  "inputSchema": {
+   "properties": {
+    "query": {
+     "description": "Employee display name (Russian or Latin), surname, login (e.g. kozlovskii_me), or email-like AD identifier. Supports partial matches.",
+     "maxLength": 160,
+     "minLength": 1,
+     "type": "string"
+    }
+   },
+   "required": [
+    "query"
+   ],
+   "type": "object",
+   "additionalProperties": false
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false
+  }
+ },
+ {
+  "tool_id": "ad.action.unlock_draft",
+  "name": "hub_ad_action_unlock_draft",
+  "description": "Create a pending action card to unlock a locked Active Directory account. Does not unlock the account until the user confirms the action card. Use after checking lockout status with ad.user.lockout_status and confirming the account is locked.",
+  "inputSchema": {
+   "properties": {
+    "login": {
+     "description": "The sAMAccountName (login) of the AD account to unlock. Must be the exact login returned by the lockout_status tool.",
+     "maxLength": 160,
+     "minLength": 1,
+     "type": "string"
+    }
+   },
+   "required": [
+    "login"
+   ],
+   "type": "object",
+   "additionalProperties": false
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false
+  }
+ },
+ {
+  "tool_id": "ad.user.groups",
+  "name": "hub_ad_user_groups",
+  "description": "Get Active Directory group membership for a user. Returns the list of AD groups the user belongs to (parsed from the memberOf attribute). By default, built-in groups like 'Domain Users' and 'Users' are excluded. Set include_builtin=True to include them. The query can be a surname (Пахотин), full name (Пахотин Алексей), login (pahotin_aa), or email. If this tool returns status='not_found', try using ad.user.password_status first to find the user's exact login, then retry with that login. Use when the user asks 'в каких группах состоит пользователь', 'группы пользователя AD', 'what groups does the user belong to', or similar group membership questions.",
+  "inputSchema": {
+   "properties": {
+    "query": {
+     "description": "Employee display name (Russian or Latin), surname, login (e.g. kozlovskii_me), or email-like AD identifier. Supports partial matches.",
+     "maxLength": 160,
+     "minLength": 1,
+     "type": "string"
+    },
+    "include_builtin": {
+     "default": false,
+     "description": "Include built-in groups (Domain Users, Users, etc.) in the result. Default is False.",
+     "type": "boolean"
+    }
+   },
+   "required": [
+    "query"
+   ],
+   "type": "object",
+   "additionalProperties": false
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false
+  }
+ },
+ {
+  "tool_id": "ad.user.logon_history",
+  "name": "hub_ad_user_logon_history",
+  "description": "Get Active Directory logon history for a user: last logon time, logon count, and last password change. Uses the lastLogon and lastLogonTimestamp attributes (returns the most recent of the two). The query can be a surname (Пахотин), full name (Пахотин Алексей), login (pahotin_aa), or email. If this tool returns status='not_found', try using ad.user.password_status first to find the user's exact login (sAMAccountName), then retry this tool with that login. Use when the user asks 'когда последний раз входил пользователь', 'история входов AD', 'when did the user last log in', 'logon count', or similar logon history questions.",
+  "inputSchema": {
+   "properties": {
+    "query": {
+     "description": "Employee display name (Russian or Latin), surname, login (e.g. kozlovskii_me), or email-like AD identifier. Supports partial matches.",
+     "maxLength": 160,
+     "minLength": 1,
+     "type": "string"
+    }
+   },
+   "required": [
+    "query"
+   ],
+   "type": "object",
+   "additionalProperties": false
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false
+  }
+ },
+ {
+  "tool_id": "kb.articles.search",
+  "name": "hub_kb_articles_search",
+  "description": "Search Hub knowledge base articles by free text and optional category. Matches article text AND attachment file contents via the full-text index. Returns compact article cards (id, title, summary, tags); open the needed one with kb.articles.get.",
+  "inputSchema": {
+   "properties": {
+    "query": {
+     "anyOf": [
+      {
+       "maxLength": 300,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Free-text search query; use the most specific name, number, serial, title or phrase known."
+    },
+    "category": {
+     "anyOf": [
+      {
+       "maxLength": 200,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "limit": {
+     "default": 10,
+     "maximum": 20,
+     "minimum": 1,
+     "type": "integer",
+     "description": "Maximum number of records to return in this page; prefer a small value and narrow the query instead of broad exports."
+    }
+   },
+   "type": "object",
+   "additionalProperties": false
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false
+  }
+ },
+ {
+  "tool_id": "kb.articles.get",
+  "name": "hub_kb_articles_get",
+  "description": "Open one knowledge base article by id and return its structured content (overview, symptoms, checks, commands, resolution steps, faq) and attachment metadata.",
+  "inputSchema": {
+   "properties": {
+    "article_id": {
+     "maxLength": 200,
+     "minLength": 1,
+     "type": "string",
+     "description": "Knowledge base article id returned by kb.articles.search."
+    }
+   },
+   "required": [
+    "article_id"
+   ],
+   "type": "object",
+   "additionalProperties": false
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false
+  }
+ },
+ {
+  "tool_id": "kb.attachments.get_text",
+  "name": "hub_kb_attachments_get_text",
+  "description": "Extract and return text content of a KB article attachment (docx, pdf, xlsx, txt, images). Use after kb.articles.get when the needed data lives inside an attached file.",
+  "inputSchema": {
+   "properties": {
+    "article_id": {
+     "maxLength": 200,
+     "minLength": 1,
+     "type": "string",
+     "description": "Knowledge base article id returned by kb.articles.search."
+    },
+    "attachment_id": {
+     "maxLength": 200,
+     "minLength": 1,
+     "type": "string",
+     "description": "Knowledge base attachment id returned by kb.articles.get."
+    }
+   },
+   "required": [
+    "article_id",
+    "attachment_id"
+   ],
+   "type": "object",
+   "additionalProperties": false
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false
+  }
+ },
+ {
+  "tool_id": "kb.attachments.send",
+  "name": "hub_kb_attachments_send",
+  "description": "Attach a file from a published knowledge base article (form, template, instruction, document) to your answer in this chat. Find it first with kb.articles.search / kb.articles.get and pass article_id and attachment_id. The file is delivered right after your text answer; call this only when the user asked for the file itself, and never claim delivery if this tool failed.",
+  "inputSchema": {
+   "properties": {
+    "article_id": {
+     "maxLength": 200,
+     "minLength": 1,
+     "type": "string",
+     "description": "Knowledge base article id returned by kb.articles.search."
+    },
+    "attachment_id": {
+     "maxLength": 200,
+     "minLength": 1,
+     "type": "string",
+     "description": "Knowledge base attachment id returned by kb.articles.get."
+    }
+   },
+   "required": [
+    "article_id",
+    "attachment_id"
+   ],
+   "type": "object",
+   "additionalProperties": false
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false
+  }
+ },
+ {
+  "tool_id": "kb.categories.list",
+  "name": "hub_kb_categories_list",
+  "description": "List Hub knowledge base categories for filtering kb.articles.search.",
+  "inputSchema": {
+   "properties": {},
+   "type": "object",
+   "additionalProperties": false
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false
+  }
+ },
+ {
+  "tool_id": "chat.users.search",
+  "name": "hub_chat_users_search",
+  "description": "Find Hub users (colleagues) by name, username or department. Returns ids and safe directory fields for reference in answers.",
+  "inputSchema": {
+   "properties": {
+    "query": {
+     "maxLength": 200,
+     "minLength": 1,
+     "type": "string",
+     "description": "Free-text search query; use the most specific name, number, serial, title or phrase known."
+    },
+    "limit": {
+     "default": 8,
+     "maximum": 20,
+     "minimum": 1,
+     "type": "integer",
+     "description": "Maximum number of records to return in this page; prefer a small value and narrow the query instead of broad exports."
+    }
+   },
+   "required": [
+    "query"
+   ],
+   "type": "object",
+   "additionalProperties": false
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false
+  }
+ },
+ {
+  "tool_id": "chat.conversations.search",
+  "name": "hub_chat_conversations_search",
+  "description": "Search Hub chat conversations the current user belongs to by title. Returns conversation ids and titles for reference in answers.",
+  "inputSchema": {
+   "properties": {
+    "query": {
+     "anyOf": [
+      {
+       "maxLength": 200,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Free-text search query; use the most specific name, number, serial, title or phrase known."
+    },
+    "limit": {
+     "default": 10,
+     "maximum": 20,
+     "minimum": 1,
+     "type": "integer",
+     "description": "Maximum number of records to return in this page; prefer a small value and narrow the query instead of broad exports."
+    }
+   },
+   "type": "object",
+   "additionalProperties": false
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false
+  }
+ },
+ {
+  "tool_id": "chat.action.message_send_draft",
+  "name": "hub_chat_action_message_send_draft",
+  "description": "Create a pending action card to send a Hub chat message to a user (peer_user_id or peer_name) or to a group conversation (conversation_id or conversation_title). Does not send before user confirmation.",
+  "inputSchema": {
+   "properties": {
+    "replace_action_id": {
+     "anyOf": [
+      {
+       "maxLength": 64,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "text": {
+     "maxLength": 4000,
+     "minLength": 1,
+     "type": "string"
+    },
+    "peer_user_id": {
+     "anyOf": [
+      {
+       "exclusiveMinimum": 0,
+       "type": "integer"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "peer_name": {
+     "anyOf": [
+      {
+       "maxLength": 200,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "conversation_id": {
+     "anyOf": [
+      {
+       "maxLength": 200,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "conversation_title": {
+     "anyOf": [
+      {
+       "maxLength": 300,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    }
+   },
+   "required": [
+    "text"
+   ],
+   "type": "object",
+   "additionalProperties": false
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false
+  }
+ },
+ {
+  "tool_id": "voice.meetings.search",
+  "name": "hub_voice_meetings_search",
+  "description": "Search meeting protocols (transcripts, topics, action items). Use when the user asks what was decided or discussed at meetings. Returns matching meetings with a text snippet each.",
+  "inputSchema": {
+   "properties": {
+    "query": {
+     "maxLength": 300,
+     "minLength": 1,
+     "type": "string",
+     "description": "Free-text search query; use the most specific name, number, serial, title or phrase known."
+    },
+    "limit": {
+     "default": 10,
+     "maximum": 20,
+     "minimum": 1,
+     "type": "integer",
+     "description": "Maximum number of records to return in this page; prefer a small value and narrow the query instead of broad exports."
+    }
+   },
+   "required": [
+    "query"
+   ],
+   "type": "object",
+   "additionalProperties": false
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false
+  }
+ },
+ {
+  "tool_id": "voice.meeting.get",
+  "name": "hub_voice_meeting_get",
+  "description": "Open one meeting protocol by base_filename: summary, topics, action items with assignees and deadlines, and available reports.",
+  "inputSchema": {
+   "properties": {
+    "base_filename": {
+     "maxLength": 300,
+     "minLength": 1,
+     "type": "string",
+     "description": "Voice meeting base_filename returned by voice.meetings.search."
+    }
+   },
+   "required": [
+    "base_filename"
+   ],
+   "type": "object",
+   "additionalProperties": false
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false
+  }
+ },
+ {
+  "tool_id": "itinvent.computers.search",
+  "name": "hub_itinvent_computers_search",
+  "description": "Search computers reported by the HUB inventory agent by hostname, IP, MAC, logged-in user (login or surname), Outlook PST/OST file or user profile. Use for 'за каким ПК сидит Иванов', 'где PST kozlovskii.me', 'где профиль Петрова', 'компьютер WS-042'. Returns compact cards with online status, user, uptime, pending reboot and Outlook size; open one with itinvent.computers.get. In the answer show the status as status_ru (в сети / не в сети / давно не выходил на связь), never raw online/offline.",
+  "inputSchema": {
+   "properties": {
+    "query": {
+     "description": "Hostname, IP, MAC, login, surname, PST file name or profile name",
+     "maxLength": 160,
+     "minLength": 2,
+     "type": "string"
+    },
+    "field": {
+     "default": "any",
+     "description": "identity=hostname/IP/MAC, user=logged-in user, profiles=user profile folders, outlook=PST/OST files",
+     "enum": [
+      "any",
+      "identity",
+      "user",
+      "profiles",
+      "outlook",
+      "location"
+     ],
+     "type": "string"
+    },
+    "status": {
+     "anyOf": [
+      {
+       "enum": [
+        "online",
+        "stale",
+        "offline"
+       ],
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "limit": {
+     "default": 10,
+     "maximum": 20,
+     "minimum": 1,
+     "type": "integer",
+     "description": "Maximum number of records to return in this page; prefer a small value and narrow the query instead of broad exports."
+    }
+   },
+   "required": [
+    "query"
+   ],
+   "type": "object",
+   "additionalProperties": false
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false
+  }
+ },
+ {
+  "tool_id": "itinvent.computers.get",
+  "name": "hub_itinvent_computers_get",
+  "description": "Open one computer from the HUB inventory agent by mac_address (preferred) or exact hostname: online status, logged-in user, uptime, pending reboot reasons, RAM/CPU, disks, all Outlook PST/OST stores with sizes and user profiles with sizes. In the answer show the status as status_ru, never raw online/offline.",
+  "inputSchema": {
+   "properties": {
+    "mac_address": {
+     "anyOf": [
+      {
+       "maxLength": 64,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Computer MAC address returned by a computer search, preferred over hostname."
+    },
+    "hostname": {
+     "anyOf": [
+      {
+       "maxLength": 160,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Exact computer network hostname returned by inventory data."
+    }
+   },
+   "type": "object",
+   "additionalProperties": false
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false
+  }
+ },
+ {
+  "tool_id": "me.equipment",
+  "name": "hub_me_equipment",
+  "description": "List equipment registered in ITinvent to the employee who asks (only their own; no arguments). Use for 'что за мной числится', 'какая у меня техника', 'мой инвентарный номер'.",
+  "inputSchema": {
+   "properties": {},
+   "type": "object",
+   "additionalProperties": false
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false
+  }
+ },
+ {
+  "tool_id": "me.computer.health",
+  "name": "hub_me_computer_health",
+  "description": "Health of the asking employee's own computer(s) from the HUB inventory agent (no arguments): online status, uptime and last reboot, pending reboot after updates, RAM/CPU load, free disk space, disk problems, own Outlook PST size. Use for 'почему тормозит компьютер', 'мне нужно перезагрузиться?', 'сколько места на диске', 'почему не работает почта/PST большой'.",
+  "inputSchema": {
+   "properties": {},
+   "type": "object",
+   "additionalProperties": false
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false
+  }
+ },
+ {
+  "tool_id": "me.account.status",
+  "name": "hub_me_account_status",
+  "description": "Status of the asking employee's own Active Directory account (no arguments): when the password expires, whether it must be changed now, whether the account is locked and bad password count. Use for 'когда менять пароль', 'почему не пускает в систему', 'заблокирована ли моя учётка'. Never unlocks or resets anything — for that suggest helpdesk.request_draft.",
+  "inputSchema": {
+   "properties": {},
+   "type": "object",
+   "additionalProperties": false
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false
+  }
+ },
+ {
+  "tool_id": "me.mailbox.quota",
+  "name": "hub_me_mailbox_quota",
+  "description": "How full the asking employee's own Exchange mailbox is (no arguments): used, quota, free space and percent from the latest quota snapshot. Use for 'почему не уходят/не приходят письма', 'ящик переполнен?'. For the size of local PST archives use me.computer.health.",
+  "inputSchema": {
+   "properties": {},
+   "type": "object",
+   "additionalProperties": false
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false
+  }
+ },
+ {
+  "tool_id": "me.files.search",
+  "name": "hub_me_files_search",
+  "description": "Search the asking employee's own 'My files' storage by file or folder name. Returns file ids, names, folders, sizes and dates.",
+  "inputSchema": {
+   "properties": {
+    "query": {
+     "description": "Part of the file or folder name",
+     "maxLength": 200,
+     "minLength": 2,
+     "type": "string"
+    },
+    "limit": {
+     "default": 10,
+     "maximum": 10,
+     "minimum": 1,
+     "type": "integer",
+     "description": "Maximum number of records to return in this page; prefer a small value and narrow the query instead of broad exports."
+    }
+   },
+   "required": [
+    "query"
+   ],
+   "type": "object",
+   "additionalProperties": false
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false
+  }
+ },
+ {
+  "tool_id": "me.files.attach",
+  "name": "hub_me_files_attach",
+  "description": "Attach one of the asking employee's own 'My files' (file_id from me.files.search) to your answer in this chat. The file is delivered right after the text answer; call it only when the employee asked for the file.",
+  "inputSchema": {
+   "properties": {
+    "file_id": {
+     "maxLength": 80,
+     "minLength": 1,
+     "type": "string",
+     "description": "My files file id returned by me.files.search."
+    }
+   },
+   "required": [
+    "file_id"
+   ],
+   "type": "object",
+   "additionalProperties": false
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false
+  }
+ },
+ {
+  "tool_id": "helpdesk.request_draft",
+  "name": "hub_helpdesk_request_draft",
+  "description": "Prepare a request to the IT department on behalf of the asking employee as an e-mail to the IT mailbox (a confirmation card; nothing is sent until the employee confirms). Use when the employee reports a problem the knowledge base did not solve or asks to 'создать заявку/обращение в IT', 'вызвать айтишника'. Choose the subject yourself (title). If the description does not make clear what the problem is, do NOT call it: ask the employee to describe it in detail. Call it right away from what the employee already wrote - do not first look up their equipment or ask for the model or inventory number; the employee's computer (hostname, IP, status) is attached automatically and missing details are noted in the description. Write title and description from the employee's words.",
+  "inputSchema": {
+   "properties": {
+    "description": {
+     "description": "What happens, in the employee's words",
+     "maxLength": 6000,
+     "minLength": 5,
+     "type": "string"
+    },
+    "category": {
+     "default": "other",
+     "enum": [
+      "computer",
+      "printer",
+      "network",
+      "mail",
+      "1c",
+      "access",
+      "software",
+      "other"
+     ],
+     "type": "string"
+    },
+    "urgent": {
+     "default": false,
+     "description": "True only when the employee cannot work at all",
+     "type": "boolean"
+    },
+    "include_computer_info": {
+     "default": true,
+     "description": "Attach own computer hostname/IP/status",
+     "type": "boolean"
+    }
+   },
+   "required": [
+    "title",
+    "description"
+   ],
+   "type": "object",
+   "additionalProperties": false
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false
+  }
+ },
+ {
+  "tool_id": "directory.people.search",
+  "name": "hub_directory_people_search",
+  "description": "Company phone book (1C ZUP address book): find colleagues by name, position, phone or e-mail and get position, department, office room, work phones/e-mails and current absence (vacation/sick leave with return date). Use for 'телефон Петрова', 'кто бухгалтер по зарплате', 'Иванова в отпуске?', 'кто отсутствует в отделе продаж' (department + absent_only).",
+  "inputSchema": {
+   "additionalProperties": false,
+   "properties": {
+    "query": {
+     "anyOf": [
+      {
+       "maxLength": 200,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Surname/name, position, phone or e-mail"
+    },
+    "department": {
+     "anyOf": [
+      {
+       "maxLength": 200,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Exact department name to filter by"
+    },
+    "absent_only": {
+     "default": false,
+     "description": "Only people who are absent now (vacation, sick leave, trip)",
+     "type": "boolean"
+    },
+    "limit": {
+     "default": 10,
+     "maximum": 15,
+     "minimum": 1,
+     "type": "integer",
+     "description": "Maximum number of records to return in this page; prefer a small value and narrow the query instead of broad exports."
+    }
+   },
+   "type": "object"
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false
+  }
+ },
+ {
+  "tool_id": "directory.department.get",
+  "name": "hub_directory_department_get",
+  "description": "Company org structure: find a department and its head (leader name and position) and where it sits in the hierarchy. Use for 'кто руководитель бухгалтерии', 'кому подчиняется отдел логистики'.",
+  "inputSchema": {
+   "properties": {
+    "query": {
+     "description": "Department name or part of it",
+     "maxLength": 200,
+     "minLength": 2,
+     "type": "string"
+    }
+   },
+   "required": [
+    "query"
+   ],
+   "type": "object",
+   "additionalProperties": false
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false
+  }
+ },
+ {
+  "tool_id": "itinvent.computers.changes",
+  "name": "hub_itinvent_computers_changes",
+  "description": "Hardware changes detected by the HUB inventory agent over the last N days (max 30): CPU/RAM/system serial, monitors and disks added or removed per computer. Use for 'что поменялось в железе за неделю', 'у кого сняли монитор', 'менялся ли диск на WS-042'.",
+  "inputSchema": {
+   "properties": {
+    "days": {
+     "default": 7,
+     "maximum": 30,
+     "minimum": 1,
+     "type": "integer"
+    },
+    "hostname": {
+     "anyOf": [
+      {
+       "maxLength": 160,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Exact computer network hostname returned by inventory data."
+    },
+    "change_type": {
+     "anyOf": [
+      {
+       "enum": [
+        "system",
+        "monitors",
+        "storage"
+       ],
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "limit": {
+     "default": 20,
+     "maximum": 50,
+     "minimum": 1,
+     "type": "integer",
+     "description": "Maximum number of records to return in this page; prefer a small value and narrow the query instead of broad exports."
+    }
+   },
+   "type": "object",
+   "additionalProperties": false
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false
+  }
+ },
+ {
+  "tool_id": "itinvent.computers.software_search",
+  "name": "hub_itinvent_computers_software_search",
+  "description": "Find computers with a program installed (software inventory of the HUB inventory agent): name, version, publisher, install date, computer and user. Use for 'у кого стоит AnyDesk', 'где старый 7-Zip' (version_below), 'сколько установок Office'.",
+  "inputSchema": {
+   "properties": {
+    "query": {
+     "description": "Program name or part of it, e.g. AnyDesk, 7-Zip",
+     "maxLength": 120,
+     "minLength": 2,
+     "type": "string"
+    },
+    "version_below": {
+     "anyOf": [
+      {
+       "maxLength": 40,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Only installs with an older version"
+    },
+    "limit": {
+     "default": 30,
+     "maximum": 50,
+     "minimum": 1,
+     "type": "integer",
+     "description": "Maximum number of records to return in this page; prefer a small value and narrow the query instead of broad exports."
+    }
+   },
+   "required": [
+    "query"
+   ],
+   "type": "object",
+   "additionalProperties": false
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false
+  }
+ },
+ {
+  "tool_id": "itinvent.audit.dismissed_with_equipment",
+  "name": "hub_itinvent_audit_dismissed_with_equipment",
+  "description": "Audit: employees dismissed in 1C ZUP within the last N days who still have equipment registered in ITinvent (matched by exact e-mail or exact full name). Namesakes of working employees are flagged as needs_check. Use for 'кто из уволенных не сдал технику', 'уволенные с техникой за квартал'.",
+  "inputSchema": {
+   "properties": {
+    "days": {
+     "default": 90,
+     "description": "Dismissed within the last N days",
+     "maximum": 730,
+     "minimum": 1,
+     "type": "integer"
+    },
+    "limit": {
+     "default": 30,
+     "maximum": 50,
+     "minimum": 1,
+     "type": "integer",
+     "description": "Maximum number of records to return in this page; prefer a small value and narrow the query instead of broad exports."
+    }
+   },
+   "type": "object",
+   "additionalProperties": false
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false
+  }
+ },
+ {
+  "tool_id": "office.mailbox.quota_report",
+  "name": "hub_office_mailbox_quota_report",
+  "description": "Exchange mailbox quota report from the latest snapshot: mailboxes over quota, 90-99% full or the largest ones, with used/quota/free GB. Use for 'у кого переполнены ящики', 'ящики больше 90%'.",
+  "inputSchema": {
+   "properties": {
+    "filter": {
+     "default": "warning_90",
+     "description": "over_quota=100%+, warning_90=90-99%, top=largest by usage",
+     "enum": [
+      "over_quota",
+      "warning_90",
+      "top"
+     ],
+     "type": "string"
+    },
+    "search": {
+     "anyOf": [
+      {
+       "maxLength": 200,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null
+    },
+    "limit": {
+     "default": 20,
+     "maximum": 50,
+     "minimum": 1,
+     "type": "integer",
+     "description": "Maximum number of records to return in this page; prefer a small value and narrow the query instead of broad exports."
+    }
+   },
+   "type": "object",
+   "additionalProperties": false
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false
+  }
+ },
+ {
+  "tool_id": "itinvent.acts.pending",
+  "name": "hub_itinvent_acts_pending",
+  "description": "Equipment transfers whose signed act has not been uploaded yet (open act reminders of the selected ITinvent database): new owner, previous owners, inventory numbers, responsible IT employee and days open. Use for 'какие акты не подписаны', 'мои незакрытые акты', 'акты висят больше недели'.",
+  "inputSchema": {
+   "properties": {
+    "mine_only": {
+     "default": false,
+     "description": "Only reminders assigned to the asking employee",
+     "type": "boolean"
+    },
+    "older_than_days": {
+     "default": 0,
+     "description": "Only reminders open longer than N days",
+     "maximum": 365,
+     "minimum": 0,
+     "type": "integer"
+    },
+    "limit": {
+     "default": 20,
+     "maximum": 50,
+     "minimum": 1,
+     "type": "integer",
+     "description": "Maximum number of records to return in this page; prefer a small value and narrow the query instead of broad exports."
+    }
+   },
+   "type": "object",
+   "additionalProperties": false
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false
+  }
+ },
+ {
+  "tool_id": "warehouse.balances.search",
+  "name": "hub_warehouse_balances_search",
+  "description": "1C warehouse stock: how many units of a nomenclature item are in which warehouse. Use for 'сколько CF259A на складе', 'есть ли мониторы Dell на складе', 'остатки картриджей'.",
+  "inputSchema": {
+   "properties": {
+    "query": {
+     "description": "Nomenclature name or code, e.g. 'CF259A', 'картридж HP'",
+     "maxLength": 200,
+     "minLength": 2,
+     "type": "string"
+    },
+    "warehouse": {
+     "anyOf": [
+      {
+       "maxLength": 200,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Part of the warehouse name to narrow results"
+    },
+    "limit": {
+     "default": 20,
+     "maximum": 30,
+     "minimum": 1,
+     "type": "integer",
+     "description": "Maximum number of records to return in this page; prefer a small value and narrow the query instead of broad exports."
+    }
+   },
+   "required": [
+    "query"
+   ],
+   "type": "object",
+   "additionalProperties": false
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false
+  }
+ },
+ {
+  "tool_id": "warehouse.it_requests.search",
+  "name": "hub_warehouse_it_requests_search",
+  "description": "1C IT purchase requests (заявки на ИТ-оборудование): stage, progress, required date, overdue, initiator, warehouse and items. Use for 'какие ИТ-заявки просрочены', 'статус заявки 123-ИТ', 'заявки отдела продаж'.",
+  "inputSchema": {
+   "properties": {
+    "query": {
+     "anyOf": [
+      {
+       "maxLength": 200,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Request number, initiator, department or item"
+    },
+    "view": {
+     "default": "active",
+     "enum": [
+      "active",
+      "history",
+      "all"
+     ],
+     "type": "string"
+    },
+    "overdue_only": {
+     "default": false,
+     "type": "boolean"
+    },
+    "limit": {
+     "default": 15,
+     "maximum": 30,
+     "minimum": 1,
+     "type": "integer",
+     "description": "Maximum number of records to return in this page; prefer a small value and narrow the query instead of broad exports."
+    },
+    "cursor": {
+     "anyOf": [
+      {
+       "maxLength": 1000,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Opaque next_cursor returned by the previous page"
+    }
+   },
+   "type": "object",
+   "additionalProperties": false
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false
+  }
+ },
+ {
+  "tool_id": "warehouse.it_requests.get",
+  "name": "hub_warehouse_it_requests_get",
+  "description": "Open one 1C IT purchase request by request_ref (from warehouse.it_requests.search): positions with their stage.",
+  "inputSchema": {
+   "properties": {
+    "request_ref": {
+     "maxLength": 64,
+     "minLength": 8,
+     "type": "string",
+     "description": "1C IT purchase request reference returned by warehouse.it_requests.search."
+    }
+   },
+   "required": [
+    "request_ref"
+   ],
+   "type": "object",
+   "additionalProperties": false
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false
+  }
+ },
+ {
+  "tool_id": "me.it_requests",
+  "name": "hub_me_it_requests",
+  "description": "The asking employee's own 1C IT purchase requests (no arguments): requests where they are the initiator, with stage, progress and required date. Use for 'где моя заявка на ноутбук', 'когда придёт мой монитор'.",
+  "inputSchema": {
+   "properties": {},
+   "type": "object",
+   "additionalProperties": false
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false
+  }
+ },
+ {
+  "tool_id": "ai.request_tool_group",
+  "name": "hub_ai_request_tool_group",
+  "description": "Request one more tool group for the next step when the initially routed tools are not enough (for example: equipment found -> need 'files' to export it or 'office' to email it). Available groups: itinvent, office, files, mfu, network, ad, kb, chat, self, directory, warehouse, other. The group is enabled only if it is allowed for the current user; use at most once or twice per request.",
+  "inputSchema": {
+   "properties": {
+    "group": {
+     "description": "Tool group to enable for the next step (one of: itinvent, office, files, mfu, network, ad, kb, chat, self, directory, warehouse, other).",
+     "maxLength": 64,
+     "minLength": 1,
+     "type": "string"
+    },
+    "reason": {
+     "anyOf": [
+      {
+       "maxLength": 300,
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "description": "Short reason why this group is needed now."
+    }
+   },
+   "required": [
+    "group"
+   ],
+   "type": "object",
+   "additionalProperties": false
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "destructiveHint": false,
+   "idempotentHint": true,
+   "openWorldHint": false
+  }
+ }
+]

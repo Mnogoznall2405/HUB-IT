@@ -179,6 +179,7 @@ def test_parse_ping_success_ru():
     assert result["reachable"] is True
     assert result["packet_loss_percent"] == 0
     assert result["response_time_ms"] == 0
+    assert result["resolved_ip"] == "192.168.1.10"
 
 
 PING_TOTAL_LOSS_RU = """\

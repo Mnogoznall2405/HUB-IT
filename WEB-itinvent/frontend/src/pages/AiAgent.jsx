@@ -297,7 +297,12 @@ function AiAgentFrameSession({ userBinding, bindingId, onBindingInvalidated }) {
       getAssistantGrant: async () => {
         try {
           const { data } = await apiClient.post('/assistant/grant', { binding_id: bindingId }, { signal: grantRequest.signal });
-          return { grant: data.grant, expiresAt: data.expiresAt ?? data.expires_at, profile: data.profile };
+          return {
+            grant: data.grant,
+            expiresAt: data.expiresAt ?? data.expires_at,
+            profile: data.profile,
+            ...(data.employee ? { employee: data.employee } : {}),
+          };
         } catch (error) {
           if (!grantRequest.signal.aborted && [401, 403, 409].includes(error?.response?.status)) onBindingInvalidated();
           throw error;

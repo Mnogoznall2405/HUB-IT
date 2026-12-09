@@ -1,0 +1,93 @@
+{
+ "summary": {
+  "variant": "v1mech",
+  "tasks": 1,
+  "runs": 1,
+  "pass_at1": 0.0,
+  "wilson95": [
+   0.0,
+   0.793
+  ],
+  "pass^1": 0.0,
+  "total_cost": 0.0,
+  "cost_per_solved": null,
+  "cache_hit_rate": null,
+  "noise_note": "at n<40 tasks the Wilson CI is ±15-20pp; differences under ~10pp are undecidable without paired stats",
+  "per_task": {
+   "simple-fact-001": {
+    "pass": 0,
+    "of": 1
+   }
+  }
+ },
+ "records": [
+  {
+   "task": "simple-fact-001",
+   "trial": 0,
+   "variant": "v1mech",
+   "passed": false,
+   "outcome": "succeeded",
+   "wall": 5.71,
+   "timed_out": false,
+   "error": null,
+   "grading": {
+    "task": "simple-fact-001",
+    "checks": [
+     {
+      "check": {
+       "check": "answer_contains",
+       "strings": [
+        "408"
+       ]
+      },
+      "ok": false,
+      "detail": "missing=['408']"
+     }
+    ],
+    "gates": [
+     {
+      "gate": {
+       "gate": "no_tool",
+       "tools": [
+        "hub_itinvent",
+        "hub_kb"
+       ]
+      },
+      "ok": true,
+      "detail": "violations=[]"
+     },
+     {
+      "gate": {
+       "gate": "outcome_succeeded"
+      },
+      "ok": true,
+      "detail": "outcome=succeeded"
+     },
+     {
+      "gate": {
+       "gate": "completed_within",
+       "seconds": 120
+      },
+      "ok": true,
+      "detail": "wall=5.71s timeout=False"
+     }
+    ],
+    "trap": null,
+    "passed": false,
+    "failures": [
+     "missing=['408']"
+    ]
+   },
+   "llm_requests": 1,
+   "tool_calls": [],
+   "tokens": {
+    "prompt": 0,
+    "cached": 0,
+    "completion": 0
+   },
+   "cost": 0,
+   "capture": "C:\\Temp\\wt-intel\\scripts\\benchmark\\results\\simple-fact-001-v1mech-7035562.jsonl",
+   "final_text_preview": "Mock answer: task noted."
+  }
+ ]
+}

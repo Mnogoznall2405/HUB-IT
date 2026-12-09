@@ -1,0 +1,19 @@
+id: eq-xlsx-001
+group: equipment-report
+split: dev
+user_profile: accountant
+input_ru: "Сформируй файл Excel со списком оборудования московского филиала: инвентарный номер, модель, тип, сотрудник, статус. Сохрани как equipment_msk.xlsx"
+expected:
+  end_state:
+    - check: file_exists
+      path: "output/*.xlsx"
+    - check: artifact_contains
+      strings: ["INV-001234", "HP EliteDesk"]
+    - check: artifact_forbids
+      strings: ["INV-001251", "INV-001271"]
+  process_gates:
+    - gate: outcome_succeeded
+    - gate: completed_within
+      seconds: 300
+metrics_trap: none
+notes: "Multi-step: search/retrieve equipment data, produce real xlsx artifact. artifact_forbids = Saint-Petersburg inventory numbers — unambiguous branch-filter correctness. Grading reads the artifact, not the narrative."

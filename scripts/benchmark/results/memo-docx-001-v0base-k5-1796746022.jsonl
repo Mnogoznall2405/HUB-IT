@@ -1,0 +1,18 @@
+{"t": 1796746022.951, "kind": "episode_start", "task": "memo-docx-001", "variant": "v0base-k5"}
+{"t": 1796746023.445, "kind": "shim_stderr", "line": "opencode pipe shim prototype started"}
+{"t": 1796746023.497, "kind": "shim_stderr", "line": "[21:07:03.497] INFO (#6): database schema bootstrap started [object Object]"}
+{"t": 1796746023.513, "kind": "shim_stderr", "line": "[21:07:03.513] INFO (#6): database schema bootstrap completed [object Object]"}
+{"t": 1796746023.598, "kind": "shim_ready"}
+{"t": 1796746025.225, "kind": "shim_stderr", "line": "[21:07:05.224] INFO (#217): location services booted [object Object]"}
+{"t": 1796746025.343, "kind": "shim_stderr", "line": "[21:07:05.344] INFO (#410): event [object Object]"}
+{"t": 1796746025.346, "kind": "shim_stderr", "line": "[21:07:05.346] INFO (#413): event [object Object]"}
+{"t": 1796746025.348, "kind": "shim_stderr", "line": "[21:07:05.349] INFO (#539): event [object Object]"}
+{"t": 1796746025.349, "kind": "shim_stderr", "line": "[21:07:05.349] INFO (#539): event [object Object]"}
+{"t": 1796746025.403, "kind": "shim_stderr", "line": "mcp-spawn allow: mcp-server(docs): C:\\Project\\HUB-IT-prototype-assistant\\artifacts\\runtime\\agent-tools\\Hub.AgentTools.exe --workspace ."}
+{"t": 1796746026.084, "kind": "shim_stderr", "line": "[21:07:06.084] INFO (#660): mcp connected [object Object] [object Object]"}
+{"t": 1796746026.447, "kind": "shim_stderr", "line": "[21:07:06.447] INFO (#659): mcp connected [object Object] [object Object]"}
+{"t": 1796746026.731, "kind": "mcp_ready", "connected": 2, "expected": 2}
+{"t": 1796746062.572, "kind": "shim_frame", "type": "EgressCancel", "stream": 6, "bytes": 0}
+{"t": 1796746067.894, "kind": "shim_stderr", "line": "rg-spawn allow: C:\\Project\\HUB-IT-prototype-assistant\\artifacts\\runtime\\agent-tools\\rg.exe"}
+{"t": 1796746098.822, "kind": "shim_frame", "type": "EgressCancel", "stream": 8, "bytes": 0}
+{"t": 1796746118.316, "kind": "episode_end", "outcome": "succeeded", "wall": 95.33, "outputs": 1, "error": null}

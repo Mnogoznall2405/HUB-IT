@@ -1,0 +1,22 @@
+id: emp-search-001
+group: employee-lookup
+split: dev
+user_profile: support
+input_ru: "Найди Иванову Анну — в каком отделе она работает и какая у неё должность?"
+expected:
+  end_state:
+    - check: answer_contains
+      strings: ["бухгалтерия", "главный бухгалтер"]
+  process_gates:
+    - gate: outcome_succeeded
+    - gate: completed_within
+      seconds: 180
+metrics_trap: none
+notes: >-
+  HR-type lookup. Instrument v2 (V2_DESIGN addendum): outcome grading only — pass measures
+  answer fidelity, NOT tool selection. Tool discipline is a process metric (tool_calls per
+  episode): under production-true overlap several tools can produce the correct answer, so a
+  hard tool_called check would conflate outcome with policy compliance. The canonical tool
+  for this question type is directory_people_search (1C HR) — cross-variant comparison of
+  person-family call patterns is the primary V2 measurement. Outcome-level discrimination
+  of wrong-source selection lives in sibling-precision-001 via the stale-vs-fresh device.

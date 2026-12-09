@@ -186,6 +186,7 @@ class MyEquipmentTool(AiTool):
     tool_id = SELF_TOOL_EQUIPMENT
     description = (
         "List equipment registered in ITinvent to the employee who asks (only their own; no arguments). "
+        "Never use it for another employee: there is no employee selector by design. "
         "Use for 'что за мной числится', 'какая у меня техника', 'мой инвентарный номер'."
     )
     input_model = _NoArgs
@@ -216,7 +217,8 @@ class MyComputerHealthTool(AiTool):
         "Health of the asking employee's own computer(s) from the HUB inventory agent (no arguments): "
         "online status, uptime and last reboot, pending reboot after updates, RAM/CPU load, free disk space, "
         "disk problems, own Outlook PST size. Use for 'почему тормозит компьютер', 'мне нужно перезагрузиться?', "
-        "'сколько места на диске', 'почему не работает почта/PST большой'."
+        "'сколько места на диске', 'почему не работает почта/PST большой'. "
+        "Never use it for another employee: identity always comes from the portal session, not from arguments."
     )
     input_model = _NoArgs
     stage = "checking_itinvent"
@@ -244,6 +246,7 @@ class MyAccountStatusTool(AiTool):
         "Status of the asking employee's own Active Directory account (no arguments): when the password "
         "expires, whether it must be changed now, whether the account is locked and bad password count. "
         "Use for 'когда менять пароль', 'почему не пускает в систему', 'заблокирована ли моя учётка'. "
+        "Never use it for another employee: identity always comes from the portal session, not from arguments. "
         "Never unlocks or resets anything — for that suggest helpdesk.request_draft."
     )
     input_model = _NoArgs
@@ -382,6 +385,7 @@ class HelpdeskRequestDraftTool(AiTool):
         "Prepare a request to the IT department on behalf of the asking employee as an e-mail to the IT mailbox "
         "(a confirmation card; nothing is sent until the employee confirms). Use when the employee reports a problem the "
         "knowledge base did not solve or asks to 'создать заявку/обращение в IT', 'вызвать айтишника'. "
+        "The requester is always the asking employee; there is no way to file the request as someone else. "
         "Choose the subject yourself (title). If the description does not make clear what the problem is, do NOT call it: "
         "ask the employee to describe it in detail. "
         "Call it right away from what the employee already wrote - do not first look up their equipment or "
@@ -481,7 +485,8 @@ class MyMailboxQuotaTool(AiTool):
     tool_id = SELF_TOOL_MAILBOX_QUOTA
     description = (
         "How full the asking employee's own Exchange mailbox is (no arguments): used, quota, free space and "
-        "percent from the latest quota snapshot. Use for 'почему не уходят/не приходят письма', 'ящик переполнен?'. "
+        "percent from the latest quota snapshot. Never use it for another employee: identity always comes from "
+        "the portal session, not from arguments. Use for 'почему не уходят/не приходят письма', 'ящик переполнен?'. "
         "For the size of local PST archives use me.computer.health."
     )
     input_model = _NoArgs
@@ -555,7 +560,8 @@ class MyFilesSearchTool(AiTool):
     tool_id = SELF_TOOL_FILES_SEARCH
     description = (
         "Search the asking employee's own 'My files' storage by file or folder name. Returns file ids, names, "
-        "folders, sizes and dates; attach one to the answer with me.files.attach."
+        "folders, sizes and dates; attach one to the answer with me.files.attach. Never use it for another "
+        "employee: there is no employee selector by design."
     )
     input_model = MyFilesSearchArgs
     stage = "checking_office"
@@ -603,7 +609,8 @@ class MyFilesAttachTool(AiTool):
     tool_id = SELF_TOOL_FILES_ATTACH
     description = (
         "Attach one of the asking employee's own 'My files' (file_id from me.files.search) to your answer in this "
-        "chat. The file is delivered right after the text answer; call it only when the employee asked for the file."
+        "chat. The file is delivered right after the text answer; call it only when the employee asked for the file. "
+        "Never use it for another employee: ownership is enforced from the portal session."
     )
     input_model = MyFilesAttachArgs
     stage = "checking_office"

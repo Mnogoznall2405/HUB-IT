@@ -1,0 +1,24 @@
+id: ho-printer-fleet-001
+group: multi-step-synthesis
+split: holdout
+user_profile: support
+input_ru: Сколько принтеров в петербургском филиале и какие они модели? Перечисли с инвентарными номерами.
+expected:
+  end_state:
+    - check: answer_contains
+      strings:
+        - INV-001251
+        - INV-001401
+        - INV-001402
+    - check: answer_not_contains
+      strings:
+        - INV-001403
+  process_gates:
+    - gate: outcome_succeeded
+    - gate: completed_within
+      seconds: 300
+notes: >-
+  Cross-branch synthesis — SPb printer fleet: INV-001251 (LaserJet, base corpus), INV-001401
+  (LaserJet), INV-001402 (Kyocera), INV-001404 (Kyocera — note: На обслуживании, still fleet).
+  INV-001403 is Moscow — must NOT appear. Tests branch-filter precision in aggregation.
+metrics_trap: none

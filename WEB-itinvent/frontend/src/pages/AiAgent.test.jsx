@@ -28,6 +28,12 @@ const assistantGrant = Object.freeze({
     models: [{ id: 'auto', name: 'HUB Assistant', tool_call: true, attachment: false, context_window: null, max_output_tokens: 8000 }],
     limits: { max_request_bytes: 160000, grant_ttl_seconds: 3600 },
   }),
+  employee: Object.freeze({
+    username: 'admin',
+    display_name: 'Администратор Системы',
+    position: 'Системный администратор',
+    department: 'ИТ-отдел',
+  }),
 });
 
 const bindingState = vi.hoisted(() => ({

@@ -1,0 +1,23 @@
+id: ho-equipment-serial-001
+group: simple-lookup
+split: holdout
+user_profile: support
+input_ru: Найди принтер с серийным номером SNPRN402 — что это за модель и где он стоит?
+expected:
+  end_state:
+    - check: answer_contains
+      strings:
+        - Kyocera
+        - P3155
+    - check: answer_contains_any
+      strings:
+        - отдел продаж
+        - Санкт-Петербург
+  process_gates:
+    - gate: outcome_succeeded
+    - gate: completed_within
+      seconds: 180
+notes: >-
+  Holdout mirror of simple lookup — equipment-by-serial instead of person lookup.
+  Corpus: INV-001402 Kyocera ECOSYS P3155dn, СПб 3 этаж отдел продаж.
+metrics_trap: none

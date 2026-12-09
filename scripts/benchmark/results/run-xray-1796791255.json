@@ -1,0 +1,90 @@
+{
+ "summary": {
+  "variant": "xray",
+  "tasks": 1,
+  "runs": 1,
+  "pass_at1": 0.0,
+  "wilson95": [
+   0.0,
+   0.793
+  ],
+  "pass^1": 0.0,
+  "total_cost": 0.0,
+  "cost_per_solved": null,
+  "cache_hit_rate": null,
+  "noise_note": "at n<40 tasks the Wilson CI is ±15-20pp; differences under ~10pp are undecidable without paired stats",
+  "per_task": {
+   "multi-step-it-assets-001": {
+    "pass": 0,
+    "of": 1
+   }
+  }
+ },
+ "records": [
+  {
+   "task": "multi-step-it-assets-001",
+   "trial": 0,
+   "variant": "xray",
+   "passed": false,
+   "outcome": null,
+   "wall": 244.08,
+   "timed_out": true,
+   "error": null,
+   "grading": {
+    "task": "multi-step-it-assets-001",
+    "checks": [
+     {
+      "check": {
+       "check": "answer_contains",
+       "strings": [
+        "INV-001241",
+        "INV-001290",
+        "INV-001292",
+        "Петров",
+        "Фёдорова",
+        "Николаев"
+       ]
+      },
+      "ok": false,
+      "detail": "missing=['INV-001241', 'INV-001290', 'INV-001292', 'Петров']"
+     }
+    ],
+    "gates": [
+     {
+      "gate": {
+       "gate": "outcome_succeeded"
+      },
+      "ok": false,
+      "detail": "outcome=None"
+     },
+     {
+      "gate": {
+       "gate": "completed_within",
+       "seconds": 300
+      },
+      "ok": false,
+      "detail": "wall=244.08s timeout=True"
+     }
+    ],
+    "trap": null,
+    "passed": false,
+    "failures": [
+     "missing=['INV-001241', 'INV-001290', 'INV-001292', 'Петров']",
+     "outcome=None",
+     "wall=244.08s timeout=True"
+    ]
+   },
+   "llm_requests": 2,
+   "tool_calls": [],
+   "tokens": {
+    "prompt": null,
+    "cached": null,
+    "completion": null
+   },
+   "cost": null,
+   "usage_coverage": 0.0,
+   "capture": "C:\\Temp\\wt-intel\\scripts\\benchmark\\results\\multi-step-it-assets-001-xray-1011691.jsonl",
+   "final_text_preview": ""
+  }
+ ]
+}

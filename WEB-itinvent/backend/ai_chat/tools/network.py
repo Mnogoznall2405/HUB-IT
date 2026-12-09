@@ -11,7 +11,7 @@ import time
 from datetime import datetime, timezone
 from typing import Any, Optional
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from backend.ai_chat.tools.base import AiTool, AiToolResult
 from backend.ai_chat.tools.context import (
@@ -50,6 +50,10 @@ def _to_int(value: object) -> int | None:
         return None
 
 
+class _AmbiguousBranchError(ValueError):
+    pass
+
+
 def _find_branch_id(query: str) -> int | None:
     text = _normalize_text(query).lower()
     if not text:
@@ -60,14 +64,31 @@ def _find_branch_id(query: str) -> int | None:
     try:
         with network_service._lock, network_service._connect() as conn:
             rows = conn.execute(
-                "SELECT id FROM network_branches WHERE LOWER(name) LIKE ? OR LOWER(branch_code) LIKE ? LIMIT 1",
+                "SELECT id, name, branch_code FROM network_branches "
+                "WHERE LOWER(name) LIKE ? OR LOWER(branch_code) LIKE ? ORDER BY id LIMIT 4",
                 (f"%{text}%", f"%{text}%"),
             ).fetchall()
-            if rows:
-                return int(rows[0]["id"])
+    except _AmbiguousBranchError:
+        raise
     except Exception:
-        pass
-    return None
+        rows = []
+    if not rows:
+        return None
+    exact = [
+        row for row in rows
+        if text in {_normalize_text(row.get("name")).lower(), _normalize_text(row.get("branch_code")).lower()}
+    ]
+    if len(exact) == 1:
+        return int(exact[0]["id"])
+    if len(rows) == 1:
+        return int(rows[0]["id"])
+    matches = ", ".join(
+        f"{_normalize_text(row.get('name')) or _normalize_text(row.get('branch_code')) or row.get('id')} (id {row.get('id')})"
+        for row in rows[:3]
+    )
+    raise _AmbiguousBranchError(
+        f"Branch query is ambiguous and matches multiple branches: {matches}. Use branch_id or an exact branch_code."
+    )
 
 
 class NetworkSocketSearchArgs(BaseModel):
@@ -82,6 +103,12 @@ class NetworkSocketSearchArgs(BaseModel):
         text = _normalize_text(value)
         return text or None
 
+    @model_validator(mode="after")
+    def _require_branch(self):
+        if self.branch_id is None and not self.branch_query:
+            raise ValueError("Provide branch_id or branch_query.")
+        return self
+
 
 class NetworkBranchOverviewArgs(BaseModel):
     branch_id: Optional[int] = Field(default=None, ge=1)
@@ -92,6 +119,12 @@ class NetworkBranchOverviewArgs(BaseModel):
     def _normalize(cls, value):
         text = _normalize_text(value)
         return text or None
+
+    @model_validator(mode="after")
+    def _require_branch(self):
+        if self.branch_id is None and not self.branch_query:
+            raise ValueError("Provide branch_id or branch_query.")
+        return self
 
 
 class NetworkPortsSearchArgs(BaseModel):
@@ -108,6 +141,12 @@ class NetworkPortsSearchArgs(BaseModel):
         text = _normalize_text(value)
         return text or None
 
+    @model_validator(mode="after")
+    def _require_branch(self):
+        if self.branch_id is None and not self.branch_query:
+            raise ValueError("Provide branch_id or branch_query.")
+        return self
+
 
 def _resolve_branch_id(branch_id: int | None, branch_query: str | None) -> int | None:
     if branch_id is not None:
@@ -115,6 +154,17 @@ def _resolve_branch_id(branch_id: int | None, branch_query: str | None) -> int |
     if branch_query:
         return _find_branch_id(branch_query)
     return None
+
+
+def _branch_exists(branch_id: int) -> bool:
+    try:
+        with network_service._lock, network_service._connect() as conn:
+            row = conn.execute("SELECT id FROM network_branches WHERE id=?", (int(branch_id),)).fetchone()
+            return row is not None
+    except Exception:
+        # Do not turn a transient network DB failure into a false "not found"; the
+        # list query below will surface the infrastructure error to the caller.
+        return True
 
 
 class NetworkSocketSearchTool(AiTool):
@@ -128,13 +178,18 @@ class NetworkSocketSearchTool(AiTool):
     stage = "checking_network"
 
     def execute(self, *, context: AiToolExecutionContext, args: NetworkSocketSearchArgs) -> AiToolResult:
-        branch_id = _resolve_branch_id(args.branch_id, args.branch_query)
+        try:
+            branch_id = _resolve_branch_id(args.branch_id, args.branch_query)
+        except ValueError as exc:
+            return AiToolResult(tool_id=self.tool_id, ok=False, error=str(exc))
         if not branch_id:
             return AiToolResult(
                 tool_id=self.tool_id,
                 ok=False,
                 error="Provide branch_id or branch_query to identify the branch.",
             )
+        if not _branch_exists(branch_id):
+            return AiToolResult(tool_id=self.tool_id, ok=False, error="Branch not found")
         try:
             rows = network_service.list_sockets(
                 branch_id,
@@ -168,7 +223,10 @@ class NetworkBranchOverviewTool(AiTool):
     stage = "checking_network"
 
     def execute(self, *, context: AiToolExecutionContext, args: NetworkBranchOverviewArgs) -> AiToolResult:
-        branch_id = _resolve_branch_id(args.branch_id, args.branch_query)
+        try:
+            branch_id = _resolve_branch_id(args.branch_id, args.branch_query)
+        except ValueError as exc:
+            return AiToolResult(tool_id=self.tool_id, ok=False, error=str(exc))
         if not branch_id:
             return AiToolResult(
                 tool_id=self.tool_id,
@@ -200,13 +258,18 @@ class NetworkPortsSearchTool(AiTool):
     stage = "checking_network"
 
     def execute(self, *, context: AiToolExecutionContext, args: NetworkPortsSearchArgs) -> AiToolResult:
-        branch_id = _resolve_branch_id(args.branch_id, args.branch_query)
+        try:
+            branch_id = _resolve_branch_id(args.branch_id, args.branch_query)
+        except ValueError as exc:
+            return AiToolResult(tool_id=self.tool_id, ok=False, error=str(exc))
         if not branch_id:
             return AiToolResult(
                 tool_id=self.tool_id,
                 ok=False,
                 error="Provide branch_id or branch_query to identify the branch.",
             )
+        if not _branch_exists(branch_id):
+            return AiToolResult(tool_id=self.tool_id, ok=False, error="Branch not found")
         try:
             rows = network_service.list_ports_by_branch(
                 branch_id,
@@ -258,6 +321,9 @@ def parse_ping_output(output: str) -> dict[str, Any]:
 
     # Extract resolved IP from "Pinging <host> [<ip>]" or "Pinging <ip> with ..."
     ip_bracket_match = re.search(r"Pinging\s+\S+\s+\[([^\]]+)\]", output)
+    if not ip_bracket_match:
+        # Russian Windows uses "Обмен пакетами с <host> [<ip>]".
+        ip_bracket_match = re.search(r"\[([^\]]+)\]", output)
     if ip_bracket_match:
         result["resolved_ip"] = ip_bracket_match.group(1)
     else:
@@ -308,9 +374,10 @@ class NetworkHostPingTool(AiTool):
         "Returns reachable status, response time, packet loss percentage, and resolved IP. "
         "Use count parameter (1–10, default 4) to control number of ping packets. "
         "IMPORTANT: If the user asks to ping a person's computer (e.g. 'пингани комп Кошкиной'), "
-        "first use itinvent.user.computer to find their computer — it returns network_name and ip_address. "
-        "If network_name or ip_address is present in the result, use it directly as the host parameter. "
-        "If neither is available, try itinvent.equipment.online_status with the hostname to get agent data. "
+        "first use itinvent.computers.search with field='user' and the person's surname/name. "
+        "The result items contain hostname and ip_address; use either value directly as the host parameter. "
+        "If no computer is found by user, use itinvent.employee.search followed by itinvent.employee.list_equipment "
+        "and inspect network_name/ip_address in the equipment items. "
         "Do NOT ping by inventory number — use hostname or IP only."
     )
     input_model = NetworkHostPingArgs
@@ -924,6 +991,12 @@ class NetworkWolDraftArgs(BaseModel):
     @classmethod
     def validate_broadcast_ip(cls, value: str) -> str:
         return str(IPv4Address(value.strip()))
+
+    @model_validator(mode="after")
+    def _require_target(self):
+        if not self.identifier and not self.mac_address:
+            raise ValueError("Provide identifier or mac_address.")
+        return self
 
 
 def _normalize_mac(mac: str) -> str:

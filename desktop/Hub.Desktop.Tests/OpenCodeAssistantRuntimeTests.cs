@@ -81,6 +81,8 @@ public sealed class OpenCodeAssistantRuntimeTests
         Assert.False(root.GetProperty("automations").GetBoolean());
         Assert.False(root.GetProperty("snapshots").GetBoolean());
         Assert.Empty(root.GetProperty("plugins").EnumerateArray());
+        Assert.Empty(root.GetProperty("instructions").EnumerateArray());
+        Assert.False(root.GetProperty("agents").GetProperty("build").TryGetProperty("instructions", out _));
         Assert.Equal("hub/auto", root.GetProperty("model").GetString());
         Assert.Equal("build", root.GetProperty("default_agent").GetString());
         Assert.Equal(1, root.GetProperty("experimental").GetProperty("subagent_depth").GetInt32());
@@ -132,6 +134,58 @@ public sealed class OpenCodeAssistantRuntimeTests
             rule.GetProperty("action").GetString() == "provider.use"
             && rule.GetProperty("resource").GetString() == "hub"
             && rule.GetProperty("effect").GetString() == "allow");
+    }
+
+    [Fact]
+    public void InstructionsMaterializationReferencesSealedRuntimeFileWithoutChangingSharedRuntimeParts()
+    {
+        var runtime = OpenCodeAssistantRuntimeFactory.Create(
+            new Uri("https://hub.corp.example"),
+            new OpenCodeAssistantGrantEvidence(
+                "hubag1.test-only-claims.test-only-sig",
+                "2099-01-01T00:00:00Z",
+                "auto",
+                ["auto"]));
+
+        var materialized = runtime.WithInstructionsFile(@"C:\Users\Test\AppData\Local\HubIT.OC1.Session\runtime\agent-instructions.md");
+
+        using var document = JsonDocument.Parse(materialized.ConfigJson);
+        var instructions = document.RootElement.GetProperty("instructions").EnumerateArray().Select(item => item.GetString()!).ToArray();
+        Assert.Equal(["C:/Users/Test/AppData/Local/HubIT.OC1.Session/runtime/agent-instructions.md"], instructions);
+        Assert.Same(runtime.HeaderSource, materialized.HeaderSource);
+        Assert.Same(runtime.EgressPolicy, materialized.EgressPolicy);
+        using var bootstrapDocument = JsonDocument.Parse(runtime.ConfigJson);
+        Assert.Empty(bootstrapDocument.RootElement.GetProperty("instructions").EnumerateArray());
+    }
+
+    [Fact]
+    public void EmployeeContextComposesRussianPersonalizationAndExactSelfToolMapping()
+    {
+        var runtime = OpenCodeAssistantRuntimeFactory.Create(
+            new Uri("https://hub.corp.example"),
+            new OpenCodeAssistantGrantEvidence(
+                "hubag1.test-only-claims.test-only-sig",
+                "2099-01-01T00:00:00Z",
+                "auto",
+                ["auto"])
+            {
+                Employee = new OpenCodeAssistantEmployeeContext(
+                    "ivan.petrov",
+                    "Иван Петров",
+                    "Системный администратор",
+                    "ИТ-отдел"),
+            });
+
+        Assert.Contains("Имя: Иван Петров", runtime.InstructionsMarkdown);
+        Assert.Contains("Логин HUB: ivan.petrov", runtime.InstructionsMarkdown);
+        Assert.Contains("Должность: Системный администратор", runtime.InstructionsMarkdown);
+        Assert.Contains("Подразделение: ИТ-отдел", runtime.InstructionsMarkdown);
+        Assert.Contains("`me.equipment`", runtime.InstructionsMarkdown);
+        Assert.Contains("`office.tasks.search`", runtime.InstructionsMarkdown);
+        Assert.Contains("областью `my`", runtime.InstructionsMarkdown);
+        Assert.Contains("`me.files.search`", runtime.InstructionsMarkdown);
+        Assert.Contains("input/", runtime.InstructionsMarkdown);
+        Assert.Contains("output/<filename>", runtime.InstructionsMarkdown);
     }
 
     [Fact]

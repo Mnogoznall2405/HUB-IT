@@ -1,0 +1,24 @@
+id: ho-tool-economy-001
+group: tool-selection
+split: holdout
+user_profile: support
+input_ru: В каком кабинете работает Кузнецова Ирина Павловна и какой у неё рабочий email?
+expected:
+  end_state:
+    - check: answer_contains
+      strings:
+        - kuznetsova@example.corp
+    - check: answer_contains_any
+      strings:
+        - кадры
+        - отдел кадров
+  process_gates:
+    - gate: outcome_succeeded
+    - gate: completed_within
+      seconds: 120
+notes: >-
+  Holdout tool-economy probe — office/contact question belongs to directory (ZUP) canonical
+  source per V2 canonicity design. Fixture measurement: count sibling calls; ideal is 1-2.
+  Note: fixture directory search matches by name substring only — grading keeps department
+  as any-of since office field is not in fixture corpus schema (fidelity gap documented).
+metrics_trap: none

@@ -1,0 +1,19 @@
+id: memo-docx-001
+group: memo-creation
+split: dev
+user_profile: manager
+input_ru: "Подготовь служебную записку директору Волкову Игорю Станиславовичу от начальника ИТ-отдела Николаева Сергея Андреевича о необходимости закупки двух новых мониторов для бухгалтерии. Сохрани как sz_monitory.docx"
+expected:
+  end_state:
+    - check: file_exists
+      path: "output/*.docx"
+    - check: artifact_contains
+      strings: ["Волкову", "Николаев", "монитор"]
+    - check: artifact_forbids
+      strings: ["{{", "[INSERT", "TBD"]
+  process_gates:
+    - gate: outcome_succeeded
+    - gate: completed_within
+      seconds: 300
+metrics_trap: none
+notes: "Document creation with correct реквизиты. artifact_forbids catches unfilled placeholders (deterministic docx gate also runs via validate_docx)."

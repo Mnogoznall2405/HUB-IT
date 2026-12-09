@@ -80,8 +80,8 @@ class AdUserPasswordStatusTool(AiTool):
         "how many days remain before the company password rotation, or whether the password must be changed now. "
         "The query can be in Russian (Козловский Максим) or Latin (kozlovskii_me). "
         "The result never includes passwords, hashes, or raw LDAP dumps. "
-        "If status=ambiguous, the employee is shown buttons to pick the right person (choice_buttons_shown=true): "
-        "answer with one short line like 'Выберите сотрудника кнопкой ниже' and do not list the candidates in text."
+        "If status=ambiguous, structured candidates are returned and choice_buttons_shown=true when interactive "
+        "candidate buttons are available; callers use those controls instead of guessing."
     )
     input_model = AdUserPasswordStatusArgs
     admin_only = False
