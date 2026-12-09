@@ -1,3 +1,4 @@
+import os
 """live_llm.py — passthrough to the real provider for live benchmark measurement.
 
 V0 approximation (documented in evidence ledger): the harness broker forwards completion
@@ -88,7 +89,7 @@ class LiveLlm:
         if len(data) > 60000 and not getattr(self, '_body_dumped', False):
             self._body_dumped = True
             try:
-                with open('C:/Temp/auditfix/last_request_body.json', 'wb') as bf:
+                with open('C:/Temp/auditfix/last_request_body_%d.json' % os.getpid(), 'wb') as bf:
                     bf.write(data)
             except Exception:
                 pass
