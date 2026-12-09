@@ -6,6 +6,12 @@ namespace Hub.AgentTools.Documents;
 [McpServerToolType]
 public sealed class HubDocumentTools
 {
+    private const string ArtifactCompletionContract =
+        "Successful creation returns an artifact object (nested under artifact for typed OfficeAgent responses) with valid:true, reopenedOk:true, status:\"" + CreateArtifactResult.SuccessStatus + "\" and completion:\"" + CreateArtifactResult.ReadyValidatedCompletion + "\"; creation already includes structural validation. Do not re-create the artifact, probe overwrite behavior, or call validate/read/extract/inspect tools merely to confirm success; use them only after failure or when the user explicitly requests independent verification.";
+
+    private const string TypedPlanAntiProbeGuidance =
+        "Use typed OfficeAgent planJson only when advanced formatting or template features are explicitly required and the exact typed plan schema is already known; never create scratch/probe documents to discover the schema.";
+
     private readonly DocumentToolService _service;
 
     public HubDocumentTools(DocumentToolService service)
@@ -94,7 +100,7 @@ public sealed class HubDocumentTools
         return _service.EditOfficeDocumentAsync(path, outputPath, planJson, ".pptx", preview, cancellationToken);
     }
 
-    [McpServerTool(Name = "create_pptx", ReadOnly = false, Destructive = false, OpenWorld = false, UseStructuredContent = true), Description("Create a new PPTX artifact below output/ from a typed OfficeAgent document-plan JSON batch, optionally using a staged PPTX as a template. Existing files are never overwritten; slides remain editable PowerPoint elements.")]
+    [McpServerTool(Name = "create_pptx", ReadOnly = false, Destructive = false, OpenWorld = false, UseStructuredContent = true), Description("Create a new PPTX artifact below output/ from a typed OfficeAgent document-plan JSON batch, optionally using a staged PPTX as a template. Existing files are never overwritten; slides remain editable PowerPoint elements. " + ArtifactCompletionContract)]
     public Task<OfficeEditResult> CreatePptx(
         [Description("New workspace-relative output path below output/, for example 'output/report.pptx'.")] string path,
         [Description("Typed OfficeAgent document-plan JSON operations array or object. Use insertSlide/title/body operations rather than free-form code.")] string planJson,
@@ -104,7 +110,7 @@ public sealed class HubDocumentTools
         return _service.CreateOfficeDocumentAsync(path, planJson, ".pptx", templatePath, cancellationToken);
     }
 
-    [McpServerTool(Name = "create_docx", ReadOnly = false, Destructive = false, OpenWorld = false, UseStructuredContent = true), Description("Create a new DOCX artifact below output/. Prefer typed OfficeAgent planJson for formatted corporate documents, templates, styles, lists, headers, images and structured content; omit it for the simple literal paragraphs/tables path. Existing files are never overwritten.")]
+    [McpServerTool(Name = "create_docx", ReadOnly = false, Destructive = false, OpenWorld = false, UseStructuredContent = true), Description("Create the requested final DOCX artifact below output/ exactly once. Use the simple literal paragraphs/tables path by default for ordinary memos and reports. " + TypedPlanAntiProbeGuidance + " Existing files are never overwritten. " + ArtifactCompletionContract)]
     public Task<CreateArtifactResult> CreateDocx(
         [Description("New workspace-relative output path below output/, for example 'output/act.docx'.")] string path,
         [Description("Document title for the simple literal path, maximum 200 characters.")] string title = "Document",
@@ -127,11 +133,11 @@ public sealed class HubDocumentTools
         return _service.CreateDocxAsync(path, title, paragraphs, tables, cancellationToken);
     }
 
-    [McpServerTool(Name = "create_xlsx", ReadOnly = false, Destructive = false, OpenWorld = false, UseStructuredContent = true), Description("Create a new XLSX artifact below output/. Prefer typed OfficeAgent planJson for formulas, multiple worksheets, formatting and template-based workbooks; omit it for the simple literal rows path. The simple path never interprets values as formulas; typed plans reject external references, DDE/RTD and network functions.")]
+    [McpServerTool(Name = "create_xlsx", ReadOnly = false, Destructive = false, OpenWorld = false, UseStructuredContent = true), Description("Create the requested final XLSX artifact below output/ exactly once. Use the simple literal rows path by default for ordinary tabular reports and pass the complete rows array in that single create call; do not chunk rows or create successive versions. Each row must contain 1..100 cells; use a single empty string cell for a blank separator row. " + TypedPlanAntiProbeGuidance + " The simple path never interprets values as formulas; typed plans reject external references, DDE/RTD and network functions. Existing files are never overwritten. " + ArtifactCompletionContract)]
     public Task<CreateArtifactResult> CreateXlsx(
         [Description("New workspace-relative output path below output/, for example 'output/report.xlsx'.")] string path,
         [Description("Excel worksheet name for the simple literal path, maximum 31 characters.")] string sheetName = "Sheet1",
-        [Description("Rows of literal string cells for the simple path. Maximum 5000 rows, 100 cells per row and 50000 populated cells. Omit when planJson is supplied.")] IReadOnlyList<IReadOnlyList<string>>? rows = null,
+        [Description("Complete rows array of literal string cells for the simple path, batched in this one call. Every row must contain 1..100 cells; use a single empty string cell for a blank separator row. Maximum 5000 rows and 50000 populated cells. Omit when planJson is supplied.")] IReadOnlyList<IReadOnlyList<string>>? rows = null,
         [Description("Optional 1-based column numbers whose non-header values should be stored as numbers in the simple path.")] IReadOnlyList<int>? numericColumns = null,
         [Description("Whether row 1 is a header and should be bold in the simple path.")] bool hasHeader = true,
         [Description("Optional typed OfficeAgent document-plan JSON operations array or object. When supplied, rows must be omitted.")] string? planJson = null,
@@ -151,7 +157,7 @@ public sealed class HubDocumentTools
         return _service.CreateXlsxAsync(path, sheetName, rows ?? throw new DocumentToolException("create_xlsx requires rows unless planJson is supplied."), numericColumns, hasHeader, cancellationToken);
     }
 
-    [McpServerTool(Name = "create_pdf", ReadOnly = false, Destructive = false, OpenWorld = false, UseStructuredContent = true), Description("Create a new bounded local PDF artifact below output/ with Unicode text, simple tables, optional watermark and page numbers. This is document generation, not a high-fidelity renderer for DOCX/XLSX/PPTX conversion. Existing files are never overwritten.")]
+    [McpServerTool(Name = "create_pdf", ReadOnly = false, Destructive = false, OpenWorld = false, UseStructuredContent = true), Description("Create a new bounded local PDF artifact below output/ with Unicode text, simple tables, optional watermark and page numbers. This is document generation, not a high-fidelity renderer for DOCX/XLSX/PPTX conversion. Existing files are never overwritten. " + ArtifactCompletionContract)]
     public Task<CreateArtifactResult> CreatePdf(
         [Description("New workspace-relative output path below output/, for example 'output/report.pdf'.")] string path,
         [Description("PDF title, maximum 200 characters.")] string title,
@@ -215,7 +221,7 @@ public sealed class HubDocumentTools
         return _service.ReadEmailAsync(path, cancellationToken);
     }
 
-    [McpServerTool(Name = "create_eml", ReadOnly = false, Destructive = false, OpenWorld = false, UseStructuredContent = true), Description("Create a new standards-based MIME EML artifact below output/ with correct Unicode headers/body, optional HTML/text alternatives and validated allowed document attachments. Optionally read an existing EML as a formatting sample and replace {{placeholder}} values. This tool never sends mail and never creates server drafts.")]
+    [McpServerTool(Name = "create_eml", ReadOnly = false, Destructive = false, OpenWorld = false, UseStructuredContent = true), Description("Create a new standards-based MIME EML artifact below output/ with correct Unicode headers/body, optional HTML/text alternatives and validated allowed document attachments. Optionally read an existing EML as a formatting sample and replace {{placeholder}} values. This tool never sends mail and never creates server drafts. " + ArtifactCompletionContract)]
     public Task<CreateArtifactResult> CreateEmail(
         [Description("New workspace-relative output path below output/, for example 'output/letter.eml'.")] string path,
         [Description("Email subject. When using a template, pass the final subject or repeat the template subject.")] string subject,

@@ -186,6 +186,13 @@ public sealed class OpenCodeAssistantRuntimeTests
         Assert.Contains("`me.files.search`", runtime.InstructionsMarkdown);
         Assert.Contains("input/", runtime.InstructionsMarkdown);
         Assert.Contains("output/<filename>", runtime.InstructionsMarkdown);
+        Assert.Contains("artifact_ready_validated", runtime.InstructionsMarkdown);
+        Assert.Contains("exactly once", runtime.InstructionsMarkdown);
+        Assert.Contains("do not validate, read back, extract, inspect, re-create", runtime.InstructionsMarkdown);
+        Assert.Contains("single create call", runtime.InstructionsMarkdown);
+        Assert.Contains("not a request for a second validation pass", runtime.InstructionsMarkdown);
+        Assert.Contains("me.equipment is the authoritative dataset", runtime.InstructionsMarkdown);
+        Assert.DoesNotContain("Validate the document.", runtime.InstructionsMarkdown);
     }
 
     [Fact]

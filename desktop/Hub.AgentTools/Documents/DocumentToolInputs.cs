@@ -37,4 +37,17 @@ public sealed record CreateArtifactResult(
     string Sha256,
     IReadOnlyList<ArtifactValidationError> Errors,
     IReadOnlyList<string> Warnings,
-    CreateArtifactDownload? Download);
+    CreateArtifactDownload? Download)
+{
+    public const string SuccessStatus = "success";
+    public const string ErrorStatus = "error";
+    public const string ReadyValidatedCompletion = "artifact_ready_validated";
+    public const string ValidationFailedCompletion = "artifact_validation_failed";
+
+    // Additive machine-readable completion contract for agent loops. These computed
+    // properties keep the persisted/serialized result backward compatible while making
+    // the already performed create-time structural validation explicit to the model.
+    public string Status => Valid && ReopenedOk ? SuccessStatus : ErrorStatus;
+
+    public string Completion => Valid && ReopenedOk ? ReadyValidatedCompletion : ValidationFailedCompletion;
+}

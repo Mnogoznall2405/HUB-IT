@@ -49,6 +49,14 @@ public sealed class HubDocumentToolsMcpTests
             Assert.Contains(tools, tool => tool.Name == "validate_artifact");
             Assert.Contains(tools, tool => tool.Name == "create_docx");
             Assert.Contains(tools, tool => tool.Name == "create_xlsx");
+            var createDocx = Assert.Single(tools, tool => tool.Name == "create_docx");
+            var createXlsx = Assert.Single(tools, tool => tool.Name == "create_xlsx");
+            Assert.Contains("artifact_ready_validated", createDocx.Description);
+            Assert.Contains("exactly once", createDocx.Description);
+            Assert.Contains("never create scratch/probe documents", createDocx.Description);
+            Assert.Contains("artifact_ready_validated", createXlsx.Description);
+            Assert.Contains("complete rows array in that single create call", createXlsx.Description);
+            Assert.Contains("1..100 cells", createXlsx.Description);
 
             var result = await client.CallToolAsync(
                 "read_document",
@@ -92,8 +100,12 @@ public sealed class HubDocumentToolsMcpTests
 
             // The OpenCode GUI derives its download card from this durable text representation.
             using var serialized = JsonDocument.Parse(createText);
+            Assert.Equal("success", serialized.RootElement.GetProperty("status").GetString());
+            Assert.Equal("artifact_ready_validated", serialized.RootElement.GetProperty("completion").GetString());
             Assert.Equal("file", serialized.RootElement.GetProperty("download").GetProperty("type").GetString());
 
+            Assert.Equal("success", createResult.StructuredContent!.Value.GetProperty("status").GetString());
+            Assert.Equal("artifact_ready_validated", createResult.StructuredContent!.Value.GetProperty("completion").GetString());
             var download = createResult.StructuredContent!.Value.GetProperty("download");
             Assert.Equal("file", download.GetProperty("type").GetString());
             Assert.Equal("mcp-report.xlsx", download.GetProperty("name").GetString());

@@ -15,7 +15,7 @@
 
 ## Контракт созданных документов
 
-`docs_create_docx` и `docs_create_xlsx` возвращают прежние поля результата и, когда относительный путь точно соответствует broker-политике `output/<ASCII-имя>` с lowercase `.docx`/`.xlsx`, объект `download`: stock-форма `{type:"file",uri,mime,name}` плюс `sizeBytes`. `uri` формирует серверная сторона как canonical `https://hub-opencode.local/api/hub-documents/download?name=<имя>`; модель не выбирает URL. GUI использует этот durable JSON для карточки `AttachmentCard`. Для имён вне exact broker-политики объект отсутствует; это не расширение разрешённых форматов.
+`docs_create_docx` и `docs_create_xlsx` возвращают прежние поля результата и аддитивный machine-readable completion contract: при успешном создании и уже выполненной структурной валидации `status="success"` и `completion="artifact_ready_validated"`; при невалидном артефакте — `status="error"` и `completion="artifact_validation_failed"`. Отдельный `validate_artifact` после успешного create не требуется. Когда относительный путь точно соответствует broker-политике `output/<ASCII-имя>` с lowercase `.docx`/`.xlsx`, также возвращается объект `download`: stock-форма `{type:"file",uri,mime,name}` плюс `sizeBytes`. `uri` формирует серверная сторона как canonical `https://hub-opencode.local/api/hub-documents/download?name=<имя>`; модель не выбирает URL. GUI использует этот durable JSON для карточки `AttachmentCard`. Для имён вне exact broker-политики объект отсутствует; это не расширение разрешённых форматов.
 
 ## Динамическое обнаружение
 
