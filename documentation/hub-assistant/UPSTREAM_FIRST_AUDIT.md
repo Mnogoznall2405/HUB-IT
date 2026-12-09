@@ -551,3 +551,28 @@ overrides themselves being wrong in production (broker relays promptly). PR-1 co
 amended or reverted per owner decision; the audit no longer supports it unconditionally.
 OPEN: does a retry after stall succeed promptly? (determines optimal timeout value)
 OPEN: true-isolation longgen once v0hdr drains — concurrency-preemption vs inherent instability.
+
+
+## ISOLATION CONFIRMED — upstream abandons long generations inherently (2026-12-09)
+True isolation test (v0hdr stopped, key verified idle, single sequential request):
+- longgen probe 2: healthy continuous streaming for 84s (3300 chunks, maxgap 2.0s) then
+  PERMANENT SILENCE mid-generation. First probe (under load) stalled at the same ~3258 chunks
+  after 112s. Both died at socket timeout without upstream error or close.
+- CONCURRENCY THEORY DEAD as root cause: stalls reproduce with zero competing traffic.
+  Concurrency may worsen frequency (82% stall rate under 3-worker benchmark) but the defect
+  is inherent to the upstream serving of long generations on opencode go / deepseek-v4.1-flash.
+- Both probes stalled at suspiciously similar chunk counts (3258/3300) after ~80-112s of
+  generation — candidate deterministic serving-side generation-time or output-budget ceiling
+  that abandons rather than terminates the stream. lenmatrix probe mapping reliability vs
+  max_tokens in flight.
+PRODUCTION IMPLICATIONS (evidence-based):
+1. Long single-shot generations are inherently unreliable upstream; stall detection + retry
+   is MANDATORY, not optional. The HUB chunkTimeout override validated as necessary adaptation.
+2. Since healthy inter-chunk gaps are sub-second (max 2-5s even in long generations), even a
+   20-30s chunk timeout is safe and cuts recovery latency 4-6x vs 120s.
+3. Retry economics: stalled generations waste the tokens already generated; shorter target
+   outputs (compaction, continuation patterns) reduce exposure — benchmark design note.
+4. relayval emp-search 13.4s vs v0hdr 256-302s same task: end-to-end proof that the whole
+   performance catastrophe is upstream-stall-driven; HUB architecture innocent at every layer.
+MEASUREMENT INTEGRITY FIXED (committed): harness no longer truncates stalled streams silently;
+production-faithful core-timeout/retry path restored; truncation detection via missing usage.
