@@ -797,6 +797,25 @@ describe('assistant grant mediation', () => {
     expect(withWeb).not.toBeNull();
     expect(withWeb.profile).not.toHaveProperty('web');
 
+    const employee = {
+      username: 'ivan.petrov',
+      display_name: 'Иван Петров',
+      position: 'Системный администратор',
+      department: null,
+    };
+    const withEmployee = normalizeAssistantGrant({ ...validGrant(), employee });
+    expect(withEmployee).not.toBeNull();
+    expect(withEmployee.employee).toEqual(employee);
+    for (const invalidEmployee of [
+      null,
+      { ...employee, unexpected: true },
+      { ...employee, username: `x${'x'.repeat(128)}` },
+      { ...employee, display_name: 'Иван\nПетров' },
+      { ...employee, position: 7 },
+    ]) {
+      expect(normalizeAssistantGrant({ ...validGrant(), employee: invalidEmployee })).toBeNull();
+    }
+
     const modelEntry = (id) => ({ id, name: `HUB ${id}`, tool_call: true, attachment: false, context_window: null, max_output_tokens: 8000 });
     const inconsistent = (profileOverrides) => ({ ...validGrant(), profile: { ...validGrant().profile, ...profileOverrides } });
     for (const value of [

@@ -114,6 +114,11 @@ public sealed record DesktopOpenFileDialogCommand(
     IReadOnlyList<string> Accept,
     string? Title);
 public sealed record OpenCodeLifecycleCommand(string RequestId, string InstanceId);
+public sealed record OpenCodeAssistantEmployeeContext(
+    string Username,
+    string DisplayName,
+    string Position,
+    string Department);
 public sealed record OpenCodeAssistantGrantEvidence(
     string Grant,
     string ExpiresAt,
@@ -123,6 +128,9 @@ public sealed record OpenCodeAssistantGrantEvidence(
     /// <summary>Server-approved native attachment capability by bare model alias.</summary>
     public IReadOnlyDictionary<string, bool> ModelAttachments { get; init; } =
         new Dictionary<string, bool>(StringComparer.Ordinal);
+
+    /// <summary>Optional additive employee context supplied by the assistant-grant endpoint.</summary>
+    public OpenCodeAssistantEmployeeContext? Employee { get; init; }
 }
 public sealed record OpenCodeBindCommand(
     string RequestId,
@@ -1516,8 +1524,15 @@ public static class DesktopBridgeProtocol
     private static bool TryParseAssistantGrantEvidence(JsonElement element, out OpenCodeAssistantGrantEvidence? evidence)
     {
         evidence = null;
-        if (element.ValueKind != JsonValueKind.Object
-            || !HasExactProperties(element, "grant", "expiresAt", "profile")
+        if (element.ValueKind != JsonValueKind.Object)
+        {
+            return false;
+        }
+
+        var hasEmployee = element.TryGetProperty("employee", out var employeeElement);
+        if ((hasEmployee
+                ? !HasExactProperties(element, "grant", "expiresAt", "profile", "employee")
+                : !HasExactProperties(element, "grant", "expiresAt", "profile"))
             || !TryGetBoundedString(element, "grant", 2048, out var grant)
             || !IsValidAssistantGrant(grant)
             || !TryGetBoundedString(element, "expiresAt", 64, out var expiresAt)
@@ -1584,9 +1599,30 @@ public static class DesktopBridgeProtocol
             return false;
         }
 
+        OpenCodeAssistantEmployeeContext? employee = null;
+        if (hasEmployee)
+        {
+            if (employeeElement.ValueKind != JsonValueKind.Object
+                || !HasExactProperties(employeeElement, "username", "display_name", "position", "department")
+                || !TryGetBoundedString(employeeElement, "username", 128, out var employeeUsername)
+                || !TryGetBoundedString(employeeElement, "display_name", 256, out var employeeDisplayName)
+                || !TryGetOptionalString(employeeElement, "position", 256, out var employeePosition)
+                || !TryGetOptionalString(employeeElement, "department", 256, out var employeeDepartment))
+            {
+                return false;
+            }
+
+            employee = new OpenCodeAssistantEmployeeContext(
+                employeeUsername,
+                employeeDisplayName,
+                employeePosition ?? string.Empty,
+                employeeDepartment ?? string.Empty);
+        }
+
         evidence = new OpenCodeAssistantGrantEvidence(grant, expiresAt, defaultModel, modelIds)
         {
             ModelAttachments = modelAttachments,
+            Employee = employee,
         };
         return true;
     }

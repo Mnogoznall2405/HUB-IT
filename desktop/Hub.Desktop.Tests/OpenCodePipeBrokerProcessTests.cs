@@ -41,7 +41,14 @@ public sealed partial class OpenCodePipeBrokerProcessTests
                 MaxResponseBytes: 256 * 1024,
                 PerUserHourlyLimit: 30,
                 BlockedHostSuffixes: []));
-        using var harness = StartIsolatedShimHarness(OpenCodeShimTestArtifacts.Resolve());
+        using var harness = StartIsolatedShimHarness(
+            OpenCodeShimTestArtifacts.Resolve(),
+            configureRuntime: sealedRuntime =>
+            {
+                var instructionsPath = Path.Combine(sealedRuntime.RootPath, OpenCodeAssistantRuntime.InstructionsFileName);
+                File.WriteAllText(instructionsPath, runtime.InstructionsMarkdown);
+                runtime = runtime.WithInstructionsFile(instructionsPath);
+            });
         using var handler = new OpenCodeEgressHttpMessageHandler();
         await using var broker = harness.CreateBroker(runtime.EgressPolicy, handler, runtime.ConfigJson, "HUB_EXA_MCP_ENDPOINT");
 
@@ -1003,7 +1010,8 @@ public sealed partial class OpenCodePipeBrokerProcessTests
         bool useProjectDirectory = false,
         Action<Dictionary<string, string?>, AppContainerSession>? configureEnvironment = null,
         string? persistentTestRoot = null,
-        bool excludeOcrPayload = false)
+        bool excludeOcrPayload = false,
+        Action<IsolatedRuntime>? configureRuntime = null)
     {
         var fixture = new ShimFixture();
         AppContainerSession? container = null;
@@ -1014,6 +1022,7 @@ public sealed partial class OpenCodePipeBrokerProcessTests
             var runtime = container.SealRuntimeCopyReadExecute(
                 artifacts.RuntimeRoot,
                 excludeOcrPayload ? new HashSet<string>(StringComparer.Ordinal) { "ocr" } : null);
+            configureRuntime?.Invoke(runtime);
             var executable = runtime.GetExecutable("bun.exe");
             var environment = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
             foreach (var variable in container.CreateBaseEnvironment())

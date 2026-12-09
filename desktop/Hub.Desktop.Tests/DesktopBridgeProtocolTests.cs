@@ -888,6 +888,61 @@ public sealed class DesktopBridgeProtocolTests
     }
 
     [Fact]
+    public void OpenCodeOpenAcceptsOptionalBoundedAssistantEmployeeContext()
+    {
+        var json = JsonSerializer.Serialize(new
+        {
+            type = "opencode.open",
+            version = 1,
+            requestId = "open_0123456789abcdef0123456789abcdef",
+            instanceId = "0123456789abcdef0123456789abcdef",
+            user = new { hubUserId = 7, hubUsername = "admin", sessionGeneration = 3 },
+            assistantGrant = new
+            {
+                grant = "hubag1.claims.signature",
+                expiresAt = "2099-01-01T00:00:00Z",
+                profile = new
+                {
+                    version = 1,
+                    provider_id = "hub",
+                    default_model = "auto",
+                    models = new[]
+                    {
+                        new
+                        {
+                            id = "auto",
+                            name = "HUB Assistant",
+                            tool_call = true,
+                            attachment = true,
+                            context_window = 128000,
+                            max_output_tokens = 8000,
+                        },
+                    },
+                    limits = new { max_request_bytes = 160000, grant_ttl_seconds = 3600 },
+                },
+                employee = new
+                {
+                    username = "ivan.petrov",
+                    display_name = "Иван Петров",
+                    position = "Системный администратор",
+                    department = (string?)null,
+                },
+            },
+        });
+
+        Assert.True(DesktopBridgeProtocol.TryParseInbound(json, out var message));
+        var employee = message.OpenCodeBind!.AssistantGrant!.Employee;
+        Assert.NotNull(employee);
+        Assert.Equal("ivan.petrov", employee.Username);
+        Assert.Equal("Иван Петров", employee.DisplayName);
+        Assert.Equal("Системный администратор", employee.Position);
+        Assert.Equal(string.Empty, employee.Department);
+
+        var malformed = json.Replace("\"department\":null", "\"department\":null,\"unexpected\":true", StringComparison.Ordinal);
+        Assert.False(DesktopBridgeProtocol.TryParseInbound(malformed, out _));
+    }
+
+    [Fact]
     public void OpenCodeOpenRejectsForeignAssistantProviderProfile()
     {
         var json = JsonSerializer.Serialize(new
