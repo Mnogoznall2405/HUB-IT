@@ -590,7 +590,7 @@ def test_streaming_completion_accepts_replayed_assistant_reasoning_fields(
     assert forwarded[3] == {"role": "assistant", "content": "two", "reasoning": "brief reasoning"}
 
 
-def test_replayed_assistant_unknown_non_reasoning_extra_key_is_rejected(assistant_runtime, monkeypatch) -> None:
+def test_replayed_assistant_unknown_non_reasoning_extra_key_is_dropped_not_forwarded(assistant_runtime, monkeypatch) -> None:
     upstream_calls: list[dict[str, object]] = []
 
     def stream_chat_completion(**kwargs):
@@ -611,8 +611,11 @@ def test_replayed_assistant_unknown_non_reasoning_extra_key_is_rejected(assistan
         headers=_grant_headers(assistant_runtime),
     )
 
-    assert response.status_code == 422
-    assert upstream_calls == []
+    assert response.status_code == 200
+    assert len(upstream_calls) == 1
+    forwarded = upstream_calls[0]["messages"]
+    assert all("citations" not in message for message in forwarded)
+    assert any(message.get("reasoning") == "brief reasoning" for message in forwarded)
 
 
 async def test_streaming_response_headers_do_not_wait_for_first_model_token(assistant_runtime, monkeypatch) -> None:

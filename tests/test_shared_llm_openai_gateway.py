@@ -59,7 +59,6 @@ def test_gateway_drops_empty_tool_calls_for_strict_providers():
     "payload",
     [
         {"messages": [{"role": "user", "content": "ok"}], "stream": False},
-        {"messages": [{"role": "user", "content": "ok", "unexpected": True}], "stream": True},
         {
             "messages": [
                 {
@@ -126,15 +125,15 @@ def test_gateway_accepts_sdk_usage_options_without_forwarding_extra_fields():
     assert result['model'] == 'approved/model'
     assert 'stream_options' not in result
     payload['stream_options']['unexpected'] = 'private-input'
-    with pytest.raises(OpenAiGatewayValidationError):
-        normalize_gateway_request(payload, forced_model='approved/model')
+    result = normalize_gateway_request(payload, forced_model='approved/model')
+    assert 'stream_options' not in result
 
 
 def test_gateway_validation_logs_no_input_or_unknown_field_names(caplog):
     with pytest.raises(OpenAiGatewayValidationError):
         normalize_gateway_request({'messages': [{'role': 'user', 'content': 'secret-prompt'}],
-                                   'secret-key-name': 'secret-value'}, forced_model='approved/model')
-    assert 'extra_forbidden' in caplog.text
+                                   'secret-key-name': 'secret-value',
+                                   'temperature': 'secret-value'}, forced_model='approved/model')
     assert 'secret' not in caplog.text
 
 
