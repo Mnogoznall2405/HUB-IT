@@ -165,13 +165,23 @@ public sealed class DesktopMicrophoneBridgeTests
     [InlineData("{\"type\":\"media.openSettings\",\"version\":1,\"kind\":\"privacy-webcam\"}")]
     [InlineData("{\"type\":\"media.openSettings\",\"version\":1,\"kind\":\"Sound\"}")]
     [InlineData("{\"type\":\"media.openSettings\",\"version\":1,\"kind\":\"file:///C:/Windows/System32/cmd.exe\"}")]
-    [InlineData("{\"type\":\"media.openSettings\",\"version\":1,\"kind\":\"sound\",\"uri\":\"ms-settings:display\"}")]
     [InlineData("{\"type\":\"media.openSettings\",\"version\":1}")]
     [InlineData("{\"type\":\"media.openSettings\",\"version\":2,\"kind\":\"sound\"}")]
     [InlineData("{\"type\":\"media.openSettings\",\"version\":1,\"kind\":1}")]
     public void RejectsSettingsRequestsOutsideAllowList(string json)
     {
         Assert.False(DesktopBridgeProtocol.TryParseInbound(json, out _));
+    }
+
+    [Fact]
+    public void ToleratesUnknownAdditiveKeysInSettingsRequests()
+    {
+        // Неизвестный ключ "uri" ни во что не материализуется: выбор раздела настроек
+        // по-прежнему ограничен строгим allowlist значения kind.
+        Assert.True(DesktopBridgeProtocol.TryParseInbound(
+            "{\"type\":\"media.openSettings\",\"version\":1,\"kind\":\"sound\",\"uri\":\"ms-settings:display\"}",
+            out var message));
+        Assert.Equal(DesktopMediaSettingsKind.Sound, message.MediaSettings);
     }
 
     [Fact]
@@ -187,8 +197,10 @@ public sealed class DesktopMicrophoneBridgeTests
             "{\"type\":\"media.microphoneDiagnose\",\"version\":1}", out _));
         Assert.False(DesktopBridgeProtocol.TryParseInbound(
             "{\"type\":\"media.microphoneDiagnose\",\"version\":1,\"requestId\":\"a b\"}", out _));
-        Assert.False(DesktopBridgeProtocol.TryParseInbound(
-            "{\"type\":\"media.microphoneDiagnose\",\"version\":1,\"requestId\":\"a\",\"x\":1}", out _));
+        // Неизвестный ключ игнорируется (аддитивная толерантность), известные поля не меняются.
+        Assert.True(DesktopBridgeProtocol.TryParseInbound(
+            "{\"type\":\"media.microphoneDiagnose\",\"version\":1,\"requestId\":\"a\",\"x\":1}", out var tolerated));
+        Assert.Equal("a", tolerated.RequestId);
     }
 
     private sealed class FakeDiagnostics : IDesktopMicrophoneDiagnostics

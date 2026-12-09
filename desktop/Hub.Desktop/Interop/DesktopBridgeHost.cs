@@ -484,6 +484,36 @@ public sealed class DesktopBridgeHost : IDisposable
         }
     }
 
+    /// <summary>
+    /// A rejected opencode message must not die silently: the frontend would otherwise wait
+    /// out the ~20s handshake timeout and show the misleading «Runtime агента не ответил
+    /// вовремя». When the request id can still be recovered best-effort, the host answers with
+    /// a terminal error through the standard bridge contract so the frontend settles fast with
+    /// the real reason. The rejection reason is a static parser diagnostic string (never
+    /// client-controlled content), and the request id passed strict charset validation inside
+    /// <see cref="DesktopBridgeProtocol.TryExtractMessageIdentity"/>, so both are safe to echo.
+    /// </summary>
+    private void ReportRejectedInboundMessage(string? json, string? rejectionReason)
+    {
+        DesktopBridgeProtocol.TryExtractMessageIdentity(json, out var messageType, out var requestId);
+        var reason = rejectionReason ?? "validation failed";
+        if (messageType is not null && messageType.StartsWith("opencode.", StringComparison.Ordinal))
+        {
+            DesktopLog.Warning($"Rejected opencode bridge message type={messageType}; reason={reason}");
+            if (requestId is not null)
+            {
+                PostOpenCodeError(
+                    requestId,
+                    "bridge-message-invalid",
+                    $"The desktop build rejected this assistant bridge message ({reason}).");
+            }
+
+            return;
+        }
+
+        DesktopLog.Warning($"Rejected invalid desktop bridge message type={messageType ?? "unknown"}; reason={reason}");
+    }
+
     private async void Core_WebMessageReceived(object? sender, CoreWebView2WebMessageReceivedEventArgs e)
     {
         try
@@ -504,9 +534,9 @@ public sealed class DesktopBridgeHost : IDisposable
             return;
         }
 
-        if (!DesktopBridgeProtocol.TryParseInbound(e.WebMessageAsJson, out var message))
+        if (!DesktopBridgeProtocol.TryParseInbound(e.WebMessageAsJson, out var message, out var rejectionReason))
         {
-            DesktopLog.Warning("Rejected invalid desktop bridge message");
+            ReportRejectedInboundMessage(e.WebMessageAsJson, rejectionReason);
             return;
         }
 

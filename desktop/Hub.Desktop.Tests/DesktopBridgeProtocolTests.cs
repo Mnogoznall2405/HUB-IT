@@ -144,16 +144,11 @@ public sealed class DesktopBridgeProtocolTests
     [InlineData("null")]
     [InlineData("{\"type\":\"desktop.ready\",\"version\":2}")]
     [InlineData("{\"type\":\"desktop.unknown\",\"version\":1}")]
-    [InlineData("{\"type\":\"desktop.ready\",\"version\":1,\"command\":\"open\"}")]
     [InlineData("{\"type\":\"appearance.theme\",\"version\":1,\"mode\":\"system\"}")]
-    [InlineData("{\"type\":\"appearance.theme\",\"version\":1,\"mode\":\"dark\",\"command\":\"open\"}")]
-    [InlineData("{\"type\":\"file.openDownloaded\",\"version\":1,\"path\":\"C:\\\\Windows\\\\System32\\\\cmd.exe\"}")]
     [InlineData("{\"type\":\"file.prepareDownload\",\"version\":1,\"action\":\"execute\"}")]
-    [InlineData("{\"type\":\"file.prepareDownload\",\"version\":1,\"action\":\"open\",\"path\":\"C:\\\\Windows\\\\System32\\\\cmd.exe\"}")]
     [InlineData("{\"type\":\"shell.status\",\"version\":1,\"authenticated\":true,\"online\":true,\"unread_total\":-1,\"chat_unread\":0,\"mail_unread\":0,\"tasks_attention\":0}")]
     [InlineData("{\"type\":\"shell.status\",\"version\":1,\"authenticated\":true,\"online\":true,\"unread_total\":10000,\"chat_unread\":0,\"mail_unread\":0,\"tasks_attention\":0}")]
     [InlineData("{\"type\":\"shell.status\",\"version\":1,\"authenticated\":true,\"online\":true,\"unread_total\":1.5,\"chat_unread\":0,\"mail_unread\":0,\"tasks_attention\":0}")]
-    [InlineData("{\"type\":\"shell.status\",\"version\":1,\"authenticated\":true,\"online\":true,\"unread_total\":1,\"chat_unread\":0,\"mail_unread\":0,\"tasks_attention\":0,\"command\":\"open\"}")]
     [InlineData("{\"type\":\"shell.quickRoutes\",\"version\":1,\"routes\":[{\"id\":\"bad id\",\"label\":\"Bad\",\"route\":\"/tasks\",\"badge\":0}]}")]
     [InlineData("{\"type\":\"shell.quickRoutes\",\"version\":1,\"routes\":[{\"id\":\"tasks\",\"label\":\"Tasks\",\"route\":\"https://evil.example\",\"badge\":0}]}")]
     [InlineData("{\"type\":\"shell.quickRoutes\",\"version\":1,\"routes\":[{\"id\":\"tasks\",\"label\":\"Tasks\",\"route\":\"/tasks\",\"badge\":-1}]}")]
@@ -161,11 +156,56 @@ public sealed class DesktopBridgeProtocolTests
     [InlineData("{\"type\":\"notification.show\",\"version\":1,\"id\":\"chat:1\",\"title\":\"Title\",\"body\":\"Body\",\"route\":\"https://evil.example/chat\"}")]
     [InlineData("{\"type\":\"notification.show\",\"version\":1,\"id\":\"chat 1\",\"title\":\"Title\",\"body\":\"Body\",\"route\":\"/chat\"}")]
     [InlineData("{\"type\":\"notification.show\",\"version\":1,\"id\":\"chat:1\",\"title\":\"Title\",\"body\":\"\",\"route\":\"/chat\"}")]
-    [InlineData("{\"type\":\"notification.show\",\"version\":1,\"id\":\"chat:1\",\"title\":\"Title\",\"body\":\"Body\",\"route\":\"/chat\",\"command\":\"open\"}")]
     [InlineData("{\"type\":\"desktop.ready\",\"version\":1")]
     public void RejectsInvalidOrUnknownMessages(string json)
     {
         Assert.False(DesktopBridgeProtocol.TryParseInbound(json, out _));
+    }
+
+    [Theory]
+    // Неизвестные ключи игнорируются во всех входящих сообщениях: аддитивная эволюция
+    // протокола не должна ломать кросс-версионные пары фронтенд/desktop. Семантика
+    // известных ключей при этом не меняется — «command»/«path» ни во что не превращаются.
+    [InlineData("{\"type\":\"desktop.ready\",\"version\":1,\"command\":\"open\"}", DesktopInboundMessageType.Ready)]
+    [InlineData("{\"type\":\"appearance.theme\",\"version\":1,\"mode\":\"dark\",\"command\":\"open\"}", DesktopInboundMessageType.SetTheme)]
+    [InlineData("{\"type\":\"file.openDownloaded\",\"version\":1,\"path\":\"C:\\\\Windows\\\\System32\\\\cmd.exe\"}", DesktopInboundMessageType.OpenDownloadedFile)]
+    [InlineData("{\"type\":\"document.printCurrent\",\"version\":1,\"html\":\"<p>x</p>\"}", DesktopInboundMessageType.PrintCurrentDocument)]
+    [InlineData("{\"type\":\"remote.vncPreflight\",\"version\":1,\"uri\":\"vnc://host?token=secret\"}", DesktopInboundMessageType.VncPreflight)]
+    [InlineData("{\"type\":\"notification.clearGroup\",\"version\":1,\"group\":\"chat:7\",\"extra\":1}", DesktopInboundMessageType.ClearNotificationGroup)]
+    public void ToleratesUnknownAdditiveKeysWithoutChangingSemantics(string json, DesktopInboundMessageType expectedType)
+    {
+        Assert.True(DesktopBridgeProtocol.TryParseInbound(json, out var message));
+        Assert.Equal(expectedType, message.Type);
+
+        // Параметры из неизвестных ключей не материализуются ни в каком виде.
+        if (expectedType == DesktopInboundMessageType.ClearNotificationGroup)
+        {
+            Assert.Equal("chat:7", message.NotificationGroup);
+        }
+    }
+
+    [Fact]
+    public void ToleratesUnknownAdditiveKeysInShellStatusAndNestedObjects()
+    {
+        Assert.True(DesktopBridgeProtocol.TryParseInbound(
+            """{"type":"shell.status","version":1,"authenticated":true,"online":true,"unread_total":1,"chat_unread":0,"mail_unread":0,"tasks_attention":0,"command":"open"}""",
+            out var status));
+        Assert.Equal(1, status.ShellStatus!.UnreadTotal);
+
+        Assert.True(DesktopBridgeProtocol.TryParseInbound(
+            """{"type":"shell.quickRoutes","version":1,"future":true,"routes":[{"id":"tasks","label":"Tasks","route":"/tasks","badge":2,"icon":"future-addition"}]}""",
+            out var routes));
+        Assert.Equal(new[] { new DesktopQuickRoute("tasks", "Tasks", "/tasks", 2) }, routes.QuickRoutes);
+
+        Assert.True(DesktopBridgeProtocol.TryParseInbound(
+            """{"type":"workspace.chrome","version":1,"documents":[{"id":"a","title":"t","dirty":false,"x":1}],"activeId":"a","history":false,"extra":1}""",
+            out var chrome));
+        Assert.Single(chrome.WorkspaceChrome!.Documents);
+
+        Assert.True(DesktopBridgeProtocol.TryParseInbound(
+            """{"type":"workspace.chrome","version":1,"documents":[],"activeId":"","history":false,"status":{"save":"clean","phase":"ready","offline":false,"busy":false,"savedAt":0,"othersCount":0,"others":[],"docType":"word","message":"","warning":"","x":1}}""",
+            out var chromeStatus));
+        Assert.NotNull(chromeStatus.WorkspaceChrome!.Status);
     }
 
     [Fact]
@@ -275,7 +315,6 @@ public sealed class DesktopBridgeProtocolTests
     }
 
     [Theory]
-    [InlineData("{\"type\":\"notification.clearGroup\",\"version\":1,\"group\":\"chat:7\",\"extra\":1}")]
     [InlineData("{\"type\":\"notification.clearGroup\",\"version\":2,\"group\":\"chat:7\"}")]
     [InlineData("{\"type\":\"notification.clearGroup\",\"group\":\"chat:7\"}")]
     [InlineData("{\"type\":\"notification.clearGroup\",\"version\":1}")]
@@ -435,10 +474,6 @@ public sealed class DesktopBridgeProtocolTests
     }
 
     [Theory]
-    // Дополнительное свойство в корне.
-    [InlineData("""{"type":"workspace.chrome","version":1,"documents":[],"activeId":"","history":false,"extra":1}""")]
-    // Дополнительное свойство во вкладке.
-    [InlineData("""{"type":"workspace.chrome","version":1,"documents":[{"id":"a","title":"","dirty":false,"x":1}],"activeId":"a","history":false}""")]
     // Недопустимые символы в id.
     [InlineData("""{"type":"workspace.chrome","version":1,"documents":[{"id":"a.b","title":"t","dirty":false}],"activeId":"a.b","history":false}""")]
     // activeId не ссылается на вкладку.
@@ -451,8 +486,10 @@ public sealed class DesktopBridgeProtocolTests
     [InlineData("""{"type":"workspace.chrome","version":1,"documents":[{"id":"a","title":"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx","dirty":false}],"activeId":"a","history":false}""")]
     // Неизвестное состояние сохранения.
     [InlineData("""{"type":"workspace.chrome","version":1,"documents":[{"id":"a","title":"t","dirty":false}],"activeId":"a","history":false,"status":{"save":"lost","phase":"ready","offline":false,"busy":false,"savedAt":0,"othersCount":0,"others":[],"docType":"word","message":"","warning":""}}""")]
-    // Лишнее поле в статусе.
-    [InlineData("""{"type":"workspace.chrome","version":1,"documents":[{"id":"a","title":"t","dirty":false}],"activeId":"a","history":false,"status":{"save":"clean","phase":"ready","offline":false,"busy":false,"savedAt":0,"othersCount":0,"others":[],"docType":"word","message":"","warning":"","x":1}}""")]
+    // Обязательное поле статуса отсутствует.
+    [InlineData("""{"type":"workspace.chrome","version":1,"documents":[],"activeId":"","history":false,"status":{"save":"clean","phase":"ready","offline":false,"busy":false,"savedAt":0,"othersCount":0,"others":[],"docType":"word","message":""}}""")]
+    // documents не массив.
+    [InlineData("""{"type":"workspace.chrome","version":1,"documents":{},"activeId":"","history":false}""")]
     public void RejectsMalformedWorkspaceChromeSnapshots(string json)
     {
         Assert.False(DesktopBridgeProtocol.TryParseInbound(json, out _));
@@ -535,7 +572,6 @@ public sealed class DesktopBridgeProtocolTests
     }
 
     [Theory]
-    [InlineData("{\"type\":\"document.printCurrent\",\"version\":1,\"html\":\"<p>x</p>\"}")]
     [InlineData("{\"type\":\"document.printCurrent\",\"version\":2}")]
     public void RejectsExpandedOrUnsupportedPrintCommands(string json)
     {
@@ -580,9 +616,8 @@ public sealed class DesktopBridgeProtocolTests
     [InlineData("{\"type\":\"document.print\",\"version\":1,\"requestId\":\"d\",\"kind\":\"pdf\",\"url\":\"\",\"title\":\"t\"}")]
     // html не несёт url
     [InlineData("{\"type\":\"document.print\",\"version\":1,\"requestId\":\"d\",\"kind\":\"html\",\"url\":\"blob:https://hub.local/x\",\"title\":\"t\"}")]
-    // некорректный requestId / лишнее свойство / неверная версия
+    // некорректный requestId / неверная версия
     [InlineData("{\"type\":\"document.print\",\"version\":1,\"requestId\":\"bad id\",\"kind\":\"pdf\",\"url\":\"blob:https://h/x\",\"title\":\"t\"}")]
-    [InlineData("{\"type\":\"document.print\",\"version\":1,\"requestId\":\"d\",\"kind\":\"pdf\",\"url\":\"blob:https://h/x\",\"title\":\"t\",\"html\":\"<p>\"}")]
     [InlineData("{\"type\":\"document.print\",\"version\":2,\"requestId\":\"d\",\"kind\":\"pdf\",\"url\":\"blob:https://h/x\",\"title\":\"t\"}")]
     public void RejectsMalformedDocumentPrintCommands(string json)
     {
@@ -623,7 +658,6 @@ public sealed class DesktopBridgeProtocolTests
     [Theory]
     [InlineData("{\"type\":\"equipmentQr.print\",\"version\":1,\"requestId\":\"qr-1\",\"mode\":\"silent\"}")]
     [InlineData("{\"type\":\"equipmentQr.print\",\"version\":1,\"requestId\":\"bad id\",\"mode\":\"quick\"}")]
-    [InlineData("{\"type\":\"equipmentQr.print\",\"version\":1,\"requestId\":\"qr-1\",\"mode\":\"dialog\",\"printer\":\"unsafe\"}")]
     public void RejectsMalformedEquipmentQrPrintCommands(string json)
     {
         Assert.False(DesktopBridgeProtocol.TryParseInbound(json, out _));
@@ -663,9 +697,12 @@ public sealed class DesktopBridgeProtocolTests
             """{"type":"remote.vncPreflight","version":1}""",
             out var message));
         Assert.Equal(DesktopInboundMessageType.VncPreflight, message.Type);
-        Assert.False(DesktopBridgeProtocol.TryParseInbound(
+        // Неизвестные ключи (например, "uri" из более новой версии) игнорируются:
+        // команда остаётся беспараметрической, ключ ни во что не материализуется.
+        Assert.True(DesktopBridgeProtocol.TryParseInbound(
             """{"type":"remote.vncPreflight","version":1,"uri":"vnc://host?token=secret"}""",
-            out _));
+            out var tolerated));
+        Assert.Equal(DesktopInboundMessageType.VncPreflight, tolerated.Type);
     }
 
     [Theory]
@@ -941,8 +978,15 @@ public sealed class DesktopBridgeProtocolTests
         Assert.Equal("Системный администратор", employee.Position);
         Assert.Equal(string.Empty, employee.Department);
 
-        var malformed = json.Replace("\"department\":null", "\"department\":null,\"unexpected\":true", StringComparison.Ordinal);
-        Assert.False(DesktopBridgeProtocol.TryParseInbound(malformed, out _));
+        // Аддитивное расширение блока employee в будущих версиях протокола не должно
+        // ломать разбор: неизвестный ключ игнорируется, известные поля разбираются как прежде.
+        var extended = json.Replace("\"department\":null", "\"department\":null,\"unexpected\":true", StringComparison.Ordinal);
+        Assert.True(DesktopBridgeProtocol.TryParseInbound(extended, out var extendedMessage));
+        Assert.Equal("ivan.petrov", extendedMessage.OpenCodeBind!.AssistantGrant!.Employee!.Username);
+
+        // А вот обязательное поле с неверным типом по-прежнему отклоняется.
+        var wrongType = json.Replace("\"username\":\"ivan.petrov\"", "\"username\":7", StringComparison.Ordinal);
+        Assert.False(DesktopBridgeProtocol.TryParseInbound(wrongType, out _));
     }
 
     [Fact]
@@ -1073,5 +1117,127 @@ public sealed class DesktopBridgeProtocolTests
             """;
 
         Assert.False(DesktopBridgeProtocol.TryParseInbound(json, out _));
+    }
+
+    [Fact]
+    public void OpenCodeBindToleratesUnknownAdditiveKeysAtEveryLevel()
+    {
+        // Моделирует аддитивную эволюцию протокола (как блок employee в своё время):
+        // неизвестные ключи в корне, в user, в конверте гранта, в profile, в limits,
+        // в элементах models и в employee игнорируются, а все известные поля разбираются.
+        var json = """
+            {"type":"opencode.open","version":1,"requestId":"open_0123456789abcdef0123456789abcdef",
+            "instanceId":"0123456789abcdef0123456789abcdef","futureRootKey":{"anything":true},
+            "user":{"hubUserId":7,"hubUsername":"admin","sessionGeneration":3,"futureUserKey":"x"},
+            "assistantGrant":{
+              "grant":"hubag1.claims.signature","expiresAt":"2099-01-01T00:00:00Z","futureEnvelopeKey":1,
+              "profile":{
+                "version":1,"provider_id":"hub","default_model":"auto","futureProfileKey":null,
+                "models":[{"id":"auto","name":"HUB Assistant","tool_call":true,"attachment":true,"context_window":128000,"max_output_tokens":8000,"futureModelKey":"y"}],
+                "limits":{"max_request_bytes":160000,"grant_ttl_seconds":3600,"futureLimitKey":5}
+              },
+              "employee":{"username":"ivan.petrov","display_name":"Иван Петров","position":null,"department":null,"futureEmployeeKey":[]}
+            }}
+            """;
+
+        Assert.True(DesktopBridgeProtocol.TryParseInbound(json, out var message));
+        Assert.Equal(DesktopInboundMessageType.OpenCodeOpen, message.Type);
+        var bind = message.OpenCodeBind!;
+        Assert.Equal("open_0123456789abcdef0123456789abcdef", bind.RequestId);
+        Assert.Equal(7, bind.HubUserId);
+        Assert.Equal("admin", bind.HubUsername);
+        Assert.Equal(3, bind.SessionGeneration);
+        Assert.NotNull(bind.AssistantGrant);
+        Assert.Equal("auto", bind.AssistantGrant!.DefaultModel);
+        Assert.Equal("ivan.petrov", bind.AssistantGrant.Employee!.Username);
+    }
+
+    [Theory]
+    // Без user.
+    [InlineData("""{"type":"opencode.open","version":1,"requestId":"open_0123456789abcdef0123456789abcdef","instanceId":"0123456789abcdef0123456789abcdef"}""", "user")]
+    // Без requestId.
+    [InlineData("""{"type":"opencode.open","version":1,"instanceId":"0123456789abcdef0123456789abcdef","user":{"hubUserId":7,"hubUsername":"admin"}}""", "requestId")]
+    // Без instanceId.
+    [InlineData("""{"type":"opencode.open","version":1,"requestId":"open_0123456789abcdef0123456789abcdef","user":{"hubUserId":7,"hubUsername":"admin"}}""", "instanceId")]
+    // user без hubUserId.
+    [InlineData("""{"type":"opencode.open","version":1,"requestId":"open_0123456789abcdef0123456789abcdef","instanceId":"0123456789abcdef0123456789abcdef","user":{"hubUsername":"admin"}}""", "hubUserId")]
+    // user без hubUsername.
+    [InlineData("""{"type":"opencode.open","version":1,"requestId":"open_0123456789abcdef0123456789abcdef","instanceId":"0123456789abcdef0123456789abcdef","user":{"hubUserId":7}}""", "hubUsername")]
+    public void OpenCodeBindStillRejectsMissingRequiredKeys(string json, string missingKey)
+    {
+        Assert.False(DesktopBridgeProtocol.TryParseInbound(json, out _, out var rejectionReason), missingKey);
+        Assert.NotNull(rejectionReason);
+        Assert.Contains(missingKey, rejectionReason, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    // hubUserId строкой вместо числа.
+    [InlineData("""{"type":"opencode.open","version":1,"requestId":"open_0123456789abcdef0123456789abcdef","instanceId":"0123456789abcdef0123456789abcdef","user":{"hubUserId":"7","hubUsername":"admin"}}""", "hubUserId")]
+    // hubUsername числом вместо строки.
+    [InlineData("""{"type":"opencode.open","version":1,"requestId":"open_0123456789abcdef0123456789abcdef","instanceId":"0123456789abcdef0123456789abcdef","user":{"hubUserId":7,"hubUsername":42}}""", "hubUsername")]
+    // user не объект.
+    [InlineData("""{"type":"opencode.open","version":1,"requestId":"open_0123456789abcdef0123456789abcdef","instanceId":"0123456789abcdef0123456789abcdef","user":"admin"}""", "user")]
+    // requestId числом вместо строки.
+    [InlineData("""{"type":"opencode.open","version":1,"requestId":7,"instanceId":"0123456789abcdef0123456789abcdef","user":{"hubUserId":7,"hubUsername":"admin"}}""", "requestId")]
+    // assistantGrant не объект, а строка.
+    [InlineData("""{"type":"opencode.open","version":1,"requestId":"open_0123456789abcdef0123456789abcdef","instanceId":"0123456789abcdef0123456789abcdef","user":{"hubUserId":7,"hubUsername":"admin"},"assistantGrant":"hubag1.claims.signature"}""", "assistantGrant")]
+    public void OpenCodeBindStillRejectsWrongTypedRequiredFields(string json, string failingKey)
+    {
+        Assert.False(DesktopBridgeProtocol.TryParseInbound(json, out _, out var rejectionReason), failingKey);
+        Assert.NotNull(rejectionReason);
+        Assert.Contains(failingKey, rejectionReason, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void OpenCodeApiRequestToleratesUnknownAdditiveKeys()
+    {
+        var json = """{"type":"opencode.apiRequest","version":1,"requestId":"req_0123456789abcdef0123456789abcdef","instanceId":"0123456789abcdef0123456789abcdef","method":"GET","path":"/session","futureKey":true}""";
+
+        Assert.True(DesktopBridgeProtocol.TryParseInbound(json, out var parsed));
+        Assert.Equal(DesktopInboundMessageType.OpenCodeApiRequest, parsed.Type);
+        Assert.Equal("/session", parsed.OpenCodeApi!.Path);
+    }
+
+    [Fact]
+    public void LenientIdentityExtractionRecoversTypeAndValidRequestId()
+    {
+        const string json = """{"type":"opencode.open","version":1,"requestId":"open_0123456789abcdef0123456789abcdef","instanceId":7}""";
+
+        Assert.True(DesktopBridgeProtocol.TryExtractMessageIdentity(json, out var type, out var requestId));
+        Assert.Equal("opencode.open", type);
+        Assert.Equal("open_0123456789abcdef0123456789abcdef", requestId);
+    }
+
+    [Fact]
+    public void LenientIdentityExtractionDropsInvalidRequestIdButKeepsType()
+    {
+        // Невалидный по строгому charset requestId нельзя отражать в ответ — фронтенд его не примет.
+        const string json = """{"type":"opencode.bind","version":1,"requestId":"bad id with spaces"}""";
+
+        Assert.True(DesktopBridgeProtocol.TryExtractMessageIdentity(json, out var type, out var requestId));
+        Assert.Equal("opencode.bind", type);
+        Assert.Null(requestId);
+    }
+
+    [Fact]
+    public void LenientIdentityExtractionFailsForMalformedOrForeignPayloads()
+    {
+        Assert.False(DesktopBridgeProtocol.TryExtractMessageIdentity("not json at all", out _, out _));
+        Assert.False(DesktopBridgeProtocol.TryExtractMessageIdentity("[1,2,3]", out _, out _));
+        Assert.False(DesktopBridgeProtocol.TryExtractMessageIdentity(null, out _, out _));
+        Assert.False(DesktopBridgeProtocol.TryExtractMessageIdentity("""{"unrelated":true}""", out _, out _));
+    }
+
+    [Fact]
+    public void RejectionReasonIsReportedForEnvelopeAndVersionFailures()
+    {
+        Assert.False(DesktopBridgeProtocol.TryParseInbound("""{"type":"desktop.ready","version":2}""", out _, out var versionReason));
+        Assert.NotNull(versionReason);
+
+        Assert.False(DesktopBridgeProtocol.TryParseInbound("{broken", out _, out var jsonReason));
+        Assert.NotNull(jsonReason);
+
+        Assert.False(DesktopBridgeProtocol.TryParseInbound("""{"type":"opencode.unknownFuture","version":1,"requestId":"open_0123456789abcdef0123456789abcdef"}""", out _, out var unknownReason));
+        Assert.Equal("unknown message type", unknownReason);
     }
 }
