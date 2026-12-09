@@ -85,8 +85,8 @@
     {
       "path": "upstream-patches/v2.4.5/0013-hub-saved-document-actions.patch",
       "appliesTo": "packages/session-ui/src/message/current-message.tsx, packages/session-ui/src/timeline/session-timeline-row.tsx, packages/session-ui/src/tools/tool-renderer.tsx, packages/session-ui/src/tools/tool-result-files.tsx, packages/session-ui/src/tools/tool-result-files.css, packages/app/src/runtime/i18n/en.ts",
-      "sha256": "111664A979A375F72ADFB4E9972C857765E8A74063C54C6AE34A3D59A3905AB1",
-      "sizeBytes": 16166
+      "sha256": "221E9896BA6BDF5BE4E25C5AC00E87440899E30BDE8899709AE2B093DD9E2DD2",
+      "sizeBytes": 16256
     },
     {
       "path": "upstream-patches/v2.4.5/0014-host-web-permission-actions.patch",

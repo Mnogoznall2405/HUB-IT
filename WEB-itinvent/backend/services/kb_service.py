@@ -4,6 +4,7 @@ Knowledge base service.
 from __future__ import annotations
 
 import copy
+import os
 import re
 import threading
 import time
@@ -121,7 +122,12 @@ class KnowledgeBaseService:
         self._cached_articles: list[dict[str, Any]] | None = None
         self._cached_articles_version: str | None = None
         self._articles_cache_loaded_at = 0.0
-        self._attachments_root = self.data_manager.data_dir / "kb_attachments"
+        # Article rows can come from the shared app-db while attachment bytes
+        # stay runtime-filesystem state; keep that state in the same
+        # deployment-independent data root as the other Hub attachments.
+        configured_data_dir = str(os.getenv("HUB_DATA_DIR", "") or "").strip()
+        attachments_base = Path(configured_data_dir) if configured_data_dir else self.data_manager.data_dir
+        self._attachments_root = attachments_base / "kb_attachments"
         self._attachments_root.mkdir(parents=True, exist_ok=True)
 
     @staticmethod
