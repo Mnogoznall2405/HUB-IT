@@ -387,3 +387,21 @@ TWO DECISIVE FINDINGS:
    alone cannot; interchunk timing instrumentation is the correct measurement.
 OPEN: exact per-key concurrency limit for opencode go — probe with N parallel requests measuring
 queue-entry vs first-byte. Also whether x-opencode-session affinity affects slot allocation.
+
+
+## SESSION-HEADER STRIPPING — deliberate deviation with serving cost (2026-12-09)
+Patch 0001 egress filter strips two classes:
+1. credentialHeaders (authorization/cookies/api-keys) — SOUND: broker injects the grant, shim never
+   leaks credentials. Keep.
+2. internalMetadataHeaders (x-opencode-session, x-opencode-session-id, x-session-affinity, tracing) —
+   deliberate privacy/isolation choice preventing upstream correlation of HUB user sessions.
+Stock behavior: session/model-request.ts sends x-opencode-session-id per session (+parent id);
+generate.ts sends x-opencode-session for stateless calls — upstream expects session attribution and
+400s without it on some routes ("cannot be routed efficiently").
+COST: our chain gets 200s but plausibly loses serving affinity/prioritization — candidate contributor
+to queueing depth under load. OWNER DECISION required: privacy/isolation vs serving efficiency.
+Note session ids are ephemeral per conversation — correlation value to upstream is limited;
+serving benefit may dominate. Test harness-side: inject synthetic per-episode x-opencode-session
+in live_llm (mimics stock attribution) and compare queue timing under saturation.
+DEVIATION TABLE ENTRY T7: stock sends session attribution; HUB strips it; reason privacy/isolation;
+necessity: owner judgement; reversibility: trivially reversible per-request if policy allows.
