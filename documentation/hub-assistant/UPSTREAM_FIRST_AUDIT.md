@@ -288,3 +288,16 @@ write the instruction file into the controlled runtime dir and reference it in t
 keeping workspace discovery disabled (preserving the security property) while restoring the
 instruction channel through stock means. This REPLACES the agents.build.prompt/instructions approach
 entirely — cleaner, stock-blessed, security-preserving.
+
+
+## P1 RESOLVED — stock instructions channel VALIDATED end-to-end (2026-12-09, cival)
+Payload-level proof: system prompt contains canonical stock injection
+    Instructions from: <runtime>/agent-instructions.md
+    Use docs tools to read every user attachment under input/...
+Resolution arc complete: (1) prompt field never existed in schema; (2) agent instructions field
+never injects because shim boot disables discovery composition-wide; (3) workspace AGENTS.md same;
+(4) config instructions list — WORKS, stock-blessed, keeps discovery disabled (security-preserving:
+workspace documents cannot inject). This is the production recommendation: desktop writes the
+instructions file into the controlled runtime dir, references it in pinned config. Category B.
+FOLLOW-UP CHECK: verify runtime_dir is per-episode so parallel episodes do not overwrite the shared
+instructions file path; make path episode-unique if needed.
