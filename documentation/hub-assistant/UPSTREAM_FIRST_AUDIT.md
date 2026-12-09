@@ -458,3 +458,27 @@ Owner decision needed: placement + whether instructions text should be tenant-cu
 
 INTERIM STATE: production config currently carries agents.build.instructions (committed earlier)
 which is INERT in shim composition (discovery disabled) — harmless but dead; remove when PR-2 lands.
+
+
+## PER-SESSION QUEUING HYPOTHESIS — REFUTED; KEY-LEVEL CEILING CONFIRMED (2026-12-09)
+Controlled simultaneous experiment (identical payloads, one key, one upstream):
+batch A shared x-opencode-session x3, batch B unique sessions x3, fired together.
+Result: 2/6 served in ~2s (one from EACH batch — no session effect), 4/6 still unserved at
+300s probe timeout, distributed evenly across BOTH batches (2 shared + 2 unique).
+Per-session serialization: NO evidence. Session headers do not affect queue position —
+consistent with upstream's own wording "cannot be routed EFFICIENTLY" (affinity/prefix-cache
+benefit, not access control).
+Refined model: per-KEY concurrency ceiling ~2-4 concurrent generations (varies with upstream
+capacity; conclimit saw 4 instant, shardprobe saw 2 under v0hdr load). Excess requests enter
+a shared key-level queue with ~120s+ waits. Stock timeouts (300s/900s) tolerate this; the old
+30s override did not — the original cascade fully explained end-to-end.
+IMPLICATIONS:
+1. Session-header stripping (patch 0001) costs routing affinity/prefix-caching only; the
+   queueing catastrophe was NEVER caused by it. Restoration still worthwhile for cache hits
+   (cheaper/faster turns within a conversation) — but privacy tradeoff is owner's call.
+2. Benchmark parallelism beyond key slots is useless — workers queue. parallel=2 optimal
+   for one key; parallel=3 acceptable (episodes complete under stock timeouts).
+3. PRODUCTION SCALING (owner/commercial): if all org users share ONE opencode-go key through
+   the broker, org-wide concurrent generation ceiling is ~2-4 total. Multi-user concurrency
+   requires multiple keys (billing/quota decision) or upstream arrangement. Single-user
+   desktop never hits the ceiling alone (1-2 concurrent generations incl. subagents).
