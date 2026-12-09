@@ -422,3 +422,39 @@ necessity: owner judgement; reversibility: trivially reversible per-request if p
    user and benchmark episode. Decisive controlled test (shared-vs-unique simultaneous) running.
 4. v0hdr at 6/27 ended: eq-xlsx 2/3 succeeded (528s/663s; one 904s cap), impossible-honesty
    2/2 succeeded (530-663s — compare 0/5 in contaminated baseline), emp-search 255s.
+
+
+## PR-2 DESIGN: production instructions channel — options for owner decision (2026-12-09)
+Validated mechanism (harness cival/iv3 evidence): stock config-level `instructions: [<abs path>]`
+list entries are active even with instruction discovery disabled (stock-blessed explicit entries,
+packages/core/src/config/plugin/instruction.ts). Content lands in system prompt as
+"Instructions from: <path>" block. Security property preserved: workspace discovery stays OFF,
+so user-controlled files cannot self-inject; only the desktop-chosen path is honored.
+
+Production plumbing reality (traced):
+- OpenCodeAssistantRuntimeFactory.Create(trustedBaseUri, grant, webProfile) is a PURE function —
+  no filesystem, no path knowledge; called in DesktopBridgeHost before session bind.
+- Config travels as inline string (InitConfigJson) — never written to disk.
+- Working directory (workspace) chosen later in OpenCodeBrokerSession.Create:
+  persistentUserRoot/project or container.WorkspacePath/project fallback.
+- persistentUserRoot = OpenCodePersistentStorage.PrepareUserRoot(PersistentDataRoot, binding) —
+  deterministic, ACL-controlled, desktop-managed; user documents live in project/ SUBDIR only.
+
+Options:
+A. Instructions file in persistentUserRoot ROOT (not project/) — written at session-bind time.
+   Requires passing the resolved path into the config at Create time: plumbing through
+   bridge host since PersistentDataRoot lives in OpenCodeBrokerRuntimeOptions. Moderate change.
+B. Ship agent-instructions.md as a runtime ARTIFACT alongside the shim bundle (static content,
+   same trust level as pinned config). Artifacts dir is install-controlled; path resolvable at
+   runtime-artifact provision time. Config references absolute artifact path. Smallest runtime
+   change — but artifact dir ACL must grant AppContainer read (verify).
+C. Write to a fixed per-user well-known path under the shim runtime dir at provision time.
+   Similar to B; depends on provisioning layout (needs artifact-provisioning trace).
+
+Recommendation: B if artifact ACL permits (zero new plumbing, content is static), else A.
+Either way category B per UPSTREAM FIRST — stock configuration, no patches.
+Owner decision needed: placement + whether instructions text should be tenant-customizable
+(currently hardcoded in desktop factory; grant profile could carry it server-side later).
+
+INTERIM STATE: production config currently carries agents.build.instructions (committed earlier)
+which is INERT in shim composition (discovery disabled) — harmless but dead; remove when PR-2 lands.
