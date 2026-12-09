@@ -344,3 +344,19 @@ OPEN verification items before applying: (1) exact nesting of reasoning effort i
   in the GUI/harness or effort is a request-level setting; (3) requireReasoning default behavior for
   deepseek in stock opencode-go plugin (plugin/provider/opencode.ts) — copy its semantics rather than
   guessing. These three close directive 3 completely.
+
+
+## DIRECTIVE 3 BREAKTHROUGH — stock variant body-overlay is the reasoning channel (2026-12-09)
+v2.4.5 Variant Overlays = { settings, headers, body: Record<string, Any> } — the body overlay merges
+arbitrary fields into outbound request per variant. THIS is the stock mechanism for reasoning effort:
+no custom engine, no schema extension inside opencode — variants carry provider-specific body fields.
+Corrected equivalence/MAX-reasoning design:
+    models.<alias>.variants: [{ id: "max", body: { reasoning_effort: "max" } }]
+    (+ default/low/high variants as needed; exact effort field name per opencode go upstream contract —
+     verify with direct upstream probe comparing reasoning_tokens with/without the field)
+REMAINING CHAIN GAP (already documented): HUB gateway strict schema 422s unknown body fields —
+  the gateway pass-through extension for reasoning_effort is the only required HUB-side adaptation
+  (category C), everything else is stock configuration (category B). Variant selection in harness:
+  model ref alias/variant or default variant — verify selection mechanism in model-resolver.
+This REPLACES any notion of custom reasoning control — the upstream-first answer was in the schema
+all along: capabilities carry no reasoning in v2.4.5; variants carry it as body overlays.
