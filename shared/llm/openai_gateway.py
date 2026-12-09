@@ -35,21 +35,21 @@ class OpenAiGatewayValidationError(ValueError):
 
 
 class GatewayTextPart(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="ignore")
 
     type: Literal["text"]
     text: str = Field(max_length=128_000)
 
 
 class GatewayImageUrl(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="ignore")
 
     url: str = Field(min_length=1, max_length=MAX_GATEWAY_IMAGE_DATA_URL_CHARS)
     detail: Literal["low", "high", "original", "auto"] | None = None
 
 
 class GatewayImagePart(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="ignore")
 
     type: Literal["image_url"]
     image_url: GatewayImageUrl
@@ -70,7 +70,7 @@ class GatewayVisionPolicy:
 
 
 class GatewayToolCallFunction(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="ignore")
 
     name: str = Field(min_length=1, max_length=128)
     arguments: str = Field(default="{}", max_length=128_000)
@@ -83,7 +83,7 @@ class GatewayToolCallFunction(BaseModel):
 
 
 class GatewayToolCall(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="ignore")
 
     id: str = Field(min_length=1, max_length=128)
     type: Literal["function"] = "function"
@@ -91,7 +91,7 @@ class GatewayToolCall(BaseModel):
 
 
 class GatewayChatMessage(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="ignore")
 
     role: Literal["system", "user", "assistant", "tool"]
     content: str | list[GatewayContentPart] | None = None
@@ -131,7 +131,7 @@ class GatewayChatMessage(BaseModel):
 
 
 class GatewayFunctionDefinition(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="ignore")
 
     name: str = Field(min_length=1, max_length=128)
     description: str = Field(default="", max_length=8_000)
@@ -146,14 +146,14 @@ class GatewayFunctionDefinition(BaseModel):
 
 
 class GatewayToolDefinition(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="ignore")
 
     type: Literal["function"] = "function"
     function: GatewayFunctionDefinition
 
 
 class GatewayNamedToolChoiceFunction(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="ignore")
 
     name: str = Field(min_length=1, max_length=128)
 
@@ -165,28 +165,36 @@ class GatewayNamedToolChoiceFunction(BaseModel):
 
 
 class GatewayNamedToolChoice(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="ignore")
 
     type: Literal["function"] = "function"
     function: GatewayNamedToolChoiceFunction
 
 
 class GatewayStreamOptions(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="ignore")
 
     include_usage: bool = True
 
 
 class OpenAiChatCompletionRequest(BaseModel):
-    """Subset accepted from an untrusted sandbox container."""
+    """Permissive ingress / strict egress: accepts stock OpenCode-shaped requests.
 
-    model_config = ConfigDict(extra="forbid")
+    Unknown keys at every object level are silently dropped during validation
+    (never forwarded upstream: the outgoing payload is rebuilt exclusively from
+    vetted model fields). Protective enforcement is unaffected: forced model,
+    output-token clamp, input budgets, stream enforcement and vision policy.
+    Structural violations (wrong types, invalid enums, empty message lists,
+    policy-breaching image parts) are still rejected.
+    """
+
+    model_config = ConfigDict(extra="ignore")
 
     model: str = Field(default="hub/opencode", max_length=200)
     messages: list[GatewayChatMessage] = Field(min_length=1, max_length=256)
     temperature: float = Field(default=0.2, ge=0.0, le=2.0)
-    max_tokens: int | None = Field(default=None, ge=1, le=MAX_GATEWAY_OUTPUT_TOKENS)
-    max_completion_tokens: int | None = Field(default=None, ge=1, le=MAX_GATEWAY_OUTPUT_TOKENS)
+    max_tokens: int | None = Field(default=None, ge=1)
+    max_completion_tokens: int | None = Field(default=None, ge=1)
     stream: bool = True
     stream_options: GatewayStreamOptions | None = None
     tools: list[GatewayToolDefinition] = Field(default_factory=list, max_length=128)
