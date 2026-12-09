@@ -175,6 +175,7 @@ class LiveLlm:
                         pass
                     rec['response_bytes'] = len(buf)
                     usage = _extract_usage(bytes(buf))
+                    rec['truncated'] = usage is None
                     if usage:
                         rec['usage'] = usage
                         self.usage_log.append(usage)
@@ -183,10 +184,10 @@ class LiveLlm:
             th.start()
             try:
                 while True:
-                    try:
-                        item = q.get(timeout=120)
-                    except _queue.Empty:
-                        break
+                    # no timeout-based truncation: upstream stalls must surface to the core as
+                    # silence (production-faithful — the core's chunkTimeout/retry handles them);
+                    # the drain's own socket timeout guarantees eventual DONE.
+                    item = q.get()
                     if item is DONE:
                         break
                     yield item
