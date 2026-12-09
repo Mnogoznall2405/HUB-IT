@@ -45,6 +45,9 @@ def assistant_runtime(monkeypatch):
     raw_user = {
         "id": 42,
         "username": "assistant-user",
+        "full_name": "Ассистент Тестовый",
+        "department": "ИТ-отдел",
+        "job_title": "Системный администратор",
         "is_active": True,
         "role": "viewer",
         "use_custom_permissions": True,
@@ -207,6 +210,12 @@ def test_grant_issue_roundtrip_contains_session_binding_and_profile(assistant_ru
     assert payload["grant"].startswith("hubag1.")
     assert payload["expires_at"].endswith("Z")
     assert payload["profile"]["provider_id"] == "hub"
+    assert payload["employee"] == {
+        "username": "assistant-user",
+        "display_name": "Ассистент Тестовый",
+        "position": "Системный администратор",
+        "department": "ИТ-отдел",
+    }
     verified = assistant_gateway.verify_assistant_grant(payload["grant"])
     assert verified.user_id == assistant_runtime.raw_user["id"]
     assert verified.session_id == assistant_runtime.session_id

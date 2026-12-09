@@ -372,6 +372,17 @@ def sample_equipment():
 
 # Патчи для общих зависимостей
 @pytest.fixture(autouse=True)
+def isolate_owner_identity_lookup(monkeypatch):
+    """Never let unit/property tests probe the legacy SQL owner table.
+
+    Individual tests may replace this stub with their own deterministic rows.
+    """
+    module = sys.modules.get("backend.ai_chat.tools.itinvent")
+    if module is not None and hasattr(module, "_find_exact_owner_match"):
+        monkeypatch.setattr(module, "_find_exact_owner_match", lambda *_args, **_kwargs: (None, None, []))
+
+
+@pytest.fixture(autouse=True)
 def mock_config(monkeypatch):
     """Мок конфигурации для тестов"""
     monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "test_token")

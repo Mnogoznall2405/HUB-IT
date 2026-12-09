@@ -12,7 +12,7 @@ import logging
 from datetime import date
 from typing import Any, Optional
 
-from pydantic import AliasChoices, BaseModel, ConfigDict, Field, field_validator
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from backend.ai_chat.tools.base import AiTool, AiToolResult
 from backend.ai_chat.tools.context import (
@@ -79,6 +79,12 @@ class PeopleSearchArgs(BaseModel):
     @classmethod
     def _normalize(cls, value):
         return _normalize_text(value) or None
+
+    @model_validator(mode="after")
+    def _require_search_filter(self):
+        if not self.query and not self.department:
+            raise ValueError("Укажите имя, должность, телефон или отдел.")
+        return self
 
 
 class DepartmentGetArgs(BaseModel):

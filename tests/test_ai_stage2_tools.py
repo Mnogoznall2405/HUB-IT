@@ -1,6 +1,7 @@
 """Stage 2 ai_chat tools: directory, own mailbox/files, IT reports, compact tool specs."""
 from __future__ import annotations
 
+import pytest
 import importlib
 import sys
 import time
@@ -109,8 +110,10 @@ def test_people_search_absence_and_absent_only(monkeypatch):
 
 
 def test_people_search_requires_query_or_department():
-    result = directory.PeopleSearchTool().execute(context=_ctx(), args=directory.PeopleSearchArgs())
-    assert result.ok is False
+    # schema-level validation (D5 fix): empty selector is rejected at args construction,
+    # before execution — the model gets the validation error instead of a runtime failure
+    with pytest.raises(Exception):
+        directory.PeopleSearchArgs()
 
 
 def test_department_get_returns_head_and_path(monkeypatch):

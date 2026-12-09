@@ -82,7 +82,7 @@ def _make_context() -> AiToolExecutionContext:
         conversation_id="conv-test",
         run_id="run-test",
         user_id=1,
-        user_payload={"id": 1, "role": "viewer", "username": "tester"},
+        user_payload={"id": 1, "role": "viewer", "username": "tester", "use_custom_permissions": True, "custom_permissions": ["database.read", "ad_users.read", "computers.read"]},
         effective_database_id="test-db",
         enabled_tools=[ITINVENT_TOOL_USER_FULL_CONTEXT],
         tool_settings={

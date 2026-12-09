@@ -5264,6 +5264,249 @@ def transfer_equipment_location_by_inv_with_history(
         return result
 
 
+def transfer_equipment_status_by_inv_with_history(
+    inv_no: str,
+    new_status_no: Any,
+    changed_by: str = "IT-WEB",
+    comment: Optional[str] = None,
+    operation_id: Optional[str] = None,
+    db_id: Optional[str] = None,
+) -> dict:
+    """
+    Change the status of one equipment unit and write CI_HISTORY.
+
+    Ownership, branch, location, type, model and quantity are preserved.
+    Mirrors transfer_equipment_location_by_inv_with_history semantics:
+    row lock, operation_id idempotent replay, CI_HISTORY row, then UPDATE ITEMS.
+    """
+    result = {
+        "success": False,
+        "inv_no": str(inv_no or "").strip(),
+        "message": "",
+        "hist_id": None,
+        "replayed": False,
+    }
+
+    normalized_operation_id = str(operation_id or "").strip()
+    operation_marker = (
+        f"[operation_id={normalized_operation_id}]" if normalized_operation_id else ""
+    )
+    history_comment = str(comment or "").strip()
+    if operation_marker and operation_marker not in history_comment:
+        history_comment = f"{history_comment} {operation_marker}".strip()
+
+    try:
+        inv_no_float = float(inv_no) if inv_no not in (None, "") else None
+    except (TypeError, ValueError):
+        result["message"] = "Invalid inventory number"
+        return result
+
+    try:
+        new_status_no_int = int(new_status_no)
+    except (TypeError, ValueError):
+        result["message"] = "Invalid target status"
+        return result
+
+    db = get_db(db_id)
+    with db.get_connection() as conn:
+        cursor = conn.cursor()
+        cursor.execute(
+            """
+            SELECT TOP 2
+                i.ID, i.INV_NO, i.SERIAL_NO, i.HW_SERIAL_NO, i.PART_NO,
+                i.EMPL_NO, i.BRANCH_NO, i.LOC_NO, i.STATUS_NO,
+                i.TYPE_NO, i.MODEL_NO, i.CI_TYPE, i.QTY,
+                o.OWNER_DISPLAY_NAME AS OLD_EMPLOYEE_NAME,
+                t.TYPE_NAME AS TYPE_NAME,
+                m.MODEL_NAME AS MODEL_NAME
+            FROM ITEMS i WITH (UPDLOCK, HOLDLOCK)
+            LEFT JOIN OWNERS o ON i.EMPL_NO = o.OWNER_NO
+            LEFT JOIN CI_TYPES t ON i.CI_TYPE = t.CI_TYPE AND i.TYPE_NO = t.TYPE_NO
+            LEFT JOIN CI_MODELS m ON i.MODEL_NO = m.MODEL_NO AND i.CI_TYPE = m.CI_TYPE
+            WHERE i.CI_TYPE = 1 AND i.INV_NO = ?
+            """,
+            (inv_no_float,),
+        )
+        rows = cursor.fetchall()
+        if not rows:
+            result["message"] = f"Equipment with INV_NO {inv_no} not found"
+            return result
+        if len(rows) != 1:
+            result["message"] = f"Equipment with INV_NO {inv_no} is ambiguous"
+            return result
+
+        columns = [column[0] for column in cursor.description]
+        current = dict(zip(columns, rows[0]))
+
+        old_empl_no = current.get("EMPL_NO")
+        old_branch_no = current.get("BRANCH_NO")
+        old_loc_no = current.get("LOC_NO")
+        old_status_no = current.get("STATUS_NO")
+        old_serial_no = current.get("SERIAL_NO")
+        old_inv_no = current.get("INV_NO")
+        old_type_no = current.get("TYPE_NO")
+        old_model_no = current.get("MODEL_NO")
+        old_ci_type = current.get("CI_TYPE")
+        old_qty = current.get("QTY") if current.get("QTY") is not None else 1
+        employee_name = current.get("OLD_EMPLOYEE_NAME") or "Без владельца"
+        now = datetime.now()
+
+        cursor.execute("SELECT TOP 1 DESCR FROM STATUS WHERE STATUS_NO = ?", (new_status_no_int,))
+        status_row = cursor.fetchone()
+        if not status_row:
+            result["message"] = f"Status {new_status_no_int} not found"
+            return result
+        new_status_name = status_row[0]
+
+        old_status_name = None
+        if old_status_no is not None:
+            cursor.execute("SELECT TOP 1 DESCR FROM STATUS WHERE STATUS_NO = ?", (old_status_no,))
+            old_status_row = cursor.fetchone()
+            if old_status_row:
+                old_status_name = old_status_row[0]
+
+        # The marker is keyed by immutable ITEMS.ID, mirroring the location
+        # transfer writer: a recovered job returns the original CI_HISTORY row
+        # instead of writing a duplicate status change.
+        if operation_marker:
+            cursor.execute(
+                """
+                SELECT TOP 1
+                    h.HIST_ID, h.STATUS_NO_NEW
+                FROM CI_HISTORY h WITH (UPDLOCK, HOLDLOCK)
+                WHERE h.ITEM_ID = ?
+                  AND CHARINDEX(?, COALESCE(h.CH_COMMENT, '')) > 0
+                ORDER BY h.HIST_ID DESC
+                """,
+                (current.get("ID"), operation_marker),
+            )
+            replay = cursor.fetchone()
+            if replay:
+                replay_hist_id, replay_status_no = replay
+                same_target = str(replay_status_no) == str(new_status_no_int)
+                current_still_at_target = str(current.get("STATUS_NO")) == str(new_status_no_int)
+                if not same_target or not current_still_at_target:
+                    result["message"] = (
+                        f"operation_id {normalized_operation_id} conflicts with the current equipment state"
+                    )
+                    result["retryable"] = False
+                    return result
+
+                try:
+                    inv_text = (
+                        str(int(round(float(old_inv_no))))
+                        if old_inv_no is not None
+                        else str(inv_no)
+                    )
+                except (TypeError, ValueError):
+                    inv_text = str(inv_no)
+                result.update(
+                    {
+                        "success": True,
+                        "hist_id": int(replay_hist_id),
+                        "item_id": int(current.get("ID")),
+                        "inv_no": inv_text,
+                        "serial_no": old_serial_no,
+                        "old_status_no": old_status_no,
+                        "old_status_name": old_status_name,
+                        "new_status_no": new_status_no_int,
+                        "new_status_name": new_status_name,
+                        "type_name": current.get("TYPE_NAME"),
+                        "model_name": current.get("MODEL_NAME"),
+                        "part_no": current.get("PART_NO"),
+                        "replayed": True,
+                        "operation_id": normalized_operation_id,
+                        "message": "Status changed (idempotent replay)",
+                    }
+                )
+                return result
+
+        cursor.execute("SELECT ISNULL(MAX(HIST_ID), 0) + 1 FROM CI_HISTORY WITH (TABLOCKX, HOLDLOCK)")
+        hist_id = cursor.fetchone()[0]
+
+        cursor.execute(
+            """
+            INSERT INTO CI_HISTORY (
+                HIST_ID,
+                ITEM_ID,
+                EMPL_NO_OLD, EMPL_NO_NEW,
+                BRANCH_NO_OLD, BRANCH_NO_NEW,
+                LOC_NO_OLD, LOC_NO_NEW,
+                STATUS_NO_OLD, STATUS_NO_NEW,
+                SERIAL_NO_OLD, SERIAL_NO_NEW,
+                INV_NO_OLD, INV_NO_NEW,
+                TYPE_NO_OLD, TYPE_NO_NEW,
+                MODEL_NO_OLD, MODEL_NO_NEW,
+                CI_TYPE_OLD, CI_TYPE_NEW,
+                COMP_NO_OLD, COMP_NO_NEW,
+                QTY_OLD, QTY_NEW,
+                CH_DATE, CH_USER, CH_COMMENT
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                hist_id,
+                current.get("ID"),
+                old_empl_no, old_empl_no,
+                old_branch_no, old_branch_no,
+                old_loc_no, old_loc_no,
+                old_status_no, new_status_no_int,
+                old_serial_no, old_serial_no,
+                old_inv_no, old_inv_no,
+                old_type_no, old_type_no,
+                old_model_no, old_model_no,
+                old_ci_type, old_ci_type,
+                0, 0,
+                old_qty, old_qty,
+                now, changed_by or "IT-WEB", history_comment or None,
+            ),
+        )
+
+        cursor.execute(
+            """
+            UPDATE ITEMS
+            SET STATUS_NO = ?,
+                CH_DATE = ?,
+                CH_USER = ?
+            WHERE ID = ?
+              AND CI_TYPE = 1
+            """,
+            (
+                new_status_no_int,
+                now,
+                changed_by or "IT-WEB",
+                current.get("ID"),
+            ),
+        )
+        if cursor.rowcount != 1:
+            raise RuntimeError(f"Equipment item {current.get('ID')} was changed or removed during status change")
+
+        try:
+            inv_text = str(int(round(float(old_inv_no)))) if old_inv_no is not None else str(inv_no)
+        except (TypeError, ValueError):
+            inv_text = str(inv_no)
+
+        result.update(
+            {
+                "success": True,
+                "hist_id": int(hist_id),
+                "item_id": int(current.get("ID")),
+                "inv_no": inv_text,
+                "serial_no": old_serial_no,
+                "old_status_no": old_status_no,
+                "old_status_name": old_status_name,
+                "new_status_no": new_status_no_int,
+                "new_status_name": new_status_name,
+                "type_name": current.get("TYPE_NAME"),
+                "model_name": current.get("MODEL_NAME"),
+                "part_no": current.get("PART_NO"),
+                "operation_id": normalized_operation_id or None,
+                "message": "Status changed",
+            }
+        )
+        return result
+
+
 def _normalize_mac_for_lookup(value: Optional[str]) -> str:
     return re.sub(r"[^0-9A-Fa-f]", "", str(value or "")).upper()
 

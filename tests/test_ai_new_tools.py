@@ -16,6 +16,7 @@ for _p in (str(_ROOT), str(_ROOT / "WEB-itinvent")):
 tools_context_module = importlib.import_module("backend.ai_chat.tools.context")
 kb_module = importlib.import_module("backend.ai_chat.tools.kb")
 chat_module = importlib.import_module("backend.ai_chat.tools.chat")
+office_module = importlib.import_module("backend.ai_chat.tools.office")
 works_module = importlib.import_module("backend.ai_chat.tools.itinvent_works")
 action_cards = importlib.import_module("backend.ai_chat.action_cards")
 service_module = importlib.import_module("backend.ai_chat.service")
@@ -241,6 +242,53 @@ def test_chat_message_draft_tool(monkeypatch):
     assert captured["payload"]["text"] == "Привет!"
 
 
+def test_chat_message_draft_args_require_exactly_one_recipient():
+    # Schema validation is the model-facing contract here: a runtime-only failure
+    # would waste an LLM round trip and ambiguous mixed selectors could target the
+    # wrong conversation. A boundary test cannot inspect that contract before the
+    # tool call, so this pure validation unit test is intentional.
+    with pytest.raises(ValueError, match="exactly one"):
+        chat_module.ChatMessageSendDraftArgs(text="Привет")
+    with pytest.raises(ValueError, match="exactly one"):
+        chat_module.ChatMessageSendDraftArgs(text="Привет", peer_user_id=7, peer_name="Иван")
+    parsed = chat_module.ChatMessageSendDraftArgs(text="Привет", conversation_id="conv-1")
+    assert parsed.conversation_id == "conv-1"
+    schema = chat_module.ChatMessageSendDraftArgs.model_json_schema()
+    assert {"required": ["peer_user_id"]} in schema.get("oneOf", [])
+    assert {"required": ["conversation_id"]} in schema.get("oneOf", [])
+
+
+def test_task_create_draft_args_require_resolution_selectors():
+    # Schema validation is the model-facing contract: every person/project must
+    # be resolvable before a confirmation-card draft is built, instead of failing
+    # after an otherwise plausible LLM call.
+    with pytest.raises(ValueError, match="assignee_user_id or assignee_query"):
+        office_module.TaskCreateDraftArgs(title="Задача", project_id="general-tasks", controller_user_id=5)
+    with pytest.raises(ValueError, match="project_id or project_query"):
+        office_module.TaskCreateDraftArgs(title="Задача", assignee_user_id=5, controller_user_id=5)
+    with pytest.raises(ValueError, match="controller_user_id or controller_query"):
+        office_module.TaskCreateDraftArgs(title="Задача", assignee_user_id=5, project_id="general-tasks")
+    with pytest.raises(ValueError, match="exactly one"):
+        office_module.TaskCreateDraftArgs(
+            title="Задача",
+            assignee_user_id=5,
+            assignee_query="Иванов",
+            controller_user_id=5,
+            project_id="general-tasks",
+        )
+    parsed = office_module.TaskCreateDraftArgs(
+        title="Задача",
+        assignee_user_id=5,
+        controller_user_id=6,
+        project_id="general-tasks",
+    )
+    assert parsed.controller_user_id == 6
+    schema = office_module.TaskCreateDraftArgs.model_json_schema()
+    assert {"oneOf": [{"required": ["assignee_user_id"]}, {"required": ["assignee_query"]}]} in schema.get("allOf", [])
+    assert {"oneOf": [{"required": ["project_id"]}, {"required": ["project_query"]}]} in schema.get("allOf", [])
+    assert {"oneOf": [{"required": ["controller_user_id"]}, {"required": ["controller_query"]}]} in schema.get("allOf", [])
+
+
 def test_build_chat_message_draft_resolves_peer(monkeypatch):
     monkeypatch.setattr(
         action_cards.user_service if hasattr(action_cards, "user_service") else chat_module.user_service,
@@ -272,6 +320,11 @@ def test_build_chat_message_draft_resolves_peer(monkeypatch):
 def test_works_draft_requires_identifier():
     with pytest.raises(Exception):
         works_module.WorksDraftArgs()
+    schema = works_module.WorksDraftArgs.model_json_schema()
+    assert {"required": ["inv_no"]} in schema.get("anyOf", [])
+    assert {"required": ["serial_number"]} in schema.get("anyOf", [])
+    assert works_module.WorksDraftArgs(inv_no="INV-1").inv_no == "INV-1"
+    assert works_module.WorksDraftArgs(serial_number="SN-1").serial_number == "SN-1"
 
 
 def test_works_draft_missing_database():

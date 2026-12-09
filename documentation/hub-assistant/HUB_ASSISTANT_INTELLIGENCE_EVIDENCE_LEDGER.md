@@ -393,3 +393,30 @@ re-run once funded.
 - R-inventory: 100/100 fixture-vs-main tool parity confirmed; 9 defect classes in MCP_TOOL_QUALITY_MATRIX.md.
   Highest-severity: D1 status/location change drafts broken end-to-end (no dispatcher handler);
   D2 RBAC composite leak in user_full_context. Both are fix candidates per program section 17.
+
+
+## 2026-12-10 — P2 DeepSeek Flash MAX: stock activation confirmed on the wire
+
+**Deliverable met**: reasoning_effort reaches upstream for deepseek-v4.1-flash via a purely
+stock OpenCode configuration mechanism. Wire capture `last_request_body_89312.json` shows
+`reasoning_effort: "max"` alongside `model: deepseek-v4.1-flash` in the outbound provider body.
+
+### Mechanism (stock, evidence-based)
+- Config `model` CANNOT select variants: core `parse()` (model.ts) splits only on `/`, so
+  `hub/auto#max` becomes an unresolvable modelID and silently falls back. `#variant` parsing
+  (Ref.parse) is used only inside specific tool plugins, not the session default path.
+  => An earlier attempt using the `#max` suffix was reverted before reaching production.
+- The correct stock activation path: model-level `settings` overlay. `Model.Settings` is
+  `StructWithRest` accepting arbitrary provider options; `openai-chat.ts` serializes
+  `options.reasoningEffort` to the wire field `reasoning_effort`.
+- Configuration applied in both harness and production-line desktop runtime:
+  `settings = { reasoningEffort = "max" }` on the model entry, plus
+  `capabilities.reasoning = { supported: true, effort: [low, high, max] }` declaring support.
+
+### Chain evidence
+- schema/src/config/provider.ts: Config.Model.Capabilities includes `reasoning` union
+  (supported:false | supported:true with toggle/effort/budget) — validated config surface.
+- core/src/config/plugin/provider.ts:240-244: configured reasoning replaces base variants
+  via Variant.resolve (catalog feature; selection unavailable from config — not needed here).
+- ai/src/protocols/openai-chat.ts: `...(options.reasoningEffort ? { reasoning_effort: ... })`.
+- Commit 6ba537c6f: harness + desktop runtime aligned on the confirmed mechanism.

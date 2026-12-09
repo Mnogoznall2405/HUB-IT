@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from typing import Optional
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from backend.ai_chat.tools.base import AiTool, AiToolResult
 from backend.ai_chat.tools.context import (
@@ -59,6 +59,17 @@ class ChatConversationsSearchArgs(BaseModel):
 
 
 class ChatMessageSendDraftArgs(BaseModel):
+    model_config = ConfigDict(
+        json_schema_extra={
+            "oneOf": [
+                {"required": ["peer_user_id"]},
+                {"required": ["peer_name"]},
+                {"required": ["conversation_id"]},
+                {"required": ["conversation_title"]},
+            ]
+        }
+    )
+
     replace_action_id: Optional[str] = Field(default=None, max_length=64)
     text: str = Field(..., min_length=1, max_length=4000)
     peer_user_id: Optional[int] = Field(default=None, gt=0)
@@ -71,6 +82,18 @@ class ChatMessageSendDraftArgs(BaseModel):
     def _normalize(cls, value):
         text = _normalize_text(value)
         return text or None
+
+    @model_validator(mode="after")
+    def _require_exactly_one_recipient(self):
+        selectors = [
+            bool(self.peer_user_id),
+            bool(self.peer_name),
+            bool(self.conversation_id),
+            bool(self.conversation_title),
+        ]
+        if sum(selectors) != 1:
+            raise ValueError("provide exactly one of peer_user_id, peer_name, conversation_id or conversation_title")
+        return self
 
 
 class ChatUsersSearchTool(AiTool):
@@ -155,9 +178,9 @@ class ChatConversationsSearchTool(AiTool):
 class ChatMessageSendDraftTool(AiTool):
     tool_id = CHAT_TOOL_ACTION_MESSAGE_SEND_DRAFT
     description = (
-        "Create a pending action card to send a Hub chat message to a user (peer_user_id or peer_name) "
-        "or to a group conversation (conversation_id or conversation_title). "
-        "Does not send before user confirmation."
+        "Create a pending action card to send a Hub chat message. Pass exactly one recipient selector: "
+        "peer_user_id or peer_name for a user, conversation_id or conversation_title for a group conversation; "
+        "never combine selectors. Does not send before user confirmation."
     )
     input_model = ChatMessageSendDraftArgs
     stage = "checking_chat"

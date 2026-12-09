@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from typing import Optional
 
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from backend.ai_chat.tools.base import AiTool, AiToolResult
 from backend.ai_chat.tools.context import (
@@ -42,6 +42,10 @@ def _database_error(tool_id: str, database_id: object) -> AiToolResult:
 
 
 class WorksDraftArgs(BaseModel):
+    model_config = ConfigDict(
+        json_schema_extra={"anyOf": [{"required": ["inv_no"]}, {"required": ["serial_number"]}]}
+    )
+
     inv_no: Optional[str] = Field(default=None, max_length=120)
     serial_number: Optional[str] = Field(default=None, max_length=200)
     comment: Optional[str] = Field(default=None, max_length=1000)

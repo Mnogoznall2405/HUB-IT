@@ -75,7 +75,9 @@ QUERY_GET_OWNER_BY_NO = """
     SELECT
         o.OWNER_NO,
         o.OWNER_DISPLAY_NAME,
-        o.OWNER_DEPT
+        o.OWNER_DEPT,
+        o.OWNER_EMAIL,
+        o.OWNER_LOGIN
     FROM OWNERS o
     WHERE o.OWNER_NO = ?
 """

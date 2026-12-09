@@ -29,7 +29,11 @@ from backend.services.authorization_service import (
     PERM_TASKS_WRITE,
     authorization_service,
 )
-from backend.services.equipment_transfer_execution_service import execute_equipment_transfer
+from backend.services.equipment_transfer_execution_service import (
+    execute_equipment_location_transfer,
+    execute_equipment_status_change,
+    execute_equipment_transfer,
+)
 from backend.services.hub_service import hub_service
 from backend.services.mail_service import mail_service
 from backend.services.transfer_service import get_act_record
@@ -44,6 +48,14 @@ ACTION_STATUS_EXPIRED = "expired"
 ACTION_STATUS_FAILED = "failed"
 
 ACTION_TRANSFER = "itinvent.transfer"
+ACTION_STATUS_CHANGE = "itinvent.status_change"
+ACTION_LOCATION_CHANGE = "itinvent.location_change"
+# Legacy cards created before the dispatcher support existed persisted the
+# draft tool id as action_type.  They must remain confirmable.
+LEGACY_ACTION_STATUS_CHANGE = "itinvent.action.status_change_draft"
+LEGACY_ACTION_LOCATION_CHANGE = "itinvent.action.location_change_draft"
+ACTION_STATUS_CHANGE_TYPES = {ACTION_STATUS_CHANGE, LEGACY_ACTION_STATUS_CHANGE}
+ACTION_LOCATION_CHANGE_TYPES = {ACTION_LOCATION_CHANGE, LEGACY_ACTION_LOCATION_CHANGE}
 ACTION_CONSUMABLE_CONSUME = "itinvent.consumable.consume"
 ACTION_CONSUMABLE_QTY = "itinvent.consumable.qty"
 ACTION_OFFICE_MAIL_SEND = "office.mail.send"
@@ -1221,13 +1233,229 @@ def build_transfer_draft(
     )
 
 
+def _row_get(row: dict[str, Any], *keys: str) -> Any:
+    """Case-insensitive multi-key lookup for legacy rows with unstable casing."""
+    lowered = {str(key).lower(): value for key, value in row.items()}
+    for key in keys:
+        value = lowered.get(key.lower())
+        if value not in (None, ""):
+            return value
+    return None
+
+
+def _resolve_named_reference(
+    *,
+    rows: list[dict[str, Any]],
+    raw_no: Any,
+    raw_name: Any,
+    no_keys: tuple[str, ...],
+    name_keys: tuple[str, ...],
+    by_no_loader,
+    label: str,
+) -> tuple[int, str]:
+    """Resolve a directory entry either by number or by exact (case-insensitive) name."""
+    resolved_no = _to_int(raw_no)
+    if resolved_no is not None:
+        row = by_no_loader(resolved_no)
+        if not row:
+            raise ValueError(f"{label} with number {resolved_no} was not found")
+        name = _normalize_text(_row_get(row, *name_keys))
+        return int(resolved_no), name or str(resolved_no)
+
+    wanted = _normalize_text(raw_name).lower()
+    if not wanted:
+        raise ValueError(f"{label} is required")
+    matches = [
+        row for row in rows
+        if _normalize_text(_row_get(row, *name_keys)).lower() == wanted
+    ]
+    if len(matches) != 1:
+        raise ValueError(
+            f"{label} '{_normalize_text(raw_name)}' is not resolved exactly. "
+            "Ask the user to choose an existing value."
+        )
+    row = matches[0]
+    number = _to_int(_row_get(row, *no_keys))
+    if number is None:
+        raise ValueError(f"{label} '{_normalize_text(raw_name)}' has no number")
+    return int(number), _normalize_text(_row_get(row, *name_keys))
+
+
+def _load_equipment_items_or_raise(inv_nos: list[str], database_id: str) -> list[dict[str, Any]]:
+    items: list[dict[str, Any]] = []
+    missing: list[str] = []
+    for inv_no in inv_nos:
+        item = queries.get_equipment_by_inv(inv_no, database_id)
+        if isinstance(item, dict):
+            items.append(item)
+        else:
+            missing.append(inv_no)
+    if missing:
+        raise ValueError(f"Equipment not found: {', '.join(missing)}")
+    return items
+
+
+def _normalized_inv_nos_or_raise(payload: dict[str, Any]) -> list[str]:
+    inv_nos: list[str] = []
+    for raw in list(payload.get("inv_nos") or []):
+        inv_no = _normalize_text(raw)
+        if inv_no and inv_no not in inv_nos:
+            inv_nos.append(inv_no)
+    if not inv_nos:
+        raise ValueError("inv_nos is required")
+    return inv_nos
+
+
+def _equipment_item_brief(item: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "inv_no": _normalize_inventory_number_text(item.get("INV_NO") or item.get("inv_no")),
+        "name": _normalize_text(item.get("ITEM_NAME") or item.get("MODEL_NAME") or item.get("model_name")),
+        "owner": _normalize_text(item.get("FIO") or item.get("employee_name") or item.get("OWNER_DISPLAY_NAME")),
+    }
+
+
+def build_status_change_draft(
+    *,
+    conversation_id: str,
+    run_id: str,
+    requester_user_id: int,
+    database_id: str,
+    payload: dict[str, Any],
+) -> dict[str, Any]:
+    inv_nos = _normalized_inv_nos_or_raise(payload)
+    items = _load_equipment_items_or_raise(inv_nos, database_id)
+
+    status_rows = list(queries.get_all_statuses(database_id) or [])
+    status_no, status_name = _resolve_named_reference(
+        rows=status_rows,
+        raw_no=payload.get("new_status_no"),
+        raw_name=payload.get("new_status"),
+        no_keys=("status_no", "id"),
+        name_keys=("status_name", "status", "name", "descr"),
+        by_no_loader=lambda number: queries.get_status_by_no(number, database_id),
+        label="Status",
+    )
+
+    normalized_payload = {
+        "inv_nos": inv_nos,
+        "new_status": status_name,
+        "new_status_no": int(status_no),
+        "comment": _normalize_text(payload.get("comment")) or None,
+    }
+    preview = {
+        "title": "Изменение статуса оборудования",
+        "summary": f"Установить статус «{status_name}» для {len(items)} поз.",
+        "database_id": database_id,
+        "effects": ["смена статуса оборудования", "запись в историю"],
+        "items": [_equipment_item_brief(item) for item in items],
+        "target": {
+            "status_no": int(status_no),
+            "name": status_name,
+        },
+        "comment": normalized_payload["comment"],
+    }
+    return create_pending_action(
+        action_type=ACTION_STATUS_CHANGE,
+        conversation_id=conversation_id,
+        run_id=run_id,
+        requester_user_id=requester_user_id,
+        database_id=database_id,
+        payload=normalized_payload,
+        preview=preview,
+    )
+
+
+def build_location_change_draft(
+    *,
+    conversation_id: str,
+    run_id: str,
+    requester_user_id: int,
+    database_id: str,
+    payload: dict[str, Any],
+) -> dict[str, Any]:
+    inv_nos = _normalized_inv_nos_or_raise(payload)
+    items = _load_equipment_items_or_raise(inv_nos, database_id)
+
+    branch_rows = list(queries.get_all_branches(database_id) or [])
+    branch_no, branch_name = _resolve_named_reference(
+        rows=branch_rows,
+        raw_no=payload.get("new_branch_no"),
+        raw_name=payload.get("new_branch"),
+        no_keys=("branch_no", "branch_id", "id"),
+        name_keys=("branch_name", "branch", "name"),
+        by_no_loader=lambda number: queries.get_branch_by_no(number, database_id),
+        label="Branch",
+    )
+
+    location_rows = list(queries.get_all_locations(database_id) or [])
+    location_no, location_name = _resolve_named_reference(
+        rows=location_rows,
+        raw_no=payload.get("new_location_no"),
+        raw_name=payload.get("new_location"),
+        no_keys=("loc_no", "location_no", "location_id", "id"),
+        name_keys=("loc_name", "location", "location_name", "name", "descr"),
+        by_no_loader=lambda number: queries.get_location_by_no(number, database_id),
+        label="Location",
+    )
+    if not queries.is_location_in_branch(location_no, branch_no, database_id):
+        raise ValueError("Target location does not belong to the target branch")
+
+    normalized_payload = {
+        "inv_nos": inv_nos,
+        "new_branch": branch_name,
+        "new_branch_no": int(branch_no),
+        "new_location": location_name,
+        "new_location_no": int(location_no),
+        "comment": _normalize_text(payload.get("comment")) or None,
+    }
+    preview = {
+        "title": "Перемещение оборудования",
+        "summary": f"Переместить {len(items)} поз. в {branch_name}, {location_name}",
+        "database_id": database_id,
+        "effects": ["смена филиала и локации оборудования", "запись в историю"],
+        "items": [_equipment_item_brief(item) for item in items],
+        "target": {
+            "branch_no": int(branch_no),
+            "branch_name": branch_name,
+            "location_no": int(location_no),
+            "location_name": location_name,
+        },
+        "comment": normalized_payload["comment"],
+    }
+    return create_pending_action(
+        action_type=ACTION_LOCATION_CHANGE,
+        conversation_id=conversation_id,
+        run_id=run_id,
+        requester_user_id=requester_user_id,
+        database_id=database_id,
+        payload=normalized_payload,
+        preview=preview,
+    )
+
+
+def _normalize_inventory_number_text(value: Any) -> str:
+    """Inventory numbers are stored as FLOAT in the legacy database, so raw
+    values surface as "157526.0".  Normalize integral floats to their canonical
+    integer text for exact matching; non-numeric values pass through unchanged."""
+    text = _normalize_text(value)
+    if not text:
+        return ""
+    try:
+        numeric = float(text)
+    except (TypeError, ValueError):
+        return text
+    if numeric.is_integer():
+        return str(int(numeric))
+    return text
+
+
 def _resolve_consumable_item(*, database_id: str, payload: dict[str, Any]) -> dict[str, Any]:
     item_id = _to_int(payload.get("item_id"))
-    inv_no = _normalize_text(payload.get("inv_no"))
+    inv_no = _normalize_inventory_number_text(payload.get("inv_no"))
     rows = list(queries.get_consumables_lookup(db_id=database_id, limit=1000) or [])
     for row in rows:
         row_item_id = _to_int(row.get("ID") or row.get("id"))
-        row_inv_no = _normalize_text(row.get("INV_NO") or row.get("inv_no"))
+        row_inv_no = _normalize_inventory_number_text(row.get("INV_NO") or row.get("inv_no"))
         if item_id is not None and row_item_id == item_id:
             return row
         if inv_no and row_inv_no == inv_no:
@@ -1764,6 +1992,42 @@ def _execute_transfer(*, payload: dict[str, Any], database_id: str, current_user
         current_user=current_user,
         allow_create_owner=False,
     )
+
+
+def _execute_status_change(*, payload: dict[str, Any], database_id: str, current_user: Any) -> dict[str, Any]:
+    result = execute_equipment_status_change(
+        payload=payload,
+        db_id=database_id,
+        current_user=current_user,
+    )
+    success_count = int(result.get("success_count") or 0)
+    failed_count = int(result.get("failed_count") or 0)
+    result["success"] = success_count > 0 and failed_count == 0
+    if failed_count:
+        messages = [str(entry.get("message") or "") for entry in list(result.get("failed") or []) if isinstance(entry, dict)]
+        result["message"] = "; ".join(message for message in messages if message) or "Status change failed"
+    return result
+
+
+def _execute_location_change(*, payload: dict[str, Any], database_id: str, current_user: Any) -> dict[str, Any]:
+    # Draft payloads carry new_branch_no/new_location_no; the execution service
+    # expects branch_no/loc_no like the Web transfer flow.
+    service_payload = dict(payload)
+    service_payload["branch_no"] = payload.get("new_branch_no") or payload.get("branch_no")
+    service_payload["loc_no"] = payload.get("new_location_no") or payload.get("loc_no")
+    result = execute_equipment_location_transfer(
+        payload=service_payload,
+        db_id=database_id,
+        current_user=current_user,
+        operation_id=None,
+    )
+    success_count = int(result.get("success_count") or 0)
+    failed_count = int(result.get("failed_count") or 0)
+    result["success"] = success_count > 0 and failed_count == 0
+    if failed_count:
+        messages = [str(entry.get("message") or "") for entry in list(result.get("failed") or []) if isinstance(entry, dict)]
+        result["message"] = "; ".join(message for message in messages if message) or "Location change failed"
+    return result
 
 
 def _resolve_action_message_sender(row: AppAiPendingAction, *, fallback_user_id: int) -> int:
@@ -2322,6 +2586,8 @@ def confirm_action(*, action_id: str, current_user: Any, payload_overrides: dict
     if (
         row.action_type in {ACTION_TRANSFER, ACTION_CONSUMABLE_CONSUME, ACTION_CONSUMABLE_QTY}
         or row.action_type in ACTION_WORKS_TYPES
+        or row.action_type in ACTION_STATUS_CHANGE_TYPES
+        or row.action_type in ACTION_LOCATION_CHANGE_TYPES
     ) and not database_id:
         error = ValueError("Action database is not resolved")
         result = {"success": False, "message": str(error)}
@@ -2353,6 +2619,12 @@ def confirm_action(*, action_id: str, current_user: Any, payload_overrides: dict
                     database_id=database_id,
                     current_user=current_user,
                 )
+            elif row.action_type in ACTION_STATUS_CHANGE_TYPES:
+                _require_permission(current_user, PERM_DATABASE_WRITE)
+                result = _execute_status_change(payload=payload, database_id=database_id, current_user=current_user)
+            elif row.action_type in ACTION_LOCATION_CHANGE_TYPES:
+                _require_permission(current_user, PERM_DATABASE_WRITE)
+                result = _execute_location_change(payload=payload, database_id=database_id, current_user=current_user)
             elif row.action_type in {ACTION_OFFICE_MAIL_SEND, ACTION_OFFICE_MAIL_REPLY}:
                 payload = _apply_office_mail_overrides(payload, payload_overrides)
                 row.payload_json = _json_dumps(payload)

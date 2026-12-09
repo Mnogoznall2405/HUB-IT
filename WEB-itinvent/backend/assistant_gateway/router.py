@@ -341,6 +341,15 @@ async def create_assistant_grant(
             "binding_id": expected_binding,
             "session_generation": session_generation,
             "profile": build_assistant_profile(),
+            # Additive, unsigned presentation/personalization context. Authorization remains
+            # server-side in the signed grant and session-binding revalidation; desktop treats
+            # these fields as bounded display facts, not as an authority override.
+            "employee": {
+                "username": current_user.username,
+                "display_name": current_user.full_name or current_user.username,
+                "position": current_user.job_title,
+                "department": current_user.department,
+            },
         },
         headers={"Cache-Control": "no-store"},
     )

@@ -37,7 +37,7 @@ def _make_context() -> AiToolExecutionContext:
         conversation_id="conv-test",
         run_id="run-test",
         user_id=1,
-        user_payload={"id": 1, "role": "viewer", "username": "tester"},
+        user_payload={"id": 1, "role": "viewer", "username": "tester", "use_custom_permissions": True, "custom_permissions": ["database.read", "ad_users.read", "computers.read"]},
         effective_database_id="test-db",
         enabled_tools=[ITINVENT_TOOL_USER_FULL_CONTEXT],
         tool_settings={
@@ -249,3 +249,61 @@ def test_ad_user_not_found_returns_ad_none_with_error():
     assert result.ok is True
     assert result.data["ad"] is None
     assert result.data["ad_error"] == "User not found in AD"
+
+
+def test_composite_sections_follow_custom_permission_matrix():
+    """database.read alone must not disclose AD or inventory-agent sections.
+
+    This is a permission-matrix unit test: an E2E route test cannot reproduce the
+    four custom-permission combinations without bypassing the normal seeded role setup.
+    """
+    employee_row = {
+        "OWNER_NO": 12345,
+        "OWNER_DISPLAY_NAME": "Тестов Тест Тестович",
+        "OWNER_LOGIN": "testov_tt",
+        "OWNER_DEPT": "IT отдел",
+        "OWNER_EMAIL": "testov_tt@example.com",
+    }
+    variants = [
+        (["database.read"], False, False),
+        (["database.read", "ad_users.read"], True, False),
+        (["database.read", "computers.read"], False, True),
+        (["database.read", "ad_users.read", "computers.read"], True, True),
+    ]
+    class _Store:
+        def search_host_keys(self, _query, _keys):
+            return {"aa-bb-cc-00-00-01"}
+
+    inventory_host = {
+        "hostname": "HOST-1", "ip_primary": "192.0.2.10", "mac_address": "AA-BB-CC-00-00-01",
+        "last_seen_at": 1_700_000_000, "current_user": "testov_tt",
+    }
+    equipment_rows = [{"INV_NO": "INV-1", "MAC_ADDRESS": "AA-BB-CC-00-00-01", "NETBIOS_NAME": "HOST-1"}]
+
+    for permissions, expect_ad, expect_sessions in variants:
+        context = _make_context()
+        context.user_payload["custom_permissions"] = permissions
+        with (
+            patch("backend.ai_chat.tools.itinvent._resolve_tool_database_id", return_value="test-db"),
+            patch("backend.ai_chat.tools.itinvent.queries.get_owner_no_by_name", return_value=12345),
+            patch("backend.ai_chat.tools.itinvent.queries.get_owner_by_no", return_value=employee_row),
+            patch("backend.ai_chat.tools.itinvent.queries.get_owner_email_by_no", return_value=employee_row["OWNER_EMAIL"]),
+            patch("backend.ai_chat.tools.itinvent.queries.get_equipment_by_owner", return_value=equipment_rows),
+            patch("backend.services.inventory_read.get_inventory_app_store", return_value=_Store()),
+            patch("backend.services.inventory_read.get_inventory_host", return_value=inventory_host),
+            patch("backend.services.ad_users_service.get_ad_user_logon_history", return_value={
+                "status": "ok", "login": "testov_tt", "display_name": "Тестов Тест Тестович",
+                "account_type": "user", "last_logon": None, "logon_count": 0,
+                "last_password_change": None,
+            }),
+            patch("backend.services.ad_users_service.get_ad_user_lockout_status", return_value={
+                "status": "ok", "login": "testov_tt", "display_name": "Тестов Тест Тестович", "is_locked": False,
+            }),
+        ):
+            result = UserFullContextTool().execute(context=context, args=UserFullContextArgs(query="Тестов"))
+
+        assert result.ok is True
+        assert (result.data["ad"] is not None) is expect_ad
+        assert (result.data["active_sessions"] is not None) is expect_sessions
+        assert result.data["section_access"]["ad"] == ("allowed" if expect_ad else "forbidden")
+        assert result.data["section_access"]["computer_sessions"] == ("allowed" if expect_sessions else "forbidden")

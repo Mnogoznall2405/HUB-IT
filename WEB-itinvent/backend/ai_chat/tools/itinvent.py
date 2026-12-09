@@ -10,7 +10,7 @@ from typing import Any, Literal, Optional
 
 logger = logging.getLogger(__name__)
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from backend.ai_chat.tools.base import AiTool, AiToolResult
 from backend.ai_chat.tools.context import (
@@ -43,6 +43,8 @@ from backend.ai_chat.tools.context import (
     ITINVENT_TOOL_EQUIPMENT_MODELS_SEARCH,
     ITINVENT_TOOL_USER_BY_NAME,
     ITINVENT_TOOL_USER_FULL_CONTEXT,
+    ITINVENT_TOOL_COMPUTERS_SEARCH,
+    AD_TOOL_USER_PASSWORD_STATUS,
     WAREHOUSE_TOOL_BALANCES_SEARCH,
     get_available_database_options,
 )
@@ -297,6 +299,23 @@ def _coerce_int(value: Any) -> int | None:
         return None
 
 
+def _normalize_inv_no_text(value: object, *, limit: int = 120) -> str:
+    """Inventory numbers are FLOAT columns in the legacy database.  Surface them
+    as the canonical integer text ("157613", not "157613.0") so model-visible
+    values round-trip exactly into card/draft lookups.  Non-numeric inventory
+    numbers (allowed in some databases) pass through unchanged."""
+    text = _truncate_text(value, limit=limit)
+    if not text:
+        return text
+    try:
+        numeric = float(text)
+    except (TypeError, ValueError):
+        return text
+    if numeric.is_integer() and re.fullmatch(r"\d+\.0+", text):
+        return str(int(numeric))
+    return text
+
+
 def _calculate_agent_status(last_seen_at: int) -> str:
     """Determine agent status based on last heartbeat timestamp."""
     from backend.services.inventory_read import ONLINE_MAX_AGE_SECONDS, STALE_MAX_AGE_SECONDS
@@ -313,7 +332,7 @@ def _calculate_agent_status(last_seen_at: int) -> str:
 
 
 def _normalize_equipment_item(row: dict[str, Any], *, database_id: str | None) -> dict[str, Any]:
-    inv_no = _truncate_text(_row_value(row, "inv_no", "inventory_number", "inventory_no"), limit=120)
+    inv_no = _normalize_inv_no_text(_row_value(row, "inv_no", "inventory_number", "inventory_no"), limit=120)
     serial_no = _truncate_text(_row_value(row, "serial_no", "serial_number", "sn"), limit=180)
     hardware_serial = _truncate_text(_row_value(row, "hardware_serial", "hw_serial", "hw_serial_no"), limit=180)
     type_name = _truncate_text(_row_value(row, "type_name", "item_type", "type"), limit=180)
@@ -415,8 +434,8 @@ def _normalize_branch_item(row: dict[str, Any], *, database_id: str | None) -> d
 
 
 def _normalize_location_item(row: dict[str, Any], *, database_id: str | None) -> dict[str, Any]:
-    location_no = _truncate_text(_row_value(row, "location_no", "location_id", "id"), limit=60)
-    location_name = _truncate_text(_row_value(row, "location", "location_name", "name", "description"), limit=220)
+    location_no = _truncate_text(_row_value(row, "location_no", "location_id", "loc_no", "id"), limit=60)
+    location_name = _truncate_text(_row_value(row, "location", "location_name", "loc_name", "name", "description", "descr"), limit=220)
     branch_no = _truncate_text(_row_value(row, "branch_no", "branch_id"), limit=60)
     branch_name = _truncate_text(_row_value(row, "branch", "branch_name"), limit=180)
     return {
@@ -457,7 +476,7 @@ def _normalize_status_item(row: dict[str, Any], *, database_id: str | None) -> d
 
 def _normalize_consumable_item(row: dict[str, Any], *, database_id: str | None) -> dict[str, Any]:
     item_id = _coerce_int(_row_value(row, "id"))
-    inv_no = _truncate_text(_row_value(row, "inv_no", "inventory_number", "inventory_no"), limit=120)
+    inv_no = _normalize_inv_no_text(_row_value(row, "inv_no", "inventory_number", "inventory_no"), limit=120)
     type_no = _coerce_int(_row_value(row, "type_no"))
     model_no = _coerce_int(_row_value(row, "model_no"))
     qty = _coerce_int(_row_value(row, "qty"))
@@ -502,7 +521,7 @@ EQUIPMENT_ANALYTICS_GROUPS: dict[str, tuple[str, ...]] = {
     "owner_department": ("department", "employee_dept", "owner_dept", "otdel"),
     "owner": ("employee_name", "fio", "owner_fio", "owner_name", "user_fio"),
     "model": ("model_name", "model"),
-    "vendor": ("vendor_name", "vendor"),
+    "vendor": ("vendor_name", "vendor", "manufacturer"),
 }
 CONSUMABLE_ANALYTICS_GROUPS: dict[str, tuple[str, ...]] = {
     "branch": ("branch", "branch_name", "filial", "company"),
@@ -761,8 +780,8 @@ class TransferDraftArgs(BaseModel):
 
 
 class ConsumableDraftArgs(BaseModel):
-    item_id: Optional[int] = Field(default=None, ge=1)
-    inv_no: Optional[str] = Field(default=None, max_length=120)
+    item_id: Optional[int] = Field(default=None, ge=1, description="Consumable row id; resolve it with itinvent.consumables.search or itinvent.entity.resolve first.")
+    inv_no: Optional[str] = Field(default=None, max_length=120, description="Consumable inventory number. Either item_id or inv_no is required.")
     qty: int = Field(..., ge=0)
     reason: Optional[str] = Field(default=None, max_length=500)
     database_id: Optional[str] = Field(default=None, max_length=128)
@@ -772,6 +791,12 @@ class ConsumableDraftArgs(BaseModel):
     def _normalize_optional_text(cls, value):
         text = _normalize_text(value)
         return text or None
+
+    @model_validator(mode="after")
+    def _require_identifier(self):
+        if self.item_id is None and not self.inv_no:
+            raise ValueError("item_id or inv_no is required")
+        return self
 
 
 class DatabaseCurrentTool(AiTool):
@@ -1104,7 +1129,11 @@ class EquipmentListByBranchTool(AiTool):
 
 class EmployeeSearchTool(AiTool):
     tool_id = ITINVENT_TOOL_EMPLOYEE_SEARCH
-    description = "Search ITinvent employees by name or department."
+    description = (
+        "Canonical paginated ITinvent employee search by display-name fragment or department. "
+        "Returns normalized OWNER_NO candidates for follow-up itinvent.employee.list_equipment. "
+        "Use itinvent.user.by_name only when a verified exact login/email/display-name identity is required."
+    )
     input_model = EmployeeSearchArgs
     stage = "checking_itinvent"
 
@@ -1639,8 +1668,8 @@ class EntityResolveTool(AiTool):
             rows = list(queries.get_all_locations(database_id) or [])
             filtered = [
                 row for row in rows
-                if query_lower in _normalize_text(_row_value(row, "location", "location_name", "name", "description")).lower()
-                or query_lower in _normalize_text(_row_value(row, "location_no", "location_id", "id")).lower()
+                if query_lower in _normalize_text(_row_value(row, "location", "location_name", "loc_name", "name", "description", "descr")).lower()
+                or query_lower in _normalize_text(_row_value(row, "location_no", "location_id", "loc_no", "id")).lower()
             ]
             total = len(filtered)
             items = [_normalize_location_item(row, database_id=database_id) for row in _cap_rows(filtered, args.limit) if isinstance(row, dict)]
@@ -1885,6 +1914,17 @@ class LocationChangeDraftArgs(BaseModel):
         text = _normalize_text(value)
         return text or None
 
+    @model_validator(mode="after")
+    def _require_target(self):
+        has_branch = self.new_branch_no not in (None, "") or bool(self.new_branch)
+        has_location = self.new_location_no not in (None, "") or bool(self.new_location)
+        if not has_branch or not has_location:
+            raise ValueError(
+                "both target branch (new_branch or new_branch_no) and target location "
+                "(new_location or new_location_no) are required"
+            )
+        return self
+
 
 class EquipmentHistoryTool(AiTool):
     tool_id = ITINVENT_TOOL_EQUIPMENT_HISTORY
@@ -1898,15 +1938,17 @@ class EquipmentHistoryTool(AiTool):
             return _database_error(self.tool_id, getattr(args, "database_id", None))
         try:
             from backend.database.equipment_act_history_reads import get_equipment_history_by_inv
-            rows = get_equipment_history_by_inv(args.inv_no, database_id) or []
+            payload = get_equipment_history_by_inv(args.inv_no, database_id) or {}
         except Exception as exc:
             return AiToolResult(tool_id=self.tool_id, ok=False, database_id=database_id, error=str(exc))
+        rows = list(payload.get("history") or []) if isinstance(payload, dict) else []
         return AiToolResult(
             tool_id=self.tool_id,
             ok=True,
             database_id=database_id,
             data={
                 "inv_no": args.inv_no,
+                "item_id": payload.get("item_id") if isinstance(payload, dict) else None,
                 **_result_metadata(returned_count=len(rows), total=len(rows), limit=len(rows) + 1),
                 "items": rows,
             },
@@ -1926,15 +1968,17 @@ class EquipmentActsTool(AiTool):
             return _database_error(self.tool_id, getattr(args, "database_id", None))
         try:
             from backend.database.equipment_act_history_reads import get_equipment_acts_by_inv
-            rows = get_equipment_acts_by_inv(args.inv_no, database_id) or []
+            payload = get_equipment_acts_by_inv(args.inv_no, database_id) or {}
         except Exception as exc:
             return AiToolResult(tool_id=self.tool_id, ok=False, database_id=database_id, error=str(exc))
+        rows = list(payload.get("acts") or []) if isinstance(payload, dict) else []
         return AiToolResult(
             tool_id=self.tool_id,
             ok=True,
             database_id=database_id,
             data={
                 "inv_no": args.inv_no,
+                "item_id": payload.get("item_id") if isinstance(payload, dict) else None,
                 **_result_metadata(returned_count=len(rows), total=len(rows), limit=len(rows) + 1),
                 "items": rows,
             },
@@ -2070,6 +2114,7 @@ class StatusChangeDraftTool(AiTool):
     tool_id = ITINVENT_TOOL_ACTION_STATUS_CHANGE_DRAFT
     description = (
         "Create a pending action card to change equipment status. "
+        "new_status must exactly match an existing status name (see itinvent.directory.statuses). "
         "Does not modify ITinvent until the user confirms the card."
     )
     input_model = StatusChangeDraftArgs
@@ -2080,32 +2125,15 @@ class StatusChangeDraftTool(AiTool):
         if not database_id:
             return _database_error(self.tool_id, getattr(args, "database_id", None))
         try:
-            from backend.appdb.db import app_session
-            from backend.appdb.models import AppAiPendingAction
-            from backend.ai_chat.action_cards import DRAFT_EXPIRES_IN, _utc_now, _json_dumps
-            import uuid
-            card_id = str(uuid.uuid4())
-            payload = {
-                "inv_nos": args.inv_nos,
-                "new_status": args.new_status,
-                "new_status_no": args.new_status_no,
-                "comment": args.comment,
-                "database_id": database_id,
-            }
-            expires_at = _utc_now() + DRAFT_EXPIRES_IN
-            with app_session() as session:
-                action = AppAiPendingAction(
-                    id=card_id,
-                    action_type=self.tool_id,
-                    conversation_id=context.conversation_id,
-                    run_id=context.run_id,
-                    requester_user_id=int(context.user_id),
-                    payload_json=_json_dumps(payload),
-                    expires_at=expires_at,
-                )
-                session.add(action)
-                session.commit()
-            card = {"id": card_id, "action_type": self.tool_id, "payload": payload, "expires_at": expires_at.isoformat()}
+            from backend.ai_chat.action_cards import build_status_change_draft
+
+            card = build_status_change_draft(
+                conversation_id=context.conversation_id,
+                run_id=context.run_id,
+                requester_user_id=int(context.user_id),
+                database_id=database_id,
+                payload=args.model_dump(),
+            )
             return AiToolResult(
                 tool_id=self.tool_id,
                 ok=True,
@@ -2114,13 +2142,20 @@ class StatusChangeDraftTool(AiTool):
                 sources=[_build_source(database_id)],
             )
         except Exception as exc:
-            return AiToolResult(tool_id=self.tool_id, ok=False, database_id=database_id, error=str(exc))
-
+            return AiToolResult(
+                tool_id=self.tool_id,
+                ok=False,
+                database_id=database_id,
+                error=str(exc),
+                sources=[_build_source(database_id)],
+            )
 
 class LocationChangeDraftTool(AiTool):
     tool_id = ITINVENT_TOOL_ACTION_LOCATION_CHANGE_DRAFT
     description = (
-        "Create a pending action card to change equipment location or branch. "
+        "Create a pending action card to move equipment to another branch/location. "
+        "Both the target branch and the target location are required (by exact name or number); "
+        "resolve them with itinvent.directory.branches / itinvent.directory.locations or itinvent.entity.resolve first. "
         "Does not modify ITinvent until the user confirms the card."
     )
     input_model = LocationChangeDraftArgs
@@ -2131,34 +2166,15 @@ class LocationChangeDraftTool(AiTool):
         if not database_id:
             return _database_error(self.tool_id, getattr(args, "database_id", None))
         try:
-            from backend.appdb.db import app_session
-            from backend.appdb.models import AppAiPendingAction
-            from backend.ai_chat.action_cards import DRAFT_EXPIRES_IN, _utc_now, _json_dumps
-            import uuid
-            card_id = str(uuid.uuid4())
-            payload = {
-                "inv_nos": args.inv_nos,
-                "new_branch": args.new_branch,
-                "new_branch_no": args.new_branch_no,
-                "new_location": args.new_location,
-                "new_location_no": args.new_location_no,
-                "comment": args.comment,
-                "database_id": database_id,
-            }
-            expires_at = _utc_now() + DRAFT_EXPIRES_IN
-            with app_session() as session:
-                action = AppAiPendingAction(
-                    id=card_id,
-                    action_type=self.tool_id,
-                    conversation_id=context.conversation_id,
-                    run_id=context.run_id,
-                    requester_user_id=int(context.user_id),
-                    payload_json=_json_dumps(payload),
-                    expires_at=expires_at,
-                )
-                session.add(action)
-                session.commit()
-            card = {"id": card_id, "action_type": self.tool_id, "payload": payload, "expires_at": expires_at.isoformat()}
+            from backend.ai_chat.action_cards import build_location_change_draft
+
+            card = build_location_change_draft(
+                conversation_id=context.conversation_id,
+                run_id=context.run_id,
+                requester_user_id=int(context.user_id),
+                database_id=database_id,
+                payload=args.model_dump(),
+            )
             return AiToolResult(
                 tool_id=self.tool_id,
                 ok=True,
@@ -2167,7 +2183,98 @@ class LocationChangeDraftTool(AiTool):
                 sources=[_build_source(database_id)],
             )
         except Exception as exc:
-            return AiToolResult(tool_id=self.tool_id, ok=False, database_id=database_id, error=str(exc))
+            return AiToolResult(
+                tool_id=self.tool_id,
+                ok=False,
+                database_id=database_id,
+                error=str(exc),
+                sources=[_build_source(database_id)],
+            )
+
+def _owner_candidate_view(row: dict[str, Any], *, database_id: str | None = None) -> dict[str, Any]:
+    owner_no = _row_value(row, "owner_no", "id", "employee_id")
+    full_name = _truncate_text(_row_value(row, "owner_display_name", "fio", "full_name", "name"), limit=180)
+    return {
+        "owner_no": int(owner_no) if str(owner_no or "").strip().isdigit() else owner_no,
+        "full_name": full_name or None,
+        "department": _truncate_text(_row_value(row, "owner_dept", "department"), limit=180) or None,
+        "email": _truncate_text(_row_value(row, "owner_email", "email"), limit=180) or None,
+        "login": _truncate_text(_row_value(row, "owner_login", "login"), limit=120) or None,
+        "source": _build_source(database_id),
+    }
+
+
+def _find_exact_owner_match(query: str, database_id: str) -> tuple[dict[str, Any] | None, str | None, list[dict[str, Any]]]:
+    """Resolve login/e-mail identity without confusing it with a fuzzy name hit.
+
+    Legacy ``get_owner_no_by_name(..., strict=False)`` is a LIKE search and can
+    silently pick the first namesake. Exact identity resolution is therefore
+    deliberately separate: a unique login, full e-mail or e-mail local-part wins;
+    several candidates never produce an "exact" match.
+    """
+    normalized = _normalize_text(query)
+    if not normalized:
+        return None, None, []
+    is_localpart = "@" not in normalized and bool(re.fullmatch(r"[A-Za-z0-9._-]{3,160}", normalized))
+    db = get_db(database_id)
+    rows = db.execute_query(
+        """
+        SELECT TOP 20
+            o.OWNER_NO,
+            o.OWNER_DISPLAY_NAME,
+            o.OWNER_DEPT,
+            o.OWNER_EMAIL,
+            o.OWNER_LOGIN
+        FROM OWNERS o
+        WHERE LOWER(LTRIM(RTRIM(COALESCE(o.OWNER_LOGIN, '')))) = LOWER(?)
+           OR LOWER(LTRIM(RTRIM(COALESCE(o.OWNER_EMAIL, '')))) = LOWER(?)
+           OR (? = '1' AND LOWER(LTRIM(RTRIM(COALESCE(o.OWNER_EMAIL, '')))) LIKE LOWER(? + '@%'))
+        ORDER BY o.OWNER_NO
+        """,
+        (normalized, normalized, "1" if is_localpart else "0", normalized if is_localpart else ""),
+    )
+    deduped: list[dict[str, Any]] = []
+    seen: set[int] = set()
+    for row in rows or []:
+        try:
+            owner_no = int(_row_value(row, "owner_no"))
+        except (TypeError, ValueError):
+            continue
+        if owner_no in seen:
+            continue
+        seen.add(owner_no)
+        deduped.append(dict(row))
+    query_folded = normalized.casefold()
+    exact_login = [row for row in deduped if _normalize_text(_row_value(row, "owner_login")).casefold() == query_folded]
+    exact_email = [row for row in deduped if _normalize_text(_row_value(row, "owner_email")).casefold() == query_folded]
+    localpart_email = [
+        row for row in deduped
+        if is_localpart and _normalize_text(_row_value(row, "owner_email")).split("@", 1)[0].casefold() == query_folded
+    ]
+    for candidates, match_type in ((exact_login, "login"), (exact_email, "email"), (localpart_email, "email_localpart")):
+        if len(candidates) == 1:
+            return candidates[0], match_type, deduped
+    return None, None, deduped
+
+
+def _ambiguous_user_result(tool_id: str, database_id: str, query: str, candidates: list[dict[str, Any]]) -> AiToolResult:
+    items = [_owner_candidate_view(row, database_id=database_id) for row in candidates[:10]]
+    return AiToolResult(
+        tool_id=tool_id,
+        ok=True,
+        database_id=database_id,
+        data={
+            "status": "ambiguous",
+            "query": query,
+            "count": len(items),
+            "candidates": items,
+            "employee": None,
+            "equipment": [],
+            "active_sessions": None,
+            "ad": None,
+        },
+        sources=[_build_source(database_id)],
+    )
 
 
 class UserByNameArgs(BaseModel):
@@ -2184,9 +2291,11 @@ class UserByNameArgs(BaseModel):
 class UserByNameTool(AiTool):
     tool_id = ITINVENT_TOOL_USER_BY_NAME
     description = (
-        "Search for a user/employee by name, surname, or login. "
-        "Returns employee details including OWNER_NO, full name, department, email. "
-        "Useful to resolve ambiguous employee names before looking up their equipment."
+        "Legacy employee resolver: fuzzy ITinvent name/department search plus a verified exact match "
+        "by exact display name, login, email, or unique email local-part. Returns OWNER_NO candidates, "
+        "full name, department and email; exact_match is null when the query is ambiguous. "
+        "For ordinary paginated employee search prefer canonical itinvent.employee.search; use this resolver "
+        "when a single verified owner identity is needed before equipment lookup."
     )
     input_model = UserByNameArgs
     stage = "checking_itinvent"
@@ -2198,13 +2307,20 @@ class UserByNameTool(AiTool):
         try:
             result = queries.search_employees(args.name, page=1, limit=10, db_id=database_id)
             employees = list((result or {}).get("employees") or [])
-            # Also try direct owner lookup by name for exact matches
-            owner_no = queries.get_owner_no_by_name(args.name, strict=False, db_id=database_id)
             owner_details = None
+            match_type = None
+            owner_no = queries.get_owner_no_by_name(args.name, strict=True, db_id=database_id)
             if owner_no:
                 owner_row = queries.get_owner_by_no(owner_no, db_id=database_id)
                 if owner_row:
                     owner_details = dict(owner_row)
+                    match_type = "display_name"
+            else:
+                identity_row, match_type, identity_candidates = _find_exact_owner_match(args.name, database_id)
+                if identity_row:
+                    owner_details = dict(identity_row)
+                elif len(identity_candidates) > 1:
+                    employees = employees or [_owner_candidate_view(row, database_id=database_id) for row in identity_candidates]
             return AiToolResult(
                 tool_id=self.tool_id,
                 ok=True,
@@ -2214,6 +2330,8 @@ class UserByNameTool(AiTool):
                     "count": len(employees),
                     "employees": employees,
                     "exact_match": owner_details,
+                    "match_type": match_type,
+                    "ambiguous": owner_details is None and len(employees) != 1,
                 },
                 sources=[_build_source(database_id)],
             )
@@ -2251,22 +2369,38 @@ class UserFullContextTool(AiTool):
 
         query = args.query
         try:
-            # Step 1: Search for employee — first try exact match, then fuzzy
-            owner_no = queries.get_owner_no_by_name(query, strict=False, db_id=database_id)
-
+            # Step 1: resolve exactly one employee. A fuzzy LIKE hit is never
+            # auto-promoted to a person context: several candidates are explicit,
+            # and one candidate is used only when it is the sole match.
+            owner_no = queries.get_owner_no_by_name(query, strict=True, db_id=database_id)
             employee_row = None
             if owner_no:
                 employee_row = queries.get_owner_by_no(owner_no, db_id=database_id)
             else:
-                # Fallback: search_employees
-                result = queries.search_employees(query, page=1, limit=5, db_id=database_id)
-                employees = list((result or {}).get("employees") or [])
-                if employees:
-                    # Pick the first (best) match
-                    employee_row = employees[0]
-                    owner_no = employee_row.get("OWNER_NO") or employee_row.get("owner_no")
-                    if owner_no is not None:
-                        owner_no = int(owner_no)
+                identity_row, _match_type, identity_candidates = _find_exact_owner_match(query, database_id)
+                if identity_row:
+                    owner_no = int(_row_value(identity_row, "owner_no"))
+                    employee_row = dict(identity_row)
+                    owner_row = queries.get_owner_by_no(owner_no, db_id=database_id)
+                    if isinstance(owner_row, dict):
+                        employee_row.update(owner_row)
+                elif len(identity_candidates) > 1:
+                    return _ambiguous_user_result(self.tool_id, database_id, query, identity_candidates)
+                else:
+                    result = queries.search_employees(query, page=1, limit=5, db_id=database_id)
+                    employees = list((result or {}).get("employees") or [])
+                    if len(employees) > 1:
+                        return _ambiguous_user_result(self.tool_id, database_id, query, employees)
+                    if employees:
+                        employee_row = employees[0]
+                        owner_no = employee_row.get("OWNER_NO") or employee_row.get("owner_no")
+                        if owner_no is not None:
+                            owner_no = int(owner_no)
+                            owner_row = queries.get_owner_by_no(owner_no, db_id=database_id)
+                            if isinstance(owner_row, dict):
+                                merged = dict(employee_row)
+                                merged.update(owner_row)
+                                employee_row = merged
 
             if not employee_row or not owner_no:
                 return AiToolResult(
@@ -2319,7 +2453,19 @@ class UserFullContextTool(AiTool):
                 "owner_no": owner_no,
             }
 
-            # Equipment and AD will be added in subsequent tasks (2.4)
+            # Composite sections keep the portal RBAC boundary of their source
+            # domain: database.read alone must not expose AD or inventory-agent data.
+            from backend.ai_chat.tool_permissions import user_can_use_tool
+
+            can_read_computers = user_can_use_tool(ITINVENT_TOOL_COMPUTERS_SEARCH, context.user_payload)
+            can_read_ad = user_can_use_tool(AD_TOOL_USER_PASSWORD_STATUS, context.user_payload)
+            section_access = {
+                "employee": "allowed",
+                "equipment": "allowed",
+                "computer_sessions": "allowed" if can_read_computers else "forbidden",
+                "ad": "allowed" if can_read_ad else "forbidden",
+            }
+
             # Step 2: Get equipment for this employee
             equipment_rows = queries.get_equipment_by_owner(owner_no, database_id)
             equipment_list = []
@@ -2355,7 +2501,7 @@ class UserFullContextTool(AiTool):
                 agent_last_seen = None
                 current_user = None
 
-                if mac_address or hostname:
+                if can_read_computers and (mac_address or hostname):
                     try:
                         from backend.services.inventory_read import get_inventory_host as _get_inventory_host, get_inventory_app_store as _get_inventory_app_store
                         host = None
@@ -2416,7 +2562,7 @@ class UserFullContextTool(AiTool):
             try:
                 from backend.services.inventory_read import get_inventory_host as _get_inventory_host, get_inventory_app_store as _get_inventory_app_store
                 app_store = _get_inventory_app_store()
-                if app_store is not None and (login or name):
+                if can_read_computers and app_store is not None and (login or name):
                     # Try login variants first, then surname
                     search_queries = []
                     if login:
@@ -2470,7 +2616,7 @@ class UserFullContextTool(AiTool):
             ad_section = None
             ad_error = None
 
-            if login:
+            if can_read_ad and login:
                 try:
                     from backend.services.ad_users_service import (
                         get_ad_user_logon_history,
@@ -2559,9 +2705,12 @@ class UserFullContextTool(AiTool):
                 "equipment": equipment_list,
                 "active_sessions": active_sessions if active_sessions else None,
                 "ad": ad_section,
+                "section_access": section_access,
             }
             if ad_error:
                 result_data["ad_error"] = ad_error
+            elif not can_read_ad:
+                result_data["ad_error"] = "Нет доступа к данным Active Directory."
 
             return AiToolResult(
                 tool_id=self.tool_id,
