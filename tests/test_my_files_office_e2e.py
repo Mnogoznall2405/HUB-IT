@@ -510,7 +510,7 @@ def test_spreadsheet_config_keeps_full_editing_permissions(env):
     # inserts inside filtered ranges, sorting, data validation and table operations.
     file_id = env.upload("book.xlsx", b"sheet")
     config = env.editor_config(file_id)
-    assert config["document"]["permissions"] == {"edit": True, "download": True, "print": True, "comment": True}
+    assert config["document"]["permissions"] == {"edit": True, "download": True, "print": True, "comment": True, "protect": False}
 
 
 def test_only_owner_and_collaborators_can_open_a_document(env):
