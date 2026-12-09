@@ -338,7 +338,7 @@ def test_tools_list_returns_full_exposed_read_set_for_authorized_user(mcp_runtim
     tools = response.json()["result"]["tools"]
     names = [tool["name"] for tool in tools]
     expected = [mcp_tool_name(tool_id) for tool_id in MCP_EXPOSED_TOOL_IDS]
-    assert len(expected) == 70
+    assert len(expected) == 73
     assert names == expected
     # The personal-memory write pair is the single deliberate exception to the
     # read-only tool contract (owner-scoped notes, exact-id carve-out).

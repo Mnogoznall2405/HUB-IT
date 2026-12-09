@@ -191,11 +191,14 @@ MCP_EXPOSED_TOOL_IDS: tuple[str, ...] = (
     "me.equipment",
     "me.computer.health",
     "me.account.status",
-    # Knowledge base and meeting protocols.
+    # Knowledge base, corporate form templates and meeting protocols.
     "kb.categories.list",
     "kb.articles.search",
     "kb.articles.get",
     "kb.attachments.get_text",
+    "templates.list",
+    "templates.search",
+    "templates.get",
     "voice.meetings.search",
     "voice.meeting.get",
     # IT-invent inventory references, equipment, employees, analytics and audit.

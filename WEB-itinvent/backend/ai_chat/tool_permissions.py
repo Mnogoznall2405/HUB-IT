@@ -75,6 +75,8 @@ _PREFIX_PERMISSIONS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("itinvent.", (PERM_DATABASE_READ,)),
     ("ai.files.", (PERM_CHAT_AI_USE,)),
     ("kb.", (PERM_KB_READ,)),
+    # Template catalog is a read-only facade over the same KB articles/ACL.
+    ("templates.", (PERM_KB_READ,)),
     ("office.action.mail_", (PERM_MAIL_ACCESS,)),
     ("office.mail.", (PERM_MAIL_ACCESS,)),
     ("office.action.task_", (PERM_TASKS_WRITE,)),
