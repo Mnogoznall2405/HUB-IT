@@ -192,3 +192,24 @@ Probe bypassing ALL HUB layers (synthetic 105KB payload, 100-tool catalog, cold 
    (RESP +0ms first chunk, dense flow). Upstream silence is ABSENT in-harness for warm-prefix payloads.
    Combined with cold replay probe (3.4s TTFC cache-busted): the deepseek-cold-prefill-silence theory
    is dead. Attention shifts fully to shim-side consumption/processing as the source of retry stalls.
+
+
+## CONSUMPTION-THROUGHPUT HYPOTHESIS (2026-12-09, xray experiment)
+Instrumented single-episode run (xray, stock timeouts): REQ1 134094B -> REQ2 at +127.7s with
+GROWN payload 135045B (+951B) = agent progression, NOT retry. Drain log: 52 chunks streamed in
+first 1.3s — upstream fast. Yet each generation consumes ~110-130s wall in harness while the
+byte-identical direct replay completes in 3.8s. Reconciliation: upstream finishes in seconds and
+the drain absorbs everything; the bottleneck is CONSUMPTION-side throughput in the shim/pipe/
+OpenCode SSE pipeline (per-event processing, session persistence, pipe relay) — not upstream
+silence, not timeouts. Verification needed: measure EgressResponseData frame flow rate and
+OpenCode consume rate. Harness cap 240s truncates multi-step episodes mid-loop (xray ended 244s
+cap, outputs=0) — aligned to production 900s for corrected measurement.
+
+
+## TIMEOUT OVERRIDE PROVENANCE (git history)
+Introduced in d9d6033b8 "Route desktop OpenCode through the assistant gateway (T-02, partial)" —
+commit message documents gateway/broker/sandbox design but gives NO rationale for 30s/120s values.
+Notably the same commit RAISED job CPU limits 2min -> 2h explicitly because long agent tasks are
+expected — making the tight stream timeouts inconsistent with the authors own intent. No measured
+platform constraint exists in history. Safe to treat as arbitrary conservative initial values and
+restore stock 300s/900s (category B).

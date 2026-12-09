@@ -132,6 +132,7 @@ class LiveLlm:
                 except Exception:
                     pass
                 finally:
+                    _dbg('DRAIN-EOF total_bytes=%d' % len(buf))
                     q.put(DONE)
                     try:
                         resp.close()
