@@ -162,10 +162,9 @@ public static class OpenCodeAssistantRuntimeFactory
                         input = attachment ? new[] { "text", "image" } : new[] { "text" },
                         output = new[] { "text" },
                         temperature = true,
-                        // Stock v2.4.5 reasoning contract: Variant.resolve auto-generates effort
-                        // variants ({settings: {reasoningEffort}}) which the openai-compatible
-                        // provider translates to the wire field reasoning_effort. Selected via
-                        // model ref suffix "hub/<alias>#max". Evidence: UPSTREAM_FIRST_AUDIT.md.
+                        // Stock v2.4.5 reasoning contract: declares effort support so the
+                        // catalog advertises variants. Actual activation uses the model-level
+                        // settings overlay below, because config `model` cannot select variants.
                         reasoning = new
                         {
                             supported = true,
@@ -180,6 +179,15 @@ public static class OpenCodeAssistantRuntimeFactory
                     {
                         context = 1_000_000,
                         output = 384_000,
+                    },
+                    // Stock model-level settings overlay: Model.Settings accepts arbitrary
+                    // provider options; the openai-compatible protocol serializes
+                    // reasoningEffort to the wire field reasoning_effort. This is the
+                    // stock path to force max reasoning — config `model` cannot select
+                    // variants (core parse() splits on '/', ignoring #suffix).
+                    settings = new
+                    {
+                        reasoningEffort = "max",
                     },
                 };
             },
@@ -228,7 +236,7 @@ public static class OpenCodeAssistantRuntimeFactory
                     },
                 },
             },
-            model = "hub/" + grant.DefaultModel + "#max",
+            model = "hub/" + grant.DefaultModel,
             default_agent = "build",
             experimental = new
             {

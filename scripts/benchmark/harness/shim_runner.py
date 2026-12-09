@@ -213,6 +213,9 @@ def build_config(gateway_base_url: str, mcp_url: str, model_alias: str = 'auto',
         'compatibility': {'reasoningField': 'reasoning_content'},
         'limit': {'context': 1_000_000, 'output': 384_000},
         'cost': [{'input': 0.5714, 'output': 2.2857, 'cache': {'read': 0.0114, 'write': 0}}],
+        # stock activation path: model settings overlay -> options.reasoningEffort ->
+        # wire reasoning_effort (openai-chat.ts). Variant refs are unselectable via config.
+        'settings': {'reasoningEffort': os.environ.get('HUB_REASONING_EFFORT', 'max')},
     }
     models = {a: dict(canonical) for a in aliases}
     servers = {
