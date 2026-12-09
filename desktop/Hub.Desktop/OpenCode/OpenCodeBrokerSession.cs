@@ -24,6 +24,10 @@ public sealed record OpenCodeBrokerRuntimeOptions
     /// the session keeps the fully ephemeral in-profile workspace and in-memory database.
     /// </summary>
     public string? PersistentDataRoot { get; init; }
+    /// <summary>
+    /// Managed owner-policy gate for unattended automatic export only. Explicit manual
+    /// open/reveal/save actions must remain available as the manual-download-only path.
+    /// </summary>
     internal Func<long, bool>? AllowDocumentExport { get; init; }
     internal Func<long, bool>? AllowAutomaticDocumentExport { get; init; }
     internal Func<string> ResolveDocuments { get; init; } = OpenCodeExportDirectory.ResolveDocuments;
@@ -304,10 +308,12 @@ public sealed class OpenCodeBrokerSession : IOpenCodeBrokerSession
             phaseErrorMark = "opencode_bind_session_error";
             var allowExport = effectiveOptions.AllowDocumentExport;
             var allowAutomaticExport = effectiveOptions.AllowAutomaticDocumentExport;
+            // The export object must exist even when the managed owner policy denies unattended
+            // automatic export: explicit open/reveal/save actions are manual-download-only
+            // operations and are authorized again by session-family ownership inside the action path.
             var export = persistentUserRoot is not null && effectiveOptions.AssistantRuntime is not null
-                && allowExport?.Invoke(binding.HubUserId) == true
                 ? new OpenCodeDocumentExport(binding.HubUserId, effectiveOptions.DocumentReceiptRoot,
-                    effectiveOptions.ResolveDocuments, () => allowExport(binding.HubUserId),
+                    effectiveOptions.ResolveDocuments, () => allowExport?.Invoke(binding.HubUserId) == true,
                     () => allowAutomaticExport?.Invoke(binding.HubUserId) != false,
                     effectiveOptions.CreateDocumentLauncher())
                 : null;

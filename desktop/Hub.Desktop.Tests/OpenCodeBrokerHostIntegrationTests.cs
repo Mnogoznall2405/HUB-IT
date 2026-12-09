@@ -528,13 +528,14 @@ public sealed class OpenCodeBrokerHostIntegrationTests
         var launches = new List<ProcessStartInfo>();
         var receiptDataRoot = fixture.CreateSubdirectory("desktop").FullName;
         var automaticExportEnabled = 1;
+        var documentOwnerExportEnabled = 1;
         var options = new OpenCodeBrokerRuntimeOptions
         {
             AssistantRuntime = runtime,
             PersistentDataRoot = fixture.CreateSubdirectory("storage").FullName,
             DocumentReceiptRoot = receiptDataRoot,
             ResolveDocuments = () => documents.FullName,
-            AllowDocumentExport = id => id == 9145,
+            AllowDocumentExport = id => id == 9145 && Interlocked.CompareExchange(ref documentOwnerExportEnabled, 0, 0) == 1,
             AllowAutomaticDocumentExport = id => id == 9145 && Interlocked.CompareExchange(ref automaticExportEnabled, 0, 0) == 1,
             CreateDocumentLauncher = () => new DesktopFileLauncher(File.Exists, startInfo =>
             {
@@ -549,6 +550,7 @@ public sealed class OpenCodeBrokerHostIntegrationTests
         var validation = new OpenCodeApiPolicyOptions { ApprovedModels = new HashSet<string> { "hub/auto" } };
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(90));
         var token = timeout.Token;
+        (string MessageId, string ToolId)? manualOnlyResult = null;
         try
         {
             var sessionId = "";
@@ -690,6 +692,7 @@ public sealed class OpenCodeBrokerHostIntegrationTests
                 Assert.Equal(saved, capturedLaunches[1].ArgumentList[1]);
 
                 Interlocked.Exchange(ref automaticExportEnabled, 0);
+                Interlocked.Exchange(ref documentOwnerExportEnabled, 0);
                 eventText.Clear();
                 await PromptAsync("test export manual only");
                 await WaitForEventAsync("session.execution.succeeded");
@@ -701,6 +704,7 @@ public sealed class OpenCodeBrokerHostIntegrationTests
                     manualHistory = Encoding.UTF8.GetString(await ReadResponseBody(history));
                 var manualTarget = FindDocumentResult(manualHistory, "manual-report.docx");
                 Assert.NotNull(manualTarget);
+                manualOnlyResult = manualTarget;
                 await using var manualOnlySave = StartValidatedRequest(host, validation, working, "POST", $"/api/session/{sessionId}/hub-document",
                     JsonSerializer.SerializeToUtf8Bytes(new { messageId = manualTarget.Value.MessageId, toolId = manualTarget.Value.ToolId, action = "save" }));
                 Assert.Equal(204, (await manualOnlySave.ResponseStart.WaitAsync(token)).Status);
@@ -731,6 +735,20 @@ public sealed class OpenCodeBrokerHostIntegrationTests
                 Assert.Contains("export-report.docx", text, StringComparison.Ordinal);
                 Assert.Contains("\"outcome\":\"interrupted\"", text, StringComparison.Ordinal);
                 Assert.Equal(4, output.GetFiles().Length);
+
+                // The managed owner policy may deny unattended automatic export on a shared or
+                // unprovisioned Windows profile. An explicit save action must remain available
+                // after a full host restart because it is the manual-download-only path.
+                Assert.NotNull(manualOnlyResult);
+                var manualSaved = Path.Combine(output.FullName, "manual-report.docx");
+                File.Delete(manualSaved);
+                await using var ownerlessManualSave = StartValidatedRequest(host, validation, working, "POST", $"/api/session/{sessionId}/hub-document",
+                    JsonSerializer.SerializeToUtf8Bytes(new { messageId = manualOnlyResult.Value.MessageId, toolId = manualOnlyResult.Value.ToolId, action = "save" }));
+                Assert.Equal(204, (await ownerlessManualSave.ResponseStart.WaitAsync(token)).Status);
+                await ReadResponseBody(ownerlessManualSave);
+                Assert.Equal(
+                    await File.ReadAllBytesAsync(Path.Combine(working, "output", "manual-report.docx"), token),
+                    await File.ReadAllBytesAsync(manualSaved, token));
             }
         }
         finally
