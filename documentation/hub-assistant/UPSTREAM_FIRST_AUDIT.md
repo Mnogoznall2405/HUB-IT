@@ -301,3 +301,46 @@ workspace documents cannot inject). This is the production recommendation: deskt
 instructions file into the controlled runtime dir, references it in pinned config. Category B.
 FOLLOW-UP CHECK: verify runtime_dir is per-episode so parallel episodes do not overwrite the shared
 instructions file path; make path episode-unique if needed.
+
+
+## DIRECTIVE 3 — hub provider metadata equivalence spec (2026-12-09)
+Canonical deepseek-v4.1-flash metadata (models.dev, fetched live):
+    reasoning: true | efforts [low, high, max] + toggle | interleaved field: reasoning_content
+    limit: context 1,000,000 / output 384,000 | modalities: text+image in, text out
+    cost: input 0.5714 / output 2.2857 / cache_read 0.0114 per Mtok | tool_call true | temperature true
+Current hub alias in our chain (both production + harness replication):
+    capabilities: { tools: true, input: [text], output: [text] } — NOTHING ELSE
+    No reasoning variants, no limits (synthetic fallback 200k/32k per audit), no cost data,
+    no reasoningField compatibility, no image input modality.
+Equivalence target in stock schema terms (v2.4.5 schema/model-compatibility.ts + model.ts):
+    models.<alias>.capabilities.reasoning.effort: [low, high, max] (+ toggle semantics per stock)
+    models.<alias>.capabilities.input: [text, image]  (canonical supports image — currently text-only)
+    models.<alias>.compatibility.reasoningField: reasoning_content  (matches interleaved.field)
+    models.<alias>.compatibility.requireReasoning: true  (DeepSeek requires reasoning replay on
+      assistant messages; default off — verify against stock opencode-go plugin behavior before setting)
+    limits/cost: restore via whatever stock config key carries them in v2.4.5 (check model.ts for
+      context/output/cost fields — if config cannot carry them, the correct upstream-first path is
+      re-enabling models.dev data for pinned models only, not synthetic duplication)
+MAX reasoning activation (directive 3 goal): with capabilities.reasoning.effort present, stock model
+variants surface effort selection; effort max is the documented ceiling. Verify what stock opencode
+go sets by default for deepseek (audit earlier found thinking enabled at high by default).
+VERIFICATION PROTOCOL: after config change, compare /api/model catalog output + outbound payload
+reasoning fields against a stock-opencode-go direct session for the same prompt.
+
+
+## DIRECTIVE 3 — concrete config schema decoded (v2.4.5 schema/model.ts)
+Model.Info fields available to config: capabilities, variants[], cost[], limit{context,input?,output},
+compatibility (reasoningField/requireReasoning/streamUsage/...), status, enabled.
+Concrete hub-model equivalence block (drop-in for harness replication first, then production proposal):
+    models.<alias>: {
+      capabilities: { tools: true, input: [text, image], output: [text],
+                      reasoning: <effort variants per stock Capabilities shape — verify exact nesting> },
+      compatibility: { reasoningField: "reasoning_content" },
+      limit: { context: 1000000, output: 384000 },
+      cost: [{ input: 0.5714, output: 2.2857, cache: { read: 0.0114, write: 0 } }],
+    }
+OPEN verification items before applying: (1) exact nesting of reasoning effort in Capabilities —
+  read Capabilities struct fully; (2) whether variants[] is the stock channel for effort=max selection
+  in the GUI/harness or effort is a request-level setting; (3) requireReasoning default behavior for
+  deepseek in stock opencode-go plugin (plugin/provider/opencode.ts) — copy its semantics rather than
+  guessing. These three close directive 3 completely.
