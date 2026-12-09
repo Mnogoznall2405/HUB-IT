@@ -239,7 +239,7 @@ def build_config(gateway_base_url: str, mcp_url: str, model_alias: str = 'auto',
             'build': {
                 'mode': 'primary',
                 'description': 'HUB assistant with corporate and workspace document tools.',
-                'prompt': build_prompt or PRODUCTION_BUILD_PROMPT,
+                'instructions': build_prompt or PRODUCTION_BUILD_PROMPT,
             },
             'plan': {'mode': 'primary', 'description': 'HUB planning assistant.'},
             'general': {'mode': 'subagent'},
