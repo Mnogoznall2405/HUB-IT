@@ -527,3 +527,27 @@ if completes stall-free, concurrency/preemption confirmed and both benchmark des
 NEXT regardless of outcome: (1) verify whether upstream stall correlates with concurrent load;
 (2) the harness must detect truncation (missing finish_reason/usage) and mark episodes
 suspect instead of silent acceptance — measurement integrity item, category C.
+
+
+## CRITICAL REASSESSMENT OF TIMEOUT OVERRIDES — they are defensible adaptations (2026-12-09)
+With the stall pattern confirmed at scale (89/145 streams burst-then-permanent-silence),
+the HUB overrides must be re-evaluated honestly:
+- chunkTimeout=120s fires ONLY on inter-chunk gaps. Healthy generations stream with sub-second
+  gaps (verified: median gap 0.01-0.02s even for 100s+ generations — longgen probe streamed
+  3200 chunks in 112s continuously). A 120s gap therefore NEVER occurs in healthy streams;
+  the timeout fires exclusively on permanently-stalled streams. Stock 900s would waste 15
+  minutes per stall before the same retry. The override is a REASONABLE RESILIENCE ADAPTATION
+  to a documented upstream defect class, arguably tunable even lower (30-60s still safe).
+- headerTimeout=30s similarly: healthy first-chunk latency measured 1.7-3.5s even for 150KB
+  payloads; 30s is generous. It only fires when upstream never starts a response.
+CONSEQUENCE FOR PR-1 (committed f6486118c, NOT yet merged): restoring stock 300s/900s trades
+fast-stall-recovery for stock purity. Under UPSTREAM FIRST the honest position shifts:
+stock is the default correct answer, but THIS deviation has evidence-based justification.
+OWNER DECISION REQUIRED with both options costed:
+  keep overrides (fast user-visible recovery, some retry token cost) — category C documented; or
+  restore stock (15min worst-case stall cost per turn, fewer premature retries) — category B.
+Note the original 24/45-timeout catastrophe was harness-buffering artifact + queueing, NOT the
+overrides themselves being wrong in production (broker relays promptly). PR-1 commit should be
+amended or reverted per owner decision; the audit no longer supports it unconditionally.
+OPEN: does a retry after stall succeed promptly? (determines optimal timeout value)
+OPEN: true-isolation longgen once v0hdr drains — concurrency-preemption vs inherent instability.
