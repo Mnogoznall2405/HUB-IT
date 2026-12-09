@@ -1,0 +1,45 @@
+# UPSTREAM FIRST — Audit of Deviations from Stock OpenCode
+
+Binding constraint (owner directive 2026-12-08): OpenCode is a ready agent platform, not a base
+for a custom agent. Decision ladder: A stock as-is > B stock configuration > C minimal adaptation
+of existing HUB components > D minimal upstream-compatible patch > E custom implementation
+(only with proven absence of stock alternative + separate approval).
+
+Shipped version: OpenCode v2.4.5 + HUB patches chain 0001-0011 (VERSION.txt).
+Upstream source reference: C:/Project/opencode-v2 (disconnected worktree of pinned tree).
+Broker/shim source: C:/Temp/wt-intel/desktop/.
+
+## Confirmed stock semantics (file:line evidence)
+
+| mechanism | stock behavior | evidence |
+|---|---|---|
+| headerTimeout | default 300_000ms; timer cleared when fetch resolves (headers arrive) | opencode-v2 packages/core/src/provider.ts DEFAULT_TIMEOUT_MS; aisdk.ts:154-183 |
+| chunkTimeout | default 900_000ms SSE watchdog via wrapSSE; comment: providers like DeepSeek "have specifically asked clients to allow" long silence while reasoning | provider.ts DEFAULT_CHUNK_TIMEOUT_MS |
+| usage in stream | shim sends stream_options.include_usage=true by default; escape hatch compatibility.streamUsage=false | R-reasoning audit + openai-chat.ts |
+| reasoning effort | emitted iff resolved reasoningEffort truthy; variants/capabilities.reasoning control surface | openai-chat.ts lowering |
+| gateway (HUB) | strict whitelist extra=forbid: reasoning_effort/cache fields 422 the whole request | shared/llm/openai_gateway.py:118-135 |
+
+## Deviation table (in progress — being completed as investigation lands)
+
+| # | area | stock | ours | why introduced | still needed? | path back to stock |
+|---|---|---|---|---|---|---|
+| T1 | headerTimeout | 300s | **30s override** in shim config | unknown — investigating; prime suspect in 30s abandonment cascade | UNDER INVESTIGATION | B — drop override, use stock default |
+| T2 | chunkTimeout | 900s (15min, reasoning-aware) | **120s override** | unknown | reasoning models genuinely silent 30-120s+ on cold prefill — override actively harmful | B — drop override |
+| T3 | usage trailing chunk | stock OpenCode reads stream to EOF itself — no truncation in stock consumer | harness pull-driven relay lost trailing usage; drain fix applied IN HARNESS ONLY (measurement infra, not production) | measurement necessity — production relevance depends on broker relay behavior (investigating) | harness-only, justified as measurement fidelity | n/a — not a production deviation |
+| T4 | reasoning effort | stock: variants + capabilities.reasoning | dormant — never configured | never set up | yes — V6 activation path documented | B — stock variants config + gateway schema extension (C) |
+| T5 | gateway whitelist | n/a (HUB component) | extra=forbid 422s reasoning_effort | security-first strict contract | yes, but must admit reasoning_effort deliberately | C — extend schema with validated enum |
+| T6 | provider metadata | stock opencode-go provider carries capabilities.reasoning.effort [low,high,max], reasoning_field=reasoning_content | hub alias registers bare openai-compatible w/o capabilities | broker-mediated access design | semantic equivalence required by owner | B/C — replicate stock metadata into hub provider config |
+
+## Patches chain 0001-0011 — inventory pending subagent report
+
+## 30s abandonment — causal chain hypothesis (evidence being gathered)
+
+1. deepseek cold prefill of ~29k tokens + reasoning start: upstream genuinely silent 20-40s before first chunk.
+2. IF broker relay does not deliver response headers to shim until first body byte — shim headerTimer
+   (30s override) fires during genuine silence → abort → retry with grown payload → longer prefill → cascade.
+3. The 30s match with headerTimeout=30000 is exact; chunkTimeout=120s cannot explain a 30s abort.
+4. ALTERNATIVE: shim never pulls (backpressure/relay stall) — harness pull-reading could not distinguish;
+   drain fix now separates these cases in future measurements.
+
+Interim conclusion pending subagent confirmation: the deviation T1 is the leading root-cause candidate
+and its fix is category B (stock configuration) — exactly what UPSTREAM FIRST prefers.
