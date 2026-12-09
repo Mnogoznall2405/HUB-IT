@@ -64,3 +64,63 @@ def test_query_matches_device_type_not_only_model(monkeypatch):
 def test_branch_limits_counts(monkeypatch):
     data = _run(monkeypatch, branch="Москва").data
     assert data["total"] == 2 and data["ping_online"] == 1 and data["ping_offline"] == 1
+import pytest
+
+
+def test_mfu_device_identifier_required_in_schema():
+    with pytest.raises(Exception):
+        mfu.MfuDeviceStatusArgs()
+    with pytest.raises(Exception):
+        mfu.MfuPagesMonthlyArgs()
+
+
+def test_ip_identifier_resolves_inventory_monitor_key(monkeypatch):
+    from backend.database import queries
+
+    row = {
+        "id": 70,
+        "inv_no": "INV-70",
+        "ip_address": "10.0.0.70",
+        "type_name": "МФУ",
+        "model_name": "HP LaserJet",
+        "branch_name": "",
+        "location_name": "",
+    }
+    monkeypatch.setattr(
+        queries,
+        "search_equipment_universal",
+        lambda *a, **kw: {"equipment": [row]},
+    )
+
+    key, info, error = mfu._resolve_device_reference(
+        inv_no="",
+        ip_address="10.0.0.70",
+        database_id="db-main",
+    )
+
+    assert error is None
+    assert key and key.startswith("db-main|") and key.endswith("|70")
+    assert info["inv_no"] == "INV-70"
+
+
+def test_ip_identifier_without_inventory_match_keeps_legacy_fallback(monkeypatch):
+    from backend.database import queries
+
+    monkeypatch.setattr(queries, "search_equipment_universal", lambda *a, **kw: {"equipment": []})
+    key, info, error = mfu._resolve_device_reference(
+        inv_no="",
+        ip_address="10.0.0.99",
+        database_id="db-main",
+    )
+    assert (key, info, error) == ("10.0.0.99", {}, None)
+
+def test_missing_inv_no_is_controlled_not_found(monkeypatch):
+    from backend.database import queries
+
+    monkeypatch.setattr(queries, "get_equipment_by_inv", lambda *a, **kw: None)
+    key, info, error = mfu._resolve_device_reference(
+        inv_no="NO-SUCH",
+        ip_address="",
+        database_id="db-main",
+    )
+    assert key is None and error and "not found" in error

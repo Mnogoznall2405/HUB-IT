@@ -24,6 +24,9 @@ from backend.ai_chat.tools.network import (
     NetworkWolDraftTool,
     NetworkHostInfoArgs,
     NetworkHostInfoTool,
+    NetworkSocketSearchArgs,
+    NetworkBranchOverviewArgs,
+    NetworkPortsSearchArgs,
     _build_magic_packet,
 )
 from backend.ai_chat.tools.registry import ai_tool_registry
@@ -235,11 +238,27 @@ class TestWolInputValidation:
         args = NetworkWolDraftArgs(identifier="my-pc")
         assert args.broadcast_ip == "255.255.255.255"
 
-    def test_both_none_accepted_at_model_level(self):
-        """Both identifier and mac_address can be None at Pydantic level (tool logic validates)."""
-        args = NetworkWolDraftArgs()
-        assert args.identifier is None
-        assert args.mac_address is None
+    def test_both_none_rejected_at_model_level(self):
+        """Schema rejects a draft with no device identifier before any runtime work."""
+        with pytest.raises(ValidationError):
+            NetworkWolDraftArgs()
+
+
+class TestNetworkBranchInputValidation:
+    """Branch-scoped network tools require branch_id or branch_query in schema."""
+
+    @pytest.mark.parametrize("model", [NetworkSocketSearchArgs, NetworkBranchOverviewArgs, NetworkPortsSearchArgs])
+    def test_missing_branch_rejected(self, model):
+        with pytest.raises(ValidationError):
+            model()
+
+    @pytest.mark.parametrize("model", [NetworkSocketSearchArgs, NetworkBranchOverviewArgs, NetworkPortsSearchArgs])
+    def test_branch_id_accepted(self, model):
+        assert model(branch_id=31).branch_id == 31
+
+    @pytest.mark.parametrize("model", [NetworkSocketSearchArgs, NetworkBranchOverviewArgs, NetworkPortsSearchArgs])
+    def test_branch_query_accepted(self, model):
+        assert model(branch_query="Первомайская 19").branch_query == "Первомайская 19"
 
 
 # ---------------------------------------------------------------------------
@@ -326,3 +345,74 @@ class TestBuildMagicPacket:
         assert len(packet) == 102
         # Entire packet is 0xFF
         assert packet == b"\xff" * 102
+
+class _FakeBranchRows:
+    def __init__(self, rows):
+        self._rows = rows
+
+    def fetchall(self):
+        return self._rows
+
+
+class _FakeBranchConn:
+    def __init__(self, rows):
+        self._rows = rows
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def execute(self, sql, params):
+        return _FakeBranchRows(self._rows)
+
+
+def test_branch_query_ambiguity_is_rejected_instead_of_choosing_arbitrary_branch(monkeypatch):
+    import threading
+    import backend.ai_chat.tools.network as network_module
+
+    rows = [
+        {"id": 19, "name": "Первомайская 19", "branch_code": "b19"},
+        {"id": 21, "name": "Первомайская 21", "branch_code": "b21"},
+    ]
+    monkeypatch.setattr(network_module.network_service, "_lock", threading.Lock())
+    monkeypatch.setattr(network_module.network_service, "_connect", lambda: _FakeBranchConn(rows))
+
+    with pytest.raises(ValueError, match="ambiguous"):
+        network_module._find_branch_id("Первомайская")
+
+
+def test_branch_query_exact_code_wins_over_partial_matches(monkeypatch):
+    import threading
+    import backend.ai_chat.tools.network as network_module
+
+    rows = [
+        {"id": 19, "name": "Первомайская 19", "branch_code": "b19"},
+        {"id": 21, "name": "Первомайская 21", "branch_code": "b21"},
+    ]
+    monkeypatch.setattr(network_module.network_service, "_lock", threading.Lock())
+    monkeypatch.setattr(network_module.network_service, "_connect", lambda: _FakeBranchConn(rows))
+
+    assert network_module._find_branch_id("b21") == 21
+
+def test_branch_exists_distinguishes_missing_numeric_branch(monkeypatch):
+    import threading
+    import backend.ai_chat.tools.network as network_module
+
+    class Conn:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def execute(self, sql, params):
+            class Rows:
+                def fetchone(self):
+                    return None
+            return Rows()
+
+    monkeypatch.setattr(network_module.network_service, "_lock", threading.Lock())
+    monkeypatch.setattr(network_module.network_service, "_connect", lambda: Conn())
+    assert network_module._branch_exists(999999) is False

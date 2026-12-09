@@ -8,11 +8,12 @@ rules are identical to what the employee sees in "Computers".
 from __future__ import annotations
 
 import logging
+import re
 import time
 from datetime import datetime, timezone
 from typing import Any, Literal, Optional
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from backend.ai_chat.tools.base import AiTool, AiToolResult
 from backend.ai_chat.tools.context import (
@@ -47,6 +48,15 @@ def _to_int(value: Any, default: int = 0) -> int:
         return int(float(value))
     except (TypeError, ValueError):
         return default
+
+
+def _normalize_mac_search_query(value: str) -> str:
+    """Normalize a MAC-looking identity query to the separator-free form indexed by inventory."""
+    text = _normalize_text(value)
+    compact = re.sub(r"[^0-9A-Fa-f]", "", text)
+    if len(compact) >= 2 and re.fullmatch(r"[0-9A-Fa-f:\-.]+", text):
+        return compact
+    return text
 
 
 def _gb(value: Any) -> Optional[float]:
@@ -258,6 +268,12 @@ class ComputersGetArgs(BaseModel):
     def _normalize(cls, value):
         return _normalize_text(value) or None
 
+    @model_validator(mode="after")
+    def _require_identifier(self):
+        if not self.mac_address and not self.hostname:
+            raise ValueError("Provide mac_address or hostname.")
+        return self
+
 
 class ComputersSearchTool(AiTool):
     tool_id = ITINVENT_TOOL_COMPUTERS_SEARCH
@@ -273,9 +289,10 @@ class ComputersSearchTool(AiTool):
 
     def execute(self, *, context: AiToolExecutionContext, args: ComputersSearchArgs) -> AiToolResult:
         try:
+            query = _normalize_mac_search_query(args.query) if args.field == "identity" else args.query
             payload = search_computers(
                 context=context,
-                query=args.query,
+                query=query,
                 fields=_SEARCH_FIELDS.get(args.field, _SEARCH_FIELDS["any"]),
                 status=args.status,
                 limit=args.limit,
@@ -343,7 +360,7 @@ class ComputersGetTool(AiTool):
         else:
             # Explicit MAC: still require that the host is visible to this employee.
             try:
-                payload = search_computers(context=context, query=mac, fields="identity", limit=5)
+                payload = search_computers(context=context, query=_normalize_mac_search_query(mac), fields="identity", limit=5)
             except Exception as exc:
                 return AiToolResult(tool_id=self.tool_id, ok=False, error=f"Поиск компьютеров недоступен: {exc}")
             from backend.services.inventory_read import normalize_mac as _normalize_mac

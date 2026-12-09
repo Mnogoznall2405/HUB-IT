@@ -6,6 +6,8 @@ import os
 import sys
 from pathlib import Path
 
+import pytest
+
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 WEB_ROOT = PROJECT_ROOT / "WEB-itinvent"
 if str(WEB_ROOT) not in sys.path:
@@ -82,3 +84,23 @@ def test_computers_search_detail_still_loads_full_host(monkeypatch):
 
     assert result.ok is True
     assert calls == ["AA:BB"]
+
+def test_computers_get_requires_identifier_in_schema():
+    with pytest.raises(Exception):
+        computers_module.ComputersGetArgs()
+
+
+def test_identity_search_normalizes_formatted_mac(monkeypatch):
+    captured = {}
+
+    def _search(**kwargs):
+        captured.update(kwargs)
+        return {"items": [], "total": 0}
+
+    monkeypatch.setattr(computers_module, "search_computers", _search)
+    result = computers_module.ComputersSearchTool().execute(
+        context=_ctx(),
+        args=computers_module.ComputersSearchArgs(query="90-2E-16-6A-7E-C2", field="identity"),
+    )
+    assert result.ok is True
+    assert captured["query"] == "902E166A7EC2"
