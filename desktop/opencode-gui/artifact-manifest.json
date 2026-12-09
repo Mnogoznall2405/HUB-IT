@@ -117,6 +117,12 @@
       "appliesTo": "packages/ui/src/theme/context.tsx",
       "sha256": "D867671362FF1622C39F84E95858E0D7B1CC8730DB9939F7325935F07AA8D33D",
       "sizeBytes": 1909
+    },
+    {
+      "path": "upstream-patches/v2.4.5/0018-hub-russian-localization.patch",
+      "appliesTo": "packages/app/src/runtime/i18n/language.tsx, packages/app/src/runtime/i18n/en.ts, packages/app/src/runtime/i18n/ru.ts, packages/app/src/composer/attachments/destination.ts, packages/ui/src/i18n/ru.ts",
+      "sha256": "AB341277B2E22C38C10B32D99135354A7B47DDD155218D8DECC0E8AB8977DBB5",
+      "sizeBytes": 19467
     }
   ],
   "packageOverlay": "upstream-package/v2.4.5",
