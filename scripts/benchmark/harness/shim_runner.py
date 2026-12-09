@@ -195,7 +195,7 @@ PRODUCTION_BUILD_PROMPT = (
 
 def build_config(gateway_base_url: str, mcp_url: str, model_alias: str = 'auto',
                  include_docs_mcp: bool = True, extra_model_aliases: list[str] | None = None,
-                 build_prompt: str | None = None) -> str:
+                 build_prompt: str | None = None, instructions_path: str | None = None) -> str:
     """Replicate OpenCodeAssistantRuntimeFactory config shape (desktop source of truth).
     `build_prompt` overrides the production agents.build.prompt — the V1 experiment channel."""
     aliases = [model_alias] + [a for a in (extra_model_aliases or []) if a != model_alias]
@@ -286,6 +286,11 @@ def build_config(gateway_base_url: str, mcp_url: str, model_alias: str = 'auto',
             {'action': 'mcp.use', 'resource': 'docs', 'effect': 'allow'},
         ],
     }
+    # stock config `instructions` entries are explicit requests, active even when
+    # discovery scopes are disabled by the shim boot (config plugin/instruction.ts) —
+    # the stock-blessed path for carrying workspace instructions in our chain
+    if instructions_path:
+        config['instructions'] = [instructions_path]
     return json.dumps(config)
 
 
@@ -351,8 +356,14 @@ class ShimSession:
         self.capture = capture
         self.broker = broker
         self.shim = ShimProcess(runtime_dir, workspace, capture)
+        effective_prompt = build_prompt or PRODUCTION_BUILD_PROMPT
+        instr_path = None
+        if effective_prompt:
+            instr_path = os.path.join(runtime_dir, 'agent-instructions.md').replace('\\', '/')
+            with open(instr_path, 'w', encoding='utf-8') as _fh:
+                _fh.write(effective_prompt + '\n')
         self.config_json = build_config(gateway_base_url, mcp_url, model_alias, include_docs_mcp,
-                                        build_prompt=build_prompt)
+                                        build_prompt=build_prompt, instructions_path=instr_path)
         self._next_stream = 1
         self._api_responses: dict[int, dict] = {}
         self._egress_pending: dict[int, dict] = {}
