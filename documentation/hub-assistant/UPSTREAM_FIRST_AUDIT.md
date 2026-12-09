@@ -482,3 +482,25 @@ IMPLICATIONS:
    the broker, org-wide concurrent generation ceiling is ~2-4 total. Multi-user concurrency
    requires multiple keys (billing/quota decision) or upstream arrangement. Single-user
    desktop never hits the ceiling alone (1-2 concurrent generations incl. subagents).
+
+
+## DIRECTIVE-3 COMPLETE STOCK CHAIN DECODED — explicit variants NOT needed (2026-12-09)
+Full mechanism traced in pinned v2.4.5 source:
+1. Model config declares capabilities.reasoning = {supported: true, effort: ["low","high","max"]}
+   (schema: packages/schema/src/config/provider.ts — union {supported:false} |
+   {supported:true, toggle?, effort?: string[], budget?: {min,max}}).
+2. config/plugin/provider.ts:239-246 — configured reasoning REPLACES base variants via
+   Variant.resolve(model, Variant.supports(config.capabilities.reasoning)).
+3. variant.ts — protocol for our package "@opencode/ai/providers/openai-compatible" resolves to
+   openaiCompatible -> openaiChat: efforts map to {settings: {reasoningEffort: <effort>}}.
+4. Wire translation (packages/ai/src/protocols/openai-chat.ts): options.reasoningEffort becomes
+   body field reasoning_effort in /chat/completions — the exact field upstream validated in
+   probes (none -> reasoning_tokens=0, max -> intensive reasoning streaming).
+5. SELECTION SYNTAX (packages/schema/src/model.ts Ref.parse): "providerID/modelID#variant" —
+   e.g. model: "hub/auto#max". No separate API field needed.
+CORRECTED harness/production design: drop explicit `variants` arrays entirely; declare only
+capabilities.reasoning in model metadata and select with #max. Pure stock, zero custom overlays.
+CAUTION for measurement discipline: limit.output/cost metadata influences compaction thresholds —
+applying metadata equivalence mid-run would contaminate v0hdr. Apply after baseline completes.
+OPEN validation: does upstream accept effort values low/high (only none/max probe-validated)?
+Pass-through strings — upstream validates; test cheaply once key free.
