@@ -168,11 +168,12 @@ describe('editor network-recovery reliability states', () => {
       events.onRequestRefreshFile?.();
     });
     const callsBefore = mockGetEditorConfig.mock.calls.length;
-    // The deadline is checkpoint interval (120s) + margin (60s). Past it, the retry
-    // loop must stop and the user must get the recovery state instead of the infinite
-    // "waiting for a new version" banner that production evidenced.
+    // The deadline is checkpoint interval (120s) + margin (60s) = 180s. Detection happens
+    // inside a retry, and the jittered backoff is capped at 30s per step - so the detecting
+    // retry may land as late as 210s. Advancing 250s keeps the test deterministic;
+    // a shorter window turns it into a coin flip on Math.random jitter.
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(200000);
+      await vi.advanceTimersByTimeAsync(250000);
     });
     expect(screen.getByTestId('my-files-office-recovery')).toHaveTextContent('не восстановилась автоматически');
     const callsAtRecovery = mockGetEditorConfig.mock.calls.length;

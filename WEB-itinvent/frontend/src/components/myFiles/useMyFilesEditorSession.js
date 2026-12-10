@@ -189,14 +189,12 @@ export default function useMyFilesEditorSession({ fileId, initialCompare = '', o
     let presenceInFlight = false;
     // Network-recovery reliability layer.
     let connection = '';                // last editor-reported protocol state
-    let disconnectedAt = 0;             // when the current/last protocol disconnect started
-    let lastDisconnectAt = 0;           // completed disconnect windows for user-facing detail
+    let lastDisconnectAt = 0;           // when the most recent disconnect started (user-facing detail)
     let dirtySince = 0;                 // timestamp of the current unbroken dirty stretch
     let dirtyWatchTimer = null;
     let syncProvenThisEpoch = false;    // a full dirty->clean cycle completed since last reconnect
     let refreshDeadSince = 0;           // when the same-key refresh retry loop started
     let recoveryMode = false;           // terminal recovery UX reached; retries stopped
-    let unverifiedNotified = false;
     const update = (patch) => { if (!disposed) setStatus((previous) => ({ ...previous, ...patch })); };
     setStatus(initialStatus());
     setDiscardAction(null);
@@ -248,7 +246,6 @@ export default function useMyFilesEditorSession({ fileId, initialCompare = '', o
     const enterRecovery = (reason) => {
       if (disposed || terminal || recoveryMode) return;
       recoveryMode = true;
-      unverifiedNotified = true;
       // Automatic retry machinery stops here: the user owns the next step. The editor
       // instance is deliberately retained alive - its visible content may be the only
       // copy of unsynced work, and destroying it would complete the loss we are
@@ -301,12 +298,10 @@ export default function useMyFilesEditorSession({ fileId, initialCompare = '', o
       if (disposed || terminal) return;
       if (state === 'disconnected') {
         if (connection !== 'disconnected') {
-          disconnectedAt = Date.now();
-          lastDisconnectAt = disconnectedAt;
+          lastDisconnectAt = Date.now();
           // A new disconnect invalidates every earlier proof: the session may be dead
           // server-side even if the transport comes back.
           syncProvenThisEpoch = false;
-          unverifiedNotified = false;
         }
       } else if (state === 'connected') {
         // Transport is back. This is NOT synchronization: restore may be rejected
