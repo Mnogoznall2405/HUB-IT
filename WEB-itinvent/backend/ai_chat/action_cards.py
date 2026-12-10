@@ -64,6 +64,7 @@ ACTION_OFFICE_MAIL_FORWARD = "office.mail.forward"
 ACTION_OFFICE_TASK_CREATE = "office.task.create"
 ACTION_OFFICE_TASK_COMMENT = "office.task.comment"
 ACTION_OFFICE_TASK_STATUS = "office.task.status"
+ACTION_OFFICE_TASK_UPDATE = "office.task.update"
 ACTION_REPORT_FORMAT_CHOICE = "ai.report.format_choice"
 ACTION_AI_CHOICE = "ai.choice.reply"
 AI_CHOICE_MAX_OPTIONS = 8
@@ -507,6 +508,23 @@ def _build_office_task_preview(*, action_type: str, payload: dict[str, Any]) -> 
             "task": {
                 "task_id": _normalize_text(payload.get("task_id")),
                 "body_preview": _normalize_text(payload.get("body"))[:500],
+            },
+        }
+    if action_type == ACTION_OFFICE_TASK_UPDATE:
+        changes = []
+        for key, label in (("title", "название"), ("description", "описание"), ("due_at", "срок"), ("priority", "приоритет")):
+            if _normalize_text(payload.get(key)):
+                changes.append(label)
+        return {
+            "title": "Изменение задачи",
+            "summary": f"{_normalize_text(payload.get('task_title')) or _normalize_text(payload.get('task_id'))}: {', '.join(changes) or 'обновление'}",
+            "effects": ["изменение параметров Hub-задачи"],
+            "task": {
+                "task_id": _normalize_text(payload.get("task_id")),
+                "title": _normalize_text(payload.get("title")) or None,
+                "description_preview": _normalize_text(payload.get("description"))[:300] or None,
+                "due_at": _normalize_text(payload.get("due_at")) or None,
+                "priority": _normalize_text(payload.get("priority")) or None,
             },
         }
     operation = _normalize_text(payload.get("operation"))
@@ -1567,7 +1585,7 @@ def build_office_task_draft(
     requester_user_id: int,
     payload: dict[str, Any],
 ) -> dict[str, Any]:
-    if action_type not in {ACTION_OFFICE_TASK_CREATE, ACTION_OFFICE_TASK_COMMENT, ACTION_OFFICE_TASK_STATUS}:
+    if action_type not in {ACTION_OFFICE_TASK_CREATE, ACTION_OFFICE_TASK_COMMENT, ACTION_OFFICE_TASK_STATUS, ACTION_OFFICE_TASK_UPDATE}:
         raise ValueError(f"Unsupported office task action_type: {action_type}")
     normalized_payload = dict(payload or {})
     return create_pending_action(
@@ -2555,6 +2573,26 @@ def _execute_office_task_status(*, payload: dict[str, Any], current_user: Any) -
     return {"success": bool(task), "task": task, "task_id": task_id, "operation": operation}
 
 
+def _execute_office_task_update(*, payload: dict[str, Any], current_user: Any) -> dict[str, Any]:
+    _require_permission(current_user, PERM_TASKS_READ)
+    task_id = _normalize_text(payload.get("task_id"))
+    update_payload: dict[str, Any] = {}
+    for key in ("title", "description", "due_at", "priority"):
+        if _normalize_text(payload.get(key)):
+            update_payload[key] = _normalize_text(payload.get(key))
+    if not update_payload:
+        raise ValueError("No task changes to apply")
+    task = hub_service.update_task(
+        task_id,
+        update_payload,
+        actor_user_id=int(_user_attr(current_user, "id", 0) or 0),
+        is_admin=_is_admin_user(current_user),
+    )
+    if not task:
+        raise LookupError("Task not found or not editable")
+    return {"success": True, "task": task, "task_id": task_id, "updated_fields": sorted(update_payload)}
+
+
 def _execute_ad_unlock(*, payload: dict[str, Any], current_user: Any) -> dict[str, Any]:
     _require_permission(current_user, PERM_AD_USERS_MANAGE)
     from backend.services.ad_users_service import unlock_ad_user_account
@@ -2689,6 +2727,8 @@ def confirm_action(*, action_id: str, current_user: Any, payload_overrides: dict
                 result = _execute_office_task_comment(payload=payload, current_user=current_user)
             elif row.action_type == ACTION_OFFICE_TASK_STATUS:
                 result = _execute_office_task_status(payload=payload, current_user=current_user)
+            elif row.action_type == ACTION_OFFICE_TASK_UPDATE:
+                result = _execute_office_task_update(payload=payload, current_user=current_user)
             elif row.action_type in ACTION_WORKS_TYPES:
                 result = _execute_works_action(
                     action_type=row.action_type,

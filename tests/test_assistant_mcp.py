@@ -343,7 +343,7 @@ def test_tools_list_returns_full_exposed_read_set_for_authorized_user(mcp_runtim
     tools = response.json()["result"]["tools"]
     names = [tool["name"] for tool in tools]
     expected = [mcp_tool_name(tool_id) for tool_id in MCP_EXPOSED_TOOL_IDS]
-    assert len(expected) == 83
+    assert len(expected) == 84
     assert names == expected
     # Two deliberate exact-id exceptions to the read-only tool contract:
     # the owner-scoped personal-memory write pair and the prepare-only action
@@ -357,6 +357,7 @@ def test_tools_list_returns_full_exposed_read_set_for_authorized_user(mcp_runtim
         "hub_office_action_mail_reply_draft",
         "hub_office_action_mail_forward_draft",
         "hub_chat_action_message_send_draft",
+        "hub_office_action_task_update_draft",
     }
     for tool in tools:
         assert isinstance(tool["inputSchema"], dict)
@@ -417,6 +418,7 @@ def test_tools_list_never_contains_non_allowlisted_act_drafts(mcp_runtime) -> No
         "hub_office_action_mail_reply_draft",
         "hub_office_action_mail_forward_draft",
         "hub_chat_action_message_send_draft",
+        "hub_office_action_task_update_draft",
     }
     action_names = {name for name in names if "action" in name}
     assert action_names <= allowlisted

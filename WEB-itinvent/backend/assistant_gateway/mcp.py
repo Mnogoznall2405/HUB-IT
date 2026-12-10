@@ -139,7 +139,8 @@ MCP_INSTRUCTIONS = (
     "tasks. Use hub_memory_recall/hub_memory_list to check existing notes and hub_memory_forget "
     "when the user asks to forget. Notes are private to the asking employee. "
     "Action drafts: hub_office_action_task_create_draft, hub_office_action_task_comment_draft, "
-    "hub_office_action_task_status_draft, hub_office_action_mail_send_draft, "
+    "hub_office_action_task_status_draft, hub_office_action_task_update_draft, "
+    "hub_office_action_mail_send_draft, "
     "hub_office_action_mail_reply_draft, hub_office_action_mail_forward_draft and "
     "hub_chat_action_message_send_draft only PREPARE an action. A successful call means a draft "
     "card was created in the user's HUB assistant conversation — nothing was executed yet. "
@@ -286,6 +287,7 @@ MCP_EXPOSED_TOOL_IDS: tuple[str, ...] = (
     "office.action.task_create_draft",
     "office.action.task_comment_draft",
     "office.action.task_status_draft",
+    "office.action.task_update_draft",
     "office.action.mail_send_draft",
     "office.action.mail_reply_draft",
     "office.action.mail_forward_draft",
