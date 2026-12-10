@@ -82,7 +82,7 @@ public sealed class OpenCodeBrokerHostIntegrationTests
         var infoMetadata = await infoStream.ResponseStart.WaitAsync(TimeSpan.FromSeconds(10));
         var infoBody = await ReadResponseBody(infoStream);
         Assert.Equal(200, infoMetadata.Status);
-        Assert.Contains("2.4.3", Encoding.UTF8.GetString(infoBody), StringComparison.Ordinal);
+        Assert.Contains("2.4.5", Encoding.UTF8.GetString(infoBody), StringComparison.Ordinal);
 
         var uploadId = Guid.NewGuid().ToString("N");
         using var fixture = new MemoryStream();

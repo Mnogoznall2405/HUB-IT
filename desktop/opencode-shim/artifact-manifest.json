@@ -19,7 +19,7 @@
     {
       "path": "upstream-patches/v2.4.5/0001-add-protocol-v2-pipe-shim.patch",
       "appliesTo": "packages/server/src/pipe-shim.ts",
-      "sha256": "5214D6C6AAE8C4B1D3B241F00C765DC181FFDE0EF8D952DA134895BB2DD3A932",
+      "sha256": "CF62312BF806BAE6109C2387FDDFFD11BCF2E94E26519AB0D34528B34FE04AF2",
       "sizeBytes": 50242
     },
     {
@@ -120,7 +120,7 @@
     "dependencies": {
       "bun": "1.4.4",
       "dotnet": "8.0",
-      "opencode": "2.4.3"
+      "opencode": "2.4.5"
     }
   },
   "runtimeFiles": [

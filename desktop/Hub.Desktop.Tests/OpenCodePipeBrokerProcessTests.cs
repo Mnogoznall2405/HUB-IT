@@ -129,7 +129,7 @@ public sealed partial class OpenCodePipeBrokerProcessTests
             }
 
             await stream.Completion.WaitAsync(TimeSpan.FromSeconds(10));
-            Assert.Contains("2.4.3", Encoding.UTF8.GetString(body.ToArray()), StringComparison.Ordinal);
+            Assert.Contains("2.4.5", Encoding.UTF8.GetString(body.ToArray()), StringComparison.Ordinal);
 
             await using var eventStream = await broker.StartApiRequestAsync(new OpenCodeApiRequestMetadata("GET", "/api/event", [])).AsTask().WaitAsync(TimeSpan.FromSeconds(10));
             var eventMetadata = await eventStream.ResponseStart.WaitAsync(TimeSpan.FromSeconds(10));
@@ -370,7 +370,7 @@ public sealed partial class OpenCodePipeBrokerProcessTests
                 var metadata = await stream.ResponseStart.WaitAsync(TimeSpan.FromSeconds(10));
                 Assert.Equal(200, metadata.Status);
                 var body = await ReadResponseBody(stream);
-                Assert.Contains("2.4.3", Encoding.UTF8.GetString(body), StringComparison.Ordinal);
+                Assert.Contains("2.4.5", Encoding.UTF8.GetString(body), StringComparison.Ordinal);
 
                 using var processMetrics = Process.GetProcessById(harness.Process.ProcessId);
                 var runningUsage = CaptureResourceUsage(processMetrics);

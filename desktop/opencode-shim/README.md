@@ -5,13 +5,13 @@ This directory contains the small, reviewable inputs for the OpenCode isolation 
 ## Trust inputs
 
 - `artifact-manifest.json` — pinned OpenCode/Bun/PTY versions, upstream commit, patch hashes and exact runtime file hashes.
-- `upstream-patches/v2.4.2/` — reviewed shim patch chain (pipe protocol, restricted
+- `upstream-patches/v2.4.5/` — reviewed shim patch chain (pipe protocol, restricted
   spawner, and document transfer). The manifest is the build's source of patch order and hashes.
 - `ripgrep-pin.json` — verified Windows Ripgrep 15.1.0 archive and executable pins.
 - `tools/build-pipe-shim.ts` — deterministic Bun bundle build. It uses the upstream-required NodeWS workaround, minifies the bundle and replaces machine-specific build-root strings with an unavailable placeholder. The shim boots OpenCode with no local execution plane, so those package-manager paths must not be runtime dependencies.
 - `build-opencode-shim.ps1` — Windows bootstrap/rebuild script.
 
-OpenCode itself is upstream `v2.4.3`. The `v2.4.2` patch directory records the origin of the patch series. The number `2` in the pipe Ready frame is the HUB-IT pipe protocol version, not the OpenCode version.
+OpenCode itself is upstream `v2.4.5`. The `v2.4.2` patch directory records the origin of the patch series. The number `2` in the pipe Ready frame is the HUB-IT pipe protocol version, not the OpenCode version.
 
 ## Generated runtime layout
 
