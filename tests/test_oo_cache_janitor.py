@@ -662,17 +662,20 @@ def make_artifact(root: Path, key: str, n: int, content: bytes, age_hours=72):
     return entry
 
 
-def write_manifest(tmp_path, pairs, generated_at=None):
+def write_manifest(tmp_path, pairs, generated_at=None, open_keys=None):
     """pairs: list of (document_key, content_sha256). generated_at: ISO string or
     None for a manifest generated right now."""
     import json as jsonlib
     from datetime import datetime, timezone
     stamp = generated_at if generated_at is not None else datetime.now(timezone.utc).isoformat(timespec="seconds")
     manifest = tmp_path / "acks.json"
-    manifest.write_text(jsonlib.dumps({"generated_at": stamp, "items": [
+    payload = {"generated_at": stamp, "items": [
         {"document_key": k, "content_sha256": s, "artifact_key": "", "file_id": "f", "acked_at": ""}
         for k, s in pairs
-    ]}))
+    ]}
+    if open_keys is not None:
+        payload["open_session_keys"] = list(open_keys)
+    manifest.write_text(jsonlib.dumps(payload))
     return manifest
 
 
@@ -920,4 +923,82 @@ def test_save_artifact_manifest_max_age_validation():
     assert j.validate_config(dict(j.DEFAULTS)) == []
     assert any("manifest_max_age" in e for e in j.validate_config(dict(j.DEFAULTS, save_artifact_manifest_max_age_sec=10)))
     assert any("manifest_max_age" in e for e in j.validate_config(dict(j.DEFAULTS, save_artifact_manifest_max_age_sec="x")))
+
+
+def test_save_artifact_open_session_never_candidate(tmp_path, monkeypatch):
+    """An artifact whose editing session is OPEN must never enter the candidate pool,
+    even when a valid ack exists for its exact bytes: the portal excludes open rows
+    from ack items, and the janitor's own open-keys list is defence in depth."""
+    import json as jsonlib
+    data = cache_root(tmp_path)
+    content = b"user-edited-bytes" * 30
+    make_artifact(data, HEX, 7, content, age_hours=72)
+    # The manifest still carries the ack items (older rows from a closed session may
+    # exist), but the key itself is listed as an OPEN session.
+    manifest = write_manifest(tmp_path, [(HEX, _sha256_bytes(content))], open_keys=[HEX])
+    cfg = _write_cfg(tmp_path, data, save_artifact_manifest=str(manifest), save_artifact_apply=True)
+    assert _run(cfg, monkeypatch, apply=True) == 0
+    status = jsonlib.loads((tmp_path / "status.json").read_text())
+    assert (data / (HEX + "_7")).is_dir(), "open-session artifact deleted - catastrophic"
+    assert status["save_artifacts_candidates"] == 0
+    assert status.get("save_artifacts_active", 0) >= 1
+
+
+def test_save_artifact_closed_session_still_candidate(tmp_path, monkeypatch):
+    """Control for the open-session probe: once the session is no longer listed open,
+    the same artifact with the same ack is collected normally."""
+    data = cache_root(tmp_path)
+    content = b"user-edited-bytes" * 30
+    make_artifact(data, HEX, 7, content, age_hours=72)
+    manifest = write_manifest(tmp_path, [(HEX, _sha256_bytes(content))], open_keys=[])
+    cfg = _write_cfg(tmp_path, data, save_artifact_manifest=str(manifest), save_artifact_apply=True)
+    assert _run(cfg, monkeypatch, apply=True) == 0
+    assert not (data / (HEX + "_7")).exists()
+
+
+def test_session_reopening_mid_run_refuses_deletion(tmp_path, monkeypatch):
+    """Scan-time vetting is a claim about the past. A session that REOPENS between the
+    scan and the deletion phase must still save the artifact: the revet re-reads the
+    open-session keys from a fresh manifest at the moment of deletion. The refusal is
+    transient, not a freeze: once the session closes, the next run collects the leftover.
+
+    The loader fires exactly twice inside one run - once at scan start, once inside the
+    deletion-time revet - so flipping after the first call deterministically simulates
+    the reopening without any threads or sleeps."""
+    import json as jsonlib
+    data = cache_root(tmp_path)
+    content = b"user-edited-bytes" * 30
+    make_artifact(data, HEX, 7, content, age_hours=72)
+    manifest = write_manifest(tmp_path, [(HEX, _sha256_bytes(content))], open_keys=[])
+    cfg = _write_cfg(tmp_path, data, save_artifact_manifest=str(manifest), save_artifact_apply=True)
+
+    real_loader = j.load_open_session_keys
+    calls = {"n": 0}
+
+    def reopening_loader(path, **kwargs):
+        calls["n"] += 1
+        if calls["n"] >= 2:
+            # Every re-read after the scan-time one observes the reopened session.
+            return {HEX}
+        return real_loader(path, **kwargs)
+
+    monkeypatch.setattr(j, "load_open_session_keys", reopening_loader)
+    assert _run(cfg, monkeypatch, apply=True) == 0
+
+    status = jsonlib.loads((tmp_path / "status.json").read_text())
+    # The scan honestly passed the artifact as a candidate: survival proof belongs to
+    # the deletion-time revet alone.
+    assert status["save_artifacts_candidates"] == 1
+    assert status.get("deleted", 0) == 0, "artifact deleted while its session was open at deletion time"
+    assert not (data / (HEX + "_7")).exists()
+    quarantine = data.parent / ".janitor-quarantine"
+    survivors = list(quarantine.iterdir()) if quarantine.exists() else []
+    assert survivors, "the refused artifact must survive in quarantine, recoverable"
+
+    # The session closes again: the next run re-vets the leftover and finishes the job.
+    monkeypatch.setattr(j, "load_open_session_keys", real_loader)
+    assert _run(cfg, monkeypatch, apply=True) == 0
+    leftovers = list(quarantine.iterdir()) if quarantine.exists() else []
+    assert not any((p / "output.xlsx").exists() for p in leftovers if p.is_dir()), \
+        "closed-session leftover must be collected by the next run's re-vetting"
 

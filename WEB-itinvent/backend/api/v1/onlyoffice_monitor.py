@@ -91,9 +91,15 @@ async def read_artifact_acks(authorization: Optional[str] = Header(default=None)
         from datetime import datetime, timezone
         # generated_at bounds the evidence lifetime: the janitor refuses stale
         # manifests, so a dead fetcher or a broken portal fails closed within hours.
+        from backend.services.my_files_artifact_ack_service import open_office_session_keys
+
         return {
             "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
             "items": list_artifact_acks(database_url),
+            # Defence in depth beyond the row-level exclusion: the janitor re-checks
+            # this list at deletion time, so an artefact of a session that reopened
+            # after the manifest was built is still never collected.
+            "open_session_keys": open_office_session_keys(database_url),
         }
 
     return await run_in_threadpool(_collect)

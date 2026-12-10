@@ -415,6 +415,45 @@ def load_ack_manifest(path: str, *, max_age_sec: float | None = None, now: float
     return acks
 
 
+def load_open_session_keys(path: str, *, max_age_sec: float | None = None, now: float | None = None) -> set[str]:
+    """Currently open editing-session keys from the same manifest, or an empty set.
+
+    The portal excludes open-session rows from the ack items already; this list is the
+    janitor's own defence in depth, re-read together with every freshness re-check, so an
+    artefact whose session REOPENED after the acknowledgement was served is still never
+    collected. An absent list (older portal) degrades to the row-level exclusion only —
+    never to a false deletion, because unlisted keys simply impose no extra skip. A
+    manifest that fails the freshness validation yields no keys either: a stale list
+    could freeze cleanup forever, and the ack layer already fails closed on its own.
+    """
+    if not path:
+        return set()
+    try:
+        with open(path, encoding="utf-8") as handle:
+            payload = json.load(handle)
+    except (OSError, json.JSONDecodeError):
+        return set()
+    if not isinstance(payload, dict):
+        return set()
+    if max_age_sec is not None:
+        generated_raw = str(payload.get("generated_at") or "").strip()
+        generated_ts: float | None = None
+        if generated_raw:
+            try:
+                generated_ts = datetime.fromisoformat(generated_raw.replace("Z", "+00:00")).timestamp()
+            except ValueError:
+                generated_ts = None
+        if generated_ts is None:
+            return set()
+        current = time.time() if now is None else now
+        if generated_ts > current + 300 or current - generated_ts > max_age_sec:
+            return set()
+    keys = payload.get("open_session_keys")
+    if not isinstance(keys, list):
+        return set()
+    return {str(key).strip() for key in keys if str(key or "").strip()}
+
+
 def artifact_output_sha(entry: Path) -> str | None:
     """SHA-256 of the artifact's document payload, or None when ambiguous/unreadable.
 
@@ -645,7 +684,20 @@ def main() -> int:
             return None
         return load_ack_manifest(ack_manifest_path, max_age_sec=manifest_max_age)
 
+    def fresh_open_keys() -> set[str]:
+        """Currently open editing-session keys, re-read live with every freshness check.
+
+        The process scan cannot see editing sessions at all: a document open in ten
+        browsers shows nothing in converter argv. The portal is the only source of
+        truth, and this list is its defence-in-depth channel alongside the row-level
+        exclusion in the manifest itself.
+        """
+        if not acks_configured:
+            return set()
+        return load_open_session_keys(ack_manifest_path, max_age_sec=manifest_max_age)
+
     acks: dict[str, set[str]] = {}
+    open_keys: set[str] = set()
     acks_enabled = acks_configured
     if acks_configured:
         loaded = fresh_acks()
@@ -655,6 +707,7 @@ def main() -> int:
             acks_enabled = False
         else:
             acks = loaded
+            open_keys = fresh_open_keys()
     sa_grace_ns = float(cfg.get("save_artifact_grace_hours") or 24.0) * 3600 * 1e9
     sa_floor_ns = (time.time() * 1e9) - sa_grace_ns
     # Second gate: even in --apply runs save artifacts are only touched when the
@@ -714,6 +767,10 @@ def main() -> int:
             # proof of persistence this artifact may be the sole copy again.
             return "acknowledgement no longer present in a fresh manifest"
         base = original.rpartition("_")[0]
+        if base in fresh_open_keys():
+            # The session REOPENED after the scan: the artefact is live editing state
+            # again, and the process scan would never show it.
+            return "editing session open at deletion time"
         if original in busy_conversion_entries or base in busy_conversion_entries:
             return "entry active in a running process"
         return None
@@ -850,6 +907,12 @@ def main() -> int:
             if not acks_enabled or sig is None:
                 continue
             base = name.rpartition("_")[0]
+            if base in open_keys:
+                # The editing session is OPEN right now: these artefacts are live
+                # session state regardless of any mid-session forcesave acknowledgement.
+                summary["save_artifacts_active"] += 1
+                log_line(log_path, {"event": "skip", "entry": name, "kind": kind, "reason": "editing session open"})
+                continue
             acked_shas = acks.get(base)
             if not acked_shas:
                 summary["save_artifacts_no_ack"] += 1
