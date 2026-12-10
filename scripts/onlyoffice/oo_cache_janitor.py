@@ -20,9 +20,39 @@ Safety model (v2, after independent architecture review 2026-12-09):
   them because the editor session starts only after conversion completes. Any
   other unusual shape (tmp files, unexpected files, subdirectories, empty dirs)
   remains protected as uncertain.
-- ``<hexkey>_<N>`` save artifacts are NEVER deleted automatically: after a save the
-  changes are removed from the memory-backed store, so the artifact can be the only
-  surviving copy of user edits. Counted and reported only.
+- ``<hexkey>_<N>`` save artifacts are deleted ONLY in ledger mode (disabled unless a
+  manifest file is configured AND ``save_artifact_apply`` is a JSON true AND --apply
+  is passed). The portal acknowledges durably persisted exact bytes per document key;
+  an artifact becomes a candidate only when its content hash byte-exactly matches a
+  live acknowledgement in a FRESH manifest, and is re-verified against a fresh
+  manifest again immediately before removal. Anything else is preserved forever.
+
+  Why this is complete proof of no user-data loss - empirically grounded in the
+  production cache shape ``{output.xlsx, changes.zip, changesHistory.json}``:
+
+  * ``output.xlsx`` is the consolidated final state of the document at save time;
+    the Document Server regenerates it from the full in-memory document, so every
+    applied edit is inside it by construction. The acknowledgement certifies these
+    exact bytes already live in portal storage, making the cache copy fully
+    redundant regardless of any session state.
+  * ``changes.zip``/``changesHistory.json`` (KB-scale) are the incremental editing
+    operations the final output was consolidated FROM - their information content
+    is a subset of what produced output.xlsx. They exist for in-flight session
+    recovery inside the Document Server, are never fetched by the portal, and are
+    not additional user content. Even hypothetically, recovery after a Document
+    Server restart can serve the same bytes from portal storage, because the
+    acknowledgement is exactly the statement that those bytes are there.
+  * The acknowledgement existing at all proves the save callback COMPLETED
+    (the ack row is written post-commit). In-flight callbacks have no ack, so
+    the artefact they are writing is never a deletion candidate: no scanner of
+    process argv is load-bearing for correctness - the ps-scan is defense in
+    depth only. The grace floor (default 24h) sits on top of the proof, and the
+    digest/inode re-verification at deletion time catches any rewrite of the
+    artifact after vetting.
+  * Acknowledgements can be REVOKED: the portal re-verifies blob existence before
+    serving the manifest, so retention, version deletion or a database restore
+    drops the pair; the manifest itself carries ``generated_at`` and expires
+    (default 2h), so a dead fetcher or broken portal fails closed within hours.
 - ``view-*`` viewer dirs and editor base dirs (40-hex) are never deleted either.
 - ``forgotten`` files are NEVER touched - they are recovery copies by design.
 
@@ -119,6 +149,13 @@ DEFAULTS = {
     "save_artifact_manifest": "",
     "save_artifact_grace_hours": 24.0,
     "save_artifact_apply": False,
+    # An acknowledgement certifies bytes present in portal storage at generation
+    # time only; retention, version deletion or a database restore can falsify it
+    # afterwards. A manifest older than this is no evidence: every artifact stays
+    # preserved until a fresh one lands. The fetcher runs hourly, so 2h is one full
+    # missed cycle of margin - loose enough for clock jitter, tight enough that a
+    # dead fetcher closes the gate within hours, never days.
+    "save_artifact_manifest_max_age_sec": 7200.0,
 }
 
 HEX_KEY_LEN = 40
@@ -157,6 +194,9 @@ def validate_config(cfg: dict) -> list[str]:
         errors.append("save_artifact_apply must be a JSON boolean")
     if not isinstance(cfg.get("save_artifact_manifest"), str):
         errors.append("save_artifact_manifest must be a string path")
+    max_age = cfg.get("save_artifact_manifest_max_age_sec")
+    if not isinstance(max_age, (int, float)) or isinstance(max_age, bool) or max_age < 60:
+        errors.append("save_artifact_manifest_max_age_sec must be a number >= 60")
     normalized = str(Path(cfg.get("cache_data_dir", "")).as_posix())
     if _CACHE_PATH_MARKER.replace(os.sep, "/") not in normalized:
         errors.append(f"cache_data_dir does not look like a Document Server cache ({_CACHE_PATH_MARKER} missing)")
@@ -324,12 +364,17 @@ def classify(name: str) -> str:
     return "unknown"
 
 
-def load_ack_manifest(path: str) -> dict[str, set[str]] | None:
+def load_ack_manifest(path: str, *, max_age_sec: float | None = None, now: float | None = None) -> dict[str, set[str]] | None:
     """document_key -> set of acked content hashes, or None when unusable (fail-closed).
 
-    The manifest is the portal's proof of durable persistence. A malformed or unreadable
-    manifest must never result in a half-credible evaluation: with None the caller keeps
-    every save artifact, exactly as if the ledger mode were disabled.
+    The manifest is the portal's proof of durable persistence - but only while it is
+    FRESH. An acknowledgement certifies bytes present in portal storage at generation
+    time; retention, version deletion or a database restore can falsify it afterwards,
+    so a stale manifest is no evidence at all. ``generated_at`` must be present,
+    parseable, not in the future and not older than ``max_age_sec``; anything else is
+    fail-closed. A malformed or unreadable manifest must never result in a
+    half-credible evaluation either: with None the caller keeps every save artifact,
+    exactly as if the ledger mode were disabled.
     """
     if not path:
         return {}
@@ -338,7 +383,24 @@ def load_ack_manifest(path: str) -> dict[str, set[str]] | None:
             payload = json.load(handle)
     except (OSError, json.JSONDecodeError):
         return None
-    items = payload.get("items") if isinstance(payload, dict) else None
+    if not isinstance(payload, dict):
+        return None
+    if max_age_sec is not None:
+        generated_raw = str(payload.get("generated_at") or "").strip()
+        generated_ts: float | None = None
+        if generated_raw:
+            try:
+                generated_ts = datetime.fromisoformat(generated_raw.replace("Z", "+00:00")).timestamp()
+            except ValueError:
+                generated_ts = None
+        if generated_ts is None:
+            return None
+        current = time.time() if now is None else now
+        # A manifest from the future is as illegitimate as a stale one: either the
+        # portal clock is broken or the file is not what it claims to be.
+        if generated_ts > current + 300 or current - generated_ts > max_age_sec:
+            return None
+    items = payload.get("items")
     if not isinstance(items, list):
         return None
     acks: dict[str, set[str]] = {}
@@ -569,16 +631,27 @@ def main() -> int:
 
     # Save-artifact ledger mode: the manifest is the portal's proof of durable
     # persistence. Missing/disabled manifest means every artifact is preserved,
-    # exactly as before; an unreadable one aborts artifact evaluation but never
-    # the conv pass (its safety does not depend on the ledger).
+    # exactly as before; an unreadable or STALE one aborts artifact evaluation but
+    # never the conv pass (its safety does not depend on the ledger). The loader is
+    # re-invoked before every final deletion decision, so an acknowledgement that
+    # expired or vanished mid-run revokes the deletion instead of riding the scan.
     ack_manifest_path = str(cfg.get("save_artifact_manifest") or "")
-    acks_enabled = bool(ack_manifest_path)
+    acks_configured = bool(ack_manifest_path)
+    manifest_max_age = float(cfg.get("save_artifact_manifest_max_age_sec") or 7200.0)
+
+    def fresh_acks() -> dict[str, set[str]] | None:
+        """Acks from a manifest that is readable AND fresh right now; None fail-closed."""
+        if not acks_configured:
+            return None
+        return load_ack_manifest(ack_manifest_path, max_age_sec=manifest_max_age)
+
     acks: dict[str, set[str]] = {}
-    if acks_enabled:
-        loaded = load_ack_manifest(ack_manifest_path)
+    acks_enabled = acks_configured
+    if acks_configured:
+        loaded = fresh_acks()
         if loaded is None:
             log_line(log_path, {"event": "save_artifact_manifest_unusable"})
-            print("save-artifact manifest unreadable/malformed; artifacts preserved this run", file=sys.stderr)
+            print("save-artifact manifest unreadable/malformed/stale; artifacts preserved this run", file=sys.stderr)
             acks_enabled = False
         else:
             acks = loaded
@@ -610,6 +683,40 @@ def main() -> int:
             summary["errors"] += 1
             log_line(log_path, {"event": "delete_error", "entry": label, "error": str(exc)})
             return False
+
+    def revet_save_artifact(qpath: Path, original: str, vet: dict) -> str | None:
+        """Live re-verification of a save artifact immediately before its final
+        deletion - same-run or crash-recovered alike. Returns None when every proof
+        holds right now, otherwise the refusal reason.
+
+        The vetting evidence is only ever a claim about the past: the gate may have
+        been switched off since, the manifest may have expired, the acknowledgement
+        may have been revoked by retention or a database restore. Deletion requires
+        every one of them re-established at the moment of deletion.
+        """
+        if not sa_apply:
+            return "save-artifact gate disabled"
+        key = str(vet.get("document_key") or "")
+        sha = str(vet.get("content_sha256") or "")
+        if len(key) != HEX_KEY_LEN or len(sha) != 64:
+            return "vetting evidence lacks the acknowledgement pair"
+        # The tree's bytes must still be the bytes that were vetted: recomputing the
+        # content hash binds the evidence to the live payload, not to a pathname.
+        current_sha = artifact_output_sha(qpath)
+        if current_sha is None or current_sha != sha:
+            return "artifact payload contradicts vetting evidence"
+        live_acks = fresh_acks()
+        if live_acks is None:
+            return "ack manifest unreadable or stale at deletion time"
+        if sha not in live_acks.get(key, set()):
+            # The acknowledgement itself is gone: retention purged the blob, the
+            # version was deleted, or the database was restored. Without a live
+            # proof of persistence this artifact may be the sole copy again.
+            return "acknowledgement no longer present in a fresh manifest"
+        base = original.rpartition("_")[0]
+        if original in busy_conversion_entries or base in busy_conversion_entries:
+            return "entry active in a running process"
+        return None
 
     # Phase 0 (apply only): finish leftovers from previous runs first. A leftover is
     # collected ONLY when every guarantee of the original vetting is re-established
@@ -649,20 +756,26 @@ def main() -> int:
                 continue
 
             # Re-verification, in order. Every failure means permanent preservation.
-            if classify(original) != "conversion":
-                # Only conversion output may ever leave quarantine through this path.
+            original_kind = classify(original)
+            if original_kind not in ("conversion", "save_artifact"):
+                # Only these two categories may ever leave quarantine through this path.
                 summary["quarantined_unverified"] += 1
                 log_line(log_path, {"event": "skip", "entry": original, "reason": "quarantine category not auto-deletable"})
                 continue
             vet = read_vet_record(quarantine_dir, qname)
-            if vet is None or vet.get("original") != original or vet.get("kind") != "conversion":
+            if vet is None or vet.get("original") != original or vet.get("kind") != original_kind:
                 summary["quarantined_unverified"] += 1
                 log_line(log_path, {"event": "skip", "entry": original, "reason": "quarantine vetting evidence missing or invalid"})
                 continue
-            if vet.get("basis") == "incomplete":
-                shape_ok = failed_conversion(qpath) and not output_complete(qpath)
+            if original_kind == "conversion":
+                if vet.get("basis") == "incomplete":
+                    shape_ok = failed_conversion(qpath) and not output_complete(qpath)
+                else:
+                    shape_ok = output_complete(qpath) and not failed_conversion(qpath)
             else:
-                shape_ok = output_complete(qpath) and not failed_conversion(qpath)
+                # A save artifact's shape is its single document payload; anything
+                # else (zero or several outputs) is not the tree that was vetted.
+                shape_ok = vet.get("basis") == "save_artifact" and artifact_output_sha(qpath) is not None
             if not shape_ok:
                 # The tree no longer matches the shape class it was vetted under.
                 summary["quarantined_unverified"] += 1
@@ -691,6 +804,15 @@ def main() -> int:
             except OSError:
                 summary["quarantined_unverified"] += 1
                 continue
+            if original_kind == "save_artifact":
+                # The local evidence is intact; now everything that can have changed
+                # since vetting must be re-established live: gate, fresh manifest,
+                # acknowledgement still present, no active session.
+                refusal = revet_save_artifact(qpath, original, vet)
+                if refusal is not None:
+                    summary["quarantined_unverified"] += 1
+                    log_line(log_path, {"event": "skip", "entry": original, "reason": "save-artifact re-verification failed: " + refusal})
+                    continue
             if remove_tree(qpath, original, sig[2]):
                 try:
                     (quarantine_dir / (qname + _VET_SUFFIX)).unlink()
@@ -760,11 +882,40 @@ def main() -> int:
                 break
             qname = f"{name}.q{int(time.time() * 1000)}.{os.getpid()}"
             qpath = quarantine_dir / qname
+            # Same evidence protocol as conversions, extended with the exact
+            # acknowledgement pair: recovery re-verifies the live manifest before
+            # anything is collected, and this record is what it is checked against.
+            try:
+                sa_root_ino = os.lstat(entry).st_ino
+            except OSError:
+                summary["errors"] += 1
+                continue
+            vet = {
+                "version": 1,
+                "qname": qname,
+                "original": name,
+                "kind": kind,
+                "basis": "save_artifact",
+                "digest": digest,
+                "total_bytes": total_bytes,
+                "root_ino": sa_root_ino,
+                "vetted_ts": time.time(),
+                "document_key": base,
+                "content_sha256": content_sha,
+            }
+            if not write_vet_record(quarantine_dir, vet):
+                summary["errors"] += 1
+                log_line(log_path, {"event": "skip", "entry": name, "reason": "cannot persist vetting evidence"})
+                continue
             try:
                 os.rename(entry, qpath)
             except OSError as exc:
                 summary["errors"] += 1
                 log_line(log_path, {"event": "rename_error", "entry": name, "error": str(exc)})
+                try:
+                    (quarantine_dir / (qname + _VET_SUFFIX)).unlink()
+                except OSError:
+                    pass
                 continue
             rename_ts = time.time()
             log_line(log_path, {"event": "quarantined", "entry": name, "kind": kind})
@@ -889,6 +1040,19 @@ def main() -> int:
                 summary["skipped_unstable"] += 1
                 log_line(log_path, {"event": "skip", "entry": original, "reason": "digest changed in quarantine"})
                 continue
+            if classify(original) == "save_artifact":
+                # Save artifacts (and nothing else) are re-verified live even inside
+                # the same run: the settle delay is exactly long enough for the gate
+                # to flip or the manifest to expire underneath a batch.
+                vet_now = read_vet_record(quarantine_dir, qpath.name)
+                if vet_now is None or vet_now.get("kind") != "save_artifact":
+                    summary["skipped_unstable"] += 1
+                    log_line(log_path, {"event": "skip", "entry": original, "reason": "save-artifact vetting evidence unreadable at deletion time"})
+                    continue
+                refusal = revet_save_artifact(qpath, original, vet_now)
+                if refusal is not None:
+                    log_line(log_path, {"event": "skip", "entry": original, "reason": "save-artifact re-verification failed: " + refusal})
+                    continue
             if remove_tree(qpath, original, total_bytes):
                 try:
                     (quarantine_dir / (qpath.name + _VET_SUFFIX)).unlink()
