@@ -184,6 +184,23 @@ class ShimProcess:
                 pass
 
 
+def default_production_instructions() -> str:
+    """Full production instructions (BuildInstructionsMarkdown port) — the exact
+    content the desktop writes to agent-instructions.md for a real employee session.
+    Benchmark episodes run with a fixture employee block so personalization-dependent
+    behavior (self-tool rules) is exercised as in production."""
+    try:
+        from harness.final_instructions import build_final_instructions
+    except ModuleNotFoundError:
+        from final_instructions import build_final_instructions
+    return build_final_instructions(
+        display_name='Тестов Тест Тестович',
+        username='bench_user',
+        position='Специалист',
+        department='Отдел тестирования',
+    )
+
+
 PRODUCTION_BUILD_PROMPT = (
     'Use docs tools to read every user attachment under input/, including text files and PDF files '
     'with a text layer. For generated Word and Excel documents use output/<filename>, with ASCII letters, '
@@ -254,7 +271,6 @@ def build_config(gateway_base_url: str, mcp_url: str, model_alias: str = 'auto',
             'build': {
                 'mode': 'primary',
                 'description': 'HUB assistant with corporate and workspace document tools.',
-                'instructions': build_prompt or PRODUCTION_BUILD_PROMPT,
             },
             'plan': {'mode': 'primary', 'description': 'HUB planning assistant.'},
             'general': {'mode': 'subagent'},
@@ -384,10 +400,14 @@ class ShimSession:
         self.capture = capture
         self.broker = broker
         self.shim = ShimProcess(runtime_dir, workspace, capture)
-        effective_prompt = build_prompt or PRODUCTION_BUILD_PROMPT
+        effective_prompt = build_prompt or default_production_instructions()
         instr_path = None
         if effective_prompt:
-            instr_path = os.path.join(runtime_dir, 'agent-instructions.md').replace('\\', '/')
+            # Episode-local instruction file: never write into the shared runtime dir —
+            # it may be a production/stand artifact in use elsewhere; parallel trials would race.
+            instr_dir = os.path.join(workspace, 'tmp', 'opencode')
+            os.makedirs(instr_dir, exist_ok=True)
+            instr_path = os.path.join(instr_dir, 'agent-instructions.md').replace('\\', '/')
             with open(instr_path, 'w', encoding='utf-8') as _fh:
                 _fh.write(effective_prompt + '\n')
         self.config_json = build_config(gateway_base_url, mcp_url, model_alias, include_docs_mcp,

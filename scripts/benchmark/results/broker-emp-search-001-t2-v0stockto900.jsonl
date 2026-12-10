@@ -1,8 +1,0 @@
-{"t": 1796791349.182, "kind": "egress_request", "url": "http://127.0.0.1:59886/api/v1/assistant/mcp", "method": "POST", "bytes": 253, "body_preview": "{\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-11-25\",\"capabilities\":{\"elicitation\":{\"form\":{},\"url\":{}},\"roots\":{},\"extensions\":{\"io.modelcontextprotocol/events\":{}}},\"clientInfo\":{\"name\":\"opencode\",\"version\":\"2.4.3\"}},\"jsonrpc\":\"2.0\",\"id\":0}"}
-{"t": 1796791349.19, "kind": "egress_response", "url": "http://127.0.0.1:59886/api/v1/assistant/mcp", "status": 200}
-{"t": 1796791349.202, "kind": "egress_request", "url": "http://127.0.0.1:59886/api/v1/assistant/mcp", "method": "POST", "bytes": 54, "body_preview": "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}"}
-{"t": 1796791349.214, "kind": "egress_response", "url": "http://127.0.0.1:59886/api/v1/assistant/mcp", "status": 202}
-{"t": 1796791349.216, "kind": "egress_request", "url": "http://127.0.0.1:59886/api/v1/assistant/mcp", "method": "GET", "bytes": 0, "body_preview": ""}
-{"t": 1796791349.218, "kind": "egress_response", "url": "http://127.0.0.1:59886/api/v1/assistant/mcp", "status": 405}
-{"t": 1796791349.218, "kind": "egress_request", "url": "http://127.0.0.1:59886/api/v1/assistant/mcp", "method": "POST", "bytes": 46, "body_preview": "{\"method\":\"tools/list\",\"jsonrpc\":\"2.0\",\"id\":1}"}
-{"t": 1796791349.221, "kind": "egress_response", "url": "http://127.0.0.1:59886/api/v1/assistant/mcp", "status": 200}

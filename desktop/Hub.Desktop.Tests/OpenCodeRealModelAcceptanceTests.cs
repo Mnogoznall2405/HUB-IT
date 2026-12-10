@@ -124,7 +124,7 @@ public sealed class OpenCodeRealModelAcceptanceTests
             await using var infoStream = StartValidatedRequest(host, validationOptions, workingDirectory, "GET", "/api/info");
             Assert.Equal(200, (await infoStream.ResponseStart.WaitAsync(TimeSpan.FromSeconds(10))).Status);
             var infoBody = Encoding.UTF8.GetString(await ReadResponseBody(infoStream));
-            Assert.Contains("2.4.3", infoBody, StringComparison.Ordinal);
+            Assert.Contains("2.4.5", infoBody, StringComparison.Ordinal);
 
             var createBody = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new
             {

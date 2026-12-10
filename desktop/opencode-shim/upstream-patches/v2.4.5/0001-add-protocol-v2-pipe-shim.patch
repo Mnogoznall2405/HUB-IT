@@ -450,7 +450,7 @@ index 00000000..9b3f3e62
 +  })
 +  handler = await Effect.runPromise(
 +    ServerFetch.make({
-+      app: { name: "opencode-pipe-shim", version: "2.4.3" },
++      app: { name: "opencode-pipe-shim", version: "2.4.5" },
 +      password,
 +      database: { path: process.argv.includes("--persistent-sqlite", 2) ? path.join(data, "opencode.sqlite") : ":memory:" },
 +      models: { fetch: false },

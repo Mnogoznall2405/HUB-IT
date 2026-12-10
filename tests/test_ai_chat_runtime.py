@@ -2020,6 +2020,63 @@ def test_ai_transfer_confirm_sends_generated_act_to_chat(tmp_path, monkeypatch):
     assert sent_files[0]["body"] == "Акт перемещения техники"
 
 
+def test_ai_inventory_confirm_injects_stable_card_scoped_operation_id(tmp_path, monkeypatch):
+    # Release review MAJOR-2: the SQL writers recognise a stable operation id
+    # as a replay marker in CI_HISTORY. The dispatcher must derive it from the
+    # durable card identity so a re-execution of the same card replays
+    # idempotently instead of writing blindly, and any draft-payload value is
+    # overridden because the card is the authoritative scope.
+    database_url = _configure_local_backend_runtime(tmp_path, monkeypatch, "ai_action_operation_id.db")
+    appdb_db = importlib.import_module("backend.appdb.db")
+    action_cards = importlib.import_module("backend.ai_chat.action_cards")
+
+    appdb_db.initialize_app_schema(database_url)
+    calls: dict[str, list[dict[str, object]]] = {"transfer": [], "status": [], "location": []}
+
+    def fake_transfer(**kwargs):
+        calls["transfer"].append(kwargs)
+        return {
+            "success_count": 1,
+            "failed_count": 0,
+            "transferred": [{"inv_no": "101", "hist_id": 77}],
+            "failed": [],
+            "acts": [],
+        }
+
+    def fake_status(**kwargs):
+        calls["status"].append(kwargs)
+        return {"success_count": 1, "failed_count": 0, "transferred": [{"inv_no": "102"}], "failed": []}
+
+    def fake_location(**kwargs):
+        calls["location"].append(kwargs)
+        return {"success_count": 1, "failed_count": 0, "transferred": [{"inv_no": "103"}], "failed": []}
+
+    monkeypatch.setattr(action_cards, "execute_equipment_transfer", fake_transfer)
+    monkeypatch.setattr(action_cards, "execute_equipment_status_change", fake_status)
+    monkeypatch.setattr(action_cards, "execute_equipment_location_transfer", fake_location)
+
+    specs = [
+        (action_cards.ACTION_TRANSFER, {"inv_nos": ["101"], "new_employee_no": 55}, "transfer"),
+        (action_cards.ACTION_STATUS_CHANGE, {"inv_nos": ["102"], "new_status_no": 3, "operation_id": "forged"}, "status"),
+        (action_cards.ACTION_LOCATION_CHANGE, {"inv_nos": ["103"], "new_branch_no": 6, "new_location_no": 1}, "location"),
+    ]
+    for action_type, payload, key in specs:
+        card = action_cards.create_pending_action(
+            action_type=action_type,
+            conversation_id="conv-1",
+            run_id="run-1",
+            requester_user_id=99,
+            database_id="ITINVENT",
+            payload=payload,
+            preview={"title": "t", "summary": "s"},
+        )
+        confirmed = action_cards.confirm_action(action_id=card["id"], current_user=_make_user(permissions=["database.write"]))
+        assert confirmed["status"] == "confirmed", f"{action_type}: {confirmed}"
+        expected = f"ac-{card['id']}"
+        assert calls[key][-1]["payload"]["operation_id"] == expected
+        assert calls[key][-1]["payload"]["operation_id"] != "forged"
+
+
 def test_ai_action_confirm_is_idempotent_and_expiry_blocks_execution(tmp_path, monkeypatch):
     database_url = _configure_local_backend_runtime(tmp_path, monkeypatch, "ai_action_confirm.db")
     appdb_db = importlib.import_module("backend.appdb.db")

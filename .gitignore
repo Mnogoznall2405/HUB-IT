@@ -280,3 +280,7 @@ scan_result*.csv
 scan_s*.csv
 scan_all.csv
 pgdata/
+
+# Benchmark raw wire captures are runtime evidence, not committed artifacts
+/scripts/benchmark/results/*
+!/scripts/benchmark/results/README.md
