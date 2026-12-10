@@ -4214,6 +4214,8 @@ class HubService(TaskEmailOutboxMixin, TaskParticipantMixin):
             route = self._equipment_photo_route(entity_id)
         elif normalized_entity_type == "my_file_expiry":
             route = "/my-files?expiring=1"
+        elif normalized_entity_type == "onlyoffice_monitor":
+            route = "/monitoring"
         elif channel == "tasks":
             route = "/tasks"
         elif channel == "announcements":
