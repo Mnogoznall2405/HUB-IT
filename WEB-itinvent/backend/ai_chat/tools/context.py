@@ -103,6 +103,9 @@ VOICE_TOOL_MEETING_GET = "voice.meeting.get"
 CHAT_TOOL_USERS_SEARCH = "chat.users.search"
 CHAT_TOOL_CONVERSATIONS_SEARCH = "chat.conversations.search"
 CHAT_TOOL_ACTION_MESSAGE_SEND_DRAFT = "chat.action.message_send_draft"
+CHAT_TOOL_MESSAGES_SEARCH = "chat.messages.search"
+CHAT_TOOL_MESSAGES_LIST = "chat.messages.list"
+CHAT_TOOL_UNREAD_SUMMARY = "chat.unread.summary"
 MFU_TOOL_DEVICES_LIST = "mfu.devices.list"
 MFU_TOOL_DEVICE_STATUS = "mfu.device.status"
 MFU_TOOL_PAGES_MONTHLY = "mfu.pages.monthly"
@@ -163,6 +166,7 @@ _TOOL_READ_TOOLS: frozenset[str] = frozenset({
     "ad.user.groups", "ad.user.lockout_status", "ad.user.logon_history",
     "ad.user.password_status", "ad.users.expiring_soon",
     "chat.users.search", "chat.conversations.search",
+    "chat.messages.search", "chat.messages.list", "chat.unread.summary",
     "directory.department.get", "directory.people.search",
     "itinvent.acts.pending", "itinvent.analytics.summary",
     "itinvent.audit.dismissed_with_equipment", "itinvent.computers.changes",

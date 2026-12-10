@@ -343,7 +343,7 @@ def test_tools_list_returns_full_exposed_read_set_for_authorized_user(mcp_runtim
     tools = response.json()["result"]["tools"]
     names = [tool["name"] for tool in tools]
     expected = [mcp_tool_name(tool_id) for tool_id in MCP_EXPOSED_TOOL_IDS]
-    assert len(expected) == 79
+    assert len(expected) == 83
     assert names == expected
     # Two deliberate exact-id exceptions to the read-only tool contract:
     # the owner-scoped personal-memory write pair and the prepare-only action
@@ -356,6 +356,7 @@ def test_tools_list_returns_full_exposed_read_set_for_authorized_user(mcp_runtim
         "hub_office_action_mail_send_draft",
         "hub_office_action_mail_reply_draft",
         "hub_office_action_mail_forward_draft",
+        "hub_chat_action_message_send_draft",
     }
     for tool in tools:
         assert isinstance(tool["inputSchema"], dict)
@@ -415,13 +416,13 @@ def test_tools_list_never_contains_non_allowlisted_act_drafts(mcp_runtime) -> No
         "hub_office_action_mail_send_draft",
         "hub_office_action_mail_reply_draft",
         "hub_office_action_mail_forward_draft",
+        "hub_chat_action_message_send_draft",
     }
     action_names = {name for name in names if "action" in name}
     assert action_names <= allowlisted
     assert not any("itinvent_action" in name for name in names)
     assert not any("ad_action" in name for name in names)
     assert not any("network_action" in name for name in names)
-    assert not any("chat_action" in name for name in names)
 
 
 def test_tools_list_filtering_follows_permissions(mcp_runtime, monkeypatch) -> None:
@@ -1046,7 +1047,7 @@ def test_inventory_database_id_is_server_checked_not_trusted(mcp_runtime, monkey
 def test_non_allowlisted_act_tool_is_not_executed_and_returns_t08_error(mcp_runtime) -> None:
     """Action drafts outside the exact-id allowlist still cannot execute
     through MCP even for a fully permissioned admin: mail never leaves."""
-    mcp_runtime.raw_user["custom_permissions"] = ["chat.ai.sandbox", "tasks.create", "tasks.write", "mail.access", "chat.write"]
+    mcp_runtime.raw_user["custom_permissions"] = ["chat.ai.sandbox", "tasks.create", "tasks.write", "mail.access", "chat.write", "ad.users.manage"]
     grant = _grant(mcp_runtime)
 
     response = _call(
@@ -1055,10 +1056,10 @@ def test_non_allowlisted_act_tool_is_not_executed_and_returns_t08_error(mcp_runt
         _jsonrpc(
             "tools/call",
             {
-                "name": "hub_chat_action_message_send_draft",
-                "arguments": {"conversation_id": "must-not-send", "body": "x"},
+                "name": "hub_ad_action_unlock_draft",
+                "arguments": {"user_query": "must-not-unlock"},
             },
-            msg_id="act-chat-draft",
+            msg_id="act-ad-draft",
         ),
     )
 
