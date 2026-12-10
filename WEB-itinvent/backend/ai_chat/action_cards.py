@@ -2584,6 +2584,20 @@ def confirm_action(*, action_id: str, current_user: Any, payload_overrides: dict
     payload = _json_loads(row.payload_json, {}) or {}
     database_id = _normalize_text(row.database_id)
     if (
+        row.action_type == ACTION_TRANSFER
+        or row.action_type in ACTION_STATUS_CHANGE_TYPES
+        or row.action_type in ACTION_LOCATION_CHANGE_TYPES
+    ):
+        # Idempotent-replay wiring (release review MAJOR-2): the SQL writers
+        # record a stable operation id as a replay marker in CI_HISTORY and
+        # recognise a re-execution of the same operation as a replay instead of
+        # applying a blind second write. The id derives from the durable card
+        # id, so every execution attempt of this card carries the same value;
+        # any client-supplied value is overridden because the card identity is
+        # the authoritative scope.
+        payload = dict(payload)
+        payload["operation_id"] = f"ac-{_normalize_text(row.id)}"
+    if (
         row.action_type in {ACTION_TRANSFER, ACTION_CONSUMABLE_CONSUME, ACTION_CONSUMABLE_QTY}
         or row.action_type in ACTION_WORKS_TYPES
         or row.action_type in ACTION_STATUS_CHANGE_TYPES
