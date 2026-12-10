@@ -1385,6 +1385,32 @@ class AppMyFileVersion(AppBase):
     office_result_blob_id: Mapped[str] = mapped_column(String(64), nullable=False, default="")
 
 
+class AppMyFileOfficeArtifactAck(AppBase):
+    """Acknowledgement that a Document Server save artifact is durably persisted in HUB-IT.
+
+    A ``<document_key>_<N>`` cache entry on the Document Server holds user-edited content until
+    the portal finishes storing it. The row is written only after the save transaction commits,
+    so the pair ``(document_key, content_sha256)`` is proof that the exact bytes survived in
+    portal storage. The cache janitor may delete an artifact only when its key prefix and its
+    byte-exact content hash both match an acked row here; everything else is preserved forever.
+    """
+
+    __tablename__ = "my_file_office_artifact_acks"
+    __table_args__ = _table_args(
+        UniqueConstraint("document_key", "content_sha256", name="uq_app_office_artifact_ack_key_sha"),
+        Index("ix_app_office_artifact_ack_sha", "content_sha256"),
+        Index("ix_app_office_artifact_ack_file", "file_id"),
+        schema=APP_SCHEMA,
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    document_key: Mapped[str] = mapped_column(String(64), nullable=False)
+    file_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    content_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    artifact_key: Mapped[str] = mapped_column(String(96), nullable=False, default="")
+    acked_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
+
+
 class AppGlobalSetting(AppBase):
     __tablename__ = "app_settings"
     __table_args__ = _table_args(schema=APP_SCHEMA)

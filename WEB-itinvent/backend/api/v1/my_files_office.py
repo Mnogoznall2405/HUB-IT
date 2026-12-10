@@ -1,7 +1,9 @@
 """Co-editing of My Files documents through ONLYOFFICE Document Server."""
 from __future__ import annotations
 
+import hashlib
 import logging
+import re
 from datetime import datetime
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
@@ -269,6 +271,46 @@ async def download_office_source(request: Request, t: str = Query(..., min_lengt
     return _download_response(payload, request)
 
 
+_ARTIFACT_KEY_RE = re.compile(r"([0-9a-fA-F]{32,64}_\d+)")
+
+
+def _artifact_key_from_url(document_url: str) -> str:
+    """Best-effort extraction of the ``<document_key>_<N>`` cache entry the callback URL serves."""
+    match = _ARTIFACT_KEY_RE.search(str(document_url or ""))
+    return match.group(1).lower() if match else ""
+
+
+def _sha256_path(path) -> str:
+    digest = hashlib.sha256()
+    with open(path, "rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _acknowledge_artifact(file_id: str, document_key: str, document_url: str, content_sha256: str, result: str) -> None:
+    """Journal that the save artifact's exact bytes are durably persisted in HUB-IT.
+
+    Runs after the save transaction committed; never raises into the callback — a missing
+    acknowledgement is repaired by the reconciler, while a false one is impossible here
+    because the hash is computed from the very bytes that were just persisted.
+    """
+    if result not in ("saved", "unchanged"):
+        return
+    try:
+        from backend.services.my_files_artifact_ack_service import record_artifact_ack
+
+        record_artifact_ack(
+            my_files_service._database_url_or_raise(),
+            document_key=document_key,
+            file_id=file_id,
+            content_sha256=content_sha256,
+            artifact_key=_artifact_key_from_url(document_url),
+        )
+    except Exception:
+        logger.exception("office.artifact_ack_hook_failed file_id=%s", file_id)
+
+
 def _save_from_callback(
     settings: oo.OnlyOfficeSettings,
     *,
@@ -285,6 +327,10 @@ def _save_from_callback(
     changes_path = None
     try:
         oo.fetch_document(settings, document_url, spool_path, max_bytes=_MAX_SAVED_DOCUMENT_BYTES)
+        # Hashed before the save: the spool is MOVED into blob storage by a successful
+        # save, and the bytes never change on the way - this hash is the artifact's
+        # byte-exact identity either way.
+        content_sha256 = _sha256_path(spool_path)
         if changes_url and normalize_history(history):
             changes_path = my_files_service.new_spool_path("office-changes.zip")
             try:
@@ -293,7 +339,7 @@ def _save_from_callback(
                 logger.warning("office.history_download_failed file_id=%s", file_id)
                 my_files_service._delete_spool_payload(changes_path)
                 changes_path = None
-        return my_files_collab_service.save_version(
+        result = my_files_collab_service.save_version(
             file_id=file_id,
             document_key=document_key,
             spool_path=spool_path,
@@ -303,6 +349,8 @@ def _save_from_callback(
             changes_path=changes_path,
             final=final,
         )
+        _acknowledge_artifact(file_id, document_key, document_url, content_sha256, result)
+        return result
     finally:
         my_files_service._delete_spool_payload(spool_path)
         if changes_path:
