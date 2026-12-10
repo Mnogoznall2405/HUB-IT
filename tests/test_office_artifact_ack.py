@@ -268,3 +268,79 @@ def test_artifact_key_extraction_from_callback_urls():
     assert _artifact_key_from_url("") == ""
     # conv conversion entries must never be mistaken for save artifacts
     assert _artifact_key_from_url("http://ds/cache/files/data/conv_abcd1234_1/output.pdf") == ""
+
+
+def test_concurrent_ack_writes_collapse_to_one_row(env):
+    """Racing duplicate callbacks must not duplicate the ledger row or raise.
+
+    Unit-level race coverage (justified per repo rules: a concurrency invariant that
+    cannot be exercised deterministically through the HTTP boundary): the unique
+    constraint on (document_key, content_sha256) is the mechanism, and every caller
+    must observe the pair as proven. sqlite serializes the writers, so the losers hit
+    exactly the IntegrityError path a retried Document Server callback would hit.
+    """
+    import threading
+
+    file_id = env.upload("plan.docx", b"original")
+    key = "a" * 40
+    sha = "b" * 64
+
+    from backend.services.my_files_artifact_ack_service import record_artifact_ack
+
+    errors = []
+    results = []
+
+    def write_ack():
+        try:
+            results.append(record_artifact_ack(
+                env.database_url,
+                document_key=key,
+                file_id=file_id,
+                content_sha256=sha,
+                artifact_key=key + "_3",
+            ))
+        except Exception as exc:  # failure capture, asserted below
+            errors.append(exc)
+
+    threads = [threading.Thread(target=write_ack) for _ in range(4)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=15)
+
+    assert not errors
+    assert len(results) == 4 and all(results)  # every racer sees the pair as proven
+    rows = [row for row in env.acks() if row.document_key == key and row.content_sha256 == sha]
+    assert len(rows) == 1
+
+
+def test_concurrent_distinct_acks_all_survive(env):
+    """Different artifacts racing in parallel must each land exactly once."""
+    import threading
+
+    file_id = env.upload("plan.docx", b"original")
+    from backend.services.my_files_artifact_ack_service import record_artifact_ack
+
+    errors = []
+
+    def write_ack(n):
+        try:
+            record_artifact_ack(
+                env.database_url,
+                document_key="c" * 40,
+                file_id=file_id,
+                content_sha256=(format(n, "x") * 64)[:64],
+                artifact_key="c" * 40 + "_" + str(n),
+            )
+        except Exception as exc:
+            errors.append(exc)
+
+    threads = [threading.Thread(target=write_ack, args=(n,)) for n in range(1, 5)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=15)
+
+    assert not errors
+    rows = [row for row in env.acks() if row.document_key == "c" * 40]
+    assert len({row.content_sha256 for row in rows}) == 4
