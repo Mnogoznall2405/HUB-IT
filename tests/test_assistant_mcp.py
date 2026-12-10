@@ -334,7 +334,7 @@ def test_tools_list_returns_full_exposed_read_set_for_authorized_user(mcp_runtim
     # The exact-match assertion below covers the whole exposed surface,
     # including the draft carve-out: grant the task permissions they require.
     mcp_runtime.raw_user["custom_permissions"] = sorted(
-        set(mcp_runtime.raw_user["custom_permissions"]) | {"tasks.create", "tasks.write", "tasks.review"}
+        set(mcp_runtime.raw_user["custom_permissions"]) | {"tasks.create", "tasks.write", "tasks.review", "mail.access"}
     )
     grant = _grant(mcp_runtime)
     response = _call(mcp_runtime, grant, _jsonrpc("tools/list"))
@@ -343,7 +343,7 @@ def test_tools_list_returns_full_exposed_read_set_for_authorized_user(mcp_runtim
     tools = response.json()["result"]["tools"]
     names = [tool["name"] for tool in tools]
     expected = [mcp_tool_name(tool_id) for tool_id in MCP_EXPOSED_TOOL_IDS]
-    assert len(expected) == 76
+    assert len(expected) == 78
     assert names == expected
     # Two deliberate exact-id exceptions to the read-only tool contract:
     # the owner-scoped personal-memory write pair and the prepare-only action
@@ -353,6 +353,8 @@ def test_tools_list_returns_full_exposed_read_set_for_authorized_user(mcp_runtim
         "hub_office_action_task_create_draft",
         "hub_office_action_task_comment_draft",
         "hub_office_action_task_status_draft",
+        "hub_office_action_mail_send_draft",
+        "hub_office_action_mail_reply_draft",
     }
     for tool in tools:
         assert isinstance(tool["inputSchema"], dict)
@@ -409,11 +411,15 @@ def test_tools_list_never_contains_non_allowlisted_act_drafts(mcp_runtime) -> No
         "hub_office_action_task_create_draft",
         "hub_office_action_task_comment_draft",
         "hub_office_action_task_status_draft",
+        "hub_office_action_mail_send_draft",
+        "hub_office_action_mail_reply_draft",
     }
     action_names = {name for name in names if "action" in name}
     assert action_names <= allowlisted
-    assert not any("mail" in name and "action" in name for name in names)
     assert not any("itinvent_action" in name for name in names)
+    assert not any("ad_action" in name for name in names)
+    assert not any("network_action" in name for name in names)
+    assert not any("chat_action" in name for name in names)
 
 
 def test_tools_list_filtering_follows_permissions(mcp_runtime, monkeypatch) -> None:
@@ -1038,7 +1044,7 @@ def test_inventory_database_id_is_server_checked_not_trusted(mcp_runtime, monkey
 def test_non_allowlisted_act_tool_is_not_executed_and_returns_t08_error(mcp_runtime) -> None:
     """Action drafts outside the exact-id allowlist still cannot execute
     through MCP even for a fully permissioned admin: mail never leaves."""
-    mcp_runtime.raw_user["custom_permissions"] = ["chat.ai.sandbox", "tasks.create", "tasks.write", "mail.access"]
+    mcp_runtime.raw_user["custom_permissions"] = ["chat.ai.sandbox", "tasks.create", "tasks.write", "mail.access", "chat.write"]
     grant = _grant(mcp_runtime)
 
     response = _call(
@@ -1047,10 +1053,10 @@ def test_non_allowlisted_act_tool_is_not_executed_and_returns_t08_error(mcp_runt
         _jsonrpc(
             "tools/call",
             {
-                "name": "hub_office_action_mail_send_draft",
-                "arguments": {"to": ["nobody@example.test"], "subject": "must not be sent", "body": "x"},
+                "name": "hub_chat_action_message_send_draft",
+                "arguments": {"conversation_id": "must-not-send", "body": "x"},
             },
-            msg_id="act-mail-draft",
+            msg_id="act-chat-draft",
         ),
     )
 

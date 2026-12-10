@@ -138,9 +138,12 @@ MCP_INSTRUCTIONS = (
     "recurring work context) call hub_memory_save once per fact; never store secrets or one-off "
     "tasks. Use hub_memory_recall/hub_memory_list to check existing notes and hub_memory_forget "
     "when the user asks to forget. Notes are private to the asking employee. "
-    "Action drafts: hub_office_action_task_create_draft, hub_office_action_task_comment_draft and "
-    "hub_office_action_task_status_draft only PREPARE an action. A successful call means a draft "
+    "Action drafts: hub_office_action_task_create_draft, hub_office_action_task_comment_draft, "
+    "hub_office_action_task_status_draft, hub_office_action_mail_send_draft and "
+    "hub_office_action_mail_reply_draft only PREPARE an action. A successful call means a draft "
     "card was created in the user's HUB assistant conversation — nothing was executed yet. "
+    "For mail always resolve recipient names with hub_office_mail_contacts_resolve first and pass "
+    "only e-mail addresses, never invented ones; people the user asks to copy go in cc. "
     "Tell the user exactly that: the draft awaits their review in the HUB chat with the assistant, "
     "where they can edit, confirm or reject it. Never claim the action is done, never retry the "
     "same draft after success, and never treat draft creation as execution. If portal_delivery "
@@ -271,6 +274,8 @@ MCP_EXPOSED_TOOL_IDS: tuple[str, ...] = (
     "office.action.task_create_draft",
     "office.action.task_comment_draft",
     "office.action.task_status_draft",
+    "office.action.mail_send_draft",
+    "office.action.mail_reply_draft",
 )
 
 # Exact-id write carve-out. An id present here is admitted only while it
