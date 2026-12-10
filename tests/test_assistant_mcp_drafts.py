@@ -295,6 +295,7 @@ def test_tools_list_never_exposes_non_allowlisted_action_drafts(mcp_draft_runtim
             "hub_office_action_mail_reply_draft",
             "hub_office_action_mail_forward_draft",
             "hub_chat_action_message_send_draft",
+            "hub_office_action_task_update_draft",
         ]
     )
     assert not any("itinvent_action" in name for name in names)
@@ -856,3 +857,97 @@ def test_chat_forward_draft_confirm_branches_to_forward_message(mcp_draft_runtim
         if str((item.get("forward_preview") or {}).get("id") or "") == source_message_id
     ]
     assert forwarded, f"no forwarded copy in target: {history.get('items')}"
+
+# ---------------------------------------------------------------------------
+# task update drafts (P4)
+# ---------------------------------------------------------------------------
+
+
+def test_task_update_draft_confirm_applies_changes_once(mcp_draft_runtime) -> None:
+    grant = _grant(mcp_draft_runtime)
+
+    # Seed through the real confirmed create-draft pipeline, then locate the task.
+    seed_payload = _create_task_draft(mcp_draft_runtime, grant)
+    seed_card = (seed_payload.get("data") or {})["action_card"]
+    from backend.ai_chat.action_cards import confirm_action
+
+    owner = SimpleNamespace(**{**mcp_draft_runtime.raw_users[42], "id": 42})
+    seeded = confirm_action(action_id=str(seed_card["id"]), current_user=owner)
+    assert seeded.get("status") in {"confirmed", "executing"}, f"seed confirm failed: {seeded}"
+    found = mcp_draft_runtime.hub_service.list_tasks(user_id=5, scope="all", allow_all_scope=True, q="инвентаризации")
+    seed_items = [item for item in (found.get("items") or []) if "инвентаризации" in str(item.get("title") or "")]
+    assert len(seed_items) == 1, f"seed task missing: {found.get('items')}"
+    task_id = str(seed_items[0].get("id"))
+    real_hub_service = mcp_draft_runtime.hub_service
+
+    response = _call(
+        mcp_draft_runtime,
+        grant,
+        _jsonrpc(
+            "tools/call",
+            {
+                "name": "hub_office_action_task_update_draft",
+                "arguments": {"task_id": task_id, "due_at": "2026-12-31", "priority": "high"},
+            },
+            msg_id=next(_chat_draft_id_seq),
+        ),
+    )
+    payload = _tool_result_payload(response)
+    card = (payload.get("data") or {}).get("action_card")
+    assert isinstance(card, dict), f"no update card: {list((payload.get('data') or {}))}"
+    assert card.get("status") == "pending"
+    # Nothing applied before confirmation.
+    before = real_hub_service.get_task(task_id, user_id=42, is_admin=False)
+    assert str(before.get("priority") or "normal") == "normal"
+
+    from backend.ai_chat.action_cards import confirm_action
+
+    owner = SimpleNamespace(**{**mcp_draft_runtime.raw_users[42], "id": 42})
+    confirmed = confirm_action(action_id=str(card["id"]), current_user=owner)
+    assert confirmed.get("status") in {"confirmed", "executing"}, f"update confirm failed: {confirmed}"
+    result = confirmed.get("result") or {}
+    assert result.get("success") is True, f"update failed: {confirmed}"
+    assert sorted(result.get("updated_fields") or []) == ["due_at", "priority"]
+
+    after = real_hub_service.get_task(task_id, user_id=42, is_admin=False)
+    assert "2026-12-31" in str(after.get("due_at") or "")
+    assert str(after.get("priority")) == "high"
+
+    # Replay: second confirm does not re-apply.
+    again = confirm_action(action_id=str(card["id"]), current_user=owner)
+    assert again.get("status") != "pending"
+
+
+def test_task_update_draft_requires_real_change_and_real_task(mcp_draft_runtime) -> None:
+    grant = _grant(mcp_draft_runtime)
+    # No editable field at all -> schema-level rejection, no card.
+    response = _call(
+        mcp_draft_runtime,
+        grant,
+        _jsonrpc(
+            "tools/call",
+            {"name": "hub_office_action_task_update_draft", "arguments": {"task_id": "1"}},
+            msg_id=next(_chat_draft_id_seq),
+        ),
+    )
+    # Schema-level rejection is a protocol error — either way no card can exist.
+    body = response.json()
+    if "error" not in body:
+        payload = _tool_result_payload(response)
+        assert not (payload.get("data") or {}).get("action_card")
+
+    # Unknown task -> fail closed.
+    response = _call(
+        mcp_draft_runtime,
+        grant,
+        _jsonrpc(
+            "tools/call",
+            {
+                "name": "hub_office_action_task_update_draft",
+                "arguments": {"task_id": "task-does-not-exist", "priority": "high"},
+            },
+            msg_id=next(_chat_draft_id_seq),
+        ),
+    )
+    payload = _tool_result_payload(response)
+    assert not (payload.get("data") or {}).get("action_card")

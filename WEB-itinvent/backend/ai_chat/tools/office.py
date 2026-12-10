@@ -16,6 +16,7 @@ from backend.ai_chat.tools.context import (
     OFFICE_TOOL_ACTION_TASK_COMMENT_DRAFT,
     OFFICE_TOOL_ACTION_TASK_CREATE_DRAFT,
     OFFICE_TOOL_ACTION_TASK_STATUS_DRAFT,
+    OFFICE_TOOL_ACTION_TASK_UPDATE_DRAFT,
     OFFICE_TOOL_MAIL_CONTACTS_RESOLVE,
     OFFICE_TOOL_MAIL_GET_MESSAGE,
     OFFICE_TOOL_MAIL_SEARCH,
@@ -476,6 +477,63 @@ class TaskStatusDraftArgs(BaseModel):
     @classmethod
     def _normalize_text_fields(cls, value):
         return _normalize_text(value)
+
+
+class TaskUpdateDraftArgs(BaseModel):
+    """At least one editable field is required; empty strings are not a change.
+
+    Assignee/controller/department moves are deliberately out of scope here:
+    they carry department-entangled validation that the task edit API enforces
+    but the model cannot resolve reliably — use a comment draft to ask instead.
+    """
+
+    replace_action_id: Optional[str] = Field(default=None, max_length=64)
+    task_id: str = Field(..., min_length=1, max_length=80)
+    title: Optional[str] = Field(default=None, max_length=300)
+    description: Optional[str] = Field(default=None, max_length=12000)
+    due_at: Optional[str] = Field(default=None, max_length=80)
+    priority: Optional[Literal["low", "normal", "high", "urgent"]] = None
+
+    @field_validator("task_id", "title", "description", "due_at", mode="before")
+    @classmethod
+    def _normalize_text_fields(cls, value):
+        text = _normalize_text(value)
+        return text or None
+
+    @model_validator(mode="after")
+    def _require_at_least_one_change(self):
+        if not any([self.title, self.description, self.due_at, self.priority]):
+            raise ValueError("provide at least one of title, description, due_at or priority")
+        return self
+
+
+class TaskUpdateDraftTool(AiTool):
+    tool_id = OFFICE_TOOL_ACTION_TASK_UPDATE_DRAFT
+    description = (
+        "Create a confirmation-card draft for editing a Hub task's title, description, due date or priority. "
+        "Does not change the task before user confirmation. At least one changed field is required; "
+        "use office.tasks.get to read current values first."
+    )
+    input_model = TaskUpdateDraftArgs
+    stage = "checking_office"
+
+    def execute(self, *, context: AiToolExecutionContext, args: TaskUpdateDraftArgs) -> AiToolResult:
+        _require_permission(context, PERM_TASKS_READ)
+        task = hub_service.get_task(args.task_id, user_id=int(context.user_id), is_admin=_is_admin(context))
+        if not task:
+            raise ValueError("Task not found")
+        from backend.ai_chat.action_cards import build_office_task_draft
+
+        payload = args.model_dump(mode="json")
+        payload["task_title"] = _normalize_text(task.get("title"))
+        card = build_office_task_draft(
+            action_type="office.task.update",
+            conversation_id=context.conversation_id,
+            run_id=context.run_id,
+            requester_user_id=int(context.user_id),
+            payload=payload,
+        )
+        return AiToolResult(tool_id=self.tool_id, ok=True, database_id=None, data={"action_card": card})
 
 
 class MailSearchTool(AiTool):
@@ -1043,6 +1101,7 @@ for tool in [
     TaskCreateDraftTool(),
     TaskCommentDraftTool(),
     TaskStatusDraftTool(),
+    TaskUpdateDraftTool(),
     TasksProjectsTool(),
     AnnouncementsListTool(),
     AnnouncementsGetTool(),
