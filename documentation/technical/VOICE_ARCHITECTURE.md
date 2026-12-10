@@ -38,6 +38,8 @@ admin IP-allowlist.
 
 ## Развёртывание
 
+Владелец DDL — Alembic. Runtime `voice_server` не создаёт schema/tables через `create_all`: это предотвращает silently diverged final-shaped tables и ложный пропуск миграций. Если в существующей БД таблицы уже были созданы прежним runtime bootstrap, текущие миграции переводят совместимое final-shaped состояние под Alembic; частично несовместимая таблица должна падать миграцией явно, а не штамповаться как корректная. Revision `20261005_0008` является forward integrity gate: проверяет точную форму таблиц, PK и критичные index/unique contracts, канонизирует server defaults и legacy auto-index name. `/health/ready` выполняет read-only сравнение `voice.alembic_version` с checked-in Alembic head и probe таблиц/critical indexes; при mismatch возвращает 503. `/health` остаётся liveness для PM2, потому что restart не исправляет схему; runtime миграции не применяет.
+
 ```bash
 # 1. Миграция схемы voice (нужен VOICE_DATABASE_URL или APP_DATABASE_URL)
 python -m alembic -c voice_server/alembic.ini upgrade head
@@ -56,7 +58,12 @@ Frontend ходит в `/api/v1/voice/*` через тот же origin, что �
 
 ```bash
 python -m compileall -q voice_server
+# Интеграционная rehearsal миграций на disposable local PostgreSQL:
+# VOICE_TEST_DATABASE_URL=postgresql://.../postgres pytest -q tests/test_voice_migration_runtime.py
+# Liveness (PM2 watchdog): процесс жив; schema mismatch не лечится restart.
 curl http://127.0.0.1:8013/api/v1/voice/health
+# Readiness: 503, пока migration head или runtime schema contract не совпадают.
+curl http://127.0.0.1:8013/api/v1/voice/health/ready
 cd WEB-itinvent/frontend && npm run build
 ```
 

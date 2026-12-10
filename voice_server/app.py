@@ -32,7 +32,7 @@ from fastapi import (
     UploadFile,
     status,
 )
-from fastapi.responses import FileResponse, HTMLResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from pydantic import BaseModel, Field
 from starlette.background import BackgroundTask
 
@@ -45,6 +45,7 @@ from .auth import (
     web_actor,
 )
 from .config import config
+from .db import get_voice_engine, voice_migration_status
 from . import glossary, labeling, pipeline, store
 
 logger = logging.getLogger("voice-server")
@@ -206,9 +207,45 @@ def _move_to_trash(target: Path, actor: str) -> Path:
 # Meta
 # ---------------------------------------------------------------------------
 
+def _readiness_payload() -> Dict[str, Any]:
+    try:
+        migration = voice_migration_status(get_voice_engine(config.database_url))
+    except Exception:
+        logger.info("Voice readiness check failed", exc_info=True)
+        migration = {
+            "ready": False,
+            "migration_version_ready": False,
+            "schema_contract_ready": False,
+            "version_table_present": False,
+            "current": [],
+            "expected": [],
+        }
+    root_ok = pipeline.vv_root().exists()
+    schema_ready = bool(migration.get("ready"))
+    return {
+        "status": "ok" if root_ok and schema_ready else "not_ready",
+        "service": "voice",
+        "root_ok": root_ok,
+        "schema_ready": schema_ready,
+        "migration": migration,
+    }
+
+
 @app.get("/health")
+@app.get("/api/v1/voice/health")
 def health() -> Dict[str, Any]:
-    return {"status": "ok", "service": "voice", "root_ok": pipeline.vv_root().exists()}
+    # Liveness deliberately stays independent from migration readiness: restarting
+    # the process cannot repair a missing or mismatched schema.
+    payload = _readiness_payload()
+    payload["status"] = "ok" if payload["root_ok"] else "not_ready"
+    return payload
+
+
+@app.get("/health/ready")
+@app.get("/api/v1/voice/health/ready")
+def health_ready() -> JSONResponse:
+    payload = _readiness_payload()
+    return JSONResponse(payload, status_code=200 if payload["status"] == "ok" else 503)
 
 
 _META_CACHE_TTL_SEC = 300
