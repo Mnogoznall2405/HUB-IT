@@ -6,6 +6,7 @@ import {
 import GroupRoundedIcon from '@mui/icons-material/GroupRounded';
 import CloudDoneRoundedIcon from '@mui/icons-material/CloudDoneRounded';
 import useMyFilesEditorSession from './useMyFilesEditorSession';
+import OfficeViewFrame from '../documentPreview/OfficeViewFrame';
 
 const statusChipSx = {
   height: 22,
@@ -20,6 +21,8 @@ const MyFilesEditorSurface = forwardRef(function MyFilesEditorSurface({
 }, ref) {
   const session = useMyFilesEditorSession({ fileId, initialCompare, onError, onConfig, onStatusChange, onRequestClose, onTitleChange, onRequestHistory, onRequestRename, onRequestSharingSettings });
   const { status } = session;
+  // The view-only surface has no save state, presence or co-editors to report.
+  const stripHidden = hideStatusStrip || Boolean(session.viewSession);
   useEffect(() => { if (!active) session.cancelDiscard(); }, [active, session.cancelDiscard]);
   useImperativeHandle(ref, () => ({ requestClose: session.requestClose, setSharingSettings: session.setSharingSettings,
     startCompare: session.startCompare,
@@ -74,14 +77,14 @@ const MyFilesEditorSurface = forwardRef(function MyFilesEditorSurface({
           </Stack>
         </Alert>
       ) : null}
-      {hideStatusStrip ? <Box role="status" aria-live="polite" sx={{ position: 'absolute', width: 1, height: 1, overflow: 'hidden', clipPath: 'inset(50%)' }}>{saveLabel}</Box> : null}
+      {stripHidden ? <Box role="status" aria-live="polite" sx={{ position: 'absolute', width: 1, height: 1, overflow: 'hidden', clipPath: 'inset(50%)' }}>{saveLabel}</Box> : null}
       <Stack
         data-testid="my-files-office-status-strip"
         direction="row"
         spacing={0.75}
         alignItems="center"
         sx={{
-          display: hideStatusStrip ? 'none' : 'flex',
+          display: stripHidden ? 'none' : 'flex',
           flexShrink: 0,
           minHeight: 26,
           px: 0.75,
@@ -136,7 +139,16 @@ const MyFilesEditorSurface = forwardRef(function MyFilesEditorSurface({
         ) : null}
       </Stack>
       <Box sx={{ position: 'relative', flex: 1, minHeight: 0 }}>
-        <Box ref={session.hostRef} data-testid="my-files-office-editor" sx={{ position: 'absolute', inset: 0 }} />
+        {session.viewSession ? (
+          // View-role surface: the backend refused editing-session credentials, so the
+          // document renders through the isolated read-only viewer instead - never a
+          // participant of the co-editing session, even accidentally.
+          <Box sx={{ position: 'absolute', inset: 0 }} data-testid="my-files-office-viewonly">
+            <OfficeViewFrame config={session.viewSession.config} publicPath={session.viewSession.publicPath} onError={onError} />
+          </Box>
+        ) : (
+          <Box ref={session.hostRef} data-testid="my-files-office-editor" sx={{ position: 'absolute', inset: 0 }} />
+        )}
         {!status.frameReady && !stopped ? (
           <Stack alignItems="center" justifyContent="center" sx={{ position: 'absolute', inset: 0, bgcolor: 'background.paper' }}>
             <CircularProgress aria-label="Загрузка редактора" />

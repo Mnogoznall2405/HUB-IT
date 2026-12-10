@@ -513,6 +513,16 @@ async def get_office_editor_config(
         )
     except Exception as exc:
         raise _service_error_to_http(exc) from exc
+    if session["role"] == oo.ROLE_VIEW:
+        # Architectural rule: a view role never receives editing-session credentials.
+        # Mixed-permission sessions (editors and viewers on one document key) are the
+        # changesError mechanism — Document Server reconciles conflicting permission
+        # sets mid-session and editing clients lose their local state. Viewing is
+        # served in isolation through /office/view (own key, no callback wiring).
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Документ доступен вам только для просмотра",
+        )
     config = oo.build_editor_config(
         settings,
         file_id=session["file_id"],
