@@ -39,6 +39,7 @@ import hashlib
 import json
 import logging
 import math
+import os
 import re
 import threading
 import time
@@ -260,6 +261,70 @@ MCP_EXPOSED_TOOL_IDS: tuple[str, ...] = (
 # stays classified ACTION; anything else must remain pure read.
 MCP_MEMORY_WRITE_TOOL_IDS: frozenset[str] = frozenset({"memory.save", "memory.forget"})
 
+# --- ACT draft tools (phase 1 of the MCP ACT contract) -------------------------
+# The contract (MCP_ACT_CONTRACT.md) allows draft-only creation for non-communication
+# actions once the blockers are resolved: server-computed dedupe_key (blocker 3, done),
+# working status/location executors (blocker 4, done), and the portal-visible surface
+# service in ai_chat/act_surface.py (blocker 1, done here). Communication drafts stay
+# hard-excluded until a trusted intent channel exists (blocker 2): even an operator
+# explicitly listing them in MCP_ACT_DRAFT_TOOL_IDS cannot enable them, because the
+# exclusion is enforced in code rather than configuration.
+MCP_ACT_COMMUNICATION_TOOL_IDS: frozenset[str] = frozenset({
+    "office.action.mail_send_draft",
+    "office.action.mail_reply_draft",
+    "chat.action.message_send_draft",
+})
+MCP_ACT_DEFAULT_DRAFT_TOOL_IDS: frozenset[str] = frozenset({
+    # Hub office task lifecycle drafts.
+    "office.action.task_create_draft",
+    "office.action.task_comment_draft",
+    "office.action.task_status_draft",
+    # Helpdesk intake draft.
+    "helpdesk.request_draft",
+    # Confirmed IT Invent operations — the owner-approved core of the program.
+    "itinvent.action.transfer_draft",
+    "itinvent.action.status_change_draft",
+    "itinvent.action.location_change_draft",
+    "itinvent.action.consumable_consume_draft",
+    "itinvent.action.consumable_qty_draft",
+    "itinvent.action.cartridge_replacement_draft",
+    "itinvent.action.battery_replacement_draft",
+    "itinvent.action.component_replacement_draft",
+    "itinvent.action.pc_cleaning_draft",
+})
+
+
+def _act_draft_enabled(environ: Any = None) -> bool:
+    values = os.environ if environ is None else environ
+    return str(values.get("MCP_ACT_DRAFT_ENABLED", "") or "").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _act_draft_tool_ids(environ: Any = None) -> frozenset[str]:
+    """Effective act-draft allowlist: env override or the curated default, minus
+    communication drafts unconditionally (blocker 2 is a code invariant, not a
+    configuration hint). Unknown/typo ids are dropped at exposure time because the
+    registry lookup fails closed."""
+    values = os.environ if environ is None else environ
+    raw = str(values.get("MCP_ACT_DRAFT_TOOL_IDS", "") or "").strip()
+    if raw:
+        configured = {item.strip() for item in raw.split(",") if item.strip()}
+    else:
+        configured = set(MCP_ACT_DEFAULT_DRAFT_TOOL_IDS)
+    return frozenset(configured - MCP_ACT_COMMUNICATION_TOOL_IDS)
+
+
+def _act_draft_exposable(tool_id: str, *, environ: Any = None) -> bool:
+    """Whether a tools/call for this id may take the act-draft path right now."""
+    if not _act_draft_enabled(environ):
+        return False
+    if tool_id in MCP_ACT_COMMUNICATION_TOOL_IDS:
+        return False
+    if tool_id not in _act_draft_tool_ids(environ):
+        return False
+    # Pinned to ACTION exactly like the memory carve-out: if a future edit
+    # reclassifies the tool, the draft path fails closed instead of widening.
+    return tool_effect(tool_id) == TOOL_EFFECT_ACTION
+
 
 def _mcp_effect_exposable(tool_id: str) -> bool:
     """Whether the tool's effect classification allows MCP exposure.
@@ -353,9 +418,17 @@ def _user_payload(user: User) -> dict[str, Any]:
 
 
 def _exposed_tool_ids_for_user(user_payload: dict[str, Any]) -> list[str]:
-    """Starter allowlist ∩ user's portal permissions ∩ READ classification."""
+    """Starter allowlist ∩ user's portal permissions ∩ READ classification.
+
+    When MCP_ACT_DRAFT_ENABLED is on, non-communication act-draft tools join the
+    exposure through the same permission filter; classification is enforced by
+    ``_act_draft_exposable`` (ACTION-pinned, communication ids code-excluded).
+    """
     allowed = filter_tools_for_user(MCP_EXPOSED_TOOL_IDS, user_payload)
-    return [tool_id for tool_id in allowed if _mcp_effect_exposable(tool_id)]
+    exposed = [tool_id for tool_id in allowed if _mcp_effect_exposable(tool_id)]
+    act_allowed = filter_tools_for_user(sorted(_act_draft_tool_ids()), user_payload)
+    exposed.extend(tool_id for tool_id in act_allowed if tool_id not in exposed and _act_draft_exposable(tool_id))
+    return exposed
 
 
 def _build_tool_context(
@@ -771,9 +844,12 @@ _MCP_TOOL_ENTRY_CACHE_LOCK = threading.Lock()
 
 
 def _mcp_tool_list_entry(tool_id: str, tool: Any) -> dict[str, Any]:
+    act_draft = _act_draft_exposable(tool_id)
     with _MCP_TOOL_ENTRY_CACHE_LOCK:
         cached = _MCP_TOOL_ENTRY_CACHE.get(tool_id)
-        if cached is not None and cached[0] is tool:
+        # Act-draft annotations depend on runtime flag state; only the read/memory
+        # variants are safe to serve from the object-identity cache.
+        if not act_draft and cached is not None and cached[0] is tool:
             return cached[1]
     spec = tool.to_prompt_spec()
     schema = spec.get("input_schema") if isinstance(spec.get("input_schema"), dict) else {}
@@ -782,7 +858,17 @@ def _mcp_tool_list_entry(tool_id: str, tool: Any) -> dict[str, Any]:
     if "additionalProperties" not in schema:
         schema["additionalProperties"] = False
     schema = _strip_schema_titles(_enrich_mcp_input_schema(schema))
-    if tool_id in MCP_MEMORY_WRITE_TOOL_IDS:
+    if act_draft:
+        annotations = {
+            # A draft writes a pending-action row, but no business data changes
+            # before the user's portal confirmation; cancellation is always safe.
+            "readOnlyHint": False,
+            "destructiveHint": False,
+            # server-computed dedupe_key makes creation retries return the same card.
+            "idempotentHint": True,
+            "openWorldHint": False,
+        }
+    elif tool_id in MCP_MEMORY_WRITE_TOOL_IDS:
         annotations = {
             "readOnlyHint": False,
             # memory.forget deletes a note; memory.save is additive/idempotent.
@@ -797,14 +883,22 @@ def _mcp_tool_list_entry(tool_id: str, tool: Any) -> dict[str, Any]:
             "idempotentHint": True,
             "openWorldHint": False,
         }
+    description = str(spec.get("description") or "")
+    if act_draft:
+        description = (
+            description
+            + " The draft is NOT executed by this call: it appears as a confirmation card "
+            "in the user's HUB assistant chat and only the user's explicit portal confirmation executes it."
+        )
     entry = {
         "name": mcp_tool_name(tool_id),
-        "description": _MCP_DESCRIPTION_OVERRIDES.get(tool_id, str(spec.get("description") or "")),
+        "description": _MCP_DESCRIPTION_OVERRIDES.get(tool_id, description),
         "inputSchema": schema,
         "annotations": annotations,
     }
-    with _MCP_TOOL_ENTRY_CACHE_LOCK:
-        _MCP_TOOL_ENTRY_CACHE[tool_id] = (tool, entry)
+    if not act_draft:
+        with _MCP_TOOL_ENTRY_CACHE_LOCK:
+            _MCP_TOOL_ENTRY_CACHE[tool_id] = (tool, entry)
     return entry
 
 
@@ -1860,6 +1954,133 @@ def _shape_tool_call_result(result, *, tool_id: str) -> dict[str, Any]:
     raise _ToolOutputLimitExceeded
 
 
+def _build_act_tool_context(
+    *,
+    claims,
+    user: User,
+    user_payload: dict[str, Any],
+    surface: dict[str, Any],
+    deadline_monotonic: float | None = None,
+    cancellation_event: threading.Event | None = None,
+) -> AiToolExecutionContext:
+    """Context for act-draft creation: the REAL main-assistant conversation instead
+    of the synthetic per-grant one, so the pending action is portal-visible and
+    confirmable through the existing portal flow (MCP ACT contract blocker 1)."""
+    try:
+        effective_database_id = resolve_effective_database_id(user_payload=user_payload)
+    except Exception:
+        effective_database_id = None
+    enabled = _exposed_tool_ids_for_user(user_payload)
+    return AiToolExecutionContext(
+        bot_id="hub-assistant-mcp",
+        bot_title=MCP_SERVER_TITLE,
+        conversation_id=str(surface["conversation_id"]),
+        run_id=f"mcpact-{uuid.uuid4().hex[:16]}",
+        user_id=int(user.id),
+        user_payload=user_payload,
+        effective_database_id=effective_database_id,
+        enabled_tools=enabled,
+        tool_settings={
+            "multi_db_mode": "single",
+            "allowed_databases": [],
+            "max_tool_rounds": 1,
+            "max_tool_calls_per_round": 1,
+        },
+        allow_generated_artifacts=False,
+        allow_kb_document_delivery=False,
+        run_allowed_tools=frozenset(enabled),
+        intent_mode="act_draft",
+        deadline_monotonic=deadline_monotonic,
+        cancellation_event=cancellation_event,
+    )
+
+
+def _act_wire_card(card: dict[str, Any], *, message_id: str) -> dict[str, Any]:
+    """Contract wire shape for draft creation (MCP_ACT_CONTRACT): identifiers, status
+    and a minimized preview — the model supplied the content itself, so full bodies
+    are never echoed back; the portal card carries the complete preview."""
+    preview = card.get("preview") if isinstance(card.get("preview"), dict) else {}
+    minimized: dict[str, Any] = {}
+    for key, value in list(preview.items())[:24]:
+        if isinstance(value, str):
+            minimized[key] = value[:300] + ("…" if len(value) > 300 else "")
+        elif isinstance(value, (int, float, bool)) or value is None:
+            minimized[key] = value
+        elif isinstance(value, list):
+            minimized[key] = f"[{len(value)} items]"
+        elif isinstance(value, dict):
+            minimized[key] = "{…}"
+    title = str(preview.get("title") or preview.get("summary") or "").strip()[:300]
+    if not title:
+        title = str(card.get("action_type") or "").strip()
+    wire = {
+        "pending_action_id": card.get("id"),
+        "action_type": card.get("action_type"),
+        "status": card.get("status"),
+        "expires_at": card.get("expires_at"),
+        "summary": title,
+        "preview": minimized,
+        "confirm_required": True,
+        "confirm_surface": "portal_assistant_chat",
+        "surface_message_id": message_id,
+    }
+    if card.get("dedupe_replayed"):
+        wire["dedupe_replayed"] = True
+    return wire
+
+
+def _act_draft_surface_text(*, card: dict[str, Any]) -> str:
+    preview = card.get("preview") if isinstance(card.get("preview"), dict) else {}
+    title = str(preview.get("title") or "").strip()
+    if title:
+        return f"Подготовлен черновик: {title[:200]}. Проверьте карточку и подтвердите выполнение."
+    return "Подготовлен черновик действия. Проверьте карточку и подтвердите выполнение."
+
+
+def _finalize_act_draft_result(result, *, tool_id: str, surface: dict[str, Any]) -> dict[str, Any]:
+    """Materialize the portal-visible card message for a successfully created draft,
+    reshape the wire payload to the ACT contract and degrade safely on failure:
+    a draft that cannot be displayed is cancelled rather than left confirmable-
+    invisible (the orphan-card invariant)."""
+    from backend.ai_chat.act_surface import cancel_orphaned_draft, materialize_draft_card_message
+
+    data = result.data if isinstance(result.data, dict) else {}
+    card = data.get("action_card") if isinstance(data.get("action_card"), dict) else None
+    if result.ok and card and card.get("id"):
+        try:
+            message_id = materialize_draft_card_message(
+                bot_user_id=int(surface["bot_user_id"]),
+                conversation_id=str(surface["conversation_id"]),
+                action_id=str(card["id"]),
+                body=_act_draft_surface_text(card=card),
+            )
+        except Exception as exc:
+            cancel_orphaned_draft(action_id=str(card["id"]), reason=str(exc))
+            logger.exception(
+                "assistant_mcp_act_materialization_failed tool_id=%s action_id=%s",
+                tool_id,
+                str(card.get("id"))[:64],
+            )
+            return _tool_error_result(
+                "Черновик был создан, но не удалось показать карточку в чате ассистента; "
+                "черновик отменён. Действие не выполнялось — повторите запрос.",
+                error_code="act_surface_materialization_failed",
+            )
+        shaped_data = dict(data)
+        shaped_data["action_card"] = _act_wire_card(card, message_id=message_id)
+        result.data = shaped_data
+    return _shape_tool_call_result(result, tool_id=tool_id)
+
+
+def _prepare_act_surface_or_error(*, user: User, tool_id: str) -> dict[str, Any] | None:
+    """Resolve the portal surface before any draft creation; None result means the
+    surface is unavailable and the caller must return the error result without
+    creating anything."""
+    from backend.ai_chat.act_surface import ensure_act_surface
+
+    return ensure_act_surface(user_id=int(user.id))
+
+
 def _execute_tool_call(
     *,
     claims,
@@ -1869,7 +2090,20 @@ def _execute_tool_call(
     arguments: dict[str, Any],
 ) -> dict[str, Any]:
     """Synchronous execution body retained for compatibility and direct tests."""
-    context = _build_tool_context(claims=claims, user=user, user_payload=user_payload)
+    act_draft = _act_draft_exposable(tool_id)
+    surface = None
+    if act_draft:
+        try:
+            surface = _prepare_act_surface_or_error(user=user, tool_id=tool_id)
+        except Exception:
+            logger.exception("assistant_mcp_act_surface_unavailable tool_id=%s user_id=%s", tool_id, int(user.id))
+            return _tool_error_result(
+                "Чат ассистента недоступен, черновик не создан. Действие не выполнялось.",
+                error_code="act_surface_unavailable",
+            )
+        context = _build_act_tool_context(claims=claims, user=user, user_payload=user_payload, surface=surface)
+    else:
+        context = _build_tool_context(claims=claims, user=user, user_payload=user_payload)
     requested_database_id = str(arguments.get("database_id") or "").strip()
     if requested_database_id and (
         normalize_database_id(requested_database_id) is None
@@ -1885,6 +2119,8 @@ def _execute_tool_call(
         raw_args=arguments,
         context=context,
     )
+    if act_draft:
+        return _finalize_act_draft_result(result, tool_id=tool_id, surface=surface)
     return _shape_tool_call_result(result, tool_id=tool_id)
 
 
@@ -1908,14 +2144,28 @@ async def _execute_tool_call_async(
     duration of the call. A trusted batch deadline narrows both the registry
     wait and the context visible to cooperative services.
     """
-    context = await run_in_threadpool(
-        _build_tool_context,
+    act_draft = _act_draft_exposable(tool_id)
+    surface = None
+    if act_draft:
+        try:
+            surface = await run_in_threadpool(_prepare_act_surface_or_error, user=user, tool_id=tool_id)
+        except Exception:
+            logger.exception("assistant_mcp_act_surface_unavailable tool_id=%s user_id=%s", tool_id, int(user.id))
+            return _tool_error_result(
+                "Чат ассистента недоступен, черновик не создан. Действие не выполнялось.",
+                error_code="act_surface_unavailable",
+            )
+    context_builder = _build_act_tool_context if act_draft else _build_tool_context
+    context_kwargs: dict[str, Any] = dict(
         claims=claims,
         user=user,
         user_payload=user_payload,
         deadline_monotonic=deadline_monotonic,
         cancellation_event=cancellation_event,
     )
+    if act_draft:
+        context_kwargs["surface"] = surface
+    context = await run_in_threadpool(context_builder, **context_kwargs)
     requested_database_id = str(arguments.get("database_id") or "").strip()
     if requested_database_id and (
         normalize_database_id(requested_database_id) is None
@@ -1958,6 +2208,8 @@ async def _execute_tool_call_async(
     may_still_run = diagnostic.get("error_code") == "tool_timeout"
     if slot_lease is not None and not may_still_run:
         slot_lease.cancel_deferral()
+    if act_draft:
+        return await run_in_threadpool(_finalize_act_draft_result, result, tool_id=tool_id, surface=surface)
     return await run_in_threadpool(_shape_tool_call_result, result, tool_id=tool_id)
 
 
@@ -1998,11 +2250,12 @@ def _prepare_tools_call(
         raise _JsonRpcFailure(_JSONRPC_INVALID_PARAMS, f"Unknown tool: {name.strip()}")
 
     effect = tool_effect(tool_id)
-    if tool_id not in MCP_EXPOSED_TOOL_IDS:
+    act_draft = _act_draft_exposable(tool_id)
+    if tool_id not in MCP_EXPOSED_TOOL_IDS and not act_draft:
         if effect == TOOL_EFFECT_ACTION:
             return _PreparedToolCall(None, arguments, _tool_error_result(_ACT_UNAVAILABLE_TEXT), False)
         raise _JsonRpcFailure(_JSONRPC_INVALID_PARAMS, f"Unknown tool: {name.strip()}")
-    if not _mcp_effect_exposable(tool_id):
+    if tool_id in MCP_EXPOSED_TOOL_IDS and not _mcp_effect_exposable(tool_id):
         logger.error("assistant_mcp_allowlist_bad_effect tool_id=%s effect=%s", tool_id, effect)
         raise _JsonRpcFailure(_JSONRPC_INVALID_PARAMS, f"Unknown tool: {name.strip()}")
 
