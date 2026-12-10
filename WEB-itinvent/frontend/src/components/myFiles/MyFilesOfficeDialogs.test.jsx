@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const {
   mockGetEditorConfig,
+  mockGetViewConfig,
   mockListCollaborators,
   mockSetCollaborators,
   mockListVersions,
@@ -17,6 +18,7 @@ const {
   mockRequestCheckpoint,
 } = vi.hoisted(() => ({
   mockGetEditorConfig: vi.fn(),
+  mockGetViewConfig: vi.fn(),
   mockListCollaborators: vi.fn(),
   mockSetCollaborators: vi.fn(),
   mockListVersions: vi.fn(),
@@ -33,6 +35,7 @@ const {
 vi.mock('../../api/myFilesOffice', () => ({
   myFilesOfficeAPI: {
     getEditorConfig: mockGetEditorConfig,
+    getViewConfig: mockGetViewConfig,
     listCollaborators: mockListCollaborators,
     setCollaborators: mockSetCollaborators,
     listVersions: mockListVersions,
@@ -203,6 +206,88 @@ describe('My Files co-editing dialogs', () => {
     await waitFor(() => expect(saved).toEqual(['plan (версия 1).docx']));
     expect(mockDownloadVersion).toHaveBeenCalledWith('f1', 'v1');
     click.mockRestore();
+  });
+
+  it('falls back to the isolated viewer when the editing session is refused with 403', async () => {
+    // Role separation contract, client side: a view-role user opening the editor
+    // endpoint is refused by the backend; the dialog must degrade to the isolated
+    // read-only viewer surface instead of an error - and the editing frame with its
+    // session key must never mount.
+    const destroyEditor = vi.fn();
+    const DocEditor = vi.fn(() => ({ destroyEditor }));
+    window.DocsAPI = { DocEditor };
+    mockGetEditorConfig.mockRejectedValue({ response: { status: 403 } });
+    mockGetViewConfig.mockResolvedValue({
+      config: { documentType: 'word', document: { key: 'view-f1-blob1' }, token: 'signed-view' },
+      role: 'view',
+      public_path: '/onlyoffice',
+    });
+
+    render(<MyFilesOfficeEditorDialog open file={{ id: 'f1', original_file_name: 'plan.docx' }} onClose={vi.fn()} />);
+
+    await screen.findByTestId('my-files-office-viewonly');
+    expect(screen.queryByTestId('my-files-office-editor')).not.toBeInTheDocument();
+    // Exactly one frame mounts, and it carries the ISOLATED viewer configuration -
+    // never a session key, never editing credentials.
+    await waitFor(() => expect(DocEditor).toHaveBeenCalledTimes(1));
+    const [, options] = DocEditor.mock.calls[0];
+    expect(options).toMatchObject({ token: 'signed-view', document: { key: 'view-f1-blob1' } });
+    expect(String(options.document.key)).not.toMatch(/^k1/);
+  });
+
+  it('clears the viewer fallback when a different file opens as an editing session', async () => {
+    // The hook is reused across files inside one dialog mount. A viewer fallback
+    // earned for file A must never stick to file B: the editing host has to be back
+    // in the DOM before the SDK mounts into it, or the editor silently never starts.
+    const destroyEditor = vi.fn();
+    const DocEditor = vi.fn(() => ({ destroyEditor }));
+    window.DocsAPI = { DocEditor };
+    mockGetEditorConfig.mockRejectedValueOnce({ response: { status: 403 } });
+    mockGetViewConfig.mockResolvedValue({
+      config: { documentType: 'word', document: { key: 'view-f1-blob1' }, token: 'signed-view' },
+      role: 'view',
+      public_path: '/onlyoffice',
+    });
+
+    const { rerender } = render(
+      <MyFilesOfficeEditorDialog open file={{ id: 'f1', original_file_name: 'plan.docx' }} onClose={vi.fn()} />,
+    );
+    await screen.findByTestId('my-files-office-viewonly');
+
+    // File B: the user is an editor here - the session config succeeds.
+    mockGetEditorConfig.mockResolvedValue({
+      config: { documentType: 'word', document: { key: 'k2' }, token: 'signed-edit' },
+      role: 'edit',
+      capabilities: {},
+      public_path: '/onlyoffice',
+    });
+    rerender(<MyFilesOfficeEditorDialog open file={{ id: 'f2', original_file_name: 'other.docx' }} onClose={vi.fn()} />);
+
+    await screen.findByTestId('my-files-office-editor');
+    expect(screen.queryByTestId('my-files-office-viewonly')).not.toBeInTheDocument();
+    // The viewer frame for file A is a DocEditor instance too; the meaningful assertion
+    // is that file B's editing session - and only it - mounts with the editing credentials.
+    await waitFor(() => {
+      const editMounts = DocEditor.mock.calls.filter(([, opts]) => opts?.document?.key === 'k2');
+      expect(editMounts).toHaveLength(1);
+    });
+    const editMount = DocEditor.mock.calls.find(([, opts]) => opts?.document?.key === 'k2');
+    expect(editMount[1]).toMatchObject({ token: 'signed-edit' });
+  });
+
+  it('keeps the access error when both the session and the viewer surface are refused', async () => {
+    // A 403 that is NOT the view-role case (no read access at all) must not be masked:
+    // the viewer fallback fails identically and the honest error surfaces.
+    const DocEditor = vi.fn(() => ({ destroyEditor: vi.fn() }));
+    window.DocsAPI = { DocEditor };
+    mockGetEditorConfig.mockRejectedValue({ response: { status: 403 } });
+    mockGetViewConfig.mockRejectedValue({ response: { status: 404 } });
+
+    render(<MyFilesOfficeEditorDialog open file={{ id: 'f1', original_file_name: 'plan.docx' }} onClose={vi.fn()} />);
+
+    await screen.findByText(/Доступ к документу изменён или файл больше недоступен/);
+    expect(screen.queryByTestId('my-files-office-viewonly')).not.toBeInTheDocument();
+    expect(DocEditor).not.toHaveBeenCalled();
   });
 
   it('starts the editor with the server config and destroys it when the dialog closes', async () => {

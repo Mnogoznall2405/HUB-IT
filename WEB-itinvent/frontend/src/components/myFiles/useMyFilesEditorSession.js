@@ -105,6 +105,11 @@ export default function useMyFilesEditorSession({ fileId, initialCompare = '', o
   const [status, setStatus] = useState(initialStatus);
   const [restart, setRestart] = useState(0);
   const [discardAction, setDiscardAction] = useState(null);
+  // View-role fallback: the backend refuses editing-session credentials to viewers
+  // (mixed-permission sessions are the changesError mechanism). When the initial open
+  // is refused with 403 the surface degrades to the isolated read-only viewer instead
+  // of an error - the user asked to see the document, and viewing is what their role allows.
+  const [viewSession, setViewSession] = useState(null);
 
   useEffect(() => { callbacks.current.onStatusChange?.(status); }, [status]);
 
@@ -168,6 +173,10 @@ export default function useMyFilesEditorSession({ fileId, initialCompare = '', o
     const update = (patch) => { if (!disposed) setStatus((previous) => ({ ...previous, ...patch })); };
     setStatus(initialStatus());
     setDiscardAction(null);
+    // A fresh session attempt decides anew what the role allows: a stale viewer
+    // fallback must never mask a config that now succeeds (role upgraded to comment/edit),
+    // and the editing host must be back in the DOM before the SDK mounts into it.
+    setViewSession(null);
 
     const denyEditing = () => {
       try { editor?.denyEditingRights?.('Права доступа к документу изменились.'); } catch { /* retain the document */ }
@@ -387,6 +396,24 @@ export default function useMyFilesEditorSession({ fileId, initialCompare = '', o
         if (!retryable(error)) {
           const code = error?.response?.status;
           const denied = [401, 403, 404, 410].includes(code);
+          if (code === 403 && kind === 'initial') {
+            // The backend refuses editing-session credentials to view-role users by
+            // design. Before showing an error, try the surface their role actually
+            // has: the isolated read-only viewer. A refresh-time 403 is NOT this case -
+            // it means access changed mid-session and unsaved work may be at risk.
+            try {
+              const viewPayload = await myFilesOfficeAPI.getViewConfig(fileId, { signal: controller?.signal, uiTheme: officeUiThemeRef.current });
+              if (disposed || terminal) return;
+              terminal = true;
+              clearTimeout(retryTimer);
+              setViewSession({ config: viewPayload.config, publicPath: viewPayload.public_path, role: viewPayload.role });
+              update({ phase: 'ready', frameReady: true, message: '', warning: '', busy: false });
+              return;
+            } catch (viewError) {
+              if (disposed || terminal || controller?.signal.aborted) return;
+              // The isolated surface refused too - the standard access error below is the truth.
+            }
+          }
           const message = code === 401 ? 'Сессия HUB завершена. Войдите снова, чтобы открыть документ.'
             : denied ? 'Доступ к документу изменён или файл больше недоступен. Автоматическое обновление остановлено.'
               : typeof error?.response?.data?.detail === 'string' ? error.response.data.detail : 'Не удалось открыть документ.';
@@ -537,5 +564,5 @@ export default function useMyFilesEditorSession({ fileId, initialCompare = '', o
     if (action === 'close') callbacks.current.onRequestClose?.();
     else if (action === 'reopen') setRestart((value) => value + 1);
   };
-  return { hostRef, status, requestClose, retry, reopen, discardAction, cancelDiscard, confirmDiscard, setSharingSettings, startCompare };
+  return { hostRef, status, viewSession, requestClose, retry, reopen, discardAction, cancelDiscard, confirmDiscard, setSharingSettings, startCompare };
 }

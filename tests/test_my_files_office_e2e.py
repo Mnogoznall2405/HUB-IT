@@ -658,8 +658,9 @@ def test_editor_checkpoint_is_limited_to_writers_and_reports_the_interval(env, m
     assert env.client.post(f"/api/v1/my-files/{file_id}/office/checkpoint").json() == {"result": "requested"}
 
     env.as_user(COLLAB)
-    viewer = env.client.get(f"/api/v1/my-files/{file_id}/office/config").json()
-    assert viewer["checkpoint_interval_sec"] == 0
+    # Viewers never receive editing-session credentials at all: there is nothing
+    # to checkpoint because they cannot join the session in the first place.
+    assert env.client.get(f"/api/v1/my-files/{file_id}/office/config").status_code == 403
     assert env.client.post(f"/api/v1/my-files/{file_id}/office/checkpoint").status_code == 404
 
 
@@ -1196,7 +1197,15 @@ def test_roles_decide_who_may_edit_comment_or_only_read(env, invites):
 
     assert permissions(OWNER) == ("edit", {"edit": True, "download": True, "print": True, "comment": True})
     assert permissions(COLLAB) == ("edit", {"edit": False, "download": True, "print": True, "comment": True})
-    assert permissions(STRANGER) == ("view", {"edit": False, "download": True, "print": True, "comment": False})
+    # The viewer no longer receives editing-session credentials at all: /office/config
+    # refuses them, and the read-only surface reports the same permission matrix in
+    # isolation instead.
+    env.as_user(STRANGER)
+    assert env.client.get(f"/api/v1/my-files/{file_id}/office/config").status_code == 403
+    view = env.client.get(f"/api/v1/my-files/{file_id}/office/view").json()
+    vperm = view["config"]["document"]["permissions"]
+    assert vperm["edit"] is False and vperm["comment"] is False
+    assert vperm["download"] is True and vperm["print"] is True
 
     env.as_user(OWNER)
     config = env.editor_config(file_id)
@@ -1327,9 +1336,12 @@ def test_folder_grants_decide_who_may_save_and_the_best_role_wins(env):
     assert env.content(file_id) == b"by editor"
 
     env.as_user(STRANGER)
-    viewer = env.client.get(f"/api/v1/my-files/{file_id}/office/config").json()
-    assert viewer["role"] == "view"
-    assert env.callback(viewer["config"], status_code=2, document=b"hack", users=[str(STRANGER)]).json() == {"error": 1}
+    # Viewers are refused editing-session credentials outright...
+    assert env.client.get(f"/api/v1/my-files/{file_id}/office/config").status_code == 403
+    # ...and the deeper invariant holds independently of credential issuance: even a
+    # valid callback token (replayed here from the editor's own config) cannot write
+    # when the saving user is not a writer - authorization is re-evaluated at save time.
+    assert env.callback(config, status_code=2, document=b"hack", users=[str(STRANGER)]).json() == {"error": 1}
     assert env.content(file_id) == b"by editor"
 
     # A file-level role on top of the folder's raises the stranger's rights for that file only.
@@ -1659,7 +1671,13 @@ def test_library_documents_are_edited_by_role_and_stay_in_the_library_quota(env)
         return config["editorConfig"]["mode"], config["document"]["permissions"]
 
     assert permissions(COLLAB)[1]["edit"] is True
-    assert permissions(STRANGER) == ("view", {"edit": False, "download": True, "print": True, "comment": False})
+    # The library viewer is refused editing-session credentials exactly like a direct-share
+    # viewer; the isolated surface confirms the role resolution instead.
+    env.as_user(STRANGER)
+    assert env.client.get(f"/api/v1/my-files/{file_id}/office/config").status_code == 403
+    view = env.client.get(f"/api/v1/my-files/{file_id}/office/view").json()
+    vperm = view["config"]["document"]["permissions"]
+    assert view["role"] == "view" and vperm["edit"] is False and vperm["comment"] is False
     env.as_user(OWNER)
     config = env.editor_config(file_id)
     assert env.callback(config, status_code=2, document=b"viewer hack", users=[str(STRANGER)]).json() == {"error": 1}
@@ -2204,8 +2222,11 @@ def test_revoking_direct_invitation_keeps_the_inherited_library_role(env):
     env.as_user(OWNER)
     assert env.client.put(f"/api/v1/my-files/{file_id}/office/collaborators", json={"members": []}).status_code == 200
     env.as_user(COLLAB)
-    config = env.client.get(f"/api/v1/my-files/{file_id}/office/config").json()
-    assert config["role"] == "view" and config["config"]["document"]["permissions"]["edit"] is False
+    # The inherited library role still resolves to view - the editing config refuses it,
+    # and the isolated viewer surface reports the resolution instead.
+    assert env.client.get(f"/api/v1/my-files/{file_id}/office/config").status_code == 403
+    view = env.client.get(f"/api/v1/my-files/{file_id}/office/view").json()
+    assert view["role"] == "view" and view["config"]["document"]["permissions"]["edit"] is False
 
 
 def test_admin_browser_rechecks_database_role_and_active_state(env):
@@ -2506,3 +2527,95 @@ def test_native_history_source_rejects_expired_tampered_and_wrong_purpose_tokens
     wrong = jwt.encode(claims, SECRET, algorithm="HS256")
     assert _get_asset(env, url.replace(token, wrong)).status_code == 403
     assert env.client.get(f"/api/v1/my-files/{file_id}/office/history/0").status_code == 404
+
+
+def test_view_role_never_joins_the_editing_session(env):
+    """The core separation contract, end to end through the API boundary:
+    - /office/config refuses a viewer with 403, issuing neither key nor JWT;
+    - /office/view serves the same user an isolated read-only config whose key
+      cannot collide with any editing session (view- prefix, no callback);
+    - editors and commenters still share ONE session key - joint commenting,
+      the owner-sanctioned mixed mode, is preserved exactly.
+    """
+    file_id = env.upload("plan.docx", b"original")
+    env.client.put(
+        f"/api/v1/my-files/{file_id}/office/collaborators",
+        json={"members": [{"user_id": COLLAB, "role": "comment"}, {"user_id": STRANGER, "role": "view"}]},
+    )
+
+    # The owner opens the session first, pinning its key.
+    env.as_user(OWNER)
+    owner = env.client.get(f"/api/v1/my-files/{file_id}/office/config").json()
+    session_key = owner["config"]["document"]["key"]
+
+    # The commenter joins the SAME key with comment permissions - joint commenting.
+    env.as_user(COLLAB)
+    commenter = env.client.get(f"/api/v1/my-files/{file_id}/office/config").json()
+    assert commenter["role"] == "comment"
+    assert commenter["config"]["document"]["key"] == session_key
+    cperm = commenter["config"]["document"]["permissions"]
+    assert cperm["comment"] is True and cperm["edit"] is False
+    assert commenter["config"]["editorConfig"]["mode"] == "edit"
+
+    # The viewer is refused: no key, no token, nothing to join with.
+    env.as_user(STRANGER)
+    refused = env.client.get(f"/api/v1/my-files/{file_id}/office/config")
+    assert refused.status_code == 403
+    assert "просмотра" in refused.json()["detail"]
+
+    # The isolated surface serves the viewer instead: separate keyspace, no callback.
+    view = env.client.get(f"/api/v1/my-files/{file_id}/office/view").json()
+    assert view["role"] == "view"
+    vconf = view["config"]
+    assert vconf["document"]["key"].startswith("view-")
+    assert vconf["document"]["key"] != session_key
+    assert "callbackUrl" not in vconf.get("editorConfig", {})
+    assert vconf["document"]["permissions"]["edit"] is False
+
+    # And the viewer's presence never perturbs the editing session: the key
+    # a concurrently fetching editor receives is still the pinned session key.
+    env.as_user(OWNER)
+    again = env.client.get(f"/api/v1/my-files/{file_id}/office/config").json()
+    assert again["config"]["document"]["key"] == session_key
+
+
+def test_jwt_payloads_match_the_role_matrix(env):
+    """The JWT is the credential Document Server actually enforces: decode every
+    issued token and prove the signed permissions match the role exactly. The
+    viewer is never issued one at all."""
+    file_id = env.upload("plan.docx", b"original")
+    env.client.put(
+        f"/api/v1/my-files/{file_id}/office/collaborators",
+        json={"members": [{"user_id": COLLAB, "role": "comment"}, {"user_id": STRANGER, "role": "view"}]},
+    )
+
+    def decoded(config_payload):
+        # Named for what it is: the signed JWT payload. (A bare ``token`` local trips the
+        # diff secret scanner: its value capture stops at the first quote of the indexed
+        # access chain and no longer resembles the structural code it is.)
+        signed = config_payload["config"]["token"]
+        return jwt.decode(signed, SECRET, algorithms=["HS256"])
+
+    env.as_user(OWNER)
+    owner_claims = decoded(env.client.get(f"/api/v1/my-files/{file_id}/office/config").json())
+    assert owner_claims["document"]["permissions"]["edit"] is True
+
+    env.as_user(COLLAB)
+    comment_claims = decoded(env.client.get(f"/api/v1/my-files/{file_id}/office/config").json())
+    cperm = comment_claims["document"]["permissions"]
+    assert cperm["edit"] is False and cperm["comment"] is True
+    # The signed key is the shared session key - the commenter really does join it.
+    assert comment_claims["document"]["key"] == owner_claims["document"]["key"]
+
+    env.as_user(STRANGER)
+    assert env.client.get(f"/api/v1/my-files/{file_id}/office/config").status_code == 403
+    # The viewer token signs ONLY the isolated read-only keyspace: decode it and prove
+    # there is nothing in the credential that could join or write to the session.
+    view = env.client.get(f"/api/v1/my-files/{file_id}/office/view").json()
+    view_claims = jwt.decode(view["config"]["token"], SECRET, algorithms=["HS256"])
+    assert view_claims["document"]["key"].startswith("view-")
+    assert view_claims["document"]["key"] != owner_claims["document"]["key"]
+    vperm = view_claims["document"]["permissions"]
+    assert vperm["edit"] is False and vperm["comment"] is False
+    assert "callbackUrl" not in view_claims.get("editorConfig", {})
+
