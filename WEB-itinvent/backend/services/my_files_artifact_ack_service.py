@@ -11,6 +11,11 @@ The write path is idempotent and never raises into the save flow: a missing ackn
 repaired by :func:`reconcile_artifact_acks`, which reconstructs the same ``(key, sha)`` pairs
 from the committed version rows. Losing an ack is therefore a self-healing event, while a
 false ack is impossible by construction (the row can only name bytes that were committed).
+
+Operational invariant: an ack row asserts that its exact bytes live in blob storage *forever*.
+If version/blob retention is ever introduced, it must delete the matching ack rows in the same
+transaction that removes the bytes — otherwise a cache artifact could silently become the sole
+copy again after having been acknowledged.
 """
 from __future__ import annotations
 

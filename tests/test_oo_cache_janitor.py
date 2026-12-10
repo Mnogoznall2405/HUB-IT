@@ -772,3 +772,21 @@ def test_save_artifact_mode_disabled_without_manifest(tmp_path, monkeypatch):
     assert (data / (HEX + "_7")).is_dir()
     status = jsonlib.loads((tmp_path / "status.json").read_text())
     assert status["save_artifacts_candidates"] == 0
+
+
+def test_save_artifact_apply_string_is_rejected_by_config_validation(tmp_path, monkeypatch):
+    """A hand-edited \"false\" string must never pass as the deletion gate."""
+    data = cache_root(tmp_path)
+    content = b"content"
+    make_artifact(data, HEX, 7, content, age_hours=72)
+    manifest = write_manifest(tmp_path, [(HEX, _sha256_bytes(content))])
+    cfg = _write_cfg(tmp_path, data, save_artifact_manifest=str(manifest), save_artifact_apply="false")
+    # invalid config aborts before anything runs
+    assert _run(cfg, monkeypatch, apply=True) == 2
+    assert (data / (HEX + "_7")).is_dir()
+
+
+def test_save_artifact_manifest_nonstring_is_rejected(tmp_path, monkeypatch):
+    data = cache_root(tmp_path)
+    cfg = _write_cfg(tmp_path, data, save_artifact_manifest=123, save_artifact_apply=True)
+    assert _run(cfg, monkeypatch, apply=True) == 2

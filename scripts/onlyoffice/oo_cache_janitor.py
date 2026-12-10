@@ -151,6 +151,12 @@ def validate_config(cfg: dict) -> list[str]:
     grace = cfg.get("save_artifact_grace_hours")
     if not isinstance(grace, (int, float)) or grace < 0:
         errors.append("save_artifact_grace_hours must be a non-negative number")
+    # Strict bool: a hand-edited "false"/"no" string is truthy in Python and would
+    # silently bypass the second deletion gate. Only a real JSON true/false is valid.
+    if not isinstance(cfg.get("save_artifact_apply"), bool):
+        errors.append("save_artifact_apply must be a JSON boolean")
+    if not isinstance(cfg.get("save_artifact_manifest"), str):
+        errors.append("save_artifact_manifest must be a string path")
     normalized = str(Path(cfg.get("cache_data_dir", "")).as_posix())
     if _CACHE_PATH_MARKER.replace(os.sep, "/") not in normalized:
         errors.append(f"cache_data_dir does not look like a Document Server cache ({_CACHE_PATH_MARKER} missing)")
