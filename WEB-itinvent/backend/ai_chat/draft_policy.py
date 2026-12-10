@@ -9,8 +9,9 @@ from backend.ai_chat.tools.base import AiToolValidationError
 
 MAIL_DRAFT = "office.action.mail_send_draft"
 MAIL_REPLY_DRAFT = "office.action.mail_reply_draft"
+MAIL_FORWARD_DRAFT = "office.action.mail_forward_draft"
 CHAT_DRAFT = "chat.action.message_send_draft"
-COMMUNICATION_DRAFTS = {MAIL_DRAFT, MAIL_REPLY_DRAFT, CHAT_DRAFT}
+COMMUNICATION_DRAFTS = {MAIL_DRAFT, MAIL_REPLY_DRAFT, MAIL_FORWARD_DRAFT, CHAT_DRAFT}
 _EMAIL = re.compile(r"[\w.!#$%&'*+/=?^`{|}~-]+@[\w.-]+\.[a-zA-Z]{2,}")
 _AD = re.compile(r"\bAD\b|Active\s+Directory", re.IGNORECASE)
 _FOLLOWUP = re.compile(r"исправ|поправ|обнов|добав|пропуст|опечат|неверн|черновик|вместо|букв", re.IGNORECASE)
@@ -161,12 +162,12 @@ class AiDraftPolicy:
         selected_channel = explicit_channel(self.trigger_text)
         if self.previous_action and draft_followup(self.trigger_text):
             previous_channel = (
-                MAIL_DRAFT if self.previous_action["action_type"] in ("office.mail.send", "office.mail.reply") else CHAT_DRAFT
+                MAIL_DRAFT if self.previous_action["action_type"] in ("office.mail.send", "office.mail.reply", "office.mail.forward") else CHAT_DRAFT
             )
             selected_channel = selected_channel or previous_channel
             # A change of channel replaces the same pending intent too.
             args["replace_action_id"] = self.previous_action["id"]
-        mail_drafts = {MAIL_DRAFT, MAIL_REPLY_DRAFT}
+        mail_drafts = {MAIL_DRAFT, MAIL_REPLY_DRAFT, MAIL_FORWARD_DRAFT}
         if selected_channel == MAIL_DRAFT and tool_id not in mail_drafts:
             self.rejection = "Сохраните выбранный канал: обновите черновик письма."
             raise AiToolValidationError(self.rejection)

@@ -39,6 +39,7 @@ MCP_DRAFT_TOOL_IDS: frozenset[str] = frozenset(
         "office.action.task_status_draft",
         "office.action.mail_send_draft",
         "office.action.mail_reply_draft",
+        "office.action.mail_forward_draft",
     }
 )
 

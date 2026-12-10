@@ -6028,7 +6028,7 @@ class AiChatService:
                     bot_user_id = int(getattr(bot, "bot_user_id", 0) or 0)
                     action_message_id = next((item.message_id for item in actions if item.message_id), None)
                     recoverable_draft = bool(actions) and all(
-                        item.action_type in {"office.mail.send", "office.mail.reply"}
+                        item.action_type in {"office.mail.send", "office.mail.reply", "office.mail.forward"}
                         and item.status == "pending" and item.expires_at
                         and (item.expires_at.replace(tzinfo=timezone.utc) if item.expires_at.tzinfo is None else item.expires_at) > _utc_now()
                         for item in actions
@@ -8480,7 +8480,7 @@ class AiChatService:
                 pending_query = select(AppAiPendingAction).where(
                         AppAiPendingAction.conversation_id == run_payload["conversation_id"],
                         AppAiPendingAction.requester_user_id == int(run_payload["user_id"]),
-                        AppAiPendingAction.action_type.in_(["office.mail.send", "office.mail.reply", "chat.message.send"]),
+                        AppAiPendingAction.action_type.in_(["office.mail.send", "office.mail.reply", "office.mail.forward", "chat.message.send"]),
                         AppAiPendingAction.status == "pending",
                         AppAiPendingAction.expires_at > _utc_now(),
                     )
@@ -8489,7 +8489,7 @@ class AiChatService:
                     uncertain_query = select(AppAiPendingAction).where(
                         AppAiPendingAction.conversation_id == run_payload["conversation_id"],
                         AppAiPendingAction.requester_user_id == int(run_payload["user_id"]),
-                        AppAiPendingAction.action_type.in_(("office.mail.send", "office.mail.reply")),
+                        AppAiPendingAction.action_type.in_(("office.mail.send", "office.mail.reply", "office.mail.forward")),
                         AppAiPendingAction.status.in_(("executing", "failed")),
                     )
                     if reply_to_message_id:
@@ -8531,12 +8531,12 @@ class AiChatService:
                 return policy.answer(""), [], None, {}, extracted_context, [], [], []
             if policy.previous_action:
                 previous = policy.previous_action
-                is_mail = previous["action_type"] in ("office.mail.send", "office.mail.reply")
-                tool_id = (
-                    "office.action.mail_reply_draft" if previous["action_type"] == "office.mail.reply"
-                    else "office.action.mail_send_draft" if is_mail
-                    else "chat.action.message_send_draft"
-                )
+                is_mail = previous["action_type"] in ("office.mail.send", "office.mail.reply", "office.mail.forward")
+                tool_id = {
+                    "office.mail.send": "office.action.mail_send_draft",
+                    "office.mail.reply": "office.action.mail_reply_draft",
+                    "office.mail.forward": "office.action.mail_forward_draft",
+                }.get(previous["action_type"], "chat.action.message_send_draft")
                 permission = PERM_MAIL_ACCESS if is_mail else PERM_CHAT_WRITE
                 if tool_id in tool_context.enabled_tools and _user_has_permission(user_payload, permission):
                     if is_mail:

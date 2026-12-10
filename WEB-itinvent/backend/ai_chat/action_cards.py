@@ -60,6 +60,7 @@ ACTION_CONSUMABLE_CONSUME = "itinvent.consumable.consume"
 ACTION_CONSUMABLE_QTY = "itinvent.consumable.qty"
 ACTION_OFFICE_MAIL_SEND = "office.mail.send"
 ACTION_OFFICE_MAIL_REPLY = "office.mail.reply"
+ACTION_OFFICE_MAIL_FORWARD = "office.mail.forward"
 ACTION_OFFICE_TASK_CREATE = "office.task.create"
 ACTION_OFFICE_TASK_COMMENT = "office.task.comment"
 ACTION_OFFICE_TASK_STATUS = "office.task.status"
@@ -241,7 +242,7 @@ def _mark_abandoned_executing_actions(session, rows: list[AppAiPendingAction]) -
     """
     now = _utc_now()
     for row in rows:
-        if row.status != ACTION_STATUS_EXECUTING or row.action_type in {ACTION_OFFICE_MAIL_SEND, ACTION_OFFICE_MAIL_REPLY}:
+        if row.status != ACTION_STATUS_EXECUTING or row.action_type in {ACTION_OFFICE_MAIL_SEND, ACTION_OFFICE_MAIL_REPLY, ACTION_OFFICE_MAIL_FORWARD}:
             continue
         touched = row.updated_at
         if touched is None:
@@ -266,7 +267,7 @@ def _mark_abandoned_executing_actions(session, rows: list[AppAiPendingAction]) -
 def _reconcile_mail_action_results(session, rows: list[AppAiPendingAction]) -> None:
     """Recover only ledger-proven outcomes; never call Exchange or resend here."""
     _mark_abandoned_executing_actions(session, rows)
-    candidates = [row for row in rows if row.action_type in {ACTION_OFFICE_MAIL_SEND, ACTION_OFFICE_MAIL_REPLY}
+    candidates = [row for row in rows if row.action_type in {ACTION_OFFICE_MAIL_SEND, ACTION_OFFICE_MAIL_REPLY, ACTION_OFFICE_MAIL_FORWARD}
                   and (row.status == ACTION_STATUS_EXECUTING or (
                       row.status == ACTION_STATUS_FAILED and (_json_loads(row.result_json, {}) or {}).get("send_outcome") == "unknown"))]
     if not candidates:
@@ -427,7 +428,7 @@ def _build_office_mail_preview_v2(*, action_type: str, payload: dict[str, Any]) 
         for item in [*to, *cc, *bcc]
         if "@" in item and item.rsplit("@", 1)[1]
     }
-    title = "Ответ на письмо" if action_type == ACTION_OFFICE_MAIL_REPLY else "Отправка письма"
+    title = {"office.mail.reply": "Ответ на письмо", "office.mail.forward": "Пересылка письма"}.get(action_type, "Отправка письма")
     return {
         "title": title,
         "summary": f"{subject or 'Без темы'} -> {', '.join(to[:3])}{' +' + str(len(to) - 3) if len(to) > 3 else ''}",
@@ -443,6 +444,8 @@ def _build_office_mail_preview_v2(*, action_type: str, payload: dict[str, Any]) 
             "body_preview": body[:500],
             "mailbox_id": _normalize_text(payload.get("mailbox_id")) or None,
             "reply_to_message_id": _normalize_text(payload.get("reply_to_message_id")) or None,
+            "forward_message_id": _normalize_text(payload.get("forward_message_id")) or None,
+            "forward_attachment_ref_count": (len(payload.get("forward_attachment_refs")) if payload.get("forward_attachment_refs") is not None else None),
             "attachment_refs": attachments,
             "generated_files": generated_files,
             "attachment_count": attachment_count,
@@ -1048,7 +1051,7 @@ def create_pending_action(
                     AppAiPendingAction.id == replace_action_id,
                     AppAiPendingAction.conversation_id == conversation_id,
                     AppAiPendingAction.requester_user_id == requester_user_id,
-                    AppAiPendingAction.action_type.in_([ACTION_OFFICE_MAIL_SEND, ACTION_OFFICE_MAIL_REPLY, ACTION_CHAT_MESSAGE_SEND]),
+                    AppAiPendingAction.action_type.in_([ACTION_OFFICE_MAIL_SEND, ACTION_OFFICE_MAIL_REPLY, ACTION_OFFICE_MAIL_FORWARD, ACTION_CHAT_MESSAGE_SEND]),
                     AppAiPendingAction.status == ACTION_STATUS_PENDING,
                     AppAiPendingAction.expires_at > now,
                 ).values(
@@ -1511,7 +1514,7 @@ def build_office_mail_draft(
     requester_user_id: int,
     payload: dict[str, Any],
 ) -> dict[str, Any]:
-    if action_type not in {ACTION_OFFICE_MAIL_SEND, ACTION_OFFICE_MAIL_REPLY}:
+    if action_type not in {ACTION_OFFICE_MAIL_SEND, ACTION_OFFICE_MAIL_REPLY, ACTION_OFFICE_MAIL_FORWARD}:
         raise ValueError(f"Unsupported office mail action_type: {action_type}")
     to = [_normalize_text(item) for item in list(payload.get("to") or []) if _normalize_text(item)]
     if not to:
@@ -1531,11 +1534,19 @@ def build_office_mail_draft(
         "body": body,
         "is_html": bool(payload.get("is_html", True)),
         "reply_to_message_id": _normalize_text(payload.get("reply_to_message_id")) or "",
+        "forward_message_id": _normalize_text(payload.get("forward_message_id")) or "",
+        "forward_attachment_refs": (
+            None
+            if payload.get("forward_attachment_refs") is None
+            else [_normalize_text(item) for item in list(payload.get("forward_attachment_refs") or [])[:200] if _normalize_text(item)]
+        ),
         "attachment_refs": _normalize_mail_attachment_refs(payload.get("attachment_refs")),
         "generated_file_specs": _normalize_mail_generated_file_specs(payload.get("generated_file_specs")),
     }
     if action_type == ACTION_OFFICE_MAIL_REPLY and not normalized_payload["reply_to_message_id"]:
         raise ValueError("reply_to_message_id is required")
+    if action_type == ACTION_OFFICE_MAIL_FORWARD and not normalized_payload["forward_message_id"]:
+        raise ValueError("forward_message_id is required")
     return create_pending_action(
         action_type=action_type,
         conversation_id=conversation_id,
@@ -2354,7 +2365,7 @@ def _apply_office_mail_overrides(payload: dict[str, Any], overrides: dict[str, A
     if not isinstance(overrides, dict) or not overrides:
         return dict(payload or {})
     next_payload = dict(payload or {})
-    for key in ("mailbox_id", "subject", "body", "reply_to_message_id"):
+    for key in ("mailbox_id", "subject", "body", "reply_to_message_id", "forward_message_id"):
         if key in overrides:
             next_payload[key] = _normalize_text(overrides.get(key))
     if "is_html" in overrides:
@@ -2362,6 +2373,13 @@ def _apply_office_mail_overrides(payload: dict[str, Any], overrides: dict[str, A
     for key in ("to", "cc", "bcc"):
         if key in overrides:
             next_payload[key] = [_normalize_text(item) for item in list(overrides.get(key) or []) if _normalize_text(item)]
+    if "forward_attachment_refs" in overrides:
+        override_refs = overrides.get("forward_attachment_refs")
+        next_payload["forward_attachment_refs"] = (
+            None
+            if override_refs is None
+            else [_normalize_text(item) for item in list(override_refs or [])[:200] if _normalize_text(item)]
+        )
     if "attachment_refs" in overrides:
         next_payload["attachment_refs"] = _normalize_mail_attachment_refs(overrides.get("attachment_refs"))
     if "generated_file_specs" in overrides:
@@ -2433,6 +2451,15 @@ def _execute_office_mail(*, action_type: str, payload: dict[str, Any], current_u
         is_html=bool(payload.get("is_html", True)),
         attachments=attachments,
         reply_to_message_id=_normalize_text(payload.get("reply_to_message_id")) if action_type == ACTION_OFFICE_MAIL_REPLY else "",
+        forward_message_id=_normalize_text(payload.get("forward_message_id")) if action_type == ACTION_OFFICE_MAIL_FORWARD else "",
+        forward_attachment_refs=(
+            (
+                None
+                if payload.get("forward_attachment_refs") is None
+                else [_normalize_text(item) for item in list(payload.get("forward_attachment_refs") or []) if _normalize_text(item)]
+            )
+            if action_type == ACTION_OFFICE_MAIL_FORWARD else None
+        ),
         idempotency_key=f"ai-action:{row.id}" if row is not None else "",
         require_idempotency=row is not None,
     )
@@ -2556,7 +2583,7 @@ def confirm_action(*, action_id: str, current_user: Any, payload_overrides: dict
             "executed_by_user_id": current_user_id or None,
             "updated_at": _utc_now(),
         }
-        if row.action_type in {ACTION_OFFICE_MAIL_SEND, ACTION_OFFICE_MAIL_REPLY}:
+        if row.action_type in {ACTION_OFFICE_MAIL_SEND, ACTION_OFFICE_MAIL_REPLY, ACTION_OFFICE_MAIL_FORWARD}:
             # Freeze the exact confirmed content before contacting Exchange. A
             # restart must never reconcile edited mail against the old draft body.
             confirmed_payload = _apply_office_mail_overrides(_json_loads(row.payload_json, {}) or {}, payload_overrides)
@@ -2625,7 +2652,7 @@ def confirm_action(*, action_id: str, current_user: Any, payload_overrides: dict
             elif row.action_type in ACTION_LOCATION_CHANGE_TYPES:
                 _require_permission(current_user, PERM_DATABASE_WRITE)
                 result = _execute_location_change(payload=payload, database_id=database_id, current_user=current_user)
-            elif row.action_type in {ACTION_OFFICE_MAIL_SEND, ACTION_OFFICE_MAIL_REPLY}:
+            elif row.action_type in {ACTION_OFFICE_MAIL_SEND, ACTION_OFFICE_MAIL_REPLY, ACTION_OFFICE_MAIL_FORWARD}:
                 payload = _apply_office_mail_overrides(payload, payload_overrides)
                 row.payload_json = _json_dumps(payload)
                 row.preview_json = _json_dumps(_build_office_mail_preview_v2(action_type=row.action_type, payload=payload))
@@ -2695,7 +2722,7 @@ def confirm_action(*, action_id: str, current_user: Any, payload_overrides: dict
             raise
         except Exception as exc:
             result = {"success": False, "message": _normalize_text(exc) or "Action failed"}
-            if row.action_type in {ACTION_OFFICE_MAIL_SEND, ACTION_OFFICE_MAIL_REPLY}:
+            if row.action_type in {ACTION_OFFICE_MAIL_SEND, ACTION_OFFICE_MAIL_REPLY, ACTION_OFFICE_MAIL_FORWARD}:
                 code = _normalize_text(getattr(exc, "code", ""))
                 if code in {"MAIL_SEND_TIMEOUT", "MAIL_SEND_UNKNOWN", "MAIL_SEND_IN_FLIGHT", "MAIL_SEND_FAILED"} or isinstance(exc, (TimeoutError, ConnectionError)):
                     result.update(
