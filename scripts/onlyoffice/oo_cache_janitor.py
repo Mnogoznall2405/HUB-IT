@@ -14,6 +14,12 @@ Safety model (v2, after independent architecture review 2026-12-09):
   re-created by re-running the conversion. These are the ONLY entries deleted
   automatically. Worst-case failure mode is a transient preview re-conversion -
   never user data loss.
+- ``conv_*`` entries that never produced output (crashed conversions) are deleted
+  under the same protocol once long idle, but only when every byte in them is an
+  input-side ``origin.*`` copy of the portal document: user edits cannot exist in
+  them because the editor session starts only after conversion completes. Any
+  other unusual shape (tmp files, unexpected files, subdirectories, empty dirs)
+  remains protected as uncertain.
 - ``<hexkey>_<N>`` save artifacts are NEVER deleted automatically: after a save the
   changes are removed from the memory-backed store, so the artifact can be the only
   surviving copy of user edits. Counted and reported only.
@@ -82,6 +88,14 @@ DEFAULTS = {
     # refreshing the entry mtime - so hot entries age-reset on use. 48h is cheap
     # insurance on top: the mass is bounded by the janitor regardless of the floor.
     "min_age_hours": 48.0,
+    # A conversion entry that never produced output.* and holds only input-side
+    # origin.* copies is a crashed conversion - reproducible garbage by construction
+    # (editing can never have started: the editor loads only after conversion
+    # completes). It becomes deletable once untouched for this long. Conversions
+    # finish in minutes, so even a few hours is a vast margin over any in-progress
+    # write; the floor exists to make the dead-but-young window impossible, not to
+    # protect anything valuable.
+    "incomplete_min_age_hours": 24.0,
     # Rate limiting: at most this many deletions per run, with a pause between batches.
     "max_deletions_per_run": 2000,
     "batch_size": 50,
@@ -114,6 +128,9 @@ def validate_config(cfg: dict) -> list[str]:
     age = cfg.get("min_age_hours")
     if not isinstance(age, (int, float)) or age < 0:
         errors.append("min_age_hours must be a non-negative number")
+    incomplete_age = cfg.get("incomplete_min_age_hours")
+    if not isinstance(incomplete_age, (int, float)) or incomplete_age < 0:
+        errors.append("incomplete_min_age_hours must be a non-negative number")
     settle = cfg.get("quarantine_settle_sec")
     if not isinstance(settle, (int, float)) or settle < 0:
         errors.append("quarantine_settle_sec must be a non-negative number")
@@ -239,6 +256,37 @@ def output_complete(entry: Path) -> bool:
     return any(name.startswith("output.") for name in names)
 
 
+def failed_conversion(entry: Path) -> bool:
+    """A conversion entry that never produced output is dead garbage - but only when
+    every byte in it is an input-side copy.
+
+    The origin.* files are byte copies of the portal document fetched before the
+    conversion ran; user edits cannot exist here because the editor session starts
+    only after a conversion completes. Production evidence (2026-12-10, ENOSPC
+    incident): entries stranded by converter crashes (x2t exit 80) uniformly
+    contain exactly one origin.xlsx and nothing else.
+
+    False means the shape is in any way unusual and the entry stays protected:
+    mid-write tmp files, unexpected filenames, subdirectories, symlinks, an empty
+    directory. Only the exact crashed-conversion shape qualifies.
+    """
+    try:
+        children = list(entry.iterdir())
+    except OSError:
+        return False
+    if not children:
+        return False
+    for child in children:
+        name = child.name
+        if name.endswith((".tmp", ".part")) or name.startswith("tmp"):
+            return False
+        if child.is_symlink() or not child.is_file():
+            return False
+        if not name.startswith("origin."):
+            return False
+    return True
+
+
 def classify(name: str) -> str:
     if name.startswith("conv_"):
         return "conversion"
@@ -350,6 +398,7 @@ def main() -> int:
         "skipped_active": 0,
         "skipped_uncertain": 0,
         "skipped_unstable": 0,
+        "incomplete_conversions": 0,
         "quarantined_pending": 0,
         "save_artifacts_reported": 0,
         "save_artifacts_bytes": 0,
@@ -385,6 +434,7 @@ def main() -> int:
         return 2
 
     floor_ns = (time.time() - cfg["min_age_hours"] * 3600) * 1e9
+    incomplete_floor_ns = (time.time() - cfg["incomplete_min_age_hours"] * 3600) * 1e9
     settle_sec = cfg["quarantine_settle_sec"]
     deletions = 0
 
@@ -487,13 +537,22 @@ def main() -> int:
             summary["skipped_active"] += 1
             log_line(log_path, {"event": "skip", "entry": name, "kind": kind, "reason": "active"})
             continue
+        incomplete = False
         if not output_complete(entry):
-            summary["skipped_uncertain"] += 1
-            log_line(log_path, {"event": "skip", "entry": name, "kind": kind, "reason": "uncertain"})
-            continue
+            # A crashed conversion (input copies only, nothing mid-write, long idle)
+            # is the same class of reproducible garbage as a completed one; anything
+            # else stays uncertain and is preserved.
+            if failed_conversion(entry) and latest_ns <= incomplete_floor_ns:
+                incomplete = True
+                summary["incomplete_conversions"] += 1
+            else:
+                summary["skipped_uncertain"] += 1
+                log_line(log_path, {"event": "skip", "entry": name, "kind": kind, "reason": "uncertain"})
+                continue
 
         if dry_run:
-            log_line(log_path, {"event": "would_delete", "entry": name, "kind": kind, "bytes": total_bytes})
+            log_line(log_path, {"event": "would_delete", "entry": name, "kind": kind, "bytes": total_bytes,
+                                **({"incomplete": True} if incomplete else {})})
             summary["would_delete"] += 1
             summary["would_free_bytes"] += total_bytes
             continue
@@ -513,7 +572,8 @@ def main() -> int:
             log_line(log_path, {"event": "rename_error", "entry": name, "error": str(exc)})
             continue
         rename_ts = time.time()
-        log_line(log_path, {"event": "quarantined", "entry": name})
+        log_line(log_path, {"event": "quarantined", "entry": name,
+                            **({"incomplete": True} if incomplete else {})})
         pending.append((qpath, name, digest, total_bytes, rename_ts))
 
     # Phase 2 (apply only): settle, re-verify the per-file digest, remove.
@@ -555,6 +615,7 @@ def main() -> int:
         f"would_delete={summary['would_delete']} deleted={summary['deleted']} "
         f"freed={summary['bytes_freed'] / 1e6:.0f}MB active={summary['skipped_active']} "
         f"uncertain={summary['skipped_uncertain']} unstable={summary['skipped_unstable']} "
+        f"incomplete={summary['incomplete_conversions']} "
         f"quarantined_pending={summary['quarantined_pending']} "
         f"save_artifacts_kept={summary['save_artifacts_reported']} "
         f"editor_base_reported={summary['editor_base_reported']} errors={summary['errors']}"

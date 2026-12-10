@@ -337,3 +337,108 @@ def test_dry_run_never_creates_quarantine(tmp_path, monkeypatch):
     status = jsonlib.loads((tmp_path / "status.json").read_text())
     assert status["would_delete"] == 1
     assert status["deleted"] == 0
+
+
+def test_failed_conversion_shape_rules(tmp_path):
+    """Only the exact crashed-conversion shape (origin.* copies, nothing else) qualifies."""
+    assert j.failed_conversion(make_entry(tmp_path / "p1", "conv_a", files=("origin.xlsx",))) is True
+    assert j.failed_conversion(make_entry(tmp_path / "p2", "conv_b", files=("origin.docx", "origin.xlsx"))) is True
+    # a completed conversion is not a failed one
+    assert j.failed_conversion(make_entry(tmp_path / "p3", "conv_c", files=("origin.xlsx", "output.pdf"))) is False
+    # mid-write markers mean the conversion may still be live
+    assert j.failed_conversion(make_entry(tmp_path / "p4", "conv_d", files=("origin.xlsx", "output.pdf.tmp"))) is False
+    assert j.failed_conversion(make_entry(tmp_path / "p5", "conv_e", files=("origin.xlsx", "tmp123"))) is False
+    # anything unexpected in the tree means we do not understand it - keep it
+    assert j.failed_conversion(make_entry(tmp_path / "p6", "conv_f", files=("origin.xlsx", "random.bin"))) is False
+    assert j.failed_conversion(make_entry(tmp_path / "p7", "conv_g", files=("Editor.bin",))) is False
+    # an empty dir is shapeless, not a crashed conversion
+    empty = tmp_path / "p8" / "conv_h"
+    empty.mkdir(parents=True)
+    assert j.failed_conversion(empty) is False
+    # a subdirectory is never part of the crashed-conversion shape
+    nested = make_entry(tmp_path / "p9", "conv_i", files=("origin.xlsx",))
+    (nested / "media").mkdir()
+    assert j.failed_conversion(nested) is False
+
+
+def test_incomplete_crashed_conversion_deleted(tmp_path, monkeypatch):
+    """The ENOSPC-stranded shape (only origin.xlsx, long idle) is collected like any
+    other reproducible conversion artifact."""
+    import json as jsonlib
+
+    data = cache_root(tmp_path)
+    make_entry(data, "conv_crashed", files=("origin.xlsx",), age_hours=30)
+    cfg = _write_cfg(tmp_path, data, min_age_hours=24.0)
+    assert _run(cfg, monkeypatch) == 0
+    assert not (data / "conv_crashed").exists()
+    status = jsonlib.loads((tmp_path / "status.json").read_text())
+    assert status["deleted"] == 1
+    assert status["incomplete_conversions"] == 1
+    journal = (tmp_path / "janitor.log").read_text(encoding="utf-8")
+    assert '"incomplete": true' in journal
+
+
+def test_incomplete_too_young_kept(tmp_path, monkeypatch):
+    """A crashed-conversion shape younger than incomplete_min_age_hours stays put:
+    the floor exists so a genuinely in-progress conversion can never qualify."""
+    import json as jsonlib
+
+    data = cache_root(tmp_path)
+    make_entry(data, "conv_maybe_live", files=("origin.xlsx",), age_hours=1)
+    cfg = _write_cfg(tmp_path, data, min_age_hours=0.0, incomplete_min_age_hours=24.0)
+    assert _run(cfg, monkeypatch) == 0
+    assert (data / "conv_maybe_live").is_dir()
+    status = jsonlib.loads((tmp_path / "status.json").read_text())
+    assert status["deleted"] == 0
+    assert status["incomplete_conversions"] == 0
+    assert status["skipped_uncertain"] == 1
+
+
+def test_incomplete_floor_stricter_than_min_age_kept(tmp_path, monkeypatch):
+    """Effective eligibility is max(min_age, incomplete_min_age): passing the general
+    floor is not enough when the incomplete floor is stricter."""
+    data = cache_root(tmp_path)
+    make_entry(data, "conv_crashed", files=("origin.xlsx",), age_hours=30)
+    cfg = _write_cfg(tmp_path, data, min_age_hours=24.0, incomplete_min_age_hours=48.0)
+    assert _run(cfg, monkeypatch) == 0
+    assert (data / "conv_crashed").is_dir()
+
+
+def test_incomplete_unusual_shapes_always_kept(tmp_path, monkeypatch):
+    """No-output entries with anything beyond pure origin.* copies stay protected
+    forever, however old they are."""
+    import json as jsonlib
+
+    data = cache_root(tmp_path)
+    make_entry(data, "conv_tmp", files=("origin.xlsx", "output.pdf.tmp"), age_hours=100)
+    make_entry(data, "conv_extra", files=("origin.xlsx", "random.bin"), age_hours=100)
+    make_entry(data, "conv_editorbin", files=("Editor.bin",), age_hours=100)
+    nested = make_entry(data, "conv_nested", files=("origin.xlsx",), age_hours=100)
+    (nested / "media").mkdir()
+    cfg = _write_cfg(tmp_path, data, min_age_hours=24.0)
+    assert _run(cfg, monkeypatch) == 0
+    for name in ("conv_tmp", "conv_extra", "conv_editorbin", "conv_nested"):
+        assert (data / name).is_dir(), name
+    status = jsonlib.loads((tmp_path / "status.json").read_text())
+    assert status["deleted"] == 0
+    assert status["incomplete_conversions"] == 0
+    assert status["skipped_uncertain"] == 4
+
+
+def test_incomplete_dry_run_marks_would_delete(tmp_path, monkeypatch):
+    import json as jsonlib
+
+    data = cache_root(tmp_path)
+    make_entry(data, "conv_crashed", files=("origin.xlsx",), age_hours=100)
+    cfg = _write_cfg(tmp_path, data, min_age_hours=24.0)
+    assert _run(cfg, monkeypatch, apply=False) == 0
+    assert (data / "conv_crashed").is_dir()
+    events = [jsonlib.loads(line) for line in (tmp_path / "janitor.log").read_text(encoding="utf-8").splitlines()]
+    would = [e for e in events if e.get("event") == "would_delete" and e.get("entry") == "conv_crashed"]
+    assert would and would[0].get("incomplete") is True
+
+
+def test_incomplete_config_validation():
+    assert j.validate_config(dict(j.DEFAULTS)) == []
+    assert any("incomplete_min_age" in e for e in j.validate_config(dict(j.DEFAULTS, incomplete_min_age_hours=-1)))
+    assert any("incomplete_min_age" in e for e in j.validate_config(dict(j.DEFAULTS, incomplete_min_age_hours="24")))
