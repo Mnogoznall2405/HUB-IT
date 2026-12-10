@@ -47,6 +47,7 @@ from backend.services.app_push_outbox_service import app_push_outbox_service
 from backend.services.mail_notification_service import mail_notification_service
 from backend.services.mfu_monitor_service import mfu_runtime_monitor
 from backend.api.v1 import monitoring
+from backend.api.v1 import onlyoffice_monitor
 from backend.api.v1 import feedback
 from backend.services.network_monitor_service import network_monitor_service
 from backend.services import inventory_binding
@@ -184,6 +185,21 @@ def _configure_anyio_thread_limiter() -> int:
     return int(getattr(limiter, "total_tokens", ANYIO_THREAD_TOKENS) or ANYIO_THREAD_TOKENS)
 
 
+async def _onlyoffice_monitor_silence_loop() -> None:
+    """Periodic probe-silence check: a silent probe means blind disk monitoring."""
+    from backend.services.onlyoffice_monitor_service import onlyoffice_monitor_service
+
+    log = logging.getLogger("backend.onlyoffice_monitor")
+    while True:
+        try:
+            await asyncio.to_thread(onlyoffice_monitor_service.check_silence)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            log.warning("ONLYOFFICE monitor silence check failed: %s", exc)
+        await asyncio.sleep(600)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Application lifespan manager."""
@@ -203,6 +219,7 @@ async def lifespan(app: FastAPI):
     address_book_sync_task: asyncio.Task | None = None
     warehouse_1c_catalog_sync_task: asyncio.Task | None = None
     task_due_notification_task: asyncio.Task | None = None
+    onlyoffice_monitor_task: asyncio.Task | None = None
     announcement_publish_task: asyncio.Task | None = None
     docflow_notification_started = False
     hub_realtime_started = False
@@ -225,6 +242,7 @@ async def lifespan(app: FastAPI):
         warehouse_1c_catalog_sync_task = asyncio.create_task(background_warehouse_1c_catalog_sync_loop())
     if TASK_DUE_NOTIFICATION_BACKGROUND_ENABLED and task_due_notification_background_enabled():
         task_due_notification_task = asyncio.create_task(background_task_due_notification_loop())
+    onlyoffice_monitor_task = asyncio.create_task(_onlyoffice_monitor_silence_loop())
     if announcement_publish_background_enabled():
         announcement_publish_task = asyncio.create_task(background_announcement_publish_loop())
     if MFU_RUNTIME_MONITOR_ENABLED:
@@ -398,6 +416,8 @@ async def lifespan(app: FastAPI):
         warehouse_1c_catalog_sync_task.cancel()
     if task_due_notification_task is not None:
         task_due_notification_task.cancel()
+    if onlyoffice_monitor_task is not None:
+        onlyoffice_monitor_task.cancel()
     if announcement_publish_task is not None:
         announcement_publish_task.cancel()
     if MAIL_MODULE_ENABLED and MAIL_NOTIFICATION_BACKGROUND_ENABLED:
@@ -430,6 +450,11 @@ async def lifespan(app: FastAPI):
     if sync_task is not None:
         try:
             await sync_task
+        except asyncio.CancelledError:
+            pass
+    if onlyoffice_monitor_task is not None:
+        try:
+            await onlyoffice_monitor_task
         except asyncio.CancelledError:
             pass
     if ad_app_user_sync_task is not None:
@@ -631,6 +656,7 @@ app.include_router(fs_egress.router, prefix="/api/v1/inventory", tags=["File Egr
 app.include_router(kb.router, prefix="/api/v1/kb", tags=["Knowledge Base"])
 app.include_router(mfu.router, prefix="/api/v1/mfu", tags=["MFU"])
 app.include_router(monitoring.router, prefix="/api/v1/monitoring", tags=["Monitoring"])
+app.include_router(onlyoffice_monitor.router, prefix="/api/v1/onlyoffice-monitor", tags=["ONLYOFFICE Monitor"])
 app.include_router(feedback.router, prefix="/api/v1/feedback", tags=["Feedback"])
 app.include_router(hub.router, prefix="/api/v1/hub", tags=["Hub"])
 app.include_router(departments.router, prefix="/api/v1/departments", tags=["Departments"])

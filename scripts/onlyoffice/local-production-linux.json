@@ -1,0 +1,14 @@
+{
+  "services": {
+    "CoAuthoring": {
+      "expire": {
+        "files": 86400,
+        "filesCron": "0 */15 * * * *",
+        "filesremovedatonce": 500,
+        "documentsCron": "0 */2 * * * *",
+        "sessionidle": "1h",
+        "sessionabsolute": "30d"
+      }
+    }
+  }
+}
