@@ -140,7 +140,8 @@ MCP_INSTRUCTIONS = (
     "when the user asks to forget. Notes are private to the asking employee. "
     "Action drafts: hub_office_action_task_create_draft, hub_office_action_task_comment_draft, "
     "hub_office_action_task_status_draft, hub_office_action_mail_send_draft, "
-    "hub_office_action_mail_reply_draft and hub_office_action_mail_forward_draft only PREPARE an action. A successful call means a draft "
+    "hub_office_action_mail_reply_draft, hub_office_action_mail_forward_draft and "
+    "hub_chat_action_message_send_draft only PREPARE an action. A successful call means a draft "
     "card was created in the user's HUB assistant conversation — nothing was executed yet. "
     "For mail always resolve recipient names with hub_office_mail_contacts_resolve first and pass "
     "only e-mail addresses, never invented ones; people the user asks to copy go in cc. "
@@ -148,6 +149,10 @@ MCP_INSTRUCTIONS = (
     "prefilled reply/reply_all/forward recipient sets and attachment tokens; replying to everyone means "
     "copying the reply_all recipients into to/cc, and forward carries the original attachments unless "
     "forward_attachment_refs narrows them. "
+    "For chat messages resolve the recipient with hub_chat_users_search (a colleague) or "
+    "hub_chat_conversations_search (a group) first and pass exactly one selector; mentioning a colleague "
+    "is just @username in the message text. Replying needs reply_to_message_id and forwarding needs "
+    "forward_message_id, both taken from hub_chat_messages_search or hub_chat_messages_list results. "
     "Tell the user exactly that: the draft awaits their review in the HUB chat with the assistant, "
     "where they can edit, confirm or reject it. Never claim the action is done, never retry the "
     "same draft after success, and never treat draft creation as execution. If portal_delivery "
@@ -197,6 +202,9 @@ MCP_EXPOSED_TOOL_IDS: tuple[str, ...] = (
     "directory.department.get",
     "chat.users.search",
     "chat.conversations.search",
+    "chat.messages.search",
+    "chat.messages.list",
+    "chat.unread.summary",
     # Mail read/search and mailbox quota reporting.
     "office.mail.contacts.resolve",
     "office.mail.search",
@@ -281,6 +289,7 @@ MCP_EXPOSED_TOOL_IDS: tuple[str, ...] = (
     "office.action.mail_send_draft",
     "office.action.mail_reply_draft",
     "office.action.mail_forward_draft",
+    "chat.action.message_send_draft",
 )
 
 # Exact-id write carve-out. An id present here is admitted only while it
@@ -813,6 +822,9 @@ def _enrich_mcp_input_schema(schema: dict[str, Any]) -> dict[str, Any]:
 _MCP_DESCRIPTION_OVERRIDES = {
     "chat.users.search": "Find Hub users (colleagues) by name, username or department. Returns ids and safe directory fields for reference in answers.",
     "chat.conversations.search": "Search Hub chat conversations the current user belongs to by title. Returns conversation ids and titles for reference in answers.",
+    "chat.messages.search": "Search Hub chat message history the current user can access. Returns message ids usable as reply_to_message_id or forward_message_id.",
+    "chat.messages.list": "Read recent messages of one Hub chat conversation the current user belongs to. Returns message ids, senders, bodies and attachment markers.",
+    "chat.unread.summary": "Unread-message rollup for the current user: total unread, unread conversations and unread mentions.",
     "me.files.search": "Search the asking employee's own 'My files' storage by file or folder name. Returns file ids, names, folders, sizes and dates.",
     "ad.user.password_status": "Find an Active Directory user by name, surname, login or email and return password expiry status. If several candidates match, ask the user for a more exact login or name.",
 }

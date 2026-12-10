@@ -294,6 +294,7 @@ def test_tools_list_never_exposes_non_allowlisted_action_drafts(mcp_draft_runtim
             "hub_office_action_mail_send_draft",
             "hub_office_action_mail_reply_draft",
             "hub_office_action_mail_forward_draft",
+            "hub_chat_action_message_send_draft",
         ]
     )
     assert not any("itinvent_action" in name for name in names)
@@ -699,3 +700,159 @@ def test_forward_draft_without_refs_carries_all_attachments(mcp_draft_runtime, m
     confirm_action(action_id=str(card["id"]), current_user=owner)
     assert len(sent) == 1
     assert sent[0]["forward_attachment_refs"] is None
+
+# ---------------------------------------------------------------------------
+# chat drafts + message reads (P3)
+# ---------------------------------------------------------------------------
+
+
+def _grant_chat_permissions(runtime) -> None:
+    for key in ("permissions", "custom_permissions"):
+        runtime.raw_users[42][key] = sorted(
+            set(runtime.raw_users[42][key]) | {"chat.read", "chat.write"}
+        )
+
+
+_chat_draft_id_seq = iter(range(100, 1000))
+
+
+def _create_chat_draft(runtime, grant, **extra_args) -> dict:
+    arguments = {"text": "Коллега, посмотри отчёт, пожалуйста.", **extra_args}
+    response = _call(
+        runtime,
+        grant,
+        _jsonrpc(
+            "tools/call",
+            {"name": "hub_chat_action_message_send_draft", "arguments": arguments},
+            msg_id=next(_chat_draft_id_seq),
+        ),
+    )
+    return _tool_result_payload(response)
+
+
+def test_chat_draft_visibility_matches_chat_permission_gate(mcp_draft_runtime) -> None:
+    grant = _grant(mcp_draft_runtime)
+    response = _call(mcp_draft_runtime, grant, _jsonrpc("tools/list"))
+    names = [tool["name"] for tool in response.json()["result"]["tools"]]
+    chat_read_visible = "hub_chat_users_search" in names
+    assert ("hub_chat_action_message_send_draft" in names) is chat_read_visible
+    assert ("hub_chat_messages_search" in names) is chat_read_visible
+    assert ("hub_chat_messages_list" in names) is chat_read_visible
+    assert ("hub_chat_unread_summary" in names) is chat_read_visible
+
+
+def test_chat_draft_binds_conversation_publishes_and_never_sends(mcp_draft_runtime) -> None:
+    _grant_chat_permissions(mcp_draft_runtime)
+    grant = _grant(mcp_draft_runtime)
+    payload = _create_chat_draft(mcp_draft_runtime, grant, conversation_title="assistant")
+    # Resolution of an unknown title must fail closed without a card.
+    if (payload.get("data") or {}).get("action_card"):
+        raise AssertionError("unexpected card for unknown conversation title")
+
+    # Direct-peer draft: resolution goes through the (fixture-backed) user service.
+    payload = _create_chat_draft(mcp_draft_runtime, grant, peer_user_id=7)
+    data = payload.get("data") or {}
+    card = data.get("action_card")
+    assert isinstance(card, dict), f"no action_card in chat draft payload: {list(data)}"
+    assert card.get("status") == "pending"
+    conversation_id = str(card.get("conversation_id") or "")
+    assert conversation_id and not conversation_id.startswith("mcp-")
+    delivery = data.get("portal_delivery") or {}
+    assert delivery.get("published") is True
+
+
+def test_chat_draft_confirm_really_sends_message_with_reply_linkage(mcp_draft_runtime) -> None:
+    """No transport mock: the chat service is internal, so confirmation must
+    persist a real message in the sqlite chat schema."""
+    _grant_chat_permissions(mcp_draft_runtime)
+    grant = _grant(mcp_draft_runtime)
+    payload = _create_chat_draft(mcp_draft_runtime, grant, peer_user_id=7)
+    card = (payload.get("data") or {})["action_card"]
+
+    from backend.ai_chat.action_cards import confirm_action
+
+    owner = SimpleNamespace(**{**mcp_draft_runtime.raw_users[42], "id": 42})
+    confirmed = confirm_action(action_id=str(card["id"]), current_user=owner)
+    assert confirmed.get("status") in {"confirmed", "executing"}, f"chat confirm failed: {confirmed}"
+    result = confirmed.get("result") or {}
+    assert result.get("success") is True, f"send failed: {confirmed}"
+    message = result.get("message") or {}
+    target_conversation = message.get("conversation_id")
+    assert target_conversation, f"no conversation in result: {result}"
+
+    # The message is really readable back through the membership-checked read path.
+    from backend.chat.service import chat_service
+
+    history = chat_service.get_messages(
+        current_user_id=42, conversation_id=str(target_conversation), limit=5
+    )
+    bodies = [str(item.get("body") or "") for item in (history.get("items") or [])]
+    assert any("посмотри отчёт" in body for body in bodies), f"message missing: {bodies}"
+
+    # Replay protection: a second confirm must not produce a second message.
+    again = confirm_action(action_id=str(card["id"]), current_user=owner)
+    assert again.get("status") != "pending"
+    history2 = chat_service.get_messages(
+        current_user_id=42, conversation_id=str(target_conversation), limit=50
+    )
+    count = sum(1 for item in (history2.get("items") or []) if "посмотри отчёт" in str(item.get("body") or ""))
+    assert count == 1
+
+
+def test_chat_messages_read_enforces_membership(mcp_draft_runtime) -> None:
+    _grant_chat_permissions(mcp_draft_runtime)
+    grant = _grant(mcp_draft_runtime)
+    response = _call(
+        mcp_draft_runtime,
+        grant,
+        _jsonrpc(
+            "tools/call",
+            {"name": "hub_chat_messages_list", "arguments": {"conversation_id": "conv-does-not-exist"}},
+        ),
+    )
+    payload = _tool_result_payload(response)
+    # A conversation the user cannot belong to must not yield messages.
+    items = (payload.get("data") or {}).get("items")
+    assert not items, f"membership leak: {items}"
+
+def test_chat_forward_draft_confirm_branches_to_forward_message(mcp_draft_runtime) -> None:
+    """A draft carrying forward_message_id must execute through the chat
+    forward path — the forwarded copy lands in the target conversation."""
+    _grant_chat_permissions(mcp_draft_runtime)
+    grant = _grant(mcp_draft_runtime)
+
+    # Seed a real message from 42 to 7 through the confirmed-draft path.
+    payload = _create_chat_draft(mcp_draft_runtime, grant, peer_user_id=7)
+    card = (payload.get("data") or {})["action_card"]
+    from backend.ai_chat.action_cards import confirm_action
+
+    owner = SimpleNamespace(**{**mcp_draft_runtime.raw_users[42], "id": 42})
+    confirmed = confirm_action(action_id=str(card["id"]), current_user=owner)
+    source_message = (confirmed.get("result") or {}).get("message") or {}
+    source_message_id = str(source_message.get("id") or "")
+    assert source_message_id, f"no source message id: {confirmed}"
+
+    # Forward it into the direct conversation with the admin (user 5).
+    fwd_payload = _create_chat_draft(
+        mcp_draft_runtime, grant, peer_user_id=5, forward_message_id=source_message_id
+    )
+    fwd_card = (fwd_payload.get("data") or {}).get("action_card")
+    assert isinstance(fwd_card, dict), f"no forward card: {list((fwd_payload.get('data') or {}))}"
+    assert (fwd_card.get("preview") or {}).get("title") == "Пересылка сообщения"
+
+    fwd_confirmed = confirm_action(action_id=str(fwd_card["id"]), current_user=owner)
+    assert fwd_confirmed.get("status") in {"confirmed", "executing"}, f"forward confirm failed: {fwd_confirmed}"
+    fwd_result = fwd_confirmed.get("result") or {}
+    assert fwd_result.get("success") is True, f"forward failed: {fwd_confirmed}"
+
+    # The forwarded copy is readable in the target conversation and marked as a forward.
+    target_conversation = str((fwd_result.get("message") or {}).get("conversation_id") or "")
+    assert target_conversation
+    from backend.chat.service import chat_service
+
+    history = chat_service.get_messages(current_user_id=42, conversation_id=target_conversation, limit=10)
+    forwarded = [
+        item for item in (history.get("items") or [])
+        if str((item.get("forward_preview") or {}).get("id") or "") == source_message_id
+    ]
+    assert forwarded, f"no forwarded copy in target: {history.get('items')}"

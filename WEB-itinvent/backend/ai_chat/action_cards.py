@@ -1935,9 +1935,13 @@ def build_chat_message_draft(
         "peer_user_id": peer_user_id,
         "conversation_id": target_conversation_id or None,
         "target_label": target_label,
+        "reply_to_message_id": _normalize_text(payload.get("reply_to_message_id")) or None,
+        "forward_message_id": _normalize_text(payload.get("forward_message_id")) or None,
     }
+    if normalized_payload["reply_to_message_id"] and normalized_payload["forward_message_id"]:
+        raise ValueError("reply_to_message_id and forward_message_id cannot be combined")
     preview = {
-        "title": "Отправка сообщения",
+        "title": "Пересылка сообщения" if normalized_payload["forward_message_id"] else "Отправка сообщения",
         "summary": f"{target_label}: {text[:200]}",
         "effects": ["отправка сообщения в Hub-чат"],
         "target": {
@@ -1981,11 +1985,23 @@ def _execute_chat_message_send(*, payload: dict[str, Any], current_user: Any) ->
         )
         if not conversation_id:
             raise ValueError("Direct conversation was not resolved")
-    message = chat_service.send_message(
-        current_user_id=current_user_id,
-        conversation_id=conversation_id,
-        body=text,
-    )
+    forward_message_id = _normalize_text(payload.get("forward_message_id"))
+    reply_to_message_id = _normalize_text(payload.get("reply_to_message_id")) or None
+    if forward_message_id:
+        message = chat_service.forward_message(
+            current_user_id=current_user_id,
+            conversation_id=conversation_id,
+            source_message_id=forward_message_id,
+            body=text,
+            reply_to_message_id=reply_to_message_id,
+        )
+    else:
+        message = chat_service.send_message(
+            current_user_id=current_user_id,
+            conversation_id=conversation_id,
+            body=text,
+            reply_to_message_id=reply_to_message_id,
+        )
     return {
         "success": True,
         "message": {
