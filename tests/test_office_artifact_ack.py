@@ -56,13 +56,23 @@ def _onlyoffice_env(monkeypatch):
 
 
 def _office_container(payload: bytes, file_type: str = "docx") -> bytes:
+    # Fixed zip timestamps: writestr embeds the wall clock by default (DOS 2-second
+    # granularity), so two byte-identical redelivered callbacks would hash differently
+    # whenever a test crosses the boundary. Production redelivery carries byte-identical
+    # artifact content - the harness must too, or dedup assertions flake.
+    fixed = (2020, 1, 1, 0, 0, 0)
+
+    def writestr_deterministic(archive, name, data):
+        info = zipfile.ZipInfo(name, date_time=fixed)
+        archive.writestr(info, data)
+
     output = io.BytesIO()
     with zipfile.ZipFile(output, "w", zipfile.ZIP_DEFLATED) as archive:
-        archive.writestr("marker.bin", payload)
-        archive.writestr("[Content_Types].xml", '<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"/>')
-        archive.writestr("_rels/.rels", '<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+        writestr_deterministic(archive, "marker.bin", payload)
+        writestr_deterministic(archive, "[Content_Types].xml", '<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"/>')
+        writestr_deterministic(archive, "_rels/.rels", '<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
             '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>')
-        archive.writestr("word/document.xml", '<?xml version="1.0"?><document xmlns="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><body><p>x</p></body></document>')
+        writestr_deterministic(archive, "word/document.xml", '<?xml version="1.0"?><document xmlns="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><body><p>x</p></body></document>')
     return output.getvalue()
 
 
