@@ -21,23 +21,26 @@ from pathlib import Path
 
 DEFAULT_OUTPUT = "/srv/onlyoffice/maintenance/artifact-acks.json"
 ENV_FILE = Path("/etc/onlyoffice/monitor.env")
-DEFAULT_URL_SUFFIX = "/api/v1/onlyoffice-monitor/artifact-acks"
+# The probe posts to <portal>/api/v1/onlyoffice-monitor/ingest; the manifest is a
+# sibling route on the same router. Only the trailing segment may be replaced -
+# splicing the full router path in again duplicates it and the fetch 404s forever.
+ACKS_ROUTE_SUFFIX = "/artifact-acks"
+INGEST_ROUTE_SUFFIX = "/ingest"
 
 
-def load_credentials() -> tuple[str, str]:
+def load_credentials(env_file: Path = ENV_FILE) -> tuple[str, str]:
     url = ""
     token = ""
     try:
-        for line in ENV_FILE.read_text(encoding="utf-8").splitlines():
+        for line in env_file.read_text(encoding="utf-8").splitlines():
             if line.startswith("OO_MONITOR_URL="):
                 url = line.split("=", 1)[1].strip()
             elif line.startswith("OO_MONITOR_TOKEN="):
                 token = line.split("=", 1)[1].strip()
     except OSError:
         pass
-    # The probe posts to .../ingest; the acks manifest lives on the same router.
-    if url.endswith("/ingest"):
-        url = url[: -len("/ingest")] + DEFAULT_URL_SUFFIX
+    if url.endswith(INGEST_ROUTE_SUFFIX):
+        url = url[: -len(INGEST_ROUTE_SUFFIX)] + ACKS_ROUTE_SUFFIX
     return url, token
 
 
@@ -47,7 +50,7 @@ def main() -> int:
     parser.add_argument("--timeout", type=float, default=75.0)
     args = parser.parse_args()
 
-    url, token = load_credentials()
+    url, token = load_credentials(ENV_FILE)
     if not url or not token:
         print("portal url/token missing in monitor.env; manifest untouched", file=sys.stderr)
         return 2
@@ -67,6 +70,14 @@ def main() -> int:
         items = payload.get("items")
         if not isinstance(items, list):
             raise ValueError("manifest has no items list")
+        # generated_at is what bounds the evidence lifetime at the janitor; a body
+        # without it would fail closed downstream anyway, so refuse it here and keep
+        # the previous good copy instead of replacing it with dead weight.
+        from datetime import datetime
+        stamp = payload.get("generated_at")
+        if not isinstance(stamp, str) or not stamp:
+            raise ValueError("manifest has no generated_at timestamp")
+        datetime.fromisoformat(stamp)
     except (ValueError, UnicodeDecodeError) as exc:
         print(f"manifest malformed: {exc}; keeping previous manifest", file=sys.stderr)
         return 1
