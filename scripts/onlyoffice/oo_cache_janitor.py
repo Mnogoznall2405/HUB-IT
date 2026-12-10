@@ -111,6 +111,14 @@ DEFAULTS = {
     # time they are reached; the floor matters for the tail of the batch and for
     # crash-recovered leftovers (which are hours old by construction).
     "quarantine_settle_sec": 30.0,
+    # Save-artifact ledger mode. Disabled unless a manifest file exists: the portal
+    # acknowledges durable persistence of the exact bytes of each save artifact, and
+    # only byte-identical, key-matched, grace-aged artefacts may ever be deleted.
+    # ``save_artifact_apply`` is a SECOND gate on top of --apply, so a conv-only
+    # cleanup invocation can never touch user-edit artefacts by accident.
+    "save_artifact_manifest": "",
+    "save_artifact_grace_hours": 24.0,
+    "save_artifact_apply": False,
 }
 
 HEX_KEY_LEN = 40
@@ -140,6 +148,9 @@ def validate_config(cfg: dict) -> list[str]:
     settle = cfg.get("quarantine_settle_sec")
     if not isinstance(settle, (int, float)) or settle < 0:
         errors.append("quarantine_settle_sec must be a non-negative number")
+    grace = cfg.get("save_artifact_grace_hours")
+    if not isinstance(grace, (int, float)) or grace < 0:
+        errors.append("save_artifact_grace_hours must be a non-negative number")
     normalized = str(Path(cfg.get("cache_data_dir", "")).as_posix())
     if _CACHE_PATH_MARKER.replace(os.sep, "/") not in normalized:
         errors.append(f"cache_data_dir does not look like a Document Server cache ({_CACHE_PATH_MARKER} missing)")
@@ -307,6 +318,58 @@ def classify(name: str) -> str:
     return "unknown"
 
 
+def load_ack_manifest(path: str) -> dict[str, set[str]] | None:
+    """document_key -> set of acked content hashes, or None when unusable (fail-closed).
+
+    The manifest is the portal's proof of durable persistence. A malformed or unreadable
+    manifest must never result in a half-credible evaluation: with None the caller keeps
+    every save artifact, exactly as if the ledger mode were disabled.
+    """
+    if not path:
+        return {}
+    try:
+        with open(path, encoding="utf-8") as handle:
+            payload = json.load(handle)
+    except (OSError, json.JSONDecodeError):
+        return None
+    items = payload.get("items") if isinstance(payload, dict) else None
+    if not isinstance(items, list):
+        return None
+    acks: dict[str, set[str]] = {}
+    for item in items:
+        if not isinstance(item, dict):
+            return None
+        key = str(item.get("document_key") or "").strip()
+        sha = str(item.get("content_sha256") or "").strip().lower()
+        if not key or len(sha) != 64:
+            return None
+        acks.setdefault(key, set()).add(sha)
+    return acks
+
+
+def artifact_output_sha(entry: Path) -> str | None:
+    """SHA-256 of the artifact's document payload, or None when ambiguous/unreadable.
+
+    A save artifact holds exactly one ``output.<ext>`` document (plus editing-history
+    sidecars). Anything else - zero or several outputs, unreadable files - is not a
+    basis for deletion.
+    """
+    try:
+        outputs = [p for p in entry.iterdir() if p.is_file() and not p.is_symlink() and p.name.startswith("output.")]
+    except OSError:
+        return None
+    if len(outputs) != 1:
+        return None
+    digest = hashlib.sha256()
+    try:
+        with outputs[0].open("rb") as handle:
+            for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+                digest.update(chunk)
+    except OSError:
+        return None
+    return digest.hexdigest()
+
+
 def resolve_journal(primary: Path) -> tuple[Path, bool]:
     """The journal must be writable before the first deletion - unaudited mass
     deletion is not acceptable. When the primary path is unwritable (e.g. the cache
@@ -454,6 +517,14 @@ def main() -> int:
         "quarantined_mutated": 0,
         "save_artifacts_reported": 0,
         "save_artifacts_bytes": 0,
+        "save_artifacts_candidates": 0,
+        "save_artifacts_would_delete": 0,
+        "save_artifacts_would_free_bytes": 0,
+        "save_artifacts_no_ack": 0,
+        "save_artifacts_too_young": 0,
+        "save_artifacts_active": 0,
+        "save_artifacts_uncertain": 0,
+        "save_artifacts_sha_mismatch": 0,
         "readonly_reported": 0,
         "editor_base_reported": 0,
         "errors": 0,
@@ -489,6 +560,27 @@ def main() -> int:
     incomplete_floor_ns = (time.time() - cfg["incomplete_min_age_hours"] * 3600) * 1e9
     settle_sec = cfg["quarantine_settle_sec"]
     deletions = 0
+
+    # Save-artifact ledger mode: the manifest is the portal's proof of durable
+    # persistence. Missing/disabled manifest means every artifact is preserved,
+    # exactly as before; an unreadable one aborts artifact evaluation but never
+    # the conv pass (its safety does not depend on the ledger).
+    ack_manifest_path = str(cfg.get("save_artifact_manifest") or "")
+    acks_enabled = bool(ack_manifest_path)
+    acks: dict[str, set[str]] = {}
+    if acks_enabled:
+        loaded = load_ack_manifest(ack_manifest_path)
+        if loaded is None:
+            log_line(log_path, {"event": "save_artifact_manifest_unusable"})
+            print("save-artifact manifest unreadable/malformed; artifacts preserved this run", file=sys.stderr)
+            acks_enabled = False
+        else:
+            acks = loaded
+    sa_grace_ns = float(cfg.get("save_artifact_grace_hours") or 24.0) * 3600 * 1e9
+    sa_floor_ns = (time.time() * 1e9) - sa_grace_ns
+    # Second gate: even in --apply runs save artifacts are only touched when the
+    # config explicitly opts in. Dry-run evaluation is always safe and always reported.
+    sa_apply = bool(cfg.get("save_artifact_apply"))
 
     def budget_left() -> bool:
         return deletions < cfg["max_deletions_per_run"]
@@ -621,10 +713,56 @@ def main() -> int:
         kind = classify(name)
 
         if kind == "save_artifact":
-            # Never auto-deleted: may be the only surviving copy of user edits.
+            # Default posture unchanged: preserved forever. Ledger mode may delete
+            # only when EVERY proof holds: key-matched ack, byte-exact content hash,
+            # grace-aged, not busy, complete tree - through the same quarantine protocol.
             sig = dir_signature(entry)
             summary["save_artifacts_reported"] += 1
             summary["save_artifacts_bytes"] += sig[2] if sig else 0
+            if not acks_enabled or sig is None:
+                continue
+            base = name.rpartition("_")[0]
+            acked_shas = acks.get(base)
+            if not acked_shas:
+                summary["save_artifacts_no_ack"] += 1
+                continue
+            digest, latest_ns, total_bytes, _count = sig
+            if latest_ns > sa_floor_ns:
+                summary["save_artifacts_too_young"] += 1
+                continue
+            if name in busy_conversion_entries or base in busy_conversion_entries:
+                summary["save_artifacts_active"] += 1
+                log_line(log_path, {"event": "skip", "entry": name, "kind": kind, "reason": "active"})
+                continue
+            content_sha = artifact_output_sha(entry)
+            if content_sha is None:
+                summary["save_artifacts_uncertain"] += 1
+                log_line(log_path, {"event": "skip", "entry": name, "kind": kind, "reason": "ambiguous or unreadable output"})
+                continue
+            if content_sha not in acked_shas:
+                # The exact bytes are NOT proven persisted anywhere: sole-copy risk.
+                summary["save_artifacts_sha_mismatch"] += 1
+                log_line(log_path, {"event": "skip", "entry": name, "kind": kind, "reason": "content hash not acknowledged"})
+                continue
+            summary["save_artifacts_candidates"] += 1
+            if dry_run or not sa_apply:
+                log_line(log_path, {"event": "would_delete", "entry": name, "kind": kind, "bytes": total_bytes})
+                summary["save_artifacts_would_delete"] += 1
+                summary["save_artifacts_would_free_bytes"] += total_bytes
+                continue
+            if not budget_left():
+                break
+            qname = f"{name}.q{int(time.time() * 1000)}.{os.getpid()}"
+            qpath = quarantine_dir / qname
+            try:
+                os.rename(entry, qpath)
+            except OSError as exc:
+                summary["errors"] += 1
+                log_line(log_path, {"event": "rename_error", "entry": name, "error": str(exc)})
+                continue
+            rename_ts = time.time()
+            log_line(log_path, {"event": "quarantined", "entry": name, "kind": kind})
+            pending.append((qpath, name, digest, total_bytes, rename_ts))
             continue
         if kind == "readonly_view":
             summary["readonly_reported"] += 1
@@ -764,6 +902,10 @@ def main() -> int:
         f"quarantined_unverified={summary['quarantined_unverified']} "
         f"quarantined_mutated={summary['quarantined_mutated']} "
         f"save_artifacts_kept={summary['save_artifacts_reported']} "
+        f"sa_candidates={summary['save_artifacts_candidates']} "
+        f"sa_would_delete={summary['save_artifacts_would_delete']} "
+        f"sa_no_ack={summary['save_artifacts_no_ack']} "
+        f"sa_sha_mismatch={summary['save_artifacts_sha_mismatch']} "
         f"editor_base_reported={summary['editor_base_reported']} errors={summary['errors']}"
     )
     return 0

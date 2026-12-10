@@ -641,3 +641,134 @@ def test_incomplete_config_validation():
     assert j.validate_config(dict(j.DEFAULTS)) == []
     assert any("incomplete_min_age" in e for e in j.validate_config(dict(j.DEFAULTS, incomplete_min_age_hours=-1)))
     assert any("incomplete_min_age" in e for e in j.validate_config(dict(j.DEFAULTS, incomplete_min_age_hours="24")))
+# -- save-artifact ledger mode ----------------------------------------------------
+
+def _sha256_bytes(data: bytes) -> str:
+    import hashlib
+    return hashlib.sha256(data).hexdigest()
+
+
+def make_artifact(root: Path, key: str, n: int, content: bytes, age_hours=72):
+    """A save artifact in the real shape: output.<ext> plus editing-history sidecars."""
+    entry = root / (key + "_" + str(n))
+    entry.mkdir(parents=True)
+    (entry / "output.xlsx").write_bytes(content)
+    (entry / "changes.zip").write_bytes(b"z" * 50)
+    (entry / "changesHistory.json").write_bytes(b"{}")
+    old = time.time() - age_hours * 3600
+    for p in entry.rglob("*"):
+        os.utime(p, (old, old))
+    os.utime(entry, (old, old))
+    return entry
+
+
+def write_manifest(tmp_path, pairs):
+    """pairs: list of (document_key, content_sha256)."""
+    import json as jsonlib
+    manifest = tmp_path / "acks.json"
+    manifest.write_text(jsonlib.dumps({"items": [
+        {"document_key": k, "content_sha256": s, "artifact_key": "", "file_id": "f", "acked_at": ""}
+        for k, s in pairs
+    ]}))
+    return manifest
+
+
+def test_save_artifact_with_matching_ack_is_candidate(tmp_path, monkeypatch):
+    import json as jsonlib
+    data = cache_root(tmp_path)
+    content = b"user-edited-bytes" * 30
+    make_artifact(data, HEX, 7, content, age_hours=72)
+    manifest = write_manifest(tmp_path, [(HEX, _sha256_bytes(content))])
+    cfg = _write_cfg(tmp_path, data, save_artifact_manifest=str(manifest))
+    assert _run(cfg, monkeypatch, apply=False) == 0
+    status = jsonlib.loads((tmp_path / "status.json").read_text())
+    assert status["save_artifacts_candidates"] == 1
+    assert status["save_artifacts_would_delete"] == 1
+    assert (data / (HEX + "_7")).is_dir()  # dry-run deletes nothing
+
+
+def test_save_artifact_apply_requires_the_second_gate(tmp_path, monkeypatch):
+    """--apply alone must never touch user-edit artifacts: the config opt-in is required."""
+    data = cache_root(tmp_path)
+    content = b"user-edited-bytes" * 30
+    make_artifact(data, HEX, 7, content, age_hours=72)
+    manifest = write_manifest(tmp_path, [(HEX, _sha256_bytes(content))])
+    cfg = _write_cfg(tmp_path, data, save_artifact_manifest=str(manifest))
+    assert _run(cfg, monkeypatch, apply=True) == 0
+    assert (data / (HEX + "_7")).is_dir()  # survived: save_artifact_apply defaults to False
+
+
+def test_save_artifact_deleted_only_with_both_gates_and_matching_sha(tmp_path, monkeypatch):
+    data = cache_root(tmp_path)
+    content = b"user-edited-bytes" * 30
+    make_artifact(data, HEX, 7, content, age_hours=72)
+    manifest = write_manifest(tmp_path, [(HEX, _sha256_bytes(content))])
+    cfg = _write_cfg(tmp_path, data, save_artifact_manifest=str(manifest), save_artifact_apply=True)
+    assert _run(cfg, monkeypatch, apply=True) == 0
+    assert not (data / (HEX + "_7")).exists()
+    quarantine = data.parent / ".janitor-quarantine"
+    assert not quarantine.exists() or not any(quarantine.iterdir())
+
+
+def test_save_artifact_sha_mismatch_never_deleted(tmp_path, monkeypatch):
+    """The critical sole-copy protection: bytes not proven persisted are preserved forever."""
+    data = cache_root(tmp_path)
+    content = b"the-only-copy-of-user-edits"
+    make_artifact(data, HEX, 7, content, age_hours=72)
+    # ack exists for the key but names DIFFERENT bytes
+    manifest = write_manifest(tmp_path, [(HEX, _sha256_bytes(b"some other content"))])
+    cfg = _write_cfg(tmp_path, data, save_artifact_manifest=str(manifest), save_artifact_apply=True)
+    assert _run(cfg, monkeypatch, apply=True) == 0
+    assert (data / (HEX + "_7")).is_dir()
+
+
+def test_save_artifact_without_ack_never_deleted(tmp_path, monkeypatch):
+    data = cache_root(tmp_path)
+    make_artifact(data, HEX, 7, b"content", age_hours=72)
+    manifest = write_manifest(tmp_path, [("b" * 40, _sha256_bytes(b"content"))])  # different key
+    cfg = _write_cfg(tmp_path, data, save_artifact_manifest=str(manifest), save_artifact_apply=True)
+    assert _run(cfg, monkeypatch, apply=True) == 0
+    assert (data / (HEX + "_7")).is_dir()
+
+
+def test_save_artifact_too_young_never_deleted(tmp_path, monkeypatch):
+    data = cache_root(tmp_path)
+    content = b"content"
+    make_artifact(data, HEX, 7, content, age_hours=2)  # inside the 24h grace window
+    manifest = write_manifest(tmp_path, [(HEX, _sha256_bytes(content))])
+    cfg = _write_cfg(tmp_path, data, save_artifact_manifest=str(manifest), save_artifact_apply=True)
+    assert _run(cfg, monkeypatch, apply=True) == 0
+    assert (data / (HEX + "_7")).is_dir()
+
+
+def test_save_artifact_malformed_manifest_preserves_everything(tmp_path, monkeypatch):
+    data = cache_root(tmp_path)
+    content = b"content"
+    make_artifact(data, HEX, 7, content, age_hours=72)
+    bad = tmp_path / "acks.json"
+    bad.write_text("{not json")
+    cfg = _write_cfg(tmp_path, data, save_artifact_manifest=str(bad), save_artifact_apply=True)
+    assert _run(cfg, monkeypatch, apply=True) == 0
+    assert (data / (HEX + "_7")).is_dir()
+
+
+def test_save_artifact_ambiguous_output_never_deleted(tmp_path, monkeypatch):
+    data = cache_root(tmp_path)
+    content = b"content"
+    entry = make_artifact(data, HEX, 7, content, age_hours=72)
+    (entry / "output.copy.xlsx").write_bytes(b"second")  # a second output file: ambiguous
+    manifest = write_manifest(tmp_path, [(HEX, _sha256_bytes(content))])
+    cfg = _write_cfg(tmp_path, data, save_artifact_manifest=str(manifest), save_artifact_apply=True)
+    assert _run(cfg, monkeypatch, apply=True) == 0
+    assert (data / (HEX + "_7")).is_dir()
+
+
+def test_save_artifact_mode_disabled_without_manifest(tmp_path, monkeypatch):
+    import json as jsonlib
+    data = cache_root(tmp_path)
+    make_artifact(data, HEX, 7, b"content", age_hours=72)
+    cfg = _write_cfg(tmp_path, data, save_artifact_apply=True)  # no manifest configured
+    assert _run(cfg, monkeypatch, apply=True) == 0
+    assert (data / (HEX + "_7")).is_dir()
+    status = jsonlib.loads((tmp_path / "status.json").read_text())
+    assert status["save_artifacts_candidates"] == 0
