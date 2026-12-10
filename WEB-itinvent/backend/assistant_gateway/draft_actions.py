@@ -42,6 +42,22 @@ MCP_DRAFT_TOOL_IDS: frozenset[str] = frozenset(
         "office.action.mail_forward_draft",
         "chat.action.message_send_draft",
         "office.action.task_update_draft",
+        # IT Invent inventory mutations — exposed after the RBAC lifecycle
+        # review: creation filtered by PERM_DATABASE_WRITE per MCP call,
+        # confirmation portal-only for the initiator, execution re-checks the
+        # same permission as the confirming user, and the portal UI gates the
+        # identical operations behind the identical permission (parity, not
+        # weakening).  Equipment/employee selectors are resolved from live
+        # IT Invent data at draft time and frozen into the payload.
+        "itinvent.action.transfer_draft",
+        "itinvent.action.status_change_draft",
+        "itinvent.action.location_change_draft",
+        "itinvent.action.consumable_consume_draft",
+        "itinvent.action.consumable_qty_draft",
+        "itinvent.action.cartridge_replacement_draft",
+        "itinvent.action.battery_replacement_draft",
+        "itinvent.action.component_replacement_draft",
+        "itinvent.action.pc_cleaning_draft",
     }
 )
 
