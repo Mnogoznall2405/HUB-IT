@@ -249,21 +249,220 @@ def test_symlink_entry_never_deleted(tmp_path, monkeypatch):
     assert (data / "conv_link").exists()  # the link itself is left alone too
 
 
-def test_quarantine_leftover_collected_next_run(tmp_path, monkeypatch):
-    """Entries orphaned in quarantine by a crashed run are removed once settled."""
-    data = cache_root(tmp_path)
+def make_quarantined(data, original="conv_crashed", files=("output.xlsx",), age_hours=1.0,
+                     basis="complete", vet=True, vet_overrides=None):
+    """Build a quarantine leftover exactly as a crashed run would leave it:
+    the tree plus (optionally) the persisted vetting evidence."""
     quarantine = data.parent / ".janitor-quarantine"
-    quarantine.mkdir()
-    stamp = int((time.time() - 3600) * 1000)  # renamed an hour ago -> past settle
-    leftover = quarantine / ("conv_crashed.q%d.1234" % stamp)
-    leftover.mkdir()
-    (leftover / "output.pdf").write_bytes(b"x" * 100)
+    quarantine.mkdir(exist_ok=True)
+    stamp = int((time.time() - age_hours * 3600) * 1000)
+    qname = "%s.q%d.1234" % (original, stamp)
+    qpath = quarantine / qname
+    qpath.mkdir()
+    for fname in files:
+        (qpath / fname).write_bytes(b"x" * 100)
+    if vet:
+        sig = j.dir_signature(qpath)
+        record = {
+            "version": 1,
+            "qname": qname,
+            "original": original,
+            "kind": "conversion",
+            "basis": basis,
+            "digest": sig[0],
+            "total_bytes": sig[2],
+            "root_ino": os.lstat(qpath).st_ino,
+            "vetted_ts": time.time() - age_hours * 3600,
+        }
+        if vet_overrides:
+            record.update(vet_overrides)
+        assert j.write_vet_record(quarantine, record)
+    return qpath, qname
+
+
+def test_quarantine_leftover_collected_next_run(tmp_path, monkeypatch):
+    """Crash recovery: a leftover with valid evidence and untouched content is collected."""
+    data = cache_root(tmp_path)
+    leftover, qname = make_quarantined(data)
     cfg = _write_cfg(tmp_path, data)
     assert _run(cfg, monkeypatch) == 0
     assert not leftover.exists()
+    assert not (data.parent / ".janitor-quarantine" / (qname + ".vet.json")).exists()  # evidence cleaned too
     import json as jsonlib
     status = jsonlib.loads((tmp_path / "status.json").read_text())
     assert status["deleted"] == 1
+
+
+def test_quarantine_leftover_incomplete_basis_collected(tmp_path, monkeypatch):
+    """Crash recovery also covers entries vetted as crashed conversions."""
+    data = cache_root(tmp_path)
+    leftover, _qname = make_quarantined(data, files=("origin.xlsx",), basis="incomplete")
+    cfg = _write_cfg(tmp_path, data)
+    assert _run(cfg, monkeypatch) == 0
+    assert not leftover.exists()
+
+
+def test_leftover_without_evidence_never_collected(tmp_path, monkeypatch):
+    """A tree in quarantine WITHOUT persisted vetting evidence is preserved forever:
+    'it was vetted once' is not itself evidence."""
+    import json as jsonlib
+
+    data = cache_root(tmp_path)
+    leftover, _qname = make_quarantined(data, vet=False)
+    cfg = _write_cfg(tmp_path, data)
+    assert _run(cfg, monkeypatch) == 0
+    assert leftover.is_dir()
+    status = jsonlib.loads((tmp_path / "status.json").read_text())
+    assert status["deleted"] == 0
+    assert status["quarantined_unverified"] == 1
+
+
+def test_leftover_corrupt_evidence_never_collected(tmp_path, monkeypatch):
+    data = cache_root(tmp_path)
+    leftover, qname = make_quarantined(data)
+    (data.parent / ".janitor-quarantine" / (qname + ".vet.json")).write_text("{not json", encoding="utf-8")
+    cfg = _write_cfg(tmp_path, data)
+    assert _run(cfg, monkeypatch) == 0
+    assert leftover.is_dir()
+
+
+def test_leftover_mutated_content_never_collected(tmp_path, monkeypatch):
+    """Content that changed after vetting is never automatically safe again -
+    not on this run, not on any later run."""
+    import json as jsonlib
+
+    data = cache_root(tmp_path)
+    leftover, _qname = make_quarantined(data)
+    # a writer racing the original quarantine mutates the tree afterwards
+    (leftover / "output.xlsx").write_bytes(b"mutated" * 300)
+    cfg = _write_cfg(tmp_path, data)
+    assert _run(cfg, monkeypatch) == 0
+    assert leftover.is_dir()
+    status = jsonlib.loads((tmp_path / "status.json").read_text())
+    assert status["deleted"] == 0
+    assert status["quarantined_mutated"] == 1
+    # and it stays protected on subsequent runs as well
+    assert _run(cfg, monkeypatch) == 0
+    assert leftover.is_dir()
+
+
+def test_leftover_inode_swap_never_collected(tmp_path, monkeypatch):
+    """Same bytes in a different object: the tree was swapped out and recreated -
+    it is not the entry that was vetted."""
+    data = cache_root(tmp_path)
+    leftover, _qname = make_quarantined(data)
+    payload = {p.name: p.read_bytes() for p in leftover.iterdir() if p.is_file()}
+    import shutil as shlib
+    shlib.rmtree(leftover)
+    leftover.mkdir()
+    for fname, blob in payload.items():
+        (leftover / fname).write_bytes(blob)
+    cfg = _write_cfg(tmp_path, data)
+    assert _run(cfg, monkeypatch) == 0
+    if os.lstat(leftover).st_ino == jsonlib_loads_ino(data, _qname):
+        pytest.skip("host reuses inode numbers - swap cannot be simulated")
+    assert leftover.is_dir()
+
+
+def jsonlib_loads_ino(data, qname):
+    import json as jsonlib
+    vet = jsonlib.loads((data.parent / ".janitor-quarantine" / (qname + ".vet.json")).read_text())
+    return vet["root_ino"]
+
+
+def test_leftover_wrong_category_never_collected(tmp_path, monkeypatch):
+    """Only conversion output may leave quarantine - anything classifying otherwise
+    is preserved even with evidence claiming it was vetted."""
+    data = cache_root(tmp_path)
+    leftover, _qname = make_quarantined(data, original=HEX + "_7")
+    cfg = _write_cfg(tmp_path, data)
+    assert _run(cfg, monkeypatch) == 0
+    assert leftover.is_dir()
+
+
+def test_leftover_shape_contradicting_basis_never_collected(tmp_path, monkeypatch):
+    """Evidence claims 'complete' but the tree is an incomplete shape: contradicting
+    the vetting basis means preservation even when the digest technically matches."""
+    data = cache_root(tmp_path)
+    leftover, _qname = make_quarantined(data, files=("origin.xlsx",), basis="complete")
+    cfg = _write_cfg(tmp_path, data)
+    assert _run(cfg, monkeypatch) == 0
+    assert leftover.is_dir()
+
+
+def test_leftover_symlink_planted_never_collected(tmp_path, monkeypatch):
+    """A tree that turned unusual after vetting (symlink planted inside) hits the
+    None signature - an absolute refusal, whatever the evidence says."""
+    data = cache_root(tmp_path)
+    leftover, _qname = make_quarantined(data)
+    outside = tmp_path / "outside.txt"
+    outside.write_bytes(b"secret")
+    try:
+        (leftover / "link").symlink_to(outside)
+    except (OSError, NotImplementedError):
+        pytest.skip("symlink creation not permitted on this host")
+    cfg = _write_cfg(tmp_path, data)
+    assert _run(cfg, monkeypatch) == 0
+    assert leftover.is_dir()
+
+
+def test_vet_orphan_metadata_cleaned(tmp_path, monkeypatch):
+    """Evidence whose tree is gone is janitor metadata garbage and is collected."""
+    data = cache_root(tmp_path)
+    quarantine = data.parent / ".janitor-quarantine"
+    quarantine.mkdir(exist_ok=True)
+    orphan = quarantine / "conv_gone.q1000.1234.vet.json"
+    orphan.write_text("{}", encoding="utf-8")
+    cfg = _write_cfg(tmp_path, data)
+    assert _run(cfg, monkeypatch) == 0
+    assert not orphan.exists()
+
+
+def test_crash_midrun_recovery_end_to_end(tmp_path, monkeypatch):
+    """Process interruption: a run dying after the rename but before deletion leaves
+    a properly evidenced leftover that the NEXT run collects through full re-verification."""
+    import json as jsonlib
+
+    data = cache_root(tmp_path)
+    make_entry(data, "conv_victim", age_hours=100)
+    cfg = _write_cfg(tmp_path, data, min_age_hours=24.0, quarantine_settle_sec=0.0)
+
+    real_rmtree = j.shutil.rmtree
+
+    def die_on_first_rmtree(*a, **kw):
+        raise KeyboardInterrupt("simulated crash")
+
+    monkeypatch.setattr(j.shutil, "rmtree", die_on_first_rmtree)
+    monkeypatch.setattr(j, "fcntl", _FakeFcntl)
+    monkeypatch.setattr(j, "scan_converter_paths", lambda: set())
+    monkeypatch.setattr(sys, "argv", ["janitor", "--config", str(cfg), "--apply"])
+    try:
+        j.main()
+    except KeyboardInterrupt:
+        pass
+    monkeypatch.setattr(j.shutil, "rmtree", real_rmtree)
+    # the tree is in quarantine with evidence beside it
+    quarantine = data.parent / ".janitor-quarantine"
+    trees = [p for p in quarantine.iterdir() if p.is_dir()]
+    assert len(trees) == 1
+    assert (quarantine / (trees[0].name + ".vet.json")).exists()
+
+    # fresh process-like invocation: recovery path collects it
+    assert _run(cfg, monkeypatch) == 0
+    assert not trees[0].exists()
+    status = jsonlib.loads((tmp_path / "status.json").read_text())
+    assert status["deleted"] == 1
+
+
+def test_vet_write_failure_blocks_quarantine(tmp_path, monkeypatch):
+    """When vetting evidence cannot be persisted, the entry must not be quarantined
+    at all - it stays in place for a future fully-vetted attempt."""
+    data = cache_root(tmp_path)
+    make_entry(data, "conv_old", age_hours=100)
+    cfg = _write_cfg(tmp_path, data, min_age_hours=24.0)
+    monkeypatch.setattr(j, "write_vet_record", lambda *a, **kw: False)
+    assert _run(cfg, monkeypatch) == 0
+    assert (data / "conv_old").is_dir()  # still in the data dir, never quarantined
 
 
 def test_unsettled_leftover_deferred(tmp_path, monkeypatch):
@@ -337,3 +536,108 @@ def test_dry_run_never_creates_quarantine(tmp_path, monkeypatch):
     status = jsonlib.loads((tmp_path / "status.json").read_text())
     assert status["would_delete"] == 1
     assert status["deleted"] == 0
+
+
+def test_failed_conversion_shape_rules(tmp_path):
+    """Only the exact crashed-conversion shape (origin.* copies, nothing else) qualifies."""
+    assert j.failed_conversion(make_entry(tmp_path / "p1", "conv_a", files=("origin.xlsx",))) is True
+    assert j.failed_conversion(make_entry(tmp_path / "p2", "conv_b", files=("origin.docx", "origin.xlsx"))) is True
+    # a completed conversion is not a failed one
+    assert j.failed_conversion(make_entry(tmp_path / "p3", "conv_c", files=("origin.xlsx", "output.pdf"))) is False
+    # mid-write markers mean the conversion may still be live
+    assert j.failed_conversion(make_entry(tmp_path / "p4", "conv_d", files=("origin.xlsx", "output.pdf.tmp"))) is False
+    assert j.failed_conversion(make_entry(tmp_path / "p5", "conv_e", files=("origin.xlsx", "tmp123"))) is False
+    # anything unexpected in the tree means we do not understand it - keep it
+    assert j.failed_conversion(make_entry(tmp_path / "p6", "conv_f", files=("origin.xlsx", "random.bin"))) is False
+    assert j.failed_conversion(make_entry(tmp_path / "p7", "conv_g", files=("Editor.bin",))) is False
+    # an empty dir is shapeless, not a crashed conversion
+    empty = tmp_path / "p8" / "conv_h"
+    empty.mkdir(parents=True)
+    assert j.failed_conversion(empty) is False
+    # a subdirectory is never part of the crashed-conversion shape
+    nested = make_entry(tmp_path / "p9", "conv_i", files=("origin.xlsx",))
+    (nested / "media").mkdir()
+    assert j.failed_conversion(nested) is False
+
+
+def test_incomplete_crashed_conversion_deleted(tmp_path, monkeypatch):
+    """The ENOSPC-stranded shape (only origin.xlsx, long idle) is collected like any
+    other reproducible conversion artifact."""
+    import json as jsonlib
+
+    data = cache_root(tmp_path)
+    make_entry(data, "conv_crashed", files=("origin.xlsx",), age_hours=30)
+    cfg = _write_cfg(tmp_path, data, min_age_hours=24.0)
+    assert _run(cfg, monkeypatch) == 0
+    assert not (data / "conv_crashed").exists()
+    status = jsonlib.loads((tmp_path / "status.json").read_text())
+    assert status["deleted"] == 1
+    assert status["incomplete_conversions"] == 1
+    journal = (tmp_path / "janitor.log").read_text(encoding="utf-8")
+    assert '"incomplete": true' in journal
+
+
+def test_incomplete_too_young_kept(tmp_path, monkeypatch):
+    """A crashed-conversion shape younger than incomplete_min_age_hours stays put:
+    the floor exists so a genuinely in-progress conversion can never qualify."""
+    import json as jsonlib
+
+    data = cache_root(tmp_path)
+    make_entry(data, "conv_maybe_live", files=("origin.xlsx",), age_hours=1)
+    cfg = _write_cfg(tmp_path, data, min_age_hours=0.0, incomplete_min_age_hours=24.0)
+    assert _run(cfg, monkeypatch) == 0
+    assert (data / "conv_maybe_live").is_dir()
+    status = jsonlib.loads((tmp_path / "status.json").read_text())
+    assert status["deleted"] == 0
+    assert status["incomplete_conversions"] == 0
+    assert status["skipped_uncertain"] == 1
+
+
+def test_incomplete_floor_stricter_than_min_age_kept(tmp_path, monkeypatch):
+    """Effective eligibility is max(min_age, incomplete_min_age): passing the general
+    floor is not enough when the incomplete floor is stricter."""
+    data = cache_root(tmp_path)
+    make_entry(data, "conv_crashed", files=("origin.xlsx",), age_hours=30)
+    cfg = _write_cfg(tmp_path, data, min_age_hours=24.0, incomplete_min_age_hours=48.0)
+    assert _run(cfg, monkeypatch) == 0
+    assert (data / "conv_crashed").is_dir()
+
+
+def test_incomplete_unusual_shapes_always_kept(tmp_path, monkeypatch):
+    """No-output entries with anything beyond pure origin.* copies stay protected
+    forever, however old they are."""
+    import json as jsonlib
+
+    data = cache_root(tmp_path)
+    make_entry(data, "conv_tmp", files=("origin.xlsx", "output.pdf.tmp"), age_hours=100)
+    make_entry(data, "conv_extra", files=("origin.xlsx", "random.bin"), age_hours=100)
+    make_entry(data, "conv_editorbin", files=("Editor.bin",), age_hours=100)
+    nested = make_entry(data, "conv_nested", files=("origin.xlsx",), age_hours=100)
+    (nested / "media").mkdir()
+    cfg = _write_cfg(tmp_path, data, min_age_hours=24.0)
+    assert _run(cfg, monkeypatch) == 0
+    for name in ("conv_tmp", "conv_extra", "conv_editorbin", "conv_nested"):
+        assert (data / name).is_dir(), name
+    status = jsonlib.loads((tmp_path / "status.json").read_text())
+    assert status["deleted"] == 0
+    assert status["incomplete_conversions"] == 0
+    assert status["skipped_uncertain"] == 4
+
+
+def test_incomplete_dry_run_marks_would_delete(tmp_path, monkeypatch):
+    import json as jsonlib
+
+    data = cache_root(tmp_path)
+    make_entry(data, "conv_crashed", files=("origin.xlsx",), age_hours=100)
+    cfg = _write_cfg(tmp_path, data, min_age_hours=24.0)
+    assert _run(cfg, monkeypatch, apply=False) == 0
+    assert (data / "conv_crashed").is_dir()
+    events = [jsonlib.loads(line) for line in (tmp_path / "janitor.log").read_text(encoding="utf-8").splitlines()]
+    would = [e for e in events if e.get("event") == "would_delete" and e.get("entry") == "conv_crashed"]
+    assert would and would[0].get("incomplete") is True
+
+
+def test_incomplete_config_validation():
+    assert j.validate_config(dict(j.DEFAULTS)) == []
+    assert any("incomplete_min_age" in e for e in j.validate_config(dict(j.DEFAULTS, incomplete_min_age_hours=-1)))
+    assert any("incomplete_min_age" in e for e in j.validate_config(dict(j.DEFAULTS, incomplete_min_age_hours="24")))

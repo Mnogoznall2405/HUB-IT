@@ -14,6 +14,12 @@ Safety model (v2, after independent architecture review 2026-12-09):
   re-created by re-running the conversion. These are the ONLY entries deleted
   automatically. Worst-case failure mode is a transient preview re-conversion -
   never user data loss.
+- ``conv_*`` entries that never produced output (crashed conversions) are deleted
+  under the same protocol once long idle, but only when every byte in them is an
+  input-side ``origin.*`` copy of the portal document: user edits cannot exist in
+  them because the editor session starts only after conversion completes. Any
+  other unusual shape (tmp files, unexpected files, subdirectories, empty dirs)
+  remains protected as uncertain.
 - ``<hexkey>_<N>`` save artifacts are NEVER deleted automatically: after a save the
   changes are removed from the memory-backed store, so the artifact can be the only
   surviving copy of user edits. Counted and reported only.
@@ -38,9 +44,15 @@ Deletion mechanics (v2.2, final release-gate hardening 2026-12-10):
   sockets, devices or files on a different device (nested mount points) are never
   deleted; entries that are themselves symlinks are skipped before any inspection.
   Conversion entries produced by the real converter contain only regular files.
-- **quarantine crash recovery**: entries orphaned in quarantine by a crashed run
-  were fully vetted before their rename; once past the settle delay they are
-  deleted first, so quarantine mass is bounded across runs.
+- **quarantine crash recovery with persisted evidence**: the vetting decision
+  (digest, shape basis, inode) is written to a '<qname>.vet.json' sidecar BEFORE
+  the rename. A leftover orphaned by a crashed run is collected only when the
+  evidence exists and every guarantee still holds live: the category is
+  auto-deletable, the shape matches the vetted basis, the signature is clean
+  (no symlinks, special files or nested mounts), the digest is unchanged and the
+  root inode is the same object. Anything else - missing or corrupt evidence,
+  mutated content, swapped trees, unknown categories - is preserved permanently
+  and reported, never silently deleted.
 
 The command service is intentionally NOT used: ``info`` is an active control-plane
 operation, and conversion-artifact safety does not depend on session state.
@@ -82,6 +94,14 @@ DEFAULTS = {
     # refreshing the entry mtime - so hot entries age-reset on use. 48h is cheap
     # insurance on top: the mass is bounded by the janitor regardless of the floor.
     "min_age_hours": 48.0,
+    # A conversion entry that never produced output.* and holds only input-side
+    # origin.* copies is a crashed conversion - reproducible garbage by construction
+    # (editing can never have started: the editor loads only after conversion
+    # completes). It becomes deletable once untouched for this long. Conversions
+    # finish in minutes, so even a few hours is a vast margin over any in-progress
+    # write; the floor exists to make the dead-but-young window impossible, not to
+    # protect anything valuable.
+    "incomplete_min_age_hours": 24.0,
     # Rate limiting: at most this many deletions per run, with a pause between batches.
     "max_deletions_per_run": 2000,
     "batch_size": 50,
@@ -114,6 +134,9 @@ def validate_config(cfg: dict) -> list[str]:
     age = cfg.get("min_age_hours")
     if not isinstance(age, (int, float)) or age < 0:
         errors.append("min_age_hours must be a non-negative number")
+    incomplete_age = cfg.get("incomplete_min_age_hours")
+    if not isinstance(incomplete_age, (int, float)) or incomplete_age < 0:
+        errors.append("incomplete_min_age_hours must be a non-negative number")
     settle = cfg.get("quarantine_settle_sec")
     if not isinstance(settle, (int, float)) or settle < 0:
         errors.append("quarantine_settle_sec must be a non-negative number")
@@ -239,6 +262,37 @@ def output_complete(entry: Path) -> bool:
     return any(name.startswith("output.") for name in names)
 
 
+def failed_conversion(entry: Path) -> bool:
+    """A conversion entry that never produced output is dead garbage - but only when
+    every byte in it is an input-side copy.
+
+    The origin.* files are byte copies of the portal document fetched before the
+    conversion ran; user edits cannot exist here because the editor session starts
+    only after a conversion completes. Production evidence (2026-12-10, ENOSPC
+    incident): entries stranded by converter crashes (x2t exit 80) uniformly
+    contain exactly one origin.xlsx and nothing else.
+
+    False means the shape is in any way unusual and the entry stays protected:
+    mid-write tmp files, unexpected filenames, subdirectories, symlinks, an empty
+    directory. Only the exact crashed-conversion shape qualifies.
+    """
+    try:
+        children = list(entry.iterdir())
+    except OSError:
+        return False
+    if not children:
+        return False
+    for child in children:
+        name = child.name
+        if name.endswith((".tmp", ".part")) or name.startswith("tmp"):
+            return False
+        if child.is_symlink() or not child.is_file():
+            return False
+        if not name.startswith("origin."):
+            return False
+    return True
+
+
 def classify(name: str) -> str:
     if name.startswith("conv_"):
         return "conversion"
@@ -299,6 +353,50 @@ def parse_quarantine_name(qname: str) -> tuple[str, float] | None:
         return None
 
 
+# Persisted vetting evidence: a '<qname>.vet.json' sidecar written atomically BEFORE
+# the rename that quarantines an entry. Crash recovery never deletes a tree whose
+# evidence is missing, corrupt, mismatched or contradicted by the current content -
+# the pre-fix behavior of trusting leftovers blindly is exactly the bypass this
+# protocol exists to close.
+_VET_SUFFIX = ".vet.json"
+_VET_REQUIRED_KEYS = ("version", "qname", "original", "kind", "basis", "digest", "total_bytes", "root_ino", "vetted_ts")
+
+
+def write_vet_record(quarantine_dir: Path, record: dict) -> bool:
+    """Persist vetting evidence atomically (tmp + replace). False on any I/O error -
+    the caller must then abort the quarantine of this entry, because a tree without
+    durable evidence can never be collected later."""
+    target = quarantine_dir / (record["qname"] + _VET_SUFFIX)
+    tmp = quarantine_dir / (record["qname"] + ".vet.tmp")
+    try:
+        tmp.write_text(json.dumps(record, ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp, target)
+        return True
+    except OSError:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+        return False
+
+
+def read_vet_record(quarantine_dir: Path, qname: str) -> dict | None:
+    """Load and validate the vetting evidence for a quarantined entry. None means
+    missing, unreadable, corrupt or structurally invalid - all equally unverified."""
+    path = quarantine_dir / (qname + _VET_SUFFIX)
+    try:
+        record = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(record, dict):
+        return None
+    if any(key not in record for key in _VET_REQUIRED_KEYS):
+        return None
+    if record.get("qname") != qname:
+        return None
+    return record
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--apply", action="store_true", help="actually delete (default is dry-run)")
@@ -350,7 +448,10 @@ def main() -> int:
         "skipped_active": 0,
         "skipped_uncertain": 0,
         "skipped_unstable": 0,
+        "incomplete_conversions": 0,
         "quarantined_pending": 0,
+        "quarantined_unverified": 0,
+        "quarantined_mutated": 0,
         "save_artifacts_reported": 0,
         "save_artifacts_bytes": 0,
         "readonly_reported": 0,
@@ -385,6 +486,7 @@ def main() -> int:
         return 2
 
     floor_ns = (time.time() - cfg["min_age_hours"] * 3600) * 1e9
+    incomplete_floor_ns = (time.time() - cfg["incomplete_min_age_hours"] * 3600) * 1e9
     settle_sec = cfg["quarantine_settle_sec"]
     deletions = 0
 
@@ -411,17 +513,29 @@ def main() -> int:
             log_line(log_path, {"event": "delete_error", "entry": label, "error": str(exc)})
             return False
 
-    # Phase 0 (apply only): finish leftovers from previous runs first. They were
-    # fully vetted before their rename; once past the settle delay they are safe
-    # to remove. This bounds quarantine mass even across crashes.
+    # Phase 0 (apply only): finish leftovers from previous runs first. A leftover is
+    # collected ONLY when every guarantee of the original vetting is re-established
+    # against persisted evidence and the live tree - "it was vetted once" is never
+    # itself evidence. Anything unverifiable stays in quarantine permanently and is
+    # reported; mass is bounded by the rate budget, not by blind trust.
     if not dry_run:
         try:
             qnames = sorted(os.listdir(quarantine_dir))
         except OSError:
             qnames = []
+        qname_set = set(qnames)
         for qname in qnames:
-            if not budget_left():
-                break
+            if qname.endswith(_VET_SUFFIX) or qname.endswith(".vet.tmp"):
+                # Orphaned evidence (its tree is already gone, or the rename never
+                # landed in a crashed run): janitor metadata, never user content.
+                tree_qname = qname[: -len(_VET_SUFFIX)] if qname.endswith(_VET_SUFFIX) else qname[: -len(".vet.tmp")]
+                if tree_qname not in qname_set:
+                    try:
+                        (quarantine_dir / qname).unlink()
+                        log_line(log_path, {"event": "vet_orphan_collected", "entry": tree_qname})
+                    except OSError:
+                        summary["errors"] += 1
+                continue
             parsed = parse_quarantine_name(qname)
             qpath = quarantine_dir / qname
             if parsed is None or not qpath.is_dir() or qpath.is_symlink():
@@ -432,9 +546,58 @@ def main() -> int:
             if time.time() - rename_ts < settle_sec:
                 summary["quarantined_pending"] += 1
                 continue
+            if not budget_left():
+                summary["quarantined_pending"] += 1
+                continue
+
+            # Re-verification, in order. Every failure means permanent preservation.
+            if classify(original) != "conversion":
+                # Only conversion output may ever leave quarantine through this path.
+                summary["quarantined_unverified"] += 1
+                log_line(log_path, {"event": "skip", "entry": original, "reason": "quarantine category not auto-deletable"})
+                continue
+            vet = read_vet_record(quarantine_dir, qname)
+            if vet is None or vet.get("original") != original or vet.get("kind") != "conversion":
+                summary["quarantined_unverified"] += 1
+                log_line(log_path, {"event": "skip", "entry": original, "reason": "quarantine vetting evidence missing or invalid"})
+                continue
+            if vet.get("basis") == "incomplete":
+                shape_ok = failed_conversion(qpath) and not output_complete(qpath)
+            else:
+                shape_ok = output_complete(qpath) and not failed_conversion(qpath)
+            if not shape_ok:
+                # The tree no longer matches the shape class it was vetted under.
+                summary["quarantined_unverified"] += 1
+                log_line(log_path, {"event": "skip", "entry": original, "reason": "quarantine shape contradicts vetting basis"})
+                continue
             sig = dir_signature(qpath)
-            nbytes = sig[2] if sig else 0
-            if remove_tree(qpath, original, nbytes):
+            if sig is None:
+                # A None signature is ALWAYS a refusal: symlink, special file,
+                # nested mount or unreadable content is never deleted, whatever the
+                # evidence says about the past.
+                summary["quarantined_unverified"] += 1
+                log_line(log_path, {"event": "skip", "entry": original, "reason": "quarantine tree unusual or unreadable"})
+                continue
+            if sig[0] != vet.get("digest"):
+                # Content mutated after vetting: never automatically safe again.
+                summary["quarantined_mutated"] += 1
+                log_line(log_path, {"event": "skip", "entry": original, "reason": "quarantine content mutated since vetting"})
+                continue
+            try:
+                if os.lstat(qpath).st_ino != vet.get("root_ino"):
+                    # Same bytes, different object: the tree was swapped out and
+                    # recreated. Whatever the intent, this is not the vetted entry.
+                    summary["quarantined_mutated"] += 1
+                    log_line(log_path, {"event": "skip", "entry": original, "reason": "quarantine inode changed since vetting"})
+                    continue
+            except OSError:
+                summary["quarantined_unverified"] += 1
+                continue
+            if remove_tree(qpath, original, sig[2]):
+                try:
+                    (quarantine_dir / (qname + _VET_SUFFIX)).unlink()
+                except OSError:
+                    pass
                 log_line(log_path, {"event": "leftover_collected", "entry": original})
 
     # Phase 1: scan and classify. Dry-run stops here; apply renames vetted
@@ -487,13 +650,22 @@ def main() -> int:
             summary["skipped_active"] += 1
             log_line(log_path, {"event": "skip", "entry": name, "kind": kind, "reason": "active"})
             continue
+        incomplete = False
         if not output_complete(entry):
-            summary["skipped_uncertain"] += 1
-            log_line(log_path, {"event": "skip", "entry": name, "kind": kind, "reason": "uncertain"})
-            continue
+            # A crashed conversion (input copies only, nothing mid-write, long idle)
+            # is the same class of reproducible garbage as a completed one; anything
+            # else stays uncertain and is preserved.
+            if failed_conversion(entry) and latest_ns <= incomplete_floor_ns:
+                incomplete = True
+                summary["incomplete_conversions"] += 1
+            else:
+                summary["skipped_uncertain"] += 1
+                log_line(log_path, {"event": "skip", "entry": name, "kind": kind, "reason": "uncertain"})
+                continue
 
         if dry_run:
-            log_line(log_path, {"event": "would_delete", "entry": name, "kind": kind, "bytes": total_bytes})
+            log_line(log_path, {"event": "would_delete", "entry": name, "kind": kind, "bytes": total_bytes,
+                                **({"incomplete": True} if incomplete else {})})
             summary["would_delete"] += 1
             summary["would_free_bytes"] += total_bytes
             continue
@@ -506,14 +678,41 @@ def main() -> int:
         # fresh directory - which is then far too young to ever be a candidate.
         qname = f"{name}.q{int(time.time() * 1000)}.{os.getpid()}"
         qpath = quarantine_dir / qname
+        # Vet evidence first: a tree quarantined without durable evidence could
+        # never be collected after a crash, so the rename must not happen at all.
+        try:
+            root_ino = os.lstat(entry).st_ino
+        except OSError:
+            summary["errors"] += 1
+            continue
+        vet = {
+            "version": 1,
+            "qname": qname,
+            "original": name,
+            "kind": kind,
+            "basis": "incomplete" if incomplete else "complete",
+            "digest": digest,
+            "total_bytes": total_bytes,
+            "root_ino": root_ino,
+            "vetted_ts": time.time(),
+        }
+        if not write_vet_record(quarantine_dir, vet):
+            summary["errors"] += 1
+            log_line(log_path, {"event": "skip", "entry": name, "reason": "cannot persist vetting evidence"})
+            continue
         try:
             os.rename(entry, qpath)
         except OSError as exc:
             summary["errors"] += 1
             log_line(log_path, {"event": "rename_error", "entry": name, "error": str(exc)})
+            try:
+                (quarantine_dir / (qname + _VET_SUFFIX)).unlink()
+            except OSError:
+                pass
             continue
         rename_ts = time.time()
-        log_line(log_path, {"event": "quarantined", "entry": name})
+        log_line(log_path, {"event": "quarantined", "entry": name,
+                            **({"incomplete": True} if incomplete else {})})
         pending.append((qpath, name, digest, total_bytes, rename_ts))
 
     # Phase 2 (apply only): settle, re-verify the per-file digest, remove.
@@ -539,13 +738,18 @@ def main() -> int:
             sig_now = dir_signature(qpath)
             if sig_now is None or sig_now[0] != digest:
                 # Content changed while quarantined: a writer raced the rename.
-                # The entry stays in quarantine (never back in service) and is
-                # re-examined next run; deleting actively mutating content is not
-                # something an unattended janitor should do silently.
+                # The entry stays in quarantine (never back in service). It is NOT
+                # silently collected next run: the persisted vetting evidence no
+                # longer matches its content, so recovery preserves it permanently
+                # and reports it for manual inspection.
                 summary["skipped_unstable"] += 1
                 log_line(log_path, {"event": "skip", "entry": original, "reason": "digest changed in quarantine"})
                 continue
-            remove_tree(qpath, original, total_bytes)
+            if remove_tree(qpath, original, total_bytes):
+                try:
+                    (quarantine_dir / (qpath.name + _VET_SUFFIX)).unlink()
+                except OSError:
+                    pass
 
     log_line(log_path, {"event": "run_end", **{k: summary[k] for k in ("deleted", "bytes_freed", "would_delete", "errors")}})
     write_status(status_path, summary, started)
@@ -555,7 +759,10 @@ def main() -> int:
         f"would_delete={summary['would_delete']} deleted={summary['deleted']} "
         f"freed={summary['bytes_freed'] / 1e6:.0f}MB active={summary['skipped_active']} "
         f"uncertain={summary['skipped_uncertain']} unstable={summary['skipped_unstable']} "
+        f"incomplete={summary['incomplete_conversions']} "
         f"quarantined_pending={summary['quarantined_pending']} "
+        f"quarantined_unverified={summary['quarantined_unverified']} "
+        f"quarantined_mutated={summary['quarantined_mutated']} "
         f"save_artifacts_kept={summary['save_artifacts_reported']} "
         f"editor_base_reported={summary['editor_base_reported']} errors={summary['errors']}"
     )
