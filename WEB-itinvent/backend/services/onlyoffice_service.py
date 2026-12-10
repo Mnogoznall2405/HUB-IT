@@ -471,17 +471,36 @@ def rewrite_document_url(settings: OnlyOfficeSettings, url: str) -> str:
 
 
 def fetch_document(settings: OnlyOfficeSettings, url: str, destination: Path, *, max_bytes: int) -> int:
-    """Stream the saved document into ``destination`` with a hard size limit."""
+    """Stream the saved document into ``destination`` with a hard size limit.
+
+    A response that ends short of its declared length must not be mistaken for a complete
+    document: the per-read timeout alone cannot detect a truncated or dripping transfer.
+    """
     internal_url = rewrite_document_url(settings, url)
     written = 0
+    deadline = time.monotonic() + max(float(settings.fetch_timeout_sec), 5.0) * 4
     with httpx.Client(timeout=settings.fetch_timeout_sec, follow_redirects=False) as client:
-        with client.stream("GET", internal_url) as response:
+        # identity encoding: the content-length completeness check compares decoded
+        # bytes against wire bytes, which breaks if the response is gzip-compressed.
+        with client.stream("GET", internal_url, headers={"Accept-Encoding": "identity"}) as response:
             if response.status_code != 200:
                 raise OnlyOfficeError(f"Document Server returned {response.status_code}")
+            declared = response.headers.get("content-length")
             with destination.open("wb") as target:
                 for chunk in response.iter_bytes(1024 * 1024):
+                    if time.monotonic() > deadline:
+                        raise OnlyOfficeError("Document download exceeded the overall time budget")
                     written += len(chunk)
                     if written > max_bytes:
                         raise OnlyOfficeError("Saved document exceeds the size limit")
                     target.write(chunk)
+            if declared is not None:
+                try:
+                    expected = int(declared)
+                except ValueError:
+                    expected = -1
+                if expected >= 0 and written != expected:
+                    raise OnlyOfficeError(
+                        f"Document download truncated: {written} of {expected} bytes received"
+                    )
     return written
