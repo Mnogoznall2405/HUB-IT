@@ -1,6 +1,13 @@
 namespace Hub.AgentTools.Documents;
 
-public sealed record DocumentTableInput(IReadOnlyList<IReadOnlyList<string>> Rows);
+public sealed record DocumentTableInput(IReadOnlyList<IReadOnlyList<string>> Rows)
+{
+    // Captures unknown keys the caller placed on a table object (for example a stray
+    // "rows2" next to "rows") instead of dropping them silently at deserialization.
+    // Create merges them into result warnings so the agent can see that input was ignored.
+    [System.Text.Json.Serialization.JsonExtensionData]
+    public System.Collections.Generic.IDictionary<string, System.Text.Json.JsonElement>? AdditionalProperties { get; init; }
+}
 
 public sealed record PdfEditBatch(
     string Operation,
@@ -28,6 +35,20 @@ public sealed record CreateArtifactDownload(
     string Name,
     long SizeBytes);
 
+// Structure counts measured on the reopened artifact during create-time validation.
+// They are the machine-readable evidence that the caller's batched input actually landed
+// (paragraph/table/row/sheet/slide/page counts), so a successful create can be finalized
+// without any inspect/read-back verification pass. Null when the format has no such
+// dimension or the artifact could not be reopened.
+public sealed record ArtifactStructureEcho(
+    int? Paragraphs = null,
+    int? Tables = null,
+    int? TableRows = null,
+    int? Sheets = null,
+    int? Rows = null,
+    int? Slides = null,
+    int? Pages = null);
+
 public sealed record CreateArtifactResult(
     string Path,
     string Format,
@@ -37,7 +58,8 @@ public sealed record CreateArtifactResult(
     string Sha256,
     IReadOnlyList<ArtifactValidationError> Errors,
     IReadOnlyList<string> Warnings,
-    CreateArtifactDownload? Download)
+    CreateArtifactDownload? Download,
+    ArtifactStructureEcho? Structure = null)
 {
     public const string SuccessStatus = "success";
     public const string ErrorStatus = "error";

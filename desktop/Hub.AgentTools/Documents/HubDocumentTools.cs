@@ -7,7 +7,7 @@ namespace Hub.AgentTools.Documents;
 public sealed class HubDocumentTools
 {
     private const string ArtifactCompletionContract =
-        "Successful creation returns an artifact object (nested under artifact for typed OfficeAgent responses) with valid:true, reopenedOk:true, status:\"" + CreateArtifactResult.SuccessStatus + "\" and completion:\"" + CreateArtifactResult.ReadyValidatedCompletion + "\"; creation already includes structural validation. Do not re-create the artifact, probe overwrite behavior, or call validate/read/extract/inspect tools merely to confirm success; use them only after failure or when the user explicitly requests independent verification.";
+        "Successful creation returns an artifact object (nested under artifact for typed OfficeAgent responses) with valid:true, reopenedOk:true, status:\"" + CreateArtifactResult.SuccessStatus + "\" and completion:\"" + CreateArtifactResult.ReadyValidatedCompletion + "\"; creation already includes structural validation. The structure object counts what actually landed in the reopened file (paragraphs, tables, tableRows for DOCX; sheets, rows for XLSX; slides for PPTX; pages for PDF): compare it with what you batched instead of re-reading the document, and act on warnings about ignored input keys. Do not re-create the artifact, probe overwrite behavior, or call validate/read/extract/inspect tools merely to confirm success; use them only after failure or when the user explicitly requests independent verification.";
 
     private const string TypedPlanAntiProbeGuidance =
         "Use typed OfficeAgent planJson only when advanced formatting or template features are explicitly required and the exact typed plan schema is already known; never create scratch/probe documents to discover the schema.";
@@ -19,7 +19,7 @@ public sealed class HubDocumentTools
         _service = service;
     }
 
-    [McpServerTool(Name = "read_document", ReadOnly = true, OpenWorld = false, UseStructuredContent = true), Description("Read bounded text from a staged DOCX, XLSX, TXT, Markdown, CSV, TSV, LOG, JSON, XML, or YAML document. Text formats are read literally. Use workspace-relative paths only. PDF input is limited to bounded text-layer extraction; scans report needs_ocr.")]
+    [McpServerTool(Name = "read_document", ReadOnly = true, OpenWorld = false, UseStructuredContent = true), Description("Read bounded text from a staged DOCX, XLSX, TXT, Markdown, CSV, TSV, LOG, JSON, XML, or YAML document. Text formats are read literally. Use workspace-relative paths only. PDF input is limited to bounded text-layer extraction; scans report needs_ocr - use read_pages instead, it applies offline OCR.")]
     public Task<DocumentReadResult> ReadDocument(
         [Description("Workspace-relative document path, for example 'input/act.docx'.")] string path,
         [Description("Maximum characters to return, 100..100000.")] int maxChars = 20_000,
@@ -28,7 +28,7 @@ public sealed class HubDocumentTools
         return _service.ReadDocumentAsync(path, maxChars, cancellationToken);
     }
 
-    [McpServerTool(Name = "read_pages", ReadOnly = true, OpenWorld = false, UseStructuredContent = true), Description("Read bounded text-layer pages from a PDF document. OCR is not performed; scans report needs_ocr and malformed or resource-intensive PDF structures fail closed. Use workspace-relative paths only.")]
+    [McpServerTool(Name = "read_pages", ReadOnly = true, OpenWorld = false, UseStructuredContent = true), Description("Read bounded pages from a PDF document. Pages without a text layer are recognized by bounded offline OCR and flagged with ocr_applied warnings as machine-recognized text; malformed or resource-intensive PDF structures fail closed. Use workspace-relative paths only.")]
     public Task<DocumentPagesResult> ReadPages(
         [Description("Workspace-relative PDF path.")] string path,
         [Description("Comma-separated page numbers/ranges, for example '1-3,7'. Maximum 20 pages.")] string pages,
@@ -48,7 +48,7 @@ public sealed class HubDocumentTools
         return _service.ExtractTablesAsync(path, sheet, maxRows, cancellationToken);
     }
 
-    [McpServerTool(Name = "validate_artifact", ReadOnly = true, OpenWorld = false, UseStructuredContent = true), Description("Validate a staged document artifact against structural parsing and the bounded passive export subset. Supported final artifacts are DOCX, XLSX, PPTX, PDF, EML, TXT, CSV and TSV; other supported text files are checked as literal text without interpreting syntax.")]
+    [McpServerTool(Name = "validate_artifact", ReadOnly = true, OpenWorld = false, UseStructuredContent = true), Description("Validate a staged document artifact against structural parsing and the bounded passive export subset. Supported final artifacts are DOCX, XLSX, PPTX, PDF, EML, TXT, CSV and TSV; other supported text files are checked as literal text without interpreting syntax. Not needed after a successful create/edit: those results already carry structural validation; use this only after a failure or when the user explicitly asks for an independent re-check.")]
     public Task<ValidateArtifactResult> ValidateArtifact(
         [Description("Workspace-relative document path.")] string path,
         [Description("When true, parse the document structure; otherwise verify only the container signature.")] bool deep = true,
@@ -57,7 +57,7 @@ public sealed class HubDocumentTools
         return _service.ValidateArtifactAsync(path, deep, cancellationToken);
     }
 
-    [McpServerTool(Name = "inspect_document", ReadOnly = true, OpenWorld = false, UseStructuredContent = true), Description("Inspect the structure of a staged DOCX, XLSX, or PPTX with OfficeAgent: paragraphs, anchors, worksheet cells, slides, shapes, tables and validation-ready snapshot data. Use this before editing an existing document.")]
+    [McpServerTool(Name = "inspect_document", ReadOnly = true, OpenWorld = false, UseStructuredContent = true), Description("Inspect the structure of a staged DOCX, XLSX, or PPTX with OfficeAgent: paragraphs, anchors, worksheet cells, slides, shapes, tables and validation-ready snapshot data. Use this before editing an existing document. Not needed to confirm a successful create/edit: those results already carry structural validation.")]
     public Task<OfficeInspectResult> InspectDocument(
         [Description("Workspace-relative DOCX, XLSX, or PPTX path.")] string path,
         [Description("Inspection fidelity: outline or content.")] string fidelity = "content",
@@ -110,7 +110,7 @@ public sealed class HubDocumentTools
         return _service.CreateOfficeDocumentAsync(path, planJson, ".pptx", templatePath, cancellationToken);
     }
 
-    [McpServerTool(Name = "create_docx", ReadOnly = false, Destructive = false, OpenWorld = false, UseStructuredContent = true), Description("Create the requested final DOCX artifact below output/ exactly once. Use the simple literal paragraphs/tables path by default for ordinary memos and reports. " + TypedPlanAntiProbeGuidance + " Existing files are never overwritten. " + ArtifactCompletionContract)]
+    [McpServerTool(Name = "create_docx", ReadOnly = false, Destructive = false, OpenWorld = false, UseStructuredContent = true), Description("Create the requested final DOCX artifact below output/ exactly once. Use the simple literal paragraphs/tables path by default for ordinary memos and reports. The simple path lays out content in a fixed order — the title, then all paragraphs in array order, then all tables in array order; paragraphs and tables cannot be interleaved, so design the content for that layout or use planJson when interleaving is required. " + TypedPlanAntiProbeGuidance + " Existing files are never overwritten. " + ArtifactCompletionContract)]
     public Task<CreateArtifactResult> CreateDocx(
         [Description("New workspace-relative output path below output/, for example 'output/act.docx'.")] string path,
         [Description("Document title for the simple literal path, maximum 200 characters.")] string title = "Document",

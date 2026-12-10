@@ -57,15 +57,26 @@ if (canonicalOrigin && hubUserKey) {
   const host = globalThis as { __HUB_SAVED_DOCUMENT__?: (
     file: { sessionId: string; messageId: string; toolId: string },
     action: "open" | "reveal" | "save",
-  ) => Promise<boolean> }
+  ) => Promise<{ ok: boolean; path?: string }> }
   host.__HUB_SAVED_DOCUMENT__ = async ({ sessionId, messageId, toolId }, action) => {
-    if (!/^ses_[a-zA-Z0-9]{26}$/.test(sessionId)) return false
+    if (!/^ses_[a-zA-Z0-9]{26}$/.test(sessionId)) return { ok: false }
     const response = await bridgeFetch(new URL(`/api/session/${sessionId}/hub-document`, HUB_SERVER_URL), {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ messageId, toolId, action }),
     })
-    return response.status === 204
+    if (action === "save" && response.status === 200) {
+      try {
+        const body: unknown = await response.json()
+        const path = body !== null && typeof body === "object" && typeof (body as { path?: unknown }).path === "string"
+          ? (body as { path: string }).path
+          : undefined
+        return { ok: true, ...(path === undefined ? {} : { path }) }
+      } catch {
+        return { ok: true }
+      }
+    }
+    return { ok: response.status === 204 }
   }
 }
 

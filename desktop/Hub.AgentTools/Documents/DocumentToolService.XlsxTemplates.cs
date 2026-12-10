@@ -141,7 +141,7 @@ public sealed partial class DocumentToolService
         return new OfficeEditResult(
             validation.Valid,
             validation.Valid,
-            new CreateArtifactResult(validation.Path, validation.Format, validation.Valid, validation.ReopenedOk, validation.SizeBytes, validation.Sha256, validation.Errors, validation.Warnings, CreateDownloadMetadata(validation.Path, validation.SizeBytes)),
+            new CreateArtifactResult(validation.Path, validation.Format, validation.Valid, validation.ReopenedOk, validation.SizeBytes, validation.Sha256, validation.Errors, validation.Warnings, CreateDownloadMetadata(validation.Path, validation.SizeBytes), validation.Structure),
             report);
     }
 

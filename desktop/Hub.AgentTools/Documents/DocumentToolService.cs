@@ -634,7 +634,32 @@ public sealed partial class DocumentToolService
 
         var bytes = BuildDocx(title, normalizedParagraphs, normalizedTables);
         var output = await _workspace.WriteNewFileAsync(path, DocxOutputExtensions, bytes, cancellationToken);
-        return await ValidateCreatedArtifactAsync(output.RelativePath, cancellationToken);
+        var result = await ValidateCreatedArtifactAsync(output.RelativePath, cancellationToken);
+        var ignoredKeyWarnings = CollectIgnoredTableKeyWarnings(tables);
+        return ignoredKeyWarnings.Count == 0
+            ? result
+            : result with { Warnings = result.Warnings.Concat(ignoredKeyWarnings).ToArray() };
+    }
+
+    private static List<string> CollectIgnoredTableKeyWarnings(IReadOnlyList<DocumentTableInput>? tables)
+    {
+        var warnings = new List<string>();
+        if (tables is null)
+        {
+            return warnings;
+        }
+
+        for (var index = 0; index < tables.Count; index++)
+        {
+            var extra = tables[index].AdditionalProperties;
+            if (extra is { Count: > 0 })
+            {
+                var keys = string.Join(", ", extra.Keys.OrderBy(key => key, StringComparer.Ordinal));
+                warnings.Add($"create_docx table {index + 1} carried unknown keys that were ignored: {keys}. Only 'rows' is read; if content is missing, reissue the create call once with the corrected tables array.");
+            }
+        }
+
+        return warnings;
     }
 
     public Task<CreateArtifactResult> CreateXlsxAsync(
@@ -681,6 +706,7 @@ public sealed partial class DocumentToolService
         var errors = new List<ArtifactValidationError>();
         var warnings = new List<string>();
         var reopenedOk = false;
+        ArtifactStructureEcho? structure = null;
 
         try
         {
@@ -707,19 +733,19 @@ public sealed partial class DocumentToolService
                 switch (payload.Extension)
                 {
                     case ".pdf":
-                        ValidatePdf(stream, warnings, cancellationToken);
+                        structure = ValidatePdf(stream, warnings, cancellationToken);
                         reopenedOk = true;
                         break;
                     case ".docx":
-                        ValidateWordprocessing(stream, errors, cancellationToken);
+                        structure = ValidateWordprocessing(stream, errors, cancellationToken);
                         reopenedOk = true;
                         break;
                     case ".xlsx":
-                        ValidateSpreadsheet(stream, errors, cancellationToken);
+                        structure = ValidateSpreadsheet(stream, errors, cancellationToken);
                         reopenedOk = true;
                         break;
                     case ".pptx":
-                        ValidatePresentation(stream, errors, cancellationToken);
+                        structure = ValidatePresentation(stream, errors, cancellationToken);
                         reopenedOk = true;
                         break;
                     case ".eml":
@@ -767,7 +793,8 @@ public sealed partial class DocumentToolService
             errors,
             warnings,
             payload.SizeBytes,
-            payload.Sha256);
+            payload.Sha256,
+            structure);
     }
 
     private async Task<CreateArtifactResult> ValidateCreatedArtifactAsync(string path, CancellationToken cancellationToken)
@@ -792,7 +819,8 @@ public sealed partial class DocumentToolService
             validation.Sha256,
             errors,
             validation.Warnings,
-            valid ? CreateDownloadMetadata(validation.Path, validation.SizeBytes) : null);
+            valid ? CreateDownloadMetadata(validation.Path, validation.SizeBytes) : null,
+            validation.Structure);
     }
 
     private static CreateArtifactDownload? CreateDownloadMetadata(string path, long sizeBytes)
@@ -2641,7 +2669,7 @@ public sealed partial class DocumentToolService
         }
     }
 
-    private static void ValidatePdf(Stream stream, List<string> warnings, CancellationToken cancellationToken)
+    private static ArtifactStructureEcho ValidatePdf(Stream stream, List<string> warnings, CancellationToken cancellationToken)
     {
         using var copy = new MemoryStream();
         stream.CopyTo(copy);
@@ -2649,40 +2677,58 @@ public sealed partial class DocumentToolService
         AssertPassivePdf(bytes);
         using var textStream = new MemoryStream(bytes, writable: false);
         _ = ExtractPdfText(textStream, warnings, cancellationToken);
+        using var pdf = PdfDocument.Open(bytes);
+        return new ArtifactStructureEcho(Pages: pdf.NumberOfPages);
     }
 
-    private static void ValidateWordprocessing(Stream stream, List<ArtifactValidationError> errors, CancellationToken cancellationToken)
+    private static ArtifactStructureEcho ValidateWordprocessing(Stream stream, List<ArtifactValidationError> errors, CancellationToken cancellationToken)
     {
         ValidateOpenXmlBudget(stream);
         using var document = WordprocessingDocument.Open(stream, isEditable: false, openSettings: CreateOpenXmlOpenSettings());
-        _ = document.MainDocumentPart?.Document?.Body ?? throw new DocumentToolException("DOCX document has no body.");
+        var body = document.MainDocumentPart?.Document?.Body ?? throw new DocumentToolException("DOCX document has no body.");
         AddOpenXmlValidationErrors(document, errors, cancellationToken);
+        // Measured on the reopened artifact: this is the evidence that the caller's batched
+        // paragraphs/tables actually landed, making post-create inspect/read-back unnecessary.
+        var paragraphs = body.Descendants<DocumentFormat.OpenXml.Wordprocessing.Paragraph>().Count();
+        var tables = body.Descendants<DocumentFormat.OpenXml.Wordprocessing.Table>().Count();
+        var tableRows = body.Descendants<DocumentFormat.OpenXml.Wordprocessing.TableRow>().Count();
+        return new ArtifactStructureEcho(Paragraphs: paragraphs, Tables: tables, TableRows: tableRows);
     }
 
-    private static void ValidateSpreadsheet(Stream stream, List<ArtifactValidationError> errors, CancellationToken cancellationToken)
+    private static ArtifactStructureEcho ValidateSpreadsheet(Stream stream, List<ArtifactValidationError> errors, CancellationToken cancellationToken)
     {
         ValidateOpenXmlBudget(stream);
         using var document = SpreadsheetDocument.Open(stream, isEditable: false, openSettings: CreateOpenXmlOpenSettings());
         var workbookPart = document.WorkbookPart ?? throw new DocumentToolException("XLSX workbook has no workbook part.");
-        if (!workbookPart.WorksheetParts.Any())
+        var worksheetParts = workbookPart.WorksheetParts.ToArray();
+        if (!worksheetParts.Any())
         {
             throw new DocumentToolException("XLSX workbook has no worksheets.");
         }
 
         AddOpenXmlValidationErrors(document, errors, cancellationToken);
+        var rows = 0;
+        foreach (var worksheetPart in worksheetParts)
+        {
+            rows += worksheetPart.Worksheet?.Descendants<DocumentFormat.OpenXml.Spreadsheet.Row>().Count() ?? 0;
+        }
+
+        return new ArtifactStructureEcho(Sheets: worksheetParts.Length, Rows: rows);
     }
 
-    private static void ValidatePresentation(Stream stream, List<ArtifactValidationError> errors, CancellationToken cancellationToken)
+    private static ArtifactStructureEcho ValidatePresentation(Stream stream, List<ArtifactValidationError> errors, CancellationToken cancellationToken)
     {
         ValidateOpenXmlBudget(stream);
         using var document = PresentationDocument.Open(stream, isEditable: false, openSettings: CreateOpenXmlOpenSettings());
         var presentationPart = document.PresentationPart ?? throw new DocumentToolException("PPTX presentation has no presentation part.");
-        if (!presentationPart.SlideParts.Any())
+        var slideCount = presentationPart.SlideParts.Count();
+        if (slideCount == 0)
         {
             throw new DocumentToolException("PPTX presentation has no slides.");
         }
 
         AddOpenXmlValidationErrors(document, errors, cancellationToken);
+        return new ArtifactStructureEcho(Slides: slideCount);
     }
 
     private static void AddOpenXmlValidationErrors(OpenXmlPackage package, List<ArtifactValidationError> errors, CancellationToken cancellationToken)
