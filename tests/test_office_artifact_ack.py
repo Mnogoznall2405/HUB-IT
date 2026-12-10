@@ -37,7 +37,7 @@ from backend.services.my_files_service import MyFilesService
 from backend.services.auth_runtime_store_service import auth_runtime_store_service
 
 SECRET = "test-onlyoffice-secret"
-MONITOR_TOKEN = "test-monitor-token"
+MONITOR_TOKEN = "test-only-monitor-token"
 OWNER = 42
 
 
@@ -92,9 +92,12 @@ class Env:
         monkeypatch.setattr(office_api, "my_files_collab_service", collab)
         monkeypatch.setattr(my_files_api, "my_files_service", self.service)
         monkeypatch.setattr(collab_module, "_notify_invited", lambda *a, **k: None)
-        # The manifest endpoint resolves the database through the process-wide singleton.
+        # The manifest endpoint resolves the database and blob storage through the
+        # process-wide singleton; both must point at the harness backend exactly as
+        # they are aligned in the production deployment.
         from backend.services.my_files_service import my_files_service as singleton_service
         monkeypatch.setattr(singleton_service, "_database_url", self.database_url)
+        monkeypatch.setattr(singleton_service, "storage_root", tmp_path / "my-files")
         app = FastAPI()
         app.include_router(office_api.router, prefix="/api/v1/my-files")
         app.include_router(monitor_api.router, prefix="/api/v1/onlyoffice-monitor")
@@ -344,3 +347,148 @@ def test_concurrent_distinct_acks_all_survive(env):
     assert not errors
     rows = [row for row in env.acks() if row.document_key == "c" * 40]
     assert len({row.content_sha256 for row in rows}) == 4
+def _fabricate_chain(database_url, *, file_id, owner, shas, keys, current_sha):
+    """Directly fabricate a file row plus its ordered version chain.
+
+    Unit-level fabrication is justified here (per repo rules): chain-ordering logic
+    needs exact control over which version rows exist and what they carry - through
+    the HTTP boundary that depends on document-key generation internals, so the
+    behavioural boundary coverage stays with the crash-repair e2e test.
+    """
+    from datetime import datetime, timedelta, timezone
+    from backend.appdb.models import AppMyFile, AppMyFileVersion
+    with app_session(database_url) as session:
+        session.add(AppMyFile(
+            id=file_id, owner_user_id=owner, owner_username=f"user-{owner}",
+            original_file_name="plan.docx", download_file_name="plan.docx",
+            original_sha256=current_sha, blob_id=f"blob-{file_id}",
+            retention_days=7, status="ready",
+            expires_at=datetime.now(timezone.utc) + timedelta(days=7),
+        ))
+        for index, (sha, key) in enumerate(zip(shas, keys), start=1):
+            session.add(AppMyFileVersion(
+                id=f"v-{file_id}-{index}", file_id=file_id, version_no=index,
+                blob_id=f"vb-{file_id}-{index}", original_sha256=sha,
+                session_key=key, created_by_user_id=owner,
+            ))
+
+
+def test_reconciler_exact_linkage_produces_no_cross_pairs(env):
+    """Two sequential sessions: K1's content lives in the version row that K2's save
+    retired, K2's content is the current blob. The cartesian pairs (K1 x current) and
+    (K2 x retired-content) certify nothing and must NOT appear."""
+    sha_c0 = "0" * 64  # original upload content, retired by K1's first save
+    sha_c1 = "1" * 64  # K1's final content, retired by K2's save -> lives in row 2
+    sha_c2 = "2" * 64  # K2's final content -> the current blob
+    key1, key2 = "a" * 40, "b" * 40
+    _fabricate_chain(
+        env.database_url, file_id="f-chain", owner=OWNER,
+        shas=[sha_c0, sha_c1], keys=[key1, key2], current_sha=sha_c2,
+    )
+    result = reconcile_artifact_acks(env.database_url)
+    assert result["ensured"] == 2
+    pairs = {(row.document_key, row.content_sha256) for row in env.acks()}
+    assert pairs == {(key1, sha_c1), (key2, sha_c2)}
+    # explicit anti-cartesian assertions: neither cross pair may exist
+    assert (key1, sha_c2) not in pairs
+    assert (key2, sha_c1) not in pairs
+    assert (key1, sha_c0) not in pairs
+
+
+def test_reconciler_unprovable_chain_tail_is_not_reconstructed(env):
+    """A chain whose newest content is unprovable (file row carries no hash) yields
+    nothing for the last session - unprovable history is preserved, never guessed."""
+    key1, key2 = "a" * 40, "b" * 40
+    _fabricate_chain(
+        env.database_url, file_id="f-broken", owner=OWNER,
+        shas=["0" * 64, "1" * 64], keys=[key1, key2], current_sha="",
+    )
+    result = reconcile_artifact_acks(env.database_url)
+    pairs = {(row.document_key, row.content_sha256) for row in env.acks()}
+    # K1's pair is exact (row 2 holds its content); K2's tail has no proof at all.
+    assert pairs == {(key1, "1" * 64)}
+    assert result["ensured"] == 1
+
+
+def test_reconciler_bounded_queries_no_n_plus_one(env):
+    """60 files with chains must reconcile in a handful of statements, not one per
+    file or pair. Regression guard for the batched implementation."""
+    import sqlalchemy as sa
+    from sqlalchemy import event
+
+    for index in range(60):
+        _fabricate_chain(
+            env.database_url, file_id=f"f-load-{index:03d}", owner=OWNER,
+            shas=[(format(index, "x") * 64)[:64], (format(index + 100, "x") * 64)[:64]],
+            keys=[f"{index:040x}"[:40], f"{index + 5000:040x}"[:40]],
+            current_sha=(format(index + 200, "x") * 64)[:64],
+        )
+    statements = []
+
+    def count_statement(conn, cursor, statement, parameters, context, executemany):
+        statements.append(statement)
+
+    # Class-level listener catches whatever engine the service resolves internally.
+    event.listen(sa.engine.Engine, "before_cursor_execute", count_statement)
+    try:
+        result = reconcile_artifact_acks(env.database_url)
+    finally:
+        event.remove(sa.engine.Engine, "before_cursor_execute", count_statement)
+    assert result["ensured"] == 120
+    write_ops = [s for s in statements if s.strip().upper().startswith(("INSERT", "SELECT"))]
+    # one batch: 1 file-id page + 1 version IN-query + 1 file IN-query + 1 ack existence
+    # query + 1 multi-row INSERT. Anything scaling with 60 files or 120 pairs fails here.
+    assert len(write_ops) <= 12, f"N+1 regression: {len(write_ops)} statements"
+
+
+def test_reconciler_paginates_across_passes(env):
+    """max_files bounds one pass; later passes pick up the remainder idempotently."""
+    for index in range(6):
+        _fabricate_chain(
+            env.database_url, file_id=f"f-page-{index}", owner=OWNER,
+            shas=["0" * 64], keys=[f"{index:040x}"[:40]],
+            current_sha=(format(index + 9, "x") * 64)[:64],
+        )
+    first = reconcile_artifact_acks(env.database_url, file_batch_size=2, max_files=4)
+    assert first["files_scanned"] == 4
+    assert first["ensured"] == 4
+    # second pass heals the tail; a third pass writes nothing
+    second = reconcile_artifact_acks(env.database_url, file_batch_size=2, max_files=200)
+    assert second["ensured"] == 2
+    third = reconcile_artifact_acks(env.database_url)
+    assert third["ensured"] == 0
+    assert len(env.acks()) == 6
+
+
+def test_manifest_stops_serving_ack_after_blob_loss(env):
+    """Durability revocation: once the blob bytes are gone (retention, version pruning,
+    restore drift), the manifest must stop certifying the pair - never ride a stale ack."""
+    file_id = env.upload("plan.docx", b"original")
+    config = env.editor_config(file_id)
+    assert env.callback(config, status_code=2, document=b"edited").json() == {"error": 0}
+    headers = {"Authorization": f"Bearer {MONITOR_TOKEN}"}
+    served = env.client.get("/api/v1/onlyoffice-monitor/artifact-acks", headers=headers).json()
+    assert [i for i in served["items"] if i["document_key"] == config["document"]["key"]]
+
+    # Physically remove every blob file: simulates the end state of any loss path
+    # (post-commit deletion, manual storage incident, partial restore).
+    import sqlalchemy as sa
+    from backend.appdb.models import AppMyFileBlob
+    with app_session(env.database_url) as session:
+        paths = [row.storage_path for row in session.scalars(sa.select(AppMyFileBlob)).all()]
+    for stored in paths:
+        target = env.service._resolve_stored_path(stored)
+        if target.exists():
+            target.unlink()
+
+    served_after = env.client.get("/api/v1/onlyoffice-monitor/artifact-acks", headers=headers).json()
+    assert not [i for i in served_after["items"] if i["document_key"] == config["document"]["key"]]
+
+
+def test_manifest_includes_generated_at(env):
+    headers = {"Authorization": f"Bearer {MONITOR_TOKEN}"}
+    served = env.client.get("/api/v1/onlyoffice-monitor/artifact-acks", headers=headers).json()
+    from datetime import datetime
+    stamp = datetime.fromisoformat(served["generated_at"])
+    assert abs((datetime.now(stamp.tzinfo) - stamp).total_seconds()) < 60
+

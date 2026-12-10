@@ -88,6 +88,12 @@ async def read_artifact_acks(authorization: Optional[str] = Header(default=None)
             # the janitor's byte-exact check means a missing heal only delays deletion.
             import logging
             logging.getLogger(__name__).exception("onlyoffice.monitor.artifact_reconcile_failed")
-        return {"items": list_artifact_acks(database_url)}
+        from datetime import datetime, timezone
+        # generated_at bounds the evidence lifetime: the janitor refuses stale
+        # manifests, so a dead fetcher or a broken portal fails closed within hours.
+        return {
+            "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            "items": list_artifact_acks(database_url),
+        }
 
     return await run_in_threadpool(_collect)

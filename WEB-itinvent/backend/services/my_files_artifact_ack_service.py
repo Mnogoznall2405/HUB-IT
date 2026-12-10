@@ -80,81 +80,173 @@ def record_artifact_ack(
         return False
 
 
-def list_artifact_acks(database_url: str, *, limit: int = 50000) -> list[dict[str, Any]]:
-    """Manifest of acked artefacts for the janitor: key prefix + byte-exact content hash."""
+def list_artifact_acks(database_url: str, *, limit: int = 50000, verify_storage: bool = True) -> list[dict[str, Any]]:
+    """Manifest of acked artefacts for the janitor: key prefix + byte-exact content hash.
+
+    An acknowledgement is only as good as the bytes behind it. Every emitted row is
+    verified against CURRENT storage: a blob row with the acked hash must exist and
+    its physical file must be present. Version deletion, blob garbage collection and
+    database restores therefore revoke acknowledgements automatically - the manifest
+    stops certifying them instead of letting a cache artifact die on stale proof.
+    """
     with app_session(database_url) as session:
         rows = session.scalars(
             select(AppMyFileOfficeArtifactAck).order_by(AppMyFileOfficeArtifactAck.id.desc()).limit(limit)
         ).all()
-        return [
-            {
-                "document_key": _normalize(row.document_key),
-                "content_sha256": _normalize(row.content_sha256),
-                "artifact_key": _normalize(row.artifact_key),
-                "file_id": _normalize(row.file_id),
-                "acked_at": row.acked_at.isoformat() if row.acked_at else "",
-            }
-            for row in rows
-        ]
+        if not rows:
+            return []
+        live_shas: set[str] | None = None
+        if verify_storage:
+            shas = {_normalize(row.content_sha256).lower() for row in rows}
+            shas.discard("")
+            blob_rows = session.scalars(
+                select(AppMyFileBlob).where(AppMyFileBlob.original_sha256.in_(sorted(shas)))
+            ).all() if shas else []
+            # The physical file is the final arbiter: the row can be a moment away
+            # from post-commit deletion, and a restored backup can reference paths
+            # the storage root no longer holds.
+            from backend.services.my_files_service import my_files_service
+
+            live_shas = set()
+            for blob in blob_rows:
+                try:
+                    if my_files_service._resolve_stored_path(blob.storage_path).exists():
+                        live_shas.add(_normalize(blob.original_sha256).lower())
+                except Exception:
+                    continue
+        result = []
+        for row in rows:
+            sha = _normalize(row.content_sha256).lower()
+            if live_shas is not None and sha not in live_shas:
+                continue
+            result.append(
+                {
+                    "document_key": _normalize(row.document_key),
+                    "content_sha256": _normalize(row.content_sha256),
+                    "artifact_key": _normalize(row.artifact_key),
+                    "file_id": _normalize(row.file_id),
+                    "acked_at": row.acked_at.isoformat() if row.acked_at else "",
+                }
+            )
+        return result
 
 
-def reconcile_artifact_acks(database_url: str, *, batch_limit: int = 5000) -> dict[str, int]:
+def reconcile_artifact_acks(
+    database_url: str,
+    *,
+    file_batch_size: int = 200,
+    max_files: int = 2000,
+) -> dict[str, int]:
     """Rebuild ack rows lost to a crash between the save commit and the ack write.
 
-    The save flow stores the edited content as the file's current blob and records the
-    editing session key on the version rows it creates (and on ``office_session_key`` for
-    in-flight sessions). For every such key the current blob hash is exactly the pair the
-    post-commit write would have journaled, so re-inserting it is sound. Rows that already
-    exist are skipped by the idempotent write.
+    Exact-linkage reconstruction - no Cartesian pairing. A version row documents that
+    the save of session ``session_key`` RETIRED the row's content; it never holds the
+    content of its own session. The final content of session K is exactly what was
+    current when the next version-creating save retired it, or the file's current blob
+    when no later save exists. Walking each file's ordered version chain therefore
+    yields the only provable pairs:
+
+        row[i].session_key  ->  row[i+1].original_sha256   (or the current blob hash)
+
+    In-place merges inside one session create no rows, so nothing can interleave
+    between two chain entries. Anything the chain cannot prove - pruned versions,
+    unchanged-content saves, sessions that never produced one - is simply not
+    reconstructed: the janitor preserves those artifacts, which is the documented
+    fail-safe posture for unprovable history.
+
+    Bounded and batched: keyset-pagination over file ids, one IN-query per batch for
+    versions, files and existing acks, one transaction per batch for the inserts.
+    ``max_files`` caps a single pass; the manifest endpoint invokes reconciliation
+    repeatedly, so the remainder is picked up by later passes in idempotent order.
     """
-    written = 0
+    ensured = 0
     scanned = 0
-    pairs: list[tuple[str, str, str]] = []
-    with app_session(database_url) as session:
-        # Keys of completed sessions that produced versions, plus the in-flight session key.
-        version_rows = session.scalars(
-            select(AppMyFileVersion).where(AppMyFileVersion.session_key != "").limit(batch_limit)
-        ).all()
-        file_ids = {row.file_id for row in version_rows}
-        open_rows = session.scalars(
-            select(AppMyFile).where(AppMyFile.office_session_key != "").limit(batch_limit)
-        ).all()
-        file_ids.update(row.id for row in open_rows)
-        for file_id in sorted(file_ids):
-            file_row = session.get(AppMyFile, file_id)
-            if file_row is None:
-                continue
-            # Every hash provably durably persisted for this file: the current content plus
-            # each retired version's content. The content written by session K is the current
-            # blob when K is the latest session and otherwise lives in the version row that the
-            # next session's save retired — both are in this set. The janitor's byte-exact hash
-            # verification makes an over-broad pairing harmless (a mismatch never deletes), so
-            # pairing each key with the whole set is sound and backfills historical artifacts.
-            persisted_shas: set[str] = set()
-            current_sha = _normalize(file_row.original_sha256).lower()
-            if len(current_sha) == 64:
-                persisted_shas.add(current_sha)
-            for version in version_rows:
-                if version.file_id != file_id:
-                    continue
-                version_sha = _normalize(version.original_sha256).lower()
-                if len(version_sha) == 64:
-                    persisted_shas.add(version_sha)
-            keys = {
-                _normalize(v.session_key)
-                for v in version_rows
-                if v.file_id == file_id and _normalize(v.session_key)
+    files_scanned = 0
+    last_file_id = ""
+    while files_scanned < max_files:
+        with app_session(database_url) as session:
+            file_ids = list(
+                session.scalars(
+                    select(AppMyFileVersion.file_id)
+                    .where(AppMyFileVersion.session_key != "", AppMyFileVersion.file_id > last_file_id)
+                    .group_by(AppMyFileVersion.file_id)
+                    .order_by(AppMyFileVersion.file_id)
+                    .limit(file_batch_size)
+                ).all()
+            )
+            if not file_ids:
+                break
+            files_scanned += len(file_ids)
+            last_file_id = file_ids[-1]
+            versions = session.scalars(
+                select(AppMyFileVersion)
+                .where(AppMyFileVersion.file_id.in_(file_ids), AppMyFileVersion.session_key != "")
+                .order_by(AppMyFileVersion.file_id, AppMyFileVersion.version_no)
+            ).all()
+            file_rows = {
+                row.id: row
+                for row in session.scalars(select(AppMyFile).where(AppMyFile.id.in_(file_ids))).all()
             }
-            open_key = _normalize(getattr(file_row, "office_session_key", ""))
-            if open_key:
-                keys.add(open_key)
-            for key in sorted(keys):
-                for sha in sorted(persisted_shas):
+
+            # Chain-walk per file: exact (session key, persisted content) pairs.
+            candidates: dict[tuple[str, str], str] = {}  # (key, sha) -> file_id
+            by_file: dict[str, list[AppMyFileVersion]] = {}
+            for version in versions:
+                by_file.setdefault(version.file_id, []).append(version)
+            for file_id, rows in by_file.items():
+                file_row = file_rows.get(file_id)
+                current_sha = _normalize(getattr(file_row, "original_sha256", "")).lower() if file_row else ""
+                for index, row in enumerate(rows):
+                    key = _normalize(row.session_key)
+                    if not key:
+                        continue
+                    if index + 1 < len(rows):
+                        sha = _normalize(rows[index + 1].original_sha256).lower()
+                    else:
+                        sha = current_sha
+                    if len(sha) != 64:
+                        continue  # content unprovable -> never reconstructed
                     scanned += 1
-                    pairs.append((key, file_id, sha))
-    for key, file_id, sha in pairs:
-        # record_artifact_ack opens its own short transaction per pair: a single failure
-        # cannot roll back the rest of the reconciliation batch.
-        if record_artifact_ack(database_url, document_key=key, file_id=file_id, content_sha256=sha):
-            written += 1
-    return {"scanned": scanned, "ensured": written}
+                    candidates[(key, sha)] = file_id
+            if not candidates:
+                continue
+
+            # One query for what already exists instead of per-pair transactions.
+            keys = sorted({key for key, _sha in candidates})
+            existing = set()
+            existing_rows = session.scalars(
+                select(AppMyFileOfficeArtifactAck).where(AppMyFileOfficeArtifactAck.document_key.in_(keys))
+            ).all()
+            for ack in existing_rows:
+                existing.add((_normalize(ack.document_key), _normalize(ack.content_sha256).lower()))
+            missing = [
+                (key, sha, file_id)
+                for (key, sha), file_id in sorted(candidates.items())
+                if (key, sha) not in existing
+            ]
+            if not missing:
+                continue
+            try:
+                now = datetime.now(timezone.utc)
+                # Bulk executemany insert: ORM add() would emit one round trip per row
+                # to fetch autoincrement ids the reconciler never needs.
+                session.execute(
+                    AppMyFileOfficeArtifactAck.__table__.insert(),
+                    [
+                        {
+                            "document_key": key,
+                            "file_id": file_id,
+                            "content_sha256": sha,
+                            "artifact_key": "",
+                            "acked_at": now,
+                        }
+                        for key, sha, file_id in missing
+                    ],
+                )
+                session.flush()
+                ensured += len(missing)
+            except IntegrityError:
+                # A concurrent writer (live callback or another reconcile) inserted some
+                # of the pairs first. Everything is idempotent: the next pass heals it.
+                session.rollback()
+    return {"scanned": scanned, "ensured": ensured, "files_scanned": files_scanned}
