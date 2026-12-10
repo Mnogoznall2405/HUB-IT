@@ -502,3 +502,226 @@ def test_manifest_includes_generated_at(env):
     stamp = datetime.fromisoformat(served["generated_at"])
     assert abs((datetime.now(stamp.tzinfo) - stamp).total_seconds()) < 60
 
+
+# Appended to tests/test_office_artifact_ack.py — regression coverage for the
+# independent-review hardening items (rotation cursor, byte verification,
+# transactional revocation, open-session exclusion).
+
+def test_reconciler_rotation_prevents_starvation_beyond_max_files(env):
+    """Regression for the review finding: a population larger than max_files must be
+    FULLY covered across passes. With a restarting cursor every pass re-scans the same
+    head and the tail starves forever; with rotation each pass advances.
+
+    max_files == file_batch_size == 2 makes every pass cover exactly one batch, so the
+    pass index must map to disjoint population segments - the strictest possible probe.
+    """
+    for index in range(6):
+        _fabricate_chain(
+            env.database_url, file_id=f"f-rot-{index}", owner=OWNER,
+            shas=["0" * 64], keys=[f"{index:040x}"[:40]],
+            current_sha=(format(index + 9, "x") * 64)[:64],
+        )
+    from backend.services.my_files_artifact_ack_service import reset_reconcile_cursor
+    reset_reconcile_cursor()
+    first = reconcile_artifact_acks(env.database_url, file_batch_size=2, max_files=2)
+    assert first["ensured"] == 2
+    second = reconcile_artifact_acks(env.database_url, file_batch_size=2, max_files=2)
+    assert second["ensured"] == 2
+    # The second pass must cover DIFFERENT files - with the restarting defect it
+    # re-scans the same head and ensures nothing new.
+    assert len(env.acks()) == 4, "starvation: passes covered overlapping heads only"
+    third = reconcile_artifact_acks(env.database_url, file_batch_size=2, max_files=2)
+    assert third["ensured"] == 2
+    assert len(env.acks()) == 6
+    # The wraparound pass re-scans the head of a fresh cycle: nothing new to write.
+    fourth = reconcile_artifact_acks(env.database_url, file_batch_size=2, max_files=2)
+    assert fourth["ensured"] == 0
+    reset_reconcile_cursor()
+
+
+def test_manifest_excludes_open_session_artifacts(env):
+    """A mid-session forcesave writes a valid ack - but the artifact is live session
+    state. While the session key is open the manifest must never certify it; after the
+    final save closes the session the same row becomes servable."""
+    file_id = env.upload("plan.docx", b"original")
+    config = env.editor_config(file_id)
+    key40 = config["document"]["key"]
+    # status 6 = forcesave, non-final: session stays open, key remains pinned on the row.
+    assert env.callback(config, status_code=6, document=b"mid-edit").json() == {"error": 0}
+    rows = [row for row in env.acks() if row.document_key == key40]
+    assert rows, "the forcesave itself must be acknowledged"
+    headers = {"Authorization": f"Bearer {MONITOR_TOKEN}"}
+    served = env.client.get("/api/v1/onlyoffice-monitor/artifact-acks", headers=headers).json()
+    assert not [i for i in served["items"] if i["document_key"] == key40], \
+        "open-session artifacts are live editing state - never deletion candidates"
+    assert key40 in served.get("open_session_keys", [])
+
+    # status 2 = final save: the session closes, the key clears, proof becomes servable.
+    assert env.callback(config, status_code=2, document=b"final-edit").json() == {"error": 0}
+    served_closed = env.client.get("/api/v1/onlyoffice-monitor/artifact-acks", headers=headers).json()
+    assert [i for i in served_closed["items"] if i["document_key"] == key40]
+    assert key40 not in served_closed.get("open_session_keys", [])
+
+
+def test_manifest_excludes_corrupted_blob_bytes(env):
+    """exists() is not integrity evidence: a blob file whose bytes no longer hash to the
+    acknowledged SHA-256 must revoke the manifest row even though the file is present."""
+    from backend.services.my_files_artifact_ack_service import reset_blob_verification_cache
+    file_id = env.upload("plan.docx", b"original")
+    config = env.editor_config(file_id)
+    key40 = config["document"]["key"]
+    assert env.callback(config, status_code=2, document=b"edited").json() == {"error": 0}
+    headers = {"Authorization": f"Bearer {MONITOR_TOKEN}"}
+    served = env.client.get("/api/v1/onlyoffice-monitor/artifact-acks", headers=headers).json()
+    assert [i for i in served["items"] if i["document_key"] == key40]
+
+    # Corrupt the blob holding the edited content: same path, different bytes.
+    from backend.appdb.models import AppMyFileBlob
+    with app_session(env.database_url) as session:
+        blob_rows = session.scalars(sa.select(AppMyFileBlob)).all()
+    corrupted = False
+    for blob in blob_rows:
+        target = env.service._resolve_stored_path(blob.storage_path)
+        if target.exists() and target.stat().st_size > 100:
+            target.write_bytes(b"\xff" * target.stat().st_size)
+            corrupted = True
+    assert corrupted
+    reset_blob_verification_cache()
+
+    served_after = env.client.get("/api/v1/onlyoffice-monitor/artifact-acks", headers=headers).json()
+    assert not [i for i in served_after["items"] if i["document_key"] == key40], \
+        "corrupted storage must revoke the acknowledgement even though the file exists"
+    reset_blob_verification_cache()
+
+
+def test_blob_verification_cache_prevents_rehashing(env, monkeypatch):
+    """The second manifest fetch within the TTL must not re-read the blob bytes:
+    re-verification load on storage is bounded by the cache, not just the per-call budget."""
+    from backend.services import my_files_artifact_ack_service as ack_mod
+    file_id = env.upload("plan.docx", b"original")
+    config = env.editor_config(file_id)
+    assert env.callback(config, status_code=2, document=b"edited").json() == {"error": 0}
+    headers = {"Authorization": f"Bearer {MONITOR_TOKEN}"}
+    ack_mod.reset_blob_verification_cache()
+
+    first = env.client.get("/api/v1/onlyoffice-monitor/artifact-acks", headers=headers).json()
+    assert [i for i in first["items"] if i["document_key"] == config["document"]["key"]]
+
+    reads = []
+    real_open = open
+
+    def counting_open(path, mode="r", *args, **kwargs):
+        if mode == "rb" and "my-files" in str(path):
+            reads.append(str(path))
+        return real_open(path, mode, *args, **kwargs)
+
+    monkeypatch.setattr("builtins.open", counting_open)
+    second = env.client.get("/api/v1/onlyoffice-monitor/artifact-acks", headers=headers).json()
+    assert [i for i in second["items"] if i["document_key"] == config["document"]["key"]]
+    assert not reads, f"cached verification must not rehash within the TTL, re-read: {reads}"
+    ack_mod.reset_blob_verification_cache()
+
+
+def test_pruned_version_revokes_its_ack_in_the_same_transaction(env, monkeypatch):
+    """Version pruning releases the retired blob; once no blob row references the sha,
+    the acknowledgement must die with it - otherwise the artifact could be collected on
+    proof whose portal copy is already gone."""
+    monkeypatch.setattr(collab_module, "VERSION_MERGE_WINDOW_SEC", 0)
+    monkeypatch.setenv("ONLYOFFICE_MAX_VERSIONS", "1")
+    file_id = env.upload("plan.docx", b"original")
+    config = env.editor_config(file_id)
+    # Three non-final saves with distinct content and no merge window: each retires the
+    # previous edit into a version row, and keep=1 prunes the oldest two rows away.
+    assert env.callback(config, status_code=6, document=b"edit-one").json() == {"error": 0}
+    sha_one = [row for row in env.acks()][-1].content_sha256
+    assert env.callback(config, status_code=6, document=b"edit-two").json() == {"error": 0}
+    sha_two = [row for row in env.acks()][-1].content_sha256
+    assert env.callback(config, status_code=6, document=b"edit-three").json() == {"error": 0}
+
+    remaining = {(row.content_sha256) for row in env.acks()}
+    assert sha_one not in remaining, "pruned content's ack must die with its blob row"
+    assert sha_two in remaining, "the version row that survived pruning keeps its proof"
+    # No ack may outlive the last blob row carrying its bytes - the precise invariant.
+    from backend.appdb.models import AppMyFileBlob
+    live_shas = set()
+    with app_session(env.database_url) as session:
+        for blob in session.scalars(sa.select(AppMyFileBlob)).all():
+            live_shas.add((blob.original_sha256 or "").lower())
+    orphan = [row for row in env.acks() if row.content_sha256.lower() not in live_shas]
+    assert not orphan, f"ack rows outliving their blob content: {[r.content_sha256[:12] for r in orphan]}"
+
+
+def test_ack_survives_blob_release_while_identical_content_remains(env):
+    """Per-owner dedup: two blob rows can carry identical bytes. Releasing ONE must not
+    revoke the acknowledgement - the content is still durably stored through the other."""
+    file_id = env.upload("plan.docx", b"original")
+    config = env.editor_config(file_id)
+    key40 = config["document"]["key"]
+    assert env.callback(config, status_code=2, document=b"edited").json() == {"error": 0}
+    rows = [row for row in env.acks() if row.document_key == key40]
+    assert rows
+    sha = rows[0].content_sha256
+
+    import uuid as uuid_mod
+    from backend.appdb.models import AppMyFileBlob
+    with app_session(env.database_url) as session:
+        source = session.scalars(
+            sa.select(AppMyFileBlob).where(AppMyFileBlob.original_sha256 == sha)
+        ).first()
+        assert source is not None
+        source_id = source.id
+        storage_path = source.storage_path
+        size = source.original_size_bytes
+        # Collapse references so the next release actually removes the row, and register
+        # a second owner's blob row carrying the SAME content bytes (dedup twin).
+        source.ref_count = 1
+        twin = AppMyFileBlob(
+            id=uuid_mod.uuid4().hex, owner_user_id=999,
+            original_sha256=sha, stored_sha256=sha, storage_path=storage_path,
+            original_size_bytes=size, stored_size_bytes=size, ref_count=1,
+        )
+        session.add(twin)
+        twin_id = twin.id
+
+    # Release the original owner's row: the twin still references the content sha.
+    pending = []
+    with app_session(env.database_url) as session:
+        env.service._release_blob_locked(session, source_id, pending)
+    remaining = [row for row in env.acks() if row.content_sha256 == sha]
+    assert remaining, "ack revoked while identical content is still stored through another blob row"
+
+    # Release the twin as well: now nothing references the bytes and the ack must die.
+    with app_session(env.database_url) as session:
+        env.service._release_blob_locked(session, twin_id, pending)
+    gone = [row for row in env.acks() if row.content_sha256 == sha and row.document_key == key40]
+    assert not gone, "ack survived the loss of the last blob row carrying its bytes"
+
+
+def test_verification_budget_defers_but_cache_covers(env):
+    """The byte budget bounds per-call storage IO: with a one-byte budget exactly one
+    blob is hashed per call (the soft cap), the rest are deferred unproven - never served
+    on thin evidence. Because verifications are cached, repeated fetches still converge
+    to full coverage without re-reading settled blobs."""
+    from backend.services.my_files_artifact_ack_service import (
+        list_artifact_acks, reset_blob_verification_cache,
+    )
+    reset_blob_verification_cache()
+    file_one = env.upload("one.docx", b"original-one")
+    file_two = env.upload("two.docx", b"original-two")
+    config_one = env.editor_config(file_one)
+    config_two = env.editor_config(file_two)
+    assert env.callback(config_one, status_code=2, document=b"edited-one").json() == {"error": 0}
+    assert env.callback(config_two, status_code=2, document=b"edited-two").json() == {"error": 0}
+    all_rows = list_artifact_acks(env.database_url, hash_budget_bytes=1 << 30)
+    assert len(all_rows) == 2
+
+    reset_blob_verification_cache()
+    first = list_artifact_acks(env.database_url, hash_budget_bytes=1)
+    assert len(first) == 1, "the soft cap admits one blob per call, the rest defer unproven"
+    second = list_artifact_acks(env.database_url, hash_budget_bytes=1)
+    assert len(second) == 2, "cached verification plus one fresh hash completes coverage"
+    # A generous re-read must not disagree with the converged state.
+    third = list_artifact_acks(env.database_url, hash_budget_bytes=1 << 30)
+    assert {row["document_key"] for row in third} == {row["document_key"] for row in second}
+    reset_blob_verification_cache()
+

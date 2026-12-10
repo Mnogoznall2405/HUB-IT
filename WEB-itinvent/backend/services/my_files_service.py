@@ -5478,6 +5478,9 @@ class MyFilesService:
             session.expire(blob)
             return
         path = self._resolve_stored_path(blob.storage_path)
+        # Captured before the row delete below: after it the ORM instance can no
+        # longer lazy-load attributes (the row is gone inside this transaction).
+        removed_sha = _normalize_text(blob.original_sha256).lower()
         self._delete_preview_artifact_locked(session, normalized, pending_deletes)
         removed = session.execute(
             delete(AppMyFileBlob)
@@ -5495,6 +5498,18 @@ class MyFilesService:
             session.expire(blob)
             return
         session.expire(blob)
+        # The blob row is gone in this transaction. Acknowledgement rows certifying the
+        # same content bytes must not outlive them — otherwise a cache artifact could be
+        # deleted on proof whose portal copy no longer exists. The revocation is precise:
+        # identical content owned through another blob row (per-owner dedup) keeps the
+        # acknowledgement valid, so acks are dropped only when no row references the sha.
+        remaining = session.execute(
+            select(func.count()).select_from(AppMyFileBlob).where(AppMyFileBlob.original_sha256 == removed_sha)
+        ).scalar() or 0
+        if not remaining:
+            from backend.services.my_files_artifact_ack_service import delete_acks_for_orphaned_sha
+
+            delete_acks_for_orphaned_sha(session, removed_sha)
         pending_deletes.append(path)
 
     def delete_file(

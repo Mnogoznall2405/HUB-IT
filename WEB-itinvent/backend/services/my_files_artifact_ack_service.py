@@ -13,13 +13,16 @@ from the committed version rows. Losing an ack is therefore a self-healing event
 false ack is impossible by construction (the row can only name bytes that were committed).
 
 Operational invariant: an ack row asserts that its exact bytes live in blob storage *forever*.
-If version/blob retention is ever introduced, it must delete the matching ack rows in the same
-transaction that removes the bytes — otherwise a cache artifact could silently become the sole
-copy again after having been acknowledged.
+The invariant is enforced, not just documented: ``MyFilesService._release_blob_locked`` — the
+only blob-row deletion path — deletes the matching ack rows in the same transaction that removes
+the blob row, so pruning, purging and retention can never leave a dangling acknowledgement behind.
 """
 from __future__ import annotations
 
+import hashlib
 import logging
+import threading
+import time
 from datetime import datetime, timezone
 from typing import Any
 
@@ -30,6 +33,58 @@ from backend.appdb.db import app_session
 from backend.appdb.models import AppMyFile, AppMyFileBlob, AppMyFileOfficeArtifactAck, AppMyFileVersion
 
 logger = logging.getLogger(__name__)
+
+
+# Reconciliation rotates through the file population instead of restarting at the first id on
+# every pass: with more versioned files than ``max_files``, a restarting scan would reprocess the
+# same head of the ordering forever and the tail would starve. The cursor is process-local —
+# a restart simply begins a fresh cycle, which is correct because passes are idempotent.
+_reconcile_lock = threading.Lock()
+_reconcile_cursor = {"file_id": ""}
+
+
+def reset_reconcile_cursor() -> None:
+    """Test hook: restart the rotation cycle. Production never needs this."""
+    with _reconcile_lock:
+        _reconcile_cursor["file_id"] = ""
+
+
+# Byte-verification cache for manifest serving. Keyed by blob file identity (path, size,
+# mtime_ns): any replacement of the file — even a same-size one — invalidates the entry because
+# a rewrite updates the mtime. Positive results are re-used for VERIFY_TTL_SEC, negative ones
+# (corruption) are retained per identity as well: re-hashing known-corrupt bytes on every fetch
+# is wasted IO, and the identity changing is exactly the event that justifies a fresh look.
+VERIFY_TTL_SEC = 12 * 3600
+# Per-manifest-call cap on verification IO, in megabytes of blob content read. The consumer is
+# the hourly machine fetch, not an interactive client; 256 MB is a few seconds of sequential IO
+# on the portal host. Weighting by bytes — not blob count — is the honest storage-load bound:
+# one pathological 100 MB blob must not slip through a count-based budget at flat cost. Rows
+# past the budget are simply not served yet — fail-closed, never a false proof — and the cache
+# (which outlives any single call) covers the settled population after the first passes.
+VERIFY_HASH_BUDGET_MB = 256
+_verify_lock = threading.Lock()
+_verify_cache: dict[tuple[str, int, int], tuple[float, bool]] = {}
+
+
+def reset_blob_verification_cache() -> None:
+    """Test hook: forget every cached verification."""
+    with _verify_lock:
+        _verify_cache.clear()
+
+
+def delete_acks_for_orphaned_sha(session, content_sha256: str) -> int:
+    """Drop ack rows whose proof bytes no longer exist. Called inside the blob-removal
+    transaction so a dangling acknowledgement can never outlive the content it certifies."""
+    sha = _normalize(content_sha256).lower()
+    if len(sha) != 64:
+        return 0
+    removed = session.execute(
+        AppMyFileOfficeArtifactAck.__table__.delete().where(AppMyFileOfficeArtifactAck.content_sha256 == sha)
+    )
+    count = int(removed.rowcount or 0)
+    if count:
+        logger.info("office.artifact_ack_revoked sha=%s rows=%s", sha[:12], count)
+    return count
 
 
 def _normalize(value: Any) -> str:
@@ -80,14 +135,72 @@ def record_artifact_ack(
         return False
 
 
-def list_artifact_acks(database_url: str, *, limit: int = 50000, verify_storage: bool = True) -> list[dict[str, Any]]:
+def _verify_blob_bytes(path, expected_sha256: str, *, budget: list[int]) -> bool:
+    """Byte-level proof that the stored file is exactly the acknowledged content.
+
+    ``exists()`` is not evidence of integrity: a truncated write, a partial restore or
+    filesystem damage all leave a present-but-wrong file. Full hashing of every blob on
+    every fetch is the other extreme - so verification is cached by file identity
+    (path, size, mtime_ns) and bounded per call by ``budget`` (a one-element list used as
+    a mutable counter). Uncached entries beyond the budget return False here, which the
+    caller treats as unproven - fail-closed, the artifact simply survives longer.
+    """
+    sha = _normalize(expected_sha256).lower()
+    try:
+        stat = path.stat()
+    except OSError:
+        return False
+    if not stat.st_size:
+        return False
+    identity = (str(path), int(stat.st_size), int(stat.st_mtime_ns))
+    now = time.monotonic()
+    with _verify_lock:
+        cached = _verify_cache.get(identity)
+    if cached is not None and now - cached[0] < VERIFY_TTL_SEC:
+        return cached[1]
+    if budget[0] <= 0:
+        return False
+    # Deduct the real byte cost. A single oversized blob may push the counter negative -
+    # the cap is soft for exactly one item per call so that even a blob larger than the
+    # whole budget eventually gets verified (and then cached), instead of never.
+    budget[0] -= int(stat.st_size)
+    digest = hashlib.sha256()
+    try:
+        with open(path, "rb") as handle:
+            for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+                digest.update(chunk)
+    except OSError:
+        ok = False
+    else:
+        ok = digest.hexdigest() == sha
+    with _verify_lock:
+        _verify_cache[identity] = (now, ok)
+    if not ok:
+        logger.warning("office.artifact_ack_blob_hash_mismatch path=%s", str(path)[-60:])
+    return ok
+
+
+def list_artifact_acks(
+    database_url: str,
+    *,
+    limit: int = 50000,
+    verify_storage: bool = True,
+    hash_budget_bytes: int = VERIFY_HASH_BUDGET_MB * 1024 * 1024,
+) -> list[dict[str, Any]]:
     """Manifest of acked artefacts for the janitor: key prefix + byte-exact content hash.
 
     An acknowledgement is only as good as the bytes behind it. Every emitted row is
-    verified against CURRENT storage: a blob row with the acked hash must exist and
-    its physical file must be present. Version deletion, blob garbage collection and
-    database restores therefore revoke acknowledgements automatically - the manifest
-    stops certifying them instead of letting a cache artifact die on stale proof.
+    verified against CURRENT storage: a blob row with the acked hash must exist, its
+    physical file must be present, and the file's bytes must hash to the acknowledged
+    SHA-256 (cached per file identity, bounded per call — see ``_verify_blob_bytes``).
+    Version deletion, blob garbage collection, database restores and storage corruption
+    therefore revoke acknowledgements automatically - the manifest stops certifying them
+    instead of letting a cache artifact die on stale proof.
+
+    Rows whose session is still OPEN are never emitted: a mid-session forcesave writes
+    acknowledgements long before the artifact stops being live editing state, and the
+    process scan on the janitor host cannot see editor sessions at all. The artifact
+    becomes eligible only after the session's final save clears the key.
     """
     with app_session(database_url) as session:
         rows = session.scalars(
@@ -95,6 +208,13 @@ def list_artifact_acks(database_url: str, *, limit: int = 50000, verify_storage:
         ).all()
         if not rows:
             return []
+        open_keys = {
+            _normalize(key)
+            for key in session.scalars(
+                select(AppMyFile.office_session_key).where(AppMyFile.office_session_key != "")
+            ).all()
+        }
+        open_keys.discard("")
         live_shas: set[str] | None = None
         if verify_storage:
             shas = {_normalize(row.content_sha256).lower() for row in rows}
@@ -108,9 +228,11 @@ def list_artifact_acks(database_url: str, *, limit: int = 50000, verify_storage:
             from backend.services.my_files_service import my_files_service
 
             live_shas = set()
+            budget = [max(0, int(hash_budget_bytes))]
             for blob in blob_rows:
                 try:
-                    if my_files_service._resolve_stored_path(blob.storage_path).exists():
+                    path = my_files_service._resolve_stored_path(blob.storage_path)
+                    if _verify_blob_bytes(path, blob.original_sha256, budget=budget):
                         live_shas.add(_normalize(blob.original_sha256).lower())
                 except Exception:
                     continue
@@ -118,6 +240,8 @@ def list_artifact_acks(database_url: str, *, limit: int = 50000, verify_storage:
         for row in rows:
             sha = _normalize(row.content_sha256).lower()
             if live_shas is not None and sha not in live_shas:
+                continue
+            if _normalize(row.document_key) in open_keys:
                 continue
             result.append(
                 {
@@ -129,6 +253,22 @@ def list_artifact_acks(database_url: str, *, limit: int = 50000, verify_storage:
                 }
             )
         return result
+
+
+def open_office_session_keys(database_url: str, *, limit: int = 5000) -> list[str]:
+    """Currently open editing-session keys, for the janitor's defence in depth.
+
+    The manifest's ack rows already exclude these keys; shipping the raw list lets the
+    janitor additionally refuse deletion for artifacts whose acknowledgement predates a
+    manifest-generation race (session reopened between manifest build and deletion time).
+    """
+    with app_session(database_url) as session:
+        keys = session.scalars(
+            select(AppMyFile.office_session_key)
+            .where(AppMyFile.office_session_key != "")
+            .limit(limit)
+        ).all()
+        return sorted({_normalize(key) for key in keys if _normalize(key)})
 
 
 def reconcile_artifact_acks(
@@ -156,13 +296,17 @@ def reconcile_artifact_acks(
 
     Bounded and batched: keyset-pagination over file ids, one IN-query per batch for
     versions, files and existing acks, one transaction per batch for the inserts.
-    ``max_files`` caps a single pass; the manifest endpoint invokes reconciliation
-    repeatedly, so the remainder is picked up by later passes in idempotent order.
+    ``max_files`` caps a single pass and the cursor PERSISTS across passes: the next
+    invocation resumes where this one ended, so a population larger than ``max_files``
+    is fully covered after ceil(population / max_files) passes instead of the same head
+    being reprocessed forever while the tail starves. When the cursor runs past the end
+    the cycle wraps to the beginning.
     """
     ensured = 0
     scanned = 0
     files_scanned = 0
-    last_file_id = ""
+    with _reconcile_lock:
+        last_file_id = _reconcile_cursor["file_id"]
     while files_scanned < max_files:
         with app_session(database_url) as session:
             file_ids = list(
@@ -175,6 +319,15 @@ def reconcile_artifact_acks(
                 ).all()
             )
             if not file_ids:
+                if last_file_id and files_scanned == 0:
+                    # Cursor persisted past the end of the ordering (population shrank or
+                    # a previous pass ended exactly at the tail): wrap and restart this
+                    # pass from the head instead of wasting a whole invocation.
+                    last_file_id = ""
+                    continue
+                # End of the ordering after real work — or an empty population. Either way
+                # the cycle is complete: the next pass starts from the head again.
+                last_file_id = ""
                 break
             files_scanned += len(file_ids)
             last_file_id = file_ids[-1]
@@ -249,4 +402,9 @@ def reconcile_artifact_acks(
                 # A concurrent writer (live callback or another reconcile) inserted some
                 # of the pairs first. Everything is idempotent: the next pass heals it.
                 session.rollback()
+    with _reconcile_lock:
+        # Concurrent passes may interleave their cursor writes; the worst outcome is a
+        # repeated scan of a range, which is idempotent — progress is never lost because
+        # every pass resumes from the latest persisted position.
+        _reconcile_cursor["file_id"] = last_file_id
     return {"scanned": scanned, "ensured": ensured, "files_scanned": files_scanned}
