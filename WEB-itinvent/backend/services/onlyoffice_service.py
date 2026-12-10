@@ -302,6 +302,17 @@ def read_url_token(settings: OnlyOfficeSettings, token: str, kind: str) -> dict:
     return claims
 
 
+def _document_permissions(file_name: str, *, can_edit: bool, can_comment: bool) -> dict:
+    permissions = {"edit": can_edit, "download": True, "print": True, "comment": can_comment}
+    if document_type_for(file_name) == "cell":
+        # The Protection tab lets a user lock ranges for everyone else, but this deployment has
+        # no onRequestUsers flow, so a range creator can never grant other editors access: the
+        # feature can only break filtering/editing for the whole team. Hidden, not blocked —
+        # existing protected documents keep their protection, nobody can add new one.
+        permissions["protect"] = False
+    return permissions
+
+
 def build_editor_config(
     settings: OnlyOfficeSettings,
     *,
@@ -329,7 +340,7 @@ def build_editor_config(
             "key": str(document_key or "") or build_document_key(file_id, revision),
             "title": file_name,
             "url": f"{base}/source?t={quote(source_token)}",
-            "permissions": {"edit": can_edit, "download": True, "print": True, "comment": can_comment},
+            "permissions": _document_permissions(file_name, can_edit=can_edit, can_comment=can_comment),
         },
         "editorConfig": {
             # A commenter opens the editor in "edit" mode with edit=false/comment=true: Document Server limits it to comments.
