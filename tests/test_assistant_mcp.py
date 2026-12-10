@@ -334,7 +334,7 @@ def test_tools_list_returns_full_exposed_read_set_for_authorized_user(mcp_runtim
     # The exact-match assertion below covers the whole exposed surface,
     # including the draft carve-out: grant the task permissions they require.
     mcp_runtime.raw_user["custom_permissions"] = sorted(
-        set(mcp_runtime.raw_user["custom_permissions"]) | {"tasks.create", "tasks.write", "tasks.review", "mail.access"}
+        set(mcp_runtime.raw_user["custom_permissions"]) | {"tasks.create", "tasks.write", "tasks.review", "mail.access", "database.write"}
     )
     grant = _grant(mcp_runtime)
     response = _call(mcp_runtime, grant, _jsonrpc("tools/list"))
@@ -343,7 +343,7 @@ def test_tools_list_returns_full_exposed_read_set_for_authorized_user(mcp_runtim
     tools = response.json()["result"]["tools"]
     names = [tool["name"] for tool in tools]
     expected = [mcp_tool_name(tool_id) for tool_id in MCP_EXPOSED_TOOL_IDS]
-    assert len(expected) == 84
+    assert len(expected) == 93
     assert names == expected
     # Two deliberate exact-id exceptions to the read-only tool contract:
     # the owner-scoped personal-memory write pair and the prepare-only action
@@ -358,6 +358,15 @@ def test_tools_list_returns_full_exposed_read_set_for_authorized_user(mcp_runtim
         "hub_office_action_mail_forward_draft",
         "hub_chat_action_message_send_draft",
         "hub_office_action_task_update_draft",
+        "hub_itinvent_action_transfer_draft",
+        "hub_itinvent_action_status_change_draft",
+        "hub_itinvent_action_location_change_draft",
+        "hub_itinvent_action_consumable_consume_draft",
+        "hub_itinvent_action_consumable_qty_draft",
+        "hub_itinvent_action_cartridge_replacement_draft",
+        "hub_itinvent_action_battery_replacement_draft",
+        "hub_itinvent_action_component_replacement_draft",
+        "hub_itinvent_action_pc_cleaning_draft",
     }
     for tool in tools:
         assert isinstance(tool["inputSchema"], dict)
@@ -397,9 +406,9 @@ def test_tools_list_returns_full_exposed_read_set_for_authorized_user(mcp_runtim
 
 
 def test_tools_list_never_contains_non_allowlisted_act_drafts(mcp_runtime) -> None:
-    """Only the exact-id allowlisted task drafts may ever surface; every other
-    action/draft family (mail, chat, itinvent, ad, network, helpdesk) stays
-    unreachable through MCP regardless of permissions."""
+    """Only the exact-id allowlisted drafts may ever surface; the remaining
+    action families (ad, network, helpdesk) stay unreachable through MCP
+    regardless of permissions."""
     # Every relevant write permission is granted: whatever is absent from the
     # wire is missing purely because the exposure allowlist excludes it.
     _grant_all_mcp_read_permissions(mcp_runtime)
@@ -419,10 +428,18 @@ def test_tools_list_never_contains_non_allowlisted_act_drafts(mcp_runtime) -> No
         "hub_office_action_mail_forward_draft",
         "hub_chat_action_message_send_draft",
         "hub_office_action_task_update_draft",
+        "hub_itinvent_action_transfer_draft",
+        "hub_itinvent_action_status_change_draft",
+        "hub_itinvent_action_location_change_draft",
+        "hub_itinvent_action_consumable_consume_draft",
+        "hub_itinvent_action_consumable_qty_draft",
+        "hub_itinvent_action_cartridge_replacement_draft",
+        "hub_itinvent_action_battery_replacement_draft",
+        "hub_itinvent_action_component_replacement_draft",
+        "hub_itinvent_action_pc_cleaning_draft",
     }
     action_names = {name for name in names if "action" in name}
     assert action_names <= allowlisted
-    assert not any("itinvent_action" in name for name in names)
     assert not any("ad_action" in name for name in names)
     assert not any("network_action" in name for name in names)
 
@@ -1072,18 +1089,6 @@ def test_non_allowlisted_act_tool_is_not_executed_and_returns_t08_error(mcp_runt
     assert result["isError"] is True
     text = result["content"][0]["text"]
     assert "T-08" in text
-
-
-def test_itinvent_act_tool_also_blocked(mcp_runtime) -> None:
-    grant = _grant(mcp_runtime)
-    response = _call(
-        mcp_runtime,
-        grant,
-        _jsonrpc("tools/call", {"name": "hub_itinvent_action_transfer_draft", "arguments": {}}),
-    )
-    result = response.json()["result"]
-    assert result["isError"] is True
-    assert "T-08" in result["content"][0]["text"]
 
 
 # ---------------------------------------------------------------------------

@@ -1160,3 +1160,123 @@ def test_mail_draft_with_my_file_ref_resolves_through_owner_checks(mcp_draft_run
     assert len(attachments) == 1
     assert attachments[0][0] == "spravka.pdf"
     assert attachments[0][1] == b"PDF-BYTES"
+
+# ---------------------------------------------------------------------------
+# IT Invent draft exposure (P6)
+# ---------------------------------------------------------------------------
+
+_ITINVENT_WRITE_PERMS = ("database.write", "chat.write", "tasks.read", "tasks.create")
+
+
+def _grant_itinvent_write_permissions(runtime) -> None:
+    runtime.raw_user["custom_permissions"] = sorted(
+        set(runtime.raw_user.get("custom_permissions") or []) | set(_ITINVENT_WRITE_PERMS)
+    )
+    runtime.raw_user["use_custom_permissions"] = True
+
+
+def _tools_list_names(runtime, grant) -> list[str]:
+    response = _call(runtime, grant, _jsonrpc("tools/list", msg_id=next(_chat_draft_id_seq)))
+    return [tool["name"] for tool in response.json()["result"]["tools"]]
+
+
+def test_itinvent_drafts_hidden_without_database_write(mcp_draft_runtime) -> None:
+    """Exposure allowlisting never widens permissions: without database.write
+    the inventory draft tools must not even appear on the wire."""
+    grant = _grant(mcp_draft_runtime)
+    names = _tools_list_names(mcp_draft_runtime, grant)
+    assert not any("itinvent_action" in name for name in names), [n for n in names if "itinvent_action" in n]
+
+
+def test_itinvent_drafts_visible_with_database_write(mcp_draft_runtime) -> None:
+    _grant_itinvent_write_permissions(mcp_draft_runtime)
+    grant = _grant(mcp_draft_runtime)
+    names = _tools_list_names(mcp_draft_runtime, grant)
+    assert "hub_itinvent_action_transfer_draft" in names
+    assert "hub_itinvent_action_status_change_draft" in names
+
+
+def test_itinvent_transfer_draft_binds_canonical_conversation(mcp_draft_runtime, monkeypatch) -> None:
+    """A transfer draft created through MCP persists a card in the employee's
+    canonical assistant conversation — never in the synthetic mcp-<jti> context —
+    and nothing touches the inventory database."""
+    _grant_itinvent_write_permissions(mcp_draft_runtime)
+    grant = _grant(mcp_draft_runtime)
+
+    captured: dict = {}
+
+    def fake_build_transfer_draft(*, conversation_id, run_id, requester_user_id, database_id, payload):
+        captured.update(
+            conversation_id=conversation_id,
+            requester_user_id=int(requester_user_id),
+            database_id=database_id,
+            payload=dict(payload or {}),
+        )
+        return {"id": "pa-transfer-1", "action_type": "itinvent.transfer", "conversation_id": conversation_id}
+
+    monkeypatch.setattr("backend.ai_chat.action_cards.build_transfer_draft", fake_build_transfer_draft)
+
+    response = _call(
+        mcp_draft_runtime,
+        grant,
+        _jsonrpc(
+            "tools/call",
+            {
+                "name": "hub_itinvent_action_transfer_draft",
+                "arguments": {"inv_nos": ["000123"], "new_employee": "Иванов Иван"},
+            },
+            msg_id=next(_chat_draft_id_seq),
+        ),
+    )
+    payload = _tool_result_payload(response)
+    data = payload.get("data") or {}
+    card = data.get("action_card")
+    assert isinstance(card, dict), f"no card in result: {list(data)}"
+    assert captured.get("requester_user_id") == 42
+    conversation_id = str(captured.get("conversation_id") or "")
+    assert conversation_id, "draft creation did not receive a conversation id"
+    assert not conversation_id.startswith("mcp-"), f"draft bound to synthetic context: {conversation_id}"
+
+
+def test_itinvent_transfer_draft_denied_without_permission_even_when_called(mcp_draft_runtime) -> None:
+    """Direct tools/call without database.write is refused at the per-call
+    permission gate — exposure never bypasses user_can_use_tool."""
+    grant = _grant(mcp_draft_runtime)
+    response = _call(
+        mcp_draft_runtime,
+        grant,
+        _jsonrpc(
+            "tools/call",
+            {
+                "name": "hub_itinvent_action_transfer_draft",
+                "arguments": {"inv_nos": ["000123"], "new_employee": "Иванов Иван"},
+            },
+            msg_id=next(_chat_draft_id_seq),
+        ),
+    )
+    payload = _tool_result_payload(response)
+    error_text = json.dumps(payload, ensure_ascii=False)
+    assert "action_card" not in error_text
+    assert payload.get("isError") is True or "error" in {k.lower() for k in payload}, payload
+
+
+def test_itinvent_transfer_draft_schema_rejects_empty_inv_nos(mcp_draft_runtime) -> None:
+    """Fail-closed schema validation: a transfer without equipment selectors
+    is a JSON-RPC params error, never a draft."""
+    _grant_itinvent_write_permissions(mcp_draft_runtime)
+    grant = _grant(mcp_draft_runtime)
+    response = _call(
+        mcp_draft_runtime,
+        grant,
+        _jsonrpc(
+            "tools/call",
+            {"name": "hub_itinvent_action_transfer_draft", "arguments": {"inv_nos": [], "new_employee": "Иванов Иван"}},
+            msg_id=next(_chat_draft_id_seq),
+        ),
+    )
+    body = response.json()
+    if "error" in body:
+        assert body["error"]["code"] == -32602, body["error"]
+    else:
+        payload = _tool_result_payload(body)
+        assert payload.get("isError") is True or "action_card" not in json.dumps(payload)

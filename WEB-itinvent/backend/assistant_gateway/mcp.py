@@ -160,6 +160,11 @@ MCP_INSTRUCTIONS = (
     "hub_chat_conversations_search (a group) first and pass exactly one selector; mentioning a colleague "
     "is just @username in the message text. Replying needs reply_to_message_id and forwarding needs "
     "forward_message_id, both taken from hub_chat_messages_search or hub_chat_messages_list results. "
+    "IT Invent drafts (transfer/status/location/consumable/works) mutate the inventory system of "
+    "record on confirmation: resolve the equipment first with hub_itinvent_equipment_search or "
+    "hub_itinvent_equipment_get_card and pass only inv_no/serial values present in those results; "
+    "resolve target employees with hub_itinvent_employee_search. Never invent inventory numbers, "
+    "serials, locations or statuses — read the valid status and location directories first. "
     "Tell the user exactly that: the draft awaits their review in the HUB chat with the assistant, "
     "where they can edit, confirm or reject it. Never claim the action is done, never retry the "
     "same draft after success, and never treat draft creation as execution. If portal_delivery "
@@ -298,6 +303,17 @@ MCP_EXPOSED_TOOL_IDS: tuple[str, ...] = (
     "office.action.mail_reply_draft",
     "office.action.mail_forward_draft",
     "chat.action.message_send_draft",
+    # IT Invent inventory drafts — same prepare-only contract; see the RBAC
+    # lifecycle review notes in draft_actions.MCP_DRAFT_TOOL_IDS.
+    "itinvent.action.transfer_draft",
+    "itinvent.action.status_change_draft",
+    "itinvent.action.location_change_draft",
+    "itinvent.action.consumable_consume_draft",
+    "itinvent.action.consumable_qty_draft",
+    "itinvent.action.cartridge_replacement_draft",
+    "itinvent.action.battery_replacement_draft",
+    "itinvent.action.component_replacement_draft",
+    "itinvent.action.pc_cleaning_draft",
 )
 
 # Exact-id write carve-out. An id present here is admitted only while it
