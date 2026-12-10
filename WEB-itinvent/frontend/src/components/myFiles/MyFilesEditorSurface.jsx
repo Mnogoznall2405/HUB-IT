@@ -29,9 +29,14 @@ const MyFilesEditorSurface = forwardRef(function MyFilesEditorSurface({
     focus: () => session.hostRef.current?.querySelector('iframe')?.focus(),
   }), [session.requestClose, session.setSharingSettings, session.startCompare, session.hostRef]);
   const stopped = status.phase === 'blocked' || status.phase === 'error';
-  const message = stopped ? status.message : status.offline
-    ? 'Нет сети. Не закрывайте документ: правки могут ещё не быть отправлены. После возвращения сети редактор попробует подключиться автоматически.'
-    : status.message || status.warning;
+  const inRecovery = status.syncState === 'recovery';
+  const protocolDown = status.syncState === 'disconnected' || status.syncState === 'reconnecting';
+  const message = stopped || inRecovery ? status.message : status.offline || protocolDown
+    ? 'Связь с сервером редактора потеряна. Не закрывайте документ: правки могут ещё не быть отправлены. '
+      + 'Текст, который вы печатаете во время разрыва, редактор может не принимать — дождитесь восстановления соединения и подтверждения синхронизации.'
+    : status.syncState === 'unverified' && !status.message
+      ? 'Синхронизация правок после разрыва пока не подтверждена. Не закрывайте документ; если предупреждение не исчезает, скопируйте важное содержимое и переоткройте его.'
+      : status.message || status.warning;
   const canRetry = !status.offline && !stopped && status.save !== 'dirty' && Boolean(status.message);
   const canReopen = !status.offline && status.hasEditor && (stopped || status.warning || status.phase === 'refreshing');
   const coeditors = Array.isArray(status.others) ? status.others.filter(Boolean) : [];
@@ -45,7 +50,14 @@ const MyFilesEditorSurface = forwardRef(function MyFilesEditorSurface({
   const syncedAt = status.save === 'submitted' && status.savedAt
     ? new Date(status.savedAt).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' })
     : '';
-  const saveLabel = status.offline ? 'Нет связи'
+  // Reliability states take precedence over the legacy save chip: they are derived
+  // from the editor protocol itself and never from reconnect/HTTP/version proxies.
+  const saveLabel = inRecovery ? 'Требуется восстановление'
+    : status.syncState === 'disconnected' ? 'Нет связи с редактором'
+    : status.syncState === 'reconnecting' ? 'Восстанавливаем связь'
+    : status.syncState === 'unverified' ? 'Синхронизация не подтверждена'
+    : status.syncState === 'pending' ? 'Есть неотправленные правки'
+    : status.offline ? 'Нет связи'
     : status.phase === 'blocked' ? 'Доступ изменён'
     : status.phase === 'error' ? 'Ошибка редактора'
     : status.phase === 'refreshing' ? 'Восстанавливаем документ'
@@ -54,18 +66,25 @@ const MyFilesEditorSurface = forwardRef(function MyFilesEditorSurface({
     : status.phase === 'loading' ? 'Подключаем редактор'
     : status.phase === 'action-required' ? 'Требуется действие в редакторе'
     : status.phase === 'opening' ? 'Загружаем документ' : 'Редактор готов';
-  const saveColor = status.offline || status.save === 'dirty' ? 'warning'
-    : status.phase === 'blocked' || status.phase === 'error' ? 'error'
+  const saveColor = inRecovery || status.phase === 'blocked' || status.phase === 'error' ? 'error'
+    : status.offline || status.save === 'dirty' || status.syncState === 'pending'
+      || status.syncState === 'disconnected' || status.syncState === 'reconnecting'
+      || status.syncState === 'unverified' ? 'warning'
     : status.save === 'submitted' ? 'info' : 'default';
-  const showSyncedIcon = status.save === 'submitted' && !status.offline && !stopped;
+  // The success icon is only honest when synchronization is actually proven in the
+  // current connection epoch - never after a bare reconnect.
+  const showSyncedIcon = status.save === 'submitted' && !status.offline && !stopped
+    && status.syncState !== 'unverified' && status.syncState !== 'recovery'
+    && status.syncState !== 'disconnected' && status.syncState !== 'reconnecting'
+    && status.syncState !== 'pending';
 
   return (
     <Box sx={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}>
       {message ? (
         <Alert
-          severity={stopped ? 'error' : status.offline || status.warning ? 'warning' : 'info'}
-          role={stopped ? 'alert' : 'status'}
-          aria-live={stopped ? 'assertive' : 'polite'}
+          severity={stopped || inRecovery ? 'error' : status.offline || status.warning || protocolDown || status.syncState === 'unverified' ? 'warning' : 'info'}
+          role={stopped || inRecovery ? 'alert' : 'status'}
+          aria-live={stopped || inRecovery ? 'assertive' : 'polite'}
           data-testid="my-files-office-recovery"
           sx={{ flexShrink: 0, borderRadius: 0, '& .MuiAlert-message': { width: '100%' } }}
         >

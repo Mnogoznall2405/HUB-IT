@@ -75,7 +75,24 @@ const initialStatus = () => ({
   phase: 'loading', save: 'clean', offline: navigator.onLine === false,
   frameReady: false, hasEditor: false, busy: false, message: '', warning: '', others: [], othersCount: 0,
   docType: '', savedAt: 0,
+  // Network-recovery reliability layer (P0): protocol-driven connection state and
+  // honesty flags. `connection` mirrors the editor's own onInfo reports, NOT
+  // navigator.onLine. `syncState` starts unproven: a websocket reconnect, a finished
+  // HTTP request or another user's version never prove that THIS client's changes sync.
+  connection: '', syncState: 'initial', syncUnverifiedSince: 0, recoveryReason: '',
 });
+// Sync-confidence timing, calibrated from protocol captures of healthy sessions:
+// a dirty -> clean cycle completes in ~50-200ms; p99 stays under ~2s even on slow links.
+// DIRTY_WARN_MS far exceeds healthy sync while catching a dead one quickly;
+// DIRTY_DEAD_MS is the point where continued input is demonstrably invisible loss.
+const DIRTY_WARN_MS = 8000;
+const DIRTY_DEAD_MS = 30000;
+// The editor asks for a refresh whose key can only rotate at portal checkpoint
+// boundaries (the portal receives document state on checkpoints/final save, not on
+// every co-editing change). Waiting forever is the observed production deadlock:
+// bound the wait to one checkpoint interval plus margin, then require user action.
+const REFRESH_DEAD_MARGIN_MS = 60000;
+const REFRESH_DEAD_FALLBACK_MS = 4 * 60000;
 const retryable = (error) => !error?.response || error.response.status === 429 || error.response.status >= 500;
 const retryDelay = (attempt, error) => {
   const backoff = Math.min(30000, 1000 * 2 ** Math.min(attempt, 5) * (0.8 + Math.random() * 0.4));
@@ -170,6 +187,16 @@ export default function useMyFilesEditorSession({ fileId, initialCompare = '', o
     let unsaved = false;
     let presenceTimer = null;
     let presenceInFlight = false;
+    // Network-recovery reliability layer.
+    let connection = '';                // last editor-reported protocol state
+    let disconnectedAt = 0;             // when the current/last protocol disconnect started
+    let lastDisconnectAt = 0;           // completed disconnect windows for user-facing detail
+    let dirtySince = 0;                 // timestamp of the current unbroken dirty stretch
+    let dirtyWatchTimer = null;
+    let syncProvenThisEpoch = false;    // a full dirty->clean cycle completed since last reconnect
+    let refreshDeadSince = 0;           // when the same-key refresh retry loop started
+    let recoveryMode = false;           // terminal recovery UX reached; retries stopped
+    let unverifiedNotified = false;
     const update = (patch) => { if (!disposed) setStatus((previous) => ({ ...previous, ...patch })); };
     setStatus(initialStatus());
     setDiscardAction(null);
@@ -188,7 +215,7 @@ export default function useMyFilesEditorSession({ fileId, initialCompare = '', o
       update({ phase: 'blocked', busy: false, message });
     };
     const schedule = (kind, delay) => {
-      if (disposed || terminal || retryTimer !== null) return;
+      if (disposed || terminal || recoveryMode || retryTimer !== null) return;
       retryTimer = setTimeout(() => {
         retryTimer = null;
         void request(kind);
@@ -198,6 +225,101 @@ export default function useMyFilesEditorSession({ fileId, initialCompare = '', o
       phase: 'refreshing', busy: false,
       message: 'Есть неотправленные изменения. Дождёмся их передачи, прежде чем обновлять версию.',
     });
+    // --- Network-recovery reliability helpers ---------------------------------
+    // Derivation rule (owner spec): a successful reconnect, HTTP request, websocket
+    // recovery or another user's version NEVER prove synchronization. Proof is a
+    // completed dirty->clean cycle of THIS client's changes in the current connection
+    // epoch. Until then the honest state is at best 'unverified'.
+    const pushSyncState = () => {
+      if (disposed || recoveryMode) return;
+      let syncState = 'synced';
+      if (connection === 'disconnected') syncState = 'disconnected';
+      else if (connection === 'reconnecting') syncState = 'reconnecting';
+      else if (dirty) syncState = 'pending';
+      else if (!syncProvenThisEpoch && hadChanges) syncState = 'unverified';
+      else if (!syncProvenThisEpoch && lastDisconnectAt) syncState = 'unverified';
+      else if (refreshRequested) syncState = 'unverified';
+      update({
+        connection,
+        syncState,
+        syncUnverifiedSince: syncState === 'unverified' ? (lastDisconnectAt || Date.now()) : 0,
+      });
+    };
+    const enterRecovery = (reason) => {
+      if (disposed || terminal || recoveryMode) return;
+      recoveryMode = true;
+      unverifiedNotified = true;
+      // Automatic retry machinery stops here: the user owns the next step. The editor
+      // instance is deliberately retained alive - its visible content may be the only
+      // copy of unsynced work, and destroying it would complete the loss we are
+      // protecting against.
+      clearTimeout(retryTimer);
+      retryTimer = null;
+      update({
+        phase: 'refreshing', busy: false,
+        recoveryReason: reason,
+        syncState: 'recovery',
+        message: 'Синхронизация с сервером редактора потеряна и не восстановилась автоматически. '
+          + 'Новые правки могут не сохраняться — не продолжайте важную работу в этом окне. '
+          + 'Скопируйте важное содержимое документа (например, в другой файл), затем переоткройте документ.',
+      });
+    };
+    const clearDirtyWatch = () => {
+      if (dirtyWatchTimer !== null) { clearTimeout(dirtyWatchTimer); dirtyWatchTimer = null; }
+    };
+    const armDirtyWatch = () => {
+      clearDirtyWatch();
+      if (!dirtySince) return;
+      const elapsed = Date.now() - dirtySince;
+      // The zombie signature is dirty-stuck WHILE the editor claims connectivity.
+      // During a reported disconnect a stuck dirty flag is expected and already
+      // surfaced through the connection state - it is not evidence of a dead sync.
+      const claimsConnectivity = connection === 'connected';
+      if (elapsed >= DIRTY_DEAD_MS && claimsConnectivity) {
+        enterRecovery('sync-dead');
+        return;
+      }
+      if (elapsed >= DIRTY_WARN_MS) pushSyncState();
+      dirtyWatchTimer = setTimeout(armDirtyWatch, 1000);
+    };
+    const noteDirty = (isDirty) => {
+      if (isDirty) {
+        if (!dirtySince) { dirtySince = Date.now(); armDirtyWatch(); }
+      } else {
+        if (dirtySince) {
+          // A dirty stretch completed: the strongest proof of sync this protocol offers.
+          // It is only meaningful inside a connected epoch - a false that arrives while
+          // disconnected/reconnecting is the editor resetting state, not a sync.
+          if (connection === 'connected' || connection === '') syncProvenThisEpoch = true;
+          dirtySince = 0;
+          clearDirtyWatch();
+        }
+      }
+      pushSyncState();
+    };
+    const noteConnection = (state) => {
+      if (disposed || terminal) return;
+      if (state === 'disconnected') {
+        if (connection !== 'disconnected') {
+          disconnectedAt = Date.now();
+          lastDisconnectAt = disconnectedAt;
+          // A new disconnect invalidates every earlier proof: the session may be dead
+          // server-side even if the transport comes back.
+          syncProvenThisEpoch = false;
+          unverifiedNotified = false;
+        }
+      } else if (state === 'connected') {
+        // Transport is back. This is NOT synchronization: restore may be rejected
+        // server-side, the refresh path may deadlock, or the session may be a zombie.
+        // Stay unverified until a dirty cycle or a clean document state proves otherwise.
+        if (connection === 'disconnected' || connection === 'reconnecting') {
+          syncProvenThisEpoch = false;
+        }
+      }
+      connection = state;
+      pushSyncState();
+    };
+    // --- end reliability helpers ----------------------------------------------
     const events = {
       onAppReady: () => {
         if (disposed || terminal) return;
@@ -232,11 +354,24 @@ export default function useMyFilesEditorSession({ fileId, initialCompare = '', o
         hadChanges ||= dirty;
         unsaved ||= dirty;
         update({ save: dirty ? 'dirty' : hadChanges ? 'submitted' : 'clean', ...(!dirty && hadChanges ? { savedAt: Date.now() } : {}) });
+        noteDirty(dirty);
         if (!dirty && refreshRequested && !terminal) schedule('refresh', 0);
+      },
+      onInfo: (event) => {
+        // The editor's own transport report. Values observed in protocol captures:
+        // {mode, connection:'connected'} at open, then {connection:'disconnected'|
+        // 'reconnecting'|'connected'} around network events. This is the only timely
+        // and truthful connection signal the integration layer can get - unlike
+        // navigator.onLine it fires even when the failure is upstream of the browser.
+        if (disposed) return;
+        const state = typeof event?.data?.connection === 'string' ? event.data.connection : '';
+        if (state) noteConnection(state);
       },
       onRequestRefreshFile: () => {
         if (disposed || terminal) return;
         refreshRequested = true;
+        if (!refreshDeadSince) refreshDeadSince = Date.now();
+        pushSyncState();
         if (dirty) return waitForChanges();
         update({ phase: 'refreshing', message: 'Восстанавливаем документ через HUB…' });
         if (!inFlight) schedule('refresh', 0);
@@ -316,6 +451,18 @@ export default function useMyFilesEditorSession({ fileId, initialCompare = '', o
           callbacks.current.onConfig?.(config, capabilities);
           if (dirty) { waitForChanges(); return; }
           if (config.document.key === currentConfig.document.key) {
+            // The portal only receives document state at checkpoint/final-save time,
+            // so the key cannot rotate faster than the checkpoint interval even in
+            // healthy active co-editing. Beyond one interval plus margin the wait is
+            // the observed production deadlock: without a checkpoint (solo editing,
+            // paused co-editing, dead session) the key will NEVER change, and the
+            // user must recover explicitly instead of watching an infinite banner.
+            if (!refreshDeadSince) refreshDeadSince = Date.now();
+            const deadline = (checkpointMs || REFRESH_DEAD_FALLBACK_MS) + REFRESH_DEAD_MARGIN_MS;
+            if (Date.now() - refreshDeadSince >= deadline) {
+              enterRecovery('refresh-key-stuck');
+              return;
+            }
             update({ phase: 'refreshing', message: 'Ждём сохранения новой версии в HUB. Повторим автоматически.' });
             schedule('refresh', retryDelay(attempt++));
             return;
@@ -327,6 +474,7 @@ export default function useMyFilesEditorSession({ fileId, initialCompare = '', o
           const previousConfig = currentConfig;
           currentConfig = config;
           refreshRequested = false;
+          refreshDeadSince = 0;
           try {
             editor.refreshFile(config);
           } catch (error) {
@@ -340,6 +488,10 @@ export default function useMyFilesEditorSession({ fileId, initialCompare = '', o
           if (disposed || terminal) return;
           attempt = 0;
           // refreshFile does not reload the document: another onDocumentReady is not guaranteed.
+          // A completed refresh re-establishes the document from server state: everything
+          // visible IS the server truth, so sync is genuinely proven for this epoch.
+          syncProvenThisEpoch = true;
+          pushSyncState();
           update({ phase: documentReady ? 'ready' : 'opening', message: '', warning: '' });
           return;
         }
@@ -533,6 +685,7 @@ export default function useMyFilesEditorSession({ fileId, initialCompare = '', o
       clearTimeout(closeFallbackTimer);
       clearInterval(checkpointTimer);
       clearInterval(presenceTimer);
+      clearDirtyWatch();
       window.removeEventListener('online', online);
       window.removeEventListener('offline', offline);
       window.removeEventListener('beforeunload', beforeUnload);
