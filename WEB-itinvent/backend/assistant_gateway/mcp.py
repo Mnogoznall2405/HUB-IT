@@ -137,7 +137,14 @@ MCP_INSTRUCTIONS = (
     "Personal memory: when the user asks to remember something durable (preferences, role, "
     "recurring work context) call hub_memory_save once per fact; never store secrets or one-off "
     "tasks. Use hub_memory_recall/hub_memory_list to check existing notes and hub_memory_forget "
-    "when the user asks to forget. Notes are private to the asking employee."
+    "when the user asks to forget. Notes are private to the asking employee. "
+    "Action drafts: hub_office_action_task_create_draft, hub_office_action_task_comment_draft and "
+    "hub_office_action_task_status_draft only PREPARE an action. A successful call means a draft "
+    "card was created in the user's HUB assistant conversation — nothing was executed yet. "
+    "Tell the user exactly that: the draft awaits their review in the HUB chat with the assistant, "
+    "where they can edit, confirm or reject it. Never claim the action is done, never retry the "
+    "same draft after success, and never treat draft creation as execution. If portal_delivery "
+    "in the result says published=false, warn the user that the card did not reach the portal."
 )
 
 # JSON-RPC 2.0 error codes.
@@ -151,16 +158,19 @@ _JSONRPC_TOOL_OUTPUT_LIMIT = -32000
 
 _LEGACY_VERSION_RE = re.compile(r"^202[45]-\d{2}-\d{2}$")
 
-# MCP v1 exposes pure-read tools plus a deliberate owner-scoped write
-# carve-out for personal memory notes. Every non-memory entry MUST stay
-# classified ``read`` in ``backend.ai_chat.tools.context`` — both the list
-# and call handlers re-check the effect classification on every request.
-# Memory entries: memory.recall/memory.list are reads; memory.save/memory.forget
-# are ACTION-classified writes admitted ONLY through MCP_MEMORY_WRITE_TOOL_IDS
-# below (never through a generic action allowance). They are strictly
-# owner-scoped (the user comes from the grant, never from arguments), bounded
-# by a per-user note cap and audited like every other call; note content is
-# never logged.
+# MCP exposes pure-read tools plus two deliberate exact-id ACTION-classified
+# carve-outs, both pinned in ``_mcp_effect_exposable`` so reclassification
+# fails closed:
+# - memory.save/memory.forget: owner-scoped personal notes (the user comes
+#   from the grant, never from arguments), bounded by a per-user note cap
+#   and audited like every other call; note content is never logged.
+# - the draft-action allowlist in ``draft_actions.MCP_DRAFT_TOOL_IDS``:
+#   prepare-only tools that persist a pending confirmation card. They never
+#   execute anything; execution always requires the employee's explicit
+#   confirmation in the trusted HUB portal with server-side re-verification
+#   of permissions, ownership and the exact frozen payload. Draft cards are
+#   bound to the employee's real assistant conversation and published there
+#   as bot messages (see draft_actions.py).
 # Deliberately excluded pure-read ids:
 # - itinvent.equipment.search_multi_db: cross-database admin aggregation;
 # - itinvent.user.by_name / itinvent.user.full_context: broad legacy PII
@@ -250,10 +260,17 @@ MCP_EXPOSED_TOOL_IDS: tuple[str, ...] = (
     # Personal memory notes of the asking employee (read tools).
     "memory.recall",
     "memory.list",
-    # Personal memory writes — see the carve-out comment above. These are the
-    # ONLY write tools exposed through MCP v1.
+    # Personal memory writes — see the carve-out comment above.
     "memory.save",
     "memory.forget",
+    # Action drafts — prepare-only tools. Calling one persists a pending
+    # confirmation card in the employee's assistant conversation; nothing is
+    # executed until the employee explicitly confirms in the trusted HUB
+    # portal, where permissions, ownership and the exact frozen payload are
+    # re-verified. See draft_actions.MCP_DRAFT_TOOL_IDS.
+    "office.action.task_create_draft",
+    "office.action.task_comment_draft",
+    "office.action.task_status_draft",
 )
 
 # Exact-id write carve-out. An id present here is admitted only while it
@@ -264,15 +281,30 @@ MCP_MEMORY_WRITE_TOOL_IDS: frozenset[str] = frozenset({"memory.save", "memory.fo
 def _mcp_effect_exposable(tool_id: str) -> bool:
     """Whether the tool's effect classification allows MCP exposure.
 
-    Pure reads are the default. The memory write pair is the single
-    deliberate exception, exact-id matched AND pinned to ACTION so a future
-    reclassification either way (read or unknown) fails closed for writes
-    and the read path stays consistent for genuinely read tools.
+    Pure reads are the default. Two deliberate exact-id exceptions, both
+    pinned to ACTION so a future reclassification either way (read or
+    unknown) fails closed:
+
+    - the memory write pair (personal notes of the asking employee);
+    - the draft-action allowlist (``draft_actions.MCP_DRAFT_TOOL_IDS``):
+      tools that only persist a pending confirmation card. They execute
+      nothing themselves — execution always requires the employee's
+      explicit in-portal confirmation with server-side re-verification.
     """
+    from backend.assistant_gateway.draft_actions import MCP_DRAFT_TOOL_IDS
+
     effect = tool_effect(tool_id)
     if effect == TOOL_EFFECT_READ:
-        return tool_id not in MCP_MEMORY_WRITE_TOOL_IDS
-    return tool_id in MCP_MEMORY_WRITE_TOOL_IDS and effect == TOOL_EFFECT_ACTION
+        return tool_id not in MCP_MEMORY_WRITE_TOOL_IDS and tool_id not in MCP_DRAFT_TOOL_IDS
+    if effect != TOOL_EFFECT_ACTION:
+        return False
+    return tool_id in MCP_MEMORY_WRITE_TOOL_IDS or tool_id in MCP_DRAFT_TOOL_IDS
+
+
+def _draft_tool_ids() -> frozenset[str]:
+    from backend.assistant_gateway.draft_actions import MCP_DRAFT_TOOL_IDS
+
+    return MCP_DRAFT_TOOL_IDS
 
 _ACT_UNAVAILABLE_TEXT = (
     "This tool prepares a data-changing action. The confirmation flow is not "
@@ -363,6 +395,7 @@ def _build_tool_context(
     claims,
     user: User,
     user_payload: dict[str, Any],
+    tool_id: str | None = None,
     deadline_monotonic: float | None = None,
     cancellation_event: threading.Event | None = None,
 ) -> AiToolExecutionContext:
@@ -371,10 +404,25 @@ def _build_tool_context(
     except Exception:
         effective_database_id = None
     enabled = _exposed_tool_ids_for_user(user_payload)
+    conversation_id = f"mcp-{claims.jti}"
+    if tool_id is not None:
+        from backend.assistant_gateway.draft_actions import (
+            MCP_DRAFT_TOOL_IDS,
+            resolve_mcp_draft_conversation_id,
+        )
+
+        if tool_id in MCP_DRAFT_TOOL_IDS:
+            # Draft cards must land in a real conversation the employee can
+            # open in the portal: the canonical assistant conversation is
+            # resolved (lazily created on first use) per employee.  The
+            # synthetic mcp-<jti> id would make the card invisible and the
+            # action practically unconfirmable.  Resolution cost is paid only
+            # for draft calls; pure reads keep the free synthetic context.
+            conversation_id = resolve_mcp_draft_conversation_id(int(user.id))
     return AiToolExecutionContext(
         bot_id="hub-assistant-mcp",
         bot_title=MCP_SERVER_TITLE,
-        conversation_id=f"mcp-{claims.jti}",
+        conversation_id=conversation_id,
         run_id=f"mcpcall-{uuid.uuid4().hex[:16]}",
         user_id=int(user.id),
         user_payload=user_payload,
@@ -788,6 +836,18 @@ def _mcp_tool_list_entry(tool_id: str, tool: Any) -> dict[str, Any]:
             # memory.forget deletes a note; memory.save is additive/idempotent.
             "destructiveHint": tool_id == "memory.forget",
             "idempotentHint": True,
+            "openWorldHint": False,
+        }
+    elif tool_id in _draft_tool_ids():
+        annotations = {
+            # A draft call persists a pending action and publishes a portal
+            # message — server state visibly changes — but the corporate
+            # action itself is never executed, so nothing is destructive.
+            # Repeating the call can create a second pending draft, hence
+            # not idempotent.
+            "readOnlyHint": False,
+            "destructiveHint": False,
+            "idempotentHint": False,
             "openWorldHint": False,
         }
     else:
@@ -1869,7 +1929,7 @@ def _execute_tool_call(
     arguments: dict[str, Any],
 ) -> dict[str, Any]:
     """Synchronous execution body retained for compatibility and direct tests."""
-    context = _build_tool_context(claims=claims, user=user, user_payload=user_payload)
+    context = _build_tool_context(claims=claims, user=user, user_payload=user_payload, tool_id=tool_id)
     requested_database_id = str(arguments.get("database_id") or "").strip()
     if requested_database_id and (
         normalize_database_id(requested_database_id) is None
@@ -1885,6 +1945,7 @@ def _execute_tool_call(
         raw_args=arguments,
         context=context,
     )
+    _maybe_publish_draft_card(tool_id=tool_id, result=result, context=context)
     return _shape_tool_call_result(result, tool_id=tool_id)
 
 
@@ -1913,6 +1974,7 @@ async def _execute_tool_call_async(
         claims=claims,
         user=user,
         user_payload=user_payload,
+        tool_id=tool_id,
         deadline_monotonic=deadline_monotonic,
         cancellation_event=cancellation_event,
     )
@@ -1958,7 +2020,50 @@ async def _execute_tool_call_async(
     may_still_run = diagnostic.get("error_code") == "tool_timeout"
     if slot_lease is not None and not may_still_run:
         slot_lease.cancel_deferral()
+    await run_in_threadpool(_maybe_publish_draft_card, tool_id=tool_id, result=result, context=context)
     return await run_in_threadpool(_shape_tool_call_result, result, tool_id=tool_id)
+
+
+def _maybe_publish_draft_card(*, tool_id: str, result, context) -> None:
+    """Publish a successful draft card into the employee's portal conversation.
+
+    Failure handling is deliberately loud-but-nonfatal: the pending action
+    already exists and expires on its own within an hour, so the safest
+    degradation is to annotate the tool result — the model must tell the
+    employee the card could not be delivered to the portal — rather than
+    pretend nothing happened or fail the call after the draft was created.
+    """
+    from backend.assistant_gateway.draft_actions import MCP_DRAFT_TOOL_IDS, publish_mcp_draft_card
+
+    if tool_id not in MCP_DRAFT_TOOL_IDS:
+        return
+    if not getattr(result, "ok", False):
+        return
+    data = getattr(result, "data", None)
+    if not isinstance(data, dict) or not isinstance(data.get("action_card"), dict):
+        return
+    try:
+        message_id = publish_mcp_draft_card(
+            conversation_id=str(getattr(context, "conversation_id", "") or ""),
+            run_id=str(getattr(context, "run_id", "") or ""),
+            user_id=int(getattr(context, "user_id", 0) or 0),
+        )
+        if message_id:
+            data["portal_delivery"] = {"published": True, "message_id": message_id}
+    except Exception as exc:
+        logger.error(
+            "assistant_mcp_draft_publish_failed tool_id=%s error_type=%s",
+            tool_id,
+            type(exc).__name__,
+        )
+        data["portal_delivery"] = {
+            "published": False,
+            "warning": (
+                "Черновик создан, но карточку не удалось доставить в портал. "
+                "Сообщите пользователю: действие НЕ будет выполнено — откройте "
+                "диалог с ассистентом в HUB или повторите поручение."
+            ),
+        }
 
 
 @dataclass(slots=True)

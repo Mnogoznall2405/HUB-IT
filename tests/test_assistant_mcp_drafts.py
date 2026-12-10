@@ -1,0 +1,430 @@
+"""PR-P1 boundary tests: MCP action-draft exposure and confirmation binding.
+
+Covers the draft-action pipeline through the real streamable-HTTP MCP
+endpoint with a chat-enabled sqlite runtime:
+
+- tools/list exposes the allowlisted task drafts only when the employee
+  holds the tasks permission; non-allowlisted action drafts never appear;
+- tools/call on a task draft creates a real pending action bound to the
+  employee's canonical assistant conversation — never the synthetic
+  mcp-<jti> context id — and publishes the card as a bot message;
+- the trusted confirm path executes the draft (the task really appears in
+  the Hub service) and enforces initiator-only ownership;
+- the MCP surface itself carries no confirmation capability.
+
+No LLM calls, no external network.
+"""
+from __future__ import annotations
+
+import importlib
+import json
+import os
+import sys
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+WEB_ROOT = PROJECT_ROOT / "WEB-itinvent"
+if str(WEB_ROOT) not in sys.path:
+    sys.path.insert(0, str(WEB_ROOT))
+
+os.environ.setdefault("APP_ENV", "development")
+os.environ.setdefault("ENVIRONMENT", "development")
+
+import conftest  # noqa: E402
+import backend.api.deps as deps  # noqa: E402
+from backend.assistant_gateway.mcp import router as assistant_mcp_router  # noqa: E402
+from backend.assistant_gateway.router import router as assistant_router  # noqa: E402
+from backend.services.auth_runtime_store_service import auth_runtime_store_service  # noqa: E402
+from backend.services.session_service import session_service  # noqa: E402
+from backend.services.trusted_device_service import trusted_device_service  # noqa: E402
+from backend.services.user_service import user_service  # noqa: E402
+from backend.utils.security import create_access_token  # noqa: E402
+
+hub_service_module = importlib.import_module("backend.services.hub_service")
+office_module = importlib.import_module("backend.ai_chat.tools.office")
+
+MCP_PATH = "/api/v1/assistant/mcp"
+
+
+def _jsonrpc(method: str, params=None, msg_id=1) -> dict:
+    message = {"jsonrpc": "2.0", "id": msg_id, "method": method}
+    if params is not None:
+        message["params"] = params
+    return message
+
+
+def _mcp_headers(grant: str) -> dict[str, str]:
+    return {
+        "Authorization": f"Bearer {grant}",
+        "Content-Type": "application/json",
+        "Accept": "application/json, text/event-stream",
+    }
+
+
+def _raw_user(user_id: int, username: str, permissions: list[str], role: str = "viewer") -> dict:
+    return {
+        "id": user_id,
+        "username": username,
+        "email": None,
+        "full_name": username.title(),
+        "is_active": True,
+        "role": role,
+        "permissions": permissions,
+        "use_custom_permissions": True,
+        "custom_permissions": permissions,
+        "auth_source": "local",
+        "telegram_id": None,
+        "assigned_database": None,
+        "mailbox_email": None,
+        "mailbox_login": None,
+        "mail_profile_mode": "manual",
+        "mail_signature_html": None,
+        "mail_is_configured": False,
+        "created_at": None,
+        "updated_at": None,
+        "mail_updated_at": None,
+    }
+
+
+def _configure_chat_enabled_runtime(tmp_path: Path, monkeypatch) -> str:
+    """Combined app+chat sqlite schema, same pattern as test_ai_chat_runtime."""
+    database_url = f"sqlite:///{(tmp_path / 'mcp_drafts.db').as_posix()}"
+    monkeypatch.setenv("APP_DATABASE_URL", database_url)
+    monkeypatch.setenv("CHAT_DATABASE_URL", database_url)
+    monkeypatch.setenv("CHAT_ENABLED", "1")
+
+    backend_config = importlib.import_module("backend.config")
+    appdb_db = importlib.import_module("backend.appdb.db")
+    chat_db = importlib.import_module("backend.chat.db")
+
+    monkeypatch.setattr(backend_config.config.app_db, "database_url", database_url, raising=False)
+    monkeypatch.setattr(backend_config.config.chat, "database_url", database_url, raising=False)
+    monkeypatch.setattr(backend_config.config.chat, "enabled", True, raising=False)
+    monkeypatch.setattr(appdb_db.config.app_db, "database_url", database_url, raising=False)
+    monkeypatch.setattr(chat_db.config.app_db, "database_url", database_url, raising=False)
+    monkeypatch.setattr(chat_db.config.chat, "database_url", database_url, raising=False)
+    monkeypatch.setattr(chat_db.config.chat, "enabled", True, raising=False)
+
+    appdb_db._engines.clear()
+    appdb_db._session_factories.clear()
+    appdb_db._initialized_schema_urls.clear()
+    chat_db._engines.clear()
+    chat_db._session_factories.clear()
+    chat_db._read_engines.clear()
+    chat_db._read_session_factories.clear()
+    chat_db._engine = None
+    chat_db._session_factory = None
+    chat_db._read_engine = None
+    chat_db._read_session_factory = None
+    conftest.copy_chat_schema_for_url(database_url)
+    return database_url
+
+
+@pytest.fixture
+def mcp_draft_runtime(monkeypatch, tmp_path):
+    """Grant-auth MCP runtime with chat enabled and a real sqlite HubService."""
+    _configure_chat_enabled_runtime(tmp_path, monkeypatch)
+    monkeypatch.setenv("TASK_DISCUSSION_CHAT_ENABLED", "0")
+    monkeypatch.setenv("TASK_EMAIL_AUTODISPATCH_ENABLED", "0")
+    task_discussion_module = importlib.import_module("backend.chat.task_discussion")
+    monkeypatch.setattr(task_discussion_module, "is_task_discussion_chat_enabled", lambda: False)
+
+    grant_user = _raw_user(
+        42,
+        "mcp-drafter",
+        ["chat.ai.sandbox", "chat.ai.use", "tasks.read", "tasks.create", "tasks.write", "tasks.review"],
+    )
+    admin = _raw_user(5, "mcp-admin", ["chat.ai.sandbox", "tasks.read", "tasks.manage_all", "tasks.review"], role="admin")
+    outsider = _raw_user(7, "mcp-outsider", ["chat.ai.sandbox", "chat.ai.use", "tasks.read"])
+    raw_users = {42: grant_user, 5: admin, 7: outsider}
+
+    state = {"session_active": True}
+    session_id = "mcp-draft-auth-session"
+    access_jwt = create_access_token(
+        {"sub": grant_user["username"], "user_id": grant_user["id"], "session_id": session_id}
+    )
+
+    monkeypatch.setattr(auth_runtime_store_service, "is_jti_revoked", lambda jti, *, use_cache=True: False)
+    monkeypatch.setattr(
+        user_service,
+        "get_by_id",
+        lambda user_id: dict(raw_users[int(user_id)]) if int(user_id) in raw_users else None,
+    )
+    monkeypatch.setattr(
+        user_service,
+        "get_by_username",
+        lambda username: next((dict(u) for u in raw_users.values() if u["username"] == str(username)), None),
+    )
+    monkeypatch.setattr(user_service, "list_users", lambda: [dict(u) for u in raw_users.values()])
+    monkeypatch.setattr(
+        session_service,
+        "is_session_active_for_user",
+        lambda sid, user_id, **kwargs: bool(state["session_active"]) and sid == session_id and int(user_id) == grant_user["id"],
+    )
+    monkeypatch.setattr(session_service, "is_session_active", lambda sid, **kwargs: bool(state["session_active"]))
+    monkeypatch.setattr(session_service, "touch_session_nowait", lambda sid: None)
+    monkeypatch.setattr(
+        trusted_device_service,
+        "is_token_device_valid",
+        lambda *, user_id, token_device_id: True,
+    )
+    monkeypatch.setattr(deps, "with_owner_permissions", lambda permissions, user_id: list(permissions))
+
+    store = SimpleNamespace(
+        db_path=str(tmp_path / "mcp_draft_tasks.db"),
+        data_dir=str(tmp_path / "data"),
+    )
+    Path(store.data_dir).mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(hub_service_module, "get_local_store", lambda: store)
+    monkeypatch.setattr(hub_service_module, "is_app_database_configured", lambda: False)
+
+    service = hub_service_module.HubService()
+    monkeypatch.setattr(hub_service_module, "hub_service", service)
+    monkeypatch.setattr(office_module, "hub_service", service)
+    # action_cards binds the hub_service singleton at module import time;
+    # execution of confirmed drafts resolves it there, not in services.
+    action_cards_module = importlib.import_module("backend.ai_chat.action_cards")
+    monkeypatch.setattr(action_cards_module, "hub_service", service)
+    monkeypatch.setattr(service, "_schedule_task_email_outbox_dispatch", lambda: None)
+
+    project = service.create_task_project(name="Черновой проект", code="DRAFT-T")
+
+    app = FastAPI()
+    app.include_router(assistant_router, prefix="/api/v1/assistant")
+    app.include_router(assistant_mcp_router, prefix="/api/v1/assistant")
+
+    # Real users must exist in the app DB for bot users / memberships to
+    # resolve. The synthetic service layer above is what the tools read; the
+    # app DB rows only anchor ids for the chat pipeline.
+    from backend.appdb.db import app_session, ensure_app_schema_initialized
+    from backend.appdb.models import AppUser
+
+    ensure_app_schema_initialized()
+    with app_session() as session:
+        for raw in raw_users.values():
+            if session.get(AppUser, int(raw["id"])) is None:
+                session.add(
+                    AppUser(
+                        id=int(raw["id"]),
+                        username=raw["username"],
+                        full_name=raw["full_name"],
+                        role=raw["role"],
+                        is_active=True,
+                        use_custom_permissions=True,
+                        custom_permissions_json=json.dumps(raw["custom_permissions"]),
+                    )
+                )
+        session.flush()
+
+    draft_actions_module = importlib.import_module("backend.assistant_gateway.draft_actions")
+    draft_actions_module.reset_mcp_draft_conversation_cache()
+
+    return SimpleNamespace(
+        app=app,
+        client=TestClient(app),
+        raw_user=grant_user,
+        raw_users=raw_users,
+        state=state,
+        session_id=session_id,
+        access_jwt=access_jwt,
+        project_id=str(project["id"]),
+        hub_service=service,
+    )
+
+
+def _grant(runtime) -> str:
+    auth_runtime_store_service.delete("rate_limit", f"assistant_grant:{int(runtime.raw_user['id'])}")
+    auth_runtime_store_service.delete("rate_limit", f"assistant_mcp_tool:{int(runtime.raw_user['id'])}")
+    response = runtime.client.post(
+        "/api/v1/assistant/grant",
+        json={},
+        headers={"Authorization": f"Bearer {runtime.access_jwt}"},
+    )
+    assert response.status_code == 200
+    return response.json()["grant"]
+
+
+def _call(runtime, grant: str, message: dict):
+    return runtime.client.post(MCP_PATH, json=message, headers=_mcp_headers(grant))
+
+
+def _tool_result_payload(response) -> dict:
+    assert response.status_code == 200
+    result = response.json().get("result") or {}
+    content = result.get("content") or []
+    assert content, f"tools/call returned no content: {response.text[:400]}"
+    text = content[0].get("text") or ""
+    if text.startswith("<<UNTRUSTED_tool_result"):
+        text = text.split("\n", 1)[1].rsplit("\n<<END_UNTRUSTED_tool_result", 1)[0]
+    return json.loads(text)
+
+
+# ---------------------------------------------------------------------------
+# exposure
+# ---------------------------------------------------------------------------
+
+
+def test_tools_list_exposes_allowlisted_task_drafts_for_permissioned_user(mcp_draft_runtime) -> None:
+    grant = _grant(mcp_draft_runtime)
+    response = _call(mcp_draft_runtime, grant, _jsonrpc("tools/list"))
+    names = [tool["name"] for tool in response.json()["result"]["tools"]]
+    assert "hub_office_action_task_create_draft" in names
+    assert "hub_office_action_task_comment_draft" in names
+    assert "hub_office_action_task_status_draft" in names
+
+
+def test_tools_list_never_exposes_non_allowlisted_action_drafts(mcp_draft_runtime) -> None:
+    """Mail/chat/itinvent/ad/network/helpdesk drafts stay unreachable even for
+    a fully permissioned employee: exposure is exact-id, not family-wide."""
+    grant = _grant(mcp_draft_runtime)
+    response = _call(mcp_draft_runtime, grant, _jsonrpc("tools/list"))
+    names = [tool["name"] for tool in response.json()["result"]["tools"]]
+    forbidden = [name for name in names if "_draft" in name]
+    assert sorted(forbidden) == sorted(
+        [
+            "hub_office_action_task_create_draft",
+            "hub_office_action_task_comment_draft",
+            "hub_office_action_task_status_draft",
+        ]
+    )
+    assert not any("mail" in name and "action" in name for name in names)
+    assert not any("itinvent_action" in name for name in names)
+    assert not any("ad_action" in name for name in names)
+    assert not any("network_action" in name for name in names)
+
+
+def test_tools_list_draft_visibility_follows_tasks_permission_boundary(mcp_draft_runtime) -> None:
+    """RBAC boundary check: tasks.create is viewer-baseline (self-service task
+    creation is a capability of every employee), so the create draft stays
+    visible; comment/status drafts require tasks.write and must hide."""
+    mcp_draft_runtime.raw_users[42]["permissions"] = ["chat.ai.sandbox", "chat.ai.use", "tasks.read"]
+    mcp_draft_runtime.raw_users[42]["custom_permissions"] = ["chat.ai.sandbox", "chat.ai.use", "tasks.read"]
+    grant = _grant(mcp_draft_runtime)
+    response = _call(mcp_draft_runtime, grant, _jsonrpc("tools/list"))
+    names = [tool["name"] for tool in response.json()["result"]["tools"]]
+    assert "hub_office_action_task_create_draft" in names
+    assert "hub_office_action_task_comment_draft" not in names
+    assert "hub_office_action_task_status_draft" not in names
+
+
+# ---------------------------------------------------------------------------
+# draft creation + conversation binding + publish
+# ---------------------------------------------------------------------------
+
+
+def _create_task_draft(runtime, grant) -> dict:
+    response = _call(
+        runtime,
+        grant,
+        _jsonrpc(
+            "tools/call",
+            {
+                "name": "hub_office_action_task_create_draft",
+                "arguments": {
+                    "title": "Подготовить отчёт по инвентаризации",
+                    "description": "Черновик, созданный через MCP.",
+                    "assignee_user_id": 42,
+                    "controller_user_id": 5,
+                    "project_id": runtime.project_id,
+                    "due_at": (datetime.now(timezone.utc) + timedelta(days=3)).isoformat(),
+                },
+            },
+        ),
+    )
+    return _tool_result_payload(response)
+
+
+def test_task_create_draft_binds_real_conversation_and_publishes_card(mcp_draft_runtime) -> None:
+    grant = _grant(mcp_draft_runtime)
+    payload = _create_task_draft(mcp_draft_runtime, grant)
+
+    data = payload.get("data") or {}
+    card = data.get("action_card")
+    assert isinstance(card, dict), f"no action_card in tool payload data: {list(data)}"
+    assert card.get("status") == "pending"
+
+    conversation_id = str(card.get("conversation_id") or "")
+    assert conversation_id, "draft card carries no conversation binding"
+    assert not conversation_id.startswith("mcp-"), "draft bound to synthetic MCP context id"
+
+    from backend.appdb.db import app_session
+    from backend.appdb.models import AppAiPendingAction
+    from backend.chat.db import chat_session
+    from backend.chat.models import ChatConversation, ChatMessage
+    from sqlalchemy import select
+
+    with app_session() as session:
+        row = session.get(AppAiPendingAction, str(card.get("id")))
+        assert row is not None
+        assert row.status == "pending"
+        assert int(row.requester_user_id) == 42
+        # Published: the card is attached to a real bot message.
+        assert row.message_id, "draft card was not attached to any message"
+
+    with chat_session() as chat_db:
+        conversation = chat_db.get(ChatConversation, conversation_id)
+        assert conversation is not None, "bound conversation does not exist in chat schema"
+        message = chat_db.get(ChatMessage, str(row.message_id))
+        assert message is not None, "card message missing in chat schema"
+        assert str(message.conversation_id) == conversation_id
+
+    delivery = (payload.get("data") or {}).get("portal_delivery") or {}
+    assert delivery.get("published") is True
+
+
+def test_task_draft_confirm_executes_only_for_initiator(mcp_draft_runtime) -> None:
+    grant = _grant(mcp_draft_runtime)
+    payload = _create_task_draft(mcp_draft_runtime, grant)
+    card = (payload.get("data") or {})["action_card"]
+
+    from backend.ai_chat.action_cards import confirm_action
+
+    outsider = SimpleNamespace(**{**mcp_draft_runtime.raw_users[7], "id": 7})
+    with pytest.raises(PermissionError):
+        confirm_action(action_id=str(card["id"]), current_user=outsider)
+
+    owner = SimpleNamespace(**{**mcp_draft_runtime.raw_users[42], "id": 42})
+    confirmed = confirm_action(action_id=str(card["id"]), current_user=owner)
+    assert confirmed.get("status") in {"confirmed", "executing"}, f"confirm failed: {confirmed.get('error_text') or confirmed.get('result') or confirmed}"
+
+    result = mcp_draft_runtime.hub_service.list_tasks(user_id=5, scope="all", allow_all_scope=True, q="инвентаризации")
+    items = result.get("items") or []
+    titles = [str(item.get("title") or "") for item in items]
+    assert any("инвентаризации" in title for title in titles), "confirmed draft did not materialize as a real task"
+
+
+def test_second_confirm_is_rejected_replay_protection(mcp_draft_runtime) -> None:
+    grant = _grant(mcp_draft_runtime)
+    payload = _create_task_draft(mcp_draft_runtime, grant)
+    card = (payload.get("data") or {})["action_card"]
+
+    from backend.ai_chat.action_cards import confirm_action
+
+    owner = SimpleNamespace(**{**mcp_draft_runtime.raw_users[42], "id": 42})
+    first = confirm_action(action_id=str(card["id"]), current_user=owner)
+    assert first.get("status") in {"confirmed", "executing"}, f"first confirm failed: {first}"
+    second = confirm_action(action_id=str(card["id"]), current_user=owner)
+    assert second.get("status") != "pending"
+    # No double execution: exactly one task with this title exists.
+    result = mcp_draft_runtime.hub_service.list_tasks(user_id=5, scope="all", allow_all_scope=True, q="инвентаризации")
+    items = result.get("items") or []
+    matching = [item for item in items if "инвентаризации" in str(item.get("title") or "")]
+    assert len(matching) == 1
+
+
+def test_mcp_surface_has_no_confirmation_capability(mcp_draft_runtime) -> None:
+    """The model can draft but never confirm: no confirm/execute/approve-ish
+    tool exists anywhere in the MCP exposure for any permission level."""
+    grant = _grant(mcp_draft_runtime)
+    response = _call(mcp_draft_runtime, grant, _jsonrpc("tools/list"))
+    names = [tool["name"] for tool in response.json()["result"]["tools"]]
+    assert not any(
+        any(marker in name for marker in ("confirm", "approve", "execute_action", "action_run"))
+        for name in names
+    )
