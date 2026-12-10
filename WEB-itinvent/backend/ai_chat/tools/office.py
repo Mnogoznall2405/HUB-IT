@@ -10,6 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 from backend.ai_chat.tools.base import AiTool, AiToolResult
 from backend.ai_chat.tools.context import (
     AiToolExecutionContext,
+    OFFICE_TOOL_ACTION_MAIL_FORWARD_DRAFT,
     OFFICE_TOOL_ACTION_MAIL_REPLY_DRAFT,
     OFFICE_TOOL_ACTION_MAIL_SEND_DRAFT,
     OFFICE_TOOL_ACTION_TASK_COMMENT_DRAFT,
@@ -386,6 +387,35 @@ class MailReplyDraftArgs(MailDraftArgs):
         return _normalize_text(value)
 
 
+class MailForwardDraftArgs(MailDraftArgs):
+    forward_message_id: str = Field(..., min_length=1, max_length=2048)
+    # Opaque attachment references (id or download_token) copied from the source
+    # message as returned by office.mail.get_message. Omit (null) to carry every
+    # non-inline attachment of the original message; pass an explicit list —
+    # possibly empty — to forward only those (or none).
+    forward_attachment_refs: Optional[list[str]] = Field(default=None, max_length=200)
+
+    @field_validator("forward_message_id", mode="before")
+    @classmethod
+    def _normalize_forward_id(cls, value):
+        return _normalize_text(value)
+
+    @field_validator("forward_attachment_refs", mode="before")
+    @classmethod
+    def _normalize_forward_refs(cls, value):
+        if value is None:
+            return None
+        items = value if isinstance(value, list) else [value]
+        seen: set[str] = set()
+        result: list[str] = []
+        for item in items:
+            token = _normalize_text(item)
+            if token and token not in seen:
+                seen.add(token)
+                result.append(token)
+        return result
+
+
 class TaskCreateDraftArgs(BaseModel):
     model_config = ConfigDict(
         json_schema_extra={
@@ -754,6 +784,33 @@ class MailReplyDraftTool(AiTool):
         return AiToolResult(tool_id=self.tool_id, ok=True, database_id=None, data={"action_card": card})
 
 
+class MailForwardDraftTool(AiTool):
+    tool_id = OFFICE_TOOL_ACTION_MAIL_FORWARD_DRAFT
+    description = (
+        "Create a confirmation-card draft for forwarding an email. Does not send mail before user confirmation. "
+        "forward_message_id must come from office.mail.search/office.mail.get_message. The original attachments "
+        "are carried over by default; pass forward_attachment_refs with selected attachment id/download_token "
+        "values from the source message to forward only some of them. Resolve recipients with "
+        "office.mail.contacts.resolve and pass only e-mail addresses."
+    )
+    input_model = MailForwardDraftArgs
+    stage = "checking_office"
+
+    def execute(self, *, context: AiToolExecutionContext, args: MailForwardDraftArgs) -> AiToolResult:
+        _require_permission(context, PERM_MAIL_ACCESS)
+        mail_service.get_message(user_id=int(context.user_id), mailbox_id=args.mailbox_id, message_id=args.forward_message_id)
+        from backend.ai_chat.action_cards import build_office_mail_draft
+
+        card = build_office_mail_draft(
+            action_type="office.mail.forward",
+            conversation_id=context.conversation_id,
+            run_id=context.run_id,
+            requester_user_id=int(context.user_id),
+            payload=args.model_dump(mode="json"),
+        )
+        return AiToolResult(tool_id=self.tool_id, ok=True, database_id=None, data={"action_card": card})
+
+
 class TaskCreateDraftTool(AiTool):
     tool_id = OFFICE_TOOL_ACTION_TASK_CREATE_DRAFT
     description = (
@@ -982,6 +1039,7 @@ for tool in [
     WorkdaySummaryTool(),
     MailSendDraftTool(),
     MailReplyDraftTool(),
+    MailForwardDraftTool(),
     TaskCreateDraftTool(),
     TaskCommentDraftTool(),
     TaskStatusDraftTool(),

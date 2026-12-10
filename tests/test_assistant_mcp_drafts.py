@@ -138,7 +138,7 @@ def mcp_draft_runtime(monkeypatch, tmp_path):
     grant_user = _raw_user(
         42,
         "mcp-drafter",
-        ["chat.ai.sandbox", "chat.ai.use", "tasks.read", "tasks.create", "tasks.write", "tasks.review"],
+        ["chat.ai.sandbox", "chat.ai.use", "tasks.read", "tasks.create", "tasks.write", "tasks.review", "mail.access"],
     )
     admin = _raw_user(5, "mcp-admin", ["chat.ai.sandbox", "tasks.read", "tasks.manage_all", "tasks.review"], role="admin")
     outsider = _raw_user(7, "mcp-outsider", ["chat.ai.sandbox", "chat.ai.use", "tasks.read"])
@@ -291,9 +291,11 @@ def test_tools_list_never_exposes_non_allowlisted_action_drafts(mcp_draft_runtim
             "hub_office_action_task_create_draft",
             "hub_office_action_task_comment_draft",
             "hub_office_action_task_status_draft",
+            "hub_office_action_mail_send_draft",
+            "hub_office_action_mail_reply_draft",
+            "hub_office_action_mail_forward_draft",
         ]
     )
-    assert not any("mail" in name and "action" in name for name in names)
     assert not any("itinvent_action" in name for name in names)
     assert not any("ad_action" in name for name in names)
     assert not any("network_action" in name for name in names)
@@ -428,3 +430,272 @@ def test_mcp_surface_has_no_confirmation_capability(mcp_draft_runtime) -> None:
         any(marker in name for marker in ("confirm", "approve", "execute_action", "action_run"))
         for name in names
     )
+
+# ---------------------------------------------------------------------------
+# mail drafts (P2)
+# ---------------------------------------------------------------------------
+
+
+def _create_mail_draft(runtime, grant) -> dict:
+    response = _call(
+        runtime,
+        grant,
+        _jsonrpc(
+            "tools/call",
+            {
+                "name": "hub_office_action_mail_send_draft",
+                "arguments": {
+                    "to": ["chief@example.test"],
+                    "cc": ["colleague@example.test"],
+                    "subject": "Отчёт по инвентаризации",
+                    "body": "<p>Подготовлено ассистентом.</p>",
+                },
+            },
+        ),
+    )
+    return _tool_result_payload(response)
+
+
+def test_mail_send_draft_binds_conversation_publishes_and_never_sends(mcp_draft_runtime, monkeypatch) -> None:
+    import backend.ai_chat.action_cards as action_cards_module
+
+    sent = []
+    monkeypatch.setattr(
+        action_cards_module.mail_service,
+        "send_message",
+        lambda **kwargs: sent.append(kwargs) or {"ok": True, "message_id": "sent-1"},
+    )
+
+    grant = _grant(mcp_draft_runtime)
+    payload = _create_mail_draft(mcp_draft_runtime, grant)
+    data = payload.get("data") or {}
+    card = data.get("action_card")
+    assert isinstance(card, dict), f"no action_card in mail draft payload: {list(data)}"
+    assert card.get("status") == "pending"
+    # Draft creation alone must never touch the mail transport.
+    assert sent == []
+    conversation_id = str(card.get("conversation_id") or "")
+    assert conversation_id and not conversation_id.startswith("mcp-")
+    delivery = data.get("portal_delivery") or {}
+    assert delivery.get("published") is True
+
+
+def test_mail_draft_confirm_sends_exactly_once_with_frozen_content(mcp_draft_runtime, monkeypatch) -> None:
+    import backend.ai_chat.action_cards as action_cards_module
+
+    sent = []
+    monkeypatch.setattr(
+        action_cards_module.mail_service,
+        "send_message",
+        lambda **kwargs: sent.append(kwargs) or {"ok": True, "message_id": "sent-1"},
+    )
+
+    grant = _grant(mcp_draft_runtime)
+    payload = _create_mail_draft(mcp_draft_runtime, grant)
+    card = (payload.get("data") or {})["action_card"]
+
+    from backend.ai_chat.action_cards import confirm_action
+
+    owner = SimpleNamespace(**{**mcp_draft_runtime.raw_users[42], "id": 42})
+    confirmed = confirm_action(action_id=str(card["id"]), current_user=owner)
+    assert confirmed.get("status") in {"confirmed", "executing"}, f"mail confirm failed: {confirmed}"
+    assert len(sent) == 1
+    call = sent[0]
+    assert call["to"] == ["chief@example.test"]
+    assert call["cc"] == ["colleague@example.test"]
+    assert call["subject"] == "Отчёт по инвентаризации"
+    assert int(call["user_id"]) == 42
+    # Idempotency key binds the send to exactly this pending action.
+    assert str(call.get("idempotency_key") or "").startswith("ai-action:")
+
+    # Replay: a second confirm must not send again.
+    second = confirm_action(action_id=str(card["id"]), current_user=owner)
+    assert second.get("status") != "pending"
+    assert len(sent) == 1
+
+
+def test_mail_draft_confirm_denied_for_non_initiator(mcp_draft_runtime, monkeypatch) -> None:
+    import backend.ai_chat.action_cards as action_cards_module
+
+    sent = []
+    monkeypatch.setattr(
+        action_cards_module.mail_service,
+        "send_message",
+        lambda **kwargs: sent.append(kwargs) or {"ok": True, "message_id": "sent-1"},
+    )
+
+    grant = _grant(mcp_draft_runtime)
+    payload = _create_mail_draft(mcp_draft_runtime, grant)
+    card = (payload.get("data") or {})["action_card"]
+
+    from backend.ai_chat.action_cards import confirm_action
+
+    outsider = SimpleNamespace(**{**mcp_draft_runtime.raw_users[7], "id": 7})
+    with pytest.raises(PermissionError):
+        confirm_action(action_id=str(card["id"]), current_user=outsider)
+    assert sent == []
+
+
+def test_mail_draft_visibility_matches_mail_permission_gate(mcp_draft_runtime) -> None:
+    """Mail drafts must be visible exactly when the mail read tools are: both
+    are gated on the same mail.access permission. Discovery consistency is the
+    invariant — execution re-checks the permission regardless."""
+    grant = _grant(mcp_draft_runtime)
+    response = _call(mcp_draft_runtime, grant, _jsonrpc("tools/list"))
+    names = [tool["name"] for tool in response.json()["result"]["tools"]]
+    mail_read_visible = "hub_office_mail_search" in names
+    assert ("hub_office_action_mail_send_draft" in names) is mail_read_visible
+    assert ("hub_office_action_mail_reply_draft" in names) is mail_read_visible
+    assert ("hub_office_action_mail_forward_draft" in names) is mail_read_visible
+
+# ---------------------------------------------------------------------------
+# mail forward drafts (P2b)
+# ---------------------------------------------------------------------------
+
+
+def _create_forward_draft(runtime, grant, **extra_args) -> dict:
+    arguments = {
+        "to": ["partner@example.test"],
+        "subject": "Fwd: Тонер",
+        "body": "<p>Пересылаю для информации.</p>",
+        "forward_message_id": "inbox:msg-1",
+        **extra_args,
+    }
+    response = _call(
+        runtime,
+        grant,
+        _jsonrpc("tools/call", {"name": "hub_office_action_mail_forward_draft", "arguments": arguments}),
+    )
+    return _tool_result_payload(response)
+
+
+def test_forward_draft_validates_source_message_and_never_sends(mcp_draft_runtime, monkeypatch) -> None:
+    import backend.ai_chat.action_cards as action_cards_module
+    from backend.services.mail_service import mail_service
+
+    lookups = []
+    monkeypatch.setattr(
+        mail_service,
+        "get_message",
+        lambda **kwargs: lookups.append(kwargs) or {"id": kwargs.get("message_id"), "subject": "src"},
+    )
+    sent = []
+    monkeypatch.setattr(
+        action_cards_module.mail_service,
+        "send_message",
+        lambda **kwargs: sent.append(kwargs) or {"ok": True, "message_id": "sent-1"},
+    )
+
+    grant = _grant(mcp_draft_runtime)
+    payload = _create_forward_draft(mcp_draft_runtime, grant)
+    data = payload.get("data") or {}
+    card = data.get("action_card")
+    assert isinstance(card, dict), f"no action_card in forward payload: {list(data)}"
+    # The source message must have been validated through the mail service.
+    assert len(lookups) == 1
+    assert lookups[0]["message_id"] == "inbox:msg-1"
+    assert int(lookups[0]["user_id"]) == 42
+    # Draft creation alone must never touch the mail transport.
+    assert sent == []
+    preview = card.get("preview") or {}
+    assert preview.get("title") == "Пересылка письма"
+
+
+def test_forward_draft_unknown_source_message_fails_closed(mcp_draft_runtime, monkeypatch) -> None:
+    from backend.services.mail_service import mail_service
+
+    def _missing(**kwargs):
+        raise LookupError("message not found")
+
+    monkeypatch.setattr(mail_service, "get_message", _missing)
+    grant = _grant(mcp_draft_runtime)
+    response = _call(
+        mcp_draft_runtime,
+        grant,
+        _jsonrpc(
+            "tools/call",
+            {
+                "name": "hub_office_action_mail_forward_draft",
+                "arguments": {
+                    "to": ["partner@example.test"],
+                    "subject": "Fwd",
+                    "body": "x",
+                    "forward_message_id": "inbox:does-not-exist",
+                },
+            },
+        ),
+    )
+    payload = _tool_result_payload(response)
+    # A forward draft for a message the user cannot read must not produce a card.
+    assert not (payload.get("data") or {}).get("action_card")
+
+
+def test_forward_draft_confirm_passes_forward_linkage_and_refs(mcp_draft_runtime, monkeypatch) -> None:
+    import backend.ai_chat.action_cards as action_cards_module
+    from backend.services.mail_service import mail_service
+
+    monkeypatch.setattr(mail_service, "get_message", lambda **kwargs: {"id": kwargs.get("message_id")})
+    sent = []
+    monkeypatch.setattr(
+        action_cards_module.mail_service,
+        "send_message",
+        lambda **kwargs: sent.append(kwargs) or {"ok": True, "message_id": "sent-1"},
+    )
+
+    grant = _grant(mcp_draft_runtime)
+    payload = _create_forward_draft(
+        mcp_draft_runtime, grant, forward_attachment_refs=["tok-a", "tok-b"]
+    )
+    card = (payload.get("data") or {})["action_card"]
+    # Frozen payload keeps the forward linkage: read the persisted row, the
+    # card projection deliberately never exposes the payload to clients.
+    from backend.appdb.db import app_session
+    from backend.appdb.models import AppAiPendingAction
+    from sqlalchemy import select as sa_select
+
+    with app_session() as session:
+        row = session.execute(
+            sa_select(AppAiPendingAction).where(AppAiPendingAction.id == str(card["id"]))
+        ).scalar_one()
+        frozen = json.loads(row.payload_json or "{}")
+    assert frozen.get("forward_message_id") == "inbox:msg-1"
+    assert frozen.get("forward_attachment_refs") == ["tok-a", "tok-b"]
+
+    from backend.ai_chat.action_cards import confirm_action
+
+    owner = SimpleNamespace(**{**mcp_draft_runtime.raw_users[42], "id": 42})
+    confirmed = confirm_action(action_id=str(card["id"]), current_user=owner)
+    assert confirmed.get("status") in {"confirmed", "executing"}, f"forward confirm failed: {confirmed}"
+    assert len(sent) == 1
+    call = sent[0]
+    assert call["forward_message_id"] == "inbox:msg-1"
+    assert call["forward_attachment_refs"] == ["tok-a", "tok-b"]
+    # Forward is not a reply: threading of a reply must stay empty.
+    assert not call.get("reply_to_message_id")
+    assert str(call.get("idempotency_key") or "").startswith("ai-action:")
+
+
+def test_forward_draft_without_refs_carries_all_attachments(mcp_draft_runtime, monkeypatch) -> None:
+    """Omitting forward_attachment_refs means None at the service layer —
+    the pipeline then carries every non-inline attachment of the source."""
+    import backend.ai_chat.action_cards as action_cards_module
+    from backend.services.mail_service import mail_service
+
+    monkeypatch.setattr(mail_service, "get_message", lambda **kwargs: {"id": kwargs.get("message_id")})
+    sent = []
+    monkeypatch.setattr(
+        action_cards_module.mail_service,
+        "send_message",
+        lambda **kwargs: sent.append(kwargs) or {"ok": True, "message_id": "sent-1"},
+    )
+
+    grant = _grant(mcp_draft_runtime)
+    payload = _create_forward_draft(mcp_draft_runtime, grant)
+    card = (payload.get("data") or {})["action_card"]
+
+    from backend.ai_chat.action_cards import confirm_action
+
+    owner = SimpleNamespace(**{**mcp_draft_runtime.raw_users[42], "id": 42})
+    confirm_action(action_id=str(card["id"]), current_user=owner)
+    assert len(sent) == 1
+    assert sent[0]["forward_attachment_refs"] is None
