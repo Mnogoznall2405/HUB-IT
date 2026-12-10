@@ -4,12 +4,16 @@ The DS host probe (`scripts/onlyoffice/oo_ds_monitor.py`) pushes one metrics pay
 every probe cycle. This service persists the payloads, evaluates alert state
 transitions (a probe evaluates thresholds too, but the portal is the authoritative
 alerting boundary — it also sees probe *silence*, which the probe cannot report
-about itself), and delivers notifications through the existing e-mail alerting
-channel (SMTP_* env vars, same pattern as the portal export alerts).
+about itself), and delivers notifications through two independent channels:
+the internal hub bell (infrastructure-independent) and e-mail (SMTP_* env vars,
+best-effort secondary — the relay is an external dependency that may be down).
 
 Design rules:
 - ingestion is cheap and never blocks the probe: validate, persist, enqueue evaluation;
-- alerts fire on transitions only (ok->warning/critical, and recovery), never per-probe spam;
+- alerts fire on transitions only (ok->warning/critical, and recovery), never per-probe spam —
+  the state machine is the deduplication: a persisting condition alerts exactly once,
+  an escalation (warning->critical) alerts again, a recovery closes the episode out loud,
+  and a genuinely new episode the same day must still reach the admins;
 - probe silence is itself an alert — a dead probe means blind monitoring, which is
   how the 2026-12-09 disk-full incident went unnoticed until users were affected;
 - everything is best-effort: monitoring must never break the portal.
@@ -89,6 +93,63 @@ def send_email_alert(subject: str, body: str) -> bool:
         return False
 
 
+def _admin_recipient_ids() -> list[int]:
+    """Active admin users — the operations audience for infrastructure alerts."""
+    try:
+        from backend.services.user_service import user_service
+
+        return sorted({
+            int(u["id"])
+            for u in user_service.list_users()
+            if bool(u.get("is_active", True)) and str(u.get("role") or "") == "admin" and int(u.get("id") or 0) > 0
+        })
+    except Exception:
+        logger.exception("ONLYOFFICE monitor: admin recipient resolution failed")
+        return []
+
+
+def send_internal_alert(subject: str, body: str, *, event_type: str, entity_id: str) -> int:
+    """Bell notifications to every active admin through the internal hub system.
+
+    Independent of SMTP by construction: the row lands in hub_notifications and the
+    bell/realtime/push machinery does the rest, so monitoring never depends on the
+    mail relay. Best-effort per recipient; never raises. Returns the number of
+    notifications created — zero means the alert reached nobody and is itself logged.
+    """
+    delivered = 0
+    try:
+        from backend.services.hub_service import hub_service
+    except Exception:
+        logger.exception("ONLYOFFICE monitor: hub service unavailable for internal alert")
+        return 0
+    for recipient in _admin_recipient_ids():
+        try:
+            created = hub_service.create_user_notification(
+                recipient_user_id=recipient,
+                event_type=event_type,
+                title=subject,
+                body=body,
+                entity_type="onlyoffice_monitor",
+                entity_id=entity_id,
+            )
+            if created:
+                delivered += 1
+        except Exception:
+            logger.exception("ONLYOFFICE monitor: internal alert failed recipient=%s", recipient)
+    if not delivered:
+        logger.warning("ONLYOFFICE monitor: internal alert reached no admin recipient: %s", subject)
+    return delivered
+
+
+def dispatch_alert(subject: str, body: str, *, event_type: str, entity_id: str) -> None:
+    """Two independent channels so neither can suppress the other: the internal bell
+    (infrastructure-independent, always attempted) and e-mail (best-effort secondary —
+    the SMTP relay is an external dependency that may be down, as it was after the
+    2026-12-09 incident)."""
+    send_internal_alert(subject, body, event_type=event_type, entity_id=entity_id)
+    send_email_alert(subject, body)
+
+
 class OnlyOfficeMonitorService:
     """Thread-safe persistence + alert state machine for DS probe payloads."""
 
@@ -150,9 +211,11 @@ class OnlyOfficeMonitorService:
             self._dispatch(event, payload)
         if was_silent:
             # The probe recovered from a silence episode — close it out loud.
-            send_email_alert(
+            dispatch_alert(
                 "[HUB-IT] ONLYOFFICE monitoring probe recovered",
                 "The Document Server monitoring probe is reporting again.",
+                event_type="onlyoffice.monitor.probe_recovery",
+                entity_id="probe",
             )
         return {"stored": True, "transitions": len(fired)}
 
@@ -173,18 +236,22 @@ class OnlyOfficeMonitorService:
                 state["silent"] = False
                 self._save_state(state)
         if silent and not was:
-            send_email_alert(
+            dispatch_alert(
                 "[HUB-IT] ONLYOFFICE monitoring probe is silent",
                 f"No metrics received from the Document Server probe for more than "
                 f"{silence_after_sec() // 60} minutes (last contact: "
                 f"{datetime.fromtimestamp(last, timezone.utc).isoformat(timespec='seconds')}).\n\n"
                 "Monitoring is blind: disk exhaustion — the cause of the 2026-12-09 incident — "
                 "would go unnoticed. Check the cron job and probe on the DS host.",
+                event_type="onlyoffice.monitor.silence",
+                entity_id="probe",
             )
         elif not silent and was:
-            send_email_alert(
+            dispatch_alert(
                 "[HUB-IT] ONLYOFFICE monitoring probe recovered",
                 "The Document Server monitoring probe is reporting again.",
+                event_type="onlyoffice.monitor.probe_recovery",
+                entity_id="probe",
             )
         return silent
 
@@ -221,10 +288,12 @@ class OnlyOfficeMonitorService:
                 f"Snapshot: {json.dumps(payload, ensure_ascii=False)[:1500]}\n\n"
                 "Runbook: documentation/technical/ONLYOFFICE_CACHE_OPERATIONS.md"
             )
+            event_type = "onlyoffice.monitor.alert"
         else:
             subject = f"[HUB-IT] ONLYOFFICE recovered: {event['metric']} on {host}"
             body = f"Metric {event['metric']} returned to normal."
-        send_email_alert(subject, body)
+            event_type = "onlyoffice.monitor.recovery"
+        dispatch_alert(subject, body, event_type=event_type, entity_id=str(event["metric"]))
 
 
 onlyoffice_monitor_service = OnlyOfficeMonitorService()

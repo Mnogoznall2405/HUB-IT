@@ -100,6 +100,106 @@ def test_silence_fires_once_then_recovers(service, sent, monkeypatch):
     assert len(sent) == 2 and "recovered" in sent[1]
 
 
+# --- internal bell channel: SMTP-independent delivery -------------------------
+
+@pytest.fixture()
+def internal(monkeypatch):
+    """Capture internal bell notifications; two admins on the portal."""
+    monkeypatch.setattr(mon, "_admin_recipient_ids", lambda: [7, 9])
+    out = []
+
+    class FakeHub:
+        @staticmethod
+        def create_user_notification(**kwargs):
+            out.append(kwargs)
+            return "nid"
+
+    import backend.services.hub_service as hub_mod
+    monkeypatch.setattr(hub_mod, "hub_service", FakeHub())
+    return out
+
+
+def test_internal_alert_reaches_every_admin(service, sent, internal):
+    alert = {"metric": "disk_usage_pct", "level": "warning", "value": 75.0, "message": "m"}
+    service.ingest(payload(alerts=[alert]))
+    # one episode x two admins, independent of the e-mail channel
+    assert len(internal) == 2
+    recipients = sorted(n["recipient_user_id"] for n in internal)
+    assert recipients == [7, 9]
+    assert all(n["event_type"] == "onlyoffice.monitor.alert" for n in internal)
+    assert all(n["entity_type"] == "onlyoffice_monitor" for n in internal)
+    assert all(n["entity_id"] == "disk_usage_pct" for n in internal)
+    assert all("warning" in n["title"] for n in internal)
+
+
+def test_internal_recovery_and_escalation_event_types(service, sent, internal):
+    warn = {"metric": "cache_total_mb", "level": "warning", "value": 1.0, "message": "w"}
+    crit = {"metric": "cache_total_mb", "level": "critical", "value": 2.0, "message": "c"}
+    service.ingest(payload(alerts=[warn]))
+    service.ingest(payload(alerts=[crit]))
+    service.ingest(payload(alerts=[]))
+    types = [n["event_type"] for n in internal]
+    # trigger x2 admins, escalation x2 admins, recovery x2 admins
+    assert types.count("onlyoffice.monitor.alert") == 4
+    assert types.count("onlyoffice.monitor.recovery") == 2
+
+
+def test_no_same_day_suppression_for_a_new_episode(service, sent, internal):
+    """The transition machine is the dedup, not the calendar: a second genuine
+    episode the same day must reach the admins - suppressing it would hide exactly
+    the repeat incidents operations needs to see."""
+    alert = {"metric": "disk_usage_pct", "level": "warning", "value": 75.0, "message": "m"}
+    service.ingest(payload(alerts=[alert]))
+    service.ingest(payload(alerts=[]))  # recovered
+    service.ingest(payload(alerts=[alert]))  # NEW episode same day
+    triggers = [n for n in internal if n["event_type"] == "onlyoffice.monitor.alert"]
+    assert len(triggers) == 4  # 2 episodes x 2 admins
+
+
+def test_email_failure_does_not_suppress_internal(service, internal, monkeypatch):
+    monkeypatch.setattr(mon, "send_email_alert", lambda subject, body: False)
+    alert = {"metric": "disk_usage_pct", "level": "critical", "value": 90.0, "message": "m"}
+    service.ingest(payload(alerts=[alert]))
+    assert len(internal) == 2
+
+
+def test_internal_failure_does_not_suppress_email(service, sent, monkeypatch):
+    monkeypatch.setattr(mon, "_admin_recipient_ids", lambda: [7])
+
+    class BrokenHub:
+        @staticmethod
+        def create_user_notification(**kwargs):
+            raise RuntimeError("db down")
+
+    import backend.services.hub_service as hub_mod
+    monkeypatch.setattr(hub_mod, "hub_service", BrokenHub())
+    alert = {"metric": "disk_usage_pct", "level": "warning", "value": 75.0, "message": "m"}
+    service.ingest(payload(alerts=[alert]))
+    assert len(sent) == 1  # e-mail channel still fires
+
+
+def test_zero_admins_does_not_crash(service, sent, monkeypatch):
+    monkeypatch.setattr(mon, "_admin_recipient_ids", lambda: [])
+    alert = {"metric": "disk_usage_pct", "level": "warning", "value": 75.0, "message": "m"}
+    service.ingest(payload(alerts=[alert]))
+    assert len(sent) == 1
+
+
+def test_silence_carries_internal_event_types(service, sent, internal):
+    service.ingest(payload())
+    state = service._load_state()
+    state["last_ingest_ts"] = time.time() - mon.silence_after_sec() - 10
+    service._save_state(state)
+    assert service.check_silence() is True
+    silence_notes = [n for n in internal if n["event_type"] == "onlyoffice.monitor.silence"]
+    assert len(silence_notes) == 2  # two admins
+    assert all(n["entity_id"] == "probe" for n in silence_notes)
+    # probe recovers: the all-clear is delivered internally too
+    service.ingest(payload())
+    service.check_silence()
+    assert any(n["event_type"] == "onlyoffice.monitor.probe_recovery" for n in internal)
+
+
 def test_invalid_payload_rejected(service):
     with pytest.raises(ValueError):
         service.ingest({"host": "ds-01"})  # missing probe_ts
