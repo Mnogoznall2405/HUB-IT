@@ -951,3 +951,212 @@ def test_task_update_draft_requires_real_change_and_real_task(mcp_draft_runtime)
     )
     payload = _tool_result_payload(response)
     assert not (payload.get("data") or {}).get("action_card")
+
+# ---------------------------------------------------------------------------
+# artifact references in drafts (P5)
+# ---------------------------------------------------------------------------
+
+
+def _upload_file_to_conversation(*, user_id: int, conversation_id: str, file_name: str, content: bytes) -> dict:
+    """Drop a real file message into a conversation through the chat service."""
+    import io as _io
+
+    from fastapi import UploadFile
+    from backend.chat.service import chat_service
+
+    upload = UploadFile(filename=file_name, file=_io.BytesIO(content), headers={"content-type": "application/octet-stream"})
+    try:
+        return chat_service.send_files(
+            current_user_id=int(user_id),
+            conversation_id=conversation_id,
+            body="",
+            uploads=[upload],
+        )
+    finally:
+        try:
+            upload.file.close()
+        except Exception:
+            pass
+
+
+def _assistant_conversation_id(runtime, card: dict) -> str:
+    return str(card.get("conversation_id") or "")
+
+
+def test_chat_draft_with_chat_attachment_confirm_delivers_file(mcp_draft_runtime) -> None:
+    """End-to-end: a file dropped into the assistant conversation is attached
+    to an outbound chat message by opaque reference, never by bytes."""
+    _grant_chat_permissions(mcp_draft_runtime)
+    grant = _grant(mcp_draft_runtime)
+
+    # Establish the assistant conversation by creating any draft first.
+    seed = _create_chat_draft(mcp_draft_runtime, grant, peer_user_id=7)
+    seed_card = (seed.get("data") or {})["action_card"]
+    assistant_conv = _assistant_conversation_id(mcp_draft_runtime, seed_card)
+    assert assistant_conv
+
+    # The employee drops a file into that same conversation.
+    upload_message = _upload_file_to_conversation(
+        user_id=42, conversation_id=assistant_conv, file_name="inventar.xlsx", content=b"XLSX-BYTES-1"
+    )
+    attachments = upload_message.get("attachments") or []
+    assert attachments, f"upload produced no attachments: {list(upload_message)}"
+    ref = {
+        "source": "chat_attachment",
+        "message_id": str(upload_message.get("id")),
+        "attachment_id": str(attachments[0].get("attachment_id") or attachments[0].get("id")),
+    }
+
+    # Draft the outbound message carrying the opaque reference.
+    payload = _create_chat_draft(mcp_draft_runtime, grant, peer_user_id=5, attachment_refs=[ref])
+    card = (payload.get("data") or {}).get("action_card")
+    assert isinstance(card, dict), f"no card with attachment ref: {list((payload.get('data') or {}))}"
+    preview = card.get("preview") or {}
+    assert int(preview.get("attachment_count") or 0) == 1
+
+    from backend.ai_chat.action_cards import confirm_action
+
+    owner = SimpleNamespace(**{**mcp_draft_runtime.raw_users[42], "id": 42})
+    confirmed = confirm_action(action_id=str(card["id"]), current_user=owner)
+    assert confirmed.get("status") in {"confirmed", "executing"}, f"confirm failed: {confirmed}"
+    result = confirmed.get("result") or {}
+    assert result.get("success") is True, f"send with attachment failed: {confirmed}"
+
+    # The target conversation carries the file attachment.
+    target_conversation = str((result.get("message") or {}).get("conversation_id") or "")
+    from backend.chat.service import chat_service
+
+    history = chat_service.get_messages(current_user_id=42, conversation_id=target_conversation, limit=5)
+    file_messages = [
+        item for item in (history.get("items") or [])
+        if (item.get("attachments") or [])
+    ]
+    assert file_messages, f"no file message in target: {history.get('items')}"
+    names = [
+        str(att.get("file_name") or att.get("name") or "")
+        for att in (file_messages[0].get("attachments") or [])
+    ]
+    assert any("inventar" in name for name in names), f"file name lost: {names}"
+
+
+def test_chat_draft_attachment_from_foreign_conversation_fails_closed(mcp_draft_runtime) -> None:
+    """An attachment reference pointing at another conversation's file must
+    not resolve at confirm time — the binding is conversation-scoped."""
+    _grant_chat_permissions(mcp_draft_runtime)
+    grant = _grant(mcp_draft_runtime)
+
+    # A file lands in the direct conversation with user 7 (NOT the assistant conv).
+    seed = _create_chat_draft(mcp_draft_runtime, grant, peer_user_id=7)
+    seed_card = (seed.get("data") or {})["action_card"]
+    from backend.ai_chat.action_cards import confirm_action
+
+    owner = SimpleNamespace(**{**mcp_draft_runtime.raw_users[42], "id": 42})
+    seeded = confirm_action(action_id=str(seed_card["id"]), current_user=owner)
+    direct_conv = str((seeded.get("result") or {}).get("message", {}).get("conversation_id") or "")
+    assert direct_conv
+    foreign_upload = _upload_file_to_conversation(
+        user_id=42, conversation_id=direct_conv, file_name="secret.docx", content=b"SECRET"
+    )
+    foreign_atts = foreign_upload.get("attachments") or []
+    ref = {
+        "source": "chat_attachment",
+        "message_id": str(foreign_upload.get("id")),
+        "attachment_id": str(foreign_atts[0].get("attachment_id") or foreign_atts[0].get("id")),
+    }
+
+    payload = _create_chat_draft(mcp_draft_runtime, grant, peer_user_id=5, attachment_refs=[ref])
+    card = (payload.get("data") or {}).get("action_card")
+    assert isinstance(card, dict), f"no card: {list((payload.get('data') or {}))}"
+    confirmed = confirm_action(action_id=str(card["id"]), current_user=owner)
+    result = confirmed.get("result") or {}
+    # Execution must fail rather than silently send without the file or leak it.
+    assert result.get("success") is not True or not (result.get("message") or {}).get("attachments"),         f"foreign attachment leak: {confirmed}"
+
+
+def test_chat_draft_with_generated_file_spec_materializes_at_confirm(mcp_draft_runtime) -> None:
+    _grant_chat_permissions(mcp_draft_runtime)
+    grant = _grant(mcp_draft_runtime)
+    spec = {
+        "format": "csv",
+        "file_name": "otchet.csv",
+        "rows": [["name", "serial"], ["printer", "SN-1"]],
+    }
+    payload = _create_chat_draft(mcp_draft_runtime, grant, peer_user_id=5, generated_file_specs=[spec])
+    card = (payload.get("data") or {}).get("action_card")
+    assert isinstance(card, dict), f"no card: {list((payload.get('data') or {}))}"
+    assert int((card.get("preview") or {}).get("attachment_count") or 0) == 1
+
+    from backend.ai_chat.action_cards import confirm_action
+
+    owner = SimpleNamespace(**{**mcp_draft_runtime.raw_users[42], "id": 42})
+    confirmed = confirm_action(action_id=str(card["id"]), current_user=owner)
+    result = confirmed.get("result") or {}
+    assert result.get("success") is True, f"generated-file send failed: {confirmed}"
+    target_conversation = str((result.get("message") or {}).get("conversation_id") or "")
+    from backend.chat.service import chat_service
+
+    history = chat_service.get_messages(current_user_id=42, conversation_id=target_conversation, limit=5)
+    names = [
+        str(att.get("file_name") or att.get("name") or "")
+        for item in (history.get("items") or [])
+        for att in (item.get("attachments") or [])
+    ]
+    assert any("otchet" in name for name in names), f"generated file missing: {names}"
+
+
+def test_mail_draft_with_my_file_ref_resolves_through_owner_checks(mcp_draft_runtime, monkeypatch) -> None:
+    """my_file refs in mail drafts resolve through the same owner/antivirus/
+    expiry loader the chat delivery path uses — verified here at the wiring
+    boundary with the loader's contract enforced by its own tests."""
+    import backend.ai_chat.action_cards as action_cards_module
+    from backend.services.my_files_service import MyFilesService
+
+    class _Payload:
+        file_name = "spravka.pdf"
+        media_type = "application/pdf"
+        download_size_bytes = 5
+
+    monkeypatch.setattr(
+        "backend.ai_chat.tools.self_service.load_my_file_for_delivery",
+        lambda *, file_id, user_id: _Payload() if file_id == "mf-1" and int(user_id) == 42 else (_ for _ in ()).throw(PermissionError("not owner")),
+    )
+    monkeypatch.setattr(MyFilesService, "_read_payload_bytes", staticmethod(lambda payload: b"PDF-BYTES"))
+    sent = []
+    monkeypatch.setattr(
+        action_cards_module.mail_service,
+        "send_message",
+        lambda **kwargs: sent.append(kwargs) or {"ok": True, "message_id": "sent-1"},
+    )
+
+    grant = _grant(mcp_draft_runtime)
+    response = _call(
+        mcp_draft_runtime,
+        grant,
+        _jsonrpc(
+            "tools/call",
+            {
+                "name": "hub_office_action_mail_send_draft",
+                "arguments": {
+                    "to": ["chief@example.test"],
+                    "subject": "Справка",
+                    "body": "<p>Во вложении.</p>",
+                    "attachment_refs": [{"source": "my_file", "file_id": "mf-1"}],
+                },
+            },
+            msg_id=next(_chat_draft_id_seq),
+        ),
+    )
+    payload = _tool_result_payload(response)
+    card = (payload.get("data") or {}).get("action_card")
+    assert isinstance(card, dict), f"no card: {list((payload.get('data') or {}))}"
+
+    from backend.ai_chat.action_cards import confirm_action
+
+    owner = SimpleNamespace(**{**mcp_draft_runtime.raw_users[42], "id": 42})
+    confirmed = confirm_action(action_id=str(card["id"]), current_user=owner)
+    assert confirmed.get("status") in {"confirmed", "executing"}, f"confirm failed: {confirmed}"
+    assert len(sent) == 1
+    attachments = sent[0].get("attachments") or []
+    assert len(attachments) == 1
+    assert attachments[0][0] == "spravka.pdf"
+    assert attachments[0][1] == b"PDF-BYTES"

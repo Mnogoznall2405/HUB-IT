@@ -150,6 +150,12 @@ MCP_INSTRUCTIONS = (
     "prefilled reply/reply_all/forward recipient sets and attachment tokens; replying to everyone means "
     "copying the reply_all recipients into to/cc, and forward carries the original attachments unless "
     "forward_attachment_refs narrows them. "
+    "Attachments in mail and chat drafts are opaque typed references, never file bytes or text: "
+    '{"source": "my_file", "file_id"} attaches a file found with hub_me_files_search, '
+    '{"source": "kb_attachment", "article_id", "attachment_id"} attaches a file listed by '
+    'hub_kb_articles_get, and a plain {"message_id", "attachment_id"} re-attaches a file already '
+    "present in the assistant conversation. Ownership and access are re-verified when the user "
+    "confirms; inventing ids or reusing them across employees fails closed. "
     "For chat messages resolve the recipient with hub_chat_users_search (a colleague) or "
     "hub_chat_conversations_search (a group) first and pass exactly one selector; mentioning a colleague "
     "is just @username in the message text. Replying needs reply_to_message_id and forwarding needs "

@@ -355,6 +355,13 @@ class MailDraftArgs(BaseModel):
     body: str = Field(..., min_length=1, max_length=12000)
     mailbox_id: Optional[str] = Field(default=None, max_length=128)
     is_html: bool = True
+    # Typed opaque artifact references — bytes are never passed or stored:
+    # {"source": "chat_attachment", "message_id", "attachment_id"} — a file in
+    # this assistant conversation (default when source is omitted);
+    # {"source": "my_file", "file_id"} — the employee's own file from
+    # me.files.search; {"source": "kb_attachment", "article_id",
+    # "attachment_id"} — a published KB article file. Ownership/ACL is
+    # re-checked for the confirming user at confirm time.
     attachment_refs: list[dict[str, str]] = Field(default_factory=list, max_length=10)
     generated_file_specs: list[dict[str, Any]] = Field(default_factory=list, max_length=5)
 
@@ -802,7 +809,12 @@ class MailSendDraftTool(AiTool):
         "For a correction pass replace_action_id from the active draft context. "
         "Args: to (list of e-mail addresses, at least one), cc and bcc (lists of e-mail addresses, omit or [] if none), "
         "subject, body. Put every addressee in to; people the user asks to copy go in cc. Use e-mail addresses only: "
-        "resolve names with office.mail.contacts.resolve first."
+        "resolve names with office.mail.contacts.resolve first. "
+        "Optional attachment_refs carry opaque typed references, never file bytes: "
+        '{"source": "my_file", "file_id"} from me.files.search, {"source": "kb_attachment", "article_id", "attachment_id"} '
+        'from kb.articles.get, or {"message_id", "attachment_id"} for a file already present in this chat. '
+        "Ownership and access are re-verified at confirmation time."
+    
     )
     input_model = MailDraftArgs
     stage = "checking_office"
