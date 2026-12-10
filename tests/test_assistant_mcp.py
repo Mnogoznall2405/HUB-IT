@@ -736,6 +736,7 @@ def test_expanded_read_groups_execute_through_mcp_boundary(mcp_runtime, monkeypa
         "list_sockets",
         lambda branch_id, search="", limit=100: [{"socket_code": "A-01", "branch_id": branch_id}],
     )
+    monkeypatch.setattr(network_module, "_branch_exists", lambda branch_id: True)
 
     warehouse_module = importlib.import_module("backend.ai_chat.tools.warehouse")
 
