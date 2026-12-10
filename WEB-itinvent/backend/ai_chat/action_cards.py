@@ -363,31 +363,113 @@ def _build_consumable_preview(*, action_type: str, payload: dict[str, Any], data
     }
 
 
+_ARTIFACT_REF_SOURCES = {"chat_attachment", "my_file", "kb_attachment"}
+
+
 def _normalize_mail_attachment_refs(value: Any) -> list[dict[str, str]]:
+    """Typed opaque artifact references. The payload freezes references, never
+    bytes: every source is re-resolved — and its ownership/ACL re-checked — at
+    confirm time. ``source`` defaults to ``chat_attachment`` for backwards
+    compatibility with cards created before the typed scheme."""
+
     refs: list[dict[str, str]] = []
-    seen: set[tuple[str, str]] = set()
+    seen: set[tuple[str, str, str]] = set()
     for item in list(value or []):
         if not isinstance(item, dict):
             continue
-        message_id = _normalize_text(item.get("message_id"))
-        attachment_id = _normalize_text(item.get("attachment_id") or item.get("id"))
-        if not message_id or not attachment_id:
+        source = _normalize_text(item.get("source")) or "chat_attachment"
+        if source not in _ARTIFACT_REF_SOURCES:
             continue
-        key = (message_id, attachment_id)
-        if key in seen:
-            continue
-        seen.add(key)
-        refs.append(
-            {
+        if source == "my_file":
+            file_id = _normalize_text(item.get("file_id"))
+            if not file_id:
+                continue
+            key = ("my_file", file_id, "")
+            entry = {
+                "source": "my_file",
+                "file_id": file_id,
+                "file_name": _normalize_text(item.get("file_name")) or None,
+            }
+        elif source == "kb_attachment":
+            article_id = _normalize_text(item.get("article_id"))
+            attachment_id = _normalize_text(item.get("attachment_id") or item.get("id"))
+            if not article_id or not attachment_id:
+                continue
+            key = ("kb_attachment", article_id, attachment_id)
+            entry = {
+                "source": "kb_attachment",
+                "article_id": article_id,
+                "attachment_id": attachment_id,
+                "file_name": _normalize_text(item.get("file_name")) or None,
+            }
+        else:
+            message_id = _normalize_text(item.get("message_id"))
+            attachment_id = _normalize_text(item.get("attachment_id") or item.get("id"))
+            if not message_id or not attachment_id:
+                continue
+            key = ("chat_attachment", message_id, attachment_id)
+            entry = {
+                "source": "chat_attachment",
                 "message_id": message_id,
                 "attachment_id": attachment_id,
                 "file_name": _normalize_text(item.get("file_name")) or None,
                 "size": _to_int(item.get("size") or item.get("file_size")),
             }
-        )
+        if key in seen:
+            continue
+        seen.add(key)
+        refs.append(entry)
         if len(refs) >= 10:
             break
     return refs
+
+
+def _resolve_artifact_ref_bytes(*, ref: dict[str, Any], current_user: Any) -> tuple[str, bytes]:
+    """Resolve one typed artifact reference to (filename, bytes) with the
+    source-specific ownership/ACL checks applied as the confirming user."""
+    source = _normalize_text(ref.get("source")) or "chat_attachment"
+    if source == "my_file":
+        from backend.ai_chat.tools.self_service import load_my_file_for_delivery
+        from backend.services.my_files_service import MyFilesService
+
+        payload = load_my_file_for_delivery(
+            file_id=_normalize_text(ref.get("file_id")),
+            user_id=int(_user_attr(current_user, "id", 0) or 0),
+        )
+        return (_normalize_text(payload.file_name) or "file", MyFilesService._read_payload_bytes(payload))
+    if source == "kb_attachment":
+        from backend.ai_chat.tools.kb import KB_SEND_MAX_BYTES
+        from backend.services.kb_service import kb_service
+        from backend.services.user_service import user_service
+
+        user_id = int(_user_attr(current_user, "id", 0) or 0)
+        try:
+            user = user_service.get_by_id(user_id)
+        except Exception:
+            user = None
+        kb_user = user if isinstance(user, dict) else {"id": user_id}
+        article = kb_service.get_article(_normalize_text(ref.get("article_id")), current_user=kb_user)
+        if not isinstance(article, dict):
+            raise LookupError("KB article not found or not available to this employee")
+        if _normalize_text(article.get("status")).lower() != "published":
+            raise ValueError("Only files of published KB articles can be attached")
+        attachment = kb_service.get_attachment(
+            article_id=_normalize_text(ref.get("article_id")),
+            attachment_id=_normalize_text(ref.get("attachment_id")),
+            current_user=kb_user,
+        )
+        if not isinstance(attachment, dict):
+            raise LookupError("KB attachment not found")
+        file_path = Path(_normalize_text(attachment.get("path")))
+        if not file_path.exists() or not file_path.is_file():
+            raise LookupError("KB attachment file is missing on the server")
+        if file_path.stat().st_size > KB_SEND_MAX_BYTES:
+            raise ValueError("KB attachment exceeds the delivery size limit")
+        return (
+            _normalize_text(attachment.get("file_name") or attachment.get("name")) or file_path.name,
+            file_path.read_bytes(),
+        )
+    raise ValueError(f"Unsupported artifact reference source for this resolver: {source}")
 
 
 def _normalize_mail_generated_file_specs(value: Any) -> list[dict[str, Any]]:
@@ -1955,6 +2037,8 @@ def build_chat_message_draft(
         "target_label": target_label,
         "reply_to_message_id": _normalize_text(payload.get("reply_to_message_id")) or None,
         "forward_message_id": _normalize_text(payload.get("forward_message_id")) or None,
+        "attachment_refs": _normalize_mail_attachment_refs(payload.get("attachment_refs")),
+        "generated_file_specs": _normalize_mail_generated_file_specs(payload.get("generated_file_specs")),
     }
     if normalized_payload["reply_to_message_id"] and normalized_payload["forward_message_id"]:
         raise ValueError("reply_to_message_id and forward_message_id cannot be combined")
@@ -1968,6 +2052,14 @@ def build_chat_message_draft(
             "conversation_id": target_conversation_id or None,
         },
         "text_preview": text[:500],
+        "attachment_count": len(normalized_payload["attachment_refs"]) + len(normalized_payload["generated_file_specs"]),
+        "attachments": [
+            {
+                "source": _normalize_text(ref.get("source")) or "chat_attachment",
+                "file_name": _normalize_text(ref.get("file_name")) or None,
+            }
+            for ref in normalized_payload["attachment_refs"]
+        ],
     }
     return create_pending_action(
         action_type=ACTION_CHAT_MESSAGE_SEND,
@@ -1981,7 +2073,70 @@ def build_chat_message_draft(
     )
 
 
-def _execute_chat_message_send(*, payload: dict[str, Any], current_user: Any) -> dict[str, Any]:
+def _build_chat_draft_uploads(*, row: AppAiPendingAction, payload: dict[str, Any], current_user: Any) -> list[UploadFile]:
+    """Materialize attachment refs + generated specs into uploads for send_files.
+
+    Every reference is re-resolved as the confirming user: my_file ownership/
+    antivirus/expiry, kb published+ACL and same-conversation chat attachments
+    are all live checks, so a file revoked between draft and confirm fails here.
+    """
+    import io as _io
+
+    refs = _normalize_mail_attachment_refs(payload.get("attachment_refs"))
+    specs = _normalize_mail_generated_file_specs(payload.get("generated_file_specs"))
+    if not refs and not specs:
+        return []
+    if row is None:
+        raise ValueError("Chat attachments require the pending action context")
+
+    from backend.chat.service import chat_service as _chat_service  # noqa: F401 — documented dependency
+    uploads: list[UploadFile] = []
+
+    def _add_upload(file_name: str, content: bytes, content_type: str = "application/octet-stream") -> None:
+        uploads.append(
+            UploadFile(
+                filename=file_name or "attachment.bin",
+                file=_io.BytesIO(content),
+                headers={"content-type": content_type},
+            )
+        )
+
+    for ref in refs:
+        source = _normalize_text(ref.get("source")) or "chat_attachment"
+        if source == "chat_attachment":
+            from backend.chat.db import chat_session as _chat_session
+            from backend.chat.models import ChatMessageAttachment as _CMA
+            from backend.chat.service import chat_service
+
+            message_id = _normalize_text(ref.get("message_id"))
+            attachment_id = _normalize_text(ref.get("attachment_id"))
+            with _chat_session() as session:
+                attachment = session.get(_CMA, attachment_id)
+                if attachment is None or attachment.message_id != message_id:
+                    raise LookupError("Chat attachment was not found")
+                if _normalize_text(attachment.conversation_id) != _normalize_text(row.conversation_id):
+                    raise ValueError("Chat attachment belongs to another conversation")
+            file_payload = chat_service.get_attachment_for_download(
+                current_user_id=int(_user_attr(current_user, "id", 0) or 0),
+                message_id=message_id,
+                attachment_id=attachment_id,
+            )
+            file_path = Path(_normalize_text(file_payload.get("path")))
+            if not file_path.exists() or not file_path.is_file():
+                raise LookupError("Chat attachment file was not found")
+            _add_upload(_normalize_text(file_payload.get("file_name")) or file_path.name, file_path.read_bytes())
+        else:
+            file_name, content = _resolve_artifact_ref_bytes(ref=ref, current_user=current_user)
+            _add_upload(file_name, content)
+    if specs:
+        available_slots = max(0, 5 - len(uploads))
+        generated = build_generated_uploads(specs[:available_slots])
+        for upload in generated:
+            uploads.append(upload)
+    return uploads
+
+
+def _execute_chat_message_send(*, payload: dict[str, Any], current_user: Any, row: AppAiPendingAction | None = None) -> dict[str, Any]:
     _require_permission(current_user, PERM_CHAT_WRITE)
     from backend.chat.service import chat_service
 
@@ -2014,12 +2169,29 @@ def _execute_chat_message_send(*, payload: dict[str, Any], current_user: Any) ->
             reply_to_message_id=reply_to_message_id,
         )
     else:
-        message = chat_service.send_message(
-            current_user_id=current_user_id,
-            conversation_id=conversation_id,
-            body=text,
-            reply_to_message_id=reply_to_message_id,
-        )
+        uploads = _build_chat_draft_uploads(row=row, payload=payload, current_user=current_user)
+        try:
+            if uploads:
+                message = chat_service.send_files(
+                    current_user_id=current_user_id,
+                    conversation_id=conversation_id,
+                    body=text,
+                    uploads=uploads,
+                    reply_to_message_id=reply_to_message_id,
+                )
+            else:
+                message = chat_service.send_message(
+                    current_user_id=current_user_id,
+                    conversation_id=conversation_id,
+                    body=text,
+                    reply_to_message_id=reply_to_message_id,
+                )
+        finally:
+            for upload in uploads:
+                try:
+                    upload.file.close()
+                except Exception:
+                    pass
     return {
         "success": True,
         "message": {
@@ -2434,6 +2606,11 @@ def _resolve_office_mail_attachments(*, row: AppAiPendingAction, payload: dict[s
     attachments: list[tuple[str, bytes]] = []
     seen: set[tuple[str, str]] = set()
     for ref in refs:
+        source = _normalize_text(ref.get("source")) or "chat_attachment"
+        if source != "chat_attachment":
+            resolved = _resolve_artifact_ref_bytes(ref=ref, current_user=current_user)
+            attachments.append(resolved)
+            continue
         message_id = _normalize_text(ref.get("message_id"))
         attachment_id = _normalize_text(ref.get("attachment_id"))
         key = (message_id, attachment_id)
@@ -2736,7 +2913,7 @@ def confirm_action(*, action_id: str, current_user: Any, payload_overrides: dict
                     current_user=current_user,
                 )
             elif row.action_type == ACTION_CHAT_MESSAGE_SEND:
-                result = _execute_chat_message_send(payload=payload, current_user=current_user)
+                result = _execute_chat_message_send(payload=payload, current_user=current_user, row=row)
             elif row.action_type == ACTION_HELPDESK_REQUEST_CREATE:
                 result = _execute_helpdesk_request_create(payload=payload, current_user=current_user)
             elif row.action_type == ACTION_AD_UNLOCK:

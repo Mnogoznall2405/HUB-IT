@@ -1,7 +1,7 @@
 """Hub chat tools for ai_chat: resolve recipients and draft a message send."""
 from __future__ import annotations
 
-from typing import Optional
+from typing import Any, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -83,6 +83,12 @@ class ChatMessageSendDraftArgs(BaseModel):
     # chat.messages.search/chat.messages.list results — never invented.
     reply_to_message_id: Optional[str] = Field(default=None, max_length=200)
     forward_message_id: Optional[str] = Field(default=None, max_length=200)
+    # Typed opaque artifact references, same scheme as mail drafts:
+    # {"source": "my_file", "file_id"} or {"source": "kb_attachment",
+    # "article_id", "attachment_id"} — bytes are never passed, everything is
+    # re-resolved with ownership/ACL checks at confirm time.
+    attachment_refs: list[dict[str, str]] = Field(default_factory=list, max_length=10)
+    generated_file_specs: list[dict[str, Any]] = Field(default_factory=list, max_length=5)
 
     @field_validator("text", "peer_name", "conversation_id", "conversation_title", "reply_to_message_id", "forward_message_id", mode="before")
     @classmethod
@@ -100,6 +106,16 @@ class ChatMessageSendDraftArgs(BaseModel):
         ]
         if sum(selectors) != 1:
             raise ValueError("provide exactly one of peer_user_id, peer_name, conversation_id or conversation_title")
+        return self
+
+    @model_validator(mode="after")
+    def _forward_carries_no_extra_attachments(self):
+        # A forwarded message already brings its own materialized attachments;
+        # chat_service.forward_message cannot merge additional uploads into the
+        # same message, so the combination is rejected instead of silently
+        # dropping files.
+        if self.forward_message_id and (self.attachment_refs or self.generated_file_specs):
+            raise ValueError("forward_message_id cannot be combined with attachment_refs or generated_file_specs")
         return self
 
 
