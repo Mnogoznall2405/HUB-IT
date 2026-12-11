@@ -106,6 +106,14 @@ class MapPointCreateRequest(BaseModel):
     label: Optional[str] = None
     note: Optional[str] = None
     color: Optional[str] = None
+    require_unplaced: bool = False
+
+
+class MapPointPositionRequest(BaseModel):
+    map_id: int = Field(..., gt=0)
+    expected_updated_at: str = Field(..., min_length=1, max_length=128)
+    x_ratio: float = Field(..., ge=0, le=1)
+    y_ratio: float = Field(..., ge=0, le=1)
 
 
 class MapPointUpdateRequest(BaseModel):
@@ -799,6 +807,22 @@ async def update_map_point(
     try:
         return await run_in_threadpool(network_service.update_map_point, point_id=point_id,
             payload=_payload(payload, exclude_unset=True),
+            actor_user_id=getattr(current_user, "id", None),
+            actor_role=getattr(current_user, "role", None))
+    except ValueError as exc:
+        _raise_network_http(exc)
+
+
+@router.patch("/map-points/{point_id}/position")
+async def move_map_point(
+    point_id: int,
+    payload: MapPointPositionRequest,
+    current_user: User = Depends(get_current_active_user),
+):
+    _ensure_write_role(current_user)
+    try:
+        return await run_in_threadpool(network_service.move_map_point, point_id=point_id,
+            payload=_payload(payload),
             actor_user_id=getattr(current_user, "id", None),
             actor_role=getattr(current_user, "role", None))
     except ValueError as exc:

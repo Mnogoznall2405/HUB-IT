@@ -2999,7 +2999,20 @@ class NetworkService:
         if port_id is None and socket_id is None:
             raise ValueError("Для точки на карте необходимо выбрать розетку или порт")
         now = _now()
+        strict_socket_lock = bool(payload.get("require_unplaced")) and socket_id is not None
         with self._lock, self._connect() as conn:
+            if strict_socket_lock:
+                # Strict queued placement must not rebind a colleague's point: take
+                # the write lock on the target socket as the FIRST statement of the
+                # transaction (SQLite cannot upgrade a read transaction under
+                # concurrency), so a racing strict create in another process
+                # serializes here instead of both passing the conflict SELECT.
+                lock_cursor = conn.execute(
+                    "UPDATE network_sockets SET socket_code=socket_code WHERE id=? AND branch_id=?",
+                    (int(socket_id), int(branch_id)),
+                )
+                if getattr(lock_cursor, "rowcount", 0) != 1:
+                    raise ValueError("Socket not found")
             map_row = conn.execute("SELECT id,branch_id,site_id FROM network_maps WHERE id=?", (map_id,)).fetchone()
             if map_row is None:
                 raise ValueError("Map not found")
@@ -3057,6 +3070,14 @@ class NetworkService:
                 socket_value=socket_value,
             )
             if conflict_row is not None:
+                if bool(payload.get("require_unplaced")):
+                    raise NetworkConflictError(
+                        self._point_conflict_detail(
+                            map_id=int(conflict_row["map_id"]),
+                            point_id=int(conflict_row["id"]),
+                            socket_value=socket_value,
+                        )
+                    )
                 conflict_id = int(conflict_row["id"])
                 before_conflict = conn.execute("SELECT * FROM network_map_points WHERE id=?", (conflict_id,)).fetchone()
                 conn.execute(
@@ -3069,7 +3090,7 @@ class NetworkService:
                         map_id,
                         map_row["site_id"],
                         device_id,
-                        int(port_id),
+                        int(port_id) if port_id is not None else None,
                         int(socket_id) if socket_id is not None else None,
                         x_ratio,
                         y_ratio,
@@ -3307,6 +3328,48 @@ class NetworkService:
                     "after": self._d(after),
                     "socket": socket_after or None,
                     "socket_key": _socket_key(socket_after),
+                },
+                actor_user_id=actor_user_id,
+                actor_role=actor_role,
+            )
+            conn.commit()
+            return self._map_point_public_dict(after_with_links)
+
+    def move_map_point(
+        self,
+        *,
+        point_id: int,
+        payload: dict[str, Any],
+        actor_user_id: Optional[int],
+        actor_role: Optional[str],
+    ) -> dict[str, Any]:
+        with self._lock, self._connect() as conn:
+            before = conn.execute("SELECT * FROM network_map_points WHERE id=?", (int(point_id),)).fetchone()
+            now = _now()
+            cursor = conn.execute(
+                "UPDATE network_map_points SET x_ratio=?, y_ratio=?, updated_at=? WHERE id=? AND map_id=? AND updated_at=?",
+                (
+                    payload["x_ratio"],
+                    payload["y_ratio"],
+                    now,
+                    int(point_id),
+                    int(payload["map_id"]),
+                    str(payload["expected_updated_at"]),
+                ),
+            )
+            if int(cursor.rowcount or 0) != 1:
+                raise NetworkConflictError("Положение точки изменилось. Обновите карту.")
+            after_with_links = self._map_point_row_with_links(conn, point_id=int(point_id))
+            after = conn.execute("SELECT * FROM network_map_points WHERE id=?", (int(point_id),)).fetchone()
+            self._audit(
+                conn,
+                branch_id=int(before["branch_id"]) if before is not None else None,
+                entity_type="map_point",
+                entity_id=str(point_id),
+                action="move",
+                diff={
+                    "before": self._d(before) if before is not None else None,
+                    "after": self._d(after),
                 },
                 actor_user_id=actor_user_id,
                 actor_role=actor_role,

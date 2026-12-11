@@ -20,6 +20,10 @@ import {
   Divider,
   Grid,
   IconButton,
+  List,
+  ListItem,
+  ListItemButton,
+  ListItemText,
   MenuItem,
   Paper,
   Stack,
@@ -225,6 +229,13 @@ function Networks() {
   const [pointEditMode, setPointEditMode] = useState(false);
   const [selectedPointSocketInput, setSelectedPointSocketInput] = useState('');
   const [mobileMapPanelOpen, setMobileMapPanelOpen] = useState(false);
+  // Единое ожидающее действие на карте: размещение новой розетки из списка
+  // «Ещё не на карте» или перенос существующей точки касанием (FE follow-up).
+  const [pendingMapAction, setPendingMapAction] = useState(null);
+  const [moveUndoState, setMoveUndoState] = useState(null);
+  const [unplacedSearch, setUnplacedSearch] = useState('');
+  const mapActionInFlightRef = useRef(false);
+  const mapActionScopeRef = useRef(0);
 
   const [mapDialogOpen, setMapDialogOpen] = useState(false);
   const [focusMapPointId, setFocusMapPointId] = useState(null);
@@ -435,6 +446,20 @@ function Networks() {
     clearPendingPointDraft();
   }, [branchIdNum, clearPendingPointDraft]);
 
+  // Контекст ожидающих действий на карте: монотонный токен, который
+  // инвалидируется при любой смене филиала/карты/режима/вкладки/прав, а также
+  // при размонтировании. Вооружённые действия и отмена захватывают токен при
+  // создании и проверяют его и до отправки, и при получении ответа — устаревший
+  // async-completion никогда не применяется.
+  useEffect(() => {
+    mapActionScopeRef.current += 1;
+    setPendingMapAction(null);
+    setMoveUndoState(null);
+  }, [branchIdNum, selectedMapId, mapEditMode, tab, canEdit]);
+  useEffect(() => () => {
+    mapActionScopeRef.current += 1;
+  }, []);
+
   const addPointDisabledReason = useMemo(() => {
     if (!canEdit) return 'Нет прав на редактирование сети.';
     if (!selectedMapId) return 'Выберите карту для размещения точки.';
@@ -451,6 +476,7 @@ function Networks() {
       return;
     }
     clearPendingPointDraft();
+    setPendingMapAction(null);
     setPlacingMarker(true);
     if (isMobile) {
       setMobileMapPanelOpen(false);
@@ -763,6 +789,56 @@ function Networks() {
     () => filterSockets(sockets, socketSearch),
     [socketSearch, sockets]
   );
+
+  // Розетки филиала, ещё не размещённые ни на одной карте: исключаются и по
+  // socket.map_point_id, и по известным точкам карт — по socket_id и по
+  // нормализованному PORT P/P (та же эвристика, что и на сервере).
+  const unplacedSockets = useMemo(() => {
+    const mappedSocketIds = new Set(
+      mapPoints.map((point) => Number(point.socket_id || 0)).filter(Boolean),
+    );
+    const mappedKeys = new Set(
+      mapPoints.map((point) => socketKey(point.patch_panel_port)).filter(Boolean),
+    );
+    return sockets.filter((socketItem) => {
+      if (!socketItem?.id) return false;
+      if (Number(socketItem.map_point_id || 0)) return false;
+      if (mappedSocketIds.has(Number(socketItem.id))) return false;
+      const key = socketKey(socketItem.socket_code);
+      if (key && mappedKeys.has(key)) return false;
+      return true;
+    });
+  }, [mapPoints, sockets]);
+
+  const visibleUnplacedSockets = useMemo(() => {
+    const query = socketKey(unplacedSearch);
+    const filtered = query
+      ? unplacedSockets.filter((socketItem) => {
+          const haystack = [
+            socketKey(socketItem.socket_code),
+            socketKey(socketItem.device_code),
+            socketKey(socketItem.port_name),
+            socketKey(socketItem.fio),
+          ].join(' ');
+          return haystack.includes(query);
+        })
+      : unplacedSockets;
+    return filtered.slice(0, 30);
+  }, [unplacedSockets, unplacedSearch]);
+
+  const unplacedMatchesSearch = useMemo(() => {
+    const query = socketKey(unplacedSearch);
+    if (!query) return unplacedSockets.length;
+    return unplacedSockets.filter((socketItem) => {
+      const haystack = [
+        socketKey(socketItem.socket_code),
+        socketKey(socketItem.device_code),
+        socketKey(socketItem.port_name),
+        socketKey(socketItem.fio),
+      ].join(' ');
+      return haystack.includes(query);
+    }).length;
+  }, [unplacedSockets, unplacedSearch]);
 
   const selectedNetworkObject = useMemo(() => {
     if (!networkSelection?.type || !networkSelection?.id) return null;
@@ -1520,7 +1596,237 @@ function Networks() {
     }
   };
 
+  // Гардированное перемещение точки: версия (expected_updated_at) и map_id
+  // проверяются на сервере в одном UPDATE. Синхронный in-flight ref не даёт
+  // отправить параллельный move/undo/place. Все async-завершения применяются,
+  // только если контекст (филиал/карта/режим/вкладка) не сменился.
+  const runGuardedMove = useCallback(async ({
+    pointId,
+    mapId,
+    expectedUpdatedAt,
+    xRatio,
+    yRatio,
+    prevX,
+    prevY,
+    scopeToken,
+    isUndo = false,
+  }) => {
+    if (mapActionInFlightRef.current) return;
+    if (!pointId || !mapId || !expectedUpdatedAt) return;
+    if (scopeToken !== mapActionScopeRef.current) return;
+    mapActionInFlightRef.current = true;
+    try {
+      const updated = await networksAPI.moveMapPoint(pointId, {
+        map_id: Number(mapId),
+        expected_updated_at: String(expectedUpdatedAt),
+        x_ratio: xRatio,
+        y_ratio: yRatio,
+      });
+      if (mapActionScopeRef.current !== scopeToken) return;
+      setMapPoints((prev) => prev.map((item) => (
+        Number(item.id) === Number(pointId) ? { ...item, ...updated } : item
+      )));
+      refreshBranchContextParts(POINT_POSITION_PARTS).catch((refreshError) => console.error(refreshError));
+      const label = String(updated.patch_panel_port || updated.port_name || updated.label || `#${pointId}`);
+      if (isUndo) {
+        setMoveUndoState(null);
+        notifySuccess(`Розетка ${label} возвращена на прежнее место.`);
+        return;
+      }
+      // Статус перемещения — локальный persistent Alert у карты, кнопка
+      // «Вернуть» привязана именно к этому состоянию (не через mutable ref).
+      setMoveUndoState({
+        pointId: Number(pointId),
+        mapId: Number(mapId),
+        label,
+        prevX: Number(prevX),
+        prevY: Number(prevY),
+        movedUpdatedAt: String(updated.updated_at || ''),
+        scopeToken,
+      });
+    } catch (requestError) {
+      if (mapActionScopeRef.current !== scopeToken) return;
+      console.error(requestError);
+      const status = requestError?.response?.status;
+      if (status === 409) {
+        // Конфликт версий: серверное положение уже не то, что было при
+        // перемещении, — откат по старой версии невозможен, отмену сбрасываем.
+        setMoveUndoState(null);
+        notifyError(requestError?.response?.data?.detail || 'Положение точки изменилось. Обновите карту.');
+        refreshBranchContextParts(POINT_POSITION_PARTS).catch((refreshError) => console.error(refreshError));
+      } else if (status === 403) {
+        notifyError('Нет прав на редактирование сети.');
+      } else {
+        notifyError(requestError?.response?.data?.detail || 'Ошибка перемещения маркера.');
+      }
+    } finally {
+      mapActionInFlightRef.current = false;
+    }
+  }, [notifyError, notifySuccess, refreshBranchContextParts]);
+
+  // Отмена конкретного перемещения: та же версионная операция, с версией,
+  // которую вернул сервер после исходного move. Повторной отмены не бывает.
+  const undoMove = useCallback((state) => {
+    if (!state) return;
+    if (mapActionInFlightRef.current) return;
+    if (state.scopeToken !== mapActionScopeRef.current) {
+      setMoveUndoState(null);
+      return;
+    }
+    if (!canEdit || !mapEditMode) return;
+    void runGuardedMove({
+      pointId: state.pointId,
+      mapId: state.mapId,
+      expectedUpdatedAt: state.movedUpdatedAt,
+      xRatio: state.prevX,
+      yRatio: state.prevY,
+      prevX: state.prevX,
+      prevY: state.prevY,
+      scopeToken: state.scopeToken,
+      isUndo: true,
+    });
+  }, [canEdit, mapEditMode, runGuardedMove]);
+
+  const onMapPointDrop = useCallback((pointIdOrIds, newX, newY) => {
+    if (Array.isArray(pointIdOrIds)) return;
+    if (!canEdit || !mapEditMode) return;
+    const pointId = Number(pointIdOrIds || 0);
+    const point = mapPoints.find((item) => Number(item.id) === pointId);
+    if (!point?.updated_at) return;
+    void runGuardedMove({
+      pointId,
+      mapId: Number(point.map_id || selectedMapId),
+      expectedUpdatedAt: String(point.updated_at),
+      xRatio: newX,
+      yRatio: newY,
+      prevX: Number(point.x_ratio || 0),
+      prevY: Number(point.y_ratio || 0),
+      scopeToken: mapActionScopeRef.current,
+    });
+  }, [canEdit, mapEditMode, mapPoints, runGuardedMove, selectedMapId]);
+
+  // Размещение вооружённой розетки из списка «Ещё не на карте» через
+  // существующий endpoint создания точки с require_unplaced.
+  const commitArmedPlacement = useCallback(async (action, { xRatio, yRatio }) => {
+    if (mapActionInFlightRef.current) return;
+    if (!branchIdNum) return;
+    if (action.scopeToken !== mapActionScopeRef.current) return;
+    if (!canEdit || !mapEditMode) return;
+    mapActionInFlightRef.current = true;
+    try {
+      const created = await networksAPI.createMapPoint({
+        branch_id: branchIdNum,
+        map_id: Number(action.mapId),
+        device_id: action.deviceId || undefined,
+        port_id: action.portId || undefined,
+        socket_id: action.socketId || undefined,
+        x_ratio: xRatio,
+        y_ratio: yRatio,
+        label: null,
+        require_unplaced: true,
+      });
+      if (mapActionScopeRef.current !== action.scopeToken) return;
+      // Точку вставляем в локальное состояние сразу: розетка исчезает из
+      // очереди даже если точечное обновление контекста частично не удастся.
+      if (created?.id) {
+        setMapPoints((prev) => (
+          prev.some((item) => Number(item.id) === Number(created.id)) ? prev : [...prev, created]
+        ));
+      }
+      refreshBranchContextParts(['points', 'sockets', 'audit', 'overview']).catch((refreshError) => console.error(refreshError));
+      notifySuccess(`Розетка ${action.socketCode || ''} размещена на карте.`);
+      if (isMobile) {
+        setMobileMapPanelOpen(true);
+      }
+    } catch (requestError) {
+      if (mapActionScopeRef.current !== action.scopeToken) return;
+      console.error(requestError);
+      const status = requestError?.response?.status;
+      if (status === 409) {
+        notifyError(requestError?.response?.data?.detail || 'Розетка уже размещена на карте.');
+        refreshBranchContextParts(['points', 'sockets', 'audit', 'overview']).catch((refreshError) => console.error(refreshError));
+      } else if (status === 403) {
+        notifyError('Нет прав на редактирование сети.');
+      } else {
+        notifyError(requestError?.response?.data?.detail || 'Не удалось разместить розетку на карте.');
+      }
+    } finally {
+      mapActionInFlightRef.current = false;
+    }
+  }, [branchIdNum, canEdit, mapEditMode, isMobile, notifyError, notifySuccess, refreshBranchContextParts]);
+
+  const armSocketPlacement = useCallback((socket) => {
+    if (!canEdit || !mapEditMode || mapIsPdf || !selectedMapId) return;
+    if (mapActionInFlightRef.current) return;
+    clearPendingPointDraft();
+    setPlacingMarker(false);
+    setAddPointPanelOpen(false);
+    setPointDetailsOpen(false);
+    setPendingMapAction({
+      kind: 'place',
+      socketId: Number(socket.id),
+      socketCode: String(socket.socket_code || ''),
+      portId: Number(socket.port_id || 0) || null,
+      deviceId: Number(socket.device_id || 0) || null,
+      mapId: Number(selectedMapId),
+      scopeToken: mapActionScopeRef.current,
+    });
+    if (isMobile) {
+      setMobileMapPanelOpen(false);
+    }
+  }, [canEdit, mapEditMode, mapIsPdf, selectedMapId, clearPendingPointDraft, isMobile]);
+
+  const armPointMove = useCallback((point) => {
+    if (!canEdit || !mapEditMode || mapIsPdf || !point?.id || !point?.updated_at) return;
+    if (mapActionInFlightRef.current) return;
+    clearPendingPointDraft();
+    setPlacingMarker(false);
+    setPointDetailsOpen(false);
+    setMobileMapPanelOpen(false);
+    setPendingMapAction({
+      kind: 'move',
+      pointId: Number(point.id),
+      mapId: Number(point.map_id || selectedMapId),
+      expectedUpdatedAt: String(point.updated_at),
+      label: String(point.patch_panel_port || point.port_name || point.label || `#${point.id}`),
+      scopeToken: mapActionScopeRef.current,
+    });
+  }, [canEdit, mapEditMode, mapIsPdf, selectedMapId, clearPendingPointDraft]);
+
   const onMapClickAddPoint = ({ xRatio, yRatio }) => {
+    // Вооружённое действие выполняется ровно один раз следующим касанием
+    // пустого места карты: move — версионным переносом, place — созданием.
+    if (pendingMapAction?.kind === 'move') {
+      const action = pendingMapAction;
+      if (mapActionInFlightRef.current) return;
+      if (action.scopeToken !== mapActionScopeRef.current || !canEdit || !mapEditMode) {
+        setPendingMapAction(null);
+        return;
+      }
+      setPendingMapAction(null);
+      void runGuardedMove({
+        pointId: action.pointId,
+        mapId: action.mapId,
+        expectedUpdatedAt: action.expectedUpdatedAt,
+        xRatio,
+        yRatio,
+        prevX: Number(mapPoints.find((item) => Number(item.id) === Number(action.pointId))?.x_ratio || 0),
+        prevY: Number(mapPoints.find((item) => Number(item.id) === Number(action.pointId))?.y_ratio || 0),
+        scopeToken: action.scopeToken,
+      });
+      return;
+    }
+    if (pendingMapAction?.kind === 'place') {
+      const action = pendingMapAction;
+      if (mapActionInFlightRef.current) return;
+      if (action.scopeToken !== mapActionScopeRef.current || !canEdit || !mapEditMode) {
+        setPendingMapAction(null);
+        return;
+      }
+      setPendingMapAction(null);
+      void commitArmedPlacement(action, { xRatio, yRatio });
+      return;
+    }
     if (!placingMarker || !selectedMapId || !branchIdNum) {
       selectPoint(null);
       setFocusMapPointId(null);
@@ -1533,27 +1839,17 @@ function Networks() {
     notifyInfo('Позиция на карте выбрана. Выберите розетку или PORT P/P и сохраните.');
   };
 
-  const onMapPointDrop = useCallback(async (pointIdOrIds, newX, newY) => {
-    const pointIds = Array.isArray(pointIdOrIds) ? pointIdOrIds : [pointIdOrIds];
-    // allSettled: part of a group may already be saved on the server when one point is rejected.
-    const results = await Promise.allSettled(
-      pointIds.map((id) => networksAPI.updateMapPoint(id, { x_ratio: newX, y_ratio: newY })),
-    );
-    const failed = results.filter((item) => item.status === 'rejected').length;
-    try {
-      // Always re-read so the screen shows what the server actually stored; a drag changes only points.
-      await refreshBranchContextParts(POINT_POSITION_PARTS);
-    } catch {
-      // The save result below is still reported.
-    }
-    if (failed === 0) {
-      notifySuccess('Позиция маркера сохранена.');
-    } else if (failed < pointIds.length) {
-      notifyError(`Часть маркеров не перемещена (${failed} из ${pointIds.length}). Показано актуальное положение.`);
-    } else {
-      notifyError('Ошибка перемещения маркера.');
-    }
-  }, [notifyError, notifySuccess, refreshBranchContextParts]);
+  // Escape отменяет вооружённое действие.
+  useEffect(() => {
+    if (!pendingMapAction) return undefined;
+    const handler = (event) => {
+      if (event.key === 'Escape') {
+        setPendingMapAction(null);
+      }
+    };
+    window.addEventListener('keydown', handler);
+    return () => window.removeEventListener('keydown', handler);
+  }, [pendingMapAction]);
 
   const applySocketPointDraft = useCallback((socketLike) => {
     // Read-only пользователь не должен попадать в режим размещения точки —
@@ -1561,6 +1857,7 @@ function Networks() {
     if (!canEdit) return;
     const socketCode = String(socketLike?.socket_code || socketLike?.patch_panel_port || '').trim();
     clearPendingPointDraft();
+    setPendingMapAction(null);
     setPlacingMarker(true);
     setPendingPortId(String(socketLike?.port_id || ''));
     setPendingSocketId(String(socketLike?.socket_id || socketLike?.id || ''));
@@ -2577,6 +2874,93 @@ function Networks() {
         </AccordionDetails>
       </Accordion>
 
+      {/* ═══ 1.5. Ещё не на карте (по всему филиалу) ═══ */}
+      <Accordion
+        disableGutters
+        elevation={0}
+        sx={{
+          ...getOfficePanelSx(ui, { boxShadow: 'none' }),
+          borderRadius: '8px !important',
+          '&:before': { display: 'none' },
+          overflow: 'hidden',
+        }}
+      >
+        <AccordionSummary expandIcon={<ExpandMoreIcon />} sx={{ minHeight: 40, '& .MuiAccordionSummary-content': { my: 0.5 } }}>
+          <Stack direction="row" spacing={0.8} alignItems="center">
+            <Typography variant="subtitle2">Ещё не на карте</Typography>
+            <Chip size="small" label={unplacedSockets.length} sx={{ height: 18, fontSize: '0.68rem' }} />
+          </Stack>
+        </AccordionSummary>
+        <AccordionDetails sx={{ pt: 0, px: 1.2, pb: 1.2 }}>
+          <Stack spacing={0.8}>
+            <Typography variant="caption" color="text.secondary" sx={{ lineHeight: 1.25 }}>
+              Розетки филиала без точки ни на одной карте.
+            </Typography>
+            {unplacedSockets.length > 0 ? (
+              <TextField
+                size="small"
+                fullWidth
+                label="Поиск по неразмещённым"
+                value={unplacedSearch}
+                onChange={(event) => setUnplacedSearch(event.target.value)}
+              />
+            ) : null}
+            {unplacedSockets.length === 0 ? (
+              <Typography variant="caption" color="text.secondary">
+                Все розетки филиала размещены на картах.
+              </Typography>
+            ) : unplacedMatchesSearch === 0 ? (
+              <Typography variant="caption" color="text.secondary">
+                По запросу ничего не найдено.
+              </Typography>
+            ) : (
+              <>
+                <List dense disablePadding>
+                  {visibleUnplacedSockets.map((socketItem) => {
+                    const armDisabled = !canEdit || !mapEditMode || mapIsPdf || !selectedMapId;
+                    const isArmed = pendingMapAction?.kind === 'place'
+                      && Number(pendingMapAction.socketId) === Number(socketItem.id);
+                    return (
+                      <ListItem key={socketItem.id} disablePadding sx={{ mb: 0.2 }}>
+                        <ListItemButton
+                          dense
+                          disabled={armDisabled}
+                          selected={isArmed}
+                          onClick={() => armSocketPlacement(socketItem)}
+                          sx={{ borderRadius: 1 }}
+                        >
+                          <ListItemText
+                            primary={socketItem.socket_code || '-'}
+                            secondary={[socketItem.device_code, socketItem.port_name, socketItem.fio]
+                              .filter(Boolean).join(' · ') || null}
+                            primaryTypographyProps={{ variant: 'body2' }}
+                            secondaryTypographyProps={{ variant: 'caption', noWrap: true }}
+                          />
+                        </ListItemButton>
+                      </ListItem>
+                    );
+                  })}
+                </List>
+                {unplacedMatchesSearch > visibleUnplacedSockets.length ? (
+                  <Typography variant="caption" color="text.secondary">
+                    Показаны первые {visibleUnplacedSockets.length} из {unplacedMatchesSearch}. Уточните поиск.
+                  </Typography>
+                ) : null}
+                {canEdit && mapEditMode ? (
+                  <Typography variant="caption" color="text.secondary" sx={{ lineHeight: 1.25 }}>
+                    Нажмите на розетку, затем коснитесь пустого места на карте.
+                  </Typography>
+                ) : (
+                  <Typography variant="caption" color="text.secondary" sx={{ lineHeight: 1.25 }}>
+                    Размещение доступно в режиме редактирования карты-изображения.
+                  </Typography>
+                )}
+              </>
+            )}
+          </Stack>
+        </AccordionDetails>
+      </Accordion>
+
       {/* ═══ 2. Добавление точки ═══ */}
       <Accordion
         ref={addPointPanelRef}
@@ -2918,9 +3302,16 @@ function Networks() {
                   </Stack>
                 </>
               ) : canEdit ? (
-                <Stack direction="row" spacing={1}>
-                  <Button size="small" variant="outlined" startIcon={<EditIcon />} onClick={() => startPointEdit()}>Изменить</Button>
-                  <Button size="small" color="error" startIcon={<DeleteIcon />} onClick={() => void removeSelectedPoint()} disabled={pointBusy}>Удалить</Button>
+                <Stack spacing={1}>
+                  <Stack direction="row" spacing={1}>
+                    <Button size="small" variant="outlined" startIcon={<EditIcon />} onClick={() => startPointEdit()}>Изменить</Button>
+                    <Button size="small" color="error" startIcon={<DeleteIcon />} onClick={() => void removeSelectedPoint()} disabled={pointBusy}>Удалить</Button>
+                  </Stack>
+                  {mapEditMode && !mapIsPdf && selectedPoint?.updated_at ? (
+                    <Button size="small" variant="outlined" startIcon={<PlaceIcon />} onClick={() => armPointMove(selectedPoint)}>
+                      Переместить на карте
+                    </Button>
+                  ) : null}
                 </Stack>
               ) : null}
             </Stack>
@@ -3326,6 +3717,33 @@ function Networks() {
                       </Paper>
                     ) : (
                       <Stack spacing={1}>
+                        {pendingMapAction ? (
+                          <Alert
+                            severity="info"
+                            action={(
+                              <Button size="small" color="inherit" onClick={() => setPendingMapAction(null)}>
+                                Отмена
+                              </Button>
+                            )}
+                          >
+                            {pendingMapAction.kind === 'move'
+                              ? `Перемещение «${pendingMapAction.label}»: коснитесь пустого места на карте. Esc — отмена.`
+                              : `Размещение розетки ${pendingMapAction.socketCode || '-'}: коснитесь пустого места на карте. Esc — отмена.`}
+                          </Alert>
+                        ) : null}
+                        {moveUndoState ? (
+                          <Alert
+                            severity="success"
+                            onClose={() => setMoveUndoState(null)}
+                            action={(
+                              <Button size="small" color="inherit" onClick={() => undoMove(moveUndoState)}>
+                                Вернуть
+                              </Button>
+                            )}
+                          >
+                            {`Розетка ${moveUndoState.label} перемещена`}
+                          </Alert>
+                        ) : null}
                         {isMobile ? (
                           <Box sx={{ mx: -1, mt: -0.5 }}>
                             <InteractiveMapCanvas
@@ -3597,6 +4015,11 @@ function Networks() {
                   ) : canEdit ? (
                     <Stack spacing={1} sx={{ mt: 0.5 }}>
                       <Button size="large" variant="outlined" fullWidth startIcon={<EditIcon />} onClick={() => startPointEdit()}>Изменить</Button>
+                      {mapEditMode && !mapIsPdf && selectedPoint?.updated_at ? (
+                        <Button size="large" variant="outlined" fullWidth startIcon={<PlaceIcon />} onClick={() => armPointMove(selectedPoint)}>
+                          Переместить на карте
+                        </Button>
+                      ) : null}
                       <Button size="large" color="error" variant="outlined" fullWidth startIcon={<DeleteIcon />} onClick={() => void removeSelectedPoint()} disabled={pointBusy}>Удалить</Button>
                     </Stack>
                   ) : null}
