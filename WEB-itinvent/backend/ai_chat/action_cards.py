@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import mimetypes
@@ -11,6 +12,7 @@ from uuid import uuid4
 
 from fastapi import UploadFile
 from sqlalchemy import select, update
+from sqlalchemy.exc import IntegrityError
 
 from backend.ai_chat.artifact_generator import GeneratedFileError, build_generated_uploads, normalize_generated_file_specs
 from backend.appdb.db import app_session
@@ -1026,6 +1028,58 @@ def _execute_doc_convert_format_choice(
 
 
 
+def _compute_action_dedupe_key(
+    *,
+    action_type: str,
+    database_id: str | None,
+    payload: dict[str, Any],
+) -> str:
+    """Server-computed idempotency key for draft creation (MCP ACT contract blocker 3).
+
+    The key covers everything that makes the business effect distinct — action type,
+    target database and the frozen payload — canonicalized so that a retry of the same
+    tool call (same normalized arguments in any dict ordering) yields the same key.
+    ``requester_user_id``/``conversation_id`` are part of the unique-index scope rather
+    than the hash. Array order inside the payload is significant on purpose: dedupe is
+    retry protection, not fuzzy semantic matching.
+    """
+    canonical = json.dumps(
+        {
+            "action_type": _normalize_text(action_type),
+            "database_id": _normalize_text(database_id) or "",
+            "payload": payload if payload is not None else {},
+        },
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+        default=str,
+    )
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def _select_active_dedupe_collision(
+    session,
+    *,
+    conversation_id: str,
+    requester_user_id: int,
+    dedupe_key: str,
+) -> AppAiPendingAction | None:
+    return session.execute(
+        select(AppAiPendingAction).where(
+            AppAiPendingAction.conversation_id == conversation_id,
+            AppAiPendingAction.requester_user_id == requester_user_id,
+            AppAiPendingAction.dedupe_key == dedupe_key,
+            AppAiPendingAction.status.in_([ACTION_STATUS_PENDING, ACTION_STATUS_EXECUTING]),
+        )
+    ).scalars().first()
+
+
+def _card_with_dedupe_replay_marker(row: AppAiPendingAction) -> dict[str, Any]:
+    card = _action_to_card(row)
+    card["dedupe_replayed"] = True
+    return card
+
+
 def create_pending_action(
     *,
     action_type: str,
@@ -1059,26 +1113,71 @@ def create_pending_action(
             )
             if int(replaced.rowcount or 0) != 1:
                 raise ValueError("Черновик уже отправлен, заменён, истёк или недоступен. Обновите карточку.")
+        dedupe_key = _compute_action_dedupe_key(action_type=action_type, database_id=database_id, payload=payload)
+        normalized_conversation_id = _normalize_text(conversation_id)
+        normalized_requester_user_id = int(requester_user_id or 0)
+        # Rows can stay status='pending' past expires_at until something touches them;
+        # the partial unique index cannot express "not expired", so logically expired
+        # collisions are reaped here first — otherwise one abandoned draft would block
+        # its key forever.
+        session.execute(
+            update(AppAiPendingAction).where(
+                AppAiPendingAction.conversation_id == normalized_conversation_id,
+                AppAiPendingAction.requester_user_id == normalized_requester_user_id,
+                AppAiPendingAction.dedupe_key == dedupe_key,
+                AppAiPendingAction.status == ACTION_STATUS_PENDING,
+                AppAiPendingAction.expires_at <= now,
+            ).values(status=ACTION_STATUS_EXPIRED, updated_at=now)
+        )
+        existing = _select_active_dedupe_collision(
+            session,
+            conversation_id=normalized_conversation_id,
+            requester_user_id=normalized_requester_user_id,
+            dedupe_key=dedupe_key,
+        )
+        if existing is not None:
+            # Idempotent replay: a timeout/retry of the same draft creation returns the
+            # surviving card instead of inserting a duplicate. The original run/message
+            # linkage is preserved; within-run retries re-attach naturally because the
+            # run_id matches.
+            return _card_with_dedupe_replay_marker(existing)
         row = AppAiPendingAction(
             id=new_action_id,
             action_type=_normalize_text(action_type),
             status=ACTION_STATUS_PENDING,
-            conversation_id=_normalize_text(conversation_id),
+            conversation_id=normalized_conversation_id,
             run_id=_normalize_text(run_id),
             message_id=None,
-            requester_user_id=int(requester_user_id or 0),
+            requester_user_id=normalized_requester_user_id,
             database_id=_normalize_text(database_id) or None,
             payload_json=_json_dumps(payload),
             preview_json=_json_dumps(preview),
             result_json="{}",
             error_text=None,
             expires_at=now + DRAFT_EXPIRES_IN,
+            dedupe_key=dedupe_key,
             executed_by_user_id=None,
             created_at=now,
             updated_at=now,
         )
         session.add(row)
-        session.flush()
+        try:
+            # The conversation lock serializes same-conversation creates, so the
+            # pre-check above is the common path; the partial unique index is the
+            # database-enforced backstop for anything the lock does not cover. The
+            # savepoint keeps the surrounding transaction usable after a conflict.
+            with session.begin_nested():
+                session.flush()
+        except IntegrityError:
+            winner = _select_active_dedupe_collision(
+                session,
+                conversation_id=normalized_conversation_id,
+                requester_user_id=normalized_requester_user_id,
+                dedupe_key=dedupe_key,
+            )
+            if winner is not None and winner.id != new_action_id:
+                return _card_with_dedupe_replay_marker(winner)
+            raise
         return _action_to_card(row)
 
 
