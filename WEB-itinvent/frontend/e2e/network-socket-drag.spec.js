@@ -382,3 +382,36 @@ test('mobile editable rows keep a 44px hit area and drag the selected row id wit
   expect(state.points.find((point) => point.id === 1)).toMatchObject({ x_ratio: 0.3, y_ratio: 0.3 });
   expect(state.points.find((point) => point.id === 3)).toMatchObject({ x_ratio: 0.7, y_ratio: 0.6 });
 });
+
+test('mobile view-only rows keep a 44px hit area and a tap still selects the hit row', async ({ page }) => {
+  await page.setViewportSize({ width: 420, height: 640 });
+  await mountMap(page, { mobile: true, editable: false });
+  const { x, y, box } = await rowCenter(page, 1);
+  expect(box.height).toBeGreaterThanOrEqual(44);
+  expect(box.width).toBeGreaterThanOrEqual(44);
+
+  await page.mouse.click(x, y);
+  await page.waitForTimeout(120);
+  const state = await harnessState(page);
+  expect(state.selects).toEqual([{ id: 1, port: 'A' }]);
+  expect(state.drops).toEqual([]);
+});
+
+test('a fresh gesture right after a drag is not swallowed by click suppression', async ({ page }) => {
+  await mountMap(page);
+
+  await dragRow(page, 1, 8, 6);
+  let state = await harnessState(page);
+  expect(state.drops).toHaveLength(1);
+  expect(state.selects).toEqual([]);
+
+  // The post-drag suppression window is still open (400ms), but this tap is a
+  // genuinely new gesture — its own pointerdown must clear suppression so the
+  // click selects the hit row instead of being swallowed.
+  const target = await rowCenter(page, 2);
+  await page.mouse.click(target.x, target.y);
+  await page.waitForTimeout(120);
+  state = await harnessState(page);
+  expect(state.selects).toEqual([{ id: 2, port: 'B' }]);
+  expect(state.drops).toHaveLength(1);
+});

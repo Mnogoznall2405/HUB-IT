@@ -19,6 +19,11 @@ const PNG_BASE64 =
   'iVBORw0KGgoAAAANSUhEUgAAAGQAAABkCAYAAABw4pVUAAAAWElEQVR4nO3BAQ0AAADCoPdPbQ8HFAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAfBsHIAABGi4dDgAAAABJRU5ErkJggg==';
 const PNG_BYTES = Buffer.from(PNG_BASE64, 'base64');
 
+// 200x80 white PNG — distinct natural size to tell map 11 apart from map 10.
+const PNG_WIDE_BASE64 =
+  'iVBORw0KGgoAAAANSUhEUgAAAMgAAABQCAIAAADTD63nAAAA5ElEQVR4nO3SQQkAMAzAwPo3vaoIg3KnII/Mg8D8DuAmY5EwFgljkTAWCWORMBYJY5EwFgljkTAWCWORMBYJY5EwFgljkTAWCWORMBYJY5EwFgljkTAWCWORMBYJY5EwFgljkTAWCWORMBYJY5EwFgljkTAWCWORMBYJY5EwFgljkTAWCWORMBYJY5EwFgljkTAWCWORMBYJY5EwFgljkTAWCWORMBYJY5EwFgljkTAWCWORMBYJY5EwFgljkTAWCWORMBYJY5EwFgljkTAWCWORMBaJBTO3z2dPQifjAAAAAElFTkSuQmCC';
+const PNG_WIDE_BYTES = Buffer.from(PNG_WIDE_BASE64, 'base64');
+
 function createBackend() {
   const state = {
     versionSeq: 1000,
@@ -27,6 +32,11 @@ function createBackend() {
     mapFileRequests: 0,
     unmatchedGets: [],
     failNextMoveWithConflict: false,
+    mapFileDelayMs: 0,
+    mapFileDelays: {},
+    failNextMapFile: false,
+    deferMapFile: false,
+    mapFileReleaseFns: [],
     points: [
       {
         id: 1, branch_id: 1, map_id: 10, socket_id: 1, port_id: null, device_id: null,
@@ -100,8 +110,8 @@ function createBackend() {
     if (method === 'GET' && path === '/networks/branches/1/maps') {
       return json(route, {
         maps: [
-          { id: 10, branch_id: 1, name: 'Этаж 1', floor: '1', file_name: 'f1.png' },
-          { id: 11, branch_id: 1, name: 'Этаж 2', floor: '2', file_name: 'f2.png' },
+          { id: 10, branch_id: 1, title: 'Этаж 1', name: 'Этаж 1', floor: '1', file_name: 'f1.png', checksum_sha256: 'c10', updated_at: 'm10-1' },
+          { id: 11, branch_id: 1, title: 'Этаж 2', name: 'Этаж 2', floor: '2', file_name: 'f2.png', checksum_sha256: 'c11', updated_at: 'm11-1' },
         ],
       });
     }
@@ -123,11 +133,22 @@ function createBackend() {
     const fileMatch = path.match(/^\/networks\/maps\/(\d+)\/file$/);
     if (method === 'GET' && fileMatch) {
       state.mapFileRequests += 1;
+      const fileMapId = Number(fileMatch[1]);
+      const delay = Number(state.mapFileDelays[fileMapId] || state.mapFileDelayMs || 0);
+      if (delay) await new Promise((resolve) => setTimeout(resolve, delay));
+      if (state.deferMapFile) {
+        // Explicit hold: the test releases the response, no timing guesswork.
+        await new Promise((resolve) => state.mapFileReleaseFns.push(resolve));
+      }
+      if (state.failNextMapFile) {
+        state.failNextMapFile = false;
+        return json(route, { detail: 'boom' }, 500);
+      }
       return route.fulfill({
         status: 200,
         contentType: 'image/png',
         headers: { 'x-map-rendered-from': 'image' },
-        body: PNG_BYTES,
+        body: fileMapId === 11 ? PNG_WIDE_BYTES : PNG_BYTES,
       });
     }
     const moveMatch = path.match(/^\/networks\/map-points\/(\d+)\/position$/);
@@ -223,7 +244,7 @@ test.beforeEach(async ({ context }) => {
   backend = createBackend();
   // Only true API calls: vite serves source modules under /src/api/*, so the
   // glob **/api/** would swallow module scripts. Match the /api/v1 prefix.
-  await context.route(/\/api\/v1\//, (route) => backend.handle(route));
+  await context.route(/\/api\/v1\//, (route) => backend.handle(route).catch(() => {}));
   await context.addInitScript((user) => {
     try {
       window.localStorage.setItem('user', JSON.stringify(user));
@@ -408,4 +429,228 @@ test('cancelling an armed move writes nothing on the next canvas tap', async ({ 
   await page.waitForTimeout(600);
   expect(backend.state.moveRequests).toEqual([]);
   expect(backend.state.createRequests).toEqual([]);
+});
+
+
+test('tab clicks and browser back/forward never reverse the selected tab', async ({ page }) => {
+  await openNetworksPage(page);
+  // Record the actual selected-tab sequence with a MutationObserver seeded
+  // BEFORE any click: a transient reversal leaves extra entries in the log
+  // even when the settled state looks correct.
+  // Tabs render asynchronously after the branch data arrives — installing
+  // the observer before they exist would watch nothing at all.
+  await expect(page.getByRole('tab', { name: 'Карта' })).toBeVisible({ timeout: 30_000 });
+  await page.evaluate(() => {
+    window.tabSelections = [];
+    const record = () => {
+      const selected = document.querySelector('[role="tab"][aria-selected="true"]');
+      const name = selected?.textContent?.trim() || '';
+      if (name && window.tabSelections[window.tabSelections.length - 1] !== name) {
+        window.tabSelections.push(name);
+      }
+    };
+    record();
+    window.tabObserver = new MutationObserver(record);
+    document.querySelectorAll('[role="tab"]').forEach((tabNode) => {
+      window.tabObserver.observe(tabNode, { attributes: true, attributeFilter: ['aria-selected'] });
+    });
+  });
+
+  const equipmentTab = page.getByRole('tab', { name: 'Оборудование' });
+  const mapsTab = page.getByRole('tab', { name: 'Карта' });
+  const socketsTab = page.getByRole('tab', { name: 'Розетки' });
+
+  await mapsTab.click();
+  await expect(mapsTab).toHaveAttribute('aria-selected', 'true');
+  await page.waitForTimeout(700);
+  await expect(mapsTab).toHaveAttribute('aria-selected', 'true');
+
+  await socketsTab.click();
+  await expect(socketsTab).toHaveAttribute('aria-selected', 'true');
+  await page.waitForTimeout(500);
+  await expect(socketsTab).toHaveAttribute('aria-selected', 'true');
+
+  await page.goBack();
+  await expect(mapsTab).toHaveAttribute('aria-selected', 'true', { timeout: 5000 });
+  await page.waitForTimeout(500);
+
+  await page.goForward();
+  await expect(socketsTab).toHaveAttribute('aria-selected', 'true', { timeout: 5000 });
+  await page.waitForTimeout(500);
+
+  // Direct equipment ↔ sockets switches must not bounce either.
+  await equipmentTab.click();
+  await expect(equipmentTab).toHaveAttribute('aria-selected', 'true');
+  await page.waitForTimeout(500);
+  await socketsTab.click();
+  await expect(socketsTab).toHaveAttribute('aria-selected', 'true');
+  await page.waitForTimeout(500);
+
+  const log = await page.evaluate(() => window.tabSelections);
+  // Seed is the desktop default; every subsequent entry is a deliberate user
+  // or history action. Any reversal (e.g. back to Оборудование after choosing
+  // Карта) would show up as extra entries.
+  expect(log).toEqual([
+    'Оборудование',
+    'Карта',
+    'Розетки',
+    'Карта',
+    'Розетки',
+    'Оборудование',
+    'Розетки',
+  ]);
+});
+
+test('returning before completion reuses the pending download exactly once', async ({ page }) => {
+  backend.state.deferMapFile = true;
+  await openNetworksPage(page);
+  await page.getByRole('tab', { name: 'Карта' }).click();
+
+  // Pending state: loading placeholder with status role, not the empty state.
+  await expect(page.locator('[data-map-preview-loading="1"]')).toBeVisible({ timeout: 30_000 });
+  expect(await page.locator('[data-map-preview-empty="1"]').count()).toBe(0);
+
+  // Leave and return while the response is still explicitly held: no second
+  // request, no regression to the empty state. Each click lands only after
+  // the previous tab rendered — clicking a tab MUI still shows as current
+  // is a no-op, which is a harness artifact rather than user behaviour.
+  await page.getByRole('tab', { name: 'Розетки' }).click();
+  await expect(page.getByRole('tab', { name: 'Розетки' })).toHaveAttribute('aria-selected', 'true', { timeout: 10_000 });
+  await page.getByRole('tab', { name: 'Карта' }).click();
+  await expect(page.getByRole('tab', { name: 'Карта' })).toHaveAttribute('aria-selected', 'true', { timeout: 10_000 });
+  await expect(page.locator('[data-map-preview-loading="1"]')).toBeVisible({ timeout: 5000 });
+  expect(backend.state.mapFileRequests).toBe(1);
+  expect(await page.locator('[data-map-preview-empty="1"]').count()).toBe(0);
+
+  // Release the held response: the retained pending download resolves.
+  backend.state.mapFileReleaseFns.splice(0).forEach((release) => release());
+  await expect(page.locator('[data-network-map-canvas="1"] img')).toBeVisible({ timeout: 30_000 });
+  expect(backend.state.mapFileRequests).toBe(1);
+});
+
+test('download completing while hidden is retained without a second request', async ({ page }) => {
+  backend.state.deferMapFile = true;
+  await openNetworksPage(page);
+  await page.getByRole('tab', { name: 'Карта' }).click();
+  await expect(page.locator('[data-map-preview-loading="1"]')).toBeVisible({ timeout: 30_000 });
+
+  // Leave before completion, release while hidden, then return.
+  await page.getByRole('tab', { name: 'Розетки' }).click();
+  await expect(page.getByRole('tab', { name: 'Розетки' })).toHaveAttribute('aria-selected', 'true', { timeout: 10_000 });
+  backend.state.mapFileReleaseFns.splice(0).forEach((release) => release());
+  await page.waitForTimeout(400);
+  expect(backend.state.mapFileRequests).toBe(1);
+
+  await page.getByRole('tab', { name: 'Карта' }).click();
+  await expect(page.locator('[data-network-map-canvas="1"] img')).toBeVisible({ timeout: 30_000 });
+  expect(backend.state.mapFileRequests).toBe(1);
+  expect(await page.locator('[data-map-preview-empty="1"]').count()).toBe(0);
+  expect(await page.locator('[data-map-preview-loading="1"]').count()).toBe(0);
+});
+
+test('late response from the previous map never replaces the current preview', async ({ page }) => {
+  backend.state.mapFileDelays = { 10: 700 };
+  await openNetworksPage(page);
+  await page.getByRole('tab', { name: 'Карта' }).click();
+  await expect(page.locator('[data-map-preview-loading="1"]')).toBeVisible({ timeout: 30_000 });
+
+  // Switch to the second floor while the first download is still in flight.
+  await page.getByRole('combobox', { name: 'Этаж 1' }).first().click();
+  await page.getByRole('option', { name: 'Этаж 2' }).click();
+
+  // Map 11 downloads fast: 200px-wide image.
+  await expect
+    .poll(async () => page.evaluate(() => {
+      const img = document.querySelector('[data-network-map-canvas="1"] img');
+      return img?.naturalWidth || 0;
+    }), { timeout: 30_000 })
+    .toBe(200);
+
+  // The slow map-10 response arrives now — it must not replace map 11.
+  await page.waitForTimeout(1100);
+  const finalWidth = await page.evaluate(() => {
+    const img = document.querySelector('[data-network-map-canvas="1"] img');
+    return img?.naturalWidth || 0;
+  });
+  expect(finalWidth).toBe(200);
+  expect(backend.state.mapFileRequests).toBe(2);
+});
+
+test('failed preview shows error placeholder and explicit retry recovers', async ({ page }) => {
+  backend.state.failNextMapFile = true;
+  await openNetworksPage(page);
+  await page.getByRole('tab', { name: 'Карта' }).click();
+
+  await expect(page.locator('[data-map-preview-error="1"]')).toBeVisible({ timeout: 30_000 });
+  expect(backend.state.mapFileRequests).toBe(1);
+
+  await page.getByRole('button', { name: 'Повторить' }).click();
+  await expect(page.locator('[data-network-map-canvas="1"] img')).toBeVisible({ timeout: 30_000 });
+  expect(backend.state.mapFileRequests).toBe(2);
+});
+
+async function readCanvasScale(page) {
+  return page.evaluate(() => {
+    const canvas = document.querySelector('[data-network-map-canvas="1"]');
+    const inner = canvas?.querySelector('div');
+    if (!inner) return 0;
+    const transform = window.getComputedStyle(inner).transform;
+    if (!transform || transform === 'none') return 1;
+    // matrix(scaleX, 0, 0, scaleY, tx, ty) — uniform zoom, no rotation here.
+    const match = transform.match(/matrix\(([^,]+),/);
+    return match ? Number(match[1]) : 0;
+  });
+}
+
+test('zoom is restored on warm return to the same map revision', async ({ page }) => {
+  await openNetworksPage(page);
+  await waitForCanvas(page);
+
+  const zoomIn = page.getByRole('button', { name: 'Увеличить' });
+  await zoomIn.click();
+  await zoomIn.click();
+  await expect.poll(() => readCanvasScale(page)).toBeCloseTo(1.2, 2);
+
+  await page.getByRole('tab', { name: 'Розетки' }).click();
+  await page.getByRole('tab', { name: 'Карта' }).click();
+  await expect(page.locator('[data-network-map-canvas="1"] img')).toBeVisible({ timeout: 30_000 });
+  // The warm return keeps the user's zoom instead of snapping back to fit.
+  await expect.poll(() => readCanvasScale(page), { timeout: 5000 }).toBeCloseTo(1.2, 2);
+  expect(backend.state.mapFileRequests).toBe(1);
+});
+
+test('mobile 390px tab bar stays vertically stable across tab switches', async ({ page }) => {
+  await openNetworksPage(page, { width: 390, height: 844 });
+  await page.waitForTimeout(900);
+  const tablist = page.getByRole('tablist');
+  await expect(tablist).toBeVisible({ timeout: 30_000 });
+  const initial = await tablist.boundingBox();
+
+  await page.getByRole('tab', { name: 'Розетки' }).click();
+  await page.waitForTimeout(500);
+  const afterSockets = await tablist.boundingBox();
+  expect(Math.abs(afterSockets.y - initial.y)).toBeLessThan(4);
+
+  await page.getByRole('tab', { name: 'Карта' }).click();
+  await page.waitForTimeout(500);
+  const afterMaps = await tablist.boundingBox();
+  expect(Math.abs(afterMaps.y - initial.y)).toBeLessThan(4);
+});
+
+test('midwidth toolbar picker sits above the canvas without horizontal overflow', async ({ page }) => {
+  await openNetworksPage(page, { width: 1000, height: 800 });
+  await page.getByRole('tab', { name: 'Карта' }).click();
+  await expect(page.locator('[data-network-map-canvas="1"] img')).toBeVisible({ timeout: 60_000 });
+
+  const picker = page.locator('[data-map-toolbar-picker="1"]');
+  await expect(picker).toBeVisible();
+  const pickerBox = await picker.boundingBox();
+  const canvasBox = await page.locator('[data-network-map-canvas="1"]').boundingBox();
+  expect(pickerBox.y + pickerBox.height).toBeLessThanOrEqual(canvasBox.y + 2);
+
+  // Exactly one visible map select at this breakpoint — no duplicate in the sidebar.
+  await expect(page.locator('[role="combobox"]', { hasText: 'Этаж 1' })).toHaveCount(1);
+
+  const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+  expect(overflow).toBeLessThanOrEqual(1);
 });

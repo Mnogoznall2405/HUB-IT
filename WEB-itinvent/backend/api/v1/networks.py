@@ -8,7 +8,7 @@ from typing import Optional
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile, status
 from fastapi.concurrency import run_in_threadpool
-from fastapi.responses import StreamingResponse
+from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, Field
 
 from backend.api.deps import ensure_user_permission, get_current_active_user, require_permission
@@ -547,7 +547,7 @@ async def download_map_file(
     }
     if rendered_from:
         headers["X-Map-Rendered-From"] = rendered_from
-    return StreamingResponse(BytesIO(file_blob), media_type=mime_type, headers=headers)
+    return Response(content=file_blob, media_type=mime_type, headers=headers)
 
 
 @router.get("/maps/{map_id}/export-pdf")

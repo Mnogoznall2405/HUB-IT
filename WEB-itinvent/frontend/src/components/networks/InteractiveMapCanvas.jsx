@@ -1,4 +1,4 @@
-﻿import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Box, IconButton, Stack, Tooltip, Typography } from '@mui/material';
 import { alpha, useTheme } from '@mui/material/styles';
 import AddIcon from '@mui/icons-material/Add';
@@ -32,6 +32,7 @@ function InteractiveMapCanvas({
   disabled = false,
   mobile = false,
   height = { xs: 460, md: 760, lg: 820 },
+  viewportMemory = null,
 }) {
   const theme = useTheme();
   const ui = useMemo(() => buildOfficeUiTokens(theme), [theme]);
@@ -55,6 +56,10 @@ function InteractiveMapCanvas({
     startClientY: 0,
     moved: false,
   });
+  // A click synthesized from the end of a completed drag is part of the
+  // drag gesture, never a deliberate selection — even when the drop
+  // reshuffled the layout under the original touch point.
+  const suppressSelectionUntilRef = useRef(0);
   const activePointersRef = useRef(new Map());
   const viewRef = useRef(null);
   const consumedFocusRequestRef = useRef(null);
@@ -158,12 +163,43 @@ function InteractiveMapCanvas({
   }, [recalcBaseSize]);
 
   useEffect(() => {
-    setScale(1);
-    setOffset({ x: 0, y: 0 });
+    // Warm return to the same image revision: restore the remembered viewport
+    // instead of snapping back to the default fit. The blob URL is unique per
+    // revision, so a changed image never inherits stale pan/zoom.
+    const memoryEntry = viewportMemory?.current;
+    if (imageUrl && memoryEntry && memoryEntry.url === imageUrl) {
+      setScale(memoryEntry.scale || 1);
+      setOffset(memoryEntry.offset || { x: 0, y: 0 });
+      if (memoryEntry.focusKey) {
+        consumedFocusRequestRef.current = memoryEntry.focusKey;
+      }
+    } else {
+      setScale(1);
+      setOffset({ x: 0, y: 0 });
+    }
     setNaturalSize({ url: '', width: 0, height: 0 });
     activePointersRef.current.clear();
     pinchRef.current.active = false;
+    // viewportMemory is a stable page-owned ref — not a reactive input.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [imageUrl]);
+
+  // Persist pan/zoom for a warm return to the same revision. Writes go to the
+  // page-owned ref only (in cleanup, reading the latest view through refs), so
+  // panning never triggers a page-level render.
+  useEffect(() => {
+    if (!viewportMemory || !imageUrl) return undefined;
+    return () => {
+      const view = viewRef.current;
+      viewportMemory.current = {
+        url: imageUrl,
+        scale: view?.scale ?? 1,
+        offset: view?.offset ? { ...view.offset } : { x: 0, y: 0 },
+        focusKey: consumedFocusRequestRef.current || null,
+      };
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [viewportMemory, imageUrl]);
 
   viewRef.current = { offset, scale, baseSize };
 
@@ -468,7 +504,9 @@ function InteractiveMapCanvas({
                 const displayYRatio = point.displayYRatio;
 
                 // 1. Уменьшаем размеры маркеров
-                const pinSize = mobile ? (isSelected ? 4 : 3) : (isSelected ? 24 : 16);
+                // Mobile pins stay small enough for dense floor plans but
+                // remain visible and reachable: 44 CSS px minimum hit area.
+                const pinSize = mobile ? (isSelected ? 18 : 12) : (isSelected ? 24 : 16);
 
                 // 2. Логика цвета
                 const isSocket = !!point.patch_panel_port;
@@ -547,6 +585,7 @@ function InteractiveMapCanvas({
                           }
 
                           if (pointDragRef.current.moved && draggedPoint && onPointDrop) {
+                            suppressSelectionUntilRef.current = performance.now() + 400;
                             onPointDrop(pointId, draggedPoint.xRatio, draggedPoint.yRatio);
                           }
                           setDraggedPoint(null);
@@ -559,7 +598,8 @@ function InteractiveMapCanvas({
                         }}
                         onClick={(event) => {
                           event.stopPropagation();
-                          if (!pointDragRef.current.moved) {
+                          const suppressed = event.detail !== 0 && performance.now() < suppressSelectionUntilRef.current;
+                          if (!pointDragRef.current.moved && !suppressed) {
                             onPointSelect?.(point);
                           }
                           pointDragRef.current.moved = false;
@@ -575,12 +615,14 @@ function InteractiveMapCanvas({
                           display: 'flex',
                           flexDirection: 'column',
                           alignItems: 'center',
+                          justifyContent: 'flex-end',
+                          ...(mobile ? { minWidth: 44, minHeight: 44 } : {}),
                           transition: isBeingDragged ? 'none' : 'transform 0.15s ease',
                           '&:hover': { transform: isBeingDragged ? 'translate(-50%, -100%)' : 'translate(-50%, -100%) scale(1.15)', zIndex: 6 },
                         }}
                       >
                         <PinMarker color={pinColor} size={pinSize} selected={isSelected} focused={isFocused} />
-                        {label && !mobile && (
+                        {label && (!mobile || isSelected) && (
                           <Typography
                             variant="caption"
                             sx={{
@@ -699,6 +741,7 @@ function InteractiveMapCanvas({
                           }
                           setClusterPreview(null);
                           if (ratios) {
+                            suppressSelectionUntilRef.current = performance.now() + 400;
                             onPointDrop(pointId, ratios.xRatio, ratios.yRatio);
                           }
                         }}
@@ -727,7 +770,8 @@ function InteractiveMapCanvas({
                           // Pointer capture retargets the click to the wrapper, so a real
                           // drag ending here must stay silent — but a keyboard activation
                           // (detail 0) is always a deliberate selection.
-                          const suppressAfterDrag = Boolean(gesture.moved) && event.detail !== 0;
+                          const suppressAfterDrag = event.detail !== 0
+                            && (Boolean(gesture.moved) || performance.now() < suppressSelectionUntilRef.current);
                           gesture.moved = false;
                           gesture.pointId = null;
                           if (suppressAfterDrag) return;
@@ -755,7 +799,7 @@ function InteractiveMapCanvas({
                           bgcolor: '#fff',
                           color: '#1f2328',
                           fontWeight: 'bold',
-                          fontSize: mobile ? '0.28rem' : '0.68rem',
+                          fontSize: mobile ? '0.55rem' : '0.68rem',
                           lineHeight: 1.15,
                           boxShadow: ui.shellShadow,
                           border: '1px solid',
@@ -803,13 +847,13 @@ function InteractiveMapCanvas({
                                   outlineOffset: 1,
                                   borderRadius: '2px',
                                 },
-                                ...(editable && mobile && {
+                                ...(mobile && {
                                   minWidth: 44,
                                   minHeight: 44,
                                   display: 'flex',
                                   alignItems: 'center',
                                   justifyContent: 'center',
-                                  fontSize: '0.8rem',
+                                  fontSize: '0.75rem',
                                   px: 0.75,
                                 }),
                               }}
@@ -887,6 +931,9 @@ function InteractiveMapCanvas({
       <Box
         ref={containerRef}
         data-network-map-canvas="1"
+        onPointerDownCapture={(event) => {
+          if (event.isPrimary) suppressSelectionUntilRef.current = 0;
+        }}
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
