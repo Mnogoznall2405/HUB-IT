@@ -80,6 +80,7 @@ const initialStatus = () => ({
   // navigator.onLine. `syncState` starts unproven: a websocket reconnect, a finished
   // HTTP request or another user's version never prove that THIS client's changes sync.
   connection: '', syncState: 'initial', syncUnverifiedSince: 0, recoveryReason: '',
+  inputBlocked: false, inputBlockReason: '', copyModeUntil: 0,
 });
 // Sync-confidence timing, calibrated from protocol captures of healthy sessions:
 // a dirty -> clean cycle completes in ~50-200ms; p99 stays under ~2s even on slow links.
@@ -87,6 +88,15 @@ const initialStatus = () => ({
 // DIRTY_DEAD_MS is the point where continued input is demonstrably invisible loss.
 const DIRTY_WARN_MS = 8000;
 const DIRTY_DEAD_MS = 30000;
+// Input shield: brief outages usually resume cleanly (matrix evidence: sub-5s blips
+// are mostly benign), so blocking the user instantly would be worse than the disease.
+// Past the grace window a continuing protocol-down state means every keystroke is a
+// promise the session cannot keep - input is blocked honestly instead.
+const DISCONNECT_SHIELD_GRACE_MS = 5000;
+// Copy-out mode: the only salvage path that provably exists is manual copy of the
+// visible content. It is time-boxed and self-re-engages so it cannot silently become
+// a backdoor for continued invisible typing.
+const COPY_MODE_MS = 60000;
 // The editor asks for a refresh whose key can only rotate at portal checkpoint
 // boundaries (the portal receives document state on checkpoints/final save, not on
 // every co-editing change). Waiting forever is the observed production deadlock:
@@ -195,6 +205,9 @@ export default function useMyFilesEditorSession({ fileId, initialCompare = '', o
     let syncProvenThisEpoch = false;    // a full dirty->clean cycle completed since last reconnect
     let refreshDeadSince = 0;           // when the same-key refresh retry loop started
     let recoveryMode = false;           // terminal recovery UX reached; retries stopped
+    let protocolDownSince = 0;          // continuous outage start (disconnected/reconnecting)
+    let shieldTimer = null;             // pending grace-expiry check
+    let copyModeTimer = null;           // copy-out self-re-engagement
     const update = (patch) => { if (!disposed) setStatus((previous) => ({ ...previous, ...patch })); };
     setStatus(initialStatus());
     setDiscardAction(null);
@@ -228,6 +241,55 @@ export default function useMyFilesEditorSession({ fileId, initialCompare = '', o
     // recovery or another user's version NEVER prove synchronization. Proof is a
     // completed dirty->clean cycle of THIS client's changes in the current connection
     // epoch. Until then the honest state is at best 'unverified'.
+    // --- input shield ------------------------------------------------------
+    // The shield is the integrator-side input gate: upstream exposes no lock API an
+    // integrator can invoke (asc_setRestriction cannot override OnlySignatures - sdkjs
+    // source-verified), so blocking is enforced in the HUB chrome layer. What it must
+    // never do: destroy the editor instance (its visible content may be the only copy
+    // of unsynced work) or block input during states where typing can still sync.
+    const setShield = (blocked, reason) => {
+      update({ inputBlocked: blocked, inputBlockReason: blocked ? reason : '', copyModeUntil: blocked ? 0 : undefined });
+    };
+    const clearShieldTimer = () => { clearTimeout(shieldTimer); shieldTimer = null; };
+    const engageRecoveryShield = () => {
+      clearShieldTimer();
+      copyModeExpire();
+      setShield(true, 'recovery');
+    };
+    const graceExpired = () => {
+      shieldTimer = null;
+      if (disposed || terminal) return;
+      if (connection === 'disconnected' || connection === 'reconnecting') {
+        setShield(true, 'disconnected');
+      }
+    };
+    const noteProtocolDown = () => {
+      if (!protocolDownSince) {
+        protocolDownSince = Date.now();
+        clearShieldTimer();
+        shieldTimer = setTimeout(graceExpired, DISCONNECT_SHIELD_GRACE_MS);
+      }
+    };
+    const noteProtocolUp = () => {
+      protocolDownSince = 0;
+      clearShieldTimer();
+      // A restored connection unblocks input immediately: the sync proof gate is
+      // separate (syncState) and must not keep the user locked out of the editor.
+      setShield(false, '');
+    };
+    const copyModeExpire = () => {
+      clearTimeout(copyModeTimer);
+      copyModeTimer = null;
+      update({ copyModeUntil: 0 });
+    };
+    const enableCopyMode = () => {
+      if (disposed || terminal) return;
+      clearTimeout(copyModeTimer);
+      const until = Date.now() + COPY_MODE_MS;
+      copyModeTimer = setTimeout(copyModeExpire, COPY_MODE_MS);
+      update({ copyModeUntil: until });
+    };
+
     const pushSyncState = () => {
       if (disposed || recoveryMode) return;
       let syncState = 'synced';
@@ -252,6 +314,7 @@ export default function useMyFilesEditorSession({ fileId, initialCompare = '', o
       // protecting against.
       clearTimeout(retryTimer);
       retryTimer = null;
+      engageRecoveryShield();
       update({
         phase: 'refreshing', busy: false,
         recoveryReason: reason,
@@ -303,6 +366,11 @@ export default function useMyFilesEditorSession({ fileId, initialCompare = '', o
           // server-side even if the transport comes back.
           syncProvenThisEpoch = false;
         }
+        noteProtocolDown();
+      } else if (state === 'reconnecting') {
+        noteProtocolDown();
+      } else if (state === 'connected') {
+        noteProtocolUp();
       } else if (state === 'connected') {
         // Transport is back. This is NOT synchronization: restore may be rejected
         // server-side, the refresh path may deadlock, or the session may be a zombie.
@@ -637,6 +705,7 @@ export default function useMyFilesEditorSession({ fileId, initialCompare = '', o
         try { editor?.setSharingSettings?.(settings); } catch { /* HUB already confirmed the access change. */ }
       },
       compare: startCompare,
+      copyMode: enableCopyMode,
       retry: () => {
         if (terminal || inFlight) return;
         clearTimeout(retryTimer);
@@ -681,6 +750,8 @@ export default function useMyFilesEditorSession({ fileId, initialCompare = '', o
       clearInterval(checkpointTimer);
       clearInterval(presenceTimer);
       clearDirtyWatch();
+      clearShieldTimer();
+      clearTimeout(copyModeTimer);
       window.removeEventListener('online', online);
       window.removeEventListener('offline', offline);
       window.removeEventListener('beforeunload', beforeUnload);
@@ -705,6 +776,7 @@ export default function useMyFilesEditorSession({ fileId, initialCompare = '', o
   const reopen = useCallback(() => actions.current.reopen?.(), []);
   const setSharingSettings = useCallback(settings => actions.current.sharingSettings?.(settings), []);
   const startCompare = useCallback(versionId => actions.current.compare?.(versionId), []);
+  const enableCopyMode = useCallback(() => actions.current.copyMode?.(), []);
   const cancelDiscard = useCallback(() => setDiscardAction(null), []);
   const confirmDiscard = () => {
     const action = discardAction;
@@ -712,5 +784,5 @@ export default function useMyFilesEditorSession({ fileId, initialCompare = '', o
     if (action === 'close') callbacks.current.onRequestClose?.();
     else if (action === 'reopen') setRestart((value) => value + 1);
   };
-  return { hostRef, status, viewSession, requestClose, retry, reopen, discardAction, cancelDiscard, confirmDiscard, setSharingSettings, startCompare };
+  return { hostRef, status, viewSession, requestClose, retry, reopen, discardAction, cancelDiscard, confirmDiscard, setSharingSettings, startCompare, enableCopyMode };
 }

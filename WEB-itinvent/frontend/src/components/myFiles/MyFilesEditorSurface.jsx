@@ -77,6 +77,30 @@ const MyFilesEditorSurface = forwardRef(function MyFilesEditorSurface({
     && status.syncState !== 'unverified' && status.syncState !== 'recovery'
     && status.syncState !== 'disconnected' && status.syncState !== 'reconnecting'
     && status.syncState !== 'pending';
+  // Input shield: active when the session provably cannot save input. Copy-out mode
+  // is the time-boxed exception - the document must stay copyable because its visible
+  // content may be the only surviving copy of unsynced work.
+  const copyModeActive = Boolean(status.copyModeUntil) && status.copyModeUntil > Date.now();
+  const shieldActive = Boolean(status.inputBlocked) && !copyModeActive && !stopped && !session.viewSession;
+
+  // While the shield is up the iframe must not keep keyboard focus: keystrokes go
+  // directly to a focused iframe and would bypass the overlay entirely. The blur +
+  // capture-phase swallow is what makes the block real rather than cosmetic.
+  useEffect(() => {
+    if (!shieldActive) return undefined;
+    const host = session.hostRef.current;
+    const frame = host?.querySelector('iframe');
+    try { frame?.blur(); } catch { /* cross-origin blur is best-effort */ }
+    try { window.focus(); } catch { /* not critical */ }
+    const swallow = (event) => {
+      // Never swallow browser-chrome shortcuts; everything typed-ward is input.
+      if (event.ctrlKey || event.metaKey || event.altKey) return;
+      event.preventDefault();
+      event.stopPropagation();
+    };
+    document.addEventListener('keydown', swallow, true);
+    return () => document.removeEventListener('keydown', swallow, true);
+  }, [shieldActive, session.hostRef]);
 
   return (
     <Box sx={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}>
@@ -172,6 +196,63 @@ const MyFilesEditorSurface = forwardRef(function MyFilesEditorSurface({
           <Stack alignItems="center" justifyContent="center" sx={{ position: 'absolute', inset: 0, bgcolor: 'background.paper' }}>
             <CircularProgress aria-label="Загрузка редактора" />
           </Stack>
+        ) : null}
+        {shieldActive ? (
+          <Stack
+            data-testid="my-files-office-input-shield"
+            role="alertdialog"
+            aria-label="Ввод в документ заблокирован"
+            alignItems="center"
+            justifyContent="center"
+            spacing={1.5}
+            sx={{
+              position: 'absolute', inset: 0, zIndex: 4,
+              // translucent: the document stays readable behind the shield
+              bgcolor: 'rgba(24, 28, 36, 0.55)',
+              backdropFilter: 'blur(1.5px)',
+              p: 2, textAlign: 'center',
+            }}
+          >
+            <Alert severity="error" variant="filled" sx={{ maxWidth: 560 }} data-testid="my-files-office-shield-message">
+              {status.inputBlockReason === 'recovery'
+                ? 'Синхронизация потеряна окончательно: ввод заблокирован, чтобы новые правки не пропали незаметно. '
+                  + 'Содержимое документа можно скопировать, после чего переоткройте документ.'
+                : 'Нет связи с сервером редактора: ввод заблокирован, потому что напечатанное сейчас не сохраняется. '
+                  + 'При восстановлении связи блокировка снимается автоматически.'}
+            </Alert>
+            <Stack direction="row" spacing={1}>
+              <Button
+                size="small"
+                variant="contained"
+                color="warning"
+                onClick={session.enableCopyMode}
+                data-testid="my-files-office-copy-mode"
+              >
+                Скопировать содержимое
+              </Button>
+              <Button
+                size="small"
+                variant="outlined"
+                color="inherit"
+                sx={{ color: 'common.white', borderColor: 'rgba(255,255,255,0.6)' }}
+                onClick={session.reopen}
+                data-testid="my-files-office-shield-reopen"
+              >
+                Переоткрыть документ
+              </Button>
+            </Stack>
+          </Stack>
+        ) : null}
+        {status.inputBlocked && copyModeActive && !stopped ? (
+          <Alert
+            severity="warning"
+            variant="filled"
+            data-testid="my-files-office-copy-mode-banner"
+            sx={{ position: 'absolute', top: 0, left: 0, right: 0, zIndex: 5, borderRadius: 0 }}
+          >
+            Режим копирования: выделите и скопируйте нужное содержимое. Ввод в этом режиме НЕ сохраняется.
+            Блокировка вернётся автоматически через минуту.
+          </Alert>
         ) : null}
       </Box>
       <Dialog open={Boolean(session.discardAction)} onClose={session.cancelDiscard} aria-labelledby="office-discard-title">
