@@ -111,4 +111,5 @@ public sealed record ValidateArtifactResult(
     IReadOnlyList<ArtifactValidationError> Errors,
     IReadOnlyList<string> Warnings,
     long SizeBytes,
-    string Sha256);
+    string Sha256,
+    ArtifactStructureEcho? Structure = null);

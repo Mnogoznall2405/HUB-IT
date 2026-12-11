@@ -1,0 +1,79 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: devin <devin@local>
+Date: Thu, 11 Dec 2026 00:00:00 +0500
+Subject: [PATCH] 0019-hub-save-path-feedback.patch
+
+Report the exact committed export path back to the artifact card:
+the manual save action now returns the verified destination path
+and the card displays it under the saved confirmation.
+---
+diff --git a/packages/session-ui/src/tools/tool-result-files.css b/packages/session-ui/src/tools/tool-result-files.css
+index 18f13335..8d729c3e 100644
+--- a/packages/session-ui/src/tools/tool-result-files.css
++++ b/packages/session-ui/src/tools/tool-result-files.css
+@@ -43,3 +43,13 @@
+   color: var(--v2-text-feedback-error, inherit);
+   font-size: 12px;
+ }
++
++[data-slot="saved-document-path"] {
++  flex-basis: 100%;
++  color: inherit;
++  opacity: 0.75;
++  font-size: 11px;
++  font-family: monospace;
++  overflow-wrap: anywhere;
++  user-select: text;
++}
+diff --git a/packages/session-ui/src/tools/tool-result-files.tsx b/packages/session-ui/src/tools/tool-result-files.tsx
+index a0bd6d77..eeda4e10 100644
+--- a/packages/session-ui/src/tools/tool-result-files.tsx
++++ b/packages/session-ui/src/tools/tool-result-files.tsx
+@@ -16,7 +16,7 @@ export type ToolResultFile = {
+ type SavedDocumentHost = (
+   file: NonNullable<ToolResultFile["origin"]>,
+   action: "open" | "reveal" | "save",
+-) => Promise<boolean>
++) => Promise<{ ok: boolean; path?: string }>
+ 
+ const downloadName = /^[A-Za-z0-9][A-Za-z0-9_-]{0,94}\.(docx|xlsx|pptx|pdf|txt|csv|tsv|eml)$/
+ const artifactTools = new Set([
+@@ -110,15 +110,19 @@ function SavedDocumentActions(props: { origin: NonNullable<ToolResultFile["origi
+   const [busy, setBusy] = createSignal(false)
+   const [failed, setFailed] = createSignal(false)
+   const [saved, setSaved] = createSignal(false)
++  const [savedPath, setSavedPath] = createSignal<string>()
+   const invoke = async (action: "open" | "reveal" | "save") => {
+     if (busy()) return
+     setBusy(true)
+     setFailed(false)
+     setSaved(false)
++    setSavedPath(undefined)
+     try {
+-      const ok = await savedDocumentHost()?.(props.origin, action)
++      const result = await savedDocumentHost()?.(props.origin, action)
++      const ok = result?.ok === true
+       setFailed(!ok)
+-      setSaved(ok === true && action === "save")
++      setSaved(ok && action === "save")
++      if (ok && action === "save" && typeof result?.path === "string") setSavedPath(result.path)
+     } catch {
+       setFailed(true)
+     } finally {
+@@ -140,6 +144,13 @@ function SavedDocumentActions(props: { origin: NonNullable<ToolResultFile["origi
+       <div role="status" data-slot="saved-document-error">
+         {failed() ? i18n.t("hubDocuments.error") : saved() ? i18n.t("hubDocuments.saved") : ""}
+       </div>
++      <Show when={saved() && savedPath()}>
++        {(path) => (
++          <div data-slot="saved-document-path" title={path()}>
++            {path()}
++          </div>
++        )}
++      </Show>
+     </div>
+   )
+ }
+-- 
+2.56.0.windows.4
+

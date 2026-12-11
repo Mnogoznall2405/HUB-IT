@@ -110,9 +110,9 @@
     "toolSha256": "F425A4AB50FF8B5B90C7ADC8B56FED952A69F766DCBF2E8649940E55889CE655"
   },
   "kit": {
-    "kitId": "kit-20261210-113209-f22c173b",
-    "hubitSha": "f22c173b9fa8669ca1931d22798017be270b25ca",
-    "generatedUtc": "2026-12-10T11:38:53.0607491Z",
+    "kitId": "kit-20261210-192912-4043d0d4",
+    "hubitSha": "4043d0d48bc935a25dcdb7049b3c747609c365ad",
+    "generatedUtc": "2026-12-10T19:33:16.0598616Z",
     "protocols": {
       "frame": 1,
       "pipe": 2
@@ -146,8 +146,8 @@
     },
     {
       "path": "agent-tools/Hub.AgentTools.exe",
-      "sha256": "32EAD3BE1FF7091174E2637124DB021B58029808D00C0308FDAE672D046C58DB",
-      "sizeBytes": 52442415
+      "sha256": "77AB615BC69BDD844B93F5BD1558648BE63AE9A8AB07F2DF68A8B6D0239A1BE5",
+      "sizeBytes": 52444545
     },
     {
       "path": "agent-tools/rg.exe",
@@ -171,8 +171,8 @@
     },
     {
       "path": "skills/hub-corporate-word.md",
-      "sha256": "41E7208D03F4D3FDE5F1FF2736B6B9E6F170DF5E7005D97F5F6E0F8AF127F370",
-      "sizeBytes": 1566
+      "sha256": "A3FEA86E70B594BB5BD19E5464610D3A27AEFB71ECFF6392057601049D9D3A54",
+      "sizeBytes": 1748
     },
     {
       "path": "skills/hub-excel-workbooks.md",
@@ -181,13 +181,13 @@
     },
     {
       "path": "skills/hub-office-documents.md",
-      "sha256": "D04078D1138570BE3CCEA5E03A36338D0B6145D534E988F160BE339587882130",
-      "sizeBytes": 2665
+      "sha256": "8E073DBE284D4117DA9120D529803A69E7DADB776D85BF0A34964E11D5D90471",
+      "sizeBytes": 3044
     },
     {
       "path": "skills/hub-pdf-processing.md",
-      "sha256": "1D9EF6DFE471AE2FBE50F83A57EA61FF21E2D5E253FA76DAA3D71982C3F2F153",
-      "sizeBytes": 1425
+      "sha256": "7BB65E194B31FB69D17CF755C6C32D30E705D32DBC3EF22FEBE3D8593E427A1D",
+      "sizeBytes": 1600
     },
     {
       "path": "skills/hub-powerpoint-decks.md",
@@ -196,8 +196,8 @@
     },
     {
       "path": "skills/hub-template-filling.md",
-      "sha256": "6EFA0EC8F390C5F9D8A2B4F4C4FAAD2B6DDD2BBB4135BAAEE21E48F897EFB0B6",
-      "sizeBytes": 1792
+      "sha256": "98D4879CF8BAA2FE7D4C200C5751F83B886E14B9F504EBF534B11539E0591AF8",
+      "sizeBytes": 1973
     },
     {
       "path": "photon-worker.js",
@@ -436,7 +436,7 @@
     },
     {
       "path": "ocr/worker/EasyOcrSharp.dll",
-      "sha256": "31DE49C7694DBF23AE0F337AE648B3681F2126982C46DBAB6D70291385C17561",
+      "sha256": "3D300898BF16BB7370DDB1ED9012A3DE3D88ADA47A18C5F33FF583158EC2C13B",
       "sizeBytes": 1509888
     },
     {
@@ -456,22 +456,22 @@
     },
     {
       "path": "ocr/worker/Hub.Documents.Ocr.dll",
-      "sha256": "9B402A5348BC19D6FE1E9DC9B0646FD9C8F1B6EAF2245390F3B150D44C095209",
+      "sha256": "8439BF3559D71494FB34CBD652F86995C72ACD29D621AC60B1B4925496890536",
       "sizeBytes": 89088
     },
     {
       "path": "ocr/worker/Hub.Documents.Ocr.Tesseract.dll",
-      "sha256": "C5B87BFFE1958B0377518B917469CCDA7952DA25E375BED8A9A23176F6E03A85",
+      "sha256": "3A00D36C6ADB2133DA94AD8D67C36CF0BD9785C4EB21AA074F063145A1EFB241",
       "sizeBytes": 11264
     },
     {
       "path": "ocr/worker/Hub.Documents.Pdf.dll",
-      "sha256": "8B313295A11C4062C0C7FA7A7FFCCFF8DC2C213E57D17CC70E9653DE185658AD",
+      "sha256": "3796B4886A9097CA0D95D6E1964E7601B04E59070FD4E57FA2AD0F4604433C33",
       "sizeBytes": 71168
     },
     {
       "path": "ocr/worker/Hub.Documents.Structure.dll",
-      "sha256": "543F514639C16DB9E31CABBAFE44FDCCE63B75D54F2A6C17D60934DCDC0C8776",
+      "sha256": "83EDF9CECD90EBBB582CD0C38F9112247E3EB80D65577324F65E9DEAAAF92D48",
       "sizeBytes": 42496
     },
     {
@@ -481,12 +481,12 @@
     },
     {
       "path": "ocr/worker/Hub.Documents.Worker.dll",
-      "sha256": "34AC360059D1F2DFA9954C7584A66101D195BE8D43BC07E54679C514E7FA2656",
+      "sha256": "79E34CA1B8D2B82B1C3EDF1BD5DF23B6246B11EF808DA7019C02EA0C2CA64CF1",
       "sizeBytes": 77312
     },
     {
       "path": "ocr/worker/Hub.Documents.Worker.exe",
-      "sha256": "14F21814DF98687FAECEE0EE9B14E03FDD17123B4E7E66332258970AF64A1907",
+      "sha256": "33D08F20B9D06056EE27C18B501EF1035AAE561DAC61C2DC59C438AA36D7D977",
       "sizeBytes": 152064
     },
     {

@@ -425,10 +425,10 @@ public sealed class OpenCodeBrokerSession : IOpenCodeBrokerSession
         {
             var cancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _exportLifetime!.Token);
             var token = cancellation.Token;
-            var status = Task.Run(() => _documentExport.RunAction(_broker, sessionId, action, token), token);
-            _ = status.ContinueWith(_ => cancellation.Dispose(), CancellationToken.None,
+            var outcome = Task.Run(() => _documentExport.RunAction(_broker, sessionId, action, token), token);
+            _ = outcome.ContinueWith(_ => cancellation.Dispose(), CancellationToken.None,
                 TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
-            return ValueTask.FromResult(OpenCodePipeBroker.CreateDocumentActionResponse(status, () =>
+            return ValueTask.FromResult(OpenCodePipeBroker.CreateDocumentActionResponse(outcome, () =>
             {
                 try { cancellation.Cancel(); } catch (ObjectDisposedException) { }
             }));

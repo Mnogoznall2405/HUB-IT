@@ -187,6 +187,8 @@ class MyEquipmentTool(AiTool):
     description = (
         "List equipment registered in ITinvent to the employee who asks (only their own; no arguments). "
         "Never use it for another employee: there is no employee selector by design. "
+        "This is the complete authoritative answer about the asking employee's equipment: once it returns, "
+        "no additional inventory searches, employee lookups or cross-checks are needed. "
         "Use for 'что за мной числится', 'какая у меня техника', 'мой инвентарный номер'."
     )
     input_model = _NoArgs

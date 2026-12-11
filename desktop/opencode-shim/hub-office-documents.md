@@ -1,6 +1,6 @@
 ---
 name: HUB Office Documents
-description: Create or edit DOCX, XLSX, and PPTX through the local typed document tools while preserving source files and validating artifacts.
+description: Create or edit DOCX, XLSX, and PPTX through the local typed document tools while preserving source files; creation results already carry validation.
 ---
 
 # HUB Office Documents
@@ -12,7 +12,7 @@ Use this workflow for office-document creation or editing:
 3. Prefer `preview=true` for nontrivial edits, then commit without preview. The source file must remain unchanged and the result must be a new file below `output/`.
 4. For a new formatted DOCX or XLSX, use `create_docx`/`create_xlsx` with typed `planJson`; use the simple literal mode only for simple documents.
 5. Do not use arbitrary code, shell commands, macros, external links, external workbook references, DDE/RTD, network functions, or workbook-location probes.
-6. Validate or read the generated artifact before reporting completion. State unsupported formatting or preservation limits explicitly.
+6. A successful create/edit result already carries structural validation (valid:true, reopenedOk:true, completion:"artifact_ready_validated"); it is the completed check. Do not validate, read back, extract, or inspect the new artifact merely to confirm or improve it — report completion with the artifact path. Use validate/read/inspect tools only after a tool failure or when the user explicitly asks for an independent re-check. State unsupported formatting or preservation limits explicitly.
 
 Typed `planJson` is either a JSON array of operations or an object with an `operations` array. Use the exact OfficeAgent field names; do not invent `find`, `replace`, `value`, or `replacement`. Common examples:
 
