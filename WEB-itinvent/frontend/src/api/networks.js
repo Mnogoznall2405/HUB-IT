@@ -192,11 +192,10 @@ export const networksAPI = {
     return response.data;
   },
 
-  downloadMapFile: async (mapId, params = {}) => {
-    const response = await apiClient.get(`/networks/maps/${mapId}/file`, {
-      params,
-      responseType: 'blob',
-    });
+  downloadMapFile: async (mapId, params = {}, options = {}) => {
+    const config = { params, responseType: 'blob' };
+    if (options?.signal) config.signal = options.signal;
+    const response = await apiClient.get(`/networks/maps/${mapId}/file`, config);
     return response;
   },
 

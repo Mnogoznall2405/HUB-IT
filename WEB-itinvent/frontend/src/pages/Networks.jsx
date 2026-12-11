@@ -18,6 +18,7 @@ import {
   DialogContent,
   DialogTitle,
   Divider,
+  CircularProgress,
   Grid,
   IconButton,
   List,
@@ -58,6 +59,7 @@ import MobileShellPageHeader from '../components/layout/MobileShellPageHeader';
 import PageTopBar from '../components/layout/PageTopBar';
 import PageShell from '../components/layout/PageShell';
 import InteractiveMapCanvas from '../components/networks/InteractiveMapCanvas';
+import useNetworkMapPreview from '../hooks/useNetworkMapPreview';
 import BranchList from '../components/networks/BranchList';
 import EquipmentTab from '../components/networks/EquipmentTab';
 import SocketsTab from '../components/networks/SocketsTab';
@@ -132,6 +134,9 @@ function Networks() {
   const theme = useTheme();
   const ui = useMemo(() => buildOfficeUiTokens(theme), [theme]);
   const isMobile = useMediaQuery(theme.breakpoints.down('md'));
+  // Intermediate desktop widths: the sidebar drops below the canvas, so
+  // the map selector moves above the canvas instead of duplicating there.
+  const isMidWidth = useMediaQuery(theme.breakpoints.between('md', 'lg'));
   const { hasPermission } = useAuth();
   const canEdit = hasPermission('networks.write');
 
@@ -179,28 +184,21 @@ function Networks() {
   const [socketDeleteSaving, setSocketDeleteSaving] = useState(false);
   const [socketDeleteTarget, setSocketDeleteTarget] = useState(null);
 
-  const [tab, setTabState] = useState(() => {
-    const urlTab = searchParams.get('tab');
-    return NETWORK_TABS.has(urlTab) ? urlTab : (isMobile ? 'maps' : 'equipment');
-  });
+  // The active tab is derived from the URL only: there is no mirrored state
+  // copy, so Back/forward/deep-link can never fight a user click for control.
+  const urlTab = searchParams.get('tab');
+  const tab = NETWORK_TABS.has(urlTab) ? urlTab : (isMobile ? 'maps' : 'equipment');
   const setTab = useCallback((nextTab) => {
     if (!NETWORK_TABS.has(nextTab)) return;
-    setTabState(nextTab);
     setSearchParams((prev) => {
+      if (prev.get('tab') === nextTab) return prev;
       const next = new URLSearchParams(prev);
       next.set('tab', nextTab);
       return next;
     });
   }, [setSearchParams]);
 
-  // External URL changes (Back/forward/deep-link) update the active tab.
-  // A missing tab param means the default tab, so navigating back to a plain
-  // branch URL restores the initial workspace state.
-  useEffect(() => {
-    const urlTab = searchParams.get('tab');
-    const effectiveTab = NETWORK_TABS.has(urlTab) ? urlTab : (isMobile ? 'maps' : 'equipment');
-    if (effectiveTab !== tab) setTabState(effectiveTab);
-  }, [searchParams, tab, isMobile]);  const [mapEditMode, setMapEditMode] = useState(false);
+  const [mapEditMode, setMapEditMode] = useState(false);
   const [mobileHeaderCollapsed, setMobileHeaderCollapsed] = useState(true);
   const [branchSearch, setBranchSearch] = useState('');
   const [portSearch, setPortSearch] = useState('');
@@ -213,9 +211,6 @@ function Networks() {
   const [selectedMapId, setSelectedMapId] = useState(null);
   const [selectedPointId, setSelectedPointId] = useState(null);
 
-  const [mapBlobUrl, setMapBlobUrl] = useState('');
-  const [mapIsPdf, setMapIsPdf] = useState(false);
-  const [mapRenderedFrom, setMapRenderedFrom] = useState('');
   const [addPointPanelOpen, setAddPointPanelOpen] = useState(false);
   const [placingMarker, setPlacingMarker] = useState(false);
   const [pendingPoint, setPendingPoint] = useState(null);
@@ -232,6 +227,26 @@ function Networks() {
   // Единое ожидающее действие на карте: размещение новой розетки из списка
   // «Ещё не на карте» или перенос существующей точки касанием (FE follow-up).
   const [pendingMapAction, setPendingMapAction] = useState(null);
+
+  const selectedMap = useMemo(
+    () => maps.find((item) => Number(item.id) === Number(selectedMapId)) || null,
+    [maps, selectedMapId]
+  );
+  const selectedMapVersion = String(selectedMap?.checksum_sha256 || selectedMap?.updated_at || '');
+  // Preview download lifecycle lives in the hook: it starts on the first
+  // active use, survives tab leave/re-entry and is keyed to the map revision.
+  const mapPreview = useNetworkMapPreview({
+    mapId: selectedMapId,
+    branchId: branchIdNum,
+    version: selectedMapVersion,
+    active: tab === 'maps',
+  });
+  const mapBlobUrl = mapPreview.status === 'ready' ? mapPreview.url : '';
+  const mapIsPdf = mapPreview.status === 'ready' && mapPreview.isPdf;
+  const mapRenderedFrom = mapPreview.status === 'ready' ? mapPreview.renderedFrom : '';
+  // Page-owned pan/zoom memory: keyed by blob URL inside the canvas, written
+  // without re-rendering the page, restored on warm returns to the same revision.
+  const mapViewportMemoryRef = useRef(null);
   const [moveUndoState, setMoveUndoState] = useState(null);
   const [unplacedSearch, setUnplacedSearch] = useState('');
   const mapActionInFlightRef = useRef(false);
@@ -612,11 +627,6 @@ function Networks() {
   const selectedDevice = useMemo(
     () => devices.find((item) => Number(item.id) === Number(selectedDeviceId)) || null,
     [devices, selectedDeviceId]
-  );
-
-  const selectedMap = useMemo(
-    () => maps.find((item) => Number(item.id) === Number(selectedMapId)) || null,
-    [maps, selectedMapId]
   );
 
   const selectedMapIsPdfSource = useMemo(() => {
@@ -1335,67 +1345,6 @@ function Networks() {
       node.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'center' });
     }
   }, [selectedDeviceId]);
-
-  // Ownership of the committed blob URL lives in these refs so it survives
-  // tab switches: the download effect cleanup must not revoke a URL the
-  // canvas will reuse when the user returns to the maps tab.
-  const mapBlobRef = useRef({ mapId: null, url: '' });
-  useEffect(() => () => {
-    if (mapBlobRef.current.url) URL.revokeObjectURL(mapBlobRef.current.url);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
-  useEffect(() => {
-    let aborted = false;
-
-    if (!selectedMapId) {
-      if (mapBlobRef.current.url) URL.revokeObjectURL(mapBlobRef.current.url);
-      mapBlobRef.current = { mapId: null, url: '' };
-      setMapBlobUrl('');
-      setMapIsPdf(false);
-      setMapRenderedFrom('');
-      return undefined;
-    }
-    // The map image is only rendered on the maps tab — do not download it
-    // (or render PDFs server-side) while the user works on other tabs.
-    if (tab !== 'maps') {
-      return undefined;
-    }
-    // Already downloaded for this map — the blob survives tab switches, so
-    // returning here must not trigger a second download.
-    if (mapBlobRef.current.mapId === Number(selectedMapId) && mapBlobRef.current.url) {
-      return undefined;
-    }
-    // Drop the previous map image before the new download resolves so
-    // stale tiles never sit under the newly selected map's points.
-    if (mapBlobRef.current.url) URL.revokeObjectURL(mapBlobRef.current.url);
-    mapBlobRef.current = { mapId: null, url: '' };
-    setMapBlobUrl('');
-    setMapIsPdf(false);
-    setMapRenderedFrom('');
-    void (async () => {
-      try {
-        const response = await networksAPI.downloadMapFile(selectedMapId, { render: 'auto' });
-        if (aborted) return;
-
-        const contentType = response?.headers?.['content-type'] || 'application/octet-stream';
-        const renderedFrom = String(response?.headers?.['x-map-rendered-from'] || '').toLowerCase();
-        const url = URL.createObjectURL(new Blob([response.data], { type: contentType }));
-        mapBlobRef.current = { mapId: Number(selectedMapId), url };
-        setMapBlobUrl(url);
-        setMapIsPdf(String(contentType).toLowerCase().includes('pdf'));
-        setMapRenderedFrom(renderedFrom);
-      } catch (requestError) {
-        if (!aborted) {
-          console.error('Failed to download map file:', requestError);
-          notifyError(`Не удалось открыть карту: ${getErrorDetail(requestError)}`);
-        }
-      }
-    })();
-    return () => {
-      aborted = true;
-    };
-  }, [selectedMapId, tab, notifyError, getErrorDetail]);
 
   useEffect(() => {
     clearPendingPointDraft();
@@ -2712,6 +2661,95 @@ function Networks() {
     if (selectedNetworkObject.socket) showSocketOnMap(selectedNetworkObject.socket);
   };
 
+  // Shared «Карта» selector: rendered above the canvas at intermediate
+  // widths and inside the sidebar/drawer otherwise — never both at once, so
+  // no duplicate focusable controls exist at any breakpoint.
+  const mapPicker = (
+    <TextField select size="small" fullWidth label="Карта" value={selectedMapId || ''} onChange={(event) => setSelectedMapId(Number(event.target.value) || null)}>
+      {maps.map((map) => (
+        <MenuItem key={map.id} value={map.id}>{map.title || map.file_name}</MenuItem>
+      ))}
+    </TextField>
+  );
+
+  // Canvas area with keyed lifecycle states: loading keeps the exact canvas
+  // footprint (no layout jump), error offers an explicit retry, empty means
+  // no map selected. The canvas itself only mounts for a ready preview.
+  const renderMapCanvasArea = (mobileLayout) => {
+    const heightSx = mobileLayout
+      ? { xs: 'calc(100dvh - 148px)' }
+      : { xs: 500, md: 'clamp(460px, calc(100dvh - 245px), 820px)' };
+    const placeholderSx = {
+      width: '100%',
+      height: heightSx,
+      minHeight: mobileLayout ? 0 : 420,
+      display: 'flex',
+      flexDirection: 'column',
+      alignItems: 'center',
+      justifyContent: 'center',
+      gap: 1,
+      border: mobileLayout ? 'none' : '1px solid',
+      borderColor: ui.borderSoft,
+      borderRadius: mobileLayout ? 0 : 2,
+      bgcolor: ui.panelBg,
+      p: 2,
+      boxSizing: 'border-box',
+    };
+    if (!selectedMapId) {
+      return (
+        <Box sx={placeholderSx} data-map-preview-empty="1">
+          <Typography variant="body2" color="text.secondary">
+            Выберите карту, чтобы начать работу.
+          </Typography>
+        </Box>
+      );
+    }
+    if (mapPreview.status === 'error') {
+      return (
+        <Box sx={placeholderSx} data-map-preview-error="1">
+          <Alert
+            severity="error"
+            action={(
+              <Button size="small" color="inherit" onClick={() => mapPreview.retry()}>
+                Повторить
+              </Button>
+            )}
+          >
+            Не удалось открыть карту.
+          </Alert>
+        </Box>
+      );
+    }
+    if (mapPreview.status !== 'ready') {
+      return (
+        <Box sx={placeholderSx} role="status" data-map-preview-loading="1">
+          <CircularProgress size={28} />
+          <Typography variant="body2" color="text.secondary">
+            Загрузка карты…
+          </Typography>
+        </Box>
+      );
+    }
+    return (
+      <InteractiveMapCanvas
+        imageUrl={mapBlobUrl}
+        points={pointsForMap}
+        selectedPointId={selectedPointId}
+        focusPointId={focusMapPointId}
+        pendingPoint={placingMarker ? pendingPoint : null}
+        onPointSelect={onMapPointSelect}
+        onPointDrop={canEdit && mapEditMode ? onMapPointDrop : undefined}
+        onCanvasClick={mobileLayout
+          ? (mapEditMode || placingMarker ? onMapClickAddPoint : undefined)
+          : onMapClickAddPoint}
+        disabled={!selectedMapId}
+        mobile={mobileLayout}
+        height={heightSx}
+        viewportMemory={mapViewportMemoryRef}
+      />
+    );
+  };
+
   const mapSidePanelContent = (
     <Stack
       spacing={0.8}
@@ -2736,11 +2774,7 @@ function Networks() {
 
       {/* ═══ Выбор карты ═══ */}
       <Paper elevation={0} sx={getOfficeActionTraySx(ui, { p: 1.2 })}>
-        <TextField select size="small" fullWidth label="Карта" value={selectedMapId || ''} onChange={(event) => setSelectedMapId(Number(event.target.value) || null)}>
-          {maps.map((map) => (
-            <MenuItem key={map.id} value={map.id}>{map.title || map.file_name}</MenuItem>
-          ))}
-        </TextField>
+        {!isMidWidth && mapPicker}
         {canEdit && (
           <Stack direction="row" spacing={1} sx={{ mt: 1 }}>
             <Button size="small" onClick={() => selectedMap && openMapDialogEdit(selectedMap)} disabled={!selectedMap}>Правка</Button>
@@ -3392,7 +3426,6 @@ function Networks() {
                     Создать филиал
                   </Button>
                 )}
-                {branchIdNum && tab === 'maps' && <Button size="small" variant="contained" onClick={openMapDialogCreate}>Добавить карту</Button>}
               </>
             ) : null}
           />
@@ -3402,11 +3435,6 @@ function Networks() {
             <Button fullWidth variant="contained" onClick={() => { setCreateBranchDefaultSiteCode(''); setCreateBranchOpen(true); }}>
               Создать филиал
             </Button>
-          </Box>
-        )}
-        {isMobile && canEdit && branchIdNum && tab === 'maps' && (
-          <Box sx={{ mb: 1 }}>
-            <Button fullWidth variant="outlined" size="small" onClick={openMapDialogCreate}>Добавить карту</Button>
           </Box>
         )}
 
@@ -3705,6 +3733,17 @@ function Networks() {
               <>
                 <Grid container spacing={1.5}>
                   <Grid item xs={12} lg={9}>
+                    <Stack direction="row" spacing={1} alignItems="center" useFlexGap flexWrap="wrap" sx={{ mb: 1 }}>
+                      {isMidWidth && (
+                        <Box sx={{ minWidth: 200, flex: '1 1 220px', maxWidth: 420 }} data-map-toolbar-picker="1">
+                          {mapPicker}
+                        </Box>
+                      )}
+                      <Box sx={{ flex: 1 }} />
+                      {canEdit && (
+                        <Button size="small" variant="contained" onClick={openMapDialogCreate}>Добавить карту</Button>
+                      )}
+                    </Stack>
                     {mapIsPdf ? (
                       <Paper elevation={0} sx={getOfficePanelSx(ui, { p: 2, minHeight: 360 })}>
                         <Typography variant="subtitle1" sx={{ mb: 0.6 }}>Выбрана PDF карта</Typography>
@@ -3746,19 +3785,7 @@ function Networks() {
                         ) : null}
                         {isMobile ? (
                           <Box sx={{ mx: -1, mt: -0.5 }}>
-                            <InteractiveMapCanvas
-                              imageUrl={mapBlobUrl}
-                              points={pointsForMap}
-                              selectedPointId={selectedPointId}
-                              focusPointId={focusMapPointId}
-                              pendingPoint={placingMarker ? pendingPoint : null}
-                              onPointSelect={onMapPointSelect}
-                              onPointDrop={canEdit && mapEditMode ? onMapPointDrop : undefined}
-                              onCanvasClick={mapEditMode || placingMarker ? onMapClickAddPoint : undefined}
-                              disabled={!selectedMapId}
-                              mobile={true}
-                              height={{ xs: 'calc(100dvh - 148px)' }}
-                            />
+                            {renderMapCanvasArea(true)}
                           </Box>
                         ) : (
                           <>
@@ -3775,19 +3802,7 @@ function Networks() {
                                 </Button>
                               </Stack>
                             )}
-                            <InteractiveMapCanvas
-                              imageUrl={mapBlobUrl}
-                              points={pointsForMap}
-                              selectedPointId={selectedPointId}
-                              focusPointId={focusMapPointId}
-                              pendingPoint={placingMarker ? pendingPoint : null}
-                              onPointSelect={onMapPointSelect}
-                              onPointDrop={canEdit && mapEditMode ? onMapPointDrop : undefined}
-                              onCanvasClick={onMapClickAddPoint}
-                              disabled={!selectedMapId}
-                              mobile={false}
-                              height={{ xs: 500, md: 'clamp(460px, calc(100dvh - 245px), 820px)' }}
-                            />
+                            {renderMapCanvasArea(false)}
                           </>
                         )}
                       </Stack>
