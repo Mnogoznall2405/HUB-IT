@@ -84,7 +84,7 @@ const MyFilesEditorSurface = forwardRef(function MyFilesEditorSurface({
     && status.syncState !== 'unverified' && status.syncState !== 'recovery'
     && status.syncState !== 'disconnected' && status.syncState !== 'reconnecting'
     && status.syncState !== 'pending';
-  const shieldActive = editorBlocked && !stopped;
+  const shieldActive = editorBlocked && status.phase !== 'blocked';
   useLayoutEffect(() => {
     const host = session.hostRef.current;
     if (!editorBlocked || !host) return undefined;
@@ -132,7 +132,7 @@ const MyFilesEditorSurface = forwardRef(function MyFilesEditorSurface({
             <Box sx={{ flex: 1 }}>{message}</Box>
             {canRetry ? <Button size="small" color="inherit" disabled={status.busy} onClick={session.retry}>Повторить сейчас</Button> : null}
             {status.phase === 'error' && !status.hasEditor && !status.offline ? <Button size="small" color="inherit" onClick={session.reopen}>Повторить</Button> : null}
-            {canReopen ? <Button size="small" color="inherit" onClick={session.reopen}>Переоткрыть документ</Button> : null}
+            {canReopen && !shieldActive ? <Button size="small" color="inherit" onClick={session.reopen}>Переоткрыть документ</Button> : null}
           </Stack>
         </Alert>
       ) : null}
@@ -228,7 +228,9 @@ const MyFilesEditorSurface = forwardRef(function MyFilesEditorSurface({
             }}
           >
             <Alert severity="error" variant="filled" sx={{ maxWidth: 560 }} data-testid="my-files-office-shield-message">
-              {status.inputBlockReason === 'recovery'
+              {status.phase === 'error'
+                ? 'Редактор остановлен из-за ошибки. Ввод заблокирован, но выделенный до блокировки текст можно скопировать.'
+                : status.inputBlockReason === 'recovery'
                 ? 'Синхронизация потеряна окончательно: ввод заблокирован, чтобы новые правки не пропали незаметно. '
                   + 'Не закрывайте окно, пока не скопируете доступный текст.'
                 : 'Нет связи с сервером редактора: ввод заблокирован, потому что напечатанное сейчас не сохраняется. '

@@ -82,6 +82,32 @@ test('a prolonged disconnect blocks the live iframe but keeps the selected text 
   await expect(copy).toBeVisible();
 });
 
+test('a fatal SDK error during the input shield still lets the user salvage selected text', async ({ page }) => {
+  await openEditor(page);
+  const editor = contentsOf(page);
+  await editor.fill('Правки до разрыва');
+  await editor.press('Control+a');
+  const instance = await page.locator('iframe').getAttribute('data-editor-instance');
+  await page.clock.install();
+  await editor.evaluate(() => window.reportConnection('disconnected'));
+  await expect(page.getByTestId('my-files-office-save-state')).toContainText('Нет связи с редактором');
+  await page.clock.runFor(6000);
+
+  const copy = page.getByRole('button', { name: 'Показать выделенный текст' });
+  await expect(copy).toBeFocused();
+  await editor.evaluate(() => document.querySelector('#failure').dispatchEvent(new Event('click')));
+  await expect(page.getByText(/Не удалось продолжить работу/)).toBeVisible();
+  await expect(copy).toBeFocused();
+  await page.keyboard.press('Enter');
+  const savedText = page.getByRole('textbox', { name: 'Выделенный текст документа' });
+  await expect(savedText).toBeFocused();
+  await expect(savedText).toHaveValue('Правки до разрыва');
+  await page.keyboard.type('not-an-edit');
+  await expect(savedText).toHaveValue('Правки до разрыва');
+  await expect(editor).toHaveText('Правки до разрыва');
+  await expect(page.locator('iframe')).toHaveAttribute('data-editor-instance', instance);
+});
+
 test('sync and coeditor chips stay in a top status strip outside the editor frame', async ({ page }) => {
   await page.route('**/my-files/recovery-file/office/presence*', (route) => route.fulfill({
     json: { others: ['Мария Соавтор'], others_count: 1 },
