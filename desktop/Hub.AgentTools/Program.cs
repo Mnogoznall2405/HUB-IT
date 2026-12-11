@@ -44,15 +44,45 @@ builder.Logging.AddConsole(options =>
 builder.Services.AddSingleton(workspace);
 builder.Services.AddSingleton(DocumentOcrOptions.FromEnvironment());
 builder.Services.AddSingleton<DocumentToolService>();
-var callToolSerializationFilter = new McpCallToolSerializationFilter();
+var activityTracker = new AgentToolsActivityTracker(TimeProvider.System);
+builder.Services.AddSingleton(activityTracker);
+var callToolSerializationFilter = new McpCallToolSerializationFilter(activityTracker);
 builder.Services.AddSingleton(callToolSerializationFilter);
-var boundedInput = new BoundedMcpInputStream(Console.OpenStandardInput());
+var boundedInput = new BoundedMcpInputStream(Console.OpenStandardInput(), activityTracker);
 builder.Services.AddMcpServer()
     .WithStreamServerTransport(boundedInput, new BufferedStream(Console.OpenStandardOutput()))
     .WithRequestFilters(filters => filters.AddCallToolFilter(callToolSerializationFilter.Wrap))
     .WithTools<HubDocumentTools>();
 
-await builder.Build().RunAsync();
+var app = builder.Build();
+var idleWindow = AgentToolsIdleWatchdog.ParseIdleWindowMinutes(Environment.GetEnvironmentVariable("HUB_AGENTTOOLS_IDLE_SHUTDOWN_MINUTES"));
+if (idleWindow is { } window)
+{
+    // Disabled unless explicitly configured: on-demand revival of a disconnected server
+    // requires a host runtime whose MCP resilience contract retains tools across the
+    // disconnect and reconnects lazily (upstream v2.4.5+). The graceful path stops the host
+    // so stdin/stdout close exactly as they do on a parent-initiated shutdown; the hard
+    // fallback only backstops a stuck transport read.
+    var lifetime = app.Services.GetRequiredService<Microsoft.Extensions.Hosting.IHostApplicationLifetime>();
+    var watchdog = new AgentToolsIdleWatchdog(activityTracker, window);
+    _ = Task.Run(async () =>
+    {
+        await watchdog.RunAsync(
+            () =>
+            {
+                lifetime.StopApplication();
+                _ = Task.Run(async () =>
+                {
+                    await Task.Delay(TimeSpan.FromSeconds(10));
+                    Environment.Exit(0);
+                });
+                return Task.CompletedTask;
+            },
+            lifetime.ApplicationStopping);
+    });
+}
+
+await app.RunAsync();
 return 0;
 
 static string? GetOption(string[] args, string name)

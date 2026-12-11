@@ -206,7 +206,18 @@ public sealed class OpenCodeBrokerSession : IOpenCodeBrokerSession
             environment["XDG_DATA_HOME"] = Path.Combine(container.WorkspacePath, ".local", "share");
             environment["XDG_STATE_HOME"] = Path.Combine(container.WorkspacePath, ".local", "state");
 
-            // Variant A broker-mediated OCR: the in-container document host never receives worker,
+                        // Idle-shutdown watchdog wiring: the operator-facing opt-in variable is read
+            // in the trusted broker process and forwarded into the sealed session environment.
+            // The shim inherits it and the pinned agent-tools child inherits it in turn through
+            // default spawn semantics, so the watchdog stays disabled unless an operator sets
+            // the variable on the desktop process itself.
+            var idleShutdownMinutes = System.Environment.GetEnvironmentVariable("HUB_AGENTTOOLS_IDLE_SHUTDOWN_MINUTES");
+            if (!string.IsNullOrWhiteSpace(idleShutdownMinutes))
+            {
+                environment["HUB_AGENTTOOLS_IDLE_SHUTDOWN_MINUTES"] = idleShutdownMinutes;
+            }
+
+// Variant A broker-mediated OCR: the in-container document host never receives worker,
             // model, tessdata or manifest paths and never receives an ACL grant to that payload.
             // When OCR is explicitly enabled, the trusted broker exposes exactly one fixed-shape
             // invocation operation over a session ACL-restricted named pipe. The pipe carries input
