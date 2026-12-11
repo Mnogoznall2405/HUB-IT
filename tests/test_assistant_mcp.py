@@ -331,6 +331,11 @@ def test_tools_list_is_rate_limited_per_user(mcp_runtime, monkeypatch) -> None:
 
 def test_tools_list_returns_full_exposed_read_set_for_authorized_user(mcp_runtime) -> None:
     _grant_all_mcp_read_permissions(mcp_runtime)
+    # The exact-match assertion below covers the whole exposed surface,
+    # including the draft carve-out: grant the task permissions they require.
+    mcp_runtime.raw_user["custom_permissions"] = sorted(
+        set(mcp_runtime.raw_user["custom_permissions"]) | {"tasks.create", "tasks.write", "tasks.review"}
+    )
     grant = _grant(mcp_runtime)
     response = _call(mcp_runtime, grant, _jsonrpc("tools/list"))
 
@@ -338,11 +343,17 @@ def test_tools_list_returns_full_exposed_read_set_for_authorized_user(mcp_runtim
     tools = response.json()["result"]["tools"]
     names = [tool["name"] for tool in tools]
     expected = [mcp_tool_name(tool_id) for tool_id in MCP_EXPOSED_TOOL_IDS]
-    assert len(expected) == 73
+    assert len(expected) == 76
     assert names == expected
-    # The personal-memory write pair is the single deliberate exception to the
-    # read-only tool contract (owner-scoped notes, exact-id carve-out).
+    # Two deliberate exact-id exceptions to the read-only tool contract:
+    # the owner-scoped personal-memory write pair and the prepare-only action
+    # drafts (which persist a pending confirmation card but execute nothing).
     memory_write_names = {"hub_memory_save", "hub_memory_forget"}
+    draft_names = {
+        "hub_office_action_task_create_draft",
+        "hub_office_action_task_comment_draft",
+        "hub_office_action_task_status_draft",
+    }
     for tool in tools:
         assert isinstance(tool["inputSchema"], dict)
         assert tool["inputSchema"]["type"] == "object"
@@ -351,10 +362,15 @@ def test_tools_list_returns_full_exposed_read_set_for_authorized_user(mcp_runtim
         if tool["name"] in memory_write_names:
             assert tool["annotations"]["readOnlyHint"] is False
             assert tool["annotations"]["destructiveHint"] is (tool["name"] == "hub_memory_forget")
+            assert tool["annotations"]["idempotentHint"] is True
+        elif tool["name"] in draft_names:
+            assert tool["annotations"]["readOnlyHint"] is False
+            assert tool["annotations"]["destructiveHint"] is False
+            assert tool["annotations"]["idempotentHint"] is False
         else:
             assert tool["annotations"]["readOnlyHint"] is True
             assert tool["annotations"]["destructiveHint"] is False
-        assert tool["annotations"]["idempotentHint"] is True
+            assert tool["annotations"]["idempotentHint"] is True
     search_tool = next(tool for tool in tools if tool["name"] == "hub_office_tasks_search")
     # The stock client relies on nested properties surviving as sent.
     assert "due_state" in search_tool["inputSchema"]["properties"]
@@ -375,11 +391,29 @@ def test_tools_list_returns_full_exposed_read_set_for_authorized_user(mcp_runtim
         assert wire_name in names
 
 
-def test_tools_list_never_contains_act_drafts(mcp_runtime) -> None:
+def test_tools_list_never_contains_non_allowlisted_act_drafts(mcp_runtime) -> None:
+    """Only the exact-id allowlisted task drafts may ever surface; every other
+    action/draft family (mail, chat, itinvent, ad, network, helpdesk) stays
+    unreachable through MCP regardless of permissions."""
+    # Every relevant write permission is granted: whatever is absent from the
+    # wire is missing purely because the exposure allowlist excludes it.
+    _grant_all_mcp_read_permissions(mcp_runtime)
+    mcp_runtime.raw_user["custom_permissions"] = sorted(
+        set(mcp_runtime.raw_user["custom_permissions"])
+        | {"chat.ai.sandbox", "tasks.create", "tasks.write", "tasks.review", "mail.access", "database.write", "chat.write"}
+    )
     grant = _grant(mcp_runtime)
     response = _call(mcp_runtime, grant, _jsonrpc("tools/list"))
     names = [tool["name"] for tool in response.json()["result"]["tools"]]
-    assert not any("action" in name for name in names)
+    allowlisted = {
+        "hub_office_action_task_create_draft",
+        "hub_office_action_task_comment_draft",
+        "hub_office_action_task_status_draft",
+    }
+    action_names = {name for name in names if "action" in name}
+    assert action_names <= allowlisted
+    assert not any("mail" in name and "action" in name for name in names)
+    assert not any("itinvent_action" in name for name in names)
 
 
 def test_tools_list_filtering_follows_permissions(mcp_runtime, monkeypatch) -> None:
@@ -1001,9 +1035,10 @@ def test_inventory_database_id_is_server_checked_not_trusted(mcp_runtime, monkey
 # ---------------------------------------------------------------------------
 
 
-def test_act_classified_tool_is_not_executed_and_returns_t08_error(mcp_runtime) -> None:
-    """Even a fully permissioned admin cannot execute ACT drafts through MCP."""
-    mcp_runtime.raw_user["custom_permissions"] = ["chat.ai.sandbox", "tasks.create", "tasks.write"]
+def test_non_allowlisted_act_tool_is_not_executed_and_returns_t08_error(mcp_runtime) -> None:
+    """Action drafts outside the exact-id allowlist still cannot execute
+    through MCP even for a fully permissioned admin: mail never leaves."""
+    mcp_runtime.raw_user["custom_permissions"] = ["chat.ai.sandbox", "tasks.create", "tasks.write", "mail.access"]
     grant = _grant(mcp_runtime)
 
     response = _call(
@@ -1012,10 +1047,10 @@ def test_act_classified_tool_is_not_executed_and_returns_t08_error(mcp_runtime) 
         _jsonrpc(
             "tools/call",
             {
-                "name": "hub_office_action_task_create_draft",
-                "arguments": {"title": "must not be created", "description": "x"},
+                "name": "hub_office_action_mail_send_draft",
+                "arguments": {"to": ["nobody@example.test"], "subject": "must not be sent", "body": "x"},
             },
-            msg_id="act-create-draft",
+            msg_id="act-mail-draft",
         ),
     )
 
@@ -1026,15 +1061,6 @@ def test_act_classified_tool_is_not_executed_and_returns_t08_error(mcp_runtime) 
     assert result["isError"] is True
     text = result["content"][0]["text"]
     assert "T-08" in text
-    # Proof of non-execution: no such task exists in the seeded service.
-    search = _call(
-        mcp_runtime,
-        grant,
-        _jsonrpc("tools/call", {"name": "hub_office_tasks_search", "arguments": {"q": "must not be created"}}, msg_id="act-proof-search"),
-    )
-    payload = _tool_payload(search.json()["result"])
-    titles = [item.get("title") for item in payload["data"]["items"]]
-    assert "must not be created" not in titles
 
 
 def test_itinvent_act_tool_also_blocked(mcp_runtime) -> None:
