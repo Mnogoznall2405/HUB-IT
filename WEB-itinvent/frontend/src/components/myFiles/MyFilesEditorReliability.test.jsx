@@ -97,15 +97,17 @@ describe('editor network-recovery reliability states', () => {
     expect(screen.getByTestId('my-files-office-recovery')).toHaveTextContent('Связь с сервером редактора потеряна');
   });
 
-  it('never restores a success indication from a bare reconnect', async () => {
+  it.each([
+    ['disconnected', 'reconnecting'],
+    ['reconnecting'],
+  ])('never restores a success indication after %s without a fresh acknowledgement', async (...outage) => {
     const { events } = await mountEditor();
     await act(async () => {
       events.onInfo?.({ data: { connection: 'connected' } });
       // A change synced before the drop: the legacy chip would call this "submitted".
       events.onDocumentStateChange?.({ data: true });
       events.onDocumentStateChange?.({ data: false });
-      events.onInfo?.({ data: { connection: 'disconnected' } });
-      events.onInfo?.({ data: { connection: 'reconnecting' } });
+      outage.forEach(connection => events.onInfo?.({ data: { connection } }));
       events.onInfo?.({ data: { connection: 'connected' } });
     });
     const chip = screen.getByTestId('my-files-office-save-state');
@@ -128,6 +130,24 @@ describe('editor network-recovery reliability states', () => {
       events.onDocumentStateChange?.({ data: false });
     });
     expect(screen.getByTestId('my-files-office-save-state')).not.toHaveTextContent('Синхронизация не подтверждена');
+  });
+
+  it('gives pending edits time to settle after a long outage without reusing the previous sync proof', async () => {
+    const { events } = await mountEditor();
+    vi.useFakeTimers();
+    await act(async () => {
+      events.onInfo?.({ data: { connection: 'connected' } });
+      events.onDocumentStateChange?.({ data: true });
+      events.onInfo?.({ data: { connection: 'disconnected' } });
+      await vi.advanceTimersByTimeAsync(60000);
+      events.onInfo?.({ data: { connection: 'connected' } });
+      await vi.advanceTimersByTimeAsync(2000);
+    });
+    const chip = screen.getByTestId('my-files-office-save-state');
+    expect(chip).toHaveTextContent('Есть неотправленные правки');
+    expect(screen.queryByTestId('my-files-office-input-shield')).not.toBeInTheDocument();
+    await act(async () => { events.onDocumentStateChange?.({ data: false }); });
+    expect(chip).toHaveTextContent('Синхронизация не подтверждена');
   });
 
   it('escalates dirty stuck while connected into an explicit recovery state', async () => {
@@ -184,16 +204,23 @@ describe('editor network-recovery reliability states', () => {
     expect(callsAtRecovery).toBeGreaterThan(callsBefore);
   });
 
-  it('re-proves synchronization when a refresh with a rotated key completes', async () => {
+  it('waits for a fresh acknowledgement after dispatching a refresh with a rotated key', async () => {
     const { events, editorApi } = await mountEditor();
     // The refresh-time config fetch returns a rotated key: refresh proceeds through refreshFile.
     mockGetEditorConfig.mockResolvedValue(configPayload('k-file-1-v2'));
     await act(async () => {
       events.onInfo?.({ data: { connection: 'connected' } });
+      events.onDocumentStateChange?.({ data: true });
+      events.onDocumentStateChange?.({ data: false });
       events.onRequestRefreshFile?.();
     });
     await waitFor(() => expect(editorApi.refreshFile).toHaveBeenCalledTimes(1), { timeout: 3000 });
-    expect(screen.getByTestId('my-files-office-save-state')).not.toHaveTextContent('Синхронизация не подтверждена');
+    expect(screen.getByTestId('my-files-office-save-state')).toHaveTextContent('Синхронизация не подтверждена');
+    await act(async () => {
+      events.onDocumentStateChange?.({ data: true });
+      events.onDocumentStateChange?.({ data: false });
+    });
+    expect(screen.getByTestId('my-files-office-save-state')).toHaveTextContent('Синхронизировано');
   });
 });
 
@@ -339,29 +366,5 @@ describe('input shield (blocking input when sync is provably dead)', () => {
     // transition is jsdom-inconsistent and not what this test is about.)
     expect(screen.getByTestId('my-files-office-input-shield')).toBeInTheDocument();
     expect(screen.getByTestId('my-files-office-editor')).toBeInTheDocument();
-  });
-
-  it('copy-out mode lifts the shield and re-engages automatically', async () => {
-    const { events } = await mountEditor();
-    vi.useFakeTimers();
-    await act(async () => {
-      events.onInfo?.({ data: { connection: 'connected' } });
-      events.onInfo?.({ data: { connection: 'disconnected' } });
-    });
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(6000);
-    });
-    expect(screen.getByTestId('my-files-office-input-shield')).toBeInTheDocument();
-    await act(async () => {
-      screen.getByTestId('my-files-office-copy-mode').click();
-    });
-    expect(screen.queryByTestId('my-files-office-input-shield')).not.toBeInTheDocument();
-    expect(screen.getByTestId('my-files-office-copy-mode-banner')).toHaveTextContent('НЕ сохраняется');
-    // after the copy window expires the protection returns by itself
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(61000);
-    });
-    expect(screen.getByTestId('my-files-office-input-shield')).toBeInTheDocument();
-    expect(screen.queryByTestId('my-files-office-copy-mode-banner')).not.toBeInTheDocument();
   });
 });
