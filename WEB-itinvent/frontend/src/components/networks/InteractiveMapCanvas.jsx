@@ -9,6 +9,16 @@ import { buildOfficeUiTokens } from '../../theme/officeUiTokens';
 const clamp = (value, min, max) => Math.min(Math.max(value, min), max);
 const distance = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
 const midpoint = (a, b) => ({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
+const getPointerMapRatios = (container, view, clientX, clientY) => {
+  if (!container || !view?.baseSize.width || !view?.baseSize.height) return null;
+  const rect = container.getBoundingClientRect();
+  const x = (clientX - rect.left - view.offset.x) / view.scale;
+  const y = (clientY - rect.top - view.offset.y) / view.scale;
+  return {
+    xRatio: clamp(x / view.baseSize.width, 0, 1),
+    yRatio: clamp(y / view.baseSize.height, 0, 1),
+  };
+};
 
 function InteractiveMapCanvas({
   imageUrl,
@@ -32,10 +42,19 @@ function InteractiveMapCanvas({
   const [offset, setOffset] = useState({ x: 0, y: 0 });
   const [isDragging, setIsDragging] = useState(false);
   const [draggedPoint, setDraggedPoint] = useState(null);
+  const [clusterPreview, setClusterPreview] = useState(null);
   const isPointPointerDownRef = useRef(false);
   const dragRef = useRef({ startX: 0, startY: 0, offsetX: 0, offsetY: 0, moved: false });
   const pointDragRef = useRef({ active: false, pointId: null, pointerId: null, moved: false });
-  const clusterPointerRef = useRef({ active: false, pointerId: null, startClientX: 0, startClientY: 0, moved: false });
+  const clusterPointerRef = useRef({
+    active: false,
+    pointerId: null,
+    pointId: null,
+    label: '',
+    startClientX: 0,
+    startClientY: 0,
+    moved: false,
+  });
   const activePointersRef = useRef(new Map());
   const viewRef = useRef(null);
   const consumedFocusRequestRef = useRef(null);
@@ -607,7 +626,6 @@ function InteractiveMapCanvas({
 
                 // Генерируем Tooltip для всех точек в кластере
                 const clusterTooltip = cluster.points.map(p => buildPointTooltip(p)).join('\n\n---\n\n');
-                const lastPoint = cluster.points[cluster.points.length - 1]; // Для клика берем одну из точек
 
                 return (
                   <Box key={cluster.id}>
@@ -623,49 +641,101 @@ function InteractiveMapCanvas({
                       leaveDelay={100}
                     >
                       <Box
-                        role="button"
-                        tabIndex={0}
+                        role="group"
+                        data-map-point="1"
                         aria-label={`Кластер: ${cluster.points.length} точек`}
-                        onKeyDown={(event) => {
-                          if (event.key === 'Enter' || event.key === ' ') {
-                            event.preventDefault();
-                            onPointSelect?.(lastPoint);
-                          }
-                        }}
                         onPointerDown={(event) => {
+                          if (event.button !== 0 || event.isPrimary === false) return;
+                          if (clusterPointerRef.current.active && clusterPointerRef.current.pointId != null) return;
                           isPointPointerDownRef.current = true;
                           if (disabled) return;
                           event.stopPropagation();
+                          const row = event.target.closest('[data-cluster-point-id]');
+                          const pointId = !disabled && onPointDrop && row ? Number(row.dataset.clusterPointId) : null;
+                          const editable = pointId !== null && Number.isFinite(pointId);
                           clusterPointerRef.current = {
                             active: true,
                             pointerId: event.pointerId,
+                            pointId: editable ? pointId : null,
+                            label: editable ? String(row.textContent || '').trim() : '',
                             startClientX: event.clientX,
                             startClientY: event.clientY,
                             moved: false,
                           };
-                        }}
-                        onPointerMove={(event) => {
-                          if (!clusterPointerRef.current.active || clusterPointerRef.current.pointerId !== event.pointerId) return;
-                          const deltaX = event.clientX - clusterPointerRef.current.startClientX;
-                          const deltaY = event.clientY - clusterPointerRef.current.startClientY;
-                          if (Math.hypot(deltaX, deltaY) >= 4) {
-                            clusterPointerRef.current.moved = true;
+                          if (editable) {
+                            try { event.currentTarget.setPointerCapture?.(event.pointerId); } catch (e) { }
                           }
                         }}
-                        onPointerUp={() => {
-                          clusterPointerRef.current.active = false;
+                        onPointerMove={(event) => {
+                          const gesture = clusterPointerRef.current;
+                          if (!gesture.active || gesture.pointerId !== event.pointerId) return;
+                          const deltaX = event.clientX - gesture.startClientX;
+                          const deltaY = event.clientY - gesture.startClientY;
+                          if (!gesture.moved && Math.hypot(deltaX, deltaY) < 4) return;
+                          gesture.moved = true;
+                          const editable = !disabled && onPointDrop && gesture.pointId !== null && Number.isFinite(gesture.pointId);
+                          if (!editable) return;
+                          const ratios = getPointerMapRatios(containerRef.current, viewRef.current, event.clientX, event.clientY);
+                          if (!ratios) return;
+                          setClusterPreview({
+                            label: gesture.label,
+                            xRatio: ratios.xRatio,
+                            yRatio: ratios.yRatio,
+                          });
                         }}
-                        onPointerCancel={() => {
-                          clusterPointerRef.current.active = false;
-                          clusterPointerRef.current.moved = false;
+                        onPointerUp={(event) => {
+                          const gesture = clusterPointerRef.current;
+                          if (!gesture.active || gesture.pointerId !== event.pointerId) return;
+                          const moved = gesture.moved;
+                          const pointId = gesture.pointId;
+                          const editable = !disabled && onPointDrop && pointId !== null && Number.isFinite(pointId);
+                          const ratios = moved && editable
+                            ? getPointerMapRatios(containerRef.current, viewRef.current, event.clientX, event.clientY)
+                            : null;
+                          clusterPointerRef.current = { ...gesture, active: false, moved };
+                          isPointPointerDownRef.current = false;
+                          if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+                            event.currentTarget.releasePointerCapture(event.pointerId);
+                          }
+                          setClusterPreview(null);
+                          if (ratios) {
+                            onPointDrop(pointId, ratios.xRatio, ratios.yRatio);
+                          }
+                        }}
+                        onPointerCancel={(event) => {
+                          if (clusterPointerRef.current.pointerId !== event.pointerId) return;
+                          clusterPointerRef.current = { ...clusterPointerRef.current, active: false, moved: false };
+                          isPointPointerDownRef.current = false;
+                          setClusterPreview(null);
+                        }}
+                        onLostPointerCapture={(event) => {
+                          if (clusterPointerRef.current.pointerId !== event.pointerId) return;
+                          if (clusterPointerRef.current.active) {
+                            clusterPointerRef.current = { ...clusterPointerRef.current, active: false, moved: false };
+                            isPointPointerDownRef.current = false;
+                          }
+                          setClusterPreview(null);
                         }}
                         onClick={(event) => {
                           event.stopPropagation();
                           isPointPointerDownRef.current = false;
-                          if (!clusterPointerRef.current.moved) {
-                            onPointSelect?.(lastPoint);
+                          const gesture = clusterPointerRef.current;
+                          const row = event.target?.closest?.('[data-cluster-point-id]');
+                          const hitPointId = row
+                            ? Number(row.dataset.clusterPointId)
+                            : (gesture.pointId ?? null);
+                          // Pointer capture retargets the click to the wrapper, so a real
+                          // drag ending here must stay silent — but a keyboard activation
+                          // (detail 0) is always a deliberate selection.
+                          const suppressAfterDrag = Boolean(gesture.moved) && event.detail !== 0;
+                          gesture.moved = false;
+                          gesture.pointId = null;
+                          if (suppressAfterDrag) return;
+                          if (!Number.isFinite(hitPointId)) return;
+                          const hitPoint = cluster.points.find((point) => Number(point.id) === Number(hitPointId));
+                          if (hitPoint) {
+                            onPointSelect?.(hitPoint);
                           }
-                          clusterPointerRef.current.moved = false;
                         }}
                         sx={{
                           position: 'absolute',
@@ -706,8 +776,46 @@ function InteractiveMapCanvas({
                       >
                         {cluster.points.map((p, idx) => {
                           const text = p.patch_panel_port ? p.patch_panel_port : (p.device_code || String(p.id));
+                          const editable = Boolean(!disabled && onPointDrop);
                           return (
-                            <div key={idx} style={{ whiteSpace: 'nowrap', color: getPointColor(p) }}>{text}</div>
+                            <Box
+                              key={p.id ?? idx}
+                              component="button"
+                              type="button"
+                              data-cluster-point-id={p.id}
+                              aria-label={`Точка ${text}`}
+                              sx={{
+                                appearance: 'none',
+                                border: 'none',
+                                bgcolor: 'transparent',
+                                fontFamily: 'inherit',
+                                fontSize: 'inherit',
+                                fontWeight: 'inherit',
+                                lineHeight: 'inherit',
+                                m: 0,
+                                padding: 0,
+                                whiteSpace: 'nowrap',
+                                color: getPointColor(p),
+                                cursor: editable ? 'grab' : 'pointer',
+                                '&:focus-visible': {
+                                  outline: '2px solid',
+                                  outlineColor: 'primary.main',
+                                  outlineOffset: 1,
+                                  borderRadius: '2px',
+                                },
+                                ...(editable && mobile && {
+                                  minWidth: 44,
+                                  minHeight: 44,
+                                  display: 'flex',
+                                  alignItems: 'center',
+                                  justifyContent: 'center',
+                                  fontSize: '0.8rem',
+                                  px: 0.75,
+                                }),
+                              }}
+                            >
+                              {text}
+                            </Box>
                           );
                         })}
                       </Box>
@@ -826,6 +934,33 @@ function InteractiveMapCanvas({
             />
 
             {markersLayer}
+            {clusterPreview && (
+              <Box
+                data-cluster-drag-preview="1"
+                sx={{
+                  position: 'absolute',
+                  left: `${clusterPreview.xRatio * 100}%`,
+                  top: `${clusterPreview.yRatio * 100}%`,
+                  transform: 'translate(-50%, -50%)',
+                  zIndex: 8,
+                  pointerEvents: 'none',
+                  px: mobile ? 0.5 : 0.75,
+                  py: mobile ? 0.15 : 0.25,
+                  borderRadius: 0.75,
+                  bgcolor: ui.isDark ? 'rgba(23,26,31,0.94)' : 'rgba(255,255,255,0.96)',
+                  color: theme.palette.text.primary,
+                  border: '1px solid',
+                  borderColor: ui.borderSoft,
+                  boxShadow: ui.shellShadow,
+                  fontSize: mobile ? '0.56rem' : '0.72rem',
+                  fontWeight: 700,
+                  lineHeight: 1.2,
+                  whiteSpace: 'nowrap',
+                }}
+              >
+                {clusterPreview.label}
+              </Box>
+            )}
             {pendingPoint && (
               <Box
                 data-map-pending-point="1"

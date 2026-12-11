@@ -182,6 +182,11 @@ export const networksAPI = {
     return response.data;
   },
 
+  moveMapPoint: async (pointId, payload) => {
+    const response = await apiClient.patch(`/networks/map-points/${pointId}/position`, payload);
+    return response.data;
+  },
+
   deleteMapPoint: async (pointId) => {
     const response = await apiClient.delete(`/networks/map-points/${pointId}`);
     return response.data;
