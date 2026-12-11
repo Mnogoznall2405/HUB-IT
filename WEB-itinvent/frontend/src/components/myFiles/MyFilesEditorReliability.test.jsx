@@ -97,15 +97,17 @@ describe('editor network-recovery reliability states', () => {
     expect(screen.getByTestId('my-files-office-recovery')).toHaveTextContent('Связь с сервером редактора потеряна');
   });
 
-  it('never restores a success indication from a bare reconnect', async () => {
+  it.each([
+    ['disconnected', 'reconnecting'],
+    ['reconnecting'],
+  ])('never restores a success indication after %s without a fresh acknowledgement', async (...outage) => {
     const { events } = await mountEditor();
     await act(async () => {
       events.onInfo?.({ data: { connection: 'connected' } });
       // A change synced before the drop: the legacy chip would call this "submitted".
       events.onDocumentStateChange?.({ data: true });
       events.onDocumentStateChange?.({ data: false });
-      events.onInfo?.({ data: { connection: 'disconnected' } });
-      events.onInfo?.({ data: { connection: 'reconnecting' } });
+      outage.forEach(connection => events.onInfo?.({ data: { connection } }));
       events.onInfo?.({ data: { connection: 'connected' } });
     });
     const chip = screen.getByTestId('my-files-office-save-state');
@@ -128,6 +130,24 @@ describe('editor network-recovery reliability states', () => {
       events.onDocumentStateChange?.({ data: false });
     });
     expect(screen.getByTestId('my-files-office-save-state')).not.toHaveTextContent('Синхронизация не подтверждена');
+  });
+
+  it('gives pending edits time to settle after a long outage without reusing the previous sync proof', async () => {
+    const { events } = await mountEditor();
+    vi.useFakeTimers();
+    await act(async () => {
+      events.onInfo?.({ data: { connection: 'connected' } });
+      events.onDocumentStateChange?.({ data: true });
+      events.onInfo?.({ data: { connection: 'disconnected' } });
+      await vi.advanceTimersByTimeAsync(60000);
+      events.onInfo?.({ data: { connection: 'connected' } });
+      await vi.advanceTimersByTimeAsync(2000);
+    });
+    const chip = screen.getByTestId('my-files-office-save-state');
+    expect(chip).toHaveTextContent('Есть неотправленные правки');
+    expect(screen.queryByTestId('my-files-office-input-shield')).not.toBeInTheDocument();
+    await act(async () => { events.onDocumentStateChange?.({ data: false }); });
+    expect(chip).toHaveTextContent('Синхронизация не подтверждена');
   });
 
   it('escalates dirty stuck while connected into an explicit recovery state', async () => {
@@ -184,15 +204,167 @@ describe('editor network-recovery reliability states', () => {
     expect(callsAtRecovery).toBeGreaterThan(callsBefore);
   });
 
-  it('re-proves synchronization when a refresh with a rotated key completes', async () => {
+  it('waits for a fresh acknowledgement after dispatching a refresh with a rotated key', async () => {
     const { events, editorApi } = await mountEditor();
     // The refresh-time config fetch returns a rotated key: refresh proceeds through refreshFile.
     mockGetEditorConfig.mockResolvedValue(configPayload('k-file-1-v2'));
     await act(async () => {
       events.onInfo?.({ data: { connection: 'connected' } });
+      events.onDocumentStateChange?.({ data: true });
+      events.onDocumentStateChange?.({ data: false });
       events.onRequestRefreshFile?.();
     });
     await waitFor(() => expect(editorApi.refreshFile).toHaveBeenCalledTimes(1), { timeout: 3000 });
-    expect(screen.getByTestId('my-files-office-save-state')).not.toHaveTextContent('Синхронизация не подтверждена');
+    expect(screen.getByTestId('my-files-office-save-state')).toHaveTextContent('Синхронизация не подтверждена');
+    await act(async () => {
+      events.onDocumentStateChange?.({ data: true });
+      events.onDocumentStateChange?.({ data: false });
+    });
+    expect(screen.getByTestId('my-files-office-save-state')).toHaveTextContent('Синхронизировано');
+  });
+});
+
+
+describe('input shield (blocking input when sync is provably dead)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  afterEach(() => {
+    delete window.DocsAPI;
+    vi.useRealTimers();
+  });
+
+  it('keeps input free during the disconnect grace window, then blocks', async () => {
+    const { events } = await mountEditor();
+    vi.useFakeTimers();
+    await act(async () => {
+      events.onInfo?.({ data: { connection: 'connected' } });
+      events.onInfo?.({ data: { connection: 'disconnected' } });
+    });
+    expect(screen.queryByTestId('my-files-office-input-shield')).not.toBeInTheDocument();
+    // 4.9s into the 5s grace: still no shield - brief blips must not punish the user.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(4900);
+    });
+    expect(screen.queryByTestId('my-files-office-input-shield')).not.toBeInTheDocument();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(300);
+    });
+    expect(screen.getByTestId('my-files-office-input-shield')).toBeInTheDocument();
+    expect(screen.getByTestId('my-files-office-shield-message')).toHaveTextContent('ввод заблокирован');
+  });
+
+  it('releases the shield immediately when the protocol reports reconnection', async () => {
+    const { events } = await mountEditor();
+    vi.useFakeTimers();
+    await act(async () => {
+      events.onInfo?.({ data: { connection: 'connected' } });
+      events.onInfo?.({ data: { connection: 'disconnected' } });
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(6000);
+    });
+    expect(screen.getByTestId('my-files-office-input-shield')).toBeInTheDocument();
+    await act(async () => {
+      events.onInfo?.({ data: { connection: 'reconnecting' } });
+    });
+    // reconnecting is still the outage: shield stays (it is cumulative, not re-armed)
+    expect(screen.getByTestId('my-files-office-input-shield')).toBeInTheDocument();
+    await act(async () => {
+      events.onInfo?.({ data: { connection: 'connected' } });
+    });
+    expect(screen.queryByTestId('my-files-office-input-shield')).not.toBeInTheDocument();
+    // the sync honesty gate is separate: unverified may remain, but input is free
+  });
+
+  it('engages the shield immediately in terminal recovery, no grace', async () => {
+    const { events } = await mountEditor();
+    vi.useFakeTimers();
+    await act(async () => {
+      events.onInfo?.({ data: { connection: 'connected' } });
+      // zombie signature: dirty stuck while connected, past the dead threshold
+      events.onDocumentStateChange?.({ data: true });
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(31000);
+    });
+    expect(screen.getByTestId('my-files-office-recovery')).toHaveTextContent('не восстановилась автоматически');
+    expect(screen.getByTestId('my-files-office-input-shield')).toBeInTheDocument();
+    expect(screen.getByTestId('my-files-office-shield-message')).toHaveTextContent('Синхронизация потеряна окончательно');
+  });
+
+  it('never engages during healthy operation with continuous dirty cycles', async () => {
+    const { events } = await mountEditor();
+    vi.useFakeTimers();
+    await act(async () => {
+      events.onInfo?.({ data: { connection: 'connected' } });
+    });
+    // sustained healthy typing: dirty cycles completing within ~1s for 3 minutes
+    for (let i = 0; i < 90; i += 1) {
+      await act(async () => {
+        events.onDocumentStateChange?.({ data: true });
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(500);
+      });
+      await act(async () => {
+        events.onDocumentStateChange?.({ data: false });
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1500);
+      });
+    }
+    expect(screen.queryByTestId('my-files-office-input-shield')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('my-files-office-recovery')).not.toBeInTheDocument();
+  });
+
+  it('does not engage for the unverified state alone - warning, not a block', async () => {
+    const { events } = await mountEditor();
+    vi.useFakeTimers();
+    await act(async () => {
+      events.onInfo?.({ data: { connection: 'connected' } });
+      events.onDocumentStateChange?.({ data: true });
+      events.onDocumentStateChange?.({ data: false });
+      events.onInfo?.({ data: { connection: 'disconnected' } });
+      events.onInfo?.({ data: { connection: 'connected' } });
+    });
+    // reconnect inside grace: connection restored before the shield ever engages,
+    // but sync is unproven - the warning state must NOT block input.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60000);
+    });
+    expect(screen.queryByTestId('my-files-office-input-shield')).not.toBeInTheDocument();
+    expect(screen.getByTestId('my-files-office-save-state')).toHaveTextContent('Синхронизация не подтверждена');
+  });
+
+  it('shield reopen passes through the explicit loss confirmation when dirty', async () => {
+    const { events } = await mountEditor();
+    vi.useFakeTimers();
+    await act(async () => {
+      events.onInfo?.({ data: { connection: 'connected' } });
+      // user typed something: the session owes them those changes
+      events.onDocumentStateChange?.({ data: true });
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(31000);
+    });
+    // terminal recovery, shield up
+    expect(screen.getByTestId('my-files-office-input-shield')).toBeInTheDocument();
+    await act(async () => {
+      screen.getByTestId('my-files-office-shield-reopen').click();
+    });
+    // the reopen must NOT happen silently: the user faces an explicit decision
+    expect(screen.getByText('Переоткрыть документ?')).toBeInTheDocument();
+    expect(screen.getByText(/Неотправленные изменения будут потеряны/)).toBeInTheDocument();
+    // and can back out without losing the editor
+    await act(async () => {
+      screen.getByText('Продолжить работу').click();
+    });
+    // behavioral contract of backing out: the editor instance is not restarted and
+    // the protection stays exactly as it was. (Node-unmount timing of the MUI exit
+    // transition is jsdom-inconsistent and not what this test is about.)
+    expect(screen.getByTestId('my-files-office-input-shield')).toBeInTheDocument();
+    expect(screen.getByTestId('my-files-office-editor')).toBeInTheDocument();
   });
 });

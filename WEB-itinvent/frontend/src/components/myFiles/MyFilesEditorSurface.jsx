@@ -1,7 +1,7 @@
-import { forwardRef, useEffect, useImperativeHandle, useState } from 'react';
+import { forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from 'react';
 import {
   Alert, Box, Button, Chip, CircularProgress, Dialog, DialogActions, DialogContent, DialogContentText,
-  DialogTitle, Stack, Tooltip,
+  DialogTitle, Stack, TextField, Tooltip, Typography,
 } from '@mui/material';
 import GroupRoundedIcon from '@mui/icons-material/GroupRounded';
 import CloudDoneRoundedIcon from '@mui/icons-material/CloudDoneRounded';
@@ -23,11 +23,18 @@ const MyFilesEditorSurface = forwardRef(function MyFilesEditorSurface({
   const { status } = session;
   // The view-only surface has no save state, presence or co-editors to report.
   const stripHidden = hideStatusStrip || Boolean(session.viewSession);
+  const editorBlocked = Boolean(status.inputBlocked) && !session.viewSession;
+  const shieldButtonRef = useRef(null);
+  const selectionFieldRef = useRef(null);
+  const selectionSnapshot = useRef('');
+  const activeRef = useRef(active);
+  activeRef.current = active;
+  const [selectionText, setSelectionText] = useState(null);
   useEffect(() => { if (!active) session.cancelDiscard(); }, [active, session.cancelDiscard]);
   useImperativeHandle(ref, () => ({ requestClose: session.requestClose, setSharingSettings: session.setSharingSettings,
     startCompare: session.startCompare,
-    focus: () => session.hostRef.current?.querySelector('iframe')?.focus(),
-  }), [session.requestClose, session.setSharingSettings, session.startCompare, session.hostRef]);
+    focus: () => (editorBlocked ? shieldButtonRef.current : session.hostRef.current?.querySelector('iframe'))?.focus(),
+  }), [session.requestClose, session.setSharingSettings, session.startCompare, session.hostRef, editorBlocked]);
   const stopped = status.phase === 'blocked' || status.phase === 'error';
   const inRecovery = status.syncState === 'recovery';
   const protocolDown = status.syncState === 'disconnected' || status.syncState === 'reconnecting';
@@ -77,6 +84,39 @@ const MyFilesEditorSurface = forwardRef(function MyFilesEditorSurface({
     && status.syncState !== 'unverified' && status.syncState !== 'recovery'
     && status.syncState !== 'disconnected' && status.syncState !== 'reconnecting'
     && status.syncState !== 'pending';
+  const shieldActive = editorBlocked && status.phase !== 'blocked';
+  useLayoutEffect(() => {
+    const host = session.hostRef.current;
+    if (!editorBlocked || !host) return undefined;
+    const frame = host.querySelector('iframe');
+    const moveFocus = activeRef.current && frame && document.activeElement === frame;
+    selectionSnapshot.current = session.readBlockedSelection();
+    let lockedRoot = null;
+    const lockFrame = () => {
+      const root = frame?.contentDocument?.documentElement;
+      if (root && !root.hasAttribute('inert')) {
+        lockedRoot = root;
+        root.setAttribute('inert', '');
+      }
+    };
+    // The embedded SDK can move focus inside its own document, even with an inert
+    // frame host. Lock that root as well when the configured editor is same-origin.
+    host.setAttribute('inert', '');
+    lockFrame();
+    frame?.addEventListener('load', lockFrame);
+    if (moveFocus) shieldButtonRef.current?.focus();
+    return () => {
+      frame?.removeEventListener('load', lockFrame);
+      lockedRoot?.removeAttribute('inert');
+      host.removeAttribute('inert');
+      selectionSnapshot.current = '';
+      if (moveFocus && activeRef.current && document.activeElement === document.body) frame.focus();
+    };
+  }, [editorBlocked, session.hostRef, session.readBlockedSelection]);
+  useEffect(() => { setSelectionText(null); }, [fileId, shieldActive]);
+  useLayoutEffect(() => {
+    if (selectionText) selectionFieldRef.current?.select();
+  }, [selectionText]);
 
   return (
     <Box sx={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}>
@@ -92,7 +132,7 @@ const MyFilesEditorSurface = forwardRef(function MyFilesEditorSurface({
             <Box sx={{ flex: 1 }}>{message}</Box>
             {canRetry ? <Button size="small" color="inherit" disabled={status.busy} onClick={session.retry}>Повторить сейчас</Button> : null}
             {status.phase === 'error' && !status.hasEditor && !status.offline ? <Button size="small" color="inherit" onClick={session.reopen}>Повторить</Button> : null}
-            {canReopen ? <Button size="small" color="inherit" onClick={session.reopen}>Переоткрыть документ</Button> : null}
+            {canReopen && !shieldActive ? <Button size="small" color="inherit" onClick={session.reopen}>Переоткрыть документ</Button> : null}
           </Stack>
         </Alert>
       ) : null}
@@ -171,6 +211,69 @@ const MyFilesEditorSurface = forwardRef(function MyFilesEditorSurface({
         {!status.frameReady && !stopped ? (
           <Stack alignItems="center" justifyContent="center" sx={{ position: 'absolute', inset: 0, bgcolor: 'background.paper' }}>
             <CircularProgress aria-label="Загрузка редактора" />
+          </Stack>
+        ) : null}
+        {shieldActive ? (
+          <Stack
+            data-testid="my-files-office-input-shield"
+            role="region"
+            aria-label="Ввод в документ заблокирован"
+            alignItems="center"
+            justifyContent="center"
+            spacing={1.5}
+            sx={{
+              position: 'absolute', inset: 0, zIndex: 4,
+              bgcolor: 'rgba(24, 28, 36, 0.55)',
+              p: 2, textAlign: 'center',
+            }}
+          >
+            <Alert severity="error" variant="filled" sx={{ maxWidth: 560 }} data-testid="my-files-office-shield-message">
+              {status.phase === 'error'
+                ? 'Редактор остановлен из-за ошибки. Ввод заблокирован, но выделенный до блокировки текст можно скопировать.'
+                : status.inputBlockReason === 'recovery'
+                ? 'Синхронизация потеряна окончательно: ввод заблокирован, чтобы новые правки не пропали незаметно. '
+                  + 'Не закрывайте окно, пока не скопируете доступный текст.'
+                : 'Нет связи с сервером редактора: ввод заблокирован, потому что напечатанное сейчас не сохраняется. '
+                  + 'При восстановлении связи блокировка снимается автоматически.'}
+            </Alert>
+            <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1}>
+              <Button
+                ref={shieldButtonRef}
+                size="small"
+                variant="contained"
+                color="warning"
+                onClick={() => setSelectionText(selectionSnapshot.current)}
+              >
+                Показать выделенный текст
+              </Button>
+              <Button
+                size="small"
+                variant="outlined"
+                color="inherit"
+                sx={{ color: 'common.white', borderColor: 'rgba(255,255,255,0.6)' }}
+                onClick={session.reopen}
+                data-testid="my-files-office-shield-reopen"
+              >
+                Переоткрыть документ
+              </Button>
+            </Stack>
+            {selectionText ? (
+              <TextField
+                inputRef={selectionFieldRef}
+                inputProps={{ readOnly: true, 'aria-label': 'Выделенный текст документа' }}
+                onFocus={(event) => event.target.select()}
+                autoFocus
+                multiline
+                maxRows={4}
+                value={selectionText}
+                helperText="Скопируйте текст обычной командой копирования."
+                sx={{ bgcolor: 'background.paper', width: 'min(100%, 560px)', borderRadius: 1 }}
+              />
+            ) : selectionText === '' ? (
+              <Typography role="status" sx={{ bgcolor: 'background.paper', p: 1, borderRadius: 1 }}>
+                В редакторе нет доступного выделенного текста. Документ остаётся открытым.
+              </Typography>
+            ) : null}
           </Stack>
         ) : null}
       </Box>

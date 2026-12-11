@@ -38,16 +38,74 @@ test('a brief network outage keeps the same editor and local text', async ({ pag
   await contentsOf(page).fill('Важные неотправленные правки');
   const instance = await page.locator('iframe').getAttribute('data-editor-instance');
   await context.setOffline(true);
-  await expect(page.getByText(/Нет сети/)).toBeVisible();
+  await expect(page.getByTestId('my-files-office-recovery')).toContainText('Связь с сервером редактора потеряна');
   await expect(contentsOf(page)).toHaveText('Важные неотправленные правки');
   await context.setOffline(false);
-  await expect(page.getByText(/Нет сети/)).toBeHidden();
+  await expect(page.getByTestId('my-files-office-recovery')).toHaveCount(0);
   await expect(page.locator('iframe')).toHaveAttribute('data-editor-instance', instance);
   await expect(contentsOf(page)).toHaveText('Важные неотправленные правки');
   expect(state.calls).toBe(1);
   await frameOf(page).getByRole('button', { name: 'Отправить правки' }).click();
   await expect(page.getByTestId('my-files-office-save-state')).toContainText('Синхронизировано');
   await expect(page.getByText('Сохранено в HUB', { exact: true })).toHaveCount(0);
+});
+
+test('a prolonged disconnect blocks the live iframe but keeps the selected text copyable by keyboard', async ({ page }) => {
+  await openEditor(page);
+  const editor = contentsOf(page);
+  await editor.fill('Локальные правки');
+  await editor.press('Control+a');
+  await page.clock.install();
+  await editor.evaluate(() => window.reportConnection('disconnected'));
+  await expect(page.getByTestId('my-files-office-save-state')).toContainText('Нет связи с редактором');
+  await page.clock.runFor(6000);
+
+  const copy = page.getByRole('button', { name: 'Показать выделенный текст' });
+  await expect(copy).toBeFocused();
+  await page.keyboard.press('Enter');
+  const selectedText = page.getByRole('textbox', { name: 'Выделенный текст документа' });
+  await expect(selectedText).toBeFocused();
+  await expect(selectedText).toHaveValue('Локальные правки');
+  await expect(selectedText).toHaveAttribute('readonly', '');
+  await editor.evaluate(element => element.focus());
+  await expect(selectedText).toBeFocused();
+  await page.keyboard.type('not-an-edit');
+  await expect(selectedText).toHaveValue('Локальные правки');
+  await expect(editor).toHaveText('Локальные правки');
+
+  await page.keyboard.press('Shift+Tab');
+  await expect(page.getByTestId('my-files-office-shield-reopen')).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(page.getByRole('dialog', { name: 'Переоткрыть документ?' })).toBeVisible();
+  await page.getByRole('button', { name: 'Продолжить работу' }).click();
+  await expect(editor).toHaveText('Локальные правки');
+  await expect(copy).toBeVisible();
+});
+
+test('a fatal SDK error during the input shield still lets the user salvage selected text', async ({ page }) => {
+  await openEditor(page);
+  const editor = contentsOf(page);
+  await editor.fill('Правки до разрыва');
+  await editor.press('Control+a');
+  const instance = await page.locator('iframe').getAttribute('data-editor-instance');
+  await page.clock.install();
+  await editor.evaluate(() => window.reportConnection('disconnected'));
+  await expect(page.getByTestId('my-files-office-save-state')).toContainText('Нет связи с редактором');
+  await page.clock.runFor(6000);
+
+  const copy = page.getByRole('button', { name: 'Показать выделенный текст' });
+  await expect(copy).toBeFocused();
+  await editor.evaluate(() => document.querySelector('#failure').dispatchEvent(new Event('click')));
+  await expect(page.getByText(/Не удалось продолжить работу/)).toBeVisible();
+  await expect(copy).toBeFocused();
+  await page.keyboard.press('Enter');
+  const savedText = page.getByRole('textbox', { name: 'Выделенный текст документа' });
+  await expect(savedText).toBeFocused();
+  await expect(savedText).toHaveValue('Правки до разрыва');
+  await page.keyboard.type('not-an-edit');
+  await expect(savedText).toHaveValue('Правки до разрыва');
+  await expect(editor).toHaveText('Правки до разрыва');
+  await expect(page.locator('iframe')).toHaveAttribute('data-editor-instance', instance);
 });
 
 test('sync and coeditor chips stay in a top status strip outside the editor frame', async ({ page }) => {
@@ -314,6 +372,10 @@ test('a failed SDK refresh retries the same HUB version without replacing the do
   await expect(frameOf(page).getByLabel('Ключ документа')).toHaveText('version-two', { timeout: 10000 });
   await expect(contentsOf(page)).toHaveText('Переданные правки перед восстановлением');
   await expect(page.locator('iframe')).toHaveAttribute('data-editor-instance', instance);
+  await expect(page.getByTestId('my-files-office-save-state')).toContainText('Синхронизация не подтверждена');
+  await contentsOf(page).fill('Правка в восстановленном сеансе');
+  await frameOf(page).getByRole('button', { name: 'Отправить правки' }).click();
+  await expect(page.getByTestId('my-files-office-save-state')).toContainText('Синхронизировано');
   await expect(page.getByTestId('my-files-office-recovery')).toHaveCount(0);
   expect(state.calls).toBe(3);
 });

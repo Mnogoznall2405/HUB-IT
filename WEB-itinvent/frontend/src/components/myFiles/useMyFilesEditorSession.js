@@ -80,6 +80,7 @@ const initialStatus = () => ({
   // navigator.onLine. `syncState` starts unproven: a websocket reconnect, a finished
   // HTTP request or another user's version never prove that THIS client's changes sync.
   connection: '', syncState: 'initial', syncUnverifiedSince: 0, recoveryReason: '',
+  inputBlocked: false, inputBlockReason: '',
 });
 // Sync-confidence timing, calibrated from protocol captures of healthy sessions:
 // a dirty -> clean cycle completes in ~50-200ms; p99 stays under ~2s even on slow links.
@@ -87,6 +88,11 @@ const initialStatus = () => ({
 // DIRTY_DEAD_MS is the point where continued input is demonstrably invisible loss.
 const DIRTY_WARN_MS = 8000;
 const DIRTY_DEAD_MS = 30000;
+// Input shield: brief outages usually resume cleanly (matrix evidence: sub-5s blips
+// are mostly benign), so blocking the user instantly would be worse than the disease.
+// Past the grace window a continuing protocol-down state means every keystroke is a
+// promise the session cannot keep - input is blocked honestly instead.
+const DISCONNECT_SHIELD_GRACE_MS = 5000;
 // The editor asks for a refresh whose key can only rotate at portal checkpoint
 // boundaries (the portal receives document state on checkpoints/final save, not on
 // every co-editing change). Waiting forever is the observed production deadlock:
@@ -192,9 +198,12 @@ export default function useMyFilesEditorSession({ fileId, initialCompare = '', o
     let lastDisconnectAt = 0;           // when the most recent disconnect started (user-facing detail)
     let dirtySince = 0;                 // timestamp of the current unbroken dirty stretch
     let dirtyWatchTimer = null;
+    let dirtyInCurrentEpoch = false;
     let syncProvenThisEpoch = false;    // a full dirty->clean cycle completed since last reconnect
     let refreshDeadSince = 0;           // when the same-key refresh retry loop started
     let recoveryMode = false;           // terminal recovery UX reached; retries stopped
+    let inputBlocked = false;
+    let shieldTimer = null;             // pending grace-expiry check
     const update = (patch) => { if (!disposed) setStatus((previous) => ({ ...previous, ...patch })); };
     setStatus(initialStatus());
     setDiscardAction(null);
@@ -228,6 +237,19 @@ export default function useMyFilesEditorSession({ fileId, initialCompare = '', o
     // recovery or another user's version NEVER prove synchronization. Proof is a
     // completed dirty->clean cycle of THIS client's changes in the current connection
     // epoch. Until then the honest state is at best 'unverified'.
+    const isProtocolDown = state => state === 'disconnected' || state === 'reconnecting';
+    const setShield = (blocked, reason) => {
+      inputBlocked = blocked;
+      update({ inputBlocked, inputBlockReason: blocked ? reason : '' });
+    };
+    const clearShieldTimer = () => { clearTimeout(shieldTimer); shieldTimer = null; };
+    const graceExpired = () => {
+      shieldTimer = null;
+      if (!disposed && !terminal && !recoveryMode && isProtocolDown(connection)) {
+        setShield(true, 'disconnected');
+      }
+    };
+
     const pushSyncState = () => {
       if (disposed || recoveryMode) return;
       let syncState = 'synced';
@@ -252,6 +274,8 @@ export default function useMyFilesEditorSession({ fileId, initialCompare = '', o
       // protecting against.
       clearTimeout(retryTimer);
       retryTimer = null;
+      clearShieldTimer();
+      setShield(true, 'recovery');
       update({
         phase: 'refreshing', busy: false,
         recoveryReason: reason,
@@ -281,34 +305,38 @@ export default function useMyFilesEditorSession({ fileId, initialCompare = '', o
     };
     const noteDirty = (isDirty) => {
       if (isDirty) {
-        if (!dirtySince) { dirtySince = Date.now(); armDirtyWatch(); }
+        if (!dirtySince) {
+          dirtySince = Date.now();
+          dirtyInCurrentEpoch = !isProtocolDown(connection) && navigator.onLine !== false;
+          armDirtyWatch();
+        }
       } else {
         if (dirtySince) {
-          // A dirty stretch completed: the strongest proof of sync this protocol offers.
-          // It is only meaningful inside a connected epoch - a false that arrives while
-          // disconnected/reconnecting is the editor resetting state, not a sync.
-          if (connection === 'connected' || connection === '') syncProvenThisEpoch = true;
+          // A late acknowledgement cannot carry proof across a transport outage.
+          if (dirtyInCurrentEpoch && !isProtocolDown(connection)) syncProvenThisEpoch = true;
           dirtySince = 0;
+          dirtyInCurrentEpoch = false;
           clearDirtyWatch();
         }
       }
       pushSyncState();
     };
     const noteConnection = (state) => {
-      if (disposed || terminal) return;
-      if (state === 'disconnected') {
-        if (connection !== 'disconnected') {
-          lastDisconnectAt = Date.now();
-          // A new disconnect invalidates every earlier proof: the session may be dead
-          // server-side even if the transport comes back.
-          syncProvenThisEpoch = false;
-        }
-      } else if (state === 'connected') {
-        // Transport is back. This is NOT synchronization: restore may be rejected
-        // server-side, the refresh path may deadlock, or the session may be a zombie.
-        // Stay unverified until a dirty cycle or a clean document state proves otherwise.
-        if (connection === 'disconnected' || connection === 'reconnecting') {
-          syncProvenThisEpoch = false;
+      if (disposed || terminal || recoveryMode) return;
+      if (state !== 'connected' && !isProtocolDown(state)) return;
+      if (isProtocolDown(state) && !isProtocolDown(connection)) {
+        lastDisconnectAt = Date.now();
+        syncProvenThisEpoch = false;
+        dirtyInCurrentEpoch = false;
+        clearShieldTimer();
+        shieldTimer = setTimeout(graceExpired, DISCONNECT_SHIELD_GRACE_MS);
+      } else if (state === 'connected' && isProtocolDown(connection)) {
+        clearShieldTimer();
+        setShield(false, '');
+        if (dirtySince) {
+          // Count the zombie timeout only while the restored transport claims to work.
+          dirtySince = Date.now();
+          armDirtyWatch();
         }
       }
       connection = state;
@@ -365,6 +393,8 @@ export default function useMyFilesEditorSession({ fileId, initialCompare = '', o
       onRequestRefreshFile: () => {
         if (disposed || terminal) return;
         refreshRequested = true;
+        syncProvenThisEpoch = false;
+        dirtyInCurrentEpoch = false;
         if (!refreshDeadSince) refreshDeadSince = Date.now();
         pushSyncState();
         if (dirty) return waitForChanges();
@@ -374,7 +404,9 @@ export default function useMyFilesEditorSession({ fileId, initialCompare = '', o
       onRequestClose: () => {
         clearTimeout(closeFallbackTimer);
         closeFallbackTimer = null;
-        if (!disposed) callbacks.current.onRequestClose?.();
+        if (disposed) return;
+        if (inputBlocked) setDiscardAction('close');
+        else callbacks.current.onRequestClose?.();
       },
       onMetaChange: (event) => {
         if (disposed || terminal || typeof event?.data?.title !== 'string') return;
@@ -470,6 +502,7 @@ export default function useMyFilesEditorSession({ fileId, initialCompare = '', o
           currentConfig = config;
           refreshRequested = false;
           refreshDeadSince = 0;
+          syncProvenThisEpoch = false;
           try {
             editor.refreshFile(config);
           } catch (error) {
@@ -482,10 +515,7 @@ export default function useMyFilesEditorSession({ fileId, initialCompare = '', o
           // SDK callbacks can report a fatal error synchronously during refresh.
           if (disposed || terminal) return;
           attempt = 0;
-          // refreshFile does not reload the document: another onDocumentReady is not guaranteed.
-          // A completed refresh re-establishes the document from server state: everything
-          // visible IS the server truth, so sync is genuinely proven for this epoch.
-          syncProvenThisEpoch = true;
+          // refreshFile posts a command to the iframe, not an acknowledgement.
           pushSyncState();
           update({ phase: documentReady ? 'ready' : 'opening', message: '', warning: '' });
           return;
@@ -619,9 +649,9 @@ export default function useMyFilesEditorSession({ fileId, initialCompare = '', o
     };
     const visible = () => { if (document.visibilityState === 'visible' && navigator.onLine !== false && refreshRequested) online(); };
     const hidden = () => { if (document.visibilityState === 'hidden') checkpoint(); };
-    const checkClose = (event) => { if (dirty) event.preventDefault(); };
+    const checkClose = (event) => { if (dirty || inputBlocked) event.preventDefault(); };
     const beforeUnload = (event) => {
-      if (!dirty) return;
+      if (!dirty && !inputBlocked) return;
       event.preventDefault();
       event.returnValue = '';
     };
@@ -637,6 +667,18 @@ export default function useMyFilesEditorSession({ fileId, initialCompare = '', o
         try { editor?.setSharingSettings?.(settings); } catch { /* HUB already confirmed the access change. */ }
       },
       compare: startCompare,
+      readBlockedSelection: () => {
+        if (disposed || terminal || !inputBlocked || currentConfig?.document?.permissions?.copy === false) return '';
+        try {
+          // The SDK's read-only selection method works on the same-origin editor
+          // without giving its iframe focus or changing collaboration state.
+          const api = hostRef.current?.querySelector('iframe')?.contentWindow?.Asc?.editor;
+          const text = api?.pluginMethod_GetSelectedContent?.({ type: 'text' });
+          return typeof text === 'string' ? text : '';
+        } catch {
+          return ''; // Cross-origin or unavailable SDK: keep the iframe blocked.
+        }
+      },
       retry: () => {
         if (terminal || inFlight) return;
         clearTimeout(retryTimer);
@@ -644,10 +686,11 @@ export default function useMyFilesEditorSession({ fileId, initialCompare = '', o
         schedule(editor ? 'refresh' : 'initial', 0);
       },
       reopen: () => {
-        if (hadChanges || dirty) setDiscardAction('reopen');
+        if (hadChanges || inputBlocked) setDiscardAction('reopen');
         else setRestart((value) => value + 1);
       },
       close: () => {
+        if (inputBlocked) { setDiscardAction('close'); return; }
         if (editor && frameReady && typeof editor.requestClose === 'function') {
           // Упавший iframe DocSpace может не ответить на requestClose() —
           // локальный fallback, иначе закрытие виснет навсегда (FE-0110).
@@ -681,6 +724,7 @@ export default function useMyFilesEditorSession({ fileId, initialCompare = '', o
       clearInterval(checkpointTimer);
       clearInterval(presenceTimer);
       clearDirtyWatch();
+      clearShieldTimer();
       window.removeEventListener('online', online);
       window.removeEventListener('offline', offline);
       window.removeEventListener('beforeunload', beforeUnload);
@@ -705,6 +749,7 @@ export default function useMyFilesEditorSession({ fileId, initialCompare = '', o
   const reopen = useCallback(() => actions.current.reopen?.(), []);
   const setSharingSettings = useCallback(settings => actions.current.sharingSettings?.(settings), []);
   const startCompare = useCallback(versionId => actions.current.compare?.(versionId), []);
+  const readBlockedSelection = useCallback(() => actions.current.readBlockedSelection?.() ?? '', []);
   const cancelDiscard = useCallback(() => setDiscardAction(null), []);
   const confirmDiscard = () => {
     const action = discardAction;
@@ -712,5 +757,5 @@ export default function useMyFilesEditorSession({ fileId, initialCompare = '', o
     if (action === 'close') callbacks.current.onRequestClose?.();
     else if (action === 'reopen') setRestart((value) => value + 1);
   };
-  return { hostRef, status, viewSession, requestClose, retry, reopen, discardAction, cancelDiscard, confirmDiscard, setSharingSettings, startCompare };
+  return { hostRef, status, viewSession, requestClose, retry, reopen, discardAction, cancelDiscard, confirmDiscard, setSharingSettings, startCompare, readBlockedSelection };
 }

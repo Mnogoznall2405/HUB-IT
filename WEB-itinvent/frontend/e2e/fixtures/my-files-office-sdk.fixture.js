@@ -37,6 +37,8 @@
         let dirty = false;
         const emit = (event, data) => parent.postMessage({ officeFixture: true, event, data }, '*');
         const editor = document.querySelector('[role="textbox"]');
+        window.Asc = { editor: { pluginMethod_GetSelectedContent: () => getSelection().toString() } };
+        window.reportConnection = connection => emit('onInfo', { connection });
         editor.addEventListener('input', () => { dirty = true; emit('onDocumentStateChange', true); });
         document.querySelector('#submit').onclick = () => { dirty = false; emit('onDocumentStateChange', false); };
         document.querySelector('#refresh').onclick = () => emit('onRequestRefreshFile');
