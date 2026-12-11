@@ -22,6 +22,7 @@ from backend.services.authorization_service import (
     PERM_MY_FILES_WRITE,
     PERM_PASSWORDS_READ,
     PERM_PASSWORDS_WRITE,
+    PERM_PERMISSIONS_EXACT,
     PERM_TASKS_CREATE,
     PERM_TASKS_WRITE,
     PERM_TICKETS_PERSONAL_DATA_READ,
@@ -156,3 +157,78 @@ def test_custom_permissions_extend_the_viewer_baseline():
     ))
 
     assert permissions == viewer_permissions | {PERM_TICKETS_READ}
+
+
+def test_exact_mode_drops_the_viewer_baseline():
+    permissions = set(authorization_service.get_effective_permissions(
+        "viewer",
+        use_custom_permissions=True,
+        custom_permissions=[PERM_PERMISSIONS_EXACT, PERM_MY_FILES_READ, PERM_MY_FILES_WRITE],
+    ))
+
+    # Exactly the granted capabilities - nothing from the viewer floor.
+    assert permissions == {PERM_MY_FILES_READ, PERM_MY_FILES_WRITE}
+    assert PERM_ADDRESS_BOOK_READ not in permissions
+    assert PERM_COMPANY_STRUCTURE_READ not in permissions
+    assert PERM_CHAT_READ not in permissions
+    assert PERM_DOCFLOW_READ not in permissions
+
+
+def test_exact_mode_never_grants_the_sentinel_itself():
+    permissions = authorization_service.get_effective_permissions(
+        "viewer",
+        use_custom_permissions=True,
+        custom_permissions=[PERM_PERMISSIONS_EXACT, PERM_MY_FILES_READ],
+    )
+
+    # The sentinel is a mode switch, not a capability: it must not appear in the
+    # effective set even when present in the custom list.
+    assert PERM_PERMISSIONS_EXACT not in permissions
+
+
+def test_exact_mode_can_scope_an_account_to_zero_permissions():
+    permissions = authorization_service.get_effective_permissions(
+        "viewer",
+        use_custom_permissions=True,
+        custom_permissions=[PERM_PERMISSIONS_EXACT],
+    )
+
+    assert permissions == []
+    assert not authorization_service.has_permission(
+        "viewer",
+        PERM_ADDRESS_BOOK_READ,
+        use_custom_permissions=True,
+        custom_permissions=[PERM_PERMISSIONS_EXACT],
+    )
+
+
+def test_exact_mode_is_opt_in_and_leaves_existing_custom_users_untouched():
+    # The sentinel is absent: the historical viewer-baseline union must hold exactly
+    # as before, or the change silently strips access from every existing custom user.
+    viewer_permissions = set(authorization_service.get_permissions_for_role("viewer"))
+    permissions = set(authorization_service.get_effective_permissions(
+        "viewer",
+        use_custom_permissions=True,
+        custom_permissions=[PERM_TICKETS_READ],
+    ))
+
+    assert permissions == viewer_permissions | {PERM_TICKETS_READ}
+
+
+def test_exact_mode_sentinel_survives_normalization_roundtrip():
+    # User rows round-trip custom_permissions through normalize_permissions on every
+    # read: a sentinel dropped there would silently revert restricted accounts to the
+    # viewer floor on the next save.
+    normalized = authorization_service.normalize_permissions(
+        [PERM_PERMISSIONS_EXACT, PERM_MY_FILES_READ, "not-a-real-permission"]
+    )
+
+    assert PERM_PERMISSIONS_EXACT in normalized
+    assert PERM_MY_FILES_READ in normalized
+    assert "not-a-real-permission" not in normalized
+
+
+def test_exact_mode_does_not_leak_into_role_permissions():
+    # The sentinel is a custom-permission mode switch; roles never carry it.
+    for role in ("viewer", "operator", "admin"):
+        assert PERM_PERMISSIONS_EXACT not in set(authorization_service.get_permissions_for_role(role))

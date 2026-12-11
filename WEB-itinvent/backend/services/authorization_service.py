@@ -99,6 +99,14 @@ PERM_MY_FILES_AUDIT_READ = "my_files.audit.read"
 PERM_MY_FILES_STATS_READ = "my_files.stats.read"
 PERM_MY_FILES_LIBRARIES_MANAGE = "my_files.libraries.manage"
 
+# Meta-permission, not a capability: when a custom-permission user carries it, the
+# effective set is EXACTLY the custom list - the viewer baseline is not unioned in.
+# This is the only way to scope an account below the viewer floor (the floor includes
+# address_book.read and company_structure.read, i.e. employee working data), e.g. for
+# service/test accounts. It never grants anything by itself and is meaningless for
+# non-custom users.
+PERM_PERMISSIONS_EXACT = "permissions.exact"
+
 _ALWAYS_GRANTED_PERMISSIONS = {
     PERM_ADDRESS_BOOK_READ,
     PERM_ANNOUNCEMENTS_READ,
@@ -218,7 +226,9 @@ class AuthorizationService:
             "operator": operator,
             "admin": admin,
         }
-        self._all_permissions = sorted(admin)
+        # The exact-permissions sentinel is assignable (must survive normalization and
+        # round-trip through the admin UI) without being part of any role's set.
+        self._all_permissions = sorted(admin | {PERM_PERMISSIONS_EXACT})
 
     def get_permissions_for_role(self, role: str | None) -> list[str]:
         normalized_role = str(role or "").strip().lower() or "viewer"
@@ -246,8 +256,15 @@ class AuthorizationService:
         custom_permissions: Iterable[str] | None = None,
     ) -> list[str]:
         if bool(use_custom_permissions):
+            normalized = set(self.normalize_permissions(custom_permissions))
+            if PERM_PERMISSIONS_EXACT in normalized:
+                # Exact mode: the custom list IS the whole effective set. Accounts
+                # scoped this way drop the viewer baseline - including its employee-data
+                # floor - so the mechanism is reserved for deliberately restricted
+                # service/test accounts, never a default.
+                return sorted(normalized - {PERM_PERMISSIONS_EXACT})
             return sorted(
-                set(self.normalize_permissions(custom_permissions))
+                normalized
                 | set(self._permissions_by_role["viewer"])
             )
         return self.get_permissions_for_role(role)
