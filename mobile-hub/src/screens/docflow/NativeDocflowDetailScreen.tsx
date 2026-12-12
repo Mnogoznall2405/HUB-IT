@@ -685,7 +685,8 @@ const styles = StyleSheet.create({
   title: { marginTop: 3, fontSize: 16, lineHeight: 22, fontWeight: '800' },
   status: { marginTop: 6, fontSize: 11, lineHeight: 15, fontWeight: '800' },
   enriching: { fontSize: 11, textAlign: 'center' },
-  paragraph: { fontSize: 13, lineHeight: 20, marginBottom: 9 },
+  // Keep native line metrics scalable; fixed lineHeight clipped compact font-scale text.
+  paragraph: { fontSize: 13, marginBottom: 9 },
   emptyText: { fontSize: 12, lineHeight: 17 },
   field: { marginBottom: 11 },
   fieldLabel: { fontSize: 11, fontWeight: '700' },

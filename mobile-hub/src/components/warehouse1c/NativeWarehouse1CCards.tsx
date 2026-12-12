@@ -243,7 +243,8 @@ const styles = StyleSheet.create({
   balanceDetails: { paddingBottom: 9, paddingTop: 2, paddingLeft: 2, gap: 3 },
   icon: { width: 34, height: 34, borderRadius: 10, alignItems: 'center', justifyContent: 'center' },
   content: { flex: 1, minWidth: 0 },
-  title: { fontSize: 14, lineHeight: 19, fontWeight: '800' },
+  // Keep native line metrics scalable; fixed lineHeight clipped compact font-scale text.
+  title: { fontSize: 14, fontWeight: '800' },
   code: { marginTop: 3, fontSize: 11, lineHeight: 16, fontWeight: '700' },
   meta: { marginTop: 3, fontSize: 11, lineHeight: 16 },
   metaStrong: { marginTop: 3, fontSize: 12, lineHeight: 17, fontWeight: '700', flexShrink: 1 },
