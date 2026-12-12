@@ -358,6 +358,13 @@ describe('Native Tasks screens', () => {
     expect(taskApi.getTask).not.toHaveBeenCalled();
   });
 
+  it('does not reserve bottom navigation space in task detail', async () => {
+    const view = await render(<NativeTaskDetailScreen taskId="task-1" />);
+    await waitFor(() => expect(view.getByText('Установить обновления и проверить сервисы.')).toBeTruthy());
+
+    expect(StyleSheet.flatten(view.getByTestId('native-task-detail-body').props.style).paddingBottom).toBe(0);
+  });
+
   it('executes only a server-provided task action after confirmation', async () => {
     const view = await render(<NativeTaskDetailScreen taskId="task-1" />);
     await waitFor(() => {
