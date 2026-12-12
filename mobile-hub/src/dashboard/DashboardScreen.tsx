@@ -866,11 +866,11 @@ function Section({
     <View testID={`dashboard-section-${sectionKey}`} style={styles.section}>
       {emphasis ? <View style={[styles.emphasisBar, { backgroundColor: tokens.primary }]} /> : null}
       <View style={styles.sectionHead}>
-        <Text style={[styles.sectionTitle, { color: tokens.textPrimary, fontSize: emphasis ? 17 : 16 }]}>
+        <Text numberOfLines={2} style={[styles.sectionTitle, styles.sectionTitleFlexible, { color: tokens.textPrimary, fontSize: emphasis ? 17 : 16 }]}>
           {SECTION_META[sectionKey].title}
         </Text>
         {actionLabel && onAction ? (
-          <Pressable onPress={onAction} style={styles.rowCenter}>
+          <Pressable onPress={onAction} style={[styles.rowCenter, styles.sectionAction]}>
             <Text style={[styles.actionLink, { color: tokens.primary }]}>{actionLabel}</Text>
             <MaterialCommunityIcons name="chevron-right" size={18} color={tokens.primary} />
           </Pressable>
@@ -1023,8 +1023,11 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
+    gap: 12,
   },
   sectionTitle: { fontWeight: '900', letterSpacing: -0.2 },
+  sectionTitleFlexible: { flex: 1, minWidth: 0 },
+  sectionAction: { flexShrink: 0 },
   actionLink: { fontWeight: '700', fontSize: 13 },
   rowCenter: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   rowText: { flex: 1, minWidth: 0 },

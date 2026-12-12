@@ -1,4 +1,5 @@
 import { act, fireEvent, render, waitFor } from '@testing-library/react-native';
+import { StyleSheet } from 'react-native';
 import * as chatApi from '../api/chatApi';
 import * as docflowApi from '../api/docflowApi';
 import * as hubApi from '../api/hubApi';
@@ -111,6 +112,18 @@ it('QR button navigates to the full inventory scanner route', async () => {
     await fireEvent.press(view.getByLabelText('Сканировать QR'));
 
     expect(openPortalPath).toHaveBeenCalledWith('/database?scan=1');
+  });
+
+  it('keeps section titles bounded away from their actions', async () => {
+    jest.mocked(hubApi.getHubDashboard).mockResolvedValueOnce(emptyDashboard());
+
+    const view = await render(<DashboardScreen />);
+    const title = await view.findByText('Ближайшие задачи');
+
+    expect(title.props.numberOfLines).toBe(2);
+    expect(StyleSheet.flatten(title.props.style)).toMatchObject({ flex: 1, minWidth: 0 });
+    expect(StyleSheet.flatten(title.parent?.props.style)).toMatchObject({ gap: 12 });
+    expect(StyleSheet.flatten(view.getByText('Все задачи').parent?.props.style)).toMatchObject({ flexShrink: 0 });
   });
 
   it('offline pull refresh must not issue API reads', async () => {
