@@ -138,7 +138,7 @@ function NativeTaskDetailContent({ taskId }: { taskId: string }) {
   const { user, hasPermission, offlineMode } = useAuth();
   const { preferences } = usePreferences();
   const tokens = useFluentTokens(preferences.theme_mode);
-  const bottomInset = useNativeBottomNavInset();
+  const bottomInset = useNativeBottomNavInset(true);
   const allowed = hasPermission('tasks.read');
   const canReadDepartments = hasPermission('settings.read') || hasPermission('departments.manage');
   const loadGeneration = useRef(0);
@@ -916,7 +916,7 @@ function NativeTaskDetailContent({ taskId }: { taskId: string }) {
           </Pressable>
         </View>
       ) : (
-        <View style={[styles.flex, { paddingBottom: bottomInset }]}>
+        <View testID="native-task-detail-body" style={[styles.flex, { paddingBottom: bottomInset }]}>
           <FlatList
             testID="native-task-content-list"
             data={detailTab === 'discussion' && !task.capabilities?.can_open_discussion ? comments : []}

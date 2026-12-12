@@ -794,9 +794,12 @@ it('shows a recoverable initial error state', async () => {
   mockedParams.mockReturnValue({ mailboxId: 'box-1' });
   const errorView = await render(<NativeMailInboxScreen />);
   await waitFor(() => expect(errorView.getByTestId('native-mail-error-state')).toBeTruthy(), { timeout: 2_000 });
+  expect(StyleSheet.flatten(errorView.getByTestId('native-mail-error-state').props.style).paddingBottom).toBeGreaterThan(90);
+  expect(errorView.getByTestId('native-mail-compose-fab')).toBeTruthy();
   (mailApi.getMailMessages as jest.Mock).mockResolvedValue({ items: [message], folder: 'inbox', limit: 50, offset: 0, total: 1, has_more: false });
   await act(async () => { fireEvent.press(errorView.getByTestId('native-mail-retry')); });
   await waitFor(() => expect(errorView.getByTestId('native-mail-message-message-1')).toBeTruthy());
+  expect(errorView.getByTestId('native-mail-compose-fab')).toBeTruthy();
 });
 
 it('shows a footer while the next real page is loading', async () => {

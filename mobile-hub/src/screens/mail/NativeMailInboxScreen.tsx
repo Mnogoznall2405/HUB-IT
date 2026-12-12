@@ -879,7 +879,7 @@ export function NativeMailInboxScreen() {
       {loading && items.length === 0 ? (
         <MailListSkeleton tokens={tokens} />
       ) : error && items.length === 0 ? (
-        <View testID="native-mail-error-state" style={styles.centerState}>
+        <View testID="native-mail-error-state" style={[styles.centerState, { paddingBottom: bottomInset + 92 }]}>
           <MaterialCommunityIcons name="cloud-alert-outline" size={38} color={tokens.error} />
           <Text accessibilityRole="alert" style={[styles.stateTitle, { color: tokens.textPrimary }]}>Не удалось загрузить почту</Text>
           <Text style={[styles.stateBody, { color: tokens.textSecondary }]}>{error}</Text>
