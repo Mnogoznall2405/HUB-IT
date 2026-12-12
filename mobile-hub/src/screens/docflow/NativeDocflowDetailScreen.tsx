@@ -450,59 +450,57 @@ function DocflowDetailContent({ taskRef }: { taskRef: string }) {
     <AccountScreenScaffold
       title="Задание 1С"
       footer={task && !task.completed && (task.available_actions.length || task.action_unavailable_reason || task.requires_digital_signature) ? (
-        <View style={{ maxHeight: 180 }}><ScrollView keyboardShouldPersistTaps="handled">
-            <AccountSectionCard
-              tokens={tokens}
-              title={task.requires_digital_signature ? 'Требуется электронная подпись' : 'Действия задания'}
-              description={task.action_unavailable_reason || (!canAct
-                ? 'Для выполнения задания нужно право docflow.act.'
-                : !task.state_token
-                  ? 'Обновите карточку: 1С не вернула токен актуального состояния.'
-                  : 'Выберите действие. Перед отправкой приложение попросит подтверждение.')}
-            >
-              {actionError && !selectedAction ? <Text accessibilityRole="alert" style={[styles.error, { color: tokens.error }]}>{actionError}</Text> : null}
-              {docflowCommandIsWaiting(command) ? (
-                <View accessibilityLiveRegion="polite" accessibilityRole="progressbar" style={[styles.commandStatus, { backgroundColor: tokens.accentSoft, borderColor: tokens.primary }]}>
-                  <ActivityIndicator color={tokens.primary} />
-                  <View style={styles.commandBody}>
-                    <Text style={[styles.commandTitle, { color: tokens.textPrimary }]}>Подтверждаем выполнение в 1С</Text>
-                    <Text style={[styles.commandText, { color: tokens.textSecondary }]}>{autoCheckStopped ? 'Автопроверка остановлена — нажмите «Проверить».' : 'Обычно это занимает несколько секунд.'}</Text>
-                    {command?.correlation_id ? <Text selectable style={[styles.correlation, { color: tokens.textSecondary }]}>Код обращения: {command.correlation_id}</Text> : null}
-                  </View>
-                  <Pressable testID="native-docflow-command-check" onPress={() => { void checkCommand({ manual: true }); }} disabled={actionBusy || offlineMode} accessibilityRole="button" accessibilityLabel="Проверить состояние команды в 1С" style={[styles.checkAction, { borderColor: tokens.border }]}>
-                    <Text style={[styles.checkActionText, { color: tokens.primary }]}>Проверить</Text>
-                  </Pressable>
-                </View>
-              ) : task.requires_digital_signature || task.action_unavailable_reason ? (
-                <Pressable testID="native-docflow-actions-web" onPress={() => { void openTaskIn1c(); }} accessibilityRole="button" style={[styles.webAction, { backgroundColor: tokens.primary }]}>
-                  <Text style={styles.webActionText}>{task.open_in_1c_url ? 'Выполнить в 1С' : 'Действие недоступно'}</Text>
+        <AccountSectionCard
+          tokens={tokens}
+          title={task.requires_digital_signature ? 'Требуется электронная подпись' : 'Действия задания'}
+          description={task.action_unavailable_reason || (!canAct
+            ? 'Для выполнения задания нужно право docflow.act.'
+            : !task.state_token
+              ? 'Обновите карточку: 1С не вернула токен актуального состояния.'
+              : undefined)}
+        >
+          {actionError && !selectedAction ? <Text accessibilityRole="alert" style={[styles.error, { color: tokens.error }]}>{actionError}</Text> : null}
+          {docflowCommandIsWaiting(command) ? (
+            <View accessibilityLiveRegion="polite" accessibilityRole="progressbar" style={[styles.commandStatus, { backgroundColor: tokens.accentSoft, borderColor: tokens.primary }]}>
+              <ActivityIndicator color={tokens.primary} />
+              <View style={styles.commandBody}>
+                <Text style={[styles.commandTitle, { color: tokens.textPrimary }]}>Подтверждаем выполнение в 1С</Text>
+                <Text style={[styles.commandText, { color: tokens.textSecondary }]}>{autoCheckStopped ? 'Автопроверка остановлена — нажмите «Проверить».' : 'Обычно это занимает несколько секунд.'}</Text>
+                {command?.correlation_id ? <Text selectable style={[styles.correlation, { color: tokens.textSecondary }]}>Код обращения: {command.correlation_id}</Text> : null}
+              </View>
+              <Pressable testID="native-docflow-command-check" onPress={() => { void checkCommand({ manual: true }); }} disabled={actionBusy || offlineMode} accessibilityRole="button" accessibilityLabel="Проверить состояние команды в 1С" style={[styles.checkAction, { borderColor: tokens.border }]}>
+                <Text style={[styles.checkActionText, { color: tokens.primary }]}>Проверить</Text>
+              </Pressable>
+            </View>
+          ) : task.requires_digital_signature || task.action_unavailable_reason ? (
+            <Pressable testID="native-docflow-actions-web" onPress={() => { void openTaskIn1c(); }} accessibilityRole="button" style={[styles.webAction, { backgroundColor: tokens.primary }]}>
+              <Text style={styles.webActionText}>{task.open_in_1c_url ? 'Выполнить в 1С' : 'Действие недоступно'}</Text>
+            </Pressable>
+          ) : canAct && task.state_token ? (
+            <View style={styles.actionList}>
+              {task.available_actions.map((action) => (
+                <Pressable
+                  key={action.code}
+                  testID={`native-docflow-action-${action.code}`}
+                  onPress={() => openAction(action)}
+                  disabled={offlineMode || actionBusy}
+                  accessibilityRole="button"
+                  accessibilityState={{ disabled: offlineMode || actionBusy }}
+                  style={[
+                    styles.taskAction,
+                    {
+                      backgroundColor: action.code === 'reject' ? 'transparent' : tokens.primary,
+                      borderColor: action.code === 'reject' ? tokens.error : tokens.primary,
+                      opacity: offlineMode || actionBusy ? 0.5 : 1,
+                    },
+                  ]}
+                >
+                  <Text style={[styles.taskActionText, { color: action.code === 'reject' ? tokens.error : '#fff' }]}>{action.label}</Text>
                 </Pressable>
-              ) : canAct && task.state_token ? (
-                <View style={styles.actionList}>
-                  {task.available_actions.map((action) => (
-                    <Pressable
-                      key={action.code}
-                      testID={`native-docflow-action-${action.code}`}
-                      onPress={() => openAction(action)}
-                      disabled={offlineMode || actionBusy}
-                      accessibilityRole="button"
-                      accessibilityState={{ disabled: offlineMode || actionBusy }}
-                      style={[
-                        styles.taskAction,
-                        {
-                          backgroundColor: action.code === 'reject' ? 'transparent' : tokens.primary,
-                          borderColor: action.code === 'reject' ? tokens.error : tokens.primary,
-                          opacity: offlineMode || actionBusy ? 0.5 : 1,
-                        },
-                      ]}
-                    >
-                      <Text style={[styles.taskActionText, { color: action.code === 'reject' ? tokens.error : '#fff' }]}>{action.label}</Text>
-                    </Pressable>
-                  ))}
-                </View>
-              ) : null}
-            </AccountSectionCard>
-        </ScrollView></View>
+              ))}
+            </View>
+          ) : null}
+        </AccountSectionCard>
       ) : null}
       tokens={tokens}
       onBack={goBack}
@@ -701,8 +699,8 @@ const styles = StyleSheet.create({
   fileMeta: { marginTop: 2, fontSize: 10 },
   fileAction: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
   notice: { marginBottom: 8, fontSize: 12, lineHeight: 17, fontWeight: '700' },
-  actionList: { gap: 8 },
-  taskAction: { minHeight: 46, borderRadius: 12, borderWidth: 1, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 12 },
+  actionList: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  taskAction: { flexGrow: 1, flexBasis: 132, minWidth: 0, minHeight: 46, borderRadius: 12, borderWidth: 1, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 12 },
   taskActionText: { fontSize: 13, lineHeight: 18, fontWeight: '800', textAlign: 'center' },
   commandStatus: { borderWidth: 1, borderRadius: 14, padding: 11, flexDirection: 'row', alignItems: 'center', gap: 10 },
   commandBody: { flex: 1, minWidth: 0 },

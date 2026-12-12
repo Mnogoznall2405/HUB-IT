@@ -140,8 +140,11 @@ it('moves from a balance row to the movements segment and queries movements', as
   await fireEvent.changeText(view.getByTestId('native-warehouse-1c-balances-query'), 'монитор');
   await fireEvent.press(view.getByTestId('native-warehouse-1c-balances-search'));
   await waitFor(() => expect(view.getByLabelText(/Показать детали/)).toBeTruthy());
+  expect(view.getByText('Монитор').props.numberOfLines).toBe(1);
   await fireEvent.press(view.getByLabelText(/Показать детали/));
   await waitFor(() => expect(view.getByText('Движения по позиции')).toBeTruthy());
+  expect(view.getByText('Монитор').props.numberOfLines).toBeUndefined();
+  expect(view.getByText('Монитор').props.selectable).toBe(true);
   await fireEvent.press(view.getByText('Движения по позиции'));
   await waitFor(() => expect(warehouseApi.getWarehouse1CMovements).toHaveBeenCalledWith(expect.objectContaining({
     nomenclatureRef: 'nom-1', warehouseRef: 'wh-1',

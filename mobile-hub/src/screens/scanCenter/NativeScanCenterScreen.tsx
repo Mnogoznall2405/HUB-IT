@@ -494,7 +494,7 @@ export function NativeScanCenterScreen() {
   }
 
   const sectionTabs = (
-    <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.tabs} accessibilityRole="tablist">
+    <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.tabsScroll} contentContainerStyle={styles.tabs} accessibilityRole="tablist" testID="native-scan-tabs-scroll">
       {SCAN_CENTER_SECTIONS.map((item) => {
         const selected = section === item.id;
         const count = item.id === 'incidents'
@@ -773,8 +773,9 @@ export function NativeScanCenterScreen() {
 const styles = StyleSheet.create({
   flex: { flex: 1, minWidth: 0 },
   headerAction: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
-  tabs: { paddingHorizontal: 12, paddingVertical: 10, gap: 8 },
-  tab: { minHeight: 44, borderWidth: 1, borderRadius: 22, paddingHorizontal: 13, flexDirection: 'row', alignItems: 'center', gap: 6 },
+  tabsScroll: { flexGrow: 0, flexShrink: 0 },
+  tabs: { paddingHorizontal: 12, paddingVertical: 10, gap: 8, alignItems: 'flex-start' },
+  tab: { alignSelf: 'flex-start', minHeight: 44, borderWidth: 1, borderRadius: 22, paddingHorizontal: 13, flexDirection: 'row', alignItems: 'center', gap: 6 },
   tabText: { fontSize: 13, lineHeight: 18, fontWeight: '800' },
   tabCount: { fontSize: 11, lineHeight: 15, fontWeight: '900' },
   notice: { paddingHorizontal: 16, paddingBottom: 8, fontSize: 12, lineHeight: 17 },

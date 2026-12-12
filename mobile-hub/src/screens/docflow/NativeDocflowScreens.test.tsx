@@ -308,6 +308,24 @@ it('applies a server-provided task action natively with a state token and idempo
   expect(openPortalPath).not.toHaveBeenCalled();
 });
 
+it('keeps multiple detail actions in a compact wrapping footer without filler text', async () => {
+  const twoActions: DocflowTaskDetail = {
+    ...task,
+    available_actions: [
+      { code: 'approve', label: 'Согласовать', tone: 'success', comment_mode: 'optional' },
+      { code: 'reject', label: 'Отклонить', tone: 'error', comment_mode: 'required' },
+    ],
+  };
+  (docflowApi.getDocflowTask as jest.Mock).mockReset().mockResolvedValue(twoActions);
+  const view = await render(<NativeDocflowDetailScreen taskRef={task.ref} />);
+
+  const approve = await view.findByTestId('native-docflow-action-approve');
+  expect(view.getByTestId('native-docflow-action-reject')).toBeTruthy();
+  expect(StyleSheet.flatten(approve.props.style)).toMatchObject({ flexGrow: 1, flexBasis: 132, minWidth: 0, minHeight: 46 });
+  expect(view.queryByText('Выберите действие. Перед отправкой приложение попросит подтверждение.')).toBeNull();
+  await view.unmount();
+});
+
 it('requires a comment for actions that declare it required', async () => {
   const withRequiredComment: DocflowTaskDetail = {
     ...task,

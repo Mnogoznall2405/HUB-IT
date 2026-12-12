@@ -92,7 +92,7 @@ export function NativeWarehouse1CBalanceCard({
         style={({ pressed }) => [styles.balanceHead, pressed && { backgroundColor: tokens.panelInset }]}
       >
         <View style={styles.content}>
-          <Text numberOfLines={1} style={[styles.title, { color: tokens.textPrimary }]}>{item.nomenclatureName || 'Без названия'}</Text>
+          <Text selectable={expanded} numberOfLines={expanded ? undefined : 1} style={[styles.title, { color: tokens.textPrimary }]}>{item.nomenclatureName || 'Без названия'}</Text>
           <Text numberOfLines={1} style={[styles.meta, { color: tokens.textSecondary }]}>{headLine}</Text>
         </View>
         <View style={styles.qtyBlock}>
