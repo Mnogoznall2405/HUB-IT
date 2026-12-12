@@ -105,6 +105,12 @@ it('asks for confirmation before synchronizing departments', async () => {
   );
 });
 
+it('shows the user-directory empty state', async () => {
+  const view = await render(<NativeAdminUsersScreen />);
+
+  await waitFor(() => expect(view.getByText('Пользователи не найдены.')).toBeTruthy());
+});
+
 it('shows an existing username as immutable', async () => {
   mockUserDirectory([{
     id: 9,

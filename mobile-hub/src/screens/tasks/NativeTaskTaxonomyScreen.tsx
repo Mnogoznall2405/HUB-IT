@@ -267,17 +267,17 @@ export function NativeTaskTaxonomyScreen() {
                     </View>
                   </>
                 ) : (
-                  <Pressable
-                    testID={`native-task-project-${item.id}`}
-                    onPress={() => setSelectedProjectId(String(item.id))}
-                    accessibilityRole="button"
-                    accessibilityState={{ selected: selectedProjectId === String(item.id) }}
-                    style={styles.itemSummary}
-                  >
-                    <View style={styles.flex}>
+                  <View style={styles.itemSummary}>
+                    <Pressable
+                      testID={`native-task-project-${item.id}`}
+                      onPress={() => setSelectedProjectId(String(item.id))}
+                      accessibilityRole="button"
+                      accessibilityState={{ selected: selectedProjectId === String(item.id) }}
+                      style={styles.flex}
+                    >
                       <Text style={[styles.itemTitle, { color: tokens.textPrimary }]}>{item.name}</Text>
                       <Text style={[styles.itemMeta, { color: item.is_active === false ? tokens.error : tokens.textSecondary }]}>{item.code || 'Без кода'} · {item.is_active === false ? 'отключён' : 'активен'}</Text>
-                    </View>
+                    </Pressable>
                     <Pressable
                       testID={`native-task-project-edit-open-${item.id}`}
                       onPress={() => { setEditingProjectId(String(item.id)); setProjectDraft(draftFrom(item)); }}
@@ -287,7 +287,7 @@ export function NativeTaskTaxonomyScreen() {
                     >
                       <MaterialCommunityIcons name="pencil-outline" size={21} color={tokens.primary} />
                     </Pressable>
-                  </Pressable>
+                  </View>
                 )}
               </View>
             ))}

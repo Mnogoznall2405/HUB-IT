@@ -345,7 +345,7 @@ const styles = StyleSheet.create({
   author: { fontWeight: '600', fontSize: 14 },
   meta: { marginTop: 2, fontSize: 12 },
   titleRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 8 },
-  title: { flex: 1, fontSize: 17, fontWeight: '700', lineHeight: 22 },
+  title: { flex: 1, minWidth: 0, fontSize: 17, fontWeight: '700', lineHeight: 22 },
   unreadDot: { width: 8, height: 8, borderRadius: 4, marginTop: 7 },
   priorityMark: { fontSize: 12, fontWeight: '600', marginTop: -4 },
   body: { fontSize: 14, lineHeight: 20 },
